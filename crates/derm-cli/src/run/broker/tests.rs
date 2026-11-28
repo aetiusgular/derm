@@ -554,3 +554,47 @@ fn f4r_12_a_secret_bound_to_the_sign_in_route_refuses_the_brokered_start() {
     e.hosts = vec!["api.github.com".into()];
     assert!(sign_in_binding_refusal(&[e], "codex", Some("derm-max")).is_none());
 }
+
+// ---- Step S, S4: secrets follow the sign-in mode (S research, S0; note CF) ----
+
+/// Plan 3.5 S4 (Tony's calls 22 and 23): a brokered chat's secrets in ask
+/// mode are asked once at the chat's start, with the secrets' names on the
+/// card, and derm-egress swaps none until that start is approved. With no
+/// approval, `wire` names the ask in the plan's notes and in `run.start`'s
+/// record, and starts no swap for the secret. The settings shape is note
+/// CF's proposal (section 9).
+#[test]
+#[ignore = "S4 not built: on 2a096b1 wire reads no sign-in mode and starts derm-egress with the secret's swap at once"]
+fn s4_a_secret_in_ask_mode_is_named_on_the_start_ask_and_not_swapped_before_a_yes() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, t, v) = home("s4ask");
+    Ca::generate()
+        .unwrap()
+        .save(&ca::dir_for(&h), false)
+        .unwrap();
+    secrets_file(
+        &h,
+        vec![entry("gh", From::File(v.to_string_lossy().into_owned()))],
+    );
+    let s = h.join(".derm/settings.json");
+    std::fs::write(&s, r#"{"version":1,"signin":{"secrets":{"gh":"ask"}}}"#).unwrap();
+    std::fs::set_permissions(&s, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut p = srt_plan();
+    let b = wire(&chat(&h, &t, "whole", "srt", false), &mut p, &no_env, None).unwrap();
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.contains("gh") && n.contains("ask")),
+        "{:?}",
+        p.notes
+    );
+    let r = b.record.clone().expect("run.start's broker record");
+    assert_eq!(r["ask"], serde_json::json!(["gh"]), "{r}");
+    assert_eq!(r["approved"], false, "{r}");
+    assert!(
+        b.egress.is_none(),
+        "no swap before the start is approved: derm-egress started at {:?}",
+        b.egress.as_ref().map(|e| e.port())
+    );
+    assert!(!holds_value(&p, &b));
+}

@@ -1475,3 +1475,42 @@ fn pc_r5_status_names_the_accounts_audit_rules_file_by_presence() {
     assert!(line.contains("no auditd"), "{line}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+// ---- Step S, S6: status shows each sign-in's mode (S research, S0; note CF) ----
+
+/// Plan 3.5 S6 (Tony's call 32): `derm agents status` shows each sign-in's
+/// mode (set, or the default of call 25 and so marked), the last renewal
+/// from derm's own `signin.connect` records (none without a daemon), and the
+/// harness's own status command run as the account (`claude auth status`,
+/// `codex login status`); derm still opens no sign-in file (case 282).
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "S6 not built: on 2a096b1 status prints file presence only; no mode, no last renewal, no harness status command"]
+fn s6_status_names_each_sign_ins_mode_last_renewal_and_the_harnesss_own_status() {
+    let st = setup("s6-status", false);
+    std::fs::create_dir_all(st.home.join("signin/claude-code")).unwrap();
+    std::fs::write(st.home.join("signin/claude-code/.credentials.json"), "{}").unwrap();
+    // A stand-in `claude` and `codex` on the login PATH whose status
+    // commands answer as the harnesses do with a sign-in (shape only).
+    script(
+        &st.d.0,
+        "claude",
+        r#"echo '{"loggedIn": true, "authMethod": "claude.ai"}'"#,
+    );
+    script(&st.d.0, "codex", "echo 'Not logged in'; exit 1");
+    std::fs::write(
+        st.d.0.join("settings.json"),
+        r#"{"version":1,"signin":{"claude-code":"ask"}}"#,
+    )
+    .unwrap();
+    let r = go(&st, &["status", "--account", "max"], |_| {});
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert!(r.out.contains("claude-code mode ask"), "{}", r.out);
+    assert!(r.out.contains("codex mode auto (default)"), "{}", r.out);
+    assert!(r.out.contains("last renewal"), "{}", r.out);
+    let log = sudo_log(&st);
+    assert!(log.contains("claude auth status"), "{log}");
+    assert!(log.contains("codex login status"), "{log}");
+    assert!(!log.contains("cat ") && !log.contains("<"), "{log}");
+    assert!(!r.out.contains("expiresAt"), "{}", r.out);
+}
