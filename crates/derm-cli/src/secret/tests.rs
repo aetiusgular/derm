@@ -45,6 +45,35 @@ fn go(h: &Path, terminal: bool, in_chat: Option<&str>, args: &[&str]) -> (u8, St
     )
 }
 
+/// P review 3 (pre-existing, low; red first): a secret bound to a
+/// harness's own sign-in host dropped that host's unread pass-through
+/// (`broker::egress_rules`), so derm-egress would have terminated the
+/// harness's renewal with derm's CA. Such a binding is refused, in any
+/// spelling derm-egress folds to the same host.
+#[test]
+fn a_secret_cannot_be_bound_to_a_sign_in_host() {
+    for h in [
+        "platform.claude.com",
+        "auth.openai.com",
+        "chatgpt.com",
+        "Platform.Claude.COM",
+        "auth.openai.com.",
+    ] {
+        let e = parse_add(&s(&[
+            "k",
+            "--host",
+            "api.example.com",
+            "--host",
+            h,
+            "--env",
+            "K",
+        ]))
+        .unwrap_err();
+        assert!(e.contains("sign-in host"), "{h}: {e}");
+    }
+    assert!(parse_add(&s(&["k", "--host", "api.openai.com", "--env", "K"])).is_ok());
+}
+
 #[test]
 fn add_parses_every_source_and_refuses_two() {
     let e = parse_add(&s(&[

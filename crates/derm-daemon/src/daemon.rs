@@ -2304,11 +2304,18 @@ impl Daemon {
             .get("dermExe")
             .and_then(Value::as_str)
             .map(str::to_string);
+        // R3-4: the agent account's helper, by its real path.
+        let helper_exe = event
+            .detail
+            .pointer("/agentUser/helperExe")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let Some(context) = clean_context(ChatContext {
             chat_id: event.chat_id.clone(),
             harness: event.harness.clone(),
             folders,
             derm_exe,
+            helper_exe,
             // E1-11, review 6-1 and 6-6: the client derm started for an sbx
             // chat, by its real path, and the home its state is under.
             sbx_exe: (event.detail.get("boundary").and_then(Value::as_str) == Some("sbx"))

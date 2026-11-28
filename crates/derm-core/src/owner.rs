@@ -206,8 +206,10 @@ pub fn bridge_owners(root: &std::path::Path, trusted: u32) -> Vec<u32> {
 /// `DERM_DAEMON_SOCKET` and `DERM_CHAT_TOKEN_FILE`) as candidates too. Inside
 /// an account chat's Landlock domain `root` cannot be listed (the domain
 /// grants `READ_DIR` only on the chat's own bridge folder; run on the box,
-/// step 11), but a path's metadata can still be read (the kernel's Landlock
-/// docs, "Current limitations": `stat(2)` is not restricted), so a hint's
+/// step 11), but a path's metadata can still be read (the Warning under the
+/// filesystem access rights, `include/uapi/linux/landlock.h:493-500` at
+/// torvalds/linux `f93eb7c`: "It is currently not possible to restrict ...
+/// stat(2)"; R3-11), so a hint's
 /// first part under `root` names a candidate, checked as a listed one is:
 /// `root` a folder of `trusted`'s no one else can write, the candidate a
 /// folder, not a link, named by its own owner's uid, closed to group and

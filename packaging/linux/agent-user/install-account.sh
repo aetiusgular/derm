@@ -331,22 +331,28 @@ else
 	# error in another one (a duplicate rule, a `-F dir=` folder that is not
 	# there) made this say the load failed while the account's own rules had
 	# loaded. What counts is whether this account's rules are in the kernel.
-	load_out="$("$AUGENRULES" --load 2>&1)"
-	load_rc=$?
-	want="$(grep -cE '^-[aw] ' "$audit_file")"
+	# R3-1 (P review 3): under `set -euo pipefail` a failing command in an
+	# assignment, or a `grep -c` that counts 0, ends the script; each status
+	# is taken here and the step goes on (tests: accounts.test.ts, step 12
+	# run with stub programs).
+	# step-12-load: begin
+	load_rc=0
+	load_out="$("$AUGENRULES" --load 2>&1)" || load_rc=$?
+	want="$(grep -cE '^-[aw] ' "$audit_file" || true)"
 	if [ -x "$AUDITCTL" ]; then
-		have="$("$AUDITCTL" -l 2>/dev/null | grep -cE "(^|[^a])uid=${acct_uid}( |$)")"
+		have="$({ "$AUDITCTL" -l 2>/dev/null || true; } | grep -cE "(^|[^a])uid=${acct_uid}( |$)" || true)"
 		if [ "$have" -ge "$want" ]; then
 			echo "   this account's $want audit rules are loaded"
 			[ "$load_rc" = 0 ] || echo "   augenrules --load reported errors in other lines of /etc/audit/audit.rules, which it makes from every file in $AUDIT_DIR; they are not this account's"
 		else
 			echo "   only $have of this account's $want audit rules are loaded; augenrules --load said:"
-			printf '%s\n' "$load_out" | head -n 5 | sed 's/^/     /'
+			printf '%s\n' "$load_out" | head -n 5 | sed 's/^/     /' || true
 			echo "   fix those lines' files in $AUDIT_DIR, then run $AUGENRULES --load again"
 		fi
 	elif [ "$load_rc" != 0 ]; then
 		echo "   augenrules --load failed and $AUDITCTL is not there to read what loaded; the rules load at the next boot, or run it again"
 	fi
+	# step-12-load: end
 fi
 
 DONE=1

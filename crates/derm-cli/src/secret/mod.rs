@@ -211,12 +211,34 @@ pub(crate) fn parse_add(args: &[String]) -> Result<Entry, String> {
     if hosts.is_empty() {
         return Err("add needs at least one --host".into());
     }
+    // P review 3 (pre-existing, low): a secret bound to a harness's own
+    // sign-in host takes that host out of derm-egress's pass-through
+    // (`broker::egress_rules`), so derm-egress would terminate the harness's
+    // own renewal with derm's CA and hold the refresh in plain form, against
+    // case 286. Such a binding is refused.
+    if let Some(h) = hosts.iter().find(|h| sign_in_host(h)) {
+        return Err(format!(
+            "--host {h} is a harness's own sign-in host, which derm passes through unread and never reads; a secret cannot be bound to it"
+        ));
+    }
     Ok(Entry {
         id,
         hosts,
         from,
         placement: (!placement.is_empty()).then_some(placement),
         note,
+    })
+}
+
+/// Whether `host` is one of the hosts any harness's sign-in route passes
+/// through unread (`run/harness.rs` `account_sign_in_hosts`, a superset of
+/// `sign_in_hosts`), as derm-egress compares hosts.
+fn sign_in_host(host: &str) -> bool {
+    let h = derm_egress::normal_host(host);
+    ["claude-code", "codex", "pi"].iter().any(|id| {
+        crate::run::harness::account_sign_in_hosts(id)
+            .iter()
+            .any(|hp| hp.trim_end_matches(":443") == h)
     })
 }
 

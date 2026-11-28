@@ -224,6 +224,52 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     }
   });
 
+  // R3-1 (P review 3, high): under the installer's `set -euo pipefail`, a
+  // failing `augenrules --load` in an assignment, or an `auditctl -l` that
+  // counts 0 of the account's rules, ended the script at step 12 with no
+  // line. The step's own lines, cut from the file between its markers, run
+  // with stub programs, since the cloud's root e2e has no auditd.
+  it("step 12 says what loaded whatever augenrules and auditctl answer (R3-1)", () => {
+    const text = readFileSync(join(dir, "install-account.sh"), "utf8");
+    const m = /# step-12-load: begin\n([\s\S]*?)\n\s*# step-12-load: end/.exec(text);
+    expect(m, "step 12's markers").not.toBeNull();
+    const t = mkdtempSync(join(tmpdir(), "step12-"));
+    const stub = (name: string, body: string) => {
+      writeFileSync(join(t, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      return join(t, name);
+    };
+    writeFileSync(join(t, "rules"), "-a always,exit -F uid=4242 -k a\n-w /x -p wa -k b\n");
+    writeFileSync(join(t, "step.sh"), m![1]);
+    const run = (aug: string, ctl: string) =>
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail; AUGENRULES=${aug} AUDITCTL=${ctl} AUDIT_DIR=${t} audit_file=${t}/rules acct_uid=4242; source ${t}/step.sh; echo STEP-12-END`,
+        ],
+        { encoding: "utf8" },
+      );
+    const two = "echo '-a always,exit -F uid=4242 -k a'; echo '-w /x -p wa -k b -F uid=4242'";
+    // Another file's error makes augenrules fail; the account's rules loaded.
+    let r = run(stub("aug-fail", "echo 'error in 50-derm.rules' >&2; exit 1"), stub("ctl-two", two));
+    expect(r.stdout, r.stderr).toContain("STEP-12-END");
+    expect(r.stdout).toContain("this account's 2 audit rules are loaded");
+    expect(r.stdout).toContain("reported errors in other lines");
+    // None of them loaded: grep -c counts 0 and exits 1.
+    r = run(stub("aug-fail2", "echo 'bad line' >&2; exit 1"), stub("ctl-none", "echo '-a always,exit -F uid=1000 -k x'"));
+    expect(r.stdout, r.stderr).toContain("STEP-12-END");
+    expect(r.stdout).toContain("only 0 of this account's 2 audit rules are loaded");
+    expect(r.stdout).toContain("bad line");
+    // auditctl itself fails.
+    r = run(stub("aug-ok", "exit 0"), stub("ctl-fail", "exit 3"));
+    expect(r.stdout, r.stderr).toContain("STEP-12-END");
+    expect(r.stdout).toContain("only 0 of this account's 2");
+    // No auditctl: the load's failure is named.
+    r = run(stub("aug-fail3", "exit 1"), join(t, "no-auditctl"));
+    expect(r.stdout, r.stderr).toContain("STEP-12-END");
+    expect(r.stdout).toContain("augenrules --load failed");
+  });
+
   it("refuses bad input before it asks or changes anything", () => {
     const r = spawnSync(join(dir, "install.sh"), ["--account", "../x", "--subscription", "x", "--owner", "nobody", "--dry-run"], { encoding: "utf8" });
     expect(r.status).toBe(1);

@@ -782,7 +782,7 @@ fn ai_2_a_rule_path_through_a_link_not_roots_is_refused() {
 #[test]
 fn bt_5_the_helpers_rule_opens_use_no_openat2() {
     let base = std::env::temp_dir().join(format!("derm-bt5-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(base.join("real")).unwrap();
+    std::fs::create_dir_all(base.join("real/sub")).unwrap();
     std::os::unix::fs::symlink(base.join("real"), base.join("ln")).unwrap();
     let b = base.clone();
     let got = std::thread::spawn(move || {
@@ -826,12 +826,19 @@ fn bt_5_the_helpers_rule_opens_use_no_openat2() {
         }
         let real = rule_fd(&b.join("real").to_string_lossy()).map(|f| f.is_some());
         let usr = rule_fd("/usr").map(|f| f.is_some());
-        (real, usr)
+        // R3-9 (P review 3): the link cases the text names, on the walk
+        // itself (`rule_fd` resolves a root-owned link before it, so a link
+        // reaches the walk only when put there after that check). A link at
+        // the last part, and one above it, both fail; neither is followed.
+        let at_link = open_no_links(&b.join("ln"), "ln").map(|f| f.is_some());
+        let through = open_no_links(&b.join("ln/sub"), "ln/sub").map(|f| f.is_some());
+        let plain = open_no_links(&b.join("real/sub"), "sub").map(|f| f.is_some());
+        (real, usr, at_link.is_err(), through.is_err(), plain)
     })
     .join()
     .unwrap();
     let _ = std::fs::remove_dir_all(&base);
-    assert_eq!(got, (Ok(true), Ok(true)));
+    assert_eq!(got, (Ok(true), Ok(true), true, true, Ok(true)));
 }
 
 /// Review AI-1 (accounts integration, high; Tony's call 7, settled by step

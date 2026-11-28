@@ -82,7 +82,11 @@ pub fn clean_context(mut context: ChatContext) -> Option<ChatContext> {
         .and_then(plain_folder)
         .filter(|p| p.len() <= MAX_FOLDER_LEN && !p.contains('\0'));
     // Review 6-1, 6-6: the same shape for the sbx client and the home.
-    for field in [&mut context.sbx_exe, &mut context.home] {
+    for field in [
+        &mut context.sbx_exe,
+        &mut context.home,
+        &mut context.helper_exe,
+    ] {
         *field = field
             .as_deref()
             .and_then(plain_folder)
@@ -119,8 +123,10 @@ fn plain_folder(folder: &str) -> Option<String> {
 /// The chat's harness and folders, for the check. Sent by the webview when a
 /// chat opens or its folders change.
 pub fn activity_set_chat(mut context: ChatContext) {
-    // Only a daemon-scope `run.start` names the chat's derm (BW6R3-2).
+    // Only a daemon-scope `run.start` names the chat's derm (BW6R3-2), and
+    // its account helper (R3-4).
     context.derm_exe = None;
+    context.helper_exe = None;
     let Some(context) = clean_context(context) else {
         return;
     };
@@ -555,6 +561,7 @@ mod tests {
                 "/Users/t/with space".into(),
             ],
             derm_exe: None,
+            helper_exe: None,
             sbx_exe: None,
             home: None,
             asks_allow: false,
@@ -597,6 +604,7 @@ mod tests {
                 harness: "claude".into(),
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -689,6 +697,7 @@ mod tests {
                 harness: "claude".into(),
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -751,6 +760,7 @@ mod tests {
                 harness: "claude".into(),
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,

@@ -224,6 +224,19 @@ pub fn wire(
             }
         ));
     }
+    if c.account.is_some()
+        && named
+            .iter()
+            .any(|h| h.as_str() == super::harness::CODEX_BACKEND)
+    {
+        if let Some(line) = super::harness::unread_backend_line(
+            c.harness,
+            "derm-egress",
+            "egress.connect with passThrough: true",
+        ) {
+            p.notes.push(line);
+        }
+    }
     let egress = Egress::start(config)?;
     let url = egress.url();
     let plan = chain::plan_for(
@@ -263,7 +276,14 @@ pub fn wire(
 /// proxy closed for an agent account's chat only (Tony's 22 Nov call): a
 /// person's own chat keeps its claude.ai connectors.
 pub fn account_egress(harness: &str, account: Option<&str>) -> (Vec<(String, u16)>, Vec<String>) {
-    let pass = super::harness::sign_in_hosts(harness)
+    // BT-13 (Tony's call 34): an account's Codex chat reaches its ChatGPT
+    // backend unread too (`harness::account_sign_in_hosts`).
+    let hosts = if account.is_some() {
+        super::harness::account_sign_in_hosts(harness)
+    } else {
+        super::harness::sign_in_hosts(harness)
+    };
+    let pass = hosts
         .iter()
         .filter_map(|hp| {
             let (h, p) = hp.rsplit_once(':')?;

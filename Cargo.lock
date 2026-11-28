@@ -219,6 +219,7 @@ dependencies = [
  "derm-egress",
  "derm-tap",
  "libc",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

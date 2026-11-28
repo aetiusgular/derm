@@ -302,16 +302,24 @@ mod imp {
         Ok(d)
     }
 
+    /// How a folder on the way is opened. R3-4 (P review 3): every use of
+    /// these descriptors is a `*at` call or `fstat` (`mine`, `fstatat`,
+    /// `mkdirat`, `readlinkat`, `symlinkat`), which an `O_PATH` descriptor
+    /// serves ("used as the dirfd argument", "fstat(2) (since Linux 3.6)",
+    /// open(2)), and an `O_PATH` open reads nothing, so the Linux feed marks
+    /// it `pathOnly` and no flagger takes it for a read of the store
+    /// (`derm-audit-linux` `action.rs`; the box's two "signin.read" by derm
+    /// were these opens). `O_PATH` is Linux's; elsewhere a plain read-only
+    /// open, as before.
+    #[cfg(target_os = "linux")]
+    const DIR_OPEN: i32 = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    const DIR_OPEN: i32 = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
     fn open_in(d: &Dir, name: &[u8], whole: &Path) -> Result<Dir, String> {
         let n = c(name)?;
         // SAFETY: `d` is an open folder; `n` a NUL-terminated name.
-        let fd = unsafe {
-            libc::openat(
-                d.0,
-                n.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
+        let fd = unsafe { libc::openat(d.0, n.as_ptr(), DIR_OPEN) };
         if fd < 0 {
             let e = std::io::Error::last_os_error();
             return Err(match e.raw_os_error() {
@@ -324,6 +332,15 @@ mod imp {
             });
         }
         Ok(Dir(fd))
+    }
+
+    /// [`open_dir`]'s descriptor, handed to the caller (tests).
+    #[cfg(test)]
+    pub(super) fn open_dir_for_test(path: &Path) -> Result<i32, String> {
+        let d = open_dir(path)?;
+        let fd = d.0;
+        std::mem::forget(d);
+        Ok(fd)
     }
 
     /// The folder is this process's user's and no one else can write it.
@@ -493,6 +510,29 @@ mod imp {
         }
         Ok(out)
     }
+}
+
+/// R3-4 (P review 3, medium; red first): the store's folders were opened
+/// `O_RDONLY | O_DIRECTORY` on the way to the links, and the box read those
+/// opens as two `signin.read` "not by the harness" by derm. Each folder on
+/// the way is now an `O_PATH` descriptor, read back from the kernel's own
+/// `fdinfo` (`flags`, octal; `O_PATH` is `010000000` on Linux).
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn r3_4_the_store_walk_opens_its_folders_with_o_path() {
+    let d = std::env::temp_dir().join(format!("derm-r34-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(d.join("a/b")).unwrap();
+    let dir = imp::open_dir_for_test(&d.join("a/b")).unwrap();
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{dir}")).unwrap();
+    let flags = info
+        .lines()
+        .find_map(|l| l.strip_prefix("flags:"))
+        .map(|f| i64::from_str_radix(f.trim(), 8).unwrap())
+        .unwrap();
+    // SAFETY: closes the descriptor the test took.
+    unsafe { libc::close(dir) };
+    let _ = std::fs::remove_dir_all(&d);
+    assert_ne!(flags & libc::O_PATH as i64, 0, "fdinfo flags {flags:o}");
 }
 
 #[cfg(not(unix))]

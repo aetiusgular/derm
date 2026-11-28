@@ -929,7 +929,10 @@ fn words_at(args: &[String], rest: &[String]) -> Option<usize> {
 /// The `PATH` an agent account's chat runs with (`run/user/project.rs`
 /// `PATH`), where its harness's `#!/usr/bin/env node` finds `node`
 /// (BT-14, P box test: with no `PATH` an npm harness's `harnessExe` was
-/// null on an account).
+/// null on an account). The one `PATH` where accounts exist (R3-12).
+#[cfg(target_os = "linux")]
+const ACCOUNT_PATH: &str = user::project::PATH;
+#[cfg(not(target_os = "linux"))]
 const ACCOUNT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// An agent account's harness by its checked absolute path, read on the
@@ -1115,7 +1118,7 @@ fn pi_managed_release(launcher: &std::path::Path) -> Option<std::path::PathBuf> 
 /// (`@openai/codex` `bin/codex.js:16-68` at 0.163.0 and 0.167.0). Read from
 /// derm's own build, which matches Node's on the machines derm ships for
 /// (an x64 Node under Rosetta on an arm64 Mac would not: not handled).
-fn codex_platform() -> Option<(&'static str, &'static str)> {
+pub(crate) fn codex_platform() -> Option<(&'static str, &'static str)> {
     Some(match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux" | "android", "x86_64") => ("x86_64-unknown-linux-musl", "codex-linux-x64"),
         ("linux" | "android", "aarch64") => ("aarch64-unknown-linux-musl", "codex-linux-arm64"),

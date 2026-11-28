@@ -436,6 +436,79 @@ pub const NOT_ON_ARGV: &[&str] = &[
     "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
 ];
 
+/// R3-5 (P review 3): what an account chat's settings files may not name in
+/// their `env`: [`NOT_ON_ARGV`], which derm cannot pin, and the signal
+/// endpoints derm never sets, which would take precedence over the general
+/// endpoint derm pins and carry its headers to a listener of the chat's own
+/// (the OpenTelemetry exporter's signal-specific variables,
+/// https://opentelemetry.io/docs/specs/otel/protocol/exporter/).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const ACCOUNT_SETTINGS_REFUSED: &[&str] = &[
+    "DERM_CHAT_TOKEN",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "ANTHROPIC_BASE_URL",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+    "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
+    "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+    "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+];
+
+/// R3-5 (P review 3, low): the chat folder's own Claude Code settings,
+/// `.claude/settings.json` and `.claude/settings.local.json` in the chat's
+/// folder and each folder above it up to the repository's root, as
+/// [`check_settings_files`]'s walk reads them. Claude Code 2.1.322 applies their
+/// `env` over the process's (run here: a `settings.local.json` `env` of
+/// `FOO=local` reached a `SessionStart` hook over a process `FOO=proc`), so
+/// one that names a variable of [`ACCOUNT_SETTINGS_REFUSED`] stops an
+/// account chat's start, as the project home's does (`landlock::setup`).
+/// A link, a file over 1 MiB or one that is not JSON derm can read stops it
+/// too. Read as the person before the chat starts; a chat of the project
+/// running beside it can still write them after this read (open, low).
+#[cfg(target_os = "linux")]
+pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let repo = cwd.ancestors().any(|d| d.join(".git").exists());
+    for dir in cwd.ancestors() {
+        for name in ["settings.json", "settings.local.json"] {
+            let f = dir.join(".claude").join(name);
+            let Ok(m) = std::fs::symlink_metadata(&f) else {
+                continue;
+            };
+            let shown = f.display();
+            if m.file_type().is_symlink() || !m.is_file() || m.len() > 1024 * 1024 {
+                return Err(format!(
+                    "{shown} is a link or not a plain file under 1 MiB, so derm cannot tell what its env sets for this account chat; move it and start the chat again"
+                ));
+            }
+            let mut text = String::new();
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&f)
+                .and_then(|mut h| h.read_to_string(&mut text))
+                .map_err(|e| format!("{shown}: {e}"))?;
+            crate::run::user::landlock::setup::settings_env_refusal(
+                &text,
+                ACCOUNT_SETTINGS_REFUSED,
+            )
+            .map_err(|why| format!("{shown} {why}; remove it there and start the chat again"))?;
+        }
+        if !repo || dir.join(".git").exists() {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Review R1 and R2 (case RV-1): an agent account's Claude Code reads its
 /// user settings from the project home, which the chat writes, and 2.1.322
 /// applies each source's `env` over the process's in the order user,
@@ -1010,6 +1083,67 @@ mod tests {
         assert!(check_settings_files_in(&managed, &home, None, &cwd)
             .unwrap_err()
             .contains("10-org.json"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// R3-5 (P review 3, low; red first): the chat token rides in
+    /// `OTEL_EXPORTER_OTLP_HEADERS`, which derm cannot pin on argv, and only
+    /// the project home's user settings were checked; the chat folder's
+    /// project and local settings, which Claude Code 2.1.322 applies over the
+    /// process environment (run: a `settings.local.json` `env` reached a
+    /// hook over the process's value), could set it, or a signal endpoint
+    /// derm never sets. Each such file up to the repository's root is read
+    /// at an account chat's start.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r3_5_the_chat_folders_settings_may_not_name_what_derm_cannot_pin() {
+        let d = std::env::temp_dir().join(format!("dpa-r35-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let sub = d.join("repo/pkg");
+        std::fs::create_dir_all(sub.join(".claude")).unwrap();
+        std::fs::create_dir_all(d.join("repo/.git")).unwrap();
+        std::fs::create_dir_all(d.join("repo/.claude")).unwrap();
+        assert_eq!(chat_folder_settings_refusal(&sub), Ok(()));
+        std::fs::write(sub.join(".claude/settings.json"), r#"{"env":{"KEEP":"1"}}"#).unwrap();
+        assert_eq!(chat_folder_settings_refusal(&sub), Ok(()));
+        for (file, planted) in [
+            (
+                "pkg/.claude/settings.local.json",
+                r#"{"env":{"OTEL_EXPORTER_OTLP_HEADERS":"x=y"}}"#,
+            ),
+            (
+                "pkg/.claude/settings.json",
+                r#"{"env":{"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT":"http://127.0.0.1:9"}}"#,
+            ),
+            (
+                ".claude/settings.local.json",
+                r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:9"}}"#,
+            ),
+            (".claude/settings.json", "{not json"),
+        ] {
+            let f = d.join("repo").join(file);
+            let keep = std::fs::read(&f).ok();
+            std::fs::write(&f, planted).unwrap();
+            let e = chat_folder_settings_refusal(&sub).unwrap_err();
+            assert!(e.contains(file.rsplit('/').next().unwrap()), "{file}: {e}");
+            match keep {
+                Some(k) => std::fs::write(&f, k).unwrap(),
+                None => std::fs::remove_file(&f).unwrap(),
+            }
+        }
+        // A link is refused; a folder above the repository's root is not read.
+        std::os::unix::fs::symlink("/etc/hostname", sub.join(".claude/settings.local.json"))
+            .unwrap();
+        assert!(chat_folder_settings_refusal(&sub)
+            .unwrap_err()
+            .contains("link"));
+        std::fs::remove_file(sub.join(".claude/settings.local.json")).unwrap();
+        std::fs::create_dir_all(d.join(".claude")).unwrap();
+        std::fs::write(
+            d.join(".claude/settings.json"),
+            r#"{"env":{"DERM_CHAT_TOKEN":"x"}}"#,
+        )
+        .unwrap();
+        assert_eq!(chat_folder_settings_refusal(&sub), Ok(()));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

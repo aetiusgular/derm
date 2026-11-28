@@ -73,6 +73,48 @@ pub fn sign_in_hosts(id: &str) -> &'static [&'static str] {
     }
 }
 
+/// Codex's ChatGPT backend, which BT-13's route admits (below).
+pub const CODEX_BACKEND: &str = "chatgpt.com:443";
+
+/// The hosts an agent account's chat reaches through its sign-in route (the
+/// chat's tunnel, or derm-egress's pass-through in a brokered chat), unread:
+/// [`sign_in_hosts`], and for Codex its ChatGPT backend too (BT-13, Tony's
+/// call 34, route (a), 28 Nov 2026). Codex 0.167.2's TUI treats a failed
+/// `account/read` as fatal at start (`tui/src/app_server_session.rs:
+/// 969-979`), and for a ChatGPT sign-in that read fetches `GET
+/// {chatgpt_base_url}/wham/accounts/check` straight from Codex through its
+/// proxy (`app-server/src/request_processors/account_processor/
+/// workspace_routing.rs:343-357, 403-452`; `backend-client/src/client.rs:
+/// 424-434`), with `chatgpt_base_url` `https://chatgpt.com/backend-api/`
+/// (`model-provider/src/chatgpt_base_url.rs:6`), never through the model
+/// provider derm's tap is; and it takes a backend origin only as `https`
+/// with a host and no credentials (`:606-616`), so the tap's `http://`
+/// cannot stand in (V by read at `rust-v0.167.2`; the box's run: 12
+/// `chatgpt.com:443` refusals, then "account/read failed during TUI
+/// bootstrap", `acctP_box_test.md` Look out for 31). What else Codex sends
+/// to that host passes the tap unread (NF); the start line says so
+/// ([`unread_backend_line`]). The person's own chats and srt keep
+/// [`sign_in_hosts`].
+pub fn account_sign_in_hosts(id: &str) -> &'static [&'static str] {
+    match id {
+        "codex" => &["auth.openai.com:443", CODEX_BACKEND],
+        _ => sign_in_hosts(id),
+    }
+}
+
+/// The start line for a host an account chat's route passes unread that is
+/// not a sign-in renewal (BT-13), or `None`. `route` names the route: the
+/// chat's tunnel, or derm-egress in a brokered chat.
+pub fn unread_backend_line(id: &str, route: &str, record: &str) -> Option<String> {
+    let backend = account_sign_in_hosts(id)
+        .iter()
+        .find(|h| !sign_in_hosts(id).contains(h))?;
+    Some(format!(
+        "derm run: {id} also reaches {} through {route}, unread (BT-13): Codex checks its ChatGPT workspace there at start and may send it more; that traffic passes the tap unread, and derm records only each connection ({record}: the host, bytes each way, start and end), never what it carried",
+        backend.trim_end_matches(":443")
+    ))
+}
+
 /// A harness whose sign-in lives in the macOS login keychain and falls back
 /// to a plaintext file under the home when a keychain write fails, by id,
 /// with that file (Mac test w5 retest 5, MW5-26). Claude Code 2.1.318's

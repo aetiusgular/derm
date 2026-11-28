@@ -409,7 +409,14 @@ fn case_283_an_account_chats_egress_passes_its_sign_in_host_and_closes_mcp_proxy
     assert_eq!(pass, vec![("platform.claude.com".to_string(), 443)]);
     assert_eq!(deny, vec!["mcp-proxy.anthropic.com".to_string()]);
     let (pass, deny) = account_egress("codex", Some("derm-max"));
-    assert_eq!(pass, vec![("auth.openai.com".to_string(), 443)]);
+    assert_eq!(
+        pass,
+        vec![
+            ("auth.openai.com".to_string(), 443),
+            ("chatgpt.com".to_string(), 443)
+        ],
+        "BT-13: an account Codex chat reaches its ChatGPT backend unread"
+    );
     assert_eq!(deny, vec!["mcp-proxy.anthropic.com".to_string()]);
     let (pass, deny) = account_egress("pi", Some("derm-max"));
     assert!(pass.is_empty());

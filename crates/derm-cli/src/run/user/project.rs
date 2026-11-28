@@ -226,10 +226,11 @@ pub(crate) fn gateway_entry(harness: &str, daemon: &str) -> Option<setup::File> 
 /// `dist/main.js:636`, `core/resource-loader.js:386`,
 /// `core/package-manager.js:790-802`), so nothing is written into the
 /// project home, where the chat could take it out again.
+pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
+
 /// Node's module compile cache off (`NODE_DISABLE_COMPILE_CACHE`, Node 22's
 /// `module.enableCompileCache` docs; run on 22.23.5).
 const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
-pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
 
 /// Codex's key for a hook from its session flags (`-c`): the synthetic
 /// layer path (Codex 0.167.2 `hooks/src/engine/discovery.rs:472`, resolved

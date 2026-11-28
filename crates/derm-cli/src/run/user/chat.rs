@@ -171,6 +171,11 @@ pub(crate) fn wrap(
     // BT-15: an npm harness's whole package, not only its entry script.
     if let Some(pkg) = npm_package(Path::new(&program_real)) {
         closed_package(&pkg, 0).map_err(|e| (1, e))?;
+        // R3-3 (P review 3): Codex's launcher finds its native binary by
+        // Node's module search, which goes past the walked package.
+        if harness == "codex" {
+            codex_binary_inside(&pkg).map_err(|e| (1, e))?;
+        }
     }
     // Request PB-4 (contracts/projects.md 2.3): Pi below 1.5.1 locks the
     // link's path, not the store's file, so two projects can lose a sign-in
@@ -275,6 +280,13 @@ pub(crate) fn wrap(
                 .collect::<Vec<_>>()
                 .join(", ")
         );
+        if let Some(line) = super::super::harness::unread_backend_line(
+            &harness,
+            "this chat's tunnel",
+            "signin.connect",
+        ) {
+            eprintln!("{line}");
+        }
     }
     if let Ok(mut slot) = SIGN_IN_ROUTE.lock() {
         *slot = route.map(|r| r.tunnel);
@@ -335,6 +347,8 @@ pub(crate) fn wrap(
     // settings, whose `env` would outrank argv; every variable derm sets
     // that is not a secret goes into derm's flag block too.
     if harness == "claude-code" {
+        crate::run::claude_gate::chat_folder_settings_refusal(Path::new(ctx.cwd))
+            .map_err(|e| (1, e))?;
         let mut env_now: Vec<(String, String)> = launch.env_set.clone();
         env_now.extend(set.iter().cloned());
         let store = vec![(
@@ -423,6 +437,9 @@ pub(crate) fn wrap(
             "gatewayEntry": entry_rel,
         },
         "harnessExe": program_real,
+        // R3-4: the root-owned derm that sets the chat up as the account;
+        // its `O_PATH` looks on the way to its rules are not reads.
+        "helperExe": helper,
         // Tony's call 4a: the Claude Code release found, against the one the
         // store variable was verified at.
         "storeVariable": claude_version.as_ref().map(|found| json!({
@@ -550,7 +567,9 @@ pub(crate) fn sign_in_route(
     person_env: &dyn Fn(&str) -> Option<String>,
     record: Option<crate::agents::tunnel::Recorder>,
 ) -> Result<Option<SignInRoute>, String> {
-    let hosts = super::super::harness::sign_in_hosts(harness);
+    // BT-13 (Tony's call 34): an account chat's route admits Codex's
+    // ChatGPT backend too.
+    let hosts = super::super::harness::account_sign_in_hosts(harness);
     let proxied = env_set
         .iter()
         .any(|(k, v)| matches!(k.as_str(), "HTTPS_PROXY" | "https_proxy") && !v.is_empty());
@@ -764,6 +783,36 @@ pub(crate) fn closed_package(root: &Path, trusted: u32) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// R3-3 (P review 3, medium): Codex 0.167.2's npm launcher finds its native
+/// binary with `createRequire(import.meta.url).resolve("<platform
+/// package>/package.json")` (`bin/codex.js:14, 81-85`), and Node's CommonJS
+/// search goes on past the package derm walked: a sibling global package,
+/// then `$HOME/.node_modules` and `$HOME/.node_libraries` (Node's
+/// `GLOBAL_FOLDERS`); an account's `HOME` is the project home, which the
+/// chat writes. Run here: with the nested platform package moved aside, a
+/// binary planted in a scratch `HOME/.node_modules` ran in place of Codex.
+/// Node searches the package's own `node_modules` before any of those, so
+/// an account Codex chat runs only when the platform package and its binary
+/// are inside the package [`closed_package`] walked. The launcher's own
+/// fallback, `<package>/vendor`, is used only when that search finds
+/// nothing, which can no longer reach outside.
+pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
+    let Some((triple, plat)) = crate::run::codex_platform() else {
+        return Err("Codex has no native build for this machine".into());
+    };
+    let dir = pkg.join("node_modules").join("@openai").join(plat);
+    let manifest = dir.join("package.json");
+    let exe = dir.join("vendor").join(triple).join("bin").join("codex");
+    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    if plain(&manifest) && plain(&exe) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} is not a plain file inside Codex's package: without it Codex's launcher looks for its native binary outside the package derm checked (a sibling package, or the project home's .node_modules, which the chat writes); reinstall Codex as root with its optional packages (`sudo npm install -g @openai/codex`), then run the chown line derm names, and start the chat again",
+        manifest.display()
+    ))
 }
 
 /// `derm-daemon` beside the helper, when it is a root-owned copy.
@@ -1021,7 +1070,7 @@ mod tests {
             "admitted (502 where this machine cannot reach it): {got}"
         );
         let c = sign_in_route("codex", &[], &none, None).unwrap().unwrap();
-        assert_eq!(c.hosts, ["auth.openai.com:443"]);
+        assert_eq!(c.hosts, ["auth.openai.com:443", "chatgpt.com:443"]);
         // A brokered chat (derm-egress is its proxy) and a harness with no
         // sign-in host get none.
         let brokered = vec![(
@@ -1065,6 +1114,286 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// The parts of Codex 0.167.2's `read_account` a network route decides,
+    /// ported from its source at `rust-v0.167.2` (`ce21072c`; rules 9.12):
+    /// `chatgpt_base_url`'s default (`model-provider/src/chatgpt_base_url.rs:
+    /// 6`), the backend client's URL (`backend-client/src/client.rs:226-238,
+    /// 424-434`: trailing `/` trimmed, `{base}/wham/accounts/check`), the
+    /// request through `HTTPS_PROXY` with its user part as Basic credentials
+    /// (as the box saw Codex send it, `agents/tunnel.rs` module text), the
+    /// response's fields (`backend-client/src/types.rs:130-152`), the account
+    /// entry by id (`workspace_routing.rs:457-465`) and `resolve_routing` with
+    /// `parse_backend_url` (`:573-617`). Any failure but a 401 is
+    /// `DiscoveryFailed` (`:443-449`), which the TUI takes as fatal at start
+    /// (`tui/src/app_server_session.rs:969-979`). What it leaves out (the
+    /// auth refresh on a 401, the requirements reload, the cache) no route
+    /// decides. The TLS is real: rustls, as Codex's own client, to a server
+    /// the test's CA signs for `chatgpt.com`.
+    mod codex_read_account {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+
+        pub const DEFAULT_CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/";
+
+        /// `workspace_routing.rs:606-617`.
+        fn parse_backend_url(value: &str) -> Result<(String, String), String> {
+            let rest = value
+                .strip_prefix("https://")
+                .ok_or("InvalidBackendOrigin")?;
+            let host = rest.split('/').next().unwrap_or("");
+            if host.is_empty() || host.contains('@') || value.trim() != value {
+                return Err("InvalidBackendOrigin".into());
+            }
+            Ok((format!("https://{host}"), rest[host.len()..].to_string()))
+        }
+
+        /// `workspace_routing.rs:573-604`: the origin it routes to.
+        fn resolve_routing(
+            entry: &serde_json::Value,
+            effective_base_url: &str,
+        ) -> Result<String, String> {
+            let backend = entry["workspace_backend_origin"]
+                .as_str()
+                .ok_or("MissingBackendOrigin")?;
+            match entry["account_routing_override"].as_str() {
+                Some("NO_CONSTRAINT" | "us" | "us_cr") => {}
+                _ => return Err("InvalidRoutingOverride".into()),
+            }
+            if backend == "NO_CONSTRAINT" {
+                return Ok(parse_backend_url(effective_base_url)?.0);
+            }
+            let (origin, path) = parse_backend_url(backend)?;
+            if !(path.is_empty() || path == "/") {
+                return Err("BackendIsNotOrigin".into());
+            }
+            Ok(origin)
+        }
+
+        /// `read_account` for a ChatGPT sign-in of `account_id`, through
+        /// `https_proxy` (with its credential in the user part, as derm sets
+        /// it), trusting `root` for the backend. The routed origin, or the
+        /// error Codex would return.
+        pub fn read_account(
+            https_proxy: &str,
+            authorization: &str,
+            root: &rustls::pki_types::CertificateDer<'static>,
+            account_id: &str,
+        ) -> Result<String, String> {
+            let mut base = DEFAULT_CHATGPT_BASE_URL.to_string();
+            while base.ends_with('/') {
+                base.pop();
+            }
+            let url = format!("{base}/wham/accounts/check");
+            let rest = url.strip_prefix("https://").unwrap();
+            let host = rest.split('/').next().unwrap().to_string();
+            let path = &rest[host.len()..];
+            let proxy = https_proxy
+                .strip_prefix("http://")
+                .ok_or("not an http proxy")?;
+            let addr = proxy.rsplit('@').next().unwrap().trim_end_matches('/');
+            let mut tcp = std::net::TcpStream::connect(addr).map_err(|e| e.to_string())?;
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+                .ok();
+            write!(
+                tcp,
+                "CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\nProxy-Authorization: {authorization}\r\n\r\n"
+            )
+            .map_err(|e| e.to_string())?;
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if tcp.read(&mut b).map_err(|e| e.to_string())? == 0 {
+                    break;
+                }
+                head.push(b[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            if !head.starts_with("HTTP/1.1 200") {
+                return Err(format!(
+                    "DiscoveryFailed (the proxy answered {:?})",
+                    head.lines().next().unwrap_or("")
+                ));
+            }
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(root.clone()).map_err(|e| e.to_string())?;
+            let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            let name =
+                rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| e.to_string())?;
+            let conn =
+                rustls::ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?;
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            write!(
+                tls,
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: codex-cli\r\nAuthorization: Bearer stand-in\r\nChatGPT-Account-Id: {account_id}\r\nConnection: close\r\n\r\n"
+            )
+            .map_err(|e| format!("DiscoveryFailed ({e})"))?;
+            let mut resp = Vec::new();
+            let _ = tls.read_to_end(&mut resp);
+            let resp = String::from_utf8_lossy(&resp).into_owned();
+            let (status, body) = resp
+                .split_once("\r\n\r\n")
+                .ok_or("DiscoveryFailed (no response)")?;
+            if status.starts_with("HTTP/1.1 401") {
+                return Err("DiscoveryUnauthorized".into());
+            }
+            if !status.starts_with("HTTP/1.1 200") {
+                return Err(format!("DiscoveryFailed ({status})"));
+            }
+            let v: serde_json::Value =
+                serde_json::from_str(body).map_err(|_| "Invalid accounts response.")?;
+            let mut entries = v["accounts"]
+                .as_array()
+                .ok_or("Invalid accounts response.")?
+                .iter()
+                .filter(|a| a["id"] == account_id);
+            let entry = entries.next().ok_or("MissingWorkspace")?;
+            if entries.next().is_some() {
+                return Err("DuplicateWorkspace".into());
+            }
+            resolve_routing(entry, DEFAULT_CHATGPT_BASE_URL)
+        }
+    }
+
+    /// BT-13 (P box test, high; Tony's call 34, route (a); red first): an
+    /// account Codex chat with a ChatGPT sign-in exited at start, since
+    /// Codex's `account/read` fetches its workspace from `chatgpt.com`
+    /// through the chat's sign-in tunnel, which admitted only
+    /// `auth.openai.com`. Through a Codex chat's own route, with a stand-in
+    /// of the person's proxy and of the backend behind it (its answer from
+    /// Codex's own test, `app-server/tests/suite/v2/workspace_routing.rs:
+    /// 240-243`), the stand-in `read_account` gets its workspace's origin,
+    /// the TLS passes the tunnel unread, and the connection is recorded.
+    #[test]
+    fn bt_13_an_account_codex_chats_read_account_reaches_its_chatgpt_workspace() {
+        use std::io::{Read, Write};
+        use std::sync::Arc;
+        #[derive(Debug)]
+        struct Leaf(Arc<rustls::sign::CertifiedKey>);
+        impl rustls::server::ResolvesServerCert for Leaf {
+            fn resolve(
+                &self,
+                _: rustls::server::ClientHello<'_>,
+            ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+                Some(self.0.clone())
+            }
+        }
+        let ca = derm_egress::ca::Ca::generate().unwrap();
+        let leaf = ca.leaf("chatgpt.com").unwrap();
+        let server = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Leaf(leaf))),
+        );
+        // The person's own proxy (the tunnel goes on through it, as the
+        // login's does), with the backend behind its CONNECT.
+        let px = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let px_addr = px.local_addr().unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for c in px.incoming().flatten() {
+                let (server, seen2) = (server.clone(), seen2.clone());
+                std::thread::spawn(move || {
+                    let mut c = c;
+                    let mut head = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") && c.read(&mut b).unwrap_or(0) == 1 {
+                        head.push(b[0]);
+                    }
+                    let first = String::from_utf8_lossy(&head)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    if first != "CONNECT chatgpt.com:443 HTTP/1.1" {
+                        let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+                        return;
+                    }
+                    c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                    let conn = rustls::ServerConnection::new(server).unwrap();
+                    let mut tls = rustls::StreamOwned::new(conn, c);
+                    let mut req = Vec::new();
+                    while !req.ends_with(b"\r\n\r\n") && tls.read(&mut b).unwrap_or(0) == 1 {
+                        req.push(b[0]);
+                    }
+                    let req = String::from_utf8_lossy(&req).into_owned();
+                    seen2
+                        .lock()
+                        .unwrap()
+                        .push(req.lines().next().unwrap_or("").to_string());
+                    let body = r#"{"accounts": [{"id": "selected", "workspace_backend_origin": "https://chatgpt.com", "account_routing_override": "NO_CONSTRAINT"}]}"#;
+                    let _ = write!(
+                        tls,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                });
+            }
+        });
+        let person = move |k: &str| (k == "https_proxy").then(|| format!("http://{px_addr}"));
+        let (mut rec, got) = kept();
+        rec.harness = "codex".into();
+        let r = sign_in_route("codex", &[], &person, Some(rec))
+            .unwrap()
+            .expect("a route for Codex");
+        let proxy = &r.env.iter().find(|(k, _)| k == "HTTPS_PROXY").unwrap().1;
+        assert!(proxy.contains('@'), "the chat's credential is in the URL");
+        let routed = codex_read_account::read_account(
+            proxy,
+            &r.tunnel.authorization(),
+            ca.cert_der(),
+            "selected",
+        );
+        assert_eq!(
+            routed.as_deref(),
+            Ok("https://chatgpt.com"),
+            "Codex's account/read"
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["GET /backend-api/wham/accounts/check HTTP/1.1"],
+            "the request reached the backend, unread by the tunnel"
+        );
+        let e = wait_for(&got, 1);
+        let x = e
+            .iter()
+            .find(|x| x.detail["connectHost"] == "chatgpt.com")
+            .unwrap_or_else(|| panic!("{e:?}"));
+        assert_eq!(x.kind, "signin.connect");
+        assert_eq!(x.detail["verdict"], "admitted", "{}", x.detail);
+        assert_eq!(x.detail["sni"], "chatgpt.com", "{}", x.detail);
+        assert!(x.detail["bytesDown"].as_u64().unwrap() > 0, "{}", x.detail);
+        // The start line says what passes the tap unread.
+        let line = crate::run::harness::unread_backend_line(
+            "codex",
+            "this chat's tunnel",
+            "signin.connect",
+        )
+        .unwrap();
+        assert!(
+            line.contains("chatgpt.com") && line.contains("passes the tap unread"),
+            "{line}"
+        );
+        assert!(crate::run::harness::unread_backend_line("claude-code", "x", "y").is_none());
+        // A Claude Code chat's route still refuses it.
+        let c = sign_in_route("claude-code", &[], &person, None)
+            .unwrap()
+            .unwrap();
+        assert!(!c.hosts.iter().any(|h| h == "chatgpt.com:443"));
     }
 
     /// Tony's call 3b and review R7 (red first): the chat's sign-in tunnel
@@ -1511,6 +1840,38 @@ mod tests {
             let e = closed_package(&pkg, 0).unwrap_err();
             assert!(e.contains("lockfile.js"), "{e}");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// R3-3 (P review 3, medium; red first): with Codex's nested platform
+    /// package missing, its launcher took a binary from the project home's
+    /// `.node_modules` (run here with Codex 0.167.2's real `bin/codex.js`:
+    /// the planted program printed its line). An account Codex chat runs only
+    /// when the platform package and its binary are inside the package derm
+    /// walked.
+    #[test]
+    fn r3_3_an_account_codex_runs_only_with_its_native_binary_inside_its_package() {
+        let Some((triple, plat)) = crate::run::codex_platform() else {
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("dpa-cx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let pkg = base.join("lib/node_modules/@openai/codex");
+        std::fs::create_dir_all(pkg.join("bin")).unwrap();
+        std::fs::write(pkg.join("bin/codex.js"), "#!/usr/bin/env node\n").unwrap();
+        let e = codex_binary_inside(&pkg).unwrap_err();
+        assert!(e.contains(plat) && e.contains(".node_modules"), "{e}");
+        let dir = pkg.join("node_modules/@openai").join(plat);
+        std::fs::create_dir_all(dir.join("vendor").join(triple).join("bin")).unwrap();
+        std::fs::write(dir.join("package.json"), "{}").unwrap();
+        assert!(codex_binary_inside(&pkg).is_err(), "no binary yet");
+        let exe = dir.join("vendor").join(triple).join("bin/codex");
+        // A link to a binary elsewhere is not inside the package.
+        std::os::unix::fs::symlink("/bin/true", &exe).unwrap();
+        assert!(codex_binary_inside(&pkg).is_err());
+        std::fs::remove_file(&exe).unwrap();
+        std::fs::write(&exe, "x").unwrap();
+        assert_eq!(codex_binary_inside(&pkg), Ok(()));
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -54,6 +54,13 @@ pub struct ChatContext {
     /// BW6R3-2: the gate's own state in a sandbox's tmpfs is read by it.
     #[serde(default)]
     pub derm_exe: Option<String>,
+    /// R3-4 (P review 3): the root-owned derm that sets up an agent
+    /// account's chat as the account before the harness (`run.start`'s
+    /// `agentUser.helperExe`, which only the daemon scope posts), by its
+    /// real path. Its `O_PATH` look at the sign-in store's folders on the way
+    /// to its rules is not a read.
+    #[serde(default)]
+    pub helper_exe: Option<String>,
     /// The sbx client `derm run` started for a chat whose boundary is an
     /// sbx VM, by its real path (`run.start`'s `sbxExe`, which only the
     /// daemon scope posts). That process is sbx's own client on the host,
@@ -1209,6 +1216,8 @@ pub const RULE_BWRAP_BIND_CHECK: &str = "bubblewrapBindCheck";
 /// The rule that hides derm's gate reading its chat's own route out of srt,
 /// counted in `suppressed`.
 pub const RULE_DERM_OWN_ROUTE: &str = "dermGateOwnRoute";
+/// The rule name for [`helper_path_look`] in `suppressed` (R3-4).
+pub const RULE_HELPER_PATH_LOOK: &str = "accountHelperPathLook";
 
 /// A path bubblewrap wrote under its new root on a filesystem the host had
 /// no mount of when the feed read the event (box test w6 retest 2,
@@ -1239,6 +1248,28 @@ fn bubblewrap_bind_check(event: &ActivityEvent, path: &str, folders: &[String]) 
         && event.kind == "open"
         && exe.rsplit('/').next() == Some("bwrap")
         && path.starts_with("/newroot/")
+        && event.detail.get("pathOnly").and_then(Value::as_bool) == Some(true)
+}
+
+/// R3-4 (P review 3): an agent account chat's helper, the root-owned derm
+/// `run.start` names (`agentUser.helperExe`), opens each folder on the way
+/// to its Landlock rules and to the sign-in store with `O_PATH`
+/// (`run/landlock/mod.rs` `rule_fd`, `agents/signin.rs` `open_in`), which
+/// "The file itself is not opened" (open(2)); the store's audit rule
+/// (`-F dir=<home>/signin`) records each one, and they read as "Opened
+/// ?signin" on the box. Hidden only for that program, by its exact path,
+/// where the chat could not have replaced it, and only when the Linux feed
+/// says `pathOnly`; any other program's `O_PATH` open, and an event that
+/// does not say, stay flagged.
+fn helper_path_look(event: &ActivityEvent, chat: Option<&ChatContext>) -> bool {
+    let Some(helper) = chat.and_then(|c| c.helper_exe.as_deref()) else {
+        return false;
+    };
+    let folders = chat.map(|c| c.folders.as_slice()).unwrap_or(&[]);
+    event.source == ActivitySource::Auditd
+        && event.kind == "open"
+        && str_field(event, "exe") == Some(helper)
+        && !chat_could_replace(helper, folders)
         && event.detail.get("pathOnly").and_then(Value::as_bool) == Some(true)
 }
 
@@ -1585,6 +1616,10 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
                 } else if derm_gate_own_route(event, path, chat) {
                     *suppressed
                         .entry(RULE_DERM_OWN_ROUTE.to_string())
+                        .or_default() += 1;
+                } else if helper_path_look(event, chat) {
+                    *suppressed
+                        .entry(RULE_HELPER_PATH_LOOK.to_string())
                         .or_default() += 1;
                 } else if !expected_sensitive(path, folders) {
                     flag = Some((
@@ -2064,6 +2099,7 @@ mod tests {
                 harness: "claude".into(),
                 folders: vec!["/Users/t/code/app".into(), "/Users/t/code/my lib".into()],
                 derm_exe: None,
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -2519,6 +2555,7 @@ mod tests {
                 harness: "claude-code".into(),
                 folders: vec!["/home/opone/w6box/e1/sbxturn/proj".into()],
                 derm_exe: Some("/home/opone/.local/bin/derm".into()),
+                helper_exe: None,
                 sbx_exe: exe.map(str::to_string),
                 home: home.map(str::to_string),
                 asks_allow: false,
@@ -2636,6 +2673,65 @@ mod tests {
         assert_eq!(check_with(&[open], &sbx_chat(true)).flags.len(), 1);
     }
 
+    /// R3-4 (P review 3, medium; red first): an agent account chat's helper,
+    /// the root-owned derm, opens the sign-in store's folders with `O_PATH`
+    /// on its way to its rules and its links, and P box test's step 6 read
+    /// them as "Opened ?signin" and "Opened ?claude-code" by
+    /// `/usr/local/bin/derm` (box test Look out for 17, 26). The event is a
+    /// box record (`bw6r3_box_7_0.jsonl`'s first, a real `openat` from the
+    /// 7.0 kernel's feed) with the exe, the path and `pathOnly` set as the
+    /// box's report names them: no raw record of the helper's own opens was
+    /// kept (P box test 2's step 6 keeps one). Hidden only for the helper
+    /// `run.start` names, only for a `pathOnly` open.
+    #[test]
+    fn r3_4_the_account_helpers_o_path_look_at_the_store_is_not_a_read_box_report_shape() {
+        let helper = "/usr/local/bin/derm";
+        let mut base = box_records().remove(0);
+        base.chat_id = "derm-acct-r34".into();
+        base.harness = "claude-code".into();
+        base.detail["exe"] = json!(helper);
+        base.detail["comm"] = json!("derm");
+        base.detail["path"] = json!("?signin");
+        base.detail["pathOnly"] = json!(true);
+        let chats = |h: Option<&str>| {
+            HashMap::from([(
+                "derm-acct-r34".to_string(),
+                ChatContext {
+                    chat_id: "derm-acct-r34".into(),
+                    harness: "claude-code".into(),
+                    folders: vec!["/srv/agents/pa".into()],
+                    helper_exe: h.map(str::to_string),
+                    ..ChatContext::default()
+                },
+            )])
+        };
+        let out = check_with(std::slice::from_ref(&base), &chats(Some(helper)));
+        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        assert_eq!(out.suppressed.get(RULE_HELPER_PATH_LOOK), Some(&1));
+        // No helper named, another program, a real open, a helper the chat
+        // could have put in place: flagged.
+        assert_eq!(
+            check_with(std::slice::from_ref(&base), &chats(None))
+                .flags
+                .len(),
+            1
+        );
+        let mut other = base.clone();
+        other.detail["exe"] = json!("/usr/bin/cat");
+        assert_eq!(check_with(&[other], &chats(Some(helper))).flags.len(), 1);
+        let mut read = base.clone();
+        read.detail["pathOnly"] = json!(false);
+        assert_eq!(check_with(&[read], &chats(Some(helper))).flags.len(), 1);
+        let mut planted = base.clone();
+        planted.detail["exe"] = json!("/srv/agents/pa/derm");
+        assert_eq!(
+            check_with(&[planted], &chats(Some("/srv/agents/pa/derm")))
+                .flags
+                .len(),
+            1
+        );
+    }
+
     /// Box test w6 retest 3, BW6R3-1: bubblewrap 0.11.1 opens each bind it
     /// made with `O_PATH` to find it in the mount table (`bind-mount.c:397-408`
     /// at v0.11.1), and derm's rule on `~/.derm/run` records the one of an srt
@@ -2703,6 +2799,7 @@ mod tests {
                 harness: "claude-code".into(),
                 folders: vec!["/home/opone/w6box/rt3/a5cp".into()],
                 derm_exe: Some("/home/opone/.local/bin/derm".into()),
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -2744,6 +2841,7 @@ mod tests {
                     harness: "claude-code".into(),
                     folders: vec!["/home/opone/w6box/rt4/a5cp".into()],
                     derm_exe: exe.map(str::to_string),
+                    helper_exe: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,
@@ -2811,6 +2909,7 @@ mod tests {
                     harness: "claude-code".into(),
                     folders: vec![folder.into()],
                     derm_exe: Some(exe.into()),
+                    helper_exe: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,

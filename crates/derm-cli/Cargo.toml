@@ -89,6 +89,11 @@ uuid.workspace = true
 # crate of this workspace, already a dev-dependency below: no new
 # third-party code.
 derm-daemon = { path = "../derm-daemon" }
+# P fix 4, BT-13: the stand-in for Codex 0.167.2's `read_account` speaks real
+# TLS to a stand-in backend through the chat's sign-in tunnel (rules 9.12).
+# The same rustls, version and features as derm-egress (=0.23.46, already in
+# Cargo.lock): no new third-party code.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 # [lane-S]
 # The model tap's route and launch shapes, and the settings reader (lane S's
 # own crate). A path crate of this workspace: no third-party code beyond

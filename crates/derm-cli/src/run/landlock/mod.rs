@@ -365,7 +365,6 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
 /// the open instead of being followed (BT-5 replaced `openat2`'s
 /// `RESOLVE_NO_SYMLINKS`, which the Linux feed records as a write).
 pub(crate) fn rule_fd(p: &str) -> Result<Option<std::fs::File>, String> {
-    use std::os::fd::FromRawFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
     let path = Path::new(p);
@@ -397,6 +396,19 @@ pub(crate) fn rule_fd(p: &str) -> Result<Option<std::fs::File>, String> {
     // record does not show). A link at the last part opens as the link
     // itself under `O_PATH | O_NOFOLLOW` (open(2)), so it is refused by its
     // type; one above it fails `O_DIRECTORY`.
+    open_no_links(&real, p)
+}
+
+/// `real`, an absolute path, opened one part at a time with `openat(O_PATH |
+/// O_NOFOLLOW)` (BT-5): a link at any part fails, never followed; `None`
+/// when a part is not there. [`rule_fd`]'s second half, apart so a test can
+/// give it a path with a link in it (R3-9, P review 3: `rule_fd` resolves a
+/// root-owned link first, by design, so its own test never reached this).
+pub(crate) fn open_no_links(
+    real: &std::path::Path,
+    p: &str,
+) -> Result<Option<std::fs::File>, String> {
+    use std::os::fd::FromRawFd;
     let refused = |e: std::io::Error| {
         format!(
             "{} (for {p}): {e}; a link may have been put there since it was checked",

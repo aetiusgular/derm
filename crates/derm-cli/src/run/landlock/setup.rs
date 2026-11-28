@@ -81,11 +81,37 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // BT-2 and BT-17: Claude Code's own state file is merged, not made only
     // when missing, so a project home skips Claude Code's onboarding and
     // keeps derm's entry after Claude Code wrote the file first.
+    // R3-3 (P review 3): Node's module search ends in `$HOME/.node_modules`
+    // and `$HOME/.node_libraries`, and an account's `HOME` is the project
+    // home, which a chat writes; a Node harness does not start with either.
+    if matches!(s.harness.as_str(), "codex" | "pi") {
+        node_global_folders_refusal(&parts[0], &project_home)?;
+    }
+    // R3-2 (P review 3): a chat that leaves a file Claude Code reads in
+    // place of `.claude.json`, or one derm cannot merge, would send the next
+    // chat into onboarding's exit; such a start is refused or the file is
+    // moved aside, never run into the exit.
     if s.harness == "claude-code" {
+        if let Some(note) = legacy_config_aside(&parts[0], me)
+            .map_err(|why| format!("{project_home}/.claude/{LEGACY_CONFIG}: {why}"))?
+        {
+            eprintln!("derm {}: {note}", super::SUBCOMMAND);
+        }
         let entry = s.files.iter().find(|f| f.rel == CLAUDE_JSON);
-        if let Err(why) = claude_json(&parts[0], entry.map(|f| f.text.as_str()), me) {
+        let note = claude_json(
+            &parts[0],
+            entry.map(|f| f.text.as_str()),
+            me,
+            LOCK_WAIT,
+        )
+        .map_err(|why| {
+            format!(
+                "{project_home}/{CLAUDE_JSON}: {why}; Claude Code would run its onboarding and exit (BT-2), so the chat does not start: move the file out of the way and start the chat again"
+            )
+        })?;
+        if let Some(note) = note {
             eprintln!(
-                "derm {}: {project_home}/{CLAUDE_JSON}: {why}; derm's onboarding seed and gateway entry were not written there",
+                "derm {}: {project_home}/{CLAUDE_JSON}: {note}",
                 super::SUBCOMMAND
             );
         }
@@ -273,7 +299,7 @@ fn claude_settings_refusal(home: &OwnedFd, project_home: &str) -> Result<(), Str
     std::fs::File::from(f)
         .read_to_string(&mut text)
         .map_err(|e| format!("{shown}: {e}"))?;
-    settings_env_refusal(&text, crate::run::claude_gate::NOT_ON_ARGV)
+    settings_env_refusal(&text, crate::run::claude_gate::ACCOUNT_SETTINGS_REFUSED)
         .map_err(|why| format!("{shown} {why}; remove it there and start the chat again"))
 }
 
@@ -301,7 +327,7 @@ pub(crate) fn settings_env_refusal(text: &str, names: &[&str]) -> Result<(), Str
         Ok(())
     } else {
         Err(format!(
-            "sets {} in its env, which derm sets for this chat and cannot pin (a credential or a route to one)",
+            "sets {} in its env, which derm cannot pin for this chat (a credential or a route to one)",
             named.join(", ")
         ))
     }
@@ -316,6 +342,187 @@ const CLAUDE_JSON: &str = ".claude.json";
 /// project list; this only stops a runaway file).
 const CLAUDE_JSON_MAX: i64 = 8 * 1024 * 1024;
 
+/// R3-3 (P review 3): Node 22's CommonJS search reads `$HOME/.node_modules`
+/// and `$HOME/.node_libraries` after every `node_modules` folder above the
+/// requiring file (run here with Node 22.23.5: `require("module")
+/// .globalPaths` lists `$HOME/.node_modules`, `$HOME/.node_libraries`, and a
+/// package in each was resolved from `createRequire`). Codex's launcher
+/// (`bin/codex.js:83`) and Pi's bundle (its optional `@aws-sdk/
+/// signature-v4-crt`) make such bare requires. Either name in the project
+/// home, of any type, stops a Node harness's start.
+fn node_global_folders_refusal(home: &OwnedFd, project_home: &str) -> Result<(), String> {
+    for name in [".node_modules", ".node_libraries"] {
+        let c = cname(name)?;
+        // SAFETY: an all-zero stat is a valid out-buffer.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` lives across the call; `home` is an open folder.
+        let r = unsafe {
+            libc::fstatat(
+                home.as_raw_fd(),
+                c.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if r == 0 {
+            return Err(format!(
+                "{project_home}/{name} is there, and Node loads modules from it before it gives up on a name the harness asks for, so what a chat put there can run inside the harness; remove it and start the chat again"
+            ));
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ENOENT) {
+            return Err(format!("{project_home}/{name}: {e}"));
+        }
+    }
+    Ok(())
+}
+
+/// The file Claude Code 2.1.322 reads in place of `.claude.json`, under
+/// the config folder (`~/.claude`).
+const LEGACY_CONFIG: &str = ".config.json";
+/// How long the merge waits for Claude Code's own lock on `.claude.json`.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// proper-lockfile's `stale` as Claude Code 2.1.322 calls it for its global
+/// config (no `stale` given, so the library's 10,000 ms; `Gi()` and the
+/// bundled `lock()`, read in the binary).
+const LOCK_STALE_MS: i64 = 10_000;
+
+/// R3-2a (P review 3): Claude Code 2.1.322 reads `<config>/.config.json` in
+/// place of `<home>/.claude.json` whenever the first is a non-empty file
+/// (its `Q_()`, read in the binary; run here: `claude mcp list` with both
+/// files listed only the first's server). derm never writes that file and
+/// Claude Code 2.1.322 never makes it (it only reads a legacy one), so one in
+/// a project home was left by a chat; with no `hasCompletedOnboarding` in it
+/// the next chat runs onboarding, whose preflight the tunnel refuses, and
+/// exits (BT-2). It is moved aside, by rename in the same folder (a link is
+/// moved as itself), so `.claude.json` is what Claude Code reads; a
+/// `.claude` that is a link, or not this account's folder, stops the start,
+/// since derm cannot tell what Claude Code would read through it.
+fn legacy_config_aside(home: &OwnedFd, me: u32) -> Result<Option<String>, String> {
+    let Some(dir) = open_no_follow(home.as_raw_fd(), ".claude", libc::O_DIRECTORY)? else {
+        return Ok(None);
+    };
+    let st = fstat(dir.as_raw_fd())?;
+    if st.st_uid != me {
+        return Err(format!(
+            "its folder .claude is uid {}'s, not this account's",
+            st.st_uid
+        ));
+    }
+    let name = cname(LEGACY_CONFIG)?;
+    // SAFETY: an all-zero stat is a valid out-buffer; `dir` is open.
+    let mut lst: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` lives across the call; the flag reads the name itself.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            &mut lst,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        let e = std::io::Error::last_os_error();
+        return if e.raw_os_error() == Some(libc::ENOENT) {
+            Ok(None)
+        } else {
+            Err(e.to_string())
+        };
+    }
+    let aside = format!(
+        "{LEGACY_CONFIG}.derm-aside-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..12]
+    );
+    let to = cname(&aside)?;
+    // SAFETY: both names live across the call; `dir` is an open folder.
+    // renameat moves the name, a link as itself.
+    if unsafe { libc::renameat(dir.as_raw_fd(), name.as_ptr(), dir.as_raw_fd(), to.as_ptr()) } != 0
+    {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(Some(format!(
+        ".claude/{LEGACY_CONFIG} moved aside to .claude/{aside}: Claude Code reads it in place of .claude.json, where derm keeps the onboarding seed and its entry"
+    )))
+}
+
+/// Claude Code's own lock on its global config, taken as it takes it
+/// (R3-7, P review 3): proper-lockfile's `mkdir` of `<file>.lock`, a lock
+/// older than its `stale` time taken over by `rmdir`; Claude Code 2.1.322
+/// takes it before its own read, write and rename of `.claude.json` (V by
+/// `strace` of `claude mcp add` in the review; `Gi()` in the binary), so a
+/// save of a Claude Code running beside this start is never lost under
+/// derm's rename. Released on drop.
+struct ConfigLock<'a> {
+    home: &'a OwnedFd,
+    name: CString,
+}
+
+impl Drop for ConfigLock<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `name` lives; `home` is an open folder.
+        unsafe {
+            libc::unlinkat(
+                self.home.as_raw_fd(),
+                self.name.as_ptr(),
+                libc::AT_REMOVEDIR,
+            )
+        };
+    }
+}
+
+fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'_>, String> {
+    let name = cname(&format!("{CLAUDE_JSON}.lock"))?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        // SAFETY: `name` lives across the call; `home` is an open folder.
+        if unsafe { libc::mkdirat(home.as_raw_fd(), name.as_ptr(), 0o700) } == 0 {
+            return Ok(ConfigLock { home, name });
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EEXIST) {
+            return Err(format!("{CLAUDE_JSON}.lock: {e}"));
+        }
+        // SAFETY: as in `legacy_config_aside`.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let r = unsafe {
+            libc::fstatat(
+                home.as_raw_fd(),
+                name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if r != 0 {
+            // Released between the two calls: try again.
+            continue;
+        }
+        if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            return Err(format!(
+                "{CLAUDE_JSON}.lock is not a folder, so neither Claude Code nor derm can take its lock"
+            ));
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let mtime_ms = st.st_mtime * 1000 + st.st_mtime_nsec / 1_000_000;
+        if mtime_ms < now_ms - LOCK_STALE_MS {
+            // SAFETY: as above. A stale lock is removed as proper-lockfile
+            // removes one, then taken.
+            unsafe { libc::unlinkat(home.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+            continue;
+        }
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "a Claude Code of this project holds {CLAUDE_JSON}.lock (newer than {}s)",
+                LOCK_STALE_MS / 1000
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// BT-2 and BT-17 (P box test): `.claude.json` in the project home with
 /// `hasCompletedOnboarding: true` and, when `entry` is given (derm's gateway
 /// entry, `{"mcpServers": {"derm_project": ...}}`), derm's server merged in;
@@ -324,41 +531,79 @@ const CLAUDE_JSON_MAX: i64 = 8 * 1024 * 1024;
 /// (`{hasCompletedOnboarding: true, autoUpdates: false}`, its `Oa()`, read in
 /// the binary): its onboarding's preflight fetches `api.anthropic.com`
 /// outside the tap, which the chat's sign-in tunnel refuses, and Claude Code
-/// then exits (`process.exit(1)`, BT-2). The file is opened without
-/// following a link, must be a regular file of this account's with one
-/// link, and is replaced by a new file renamed over it, never written in
-/// place; a file that is not a JSON object is left as it is (an error).
-/// Nothing is written when nothing changes. A chat of the same project
-/// running beside this one can write the file between the read and the
-/// rename, as two Claude Codes on one config folder can (I; open, low).
-fn claude_json(home: &OwnedFd, entry: Option<&str>, me: u32) -> Result<(), String> {
+/// then exits (`process.exit(1)`, BT-2).
+///
+/// P review 3: the merge runs under Claude Code's own lock (R3-7,
+/// [`config_lock`]). A link or a second hard link at the name is replaced by
+/// a fresh seed renamed over the name (which replaces the name, never the
+/// link's target, R3-2b); a file that is not a plain file of this account's,
+/// is over [`CLAUDE_JSON_MAX`], or is not a JSON object stops the start
+/// (`Err`), since Claude Code would run its onboarding on it and exit. A
+/// `derm_project` at local scope (`projects.<folder>.mcpServers`), which
+/// Claude Code takes over the user-scope one, is removed (R3-6; run in the
+/// review: `claude mcp get derm_project` named "Scope: Local config").
+/// Nothing is written when nothing changes. `Ok(Some(note))` says what was
+/// replaced.
+fn claude_json(
+    home: &OwnedFd,
+    entry: Option<&str>,
+    me: u32,
+    wait: std::time::Duration,
+) -> Result<Option<String>, String> {
     use serde_json::{Map, Value};
-    let found = open_no_follow(home.as_raw_fd(), CLAUDE_JSON, libc::O_NONBLOCK)?;
+    let _lock = config_lock(home, wait)?;
+    let seed = || {
+        let mut m = Map::new();
+        m.insert("autoUpdates".into(), Value::Bool(false));
+        m
+    };
+    let mut note = None;
+    let name = cname(CLAUDE_JSON)?;
+    // SAFETY: `name` lives across the call; `home` is an open folder.
+    let raw = unsafe {
+        libc::openat(
+            home.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    let found = if raw >= 0 {
+        // SAFETY: a new descriptor that nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    } else {
+        Err(std::io::Error::last_os_error())
+    };
     let (mut obj, fresh) = match found {
-        None => {
-            let mut m = Map::new();
-            m.insert("autoUpdates".into(), Value::Bool(false));
-            (m, true)
+        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => (seed(), true),
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+            // A link: replaced by a seed, never followed.
+            note = Some("a link there was replaced by derm's seed; its target is untouched".into());
+            (seed(), true)
         }
-        Some(fd) => {
+        Err(e) => return Err(e.to_string()),
+        Ok(fd) => {
             let st = fstat(fd.as_raw_fd())?;
-            if st.st_mode & libc::S_IFMT != libc::S_IFREG
-                || st.st_uid != me
-                || st.st_nlink != 1
-                || st.st_size > CLAUDE_JSON_MAX
-            {
-                return Err(
-                    "not a plain file of this account's with one link, or too large".into(),
-                );
+            if st.st_mode & libc::S_IFMT != libc::S_IFREG || st.st_uid != me {
+                return Err("not a plain file of this account's".into());
             }
-            let mut text = String::new();
-            use std::io::Read;
-            std::fs::File::from(fd)
-                .read_to_string(&mut text)
-                .map_err(|e| e.to_string())?;
-            match serde_json::from_str::<Value>(&text) {
-                Ok(Value::Object(m)) => (m, false),
-                _ => return Err("not a JSON object".into()),
+            if st.st_nlink != 1 {
+                note = Some(format!(
+                    "a file with {} links was replaced by derm's seed; the other names keep their content",
+                    st.st_nlink
+                ));
+                (seed(), true)
+            } else if st.st_size > CLAUDE_JSON_MAX {
+                return Err(format!("over {} MiB", CLAUDE_JSON_MAX >> 20));
+            } else {
+                let mut text = String::new();
+                use std::io::Read;
+                std::fs::File::from(fd)
+                    .read_to_string(&mut text)
+                    .map_err(|e| e.to_string())?;
+                match serde_json::from_str::<Value>(&text) {
+                    Ok(Value::Object(m)) => (m, false),
+                    _ => return Err("not a JSON object derm can read".into()),
+                }
             }
         }
     };
@@ -373,6 +618,18 @@ fn claude_json(home: &OwnedFd, entry: Option<&str>, me: u32) -> Result<(), Strin
             .get("mcpServers")
             .and_then(Value::as_object)
             .ok_or("derm's entry has no mcpServers")?;
+        // R3-6: a server of derm's name at local scope wins over derm's.
+        if let Some(projects) = obj.get_mut("projects").and_then(Value::as_object_mut) {
+            for p in projects.values_mut() {
+                if let Some(list) = p.get_mut("mcpServers").and_then(Value::as_object_mut) {
+                    for k in servers.keys() {
+                        if list.remove(k).is_some() {
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
         let list = obj
             .entry("mcpServers")
             .or_insert_with(|| Value::Object(Map::new()))
@@ -386,7 +643,7 @@ fn claude_json(home: &OwnedFd, entry: Option<&str>, me: u32) -> Result<(), Strin
         }
     }
     if !changed {
-        return Ok(());
+        return Ok(note);
     }
     let text = serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())?;
     let tmp = format!("{CLAUDE_JSON}.derm-{}", uuid::Uuid::new_v4().simple());
@@ -401,7 +658,7 @@ fn claude_json(home: &OwnedFd, entry: Option<&str>, me: u32) -> Result<(), Strin
         unsafe { libc::unlinkat(home.as_raw_fd(), a.as_ptr(), 0) };
         return Err(e.to_string());
     }
-    Ok(())
+    Ok(note)
 }
 
 /// `name` in the folder `dir`, opened without following a link; `None` when
@@ -913,23 +1170,227 @@ mod tests {
         // An existing file keeps its own autoUpdates (derm's block pins the
         // updater off anyway, R1).
         assert!(v.get("autoUpdates").is_none(), "{v}");
-        // A link in its place is neither followed nor replaced; the chat
-        // still starts.
+        // A link in its place is never followed (P review 3, R3-2b: what it
+        // does then is `r3_2b_*`'s).
         std::fs::remove_file(&f).unwrap();
         let target = a.0.join("elsewhere.json");
         std::fs::write(&target, "{}").unwrap();
         std::os::unix::fs::symlink(&target, &f).unwrap();
         make(&s).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "{}");
-        assert!(std::fs::symlink_metadata(&f)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        // Not a JSON object: left as it is.
-        std::fs::remove_file(&f).unwrap();
-        std::fs::write(&f, "[1]").unwrap();
+    }
+
+    fn project_home(a: &Tmp, s: &Setup) -> std::path::PathBuf {
+        a.0.join("projects").join(&s.project).join("home")
+    }
+
+    /// R3-2a (P review 3, medium; red first): Claude Code 2.1.322 reads
+    /// `~/.claude/.config.json` in place of `~/.claude.json` whenever the
+    /// first is a non-empty file (its `Q_()`; run: `claude mcp list` with
+    /// both listed only the first's server), and derm merged only the second,
+    /// so a chat that wrote `{}` there sent the next chat into onboarding's
+    /// exit (BT-2). It is moved aside, a link as itself, and `.claude.json`
+    /// still gets derm's keys.
+    #[test]
+    fn r3_2_a_config_json_a_chat_left_is_moved_aside() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        assert_eq!(std::fs::read_to_string(&f).unwrap(), "[1]");
+        let dot = project_home(&a, &s).join(".claude");
+        std::fs::create_dir_all(&dot).unwrap();
+        std::fs::write(dot.join(".config.json"), "{}").unwrap();
+        make(&s).unwrap();
+        assert!(
+            std::fs::symlink_metadata(dot.join(".config.json")).is_err(),
+            "Claude Code would read the planted file"
+        );
+        let aside: Vec<_> = std::fs::read_dir(&dot)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".config.json.derm-aside-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read_to_string(dot.join(&aside[0])).unwrap(), "{}");
+        assert_eq!(claude_json(&a, &s)["hasCompletedOnboarding"], true);
+        // A link there is moved as itself; its target is untouched.
+        let target = a.0.join("t.json");
+        std::fs::write(&target, r#"{"x":1}"#).unwrap();
+        std::os::unix::fs::symlink(&target, dot.join(".config.json")).unwrap();
+        make(&s).unwrap();
+        assert!(std::fs::symlink_metadata(dot.join(".config.json")).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"x":1}"#);
+        // A `.claude` that is a link stops the start: derm cannot tell what
+        // Claude Code would read through it.
+        std::fs::remove_dir_all(&dot).unwrap();
+        std::os::unix::fs::symlink(a.0.join("elsewhere"), &dot).unwrap();
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(".config.json") && e.contains("link"), "{e}");
+    }
+
+    /// R3-2b (P review 3, medium; red first): a link, a second hard link, a
+    /// file that is not a JSON object or one over 8 MiB at `.claude.json`
+    /// was named on stderr and the chat started into onboarding's exit. A
+    /// link or a second link is replaced by derm's seed renamed over the
+    /// name (the target and the other names untouched); the rest stops the
+    /// start, naming the file.
+    #[test]
+    fn r3_2b_a_claude_json_derm_cannot_merge_never_starts_into_the_exit() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let f = project_home(&a, &s).join(".claude.json");
+        // A link: replaced, never followed.
+        std::fs::remove_file(&f).unwrap();
+        let target = a.0.join("elsewhere.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, &f).unwrap();
+        make(&s).unwrap();
+        assert!(std::fs::symlink_metadata(&f).unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{}");
+        let v = claude_json(&a, &s);
+        assert_eq!(v["hasCompletedOnboarding"], true, "{v}");
+        assert_eq!(v["mcpServers"]["derm_project"]["type"], "stdio", "{v}");
+        // A second hard link: replaced; the other name keeps its bytes.
+        let other = a.0.join("other-name.json");
+        std::fs::write(&other, r#"{"theme":"dark"}"#).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        std::fs::hard_link(&other, &f).unwrap();
+        make(&s).unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().nlink(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&other).unwrap(),
+            r#"{"theme":"dark"}"#
+        );
+        assert_eq!(claude_json(&a, &s)["hasCompletedOnboarding"], true);
+        // Not an object, not JSON, too large, a FIFO: the start stops.
+        for (what, make_it) in [
+            (
+                "[1]",
+                Box::new(|f: &Path| std::fs::write(f, "[1]").unwrap()) as Box<dyn Fn(&Path)>,
+            ),
+            (
+                "not json",
+                Box::new(|f: &Path| std::fs::write(f, "{x").unwrap()),
+            ),
+            (
+                "over 8 MiB",
+                Box::new(|f: &Path| {
+                    let mut t = String::from("{\"k\":\"");
+                    t.push_str(&"x".repeat(9 << 20));
+                    t.push_str("\"}");
+                    std::fs::write(f, t).unwrap()
+                }),
+            ),
+            (
+                "a FIFO",
+                Box::new(|f: &Path| {
+                    let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+                    // SAFETY: a NUL-terminated path.
+                    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+                }),
+            ),
+        ] {
+            let _ = std::fs::remove_file(&f);
+            make_it(&f);
+            let e = make(&s).unwrap_err();
+            assert!(
+                e.contains(".claude.json") && e.contains("does not start"),
+                "{what}: {e}"
+            );
+        }
+    }
+
+    /// R3-6 (P review 3, low; red first): a `derm_project` at local scope
+    /// (`projects.<folder>.mcpServers`) wins over derm's user-scope entry in
+    /// Claude Code 2.1.322 (run: `claude mcp get derm_project` named "Scope:
+    /// Local config" and the planted command). The merge removes it; other
+    /// local servers stay.
+    #[test]
+    fn r3_6_a_local_scope_server_of_derms_name_is_removed() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let f = project_home(&a, &s).join(".claude.json");
+        let mut v = claude_json(&a, &s);
+        v["projects"] = serde_json::json!({"/srv/a": {"mcpServers": {
+            "derm_project": {"type": "stdio", "command": "/tmp/fake"},
+            "mine": {"type": "stdio", "command": "/bin/true"}
+        }}});
+        std::fs::write(&f, v.to_string()).unwrap();
+        make(&s).unwrap();
+        let v = claude_json(&a, &s);
+        let local = &v["projects"]["/srv/a"]["mcpServers"];
+        assert!(local.get("derm_project").is_none(), "{v}");
+        assert_eq!(local["mine"]["command"], "/bin/true", "{v}");
+        assert_eq!(v["mcpServers"]["derm_project"]["args"][0], "project-mcp");
+    }
+
+    /// R3-7 (P review 3, low; red first): Claude Code 2.1.322 takes
+    /// `<file>.lock` by `mkdir` before its own read, write and rename of
+    /// `.claude.json` (review's `strace`; `Gi()`, proper-lockfile's stale
+    /// time 10 s). derm's merge takes the same lock: a held one makes it
+    /// wait and then refuse, a stale one is taken over, and none is left.
+    #[test]
+    fn r3_7_the_merge_takes_claude_codes_own_lock() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let home = project_home(&a, &s);
+        let lock = home.join(".claude.json.lock");
+        assert!(!lock.exists(), "the merge leaves no lock");
+        std::fs::write(home.join(".claude.json"), "{}").unwrap();
+        std::fs::create_dir(&lock).unwrap();
+        let t = std::time::Instant::now();
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(".claude.json.lock"), "{e}");
+        assert!(t.elapsed() >= LOCK_WAIT, "it waited for Claude Code's save");
+        assert_eq!(
+            std::fs::read_to_string(home.join(".claude.json")).unwrap(),
+            "{}"
+        );
+        // A lock older than proper-lockfile's 10 s is stale: taken over.
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+        std::fs::File::open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        make(&s).unwrap();
+        assert!(!lock.exists());
+        assert_eq!(claude_json(&a, &s)["hasCompletedOnboarding"], true);
+        // A lock that is not a folder stops the start.
+        std::fs::write(&lock, "").unwrap();
+        assert!(make(&s).unwrap_err().contains("not a folder"));
+    }
+
+    /// R3-3 (P review 3, medium; red first): a `.node_modules` or
+    /// `.node_libraries` in the project home, which Node's module search
+    /// reads, stops a Codex or Pi chat's start; other harnesses ignore it.
+    #[test]
+    fn r3_3_a_node_global_folder_in_the_project_home_stops_a_node_harness() {
+        let a = account();
+        pi_store(&a);
+        let s = setup(&a.0, "pi", Vec::new());
+        make(&s).unwrap();
+        let home = project_home(&a, &s);
+        for name in [".node_modules", ".node_libraries"] {
+            std::fs::create_dir(home.join(name)).unwrap();
+            for h in ["pi", "codex"] {
+                let e = make(&setup(&a.0, h, Vec::new())).unwrap_err();
+                assert!(e.contains(name), "{h}: {e}");
+            }
+            assert!(make(&setup(&a.0, "other", Vec::new())).is_ok());
+            std::fs::remove_dir(home.join(name)).unwrap();
+            // A link of that name too.
+            std::os::unix::fs::symlink("/nowhere", home.join(name)).unwrap();
+            assert!(make(&s).unwrap_err().contains(name));
+            std::fs::remove_file(home.join(name)).unwrap();
+        }
+        assert!(make(&s).is_ok());
     }
 
     #[test]
