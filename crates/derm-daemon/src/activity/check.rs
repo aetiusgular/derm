@@ -3115,6 +3115,7 @@ mod tests {
                 harness: "claude".into(),
                 folders: vec![r"\\?\C:\derm-win-w5\proj-w5b12".into()],
                 derm_exe: None,
+                helper_exe: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
