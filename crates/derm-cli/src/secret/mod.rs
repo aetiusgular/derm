@@ -218,7 +218,7 @@ pub(crate) fn parse_add(args: &[String]) -> Result<Entry, String> {
     // case 286. Such a binding is refused.
     if let Some(h) = hosts.iter().find(|h| sign_in_host(h)) {
         return Err(format!(
-            "--host {h} is a harness's own sign-in host, which derm passes through unread and never reads; a secret cannot be bound to it"
+            "--host {h} is a host derm keeps for a harness's own sign-in route (its sign-in host, or Codex's ChatGPT backend in an agent account's chat), passed through unread where derm-egress carries it; a secret cannot be bound to it"
         ));
     }
     Ok(Entry {

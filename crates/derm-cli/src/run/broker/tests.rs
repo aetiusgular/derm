@@ -533,3 +533,24 @@ fn mp_1_the_egress_note_names_no_pass_through_the_boundary_keeps_shut() {
     .unwrap();
     assert!(says(&none), "{:?}", none.notes);
 }
+
+/// F4R-12 (P fix 4's review, low; red first): a secret bound to a host the
+/// chat's sign-in route passes through unread, from before `derm secret add`
+/// refused one, took that host out of the pass-through. Such a chat's
+/// brokered start is refused, naming the secret; a person's own Codex chat,
+/// whose route does not pass `chatgpt.com`, is not.
+#[test]
+fn f4r_12_a_secret_bound_to_the_sign_in_route_refuses_the_brokered_start() {
+    let mut e = entry("old", From::Env("X".into()));
+    e.hosts = vec!["Auth.OpenAI.com".into()];
+    let why = sign_in_binding_refusal(std::slice::from_ref(&e), "codex", Some("derm-max")).unwrap();
+    assert!(
+        why.contains("old") && why.contains("derm secret remove old"),
+        "{why}"
+    );
+    e.hosts = vec!["chatgpt.com".into()];
+    assert!(sign_in_binding_refusal(std::slice::from_ref(&e), "codex", Some("derm-max")).is_some());
+    assert!(sign_in_binding_refusal(std::slice::from_ref(&e), "codex", None).is_none());
+    e.hosts = vec!["api.github.com".into()];
+    assert!(sign_in_binding_refusal(&[e], "codex", Some("derm-max")).is_none());
+}

@@ -104,10 +104,14 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
             me,
             LOCK_WAIT,
         )
-        .map_err(|why| {
-            format!(
+        .map_err(|stop| match stop {
+            // F4R-11: a lock is not the file; moving the file would not help.
+            MergeStop::Lock(why) => format!(
+                "{project_home}/{CLAUDE_JSON}: {why}; derm merges its keys only under Claude Code's own lock, so the chat does not start: start it again once that Claude Code has saved"
+            ),
+            MergeStop::File(why) => format!(
                 "{project_home}/{CLAUDE_JSON}: {why}; Claude Code would run its onboarding and exit (BT-2), so the chat does not start: move the file out of the way and start the chat again"
-            )
+            ),
         })?;
         if let Some(note) = note {
             eprintln!(
@@ -346,10 +350,14 @@ const CLAUDE_JSON_MAX: i64 = 8 * 1024 * 1024;
 /// and `$HOME/.node_libraries` after every `node_modules` folder above the
 /// requiring file (run here with Node 22.23.5: `require("module")
 /// .globalPaths` lists `$HOME/.node_modules`, `$HOME/.node_libraries`, and a
-/// package in each was resolved from `createRequire`). Codex's launcher
-/// (`bin/codex.js:83`) and Pi's bundle (its optional `@aws-sdk/
-/// signature-v4-crt`) make such bare requires. Either name in the project
-/// home, of any type, stops a Node harness's start.
+/// package in each was resolved from `createRequire`; an ESM `import` does
+/// not search them). Codex's launcher (`bin/codex.js:83`) and Pi 1.6.0's
+/// bundle (its chunks' `createRequire(import.meta.url)`, through which ws
+/// asks for `bufferutil` and `utf-8-validate`, `chunk-EEBRZED2.js`; F4R-4)
+/// make such bare requires. Either name in the project home, of any type,
+/// stops a Node harness's start; one made during a Pi chat is not seen until
+/// the next start, so Pi chats also get ws's own switches off
+/// (`run/user/project.rs` `WS_OFF`).
 fn node_global_folders_refusal(home: &OwnedFd, project_home: &str) -> Result<(), String> {
     for name in [".node_modules", ".node_libraries"] {
         let c = cname(name)?;
@@ -390,9 +398,11 @@ const LOCK_STALE_MS: i64 = 10_000;
 /// R3-2a (P review 3): Claude Code 2.1.322 reads `<config>/.config.json` in
 /// place of `<home>/.claude.json` whenever the first is a non-empty file
 /// (its `Q_()`, read in the binary; run here: `claude mcp list` with both
-/// files listed only the first's server). derm never writes that file and
-/// Claude Code 2.1.322 never makes it (it only reads a legacy one), so one in
-/// a project home was left by a chat; with no `hasCompletedOnboarding` in it
+/// files listed only the first's server; also an empty writable one when
+/// `.claude.json` is missing, which derm never leaves). derm never writes
+/// that file and Claude Code 2.1.322 never makes one from nothing (it writes
+/// into one only after it picked it; F4R-9), so one in a project home was
+/// left by a chat; with no `hasCompletedOnboarding` in it
 /// the next chat runs onboarding, whose preflight the tunnel refuses, and
 /// exits (BT-2). It is moved aside, by rename in the same folder (a link is
 /// moved as itself), so `.claude.json` is what Claude Code reads; a
@@ -473,6 +483,9 @@ impl Drop for ConfigLock<'_> {
 fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'_>, String> {
     let name = cname(&format!("{CLAUDE_JSON}.lock"))?;
     let until = std::time::Instant::now() + wait;
+    // F4R-1 (P fix 4's review): every way round the loop meets the deadline;
+    // a stale lock that cannot be removed, or a look that fails but for
+    // ENOENT, stops instead of spinning.
     loop {
         // SAFETY: `name` lives across the call; `home` is an open folder.
         if unsafe { libc::mkdirat(home.as_raw_fd(), name.as_ptr(), 0o700) } == 0 {
@@ -481,6 +494,12 @@ fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::EEXIST) {
             return Err(format!("{CLAUDE_JSON}.lock: {e}"));
+        }
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "a Claude Code of this project holds {CLAUDE_JSON}.lock (newer than {}s)",
+                LOCK_STALE_MS / 1000
+            ));
         }
         // SAFETY: as in `legacy_config_aside`.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -494,8 +513,12 @@ fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'
             )
         };
         if r != 0 {
-            // Released between the two calls: try again.
-            continue;
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                // Released between the two calls: try again.
+                continue;
+            }
+            return Err(format!("{CLAUDE_JSON}.lock: {e}"));
         }
         if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
             return Err(format!(
@@ -508,19 +531,28 @@ fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'
             .unwrap_or(0);
         let mtime_ms = st.st_mtime * 1000 + st.st_mtime_nsec / 1_000_000;
         if mtime_ms < now_ms - LOCK_STALE_MS {
-            // SAFETY: as above. A stale lock is removed as proper-lockfile
-            // removes one, then taken.
-            unsafe { libc::unlinkat(home.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+            // A stale lock is removed as proper-lockfile removes one
+            // (`rmdir`), then taken.
+            // SAFETY: as above.
+            if unsafe { libc::unlinkat(home.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() != Some(libc::ENOENT) {
+                    return Err(format!(
+                        "{CLAUDE_JSON}.lock is stale and cannot be removed ({e}); remove it and start the chat again"
+                    ));
+                }
+            }
             continue;
-        }
-        if std::time::Instant::now() >= until {
-            return Err(format!(
-                "a Claude Code of this project holds {CLAUDE_JSON}.lock (newer than {}s)",
-                LOCK_STALE_MS / 1000
-            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// Why the merge stopped, worded for the person: a lock or the file.
+#[derive(Debug)]
+enum MergeStop {
+    Lock(String),
+    File(String),
 }
 
 /// BT-2 and BT-17 (P box test): `.claude.json` in the project home with
@@ -549,9 +581,18 @@ fn claude_json(
     entry: Option<&str>,
     me: u32,
     wait: std::time::Duration,
+) -> Result<Option<String>, MergeStop> {
+    let _lock = config_lock(home, wait).map_err(MergeStop::Lock)?;
+    claude_json_locked(home, entry, me).map_err(MergeStop::File)
+}
+
+/// [`claude_json`] under the lock.
+fn claude_json_locked(
+    home: &OwnedFd,
+    entry: Option<&str>,
+    me: u32,
 ) -> Result<Option<String>, String> {
     use serde_json::{Map, Value};
-    let _lock = config_lock(home, wait)?;
     let seed = || {
         let mut m = Map::new();
         m.insert("autoUpdates".into(), Value::Bool(false));
@@ -1391,6 +1432,42 @@ mod tests {
             std::fs::remove_file(home.join(name)).unwrap();
         }
         assert!(make(&s).is_ok());
+    }
+
+    /// F4R-1 (P fix 4's review, medium; red first): a stale lock that
+    /// cannot be removed (a folder with a file in it, so `rmdir` fails) made
+    /// the merge spin forever. It stops with the lock named, within its wait.
+    #[test]
+    fn f4r_1_a_stale_lock_that_cannot_be_removed_stops_the_merge() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let lock = project_home(&a, &s).join(".claude.json.lock");
+        std::fs::create_dir(&lock).unwrap();
+        std::fs::write(lock.join("x"), "").unwrap();
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+        std::fs::File::open(&lock)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s2 = s.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(make(&s2));
+        });
+        let got = rx
+            .recv_timeout(LOCK_WAIT + std::time::Duration::from_secs(5))
+            .expect("the merge returned");
+        let e = got.unwrap_err();
+        assert!(
+            e.contains(".claude.json.lock") && e.contains("stale"),
+            "{e}"
+        );
+        assert!(
+            !e.contains("onboarding"),
+            "a lock is not the file (F4R-11): {e}"
+        );
     }
 
     #[test]

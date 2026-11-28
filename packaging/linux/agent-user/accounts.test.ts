@@ -238,7 +238,8 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
       writeFileSync(join(t, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
       return join(t, name);
     };
-    writeFileSync(join(t, "rules"), "-a always,exit -F uid=4242 -k a\n-w /x -p wa -k b\n");
+    // The account's rules name it by uid, and two by auid (F4R-3).
+    writeFileSync(join(t, "rules"), "-a always,exit -F uid=4242 -k a\n-a always,exit -S execve -F auid=4242 -F euid=0 -k b\n");
     writeFileSync(join(t, "step.sh"), m![1]);
     const run = (aug: string, ctl: string) =>
       spawnSync(
@@ -249,7 +250,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
         ],
         { encoding: "utf8" },
       );
-    const two = "echo '-a always,exit -F uid=4242 -k a'; echo '-w /x -p wa -k b -F uid=4242'";
+    const two = "echo '-a always,exit -F uid=4242 -F key=a'; echo '-a always,exit -S execve -F auid=4242 -F euid=0 -F key=b'";
     // Another file's error makes augenrules fail; the account's rules loaded.
     let r = run(stub("aug-fail", "echo 'error in 50-derm.rules' >&2; exit 1"), stub("ctl-two", two));
     expect(r.stdout, r.stderr).toContain("STEP-12-END");

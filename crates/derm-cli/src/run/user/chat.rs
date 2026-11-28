@@ -1124,8 +1124,10 @@ mod tests {
     /// request through `HTTPS_PROXY` with its user part as Basic credentials
     /// (as the box saw Codex send it, `agents/tunnel.rs` module text), the
     /// response's fields (`backend-client/src/types.rs:130-152`), the account
-    /// entry by id (`workspace_routing.rs:457-465`) and `resolve_routing` with
-    /// `parse_backend_url` (`:573-617`). Any failure but a 401 is
+    /// entry by id (`workspace_routing.rs:456-465`) and `resolve_routing` with
+    /// `parse_backend_url` (`:563-617`), for the case this route decides: no
+    /// `required_chatgpt_base_url`, and an origin read by plain string parts
+    /// rather than the `url` crate (F4R-8). Any failure but a 401 is
     /// `DiscoveryFailed` (`:443-449`), which the TUI takes as fatal at start
     /// (`tui/src/app_server_session.rs:969-979`). What it leaves out (the
     /// auth refresh on a 401, the requirements reload, the cache) no route
@@ -1149,7 +1151,8 @@ mod tests {
             Ok((format!("https://{host}"), rest[host.len()..].to_string()))
         }
 
-        /// `workspace_routing.rs:573-604`: the origin it routes to.
+        /// `workspace_routing.rs:563-604`, with no required base URL: the
+        /// origin it routes to.
         fn resolve_routing(
             entry: &serde_json::Value,
             effective_base_url: &str,
@@ -1173,14 +1176,15 @@ mod tests {
 
         /// `read_account` for a ChatGPT sign-in of `account_id`, through
         /// `https_proxy` (with its credential in the user part, as derm sets
-        /// it), trusting `root` for the backend. The routed origin, or the
-        /// error Codex would return.
+        /// it, sent as Basic credentials as a proxy client derives them),
+        /// trusting `root` for the backend. The routed origin, or the error
+        /// Codex would return.
         pub fn read_account(
             https_proxy: &str,
-            authorization: &str,
             root: &rustls::pki_types::CertificateDer<'static>,
             account_id: &str,
         ) -> Result<String, String> {
+            use base64::Engine;
             let mut base = DEFAULT_CHATGPT_BASE_URL.to_string();
             while base.ends_with('/') {
                 base.pop();
@@ -1191,8 +1195,15 @@ mod tests {
             let path = &rest[host.len()..];
             let proxy = https_proxy
                 .strip_prefix("http://")
-                .ok_or("not an http proxy")?;
-            let addr = proxy.rsplit('@').next().unwrap().trim_end_matches('/');
+                .ok_or("not an http proxy")?
+                .trim_end_matches('/');
+            let (user, addr) = proxy
+                .rsplit_once('@')
+                .ok_or("no credential in the proxy URL")?;
+            let authorization = format!(
+                "Basic {}",
+                base64::engine::general_purpose::STANDARD.encode(user.as_bytes())
+            );
             let mut tcp = std::net::TcpStream::connect(addr).map_err(|e| e.to_string())?;
             tcp.set_read_timeout(Some(std::time::Duration::from_secs(20)))
                 .ok();
@@ -1352,12 +1363,7 @@ mod tests {
             .expect("a route for Codex");
         let proxy = &r.env.iter().find(|(k, _)| k == "HTTPS_PROXY").unwrap().1;
         assert!(proxy.contains('@'), "the chat's credential is in the URL");
-        let routed = codex_read_account::read_account(
-            proxy,
-            &r.tunnel.authorization(),
-            ca.cert_der(),
-            "selected",
-        );
+        let routed = codex_read_account::read_account(proxy, ca.cert_der(), "selected");
         assert_eq!(
             routed.as_deref(),
             Ok("https://chatgpt.com"),

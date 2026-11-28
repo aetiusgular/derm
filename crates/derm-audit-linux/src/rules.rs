@@ -369,6 +369,44 @@ mod tests {
         assert!(skipped.contains(&"/home/u/.aws".to_string()));
     }
 
+    /// F4R-3 (P fix 4's review, medium; red first): the account installer's
+    /// step 12 counts the kernel's rules for the account by the uid each
+    /// rendered rule names; the two `derm_exec` rules for a program the
+    /// account runs as root name it by `auid`, which step 12's first
+    /// pattern skipped, so a good load read "only 27 of 29". Every rule this
+    /// renders names the account by `-F uid=` or `-F auid=`, and step 12's
+    /// pattern (read from the installer itself) takes both and only those.
+    #[test]
+    fn f4r_3_every_account_rule_is_counted_by_the_installers_step_12() {
+        let all = |_: &str| true;
+        let (text, _) = render_account(&AccountInput {
+            uid: 4242,
+            slug: "max",
+            exists: &all,
+        })
+        .unwrap();
+        let script = include_str!("../../../packaging/linux/agent-user/install-account.sh");
+        assert!(
+            script.contains(r#"grep -cE "(^| )-F a?uid=${acct_uid}( |$)""#),
+            "step 12's pattern"
+        );
+        let counted = |l: &str| {
+            let w: Vec<&str> = l.split(' ').collect();
+            w.windows(2)
+                .any(|p| p[0] == "-F" && (p[1] == "uid=4242" || p[1] == "auid=4242"))
+        };
+        let rules: Vec<&str> = text
+            .lines()
+            .filter(|l| l.starts_with("-a ") || l.starts_with("-w "))
+            .collect();
+        assert!(rules.len() > 2);
+        for l in &rules {
+            assert!(counted(l), "step 12 would not count: {l}");
+        }
+        assert!(!counted("-a always,exit -F uid=42420 -k x"));
+        assert!(!counted("-a always,exit -F euid=4242 -k x"));
+    }
+
     /// Step P (lane PC): an agent account's own file, with the sign-in
     /// store watched for reads and the same syscall rules as the person's.
     #[test]

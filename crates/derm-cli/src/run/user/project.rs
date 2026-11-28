@@ -232,6 +232,15 @@ pub(crate) const PI_PACKAGE: &str = "/usr/local/lib/derm/derm-pi";
 /// `module.enableCompileCache` docs; run on 22.23.5).
 const NODE_CACHE_OFF: (&str, &str) = ("NODE_DISABLE_COMPILE_CACHE", "1");
 
+/// F4R-4 (P fix 4's review): ws's two optional native helpers, which Pi
+/// 1.6.0's bundle asks for through `createRequire` only when these are unset
+/// (`if(!process.env.WS_NO_BUFFER_UTIL)try{...__require("bufferutil")`,
+/// `else if(!process.env.WS_NO_UTF_8_VALIDATE)try{...__require(
+/// "utf-8-validate")`, `dist/bundle/chunks/chunk-EEBRZED2.js`, read), so a
+/// module a chat puts in the project home's `.node_modules` during a chat
+/// never loads into Pi when a provider that uses ws loads later.
+const WS_OFF: [(&str, &str); 2] = [("WS_NO_BUFFER_UTIL", "1"), ("WS_NO_UTF_8_VALIDATE", "1")];
+
 /// Codex's key for a hook from its session flags (`-c`): the synthetic
 /// layer path (Codex 0.167.2 `hooks/src/engine/discovery.rs:472`, resolved
 /// against `/` by `utils/absolute-path/src/lib.rs:46-57`) and the event,
@@ -321,6 +330,8 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
                     ("DERM_BIN".into(), derm.to_string()),
                     ("JITI_FS_CACHE".into(), "false".into()),
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
+                    (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
                 ],
                 expected: true,
                 how: "cli-package",
@@ -328,7 +339,11 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
             },
             None => Gate {
                 how: "none",
-                env: vec![(NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into())],
+                env: vec![
+                    (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
+                    (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
+                    (WS_OFF[1].0.into(), WS_OFF[1].1.into()),
+                ],
                 line: format!("derm run: NO DERM GATE for this Pi chat: Pi reads derm's package from a root-owned copy at {PI_PACKAGE} on an agent account, and there is none (sudo install -d -o root -g root -m 0755 {PI_PACKAGE} && sudo cp -r <derm>/packages/derm-pi/. {PI_PACKAGE}/); its calls run ungated"),
                 ..Gate::default()
             },
@@ -681,7 +696,10 @@ mod tests {
             vec![
                 ("DERM_BIN".to_string(), d.to_string()),
                 ("JITI_FS_CACHE".to_string(), "false".to_string()),
-                ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string())
+                ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string()),
+                // F4R-4 (red first): ws's optional native helpers off.
+                ("WS_NO_BUFFER_UTIL".to_string(), "1".to_string()),
+                ("WS_NO_UTF_8_VALIDATE".to_string(), "1".to_string())
             ]
         );
         // P box test, Look out for 34 (red first): Pi 1.6.0 turns Node's
@@ -697,6 +715,9 @@ mod tests {
             "{:?}",
             none.env
         );
+        for k in ["WS_NO_BUFFER_UTIL", "WS_NO_UTF_8_VALIDATE"] {
+            assert!(none.env.contains(&(k.to_string(), "1".to_string())), "{k}");
+        }
         assert_eq!((none.expected, none.how), (false, "none"));
         assert!(
             none.args.is_empty() && none.line.contains("NO DERM GATE"),

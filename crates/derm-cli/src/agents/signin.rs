@@ -335,7 +335,7 @@ mod imp {
     }
 
     /// [`open_dir`]'s descriptor, handed to the caller (tests).
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn open_dir_for_test(path: &Path) -> Result<i32, String> {
         let d = open_dir(path)?;
         let fd = d.0;

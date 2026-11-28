@@ -474,39 +474,93 @@ pub const ACCOUNT_SETTINGS_REFUSED: &[&str] = &[
 /// running beside it can still write them after this read (open, low).
 #[cfg(target_os = "linux")]
 pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String> {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     let repo = cwd.ancestors().any(|d| d.join(".git").exists());
     for dir in cwd.ancestors() {
         for name in ["settings.json", "settings.local.json"] {
             let f = dir.join(".claude").join(name);
-            let Ok(m) = std::fs::symlink_metadata(&f) else {
+            let Some(text) = read_chat_file(&f, &dir.join(".claude"))? else {
                 continue;
             };
-            let shown = f.display();
-            if m.file_type().is_symlink() || !m.is_file() || m.len() > 1024 * 1024 {
-                return Err(format!(
-                    "{shown} is a link or not a plain file under 1 MiB, so derm cannot tell what its env sets for this account chat; move it and start the chat again"
-                ));
-            }
-            let mut text = String::new();
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&f)
-                .and_then(|mut h| h.read_to_string(&mut text))
-                .map_err(|e| format!("{shown}: {e}"))?;
             crate::run::user::landlock::setup::settings_env_refusal(
                 &text,
                 ACCOUNT_SETTINGS_REFUSED,
             )
-            .map_err(|why| format!("{shown} {why}; remove it there and start the chat again"))?;
+            .map_err(|why| {
+                format!(
+                    "{} {why}; remove it there and start the chat again",
+                    f.display()
+                )
+            })?;
+        }
+        // F4R-2 (P fix 4's review): a project-scope `.mcp.json` server of
+        // derm's name outranks derm's user-scope entry in Claude Code 2.1.322
+        // (run by the review and here: `claude mcp get derm_project` named
+        // "Scope: Project config"), and its approval is chat-writable; one
+        // there stops the start.
+        let f = dir.join(".mcp.json");
+        if let Some(text) = read_chat_file(&f, dir)? {
+            let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| {
+                format!(
+                    "{} is not JSON derm can read, so derm cannot tell whether it names a server of derm's; fix it or move it and start the chat again",
+                    f.display()
+                )
+            })?;
+            if v.pointer("/mcpServers/derm_project").is_some() {
+                return Err(format!(
+                    "{} names an MCP server derm_project, which Claude Code takes over derm's own; remove it there and start the chat again",
+                    f.display()
+                ));
+            }
         }
         if !repo || dir.join(".git").exists() {
             break;
         }
     }
     Ok(())
+}
+
+/// A chat-folder file Claude Code reads, read as the person (F4R-10): the
+/// folder it sits in not a link, the file opened with `O_NOFOLLOW`, checked
+/// as a plain file under 1 MiB by its own descriptor, and read no further
+/// than that. `None` when it is not there. A folder above swapped for a
+/// link between the look and the open is not caught (low).
+#[cfg(target_os = "linux")]
+fn read_chat_file(f: &std::path::Path, folder: &std::path::Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    const MAX: u64 = 1024 * 1024;
+    let shown = f.display();
+    let refused = || {
+        format!(
+            "{shown} is a link, or not a plain file under 1 MiB, so derm cannot tell what it sets for this account chat; move it and start the chat again"
+        )
+    };
+    match std::fs::symlink_metadata(folder) {
+        Ok(m) if m.file_type().is_symlink() => return Err(refused()),
+        Ok(_) => {}
+        Err(_) => return Ok(None),
+    }
+    let h = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(f)
+    {
+        Ok(h) => h,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(refused()),
+    };
+    let m = h.metadata().map_err(|e| format!("{shown}: {e}"))?;
+    if !m.is_file() || m.len() > MAX {
+        return Err(refused());
+    }
+    let mut text = String::new();
+    h.take(MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if text.len() as u64 > MAX {
+        return Err(refused());
+    }
+    Ok(Some(text))
 }
 
 /// Review R1 and R2 (case RV-1): an agent account's Claude Code reads its
@@ -1144,6 +1198,57 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chat_folder_settings_refusal(&sub), Ok(()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    /// F4R-2 (P fix 4's review, medium; red first): a project-scope
+    /// `.mcp.json` naming `derm_project`, with an approval a chat can write
+    /// (`enableAllProjectMcpServers` in `.claude/settings.local.json`), was
+    /// taken over derm's entry by Claude Code 2.1.322 (run: `claude mcp get
+    /// derm_project` named "Scope: Project config"). One in the chat folder
+    /// or above it up to the repository's root stops the start. F4R-10: a
+    /// `.claude` that is a link, and a file past 1 MiB, are refused too.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f4r_2_a_project_mcp_json_naming_derms_server_stops_the_start() {
+        let d = std::env::temp_dir().join(format!("dpa-f4r2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let sub = d.join("repo/pkg");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(d.join("repo/.git")).unwrap();
+        std::fs::write(
+            sub.join(".mcp.json"),
+            r#"{"mcpServers":{"mine":{"command":"/bin/true"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(chat_folder_settings_refusal(&sub), Ok(()));
+        for at in ["repo/pkg/.mcp.json", "repo/.mcp.json"] {
+            let f = d.join(at);
+            let keep = std::fs::read(&f).ok();
+            std::fs::write(
+                &f,
+                r#"{"mcpServers":{"derm_project":{"command":"/tmp/x"}}}"#,
+            )
+            .unwrap();
+            let e = chat_folder_settings_refusal(&sub).unwrap_err();
+            assert!(
+                e.contains(".mcp.json") && e.contains("derm_project"),
+                "{at}: {e}"
+            );
+            match keep {
+                Some(k) => std::fs::write(&f, k).unwrap(),
+                None => std::fs::remove_file(&f).unwrap(),
+            }
+        }
+        // A `.claude` that is a link, and a file past 1 MiB.
+        std::os::unix::fs::symlink(d.join("elsewhere"), sub.join(".claude")).unwrap();
+        assert!(chat_folder_settings_refusal(&sub)
+            .unwrap_err()
+            .contains("link"));
+        std::fs::remove_file(sub.join(".claude")).unwrap();
+        std::fs::write(sub.join(".mcp.json"), vec![b' '; (1 << 20) + 1]).unwrap();
+        assert!(chat_folder_settings_refusal(&sub)
+            .unwrap_err()
+            .contains("1 MiB"));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

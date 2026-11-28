@@ -154,6 +154,13 @@ pub fn wire(
     if let Some(why) = chain::subscription_refusal(&file.secrets, c.boundary, c.account) {
         return Err(why);
     }
+    // F4R-12 (P fix 4's review): a secret bound to this chat's sign-in
+    // route's own host, from before `derm secret add` refused one, would
+    // take that host out of the pass-through and have derm-egress terminate
+    // the harness's renewal with derm's CA; refused before any value is read.
+    if let Some(why) = sign_in_binding_refusal(&file.secrets, c.harness, c.account) {
+        return Err(why);
+    }
     let values = secrets::for_chat(&file, env)?;
     // A name no one can make first (review W6C-S9), removed again on any
     // error below, since `make_trust_dir` refuses a folder already there.
@@ -296,6 +303,30 @@ pub fn account_egress(harness: &str, account: Option<&str>) -> (Vec<(String, u16
         Vec::new()
     };
     (pass, deny)
+}
+
+/// F4R-12: why a chat's secrets may not be brokered when one is bound to a
+/// host its sign-in route passes through unread, or `None`.
+pub fn sign_in_binding_refusal(
+    entries: &[Entry],
+    harness: &str,
+    account: Option<&str>,
+) -> Option<String> {
+    let (pass, _) = account_egress(harness, account);
+    entries.iter().find_map(|e| {
+        e.hosts
+            .iter()
+            .find(|h| {
+                let h = derm_egress::normal_host(h);
+                pass.iter().any(|(p, _)| *p == h)
+            })
+            .map(|h| {
+                format!(
+                    "the secret {} is bound to {h}, which this chat's {harness} reaches unread for its own sign-in route, so derm would read that route; `derm secret remove {}` and add it again for its own host",
+                    e.id, e.id
+                )
+            })
+    })
 }
 
 /// Whether srt's settings admit `host:port` (`network.allowedDomains`).

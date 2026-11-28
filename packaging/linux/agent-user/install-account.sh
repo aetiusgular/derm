@@ -331,6 +331,9 @@ else
 	# error in another one (a duplicate rule, a `-F dir=` folder that is not
 	# there) made this say the load failed while the account's own rules had
 	# loaded. What counts is whether this account's rules are in the kernel.
+	# F4R-3: the account's rules name it by `-F uid=` or, for the two
+	# `derm_exec` rules of a program it runs as root, `-F auid=`
+	# (derm-audit-linux `rules.rs` `render_account`); both are counted.
 	# R3-1 (P review 3): under `set -euo pipefail` a failing command in an
 	# assignment, or a `grep -c` that counts 0, ends the script; each status
 	# is taken here and the step goes on (tests: accounts.test.ts, step 12
@@ -340,7 +343,7 @@ else
 	load_out="$("$AUGENRULES" --load 2>&1)" || load_rc=$?
 	want="$(grep -cE '^-[aw] ' "$audit_file" || true)"
 	if [ -x "$AUDITCTL" ]; then
-		have="$({ "$AUDITCTL" -l 2>/dev/null || true; } | grep -cE "(^|[^a])uid=${acct_uid}( |$)" || true)"
+		have="$({ "$AUDITCTL" -l 2>/dev/null || true; } | grep -cE "(^| )-F a?uid=${acct_uid}( |$)" || true)"
 		if [ "$have" -ge "$want" ]; then
 			echo "   this account's $want audit rules are loaded"
 			[ "$load_rc" = 0 ] || echo "   augenrules --load reported errors in other lines of /etc/audit/audit.rules, which it makes from every file in $AUDIT_DIR; they are not this account's"
