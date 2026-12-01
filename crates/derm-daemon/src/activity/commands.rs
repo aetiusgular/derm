@@ -86,8 +86,6 @@ pub fn clean_context(mut context: ChatContext) -> Option<ChatContext> {
         &mut context.sbx_exe,
         &mut context.home,
         &mut context.helper_exe,
-        &mut context.account_home,
-        &mut context.project_dir,
         &mut context.sudo_exe,
     ] {
         *field = field
@@ -95,13 +93,6 @@ pub fn clean_context(mut context: ChatContext) -> Option<ChatContext> {
             .and_then(plain_folder)
             .filter(|p| p.len() <= MAX_FOLDER_LEN && !p.contains('\0'));
     }
-    // BT2-1: the harness's programs, the same shape, at most two.
-    context.harness_exes = std::mem::take(&mut context.harness_exes)
-        .iter()
-        .filter_map(|p| plain_folder(p))
-        .filter(|p| p.len() <= MAX_FOLDER_LEN && !p.contains('\0'))
-        .take(2)
-        .collect();
     Some(context)
 }
 
@@ -137,14 +128,9 @@ pub fn activity_set_chat(mut context: ChatContext) {
     // its account helper (R3-4).
     context.derm_exe = None;
     context.helper_exe = None;
-    // BT2-1: and the account's harness and store.
-    context.harness_exes = Vec::new();
-    context.account_home = None;
-    context.project_dir = None;
     // BT-5's sudo half: and the route's sudo and the person.
     context.sudo_exe = None;
     context.person_uid = None;
-    context.account_uid = None;
     let Some(context) = clean_context(context) else {
         return;
     };
@@ -580,12 +566,8 @@ mod tests {
             ],
             derm_exe: None,
             helper_exe: None,
-            harness_exes: Vec::new(),
-            account_home: None,
-            project_dir: None,
             sudo_exe: None,
             person_uid: None,
-            account_uid: None,
             sbx_exe: None,
             home: None,
             asks_allow: false,
@@ -629,12 +611,8 @@ mod tests {
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
                 helper_exe: None,
-                harness_exes: Vec::new(),
-                account_home: None,
-                project_dir: None,
                 sudo_exe: None,
                 person_uid: None,
-                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -728,12 +706,8 @@ mod tests {
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
                 helper_exe: None,
-                harness_exes: Vec::new(),
-                account_home: None,
-                project_dir: None,
                 sudo_exe: None,
                 person_uid: None,
-                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -797,12 +771,8 @@ mod tests {
                 folders: vec!["/Users/t/app".into()],
                 derm_exe: None,
                 helper_exe: None,
-                harness_exes: Vec::new(),
-                account_home: None,
-                project_dir: None,
                 sudo_exe: None,
                 person_uid: None,
-                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,

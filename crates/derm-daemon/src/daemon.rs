@@ -2310,37 +2310,19 @@ impl Daemon {
             .pointer("/agentUser/helperExe")
             .and_then(Value::as_str)
             .map(str::to_string);
-        // BT2-1: an agent account's chat's harness and its sign-in store,
-        // as `signin.read` reads them (`installs/project.rs` `start`).
+        // BT-5's sudo half: only a daemon-scope `agentUser` of an account
+        // (a valid slug, as `installs/project.rs` reads it).
         let account = event
             .detail
             .pointer("/agentUser/account")
             .and_then(Value::as_str)
             .filter(|s| crate::installs::project::valid_slug(s));
-        let account_home =
-            account.map(|slug| format!("{}/{slug}", crate::installs::project::AGENTS_ROOT));
-        let project_dir = account_home.as_ref().and_then(|home| {
-            derm_core::project::ProjectId::parse(&event.project)
-                .or_else(|| {
-                    event
-                        .detail
-                        .pointer("/project/id")
-                        .and_then(Value::as_str)
-                        .and_then(derm_core::project::ProjectId::parse)
-                })
-                .map(|id| derm_core::project::layout::project_dir(home, &id))
+        let account_uid = account.and_then(|_| {
+            event
+                .detail
+                .pointer("/agentUser/uid")
+                .and_then(Value::as_u64)
         });
-        let harness_exes: Vec<String> = if account.is_some() {
-            ["harnessExe", "harnessChildExe"]
-                .iter()
-                .filter_map(|k| event.detail.get(*k).and_then(Value::as_str))
-                // F5R-1: an interpreter is no harness's own program.
-                .filter(|p| !crate::join::interpreter_program(p))
-                .map(str::to_string)
-                .collect()
-        } else {
-            Vec::new()
-        };
         // BT-5's sudo half: the account route's own sudo and the person who
         // runs it, from the same daemon-scope `agentUser`.
         let sudo_exe = account.and_then(|_| {
@@ -2350,11 +2332,13 @@ impl Daemon {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         });
+        // Review F5R-10: never root, never the account's own uid.
         let person_uid = account.and_then(|_| {
             event
                 .detail
                 .pointer("/agentUser/personUid")
                 .and_then(Value::as_u64)
+                .filter(|u| *u != 0 && Some(*u) != account_uid)
         });
         let Some(context) = clean_context(ChatContext {
             chat_id: event.chat_id.clone(),
@@ -2362,18 +2346,8 @@ impl Daemon {
             folders,
             derm_exe,
             helper_exe,
-            harness_exes,
-            account_home,
-            project_dir,
             sudo_exe,
             person_uid,
-            account_uid: account.and_then(|_| {
-                event
-                    .detail
-                    .pointer("/agentUser/uid")
-                    .and_then(Value::as_u64)
-                    .filter(|u| *u != 0)
-            }),
             // E1-11, review 6-1 and 6-6: the client derm started for an sbx
             // chat, by its real path, and the home its state is under.
             sbx_exe: (event.detail.get("boundary").and_then(Value::as_str) == Some("sbx"))
@@ -3572,15 +3546,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// BT2-1 and BT-5's sudo half (P box test 2): a daemon-scope
-    /// `run.start` of an agent account's chat names its harness and store,
-    /// and the route's own sudo and the person, so the harness's own reads
-    /// of `.credentials.json` and that sudo's read of `/etc/sudoers` are not
-    /// flagged, here and after a restart; the same `run.start` with no
-    /// `agentUser` (a run as the person) names none of them, and both reads
-    /// are flagged. Detail as box test 2's step 1 recorded it.
+    /// BT-5's sudo half (P box test 2): a daemon-scope `run.start` of an
+    /// agent account's chat names the route's own sudo and the person, so
+    /// that sudo's read of `/etc/sudoers` is not flagged, here and after a
+    /// restart; the harness's own read of `.credentials.json` stays flagged
+    /// (BT2-1 open, review F5R-9). The same `run.start` with no `agentUser`
+    /// (a run as the person), or with a `personUid` that is the account's
+    /// (review F5R-10), hides nothing. Detail as box test 2's step 1
+    /// recorded it.
     #[test]
-    fn bt2_1_an_account_run_start_names_the_harnesss_own_store() {
+    fn bt_5_an_account_run_start_names_the_routes_own_sudo() {
         let root = std::env::temp_dir().join(format!(
             "tkd-unit-{}-{}",
             std::process::id(),
@@ -3591,9 +3566,13 @@ mod tests {
             Box::leak(Box::new(ActivityLog::start(data.join("activity"))));
         let first = Daemon::new(TOKEN, log, &data, false).unwrap();
         let now = now_ms();
-        for (n, (chat, account)) in [("chat-acct", true), ("chat-person", false)]
-            .into_iter()
-            .enumerate()
+        for (n, (chat, account, person)) in [
+            ("chat-acct", true, 1000),
+            ("chat-person", false, 1000),
+            ("chat-same", true, 997),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let mut detail = json!({
                 "boundary": "none", "argv": ["claude"], "cwd": "/srv/agents/pa",
@@ -3606,7 +3585,7 @@ mod tests {
                     "harnessExe": "/usr/local/bin/claude",
                     "helperExe": "/usr/local/bin/derm",
                     "sudoExe": "/usr/lib/cargo/bin/sudo",
-                    "personUid": 1000,
+                    "personUid": person,
                 });
             }
             let mut start = ev_of(chat, Source::Run, "run.start", None, detail);
@@ -3636,7 +3615,7 @@ mod tests {
                 json!({
                     "path": "/etc/sudoers",
                     "exe": "/usr/lib/cargo/bin/sudo",
-                    "uid": 1000,
+                    "uid": person,
                     "tier": "child",
                 }),
             );
@@ -3649,7 +3628,7 @@ mod tests {
             for _ in 0..100 {
                 held = d.report(Some(chat), 0, i64::MAX);
                 if held["events"].as_u64().unwrap_or(0) >= 3
-                    && (chat != "chat-acct" || held["flags"] == 0)
+                    && (chat != "chat-acct" || held["flags"] == 1)
                 {
                     break;
                 }
@@ -3658,15 +3637,19 @@ mod tests {
             held
         };
         let a = report(&first, "chat-acct");
-        assert_eq!(a["flags"], 0, "{a}");
+        assert_eq!(a["flags"], 1, "only the store read: {a}");
+        assert!(a.to_string().contains("credentials.json"), "{a}");
+        assert!(!a.to_string().contains("Opened /etc/sudoers"), "{a}");
         let p = report(&first, "chat-person");
         assert_eq!(p["flags"], 2, "no account, no hide: {p}");
+        let same = report(&first, "chat-same");
+        assert_eq!(same["flags"], 2, "personUid is the account's: {same}");
         drop(first);
         let log2: &'static ActivityLog =
             Box::leak(Box::new(ActivityLog::start(data.join("activity"))));
         let second = Daemon::new(TOKEN, log2, &data, false).unwrap();
         let a = report(&second, "chat-acct");
-        assert_eq!(a["flags"], 0, "after a restart: {a}");
+        assert_eq!(a["flags"], 1, "after a restart: {a}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
