@@ -61,6 +61,22 @@ pub struct ChatContext {
     /// to its rules is not a read.
     #[serde(default)]
     pub helper_exe: Option<String>,
+    /// BT2-1 (P box test 2): an agent account's chat's harness, by its real
+    /// paths (`run.start`'s `harnessExe` and `harnessChildExe`, which only
+    /// the daemon scope posts), as `signin.read` names it
+    /// (`installs/project.rs`). Its reads of its own sign-in store are not
+    /// a sensitive open.
+    #[serde(default)]
+    pub harness_exes: Vec<String>,
+    /// BT2-1: the account's home (`/var/lib/derm/agents/<slug>`) for an
+    /// agent account's chat, from a daemon-scope `run.start`'s
+    /// `agentUser.account`.
+    #[serde(default)]
+    pub account_home: Option<String>,
+    /// BT2-1: the chat's project folder under that home
+    /// (`<account home>/projects/<id>`), when its project is known.
+    #[serde(default)]
+    pub project_dir: Option<String>,
     /// The sbx client `derm run` started for a chat whose boundary is an
     /// sbx VM, by its real path (`run.start`'s `sbxExe`, which only the
     /// daemon scope posts). That process is sbx's own client on the host,
@@ -1218,6 +1234,9 @@ pub const RULE_BWRAP_BIND_CHECK: &str = "bubblewrapBindCheck";
 pub const RULE_DERM_OWN_ROUTE: &str = "dermGateOwnRoute";
 /// The rule name for [`helper_path_look`] in `suppressed` (R3-4).
 pub const RULE_HELPER_PATH_LOOK: &str = "accountHelperPathLook";
+/// BT2-1 (P box test 2): an agent account's harness reading its own sign-in
+/// store (`harness_own_signin`).
+pub const RULE_HARNESS_OWN_SIGNIN: &str = "accountHarnessOwnSignIn";
 
 /// A path bubblewrap wrote under its new root on a filesystem the host had
 /// no mount of when the feed read the event (box test w6 retest 2,
@@ -1261,6 +1280,65 @@ fn bubblewrap_bind_check(event: &ActivityEvent, path: &str, folders: &[String]) 
 /// where the chat could not have replaced it, and only when the Linux feed
 /// says `pathOnly`; any other program's `O_PATH` open, and an event that
 /// does not say, stay flagged.
+/// BT2-1 (P box test 2): an agent account's chat's harness reading its own
+/// harness's sign-in store, the file its own sign-in lives in (Claude
+/// Code's `.credentials.json` through `CLAUDE_SECURESTORAGE_CONFIG_DIR`, or
+/// the project home's links into the store: Codex's `.codex/auth.json` and
+/// `.codex/auth.lock`, Pi's `.pi/agent/auth.json` and its per-chat agent
+/// folder's `run/pi-agent-<32 hex>/auth.json`). `signin.read` already
+/// leaves the harness's own opens out (`installs/project.rs`); the
+/// sensitive-open check flagged them (x5 in step 1's chat). Only for the
+/// programs `run.start` names as the harness, where the chat could not have
+/// replaced them, only for a kernel feed's open, only for this chat's own
+/// harness's files; every one is counted in `suppressed`.
+fn harness_own_signin(event: &ActivityEvent, path: &str, chat: Option<&ChatContext>) -> bool {
+    let Some(c) = chat else {
+        return false;
+    };
+    let (Some(home), Some(exe)) = (c.account_home.as_deref(), str_field(event, "exe")) else {
+        return false;
+    };
+    if event.source != ActivitySource::Auditd
+        || event.kind != "open"
+        || !c.harness_exes.iter().any(|h| h == exe)
+        || chat_could_replace(exe, &c.folders)
+        || !derm_core::project::layout::SIGNIN_HARNESSES.contains(&c.harness.as_str())
+    {
+        return false;
+    }
+    let store = format!(
+        "{home}/{}/{}",
+        derm_core::project::layout::SIGNIN,
+        c.harness
+    );
+    if inside(path, &store) {
+        return true;
+    }
+    let Some(dir) = c.project_dir.as_deref() else {
+        return false;
+    };
+    let in_home = |rel: &str| path == format!("{dir}/{}/{rel}", derm_core::project::layout::HOME);
+    match c.harness.as_str() {
+        "codex" => in_home(".codex/auth.json") || in_home(".codex/auth.lock"),
+        "pi" => {
+            in_home(".pi/agent/auth.json")
+                || path
+                    .strip_prefix(&format!(
+                        "{dir}/{}/pi-agent-",
+                        derm_core::project::layout::RUN
+                    ))
+                    .and_then(|r| r.strip_suffix("/auth.json"))
+                    .is_some_and(|id| {
+                        id.len() == 32
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+        }
+        _ => false,
+    }
+}
+
 fn helper_path_look(event: &ActivityEvent, chat: Option<&ChatContext>) -> bool {
     let Some(helper) = chat.and_then(|c| c.helper_exe.as_deref()) else {
         return false;
@@ -1620,6 +1698,10 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
                 } else if helper_path_look(event, chat) {
                     *suppressed
                         .entry(RULE_HELPER_PATH_LOOK.to_string())
+                        .or_default() += 1;
+                } else if harness_own_signin(event, path, chat) {
+                    *suppressed
+                        .entry(RULE_HARNESS_OWN_SIGNIN.to_string())
                         .or_default() += 1;
                 } else if !expected_sensitive(path, folders) {
                     flag = Some((
@@ -2100,6 +2182,9 @@ mod tests {
                 folders: vec!["/Users/t/code/app".into(), "/Users/t/code/my lib".into()],
                 derm_exe: None,
                 helper_exe: None,
+                harness_exes: Vec::new(),
+                account_home: None,
+                project_dir: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -2556,6 +2641,9 @@ mod tests {
                 folders: vec!["/home/opone/w6box/e1/sbxturn/proj".into()],
                 derm_exe: Some("/home/opone/.local/bin/derm".into()),
                 helper_exe: None,
+                harness_exes: Vec::new(),
+                account_home: None,
+                project_dir: None,
                 sbx_exe: exe.map(str::to_string),
                 home: home.map(str::to_string),
                 asks_allow: false,
@@ -2732,6 +2820,128 @@ mod tests {
         );
     }
 
+    /// BT2-1 (P box test 2, low; red first): an account Claude Code chat's
+    /// own reads of its sign-in store were flagged "sensitive path Opened
+    /// .../signin/claude-code/.credentials.json" (x5 in step 1's chat), though
+    /// `signin.read`, the flag for anyone but the harness, rightly raised
+    /// none. The event is a real 7.0 `openat` (`bw6r3_box_7_0.jsonl`'s first)
+    /// set to what box test 2's step 6 fixture lists for those five: `exe
+    /// /usr/local/bin/claude`, `uid 997`, flags `0x88100` (a read), the
+    /// store file (box-shaped: the raw lines are on Tony's Mac, not here).
+    /// Hidden, and counted, only for the chat's own harness by the path
+    /// `run.start` names, reading its own harness's store or the project
+    /// home's links into it; another program, another harness's store, an
+    /// exe the chat could have put in place, or a chat no `run.start` named
+    /// as an account's stays flagged.
+    #[test]
+    fn bt2_1_the_harness_reading_its_own_sign_in_store_is_not_flagged() {
+        let claude = "/usr/local/bin/claude";
+        let store = "/var/lib/derm/agents/box/signin/claude-code/.credentials.json";
+        let project = "/var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2";
+        let mut base = box_records().remove(0);
+        base.chat_id = "derm-bb3dc0b9a55b".into();
+        base.harness = "claude-code".into();
+        base.detail["exe"] = json!(claude);
+        base.detail["comm"] = json!("claude");
+        base.detail["path"] = json!(store);
+        base.detail["uid"] = json!(997);
+        base.detail["flags"] = json!("0x88100");
+        base.detail["pathOnly"] = json!(false);
+        let ctx = |harness: &str, exes: Vec<&str>| ChatContext {
+            chat_id: "derm-bb3dc0b9a55b".into(),
+            harness: harness.into(),
+            folders: vec!["/srv/agents/pa".into()],
+            helper_exe: Some("/usr/local/bin/derm".into()),
+            harness_exes: exes.into_iter().map(str::to_string).collect(),
+            account_home: Some("/var/lib/derm/agents/box".into()),
+            project_dir: Some(project.into()),
+            ..ChatContext::default()
+        };
+        let chats = |c: ChatContext| HashMap::from([(c.chat_id.clone(), c)]);
+        let out = check_with(
+            std::slice::from_ref(&base),
+            &chats(ctx("claude-code", vec![claude])),
+        );
+        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        assert_eq!(out.suppressed.get(RULE_HARNESS_OWN_SIGNIN), Some(&1));
+        // Codex's native binary through the project home's link.
+        let codex = "/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex";
+        let mut cx = base.clone();
+        cx.harness = "codex".into();
+        cx.detail["exe"] = json!(codex);
+        cx.detail["path"] = json!(format!("{project}/home/.codex/auth.json"));
+        let out = check_with(
+            &[cx.clone()],
+            &chats(ctx("codex", vec!["/usr/bin/node", codex])),
+        );
+        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        // Pi through its per-chat agent folder's link.
+        let mut pi = base.clone();
+        pi.harness = "pi".into();
+        pi.detail["exe"] = json!("/usr/bin/node");
+        pi.detail["path"] = json!(format!(
+            "{project}/run/pi-agent-26981d5e0123456789abcdef01234567/auth.json"
+        ));
+        let out = check_with(&[pi.clone()], &chats(ctx("pi", vec!["/usr/bin/node"])));
+        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        // Flagged: another program; another harness's store; no account
+        // context; an exe in the chat's folders; a path with `..`; a Pi
+        // folder that is not derm's name.
+        let mut cat = base.clone();
+        cat.detail["exe"] = json!("/usr/bin/cat");
+        assert_eq!(
+            check_with(&[cat], &chats(ctx("claude-code", vec![claude])))
+                .flags
+                .len(),
+            1
+        );
+        let mut other_store = base.clone();
+        other_store.detail["path"] = json!("/var/lib/derm/agents/box/signin/codex/auth.json");
+        assert_eq!(
+            check_with(&[other_store], &chats(ctx("claude-code", vec![claude])))
+                .flags
+                .len(),
+            1
+        );
+        let mut plain = ctx("claude-code", vec![claude]);
+        plain.account_home = None;
+        plain.project_dir = None;
+        assert_eq!(
+            check_with(std::slice::from_ref(&base), &chats(plain))
+                .flags
+                .len(),
+            1
+        );
+        let mut planted = base.clone();
+        planted.detail["exe"] = json!("/srv/agents/pa/claude");
+        assert_eq!(
+            check_with(
+                &[planted],
+                &chats(ctx("claude-code", vec!["/srv/agents/pa/claude"]))
+            )
+            .flags
+            .len(),
+            1
+        );
+        let mut dots = base.clone();
+        dots.detail["path"] =
+            json!("/var/lib/derm/agents/box/signin/claude-code/../codex/auth.json");
+        assert_eq!(
+            check_with(&[dots], &chats(ctx("claude-code", vec![claude])))
+                .flags
+                .len(),
+            1
+        );
+        let mut pi_other = pi.clone();
+        pi_other.detail["path"] = json!(format!("{project}/run/x/auth.json"));
+        assert_eq!(
+            check_with(&[pi_other], &chats(ctx("pi", vec!["/usr/bin/node"])))
+                .flags
+                .len(),
+            1
+        );
+    }
+
     /// Box test w6 retest 3, BW6R3-1: bubblewrap 0.11.1 opens each bind it
     /// made with `O_PATH` to find it in the mount table (`bind-mount.c:397-408`
     /// at v0.11.1), and derm's rule on `~/.derm/run` records the one of an srt
@@ -2800,6 +3010,9 @@ mod tests {
                 folders: vec!["/home/opone/w6box/rt3/a5cp".into()],
                 derm_exe: Some("/home/opone/.local/bin/derm".into()),
                 helper_exe: None,
+                harness_exes: Vec::new(),
+                account_home: None,
+                project_dir: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -2842,6 +3055,9 @@ mod tests {
                     folders: vec!["/home/opone/w6box/rt4/a5cp".into()],
                     derm_exe: exe.map(str::to_string),
                     helper_exe: None,
+                    harness_exes: Vec::new(),
+                    account_home: None,
+                    project_dir: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,
@@ -2910,6 +3126,9 @@ mod tests {
                     folders: vec![folder.into()],
                     derm_exe: Some(exe.into()),
                     helper_exe: None,
+                    harness_exes: Vec::new(),
+                    account_home: None,
+                    project_dir: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,
@@ -3116,6 +3335,9 @@ mod tests {
                 folders: vec![r"\\?\C:\derm-win-w5\proj-w5b12".into()],
                 derm_exe: None,
                 helper_exe: None,
+                harness_exes: Vec::new(),
+                account_home: None,
+                project_dir: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,

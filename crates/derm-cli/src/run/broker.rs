@@ -210,6 +210,9 @@ pub fn wire(
         .iter()
         .filter(|hp| c.boundary != "srt" || srt_admits(p.srt_settings.as_deref(), hp))
         .collect();
+    // MP-3 (P Mac test 2): the record says the same as the note: what the
+    // boundary admits is `passThrough`, what it keeps shut `passThroughShut`.
+    let shut: Vec<&String> = passed.iter().filter(|hp| !named.contains(hp)).collect();
     if c.account.is_some() || !named.is_empty() {
         p.notes.push(format!(
             "derm run: derm-egress passes {} through unread for {}'s own sign-in renewal (it checks the TLS server name, never the bytes){}{}",
@@ -261,15 +264,19 @@ pub fn wire(
     )?;
     apply(p, &plan)?;
     guard.0 = None;
+    let mut record = json!({
+        "ids": ids,
+        "brokered": true,
+        "port": egress.port(),
+        "caSha256": fingerprint,
+        "passThrough": named,
+        "closed": deny,
+    });
+    if !shut.is_empty() {
+        record["passThroughShut"] = json!(shut);
+    }
     Ok(Broker {
-        record: Some(json!({
-            "ids": ids,
-            "brokered": true,
-            "port": egress.port(),
-            "caSha256": fingerprint,
-            "passThrough": passed,
-            "closed": deny,
-        })),
+        record: Some(record),
         egress: Some(egress),
         trust_dir: Some(trust),
     })

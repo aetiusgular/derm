@@ -614,6 +614,9 @@ impl State {
         let digest = sha256_hex(text.as_bytes());
         let mut delivered = Vec::new();
         let mut asked = Vec::new();
+        // BT2-2 (P box test 2): the targets asked whose answer was no, so the
+        // agent is told the message was dropped, not that it waits.
+        let mut refused = Vec::new();
         for t in targets {
             let mut answer = None;
             let go = if t.open {
@@ -638,6 +641,9 @@ impl State {
                     self.grant(chat, harness, &mine, &t.project);
                 }
                 answer = Some(if a == Asked::No { "no" } else { "yes" });
+                if a == Asked::No {
+                    refused.push(t.chat.clone());
+                }
                 a != Asked::No
             };
             if go
@@ -679,7 +685,7 @@ impl State {
                 detail,
             );
         }
-        ok_result(json!({"id": id, "delivered": delivered, "asked": asked}))
+        ok_result(json!({"id": id, "delivered": delivered, "asked": asked, "refused": refused}))
     }
 
     /// Queues a message for a running chat, under the per-chat bounds.

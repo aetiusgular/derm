@@ -218,7 +218,7 @@ pub(crate) fn parse_add(args: &[String]) -> Result<Entry, String> {
     // case 286. Such a binding is refused.
     if let Some(h) = hosts.iter().find(|h| sign_in_host(h)) {
         return Err(format!(
-            "--host {h} is a host derm keeps for a harness's own sign-in route (its sign-in host, or Codex's ChatGPT backend in an agent account's chat), passed through unread where derm-egress carries it; a secret cannot be bound to it"
+            "--host {h} is {SIGN_IN_ROUTE}; a secret cannot be bound to it"
         ));
     }
     Ok(Entry {
@@ -227,6 +227,21 @@ pub(crate) fn parse_add(args: &[String]) -> Result<Entry, String> {
         from,
         placement: (!placement.is_empty()).then_some(placement),
         note,
+    })
+}
+
+/// What a sign-in host is, for the refusals.
+const SIGN_IN_ROUTE: &str = "a host derm keeps for a harness's own sign-in route (its sign-in host, or Codex's ChatGPT backend in an agent account's chat), passed through unread where derm-egress carries it";
+
+/// BT2-5 (P box test 2): a secret in `secrets.json` bound to a sign-in
+/// host, which only `add` refused, so one written there by hand was listed,
+/// checked as ok and bound. The reason, naming the fix, or `None`.
+fn planted_on_sign_in_host(e: &derm_egress::secrets::Entry) -> Option<String> {
+    e.hosts.iter().find(|h| sign_in_host(h)).map(|h| {
+        format!(
+            "bound to {h}, {SIGN_IN_ROUTE}, so no chat may take it; `derm secret remove {}` and add it again for its own host",
+            e.id
+        )
     })
 }
 
@@ -394,6 +409,11 @@ fn check(ctx: &mut Ctx<'_>) -> Result<(), String> {
     let f = secrets::load(&file_path(ctx))?;
     let mut bad = 0;
     for e in &f.secrets {
+        if let Some(why) = planted_on_sign_in_host(e) {
+            bad += 1;
+            let _ = writeln!(ctx.out, "{}: {why}", e.id);
+            continue;
+        }
         match secrets::read_value(e, ctx.env) {
             Ok(_) => {
                 let _ = writeln!(ctx.out, "{}: ok", e.id);
@@ -453,12 +473,12 @@ fn bind(ctx: &mut Ctx<'_>, args: &[String]) -> Result<(), String> {
     if projects.is_empty() {
         return Err("bind needs --project <id|folder>".into());
     }
-    if !secrets::load(&file_path(ctx))?
-        .secrets
-        .iter()
-        .any(|e| &e.id == id)
-    {
+    let f = secrets::load(&file_path(ctx))?;
+    let Some(e) = f.secrets.iter().find(|e| &e.id == id) else {
         return Err(format!("no secret {id}"));
+    };
+    if let Some(why) = planted_on_sign_in_host(e) {
+        return Err(format!("{id} is {why}"));
     }
     let path = bindings_path(ctx);
     let mut b = derm_egress::bind::load(&path)?;

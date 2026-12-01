@@ -383,11 +383,18 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
     // non-blocking error and lets the call through. Codex blocks on exit 2
     // only with a reason on stderr; exit 2 with an empty stderr is a failed
     // hook and the call runs (`hooks/src/events/pre_tool_use.rs:268-283`,
-    // security review PI-S2). So any exit but 0 prints a reason and exits 2.
-    // A hook killed with bash itself (SIGINT to the shell) still has no
-    // status and fails open, which is why `expected` stays false.
+    // security review PI-S2). So any exit but 0 and 2 prints a reason and
+    // exits 2. derm's own exit 2 is its decision, with the reason already on
+    // stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
+    // usage line in `main.rs`), and passes as it is: the fallback said "no
+    // decision" under every real deny (BT2-4, P box test 2). Codex runs the
+    // line with `$SHELL -lc` (`hooks/src/engine/command_runner.rs:444-460`),
+    // which is `/bin/bash` or `/bin/sh` here (`posix_shell`), so it is
+    // plain POSIX. A hook killed with bash itself (SIGINT to the shell)
+    // still has no status and fails open, which is why `expected` stays
+    // false.
     let pre = format!(
-        "'{derm}' hook codex pre || {{ echo 'derm gate: no decision, blocked' >&2; exit 2; }}"
+        "'{derm}' hook codex pre; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
     );
     let post = format!("'{derm}' hook codex post");
     let events = [
@@ -639,9 +646,10 @@ mod tests {
         let cmd = h0.get("command").unwrap().as_str().unwrap();
         // Security review PI-S2: exit 2 blocks only with a reason on
         // stderr (Codex 0.167.2 `hooks/src/events/pre_tool_use.rs:268-283`).
+        // BT2-4: derm's own exit 2 passes as it is.
         assert_eq!(
             cmd,
-            "'/usr/local/bin/derm' hook codex pre || { echo 'derm gate: no decision, blocked' >&2; exit 2; }"
+            "'/usr/local/bin/derm' hook codex pre; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || { echo 'derm gate: no decision, blocked' >&2; s=2; }; exit \"$s\""
         );
         assert_eq!(h0.get("timeout").unwrap().as_integer(), Some(120));
         let state = t.get("state").unwrap().as_inline_table().unwrap();
@@ -652,9 +660,12 @@ mod tests {
             st.get("trusted_hash").unwrap().as_str().unwrap(),
             codex_hook_hash("pre_tool_use", "*", cmd, 120)
         );
-        // The identity Codex hashes, by hand.
+        // The identity Codex hashes, by hand, with the command as JSON
+        // writes it (`serde_json::to_vec`, `config/src/fingerprint.rs:53-64`
+        // at rust-v0.167.2): BT2-4's line holds `"`.
+        let cmd_json = serde_json::to_string(cmd).unwrap();
         let want = format!(
-            "{{\"event_name\":\"pre_tool_use\",\"hooks\":[{{\"async\":false,\"command\":\"{cmd}\",\"timeout\":120,\"type\":\"command\"}}],\"matcher\":\"*\"}}"
+            "{{\"event_name\":\"pre_tool_use\",\"hooks\":[{{\"async\":false,\"command\":{cmd_json},\"timeout\":120,\"type\":\"command\"}}],\"matcher\":\"*\"}}"
         );
         let h = Sha256::digest(want.as_bytes());
         let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
@@ -668,6 +679,93 @@ mod tests {
         for bad in ["derm", "/x/'y/derm", "/x/$(y)/derm", "/x/\"y", "/x/`y`"] {
             assert!(codex_gate_args(bad).is_none(), "{bad}");
         }
+    }
+
+    /// The PreToolUse command line `codex_gate_args` gives Codex for `derm`.
+    fn codex_pre_command(derm: &str) -> String {
+        let args = codex_gate_args(derm).unwrap();
+        let value = args[1].strip_prefix("hooks=").unwrap();
+        let doc: toml_edit::DocumentMut = format!("x = {value}").parse().unwrap();
+        doc["x"]["PreToolUse"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
+    /// BT2-4 (P box test 2, low; red first): every real deny by derm's
+    /// Codex gate also printed "derm gate: no decision, blocked", because
+    /// the fallback after `||` ran on derm's own exit 2. Codex runs a hook
+    /// line with `$SHELL -lc`, or `/bin/sh -lc` with no `SHELL`
+    /// (`hooks/src/engine/command_runner.rs:444-460, 499-504` at
+    /// rust-v0.167.2), and an account chat's `SHELL` is `/bin/bash` or
+    /// `/bin/sh` (`posix_shell`), so the line is run here the same way, by
+    /// both, against stub derms. derm's exit 2 always carries its reason on
+    /// stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
+    /// usage line in `main.rs`), which Codex needs to block
+    /// (`events/pre_tool_use.rs:268-283`); every other exit still blocks
+    /// with the fallback's reason.
+    #[test]
+    fn bt2_4_a_real_deny_says_nothing_of_no_decision() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("derm-bt24-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shells: Vec<&str> = ["/bin/sh", "/bin/bash"]
+            .into_iter()
+            .filter(|s| std::path::Path::new(s).is_file())
+            .collect();
+        assert!(!shells.is_empty());
+        // (stub body, Codex's exit, whether the fallback line shows, stderr
+        // the stub writes that must reach Codex).
+        let cases: &[(&str, i32, bool, &str)] = &[
+            (
+                "echo 'derm: rule bash docker run --privileged' >&2; exit 2",
+                2,
+                false,
+                "derm: rule bash docker run --privileged",
+            ),
+            ("exit 0", 0, false, ""),
+            ("exit 1", 2, true, ""),
+            ("exit 101", 2, true, ""),
+            ("kill -9 $$", 2, true, ""),
+        ];
+        for (k, (body, code, fallback, said)) in cases.iter().enumerate() {
+            let stub = dir.join(format!("derm{k}"));
+            std::fs::write(&stub, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cmd = codex_pre_command(stub.to_str().unwrap());
+            for sh in &shells {
+                let out = std::process::Command::new(sh)
+                    .args(["-lc", &cmd])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .unwrap();
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(out.status.code(), Some(*code), "{sh}: {body}: {err}");
+                assert_eq!(
+                    err.contains("no decision"),
+                    *fallback,
+                    "{sh}: {body}: {err}"
+                );
+                assert!(err.contains(said), "{sh}: {body}: {err}");
+                if *code == 2 {
+                    assert!(!err.trim().is_empty(), "{sh}: {body}: Codex needs a reason");
+                }
+            }
+        }
+        // A derm that is not there (exit 127) still blocks with a reason.
+        let cmd = codex_pre_command(dir.join("missing").to_str().unwrap());
+        for sh in &shells {
+            let out = std::process::Command::new(sh)
+                .args(["-lc", &cmd])
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{sh}: {err}");
+            assert!(err.contains("no decision, blocked"), "{sh}: {err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Request PA-2: what each harness gets, and whether the gate is one

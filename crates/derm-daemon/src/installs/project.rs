@@ -215,7 +215,7 @@ fn signin_path(chat: &Chat, e: &Event, p: &str) -> bool {
 /// An account slug as `/etc/derm/agents.json` takes it: `[a-z0-9-]{1,15}`
 /// (`plans/parallel_build_accounts.md` section 2). Anything else names no
 /// account here.
-fn valid_slug(s: &str) -> bool {
+pub(crate) fn valid_slug(s: &str) -> bool {
     (1..=15).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

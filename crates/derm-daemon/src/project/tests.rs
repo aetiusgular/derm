@@ -337,6 +337,50 @@ fn across_projects_a_message_asks_and_a_no_delivers_nothing() {
     );
 }
 
+/// BT2-2 (P box test 2, low; red first): the reply to a cross-project send
+/// the person (or no approver) refused named the target under `asked` and
+/// nothing else, so the agent told the person the message would arrive once
+/// allowed, though the daemon had already answered no and dropped it. The
+/// reply names every refused target under `refused`, and a yes's target is
+/// not there.
+#[test]
+fn bt2_2_a_refused_send_says_it_was_refused() {
+    let fake = Fake::new(Asked::No);
+    let s = state(&fake);
+    s.note_mint("c-a", A);
+    s.note_mint("c-a2", A);
+    s.note_mint("c-b", B);
+    let r = s.msg_send(chat("c-a"), "c-b", "hello from pa", None);
+    assert_eq!(ok(&r)["delivered"], json!([]));
+    assert_eq!(ok(&r)["asked"], json!(["c-b"]));
+    assert_eq!(ok(&r)["refused"], json!(["c-b"]), "{r:?}");
+    // The reply has exactly the keys the contract lists.
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../contracts/project-tools.schema.json"
+    ))
+    .unwrap();
+    let mut want: Vec<String> = schema["$defs"]["messageOutput"]["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let mut got: Vec<String> = ok(&r).as_object().unwrap().keys().cloned().collect();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+    // In its own project nothing is asked or refused.
+    let r = s.msg_send(chat("c-a"), "c-a2", "x", None);
+    assert_eq!(ok(&r)["refused"], json!([]), "{r:?}");
+    let fake = Fake::new(Asked::Once);
+    let s = state(&fake);
+    s.note_mint("c-a", A);
+    s.note_mint("c-b", B);
+    let r = s.msg_send(chat("c-a"), "c-b", "y", None);
+    assert_eq!(ok(&r)["delivered"], json!(["c-b"]));
+    assert_eq!(ok(&r)["refused"], json!([]), "{r:?}");
+}
+
 #[test]
 fn a_yes_this_once_delivers_and_asks_again_next_time() {
     let fake = Fake::new(Asked::Once);

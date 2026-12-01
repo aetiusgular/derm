@@ -61,7 +61,8 @@
       "required": [
         "id",
         "delivered",
-        "asked"
+        "asked",
+        "refused"
       ],
       "properties": {
         "id": {
@@ -76,6 +77,14 @@
         },
         "asked": {
           "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          }
+        },
+        "refused": {
+          "type": "array",
+          "description": "Targets in another project the person was asked about and refused (or no approver answered): the message was dropped, not queued (BT2-2).",
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"

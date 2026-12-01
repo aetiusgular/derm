@@ -534,6 +534,66 @@ fn mp_1_the_egress_note_names_no_pass_through_the_boundary_keeps_shut() {
     assert!(says(&none), "{:?}", none.notes);
 }
 
+/// MP-3 (P Mac test 2, info; red first): MP-1's fix filtered the start
+/// line only, so `run.start`'s `broker.passThrough` still named
+/// `platform.claude.com:443` under srt on macOS, where srt keeps that host
+/// shut (chat `derm-906288df2f1a`). The record's `passThrough` lists what
+/// the boundary admits, as the note does, and `passThroughShut` what
+/// derm-egress would pass but the boundary keeps shut.
+#[test]
+fn mp_3_the_record_names_no_pass_through_the_boundary_keeps_shut() {
+    let (h, t, v) = home("mp3");
+    Ca::generate()
+        .unwrap()
+        .save(&ca::dir_for(&h), false)
+        .unwrap();
+    secrets_file(
+        &h,
+        vec![entry("gh", From::File(v.to_string_lossy().into_owned()))],
+    );
+    let rec = |b: &Broker| b.record.clone().unwrap();
+    let mut shut = srt_plan();
+    let b = wire(
+        &chat(&h, &t, "whole", "srt", false),
+        &mut shut,
+        &no_env,
+        None,
+    )
+    .unwrap();
+    assert_eq!(rec(&b)["passThrough"], json!([]), "{}", rec(&b));
+    assert_eq!(
+        rec(&b)["passThroughShut"],
+        json!(["auth.openai.com:443"]),
+        "{}",
+        rec(&b)
+    );
+    let mut open = Plan {
+        srt_settings: Some(
+            r#"{"network":{"allowedDomains":["api.github.com","auth.openai.com:443"]}}"#.into(),
+        ),
+        ..Plan::default()
+    };
+    let b = wire(
+        &chat(&h, &t, "whole", "srt", false),
+        &mut open,
+        &no_env,
+        None,
+    )
+    .unwrap();
+    assert_eq!(rec(&b)["passThrough"], json!(["auth.openai.com:443"]));
+    assert!(rec(&b).get("passThroughShut").is_none(), "{}", rec(&b));
+    let mut none = Plan::default();
+    let b = wire(
+        &chat(&h, &t, "standard", "none", false),
+        &mut none,
+        &no_env,
+        None,
+    )
+    .unwrap();
+    assert_eq!(rec(&b)["passThrough"], json!(["auth.openai.com:443"]));
+    assert!(rec(&b).get("passThroughShut").is_none(), "{}", rec(&b));
+}
+
 /// F4R-12 (P fix 4's review, low; red first): a secret bound to a host the
 /// chat's sign-in route passes through unread, from before `derm secret add`
 /// refused one, took that host out of the pass-through. Such a chat's

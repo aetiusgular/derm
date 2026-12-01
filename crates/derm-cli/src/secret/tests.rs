@@ -74,6 +74,49 @@ fn a_secret_cannot_be_bound_to_a_sign_in_host() {
     assert!(parse_add(&s(&["k", "--host", "api.openai.com", "--env", "K"])).is_ok());
 }
 
+/// BT2-5 (P box test 2, low; red first): only `add` refused a sign-in
+/// host. A secret written into `secrets.json` by hand with host
+/// `auth.openai.com` was listed, passed `check` ("authx: ok") and was
+/// bound with no word; only the chat's start refused it. `check` names it
+/// as a problem with its fix, and `bind` refuses it. `secrets.json` takes a
+/// host only as an exact lowercase name (`derm_egress::secrets`), so the
+/// plant is spelled as the box's was.
+#[test]
+fn bt2_5_check_and_bind_refuse_a_secret_planted_on_a_sign_in_host() {
+    let h = home("bt25");
+    let mut planted = entry("authx", From::Env("GH_TOKEN".into()));
+    planted.hosts = vec!["api.example.com".into(), "auth.openai.com".into()];
+    let fine = entry("gh", From::Env("GH_TOKEN".into()));
+    let f = derm_egress::secrets::File {
+        secrets: vec![fine, planted],
+        ..Default::default()
+    };
+    secrets::save(&secrets::path_for(&h.0), &f).unwrap();
+    assert_eq!(go(&h.0, true, None, &["ca", "create"]).0, 0);
+    let (c, out, _) = go(&h.0, false, None, &["check"]);
+    assert_eq!(c, 2, "{out}");
+    assert!(out.contains("gh: ok"), "{out}");
+    assert!(
+        out.contains("authx:")
+            && out.contains("sign-in")
+            && out.contains("derm secret remove authx"),
+        "{out}"
+    );
+    assert!(!out.contains("authx: ok"), "{out}");
+    let other = "0123456789abcdef";
+    let (c, _, err) = go(&h.0, true, None, &["bind", "authx", "--project", other]);
+    assert_eq!(c, 2, "{err}");
+    assert!(
+        err.contains("sign-in") && err.contains("derm secret remove authx"),
+        "{err}"
+    );
+    let b = derm_egress::bind::load(&derm_egress::bind::path_for(&h.0)).unwrap();
+    assert!(b.of("authx").is_empty());
+    // A secret on its own host still binds.
+    let (c, _, err) = go(&h.0, true, None, &["bind", "gh", "--project", other]);
+    assert_eq!(c, 0, "{err}");
+}
+
 #[test]
 fn add_parses_every_source_and_refuses_two() {
     let e = parse_add(&s(&[
