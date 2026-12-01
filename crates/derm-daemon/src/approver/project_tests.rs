@@ -181,6 +181,9 @@ fn a_message_reaches_its_own_project_and_a_no_across_projects_delivers_nothing()
     let r = c1.recv(Duration::from_secs(5)).unwrap();
     assert_eq!(r["result"]["delivered"], json!([]), "{r}");
     assert_eq!(r["result"]["asked"], json!(["c-b"]), "{r}");
+    // BT2-2, review F5R-5: the real approver's no is named in the reply.
+    assert_eq!(r["result"]["refused"], json!(["c-b"]), "{r}");
+    assert_eq!(r["result"]["undelivered"], json!([]), "{r}");
     // The records: one project.message per target, the ask's approval.
     let events = stored(&f, "c-a1");
     let messages: Vec<&Value> = events
@@ -237,6 +240,8 @@ fn an_approvers_yes_delivers_across_projects_and_no_approver_is_a_no() {
         (json!([]), json!(["c-b"])),
         "{r}"
     );
+    // BT2-2 (box test 2's own case): no approver is a refusal, said so.
+    assert_eq!(r["result"]["refused"], json!(["c-b"]), "{r}");
     let mut approver = Client::hello(&f, DAEMON_TOKEN);
     assert_eq!(approver.ask(json!({"op": "approver"}))["ok"], true);
     writeln!(

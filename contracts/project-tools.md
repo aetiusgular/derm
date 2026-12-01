@@ -16,7 +16,7 @@ Schemas: `project-tools.schema.json` (`$defs`: `messageInput`, `messageOutput`, 
 
 ### 2.1 `derm_message`
 
-- Send: `{to: <chat id> | "*", text: <1 byte to 16 KiB of UTF-8>, reply_to?: <message id>}` returns `{id, delivered: [chat ids], asked: [chat ids], refused: [chat ids]}`; `refused` names each target in another project whose ask was answered no, or by no one, so the message was dropped (BT2-2, P fix 5). `"*"` is every other running chat of the caller's project.
+- Send: `{to: <chat id> | "*", text: <1 byte to 16 KiB of UTF-8>, reply_to?: <message id>}` returns `{id, delivered: [chat ids], asked: [chat ids], refused: [chat ids], undelivered: [chat ids]}`. Only `delivered` means queued; `refused` names each target in another project whose ask was answered no, or by no one (BT2-2, P fix 5), and `undelivered` each target allowed that had stopped before the message was queued (F5R-4); both were dropped. `"*"` is every other running chat of the caller's project.
 - Read: `{action: "read"}` returns `{messages: [{id, from: {chat, harness, account, agent: true}, at, text, reply_to?}]}` and removes them. `account` is the agent account's slug, or `""` for a chat that runs as the person.
 - Every message is marked as from an agent (`from.agent: true`) in every rendering; the server's text for the model starts with `Message from agent chat <chat> (<harness>)`. It never claims to be the person.
 - A message waits in the daemon's memory for its chat, at most 64 messages and 256 KiB per chat (oldest dropped, counted), and ends with the chat's `run.stop` (I).

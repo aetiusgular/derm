@@ -77,6 +77,19 @@ pub struct ChatContext {
     /// (`<account home>/projects/<id>`), when its project is known.
     #[serde(default)]
     pub project_dir: Option<String>,
+    /// F5R-1: the account's uid (`agentUser.uid`); a harness's own read
+    /// carries it.
+    #[serde(default)]
+    pub account_uid: Option<u64>,
+    /// BT-5's sudo half: the account route's own `sudo` by its real path
+    /// (`run.start`'s `agentUser.sudoExe`), which `derm run` starts as the
+    /// person before the helper and which reads its sudoers files.
+    #[serde(default)]
+    pub sudo_exe: Option<String>,
+    /// BT-5's sudo half: the person's uid, who runs `derm run` and so that
+    /// `sudo` (`run.start`'s `agentUser.personUid`).
+    #[serde(default)]
+    pub person_uid: Option<u64>,
     /// The sbx client `derm run` started for a chat whose boundary is an
     /// sbx VM, by its real path (`run.start`'s `sbxExe`, which only the
     /// daemon scope posts). That process is sbx's own client on the host,
@@ -1237,6 +1250,9 @@ pub const RULE_HELPER_PATH_LOOK: &str = "accountHelperPathLook";
 /// BT2-1 (P box test 2): an agent account's harness reading its own sign-in
 /// store (`harness_own_signin`).
 pub const RULE_HARNESS_OWN_SIGNIN: &str = "accountHarnessOwnSignIn";
+/// BT-5's sudo half: the account route's own `sudo` reading its sudoers
+/// files (`account_route_sudo`).
+pub const RULE_ACCOUNT_ROUTE_SUDO: &str = "accountRouteSudo";
 
 /// A path bubblewrap wrote under its new root on a filesystem the host had
 /// no mount of when the feed read the event (box test w6 retest 2,
@@ -1270,16 +1286,6 @@ fn bubblewrap_bind_check(event: &ActivityEvent, path: &str, folders: &[String]) 
         && event.detail.get("pathOnly").and_then(Value::as_bool) == Some(true)
 }
 
-/// R3-4 (P review 3): an agent account chat's helper, the root-owned derm
-/// `run.start` names (`agentUser.helperExe`), opens each folder on the way
-/// to its Landlock rules and to the sign-in store with `O_PATH`
-/// (`run/landlock/mod.rs` `rule_fd`, `agents/signin.rs` `open_in`), which
-/// "The file itself is not opened" (open(2)); the store's audit rule
-/// (`-F dir=<home>/signin`) records each one, and they read as "Opened
-/// ?signin" on the box. Hidden only for that program, by its exact path,
-/// where the chat could not have replaced it, and only when the Linux feed
-/// says `pathOnly`; any other program's `O_PATH` open, and an event that
-/// does not say, stay flagged.
 /// BT2-1 (P box test 2): an agent account's chat's harness reading its own
 /// harness's sign-in store, the file its own sign-in lives in (Claude
 /// Code's `.credentials.json` through `CLAUDE_SECURESTORAGE_CONFIG_DIR`, or
@@ -1288,9 +1294,13 @@ fn bubblewrap_bind_check(event: &ActivityEvent, path: &str, folders: &[String]) 
 /// folder's `run/pi-agent-<32 hex>/auth.json`). `signin.read` already
 /// leaves the harness's own opens out (`installs/project.rs`); the
 /// sensitive-open check flagged them (x5 in step 1's chat). Only for the
-/// programs `run.start` names as the harness, where the chat could not have
-/// replaced them, only for a kernel feed's open, only for this chat's own
-/// harness's files; every one is counted in `suppressed`.
+/// programs `run.start` names as the harness, never an interpreter (review
+/// F5R-1: node is Codex's and Pi's `harnessExe`, and any node an agent
+/// starts runs as it, so Pi's own reads stay flagged), where the chat could
+/// not have replaced them, with the account's uid, only for a kernel feed's
+/// open, only for this chat's own harness's files, matched by the name the
+/// record carries (F5R-2: a link the account planted carries its own name);
+/// every one is counted in `suppressed`.
 fn harness_own_signin(event: &ActivityEvent, path: &str, chat: Option<&ChatContext>) -> bool {
     let Some(c) = chat else {
         return false;
@@ -1298,9 +1308,16 @@ fn harness_own_signin(event: &ActivityEvent, path: &str, chat: Option<&ChatConte
     let (Some(home), Some(exe)) = (c.account_home.as_deref(), str_field(event, "exe")) else {
         return false;
     };
+    // F5R-1 (the review, high): an interpreter is never the harness's own
+    // program here. node is Codex's and Pi's `harnessExe`, and any node an
+    // agent starts runs as it (`join::interpreter_program`, FP7-S1); the
+    // open must also carry the account's uid.
     if event.source != ActivitySource::Auditd
         || event.kind != "open"
         || !c.harness_exes.iter().any(|h| h == exe)
+        || crate::join::interpreter_program(exe)
+        || c.account_uid.is_none()
+        || event.detail.get("uid").and_then(Value::as_u64) != c.account_uid
         || chat_could_replace(exe, &c.folders)
         || !derm_core::project::layout::SIGNIN_HARNESSES.contains(&c.harness.as_str())
     {
@@ -1339,6 +1356,39 @@ fn harness_own_signin(event: &ActivityEvent, path: &str, chat: Option<&ChatConte
     }
 }
 
+/// BT-5's sudo half (P box test; P box test 2's step 1, "/etc/sudoers*
+/// x4"): the account route's own `sudo`, run as the person by `derm run`
+/// before the helper's exec, reads `/etc/sudoers` and `/etc/sudoers.d`
+/// (sudo-rs on the box). Only that program, by the real path `run.start`
+/// names and where the chat could not have replaced it, only with the
+/// person's uid, which no account process has (the agent's own `sudo` runs
+/// with the account's), only those paths, only from the kernel feed; each
+/// one counted in `suppressed`.
+fn account_route_sudo(event: &ActivityEvent, path: &str, chat: Option<&ChatContext>) -> bool {
+    let Some(c) = chat else {
+        return false;
+    };
+    let (Some(sudo), Some(person)) = (c.sudo_exe.as_deref(), c.person_uid) else {
+        return false;
+    };
+    event.source == ActivitySource::Auditd
+        && event.kind == "open"
+        && str_field(event, "exe") == Some(sudo)
+        && !chat_could_replace(sudo, &c.folders)
+        && event.detail.get("uid").and_then(Value::as_u64) == Some(person)
+        && (path == "/etc/sudoers" || inside(path, "/etc/sudoers.d"))
+}
+
+/// R3-4 (P review 3): an agent account chat's helper, the root-owned derm
+/// `run.start` names (`agentUser.helperExe`), opens each folder on the way
+/// to its Landlock rules and to the sign-in store with `O_PATH`
+/// (`run/landlock/mod.rs` `rule_fd`, `agents/signin.rs` `open_in`), which
+/// "The file itself is not opened" (open(2)); the store's audit rule
+/// (`-F dir=<home>/signin`) records each one, and they read as "Opened
+/// ?signin" on the box. Hidden only for that program, by its exact path,
+/// where the chat could not have replaced it, and only when the Linux feed
+/// says `pathOnly`; any other program's `O_PATH` open, and an event that
+/// does not say, stay flagged.
 fn helper_path_look(event: &ActivityEvent, chat: Option<&ChatContext>) -> bool {
     let Some(helper) = chat.and_then(|c| c.helper_exe.as_deref()) else {
         return false;
@@ -1702,6 +1752,10 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
                 } else if harness_own_signin(event, path, chat) {
                     *suppressed
                         .entry(RULE_HARNESS_OWN_SIGNIN.to_string())
+                        .or_default() += 1;
+                } else if account_route_sudo(event, path, chat) {
+                    *suppressed
+                        .entry(RULE_ACCOUNT_ROUTE_SUDO.to_string())
                         .or_default() += 1;
                 } else if !expected_sensitive(path, folders) {
                     flag = Some((
@@ -2185,6 +2239,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -2644,6 +2701,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: exe.map(str::to_string),
                 home: home.map(str::to_string),
                 asks_allow: false,
@@ -2855,6 +2915,7 @@ mod tests {
             harness_exes: exes.into_iter().map(str::to_string).collect(),
             account_home: Some("/var/lib/derm/agents/box".into()),
             project_dir: Some(project.into()),
+            account_uid: Some(997),
             ..ChatContext::default()
         };
         let chats = |c: ChatContext| HashMap::from([(c.chat_id.clone(), c)]);
@@ -2882,8 +2943,36 @@ mod tests {
         pi.detail["path"] = json!(format!(
             "{project}/run/pi-agent-26981d5e0123456789abcdef01234567/auth.json"
         ));
-        let out = check_with(&[pi.clone()], &chats(ctx("pi", vec!["/usr/bin/node"])));
-        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        // F5R-1 (the review, high; red first): node is Pi's and Codex's
+        // `harnessExe`, and any node process an agent starts runs as it, so
+        // an interpreter is never the harness's own program here: Pi's own
+        // reads stay flagged (noise, open), and so does node reading Codex's.
+        assert_eq!(
+            check_with(&[pi.clone()], &chats(ctx("pi", vec!["/usr/bin/node"])))
+                .flags
+                .len(),
+            1
+        );
+        let mut cx_node = cx.clone();
+        cx_node.detail["exe"] = json!("/usr/bin/node");
+        assert_eq!(
+            check_with(
+                &[cx_node],
+                &chats(ctx("codex", vec!["/usr/bin/node", codex]))
+            )
+            .flags
+            .len(),
+            1
+        );
+        // F5R-1: an open with another uid than the account's.
+        let mut other_uid = base.clone();
+        other_uid.detail["uid"] = json!(1000);
+        assert_eq!(
+            check_with(&[other_uid], &chats(ctx("claude-code", vec![claude])))
+                .flags
+                .len(),
+            1
+        );
         // Flagged: another program; another harness's store; no account
         // context; an exe in the chat's folders; a path with `..`; a Pi
         // folder that is not derm's name.
@@ -2938,6 +3027,119 @@ mod tests {
             check_with(&[pi_other], &chats(ctx("pi", vec!["/usr/bin/node"])))
                 .flags
                 .len(),
+            1
+        );
+    }
+
+    /// BT-5's sudo half (P box test, open since P fix 3; again in P box test
+    /// 2's step 1, "/etc/sudoers* x4"; red first): the account route's own
+    /// `sudo`, started by `derm run` as the person before the helper's exec,
+    /// reads its sudoers files, and each read was flagged "sensitive path".
+    /// The event is a real 7.0 `openat` (`bw6r3_box_7_0.jsonl`'s first) set
+    /// to what box test 2's step 6 fixture lists for those reads: `exe
+    /// /usr/lib/cargo/bin/sudo` (sudo-rs, `/usr/bin/sudo`'s real path on the
+    /// box), `uid 1000` (the person), `/etc/sudoers` and a file in
+    /// `/etc/sudoers.d` (box-shaped: the raw lines are on Tony's Mac). Hidden,
+    /// and counted, only for the `sudo` `run.start` names, run by the person
+    /// `run.start` names, on those paths; the agent's own `sudo` (its uid),
+    /// another program, another path or a chat with no account route stays
+    /// flagged.
+    #[test]
+    fn bt_5_the_account_routes_own_sudo_reading_sudoers_is_not_flagged() {
+        let sudo = "/usr/lib/cargo/bin/sudo";
+        let mut base = box_records().remove(0);
+        base.chat_id = "derm-bb3dc0b9a55b".into();
+        base.harness = "claude-code".into();
+        base.detail["exe"] = json!(sudo);
+        base.detail["comm"] = json!("sudo");
+        base.detail["path"] = json!("/etc/sudoers");
+        base.detail["uid"] = json!(1000);
+        base.detail["pathOnly"] = json!(false);
+        let ctx = |s: Option<&str>, person: Option<u64>| ChatContext {
+            chat_id: "derm-bb3dc0b9a55b".into(),
+            harness: "claude-code".into(),
+            folders: vec!["/srv/agents/pa".into()],
+            helper_exe: Some("/usr/local/bin/derm".into()),
+            sudo_exe: s.map(str::to_string),
+            person_uid: person,
+            ..ChatContext::default()
+        };
+        let chats = |c: ChatContext| HashMap::from([(c.chat_id.clone(), c)]);
+        let out = check_with(
+            std::slice::from_ref(&base),
+            &chats(ctx(Some(sudo), Some(1000))),
+        );
+        assert!(out.flags.is_empty(), "{:?}", out.flags);
+        assert_eq!(out.suppressed.get(RULE_ACCOUNT_ROUTE_SUDO), Some(&1));
+        let mut dropin = base.clone();
+        dropin.detail["path"] = json!("/etc/sudoers.d/derm-agents");
+        assert!(check_with(&[dropin], &chats(ctx(Some(sudo), Some(1000))))
+            .flags
+            .is_empty());
+        // Flagged: the agent's own sudo (the account's uid); no uid; another
+        // program; another path; `..`; no route named; a sudo the chat could
+        // have put in place.
+        let mut agent = base.clone();
+        agent.detail["uid"] = json!(997);
+        assert_eq!(
+            check_with(&[agent], &chats(ctx(Some(sudo), Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        let mut no_uid = base.clone();
+        no_uid.detail.as_object_mut().unwrap().remove("uid");
+        assert_eq!(
+            check_with(&[no_uid], &chats(ctx(Some(sudo), Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        let mut cat = base.clone();
+        cat.detail["exe"] = json!("/usr/bin/cat");
+        assert_eq!(
+            check_with(&[cat], &chats(ctx(Some(sudo), Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        let mut shadow = base.clone();
+        shadow.detail["path"] = json!("/etc/shadow");
+        assert_eq!(
+            check_with(&[shadow], &chats(ctx(Some(sudo), Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        let mut dots = base.clone();
+        dots.detail["path"] = json!("/etc/sudoers.d/../shadow");
+        assert_eq!(
+            check_with(&[dots], &chats(ctx(Some(sudo), Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        assert_eq!(
+            check_with(std::slice::from_ref(&base), &chats(ctx(None, Some(1000))))
+                .flags
+                .len(),
+            1
+        );
+        assert_eq!(
+            check_with(std::slice::from_ref(&base), &chats(ctx(Some(sudo), None)))
+                .flags
+                .len(),
+            1
+        );
+        let mut planted = base.clone();
+        planted.detail["exe"] = json!("/srv/agents/pa/sudo");
+        assert_eq!(
+            check_with(
+                &[planted],
+                &chats(ctx(Some("/srv/agents/pa/sudo"), Some(1000)))
+            )
+            .flags
+            .len(),
             1
         );
     }
@@ -3013,6 +3215,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -3058,6 +3263,9 @@ mod tests {
                     harness_exes: Vec::new(),
                     account_home: None,
                     project_dir: None,
+                    sudo_exe: None,
+                    person_uid: None,
+                    account_uid: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,
@@ -3129,6 +3337,9 @@ mod tests {
                     harness_exes: Vec::new(),
                     account_home: None,
                     project_dir: None,
+                    sudo_exe: None,
+                    person_uid: None,
+                    account_uid: None,
                     sbx_exe: None,
                     home: None,
                     asks_allow: false,
@@ -3338,6 +3549,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,

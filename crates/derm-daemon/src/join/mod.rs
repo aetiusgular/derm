@@ -947,7 +947,7 @@ fn sandbox_wrapper(path: &str) -> bool {
 /// A general interpreter, by file name: a harness that runs as one (node for
 /// npm installs) shares it with the helpers it starts, so running it again
 /// says nothing about a sandbox (review FP7-S1).
-fn interpreter_program(path: &str) -> bool {
+pub(crate) fn interpreter_program(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     matches!(
         name,

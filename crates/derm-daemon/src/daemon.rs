@@ -2334,11 +2334,28 @@ impl Daemon {
             ["harnessExe", "harnessChildExe"]
                 .iter()
                 .filter_map(|k| event.detail.get(*k).and_then(Value::as_str))
+                // F5R-1: an interpreter is no harness's own program.
+                .filter(|p| !crate::join::interpreter_program(p))
                 .map(str::to_string)
                 .collect()
         } else {
             Vec::new()
         };
+        // BT-5's sudo half: the account route's own sudo and the person who
+        // runs it, from the same daemon-scope `agentUser`.
+        let sudo_exe = account.and_then(|_| {
+            event
+                .detail
+                .pointer("/agentUser/sudoExe")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
+        let person_uid = account.and_then(|_| {
+            event
+                .detail
+                .pointer("/agentUser/personUid")
+                .and_then(Value::as_u64)
+        });
         let Some(context) = clean_context(ChatContext {
             chat_id: event.chat_id.clone(),
             harness: event.harness.clone(),
@@ -2348,6 +2365,15 @@ impl Daemon {
             harness_exes,
             account_home,
             project_dir,
+            sudo_exe,
+            person_uid,
+            account_uid: account.and_then(|_| {
+                event
+                    .detail
+                    .pointer("/agentUser/uid")
+                    .and_then(Value::as_u64)
+                    .filter(|u| *u != 0)
+            }),
             // E1-11, review 6-1 and 6-6: the client derm started for an sbx
             // chat, by its real path, and the home its state is under.
             sbx_exe: (event.detail.get("boundary").and_then(Value::as_str) == Some("sbx"))
@@ -3546,12 +3572,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// BT2-1 (P box test 2): a daemon-scope `run.start` of an agent
-    /// account's chat names its harness and store, so the harness's own
-    /// reads of `.credentials.json` are not flagged, here and after a
-    /// restart; the same `run.start` with no `agentUser` (a run as the
-    /// person) names neither, and the read is flagged. Detail as box test
-    /// 2's step 1 recorded it.
+    /// BT2-1 and BT-5's sudo half (P box test 2): a daemon-scope
+    /// `run.start` of an agent account's chat names its harness and store,
+    /// and the route's own sudo and the person, so the harness's own reads
+    /// of `.credentials.json` and that sudo's read of `/etc/sudoers` are not
+    /// flagged, here and after a restart; the same `run.start` with no
+    /// `agentUser` (a run as the person) names none of them, and both reads
+    /// are flagged. Detail as box test 2's step 1 recorded it.
     #[test]
     fn bt2_1_an_account_run_start_names_the_harnesss_own_store() {
         let root = std::env::temp_dir().join(format!(
@@ -3578,6 +3605,8 @@ mod tests {
                     "account": "box", "uid": 997,
                     "harnessExe": "/usr/local/bin/claude",
                     "helperExe": "/usr/local/bin/derm",
+                    "sudoExe": "/usr/lib/cargo/bin/sudo",
+                    "personUid": 1000,
                 });
             }
             let mut start = ev_of(chat, Source::Run, "run.start", None, detail);
@@ -3598,12 +3627,28 @@ mod tests {
             open.id = format!("auditd-3-{n}");
             open.at = now - 50_000;
             assert!(first.op_event(&Who::Daemon, open).ok);
+            // BT-5's sudo half: the route's own sudo, as the person.
+            let mut sudoers = ev_of(
+                chat,
+                Source::Auditd,
+                "open",
+                Some(76),
+                json!({
+                    "path": "/etc/sudoers",
+                    "exe": "/usr/lib/cargo/bin/sudo",
+                    "uid": 1000,
+                    "tier": "child",
+                }),
+            );
+            sudoers.id = format!("auditd-4-{n}");
+            sudoers.at = now - 55_000;
+            assert!(first.op_event(&Who::Daemon, sudoers).ok);
         }
         let report = |d: &Daemon, chat: &str| {
             let mut held = Value::Null;
             for _ in 0..100 {
                 held = d.report(Some(chat), 0, i64::MAX);
-                if held["events"].as_u64().unwrap_or(0) >= 2
+                if held["events"].as_u64().unwrap_or(0) >= 3
                     && (chat != "chat-acct" || held["flags"] == 0)
                 {
                     break;
@@ -3615,10 +3660,7 @@ mod tests {
         let a = report(&first, "chat-acct");
         assert_eq!(a["flags"], 0, "{a}");
         let p = report(&first, "chat-person");
-        assert!(
-            p["flags"].as_u64().unwrap_or(0) >= 1,
-            "no account, no hide: {p}"
-        );
+        assert_eq!(p["flags"], 2, "no account, no hide: {p}");
         drop(first);
         let log2: &'static ActivityLog =
             Box::leak(Box::new(ActivityLog::start(data.join("activity"))));

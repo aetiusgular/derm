@@ -440,6 +440,12 @@ pub(crate) fn wrap(
         // R3-4: the root-owned derm that sets the chat up as the account;
         // its `O_PATH` looks on the way to its rules are not reads.
         "helperExe": helper,
+        // BT-5's sudo half: the route's own sudo by its real path, and the
+        // person who runs it, so its reads of its sudoers files at the
+        // chat's start are not sensitive opens.
+        "sudoExe": super::trusted_tool(super::SUDO, true).ok(),
+        // SAFETY: getuid(2) takes nothing and always succeeds.
+        "personUid": unsafe { libc::getuid() },
         // Tony's call 4a: the Claude Code release found, against the one the
         // store variable was verified at.
         "storeVariable": claude_version.as_ref().map(|found| json!({

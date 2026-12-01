@@ -381,6 +381,43 @@ fn bt2_2_a_refused_send_says_it_was_refused() {
     assert_eq!(ok(&r)["refused"], json!([]), "{r:?}");
 }
 
+/// F5R-4 (P fix 5's review, low; red first): a target asked across
+/// projects, answered yes, that stopped before delivery landed in `asked`
+/// only, so the agent again said the message would arrive. The reply names
+/// it under `undelivered`.
+#[test]
+fn f5r_4_a_yes_whose_target_stopped_says_undelivered() {
+    struct StopOnAsk {
+        state: Mutex<Option<Arc<State>>>,
+    }
+    impl Host for StopOnAsk {
+        fn ask(&self, _request: ApprovalRequest) -> Asked {
+            if let Some(s) = self.state.lock().unwrap().as_ref() {
+                s.forget_chat("c-b");
+            }
+            Asked::Once
+        }
+        fn record(&self, _event: Event) {}
+        fn quota(&self, _chat: &str, _bytes: usize) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let host = Arc::new(StopOnAsk {
+        state: Mutex::new(None),
+    });
+    let s = Arc::new(State::default());
+    let h: Arc<dyn Host> = host.clone();
+    s.attach(Arc::downgrade(&h));
+    *host.state.lock().unwrap() = Some(s.clone());
+    s.note_mint("c-a", A);
+    s.note_mint("c-b", B);
+    let r = s.msg_send(chat("c-a"), "c-b", "late", None);
+    *host.state.lock().unwrap() = None;
+    assert_eq!(ok(&r)["delivered"], json!([]));
+    assert_eq!(ok(&r)["refused"], json!([]));
+    assert_eq!(ok(&r)["undelivered"], json!(["c-b"]), "{r:?}");
+}
+
 #[test]
 fn a_yes_this_once_delivers_and_asks_again_next_time() {
     let fake = Fake::new(Asked::Once);

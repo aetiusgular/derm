@@ -88,6 +88,7 @@ pub fn clean_context(mut context: ChatContext) -> Option<ChatContext> {
         &mut context.helper_exe,
         &mut context.account_home,
         &mut context.project_dir,
+        &mut context.sudo_exe,
     ] {
         *field = field
             .as_deref()
@@ -140,6 +141,10 @@ pub fn activity_set_chat(mut context: ChatContext) {
     context.harness_exes = Vec::new();
     context.account_home = None;
     context.project_dir = None;
+    // BT-5's sudo half: and the route's sudo and the person.
+    context.sudo_exe = None;
+    context.person_uid = None;
+    context.account_uid = None;
     let Some(context) = clean_context(context) else {
         return;
     };
@@ -578,6 +583,9 @@ mod tests {
             harness_exes: Vec::new(),
             account_home: None,
             project_dir: None,
+            sudo_exe: None,
+            person_uid: None,
+            account_uid: None,
             sbx_exe: None,
             home: None,
             asks_allow: false,
@@ -624,6 +632,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -720,6 +731,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,
@@ -786,6 +800,9 @@ mod tests {
                 harness_exes: Vec::new(),
                 account_home: None,
                 project_dir: None,
+                sudo_exe: None,
+                person_uid: None,
+                account_uid: None,
                 sbx_exe: None,
                 home: None,
                 asks_allow: false,

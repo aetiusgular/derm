@@ -239,7 +239,7 @@ const SIGN_IN_ROUTE: &str = "a host derm keeps for a harness's own sign-in route
 fn planted_on_sign_in_host(e: &derm_egress::secrets::Entry) -> Option<String> {
     e.hosts.iter().find(|h| sign_in_host(h)).map(|h| {
         format!(
-            "bound to {h}, {SIGN_IN_ROUTE}, so no chat may take it; `derm secret remove {}` and add it again for its own host",
+            "bound to {h}, {SIGN_IN_ROUTE}, so a chat whose harness signs in there refuses to start with it; `derm secret remove {}` and add it again for its own host",
             e.id
         )
     })

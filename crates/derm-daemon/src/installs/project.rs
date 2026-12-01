@@ -567,10 +567,14 @@ impl ProjectFlags {
         }
         folders.retain(|f| f.starts_with('/') && normal(f) != "/");
         folders.truncate(64);
+        // F5R-1 (P fix 5's review): an interpreter is no harness's own
+        // program: node is an npm harness's `harnessExe`, and any node an
+        // agent starts runs as it (`join::interpreter_program`, FP7-S1).
         let harness = ["harnessExe", "harnessChildExe"]
             .iter()
             .filter_map(|k| str_at(d, k))
             .filter(|x| x.starts_with('/'))
+            .filter(|x| !crate::join::interpreter_program(x))
             .map(str::to_string)
             .collect();
         let uid = user.get("uid").and_then(Value::as_u64).filter(|u| *u != 0);

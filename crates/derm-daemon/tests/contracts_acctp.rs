@@ -199,6 +199,9 @@ fn pe_a_message_reaches_its_own_project_and_asks_across_projects() {
     let r = c1.recv(Duration::from_secs(5)).unwrap();
     assert_eq!(r["result"]["delivered"], json!([]), "{r}");
     assert_eq!(r["result"]["asked"], json!(["c-b"]), "{r}");
+    // BT2-2, review F5R-5: the real approver's no is named in the reply.
+    assert_eq!(r["result"]["refused"], json!(["c-b"]), "{r}");
+    assert_eq!(r["result"]["undelivered"], json!([]), "{r}");
 }
 
 /// P5's daemon half (contracts/project-tools.md section 3): `derm run`'s

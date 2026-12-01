@@ -388,9 +388,13 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
     // stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
     // usage line in `main.rs`), and passes as it is: the fallback said "no
     // decision" under every real deny (BT2-4, P box test 2). Codex runs the
-    // line with `$SHELL -lc` (`hooks/src/engine/command_runner.rs:444-460`),
-    // which is `/bin/bash` or `/bin/sh` here (`posix_shell`), so it is
-    // plain POSIX. A hook killed with bash itself (SIGINT to the shell)
+    // line with its turn's shell and `-c` (`core/src/session/mod.rs:5805-5813`,
+    // `derive_exec_args("", false)`), the passwd shell when it is one Codex
+    // knows, else bash or zsh (`shell-command/src/shell_detect.rs:61-65,
+    // 363-383`; an account's is `/usr/sbin/nologin`, so bash), and with
+    // `$SHELL -lc` only when no turn shell is set
+    // (`hooks/src/engine/command_runner.rs:444-460`); so the line is plain
+    // POSIX (review F5R-3). A hook killed with bash itself (SIGINT to the shell)
     // still has no status and fails open, which is why `expected` stays
     // false.
     let pre = format!(
@@ -694,12 +698,14 @@ mod tests {
 
     /// BT2-4 (P box test 2, low; red first): every real deny by derm's
     /// Codex gate also printed "derm gate: no decision, blocked", because
-    /// the fallback after `||` ran on derm's own exit 2. Codex runs a hook
-    /// line with `$SHELL -lc`, or `/bin/sh -lc` with no `SHELL`
-    /// (`hooks/src/engine/command_runner.rs:444-460, 499-504` at
-    /// rust-v0.167.2), and an account chat's `SHELL` is `/bin/bash` or
-    /// `/bin/sh` (`posix_shell`), so the line is run here the same way, by
-    /// both, against stub derms. derm's exit 2 always carries its reason on
+    /// the fallback after `||` ran on derm's own exit 2. Codex 0.167.2 runs a
+    /// hook line with its turn's shell and `-c` (bash for an account, whose
+    /// passwd shell is nologin: `core/src/session/mod.rs:5805-5813`,
+    /// `shell-command/src/shell_detect.rs:61-65, 363-383`), and with
+    /// `$SHELL -lc` only when no turn shell is set
+    /// (`hooks/src/engine/command_runner.rs:444-460`); so the line is run here
+    /// both ways, by sh, bash and zsh where present, against stub derms
+    /// (review F5R-3). derm's exit 2 always carries its reason on
     /// stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
     /// usage line in `main.rs`), which Codex needs to block
     /// (`events/pre_tool_use.rs:268-283`); every other exit still blocks
@@ -710,7 +716,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("derm-bt24-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let shells: Vec<&str> = ["/bin/sh", "/bin/bash"]
+        let shells: Vec<&str> = ["/bin/sh", "/bin/bash", "/bin/zsh", "/usr/bin/zsh"]
             .into_iter()
             .filter(|s| std::path::Path::new(s).is_file())
             .collect();
@@ -734,14 +740,14 @@ mod tests {
             std::fs::write(&stub, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
             let cmd = codex_pre_command(stub.to_str().unwrap());
-            for sh in &shells {
+            for (sh, mode) in shells.iter().flat_map(|s| [(s, "-lc"), (s, "-c")]) {
                 let out = std::process::Command::new(sh)
-                    .args(["-lc", &cmd])
+                    .args([mode, &cmd])
                     .stdin(std::process::Stdio::null())
                     .output()
                     .unwrap();
                 let err = String::from_utf8_lossy(&out.stderr);
-                assert_eq!(out.status.code(), Some(*code), "{sh}: {body}: {err}");
+                assert_eq!(out.status.code(), Some(*code), "{sh} {mode}: {body}: {err}");
                 assert_eq!(
                     err.contains("no decision"),
                     *fallback,

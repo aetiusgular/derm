@@ -651,3 +651,37 @@ fn pc_r2_the_bridge_run_start_names_is_the_chats_own() {
         assert_eq!(at(&mut f, "auditd-r2-4", "/etc/passwd.sock"), true, "{bad}");
     }
 }
+
+/// F5R-1 (P fix 5's review, high; red first): an npm harness's `harnessExe`
+/// is its `#!` interpreter, `/usr/bin/node` for Codex and Pi (box test 2's
+/// step 11a and step 10 recorded it), so any node process an agent starts
+/// counted as "the harness" and its reads of the sign-in store raised no
+/// `signin.read`. An interpreter is no harness's own program (the join says
+/// the same, `join::interpreter_program`, FP7-S1): Codex's native binary
+/// (`harnessChildExe`) still reads its own store unflagged; node does not.
+#[test]
+fn f5r_1_node_is_not_the_harness_for_signin_read() {
+    let codex = "/usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex";
+    let mut f = ProjectFlags::new();
+    let mut s = start(true);
+    s.harness = "codex".into();
+    s.detail["harnessExe"] = json!("/usr/bin/node");
+    s.detail["harnessChildExe"] = json!(codex);
+    f.observe(&s);
+    let auth = "/var/lib/derm/agents/max/signin/codex/auth.json";
+    assert!(f
+        .observe(&os(
+            "auditd-f5-1",
+            "open",
+            2_000,
+            json!({"path": auth, "exe": codex})
+        ))
+        .is_empty());
+    let out = f.observe(&os(
+        "auditd-f5-2",
+        "open",
+        2_100,
+        json!({"path": auth, "exe": "/usr/bin/node"}),
+    ));
+    assert_eq!(kinds_of(&out), vec![kinds::SIGNIN_READ], "{out:?}");
+}

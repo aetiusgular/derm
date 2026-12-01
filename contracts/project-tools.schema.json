@@ -62,7 +62,8 @@
         "id",
         "delivered",
         "asked",
-        "refused"
+        "refused",
+        "undelivered"
       ],
       "properties": {
         "id": {
@@ -85,6 +86,14 @@
         "refused": {
           "type": "array",
           "description": "Targets in another project the person was asked about and refused (or no approver answered): the message was dropped, not queued (BT2-2).",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          }
+        },
+        "undelivered": {
+          "type": "array",
+          "description": "Targets the message was allowed to reach that had stopped before it was queued: dropped, not queued (F5R-4). Only `delivered` means queued.",
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"

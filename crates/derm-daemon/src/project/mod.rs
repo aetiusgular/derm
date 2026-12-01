@@ -617,6 +617,8 @@ impl State {
         // BT2-2 (P box test 2): the targets asked whose answer was no, so the
         // agent is told the message was dropped, not that it waits.
         let mut refused = Vec::new();
+        // F5R-4 (the review): targets allowed that stopped before delivery.
+        let mut undelivered = Vec::new();
         for t in targets {
             let mut answer = None;
             let go = if t.open {
@@ -646,8 +648,8 @@ impl State {
                 }
                 a != Asked::No
             };
-            if go
-                && self.deliver(
+            if go {
+                if self.deliver(
                     &t.chat,
                     Waiting {
                         id: id.clone(),
@@ -658,9 +660,12 @@ impl State {
                         text: text.clone(),
                         reply_to: reply_to.map(str::to_string),
                     },
-                )
-            {
-                delivered.push(t.chat.clone());
+                ) {
+                    delivered.push(t.chat.clone());
+                } else {
+                    // F5R-4: allowed, but the chat stopped first.
+                    undelivered.push(t.chat.clone());
+                }
             }
             let mut detail = json!({
                 "from": chat,
@@ -685,7 +690,9 @@ impl State {
                 detail,
             );
         }
-        ok_result(json!({"id": id, "delivered": delivered, "asked": asked, "refused": refused}))
+        ok_result(
+            json!({"id": id, "delivered": delivered, "asked": asked, "refused": refused, "undelivered": undelivered}),
+        )
     }
 
     /// Queues a message for a running chat, under the per-chat bounds.
