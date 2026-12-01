@@ -25,6 +25,8 @@ ROOT_UNINSTALL="$LIBEXEC/uninstall.sh"
 SUMS=/etc/derm/uninstall.sha256
 TIOCSTI=/proc/sys/dev/tty/legacy_tiocsti
 SYSCTL_CONF=/etc/sysctl.d/90-derm-agents.conf
+# BT2-6, Tony's call (P fix 6): the drop-in on nftables.service.
+DROPIN=/etc/systemd/system/nftables.service.d/derm-agents.conf
 OWNER=dermtest-owner
 OTHER=dermtest-other
 
@@ -48,6 +50,7 @@ case_() { echo "== $*"; }
 WORK="$(mktemp -d /tmp/derm-l2-e2e.XXXXXX)"
 chmod 0755 "$WORK"
 TIOCSTI_PRE="$(cat "$TIOCSTI" 2>/dev/null || echo absent)"
+DROPIN_DIR_PRE="$([ -e "$(dirname "$DROPIN")" ] && echo present || echo absent)"
 cleanup() {
 	for a in max1 t2 foreign; do "$UNINSTALL" --account "$a" --yes >/dev/null 2>&1 || true; done
 	# Whatever a failed case left: the value this test found, and its files.
@@ -176,6 +179,9 @@ expect "max1 shadow locked" L "$(passwd -S derm-max1 | cut -d' ' -f2)"
 expect "max1 has no login shell (box research BR-1)" /usr/sbin/nologin "$(getent passwd derm-max1 | cut -d: -f7)"
 expect "home mode" "700 derm-max1 derm-agents" "$(stat -c '%a %U %G' /var/lib/derm/agents/max1)"
 expect "agents.json mode" "644 root" "$(stat -c '%a %U' /etc/derm/agents.json)"
+expect "the nftables drop-in (BT2-6)" "644 root" "$(stat -c '%a %U' "$DROPIN")"
+cmp -s "$DROPIN" <("$PY" -I "$HELPER" nftables-dropin); expect "...is the one accounts.py renders" 0 "$?"
+expect "...its folder" "755 root" "$(stat -c '%a %U' "$(dirname "$DROPIN")")"
 
 case_ "the sign-in store and the projects' parent (lane PF, contracts/projects.md 2.2)"
 for d in signin signin/claude-code signin/codex signin/pi projects; do
@@ -416,9 +422,10 @@ grep -q "^== done" "$WORK/un2.log"; expect "...ran to its end after removing its
 "$NFT" list table inet derm_agents >/dev/null 2>&1; expect "the table gone" 1 "$?"
 [ "$TIOCSTI_PRE" = absent ] || expect "TIOCSTI back to what the first install found" 1 "$(cat "$TIOCSTI")"
 [ "$TIOCSTI_PRE" = absent ] || expect "TIOCSTI on its own terminal as $OTHER again" ok "$(sti_as "$OTHER")"
-for f in /etc/derm/agents.json /etc/derm/agents.nft /etc/systemd/system/derm-agents-nft.service /run/derm/agents-nft.loaded "$HELPER" /etc/sudoers.d/derm-t2 "/etc/tmpfiles.d/derm-accounts-$OWNER.conf" /var/lib/derm "$LIBEXEC" /usr/local/libexec/derm "$SUMS" "$SYSCTL_CONF" /etc/derm/tiocsti.before /etc/derm; do
+for f in /etc/derm/agents.json /etc/derm/agents.nft /etc/systemd/system/derm-agents-nft.service "$DROPIN" /run/derm/agents-nft.loaded "$HELPER" /etc/sudoers.d/derm-t2 "/etc/tmpfiles.d/derm-accounts-$OWNER.conf" /var/lib/derm "$LIBEXEC" /usr/local/libexec/derm "$SUMS" "$SYSCTL_CONF" /etc/derm/tiocsti.before /etc/derm; do
 	[ -e "$f" ]; expect "$f gone" 1 "$?"
 done
+[ "$DROPIN_DIR_PRE" = present ] || { [ -e "$(dirname "$DROPIN")" ]; expect "the drop-in's folder gone (the install made it)" 1 "$?"; }
 getent group derm-agents >/dev/null; expect "the group gone" 2 "$?"
 expect "$OTHER unaffected after all" ok "$(try_as "$OTHER" udp 192.0.2.1 9)"
 "$UNINSTALL" --account nosuch --yes >/dev/null 2>&1; expect "uninstall of an account that is not there" 0 "$?"

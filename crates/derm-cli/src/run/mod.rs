@@ -2366,15 +2366,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // home, so whether derm's gate runs there is the account route's answer
     // (`user::project::harness_gate`), not the person's home's.
     if let Some(au) = &agent_user {
-        let route = au
-            .pointer("/gate/expected")
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-        let expected = claude_gate_by.is_some() || route;
-        gate_record = Some(json!({
-            "expected": expected,
-            "route": au.pointer("/gate/how").cloned().unwrap_or(serde_json::Value::Null),
-        }));
+        gate_record = Some(account_gate_record(au, claude_gate_by.is_some()));
     }
     // Who it runs as, once lane V's seam has decided (box test w5, BW5-16:
     // the lines before said "as you" for a chat that then ran as the
@@ -2812,8 +2804,47 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     Ok(code)
 }
 
+/// `run.start`'s `gate` for an agent account's chat (request PA-2):
+/// `expected` when derm's gate runs there and blocks (Claude Code's
+/// `--settings` registration, or the account route's own answer), and
+/// `route`, the route's `agentUser.gate.how` (`user::project::Gate`). The
+/// daemon's `noGateRecord` check reads `route` (review F6R-1).
+pub(crate) fn account_gate_record(
+    agent_user: &serde_json::Value,
+    claude_gate: bool,
+) -> serde_json::Value {
+    let route = agent_user
+        .pointer("/gate/expected")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    json!({
+        "expected": claude_gate || route,
+        "route": agent_user.pointer("/gate/how").cloned().unwrap_or(serde_json::Value::Null),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    /// Review F6R-1: the daemon's `noGateRecord` check finds an account
+    /// Codex chat by `gate.route`; this is the record `derm run` writes from
+    /// the route's own `Gate`, as `user/chat.rs` puts it in `agentUser`.
+    #[test]
+    fn f6r_1_an_account_codex_chats_gate_route_is_session_flags() {
+        let g = super::user::project::harness_gate("codex", "/usr/local/bin/derm", None);
+        let au = serde_json::json!({"gate": {"expected": g.expected, "how": g.how}});
+        let rec = super::account_gate_record(&au, false);
+        assert_eq!(
+            rec["route"],
+            serde_json::json!(derm_core::policy::GATE_ROUTE_SESSION_FLAGS)
+        );
+        assert_eq!(rec["expected"], serde_json::json!(false));
+        // Claude Code's `--settings` gate makes it expected.
+        assert_eq!(
+            super::account_gate_record(&au, true)["expected"],
+            serde_json::json!(true)
+        );
+    }
+
     #[test]
     fn br_2_an_account_chats_claude_code_gate_is_derms_root_copy_not_the_persons() {
         let person = || Some("/home/opone/derm/target/release/derm".to_string());

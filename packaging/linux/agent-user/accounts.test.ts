@@ -134,6 +134,30 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     }
   });
 
+  // BT2-6 (P box test 2; review F5R-8), Tony's call (P fix 6): a plain
+  // `systemctl start nftables` from inactive runs /etc/nftables.conf's
+  // `flush ruleset` and never reaches derm's unit (PartOf= carries stop and
+  // restart only, systemd.unit(5) at 255). A drop-in on nftables.service
+  // loads derm's table in that same start and reload, and a failure there
+  // never stops nftables (`-`).
+  it("renders a drop-in that loads derm's table in nftables.service's own start and reload", () => {
+    const r = py("nftables-dropin");
+    expect(r.status, r.stderr).toBe(0);
+    const lines = r.stdout.split("\n");
+    const body = lines.filter((l) => l && !l.startsWith("#"));
+    expect(body).toEqual([
+      "[Service]",
+      "ExecStartPost=-/usr/sbin/nft -f /etc/derm/agents.nft",
+      // Review F6R-6: after `systemctl stop nftables` (which stops derm's
+      // unit through PartOf=) and a start, derm's unit is started again, so
+      // it is active and writes its load marker; queued, not waited for.
+      "ExecStartPost=-/usr/bin/systemctl --no-block start derm-agents-nft.service",
+      "ExecReload=-/usr/sbin/nft -f /etc/derm/agents.nft",
+    ]);
+    // Nothing that would change how nftables.service itself starts or stops.
+    expect(r.stdout).not.toMatch(/^(ExecStart|ExecStop|ExecStopPost|Type|After|Before|Requires|Wants)=/m);
+  });
+
   const me = userInfo();
   // The owner must be a person's account (uid 1000 or more): CI's runner is.
   it.skipIf(me.uid < 1000)("prints every step and changes nothing in a dry run", () => {
@@ -151,6 +175,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
       "6. /etc/derm/agents.json",
       "7. /etc/derm/agents.nft",
       "8. /etc/systemd/system/derm-agents-nft.service",
+      "/etc/systemd/system/nftables.service.d/derm-agents.conf",
       "9. /etc/tmpfiles.d/derm-accounts-",
       "10. TIOCSTI off: /etc/sysctl.d/90-derm-agents.conf",
       "11. /etc/sudoers.d/derm-max1",
@@ -165,6 +190,8 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(u.status, u.stderr).toBe(0);
     expect(u.stdout).toContain("the user derm-max1");
     expect(u.stdout).toContain("7. with the last account: TIOCSTI as before, the helper, and this undo's copy");
+    // BT2-6: the drop-in goes with the last account, with the unit.
+    expect(u.stdout).toContain("/etc/systemd/system/nftables.service.d/derm-agents.conf");
   });
 
   it("makes the same sign-in folders derm's own layout names (contracts/projects.md 2.2)", () => {

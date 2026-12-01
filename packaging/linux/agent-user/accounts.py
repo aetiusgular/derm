@@ -6,6 +6,7 @@
 #
 #   accounts.py check [--probe] [--json]       anyone; --probe as an agent account
 #   accounts.py render                         the table for the installed accounts
+#   accounts.py nftables-dropin                the drop-in on nftables.service (BT2-6)
 #   accounts.py valid-slug <slug> | valid-label <label>
 #   accounts.py upsert|remove ...              install.sh and uninstall.sh only (root)
 #   accounts.py layout <slug>                  root: the account's signin/ and projects/
@@ -40,6 +41,35 @@ ANCHOR = "/etc/derm/agents.json"
 RULES = "/etc/derm/agents.nft"
 UNIT = "/etc/systemd/system/derm-agents-nft.service"
 MARKER = "/run/derm/agents-nft.loaded"
+# BT2-6 (P box test 2; review F5R-8), Tony's call (P fix 6): nftables.service
+# runs /etc/nftables.conf, which starts with `flush ruleset`, at start and at
+# reload (nftables 1.0.9-1ubuntu0.1, read). PartOf= carries its stops and
+# restarts to derm-agents-nft.service and ReloadPropagatedFrom= its reloads,
+# but nothing carries a plain start from inactive (systemd.unit(5) at 255):
+# `systemctl start nftables` flushed derm's table and left it gone until the
+# next probe stopped the account's chats. This drop-in loads the table in
+# nftables.service's own start and reload, just after its flush. The table
+# file adds, deletes and defines the table in one transaction, so a second
+# load is the same table. `-`: a failure here never stops nftables, and
+# derm's probe and re-check still refuse and stop the account's chats.
+# Review F6R-6: `systemctl stop nftables` stops derm's unit too (PartOf=),
+# whose stop removes the load marker, and a later start of nftables alone
+# would leave it inactive and `check` failing; so the drop-in also queues a
+# start of derm's unit (--no-block: it is ordered After= nftables.service,
+# and a start that waited for it from inside nftables' own start would wait
+# on itself). On an active unit the start does nothing.
+DROPIN = "/etc/systemd/system/nftables.service.d/derm-agents.conf"
+DROPIN_TEXT = f"""# derm: agent accounts reach loopback only (packaging/linux/agent-user).
+# Written by install.sh from accounts.py; removed by uninstall.sh with the
+# last account. nftables.service's start and reload run its own file, whose
+# first line is `flush ruleset`; derm's table is loaded again right after,
+# in the same start or reload, and derm-agents-nft.service is started again
+# if a stop of nftables stopped it. `-`: a failure here never stops nftables.
+[Service]
+ExecStartPost=-/usr/sbin/nft -f {RULES}
+ExecStartPost=-/usr/bin/systemctl --no-block start derm-agents-nft.service
+ExecReload=-/usr/sbin/nft -f {RULES}
+"""
 HELPER = "/usr/local/lib/derm/agents.py"
 # Review AI-8 (lane PF; note CC section 6; case 284): the undo lines run as
 # root, so what they name lives where only root writes, as dpkg keeps a
@@ -633,7 +663,7 @@ class Report:
 UNDO = "sudo packaging/linux/agent-user/install.sh --account <slug> --subscription <label>"
 
 
-def check_static(rep, anchor=ANCHOR, rules=RULES, marker=MARKER, unit=UNIT, here=None):
+def check_static(rep, anchor=ANCHOR, rules=RULES, marker=MARKER, unit=UNIT, here=None, dropin=DROPIN):
     try:
         data = read_anchor(anchor)
     except Refused as e:
@@ -713,6 +743,15 @@ def check_static(rep, anchor=ANCHOR, rules=RULES, marker=MARKER, unit=UNIT, here
                     rep.ok("unit", unit)
         except Refused as e:
             rep.fail("unit", str(e) + ": the table will not come back after a reboot", "run " + UNDO)
+        try:
+            trusted_regular(dropin, "the nftables drop-in")
+            with open(dropin, encoding="utf-8") as f:
+                if f.read() != DROPIN_TEXT:
+                    rep.fail("nftables drop-in", f"{dropin} is not derm's drop-in", "run " + UNDO)
+                else:
+                    rep.ok("nftables drop-in", dropin)
+        except Refused as e:
+            rep.fail("nftables drop-in", str(e) + ": a `systemctl start nftables` would leave the table gone", "run " + UNDO)
     else:
         rep.skip("unit", "systemd is not running here (sd_booted: no /run/systemd/system); nothing loads the table at boot")
 
@@ -916,7 +955,7 @@ def cmd_marker(rules=RULES, marker=MARKER):
 
 def main(argv):
     if not argv:
-        print(__doc__ or "usage: accounts.py check|render|valid-slug|valid-label|upsert|remove|marker", file=sys.stderr)
+        print(__doc__ or "usage: accounts.py check|render|nftables-dropin|valid-slug|valid-label|upsert|remove|marker", file=sys.stderr)
         return 2
     cmd, rest = argv[0], argv[1:]
     try:
@@ -940,6 +979,9 @@ def main(argv):
                 sys.stdout.write(render(gid, uids))
             else:
                 sys.stdout.write(render_installed())
+            return 0
+        if cmd == "nftables-dropin" and not rest:
+            sys.stdout.write(DROPIN_TEXT)
             return 0
         if cmd == "valid-slug" and len(rest) == 1:
             p = slug_problem(rest[0])

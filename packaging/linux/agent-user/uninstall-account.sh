@@ -6,7 +6,8 @@
 # Each step is printed first. In order: the sudoers rule (so nothing new
 # starts as the account), the account's processes, its entry in
 # /etc/derm/agents.json, the table (written again without the account's uid,
-# or deleted with the unit and the marker when it was the last), the user
+# or deleted with the unit, the nftables drop-in and the marker when it was
+# the last), the user
 # and its home (the harnesses' logins in signin/ and every project's folders
 # go with it unless --keep-home), the group derm-agents with the last
 # account, and, with the last account, TIOCSTI as it was before the install,
@@ -30,6 +31,7 @@ UNINSTALLER=/usr/local/libexec/derm/agent-user
 ANCHOR=/etc/derm/agents.json
 RULES=/etc/derm/agents.nft
 UNIT=/etc/systemd/system/derm-agents-nft.service
+DROPIN=/etc/systemd/system/nftables.service.d/derm-agents.conf
 MARKER=/run/derm/agents-nft.loaded
 GROUP=derm-agents
 HOMES=/var/lib/derm/agents
@@ -133,7 +135,12 @@ else
 			run "$NFT" delete table inet derm_agents
 		fi
 	fi
-	run rm -f "$RULES" "$UNIT" "$MARKER"
+	# BT2-6: the drop-in on nftables.service, and its folder when nothing
+	# else is in it.
+	run rm -f "$RULES" "$UNIT" "$DROPIN" "$MARKER"
+	# Review F6R-8: an empty folder has no effect on nftables.service, so
+	# one that was there before the install goes too.
+	if [ "$DRY" = 0 ]; then rmdir "${DROPIN%/*}" 2>/dev/null || true; else echo "   rmdir ${DROPIN%/*} if it is empty"; fi
 	# The bridges' base (install-account.sh step 9). /run/derm-agent/<uid>
 	# is left: it is empty between chats, gone at the next boot, and wave 5's
 	# --owner form may use the same folder.

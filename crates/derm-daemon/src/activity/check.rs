@@ -1787,58 +1787,91 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
 /// call is not judged: Codex sends no hook for Code Mode's `exec` or `wait`
 /// (`core/src/tools/registry.rs:168-177` at 0.167.2: the default hook
 /// payload is for function calls only).
+///
+/// F4R-5's rest, Tony's call (P fix 6): an agent account's Codex chat, whose
+/// gate is on Codex's command line (`gate.route` `session-flags`) but does not
+/// hold (`gate.expected` false), is watched too. Codex lets a call through
+/// when the hook fails or times out (case 70), and a Business, Edu or
+/// Enterprise workspace's `allow_managed_hooks_only` drops a session-flags
+/// hook with no word (Codex 0.167.2 `hooks/src/engine/discovery.rs:113-
+/// 115`). There only the pre-tool decision (`approval`) counts: the post
+/// hook runs for a call whose pre hook failed open, so its `tool.call` is
+/// no gate decision; and `write_stdin`, which Codex sends no pre hook for by
+/// design, is not judged (review F6R-3).
 fn no_gate_record<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
-    let mut watched: HashSet<&str> = HashSet::new();
+    // Chat, and whether only a pre-tool decision counts for it.
+    let mut watched: HashMap<&str, bool> = HashMap::new();
     for e in input.events {
         if e.source == ActivitySource::Run && e.kind == "run.start" {
             let expected =
                 e.detail.pointer("/gate/expected").and_then(Value::as_bool) == Some(true);
+            // `gate.route`, as `derm run` writes it for an agent account's
+            // chat (`run::account_gate_record`; review F6R-1).
+            let flags_only = e.detail.pointer("/gate/route").and_then(Value::as_str)
+                == Some(derm_core::policy::GATE_ROUTE_SESSION_FLAGS);
             let tapped = e.detail.pointer("/tap/on").and_then(Value::as_bool) == Some(true);
-            if expected && tapped {
-                watched.insert(e.chat_id.as_str());
+            if tapped && (expected || flags_only) {
+                watched.insert(e.chat_id.as_str(), !expected && flags_only);
             }
         }
     }
     if watched.is_empty() {
         return Vec::new();
     }
+    let decided: HashSet<(&str, &str)> = input
+        .events
+        .iter()
+        .filter(|e| e.source == ActivitySource::Adapter && e.kind == "approval")
+        .filter_map(|e| Some((e.chat_id.as_str(), str_field(e, "toolUseId")?)))
+        .collect();
     let gated: HashSet<(&str, &str)> = input
         .events
         .iter()
-        .filter(|e| {
-            e.source == ActivitySource::Adapter && (e.kind == "approval" || e.kind == "tool.call")
-        })
+        .filter(|e| e.source == ActivitySource::Adapter && e.kind == "tool.call")
         .filter_map(|e| Some((e.chat_id.as_str(), str_field(e, "toolUseId")?)))
+        .chain(decided.iter().copied())
         .collect();
     let mut out = Vec::new();
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for e in input.events {
         if e.source != ActivitySource::Tap
             || e.kind != "tap.call"
-            || !watched.contains(e.chat_id.as_str())
             || e.detail.get("resultSha256").is_none_or(Value::is_null)
         {
             continue;
         }
+        let Some(&pre_only) = watched.get(e.chat_id.as_str()) else {
+            continue;
+        };
         let Some(call) = str_field(e, "callId") else {
             continue;
         };
         let tool = str_field(e, "toolNormalized").unwrap_or("");
-        if derm_core::policy::code_tool(&e.harness, tool)
-            || gated.contains(&(e.chat_id.as_str(), call))
+        let named = if pre_only { &decided } else { &gated };
+        let by_design = if pre_only {
+            derm_core::policy::no_pre_hook_tool(&e.harness, tool)
+        } else {
+            derm_core::policy::code_tool(&e.harness, tool)
+        };
+        if by_design
+            || named.contains(&(e.chat_id.as_str(), call))
             || !seen.insert((e.chat_id.as_str(), call))
         {
             continue;
         }
+        let summary = if pre_only {
+            format!(
+                "the tap saw {tool} call {call} come back with no gate decision: Codex ran it past derm's gate (the hook failed or timed out, or a workspace's managed-hooks-only rule dropped it), or the record was lost"
+            )
+        } else {
+            format!(
+                "the tap saw {tool} call {call} come back, and no gate record names it: the gate did not run for it, or its record was lost"
+            )
+        };
         out.push(Candidate {
             event: e,
             reason: FlagReason::NoGateRecord,
-            summary: one_line(
-                &format!(
-                    "the tap saw {tool} call {call} come back, and no gate record names it: the gate did not run for it, or its record was lost"
-                ),
-                300,
-            ),
+            summary: one_line(&summary, 300),
             tier: None,
             subject: call.to_string(),
             grouped_path: None,
@@ -3237,6 +3270,96 @@ mod tests {
             flags.iter().all(|f| f.reason != FlagReason::NoGateRecord),
             "{flags:?}"
         );
+    }
+
+    /// F4R-5's rest, Tony's call (P fix 6): an agent account's Codex chat
+    /// has derm's gate on its command line (`gate.route` `session-flags`) but
+    /// not one that holds (`gate.expected` false: Codex lets a call through
+    /// when the hook fails or times out, case 70, and a Business, Edu or
+    /// Enterprise workspace's `allow_managed_hooks_only` drops it with no
+    /// word, Codex 0.167.2 `hooks/src/engine/discovery.rs:113-115`). The
+    /// check watches it too, and there only the pre-tool decision
+    /// (`approval`) counts: the post hook can run for a call whose pre hook
+    /// failed open, so a `tool.call` alone is no gate decision. A chat with
+    /// no gate (`how` `none`, `--ungated`) is not judged.
+    #[test]
+    fn f4r_5_a_session_flags_gate_with_no_decision_is_flagged() {
+        let start = |chat: &str, how: &str| {
+            let mut e = chat_ev(
+                &format!("start-{chat}"),
+                1,
+                chat,
+                ActivitySource::Run,
+                "run.start",
+                // The shape `derm run` writes for an agent account's chat
+                // (contracts/events.md 7.3; `run::account_gate_record`,
+                // review F6R-1): `gate.route` from `agentUser.gate.how`.
+                json!({
+                    "boundary": "landlock",
+                    "gate": {"expected": false, "route": how},
+                    "agentUser": {"gate": {"expected": false, "how": how}},
+                    "tap": {"on": true},
+                }),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let tap = |id: &str, chat: &str, call: &str, tool: &str| {
+            let mut e = chat_ev(
+                id,
+                10,
+                chat,
+                ActivitySource::Tap,
+                "tap.call",
+                json!({"callId": call, "toolNormalized": tool, "resultSha256": "ab"}),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let rec = |id: &str, chat: &str, kind: &str, call: &str| {
+            let mut e = chat_ev(
+                id,
+                9,
+                chat,
+                ActivitySource::Adapter,
+                kind,
+                json!({"toolUseId": call, "decision": "allow", "tool": "shell"}),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let flags = check(
+            &[
+                start("a1", "session-flags"),
+                tap("t1", "a1", "call_a", "shell"),
+                rec("g1", "a1", "approval", "call_a"),
+                // The pre hook failed open; the post hook still ran.
+                tap("t2", "a1", "call_b", "shell"),
+                rec("p2", "a1", "tool.call", "call_b"),
+                // No hook at all: dropped by a managed-hooks-only rule.
+                tap("t3", "a1", "call_c", "shell"),
+                // Code Mode's tools send no hook.
+                tap("t4", "a1", "call_d", "exec"),
+                // Nor does `write_stdin`, by design (review F6R-3): it is
+                // transport for a command whose pre hook already ran.
+                tap("t6", "a1", "call_f", "write_stdin"),
+                rec("p6", "a1", "tool.call", "call_f"),
+                // No gate by choice.
+                start("a2", "none"),
+                tap("t5", "a2", "call_e", "shell"),
+            ],
+            &[],
+        );
+        let ungated: Vec<&Flag> = flags
+            .iter()
+            .filter(|f| f.reason == FlagReason::NoGateRecord)
+            .collect();
+        let ids: Vec<&str> = ungated.iter().map(|f| f.event_id.as_str()).collect();
+        assert_eq!(ids, vec!["t2", "t3"], "{flags:?}");
+        for f in &ungated {
+            assert!(f.summary.contains("no gate decision"), "{}", f.summary);
+            assert!(f.summary.contains("managed-hooks-only"), "{}", f.summary);
+        }
     }
 
     #[test]

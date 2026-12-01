@@ -282,6 +282,31 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
             "-c".to_string(),
             "check_for_update_on_startup=false".to_string(),
         ]);
+        // BT2-3, Tony's call (P fix 6): no plugins and no apps. Codex
+        // 0.167.2 turns `plugins` on by default and, at each start,
+        // refetches the plugin catalog into `$CODEX_HOME` and installs every
+        // plugin the ChatGPT account has installed (`core-plugins/src/
+        // manager.rs:2900-3030`, all under `plugins_enabled`, which is the
+        // feature, `core/src/config/mod.rs:1831`): code and MCP servers
+        // chosen in a browser, not in the project. Off, plugin hooks and
+        // plugin MCP servers go too (`ext/mcp/src/plugin.rs:458-462`,
+        // `core/src/mcp.rs:323`); the chat's own `mcp_servers` stay
+        // (`core/src/config/mod.rs:1922-1927`). `apps` (default on,
+        // `features/src/lib.rs:1663-1666`) adds the hosted `codex_apps`
+        // server, the account's connectors (`ext/mcp/src/lib.rs:44-55`;
+        // review F6R-4), as Claude Code's claude.ai connectors, which these
+        // chats turn off. A workspace's feature pin wins over both with no
+        // word (`core/src/config/managed_features.rs:176-191`; review
+        // F6R-2); a tool such a pin brings still meets derm's gate.
+        g.args.extend([
+            "-c".to_string(),
+            "features.plugins=false".to_string(),
+            "-c".to_string(),
+            "features.apps=false".to_string(),
+        ]);
+        g.line.push_str(
+            "; Codex loads no plugins or apps in this chat (features.plugins and features.apps off, unless a workspace pins them on): its tools are derm's and the project's, not the ChatGPT account's",
+        );
     }
     g
 }
@@ -303,8 +328,16 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
                 // (case 70; preset `failMode: open`), so the gate is there
                 // but is not one that holds.
                 expected: false,
-                how: "session-flags",
-                line: "derm run: derm's gate reaches Codex on its own command line (-c hooks, trusted there), which the chat cannot edit; Codex lets a call through when the hook fails or times out (case 70)".into(),
+                how: derm_core::policy::GATE_ROUTE_SESSION_FLAGS,
+                // F4R-5, Tony's call (P fix 6): a Business, Edu or
+                // Enterprise workspace's `allow_managed_hooks_only` drops a
+                // session-flags hook with no word (`hooks/src/engine/
+                // discovery.rs:113-115`), and a `hooks` pin wins over derm's
+                // `features.hooks=true` the same way (`core/src/config/
+                // managed_features.rs:176-191`, review F6R-2); the daemon's
+                // `no_gate_record` watches these chats, where tapped, for a
+                // call with no gate decision.
+                line: "derm run: derm's gate reaches Codex on its own command line (-c hooks, trusted there), which the chat cannot edit; Codex lets a call through when the hook fails or times out (case 70), and drops the gate under a workspace's managed-hooks-only rule or hooks pin: with the tap on, the daemon flags each call it sees come back with no gate decision".into(),
             },
             None => Gate {
                 how: "none",
@@ -577,6 +610,45 @@ mod tests {
             .is_empty());
     }
 
+    /// BT2-3 (P box test 2), Tony's call taken in P fix 6: an account's
+    /// Codex chat loads no plugins. Codex 0.167.2 turns `plugins`,
+    /// `remote_plugin` and `plugin_discovery_prefetch` on by default and, at
+    /// each start, refetches the plugin catalog into the project home and
+    /// installs every plugin the ChatGPT account has installed; all of it
+    /// runs only under `plugins_enabled` (`core-plugins/src/manager.rs:2900-
+    /// 3030`), which is the `plugins` feature (`core/src/config/mod.rs:1831`).
+    /// The chat's MCP servers from derm's own `-c` stay: only a plugin's are
+    /// dropped (`ext/mcp/src/plugin.rs:458-462`, `core/src/mcp.rs:323`).
+    #[test]
+    fn bt2_3_an_account_codex_chat_loads_no_plugins() {
+        for derm in ["/usr/local/bin/derm", "/bad path/derm"] {
+            let g = harness_gate("codex", derm, None);
+            // Review F6R-4: the ChatGPT account's apps (connectors) too, as
+            // Claude Code's claude.ai connectors are off in these chats.
+            for key in ["features.plugins=false", "features.apps=false"] {
+                assert!(
+                    g.args.windows(2).any(|w| w[0] == "-c" && w[1] == key),
+                    "{derm} {key}: {:?}",
+                    g.args
+                );
+            }
+            assert!(
+                g.line.contains("loads no plugins or apps"),
+                "{derm}: {}",
+                g.line
+            );
+        }
+        for h in ["pi", "claude-code"] {
+            assert!(
+                !harness_gate(h, "/usr/local/bin/derm", None)
+                    .args
+                    .iter()
+                    .any(|a| a.contains("plugins")),
+                "{h}"
+            );
+        }
+    }
+
     #[test]
     fn a_project_chat_writes_its_project_and_its_harnesss_store_and_not_the_account_home() {
         let id = ProjectId::of_real_path("/srv/a");
@@ -782,8 +854,9 @@ mod tests {
         let d = "/usr/local/bin/derm";
         let c = harness_gate("codex", d, None);
         assert_eq!((c.expected, c.how), (false, "session-flags"));
-        // The hooks' two `-c` pairs and BR-4's update check off.
-        assert_eq!(c.args.len(), 6);
+        // The hooks' two `-c` pairs, BR-4's update check off and BT2-3's
+        // plugins and apps off.
+        assert_eq!(c.args.len(), 10);
         let p = harness_gate("pi", d, Some(PI_PACKAGE));
         assert_eq!((p.expected, p.how), (true, "cli-package"));
         assert_eq!(p.args, vec!["-e".to_string(), PI_PACKAGE.to_string()]);

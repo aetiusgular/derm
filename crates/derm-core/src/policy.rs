@@ -785,6 +785,29 @@ pub const SHELL_TOOLS: &[&str] = &[
 /// JavaScript as a shell line. The join and the tap read this one list.
 pub const CODE_TOOLS: &[(&str, &str)] = &[("codex", "exec"), ("codex", "wait")];
 
+/// Tools a harness runs with no pre-tool hook by design, by harness id and
+/// the tap's normalized name, beyond `CODE_TOOLS` (review F6R-3). Codex
+/// 0.167.2's `write_stdin` is transport for a command whose own pre hook ran
+/// as `exec_command` (`core/src/tools/handlers/unified_exec/write_stdin.rs:
+/// 141-146`). Only the daemon's `noGateRecord` check reads this; the shell
+/// and taint checks do not.
+pub const NO_PRE_HOOK_TOOLS: &[(&str, &str)] = &[("codex", "write_stdin")];
+
+/// Whether `harness` sends no pre-tool hook for `tool` by design: a code
+/// tool or one of `NO_PRE_HOOK_TOOLS`.
+pub fn no_pre_hook_tool(harness: &str, tool: &str) -> bool {
+    code_tool(harness, tool)
+        || NO_PRE_HOOK_TOOLS
+            .iter()
+            .any(|(h, t)| *h == harness && t.eq_ignore_ascii_case(tool))
+}
+
+/// `run.start`'s `gate.route` for an agent account's chat whose gate is on
+/// the harness's own command line and fails open (Codex's `-c` hooks;
+/// contracts/events.md 7.3). `derm run` writes it and the daemon's
+/// `noGateRecord` check reads it (review F6R-1).
+pub const GATE_ROUTE_SESSION_FLAGS: &str = "session-flags";
+
 /// Whether `tool` (a normalized name) is a code tool of `harness`.
 pub fn code_tool(harness: &str, tool: &str) -> bool {
     CODE_TOOLS

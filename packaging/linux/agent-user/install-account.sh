@@ -36,7 +36,9 @@
 #      goes to 127.0.0.0/8 or ::1, and DNS (port 53) is refused on loopback
 #      too: derm-egress resolves names.
 #   8. derm-agents-nft.service, enabled, so the table comes back at boot and
-#      after nftables.service flushes the ruleset.
+#      after nftables.service flushes the ruleset; and a drop-in on
+#      nftables.service that loads the table in its own start and reload, so
+#      a plain `systemctl start nftables` cannot leave it gone (BT2-6).
 #   9. /etc/tmpfiles.d/derm-accounts-<you>.conf: /run/derm-agent/<your uid>
 #      (0711, yours), the base of each chat's bridge, remade at boot.
 #  10. TIOCSTI off: /etc/sysctl.d/90-derm-agents.conf and
@@ -72,6 +74,7 @@ AUGENRULES=/usr/sbin/augenrules
 AUDITCTL=/usr/sbin/auditctl
 AUDIT_DIR=/etc/audit/rules.d
 UNIT=/etc/systemd/system/derm-agents-nft.service
+DROPIN=/etc/systemd/system/nftables.service.d/derm-agents.conf
 GROUP=derm-agents
 HOMES=/var/lib/derm/agents
 NAME_RE='^[a-z_][a-z0-9_-]{0,31}$'
@@ -249,8 +252,20 @@ else
 	"${A[@]}" render --gid 0 --uid 0 | sed 's/^/   | /'
 fi
 
-say "8. $UNIT (undo: systemctl disable, rm, with the last account)"
+say "8. $UNIT and $DROPIN (undo: systemctl disable, rm, with the last account)"
 run install -o root -g root -m 0644 "$HERE/derm-agents-nft.service" "$UNIT"
+# BT2-6, Tony's call (P fix 6): rendered by accounts.py, which `check`
+# compares it with. A folder that is there already is left as it is.
+[ -d "${DROPIN%/*}" ] || run install -d -o root -g root -m 0755 "${DROPIN%/*}"
+if [ "$DRY" = 0 ]; then
+	tmp="$(mktemp "${DROPIN%/*}/.derm-agents.conf.XXXXXX")"
+	"${A[@]}" nftables-dropin >"$tmp" || { rm -f "$tmp"; die "the nftables drop-in was not written"; }
+	chmod 0644 "$tmp"
+	mv -f "$tmp" "$DROPIN"
+else
+	echo "   writes $DROPIN:"
+fi
+"${A[@]}" nftables-dropin | sed 's/^/   | /'
 if [ -d /run/systemd/system ]; then
 	run systemctl daemon-reload
 	run systemctl enable derm-agents-nft.service
