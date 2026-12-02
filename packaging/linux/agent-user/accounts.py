@@ -33,6 +33,7 @@ import pwd
 import re
 import socket
 import stat
+import subprocess
 import sys
 import time
 import unicodedata
@@ -835,6 +836,59 @@ def send_errno(family, typ, addr, timeout=3.0):
         s.close()
 
 
+BWRAP = "/usr/bin/bwrap"
+USERNS_SYSCTL = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+BWRAP_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
+
+
+def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PROFILE):
+    """Request PG-6 (lane PG): what an account chat's mount layer needs.
+    derm makes it with Ubuntu's /usr/bin/bwrap, by that path, only when it
+    is root's and no one else can write it (`run/mount`, case 37); with the
+    kernel's user-namespace restriction on, bwrap works only under AppArmor's
+    bwrap-userns-restrict profile (Ubuntu's apparmor 5.0.0~beta1-0ubuntu7
+    ships it; P-B3, lane PG's R1). Without a layer an account chat still runs,
+    on its Landlock domain alone, and says so (P-C9): these lines are skipped,
+    never failed, and name the fix. With --probe, run as the account, bwrap
+    makes a user namespace once."""
+    name = "mount layer"
+    try:
+        st = os.lstat(bwrap)
+    except OSError:
+        rep.skip(name, f"no {bwrap}: account chats run on their Landlock domain alone (a shared /tmp, the account's /dev/pts, resolved's and the bus's sockets in reach); install it: sudo apt install bubblewrap")
+        return
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        rep.skip(name, f"{bwrap} is not a regular file of root's that only root can write, so derm does not use it and account chats run with no mount layer; reinstall it: sudo apt install --reinstall bubblewrap")
+        return
+    restricted = False
+    try:
+        with open(sysctl, encoding="ascii") as f:
+            restricted = f.read().strip() == "1"
+    except OSError:
+        pass
+    if restricted and not os.path.isfile(profile):
+        rep.skip(name, f"kernel.apparmor_restrict_unprivileged_userns is 1 and AppArmor's bwrap-userns-restrict profile ({profile}) is not there, so {bwrap} cannot make a user namespace and account chats run with no mount layer; install the apparmor package that ships it (Ubuntu's apparmor 5.0.0~beta1-0ubuntu7 does; other releases not read)")
+        return
+    try:
+        out = subprocess.run([bwrap, "--version"], capture_output=True, text=True, timeout=10, check=False)
+        version = out.stdout.strip() or "of an unread version"
+    except (OSError, subprocess.SubprocessError):
+        version = "of an unread version"
+    detail = f"{bwrap} ({version}), root's" + (f"; {profile} there" if restricted else "")
+    if not probe:
+        rep.ok(name, detail)
+        return
+    try:
+        r = subprocess.run([bwrap, "--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True, timeout=10, check=False)
+        made, why = r.returncode == 0, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
+    except (OSError, subprocess.SubprocessError) as e:
+        made, why = False, str(e)
+    if made:
+        rep.ok(name, detail + "; made a user namespace as this account")
+    else:
+        rep.skip(name, f"{detail}; it could not make a user namespace as this account ({why}), so account chats run with no mount layer")
+
+
 def check_probe(rep, data):
     me = os.getuid()
     names = {a["uid"]: a["name"] for a in (data or {}).get("accounts", [])}
@@ -953,6 +1007,52 @@ def cmd_marker(rules=RULES, marker=MARKER):
     os.replace(tmp, marker)
 
 
+def group_folders(gid, registries, cap=1 << 20):
+    """SBT-6 (S box test): the folders a person's registered projects name,
+    and every folder above each, that still carry `gid` (the accounts'
+    group, about to be deleted). Each registry (`~/.derm/projects.json`,
+    contracts/projects.md 1.2) is opened with no link followed and read up
+    to `cap` bytes; one that is missing, a link, too big or not JSON names
+    nothing. Paths are read as written (`folder` is a real path when `derm
+    project add` took it) and never followed: lstat only."""
+    out = set()
+    for reg in registries:
+        try:
+            fd = os.open(reg, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                continue
+            raw = os.read(fd, cap + 1)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        if len(raw) > cap:
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            continue
+        projects = data.get("projects") if isinstance(data, dict) else None
+        for p in projects if isinstance(projects, list) else []:
+            folder = p.get("folder") if isinstance(p, dict) else None
+            if not isinstance(folder, str) or not folder.startswith("/") or "\0" in folder:
+                continue
+            path = os.path.normpath(folder)
+            while True:
+                try:
+                    if os.lstat(path).st_gid == gid:
+                        out.add(path)
+                except OSError:
+                    pass
+                if path == "/":
+                    break
+                path = os.path.dirname(path)
+    return sorted(out)
+
+
 def main(argv):
     if not argv:
         print(__doc__ or "usage: accounts.py check|render|nftables-dropin|valid-slug|valid-label|upsert|remove|marker", file=sys.stderr)
@@ -969,6 +1069,7 @@ def main(argv):
             data = check_static(rep)
             if "--probe" in opts:
                 check_probe(rep, data)
+            check_layer(rep, "--probe" in opts)
             print_report(rep, "--json" in opts)
             return 0 if rep.passed else 1
         if cmd == "render":
@@ -1027,6 +1128,10 @@ def main(argv):
             return 0
         if cmd == "tiocsti-restore" and not rest:
             cmd_tiocsti_restore()
+            return 0
+        if cmd == "group-folders" and rest and rest[0].isdigit():
+            for path in group_folders(int(rest[0]), rest[1:]):
+                print(path)
             return 0
         if cmd == "anchor-names" and not rest:
             data = read_anchor()

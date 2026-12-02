@@ -32,7 +32,7 @@ ran `sudo`.
 |---|---|---|
 | 1 | `/usr/local/libexec/derm/agent-user/` (root's, 0755): the undo, `uninstall.sh`, `uninstall-account.sh` and `accounts.py`, copied where only root writes; every folder from `/` to it must be a real folder (no link), root's, and not group or world writable, and a missing one is made root's 0755. Each file's sha256, read back from the copy, goes in `/etc/derm/uninstall.sha256` (root's, 0644, `sha256sum` format). Every undo line names this copy (review AI-8, rules case 284; dpkg keeps maintainer scripts the same way, root's, in `/var/lib/dpkg/info`) | removed with the last account, as the uninstall's last step |
 | 2 | `/usr/local/lib/derm/agents.py` (root's, 0644): the helper the unit and the check run, copied from `accounts.py` and checked by hash, after the same folder check of `/usr/local/lib` | removed with the last account |
-| 3 | The group `derm-agents` (system group, no members listed). An existing group with members is refused | `groupdel`, with the last account |
+| 3 | The group `derm-agents` (system group, no members listed). An existing group with members is refused | `groupdel`, with the last account; kept, and the folders named, while a project folder you registered (`~/.derm/projects.json`) or a folder above it still has its id, since a group made later with that id would reach them (SBT-6): give each another group, then run the undo again |
 | 4 | The user `derm-<slug>`: system user, primary group `derm-agents` and no other group, home `/var/lib/derm/agents/<slug>` (0700), password locked | `userdel --remove` (`--keep-home` keeps it) |
 | 5 | In the home, `signin/` with `claude-code/`, `codex/` and `pi/` (the sign-in store, one folder per harness, outside every project home) and `projects/` (the parent of each project's `home`, `tmp` and `run`, which derm's helper makes as the account): the account's, 0700 (`contracts/projects.md` section 2.2). Made by root through open folders, never through a link; an entry there that is a link or a file is refused and named | they go with the home |
 | 6 | `/etc/derm/agents.json` (root's, 0644): `{"version": 1, "group": "derm-agents", "accounts": [{"name", "uid", "subscription", "home"}]}`, exactly the contract in `plans/parallel_build_accounts.md` section 2. A file there that is not a regular file of root's, is group or world writable, or does not parse is refused, and nothing is written over it | the entry removed; the file goes with the last account |
@@ -56,6 +56,28 @@ again. That copy checks itself first: every folder to it root's alone and
 each file the sha256 the install recorded, or it changes nothing. It removes
 only a user install.sh made (its comment is `derm agent <slug>`), and runs on
 a half-installed account too.
+
+### The mount layer
+
+Each account chat runs in its own mount layer where Ubuntu's `/usr/bin/bwrap`
+can make one, as the account, before its Landlock domain (`run/mount`, lane
+PG): a private `/tmp`, `/var/tmp` and `/dev` (its own terminals only),
+systemd-resolved's and the system bus's sockets covered, of the account's
+projects only the chat's own, and the tool shell that keeps the sign-in store
+from the commands the harness's tools run (call 1a). It needs:
+
+- bubblewrap at `/usr/bin/bwrap`, root's and writable by root alone
+  (`sudo apt install bubblewrap`); derm's layer was read and run at 0.11.1
+  and names any other release "unverified" at the start;
+- where `kernel.apparmor_restrict_unprivileged_userns` is 1 (Ubuntu 24.04 and
+  later), AppArmor's `bwrap-userns-restrict` profile in `/etc/apparmor.d`,
+  which lets `/usr/bin/bwrap` alone make a user namespace (Ubuntu's apparmor
+  5.0.0~beta1-0ubuntu7 ships it; other releases not read).
+
+Without them a chat still starts, on its Landlock domain alone, and its start
+line says so. `agents.py check` names what is missing on its `mount layer`
+line, and `check --probe`, run as the account, makes a user namespace with
+bubblewrap once.
 
 ### TIOCSTI
 

@@ -77,12 +77,25 @@ SUDOERS="/etc/sudoers.d/derm-$SLUG"
 echo "This removes the agent account $ACCOUNT$([ "$KEEP" = 1 ] && echo ", keeping its home") (derm)."
 # Step S7 (box test Look out for 43): removing the account deletes its
 # sign-in files, which signs nothing out at the vendor.
-echo "Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account $SLUG (Claude Code's logout revokes the sign-in at Anthropic), and derm agents logout codex --account $SLUG (Codex's logout asks OpenAI to revoke it, which was not shown to end the session: also sign it out in ChatGPT's settings)."
+echo "Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account $SLUG (Claude Code's logout revokes the sign-in at Anthropic), and derm agents logout codex --account $SLUG (Codex's logout revokes the sign-in at OpenAI)."
 [ "$DRY" = 1 ] && echo "(dry run: nothing changes)"
 if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
 	read -r -p "Go ahead? [y/N] " answer
 	[ "$answer" = y ] || [ "$answer" = Y ] || die "stopped; nothing changed"
 fi
+
+# SBT-6 (S box test): each person whose bridges the install made, read now
+# (step 4 removes their tmpfiles file), for their project registry: a
+# project folder they gave the accounts' group keeps its number after
+# groupdel, and a group made later with that number would reach it.
+REGS=()
+for f in /etc/tmpfiles.d/derm-accounts-*.conf; do
+	[ -e "$f" ] || continue
+	owner="${f##*/derm-accounts-}"; owner="${owner%.conf}"
+	case "$owner" in ''|*[!a-z0-9_.-]*) continue ;; esac
+	ohome="$(getent passwd "$owner" | cut -d: -f6)" || continue
+	[ -n "$ohome" ] && REGS+=("$ohome/.derm/projects.json")
+done
 
 OURS=0
 if getent passwd "$ACCOUNT" >/dev/null; then
@@ -183,8 +196,13 @@ elif getent group "$GROUP" >/dev/null; then
 	gid="$(getent group "$GROUP" | cut -d: -f3)"
 	users="$(getent passwd | awk -F: -v g="$gid" '$4 == g { print $1 }' | grep -vx -- "$ACCOUNT" || true)"
 	members="$(getent group "$GROUP" | cut -d: -f4)"
+	held="$("${A[@]}" group-folders "$gid" "${REGS[@]}" 2>/dev/null || true)"
 	if [ -n "$users$members" ]; then
 		echo "   kept: $users $members still use it"
+	elif [ -n "$held" ]; then
+		echo "   kept: these folders still have its id ($gid), which a group made later with that id would get:"
+		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
+		echo "   give each another group (sudo chgrp <your group> <folder>), then run this undo again"
 	else
 		run groupdel "$GROUP"
 	fi

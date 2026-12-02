@@ -4,7 +4,7 @@
 // table, real sockets) are tests/root-e2e.sh, run as root on a throwaway
 // machine; CI's runners are not used for that.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -304,5 +304,83 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(r.stdout).not.toContain("==");
     const u = spawnSync(join(dir, "uninstall.sh"), ["--account", "A", "--dry-run"], { encoding: "utf8" });
     expect(u.status).toBe(1);
+  });
+
+  // SBT-6 (S box test, low): after the last account the uninstaller deleted
+  // the group, and a project root the person had given that group kept its
+  // number, which a group made later would get. The helper lists every
+  // registered project folder and its parents that still carry the gid,
+  // reading each registry with no link followed; the uninstaller keeps the
+  // group while any is listed.
+  it("names the project folders that still carry the group's id (SBT-6)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-sbt6-"));
+    const proj = join(base, "srv", "agents", "pa");
+    mkdirSync(proj, { recursive: true });
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "pa", added: 1 }] }));
+    const gid = lstatSync(proj).gid;
+    const r = py("group-folders", String(gid), reg, join(base, "missing.json"));
+    expect(r.status, r.stderr).toBe(0);
+    const listed = r.stdout.split("\n").filter(Boolean);
+    expect(listed).toContain(proj);
+    expect(listed).toContain(join(base, "srv", "agents"));
+    for (const p of listed) expect(lstatSync(p).gid, p).toBe(gid);
+    // A gid nothing carries lists nothing.
+    expect(py("group-folders", "4294967000", reg).stdout).toBe("");
+    // A registry reached through a link is not read.
+    const link = join(base, "link.json");
+    symlinkSync(reg, link);
+    expect(py("group-folders", String(gid), link).stdout).toBe("");
+    // The uninstaller's dry run names the step that keeps the group.
+    expect(readFileSync(join(dir, "uninstall-account.sh"), "utf8")).toContain("group-folders");
+  });
+
+  // Request PG-6 (lane PG): the check names what an account chat's mount
+  // layer needs, bubblewrap and, where the kernel restricts user
+  // namespaces, AppArmor's bwrap-userns-restrict profile. A missing layer
+  // is no failure (the chat runs on its domain alone and says so, P-C9), so
+  // these are skipped lines that name the fix.
+  it("names what the mount layer needs (PG-6)", () => {
+    const run = (bwrap: string, restrict: string | null, profile: string) => {
+      const base = mkdtempSync(join(tmpdir(), "derm-pg6-"));
+      const sysctl = join(base, "restrict");
+      if (restrict !== null) writeFileSync(sysctl, restrict);
+      const out = execFileSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          "import importlib.util,json,sys\n" +
+            "s=importlib.util.spec_from_file_location('a',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n" +
+            "r=m.Report();m.check_layer(r,False,bwrap=sys.argv[2],sysctl=sys.argv[3],profile=sys.argv[4]);print(json.dumps(r.items))",
+          helper,
+          bwrap,
+          sysctl,
+          profile,
+        ],
+        { encoding: "utf8" },
+      );
+      return JSON.parse(out) as Array<{ check: string; ok: boolean; skipped?: boolean; detail: string }>;
+    };
+    const none = run("/nonexistent/bwrap", null, "/nonexistent/profile");
+    expect(none[0].check).toBe("mount layer");
+    expect(none[0].ok).toBe(true);
+    expect(none[0].skipped).toBe(true);
+    expect(none[0].detail).toContain("apt install bubblewrap");
+    const mine = mkdtempSync(join(tmpdir(), "derm-pg6b-"));
+    const fake = join(mine, "bwrap");
+    writeFileSync(fake, "#!/bin/sh\n");
+    chmodSync(fake, 0o777);
+    const loose = run(fake, null, "/nonexistent/profile");
+    expect(loose[0].skipped).toBe(true);
+    expect(loose[0].detail).toContain("derm does not use it");
+    if (lstatSync("/usr/bin/bwrap", { throwIfNoEntry: false })?.uid === 0) {
+      const restricted = run("/usr/bin/bwrap", "1\n", "/nonexistent/profile");
+      expect(restricted[0].skipped).toBe(true);
+      expect(restricted[0].detail).toContain("bwrap-userns-restrict");
+      const open = run("/usr/bin/bwrap", "0\n", "/nonexistent/profile");
+      expect(open[0].skipped, open[0].detail).toBeUndefined();
+      expect(open[0].detail).toContain("/usr/bin/bwrap");
+    }
   });
 });
