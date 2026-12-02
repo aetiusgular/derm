@@ -1331,7 +1331,11 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
                 Presence::No => "no",
                 Presence::Unknown => "unknown",
             },
+            // Review P2R-6: `revoked` only where the harness's logout fails
+            // when the revoke does (Claude Code's line); Codex's says the
+            // revoke was asked, which `revokeAsked` records.
             "revoked": line.contains("revoked at the vendor"),
+            "revokeAsked": revoke_asked(h, &line),
             "admitted": t.admitted(),
             "failed": failed,
         }),
@@ -1605,6 +1609,12 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
 /// logout exited 0, a sign-in file was there to revoke, the tunnel admitted
 /// a connection to the sign-in host and none failed; else that no revoke
 /// was shown, and where to sign it out by hand.
+/// Review P2R-6: whether the logout's line is the harness's own revoke line
+/// (the four conditions held), whatever it claims.
+pub(crate) fn revoke_asked(h: &harness::SignIn, line: &str) -> bool {
+    line == h.revoke
+}
+
 pub(crate) fn revoke_line(
     h: &harness::SignIn,
     logout_ok: bool,

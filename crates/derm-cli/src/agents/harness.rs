@@ -94,7 +94,11 @@ pub const ALL: &[SignIn] = &[
         // through a pass-through stand-in: "your refresh token was
         // revoked" (V by run). That the revoke, not a rotation, is why: I
         // (the token was unused between the copy and the logout).
-        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; on the box OpenAI refused the kept refresh token as revoked after a logout (S box test's step 9), so the sign-in is revoked at the vendor",
+        // Review P2R-6 (V by read): a failed revoke is only logged
+        // (`manager.rs:1079-1081`); the file goes and the logout exits 0
+        // (`cli/src/login.rs:609-620`), so derm cannot see this one's
+        // answer.
+        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; Codex does not report a failed revoke, so derm cannot tell that this one went through (on the box OpenAI did refuse the kept refresh token after a logout, S box test's step 9); to be sure, sign it out in ChatGPT's own settings too",
     },
 ];
 

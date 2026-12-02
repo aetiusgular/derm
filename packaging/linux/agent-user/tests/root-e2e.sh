@@ -407,7 +407,7 @@ grep -q "derm agents logout claude-code --account max1" "$WORK/un1.log"; expect 
 grep -q "derm agents logout codex --account max1" "$WORK/un1.log"; expect "...and Codex's" 0 "$?"
 # S box test step 9 (P2 integration): OpenAI refused the kept refresh token
 # after Codex's logout, so the line says it revokes.
-grep -q "Codex's logout revokes the sign-in at OpenAI" "$WORK/un1.log"; expect "...which revokes Codex's sign-in" 0 "$?"
+grep -q "Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke" "$WORK/un1.log"; expect "...which asks OpenAI to revoke Codex's sign-in (P2R-6)" 0 "$?"
 [ -e /etc/audit/rules.d/50-derm-424242.rules ]; expect "max1's audit rules gone, whatever uid they name" 1 "$?"
 [ -e /etc/audit/rules.d/50-derm-424243.rules ]; expect "another account's audit rules kept" 0 "$?"
 rm -f /etc/audit/rules.d/50-derm-424243.rules

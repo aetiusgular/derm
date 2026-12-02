@@ -1835,6 +1835,10 @@ fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
     assert_eq!(e.detail["hadFile"], true);
     assert_eq!(e.detail["fileAfter"], "no");
     assert_eq!(e.detail["revoked"], false, "the stand-in reached no vendor");
+    assert_eq!(
+        e.detail["revokeAsked"], false,
+        "the stand-in reached no vendor"
+    );
     assert!(!r.out.contains("no record of this logout"), "{}", r.out);
     // With no daemon, it says so.
     std::fs::write(c.join(".credentials.json"), "made-up").unwrap();
@@ -1877,11 +1881,22 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
     // refused the kept refresh token as revoked; Codex 0.167.2's logout posts
     // it to auth.openai.com/oauth/revoke first (`cli/src/login.rs:566-620`,
     // `login/src/auth/manager.rs:1062-1086`, `revoke.rs:55-131`). Codex's
-    // line now claims a revoke on the same four conditions as Claude Code's.
+    // line said a revoke on the same four conditions as Claude Code's.
+    // Review P2R-6: Codex logs a failed revoke and still deletes the file
+    // and exits 0 (`manager.rs:1079-1081`), so none of the four shows this
+    // revoke went through: the line says it was asked, and to sign out in
+    // ChatGPT's settings to be sure.
     let cx_admitted = vec!["auth.openai.com:443".to_string()];
     let x = super::revoke_line(cx, true, true, &cx_admitted, &[]);
-    assert!(x.contains("revoked at the vendor"), "{x}");
-    assert!(!x.contains("was not shown"), "{x}");
+    assert!(!x.contains("revoked at the vendor"), "{x}");
+    assert!(
+        x.contains("asks OpenAI to revoke")
+            && x.contains("does not report a failed revoke")
+            && x.contains("ChatGPT's own settings"),
+        "{x}"
+    );
+    assert!(super::revoke_asked(cx, &x));
+    assert!(super::revoke_asked(cc, &good));
     for (ok, had, adm, failed) in [
         (false, true, cx_admitted.clone(), vec![]),
         (true, false, cx_admitted.clone(), vec![]),
