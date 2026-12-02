@@ -21,6 +21,22 @@ pub(in crate::daemon) fn attach(daemon: &Arc<Daemon>) {
     daemon.project.attach(Arc::downgrade(&host));
 }
 
+/// The project layer's outcome for an answer. A refusal keeps why (S box
+/// test Look out for 17; review P2R-12: a boundary's no is not the
+/// person's).
+fn asked_for(answer: Answer, scope: AnswerScope, by: AnsweredBy) -> Asked {
+    match (answer, scope) {
+        (Answer::Yes, AnswerScope::Session) => Asked::Session,
+        (Answer::Yes, AnswerScope::Once) => Asked::Once,
+        (Answer::No, _) => match by {
+            AnsweredBy::Timeout => Asked::Timeout,
+            AnsweredBy::None => Asked::NoApprover,
+            AnsweredBy::Boundary => Asked::Boundary,
+            AnsweredBy::Approver => Asked::No,
+        },
+    }
+}
+
 impl Host for Daemon {
     /// As `op_approve` does for a gate's ask: the request and its outcome
     /// are recorded (`approval-<uuid>`, case 35's last copy per id), and the
@@ -54,16 +70,7 @@ impl Host for Daemon {
             granted_at: now_ms(),
             ended_at: None,
         });
-        match (answer, scope) {
-            (Answer::Yes, AnswerScope::Session) => Asked::Session,
-            (Answer::Yes, AnswerScope::Once) => Asked::Once,
-            // S box test Look out for 17: a refusal keeps why.
-            (Answer::No, _) => match by {
-                AnsweredBy::Timeout => Asked::Timeout,
-                AnsweredBy::None => Asked::NoApprover,
-                _ => Asked::No,
-            },
-        }
+        asked_for(answer, scope, by)
     }
 
     fn record(&self, event: Event) {

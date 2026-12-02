@@ -586,3 +586,25 @@ fn pe_r3_a_session_yes_grants_the_chat_and_a_gate_cannot_offer_it() {
     let _ = harness.kill();
     let _ = harness.wait();
 }
+
+/// Review P2R-12 (red first: a boundary's no read "the person said
+/// no").
+#[test]
+fn p2r_12_each_no_keeps_who_answered() {
+    for (by, want) in [
+        (AnsweredBy::Approver, Asked::No),
+        (AnsweredBy::Timeout, Asked::Timeout),
+        (AnsweredBy::None, Asked::NoApprover),
+        (AnsweredBy::Boundary, Asked::Boundary),
+    ] {
+        assert_eq!(asked_for(Answer::No, AnswerScope::Once, by), want, "{by:?}");
+    }
+    assert_eq!(
+        Asked::Boundary.refused(),
+        Some("no one is asked in this chat; its boundary answered no")
+    );
+    assert_eq!(
+        asked_for(Answer::Yes, AnswerScope::Session, AnsweredBy::Approver),
+        Asked::Session
+    );
+}

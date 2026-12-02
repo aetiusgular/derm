@@ -88,6 +88,9 @@ pub enum Asked {
     Timeout,
     /// No approver connected (case 63).
     NoApprover,
+    /// Review P2R-12: no one is asked in this chat; its boundary is the
+    /// answer (`AnsweredBy::Boundary`).
+    Boundary,
     /// Yes, this once.
     Once,
     /// Yes, for the rest of the caller's chat (P7).
@@ -102,6 +105,7 @@ impl Asked {
             Asked::No => Some("the person said no"),
             Asked::Timeout => Some("no one answered the ask in time"),
             Asked::NoApprover => Some("no derm approver is connected to ask"),
+            Asked::Boundary => Some("no one is asked in this chat; its boundary answered no"),
             Asked::Once | Asked::Session => None,
         }
     }
