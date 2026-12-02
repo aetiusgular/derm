@@ -69,7 +69,9 @@ pub fn seen_uid(uid: u32) -> u32 {
         .ok()
         .and_then(|t| t.trim().parse().ok())
         .unwrap_or(65534);
-    seen_uid_with(uid, map.as_deref(), overflow)
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    seen_uid_in(uid, me, map.as_deref(), overflow)
 }
 
 /// What a file owned by `uid` (another user than this process) shows as,
@@ -88,8 +90,39 @@ pub fn seen_other_with(uid: u32, me: u32, shown: u32) -> Option<u32> {
     (uid == me || shown != me).then_some(shown)
 }
 
+/// [`seen_uid`] with this process's uid `me` given. Review P2R-1: with
+/// `--dev`, unprivileged bubblewrap nests a second user namespace
+/// (`bubblewrap.c:3285-3297, 3450-3489` at v0.11.1), so the inner
+/// `uid_map` reads "<uid> 0 1": its outside column is the middle
+/// namespace's, not the initial one's, and reading it as the initial
+/// namespace's mapped root onto the account. A map of one line that maps
+/// `me` alone is that shape, nested or not: only `me` shows as itself and
+/// every other owner shows the overflow uid. Any other map is read as one
+/// level ([`seen_uid_with`]).
+pub fn seen_uid_in(uid: u32, me: u32, map: Option<&str>, overflow: u32) -> u32 {
+    if let Some(m) = map {
+        let lines: Vec<Vec<u64>> = m
+            .lines()
+            .map(|l| {
+                l.split_whitespace()
+                    .filter_map(|w| w.parse().ok())
+                    .collect()
+            })
+            .filter(|f: &Vec<u64>| !f.is_empty())
+            .collect();
+        if let [f] = &lines[..] {
+            if let [inside, _, 1] = f[..] {
+                if inside == u64::from(me) {
+                    return if uid == me { me } else { overflow };
+                }
+            }
+        }
+    }
+    seen_uid_with(uid, map, overflow)
+}
+
 /// [`seen_uid`] for a given `uid_map` text (`None`: no map, the identity)
-/// and overflow uid.
+/// and overflow uid, read as one level of namespace.
 pub fn seen_uid_with(uid: u32, map: Option<&str>, overflow: u32) -> u32 {
     let Some(map) = map else { return uid };
     for line in map.lines() {

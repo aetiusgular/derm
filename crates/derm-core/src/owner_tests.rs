@@ -321,12 +321,23 @@ fn pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots() {
     let me = std::env::current_exe().unwrap();
     let exe = base.join("t");
     std::fs::copy(&me, &exe).unwrap();
+    // Review P2R-1: derm's layer passes `--dev`, with which unprivileged
+    // bubblewrap nests a second user namespace (`bubblewrap.c:3285-3297,
+    // 3450-3489` at v0.11.1) and `uid_map` reads "<uid> 0 1"; so the run
+    // uses the layer's own `--dev` as well as the plain form.
+    let dev = std::env::var("DERM_PG2_DEV").is_ok_and(|v| v == "1");
     let run = |p: &std::path::Path| {
+        let mut a = vec!["--unshare-user", "--bind", "/", "/"];
+        if dev {
+            a.extend(["--dev", "/dev"]);
+        }
+        a.push("--");
         let out = std::process::Command::new(bwrap)
-            .args(["--unshare-user", "--bind", "/", "/", "--"])
+            .args(&a)
             .arg(&exe)
             .args(["--exact", "owner::tests::pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots", "--nocapture", "--test-threads=1"])
             .env(ROLE, p)
+            .env_remove("DERM_PG2_DEV")
             .uid(65533)
             .gid(65533)
             .output()
@@ -353,4 +364,57 @@ fn pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots() {
     }
     assert!(roots.starts_with("text"), "{roots}");
     assert!(agents.starts_with("problem"), "{agents}");
+}
+
+/// Review P2R-1 (red first: "/ is not owned by uid 0" at `f0492b2`): the
+/// same run with the layer's `--dev`, where bubblewrap nests two user
+/// namespaces and `uid_map` reads "<uid> 0 1".
+#[cfg(target_os = "linux")]
+#[test]
+fn p2r_1_with_the_layers_dev_roots_anchor_still_reads_as_roots() {
+    if std::env::var("DERM_PG2_ANCHOR").is_ok() {
+        return;
+    }
+    // SAFETY: geteuid takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("not run: needs root");
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(me)
+        .args([
+            "--exact",
+            "owner::tests::pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("DERM_PG2_DEV", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{err} {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(!err.contains("not run"), "{err}");
+}
+
+/// Review P2R-1: in a user namespace that is not the initial one, only this
+/// process's own uid is mapped (bubblewrap maps the caller alone, nested or
+/// not), so every other owner shows the overflow uid whatever the map's
+/// outside column says; the initial namespace is the identity.
+#[test]
+fn p2r_1_only_the_readers_own_uid_is_mapped_in_a_namespace() {
+    let nested = "     65533          0          1\n";
+    let plain = "     65533      65533          1\n";
+    let initial = "         0          0 4294967295\n";
+    for map in [nested, plain] {
+        assert_eq!(seen_uid_in(0, 65533, Some(map), 65534), 65534, "{map}");
+        assert_eq!(seen_uid_in(1000, 65533, Some(map), 65534), 65534, "{map}");
+        assert_eq!(seen_uid_in(65533, 65533, Some(map), 65534), 65533, "{map}");
+    }
+    assert_eq!(seen_uid_in(0, 997, Some(initial), 65534), 0);
+    assert_eq!(seen_uid_in(1000, 997, Some(initial), 65534), 1000);
+    assert_eq!(seen_uid_in(1000, 997, None, 65534), 1000);
 }
