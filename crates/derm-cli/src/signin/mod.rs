@@ -37,6 +37,7 @@ use serde_json::{json, Value};
 #[cfg(test)]
 mod tests;
 
+#[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only command and ask
 pub const USAGE: &str = "usage: derm signin <mode|show> ...
   derm signin mode <claude-code|codex|pi> <ask|auto|default>
   derm signin mode secret <id> <ask|auto|default>
@@ -301,6 +302,7 @@ pub fn ask_daemon(_: &Path, _: &str, _: &Value, _: Duration) -> Result<Answer, S
 }
 
 /// The answer in a `signin.ask` reply.
+#[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only command and ask
 pub fn answer_of(reply: &Value) -> Answer {
     Answer {
         yes: reply.get("answer").and_then(Value::as_str) == Some("yes"),
@@ -372,6 +374,7 @@ pub(crate) fn run(
 }
 
 /// What `mode` changes: a service, or a secret by id.
+#[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only command and ask
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
     Service(String),
@@ -531,6 +534,7 @@ fn show(home: &Path, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 
 /// One line per service and per named secret: its mode as set, or the
 /// default. What `derm signin show` and `derm status` print.
+#[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only command and ask
 pub fn mode_lines(s: &SignIn) -> Vec<String> {
     let mut v: Vec<String> = derm_tap::settings::SIGNIN_SERVICES
         .iter()
@@ -548,6 +552,7 @@ pub fn mode_lines(s: &SignIn) -> Vec<String> {
 }
 
 /// A word from the command line as a line may show it.
+#[cfg_attr(not(unix), allow(dead_code))] // used by the Unix-only command and ask
 fn shown(s: &str) -> String {
     s.chars()
         .take(40)
