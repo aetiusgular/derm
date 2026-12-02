@@ -1960,7 +1960,13 @@ fn denied_then_ran<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
     let mut seen: HashSet<(&str, &str)> = HashSet::new();
     let mut out = Vec::new();
     for e in input.events {
-        if e.source != ActivitySource::Adapter || e.kind != "tool.call" {
+        // Review P2R-5: a post hook's record only (it carries the result's
+        // hash: `claude_format/mod.rs:331-333`, `hermes.rs:223`); derm's
+        // ACP proxy records each call before it asks, with no result.
+        if e.source != ActivitySource::Adapter
+            || e.kind != "tool.call"
+            || e.detail.get("resultSha256").is_none()
+        {
             continue;
         }
         let Some(call) = str_field(e, "toolUseId") else {
@@ -3571,9 +3577,22 @@ mod tests {
                 chat,
                 ActivitySource::Adapter,
                 kind,
-                json!({"toolUseId": call, "decision": decision, "tool": "bash"}),
+                if kind == "tool.call" {
+                    // A post hook's record carries the result's hash.
+                    json!({"toolUseId": call, "decision": decision, "tool": "bash", "resultSha256": "ab"})
+                } else {
+                    json!({"toolUseId": call, "decision": decision, "tool": "bash"})
+                },
             );
             e.harness = "codex".into();
+            e
+        };
+        // Review P2R-5: derm's ACP proxy posts a tool.call for each
+        // session/update before it asks (`acp/proxy.rs:571-583`), with the
+        // call's id and no result: a denied ACP call is not one that ran.
+        let acp = |id: &str, at: i64, kind: &str, d: serde_json::Value| {
+            let mut e = chat_ev(id, at, "g1", ActivitySource::Adapter, kind, d);
+            e.harness = "gemini".into();
             e
         };
         let mut tapped = chat_ev(
@@ -3600,6 +3619,18 @@ mod tests {
                 tapped,
                 // The same call id in another chat ran: not this chat's.
                 rec("e1p", 11, "c2", "tool.call", "call_b", "allow"),
+                acp(
+                    "g1c",
+                    9,
+                    "tool.call",
+                    json!({"toolUseId": "t1", "status": "pending", "gate": "asked"}),
+                ),
+                acp(
+                    "g1a",
+                    10,
+                    "approval",
+                    json!({"toolUseId": "t1", "decision": "deny"}),
+                ),
             ],
             &[],
         );
