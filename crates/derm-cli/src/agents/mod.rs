@@ -199,9 +199,15 @@ pub(crate) struct Ctx<'a> {
     /// Step S6: the daemon's activity log, where the chats' `signin.connect`
     /// records are (`None`: no last renewal is read).
     pub activity: Option<PathBuf>,
+    /// S box test Look out for 17: posts one record to the daemon (daemon
+    /// scope, source `run`), or says why it could not.
+    pub record: Record,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
 }
+
+/// What posts a record to the daemon (`Ctx::record`).
+pub type Record = std::sync::Arc<dyn Fn(&derm_core::event::Event) -> Result<(), String>>;
 
 pub fn main(args: &[String]) -> u8 {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -229,10 +235,32 @@ pub fn main(args: &[String]) -> u8 {
         confirm: &mut tty,
         env: &env,
         activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
+        record: std::sync::Arc::new(post_to_daemon),
         out: &mut out,
         err: &mut err,
     };
     run(&mut ctx, args)
+}
+
+/// Posts `e` to the person's daemon with its daemon-scope token, as `derm
+/// run` posts its own records; `Err` names why not (no daemon).
+#[cfg(unix)]
+fn post_to_daemon(e: &derm_core::event::Event) -> Result<(), String> {
+    use derm_audit_linux::client::{self, Client};
+    let socket = client::socket_path().ok_or("no daemon socket path")?;
+    let dir = socket.parent().ok_or("no daemon folder")?.to_path_buf();
+    let token = client::read_daemon_token(&dir).map_err(|e| e.to_string())?;
+    let (mut c, hello) =
+        Client::connect(&socket, &token, "derm agents").map_err(|e| e.to_string())?;
+    if hello.scope != "daemon" {
+        return Err("the daemon's token gave chat scope, not daemon scope".into());
+    }
+    c.post(e).map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn post_to_daemon(_: &derm_core::event::Event) -> Result<(), String> {
+    Err("not built here".into())
 }
 
 /// The `PATH` every agent account's program gets, the sign-in's too: no
@@ -1276,12 +1304,47 @@ fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     for why in &failed {
         let _ = writeln!(ctx.out, "the tunnel could not reach {why}");
     }
-    let _ = writeln!(
-        ctx.out,
-        "{}",
-        revoke_line(h, code == 0, had_file, &t.admitted(), &failed)
-    );
-    let _ = match present(ctx, &a, &file) {
+    let line = revoke_line(h, code == 0, had_file, &t.admitted(), &failed);
+    let _ = writeln!(ctx.out, "{line}");
+    let after = present(ctx, &a, &file);
+    // S box test Look out for 17: the logout is recorded (source `run`,
+    // which no chat token may post), under the account's own id, not a
+    // chat's.
+    let slug = a.name.strip_prefix("derm-").unwrap_or(&a.name).to_string();
+    let event = derm_core::event::Event {
+        project: String::new(),
+        id: format!("logout-{}", uuid::Uuid::new_v4().simple()),
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        chat_id: format!("agents-{slug}"),
+        harness: h.id.to_string(),
+        source: derm_core::event::Source::Run,
+        kind: "signin.logout".into(),
+        summary: format!("{} signed out of {} with its own logout", a.name, h.id),
+        detail: serde_json::json!({
+            "account": a.name,
+            "exitCode": code,
+            "hadFile": had_file,
+            "fileAfter": match after {
+                Presence::Yes => "yes",
+                Presence::No => "no",
+                Presence::Unknown => "unknown",
+            },
+            "revoked": line.contains("revoked at the vendor"),
+            "admitted": t.admitted(),
+            "failed": failed,
+        }),
+        pid: None,
+        approval_id: None,
+    };
+    if let Err(why) = (ctx.record)(&event) {
+        let _ = writeln!(
+            ctx.out,
+            "no record of this logout was kept in derm's activity log ({why})"
+        );
+    }
+    let _ = match after {
         Presence::Yes => writeln!(
             ctx.out,
             "{} still has {}'s sign-in file (~/{file}); the logout did not delete it",
@@ -1537,7 +1600,8 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
 }
 
 /// Step S7's line on what the logout did at the vendor (review SR-2): the
-/// harness's own line (V for Claude Code, NF for Codex) only when the
+/// harness's own line (V for Claude Code by box test 2, and for Codex by S
+/// box test step 9) only when the
 /// logout exited 0, a sign-in file was there to revoke, the tunnel admitted
 /// a connection to the sign-in host and none failed; else that no revoke
 /// was shown, and where to sign it out by hand.

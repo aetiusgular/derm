@@ -47,8 +47,8 @@ pub const USAGE: &str = "usage: derm signin <mode|show> ...
   before it starts (and before each renewal, where derm is on the route and
   the harness keeps its sign-in through a refused renewal); no answer in
   time is a no that leaves the mode and the sign-in as they are.
-  auto: no ask. default: take the key out, so call 25's default applies
-  (auto at a terminal, ask with no terminal or from inside a chat).";
+  auto: no ask. default: take the key out, so the default applies (auto at
+  a terminal, ask with no terminal or from inside a chat).";
 
 /// How much sooner a renewal's ask ends at the daemon than derm run's own
 /// answer-by (review SR-8).
@@ -141,16 +141,17 @@ pub fn settings_path(home: &Path) -> PathBuf {
 ///   2b and 5): a refused and a held renewal left the store's size, inode,
 ///   mtime, token lengths and `expiresAt` unchanged, and the next chat
 ///   renewed. V.
-/// - Codex 0.167.2: S-B1's Codex half did not run (its token's `exp` was 9
-///   days out and `exec` does not renew first, box test 2's Look out for 28
-///   and 37), so it counts as not shown, whatever the cloud runs found
-///   (note CF section 3).
+/// - Codex 0.167.2: S box test's step 8 (`acctS_box_test.md`, S-B1's Codex
+///   half, on a made-up expired access token with the real refresh token): a
+///   refused and a held renewal, TUI and `exec`, left the store unchanged,
+///   and the next chat through derm renewed it. V (P2 integration builds it,
+///   call 31).
 /// - Pi 1.6.0: no agent account signs Pi in to a subscription (plan call
 ///   13), so no box run; not shown.
 pub fn renewal_ask_built(service: &str) -> Result<(), &'static str> {
     match service {
         "claude-code" => Ok(()),
-        "codex" => Err("Codex was not shown to keep its sign-in through a refused renewal on an agent account (S-B1's Codex half did not run), so its renewals run in auto mode"),
+        "codex" => Ok(()),
         "pi" => Err("Pi was not run on an agent account (no account signs Pi in to a subscription), so its renewals run in auto mode"),
         _ => Err("derm routes no renewal for this harness"),
     }
@@ -162,9 +163,19 @@ pub fn renewal_ask_built(service: &str) -> Result<(), &'static str> {
 /// refresh `Fpe`, then tries again about every 32 s). A yes after this
 /// point refuses that attempt: forwarding a request the harness is about to
 /// abandon is how a rotated refresh token is lost (BT-8's class).
+///
+/// Codex 0.167.2 waits 45 s for a refresh's reply (`login/src/auth/
+/// manager.rs:1774-1789`), but a refresh at its start runs inside the cloud
+/// config bundle's 20 s wait (`AuthManager::auth` refreshes proactively,
+/// `manager.rs:2603-2617`, and the bundle loader calls it, `cloud-config/
+/// src/chatgpt.rs:33-45`, under `CLOUD_CONFIG_BUNDLE_TIMEOUT`, `service.rs:
+/// 35, 130-153`; S box test step 8: a held renewal ended at 19.99 s and
+/// 20.0 s). 12 s leaves 8 s for the refresh's round trip and the bundle's
+/// own fetch.
 pub fn answer_by(service: &str) -> Option<Duration> {
     match service {
         "claude-code" => Some(Duration::from_secs(20)),
+        "codex" => Some(Duration::from_secs(12)),
         _ => None,
     }
 }
@@ -325,10 +336,12 @@ pub fn refused_line(ask: &StartAsk, why: &str) -> String {
     format!(
         "derm run: {} {} in ask mode and {why}; the chat does not start. The mode stays as set and the sign-in is not touched (`derm signin mode` changes the mode)",
         ask.what(),
-        if ask.service.is_some() && ask.secrets.is_empty() && ask.account.is_none() {
-            "is"
-        } else {
+        // S box test Look out for 17: one sign-in (of an account or not) or
+        // one secret is one thing.
+        if usize::from(ask.service.is_some()) + ask.secrets.len() > 1 {
             "are"
+        } else {
+            "is"
         }
     )
 }
@@ -512,9 +525,8 @@ fn set_mode(
         "{name}: {}",
         match mode {
             Some(m) => format!("{} (set in {})", m.as_str(), path.display()),
-            None =>
-                "call 25's default (auto at a terminal, ask with no terminal or from inside a chat)"
-                    .to_string(),
+            None => "the default (auto at a terminal, ask with no terminal or from inside a chat)"
+                .to_string(),
         }
     );
     0

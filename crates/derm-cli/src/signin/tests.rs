@@ -40,11 +40,10 @@ fn s1_call_25_default_is_auto_at_a_terminal_and_ask_otherwise() {
 #[test]
 fn s3_renewal_asks_only_for_the_harness_s_b1_showed_keeps_its_store() {
     assert!(renewal_ask_built("claude-code").is_ok());
-    let codex = renewal_ask_built("codex").unwrap_err();
-    assert!(
-        codex.contains("S-B1") && codex.contains("auto mode"),
-        "{codex}"
-    );
+    // S box test step 8 (S-B1's Codex half, V by run): Codex 0.167.2 kept
+    // its store through a refused and a held renewal, TUI and `exec`, and the
+    // next chat through derm renewed it. So call 31's Codex ask is built.
+    assert!(renewal_ask_built("codex").is_ok());
     let pi = renewal_ask_built("pi").unwrap_err();
     assert!(pi.contains("auto mode"), "{pi}");
     assert!(renewal_ask_built("gemini").is_err());
@@ -52,7 +51,18 @@ fn s3_renewal_asks_only_for_the_harness_s_b1_showed_keeps_its_store() {
     // answers well inside it.
     let by = answer_by("claude-code").unwrap();
     assert!(by < Duration::from_secs(30) && by >= Duration::from_secs(10));
-    assert_eq!(answer_by("codex"), None);
+    // Codex 0.167.2 waits 45 s for a refresh's reply (`login/src/auth/
+    // manager.rs:1774-1789`), but at its start the refresh runs inside the
+    // cloud config bundle's 20 s wait (`cloud-config/src/service.rs:35,
+    // 130-153`; a held renewal there ended at 19.99 s on the box, S box
+    // test step 8), so derm answers with room for the refresh and the
+    // bundle's own fetch before 20 s.
+    let by = answer_by("codex").unwrap();
+    assert!(
+        by <= Duration::from_secs(12) && by >= Duration::from_secs(8),
+        "{by:?}"
+    );
+    assert_eq!(answer_by("pi"), None);
 }
 
 #[test]
@@ -89,6 +99,32 @@ fn s2_a_refusal_says_what_was_asked_and_that_nothing_changed() {
     };
     let l = refused_line(&ask, "no one answered in 120 s");
     assert!(l.contains("the codex sign-in is in ask mode"), "{l}");
+    // S box test Look out for 17: one sign-in of an account, or one secret,
+    // is one thing ("is"); only two or more are "are".
+    let one = StartAsk {
+        service: Some("claude-code".into()),
+        account: Some("derm-box".into()),
+        secrets: vec![],
+    };
+    let l = refused_line(&one, "the approver said no");
+    assert!(
+        l.contains("the claude-code sign-in of derm-box is in ask mode"),
+        "{l}"
+    );
+    let secret = StartAsk {
+        service: None,
+        account: None,
+        secrets: vec!["stest".into()],
+    };
+    let l = refused_line(&secret, "the approver said no");
+    assert!(l.contains("the secret stest is in ask mode"), "{l}");
+    let two = StartAsk {
+        service: None,
+        account: None,
+        secrets: vec!["gh".into(), "npm".into()],
+    };
+    let l = refused_line(&two, "the approver said no");
+    assert!(l.contains("the secrets gh, npm are in ask mode"), "{l}");
     assert!(
         l.contains("does not start") && l.contains("not touched"),
         "{l}"
@@ -124,7 +160,11 @@ fn s3_a_late_yes_a_no_a_timeout_and_the_quiet_window_each_refuse_the_attempt() {
     let no = decide_renewal(Duration::from_secs(1), by, Ok(a(false, "approver", false)));
     assert!(no.unwrap_err().contains("said no"));
     let t = decide_renewal(by, by, Ok(a(false, "timeout", false)));
-    assert!(t.unwrap_err().contains("no one answered"));
+    // S box test Look out for 17 (records 7068, 7476): the refusal names the
+    // card's own time (the answer-by less the margin), as the card does.
+    let t = t.unwrap_err();
+    assert!(t.contains("no one answered"), "{t}");
+    assert!(t.contains("in 18 s"), "{t}");
     let q = decide_renewal(Duration::ZERO, by, Ok(a(false, "none", true)));
     assert!(q.unwrap_err().contains("10 minutes"));
     let e = decide_renewal(Duration::ZERO, by, Err("refused".into()));
@@ -158,10 +198,11 @@ fn s7_c7_the_start_line_says_what_derm_can_gate() {
     let l = signin_start_line("claude-code", ask, true, true, "none", false, None);
     // Review SR2-7: the card's own time, 18 s (20 s less the margin).
     assert!(l.contains("each renewal") && l.contains("18 s"), "{l}");
-    // Codex on derm's route in ask mode: its renewals run in auto mode, and
-    // the line says why (S-B1's Codex half did not run).
-    let l = signin_start_line("codex", ask, true, false, "none", false, None);
-    assert!(l.contains("auto mode") && l.contains("S-B1"), "{l}");
+    // Codex on derm's route in ask mode: since S-B1's Codex half passed
+    // (S box test step 8), it asks at each renewal too, within its own 10 s
+    // card (12 s less the margin).
+    let l = signin_start_line("codex", ask, true, true, "none", false, None);
+    assert!(l.contains("each renewal") && l.contains("10 s"), "{l}");
     let l = signin_start_line("pi", ask, true, false, "none", false, None);
     assert!(l.contains("Pi was not run on an agent account"), "{l}");
     // A dry run says what a run would ask.
@@ -275,7 +316,11 @@ mod command {
         assert_eq!(s.secret("gh"), Some(Mode::Ask));
         assert_eq!(s.service("claude-code"), Some(Mode::Auto));
         assert_eq!(go(&h, None, &["mode", "secret", "gh", "default"]).0, 0);
-        assert_eq!(go(&h, None, &["mode", "claude-code", "default"]).0, 0);
+        let (code, out, _) = go(&h, None, &["mode", "claude-code", "default"]);
+        assert_eq!(code, 0);
+        // S box test Look out for 17: no plan number in what the person reads.
+        assert!(!out.contains("call 25"), "{out}");
+        assert!(out.contains("the default (auto at a terminal"), "{out}");
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert!(v.get("signin").is_none(), "{v}");

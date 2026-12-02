@@ -89,10 +89,12 @@ pub const ALL: &[SignIn] = &[
         // Note CF section 5 (V by read): `POST auth.openai.com/oauth/revoke`
         // (`login/src/auth/revoke.rs:55-131`), 10 s, best effort, as JSON
         // where OpenAI's guide says form-encoded, then `auth.json` deleted.
-        // Box test 2's S-B3 saw the revoke go out and the file go, but no
-        // renewal with the old refresh token was made, so OpenAI's answer
-        // was not read (NF).
-        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; whether OpenAI ends the session was not shown (box test 2's S-B3 did not read OpenAI's answer), so also sign it out in ChatGPT's own settings",
+        // Box test 2's S-B3 saw the revoke go out and the file go; S box
+        // test's step 9 then put the kept store back and ran `codex exec`
+        // through a pass-through stand-in: "your refresh token was
+        // revoked" (V by run). That the revoke, not a rotation, is why: I
+        // (the token was unused between the copy and the logout).
+        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; on the box OpenAI refused the kept refresh token as revoked after a logout (S box test's step 9), so the sign-in is revoked at the vendor",
     },
 ];
 

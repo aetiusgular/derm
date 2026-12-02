@@ -164,6 +164,11 @@ fn go(st: &Setup, args: &[&str], f: impl FnOnce(&mut Ctx<'_>)) -> Ran {
     go_with(st, args, PACKAGE, true, f)
 }
 
+/// The tests' daemon: none, so no record is kept.
+fn no_daemon(_: &derm_core::event::Event) -> Result<(), String> {
+    Err("no daemon (test)".into())
+}
+
 #[cfg(unix)]
 fn go_with(
     st: &Setup,
@@ -206,6 +211,7 @@ fn go_with(
         confirm: &mut y,
         env: &env,
         activity: None,
+        record: std::sync::Arc::new(no_daemon),
         out: &mut out,
         err: &mut err,
     };
@@ -604,6 +610,7 @@ fn installer_writes_the_package_into_a_new_folder() {
         confirm: &mut y,
         env: &env,
         activity: None,
+        record: std::sync::Arc::new(no_daemon),
         out: &mut out,
         err: &mut err,
     };
@@ -1722,7 +1729,8 @@ fn s6_the_last_renewal_comes_from_admitted_signin_connect_records() {
 /// Step S7: `derm agents logout` runs the harness's own logout as the
 /// account, through a tunnel (its revoke needs the vendor) whose URL goes
 /// in the environment only, and says what the logout does at the vendor:
-/// Claude Code's revokes (box test 2's S-B3, V), Codex's was not shown to.
+/// Claude Code's revokes (box test 2's S-B3, V), and Codex's (S box test
+/// step 9, V).
 #[cfg(target_os = "linux")]
 #[test]
 fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revokes() {
@@ -1785,10 +1793,63 @@ fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revoke
     assert!(r.out.contains("ChatGPT's own settings"), "{}", r.out);
 }
 
+/// S box test Look out for 17: `derm agents logout` left no record in the
+/// activity log. It posts one `signin.logout` (source `run`, which no chat
+/// token may post) naming the account, the harness, the logout's exit,
+/// whether a sign-in file was there before and after, and whether derm says
+/// it was revoked; with no daemon it says no record was kept.
+#[cfg(target_os = "linux")]
+#[test]
+fn sbt_17_a_logout_is_recorded_in_the_activity_log() {
+    let st = setup("sbt17-logout", false);
+    let c = st.home.join("signin/claude-code");
+    std::fs::create_dir_all(&c).unwrap();
+    std::fs::write(c.join(".credentials.json"), "made-up").unwrap();
+    script(
+        &st.d.0,
+        "claude",
+        "rm -f \"$HOME/signin/claude-code/.credentials.json\"\necho 'Successfully logged out from your Anthropic account.'",
+    );
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let into = kept.clone();
+    let r = go(
+        &st,
+        &["logout", "claude-code", "--account", "max"],
+        move |c| {
+            c.record = std::sync::Arc::new(move |e: &derm_core::event::Event| {
+                into.lock().unwrap().push(e.clone());
+                Ok(())
+            });
+        },
+    );
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let kept = kept.lock().unwrap().clone();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let e = &kept[0];
+    assert_eq!(e.kind, "signin.logout");
+    assert_eq!(e.source, derm_core::event::Source::Run);
+    assert_eq!(e.harness, "claude-code");
+    assert_eq!(e.chat_id, "agents-max");
+    assert_eq!(e.detail["account"], "derm-max");
+    assert_eq!(e.detail["exitCode"], 0);
+    assert_eq!(e.detail["hadFile"], true);
+    assert_eq!(e.detail["fileAfter"], "no");
+    assert_eq!(e.detail["revoked"], false, "the stand-in reached no vendor");
+    assert!(!r.out.contains("no record of this logout"), "{}", r.out);
+    // With no daemon, it says so.
+    std::fs::write(c.join(".credentials.json"), "made-up").unwrap();
+    let r = go(&st, &["logout", "claude-code", "--account", "max"], |_| {});
+    assert!(
+        r.out.contains("no record of this logout was kept"),
+        "{}",
+        r.out
+    );
+}
+
 /// Review SR-2: the revoke line says what was shown. Claude Code's V line
 /// only after a logout that exited 0, with a sign-in file there before, a
 /// connection admitted to its sign-in host and none that failed; Codex's
-/// line never claims a revoke (S-B3 did not read OpenAI's answer).
+/// the same, since S box test's step 9 read OpenAI's answer.
 #[test]
 fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
     let cc = harness::find("claude-code").unwrap();
@@ -1812,9 +1873,31 @@ fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
         assert!(l.contains("no revoke was shown to reach Anthropic"), "{l}");
         assert!(l.contains("claude.ai"), "{l}");
     }
-    let x = super::revoke_line(cx, true, true, &["auth.openai.com:443".to_string()], &[]);
-    assert!(x.contains("was not shown"), "{x}");
-    assert!(!x.contains("revoked at the vendor"), "{x}");
+    // S box test step 9 (V by run): after `derm agents logout codex`, OpenAI
+    // refused the kept refresh token as revoked; Codex 0.167.2's logout posts
+    // it to auth.openai.com/oauth/revoke first (`cli/src/login.rs:566-620`,
+    // `login/src/auth/manager.rs:1062-1086`, `revoke.rs:55-131`). Codex's
+    // line now claims a revoke on the same four conditions as Claude Code's.
+    let cx_admitted = vec!["auth.openai.com:443".to_string()];
+    let x = super::revoke_line(cx, true, true, &cx_admitted, &[]);
+    assert!(x.contains("revoked at the vendor"), "{x}");
+    assert!(!x.contains("was not shown"), "{x}");
+    for (ok, had, adm, failed) in [
+        (false, true, cx_admitted.clone(), vec![]),
+        (true, false, cx_admitted.clone(), vec![]),
+        (true, true, vec![], vec![]),
+        (
+            true,
+            true,
+            cx_admitted.clone(),
+            vec!["auth.openai.com:443: refused".to_string()],
+        ),
+    ] {
+        let l = super::revoke_line(cx, ok, had, &adm, &failed);
+        assert!(!l.contains("revoked at the vendor"), "{l}");
+        assert!(l.contains("no revoke was shown to reach OpenAI"), "{l}");
+        assert!(l.contains("ChatGPT's own settings"), "{l}");
+    }
 }
 
 /// Step S7: refused inside a chat (case 147's rule); Pi and any harness
@@ -1871,7 +1954,7 @@ fn s8_the_tunnels_renewal_ask_refuses_before_any_dial_and_leaves_the_store() {
     let pa = format!("Proxy-Authorization: {}\r\n", cred.header_value());
     for why in [
         "derm: the approver said no to this renewal (ask mode)",
-        "derm: no one answered this renewal in 20 s (ask mode)",
+        "derm: no one answered this renewal in 18 s (ask mode)",
         "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)",
     ] {
         let refused = std::sync::Mutex::new(Vec::new());
