@@ -246,8 +246,17 @@ pub(crate) fn pi_agent_dir(
             let o = v
                 .as_object_mut()
                 .ok_or_else(|| format!("{}/settings.json is not an object", root.dir.display()))?;
-            o.entry("defaultProjectTrust")
-                .or_insert_with(|| serde_json::Value::from("never"));
+            // Review P2R-4: with the tool shell, "never" over root's own
+            // choice, so a project's `.pi/settings.json` is not read.
+            if shell.is_some() {
+                o.insert(
+                    "defaultProjectTrust".into(),
+                    serde_json::Value::from("never"),
+                );
+            } else {
+                o.entry("defaultProjectTrust")
+                    .or_insert_with(|| serde_json::Value::from("never"));
+            }
             // Request PG-4: Pi's bash tool and `!` commands run
             // `spawn(shellPath, ["-c", command])` (Pi 1.6.0 `core/tools/
             // bash.js:75`, `utils/shell.js:74-80`), so derm's tool shell
@@ -1147,7 +1156,7 @@ mod tests {
         std::fs::set_permissions(&rootdir, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(
             rootdir.join("settings.json"),
-            r#"{"defaultProvider":"local","shellPath":"/tmp/not-derms"}"#,
+            r#"{"defaultProvider":"local","shellPath":"/tmp/not-derms","defaultProjectTrust":"always"}"#,
         )
         .unwrap();
         std::fs::set_permissions(
@@ -1187,11 +1196,15 @@ mod tests {
             "derm's tool shell, over root's: {v}"
         );
         assert_eq!(v["defaultProvider"], "local");
-        assert_eq!(v["defaultProjectTrust"], "never");
+        // Review P2R-4: with the tool shell, "never" goes over root's
+        // "always", so a project's own `.pi/settings.json` (its shellPath)
+        // is not read (Pi 1.6.0 `settings-manager.js:341-351`).
+        assert_eq!(v["defaultProjectTrust"], "never", "{v}");
         // With no tool shell, root's settings stand as written.
         let env =
             pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap();
         assert_eq!(read(&env)["shellPath"], "/tmp/not-derms");
+        assert_eq!(read(&env)["defaultProjectTrust"], "always");
         // derm's own settings, where root wrote none, take it too.
         std::fs::remove_file(rootdir.join("settings.json")).unwrap();
         let env = pi_agent_dir(

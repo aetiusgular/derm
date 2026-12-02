@@ -402,7 +402,15 @@ pub(crate) fn wrap(
     } else {
         false
     };
-    let gate = project::harness_gate(&harness, &helper, pi_pkg.as_deref());
+    let mut gate = project::harness_gate(&harness, &helper, pi_pkg.as_deref());
+    if harness == "pi" {
+        let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        if let Some(flag) =
+            pi_trust_args(&launch.args[at..], tool_dir.is_some()).map_err(|e| (1, e))?
+        {
+            gate.args.push(flag.to_string());
+        }
+    }
     place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
     let mut assign = project::project_env(&pc);
     assign.extend(gate.env.iter().cloned());
@@ -550,7 +558,8 @@ pub(crate) fn wrap(
         // tools run where the tool shell is in place; `signin.read` flags
         // a read either way.
         "signInStore": store_line(&harness, &acct.home).map(|_| json!({
-            "hiddenFromTools": tool_dir.is_some(),
+            "hiddenFromTools": store_hidden_from_tools(&harness, tool_dir.is_some()),
+            "notHiddenFrom": store_not_hidden_from(&harness),
             "detectedBy": "signin.read",
         })),
         // Tony's call 6a: started with `--ungated`, with no derm gate.
@@ -581,8 +590,14 @@ pub(crate) fn store_line_with(harness: &str, account_home: &str, hidden: bool) -
     }
     let dir = crate::agents::signin::store_dir(account_home, harness);
     if hidden {
+        let outside = store_not_hidden_from(harness).join("; ");
+        let lead = if store_hidden_from_tools(harness, true) {
+            "is hidden from the commands its tools run"
+        } else {
+            "is hidden from most of the commands its tools run, not all"
+        };
         return Some(format!(
-            "derm run: {harness}'s sign-in store {dir} is {harness}'s alone: every command its tools run (and every hook and server it starts by its shell) runs through derm's tool shell, in a further domain without it; a read by anything but {harness} is flagged (signin.read)"
+            "derm run: {harness}'s sign-in store {dir} {lead}: those it runs by its shell route run through derm's tool shell, in a further domain without it. Still in reach: {outside}. A read by anything but {harness} is flagged (signin.read)"
         ));
     }
     let why = if harness == "pi" {
@@ -593,6 +608,51 @@ pub(crate) fn store_line_with(harness: &str, account_home: &str, hidden: bool) -
     Some(format!(
         "derm run: {harness}'s sign-in store {dir} is readable by every command this chat runs ({why}); a read by anything but {harness} is flagged (signin.read)"
     ))
+}
+
+/// Review P2R-2: whether the start may say the store is hidden from the
+/// chat's tool commands. Not for Codex: one exec_command argument (`shell`,
+/// any name Codex does not resolve to bash) runs `/bin/sh` in the chat's
+/// own domain (`shell_detect.rs:328-346` at 0.167.2), and derm's hook does
+/// not see that argument (`exec_command.rs:336-347`).
+pub(crate) fn store_hidden_from_tools(harness: &str, tool_shell: bool) -> bool {
+    tool_shell && harness != "codex"
+}
+
+/// Review P2R-2 and P2R-9: what reaches the store with the tool shell in
+/// place, said at the start and in `run.start`.
+pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
+    let mut v = vec![
+        "the harness's own file tools, which run inside it (a read by the harness is not flagged)",
+    ];
+    if harness == "codex" {
+        v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
+        v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
+    }
+    if harness == "pi" {
+        v.push("Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open)");
+    }
+    v
+}
+
+/// Review P2R-4: a Pi chat with the tool shell gets `--no-approve`, so Pi
+/// reads none of the project's own files (its `.pi/settings.json` could
+/// name another `shellPath`); `-a` or `--approve` on its line is refused.
+/// Pi 1.6.0 reads the flag's override before the trust store
+/// (`main.js:653-658`), so a trust.json written later does not undo it.
+pub(crate) fn pi_trust_args(
+    args: &[String],
+    tool_shell: bool,
+) -> Result<Option<&'static str>, String> {
+    if !tool_shell {
+        return Ok(None);
+    }
+    if let Some(a) = args.iter().find(|a| *a == "-a" || *a == "--approve") {
+        return Err(format!(
+            "{a} would have Pi read this project's own .pi/settings.json, whose shellPath could run Pi's commands outside derm's tool shell, where its sign-in store is in reach; derm runs Pi account chats with --no-approve, so leave {a} out"
+        ));
+    }
+    Ok(Some("--no-approve"))
 }
 
 /// The flag a Pi account chat with no root-owned gate package needs to run
@@ -1683,6 +1743,34 @@ mod tests {
         }
     }
 
+    /// Review P2R-2 and P2R-9 (red first): the start names what the tool
+    /// shell does not cover. Codex's exec_command takes a model-chosen
+    /// `shell` (`shell_spec.rs:62-67` at 0.167.2) that Codex resolves by
+    /// name, falling to `/bin/sh` for any name it does not know
+    /// (`shell_detect.rs:39-58, 328-346`), and derm's hook sees only the
+    /// command (`exec_command.rs:336-347`); so Codex's record says the
+    /// store is not hidden from its tools, and every harness's line names
+    /// its in-process file tools.
+    #[test]
+    fn p2r_2_the_start_names_what_the_tool_shell_does_not_cover() {
+        let c = store_line_with("codex", "/var/lib/derm/agents/box", true).unwrap();
+        assert!(
+            c.contains("`shell`") && c.contains("/bin/sh") && c.contains("MCP server"),
+            "{c}"
+        );
+        assert!(!c.contains("alone"), "{c}");
+        assert!(!store_hidden_from_tools("codex", true));
+        for h in ["claude-code", "pi"] {
+            assert!(store_hidden_from_tools(h, true), "{h}");
+            assert!(!store_hidden_from_tools(h, false), "{h}");
+            let l = store_line_with(h, "/var/lib/derm/agents/box", true).unwrap();
+            assert!(l.contains("file tools"), "{l}");
+            assert!(!l.contains("alone"), "{l}");
+        }
+        assert_eq!(store_not_hidden_from("codex").len(), 3);
+        assert!(store_not_hidden_from("pi")[1].contains("/reload"));
+    }
+
     /// Lane PG, P-C8 and BT-18: the start's socket line follows the layer
     /// and the kernel's ABI.
     #[test]
@@ -1699,6 +1787,24 @@ mod tests {
             "{n}"
         );
         assert_eq!(sockets_line(false, 9), n);
+    }
+
+    /// Review P2R-4 (red first): with the tool shell, a Pi chat runs with
+    /// `--no-approve`, which ignores the project's own files whatever
+    /// trust.json says (Pi 1.6.0 `cli/args.js:229-234`, `main.js:653-658`:
+    /// the override is read before the trust store), and `-a` is refused.
+    #[test]
+    fn p2r_4_a_pi_chat_with_the_tool_shell_ignores_the_projects_own_files() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pi_trust_args(&w(&["-p", "hi"]), true),
+            Ok(Some("--no-approve"))
+        );
+        assert_eq!(pi_trust_args(&w(&["-a"]), false), Ok(None));
+        for a in ["-a", "--approve"] {
+            let e = pi_trust_args(&w(&["--model", "x", a]), true).unwrap_err();
+            assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
+        }
     }
 
     /// Tony's call 6a (red first).
