@@ -19,6 +19,14 @@
 // to panels whose renderer opened a channel (`plugin-panel-bridge.ts:82-90,
 // 191-211`), so a card's key travels only by post, and an answer without the
 // key of a card the daemon still holds is refused before it reaches derm.
+//
+// Review SR2-1: `orca plugin shot --act` presses a components panel's own
+// buttons while Orca's window is hidden or minimized
+// (`src/main/plugins/view/plugin-shot-policy.ts` `pluginShotActRefusal`), so
+// a press in the panel is no proof that a person pressed it. The worker
+// therefore takes a no only: a forged no denies (a deny leaves the mode and
+// the sign-in as they are, call 29), and a yes is answered with `derm watch
+// approve` in a terminal.
 
 import { timingSafeEqual } from "node:crypto";
 import os from "node:os";
@@ -41,6 +49,13 @@ export type AsksView = {
   problem: string | null;
   asks: (Ask & { secondsLeft: number })[];
 };
+
+/** What a yes in the panel gets (review SR2-1). */
+export const YES_IN_TERMINAL =
+  "this panel answers no only: Orca's command line can press a panel's buttons, so a yes is answered with `derm watch approve` in a terminal";
+
+/** Least time between two posts a `derm.asks` request makes (review SR2-2). */
+const ASKS_POST_MS = 500;
 
 /** Whether `key` is the card's own key, compared in constant time. */
 export function keyMatches(card: string, key: unknown): boolean {
@@ -73,7 +88,7 @@ export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env)
   const sock = socketPath(env.HOME ?? os.homedir(), process.platform);
   const log = (s: string) => orca.log?.(s);
   if (!sock) {
-    log("derm: no home folder, so no daemon socket to reach");
+    log("derm: no daemon socket to reach (no home folder, or Windows, where this plugin does not run)");
     return undefined;
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -93,8 +108,16 @@ export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env)
     log,
   });
   const ap = a;
+  // Review SR2-2: any caller of `derm.asks` makes the worker post, and Orca
+  // drops posts past a plugin's budget, so a request posts at most every
+  // ASKS_POST_MS; the 5 s tick and every change post anyway.
+  let lastAsked = 0;
   orca.panels.handle("derm.asks", () => {
-    changed();
+    const t = Date.now();
+    if (t - lastAsked >= ASKS_POST_MS) {
+      lastAsked = t;
+      changed();
+    }
     return { posted: true };
   });
   orca.panels.handle("derm.answer", async (input) => {
@@ -106,7 +129,10 @@ export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env)
     if (!card || !keyMatches(card.key, q.key)) {
       return { ok: false, error: "an answer comes from derm's panel, with the card's key" };
     }
-    return ap.answer(q.id, q.chat, q.answer === "yes");
+    if (q.answer === "yes") {
+      return { ok: false, error: YES_IN_TERMINAL };
+    }
+    return ap.answer(q.id, q.chat, false);
   });
   // Cards expire on the daemon's clock; a tick keeps the panel's count true.
   setInterval(changed, 5000).unref();

@@ -1,6 +1,6 @@
 # derm in Orca: the approver's cards
 
-Step S5 of `plans/toolkit_agent_accounts_plan.md` (3.5): derm's daemon asks its approver before a chat that uses a sign-in in ask mode starts, before a held renewal goes on (Claude Code only), and whenever your policy says `ask` for a tool call. `derm watch approve` answers in a terminal. This Orca plugin answers in Orca: a panel, **derm asks**, shows each ask as a card with **Yes, this once** and **No**, and the status bar counts the asks waiting.
+Step S5 of `plans/toolkit_agent_accounts_plan.md` (3.5): derm's daemon asks its approver before a chat that uses a sign-in in ask mode starts, before a held renewal goes on (Claude Code only), and whenever your policy says `ask` for a tool call. `derm watch approve` answers in a terminal. This Orca plugin shows them in Orca: a panel, **derm asks**, shows each ask as a card with **No**, and the status bar counts the asks waiting. A yes is given in `derm watch approve` in a terminal.
 
 ## Install
 
@@ -10,7 +10,10 @@ orca plugin dev load packages/derm-orca
 
 Orca asks you to approve it as a full-access (`trusted-worker`) plugin: its worker connects to derm's daemon. It asks for no capability. Orca 1.4.281 keeps a local folder only as a development plugin (Settings, Plugins, Development folders, or `orca plugin dev load`); there is no other way to install one from a folder.
 
-A development plugin's handlers can also be called from Orca's command line (`orca plugin dev request`), the same way its panel calls them. So the worker never puts an ask in a handler's reply: it posts the asks, each with a random key, to the open panels only, and refuses an answer without the key of a card it still shows. A program that drives Orca's command line can make the worker post, but sees no key and answers nothing.
+Orca's command line can reach a plugin's panel in two ways that are not a person: `orca plugin dev request` calls a development plugin's handlers as its panel does, and `orca plugin shot --act` presses a components panel's own buttons while Orca's window is hidden or minimized (Orca 1.4.281, `plugin-shot-policy.ts`), for installed plugins too. So:
+
+- The worker never puts an ask in a handler's reply. It posts the asks, each with a random key, to the open panels only, and refuses an answer without the key of a card it still shows.
+- The panel answers **No** only. A pressed No that no person pressed denies, which leaves the mode and the sign-in as they are (call 29); a yes is given in `derm watch approve`, which also takes your password when a chat runs as you.
 
 ## What it does
 
@@ -20,7 +23,7 @@ A development plugin's handlers can also be called from Orca's command line (`or
 
 ## What it does not do
 
-- It never asks for or carries your password. When a chat runs as you with no boundary, the daemon asks for the person check before a yes counts (S2 part b); the card then says so, and you answer that ask with `derm watch approve` in a terminal.
+- It never says yes and never asks for or carries your password. A yes, and the person check a yes needs when a chat runs as you with no boundary (S2 part b), are `derm watch approve`'s.
 - It sends nothing to your phone. Orca's notifications go to phones through Stably's push gateway and Apple's or Google's push service, with the text in clear (note CF section 7); adding that is your call (S5's push, open).
 - It opens no network connection: only derm's Unix socket.
 

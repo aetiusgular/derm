@@ -40,10 +40,12 @@ async function refresh(): Promise<void> {
   await plugin.request('derm.asks', {})
 }
 
-async function answer(a: Ask, yes: boolean): Promise<void> {
+// No only (review SR2-1): Orca's command line can press this panel's
+// buttons, so a yes is answered with `derm watch approve` in a terminal.
+async function answerNo(a: Ask): Promise<void> {
   set(busy, a.id)
   try {
-    await plugin.request('derm.answer', { id: a.id, chat: a.chat, key: a.key, answer: yes ? 'yes' : 'no' })
+    await plugin.request('derm.answer', { id: a.id, chat: a.chat, key: a.key, answer: 'no' })
   } finally {
     set(busy, null)
     await refresh()
@@ -53,6 +55,9 @@ async function answer(a: Ask, yes: boolean): Promise<void> {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('derm.changed', (v) => set(state, v as View)))
   void refresh().catch(() => undefined)
+  // Review SR2-3: a post before this panel's channel is open is lost, so
+  // ask once more a moment later rather than wait for the 5 s tick.
+  setTimeout(() => void refresh().catch(() => undefined), 1000)
 }
 
 function Card({ a }: { a: Ask }) {
@@ -71,12 +76,10 @@ function Card({ a }: { a: Ask }) {
       <Text>{a.summary}</Text>
       {a.refused ? <Text tone="danger">{a.refused}</Text> : null}
       <Row gap="xs">
-        <Button disabled={b} onPress={() => void answer(a, true)}>
-          Yes, this once
-        </Button>
-        <Button variant="ghost" disabled={b} onPress={() => void answer(a, false)}>
+        <Button variant="ghost" disabled={b} onPress={() => void answerNo(a)}>
           No
         </Button>
+        <Text muted size="xs">Yes: `derm watch approve` in a terminal</Text>
       </Row>
     </Stack>
   )
@@ -103,7 +106,7 @@ export default function Panel() {
         v.asks.map((a) => <Card key={`${a.chat}/${a.id}`} a={a} />)
       )}
       <Text muted size="xs">
-        A yes that needs your password (when a chat runs as you) is answered with `derm watch approve` in a terminal; this panel never takes it.
+        This panel shows derm's asks and answers no. A yes is given with `derm watch approve` in a terminal, which also takes your password when a chat runs as you: Orca's command line can press a panel's buttons, so a press here is not proof that you pressed it.
       </Text>
     </Stack>
   )

@@ -1,7 +1,8 @@
 // derm's approver inside Orca (step S5, plans/toolkit_agent_accounts_plan.md
 // 3.5; Tony's call 30): the plugin's worker connects to derm's daemon as an
 // approver, as `derm watch approve` does, and Orca's panel shows each ask as
-// a card with Yes and No. Sign-in asks (tool `derm.signin`, step S2 and S3)
+// a card with No (a yes is `derm watch approve`'s: review SR2-1, in
+// `worker.ts`). Sign-in asks (tool `derm.signin`, step S2 and S3)
 // and the gate's tool asks come the same way.
 //
 // The daemon's protocol (contracts/daemon-protocol.md section 2): JSON lines
@@ -71,10 +72,11 @@ export function cardText(text: unknown, max = MAX_TEXT): string {
  * `~/.derm/run/derm/daemon.sock`.
  */
 export function socketPath(home: string | undefined, platform: NodeJS.Platform): string | undefined {
-  if (!home || !path.isAbsolute(home)) return undefined;
+  // macOS and Linux only: derm's daemon on Windows is not reached this way.
+  if (platform === "win32" || !home || !path.posix.isAbsolute(home)) return undefined;
   return platform === "darwin"
-    ? path.join(home, "Library", "Application Support", "derm", "daemon.sock")
-    : path.join(home, ".derm", "run", "derm", "daemon.sock");
+    ? path.posix.join(home, "Library", "Application Support", "derm", "daemon.sock")
+    : path.posix.join(home, ".derm", "run", "derm", "daemon.sock");
 }
 
 /**

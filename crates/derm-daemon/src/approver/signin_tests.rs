@@ -388,3 +388,41 @@ fn sr_14_quiet_refusals_past_the_cap_are_counted_not_recorded() {
     assert_eq!(quiet, MAX_QUIET_RECORDS);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Review SR2-4: a renewal's yes goes through the person check as any yes
+/// for a running chat does (`person::needed`, not the start's rule): a yes
+/// for a chat the daemon holds no run.start for, with no password, is
+/// refused and the card stays until a no.
+#[test]
+fn sr2_4_a_renewal_yes_goes_through_the_person_check() {
+    let (d, root) = daemon();
+    let (out, rx) = approver(&d);
+    let d2 = d.clone();
+    let t = std::thread::spawn(move || {
+        d2.op_signin_ask(&Who::Daemon, ask("c-renew", SigninAt::Renewal, 20))
+    });
+    let req = pushed(&rx, Duration::from_secs(5)).expect("a card");
+    let id = req["id"].as_str().unwrap().to_string();
+    let r = d.op_answer_proved_scoped(
+        out.conn,
+        &id,
+        Some("c-renew"),
+        Answer::Yes,
+        AnswerScope::Once,
+        None,
+        false,
+    );
+    assert!(!r.ok, "{r:?}");
+    let e = r.error.unwrap_or_default();
+    assert!(e.contains("c-renew was not started by derm run"), "{e}");
+    let n = d.op_answer(
+        out.conn,
+        &id,
+        Some("c-renew"),
+        Answer::No,
+        AnswerScope::Once,
+    );
+    assert!(n.ok, "{n:?}");
+    assert_eq!(t.join().unwrap().answer, Some(Answer::No));
+    let _ = std::fs::remove_dir_all(root);
+}

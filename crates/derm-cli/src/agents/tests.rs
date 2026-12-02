@@ -1985,3 +1985,53 @@ fn sr_12_a_connection_the_gate_did_not_ask_about_records_no_answer() {
         assert_eq!(out.asked, want, "gate said {said}");
     }
 }
+
+/// Review SR2-6: a host counts as reached only once the connection is
+/// admitted (its ClientHello names the host and goes on), never at the dial:
+/// a TLS server name that is not the host's reaches nothing.
+#[cfg(unix)]
+#[test]
+fn sr2_6_a_host_counts_as_reached_only_when_admitted() {
+    use std::net::{TcpListener, TcpStream};
+    let allow = vec!["platform.claude.com:443".to_string()];
+    let cred = derm_egress::auth::ProxyCredential::mint().unwrap();
+    let pa = format!("Proxy-Authorization: {}\r\n", cred.header_value());
+    for (name, want) in [("example.com", false), ("platform.claude.com", true)] {
+        let refused = std::sync::Mutex::new(Vec::new());
+        let reached = std::sync::Mutex::new(Vec::new());
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = front.local_addr().unwrap();
+        let vendor = TcpListener::bind("127.0.0.1:0").unwrap();
+        let vaddr = vendor.local_addr().unwrap();
+        std::thread::scope(|sc| {
+            let srv = sc.spawn(|| {
+                let (c, _) = front.accept().unwrap();
+                tunnel::serve_gated_noting(
+                    c,
+                    &allow,
+                    &refused,
+                    Some(&cred),
+                    &|_: &str| TcpStream::connect(vaddr).map_err(|e| e.to_string()),
+                    None,
+                    Some(&reached),
+                )
+            });
+            sc.spawn(|| {
+                if let Ok((v, _)) = vendor.accept() {
+                    drop(v);
+                }
+            });
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(format!("CONNECT platform.claude.com:443 HTTP/1.1\r\n{pa}\r\n").as_bytes())
+                .unwrap();
+            let mut head = [0u8; 39];
+            let _ = std::io::Read::read_exact(&mut c, &mut head);
+            c.write_all(&derm_egress::hello::client_hello_for(Some(name)))
+                .unwrap();
+            drop(c);
+            srv.join().unwrap();
+        });
+        let got = reached.lock().unwrap().clone();
+        assert_eq!(!got.is_empty(), want, "{name}: {got:?}");
+    }
+}

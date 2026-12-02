@@ -8,12 +8,13 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { Approver, askOf, cardText, readDaemonToken, refusedText, socketPath } from "../src/approver.ts";
 import { activate, statusItem, type OrcaWorker } from "../src/worker.ts";
 
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
 const TOKEN = "ab".repeat(32);
 
@@ -97,6 +98,11 @@ const signinPush = {
   },
 };
 
+// The daemon is reached on a Unix socket and its token is read by mode
+// bits: on Windows these tests have nothing to run (the plugin is for macOS
+// and Linux; socketPath says so).
+const unixIt = it.skipIf(process.platform === "win32");
+
 describe("derm-orca (step S5)", () => {
   it("s5 the manifest follows Orca 1.4.281's own schema and asks for no capability", () => {
     const schema = JSON.parse(readFileSync(path.join(here, "fixtures", "orca-plugin.v2.schema.json"), "utf8"));
@@ -123,9 +129,12 @@ describe("derm-orca (step S5)", () => {
     expect(socketPath("/Users/u", "darwin")).toBe("/Users/u/Library/Application Support/derm/daemon.sock");
     expect(socketPath("relative", "linux")).toBeUndefined();
     expect(socketPath(undefined, "linux")).toBeUndefined();
+    // derm's daemon on Windows is not a Unix socket in a home folder: the
+    // plugin is for macOS and Linux.
+    expect(socketPath("C:\\Users\\u", "win32")).toBeUndefined();
   });
 
-  it("s5 reads daemon.token only as derm's own clients do", () => {
+  unixIt("s5 reads daemon.token only as derm's own clients do", () => {
     const d = tmp();
     const f = path.join(d, "daemon.token");
     writeFileSync(f, `${TOKEN}\n`, { mode: 0o600 });
@@ -169,7 +178,7 @@ describe("derm-orca (step S5)", () => {
     );
   });
 
-  it("s5 registers as derm's approver, shows a sign-in ask, and answers it on the same connection", async () => {
+  unixIt("s5 registers as derm's approver, shows a sign-in ask, and answers it on the same connection", async () => {
     const d = tmp();
     const sock = path.join(d, "s");
     const dm = await daemon(sock);
@@ -192,7 +201,7 @@ describe("derm-orca (step S5)", () => {
     expect(changes).toBeGreaterThan(1);
   });
 
-  it("s5 a yes the daemon refuses for want of a password keeps the card and names the terminal approver", async () => {
+  unixIt("s5 a yes the daemon refuses for want of a password keeps the card and names the terminal approver", async () => {
     const d = tmp();
     const sock = path.join(d, "s");
     const dm = await daemon(sock);
@@ -215,7 +224,7 @@ describe("derm-orca (step S5)", () => {
     expect((await a.answer("nope", "derm-c1", true)).ok).toBe(false);
   });
 
-  it("sr15 a card another approver answered goes at the daemon's word", async () => {
+  unixIt("sr15 a card another approver answered goes at the daemon's word", async () => {
     const d = tmp();
     const sock = path.join(d, "s");
     const dm = await daemon(sock);
@@ -232,7 +241,7 @@ describe("derm-orca (step S5)", () => {
     expect(a.list()).toEqual([]);
   });
 
-  it("s5 a card expires on the daemon's clock and a lost connection takes its cards and reconnects", async () => {
+  unixIt("s5 a card expires on the daemon's clock and a lost connection takes its cards and reconnects", async () => {
     const d = tmp();
     const sock = path.join(d, "s");
     let now = 1_000;
@@ -256,7 +265,7 @@ describe("derm-orca (step S5)", () => {
     await until(() => a.connected(), 5000);
   });
 
-  it("s5 a refused hello is shown and nothing is answered", async () => {
+  unixIt("s5 a refused hello is shown and nothing is answered", async () => {
     const d = tmp();
     const sock = path.join(d, "s");
     const dm = await daemon(sock, true);
@@ -269,7 +278,7 @@ describe("derm-orca (step S5)", () => {
     expect(dm.lines.filter((l) => (l as { op: string }).op === "approver")).toEqual([]);
   });
 
-  it("s5 the worker serves the panel and keeps the status bar's count", async () => {
+  unixIt("s5 the worker serves the panel and keeps the status bar's count", async () => {
     const home = tmp();
     const dir = path.join(home, ".derm", "run", "derm");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -313,6 +322,15 @@ describe("derm-orca (step S5)", () => {
       const no = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key, answer: "yes" })) as { ok: boolean };
       expect(no.ok).toBe(false);
     }
+    expect(answers()).toBe(0);
+    // Review SR2-1: Orca's `orca plugin shot --act` presses a components
+    // panel's own buttons while Orca's window is hidden or minimized
+    // (`src/main/plugins/view/plugin-shot-policy.ts`), so a press is no proof
+    // of a person: the worker takes no yes, even with the card's key. A yes
+    // is `derm watch approve`'s.
+    const yes = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key: v.asks[0]!.key, answer: "yes" })) as { ok: boolean; error?: string };
+    expect(yes.ok).toBe(false);
+    expect(yes.error).toContain("derm watch approve");
     expect(answers()).toBe(0);
     const r = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key: v.asks[0]!.key, answer: "no" })) as { ok: boolean };
     expect(r.ok).toBe(true);

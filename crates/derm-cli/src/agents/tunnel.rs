@@ -234,14 +234,20 @@ impl Tunnel {
                                 Some(u) if !u.skips(host) => dial_via(&u.addr, t),
                                 _ => dial_public(t),
                             };
-                            match &got {
-                                Err(why) => note(&f, why.clone()),
-                                Ok(_) => note(&adm, t.to_string()),
+                            if let Err(why) = &got {
+                                note(&f, why.clone());
                             }
                             got
                         };
-                        let out =
-                            serve_gated(c, &allow, &r, Some(&cred), &dial, gate.as_ref().as_ref());
+                        let out = serve_gated_noting(
+                            c,
+                            &allow,
+                            &r,
+                            Some(&cred),
+                            &dial,
+                            gate.as_ref().as_ref(),
+                            Some(&adm),
+                        );
                         // A client without the chat's credential makes no
                         // record, as in derm-egress (I-4): what it names is
                         // not the chat's. It is counted in `refused()`.
@@ -523,13 +529,29 @@ pub fn serve(
 
 /// [`serve`], with step S3's renewal ask held between the target's check
 /// and the dial: a no answers 403 and dials nothing.
+#[cfg(test)]
 pub fn serve_gated(
+    c: TcpStream,
+    allow: &[String],
+    refused: &Mutex<Vec<String>>,
+    credential: Option<&ProxyCredential>,
+    dial: &dyn Fn(&str) -> Result<TcpStream, String>,
+    renewal: Option<&RenewalGate>,
+) -> Outcome {
+    serve_gated_noting(c, allow, refused, credential, dial, renewal, None)
+}
+
+/// [`serve_gated`], noting in `reached` each target whose connection was
+/// admitted: its ClientHello named the host and went to the vendor (review
+/// SR2-6: what `derm agents logout` may call a connection that reached it).
+pub fn serve_gated_noting(
     mut c: TcpStream,
     allow: &[String],
     refused: &Mutex<Vec<String>>,
     credential: Option<&ProxyCredential>,
     dial: &dyn Fn(&str) -> Result<TcpStream, String>,
     renewal: Option<&RenewalGate>,
+    reached: Option<&Mutex<Vec<String>>>,
 ) -> Outcome {
     let mut out = Outcome {
         verdict: "refused",
@@ -641,6 +663,9 @@ pub fn serve_gated(
     out.verdict = "admitted";
     if up.write_all(&hello.bytes).is_err() {
         return out;
+    }
+    if let Some(list) = reached {
+        note(list, t.clone());
     }
     let _ = c.set_read_timeout(Some(IDLE));
     let _ = up.set_read_timeout(Some(IDLE));

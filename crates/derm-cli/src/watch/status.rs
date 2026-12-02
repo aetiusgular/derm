@@ -97,9 +97,11 @@ pub fn signin_state(home: Option<&Path>, activity: Option<&Path>) -> Value {
         .iter()
         .map(|(k, m)| (k.clone(), json!(m.as_str())))
         .collect();
-    let renewals: Vec<Value> = activity
+    let read = activity
         .filter(|d| d.is_dir())
-        .map(crate::agents::last_renewals)
+        .map(crate::agents::last_renewals);
+    let cut = read.as_ref().is_some_and(|r| r.cut);
+    let renewals: Vec<Value> = read
         .map(|r| {
             let mut v: Vec<Value> = r
                 .by
@@ -114,6 +116,7 @@ pub fn signin_state(home: Option<&Path>, activity: Option<&Path>) -> Value {
         "modes": services,
         "secrets": secrets,
         "lastRenewals": renewals,
+        "lastRenewalsCut": cut,
         "warning": warn,
         "asYou": SIGNIN_AS_YOU,
     })
@@ -149,6 +152,11 @@ pub fn render_signin(v: &Value) -> String {
                 crate::agents::shown_time(x["at"].as_i64().unwrap_or(0))
             ));
         }
+    }
+    if v["lastRenewalsCut"] == true {
+        lines.push(
+            "  last renewals: derm's read was cut at its cap, so an account with no line here may still have renewed".into(),
+        );
     }
     if let Some(w) = v["warning"].as_str() {
         lines.push(format!("  settings: {w}"));
@@ -1542,6 +1550,14 @@ mod signin_status_tests {
         );
         assert!(t.contains("secret gh: auto (set)"), "{t}");
         assert!(t.contains("--boundary none runs as you"), "{t}");
+        // Review SR2-8: a cut read of the renewals is said.
+        let mut cut = v.clone();
+        cut["lastRenewalsCut"] = serde_json::json!(true);
+        assert!(
+            render_signin(&cut).contains("read was cut"),
+            "{}",
+            render_signin(&cut)
+        );
         // Review SR-5: call 25's default is said to be no boundary.
         assert!(
             t.contains("the default is a convenience, not a boundary"),

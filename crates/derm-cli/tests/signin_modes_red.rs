@@ -90,12 +90,10 @@ fn snap(paths: &[PathBuf]) -> Vec<(u64, u64, i64, i64, Vec<u8>)> {
 /// in a cloud session holds a harness's variables), `HOME` the scratch home
 /// and the fake harnesses first on `PATH`, cut off after `limit`.
 fn derm(root: &Path, args: &[&str], extra: &[(&str, &str)], limit: Duration) -> Output {
-    let mut c = Command::new("timeout");
-    c.arg("-k")
-        .arg("2")
-        .arg(format!("{}", limit.as_secs()))
-        .arg(DERM)
-        .args(args)
+    // The cut is kept here, not by GNU `timeout`, which macOS does not have
+    // (CI's rust-macos job, S build).
+    let mut c = Command::new(DERM);
+    c.args(args)
         .env_clear()
         .env("HOME", root.join("home"))
         .env(
@@ -103,11 +101,40 @@ fn derm(root: &Path, args: &[&str], extra: &[(&str, &str)], limit: Duration) -> 
             format!("{}:/usr/bin:/bin", root.join("bin").display()),
         )
         .env("OUT", root.join("started"))
-        .stdin(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for (k, v) in extra {
         c.env(k, v);
     }
-    c.output().unwrap()
+    let mut child = c.spawn().unwrap();
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let read_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut out, &mut b);
+        b
+    });
+    let read_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut err, &mut b);
+        b
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            break child.wait().unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    Output {
+        status,
+        stdout: read_out.join().unwrap(),
+        stderr: read_err.join().unwrap(),
+    }
 }
 
 fn started(root: &Path) -> bool {

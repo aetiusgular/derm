@@ -156,7 +156,8 @@ fn s7_c7_the_start_line_says_what_derm_can_gate() {
     );
     // On derm's route: Claude Code asks at each renewal.
     let l = signin_start_line("claude-code", ask, true, true, "none", false, None);
-    assert!(l.contains("each renewal") && l.contains("20 s"), "{l}");
+    // Review SR2-7: the card's own time, 18 s (20 s less the margin).
+    assert!(l.contains("each renewal") && l.contains("18 s"), "{l}");
     // Codex on derm's route in ask mode: its renewals run in auto mode, and
     // the line says why (S-B1's Codex half did not run).
     let l = signin_start_line("codex", ask, true, false, "none", false, None);

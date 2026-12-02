@@ -3078,9 +3078,11 @@ pub(crate) fn signin_start_line(
     } else if m.mode == Mode::Auto {
         "; its renewals pass derm's route with no ask".to_string()
     } else if renewal_asks {
+        // Review SR2-7: the card's own time, the answer-by less the margin.
         format!(
             "; each renewal through derm's route asks too, answered within {} s, and one refused or unanswered leaves the sign-in as it was",
-            crate::signin::answer_by(service).map_or(0, |d| d.as_secs())
+            crate::signin::answer_by(service)
+                .map_or(0, |d| d.saturating_sub(crate::signin::RENEWAL_MARGIN).as_secs())
         )
     } else {
         format!(
