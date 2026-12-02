@@ -40,6 +40,10 @@ pub(crate) struct Setup {
     /// Files made in the project home when they are not there.
     #[serde(default)]
     pub files: Vec<File>,
+    /// Request PG-4: derm's tool shell, which a Pi chat's own settings name
+    /// as its `shellPath` (only with the mount layer's tool shell).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi_shell: Option<String>,
 }
 
 /// One file in the project home, by its path under it.
@@ -159,6 +163,7 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
             &PiRoot::system(),
             me,
             pi_entry.map(|f| f.text.as_str()),
+            s.pi_shell.as_deref(),
         );
     }
     if layout::SIGNIN_HARNESSES.contains(&s.harness.as_str()) {
@@ -209,6 +214,7 @@ pub(crate) const PI_DEFAULT_SETTINGS: &str = "{\n  \"defaultProjectTrust\": \"ne
 /// `PI_CODING_AGENT_SESSION_DIR` (the project home's `.pi/agent/sessions`,
 /// so the project's sessions are kept across chats; Pi 1.6.0 `main.js:
 /// 593-596`).
+#[allow(clippy::too_many_arguments)] // request PG-4 added the shell
 pub(crate) fn pi_agent_dir(
     run_fd: &OwnedFd,
     run_text: &str,
@@ -217,6 +223,7 @@ pub(crate) fn pi_agent_dir(
     root: &PiRoot,
     me: u32,
     mcp: Option<&str>,
+    shell: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
     use derm_core::owner::{read_anchor, Anchor};
     let read_root = |name: &str| -> Result<Option<String>, String> {
@@ -229,16 +236,26 @@ pub(crate) fn pi_agent_dir(
             )),
         }
     };
-    let settings = match read_root("settings.json")? {
-        None => PI_DEFAULT_SETTINGS.to_string(),
-        Some(t) => {
-            let mut v: serde_json::Value = serde_json::from_str(&t)
-                .map_err(|e| format!("{}/settings.json is not JSON: {e}", root.dir.display()))?;
+    let settings = match (read_root("settings.json")?, shell) {
+        (None, None) => PI_DEFAULT_SETTINGS.to_string(),
+        (root_text, shell) => {
+            let mut v: serde_json::Value = serde_json::from_str(
+                root_text.as_deref().unwrap_or(PI_DEFAULT_SETTINGS),
+            )
+            .map_err(|e| format!("{}/settings.json is not JSON: {e}", root.dir.display()))?;
             let o = v
                 .as_object_mut()
                 .ok_or_else(|| format!("{}/settings.json is not an object", root.dir.display()))?;
             o.entry("defaultProjectTrust")
                 .or_insert_with(|| serde_json::Value::from("never"));
+            // Request PG-4: Pi's bash tool and `!` commands run
+            // `spawn(shellPath, ["-c", command])` (Pi 1.6.0 `core/tools/
+            // bash.js:75`, `utils/shell.js:74-80`), so derm's tool shell
+            // runs each in a further domain without the sign-in store. It
+            // goes over a `shellPath` root's settings name.
+            if let Some(sh) = shell {
+                o.insert("shellPath".into(), serde_json::Value::from(sh));
+            }
             let mut t = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
             t.push('\n');
             t
@@ -873,6 +890,7 @@ mod tests {
                 .to_string(),
             harness: harness.into(),
             files,
+            pi_shell: None,
         }
     }
 
@@ -1075,7 +1093,8 @@ mod tests {
         let run_text = proj.join("run").to_string_lossy().into_owned();
         let home_text = proj.join("home").to_string_lossy().into_owned();
         let acct = a.0.to_string_lossy().into_owned();
-        let env = pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None).unwrap();
+        let env =
+            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap();
         let dir = Path::new(var(&env, "PI_CODING_AGENT_DIR").unwrap()).to_path_buf();
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
@@ -1095,8 +1114,100 @@ mod tests {
             std::fs::Permissions::from_mode(0o666),
         )
         .unwrap();
-        let e = pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None).unwrap_err();
+        let e =
+            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap_err();
         assert!(e.contains("models.json"), "{e}");
+    }
+
+    /// Request PG-4 (lane PG; P2 integration, red first): Pi 1.6.0's bash
+    /// tool runs `spawn(shellPath, ["-c", command])` when `shellPath` names
+    /// a file that is there (`core/tools/bash.js:75, 157`; `utils/shell.js:
+    /// 17-19, 74-80`), and so do the person's `!` commands
+    /// (`core/agent-session.js:3266-3275`); `shellPath` is read from the
+    /// merged settings (`core/settings-manager.js:771-774`), whose global
+    /// half is the chat's own agent folder and whose project half is not
+    /// read while the project is untrusted (`:341-351`; derm's
+    /// `defaultProjectTrust` "never"). So the chat's settings name derm's
+    /// tool shell, over any `shellPath` root's settings name.
+    #[test]
+    fn pg_4_a_pi_chats_settings_send_its_commands_through_the_tool_shell() {
+        let a = account();
+        pi_store(&a);
+        let s = setup(&a.0, "pi", Vec::new());
+        make(&s).unwrap();
+        let proj = a.0.join("projects").join(&s.project);
+        let run_fd = super::super::rule_fd(proj.join("run").to_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let run_fd: OwnedFd = run_fd.into();
+        // SAFETY: getuid has no preconditions.
+        let me = unsafe { libc::getuid() };
+        let rootdir = a.0.join("pi-root");
+        std::fs::create_dir(&rootdir).unwrap();
+        std::fs::set_permissions(&rootdir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            rootdir.join("settings.json"),
+            r#"{"defaultProvider":"local","shellPath":"/tmp/not-derms"}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            rootdir.join("settings.json"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let root = PiRoot {
+            dir: rootdir.clone(),
+            from: a.0.clone(),
+            trusted: me,
+        };
+        let run_text = proj.join("run").to_string_lossy().into_owned();
+        let home_text = proj.join("home").to_string_lossy().into_owned();
+        let acct = a.0.to_string_lossy().into_owned();
+        let shell = format!("{acct}/projects/.derm-tool/bash");
+        let read = |env: &[(String, String)]| -> serde_json::Value {
+            let dir = Path::new(var(env, "PI_CODING_AGENT_DIR").unwrap()).to_path_buf();
+            serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
+                .unwrap()
+        };
+        let env = pi_agent_dir(
+            &run_fd,
+            &run_text,
+            &acct,
+            &home_text,
+            &root,
+            me,
+            None,
+            Some(&shell),
+        )
+        .unwrap();
+        let v = read(&env);
+        assert_eq!(
+            v["shellPath"],
+            shell.as_str(),
+            "derm's tool shell, over root's: {v}"
+        );
+        assert_eq!(v["defaultProvider"], "local");
+        assert_eq!(v["defaultProjectTrust"], "never");
+        // With no tool shell, root's settings stand as written.
+        let env =
+            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap();
+        assert_eq!(read(&env)["shellPath"], "/tmp/not-derms");
+        // derm's own settings, where root wrote none, take it too.
+        std::fs::remove_file(rootdir.join("settings.json")).unwrap();
+        let env = pi_agent_dir(
+            &run_fd,
+            &run_text,
+            &acct,
+            &home_text,
+            &root,
+            me,
+            None,
+            Some(&shell),
+        )
+        .unwrap();
+        let v = read(&env);
+        assert_eq!(v["shellPath"], shell.as_str(), "{v}");
+        assert_eq!(v["defaultProjectTrust"], "never", "{v}");
     }
 
     /// FX3-1 (found reading Pi 1.6.0 for this pass; red first): Pi's MCP

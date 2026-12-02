@@ -341,6 +341,13 @@ pub(crate) fn wrap(
         }
     };
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
+    // Request PG-4 (P2 integration): a Pi chat's own settings name the tool
+    // shell as its `shellPath` (`landlock::setup::pi_agent_dir`).
+    if harness == "pi" {
+        if let (Some(dir), Some(s)) = (&tool_dir, spec.setup.as_mut()) {
+            s.pi_shell = Some(format!("{dir}/bash"));
+        }
+    }
     spec.mount = layer.clone();
     let bwrap_version = layer
         .as_ref()
@@ -1668,7 +1675,8 @@ mod tests {
     /// store is the harness's alone, for the two harnesses it takes.
     #[test]
     fn call_1a_with_the_tool_shell_the_start_says_the_store_is_the_harnesss_alone() {
-        for h in ["claude-code", "codex"] {
+        // Request PG-4 (P2 integration): Pi's too.
+        for h in ["claude-code", "codex", "pi"] {
             let l = store_line_with(h, "/var/lib/derm/agents/box", true).unwrap();
             assert!(l.contains("tool shell") && l.contains("signin.read"), "{l}");
             assert!(!l.contains("readable by every command"), "{l}");

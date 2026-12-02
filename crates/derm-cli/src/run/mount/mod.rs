@@ -28,7 +28,9 @@
 //!   opens no other chat's terminal (AI-4) and shares no temporary file;
 //! - resolved's varlink sockets and the system bus covered by `/dev/null`
 //!   (a connect to a path that is not a socket fails, `unix(7)`), so DNS and
-//!   D-Bus do not leave by those sockets (P8, call 21);
+//!   D-Bus do not leave by those sockets (P8, call 21), and so is a Codex
+//!   app-server daemon's socket in the project home, where one started
+//!   outside derm would run commands outside the chat's domain (SBT-5);
 //! - the account's `projects/` covered by a tmpfs with this chat's own
 //!   project bound back, so another project's home, temp and runtime
 //!   folders, and the sockets in them, are not there (BT-18);
@@ -40,7 +42,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Spec;
+use crate::run::user::landlock::{self, Spec};
 
 /// Ubuntu's bubblewrap, the one program its AppArmor profile lets make a
 /// user namespace (`profile bwrap /usr/bin/bwrap`).
@@ -55,6 +57,17 @@ pub(crate) const HIDDEN_SOCKETS: &[&str] = &[
     "/run/systemd/resolve/io.systemd.Resolve.Monitor",
     "/run/dbus/system_bus_socket",
 ];
+/// SBT-5 (S box test): Codex 0.167.2's app-server control socket, under the
+/// Codex home (`app_server_control_socket_path`, `app-server-transport/src/
+/// transport/mod.rs:56-73`), which in an account chat is the project home's
+/// `.codex` (`CODEX_HOME` unset, `HOME` the project home). Codex's TUI run
+/// as the account outside derm starts a detached daemon that listens there
+/// (`tui/src/startup_orchestration.rs:570-645`, `daemon_auto_start` on by
+/// default, `features/src/lib.rs:1103-1108`); derm's own chats never use it,
+/// since their `-c` pairs make Codex run embedded (`tui/src/daemon_startup.
+/// rs:61-106`). Relative to the project home.
+pub(crate) const CODEX_APP_SERVER_SOCKET: &str =
+    ".codex/app-server-control/app-server-control.sock";
 /// The tool shell's folder, under the account's `projects/` tmpfs.
 pub(crate) const TOOL_DIR: &str = ".derm-tool";
 /// The marker the tool shell probes: readable in the chat's domain, not in
@@ -105,7 +118,14 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         bwrap: bwrap.to_string(),
         tmpfs: vec!["/tmp".into(), "/var/tmp".into()],
         dev: true,
-        hide: HIDDEN_SOCKETS.iter().map(|s| s.to_string()).collect(),
+        hide: HIDDEN_SOCKETS
+            .iter()
+            .map(|s| s.to_string())
+            .chain(std::iter::once(format!(
+                "{}/home/{CODEX_APP_SERVER_SOCKET}",
+                p.project_dir.trim_end_matches('/')
+            )))
+            .collect(),
         projects: Some(format!("{}/projects", p.account_home.trim_end_matches('/'))),
         project: Some(p.project_dir.to_string()),
         tool_hides: p.tool_hides.clone(),
@@ -120,14 +140,14 @@ pub(crate) struct Stages {
     pub tool: Option<Spec>,
 }
 
-/// Each path checked as [`super::rule_fd`] checks it (a link on the way must
+/// Each path checked as [`landlock::rule_fd`] checks it (a link on the way must
 /// be root's) and made real, outside the layer; a path that is not there
 /// yet stays as written (a folder the layer itself makes), since inside it is
 /// opened with no link followed at any part.
 pub(crate) fn resolve(paths: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for p in paths {
-        let real = match super::rule_fd(p)? {
+        let real = match landlock::rule_fd(p)? {
             Some(_) => std::fs::canonicalize(p)
                 .map_err(|e| format!("{p}: {e}"))?
                 .to_string_lossy()
@@ -215,9 +235,6 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             t.clone(),
         ]);
     }
-    for h in &layer.hide {
-        a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
-    }
     if let (Some(all), Some(own)) = (&layer.projects, &layer.project) {
         a.extend([
             "--perms".into(),
@@ -243,6 +260,11 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
                 ]);
             }
         }
+    }
+    // Covers go last, after the project is bound back, so one inside the
+    // project (SBT-5's Codex app-server socket) is not undone by the bind.
+    for h in &layer.hide {
+        a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
     }
     if let Some(fd) = info {
         a.extend(["--info-fd".into(), fd.to_string()]);
@@ -399,7 +421,7 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
     let fail = |why: String| {
         eprintln!(
             "derm {}: the mount layer: {why}; not starting {name}",
-            super::SUBCOMMAND
+            landlock::SUBCOMMAND
         );
         126u8
     };
@@ -466,14 +488,14 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
     args.extend([
         "--".into(),
         derm.clone(),
-        super::SUBCOMMAND.into(),
+        landlock::SUBCOMMAND.into(),
         "--".into(),
     ]);
     args.extend(argv.iter().cloned());
     let mut cmd = std::process::Command::new(&layer.bwrap);
     cmd.args(&args)
         .envs(extra.iter().cloned())
-        .env(super::SPEC_VAR, inner_json);
+        .env(landlock::SPEC_VAR, inner_json);
     // SAFETY: only async-signal-safe calls between fork and exec: prctl and
     // signal.
     unsafe {
@@ -581,7 +603,7 @@ fn exit_as(status: std::process::ExitStatus) -> u8 {
 
 /// Reads the tool spec the layer bound read-only, adds its domain unless
 /// this process is already in one (the marker beside the spec cannot be
-/// read), and execs the shell. Exit codes as [`super::enter_main`].
+/// read), and execs the shell. Exit codes as [`landlock::enter_main`].
 pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
     use std::os::unix::process::CommandExt;
     let Some(prog) = argv.first() else {
@@ -596,21 +618,21 @@ pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
             Err(why) => {
                 eprintln!(
                     "derm {} --tool: {why}; not starting {prog}",
-                    super::SUBCOMMAND
+                    landlock::SUBCOMMAND
                 );
                 return 126;
             }
         };
-        if let Err(why) = super::apply(&spec) {
+        if let Err(why) = landlock::apply(&spec) {
             eprintln!(
                 "derm {} --tool: {why}; not starting {prog}",
-                super::SUBCOMMAND
+                landlock::SUBCOMMAND
             );
             return 126;
         }
     }
     let err = std::process::Command::new(prog).args(&argv[1..]).exec();
-    eprintln!("derm {} --tool: {prog}: {err}", super::SUBCOMMAND);
+    eprintln!("derm {} --tool: {prog}: {err}", landlock::SUBCOMMAND);
     127
 }
 

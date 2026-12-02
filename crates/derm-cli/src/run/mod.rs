@@ -49,6 +49,11 @@ pub(crate) mod claude_gate; // fix pass 6, note BE section 1.5 (e); pub(crate) f
                             // keeps its console path (case 142), so the reader is unused there.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) mod pty;
+// Lane PG (P9): the chat's mount layer by bubblewrap, for agent account
+// chats (Linux only). Moved here from `run/landlock/mod.rs` by P2
+// integration (request PG-1).
+#[cfg(target_os = "linux")]
+pub(crate) mod mount;
 mod standard; // lane 6A // lane 6C's R1, hosted per chat (Tony's R2), integration w6's close
 
 use std::io::Write;
@@ -2927,6 +2932,14 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             detail["screens"] = sc.clone();
         }
         detail["signal"] = json!(signal);
+        // MS-6 (S Mac test, M5): under srt the process waited on is srt's
+        // own node, which exits 0 for a child killed by SIGINT or SIGTERM and
+        // 1 for any other signal, printing "Process killed by signal" (srt
+        // 0.0.81 `dist/cli.js:483-499`), so the code and signal above are
+        // srt's, not the harness's.
+        if a.boundary.name() == "srt" {
+            detail["exitOf"] = json!("srt");
+        }
         detail["durationMs"] = json!(started.elapsed().as_millis() as u64);
         if let Some(removed) = sandbox_removed {
             detail["sandboxRemoved"] = json!(removed);
@@ -3030,7 +3043,12 @@ pub(crate) fn decide_renewal(
             "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)".into(),
         ),
         Ok(a) => Err(match a.by.as_str() {
-            "timeout" => format!("derm: no one answered this renewal in {} s (ask mode)", by.as_secs()),
+            // S box test Look out for 17: the card's own time (review
+            // SR2-7), the answer-by less the margin, not derm run's.
+            "timeout" => format!(
+                "derm: no one answered this renewal in {} s (ask mode)",
+                by.saturating_sub(crate::signin::RENEWAL_MARGIN).as_secs()
+            ),
             "approver" => "derm: the approver said no to this renewal (ask mode)".into(),
             _ => "derm: no approver is connected to answer this renewal (ask mode)".into(),
         }),
@@ -4344,6 +4362,39 @@ mod end_to_end {
             _ => serde_json::Value::Null,
         };
         assert_eq!(ev[0]["detail"]["ioUring"], want);
+    }
+
+    #[cfg(unix)]
+    /// MS-6 (S Mac test, M5): under srt the process `derm run` waits on is
+    /// srt's own node, which exits 0 for a child killed by SIGINT or SIGTERM
+    /// and 1 for any other signal (srt 0.0.81 `dist/cli.js:483-499`), so
+    /// `run.stop`'s `exitCode` and `signal` are srt's. The record says so
+    /// (`exitOf: "srt"`); with no boundary it carries no such field.
+    #[test]
+    fn ms_6_under_srt_run_stop_says_its_exit_is_srts() {
+        let st = setup("ms6");
+        let cwd = st.work.to_string_lossy().into_owned();
+        let args = |b: &str| {
+            s(&[
+                "pi",
+                "--boundary",
+                b,
+                "--chat",
+                &format!("chat-ms6-{b}"),
+                "--cwd",
+                &cwd,
+                "--model-url",
+                "http://127.0.0.1:8080",
+                "--",
+                "-p",
+                "x",
+            ])
+        };
+        run(&args("srt"), &st.env).unwrap();
+        let ev = events(&st);
+        let stop = ev.iter().rev().find(|e| e["kind"] == "run.stop").unwrap();
+        assert_eq!(stop["detail"]["exitOf"], "srt", "{stop}");
+        assert_eq!(stop["detail"]["exitCode"], 3, "{stop}");
     }
 
     #[cfg(unix)]

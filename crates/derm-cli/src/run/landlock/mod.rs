@@ -28,10 +28,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Lane PG (P9): the chat's mount layer by bubblewrap, run as the account
-/// before this domain. Its folder is `run/mount/`, declared here, not in
-/// `run/mod.rs`, which no lane owns (request PG-1 may move the line).
-#[path = "../mount/mod.rs"]
-pub(crate) mod mount;
+/// before this domain. Declared in `run/mod.rs` since P2 integration
+/// (request PG-1); named here so `landlock::mount` still reads.
+pub(crate) use crate::run::mount;
 pub(crate) mod netcheck;
 pub(crate) mod reprobe;
 pub(crate) mod setup;

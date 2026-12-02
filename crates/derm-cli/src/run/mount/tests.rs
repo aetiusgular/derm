@@ -6,8 +6,8 @@
 
 use std::process::{Command, Stdio};
 
-use super::super::{project_spec, ProjectPaths, Spec, PTS};
 use super::*;
+use crate::run::user::landlock::{project_spec, ProjectPaths, Spec, PTS};
 
 fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
@@ -74,6 +74,16 @@ fn pg_the_layer_asks_bubblewrap_for_its_own_tmp_dev_sockets_and_project() {
     );
     let own = "/var/lib/derm/agents/max/projects/0123456789abcdef";
     assert!(joined.contains(&format!("--bind {own} {own}")), "{joined}");
+    // SBT-5: the project home's Codex app-server socket is covered, after
+    // the project is bound back (a cover made before it would be hidden by
+    // the bind's own view of the folder).
+    let daemon = format!("{own}/home/{CODEX_APP_SERVER_SOCKET}");
+    let cover = format!("--ro-bind /dev/null {daemon}");
+    let bind = joined.find(&format!("--bind {own} {own}")).unwrap();
+    assert!(
+        joined.find(&cover).is_some_and(|at| at > bind),
+        "{daemon} covered after the bind: {joined}"
+    );
     assert!(
         joined.contains(
             "--perms 0555 --ro-bind-data 7 /var/lib/derm/agents/max/projects/.derm-tool/bash"
@@ -286,7 +296,7 @@ fn chat(t: &Tree, tool: bool) -> Spec {
         bridge: None,
         path: "/usr/local/bin:/usr/bin:/bin",
         pts: true,
-        require_scopes: super::super::abi() >= super::super::SCOPES_ABI,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
     });
     spec.check_network = false;
     let mut l = project_layer(
@@ -316,7 +326,7 @@ fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
     }
     c.args(["landlock", "--", "/bin/sh", "-c", script])
         .env(
-            super::super::SPEC_VAR,
+            crate::run::user::landlock::SPEC_VAR,
             serde_json::to_string(&spec).unwrap(),
         )
         .env("PATH", "/usr/local/bin:/usr/bin:/bin")
@@ -330,7 +340,7 @@ fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
 }
 
 fn ready() -> Option<Derm> {
-    if super::super::abi() < 1 {
+    if crate::run::user::landlock::abi() < 1 {
         eprintln!("not run: this kernel has no Landlock");
         return None;
     }
@@ -367,6 +377,16 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
     let t = Tree::new();
     let _resolve = listen(&t.p("fake/resolve.sock"));
     let _other = listen(&t.p("acct/projects/bbbbbbbbbbbbbbbb/run/inbox.sock"));
+    // SBT-5: a Codex app-server daemon started as the account outside derm
+    // listens in the project home's Codex home.
+    let codex_daemon = t.p(&format!(
+        "acct/projects/aaaaaaaaaaaaaaaa/home/{CODEX_APP_SERVER_SOCKET}"
+    ));
+    std::fs::create_dir_all(std::path::Path::new(&codex_daemon).parent().unwrap()).unwrap();
+    // Too long for `sun_path` here: bound at a short name, then moved (a
+    // socket file keeps its listener when renamed).
+    let _daemon = listen(&t.p("d.sock"));
+    std::fs::rename(t.p("d.sock"), &codex_daemon).unwrap();
     t.own();
     let host_tmp = format!("/tmp/pg-host-{}", uuid::Uuid::new_v4().simple());
     std::fs::write(&host_tmp, b"x").unwrap();
@@ -391,6 +411,7 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
         "test -e {host_tmp} && echo hostTmp=1 || echo hostTmp=0; \
          test -e {pts_path} && echo hostPts=1 || echo hostPts=0; \
          test -S {res} && echo resolveSocket=1 || echo resolveSocket=0; \
+         test -S {codex_daemon} && echo codexDaemon=1 || echo codexDaemon=0; \
          test -e {other} && echo otherProject=1 || echo otherProject=0; \
          test -d {own} && echo ownRun=1 || echo ownRun=0; \
          touch /tmp/mine && echo tmpWrite=1 || echo tmpWrite=0; \
@@ -412,6 +433,7 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
         ("hostTmp", "0"),
         ("hostPts", "0"),
         ("resolveSocket", "0"),
+        ("codexDaemon", "0"),
         ("otherProject", "0"),
         ("ownRun", "1"),
         ("tmpWrite", "1"),
@@ -428,10 +450,10 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
 #[test]
 fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processes() {
     let Some(derm) = ready() else { return };
-    if super::super::abi() < super::super::SCOPES_ABI {
+    if crate::run::user::landlock::abi() < crate::run::user::landlock::SCOPES_ABI {
         eprintln!(
             "not run: Landlock ABI {} has no signal scope",
-            super::super::abi()
+            crate::run::user::landlock::abi()
         );
         return;
     }
@@ -471,7 +493,7 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
 /// layer, where Codex's own (bubblewrap) cannot start.
 #[test]
 fn sbt_4_an_account_codex_chat_runs_an_allowed_shell_command() {
-    let gate = super::super::super::project::harness_gate("codex", "/usr/local/bin/derm", None);
+    let gate = crate::run::user::project::harness_gate("codex", "/usr/local/bin/derm", None);
     assert!(
         gate.args
             .windows(2)
@@ -517,7 +539,7 @@ fn pg_the_helper_exits_as_the_harness_did_through_the_layer() {
     let status = c
         .args(["landlock", "--", "/bin/sh", "-c", "kill -TERM $$"])
         .env(
-            super::super::SPEC_VAR,
+            crate::run::user::landlock::SPEC_VAR,
             serde_json::to_string(&chat(&t, false)).unwrap(),
         )
         .stdin(Stdio::null())
@@ -552,7 +574,7 @@ fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
             "trap 'exit 42' TERM; echo up; sleep 30 & wait",
         ])
         .env(
-            super::super::SPEC_VAR,
+            crate::run::user::landlock::SPEC_VAR,
             serde_json::to_string(&spec).unwrap(),
         )
         .stdin(Stdio::null())

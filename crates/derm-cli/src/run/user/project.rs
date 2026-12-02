@@ -151,6 +151,7 @@ pub(crate) fn project_setup(c: &ProjectChat<'_>, entry: Option<setup::File>) -> 
         project: c.project.as_str().to_string(),
         harness: c.harness.to_string(),
         files: entry.into_iter().collect(),
+        pi_shell: None,
     }
 }
 
@@ -493,8 +494,11 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
 /// Codex 0.167.2 runs every command and hook with the `bash` it finds on
 /// `PATH` when the account's login shell is not one (`shell_detect.rs:205-
 /// 247`). Pi 1.6.0's `shellPath` (`core/settings-manager.js`) is not wired.
+/// Pi's route (request PG-4, P2 integration) is its `shellPath` setting,
+/// which `landlock::setup::pi_agent_dir` writes into the chat's own agent
+/// folder.
 pub(crate) fn tool_shell_route(harness: &str) -> bool {
-    matches!(harness, "claude-code" | "codex")
+    matches!(harness, "claude-code" | "codex" | "pi")
 }
 
 /// The variables that send `harness`'s tool commands through the tool
@@ -1026,8 +1030,9 @@ mod tests {
     }
 
     /// Lane PG, call 1a: Claude Code's tool commands go through the tool
-    /// shell by its prefix, Codex's by `bash` first on `PATH`; Pi's are not
-    /// taken.
+    /// shell by its prefix, Codex's by `bash` first on `PATH`; Pi's by its
+    /// `shellPath` setting (request PG-4, P2 integration), which the chat's
+    /// own agent folder holds, so nothing goes in the environment.
     #[test]
     fn call_1a_each_harness_is_sent_through_the_tool_shell_its_own_way() {
         let id = ProjectId::of_real_path("/srv/a");
@@ -1045,8 +1050,13 @@ mod tests {
             cx.contains(&("PATH".into(), format!("{dir}:{PATH}"))),
             "{cx:?}"
         );
+        let before = project_env(&chat(&id, &f, "pi"));
+        let mut pi = before.clone();
+        tool_shell_env("pi", dir, &mut pi);
+        assert_eq!(pi, before);
         assert!(
-            tool_shell_route("claude-code") && tool_shell_route("codex") && !tool_shell_route("pi")
+            tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );
+        assert!(!tool_shell_route("gemini"));
     }
 }
