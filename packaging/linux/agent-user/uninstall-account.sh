@@ -202,7 +202,7 @@ elif getent group "$GROUP" >/dev/null; then
 	elif [ -n "$held" ]; then
 		echo "   kept: these folders still have its id ($gid), which a group made later with that id would get:"
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
-		echo "   give each another group (sudo chgrp <your group> <folder>), then run this undo again"
+		echo "   give each another group (sudo chgrp <your group> <folder>), then remove the group: sudo groupdel $GROUP"
 	else
 		run groupdel "$GROUP"
 	fi

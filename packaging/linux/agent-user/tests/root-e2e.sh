@@ -405,6 +405,9 @@ printf '## derm: the Linux OS feed\n## The agent account derm-other9 (uid 424243
 # at the vendor, so the uninstaller names each harness's logout first.
 grep -q "derm agents logout claude-code --account max1" "$WORK/un1.log"; expect "...names Claude Code's logout first" 0 "$?"
 grep -q "derm agents logout codex --account max1" "$WORK/un1.log"; expect "...and Codex's" 0 "$?"
+# S box test step 9 (P2 integration): OpenAI refused the kept refresh token
+# after Codex's logout, so the line says it revokes.
+grep -q "Codex's logout revokes the sign-in at OpenAI" "$WORK/un1.log"; expect "...which revokes Codex's sign-in" 0 "$?"
 [ -e /etc/audit/rules.d/50-derm-424242.rules ]; expect "max1's audit rules gone, whatever uid they name" 1 "$?"
 [ -e /etc/audit/rules.d/50-derm-424243.rules ]; expect "another account's audit rules kept" 0 "$?"
 rm -f /etc/audit/rules.d/50-derm-424243.rules
@@ -421,8 +424,21 @@ expect "$OTHER still unaffected" ok "$(try_as "$OTHER" udp 192.0.2.1 9)"
 runuser -u "$OTHER" -- "$PY" -I "$HELPER" check >/dev/null 2>&1; expect "check after it" 0 "$?"
 
 case_ "uninstall t2, the last account, through the copy it removes"
+# SBT-6 (S box test): a project folder the owner registered, under a
+# parent the owner gave the accounts' group, keeps the group's id after
+# groupdel; the last account's undo keeps the group and names the folder.
+SBT6=/srv/dermtest-sbt6
+OHOME="$(getent passwd "$OWNER" | cut -d: -f6)"
+install -d -m 0755 "$SBT6/pa"
+chgrp derm-agents "$SBT6"
+install -d -o "$OWNER" -m 0700 "$OHOME/.derm"
+printf '{"version":1,"projects":[{"id":"6853732bf2a99f2b","folder":"%s","name":"pa","added":1}]}\n' "$SBT6/pa" >"$OHOME/.derm/projects.json"
+chown "$OWNER" "$OHOME/.derm/projects.json"
 "$ROOT_UNINSTALL" --account t2 --yes >"$WORK/un2.log" 2>&1; expect "uninstall t2" 0 "$?"
 grep -q "^== done" "$WORK/un2.log"; expect "...ran to its end after removing its own copy" 0 "$?"
+getent group derm-agents >/dev/null; expect "the group kept while a project folder has its id (SBT-6)" 0 "$?"
+grep -q "     $SBT6\$" "$WORK/un2.log"; expect "...and the folder named" 0 "$?"
+chgrp root "$SBT6" && groupdel derm-agents && rm -rf "$SBT6" "$OHOME/.derm"
 "$NFT" list table inet derm_agents >/dev/null 2>&1; expect "the table gone" 1 "$?"
 [ "$TIOCSTI_PRE" = absent ] || expect "TIOCSTI back to what the first install found" 1 "$(cat "$TIOCSTI")"
 [ "$TIOCSTI_PRE" = absent ] || expect "TIOCSTI on its own terminal as $OTHER again" ok "$(sti_as "$OTHER")"
