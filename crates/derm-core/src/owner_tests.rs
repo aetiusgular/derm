@@ -418,3 +418,25 @@ fn p2r_1_only_the_readers_own_uid_is_mapped_in_a_namespace() {
     assert_eq!(seen_uid_in(1000, 997, Some(initial), 65534), 1000);
     assert_eq!(seen_uid_in(1000, 997, None, 65534), 1000);
 }
+
+/// Second review F1 (red first): a ranged map (LXD, Docker's userns-remap,
+/// rootless podman) is not derm's layer; the uids derm reads from the
+/// registry and the passwd file are already the namespace's own, so they
+/// are compared as they are, as before PG-2.
+#[test]
+fn r2_f1_a_map_that_is_not_derms_layer_is_read_as_the_identity() {
+    for map in [
+        "         0    1000000 1000000000\n",
+        "         0     165536      65536\n",
+        "         0       1000          1\n         1     100000      65536\n",
+        "         0          1       1000\n      1000          0          1\n      1001       1001      64536\n",
+    ] {
+        assert_eq!(seen_uid_in(0, 0, Some(map), 65534), 0, "{map}");
+        assert_eq!(seen_uid_in(1000, 0, Some(map), 65534), 1000, "{map}");
+    }
+    // derm's own layer still reads as only the reader's uid mapped.
+    assert_eq!(
+        seen_uid_in(0, 997, Some("       997          0          1\n"), 65534),
+        65534
+    );
+}

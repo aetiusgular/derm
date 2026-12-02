@@ -97,8 +97,11 @@ pub fn seen_other_with(uid: u32, me: u32, shown: u32) -> Option<u32> {
 /// namespace's, not the initial one's, and reading it as the initial
 /// namespace's mapped root onto the account. A map of one line that maps
 /// `me` alone is that shape, nested or not: only `me` shows as itself and
-/// every other owner shows the overflow uid. Any other map is read as one
-/// level ([`seen_uid_with`]).
+/// every other owner shows the overflow uid. Second review F1: any other
+/// map (a container's ranged map: LXD, Docker's userns-remap, rootless
+/// podman) is not derm's layer, and the uids derm compares (from the
+/// registry and the passwd file) are already that namespace's own, so they
+/// are read as they are.
 pub fn seen_uid_in(uid: u32, me: u32, map: Option<&str>, overflow: u32) -> u32 {
     if let Some(m) = map {
         let lines: Vec<Vec<u64>> = m
@@ -118,11 +121,12 @@ pub fn seen_uid_in(uid: u32, me: u32, map: Option<&str>, overflow: u32) -> u32 {
             }
         }
     }
-    seen_uid_with(uid, map, overflow)
+    uid
 }
 
 /// [`seen_uid`] for a given `uid_map` text (`None`: no map, the identity)
-/// and overflow uid, read as one level of namespace.
+/// and overflow uid, read as one level of namespace. Not used for derm's
+/// checks since the second review's F1 (kept for its tests).
 pub fn seen_uid_with(uid: u32, map: Option<&str>, overflow: u32) -> u32 {
     let Some(map) = map else { return uid };
     for line in map.lines() {
