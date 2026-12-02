@@ -619,6 +619,19 @@ fn exit_as(status: std::process::ExitStatus) -> u8 {
 // -------------------------------------------------------------------------
 // The tool shell: `derm landlock --tool <spec file> -- <shell> <args>`.
 
+/// Review P2R-11: what opening the marker says. Opened: the chat's own
+/// domain (add the tool domain). Refused with EACCES, which is how Landlock
+/// refuses an open: already in a tool domain. Anything else (EMFILE, ENOMEM,
+/// a missing marker) says neither, and the tool shell stops rather than run
+/// the shell with the store in reach.
+pub(crate) fn marker_says(r: std::io::Result<()>) -> Result<bool, String> {
+    match r {
+        Ok(()) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(libc::EACCES) => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Reads the tool spec the layer bound read-only, adds its domain unless
 /// this process is already in one (the marker beside the spec cannot be
 /// read), and execs the shell. Exit codes as [`landlock::enter_main`].
@@ -629,7 +642,17 @@ pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
     };
     let path = std::path::Path::new(file);
     let marker = path.with_file_name(MARKER);
-    let outer = std::fs::File::open(&marker).is_ok();
+    let outer = match marker_says(std::fs::File::open(&marker).map(drop)) {
+        Ok(o) => o,
+        Err(why) => {
+            eprintln!(
+                "derm {} --tool: {}: {why}; not starting {prog}",
+                landlock::SUBCOMMAND,
+                marker.display()
+            );
+            return 126;
+        }
+    };
     if outer {
         let spec = match read_spec(path) {
             Ok(s) => s,

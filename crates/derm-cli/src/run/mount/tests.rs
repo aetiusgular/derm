@@ -624,3 +624,15 @@ fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
         status.signal()
     );
 }
+
+/// Review P2R-11 (red first): only Landlock's EACCES means "already in a
+/// tool domain"; another failure to open the marker stops the tool shell.
+#[test]
+fn p2r_11_only_eacces_on_the_marker_means_inside_a_tool_domain() {
+    let e = |n| Err(std::io::Error::from_raw_os_error(n));
+    assert_eq!(marker_says(Ok(())), Ok(true));
+    assert_eq!(marker_says(e(libc::EACCES)), Ok(false));
+    for n in [libc::EMFILE, libc::ENOMEM, libc::ENOENT] {
+        assert!(marker_says(e(n)).is_err(), "{n}");
+    }
+}
