@@ -14,10 +14,19 @@ pub(super) const FS_ABI1: u64 = (1 << 13) - 1;
 pub(super) const FS_REFER: u64 = 1 << 13; // ABI 2
 pub(super) const FS_TRUNCATE: u64 = 1 << 14; // ABI 3
 pub(super) const FS_IOCTL_DEV: u64 = 1 << 15; // ABI 5
+/// ABI 9 (Linux 7.1, torvalds/linux `v7.1` at `8cd9520d`,
+/// `include/uapi/linux/landlock.h:253-271, 358`): "Look up pathname UNIX
+/// domain sockets": `connect(2)` and a `sendmsg(2)` with an explicit
+/// address, to a server made outside the new domain; one made inside it
+/// stays reachable (`security/landlock/fs.c` `hook_unix_find`).
+pub(super) const FS_RESOLVE_UNIX: u64 = 1 << 16;
+/// The first ABI with [`FS_RESOLVE_UNIX`] (`syscalls.c:169` at `v7.1`).
+pub(crate) const RESOLVE_UNIX_ABI: i64 = 9;
 /// The rights that make sense on a file, not a folder (the kernel refuses a
-/// rule on a file that names any other).
+/// rule on a file that names any other; `ACCESS_FILE`, `fs.c:314-320` at
+/// `v7.1`, holds `RESOLVE_UNIX` too).
 pub(super) const FS_FILE: u64 =
-    FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV;
+    FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV | FS_RESOLVE_UNIX;
 
 pub(super) const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0; // ABI 6
 pub(super) const SCOPE_SIGNAL: u64 = 1 << 1; // ABI 6
@@ -65,6 +74,9 @@ pub(super) fn fs_rights(abi: i64) -> u64 {
     }
     if abi >= 5 {
         fs |= FS_IOCTL_DEV;
+    }
+    if abi >= RESOLVE_UNIX_ABI {
+        fs |= FS_RESOLVE_UNIX;
     }
     fs
 }

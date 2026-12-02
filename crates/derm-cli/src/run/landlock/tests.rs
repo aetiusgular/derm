@@ -53,6 +53,7 @@ fn role(test: &str) {
         "a" => role_a(),
         "fs" => role_fs(),
         "mount" => role_mount(),
+        "bwrap" => role_bwrap(),
         "owners" => role_owners(),
         other => panic!("unknown role {other}"),
     }
@@ -382,6 +383,29 @@ fn role_mount() {
     println!("LLCHECK {got}");
 }
 
+/// Look out for 42 (P box test): where AppArmor restricts user namespaces
+/// (Ubuntu's `kernel.apparmor_restrict_unprivileged_userns = 1`) only
+/// `/usr/bin/bwrap`, which its profile allows, makes one that can mount, so
+/// the control runs it: bubblewrap's own namespaces and a bind of `/`.
+fn role_bwrap() {
+    let ok = Command::new(super::mount::BWRAP)
+        .args(["--unshare-user", "--bind", "/", "/", "--", "/bin/true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    println!("LLCHECK {}", json!({"bwrap": ok}));
+}
+
+/// Root's bubblewrap, closed to writes, or `None`.
+fn bwrap_here() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::canonicalize(super::mount::BWRAP)
+        .and_then(std::fs::metadata)
+        .is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
 /// Tony's call 1a's premise, pinned (P fix 2, note CE): the harness's own
 /// sandbox cannot run inside an account chat's Landlock domain. Linux denies
 /// a mount to a thread with filesystem restrictions ("Threads sandboxed with
@@ -401,12 +425,42 @@ fn call_1a_premise_no_mount_inside_an_account_chats_domain() {
         return;
     }
     let exe = Exe::new();
-    let mut c = spawn_role(&exe, T, "mount", None, &[]);
-    let control: Value = serde_json::from_str(&line_of(&mut c)).unwrap();
-    let _ = c.wait();
-    if control["mount"] != true {
-        eprintln!("not run: no user namespace with a mount here outside a domain: {control}");
-        return;
+    // Look out for 42: where root's bubblewrap is, it is the control, and a
+    // control that fails is a failure, never "not run": on the box the raw
+    // `unshare` control failed under AppArmor and the test passed proving
+    // nothing.
+    // Look out for 42: root's bubblewrap is the control where it makes a
+    // layer here (on the box the raw `unshare` control failed under AppArmor
+    // and the test passed proving nothing); the raw control only where it
+    // cannot, and "not run" only where neither makes a mount.
+    let control_of = |role: &str| -> Value {
+        let mut c = spawn_role(&exe, T, role, None, &[]);
+        let v: Value = serde_json::from_str(&line_of(&mut c)).unwrap();
+        let _ = c.wait();
+        v
+    };
+    let mut by_bwrap = false;
+    let mut control = json!({"bwrap": false});
+    if bwrap_here() {
+        control = control_of("bwrap");
+        by_bwrap = control["bwrap"] == true;
+        if !by_bwrap {
+            eprintln!(
+                "{} is here and its control failed ({control}): this machine cannot make derm's layer; trying the raw control",
+                super::mount::BWRAP
+            );
+        }
+    }
+    let role_name = if by_bwrap { "bwrap" } else { "mount" };
+    if !by_bwrap {
+        control = control_of("mount");
+        if control["mount"] != true {
+            eprintln!(
+                "not run: neither {} nor a raw user namespace makes a mount here outside a domain: {control}",
+                super::mount::BWRAP
+            );
+            return;
+        }
     }
     let base =
         std::env::temp_dir().join(format!("llcheck-mount-{}", uuid::Uuid::new_v4().simple()));
@@ -425,11 +479,18 @@ fn call_1a_premise_no_mount_inside_an_account_chats_domain() {
     spec.check_network = false;
     spec.exec
         .push(exe.path.parent().unwrap().to_string_lossy().into_owned());
-    let mut c = spawn_role(&exe, T, "mount", Some(&spec), &[]);
+    let mut c = spawn_role(&exe, T, role_name, Some(&spec), &[]);
     let inside: Value = serde_json::from_str(&line_of(&mut c)).unwrap();
     let _ = c.wait();
     let _ = std::fs::remove_dir_all(&base);
     eprintln!("call 1a's premise: outside a domain {control}; inside {inside}");
+    if by_bwrap {
+        assert_eq!(
+            inside["bwrap"], false,
+            "bubblewrap ran inside the domain: {inside}"
+        );
+        return;
+    }
     assert_eq!(
         inside["mount"], false,
         "a mount inside the domain: {inside}"
@@ -439,24 +500,25 @@ fn call_1a_premise_no_mount_inside_an_account_chats_domain() {
     }
 }
 
-/// Tony's call 1a (red; waits for lane PG): the commands a harness's tools
-/// run in an account chat cannot read the account's sign-in store, while the
+/// Tony's call 1a (red until lane PG): the commands a harness's tools run
+/// in an account chat cannot read the account's sign-in store, while the
 /// harness itself still reads and renews it. Neither harness's own sandbox
 /// can do it inside derm's domain (the premise test above; Codex 0.167.2's
 /// Landlock-only mode refuses read restrictions, `linux-sandbox/src/
-/// seccomp.rs:82-88`), so the store is hidden by derm's own mount layer, a
-/// per-chat bubblewrap around the harness with the tool commands in a
-/// further namespace where `signin/` is not mounted (plans/
-/// parallel_build_accounts.md 8.4, lane PG). The spec has no such layer
-/// today: every chat's domain writes the store folder.
+/// seccomp.rs:82-88`), and the harness and its tools share one mount
+/// namespace, so lane PG hides it by a further Landlock domain per tool
+/// command, entered through the tool shell its mount layer binds read-only
+/// (`run/mount`). The chat's own domain keeps the store (P-B1); the tool
+/// domain has no rule under `signin/`. Run end to end in
+/// `mount::tests::call_1a_a_tool_command_cannot_read_the_store_or_signal_
+/// the_chats_own_processes`.
 #[test]
-#[ignore = "call 1a: rests on lane PG's mount layer (note CE section 2); a tool command still reads signin/<harness>/"]
 fn call_1a_a_tool_command_in_an_account_chat_cannot_read_the_sign_in_store() {
     let w = vec![
         "/var/lib/derm/agents/max/projects/0123456789abcdef/home".to_string(),
         "/var/lib/derm/agents/max/signin/claude-code".to_string(),
     ];
-    let s = project_spec(&ProjectPaths {
+    let mut s = project_spec(&ProjectPaths {
         folders: &["/srv/agents/p".into()],
         writable: &w,
         bridge: None,
@@ -464,10 +526,29 @@ fn call_1a_a_tool_command_in_an_account_chat_cannot_read_the_sign_in_store() {
         pts: false,
         require_scopes: true,
     });
+    let layer = super::mount::project_layer(
+        super::mount::BWRAP,
+        &super::mount::ProjectLayer {
+            account_home: "/var/lib/derm/agents/max",
+            project_dir: "/var/lib/derm/agents/max/projects/0123456789abcdef",
+            tool_hides: vec![w[1].clone()],
+        },
+    );
+    s.mount = Some(layer.clone());
+    let tool = super::mount::stages(&s, &layer)
+        .unwrap()
+        .tool
+        .expect("a tool domain");
     assert!(
-        !s.write.iter().chain(&s.read).any(|x| x.contains("/signin")),
+        !tool
+            .write
+            .iter()
+            .chain(&tool.read)
+            .chain(&tool.exec)
+            .chain(&tool.unix)
+            .any(|x| x.contains("/signin")),
         "the store is in the domain every tool command of the chat inherits: {:?}",
-        s.write
+        tool.write
     );
 }
 
@@ -892,11 +973,15 @@ fn ai_4_a_chat_whose_harness_makes_no_pty_cannot_open_another_chats_terminal() {
     assert!(!s.write.iter().any(|w| w == PTS), "{:?}", s.write);
 }
 
-/// AI-4's rest, open: a harness that makes ptys (Codex) keeps `/dev/pts`, so
-/// from its chat another chat's terminal can still be opened. Red until a
-/// chat's terminal is its own (lane PG's private devpts, P9).
+/// AI-4's rest (red until lane PG): a harness that makes ptys (Codex) keeps
+/// `/dev/pts` in its domain, and the account's `/dev/pts` holds every
+/// chat's terminal. Lane PG's layer gives each chat its own `/dev` with its
+/// own devpts instance (bubblewrap's `--dev`, `newinstance`,
+/// `bubblewrap.c:1147, 1370-1430` at v0.11.1), so the `/dev/pts` its domain
+/// keeps holds only its own terminals. Run end to end (a host terminal not
+/// there) in `mount::tests::pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_
+/// and_project_only`.
 #[test]
-#[ignore = "AI-4 open for harnesses that make ptys: lane PG's private devpts"]
 fn ai_4_a_chat_cannot_open_another_chats_terminal_by_path() {
     let s = project_spec(&ProjectPaths {
         folders: &[],
@@ -906,8 +991,20 @@ fn ai_4_a_chat_cannot_open_another_chats_terminal_by_path() {
         pts: makes_ptys("codex"),
         require_scopes: true,
     });
+    let layer = super::mount::project_layer(
+        super::mount::BWRAP,
+        &super::mount::ProjectLayer {
+            account_home: "/var/lib/derm/agents/max",
+            project_dir: "/var/lib/derm/agents/max/projects/0123456789abcdef",
+            tool_hides: Vec::new(),
+        },
+    );
+    let own_dev = layer.dev
+        && super::mount::argv(&layer, &[], None)
+            .windows(2)
+            .any(|w| w[0] == "--dev" && w[1] == "/dev");
     assert!(
-        !s.write.iter().any(|w| w == PTS),
+        !s.write.iter().any(|w| w == PTS) || own_dev,
         "every chat may open every /dev/pts/<n>"
     );
 }

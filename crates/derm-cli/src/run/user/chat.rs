@@ -298,9 +298,6 @@ pub(crate) fn wrap(
     if let Ok(mut slot) = SIGN_IN_ROUTE.lock() {
         *slot = route.map(|r| r.tunnel);
     }
-    if let Some(line) = store_line(&harness, &acct.home) {
-        eprintln!("{line}");
-    }
     let pc = project::ProjectChat {
         account_home: &acct.home,
         project: &project.id,
@@ -318,6 +315,61 @@ pub(crate) fn wrap(
     spec.require_landlock = scope.require_landlock;
     spec.setup = Some(project::project_setup(&pc, entry));
     spec.reprobe_secs = landlock::reprobe::INTERVAL_SECS;
+    // Lane PG (P9, P-C9): the chat's mount layer where bubblewrap makes one
+    // here; without it the chat runs on its domain alone, and says so.
+    let layer = match landlock::mount::usable(|p| super::trusted_tool(p, false)) {
+        Ok(bwrap) => {
+            let tool_hides = if project::tool_shell_route(&harness)
+                && derm_core::project::layout::SIGNIN_HARNESSES.contains(&harness.as_str())
+            {
+                vec![crate::agents::signin::store_dir(&acct.home, &harness)]
+            } else {
+                Vec::new()
+            };
+            Some(landlock::mount::project_layer(
+                &bwrap,
+                &landlock::mount::ProjectLayer {
+                    account_home: &acct.home,
+                    project_dir: &derm_core::project::layout::project_dir(&acct.home, &project.id),
+                    tool_hides,
+                },
+            ))
+        }
+        Err(why) => {
+            eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");
+            None
+        }
+    };
+    let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
+    spec.mount = layer.clone();
+    let bwrap_version = layer
+        .as_ref()
+        .and_then(|l| landlock::mount::version(&l.bwrap));
+    if let Some(l) = &layer {
+        eprintln!(
+            "derm run: this chat has its own mount layer (bubblewrap {}, run as {} before its domain): its own /tmp, /var/tmp and /dev (its own terminals only), resolved's and the system bus's sockets covered, and of the account's projects only this one{}",
+            bwrap_version.as_deref().unwrap_or("of an unread version"),
+            acct.name,
+            match bwrap_version.as_deref() {
+                Some(landlock::mount::VERIFIED_AT) => String::new(),
+                _ => format!("; derm's layer is verified at bubblewrap {} and unverified at this one", landlock::mount::VERIFIED_AT),
+            }
+        );
+        let _ = &l.bwrap;
+    }
+    if let Some(line) = store_line_with(&harness, &acct.home, tool_dir.is_some()) {
+        eprintln!("{line}");
+    }
+    if harness == "codex" {
+        let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        if let crate::run::plan::CodexOwnSandbox::On(how) =
+            crate::run::plan::codex_own_sandbox(&launch.args[at..])
+        {
+            return fail(format!(
+                "{how} keeps Codex's own sandbox on, and it cannot run inside an account chat's Landlock domain (SBT-4: every command fails); leave it out, so the chat's domain and mount layer are its sandbox"
+            ));
+        }
+    }
     let pts = spec.write.iter().any(|w| w == landlock::PTS);
     set.push((
         landlock::SPEC_VAR.to_string(),
@@ -347,6 +399,9 @@ pub(crate) fn wrap(
     place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
     let mut assign = project::project_env(&pc);
     assign.extend(gate.env.iter().cloned());
+    if let Some(dir) = &tool_dir {
+        project::tool_shell_env(&harness, dir, &mut assign);
+    }
     if !gate.line.is_empty() {
         eprintln!("{}", gate.line);
     }
@@ -396,10 +451,22 @@ pub(crate) fn wrap(
             ""
         }
     );
-    eprintln!("{PATHNAME_SOCKETS_LINE}");
+    eprintln!("{}", sockets_line(layer.is_some(), landlock::abi()));
+    if harness == "codex" {
+        eprintln!(
+            "{}",
+            if tool_dir.is_some() {
+                "derm run: Codex's own sandbox is off in this chat (it cannot start inside the domain, SBT-4); its commands and hooks run through derm's tool shell, each in a further domain of its own, so no command can signal the hook that gates another (SBT-3)"
+            } else {
+                "derm run: Codex's own sandbox is off in this chat (it cannot start inside the domain, SBT-4), and with no mount layer there is no tool shell: a command can end the shell of the hook that gates a later call, and Codex then runs that call (case 70, SBT-3)"
+            }
+        );
+    }
     eprintln!(
         "{}",
-        if pts {
+        if layer.as_ref().is_some_and(|l| l.dev) {
+            "derm run: /dev is this chat's own (its mount layer): /dev/pts holds only the terminals it makes, none of another chat's".to_string()
+        } else if pts {
             format!("derm run: {harness} opens terminals for its commands, so this chat keeps /dev/pts: from it, a chat could open another chat's terminal on this account (P5's stopgap holds only while no chat of the account keeps it)")
         } else {
             "derm run: /dev/pts is out of this chat's domain: it cannot open another chat's terminal, and its own tools cannot make a new one (Claude Code's background sessions need one)".to_string()
@@ -429,7 +496,19 @@ pub(crate) fn wrap(
         "uid": acct.uid,
         "how": anchor::HOW_SUDO,
         "account": acct.slug(),
+        // Lane PG (P9): the chat's mount layer, or null and why not.
+        "mount": layer.as_ref().map(|l| json!({
+            "bwrap": l.bwrap,
+            "version": bwrap_version,
+            "verifiedAt": landlock::mount::VERIFIED_AT,
+            "tmpfs": l.tmpfs,
+            "dev": l.dev,
+            "projectOnly": l.project.is_some(),
+            "toolShell": tool_dir.is_some(),
+        })),
         "landlock": {
+            // Lane PG (P8, P-C8): ABI 9's pathname-socket right in use.
+            "socketRight": landlock::abi() >= landlock::RESOLVE_UNIX_ABI,
             "abi": landlock::abi(),
             "scoped": scope.require_scopes,
             "answeredBy": scope.answered_by,
@@ -460,10 +539,11 @@ pub(crate) fn wrap(
             "found": found,
         })),
         "gate": {"expected": gate.expected, "how": gate.how},
-        // Tony's call 1a, not built: the store is not hidden from the
-        // chat's commands (note CE section 2; lane PG).
+        // Tony's call 1a (lane PG): hidden from the commands the harness's
+        // tools run where the tool shell is in place; `signin.read` flags
+        // a read either way.
         "signInStore": store_line(&harness, &acct.home).map(|_| json!({
-            "hiddenFromTools": false,
+            "hiddenFromTools": tool_dir.is_some(),
             "detectedBy": "signin.read",
         })),
         // Tony's call 6a: started with `--ungated`, with no derm gate.
@@ -484,14 +564,24 @@ pub(crate) fn wrap(
 /// layer; Pi has no sandbox of its own. `signin.read` flags a read by
 /// anything but the harness (lane PC). `None` for a harness with no store.
 pub(crate) fn store_line(harness: &str, account_home: &str) -> Option<String> {
+    store_line_with(harness, account_home, false)
+}
+
+/// [`store_line`], with the tool shell in place or not (lane PG, call 1a).
+pub(crate) fn store_line_with(harness: &str, account_home: &str, hidden: bool) -> Option<String> {
     if !derm_core::project::layout::SIGNIN_HARNESSES.contains(&harness) {
         return None;
     }
     let dir = crate::agents::signin::store_dir(account_home, harness);
+    if hidden {
+        return Some(format!(
+            "derm run: {harness}'s sign-in store {dir} is {harness}'s alone: every command its tools run (and every hook and server it starts by its shell) runs through derm's tool shell, in a further domain without it; a read by anything but {harness} is flagged (signin.read)"
+        ));
+    }
     let why = if harness == "pi" {
         "Pi has no sandbox of its own"
     } else {
-        "its own sandbox cannot run inside this chat's Landlock domain, so derm's mount layer (lane PG) is what will hide it"
+        "its own sandbox cannot run inside this chat's Landlock domain, and this chat has no mount layer, where derm's tool shell would hide it"
     };
     Some(format!(
         "derm run: {harness}'s sign-in store {dir} is readable by every command this chat runs ({why}); a read by anything but {harness} is flagged (signin.read)"
@@ -719,7 +809,19 @@ pub(crate) fn root_install(program: &str, path: &str) -> Result<(String, String)
 /// another project's Claude Code inbox in `run/cc-socks/`, and only Claude
 /// Code's own `crossSessionInbound: "refuse"` stopped the message). Said at
 /// the start until lane PG's mount layer closes it.
-pub(crate) const PATHNAME_SOCKETS_LINE: &str = "derm run: this chat can still connect to a pathname Unix socket in another project's folders of this account (its domain does not cover connect(2) on one, and the files are the account's own); derm flags such a connect (net.unix, outside its project) and does not block it; lane PG's mount layer closes it";
+/// Lane PG (P8, P-C8, BT-18): what the start says of pathname sockets, by
+/// whether the chat has its mount layer and the kernel's Landlock ABI.
+pub(crate) fn sockets_line(layer: bool, abi: i64) -> String {
+    if abi >= landlock::RESOLVE_UNIX_ABI {
+        return "derm run: this chat reaches pathname Unix sockets only in its own project's folders and its bridge, and those it makes itself (Landlock ABI 9's socket right)".into();
+    }
+    if layer {
+        return format!("derm run: another project's home, temp and runtime folders on this account are not in this chat's view (its mount layer), nor their sockets; a pathname socket the account made elsewhere (another project's working folder) is still reachable and flagged (net.unix): Landlock ABI {abi} has no socket right (ABI 9, Linux 7.1)");
+    }
+    PATHNAME_SOCKETS_LINE.into()
+}
+
+pub(crate) const PATHNAME_SOCKETS_LINE: &str = "derm run: this chat can still connect to a pathname Unix socket in another project's folders of this account (its domain does not cover connect(2) on one, and the files are the account's own); derm flags such a connect (net.unix, outside its project) and does not block it; derm's mount layer (bubblewrap) or Landlock ABI 9 (Linux 7.1) closes it";
 
 /// The npm package `program_real` runs from (BT-15): the nearest folder
 /// above it whose parent is a `node_modules` folder, or a scope (`@x`) in
@@ -1550,7 +1652,7 @@ mod tests {
     fn call_1a_the_start_says_the_store_is_not_hidden_from_the_chats_commands() {
         let c = store_line("claude-code", "/var/lib/derm/agents/box").unwrap();
         assert!(
-            c.contains("/var/lib/derm/agents/box/signin/claude-code") && c.contains("lane PG"),
+            c.contains("/var/lib/derm/agents/box/signin/claude-code") && c.contains("mount layer"),
             "{c}"
         );
         let p = store_line("pi", "/var/lib/derm/agents/box").unwrap();
@@ -1558,8 +1660,37 @@ mod tests {
             p.contains("no sandbox of its own") && p.contains("signin.read"),
             "{p}"
         );
-        assert!(store_line("codex", "/a").unwrap().contains("lane PG"));
+        assert!(store_line("codex", "/a").unwrap().contains("mount layer"));
         assert_eq!(store_line("other", "/a"), None);
+    }
+
+    /// Lane PG, call 1a: with the tool shell in place the start says the
+    /// store is the harness's alone, for the two harnesses it takes.
+    #[test]
+    fn call_1a_with_the_tool_shell_the_start_says_the_store_is_the_harnesss_alone() {
+        for h in ["claude-code", "codex"] {
+            let l = store_line_with(h, "/var/lib/derm/agents/box", true).unwrap();
+            assert!(l.contains("tool shell") && l.contains("signin.read"), "{l}");
+            assert!(!l.contains("readable by every command"), "{l}");
+        }
+    }
+
+    /// Lane PG, P-C8 and BT-18: the start's socket line follows the layer
+    /// and the kernel's ABI.
+    #[test]
+    fn p_c8_the_start_says_which_socket_cover_the_chat_has() {
+        assert!(sockets_line(false, 8).contains("does not block it"));
+        let l = sockets_line(true, 8);
+        assert!(
+            l.contains("not in this chat's view") && l.contains("ABI 8"),
+            "{l}"
+        );
+        let n = sockets_line(true, 9);
+        assert!(
+            n.contains("ABI 9") && n.contains("only in its own project"),
+            "{n}"
+        );
+        assert_eq!(sockets_line(false, 9), n);
     }
 
     /// Tony's call 6a (red first).

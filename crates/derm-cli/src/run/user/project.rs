@@ -474,7 +474,48 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
         ),
         "-c".into(),
         "features.hooks=true".into(),
+        // SBT-4 (S box test, high; lane PG): Codex 0.167.2's own sandbox is
+        // bubblewrap with no fallback (`linux-sandbox/src/linux_run_main.rs:
+        // 263-266`), and no bubblewrap runs inside an account chat's
+        // Landlock domain (a mount there is refused, kernel docs; "bwrap:
+        // setting up uid map: Permission denied" on the box, every command
+        // failed). Off, as under srt (case 195): the chat's domain and
+        // derm's mount layer are its sandbox.
+        "-c".into(),
+        crate::run::plan::CODEX_SANDBOX_OFF.into(),
     ])
+}
+
+/// Lane PG, call 1a: the harnesses whose tool commands derm's tool shell can
+/// take, read at the versions in use: Claude Code 2.1.322 runs each Bash
+/// command, hook and MCP server's command line through
+/// `CLAUDE_CODE_SHELL_PREFIX` (its binary: `$Hn`, `Gwe`, `mcpShellPrefix`);
+/// Codex 0.167.2 runs every command and hook with the `bash` it finds on
+/// `PATH` when the account's login shell is not one (`shell_detect.rs:205-
+/// 247`). Pi 1.6.0's `shellPath` (`core/settings-manager.js`) is not wired.
+pub(crate) fn tool_shell_route(harness: &str) -> bool {
+    matches!(harness, "claude-code" | "codex")
+}
+
+/// The variables that send `harness`'s tool commands through the tool
+/// shell in `dir` (call 1a): Claude Code's prefix (`<dir>/bash -c`, which
+/// Claude Code splits at its last " -", the binary's `Gwe`), Codex's `PATH`
+/// with `dir` first. Applied over [`project_env`]'s.
+pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
+    match harness {
+        "claude-code" => {
+            env.retain(|(k, _)| k != "CLAUDE_CODE_SHELL_PREFIX");
+            env.push(("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/bash -c")));
+        }
+        "codex" => {
+            for (k, v) in env.iter_mut() {
+                if k == "PATH" {
+                    *v = format!("{dir}:{v}");
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Codex 0.167.2's trust hash for one command hook (`hook_hash`,
@@ -694,9 +735,15 @@ mod tests {
         );
         let args = codex_gate_args("/usr/local/bin/derm").unwrap();
         assert_eq!(args[0], "-c");
+        // Lane PG (SBT-4): Codex's own sandbox off after the hooks.
         assert_eq!(
             args[2..],
-            ["-c".to_string(), "features.hooks=true".to_string()]
+            [
+                "-c".to_string(),
+                "features.hooks=true".to_string(),
+                "-c".to_string(),
+                crate::run::plan::CODEX_SANDBOX_OFF.to_string()
+            ]
         );
         let value = args[1].strip_prefix("hooks=").unwrap();
         let doc: toml_edit::DocumentMut = format!("x = {value}").parse().unwrap();
@@ -854,9 +901,9 @@ mod tests {
         let d = "/usr/local/bin/derm";
         let c = harness_gate("codex", d, None);
         assert_eq!((c.expected, c.how), (false, "session-flags"));
-        // The hooks' two `-c` pairs, BR-4's update check off and BT2-3's
-        // plugins and apps off.
-        assert_eq!(c.args.len(), 10);
+        // The hooks' two `-c` pairs, BR-4's update check off, BT2-3's
+        // plugins and apps off, and Codex's own sandbox off (lane PG, SBT-4).
+        assert_eq!(c.args.len(), 12);
         let p = harness_gate("pi", d, Some(PI_PACKAGE));
         assert_eq!((p.expected, p.how), (true, "cli-package"));
         assert_eq!(p.args, vec!["-e".to_string(), PI_PACKAGE.to_string()]);
@@ -976,5 +1023,30 @@ mod tests {
         assert!(gateway_entry("codex", "/x/$HOME/d").is_none());
         assert!(gateway_entry("no-such-harness", d).is_none());
         assert!(gateway_entry("codex", "/x/\"y").is_none());
+    }
+
+    /// Lane PG, call 1a: Claude Code's tool commands go through the tool
+    /// shell by its prefix, Codex's by `bash` first on `PATH`; Pi's are not
+    /// taken.
+    #[test]
+    fn call_1a_each_harness_is_sent_through_the_tool_shell_its_own_way() {
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let dir = "/var/lib/derm/agents/max/projects/.derm-tool";
+        let mut cc = project_env(&chat(&id, &f, "claude-code"));
+        tool_shell_env("claude-code", dir, &mut cc);
+        assert!(
+            cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/bash -c"))),
+            "{cc:?}"
+        );
+        let mut cx = project_env(&chat(&id, &f, "codex"));
+        tool_shell_env("codex", dir, &mut cx);
+        assert!(
+            cx.contains(&("PATH".into(), format!("{dir}:{PATH}"))),
+            "{cx:?}"
+        );
+        assert!(
+            tool_shell_route("claude-code") && tool_shell_route("codex") && !tool_shell_route("pi")
+        );
     }
 }
