@@ -22,6 +22,10 @@ pub(super) mod person;
 // across projects, its records and a chat's socket share.
 pub(super) mod project;
 
+// Step S (sign-in modes): `signin.ask`, its one card per sign-in and its
+// quiet window.
+pub(crate) mod signin;
+
 /// The platform's password checker, found once.
 fn person_checker() -> &'static dyn person::Checker {
     static CHECKER: std::sync::OnceLock<Box<dyn person::Checker>> = std::sync::OnceLock::new();
@@ -67,6 +71,17 @@ impl Daemon {
         request: &ApprovalRequest,
         gone: &dyn Fn() -> bool,
     ) -> (Answer, AnswerScope, AnsweredBy, Value) {
+        self.wait_for_answer_kind(request, gone, false)
+    }
+
+    /// `wait_for_answer_inner`, marking a sign-in ask at a chat's start
+    /// (step S2) for the person check.
+    pub(super) fn wait_for_answer_kind(
+        &self,
+        request: &ApprovalRequest,
+        gone: &dyn Fn() -> bool,
+        signin_start: bool,
+    ) -> (Answer, AnswerScope, AnsweredBy, Value) {
         let (tx, rx) = mpsc::sync_channel::<(Answer, AnswerScope, Value)>(1);
         {
             let Ok(mut pending) = self.pending.lock() else {
@@ -85,6 +100,7 @@ impl Daemon {
                 Pending {
                     answer: tx,
                     chat: request.chat.clone(),
+                    signin_start,
                 },
             );
         }
@@ -235,7 +251,22 @@ impl Daemon {
             };
             let why = {
                 let runs = self.run_info.lock().map(|r| r.clone()).unwrap_or_default();
-                person::needed(&runs, &target, ran_as_you)
+                // Step S2: a sign-in ask at a chat's start comes from `derm
+                // run` itself, before the chat's `run.start` (signin.rs).
+                let start = self
+                    .pending
+                    .lock()
+                    .ok()
+                    .and_then(|p| {
+                        p.get(&(target.clone(), id.to_string()))
+                            .map(|x| x.signin_start)
+                    })
+                    .unwrap_or(false);
+                if start {
+                    person::needed_before_start(&runs, ran_as_you)
+                } else {
+                    person::needed(&runs, &target, ran_as_you)
+                }
             };
             if let Some(why) = why {
                 let verdict = match person::own_user() {

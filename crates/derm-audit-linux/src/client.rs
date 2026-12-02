@@ -540,6 +540,16 @@ pub mod fake {
                 ("token.mint", Some("daemon")) => json!({"ok": true, "token": CHAT_TOKEN}),
                 ("event", _) => json!({"ok": true, "id": v["event"]["id"]}),
                 ("tail", Some("daemon")) => json!({"ok": true}),
+                // Step S: the real daemon with no approver connected answers
+                // a sign-in ask `no`, by no one, at once (`approver/
+                // signin.rs`); the fake has no approver.
+                ("signin.ask", Some("daemon")) => json!({
+                    "ok": true,
+                    "id": "signin-fake",
+                    "answer": "no",
+                    "by": "none",
+                    "result": {"quiet": false, "joined": false}
+                }),
                 _ => json!({"ok": false, "error": format!("unexpected {op}")}),
             };
             if writeln!(w, "{reply}").is_err() {

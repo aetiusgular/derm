@@ -43,6 +43,15 @@ pub struct SignIn {
     pub hosts: &'static [&'static str],
     /// The vendor, for what derm says.
     pub vendor: &'static str,
+    /// Step S6: the harness's own status command's words, run as the
+    /// account; derm reads only whether it says signed in, and how.
+    pub status: &'static [&'static str],
+    /// Step S7: the harness's own logout's words, run as the account
+    /// through a tunnel to `hosts`, so its revoke can reach the vendor.
+    pub logout: &'static [&'static str],
+    /// Step S7: what the logout does at the vendor, from note CF section 5
+    /// and box test 2's S-B3.
+    pub revoke: &'static str,
 }
 
 pub const ALL: &[SignIn] = &[
@@ -52,6 +61,18 @@ pub const ALL: &[SignIn] = &[
         file: ".claude/.credentials.json",
         hosts: &["platform.claude.com", "api.anthropic.com"],
         vendor: "Anthropic",
+        // Claude Code 2.1.322 `authStatus` (`si`, binary offset 315,394,447):
+        // JSON with `loggedIn` and `authMethod`, exit 0 when signed in, 1
+        // when not; it reads the store and posts no refresh (V by read).
+        status: &["auth", "status"],
+        logout: &["auth", "logout"],
+        // Note CF section 5 (V by read): `POST
+        // platform.claude.com/v1/oauth/token/revoke` with the refresh token,
+        // 5 s, best effort, then the store deleted. Box test 2's S-B3 (1 Dec,
+        // `acctP_box_test2_steps.md`): after the logout, Anthropic refused
+        // the old refresh token (V); that the revoke, not a rotation, is why
+        // is I.
+        revoke: "Claude Code's logout asks Anthropic to revoke the sign-in (POST platform.claude.com/v1/oauth/token/revoke), then deletes it; on the box Anthropic refused the old refresh token after a logout (box test 2's S-B3), so the sign-in is revoked at the vendor",
     },
     SignIn {
         id: "codex",
@@ -59,6 +80,19 @@ pub const ALL: &[SignIn] = &[
         file: ".codex/auth.json",
         hosts: &["auth.openai.com"],
         vendor: "OpenAI",
+        // Codex 0.167.2 `run_login_status` (`cli/src/login.rs:488-553`):
+        // loads the stored auth (no refresh) and prints one line on stderr,
+        // "Logged in using ChatGPT", "Not logged in" or "API key configured
+        // - <masked key>"; exit 0 when signed in (V by read).
+        status: &["login", "status"],
+        logout: &["logout"],
+        // Note CF section 5 (V by read): `POST auth.openai.com/oauth/revoke`
+        // (`login/src/auth/revoke.rs:55-131`), 10 s, best effort, as JSON
+        // where OpenAI's guide says form-encoded, then `auth.json` deleted.
+        // Box test 2's S-B3 saw the revoke go out and the file go, but no
+        // renewal with the old refresh token was made, so OpenAI's answer
+        // was not read (NF).
+        revoke: "Codex's logout asks OpenAI to revoke the sign-in (POST auth.openai.com/oauth/revoke), then deletes auth.json; whether OpenAI ends the session was not shown (box test 2's S-B3 did not read OpenAI's answer), so also sign it out in ChatGPT's own settings",
     },
 ];
 

@@ -2285,6 +2285,24 @@
           "unbind"
         ],
         "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "signin",
+          "mode"
+        ],
+        "action": "deny"
+      },
+      {
+        "tool": "bash",
+        "command": [
+          "derm",
+          "agents",
+          "logout"
+        ],
+        "action": "deny"
       }
     ]
   }

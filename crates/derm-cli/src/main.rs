@@ -39,6 +39,9 @@ mod contracts_acctp;
 mod secret;
 #[cfg(unix)]
 mod setup;
+// Step S (sign-in modes, plans/toolkit_agent_accounts_plan.md 3.5): `derm
+// signin`, and the mode rules `derm run` and `derm agents` share.
+mod signin;
 // `derm kit register`, run by derm's sbx kit inside its VM (19 Nov 2026).
 mod vmkit;
 mod watch;
@@ -105,6 +108,8 @@ fn dispatch(args: &[String]) -> u8 {
         Some("agents") => agents::main(&args[1..]),
         // Step P (the base's stub): lane PA's `derm project`.
         Some("project") => project::main(&args[1..]),
+        // Step S1: a sign-in's mode, ask or auto.
+        Some("signin") => signin::main(&args[1..]),
         // The accounts build (lane L1's request L1-3): run by derm run, as
         // an agent account through sudo, from root's copy of derm; it makes
         // the chat's Landlock domain and execs the harness.
@@ -121,7 +126,7 @@ fn dispatch(args: &[String]) -> u8 {
             0
         }
         _ => {
-            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|landlock|--version> ...");
+            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|landlock|--version> ...");
             2
         }
     }
@@ -155,7 +160,7 @@ mod tests {
         // integration w2). `watch::status` has its own tests on fixtures.
         for cmd in [
             "connect", "run", "watch", "cu", "acp", "doctor", "setup", "hook", "gate", "enter",
-            "kit", "init", "audit", "secret", "agents",
+            "kit", "init", "audit", "secret", "agents", "signin",
         ] {
             assert_eq!(dispatch(&s(&[cmd])), 2, "{cmd}");
         }

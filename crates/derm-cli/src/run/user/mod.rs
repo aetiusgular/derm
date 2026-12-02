@@ -94,6 +94,11 @@ pub(crate) struct Context<'a> {
     /// `run` (Tony's call 3b); `None` with no daemon.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub sign_in_sink: Option<derm_egress::Sink>,
+    /// Step S3: the renewal ask the chat's sign-in tunnel holds a CONNECT
+    /// for, when the sign-in is in ask mode and its harness keeps its store
+    /// through a refused renewal; `None` renews as before.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub renewal: Option<crate::agents::tunnel::RenewalGate>,
     /// `derm run --ungated`: a Pi account chat with no root-owned gate
     /// package runs anyway, with no derm gate (Tony's call 6a).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -965,6 +970,7 @@ mod tests {
                 account: None,
                 harness_args_at: None,
                 sign_in_sink: None,
+                renewal: None,
                 ungated: false,
             };
             assert_eq!(wrap_with(&mut p, &ctx), Ok(None));

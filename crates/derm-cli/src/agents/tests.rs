@@ -205,6 +205,7 @@ fn go_with(
         in_chat: None,
         confirm: &mut y,
         env: &env,
+        activity: None,
         out: &mut out,
         err: &mut err,
     };
@@ -602,6 +603,7 @@ fn installer_writes_the_package_into_a_new_folder() {
         in_chat: None,
         confirm: &mut y,
         env: &env,
+        activity: None,
         out: &mut out,
         err: &mut err,
     };
@@ -1485,7 +1487,6 @@ fn pc_r5_status_names_the_accounts_audit_rules_file_by_presence() {
 /// `codex login status`); derm still opens no sign-in file (case 282).
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "S6 not built: on 2a096b1 status prints file presence only; no mode, no last renewal, no harness status command"]
 fn s6_status_names_each_sign_ins_mode_last_renewal_and_the_harnesss_own_status() {
     let st = setup("s6-status", false);
     std::fs::create_dir_all(st.home.join("signin/claude-code")).unwrap();
@@ -1509,8 +1510,478 @@ fn s6_status_names_each_sign_ins_mode_last_renewal_and_the_harnesss_own_status()
     assert!(r.out.contains("codex mode auto (default)"), "{}", r.out);
     assert!(r.out.contains("last renewal"), "{}", r.out);
     let log = sudo_log(&st);
-    assert!(log.contains("claude auth status"), "{log}");
-    assert!(log.contains("codex login status"), "{log}");
+    // The harness's own status command, as the account: Claude Code's with
+    // derm's flag block before its words (review R8: the block, not a file
+    // in the account's home, names the store it reads), so the words end
+    // the line rather than follow the program at once (the S build).
+    let line = |prog: &str| {
+        log.lines()
+            .find(|l| l.contains(&format!("/bin/{prog} ")))
+            .unwrap_or_else(|| panic!("no {prog} line: {log}"))
+            .to_string()
+    };
+    let cc = line("claude");
+    assert!(
+        cc.ends_with(" auth status") && cc.contains("-u derm-max"),
+        "{cc}"
+    );
+    assert!(cc.contains("--settings"), "{cc}");
+    let cx = line("codex");
+    assert!(
+        cx.ends_with("/bin/codex login status") && cx.contains("-u derm-max"),
+        "{cx}"
+    );
     assert!(!log.contains("cat ") && !log.contains("<"), "{log}");
     assert!(!r.out.contains("expiresAt"), "{}", r.out);
+    // What the status commands said, from the allow list only.
+    assert!(
+        r.out.contains("claude auth status: signed in (claude.ai)"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("codex login status: not signed in"),
+        "{}",
+        r.out
+    );
+}
+
+/// Step S6: the allow list for each harness's own status output: signed in
+/// and how, never an email, an organisation, an expiry or a key.
+#[test]
+fn s6_a_harness_status_shows_only_signed_in_and_how() {
+    let cc = r#"{"loggedIn": true, "authMethod": "claude.ai", "email": "x@y.z", "orgName": "Acme", "loginExpiresAt": 1796183541879}"#;
+    let w = status_words("claude-code", Some(0), cc, "");
+    assert_eq!(w, "signed in (claude.ai)");
+    assert_eq!(
+        status_words(
+            "claude-code",
+            Some(1),
+            r#"{"loggedIn": false, "authMethod": "none"}"#,
+            ""
+        ),
+        "not signed in"
+    );
+    // An authMethod not on the list is not echoed.
+    assert_eq!(
+        status_words(
+            "claude-code",
+            Some(0),
+            r#"{"loggedIn": true, "authMethod": "\u001b[2Jx"}"#,
+            ""
+        ),
+        "signed in"
+    );
+    assert_eq!(
+        status_words("claude-code", Some(2), "garbage", ""),
+        "unknown (exit 2)"
+    );
+    assert_eq!(
+        status_words("codex", Some(0), "", "Logged in using ChatGPT\n"),
+        "signed in (ChatGPT)"
+    );
+    // Review SR-16: Codex 0.167.2's workload identity line (`cli/src/login.rs:494`).
+    assert_eq!(
+        status_words("codex", Some(0), "", "Logged in using workload identity\n"),
+        "signed in (workload identity)"
+    );
+    // Codex prints a masked key; derm shows none of it.
+    let k = status_words(
+        "codex",
+        Some(0),
+        "",
+        "API key configured - sk-proj-***abcde\n",
+    );
+    assert_eq!(k, "signed in (API key)");
+    assert_eq!(
+        status_words("codex", Some(1), "", "Not logged in\n"),
+        "not signed in"
+    );
+    assert_eq!(
+        status_words("codex", Some(1), "", "Error checking login status: x@y\n"),
+        "unknown (exit 1)"
+    );
+}
+
+/// Step S6: the last renewal is read from derm's own records: an admitted
+/// `signin.connect` to the harness's sign-in host, placed in its account by
+/// the chat's `run.start`. A refused one, another host (Codex's ChatGPT
+/// backend, BT-13) or a chat of another account does not count.
+#[cfg(target_os = "linux")]
+#[test]
+fn s6_the_last_renewal_comes_from_admitted_signin_connect_records() {
+    use derm_core::event::{Event, Source};
+    let d = dir("s6-renewals");
+    let log_dir = d.0.join("activity");
+    let log: &'static derm_daemon::activity::store::ActivityLog = Box::leak(Box::new(
+        derm_daemon::activity::store::ActivityLog::start(log_dir.clone()),
+    ));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let ev = |chat: &str, harness: &str, kind: &str, detail: serde_json::Value| Event {
+        project: String::new(),
+        id: format!("{kind}-{}", uuid::Uuid::new_v4().simple()),
+        at: now - 60_000,
+        chat_id: chat.into(),
+        harness: harness.into(),
+        source: Source::Run,
+        kind: kind.into(),
+        summary: String::new(),
+        detail,
+        pid: None,
+        approval_id: None,
+    };
+    let start = |chat: &str, harness: &str, user: &str| {
+        ev(
+            chat,
+            harness,
+            "run.start",
+            serde_json::json!({"agentUser": {"user": user}}),
+        )
+    };
+    let connect = |chat: &str, harness: &str, host: &str, verdict: &str, ended: i64| {
+        ev(
+            chat,
+            harness,
+            "signin.connect",
+            serde_json::json!({"connectHost": host, "port": 443, "verdict": verdict, "endedAt": ended}),
+        )
+    };
+    for e in [
+        start("c1", "claude-code", "derm-max"),
+        start("c2", "codex", "derm-max"),
+        start("c3", "claude-code", "derm-plus"),
+        connect(
+            "c1",
+            "claude-code",
+            "platform.claude.com",
+            "admitted",
+            now - 50_000,
+        ),
+        connect(
+            "c1",
+            "claude-code",
+            "platform.claude.com",
+            "admitted",
+            now - 40_000,
+        ),
+        connect(
+            "c1",
+            "claude-code",
+            "platform.claude.com",
+            "refused",
+            now - 1_000,
+        ),
+        connect("c2", "codex", "chatgpt.com", "admitted", now - 2_000),
+        connect(
+            "c3",
+            "claude-code",
+            "platform.claude.com",
+            "admitted",
+            now - 3_000,
+        ),
+    ] {
+        log.submit(derm_daemon::activity::store::Entry::Event(e));
+    }
+    // The writer is its own thread: wait for the eight records.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while derm_daemon::activity::store::read(&log_dir, 0, i64::MAX, None, 100)
+        .events
+        .len()
+        < 8
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the log took no records"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let r = last_renewals(&log_dir);
+    assert!(!r.cut);
+    // Review SR-11: a read cut at its cap says so, and keeps the newest.
+    let cut = last_renewals_limit(&log_dir, 4);
+    assert!(cut.cut, "a read past its cap is marked cut");
+    let r = r.by;
+    assert_eq!(
+        r.get(&("derm-max".into(), "claude-code".into())),
+        Some(&(now - 40_000))
+    );
+    assert_eq!(
+        r.get(&("derm-max".into(), "codex".into())),
+        None,
+        "BT-13's backend is no renewal"
+    );
+    assert_eq!(
+        r.get(&("derm-plus".into(), "claude-code".into())),
+        Some(&(now - 3_000))
+    );
+}
+
+/// Step S7: `derm agents logout` runs the harness's own logout as the
+/// account, through a tunnel (its revoke needs the vendor) whose URL goes
+/// in the environment only, and says what the logout does at the vendor:
+/// Claude Code's revokes (box test 2's S-B3, V), Codex's was not shown to.
+#[cfg(target_os = "linux")]
+#[test]
+fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revokes() {
+    let st = setup("s7-logout", false);
+    let seen = st.d.0.join("seen");
+    let c = st.home.join("signin/claude-code");
+    std::fs::create_dir_all(&c).unwrap();
+    std::fs::write(c.join(".credentials.json"), "made-up").unwrap();
+    script(
+        &st.d.0,
+        "claude",
+        &format!(
+            "printf '%s\\n' \"$*\" > '{s}.cc'\n[ -n \"$HTTPS_PROXY\" ] || exit 9\nrm -f \"$HOME/signin/claude-code/.credentials.json\"\necho 'Successfully logged out from your Anthropic account.'",
+            s = seen.display()
+        ),
+    );
+    script(
+        &st.d.0,
+        "codex",
+        &format!(
+            "printf '%s\\n' \"$*\" > '{s}.cx'\n[ -n \"$HTTPS_PROXY\" ] || exit 9\necho 'Successfully logged out'",
+            s = seen.display()
+        ),
+    );
+    let r = go(&st, &["logout", "claude-code", "--account", "max"], |_| {});
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let args = std::fs::read_to_string(seen.with_extension("cc")).unwrap();
+    assert!(args.trim_end().ends_with(" auth logout"), "{args}");
+    assert!(args.starts_with("--settings "), "{args}");
+    assert!(!args.contains("127.0.0.1"), "no proxy URL on argv: {args}");
+    // Review SR-2: this stand-in logout never reached Anthropic through the
+    // tunnel, so derm claims no revoke.
+    assert!(!r.out.contains("revoked at the vendor"), "{}", r.out);
+    assert!(
+        r.out.contains("no revoke was shown to reach Anthropic"),
+        "{}",
+        r.out
+    );
+    assert!(
+        r.out.contains("has no claude-code sign-in file now"),
+        "{}",
+        r.out
+    );
+    let log = sudo_log(&st);
+    assert!(
+        log.lines().any(|l| l.starts_with(
+            "-u derm-max -H --preserve-env=DERM_LANDLOCK_SPEC,HTTPS_PROXY,https_proxy -- "
+        ) && l.ends_with(" auth logout")),
+        "{log}"
+    );
+    let r = go(&st, &["logout", "codex", "--account", "max"], |_| {});
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let args = std::fs::read_to_string(seen.with_extension("cx")).unwrap();
+    assert_eq!(args.trim_end(), "logout");
+    assert!(
+        r.out.contains("no revoke was shown to reach OpenAI"),
+        "{}",
+        r.out
+    );
+    assert!(r.out.contains("ChatGPT's own settings"), "{}", r.out);
+}
+
+/// Review SR-2: the revoke line says what was shown. Claude Code's V line
+/// only after a logout that exited 0, with a sign-in file there before, a
+/// connection admitted to its sign-in host and none that failed; Codex's
+/// line never claims a revoke (S-B3 did not read OpenAI's answer).
+#[test]
+fn sr_2_the_logout_claims_a_revoke_only_when_one_was_shown() {
+    let cc = harness::find("claude-code").unwrap();
+    let cx = harness::find("codex").unwrap();
+    let admitted = vec!["platform.claude.com:443".to_string()];
+    let good = super::revoke_line(cc, true, true, &admitted, &[]);
+    assert!(good.contains("revoked at the vendor"), "{good}");
+    for (ok, had, adm, failed) in [
+        (false, true, admitted.clone(), vec![]),
+        (true, false, admitted.clone(), vec![]),
+        (true, true, vec![], vec![]),
+        (
+            true,
+            true,
+            admitted.clone(),
+            vec!["platform.claude.com:443: refused".to_string()],
+        ),
+    ] {
+        let l = super::revoke_line(cc, ok, had, &adm, &failed);
+        assert!(!l.contains("revoked at the vendor"), "{l}");
+        assert!(l.contains("no revoke was shown to reach Anthropic"), "{l}");
+        assert!(l.contains("claude.ai"), "{l}");
+    }
+    let x = super::revoke_line(cx, true, true, &["auth.openai.com:443".to_string()], &[]);
+    assert!(x.contains("was not shown"), "{x}");
+    assert!(!x.contains("revoked at the vendor"), "{x}");
+}
+
+/// Step S7: refused inside a chat (case 147's rule); Pi and any harness
+/// with no account sign-in are named as unknown; nothing runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn s7_logout_is_refused_inside_a_chat_and_for_an_unknown_harness() {
+    let st = setup("s7-refused", false);
+    let r = go(&st, &["logout", "claude-code", "--account", "max"], |c| {
+        c.in_chat = Some("DERM_CHAT_TOKEN is set, so this runs inside a derm run chat".into());
+    });
+    assert_eq!(r.code, 1);
+    assert!(r.err.contains("refused inside a chat"), "{}", r.err);
+    let r = go(&st, &["logout", "pi", "--account", "max"], |_| {});
+    assert_eq!(r.code, 2);
+    assert!(r.err.contains("no sign-in known for pi"), "{}", r.err);
+    assert_eq!(go(&st, &["logout"], |_| {}).code, 2);
+    assert!(sudo_log(&st).is_empty(), "{}", sudo_log(&st));
+}
+
+/// S8's renewal routes, the tunnel (step S3): a deny, a timeout and a quiet
+/// refusal at a held CONNECT each answer 403 with the reason, dial nothing
+/// (the dial panics), and leave a sign-in store's files, inode, size,
+/// mtime and bytes as they were. A yes dials.
+#[cfg(unix)]
+#[test]
+fn s8_the_tunnels_renewal_ask_refuses_before_any_dial_and_leaves_the_store() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    use std::os::unix::fs::MetadataExt;
+    let d = dir("s8-tunnel");
+    let store = d.0.join("signin/claude-code");
+    std::fs::create_dir_all(&store).unwrap();
+    let file = store.join(".credentials.json");
+    std::fs::write(
+        &file,
+        r#"{"claudeAiOauth":{"accessToken":"made-up","refreshToken":"made-up","expiresAt":1}}"#,
+    )
+    .unwrap();
+    let snap = || {
+        let m = std::fs::symlink_metadata(&file).unwrap();
+        (
+            m.len(),
+            m.ino(),
+            m.mtime(),
+            m.mtime_nsec(),
+            std::fs::read(&file).unwrap(),
+            std::fs::read_dir(&store).unwrap().count(),
+        )
+    };
+    let before = snap();
+    let allow = vec!["platform.claude.com:443".to_string()];
+    let cred = derm_egress::auth::ProxyCredential::mint().unwrap();
+    let pa = format!("Proxy-Authorization: {}\r\n", cred.header_value());
+    for why in [
+        "derm: the approver said no to this renewal (ask mode)",
+        "derm: no one answered this renewal in 20 s (ask mode)",
+        "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)",
+    ] {
+        let refused = std::sync::Mutex::new(Vec::new());
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = front.local_addr().unwrap();
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let gate: tunnel::RenewalGate = {
+            let why = why.to_string();
+            std::sync::Arc::new(move |h: &str, p: u16| {
+                assert_eq!((h, p), ("platform.claude.com", 443));
+                Err(why.clone())
+            })
+        };
+        let out = std::thread::scope(|sc| {
+            let srv = sc.spawn(|| {
+                let (c, _) = front.accept().unwrap();
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tunnel::serve_gated(
+                    c,
+                    &allow,
+                    &refused,
+                    Some(&cred),
+                    &|_: &str| -> Result<TcpStream, String> { panic!("dialed on a refusal") },
+                    Some(&gate),
+                )
+            });
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(
+                format!("CONNECT platform.claude.com:443 HTTP/1.1\r\nHost: platform.claude.com:443\r\n{pa}\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+            let mut r = String::new();
+            c.read_to_string(&mut r).unwrap();
+            assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+            srv.join().unwrap()
+        });
+        assert_eq!(out.verdict, "refused");
+        assert_eq!(out.asked, Some(false));
+        assert_eq!(out.reason.as_deref(), Some(why));
+        assert_eq!(snap(), before, "{why}");
+    }
+    // A yes dials.
+    let refused = std::sync::Mutex::new(Vec::new());
+    let front = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = front.local_addr().unwrap();
+    let yes: tunnel::RenewalGate = std::sync::Arc::new(|_: &str, _: u16| Ok(true));
+    let dialed = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|sc| {
+        sc.spawn(|| {
+            let (c, _) = front.accept().unwrap();
+            tunnel::serve_gated(
+                c,
+                &allow,
+                &refused,
+                Some(&cred),
+                &|_: &str| {
+                    dialed.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Err("no upstream in this test".into())
+                },
+                Some(&yes),
+            )
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.write_all(format!("CONNECT platform.claude.com:443 HTTP/1.1\r\n{pa}\r\n").as_bytes())
+            .unwrap();
+        let mut r = String::new();
+        c.read_to_string(&mut r).unwrap();
+        assert!(r.starts_with("HTTP/1.1 502"), "{r}");
+    });
+    assert!(dialed.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(snap(), before);
+}
+
+/// Review SR-12: `signin.connect` says `asked` only when the gate asked: a
+/// connection the gate let pass without an ask carries no answer.
+#[cfg(unix)]
+#[test]
+fn sr_12_a_connection_the_gate_did_not_ask_about_records_no_answer() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    let allow = vec!["platform.claude.com:443".to_string()];
+    let cred = derm_egress::auth::ProxyCredential::mint().unwrap();
+    let pa = format!("Proxy-Authorization: {}\r\n", cred.header_value());
+    for (said, want) in [(false, None), (true, Some(true))] {
+        let refused = std::sync::Mutex::new(Vec::new());
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = front.local_addr().unwrap();
+        let gate: tunnel::RenewalGate = std::sync::Arc::new(move |_: &str, _: u16| Ok(said));
+        let out = std::thread::scope(|sc| {
+            let srv = sc.spawn(|| {
+                let (c, _) = front.accept().unwrap();
+                tunnel::serve_gated(
+                    c,
+                    &allow,
+                    &refused,
+                    Some(&cred),
+                    &|_: &str| -> Result<TcpStream, String> {
+                        Err("no upstream in this test".into())
+                    },
+                    Some(&gate),
+                )
+            });
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(format!("CONNECT platform.claude.com:443 HTTP/1.1\r\n{pa}\r\n").as_bytes())
+                .unwrap();
+            let mut r = String::new();
+            c.read_to_string(&mut r).unwrap();
+            srv.join().unwrap()
+        });
+        assert_eq!(out.asked, want, "gate said {said}");
+    }
 }

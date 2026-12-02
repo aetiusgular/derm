@@ -30,6 +30,11 @@ pub struct Settings {
     /// case 113), by key. Never a built-in key; `http` only for a `local`
     /// one. Read here; the daemon's tap takes them at its start.
     pub upstreams: BTreeMap<String, Upstream>,
+    /// `signin` (step S1, `plans/toolkit_agent_accounts_plan.md` 3.5; Tony's
+    /// calls 22, 25 and 26): the mode the person set for each sign-in derm
+    /// routes. A service or secret not named takes call 25's default, which
+    /// the reader decides from how the chat starts (`derm-cli`'s `signin`).
+    pub signin: SignIn,
 }
 
 impl Default for Settings {
@@ -38,8 +43,75 @@ impl Default for Settings {
             tap_on: true,
             content_days: None,
             upstreams: BTreeMap::new(),
+            signin: SignIn::default(),
         }
     }
+}
+
+/// A sign-in's mode (call 22): `ask` waits for the daemon approver's yes at
+/// a chat's start and, where derm is on the route, at each renewal; `auto`
+/// does not ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ask,
+    Auto,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Ask => "ask",
+            Mode::Auto => "auto",
+        }
+    }
+
+    pub fn from_word(w: &str) -> Option<Mode> {
+        match w {
+            "ask" => Some(Mode::Ask),
+            "auto" => Some(Mode::Auto),
+            _ => None,
+        }
+    }
+}
+
+/// The services `signin` may name (the schema's `properties`): the harness
+/// subscriptions derm routes (call 22). CLI tools and MCP connector logins
+/// join one at a time later (S9).
+pub const SIGNIN_SERVICES: &[&str] = &["claude-code", "codex", "pi"];
+
+/// Most secrets `signin.secrets` may name (the schema's `maxProperties`).
+pub const MAX_SECRET_MODES: usize = 64;
+
+/// `signin` as set: a mode per service and per secret id; absent means
+/// call 25's default.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignIn {
+    pub services: BTreeMap<String, Mode>,
+    pub secrets: BTreeMap<String, Mode>,
+}
+
+impl SignIn {
+    /// The mode set for a service, when one is.
+    pub fn service(&self, id: &str) -> Option<Mode> {
+        self.services.get(id).copied()
+    }
+
+    /// The mode set for a secret, when one is.
+    pub fn secret(&self, id: &str) -> Option<Mode> {
+        self.secrets.get(id).copied()
+    }
+}
+
+/// A secret's id as `derm secret` takes it (`derm_egress::secrets::id_ok`:
+/// `^[a-z][a-z0-9-]{0,31}$`), restated here so this crate needs no
+/// derm-egress.
+pub fn secret_id_ok(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
 /// `$HOME/.derm/settings.json`.
@@ -120,6 +192,9 @@ pub fn parse(text: &str) -> Result<Settings, String> {
                 // and `derm agents` (`run/user/accounts.rs`); its shape is
                 // checked here so every reader of the file agrees.
                 | "agents"
+                // Step S1: the sign-in modes, read by `derm run`, `derm
+                // agents` and `derm signin`; their shape is checked here.
+                | "signin"
         ) {
             return Err(format!("has a key the schema does not name ({k})"));
         }
@@ -128,6 +203,9 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         agents_ok(a)?;
     }
     let mut s = Settings::default();
+    if let Some(v) = obj.get("signin") {
+        s.signin = parse_signin(v)?;
+    }
     if let Some(tap) = obj.get("tap") {
         let t = tap.as_object().ok_or("has a tap that is not an object")?;
         for (k, v) in t {
@@ -166,6 +244,68 @@ pub fn parse(text: &str) -> Result<Settings, String> {
         }
     }
     Ok(s)
+}
+
+/// `signin` (`contracts/settings.schema.json`, step S1): `claude-code`,
+/// `codex` and `pi`, each `"ask"` or `"auto"`, and `secrets`, an object of
+/// at most [`MAX_SECRET_MODES`] secret ids to `"ask"` or `"auto"`. Any other
+/// key or value is refused by its own name (`signin.<key>`), so the warning
+/// says which.
+fn parse_signin(v: &Value) -> Result<SignIn, String> {
+    let o = v.as_object().ok_or("has signin that is not an object")?;
+    let mut out = SignIn::default();
+    for (k, v) in o {
+        if k == "secrets" {
+            let m = v
+                .as_object()
+                .ok_or("has signin.secrets that is not an object")?;
+            if m.len() > MAX_SECRET_MODES {
+                return Err(format!("has more than {MAX_SECRET_MODES} signin.secrets"));
+            }
+            for (id, mode) in m {
+                let mode = mode.as_str().and_then(Mode::from_word);
+                match (secret_id_ok(id), mode) {
+                    (true, Some(m)) => {
+                        out.secrets.insert(id.clone(), m);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "has signin.secrets.{} the schema does not allow",
+                            shown_key(id)
+                        ))
+                    }
+                }
+            }
+            continue;
+        }
+        let mode = v.as_str().and_then(Mode::from_word);
+        match (SIGNIN_SERVICES.contains(&k.as_str()), mode) {
+            (true, Some(m)) => {
+                out.services.insert(k.clone(), m);
+            }
+            _ => {
+                return Err(format!(
+                    "has signin.{} the schema does not allow",
+                    shown_key(k)
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A key from the file as a warning may show it: printable ASCII only, at
+/// most 40 characters.
+fn shown_key(k: &str) -> String {
+    let mut s: String = k
+        .chars()
+        .take(40)
+        .map(|c| if c.is_ascii_graphic() { c } else { '?' })
+        .collect();
+    if k.chars().count() > 40 {
+        s.push_str("...");
+    }
+    s
 }
 
 /// `agents` (`contracts/settings.schema.json`): only `default`, a slug of
@@ -271,6 +411,7 @@ mod tests {
                 tap_on: true,
                 content_days: Some(3),
                 upstreams: BTreeMap::new(),
+                signin: SignIn::default(),
             })
         );
         assert_eq!(parse(r#"{"version":1}"#), Ok(Settings::default()));
@@ -317,6 +458,64 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
+    }
+
+    /// Step S1: `signin`'s shape, every key refused by its own name, and the
+    /// tap's own keys still read beside it.
+    #[test]
+    fn s1_the_signin_object_is_read_and_checked_by_its_keys() {
+        let s = parse(
+            r#"{"version":1,"tap":{"on":false},"signin":{"claude-code":"ask","codex":"auto","secrets":{"gh":"ask","npm-token":"auto"}}}"#,
+        )
+        .unwrap();
+        assert!(!s.tap_on);
+        assert_eq!(s.signin.service("claude-code"), Some(Mode::Ask));
+        assert_eq!(s.signin.service("codex"), Some(Mode::Auto));
+        assert_eq!(s.signin.service("pi"), None);
+        assert_eq!(s.signin.secret("gh"), Some(Mode::Ask));
+        assert_eq!(s.signin.secret("npm-token"), Some(Mode::Auto));
+        assert_eq!(
+            parse(r#"{"version":1,"signin":{}}"#).unwrap().signin,
+            SignIn::default()
+        );
+        for (bad, key) in [
+            (
+                r#"{"version":1,"signin":{"codex":"always"}}"#,
+                "signin.codex",
+            ),
+            (r#"{"version":1,"signin":{"codex":null}}"#, "signin.codex"),
+            (
+                r#"{"version":1,"signin":{"cursor":"ask"}}"#,
+                "signin.cursor",
+            ),
+            (
+                r#"{"version":1,"signin":{"secrets":{"Gh":"ask"}}}"#,
+                "signin.secrets.Gh",
+            ),
+            (
+                r#"{"version":1,"signin":{"secrets":{"gh":"Ask"}}}"#,
+                "signin.secrets.gh",
+            ),
+            (
+                r#"{"version":1,"signin":{"secrets":["gh"]}}"#,
+                "signin.secrets",
+            ),
+            (r#"{"version":1,"signin":"ask"}"#, "signin"),
+        ] {
+            let e = parse(bad).unwrap_err();
+            assert!(e.contains(key), "{bad}: {e}");
+        }
+        let many: Vec<String> = (0..=MAX_SECRET_MODES)
+            .map(|i| format!(r#""s{i}":"ask""#))
+            .collect();
+        let text = format!(
+            r#"{{"version":1,"signin":{{"secrets":{{{}}}}}}}"#,
+            many.join(",")
+        );
+        assert!(parse(&text).is_err());
+        // A key with a control character is shown, not printed raw.
+        let e = parse("{\"version\":1,\"signin\":{\"a\\u001bb\":\"ask\"}}").unwrap_err();
+        assert!(!e.contains('\u{1b}'), "{e}");
     }
 
     /// Lane S's request 6 (case 113): the confirmed upstreams, as the schema
@@ -438,6 +637,7 @@ mod tests {
                     tap_on: false,
                     content_days: None,
                     upstreams: BTreeMap::new(),
+                    signin: SignIn::default(),
                 },
                 None
             )

@@ -43,6 +43,13 @@
 //! one `signin.connect` record per connection, as source `run`, which no
 //! chat token may post (Tony's call 3b; review R7): the target, admitted or
 //! refused or failed, the server name, the bytes each way, start and end.
+//!
+//! Step S3 (sign-in modes): a chat's tunnel can hold a renewal's CONNECT for
+//! the approver's answer (`RenewalGate`). The ask runs after the credential
+//! and the target are checked and before the vendor is dialed or the client
+//! answered, so a no is a refused CONNECT: nothing reaches the vendor, and
+//! no harness clears its store on that (note CF section 3; S-B1 on the box
+//! for Claude Code). Once admitted, a connection is never cut by derm.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -75,6 +82,10 @@ pub struct Recorder {
     pub harness: String,
 }
 
+/// Step S3: the renewal ask a chat's tunnel holds a CONNECT for. It gets
+/// the target (`host:port`); `Err` refuses the CONNECT with that reason.
+pub type RenewalGate = derm_egress::PassGate;
+
 pub struct Tunnel {
     pub port: u16,
     /// This sign-in's proxy credential (I-3).
@@ -83,6 +94,9 @@ pub struct Tunnel {
     refused: Arc<Mutex<Vec<String>>>,
     /// Admitted hosts the tunnel could not reach, with why, once each.
     failed: Arc<Mutex<Vec<String>>>,
+    /// Hosts the tunnel reached, `host:port`, once each (review SR-2: what
+    /// `derm agents logout` may say reached the vendor).
+    admitted: Arc<Mutex<Vec<String>>>,
     /// Connections closed at accept for want of room (review R6).
     over_cap: Arc<AtomicU64>,
 }
@@ -158,7 +172,7 @@ impl Tunnel {
     /// Listens on `127.0.0.1:0` and serves until the process ends: the
     /// login's, which records nothing (it reports at its end).
     pub fn start(allow: &[&str], upstream: Option<Upstream>) -> std::io::Result<Tunnel> {
-        Tunnel::start_with(allow, upstream, None)
+        Tunnel::start_with(allow, upstream, None, None)
     }
 
     /// [`Tunnel::start`], posting a `signin.connect` per connection to
@@ -167,6 +181,7 @@ impl Tunnel {
         allow: &[&str],
         upstream: Option<Upstream>,
         record: Option<Recorder>,
+        renewal: Option<RenewalGate>,
     ) -> std::io::Result<Tunnel> {
         let credential = ProxyCredential::mint().map_err(std::io::Error::other)?;
         let l = TcpListener::bind(("127.0.0.1", 0))?;
@@ -174,12 +189,15 @@ impl Tunnel {
         let allow: Arc<Vec<String>> = Arc::new(allow.iter().map(|h| format!("{h}:443")).collect());
         let refused = Arc::new(Mutex::new(Vec::new()));
         let failed = Arc::new(Mutex::new(Vec::new()));
+        let admitted = Arc::new(Mutex::new(Vec::new()));
         let over_cap = Arc::new(AtomicU64::new(0));
         let (r, f, oc) = (refused.clone(), failed.clone(), over_cap.clone());
+        let adm = admitted.clone();
         let up = Arc::new(upstream);
         let cred = credential.clone();
         let open = Arc::new(AtomicUsize::new(0));
         let rec = Arc::new(record);
+        let gate = Arc::new(renewal);
         std::thread::spawn(move || {
             for mut c in l.incoming().flatten() {
                 if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
@@ -202,8 +220,10 @@ impl Tunnel {
                     continue;
                 }
                 let (allow, r, f, up) = (allow.clone(), r.clone(), f.clone(), up.clone());
+                let adm = adm.clone();
                 let open_after_fail = open.clone();
-                let (cred, open, rec) = (cred.clone(), open.clone(), rec.clone());
+                let (cred, open, rec, gate) =
+                    (cred.clone(), open.clone(), rec.clone(), gate.clone());
                 let spawned = std::thread::Builder::new()
                     .name("derm-signin-tunnel".into())
                     .spawn(move || {
@@ -214,12 +234,14 @@ impl Tunnel {
                                 Some(u) if !u.skips(host) => dial_via(&u.addr, t),
                                 _ => dial_public(t),
                             };
-                            if let Err(why) = &got {
-                                note(&f, why.clone());
+                            match &got {
+                                Err(why) => note(&f, why.clone()),
+                                Ok(_) => note(&adm, t.to_string()),
                             }
                             got
                         };
-                        let out = serve(c, &allow, &r, Some(&cred), &dial);
+                        let out =
+                            serve_gated(c, &allow, &r, Some(&cred), &dial, gate.as_ref().as_ref());
                         // A client without the chat's credential makes no
                         // record, as in derm-egress (I-4): what it names is
                         // not the chat's. It is counted in `refused()`.
@@ -240,6 +262,7 @@ impl Tunnel {
             credential,
             refused,
             failed,
+            admitted,
             over_cap,
         })
     }
@@ -247,6 +270,11 @@ impl Tunnel {
     /// Connections closed at accept because the tunnel was full.
     pub fn over_cap(&self) -> u64 {
         self.over_cap.load(Ordering::SeqCst)
+    }
+
+    /// Hosts the tunnel reached, `host:port`, once each.
+    pub fn admitted(&self) -> Vec<String> {
+        self.admitted.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
     pub fn failed(&self) -> Vec<String> {
@@ -418,6 +446,8 @@ pub struct Outcome {
     pub down: u64,
     /// The client had no credential (it makes no record).
     pub no_credential: bool,
+    /// Step S3: the renewal ask's answer, when one was asked.
+    pub asked: Option<bool>,
 }
 
 /// A chat tunnel's record of one connection (Tony's call 3b): what was
@@ -443,6 +473,10 @@ fn post(rc: &Recorder, o: &Outcome, started: i64) {
     d.insert("startedAt".into(), json!(started));
     d.insert("endedAt".into(), json!(now_ms()));
     d.insert("route".into(), json!("tunnel"));
+    if let Some(yes) = o.asked {
+        d.insert("asked".into(), json!(true));
+        d.insert("answer".into(), json!(if yes { "yes" } else { "no" }));
+    }
     let summary = format!(
         "{} {}",
         o.verdict,
@@ -476,12 +510,26 @@ pub const SIGNIN_CONNECT: &str = "signin.connect";
 
 /// One client: read the head, check the credential (when there is one),
 /// admit or refuse, then the ClientHello, then copy both ways.
+#[cfg(test)]
 pub fn serve(
+    c: TcpStream,
+    allow: &[String],
+    refused: &Mutex<Vec<String>>,
+    credential: Option<&ProxyCredential>,
+    dial: &dyn Fn(&str) -> Result<TcpStream, String>,
+) -> Outcome {
+    serve_gated(c, allow, refused, credential, dial, None)
+}
+
+/// [`serve`], with step S3's renewal ask held between the target's check
+/// and the dial: a no answers 403 and dials nothing.
+pub fn serve_gated(
     mut c: TcpStream,
     allow: &[String],
     refused: &Mutex<Vec<String>>,
     credential: Option<&ProxyCredential>,
     dial: &dyn Fn(&str) -> Result<TcpStream, String>,
+    renewal: Option<&RenewalGate>,
 ) -> Outcome {
     let mut out = Outcome {
         verdict: "refused",
@@ -532,6 +580,26 @@ pub fn serve(
         .rsplit_once(':')
         .map_or(t.as_str(), |(h, _)| h)
         .to_string();
+    // Step S3: the renewal ask, before the vendor is dialed or the client
+    // answered. A no is a refused CONNECT and nothing else.
+    if let Some(gate) = renewal {
+        let port = t
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(443);
+        match gate(&host, port) {
+            Err(why) => {
+                out.asked = Some(false);
+                out.reason = Some(why);
+                let _ = c.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return out;
+            }
+            // Review SR-12: an answer only where the gate asked.
+            Ok(asked) => out.asked = asked.then_some(true),
+        }
+    }
     let mut up = match dial(&t) {
         Ok(u) => u,
         Err(why) => {

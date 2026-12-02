@@ -31,7 +31,7 @@ use crate::activity::types::{ApprovalRecord, ApprovalScope, ApprovalSubject};
 use crate::otel_receiver::{self, harness_env, Receiver, Settings};
 use crate::protocol::{
     Answer, AnswerScope, AnsweredBy, ApprovalRequest, CuAction, DaemonInfo, Push, Reply, Request,
-    Scope, PROTOCOL_VERSION,
+    Scope, SigninAsk, SigninAt, PROTOCOL_VERSION,
 };
 
 // The approver (wave 5 lane V's folder; moved unchanged by the wave 5 base).
@@ -691,6 +691,10 @@ struct Pending {
     /// (the approver's peer record, S2).
     answer: SyncSender<(Answer, AnswerScope, Value)>,
     chat: String,
+    /// A sign-in ask at a chat's start (step S2): the chat has no
+    /// `run.start` yet, which the person check reads apart
+    /// (`approver::signin`).
+    signin_start: bool,
 }
 
 /// Where the daemon keeps its files.
@@ -819,6 +823,9 @@ pub struct Daemon {
     /// Waiting approvals by (chat, request id): two chats may wait on the
     /// same client id (S8).
     pending: Mutex<HashMap<(String, String), Pending>>,
+    /// Step S: sign-in renewal asks by sign-in (one card at a time, the
+    /// quiet window).
+    signin: approver::signin::State,
     chats: Mutex<HashMap<String, ChatContext>>,
     /// Each running chat's harness pid, from its daemon-scope `run.start`
     /// until its `run.stop` (S2: an approver may not be one of them or run
@@ -1162,6 +1169,7 @@ impl Daemon {
             tails: Mutex::new(Vec::new()),
             approvers: Mutex::new(Vec::new()),
             pending: Mutex::new(HashMap::new()),
+            signin: approver::signin::State::default(),
             chats: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
             ran_as_you: std::sync::atomic::AtomicBool::new(false),
@@ -1812,6 +1820,10 @@ impl Daemon {
             }
             Request::Approve { request } => {
                 out.send(&self.op_approve(who, request));
+            }
+            // Step S: a sign-in ask from `derm run` (daemon scope only).
+            Request::SigninAsk(ask) => {
+                out.send(&self.op_signin_ask(who, ask));
             }
             Request::Approver {} => {
                 if *who != Who::Daemon {
@@ -2714,6 +2726,11 @@ impl Daemon {
         gone: &dyn Fn() -> bool,
     ) -> Reply {
         if let Who::Chat { chat, harness } = who {
+            // Step S: only the daemon shows a sign-in's card; a gate's ask
+            // dressed as one is refused.
+            if approver::signin::names_signin(&request.tool) {
+                return error("a chat's approve may not name derm.signin");
+            }
             request.chat = chat.clone();
             request.harness = harness.clone();
         }

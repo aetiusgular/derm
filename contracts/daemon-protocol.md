@@ -153,3 +153,28 @@ After a restart the chat-to-project map comes back from `chats.json`, and from t
 
 The daemon stamps `project` on every event it stores, whichever way it arrived (`op_event`, OTel over HTTP, the tap, the OS feeds, its own records), from its map (`events.md` 7.1).
 
+
+## 7. Step S's op: `signin.ask` (S build, 1 Dec 2026)
+
+Written by "S build" from `plans/toolkit_agent_accounts_plan.md` 3.5 (Tony's calls 22 to 35) and `research-notes/CF_signin_modes_s0.md`. The Rust types are in `protocol.rs` (`Request::SigninAsk`, `SigninAsk`, `SigninAt`); the daemon's side is `approver/signin.rs`. Fixture: `fixtures/daemon/exchange.jsonl`, connection 6.
+
+### 7.1 The line
+
+`{op: "signin.ask", chat, harness, service?, account?, secrets, at, timeoutSeconds}` from `derm run` (daemon scope). A chat token's is refused (`signin.ask needs daemon scope`). Unknown fields are refused, as every op's are.
+
+- `service`: `claude-code`, `codex` or `pi`, or left out for an ask about secrets alone. `account`: `derm-<slug>` (1 to 15 of `[a-z0-9-]`) for an agent account's chat, left out for the person's own. `secrets`: secret ids (`^[a-z][a-z0-9-]{0,31}$`, at most 64).
+- `at`: `start` (S2, S4: before the harness starts) or `renewal` (S3: a renewal the chat's route holds). A start ask names a sign-in or a secret; a renewal ask names one sign-in and no secret.
+- `timeoutSeconds` is clamped to 1 to 120 for a start (call 28) and 1 to 30 for a renewal (below Claude Code's own 30 s wait, note CF section 4). `derm run` sends 120 for a start and, for a renewal, its own answer-by (20 s for Claude Code) less 2 s for the connect and the hello (review SR-8), so 18.
+
+### 7.2 The reply
+
+`{ok: true, id: "signin-<uuid>", answer: "yes" | "no", by, result: {quiet, joined, refusedInWindow?, quietSecondsLeft?}}`. `by` is `approver`, `timeout` or `none` (no approver connected: a no at once, as a gate's `approve` gets). The reply waits for the answer.
+
+- Approvers see an ordinary `approve` push with `tool: "derm.signin"` and a summary that names the chat, the harness, the sign-in or the secrets, and that no answer in the time is a no that leaves the sign-in alone (call 29). A renewal's card says "a connection to the <service> sign-in host (a renewal, or another request the harness makes there)": derm sees the CONNECT, not what goes in it, and Claude Code 2.1.322 also sends its connectivity check (`/v1/oauth/hello`), the code exchange and the revoke to that host (review SR-4). A chat token's own `approve` whose tool names `derm.signin` is refused (`a chat's approve may not name derm.signin`): in any case, with spaces, controls or format characters anywhere, or as part of a longer name (review SR-13).
+- A start ask's person check (S2 part b) is `person::needed_before_start`: the chat has no `run.start` yet, so only "a chat that runs as the person is running or has run" counts, and a yes then needs the person's password, as every other such yes does.
+- **One card per sign-in at a renewal (S-C3).** While a renewal ask for a service and account waits, another chat's renewal ask for the same pair joins it (`joined: true`): no second card, and the one answer decides both, each within its own `timeoutSeconds`.
+- **The quiet window (call 30, S-C4).** After a renewal ask ends in the person's no or a timeout, that service and account's renewal asks get `answer: "no", by: "none", quiet: true` at once with no card for 10 minutes. A no by no one (no approver connected, or the pending table full) refuses that attempt alone and starts no window (review SR-3). A start ask is never quiet.
+
+### 7.3 Records
+
+Every ask writes `signin.ask` (`events.md` 7.6) twice under the reply's `id`: once asked, once with the answer. Quiet refusals write one each up to 64 in a window, then are only counted (`refusedInWindow`).

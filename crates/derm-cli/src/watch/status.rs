@@ -49,10 +49,16 @@ pub fn main(args: &Args) -> u8 {
     };
     let rows = agents(&env, args.flag("--probe"));
     let daemon = daemon_state(&socket);
+    let signin = signin_state(
+        env.home.as_deref(),
+        derm_daemon::daemon::default_data_dir()
+            .map(|d| d.join("activity"))
+            .as_deref(),
+    );
     let out = std::io::stdout();
     let mut out = out.lock();
     if args.flag("--json") {
-        let doc = json!({"agents": rows, "daemon": daemon});
+        let doc = json!({"agents": rows, "daemon": daemon, "signin": signin});
         let _ = writeln!(
             out,
             "{}",
@@ -60,8 +66,95 @@ pub fn main(args: &Args) -> u8 {
         );
     } else {
         let _ = writeln!(out, "{}", render(&rows, &daemon));
+        let _ = writeln!(out, "{}", render_signin(&signin));
     }
     0
+}
+
+/// What a chat running as you can still do to the modes (case 89).
+pub const SIGNIN_AS_YOU: &str = "derm signin mode refuses inside a chat and the presets deny it; an agent account's chat cannot write ~/.derm and srt keeps it read-only, but a chat under --boundary none runs as you and can still write ~/.derm/settings.json itself (case 89); and the default is a convenience, not a boundary: a process in a chat that runs derm run can leave the chat's token and process tree and take a terminal, and its chat then reads as started at a terminal (auto), so set a mode (derm signin mode <service> ask) where that matters (review SR-5)";
+
+/// Step S6: each sign-in's mode as set (or call 25's default), and each
+/// agent account's last renewal from derm's own `signin.connect` records.
+/// The harness's own status command runs as the account in `derm agents
+/// status`, which needs the account's sudo rule; this reads files only.
+pub fn signin_state(home: Option<&Path>, activity: Option<&Path>) -> Value {
+    let (modes, warn) = match home {
+        Some(h) => crate::signin::load(h),
+        None => (crate::signin::SignIn::default(), None),
+    };
+    let services: serde_json::Map<String, Value> = derm_tap::settings::SIGNIN_SERVICES
+        .iter()
+        .map(|s| {
+            (
+                s.to_string(),
+                json!(modes.service(s).map_or("default", |m| m.as_str())),
+            )
+        })
+        .collect();
+    let secrets: serde_json::Map<String, Value> = modes
+        .secrets
+        .iter()
+        .map(|(k, m)| (k.clone(), json!(m.as_str())))
+        .collect();
+    let renewals: Vec<Value> = activity
+        .filter(|d| d.is_dir())
+        .map(crate::agents::last_renewals)
+        .map(|r| {
+            let mut v: Vec<Value> = r
+                .by
+                .into_iter()
+                .map(|((account, harness), at)| json!({"account": account, "harness": harness, "at": at}))
+                .collect();
+            v.sort_by_key(|x| x.to_string());
+            v
+        })
+        .unwrap_or_default();
+    json!({
+        "modes": services,
+        "secrets": secrets,
+        "lastRenewals": renewals,
+        "warning": warn,
+        "asYou": SIGNIN_AS_YOU,
+    })
+}
+
+/// `signin_state` as lines.
+pub fn render_signin(v: &Value) -> String {
+    let mut lines = vec!["sign-ins (derm signin show; derm agents status runs each harness's own status as its account):".to_string()];
+    if let Some(m) = v["modes"].as_object() {
+        for (k, mode) in m {
+            let mode = mode.as_str().unwrap_or("default");
+            lines.push(if mode == "default" {
+                format!("  {k}: default (auto at a terminal, ask with no terminal or from inside a chat)")
+            } else {
+                format!("  {k}: {mode} (set)")
+            });
+        }
+    }
+    if let Some(m) = v["secrets"].as_object() {
+        for (k, mode) in m {
+            lines.push(format!(
+                "  secret {k}: {} (set)",
+                mode.as_str().unwrap_or("")
+            ));
+        }
+    }
+    if let Some(r) = v["lastRenewals"].as_array() {
+        for x in r {
+            lines.push(format!(
+                "  {} {}: last renewal through derm's route {} (signin.connect)",
+                x["account"].as_str().unwrap_or(""),
+                x["harness"].as_str().unwrap_or(""),
+                crate::agents::shown_time(x["at"].as_i64().unwrap_or(0))
+            ));
+        }
+    }
+    if let Some(w) = v["warning"].as_str() {
+        lines.push(format!("  settings: {w}"));
+    }
+    lines.push(format!("  {}", SIGNIN_AS_YOU));
+    lines.join("\n")
 }
 
 /// What `derm status` reads from the machine. Tests build their own.
@@ -1414,5 +1507,46 @@ mod tests {
         let v = probe_version(&exe);
         assert!(!v.contains('\x1b') && v.ends_with("v1"), "{v:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod signin_status_tests {
+    use super::*;
+
+    /// Step S6: `derm status` names each sign-in's mode (as set, or the
+    /// default), the named secrets, and what a chat running as you can still
+    /// do to the file (case 89, S-C5); it opens no sign-in file.
+    #[test]
+    fn s6_status_names_each_mode_and_the_as_you_case() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = std::env::temp_dir().join(format!("derm-st-signin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&h);
+        std::fs::create_dir_all(h.join(".derm")).unwrap();
+        let p = h.join(".derm/settings.json");
+        std::fs::write(
+            &p,
+            r#"{"version":1,"signin":{"codex":"ask","secrets":{"gh":"auto"}}}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let v = signin_state(Some(&h), None);
+        assert_eq!(v["modes"]["codex"], "ask");
+        assert_eq!(v["modes"]["claude-code"], "default");
+        assert_eq!(v["secrets"]["gh"], "auto");
+        let t = render_signin(&v);
+        assert!(t.contains("codex: ask (set)"), "{t}");
+        assert!(
+            t.contains("claude-code: default (auto at a terminal"),
+            "{t}"
+        );
+        assert!(t.contains("secret gh: auto (set)"), "{t}");
+        assert!(t.contains("--boundary none runs as you"), "{t}");
+        // Review SR-5: call 25's default is said to be no boundary.
+        assert!(
+            t.contains("the default is a convenience, not a boundary"),
+            "{t}"
+        );
+        let _ = std::fs::remove_dir_all(&h);
     }
 }

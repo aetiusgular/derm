@@ -26,9 +26,9 @@
 //! the change and asks again before it writes.
 
 mod ask;
-mod files;
+pub(crate) mod files;
 pub(crate) mod presets;
-mod settings;
+pub(crate) mod settings;
 mod shims;
 
 #[cfg(test)]

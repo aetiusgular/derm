@@ -250,6 +250,48 @@ fn every_preset_denies_derm_secrets_writing_verbs() {
     }
 }
 
+/// Step S1 (S-C5, case 147): an agent may not set a sign-in's mode, nor sign
+/// an agent account out of its vendor, so every preset denies `derm signin
+/// mode` and `derm agents logout`, through the gate too, behind a wrapper.
+/// `derm signin show` reads only, and is the rest of the policy's.
+#[test]
+fn s1_every_preset_denies_derm_signin_mode_and_agents_logout() {
+    use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
+    use derm_core::policy::Action;
+    for name in ["workspace-write", "strict", "read-only"] {
+        let p = presets::find(name).unwrap().policy;
+        for w in [
+            &["derm", "signin", "mode"][..],
+            &["derm", "agents", "logout"],
+        ] {
+            assert_eq!(
+                command_action(&p, w).as_deref(),
+                Some("deny"),
+                "{name}: {w:?}"
+            );
+        }
+        let loaded = LoadedPolicy {
+            policy: derm_core::policy::parse(&p.to_string()).unwrap(),
+            problem: None,
+        };
+        for cmd in [
+            "derm signin mode claude-code auto",
+            "derm signin mode secret gh auto",
+            "env derm signin mode codex auto",
+            "derm agents logout claude-code --account box",
+        ] {
+            let call = GateCall {
+                harness: "claude-code".into(),
+                tool: "Bash".into(),
+                tool_input: serde_json::json!({"command": cmd}),
+                ..GateCall::default()
+            };
+            let a = decide_call(&loaded, &call, &crate::gate::daemon::Env::of(&[]));
+            assert_eq!(a.action, Action::Deny, "{name}: {cmd}: {}", a.reason);
+        }
+    }
+}
+
 #[test]
 fn strict_denies_where_the_plan_says_strict_and_read_only_asks_for_writes() {
     let s = presets::find("strict").unwrap().policy;

@@ -1,0 +1,324 @@
+// Step S5: derm's approver in Orca. The manifest against Orca 1.4.281's own
+// schema (copied unchanged, test/fixtures, NOTICE); the approver against a
+// stand-in daemon that speaks contracts/daemon-protocol.md's lines; the
+// worker against a stand-in of Orca's worker API (the calls its reference
+// names: `panels.handle`, `panels.post`, `host.call("statusBar.update")`).
+
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { Approver, askOf, cardText, readDaemonToken, refusedText, socketPath } from "../src/approver.ts";
+import { activate, statusItem, type OrcaWorker } from "../src/worker.ts";
+
+const here = path.dirname(new URL(import.meta.url).pathname);
+const root = path.join(here, "..");
+const TOKEN = "ab".repeat(32);
+
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const c of cleanups.splice(0)) c();
+});
+
+function tmp(): string {
+  // A short folder: a Unix socket path has room for about 104 bytes on
+  // macOS (case 111).
+  const d = mkdtempSync(path.join(os.tmpdir(), "dorca-"));
+  chmodSync(d, 0o700);
+  cleanups.push(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+}
+
+type Daemon = { lines: unknown[]; push: (v: unknown) => void; reply: (r: unknown) => void; close: () => void };
+
+/** A daemon stand-in: answers hello and approver, records every line, and
+ * lets the test push `approve` lines and reply to answers. */
+function daemon(sock: string, refuseHello = false): Promise<Daemon> {
+  const lines: unknown[] = [];
+  let conn: net.Socket | undefined;
+  const replies: unknown[] = [];
+  const server = net.createServer((c) => {
+    conn = c;
+    let buf = "";
+    c.setEncoding("utf8");
+    c.on("data", (chunk: string) => {
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const v = JSON.parse(buf.slice(0, nl)) as { op: string; token?: string };
+        buf = buf.slice(nl + 1);
+        lines.push(v);
+        if (v.op === "hello") {
+          c.write(
+            `${JSON.stringify(refuseHello || v.token !== TOKEN ? { ok: false, error: "bad token" } : { ok: true, scope: "daemon" })}\n`,
+          );
+        } else if (v.op === "approver") {
+          c.write(`${JSON.stringify({ ok: true })}\n`);
+        } else if (v.op === "answer") {
+          const r = replies.shift() ?? { ok: true };
+          c.write(`${JSON.stringify(r)}\n`);
+        }
+      }
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(sock, () =>
+      resolve({
+        lines,
+        push: (v) => conn?.write(`${JSON.stringify(v)}\n`),
+        reply: (r) => replies.push(r),
+        close: () => {
+          conn?.destroy();
+          server.close();
+        },
+      }),
+    );
+  });
+}
+
+async function until(f: () => boolean, ms = 3000): Promise<void> {
+  const t = Date.now();
+  while (!f()) {
+    if (Date.now() - t > ms) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
+const signinPush = {
+  approve: {
+    id: "signin-1",
+    chat: "derm-c1",
+    harness: "claude-code",
+    tool: "derm.signin",
+    summary: "renew the claude-code sign-in of derm-box for chat derm-c1 (claude-code); no answer in 20 s is a no",
+    timeoutSeconds: 20,
+  },
+};
+
+describe("derm-orca (step S5)", () => {
+  it("s5 the manifest follows Orca 1.4.281's own schema and asks for no capability", () => {
+    const schema = JSON.parse(readFileSync(path.join(here, "fixtures", "orca-plugin.v2.schema.json"), "utf8"));
+    const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
+    const validate = ajv.compile(schema);
+    const manifest = JSON.parse(readFileSync(path.join(root, "orca-plugin.json"), "utf8"));
+    const ok = validate(manifest);
+    expect(validate.errors ?? []).toEqual([]);
+    expect(ok).toBe(true);
+    // No notifications: Orca pushes a plugin's notification to phones through
+    // Stably's gateway (note CF section 7), which is Tony's call (S5's push).
+    expect(manifest.capabilities).toEqual([]);
+    for (const f of ["src/approver.ts", "src/worker.ts", "panel/asks.tsx"]) {
+      const text = readFileSync(path.join(root, f), "utf8");
+      expect(text).not.toMatch(/notifications\.show|https?:\/\/(?!github\.com\/aetiusgular)/);
+    }
+    // The entry files the manifest names are there.
+    expect(readFileSync(path.join(root, manifest.main), "utf8")).toContain("export default");
+    expect(readFileSync(path.join(root, manifest.contributes.panels[0].entry), "utf8")).toContain("export default");
+  });
+
+  it("s5 finds derm's socket where derm puts it", () => {
+    expect(socketPath("/home/u", "linux")).toBe("/home/u/.derm/run/derm/daemon.sock");
+    expect(socketPath("/Users/u", "darwin")).toBe("/Users/u/Library/Application Support/derm/daemon.sock");
+    expect(socketPath("relative", "linux")).toBeUndefined();
+    expect(socketPath(undefined, "linux")).toBeUndefined();
+  });
+
+  it("s5 reads daemon.token only as derm's own clients do", () => {
+    const d = tmp();
+    const f = path.join(d, "daemon.token");
+    writeFileSync(f, `${TOKEN}\n`, { mode: 0o600 });
+    const uid = process.getuid?.();
+    expect(readDaemonToken(d, uid)).toBe(TOKEN);
+    chmodSync(f, 0o640);
+    expect(() => readDaemonToken(d, uid)).toThrow(/others/);
+    chmodSync(f, 0o600);
+    expect(() => readDaemonToken(d, uid === undefined ? undefined : uid + 1)).toThrow(/not yours/);
+    writeFileSync(f, "not a token", { mode: 0o600 });
+    expect(() => readDaemonToken(d, uid)).toThrow(/no derm token/);
+    const e = tmp();
+    writeFileSync(path.join(e, "real"), `${TOKEN}\n`, { mode: 0o600 });
+    symlinkSync(path.join(e, "real"), path.join(e, "daemon.token"));
+    expect(() => readDaemonToken(e, uid)).toThrow(/not a regular file/);
+  });
+
+  it("s5 a card shows a request's text as text: controls made visible, cut", () => {
+    const a = askOf(
+      {
+        approve: { id: "x", chat: "c", harness: "codex\u001b[2J", tool: "bash", summary: "rm ‮-rf\u0007", timeoutSeconds: 9999 },
+      },
+      1000,
+    );
+    expect(a?.harness).not.toContain("\u001b");
+    expect(a?.summary).not.toMatch(/[‮\u0007]/);
+    expect(a?.signin).toBe(false);
+    expect(a?.until).toBe(1000 + 3600 * 1000);
+    expect(askOf(signinPush, 0)?.signin).toBe(true);
+    expect(askOf({ event: {} }, 0)).toBeUndefined();
+    expect(askOf({ approve: { chat: "c" } }, 0)).toBeUndefined();
+    expect(cardText("a".repeat(600)).length).toBe(503);
+    // Review SR-13: format characters (zero-width space, word joiner, BOM)
+    // are made visible too, so a tool name cannot read as derm.signin.
+    for (const c of ["\u200b", "\u2060", "\ufeff", "\u00ad"]) {
+      expect(cardText(`derm.signin${c}`)).not.toContain(c);
+    }
+    expect(askOf({ approve: { id: "x", chat: "c", tool: "derm.signin\u200b", summary: "", timeoutSeconds: 5 } }, 0)?.signin).toBe(false);
+    expect(refusedText("your password is needed because chat x runs as you with no boundary: wrong")).toContain(
+      "derm watch approve",
+    );
+  });
+
+  it("s5 registers as derm's approver, shows a sign-in ask, and answers it on the same connection", async () => {
+    const d = tmp();
+    const sock = path.join(d, "s");
+    const dm = await daemon(sock);
+    cleanups.push(dm.close);
+    let changes = 0;
+    const a = new Approver({ socket: sock, token: () => TOKEN, onChange: () => changes++ });
+    cleanups.push(() => a.stop());
+    a.start();
+    await until(() => a.connected());
+    expect(dm.lines.slice(0, 2)).toEqual([{ op: "hello", token: TOKEN, client: "derm-orca" }, { op: "approver" }]);
+    dm.push(signinPush);
+    await until(() => a.list().length === 1);
+    const ask = a.list()[0]!;
+    expect(ask.signin).toBe(true);
+    expect(ask.summary).toContain("renew the claude-code sign-in");
+    const r = await a.answer(ask.id, ask.chat, true);
+    expect(r.ok).toBe(true);
+    expect(dm.lines[2]).toEqual({ op: "answer", id: "signin-1", chat: "derm-c1", answer: "yes" });
+    expect(a.list()).toEqual([]);
+    expect(changes).toBeGreaterThan(1);
+  });
+
+  it("s5 a yes the daemon refuses for want of a password keeps the card and names the terminal approver", async () => {
+    const d = tmp();
+    const sock = path.join(d, "s");
+    const dm = await daemon(sock);
+    cleanups.push(dm.close);
+    const a = new Approver({ socket: sock, token: () => TOKEN, onChange: () => undefined });
+    cleanups.push(() => a.stop());
+    a.start();
+    await until(() => a.connected());
+    dm.push(signinPush);
+    await until(() => a.list().length === 1);
+    dm.reply({ ok: false, error: "your password is needed because chat derm-x runs as you with no boundary: no password given" });
+    const r = await a.answer("signin-1", "derm-c1", true);
+    expect(r.ok).toBe(false);
+    expect(a.list()[0]?.refused).toContain("derm watch approve");
+    // No is always taken, and removes the card.
+    const n = await a.answer("signin-1", "derm-c1", false);
+    expect(n.ok).toBe(true);
+    expect(a.list()).toEqual([]);
+    // An ask the daemon never sent is not answered.
+    expect((await a.answer("nope", "derm-c1", true)).ok).toBe(false);
+  });
+
+  it("sr15 a card another approver answered goes at the daemon's word", async () => {
+    const d = tmp();
+    const sock = path.join(d, "s");
+    const dm = await daemon(sock);
+    cleanups.push(dm.close);
+    const a = new Approver({ socket: sock, token: () => TOKEN, onChange: () => undefined });
+    cleanups.push(() => a.stop());
+    a.start();
+    await until(() => a.connected());
+    dm.push(signinPush);
+    await until(() => a.list().length === 1);
+    dm.reply({ ok: false, error: "no such request, or it was answered or timed out" });
+    const r = await a.answer("signin-1", "derm-c1", true);
+    expect(r.ok).toBe(false);
+    expect(a.list()).toEqual([]);
+  });
+
+  it("s5 a card expires on the daemon's clock and a lost connection takes its cards and reconnects", async () => {
+    const d = tmp();
+    const sock = path.join(d, "s");
+    let now = 1_000;
+    const dm = await daemon(sock);
+    const a = new Approver({ socket: sock, token: () => TOKEN, onChange: () => undefined, now: () => now, backoffMs: 20 });
+    cleanups.push(() => a.stop());
+    a.start();
+    await until(() => a.connected());
+    dm.push(signinPush);
+    await until(() => a.list().length === 1);
+    now += 21_000;
+    expect(a.list()).toEqual([]);
+    dm.push(signinPush);
+    await until(() => a.list().length === 1);
+    dm.close();
+    await until(() => !a.connected());
+    expect(a.list()).toEqual([]);
+    expect(a.problem()).toBeTruthy();
+    const dm2 = await daemon(sock);
+    cleanups.push(dm2.close);
+    await until(() => a.connected(), 5000);
+  });
+
+  it("s5 a refused hello is shown and nothing is answered", async () => {
+    const d = tmp();
+    const sock = path.join(d, "s");
+    const dm = await daemon(sock, true);
+    cleanups.push(dm.close);
+    const a = new Approver({ socket: sock, token: () => TOKEN, onChange: () => undefined, backoffMs: 5000 });
+    cleanups.push(() => a.stop());
+    a.start();
+    await until(() => (a.problem() ?? "").includes("hello refused"));
+    expect(a.connected()).toBe(false);
+    expect(dm.lines.filter((l) => (l as { op: string }).op === "approver")).toEqual([]);
+  });
+
+  it("s5 the worker serves the panel and keeps the status bar's count", async () => {
+    const home = tmp();
+    const dir = path.join(home, ".derm", "run", "derm");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dir, "daemon.token"), `${TOKEN}\n`, { mode: 0o600 });
+    if (process.platform === "darwin") return; // the folder differs there; socketPath's own test holds it
+    const dm = await daemon(path.join(dir, "daemon.sock"));
+    cleanups.push(dm.close);
+    const handlers = new Map<string, (i: unknown) => unknown>();
+    const posts: unknown[] = [];
+    const bar: unknown[] = [];
+    const orca: OrcaWorker = {
+      host: {
+        call: async (m, p) => {
+          if (m === "statusBar.update") bar.push(p);
+          return { ok: true };
+        },
+      },
+      panels: { handle: (n, f) => handlers.set(n, f), post: (_n, v) => posts.push(v) },
+    };
+    const a = activate(orca, { HOME: home });
+    expect(a).toBeDefined();
+    cleanups.push(() => a?.stop());
+    await until(() => a!.connected());
+    dm.push(signinPush);
+    await until(() => bar.some((b) => (b as { text: string }).text === "derm: 1 ask"));
+    // Review SR-1: Orca's `orca plugin dev request` reaches these handlers
+    // as a panel's request does, so a request's reply names no ask and holds
+    // no key. The view, with each card's key, goes only by post, which Orca
+    // delivers to open panels' channels alone (plugin-panel-bridge.ts).
+    const reply = await handlers.get("derm.asks")!({});
+    expect(JSON.stringify(reply)).not.toContain("signin-1");
+    type Posted = { asks: { id: string; chat: string; key: string; secondsLeft: number }[] };
+    const v = posts.at(-1) as Posted;
+    expect(v.asks[0]?.id).toBe("signin-1");
+    expect(v.asks[0]?.secondsLeft).toBeGreaterThan(0);
+    expect(v.asks[0]?.key).toMatch(/^[0-9a-f]{32}$/);
+    const answers = () => dm.lines.filter((l) => (l as { op: string }).op === "answer").length;
+    const bad = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key: v.asks[0]!.key, answer: "maybe" })) as { ok: boolean };
+    expect(bad.ok).toBe(false);
+    for (const key of [undefined, "", "0".repeat(32)]) {
+      const no = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key, answer: "yes" })) as { ok: boolean };
+      expect(no.ok).toBe(false);
+    }
+    expect(answers()).toBe(0);
+    const r = (await handlers.get("derm.answer")!({ id: "signin-1", chat: "derm-c1", key: v.asks[0]!.key, answer: "no" })) as { ok: boolean };
+    expect(r.ok).toBe(true);
+    expect(answers()).toBe(1);
+    expect(statusItem(0, true).text).toBe("derm");
+    expect(statusItem(0, false).text).toBe("derm: not connected");
+    expect(posts.length).toBeGreaterThan(0);
+  });
+});

@@ -49,6 +49,7 @@ fn signal_derm_alone(sig: libc::c_int, name: &str) {
         .arg(&dir)
         .env("PATH", path)
         .env("OUT", &out)
+        .env("HOME", signin_auto_home(&dir))
         // Its own process group, so nothing but this test's kill reaches it.
         .process_group(0)
         .stdin(Stdio::null())
@@ -147,4 +148,21 @@ fn a_terminal_ctrl_c_reaches_the_harness_once() {
     let _ = sc.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(seen.matches("int").count(), 1, "{seen:?}");
+}
+
+/// Step S (call 25): a chat started with no terminal asks for its sign-in by
+/// default, and with `--no-daemon` nothing can answer. These tests start pi
+/// as a script would, so their person has set pi's sign-in to auto, in a
+/// scratch home (not the runner's own).
+fn signin_auto_home(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    for d in [&home, &home.join(".derm")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let p = home.join(".derm/settings.json");
+    std::fs::write(&p, r#"{"version":1,"signin":{"pi":"auto"}}"#).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    home
 }

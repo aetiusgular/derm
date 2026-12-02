@@ -113,6 +113,14 @@ pub enum Request {
     /// Daemon scope.
     #[serde(rename = "screen.put")]
     ScreenPut(ScreenPut),
+    /// Step S (sign-in modes; `contracts/daemon-protocol.md` section 7):
+    /// `derm run` asks the approver whether a chat may use a sign-in, at the
+    /// chat's start (S2, S4) or at a renewal its route holds (S3). Daemon
+    /// scope only. The reply's `answer` and `by` say what was decided;
+    /// `result` says whether the quiet window refused it with no card and
+    /// whether it joined another chat's card (S-C3).
+    #[serde(rename = "signin.ask")]
+    SigninAsk(SigninAsk),
     /// Computer use's controls, which went with the fork's menu bar (lane
     /// K's request 3, integration w2): its status, stop one chat or every
     /// chat, take one app back from a chat. Needs the daemon scope.
@@ -123,6 +131,34 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         app: Option<String>,
     },
+}
+
+/// `signin.ask`'s fields (step S; `contracts/daemon-protocol.md` 7.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SigninAsk {
+    pub chat: String,
+    pub harness: String,
+    /// `claude-code`, `codex` or `pi`, when the chat uses that sign-in.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// The agent account (`derm-<slug>`), for an account chat.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// The secrets the chat's broker would swap, by id (S4).
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    pub at: SigninAt,
+    /// At most 120 at a start (Tony's call 28), less at a renewal (the
+    /// harness's own wait, note CF section 4).
+    pub timeout_seconds: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SigninAt {
+    Start,
+    Renewal,
 }
 
 /// `screen.put`'s fields (`contracts/project-tools.md` section 3.2).

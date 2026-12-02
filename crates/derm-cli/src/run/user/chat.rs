@@ -266,8 +266,15 @@ pub(crate) fn wrap(
             chat: ctx.chat.to_string(),
             harness: harness.clone(),
         });
-    let route =
-        sign_in_route(&harness, &launch.env_set, &person_env, recorder).map_err(|e| (1, e))?;
+    // Step S3: a renewal in ask mode waits for the approver at the tunnel.
+    let route = sign_in_route(
+        &harness,
+        &launch.env_set,
+        &person_env,
+        recorder,
+        ctx.renewal.clone(),
+    )
+    .map_err(|e| (1, e))?;
     let route_hosts = route.as_ref().map(|r| r.hosts.clone());
     if let Some(r) = &route {
         set.extend(r.env.iter().cloned());
@@ -572,6 +579,7 @@ pub(crate) fn sign_in_route(
     env_set: &[(String, String)],
     person_env: &dyn Fn(&str) -> Option<String>,
     record: Option<crate::agents::tunnel::Recorder>,
+    renewal: Option<crate::agents::tunnel::RenewalGate>,
 ) -> Result<Option<SignInRoute>, String> {
     // BT-13 (Tony's call 34): an account chat's route admits Codex's
     // ChatGPT backend too.
@@ -588,7 +596,7 @@ pub(crate) fn sign_in_route(
         .collect();
     // The person's own http:// proxy, as the login's tunnel follows it.
     let upstream = crate::agents::tunnel::upstream_from(person_env).unwrap_or(None);
-    let tunnel = crate::agents::tunnel::Tunnel::start_with(&names, upstream, record)
+    let tunnel = crate::agents::tunnel::Tunnel::start_with(&names, upstream, record, renewal)
         .map_err(|e| format!("the chat's sign-in tunnel did not open: {e}"))?;
     let url = tunnel.url();
     let loopback = "localhost,127.0.0.1,::1".to_string();
@@ -1028,7 +1036,7 @@ mod tests {
     fn case_283_an_unbrokered_account_chat_gets_its_own_sign_in_tunnel() {
         use std::io::{Read, Write};
         let none = |_: &str| None;
-        let r = sign_in_route("claude-code", &[], &none, None)
+        let r = sign_in_route("claude-code", &[], &none, None, None)
             .unwrap()
             .expect("a route for Claude Code");
         assert_eq!(r.hosts, ["platform.claude.com:443"]);
@@ -1075,7 +1083,9 @@ mod tests {
             got.starts_with("HTTP/1.1 200") || got.starts_with("HTTP/1.1 502"),
             "admitted (502 where this machine cannot reach it): {got}"
         );
-        let c = sign_in_route("codex", &[], &none, None).unwrap().unwrap();
+        let c = sign_in_route("codex", &[], &none, None, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(c.hosts, ["auth.openai.com:443", "chatgpt.com:443"]);
         // A brokered chat (derm-egress is its proxy) and a harness with no
         // sign-in host get none.
@@ -1083,11 +1093,15 @@ mod tests {
             "HTTPS_PROXY".to_string(),
             "http://derm:x@127.0.0.1:1".to_string(),
         )];
-        assert!(sign_in_route("claude-code", &brokered, &none, None)
+        assert!(sign_in_route("claude-code", &brokered, &none, None, None)
             .unwrap()
             .is_none());
-        assert!(sign_in_route("pi", &[], &none, None).unwrap().is_none());
-        assert!(sign_in_route("other", &[], &none, None).unwrap().is_none());
+        assert!(sign_in_route("pi", &[], &none, None, None)
+            .unwrap()
+            .is_none());
+        assert!(sign_in_route("other", &[], &none, None, None)
+            .unwrap()
+            .is_none());
     }
 
     /// A sink that keeps what the chat's tunnel posts.
@@ -1364,7 +1378,7 @@ mod tests {
         let person = move |k: &str| (k == "https_proxy").then(|| format!("http://{px_addr}"));
         let (mut rec, got) = kept();
         rec.harness = "codex".into();
-        let r = sign_in_route("codex", &[], &person, Some(rec))
+        let r = sign_in_route("codex", &[], &person, Some(rec), None)
             .unwrap()
             .expect("a route for Codex");
         let proxy = &r.env.iter().find(|(k, _)| k == "HTTPS_PROXY").unwrap().1;
@@ -1402,7 +1416,7 @@ mod tests {
         );
         assert!(crate::run::harness::unread_backend_line("claude-code", "x", "y").is_none());
         // A Claude Code chat's route still refuses it.
-        let c = sign_in_route("claude-code", &[], &person, None)
+        let c = sign_in_route("claude-code", &[], &person, None, None)
             .unwrap()
             .unwrap();
         assert!(!c.hosts.iter().any(|h| h == "chatgpt.com:443"));
@@ -1418,7 +1432,7 @@ mod tests {
         use std::io::{Read, Write};
         let none = |_: &str| None;
         let (rec, got) = kept();
-        let r = sign_in_route("claude-code", &[], &none, Some(rec))
+        let r = sign_in_route("claude-code", &[], &none, Some(rec), None)
             .unwrap()
             .expect("a route for Claude Code");
         let auth = format!("Proxy-Authorization: {}\r\n", r.tunnel.authorization());
@@ -1502,7 +1516,7 @@ mod tests {
         use std::io::Read;
         let none = |_: &str| None;
         let (rec, got) = kept();
-        let r = sign_in_route("claude-code", &[], &none, Some(rec))
+        let r = sign_in_route("claude-code", &[], &none, Some(rec), None)
             .unwrap()
             .unwrap();
         // Hold the cap's worth of connections open with half a head.

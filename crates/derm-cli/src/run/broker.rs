@@ -71,6 +71,16 @@ pub struct Chat<'a> {
     /// The chat's project id, `""` in no project (step P, I-4): a chat gets
     /// only the secrets bound to its project, or the unbound ones.
     pub project: &'a str,
+    /// Step S4: how the chat starts, for call 25's default mode of a secret
+    /// the settings do not name: at a terminal, and from inside a chat.
+    pub terminal: bool,
+    pub in_chat: bool,
+    /// Step S4: the approver said yes to the chat's start, so its secrets in
+    /// ask mode may be read and swapped. `false` on the first call.
+    pub approved: bool,
+    /// Step S3: the renewal ask derm-egress holds a pass-through CONNECT
+    /// for, when the chat's sign-in is in ask mode.
+    pub renewal: Option<derm_egress::PassGate>,
 }
 
 /// Sets up the chat's broker and applies the chain to `p`. `env` reads `derm
@@ -101,6 +111,36 @@ pub fn wire(
     }
     let ids: Vec<String> = file.secrets.iter().map(|e| e.id.clone()).collect();
     let brokered = chain::brokered_for(c.tier, c.boundary, c.account);
+    // Step S4 (Tony's calls 22 and 23): a brokered chat's secrets follow the
+    // sign-in modes. One in ask mode is named on the chat's start ask, and
+    // before the approver's yes no value is read and derm-egress does not
+    // start, so nothing is swapped.
+    let ask = secrets_in_ask(c, &ids);
+    if brokered && !c.dry_run && !c.approved && !ask.is_empty() {
+        p.notes.push(format!(
+            "derm run: the secret{} {} {} in ask mode: derm reads no value and starts no derm-egress until the approver says yes to this chat's start",
+            if ask.len() == 1 { "" } else { "s" },
+            ask.join(", "),
+            if ask.len() == 1 { "is" } else { "are" }
+        ));
+        return Ok(Broker {
+            egress: None,
+            record: Some(json!({
+                "ids": ids,
+                "brokered": true,
+                "ask": ask,
+                "approved": false,
+            })),
+            trust_dir: None,
+        });
+    }
+    if brokered && c.dry_run && !ask.is_empty() {
+        p.notes.push(format!(
+            "derm run: a run would ask the approver about the secret{} {} at the chat's start (ask mode)",
+            if ask.len() == 1 { "" } else { "s" },
+            ask.join(", ")
+        ));
+    }
     let ca_dir = ca::dir_for(c.home);
     if !brokered || c.dry_run {
         // No value is read: the plan needs only the entries and a placeholder.
@@ -196,6 +236,9 @@ pub fn wire(
     let deny = policy.deny.clone();
     config.policy = policy;
     config.pass_through = pass;
+    // Step S3: a sign-in renewal in ask mode waits for the approver before
+    // derm-egress dials the vendor.
+    config.pass_through_gate = c.renewal.clone();
     let passed: Vec<String> = config
         .pass_through
         .iter()
@@ -275,11 +318,29 @@ pub fn wire(
     if !shut.is_empty() {
         record["passThroughShut"] = json!(shut);
     }
+    if !ask.is_empty() {
+        record["ask"] = json!(ask);
+        record["approved"] = json!(c.approved);
+    }
     Ok(Broker {
         record: Some(record),
         egress: Some(egress),
         trust_dir: Some(trust),
     })
+}
+
+/// The chat's secrets whose mode is `ask`: set so, or by call 25's default
+/// (with no terminal, or from inside a chat), from the settings every reader
+/// reads (`signin::load`).
+pub fn secrets_in_ask(c: &Chat<'_>, ids: &[String]) -> Vec<String> {
+    let (modes, _) = crate::signin::load(c.home);
+    ids.iter()
+        .filter(|id| {
+            crate::signin::resolve(modes.secret(id), c.terminal, c.in_chat).mode
+                == crate::signin::Mode::Ask
+        })
+        .cloned()
+        .collect()
 }
 
 /// What derm-egress relays unread and what it closes, for a brokered chat:
@@ -474,3 +535,17 @@ fn make_trust_dir(dir: &Path) -> Result<(), String> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+/// Step S4: the wiring again after the approver's yes (`c.approved`), with
+/// the plan's notes from the first wiring taken back to `mark` (review
+/// SR-7).
+pub fn wire_after_yes(
+    c: &Chat<'_>,
+    p: &mut Plan,
+    env: &dyn Fn(&str) -> Option<String>,
+    sink: Option<Sink>,
+    mark: usize,
+) -> Result<Broker, String> {
+    p.notes.truncate(mark);
+    wire(c, p, env, sink)
+}

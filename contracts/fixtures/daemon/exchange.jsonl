@@ -35,3 +35,10 @@
 # Connection 5: a bad first line.
 > {"op":"tail"}
 < {"ok":false,"error":"hello first"}
+# Connection 6: derm run's sign-in ask (S build, daemon-protocol.md section 7), daemon scope; no approver is connected, so the answer is a no at once.
+> {"op":"hello","token":"1111111111111111111111111111111111111111111111111111111111111111","client":"derm run"}
+< {"ok":true,"scope":"daemon","daemon":{"version":"0.0.0","pid":4100,"protocol":1}}
+> {"op":"signin.ask","chat":"chat-c","harness":"claude-code","service":"claude-code","account":"derm-box","secrets":[],"at":"start","timeoutSeconds":120}
+< {"ok":true,"id":"signin-6f1d2c3b4a5948e7b6c5d4e3f2a1b0c9","answer":"no","by":"none","result":{"quiet":false,"joined":false}}
+> {"op":"signin.ask","chat":"chat-c","harness":"claude-code","service":"claude-code","account":"derm-box","secrets":[],"at":"renewal","timeoutSeconds":20}
+< {"ok":true,"id":"signin-0a1b2c3d4e5f46a7b8c9d0e1f2a3b4c5","answer":"no","by":"none","result":{"quiet":false,"joined":false}}

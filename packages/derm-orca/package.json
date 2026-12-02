@@ -1,0 +1,12 @@
+{
+  "name": "@aetiusgular/derm-orca",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "derm's approver as an Orca plugin: asks as cards in a panel, a count in the status bar (step S5)",
+  "files": ["orca-plugin.json", "src/approver.ts", "src/worker.ts", "panel/asks.tsx", "README.md", "NOTICE"],
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

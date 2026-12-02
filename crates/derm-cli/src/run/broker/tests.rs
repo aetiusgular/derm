@@ -58,6 +58,10 @@ fn chat<'a>(h: &'a Path, t: &'a Path, tier: &'a str, boundary: &'a str, dry: boo
         temp: t,
         account: None,
         project: "",
+        terminal: true,
+        in_chat: false,
+        approved: false,
+        renewal: None,
     }
 }
 
@@ -624,7 +628,6 @@ fn f4r_12_a_secret_bound_to_the_sign_in_route_refuses_the_brokered_start() {
 /// record, and starts no swap for the secret. The settings shape is note
 /// CF's proposal (section 9).
 #[test]
-#[ignore = "S4 not built: on 2a096b1 wire reads no sign-in mode and starts derm-egress with the secret's swap at once"]
 fn s4_a_secret_in_ask_mode_is_named_on_the_start_ask_and_not_swapped_before_a_yes() {
     use std::os::unix::fs::PermissionsExt;
     let (h, t, v) = home("s4ask");
@@ -656,5 +659,55 @@ fn s4_a_secret_in_ask_mode_is_named_on_the_start_ask_and_not_swapped_before_a_ye
         "no swap before the start is approved: derm-egress started at {:?}",
         b.egress.as_ref().map(|e| e.port())
     );
+    assert!(!holds_value(&p, &b));
+}
+
+/// Review SR-7 and SR-14 (S4's yes): after the approver's yes derm run
+/// wires again with the start approved: derm-egress starts with the swap,
+/// the record says approved, and the plan's notes are those of the second
+/// wiring alone (no "reads no value" line left from before the yes, no
+/// line twice).
+#[cfg(unix)]
+#[test]
+fn sr_7_a_yes_rewires_and_leaves_no_note_from_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let (h, t, v) = home("sr7");
+    Ca::generate()
+        .unwrap()
+        .save(&ca::dir_for(&h), false)
+        .unwrap();
+    secrets_file(
+        &h,
+        vec![entry("gh", From::File(v.to_string_lossy().into_owned()))],
+    );
+    let s = h.join(".derm/settings.json");
+    std::fs::write(&s, r#"{"version":1,"signin":{"secrets":{"gh":"ask"}}}"#).unwrap();
+    std::fs::set_permissions(&s, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut p = srt_plan();
+    p.notes.push("a note from before the broker".into());
+    let mark = p.notes.len();
+    let first = wire(&chat(&h, &t, "whole", "srt", false), &mut p, &no_env, None).unwrap();
+    assert!(first.egress.is_none());
+    let yes = Chat {
+        approved: true,
+        ..chat(&h, &t, "whole", "srt", false)
+    };
+    let b = wire_after_yes(&yes, &mut p, &no_env, None, mark).unwrap();
+    assert!(b.egress.is_some(), "derm-egress starts after the yes");
+    let r = b.record.clone().unwrap();
+    assert_eq!(r["approved"], true, "{r}");
+    assert_eq!(r["ask"], serde_json::json!(["gh"]), "{r}");
+    assert_eq!(p.notes[0], "a note from before the broker");
+    assert!(
+        !p.notes
+            .iter()
+            .any(|n| n.contains("until the approver says yes")),
+        "{:?}",
+        p.notes
+    );
+    let mut seen = std::collections::HashSet::new();
+    for n in &p.notes {
+        assert!(seen.insert(n.clone()), "twice: {n}");
+    }
     assert!(!holds_value(&p, &b));
 }

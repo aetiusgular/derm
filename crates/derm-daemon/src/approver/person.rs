@@ -106,6 +106,27 @@ pub fn needed(
     })
 }
 
+/// Whether a `yes` to a sign-in ask at a chat's start needs a person check
+/// (step S2). The asking chat has no `run.start` yet: `derm run` asks before
+/// the harness starts, over its own daemon-scope connection, so the chat is
+/// derm run's by construction and `needed`'s first test does not apply. The
+/// rest does: a chat that runs as the person, running now or since the
+/// daemon started, could have left a forger behind.
+pub fn needed_before_start(
+    run_info: &std::collections::HashMap<String, Value>,
+    ran_as_you: bool,
+) -> Option<String> {
+    if let Some((other, _)) = run_info.iter().find(|(_, i)| runs_as_person(i)) {
+        return Some(format!(
+            "chat {} runs as you with no boundary and can answer for others",
+            clip(other)
+        ));
+    }
+    ran_as_you.then(|| {
+        "a chat ran as you with no boundary since the daemon started; what it left running can read daemon.token".to_string()
+    })
+}
+
 /// A chat runs as the person when it has no boundary (`none`, or none named)
 /// and no agents' user. `run_info` holds `agentUser` only once integration
 /// keeps it (request V-2); until then every `none` chat counts, which is the

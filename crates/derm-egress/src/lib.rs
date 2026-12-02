@@ -34,7 +34,7 @@ pub mod proxy;
 mod scan;
 pub mod secrets;
 
-pub use proxy::{Config, Egress, Sink};
+pub use proxy::{Config, Egress, PassGate, Sink};
 pub use scan::MIN_VALUE_LEN;
 
 /// A secret the person added with `derm secret add` (`contracts/policy.md`

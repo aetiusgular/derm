@@ -80,6 +80,23 @@
       "type": "object",
       "properties": { "verdict": { "enum": ["ask", "deny", "record"], "default": "ask" } },
       "additionalProperties": false
+    },
+    "signin": {
+      "description": "Step S (plans/toolkit_agent_accounts_plan.md 3.5; Tony's calls 22 to 35): the mode of each sign-in derm routes. `ask` waits for the daemon approver's yes before a chat that uses the sign-in starts, and, where derm is on the renewal's route (an agent account's sign-in tunnel, derm-egress's pass-through) and the harness is shown to keep its store through a refused renewal, before each renewal; an ask nobody answers is a no that leaves the mode as set and the sign-in untouched. `auto` asks nothing. A service or secret not named takes call 25's default: `auto` for a chat started at a terminal, `ask` for one started with no terminal or from inside another chat. Set by `derm signin mode`, which refuses inside a chat. Read by derm run, derm agents and derm signin (`crates/derm-tap/src/settings.rs`).",
+      "type": "object",
+      "properties": {
+        "claude-code": { "enum": ["ask", "auto"] },
+        "codex": { "enum": ["ask", "auto"] },
+        "pi": { "enum": ["ask", "auto"] },
+        "secrets": {
+          "description": "A brokered chat's secrets (`~/.derm/secrets.json`) by id. A secret in ask mode is named on the chat's start ask; derm-egress swaps none until the start is approved.",
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+          "additionalProperties": { "enum": ["ask", "auto"] }
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

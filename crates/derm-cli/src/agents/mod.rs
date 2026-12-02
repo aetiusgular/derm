@@ -7,6 +7,7 @@
 //! derm agents list
 //! derm agents login <harness> [--account <slug>]
 //! derm agents status [--account <slug>]
+//! derm agents logout <harness> [--account <slug>]
 //! derm agents installer <folder>
 //! ```
 //!
@@ -21,7 +22,14 @@
 //!   TLS through unread (`tunnel.rs`).
 //! - `status` says which harnesses each account is signed in to by whether
 //!   the harness's own file exists, asked as the account with `test -f`
-//!   (stat(2)), never its content.
+//!   (stat(2)), never its content. Since step S6 it also names each
+//!   sign-in's mode, its last renewal from derm's own `signin.connect`
+//!   records, and what the harness's own status command says when run as
+//!   the account (signed in or not, and how; never its other fields).
+//! - `logout` (step S7) runs the harness's own logout as the account,
+//!   through a tunnel to its sign-in hosts so its revoke can reach the
+//!   vendor, and says whether that revokes the sign-in at the vendor or
+//!   only deletes the file (`harness::SignIn::revoke`).
 //!
 //! Linux only: macOS and Windows accounts wait for sessions M and W (section
 //! 7). Nothing here writes `/etc/derm/agents.json` (section 2).
@@ -44,11 +52,12 @@ use std::process::{Command, Stdio};
 use crate::connect::write::{Confirm, Tty};
 use registry::Account;
 
-pub const USAGE: &str = "usage: derm agents <add|list|login|status|installer> ...
+pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer> ...
   derm agents add <slug> --subscription <label> [--print]
   derm agents list
   derm agents login <claude-code|codex> [--account <slug>]
   derm agents status [--account <slug>]
+  derm agents logout <claude-code|codex> [--account <slug>]
   derm agents installer <folder>";
 
 /// The installer this derm runs: lane L2's package
@@ -187,6 +196,9 @@ pub(crate) struct Ctx<'a> {
     /// The person's environment, for the proxy their own network needs
     /// (`tunnel::upstream_from`).
     pub env: &'a dyn Fn(&str) -> Option<String>,
+    /// Step S6: the daemon's activity log, where the chats' `signin.connect`
+    /// records are (`None`: no last renewal is read).
+    pub activity: Option<PathBuf>,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
 }
@@ -216,6 +228,7 @@ pub fn main(args: &[String]) -> u8 {
         in_chat: inside_a_chat(),
         confirm: &mut tty,
         env: &env,
+        activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
         out: &mut out,
         err: &mut err,
     };
@@ -321,7 +334,7 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("installer") {
         return write_package(ctx, &args[1..]);
     }
-    if !matches!(verb, Some("add" | "list" | "login" | "status")) {
+    if !matches!(verb, Some("add" | "list" | "login" | "status" | "logout")) {
         let _ = writeln!(ctx.err, "{USAGE}");
         return 2;
     }
@@ -337,6 +350,7 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         Some("add") => add(ctx, rest),
         Some("list") => list(ctx, rest),
         Some("login") => login(ctx, rest),
+        Some("logout") => logout(ctx, rest),
         _ => status(ctx, rest),
     }
 }
@@ -814,6 +828,14 @@ fn status(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if let Err(e) = tools(ctx) {
         return fail(ctx, 1, &e);
     }
+    let (modes, warn) = {
+        let (st, w) = derm_tap::settings::load(&ctx.settings);
+        (st.signin, w)
+    };
+    if let Some(w) = warn {
+        let _ = writeln!(ctx.err, "derm agents: {w}");
+    }
+    let renewals = ctx.activity.as_deref().map(last_renewals);
     let mut unknown = false;
     let mut claude = false;
     for a in &all {
@@ -848,6 +870,36 @@ fn status(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             "  {}",
             audit_rules_line(Path::new(AUDIT_RULES_DIR), a.uid)
         );
+        // Step S6: each sign-in's mode, its last renewal from derm's own
+        // records, and the harness's own status command, run as the account.
+        for h in harness::ALL {
+            let mode = match modes.service(h.id) {
+                Some(m) => format!("{} (set)", m.as_str()),
+                None => {
+                    "auto (default), ask for a chat with no terminal or started from inside a chat"
+                        .to_string()
+                }
+            };
+            let last = match &renewals {
+                None => "unknown (no daemon data folder to read)".to_string(),
+                Some(r) => match r.by.get(&(a.name.clone(), h.id.to_string())) {
+                    Some(at) => format!("{} (derm's signin.connect record)", shown_time(*at)),
+                    // Review SR-11: a cut read cannot say there was none.
+                    None if r.cut => format!(
+                        "unknown (derm read only its newest {RENEWAL_RECORDS} records of the last {RENEWAL_DAYS} days)"
+                    ),
+                    None => format!("none in derm's records of the last {RENEWAL_DAYS} days"),
+                },
+            };
+            let own = harness_status(ctx, a, h);
+            let _ = writeln!(
+                ctx.out,
+                "  {} mode {mode}; last renewal: {last}; {} {}: {own}",
+                h.id,
+                h.argv.first().copied().unwrap_or(""),
+                h.status.join(" ")
+            );
+        }
     }
     let _ = writeln!(
         ctx.out,
@@ -894,6 +946,459 @@ pub(crate) fn audit_rules_line(dir: &Path, uid: u32) -> String {
             file.display()
         ),
     }
+}
+
+/// How far back `status` reads derm's records for a last renewal.
+const RENEWAL_DAYS: i64 = 30;
+
+/// Each account's last renewal per harness, from derm's own records (step
+/// S6, call 32): a chat's `signin.connect` admitted to its harness's own
+/// sign-in host (`run::harness::sign_in_hosts`, never a host BT-13's route
+/// passes beside it), placed in its account by the chat's `run.start`
+/// (`agentUser.user`). Keyed by (account, harness), the newest end time.
+/// derm opens no sign-in file (case 282).
+pub(crate) fn last_renewals(dir: &Path) -> Renewals {
+    last_renewals_limit(dir, RENEWAL_RECORDS)
+}
+
+/// The records `last_renewals` reads at most.
+const RENEWAL_RECORDS: usize = 100_000;
+
+/// The last renewals per (account, harness), and whether the read was cut
+/// at its cap.
+pub(crate) struct Renewals {
+    pub by: std::collections::HashMap<(String, String), i64>,
+    pub cut: bool,
+}
+
+pub(crate) fn last_renewals_limit(dir: &Path, limit: usize) -> Renewals {
+    use derm_daemon::activity::store;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let since = now - RENEWAL_DAYS * 24 * 3_600_000;
+    // Review SR-11: the newest records, so a cut drops old ones, never the
+    // last renewal; a renewal whose chat's run.start fell outside the cut is
+    // missed, and the cut is said.
+    let back = store::read_newest(dir, since, now, None, limit, &|e| {
+        e.kind == "run.start" || e.kind == tunnel::SIGNIN_CONNECT
+    });
+    let mut account_of: std::collections::HashMap<String, String> = Default::default();
+    for e in back.events.iter().filter(|e| e.kind == "run.start") {
+        if let Some(u) = e
+            .detail
+            .get("agentUser")
+            .and_then(|u| u.get("user"))
+            .and_then(serde_json::Value::as_str)
+        {
+            account_of.insert(e.chat_id.clone(), u.to_string());
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for e in back
+        .events
+        .iter()
+        .filter(|e| e.kind == tunnel::SIGNIN_CONNECT)
+    {
+        let d = &e.detail;
+        if d.get("verdict").and_then(serde_json::Value::as_str) != Some("admitted") {
+            continue;
+        }
+        let target = format!(
+            "{}:{}",
+            d.get("connectHost")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            d.get("port")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+        );
+        if !crate::run::harness::sign_in_hosts(&e.harness).contains(&target.as_str()) {
+            continue;
+        }
+        let Some(acct) = account_of.get(&e.chat_id) else {
+            continue;
+        };
+        let at = d
+            .get("endedAt")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(e.at);
+        let slot = out.entry((acct.clone(), e.harness.clone())).or_insert(at);
+        *slot = (*slot).max(at);
+    }
+    Renewals {
+        by: out,
+        cut: back.truncated,
+    }
+}
+
+/// A time in milliseconds as UTC, to the second.
+pub(crate) fn shown_time(ms: i64) -> String {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Civil from days (Howard Hinnant's algorithm), UTC.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// How long a harness's own status command may take as the account.
+const STATUS_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Step S6: what the harness's own status command says, run as the account
+/// with no network (no proxy; the account's table admits loopback only):
+/// signed in or not, and how, from an allow list; never an email, an
+/// organisation, an expiry or a key, even masked.
+fn harness_status(ctx: &Ctx<'_>, a: &Account, h: &harness::SignIn) -> String {
+    let store_env = login_env(a, h.id);
+    let mut c = match as_account(ctx, a, h, h.status, None, &store_env) {
+        Ok(c) => c,
+        Err(e) => return format!("not run ({e})"),
+    };
+    let Ok(child) = c
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return "not run (sudo did not start)".into();
+    };
+    match wait_output(child, STATUS_DEADLINE) {
+        None => format!("no answer in {} s", STATUS_DEADLINE.as_secs()),
+        Some((code, out, err)) => status_words(h.id, code, &out, &err),
+    }
+}
+
+/// A child's exit code and output, or `None` (it is killed) past `limit`.
+fn wait_output(
+    mut child: std::process::Child,
+    limit: std::time::Duration,
+) -> Option<(Option<i32>, String, String)> {
+    use std::io::Read;
+    let mut so = child.stdout.take();
+    let mut se = child.stderr.take();
+    let t_out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(s) = so.as_mut() {
+            let _ = s.take(64 * 1024).read_to_end(&mut b);
+        }
+        b
+    });
+    let t_err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(s) = se.as_mut() {
+            let _ = s.take(64 * 1024).read_to_end(&mut b);
+        }
+        b
+    });
+    let start = std::time::Instant::now();
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s.code()),
+            Ok(None) if start.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    }?;
+    let out = String::from_utf8_lossy(&t_out.join().unwrap_or_default()).into_owned();
+    let err = String::from_utf8_lossy(&t_err.join().unwrap_or_default()).into_owned();
+    Some((code, out, err))
+}
+
+/// The words `status` shows for a harness's own status output: an allow
+/// list per harness (S6, call 32).
+pub(crate) fn status_words(id: &str, code: Option<i32>, out: &str, err: &str) -> String {
+    match id {
+        "claude-code" => {
+            let v: Option<serde_json::Value> = serde_json::from_str(out.trim()).ok();
+            let logged = v
+                .as_ref()
+                .and_then(|v| v.get("loggedIn"))
+                .and_then(serde_json::Value::as_bool);
+            let how = v
+                .as_ref()
+                .and_then(|v| v.get("authMethod"))
+                .and_then(serde_json::Value::as_str)
+                .filter(|m| {
+                    matches!(
+                        *m,
+                        "claude.ai" | "api_key" | "oauth_token" | "api_key_helper" | "third_party"
+                    )
+                });
+            match (logged, how) {
+                (Some(true), Some(m)) => format!("signed in ({m})"),
+                (Some(true), None) => "signed in".into(),
+                (Some(false), _) => "not signed in".into(),
+                (None, _) => format!(
+                    "unknown (exit {})",
+                    code.map_or("none".into(), |c| c.to_string())
+                ),
+            }
+        }
+        "codex" => {
+            let line = err
+                .lines()
+                .chain(out.lines())
+                .find(|l| !l.trim().is_empty());
+            let line = line.unwrap_or("").trim();
+            const SIGNED: &[(&str, &str)] = &[
+                ("Logged in using ChatGPT", "signed in (ChatGPT)"),
+                (
+                    "Logged in using personal access token",
+                    "signed in (personal access token)",
+                ),
+                ("Logged in using access token", "signed in (access token)"),
+                (
+                    "Logged in using Amazon Bedrock",
+                    "signed in (Amazon Bedrock)",
+                ),
+                ("API key configured", "signed in (API key)"),
+                // Review SR-16 (`cli/src/login.rs:494`).
+                (
+                    "Logged in using workload identity",
+                    "signed in (workload identity)",
+                ),
+                ("Not logged in", "not signed in"),
+            ];
+            SIGNED
+                .iter()
+                .find(|(p, _)| line.starts_with(p))
+                .map(|(_, w)| (*w).to_string())
+                .unwrap_or_else(|| {
+                    format!(
+                        "unknown (exit {})",
+                        code.map_or("none".into(), |c| c.to_string())
+                    )
+                })
+        }
+        _ => "unknown".into(),
+    }
+}
+
+/// Step S7: the harness's own logout as the account, through a tunnel to
+/// its sign-in hosts (as its sign-in had), and what it does at the vendor.
+fn logout(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
+    let (flag, rest) = match take(args, "--account") {
+        Ok(x) => x,
+        Err(e) => return fail(ctx, 2, &e),
+    };
+    let (Some(id), 1) = (rest.first(), rest.len()) else {
+        let _ = writeln!(ctx.err, "{USAGE}");
+        return 2;
+    };
+    let Some(h) = harness::find(id) else {
+        return fail(
+            ctx,
+            2,
+            &format!(
+                "no sign-in known for {}; known: {}",
+                registry::shown(id),
+                harness::ALL
+                    .iter()
+                    .map(|h| h.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
+    };
+    if let Some(why) = ctx.in_chat.clone() {
+        return fail(
+            ctx,
+            1,
+            &format!("refused inside a chat ({why}); run it in your own terminal"),
+        );
+    }
+    let a = match pick_one(ctx, flag.as_deref()) {
+        Ok(a) => a,
+        Err(c) => return c,
+    };
+    if let Err(e) = tools(ctx) {
+        return fail(ctx, 1, &e);
+    }
+    let upstream = match tunnel::upstream_from(ctx.env) {
+        Ok(u) => u,
+        Err(why) => {
+            let _ = writeln!(ctx.err, "derm agents: {why}");
+            None
+        }
+    };
+    let t = match tunnel::Tunnel::start(h.hosts, upstream) {
+        Ok(t) => t,
+        Err(e) => return fail(ctx, 1, &format!("the logout's tunnel did not open: {e}")),
+    };
+    let _ = writeln!(
+        ctx.out,
+        "signing {} out of {} with its own logout: `{} {}`, through {}, which lets it reach only {} on 443, unread",
+        a.name,
+        h.id,
+        h.argv.first().copied().unwrap_or(""),
+        h.logout.join(" "),
+        t.shown_url(),
+        h.hosts.join(", ")
+    );
+    let store_env = login_env(&a, h.id);
+    let url = t.url();
+    let file = signin_file(h);
+    let had_file = matches!(present(ctx, &a, &file), Presence::Yes);
+    let st = match as_account(ctx, &a, h, h.logout, Some(&url), &store_env) {
+        Ok(mut c) => c.stdin(Stdio::null()).status(),
+        Err(e) => return fail(ctx, 1, &e),
+    };
+    let code = match st {
+        Ok(s) if s.success() => 0,
+        Ok(s) => fail(ctx, 1, &format!("the logout ended ({s})")),
+        Err(e) => return fail(ctx, 1, &format!("{}: {e}", ctx.sudo.display())),
+    };
+    let refused = t.refused();
+    if !refused.is_empty() {
+        let _ = writeln!(ctx.out, "the tunnel refused: {}", refused.join(", "));
+    }
+    let failed = t.failed();
+    for why in &failed {
+        let _ = writeln!(ctx.out, "the tunnel could not reach {why}");
+    }
+    let _ = writeln!(
+        ctx.out,
+        "{}",
+        revoke_line(h, code == 0, had_file, &t.admitted(), &failed)
+    );
+    let _ = match present(ctx, &a, &file) {
+        Presence::Yes => writeln!(
+            ctx.out,
+            "{} still has {}'s sign-in file (~/{file}); the logout did not delete it",
+            a.name, h.id
+        ),
+        Presence::No => writeln!(
+            ctx.out,
+            "{} has no {} sign-in file now (~/{file})",
+            a.name, h.id
+        ),
+        Presence::Unknown => writeln!(
+            ctx.out,
+            "could not check {}'s sign-in file as {}",
+            h.id, a.name
+        ),
+    };
+    code
+}
+
+/// The words after a harness command's program.
+fn words_of(argv: &'static [&'static str]) -> &'static [&'static str] {
+    argv.split_first().map_or(&[], |(_, w)| w)
+}
+
+/// A harness command run as the account, as its sign-in runs (review AI-3,
+/// box research BR-4, review R8, I-3): through `sudo` with no login shell,
+/// in its own Landlock domain through root's copy of derm, the harness by
+/// its root-owned path on a `PATH` with no home folder, its store named by
+/// variable, Claude Code's updater off and derm's flag block last. `proxy`,
+/// a secret (the tunnel's URL with its credential), goes in the environment
+/// through sudo by name, never on argv (case 85); `None` gives the command
+/// no proxy, so it reaches nothing (the account's table admits loopback
+/// only).
+fn as_account(
+    ctx: &Ctx<'_>,
+    a: &Account,
+    h: &harness::SignIn,
+    words: &[&str],
+    proxy: Option<&str>,
+    store_env: &[(String, String)],
+) -> Result<Command, String> {
+    // Review AI-3: no `sudo -i` (a login shell reads the account's
+    // `.profile`, which any chat on the account can write), and the
+    // command in its own Landlock domain, through root's copy of derm.
+    // sudo's `-H` sets HOME from the password database (sudo(8)); the
+    // account's PATH is named here, not taken from its files.
+    let helper = ctx.helper.clone()?;
+    // Box research BR-4: the harness by its absolute, root-owned path, on a
+    // `PATH` with no home folder, so a copy an updater (or anything) left in
+    // the account's home never runs; Claude Code's updater off.
+    let program = h.argv.first().ok_or("no sign-in program")?;
+    let program = (ctx.harness_path)(program)?;
+    let mut path = ACCOUNT_PATH.to_string();
+    if let Some(first) = &ctx.login_path_first {
+        path = format!("{first}:{path}");
+    }
+    let no_updates: &[(&str, &str)] = if h.id == "claude-code" {
+        CLAUDE_NO_UPDATES
+    } else {
+        &[]
+    };
+    // Review R8: Claude Code reads the account home's `~/.claude/settings.json`
+    // as its user settings, whose `env` outranks argv (2.1.322, review run
+    // "st6"), and a chat before step P could leave one there (BR-4); derm's
+    // flag block, which beats it (run "st7"), carries the store folder and
+    // the updater keys, and the loader's empty. `claude --settings <block>
+    // auth login` reads the block for its `auth` commands too (run in P fix
+    // 2: the block's folder was opened, the user file's not). No credential
+    // goes in it: argv is every user's to read (case 85).
+    let flag_block: Vec<String> = if h.id == "claude-code" {
+        let mut env = serde_json::Map::new();
+        for (k, v) in store_env.iter() {
+            env.insert(k.clone(), serde_json::Value::from(v.as_str()));
+        }
+        for (k, v) in no_updates {
+            env.insert((*k).to_string(), serde_json::Value::from(*v));
+        }
+        for k in crate::run::claude_gate::ACCOUNT_LOADER {
+            env.insert((*k).to_string(), serde_json::Value::from(""));
+        }
+        env.insert("PATH".into(), serde_json::Value::from(path.as_str()));
+        vec![
+            "--settings".to_string(),
+            serde_json::json!({ "env": env }).to_string(),
+        ]
+    } else {
+        Vec::new()
+    };
+    let mut c = sudo(ctx);
+    c.env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(a));
+    let mut keep = crate::agents::LANDLOCK_SPEC_VAR.to_string();
+    if let Some(url) = proxy {
+        // I-3: the tunnel's URL carries this command's proxy credential, so
+        // it goes in the environment, through sudo by name
+        // (`--preserve-env`; the installer's rule carries `SETENV`, which
+        // sudoers(5) at 1.9.15p5 also implies for a rule of `ALL`), in both
+        // spellings, never on argv, where any local process reads it.
+        c.env("HTTPS_PROXY", url).env("https_proxy", url);
+        keep.push_str(",HTTPS_PROXY,https_proxy");
+    }
+    if proxy.is_none() {
+        // A status read waits for no one: sudo never asks for a password.
+        c.arg("-n");
+    }
+    c.args(["-u", &a.name, "-H"])
+        .arg(format!("--preserve-env={keep}"))
+        .arg("--")
+        .arg(&helper)
+        .args(["landlock", "--", "/usr/bin/env"])
+        .arg(format!("PATH={path}"))
+        .args(["NO_PROXY=", "no_proxy="])
+        .args(store_env.iter().map(|(k, v)| format!("{k}={v}")))
+        .args(no_updates.iter().map(|(k, v)| format!("{k}={v}")))
+        .arg(&program)
+        .args(&flag_block)
+        .args(words);
+    Ok(c)
 }
 
 fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
@@ -987,86 +1492,10 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             a.name, a.name
         );
     }
-    // Review AI-3: no `sudo -i` (a login shell reads the account's
-    // `.profile`, which any chat on the account can write), and the sign-in
-    // in its own Landlock domain, through root's copy of derm. sudo's `-H`
-    // sets HOME from the password database (sudo(8)); the account's PATH is
-    // named here, not taken from its files.
-    let helper = match ctx.helper.clone() {
-        Ok(p) => p,
+    let st = match as_account(ctx, &a, h, words_of(h.argv), Some(&url), &store_env) {
+        Ok(mut c) => c.status(),
         Err(e) => return fail(ctx, 1, &e),
     };
-    // Box research BR-4: the harness by its absolute, root-owned path, on a
-    // `PATH` with no home folder, so a copy an updater (or anything) left in
-    // the account's home never runs; Claude Code's updater off.
-    let Some((program, words)) = h.argv.split_first() else {
-        return fail(ctx, 1, "no sign-in program");
-    };
-    let program = match (ctx.harness_path)(program) {
-        Ok(p) => p,
-        Err(e) => return fail(ctx, 1, &e),
-    };
-    let mut path = ACCOUNT_PATH.to_string();
-    if let Some(first) = &ctx.login_path_first {
-        path = format!("{first}:{path}");
-    }
-    let no_updates: &[(&str, &str)] = if h.id == "claude-code" {
-        CLAUDE_NO_UPDATES
-    } else {
-        &[]
-    };
-    // Review R8: Claude Code reads the account home's `~/.claude/settings.json`
-    // as its user settings, whose `env` outranks argv (2.1.322, review run
-    // "st6"), and a chat before step P could leave one there (BR-4); derm's
-    // flag block, which beats it (run "st7"), carries the store folder and
-    // the updater keys, and the loader's empty. `claude --settings <block>
-    // auth login` reads the block for its `auth` commands too (run in P fix
-    // 2: the block's folder was opened, the user file's not). No credential
-    // goes in it: argv is every user's to read (case 85).
-    let flag_block: Vec<String> = if h.id == "claude-code" {
-        let mut env = serde_json::Map::new();
-        for (k, v) in store_env.iter() {
-            env.insert(k.clone(), serde_json::Value::from(v.as_str()));
-        }
-        for (k, v) in no_updates {
-            env.insert((*k).to_string(), serde_json::Value::from(*v));
-        }
-        for k in crate::run::claude_gate::ACCOUNT_LOADER {
-            env.insert((*k).to_string(), serde_json::Value::from(""));
-        }
-        env.insert("PATH".into(), serde_json::Value::from(path.as_str()));
-        vec![
-            "--settings".to_string(),
-            serde_json::json!({ "env": env }).to_string(),
-        ]
-    } else {
-        Vec::new()
-    };
-    // I-3: the tunnel's URL carries this sign-in's proxy credential, so it
-    // goes in the environment, through sudo by name (`--preserve-env`; the
-    // installer's rule carries `SETENV`, which sudoers(5) at 1.9.15p5 also
-    // implies for a rule of `ALL`), in both spellings, never on argv, where
-    // any local process reads it (case 85).
-    let st = sudo(ctx)
-        .env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(&a))
-        .env("HTTPS_PROXY", &url)
-        .env("https_proxy", &url)
-        .args(["-u", &a.name, "-H"])
-        .arg(format!(
-            "--preserve-env={},HTTPS_PROXY,https_proxy",
-            crate::agents::LANDLOCK_SPEC_VAR
-        ))
-        .arg("--")
-        .arg(&helper)
-        .args(["landlock", "--", "/usr/bin/env"])
-        .arg(format!("PATH={path}"))
-        .args(["NO_PROXY=", "no_proxy="])
-        .args(store_env.iter().map(|(k, v)| format!("{k}={v}")))
-        .args(no_updates.iter().map(|(k, v)| format!("{k}={v}")))
-        .arg(&program)
-        .args(&flag_block)
-        .args(words)
-        .status();
     let code = match st {
         Ok(s) if s.success() => 0,
         Ok(s) => fail(ctx, 1, &format!("the sign-in ended ({s})")),
@@ -1105,4 +1534,40 @@ fn login(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         let _ = writeln!(ctx.out, "note: {}", harness::INDIVIDUAL_USE);
     }
     code
+}
+
+/// Step S7's line on what the logout did at the vendor (review SR-2): the
+/// harness's own line (V for Claude Code, NF for Codex) only when the
+/// logout exited 0, a sign-in file was there to revoke, the tunnel admitted
+/// a connection to the sign-in host and none failed; else that no revoke
+/// was shown, and where to sign it out by hand.
+pub(crate) fn revoke_line(
+    h: &harness::SignIn,
+    logout_ok: bool,
+    had_file: bool,
+    admitted: &[String],
+    failed: &[String],
+) -> String {
+    let host = h.hosts.first().copied().unwrap_or("");
+    let target = format!("{host}:443");
+    let why = if !logout_ok {
+        "the logout did not end well".to_string()
+    } else if !had_file {
+        "there was no sign-in file to revoke".to_string()
+    } else if !failed.is_empty() {
+        format!("the tunnel could not reach {}", failed.join(", "))
+    } else if !admitted.contains(&target) {
+        format!("no connection reached {host}")
+    } else {
+        return h.revoke.to_string();
+    };
+    let by_hand = match h.id {
+        "claude-code" => "claude.ai's settings",
+        "codex" => "ChatGPT's own settings",
+        _ => "the vendor's own settings",
+    };
+    format!(
+        "no revoke was shown to reach {} ({why}), so sign the {} sign-in out in {by_hand} too",
+        h.vendor, h.id
+    )
 }

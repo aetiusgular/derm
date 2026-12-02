@@ -116,6 +116,16 @@ fn rig_with(
     policy: Policy,
     pass_through: Vec<(String, u16)>,
 ) -> Rig {
+    rig_gated(reply, admit, policy, pass_through, None)
+}
+
+fn rig_gated(
+    reply: &'static [u8],
+    admit: bool,
+    policy: Policy,
+    pass_through: Vec<(String, u16)>,
+    gate: Option<derm_egress::PassGate>,
+) -> Rig {
     let up = upstream(reply);
     let ca = Arc::new(Ca::generate().unwrap());
     let events: Arc<Mutex<Vec<Event>>> = Arc::default();
@@ -161,6 +171,7 @@ fn rig_with(
     }
     cfg.policy = policy;
     cfg.pass_through = pass_through;
+    cfg.pass_through_gate = gate;
     let auth = format!(
         "Proxy-Authorization: {}\r\n",
         cfg.credential.as_ref().unwrap().header_value()
@@ -952,4 +963,75 @@ fn r5_a_pass_through_counts_what_went_down_when_the_client_closes_early() {
     let c = e.iter().find(|x| x.kind == "egress.connect").unwrap();
     let down = c.detail["bytesDown"].as_u64().unwrap();
     assert!(down >= 100 * 1024, "bytesDown {down}: {:?}", c.detail);
+}
+
+/// Step S3 and S8's renewal route through derm-egress: a pass-through whose
+/// sign-in is in ask mode waits for the gate before it answers the CONNECT
+/// or dials; a no (the approver's, a timeout, the quiet window) answers 403
+/// with the reason, sends no byte to the vendor and records the CONNECT as
+/// blocked; a yes passes as before. Another host is never asked about.
+#[test]
+fn s3_a_pass_through_renewal_waits_for_the_gate_and_a_no_reaches_nothing() {
+    for why in [
+        "derm: the approver said no to this renewal (ask mode)",
+        "derm: no one answered this renewal in 20 s (ask mode)",
+        "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)",
+    ] {
+        let w = why.to_string();
+        let gate: derm_egress::PassGate = Arc::new(move |h: &str, p: u16| {
+            assert_eq!((h, p), ("platform.claude.com", 443));
+            Err(w.clone())
+        });
+        let r = rig_gated(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",
+            true,
+            Policy::default(),
+            vec![("platform.claude.com".into(), 443)],
+            Some(gate),
+        );
+        let mut tcp = TcpStream::connect(r.egress.addr()).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            tcp,
+            "CONNECT platform.claude.com:443 HTTP/1.1\r\nHost: platform.claude.com:443\r\n{}\r\n",
+            r.auth
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = tcp.read_to_string(&mut out);
+        assert!(out.starts_with("HTTP/1.1 403"), "{out}");
+        assert!(out.contains(why), "{out}");
+        let e = records(&r, 1);
+        let c = e.iter().find(|x| x.kind == "egress.connect").unwrap();
+        assert_eq!(c.detail["verdict"], "blocked", "{:?}", c.detail);
+        assert_eq!(c.detail["reason"], why, "{:?}", c.detail);
+        assert_eq!(c.detail["passThrough"], true, "{:?}", c.detail);
+        assert_eq!(c.detail["bytesUp"], 0, "{:?}", c.detail);
+        assert!(r.up.seen.lock().unwrap().is_empty(), "the vendor saw the renewal");
+    }
+    // A yes: the renewal passes unread as before.
+    let gate: derm_egress::PassGate = Arc::new(|_: &str, _: u16| Ok(true));
+    let r = rig_gated(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",
+        true,
+        Policy::default(),
+        vec![("platform.claude.com".into(), 443)],
+        Some(gate),
+    );
+    let mut s = pass_client(&r, "platform.claude.com", "platform.claude.com").unwrap();
+    let got = ask(
+        &mut s,
+        "POST /v1/oauth/token HTTP/1.1\r\nHost: platform.claude.com\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}",
+    );
+    assert!(got.starts_with("HTTP/1.1 200"), "{got}");
+    // A host that is not a pass-through never reaches the gate.
+    let gate: derm_egress::PassGate = Arc::new(|h: &str, _: u16| panic!("asked about {h}"));
+    let r = rig_gated(
+        b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",
+        true,
+        Policy::default(),
+        vec![("platform.claude.com".into(), 443)],
+        Some(gate),
+    );
+    let _ = tunnel(&r, "api.github.com", "api.github.com");
 }

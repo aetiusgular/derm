@@ -31,6 +31,8 @@ derm sends no telemetry and has no account. What it records stays on your machin
 
 Step P (agent accounts' projects, Linux; P integration, 22 Nov 2026) adds no host (its fix pass adds the route above to hosts already listed for `derm agents login`). Its traffic is on the local socket: `derm-daemon project-mcp` (`derm_message`, `derm_terminal_read`) and `derm run`'s `screen.put` talk only to the daemon's socket, or to an account chat's bridge. The sign-in tunnel and derm-egress now take a per-sign-in or per-chat credential on loopback (read, and run against curl, requests, undici and Claude Code 2.1.330 by lane PB). Read, not measured on the box.
 
+Step S (sign-in modes; S build, 1 Dec 2026) adds no host. A sign-in ask is a line on the daemon's local socket (`signin.ask`) and a card in whatever approver is connected. `derm agents logout` runs the harness's own logout as the account through the same loopback tunnel `derm agents login` uses, to the hosts already listed for it: Claude Code's asks `platform.claude.com` to revoke the sign-in and Codex's asks `auth.openai.com`; derm reads neither request nor answer. `derm agents status` runs `claude auth status` and `codex login status` as the account with no proxy; both read the account's own store and post no renewal (read in their sources at 2.1.322 and 0.167.2), and the account's firewall table refuses anything else they send, and derm shows only whether the account is signed in and how. The Orca plugin (`packages/derm-orca`) talks to derm's socket only; it does not use Orca's notifications, which Orca sends through its maker's push service. Read, not measured on the box.
+
 ## What derm records, and where
 
 - The activity log: tool calls, approvals, the agents' own telemetry and, with the OS feed, processes and file writes. In the daemon's data folder, 0600, one file per day, hash-chained.
@@ -41,6 +43,7 @@ Step P (agent accounts' projects, Linux; P integration, 22 Nov 2026) adds no hos
 - `derm run`'s record keeps an agent's flags and the length of every other word, since an argument can be a prompt; with the content switch on the words go to a content file and the record says `contentKept`.
 - Every line `derm connect` prints from a file of yours goes through the redactor; a key already in your config is not echoed.
 - Step P: a `derm_message`'s text and a chat's screen live in the daemon's memory only, never in a record or on disk (records keep sizes and SHA-256 hashes); a screen goes at the chat's `run.stop`. `chats.json` keeps each running chat's project, harness, account and folder, never a token, a message, a screen or a grant.
+- Step S: a sign-in ask's record keeps the service, the account, the secret ids, the answer, who answered and when; never a token, a code or a secret's value. `~/.derm/settings.json` keeps each mode (`signin`).
 
 ## What derm cannot speak for
 

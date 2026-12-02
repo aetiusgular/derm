@@ -103,7 +103,17 @@ pub struct Config {
     /// (`dial`) and the connection gives one `egress.connect` with
     /// `passThrough`. Empty by default.
     pub pass_through: Vec<(String, u16)>,
+    /// Step S3 (sign-in modes): asked before a pass-through CONNECT is
+    /// answered or dialed, with the host and port; `Err` refuses it (403,
+    /// the reason recorded) and nothing reaches the vendor; `Ok(true)` is a
+    /// yes to an ask, `Ok(false)` a connection the gate did not ask about. `derm run` sets
+    /// it for a sign-in in ask mode whose harness keeps its store through a
+    /// refused renewal. `None` admits as before.
+    pub pass_through_gate: Option<PassGate>,
 }
+
+/// A pass-through's renewal ask (`Config::pass_through_gate`).
+pub type PassGate = Arc<dyn Fn(&str, u16) -> Result<bool, String> + Send + Sync>;
 
 impl Config {
     /// A chat's proxy with the OS trust store upstream and the OS resolver.
@@ -137,6 +147,7 @@ impl Config {
             bind: SocketAddr::from(([127, 0, 0, 1], 0)),
             credential: Some(ProxyCredential::mint()?),
             pass_through: Vec::new(),
+            pass_through_gate: None,
         })
     }
 }
@@ -752,6 +763,19 @@ impl Shared {
                     .write_all(&http::status_page(403, "Forbidden", &b.reason()));
                 self.block_records(t, &b);
                 return;
+            }
+            // Step S3: a renewal in ask mode waits for the approver here,
+            // before any byte reaches the vendor; a no is a refused CONNECT,
+            // which leaves the harness's store as it was (note CF section 3).
+            if let Some(gate) = &self.config.pass_through_gate {
+                if let Err(why) = gate(&t.host, t.port) {
+                    t.pass = true;
+                    let _ = client
+                        .w
+                        .write_all(&http::status_page(403, "Forbidden", &why));
+                    t.blocked = Some(why);
+                    return;
+                }
             }
             return self.pass(client, t);
         }

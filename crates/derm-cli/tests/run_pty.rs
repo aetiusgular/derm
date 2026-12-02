@@ -151,6 +151,7 @@ fn pd_2_without_a_terminal_derm_says_there_is_no_screen() {
         .arg(&dir)
         .env("PATH", path)
         .env("OUT", &out)
+        .env("HOME", signin_auto_home(&dir))
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -162,4 +163,21 @@ fn pd_2_without_a_terminal_derm_says_there_is_no_screen() {
         "{err}"
     );
     assert!(String::from_utf8_lossy(&o.stdout).contains("from the harness"));
+}
+
+/// Step S (call 25): a chat started with no terminal asks for its sign-in by
+/// default, and with `--no-daemon` nothing can answer. These tests start pi
+/// as a script would, so their person has set pi's sign-in to auto, in a
+/// scratch home (not the runner's own).
+fn signin_auto_home(dir: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = dir.join("home");
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    for d in [&home, &home.join(".derm")] {
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let p = home.join(".derm/settings.json");
+    std::fs::write(&p, r#"{"version":1,"signin":{"pi":"auto"}}"#).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    home
 }

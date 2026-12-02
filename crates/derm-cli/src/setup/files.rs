@@ -96,6 +96,29 @@ fn stamp() -> u64 {
         .unwrap_or(0)
 }
 
+/// `write_private` with no backup: a small change a later command can undo
+/// (`derm signin mode`), written to a new 0600 file beside it and renamed.
+pub fn replace_private(path: &Path, text: &str) -> Result<(), String> {
+    let dir = path.parent().ok_or("no folder")?;
+    own_folder(dir)?;
+    // The file there now must be one of yours that only you can write.
+    read_private(path, 1024 * 1024)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("no file name")?;
+    let tmp = dir.join(format!(
+        ".{name}.derm.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    new_file(&tmp, text)?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
 /// Writes `text` to `path` (0600), keeping any old file in `backups` first.
 /// Returns the backup's path when there was an old file.
 pub fn write_private(path: &Path, text: &str, backups: &Path) -> Result<Option<PathBuf>, String> {

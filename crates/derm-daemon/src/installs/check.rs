@@ -123,6 +123,8 @@ pub fn parse_settings(text: &str) -> Result<CheckSettings, String> {
                 | "taint"
                 // The accounts build: `agents.default` (derm run's).
                 | "agents"
+                // Step S1: the sign-in modes (derm run's, derm agents').
+                | "signin"
         ) {
             return Err(format!("has a key the schema does not name ({k})"));
         }

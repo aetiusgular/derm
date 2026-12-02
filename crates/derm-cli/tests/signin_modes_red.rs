@@ -121,7 +121,6 @@ fn err(o: &Output) -> String {
 // ---- S1: the mode setting ----
 
 #[test]
-#[ignore = "S1 not built: on 2a096b1 derm_tap::settings::parse refuses the whole file, \"has a key the schema does not name (signin)\""]
 fn s1_settings_accept_a_signin_object() {
     let r = derm_tap::settings::parse(
         r#"{"version":1,"agents":{"default":null},"signin":{"claude-code":"ask","codex":"auto","pi":"auto","secrets":{"gh":"ask"}}}"#,
@@ -130,7 +129,6 @@ fn s1_settings_accept_a_signin_object() {
 }
 
 #[test]
-#[ignore = "S1 not built: on 2a096b1 the refusal names the unknown key (signin), not signin.codex's value"]
 fn s1_a_mode_other_than_ask_or_auto_is_refused_by_its_key() {
     for bad in [
         r#"{"version":1,"signin":{"codex":"always"}}"#,
@@ -144,7 +142,6 @@ fn s1_a_mode_other_than_ask_or_auto_is_refused_by_its_key() {
 }
 
 #[test]
-#[ignore = "S1 not built: on 2a096b1 contracts/settings.schema.json names no signin property (case 285's pattern: every reader and the schema agree)"]
 fn s1_the_settings_schema_names_signin() {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/settings.schema.json");
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
@@ -157,7 +154,6 @@ fn s1_the_settings_schema_names_signin() {
 }
 
 #[test]
-#[ignore = "S1 not built: on 2a096b1 `derm signin` is no command (usage line, exit 2), so nothing names the chat it refuses in"]
 fn s1_signin_mode_refuses_inside_a_chat() {
     let root = scratch("s1-inchat");
     let o = derm(
@@ -172,7 +168,6 @@ fn s1_signin_mode_refuses_inside_a_chat() {
 }
 
 #[test]
-#[ignore = "S1 not built: on 2a096b1 `derm signin mode` is a usage error (exit 2) and writes nothing"]
 fn s1_signin_mode_sets_one_service_and_keeps_the_rest_of_the_file() {
     let root = scratch("s1-write");
     let p = settings(
@@ -208,7 +203,6 @@ fn s1_signin_mode_sets_one_service_and_keeps_the_rest_of_the_file() {
 // ---- S2: the ask at a chat's start ----
 
 #[test]
-#[ignore = "S2 not built: on 2a096b1 derm run warns the settings file away (signin) and starts the harness with no ask"]
 fn s2_ask_mode_with_no_approver_denies_the_start_at_once() {
     let root = scratch("s2-deny");
     let p = settings(&root, r#"{"version":1,"signin":{"claude-code":"ask"}}"#);
@@ -240,7 +234,6 @@ fn s2_ask_mode_with_no_approver_denies_the_start_at_once() {
 }
 
 #[test]
-#[ignore = "S2 not built: on 2a096b1 the start says nothing of a sign-in mode (the settings file is refused for its signin key)"]
 fn s2_auto_mode_starts_and_the_start_line_names_the_mode() {
     let root = scratch("s2-auto");
     settings(&root, r#"{"version":1,"signin":{"codex":"auto"}}"#);
@@ -270,7 +263,6 @@ fn s2_auto_mode_starts_and_the_start_line_names_the_mode() {
 // ---- S8: the store is never touched on a deny (the start route) ----
 
 #[test]
-#[ignore = "S2 and S8 not built: on 2a096b1 a Codex chat in ask mode starts (the signin key is refused, the defaults apply)"]
 fn s8_a_denied_start_leaves_every_store_and_the_mode_as_they_were() {
     let root = scratch("s8-start");
     let p = settings(

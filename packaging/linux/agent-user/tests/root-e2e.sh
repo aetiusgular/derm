@@ -401,6 +401,10 @@ AUDIT_MADE=0
 printf '## derm: the Linux OS feed\n## The agent account derm-max1 (uid 424242), home /var/lib/derm/agents/max1: x\n' >/etc/audit/rules.d/50-derm-424242.rules
 printf '## derm: the Linux OS feed\n## The agent account derm-other9 (uid 424243), home /var/lib/derm/agents/other9: x\n' >/etc/audit/rules.d/50-derm-424243.rules
 "$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1.log" 2>&1; expect "uninstall max1" 0 "$?"
+# Step S7 (box test Look out for 43): removing an account signs nothing out
+# at the vendor, so the uninstaller names each harness's logout first.
+grep -q "derm agents logout claude-code --account max1" "$WORK/un1.log"; expect "...names Claude Code's logout first" 0 "$?"
+grep -q "derm agents logout codex --account max1" "$WORK/un1.log"; expect "...and Codex's" 0 "$?"
 [ -e /etc/audit/rules.d/50-derm-424242.rules ]; expect "max1's audit rules gone, whatever uid they name" 1 "$?"
 [ -e /etc/audit/rules.d/50-derm-424243.rules ]; expect "another account's audit rules kept" 0 "$?"
 rm -f /etc/audit/rules.d/50-derm-424243.rules

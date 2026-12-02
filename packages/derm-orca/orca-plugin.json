@@ -1,0 +1,36 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "derm",
+  "name": "derm",
+  "version": "0.1.3",
+  "description": "derm's approver in Orca: each ask derm's daemon holds (a gated tool call, a sign-in in ask mode) as a card with Yes and No, and a count in the status bar.",
+  "license": "MIT",
+  "repository": "https://github.com/aetiusgular/derm",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "asks",
+        "title": "derm asks",
+        "icon": "bell",
+        "entry": "panel/asks.tsx",
+        "ui": "components"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "asks",
+        "text": "derm",
+        "icon": "bell",
+        "tone": "neutral",
+        "tooltip": "derm's approver: open the derm panel to answer"
+      }
+    ]
+  },
+  "capabilities": []
+}

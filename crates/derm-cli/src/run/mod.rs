@@ -2100,23 +2100,176 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     } else {
         std::env::temp_dir()
     };
+    // Step S (sign-in modes; plans/toolkit_agent_accounts_plan.md 3.5, Tony's
+    // calls 22 to 35): the chat's sign-in and its secrets in ask or auto
+    // mode, call 25's default from how the chat starts.
+    let signin_in_chat = crate::signin::inside_a_chat();
+    let (signin_modes, _) = crate::signin::load(Path::new(&home));
+    let signin_service = crate::signin::service_of(a.harness.id);
+    let signin_mode = signin_service.map(|svc| {
+        crate::signin::resolve(
+            signin_modes.service(svc),
+            inputs.terminal,
+            signin_in_chat.is_some(),
+        )
+    });
+    // Step S3: a renewal in ask mode waits for the approver on derm's own
+    // routes (the account chat's tunnel, derm-egress's pass-through), only
+    // for a harness shown to keep its store through a refused renewal.
+    let renewal_gate: Option<derm_egress::PassGate> = match (signin_service, signin_mode, &daemon) {
+        (Some(svc), Some(m), Some(d))
+            if m.mode == crate::signin::Mode::Ask
+                && crate::signin::renewal_ask_built(svc).is_ok() =>
+        {
+            crate::signin::answer_by(svc).map(|by| {
+                renewal_gate(
+                    d.socket.clone(),
+                    d.token.clone(),
+                    chat.clone(),
+                    a.harness.id.to_string(),
+                    account_name.clone(),
+                    by,
+                )
+            })
+        }
+        _ => None,
+    };
+    let broker_chat = |approved: bool| broker::Chat {
+        chat: &chat,
+        harness: a.harness.id,
+        tier: &tier_name,
+        boundary: a.boundary.name(),
+        home: Path::new(&home),
+        dry_run: a.dry_run,
+        temp: &broker_temp,
+        account: account_name.as_deref(),
+        project: chat_project.as_ref().map_or("", |(id, _)| id.as_str()),
+        terminal: inputs.terminal,
+        in_chat: signin_in_chat.is_some(),
+        approved,
+        renewal: renewal_gate.clone(),
+    };
+    let notes_mark = p.notes.len();
     let mut chat_broker = broker::wire(
-        &broker::Chat {
-            chat: &chat,
-            harness: a.harness.id,
-            tier: &tier_name,
-            boundary: a.boundary.name(),
-            home: Path::new(&home),
-            dry_run: a.dry_run,
-            temp: &broker_temp,
-            account: account_name.as_deref(),
-            project: chat_project.as_ref().map_or("", |(id, _)| id.as_str()),
-        },
+        &broker_chat(false),
         &mut p,
         &|k| std::env::var(k).ok(),
-        broker_sink,
+        broker_sink.clone(),
     )
     .map_err(|e| (1, e))?;
+    // Step S2 and S4: what the chat's start asks the approver about.
+    let start_ask = crate::signin::StartAsk {
+        service: signin_service
+            .filter(|_| signin_mode.is_some_and(|m| m.mode == crate::signin::Mode::Ask))
+            .map(str::to_string),
+        account: account_name.clone(),
+        secrets: chat_broker
+            .record
+            .as_ref()
+            .filter(|r| r.get("approved") == Some(&json!(false)))
+            .and_then(|r| r.get("ask"))
+            .and_then(serde_json::Value::as_array)
+            .map(|v| {
+                v.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let start_asked = !start_ask.is_empty();
+    if start_asked && a.dry_run {
+        p.notes.push(format!(
+            "derm run: a run would ask the approver about {} before the harness starts (ask mode; no answer in {} s is a no)",
+            start_ask.what(),
+            crate::signin::START_TIMEOUT.as_secs()
+        ));
+    } else if start_asked {
+        let Some(d) = daemon.as_ref() else {
+            let line = crate::signin::refused_line(
+                &start_ask,
+                "nothing can answer it here (--no-daemon: no daemon, so no approver)",
+            );
+            return Err((1, line.trim_start_matches("derm run: ").to_string()));
+        };
+        eprintln!(
+            "derm run: asking the approver about {} before the harness starts (ask mode; answer with `derm watch approve` or Orca's derm panel; no answer in {} s is a no)",
+            start_ask.what(),
+            crate::signin::START_TIMEOUT.as_secs()
+        );
+        let line = crate::signin::ask_line(
+            &chat,
+            a.harness.id,
+            &start_ask,
+            crate::signin::At::Start,
+            crate::signin::START_TIMEOUT,
+        );
+        let got =
+            crate::signin::ask_daemon(&d.socket, &d.token, &line, crate::signin::START_TIMEOUT);
+        match got {
+            Ok(ans) if ans.yes => {
+                eprintln!("derm run: the approver said yes to {}", start_ask.what());
+                if !start_ask.secrets.is_empty() {
+                    chat_broker = broker::wire_after_yes(
+                        &broker_chat(true),
+                        &mut p,
+                        &|k| std::env::var(k).ok(),
+                        broker_sink,
+                        notes_mark,
+                    )
+                    .map_err(|e| (1, e))?;
+                }
+            }
+            Ok(ans) => {
+                let why = match ans.by.as_str() {
+                    "timeout" => format!(
+                        "no one answered in {} s",
+                        crate::signin::START_TIMEOUT.as_secs()
+                    ),
+                    "approver" => "the approver said no".to_string(),
+                    _ => "no approver is connected (`derm watch approve`, or Orca's derm panel)"
+                        .to_string(),
+                };
+                let line = crate::signin::refused_line(&start_ask, &why);
+                return Err((1, line.trim_start_matches("derm run: ").to_string()));
+            }
+            Err(e) => {
+                let line = crate::signin::refused_line(
+                    &start_ask,
+                    &format!("the ask did not reach the approver ({e})"),
+                );
+                return Err((1, line.trim_start_matches("derm run: ").to_string()));
+            }
+        }
+    }
+    let on_route = (account_name.is_some() && !harness::sign_in_hosts(a.harness.id).is_empty())
+        || chat_broker
+            .record
+            .as_ref()
+            .and_then(|r| r.get("passThrough"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|v| !v.is_empty());
+    let asked_about = start_asked.then(|| start_ask.what());
+    if let (Some(svc), Some(m)) = (signin_service, signin_mode) {
+        // A dry run connects to no daemon, so it names the ask a run would
+        // hold.
+        let renewal_asks = renewal_gate.is_some()
+            || (a.dry_run
+                && !a.no_daemon
+                && m.mode == crate::signin::Mode::Ask
+                && crate::signin::renewal_ask_built(svc).is_ok());
+        p.notes.push(signin_start_line(
+            svc,
+            m,
+            on_route,
+            renewal_asks,
+            a.boundary.name(),
+            a.dry_run,
+            asked_about.as_deref(),
+        ));
+    }
+    let signin_record = signin_service
+        .zip(signin_mode)
+        .map(|(svc, m)| signin_run_record(svc, m, start_asked, renewal_gate.is_some(), on_route));
     if let Some(dir) = chat_broker.trust_dir.take() {
         cleanup.dirs.push(dir);
     }
@@ -2343,6 +2496,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             account: account_slug.as_deref(),
             harness_args_at,
             ungated: a.ungated,
+            renewal: renewal_gate.clone(),
             sign_in_sink: daemon.as_ref().map(|d| {
                 let d = RunPoster::new(d);
                 let sink: derm_egress::Sink = Arc::new(move |events: Vec<Event>| {
@@ -2603,6 +2757,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         ("broker", &chat_broker.record),
         // R7, option 1 (case 270).
         ("gate", &gate_record),
+        // Step S (`contracts/events.md` 7.6): the sign-in's mode.
+        ("signin", &signin_record),
     ] {
         if let Some(v) = record {
             base[key] = v.clone();
@@ -2802,6 +2958,139 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     }
     drop(cleanup);
     Ok(code)
+}
+
+/// Step S3: the renewal ask a sign-in route holds a CONNECT for. It asks
+/// the daemon's approver only for the harness's own sign-in host (not for
+/// another host the route passes, such as Codex's ChatGPT backend), and
+/// answers within `by`, the harness's own wait less a margin (note CF
+/// section 4).
+fn renewal_gate(
+    socket: PathBuf,
+    token: String,
+    chat: String,
+    harness_id: String,
+    account: Option<String>,
+    by: Duration,
+) -> derm_egress::PassGate {
+    Arc::new(move |host: &str, port: u16| {
+        let target = format!("{host}:{port}");
+        if !harness::sign_in_hosts(&harness_id).contains(&target.as_str()) {
+            return Ok(false);
+        }
+        let t0 = Instant::now();
+        let ask = crate::signin::StartAsk {
+            service: crate::signin::service_of(&harness_id).map(str::to_string),
+            account: account.clone(),
+            secrets: Vec::new(),
+        };
+        let line =
+            crate::signin::ask_line(&chat, &harness_id, &ask, crate::signin::At::Renewal, by);
+        let got = crate::signin::ask_daemon(&socket, &token, &line, by);
+        decide_renewal(t0.elapsed(), by, got).map(|()| true)
+    })
+}
+
+/// `run.start`'s `signin` (contracts/events.md 7.6).
+pub(crate) fn signin_run_record(
+    service: &str,
+    m: crate::signin::Resolved,
+    asked: bool,
+    gate: bool,
+    on_route: bool,
+) -> serde_json::Value {
+    json!({
+        "service": service,
+        "mode": m.mode.as_str(),
+        "why": m.why.as_str(),
+        "asked": asked,
+        // Review SR-6: only where derm is on the renewal's route.
+        "renewalAsk": gate && on_route,
+    })
+}
+
+/// Step S3's verdict on a renewal ask: a yes that came after `by` refuses
+/// this attempt, never forwards it (S-C8: the harness may already have given
+/// up, and a request it abandoned loses the rotated token, BT-8's class); a
+/// no, a timeout, the quiet window and a failed ask refuse it too, and say
+/// why. A refusal is a refused CONNECT and nothing else.
+pub(crate) fn decide_renewal(
+    took: Duration,
+    by: Duration,
+    got: Result<crate::signin::Answer, String>,
+) -> Result<(), String> {
+    match got {
+        Ok(a) if a.yes && took <= by => Ok(()),
+        Ok(a) if a.yes => Err(format!(
+            "derm: the yes came after {} s, past this renewal's {} s; this attempt is refused and the harness tries again",
+            took.as_secs(),
+            by.as_secs()
+        )),
+        Ok(a) if a.quiet => Err(
+            "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)".into(),
+        ),
+        Ok(a) => Err(match a.by.as_str() {
+            "timeout" => format!("derm: no one answered this renewal in {} s (ask mode)", by.as_secs()),
+            "approver" => "derm: the approver said no to this renewal (ask mode)".into(),
+            _ => "derm: no approver is connected to answer this renewal (ask mode)".into(),
+        }),
+        Err(e) => Err(format!("derm: the renewal ask did not reach the approver ({e})")),
+    }
+}
+
+/// Step S's start line for a chat that uses a sign-in: its mode and why,
+/// and what derm can gate. Where derm is not on the renewal's route (a
+/// person's own unbrokered chat, srt's proxy, sbx), it says derm gates only
+/// the start (S-C7); where a harness is not shown to keep its store through
+/// a refused renewal, it says its renewals run in auto mode, and why (call
+/// 31).
+pub(crate) fn signin_start_line(
+    service: &str,
+    m: crate::signin::Resolved,
+    on_route: bool,
+    renewal_asks: bool,
+    boundary: &str,
+    dry_run: bool,
+    start_asked: Option<&str>,
+) -> String {
+    use crate::signin::Mode;
+    let head = format!(
+        "derm run: sign-in: {service} in {} mode ({})",
+        m.mode.as_str(),
+        m.why.as_str()
+    );
+    // Review SR-9: a secret in ask mode asks at the start of a chat whose
+    // sign-in is in auto mode.
+    let start = match (m.mode, start_asked) {
+        (_, Some(w)) if dry_run => format!("a run asks the approver about {w} before it starts"),
+        (_, Some(w)) => format!("the approver said yes to {w} at its start"),
+        (Mode::Auto, None) => "derm asks nothing at its start".to_string(),
+        (Mode::Ask, None) if dry_run => "a run asks the approver before it starts".to_string(),
+        (Mode::Ask, None) => "the approver said yes to its start".to_string(),
+    };
+    let route = match boundary {
+        "srt" => "through srt's proxy",
+        "sbx" => "inside sbx",
+        _ => "straight to the vendor",
+    };
+    let tail = if !on_route {
+        format!("; derm could gate only its start here: this chat renews its sign-in {route}, a route derm is not on")
+    } else if m.mode == Mode::Auto {
+        "; its renewals pass derm's route with no ask".to_string()
+    } else if renewal_asks {
+        format!(
+            "; each renewal through derm's route asks too, answered within {} s, and one refused or unanswered leaves the sign-in as it was",
+            crate::signin::answer_by(service).map_or(0, |d| d.as_secs())
+        )
+    } else {
+        format!(
+            "; {}",
+            crate::signin::renewal_ask_built(service)
+                .err()
+                .unwrap_or("its renewals run in auto mode")
+        )
+    };
+    format!("{head}; {start}{tail}")
 }
 
 /// `run.start`'s `gate` for an agent account's chat (request PA-2):
@@ -3175,6 +3464,11 @@ mod end_to_end {
         for b in ["bwrap", "socat", "rg"] {
             script(&deps, b, "exit 0");
         }
+        // Step S (call 25): a chat started with no terminal asks the approver
+        // for its sign-in by default. These tests start harnesses as a script
+        // would, so their person has set the three sign-ins to auto, as `derm
+        // signin mode <service> auto` writes it; the ask has its own tests.
+        signin_auto(&fake.dir, "");
         let env = RunEnv {
             socket: Some(fake.socket.clone()),
             home: Some(fake.dir.to_string_lossy().into_owned()),
@@ -3188,6 +3482,25 @@ mod end_to_end {
             cline_responder: None,
         };
         Setup { fake, work, env }
+    }
+
+    /// The person's settings with the three sign-ins in auto mode, and
+    /// `more` (comma-led keys) beside them.
+    #[cfg(unix)]
+    fn signin_auto(home: &Path, more: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = home.join(".derm");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let p = d.join("settings.json");
+        std::fs::write(
+            &p,
+            format!(
+                r#"{{"version":1,"signin":{{"claude-code":"auto","codex":"auto","pi":"auto"}}{more}}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     #[cfg(unix)]
@@ -3633,7 +3946,7 @@ mod end_to_end {
         std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
         std::fs::write(
             &settings,
-            r#"{"version":1,"content":{"on":true,"retentionDays":2}}"#,
+            r#"{"version":1,"signin":{"claude-code":"auto","codex":"auto","pi":"auto"},"content":{"on":true,"retentionDays":2}}"#,
         )
         .unwrap();
         std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -3766,6 +4079,75 @@ mod end_to_end {
             start["detail"]["project"],
             serde_json::json!({"id": "", "folder": ""})
         );
+    }
+
+    /// Step S2 through the daemon's socket (S-C1): a pi chat in ask mode,
+    /// started with no terminal, asks before the harness starts; the daemon
+    /// (here with no approver, as the real one answers then) says no, and
+    /// the harness never starts, no run.start is posted, the mode and the
+    /// settings stay as they were. The ask names the chat, the sign-in and
+    /// 120 s.
+    #[cfg(unix)]
+    #[test]
+    fn s2_an_ask_the_daemon_refuses_starts_nothing_and_posts_no_run_start() {
+        let st = setup("s2-ask");
+        let home = PathBuf::from(st.env.home.clone().unwrap());
+        let settings = home.join(".derm/settings.json");
+        std::fs::write(&settings, r#"{"version":1,"signin":{"pi":"ask"}}"#).unwrap();
+        let before = std::fs::read(&settings).unwrap();
+        let cwd = st.work.to_string_lossy().into_owned();
+        let r = run(
+            &s(&[
+                "pi",
+                "--boundary",
+                "none",
+                "--chat",
+                "chat-s2",
+                "--cwd",
+                &cwd,
+            ]),
+            &st.env,
+        );
+        let (code, msg) = r.unwrap_err();
+        assert_eq!(code, 1);
+        assert!(msg.contains("the pi sign-in is in ask mode"), "{msg}");
+        assert!(msg.contains("no approver is connected"), "{msg}");
+        assert!(seen(&st).is_empty(), "the harness started: {}", seen(&st));
+        assert!(events(&st).iter().all(|e| e["kind"] != "run.start"));
+        let asks: Vec<_> = st
+            .fake
+            .lines()
+            .into_iter()
+            .filter(|l| l["op"] == "signin.ask")
+            .collect();
+        assert_eq!(asks.len(), 1, "{asks:?}");
+        assert_eq!(asks[0]["chat"], "chat-s2");
+        assert_eq!(asks[0]["service"], "pi");
+        assert_eq!(asks[0]["at"], "start");
+        assert_eq!(asks[0]["timeoutSeconds"], 120);
+        assert_eq!(std::fs::read(&settings).unwrap(), before);
+    }
+
+    /// Review SR-14: the renewal gate asks only for the harness's own
+    /// sign-in host; another host it passes (Codex's ChatGPT backend) goes
+    /// by with no ask, and an ask that cannot reach the daemon is a no.
+    #[cfg(unix)]
+    #[test]
+    fn sr_14_the_renewal_gate_asks_only_for_the_sign_in_host() {
+        let gate = super::renewal_gate(
+            std::path::PathBuf::from("/nonexistent/derm/daemon.sock"),
+            "0".repeat(64),
+            "derm-c1".into(),
+            "claude-code".into(),
+            Some("derm-box".into()),
+            std::time::Duration::from_secs(20),
+        );
+        assert_eq!(gate("chatgpt.com", 443), Ok(false));
+        assert_eq!(gate("platform.claude.com", 8443), Ok(false));
+        let t = std::time::Instant::now();
+        let e = gate("platform.claude.com", 443).unwrap_err();
+        assert!(e.contains("did not reach"), "{e}");
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[cfg(unix)]
