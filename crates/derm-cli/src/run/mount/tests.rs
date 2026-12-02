@@ -77,8 +77,10 @@ fn pg_the_layer_asks_bubblewrap_for_its_own_tmp_dev_sockets_and_project() {
     // SBT-5: the project home's Codex app-server socket is covered, after
     // the project is bound back (a cover made before it would be hidden by
     // the bind's own view of the folder).
-    let daemon = format!("{own}/home/{CODEX_APP_SERVER_SOCKET}");
-    let cover = format!("--ro-bind /dev/null {daemon}");
+    // Review P2R-8: the folder is covered (an empty read-only tmpfs), so a
+    // daemon that binds there after the chat starts is not in its view.
+    let daemon = format!("{own}/home/{CODEX_APP_SERVER_DIR}");
+    let cover = format!("--tmpfs {daemon} --remount-ro {daemon}");
     let bind = joined.find(&format!("--bind {own} {own}")).unwrap();
     assert!(
         joined.find(&cover).is_some_and(|at| at > bind),
@@ -377,17 +379,37 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
     let t = Tree::new();
     let _resolve = listen(&t.p("fake/resolve.sock"));
     let _other = listen(&t.p("acct/projects/bbbbbbbbbbbbbbbb/run/inbox.sock"));
-    // SBT-5: a Codex app-server daemon started as the account outside derm
-    // listens in the project home's Codex home.
+    // SBT-5 and review P2R-8: a Codex app-server daemon started as the
+    // account outside derm listens in the project home's Codex home, and it
+    // may start after the chat does: the daemon here binds only once the
+    // chat says it has started, in a folder that was not there before.
     let codex_daemon = t.p(&format!(
         "acct/projects/aaaaaaaaaaaaaaaa/home/{CODEX_APP_SERVER_SOCKET}"
     ));
-    std::fs::create_dir_all(std::path::Path::new(&codex_daemon).parent().unwrap()).unwrap();
-    // Too long for `sun_path` here: bound at a short name, then moved (a
-    // socket file keeps its listener when renamed).
-    let _daemon = listen(&t.p("d.sock"));
-    std::fs::rename(t.p("d.sock"), &codex_daemon).unwrap();
     t.own();
+    let started = t.p("acct/projects/aaaaaaaaaaaaaaaa/run/started");
+    let placed = t.p("acct/projects/aaaaaaaaaaaaaaaa/run/placed");
+    let short = t.p("d.sock");
+    let late = {
+        let (codex_daemon, started, placed) =
+            (codex_daemon.clone(), started.clone(), placed.clone());
+        std::thread::spawn(move || {
+            for _ in 0..600 {
+                if std::path::Path::new(&started).exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            let dir = std::path::Path::new(&codex_daemon).parent().unwrap();
+            std::fs::create_dir_all(dir).unwrap();
+            // Too long for `sun_path` here: bound at a short name, then
+            // moved (a socket file keeps its listener when renamed).
+            let l = listen(&short);
+            std::fs::rename(&short, &codex_daemon).unwrap();
+            std::fs::write(&placed, b"1").unwrap();
+            l
+        })
+    };
     let host_tmp = format!("/tmp/pg-host-{}", uuid::Uuid::new_v4().simple());
     std::fs::write(&host_tmp, b"x").unwrap();
     // A terminal of the host's devpts, as another chat's would be.
@@ -408,9 +430,11 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
     };
     let a = |p: &str| t.p(&format!("acct/projects/aaaaaaaaaaaaaaaa/{p}"));
     let script = format!(
-        "test -e {host_tmp} && echo hostTmp=1 || echo hostTmp=0; \
+        "touch {started}; i=0; while [ ! -e {placed} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; \
+         test -e {host_tmp} && echo hostTmp=1 || echo hostTmp=0; \
          test -e {pts_path} && echo hostPts=1 || echo hostPts=0; \
          test -S {res} && echo resolveSocket=1 || echo resolveSocket=0; \
+         test -e {placed} && echo daemonPlaced=1 || echo daemonPlaced=0; \
          test -S {codex_daemon} && echo codexDaemon=1 || echo codexDaemon=0; \
          test -e {other} && echo otherProject=1 || echo otherProject=0; \
          test -d {own} && echo ownRun=1 || echo ownRun=0; \
@@ -423,6 +447,7 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
         base = t.p("."),
     );
     let (code, out) = run_chat(&derm, &chat(&t, false), &script).expect("ran");
+    let _daemon = late.join().unwrap();
     // SAFETY: our own descriptor.
     unsafe { libc::close(ptm) };
     let _ = std::fs::remove_file(&host_tmp);
@@ -433,6 +458,7 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
         ("hostTmp", "0"),
         ("hostPts", "0"),
         ("resolveSocket", "0"),
+        ("daemonPlaced", "1"),
         ("codexDaemon", "0"),
         ("otherProject", "0"),
         ("ownRun", "1"),

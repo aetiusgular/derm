@@ -66,8 +66,11 @@ pub(crate) const HIDDEN_SOCKETS: &[&str] = &[
 /// default, `features/src/lib.rs:1103-1108`); derm's own chats never use it,
 /// since their `-c` pairs make Codex run embedded (`tui/src/daemon_startup.
 /// rs:61-106`). Relative to the project home.
+#[cfg(test)]
 pub(crate) const CODEX_APP_SERVER_SOCKET: &str =
     ".codex/app-server-control/app-server-control.sock";
+/// Review P2R-8: the socket's folder, which the layer covers whole.
+pub(crate) const CODEX_APP_SERVER_DIR: &str = ".codex/app-server-control";
 /// The tool shell's folder, under the account's `projects/` tmpfs.
 pub(crate) const TOOL_DIR: &str = ".derm-tool";
 /// The marker the tool shell probes: readable in the chat's domain, not in
@@ -93,6 +96,12 @@ pub(crate) struct Layer {
     /// The tool shell (call 1a): the store paths a tool command may not reach.
     /// Empty: no tool shell.
     pub tool_hides: Vec<String>,
+    /// Review P2R-8: folders covered by an empty read-only tmpfs, made if
+    /// missing, so a socket bound there after the chat starts (Codex's
+    /// app-server daemon, run as the account outside derm) is not in its
+    /// view. After the project is bound back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cover_dirs: Vec<String>,
 }
 
 impl Layer {
@@ -118,17 +127,16 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         bwrap: bwrap.to_string(),
         tmpfs: vec!["/tmp".into(), "/var/tmp".into()],
         dev: true,
-        hide: HIDDEN_SOCKETS
-            .iter()
-            .map(|s| s.to_string())
-            .chain(std::iter::once(format!(
-                "{}/home/{CODEX_APP_SERVER_SOCKET}",
-                p.project_dir.trim_end_matches('/')
-            )))
-            .collect(),
+        hide: HIDDEN_SOCKETS.iter().map(|s| s.to_string()).collect(),
         projects: Some(format!("{}/projects", p.account_home.trim_end_matches('/'))),
         project: Some(p.project_dir.to_string()),
         tool_hides: p.tool_hides.clone(),
+        // Every chat, whatever its harness: a Codex daemon in the project
+        // home is in reach of any of the project's chats.
+        cover_dirs: vec![format!(
+            "{}/home/{CODEX_APP_SERVER_DIR}",
+            p.project_dir.trim_end_matches('/')
+        )],
     }
 }
 
@@ -265,6 +273,16 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     // project (SBT-5's Codex app-server socket) is not undone by the bind.
     for h in &layer.hide {
         a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
+    }
+    for d in &layer.cover_dirs {
+        a.extend([
+            "--perms".into(),
+            "0555".into(),
+            "--tmpfs".into(),
+            d.clone(),
+            "--remount-ro".into(),
+            d.clone(),
+        ]);
     }
     if let Some(fd) = info {
         a.extend(["--info-fd".into(), fd.to_string()]);
