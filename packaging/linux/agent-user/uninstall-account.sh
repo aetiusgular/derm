@@ -197,15 +197,17 @@ elif getent group "$GROUP" >/dev/null; then
 	users="$(getent passwd | awk -F: -v g="$gid" '$4 == g { print $1 }' | grep -vx -- "$ACCOUNT" || true)"
 	members="$(getent group "$GROUP" | cut -d: -f4)"
 	# Review P2R-13: a helper that fails keeps the group.
-	if held="$("${A[@]}" group-folders "$gid" "${REGS[@]}" 2>/dev/null)"; then checked=1; else checked=0; fi
+	if held="$("${A[@]}" group-folders "$gid" "${REGS[@]}" 2>&1)"; then checked=1; else checked=0; fi
 	if [ -n "$users$members" ]; then
 		echo "   kept: $users $members still use it"
 	elif [ "$checked" = 0 ]; then
-		echo "   kept: derm could not check which folders still have its id ($gid); check your project folders (find <folder> -gid $gid), give each another group, then remove the group: sudo groupdel $GROUP"
+		echo "   kept: derm could not check which folders still have its id ($gid):"
+		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
+		echo "   check your project folders (find <folder> -gid $gid), give each another group, then remove the group: sudo groupdel $GROUP"
 	elif [ -n "$held" ]; then
 		echo "   kept: these folders still have its id ($gid), which a group made later with that id would get:"
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
-		echo "   give each path another group (sudo chgrp <your group> <path>), then remove the group: sudo groupdel $GROUP"
+		echo "   give each another group (sudo chgrp <your group> <path>; for a folder's entries inside, the find line it names with -exec chgrp <your group> {} +), then remove the group: sudo groupdel $GROUP"
 	else
 		run groupdel "$GROUP"
 	fi

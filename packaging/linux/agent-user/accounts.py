@@ -1036,34 +1036,45 @@ def open_nofollow(path, flags):
 def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     """SBT-6 (S box test): the folders a person's registered projects name,
     and every folder above each, that still carry `gid` (the accounts'
-    group, about to be deleted). Each registry (`~/.derm/projects.json`,
-    contracts/projects.md 1.2) is opened with no link followed at any part
-    (review P2R-13) and read up to `cap` bytes; one that is missing, under a
-    link, too big or not JSON names nothing. Paths are read as written
+    group, about to be deleted), as (lines, problems). Each registry
+    (`~/.derm/projects.json`, contracts/projects.md 1.2) is opened with no
+    link followed at any part (review P2R-13) and read up to `cap` bytes.
+    A registry that is not there names nothing; one that is there but under
+    a link, not a plain file, too big or not JSON is a problem (second
+    review F9), and the caller keeps the group. Paths are read as written
     (`folder` is a real path when `derm project add` took it) and never
     followed: lstat only. Review P2R-13: what the accounts made inside each
     folder carries their group too, so each is walked, no link followed, up
-    to `walk_cap` entries; a folder with more is named with a note that it
-    was not checked whole."""
+    to `walk_cap` entries, and counted in one line per folder (second
+    review F9: not every file); a folder with more is named as not checked
+    whole."""
     out = set()
+    problems = []
     for reg in registries:
+        if not os.path.lexists(reg):
+            continue
         try:
             fd = open_nofollow(reg, os.O_RDONLY | os.O_NONBLOCK)
-        except OSError:
+        except OSError as e:
+            problems.append(f"{reg}: not read ({e.strerror or e}; a link on its path is not followed)")
             continue
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
+                problems.append(f"{reg}: not a plain file")
                 continue
             raw = os.read(fd, cap + 1)
-        except OSError:
+        except OSError as e:
+            problems.append(f"{reg}: not read ({e.strerror or e})")
             continue
         finally:
             os.close(fd)
         if len(raw) > cap:
+            problems.append(f"{reg}: larger than {cap} bytes")
             continue
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
+            problems.append(f"{reg}: not JSON")
             continue
         projects = data.get("projects") if isinstance(data, dict) else None
         for p in projects if isinstance(projects, list) else []:
@@ -1072,20 +1083,25 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
                 continue
             top = os.path.normpath(folder)
             seen = 0
+            carry = 0
+            whole = True
             for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: None):
                 for name in dirs + files:
                     seen += 1
                     if seen > walk_cap:
+                        whole = False
                         break
-                    q = os.path.join(root, name)
                     try:
-                        if os.lstat(q).st_gid == gid:
-                            out.add(q)
+                        if os.lstat(os.path.join(root, name)).st_gid == gid:
+                            carry += 1
                     except OSError:
                         pass
-                if seen > walk_cap:
-                    out.add(f"{top} (not checked whole: more than {walk_cap} entries)")
+                if not whole:
                     break
+            if not whole:
+                out.add(f"{top}: not checked whole (more than {walk_cap} entries); find {top} -gid {gid}")
+            elif carry:
+                out.add(f"{top}: {carry} entries inside carry it; find {top} -gid {gid}")
             path = top
             while True:
                 try:
@@ -1096,7 +1112,7 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
                 if path == "/":
                     break
                 path = os.path.dirname(path)
-    return sorted(out)
+    return sorted(out), problems
 
 
 def main(argv):
@@ -1176,9 +1192,12 @@ def main(argv):
             cmd_tiocsti_restore()
             return 0
         if cmd == "group-folders" and rest and rest[0].isdigit():
-            for path in group_folders(int(rest[0]), rest[1:]):
-                print(path)
-            return 0
+            lines, problems = group_folders(int(rest[0]), rest[1:])
+            for line in lines:
+                print(line)
+            for why in problems:
+                print(f"group-folders: {why}", file=sys.stderr)
+            return 3 if problems else 0
         if cmd == "anchor-names" and not rest:
             data = read_anchor()
             for a in (data or {}).get("accounts", []):

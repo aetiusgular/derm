@@ -327,10 +327,12 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     for (const p of listed) expect(lstatSync(p).gid, p).toBe(gid);
     // A gid nothing carries lists nothing.
     expect(py("group-folders", "4294967000", reg).stdout).toBe("");
-    // A registry reached through a link is not read.
+    // A registry reached through a link is not read (and the helper fails:
+    // second review F9).
     const link = join(base, "link.json");
     symlinkSync(reg, link);
     expect(py("group-folders", String(gid), link).stdout).toBe("");
+    expect(py("group-folders", String(gid), link).status).not.toBe(0);
     // The uninstaller's dry run names the step that keeps the group.
     expect(readFileSync(join(dir, "uninstall-account.sh"), "utf8")).toContain("group-folders");
   });
@@ -349,10 +351,20 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
     const gid = lstatSync(proj).gid;
     const listed = py("group-folders", String(gid), reg).stdout.split("\n").filter(Boolean);
-    expect(listed).toContain(join(proj, "src", "made.txt"));
+    // Second review F9: what is inside is counted per folder, not listed.
+    const inside = listed.find((l) => l.startsWith(`${proj}: `));
+    expect(inside, listed.join("\n")).toContain("entries inside carry it");
+    expect(listed).not.toContain(join(proj, "src", "made.txt"));
     const linked = join(base, "linked");
     symlinkSync(real, linked);
-    expect(py("group-folders", String(gid), join(linked, "projects.json")).stdout).toBe("");
+    // A registry that is there but under a link is not read, and the
+    // helper fails, so the uninstaller keeps the group (second review F9).
+    const viaLink = py("group-folders", String(gid), join(linked, "projects.json"));
+    expect(viaLink.stdout).toBe("");
+    expect(viaLink.status).not.toBe(0);
+    expect(viaLink.stderr).toContain("projects.json");
+    // One that is not there names nothing and is no failure.
+    expect(py("group-folders", String(gid), join(base, "none.json")).status).toBe(0);
     const un = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
     expect(un).toContain("could not check which folders still have its id");
     expect(un).not.toMatch(/group-folders[^\n]*\|\| true/);
