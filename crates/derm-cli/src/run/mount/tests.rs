@@ -1,0 +1,578 @@
+//! Lane PG's tests. The runs use the real `/usr/bin/bwrap` and the built
+//! `derm` (`target/debug/derm`), as `nobody` when the tests run as root (a
+//! second uid, as the accounts' tests do); where either is missing, or
+//! bubblewrap cannot make a layer here, a run says "not run" and the box
+//! test runs it (`plans/parallel/acctP_PG.md`, box steps).
+
+use std::process::{Command, Stdio};
+
+use super::super::{project_spec, ProjectPaths, Spec, PTS};
+use super::*;
+
+fn s(v: &[&str]) -> Vec<String> {
+    v.iter().map(|x| x.to_string()).collect()
+}
+
+fn layer(tool: bool) -> Layer {
+    project_layer(
+        BWRAP,
+        &ProjectLayer {
+            account_home: "/var/lib/derm/agents/max",
+            project_dir: "/var/lib/derm/agents/max/projects/0123456789abcdef",
+            tool_hides: if tool {
+                s(&["/var/lib/derm/agents/max/signin/claude-code"])
+            } else {
+                Vec::new()
+            },
+        },
+    )
+}
+
+/// What the layer asks bubblewrap for (P9): user and mount namespaces only
+/// (no PID namespace: the join reads host pids, case 212), the whole system
+/// bound, a private `/dev`, `/tmp` and `/var/tmp`, the sockets covered, the
+/// account's projects covered with this one bound back, and the tool shell's
+/// three files read-only.
+#[test]
+fn pg_the_layer_asks_bubblewrap_for_its_own_tmp_dev_sockets_and_project() {
+    let l = layer(true);
+    let a = argv(
+        &l,
+        &[(7, format!("{}/bash", l.tool_dir().unwrap()))],
+        Some(9),
+    );
+    let joined = a.join(" ");
+    assert!(
+        a.starts_with(&s(&[
+            "--unshare-user",
+            "--die-with-parent",
+            "--bind",
+            "/",
+            "/"
+        ])),
+        "{joined}"
+    );
+    assert!(
+        !a.iter()
+            .any(|w| w.starts_with("--unshare-pid") || w == "--unshare-all"),
+        "{joined}"
+    );
+    assert!(joined.contains("--dev /dev"), "{joined}");
+    assert!(
+        joined.contains("--tmpfs /tmp") && joined.contains("--tmpfs /var/tmp"),
+        "{joined}"
+    );
+    for h in HIDDEN_SOCKETS {
+        assert!(
+            joined.contains(&format!("--ro-bind /dev/null {h}")),
+            "{h}: {joined}"
+        );
+    }
+    assert!(
+        joined.contains("--tmpfs /var/lib/derm/agents/max/projects"),
+        "{joined}"
+    );
+    let own = "/var/lib/derm/agents/max/projects/0123456789abcdef";
+    assert!(joined.contains(&format!("--bind {own} {own}")), "{joined}");
+    assert!(
+        joined.contains(
+            "--perms 0555 --ro-bind-data 7 /var/lib/derm/agents/max/projects/.derm-tool/bash"
+        ),
+        "{joined}"
+    );
+    assert!(joined.ends_with("--info-fd 9"), "{joined}");
+    assert_eq!(layer(false).tool_dir(), None);
+}
+
+/// Call 1a (Tony's, 24 Nov): the tool commands' domain is the chat's,
+/// without the sign-in store and the marker; the chat's own keeps both, so
+/// the harness still reads and renews its sign-in (P-B1).
+#[test]
+fn call_1a_the_tool_domain_is_the_chats_without_the_store() {
+    let store = "/var/lib/derm/agents/max/signin/claude-code";
+    let w = s(&[
+        "/var/lib/derm/agents/max/projects/0123456789abcdef/home",
+        store,
+    ]);
+    let mut spec = project_spec(&ProjectPaths {
+        folders: &s(&["/srv/agents/p"]),
+        writable: &w,
+        bridge: None,
+        path: "/usr/local/bin:/usr/bin:/bin",
+        pts: false,
+        require_scopes: true,
+    });
+    let l = layer(true);
+    spec.mount = Some(l.clone());
+    let st = stages(&spec, &l).unwrap();
+    assert!(
+        st.inner.write.iter().any(|p| p == store),
+        "{:?}",
+        st.inner.write
+    );
+    assert!(st.inner.resolved && st.inner.mount.is_none() && st.inner.setup.is_none());
+    let dir = l.tool_dir().unwrap();
+    assert!(st.inner.exec.contains(&dir), "{:?}", st.inner.exec);
+    let t = st.tool.unwrap();
+    for v in [&t.read, &t.exec, &t.write, &t.unix] {
+        assert!(!v.iter().any(|p| p.contains("/signin")), "{v:?}");
+        assert!(!v.contains(&dir), "{v:?}");
+    }
+    assert!(t.exec.contains(&format!("{dir}/bash")), "{:?}", t.exec);
+}
+
+/// P8 (call 21), the Landlock half: ABI 9's socket right is asked only for
+/// the project's own folders and the bridge, never the shared temporary
+/// folders or the sign-in store.
+#[test]
+fn p8_the_socket_right_names_the_projects_folders_and_bridge_only() {
+    let s1 = project_spec(&ProjectPaths {
+        folders: &s(&["/srv/agents/p"]),
+        writable: &s(&[
+            "/var/lib/derm/agents/max/projects/0123456789abcdef/run",
+            "/var/lib/derm/agents/max/signin/codex",
+        ]),
+        bridge: Some("/run/derm-agent/1000/c-1"),
+        path: "/usr/bin",
+        pts: true,
+        require_scopes: true,
+    });
+    assert_eq!(
+        s1.unix,
+        s(&[
+            "/run/derm-agent/1000/c-1",
+            "/srv/agents/p",
+            "/var/lib/derm/agents/max/projects/0123456789abcdef/run",
+        ])
+    );
+    for shared in ["/tmp", "/var/tmp", "/dev/shm", PTS] {
+        assert!(s1.write.iter().any(|w| w == shared) || shared == PTS);
+        assert!(!s1.unix.iter().any(|u| u == shared), "{shared}");
+    }
+}
+
+/// The bubblewrap that runs: root's, by its real path, closed to writes.
+fn bwrap_here() -> Option<String> {
+    let real = std::fs::canonicalize(BWRAP).ok()?;
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(&real).ok()?;
+    (m.uid() == 0 && m.mode() & 0o022 == 0).then(|| real.to_string_lossy().into_owned())
+}
+
+/// `target/debug/derm`, copied where `nobody` can run it when root runs the
+/// tests.
+struct Derm {
+    path: std::path::PathBuf,
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Derm {
+    fn new() -> Option<Derm> {
+        use std::os::unix::fs::PermissionsExt;
+        let me = std::env::current_exe().ok()?;
+        let built = me.parent()?.parent()?.join("derm");
+        if !built.is_file() {
+            return None;
+        }
+        if role_uid().is_none() {
+            return Some(Derm {
+                path: built,
+                dir: None,
+            });
+        }
+        // Not under /tmp, which the layer covers.
+        let dir =
+            std::path::Path::new("/run").join(format!("derm-pg-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir(&dir).ok()?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).ok()?;
+        let path = dir.join("derm");
+        std::fs::copy(&built, &path).ok()?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
+        Some(Derm {
+            path,
+            dir: Some(dir),
+        })
+    }
+}
+
+impl Drop for Derm {
+    fn drop(&mut self) {
+        if let Some(d) = &self.dir {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+fn role_uid() -> Option<u32> {
+    (derm_core::platform::effective_user() == 0).then_some(65534)
+}
+
+/// A folder tree for one account with two projects, owned by the role's
+/// uid, under `/run` when root runs the tests (`nobody` passes `/run`).
+struct Tree {
+    base: std::path::PathBuf,
+}
+
+impl Tree {
+    fn new() -> Tree {
+        let name = format!("pg-{}", uuid::Uuid::new_v4().simple());
+        let base = if role_uid().is_some() {
+            std::path::Path::new("/run").join(name)
+        } else {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target")
+                .join(name)
+        };
+        for d in [
+            "acct/projects/aaaaaaaaaaaaaaaa/home",
+            "acct/projects/aaaaaaaaaaaaaaaa/tmp",
+            "acct/projects/aaaaaaaaaaaaaaaa/run",
+            "acct/projects/bbbbbbbbbbbbbbbb/run",
+            "acct/signin/claude-code",
+            "chat",
+            "fake",
+        ] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        std::fs::write(
+            base.join("acct/signin/claude-code/.credentials.json"),
+            b"{}",
+        )
+        .unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        Tree { base }
+    }
+    fn p(&self, rel: &str) -> String {
+        self.base.join(rel).to_string_lossy().into_owned()
+    }
+    fn own(&self) {
+        if let Some(u) = role_uid() {
+            let mut stack = vec![self.base.clone()];
+            while let Some(d) = stack.pop() {
+                let _ = std::os::unix::fs::lchown(&d, Some(u), Some(u));
+                if d.is_dir() && !d.is_symlink() {
+                    for e in std::fs::read_dir(&d).unwrap().flatten() {
+                        stack.push(e.path());
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+/// A listening Unix socket at `path`, kept open while the value lives.
+fn listen(path: &str) -> std::os::unix::net::UnixListener {
+    let l = std::os::unix::net::UnixListener::bind(path).unwrap();
+    if let Some(u) = role_uid() {
+        std::os::unix::fs::chown(path, Some(u), Some(u)).unwrap();
+    }
+    l
+}
+
+/// The chat's spec and layer for the tree's project A, with a stand-in for
+/// resolved's socket in `fake/` (the cloud has no resolved).
+fn chat(t: &Tree, tool: bool) -> Spec {
+    let a = |p: &str| t.p(&format!("acct/projects/aaaaaaaaaaaaaaaa/{p}"));
+    let store = t.p("acct/signin/claude-code");
+    let mut spec = project_spec(&ProjectPaths {
+        folders: &[t.p("chat")],
+        writable: &[a("home"), a("tmp"), a("run"), store.clone()],
+        bridge: None,
+        path: "/usr/local/bin:/usr/bin:/bin",
+        pts: true,
+        require_scopes: super::super::abi() >= super::super::SCOPES_ABI,
+    });
+    spec.check_network = false;
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &t.p("acct"),
+            project_dir: &t.p("acct/projects/aaaaaaaaaaaaaaaa"),
+            tool_hides: if tool { vec![store] } else { Vec::new() },
+        },
+    );
+    l.hide.push(t.p("fake/resolve.sock"));
+    spec.mount = Some(l);
+    spec
+}
+
+/// Runs `script` with `/bin/sh` as the chat, through the real helper and the
+/// real layer; `None` when this machine cannot.
+fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
+    use std::os::unix::process::CommandExt;
+    let mut spec = spec.clone();
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let mut c = Command::new(&derm.path);
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    c.args(["landlock", "--", "/bin/sh", "-c", script])
+        .env(
+            super::super::SPEC_VAR,
+            serde_json::to_string(&spec).unwrap(),
+        )
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped());
+    let out = c.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    eprintln!("stderr: {}", String::from_utf8_lossy(&out.stderr));
+    Some((out.status.code().unwrap_or(-1), text))
+}
+
+fn ready() -> Option<Derm> {
+    if super::super::abi() < 1 {
+        eprintln!("not run: this kernel has no Landlock");
+        return None;
+    }
+    let Some(b) = bwrap_here() else {
+        eprintln!("not run: no root-owned {BWRAP} here (box step PG-1)");
+        return None;
+    };
+    if let Err(why) = probe(&b) {
+        eprintln!("not run: {why} (box step PG-1)");
+        return None;
+    }
+    let Some(d) = Derm::new() else {
+        eprintln!("not run: no target/debug/derm beside the tests");
+        return None;
+    };
+    Some(d)
+}
+
+fn kv(text: &str) -> std::collections::BTreeMap<String, String> {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect()
+}
+
+/// P9 and BT-18, run: inside its layer the chat has its own `/tmp` (a file
+/// the host's `/tmp` holds is not there), its own `/dev/pts` (the host's
+/// terminal is not there: AI-4), the covered socket is no socket, and the
+/// account's other project is not there while its own folders are; and it
+/// still runs, in its domain (a write outside its folders is refused).
+#[test]
+fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let _resolve = listen(&t.p("fake/resolve.sock"));
+    let _other = listen(&t.p("acct/projects/bbbbbbbbbbbbbbbb/run/inbox.sock"));
+    t.own();
+    let host_tmp = format!("/tmp/pg-host-{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(&host_tmp, b"x").unwrap();
+    // A terminal of the host's devpts, as another chat's would be.
+    // SAFETY: posix_openpt and ptsname_r on a new descriptor of our own.
+    let (ptm, pts_path) = unsafe {
+        let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        assert!(fd >= 0);
+        libc::grantpt(fd);
+        libc::unlockpt(fd);
+        let mut buf = [0 as libc::c_char; 128];
+        libc::ptsname_r(fd, buf.as_mut_ptr(), buf.len());
+        (
+            fd,
+            std::ffi::CStr::from_ptr(buf.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let a = |p: &str| t.p(&format!("acct/projects/aaaaaaaaaaaaaaaa/{p}"));
+    let script = format!(
+        "test -e {host_tmp} && echo hostTmp=1 || echo hostTmp=0; \
+         test -e {pts_path} && echo hostPts=1 || echo hostPts=0; \
+         test -S {res} && echo resolveSocket=1 || echo resolveSocket=0; \
+         test -e {other} && echo otherProject=1 || echo otherProject=0; \
+         test -d {own} && echo ownRun=1 || echo ownRun=0; \
+         touch /tmp/mine && echo tmpWrite=1 || echo tmpWrite=0; \
+         touch {base}/outside 2>/dev/null && echo outsideWrite=1 || echo outsideWrite=0; \
+         echo uid=$(id -u)",
+        res = t.p("fake/resolve.sock"),
+        other = t.p("acct/projects/bbbbbbbbbbbbbbbb"),
+        own = a("run"),
+        base = t.p("."),
+    );
+    let (code, out) = run_chat(&derm, &chat(&t, false), &script).expect("ran");
+    // SAFETY: our own descriptor.
+    unsafe { libc::close(ptm) };
+    let _ = std::fs::remove_file(&host_tmp);
+    let got = kv(&out);
+    eprintln!("inside the layer: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    for (k, v) in [
+        ("hostTmp", "0"),
+        ("hostPts", "0"),
+        ("resolveSocket", "0"),
+        ("otherProject", "0"),
+        ("ownRun", "1"),
+        ("tmpWrite", "1"),
+        ("outsideWrite", "0"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+}
+
+/// Call 1a and SBT-3, run: the harness (the chat's `sh`) reads the sign-in
+/// store; a command through the tool shell cannot, and cannot signal a
+/// process of the chat's own domain (a hook's shell, SBT-3), while it still
+/// runs a nested tool shell (no second layer) and writes its project.
+#[test]
+fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processes() {
+    let Some(derm) = ready() else { return };
+    if super::super::abi() < super::super::SCOPES_ABI {
+        eprintln!(
+            "not run: Landlock ABI {} has no signal scope",
+            super::super::abi()
+        );
+        return;
+    }
+    let t = Tree::new();
+    t.own();
+    let cred = t.p("acct/signin/claude-code/.credentials.json");
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let script = format!(
+        "cat {cred} >/dev/null && echo harnessReads=1 || echo harnessReads=0; \
+         sleep 30 & H=$!; \
+         {dir}/bash -c 'cat {cred} >/dev/null 2>&1' && echo toolReads=1 || echo toolReads=0; \
+         {dir}/bash -c \"kill -0 $H 2>/dev/null\" && echo toolSignals=1 || echo toolSignals=0; \
+         kill -0 $H && echo chatSignals=1 || echo chatSignals=0; \
+         {dir}/bash -c '{dir}/bash -c \"echo nested=1\"'; \
+         {dir}/bash -c 'touch {home}/x && echo toolWrites=1 || echo toolWrites=0'; \
+         kill $H"
+    );
+    let (code, out) = run_chat(&derm, &chat(&t, true), &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("call 1a: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    for (k, v) in [
+        ("harnessReads", "1"),
+        ("toolReads", "0"),
+        ("toolSignals", "0"),
+        ("chatSignals", "1"),
+        ("nested", "1"),
+        ("toolWrites", "1"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+}
+
+/// SBT-4 (S box test, high), run: with Codex's own sandbox off, what Codex
+/// runs for a command (its `bash -lc`) runs in an account chat's domain and
+/// layer, where Codex's own (bubblewrap) cannot start.
+#[test]
+fn sbt_4_an_account_codex_chat_runs_an_allowed_shell_command() {
+    let gate = super::super::super::project::harness_gate("codex", "/usr/local/bin/derm", None);
+    assert!(
+        gate.args
+            .windows(2)
+            .any(|w| w[0] == "-c" && w[1] == crate::run::plan::CODEX_SANDBOX_OFF),
+        "Codex keeps its own sandbox: {:?}",
+        gate.args
+    );
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let script = format!(
+        "/bin/bash -lc 'ls -la {chat} >/dev/null' && echo ls=1 || echo ls=0; \
+         {bwrap} --unshare-user --bind / / -- /bin/true 2>/dev/null && echo ownSandbox=1 || echo ownSandbox=0",
+        chat = t.p("chat"),
+        bwrap = BWRAP,
+    );
+    let (code, out) = run_chat(&derm, &chat(&t, false), &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("SBT-4: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got.get("ls").map(String::as_str), Some("1"), "{got:?}");
+    assert_eq!(
+        got.get("ownSandbox").map(String::as_str),
+        Some("0"),
+        "{got:?}"
+    );
+}
+
+/// The helper ends as the harness did: its exit code, and a signal raised
+/// again (case 87's other half), with the layer in between.
+#[test]
+fn pg_the_helper_exits_as_the_harness_did_through_the_layer() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let (code, _) = run_chat(&derm, &chat(&t, false), "exit 7").expect("ran");
+    assert_eq!(code, 7);
+    let mut c = Command::new(&derm.path);
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    let status = c
+        .args(["landlock", "--", "/bin/sh", "-c", "kill -TERM $$"])
+        .env(
+            super::super::SPEC_VAR,
+            serde_json::to_string(&chat(&t, false)).unwrap(),
+        )
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGTERM), "{status}");
+}
+
+/// Case 87 through the layer: a SIGTERM sent to the helper (as sudo passes
+/// `derm run`'s on) reaches the harness, which bubblewrap would not pass on
+/// (`monitor_child` reads SIGCHLD only), and the helper ends as it did.
+#[test]
+fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let mut spec = chat(&t, false);
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let mut c = Command::new(&derm.path);
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    let mut child = c
+        .args([
+            "landlock",
+            "--",
+            "/bin/sh",
+            "-c",
+            "trap 'exit 42' TERM; echo up; sleep 30 & wait",
+        ])
+        .env(
+            super::super::SPEC_VAR,
+            serde_json::to_string(&spec).unwrap(),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "up");
+    // SAFETY: SIGTERM to our own child.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.code(),
+        Some(42),
+        "{status} (signal {:?})",
+        status.signal()
+    );
+}

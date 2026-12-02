@@ -27,10 +27,16 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Lane PG (P9): the chat's mount layer by bubblewrap, run as the account
+/// before this domain. Its folder is `run/mount/`, declared here, not in
+/// `run/mod.rs`, which no lane owns (request PG-1 may move the line).
+#[path = "../mount/mod.rs"]
+pub(crate) mod mount;
 pub(crate) mod netcheck;
 pub(crate) mod reprobe;
 pub(crate) mod setup;
 mod sys;
+pub(crate) use sys::RESOLVE_UNIX_ABI;
 
 #[cfg(test)]
 mod tests;
@@ -74,6 +80,24 @@ pub(crate) struct Spec {
     /// domain; 0 checks only at the start (`reprobe.rs`).
     #[serde(default)]
     pub reprobe_secs: u64,
+    /// Lane PG (P8's last part): folders where a pathname Unix socket made
+    /// outside this domain may be reached (`connect(2)`, a `sendmsg(2)` with
+    /// an address), when the kernel has Landlock ABI 9; below it the right
+    /// does not exist and nothing here changes. Every other path, `write`'s
+    /// shared temporary folders included, keeps its other rights without it.
+    #[serde(default)]
+    pub unix: Vec<String>,
+    /// Lane PG (P9): the chat's mount layer, made by bubblewrap as the
+    /// account outside this domain (`run/mount/`). `None`: no layer.
+    #[serde(default)]
+    pub mount: Option<mount::Layer>,
+    /// Set by the mount layer for the stage inside it: every path was checked
+    /// and made real outside the layer's user namespace, where root's links
+    /// still show root as their owner; inside, a path is opened with no link
+    /// followed at any part ([`open_no_links`]), never through [`rule_fd`]'s
+    /// owner check, which the namespace would read as "not root's".
+    #[serde(default)]
+    pub resolved: bool,
 }
 
 /// What [`apply`] put in place.
@@ -85,6 +109,8 @@ pub(crate) struct Applied {
     pub fs: u64,
     /// The signal and abstract-socket scopes are on.
     pub scoped: bool,
+    /// ABI 9's pathname-socket right is handled (lane PG).
+    pub unix: bool,
 }
 
 /// What a chat's domain is built from (`derm run`, as the person).
@@ -186,7 +212,17 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         .collect();
     write.extend(p.writable.iter().cloned());
     write.extend(p.folders.iter().cloned());
-    for v in [&mut exec, &mut read, &mut write] {
+    // Lane PG, P8 (call 21): with ABI 9 the chat reaches the pathname
+    // sockets of its own project's folders and its own bridge, and no
+    // other's; not the sign-in store, which holds none.
+    let mut unix: Vec<String> = p
+        .folders
+        .iter()
+        .chain(p.writable.iter().filter(|w| !is_store(w)))
+        .cloned()
+        .collect();
+    unix.extend(p.bridge.map(str::to_string));
+    for v in [&mut exec, &mut read, &mut write, &mut unix] {
         v.sort();
         v.dedup();
     }
@@ -200,7 +236,19 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         check_network: true,
         setup: None,
         reprobe_secs: 0,
+        unix,
+        mount: None,
+        resolved: false,
     }
+}
+
+/// Whether `path` is a sign-in store folder (`<account>/signin/<harness>`,
+/// `derm_core::project::layout`).
+pub(crate) fn is_store(path: &str) -> bool {
+    std::path::Path::new(path)
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == "signin")
 }
 
 /// The spec for one chat: the system read-only, its own folders, the account
@@ -221,7 +269,10 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
     let mut write = owned(SYSTEM_WRITE);
     write.push(p.account_home.to_string());
     write.extend(p.folders.iter().cloned());
-    for v in [&mut exec, &mut read, &mut write] {
+    let mut unix: Vec<String> = p.folders.to_vec();
+    unix.push(p.account_home.to_string());
+    unix.extend(p.bridge.map(str::to_string));
+    for v in [&mut exec, &mut read, &mut write, &mut unix] {
         v.sort();
         v.dedup();
     }
@@ -235,6 +286,9 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         check_network: true,
         setup: None,
         reprobe_secs: 0,
+        unix,
+        mount: None,
+        resolved: false,
     }
 }
 
@@ -261,6 +315,7 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
             abi,
             fs: 0,
             scoped: false,
+            unix: false,
         });
     }
     let scoped = abi >= SCOPES_ABI;
@@ -298,18 +353,31 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
     // SAFETY: the kernel returned a new descriptor that nothing else owns.
     let ruleset = unsafe { OwnedFd::from_raw_fd(rs as i32) };
     let read = sys::FS_READ_FILE | sys::FS_READ_DIR;
-    let groups: [(&[String], u64); 3] = [
+    // Lane PG: ABI 9's socket right only where `unix` names it, never on the
+    // shared temporary folders `write` holds: a socket another chat of the
+    // account made there is out of reach, one this chat made stays in
+    // (`hook_unix_find` clears the access for the same domain).
+    let groups: [(&[String], u64); 4] = [
         (&spec.read, read),
         (&spec.exec, read | sys::FS_EXECUTE),
-        (&spec.write, fs),
+        (&spec.write, fs & !sys::FS_RESOLVE_UNIX),
+        (&spec.unix, sys::FS_RESOLVE_UNIX),
     ];
     for (paths, rights) in groups {
         for p in paths {
             if !p.starts_with('/') {
                 return Err(format!("{p:?} is not an absolute path"));
             }
+            if rights & fs == 0 {
+                continue;
+            }
             // A path that is not there gets no rule, so it stays refused.
-            let Some(f) = rule_fd(p)? else {
+            let opened = if spec.resolved {
+                open_no_links(std::path::Path::new(p), p)?
+            } else {
+                rule_fd(p)?
+            };
+            let Some(f) = opened else {
                 continue;
             };
             let is_dir = f.metadata().map(|m| m.is_dir()).unwrap_or(false);
@@ -348,7 +416,12 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
             std::io::Error::last_os_error()
         ));
     }
-    Ok(Applied { abi, fs, scoped })
+    Ok(Applied {
+        abi,
+        fs,
+        scoped,
+        unix: fs & sys::FS_RESOLVE_UNIX != 0,
+    })
 }
 
 /// The descriptor a rule for `p` is made from, or `None` when `p` is not
@@ -476,6 +549,17 @@ fn set_no_new_privs() -> Result<(), String> {
 /// variable removed. Exit codes: 126 when the domain cannot be made, 127
 /// when the program cannot be started, 2 for a usage error.
 pub(crate) fn enter_main(args: &[String]) -> u8 {
+    // Lane PG, call 1a: the tool shell the layer binds
+    // (`derm landlock --tool <spec file> -- <shell> <args>`).
+    if let (Some("--tool"), Some(file), Some("--")) = (
+        args.first().map(String::as_str),
+        args.get(1),
+        args.get(2).map(String::as_str),
+    ) {
+        if args.len() > 3 {
+            return mount::tool_main(file, &args[3..]);
+        }
+    }
     let argv = match args.first().map(String::as_str) {
         Some("--") if args.len() > 1 => &args[1..],
         _ => {
@@ -530,9 +614,29 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
             return 126;
         }
     }
+    // Lane PG: the layer first, made outside this domain; this process runs
+    // `derm landlock` again inside it, which makes the domain.
+    if let Some(layer) = &spec.mount {
+        return mount::run(spec, layer, argv, &extra);
+    }
     if let Err(why) = apply(spec) {
         eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
         return 126;
+    }
+    if spec.resolved {
+        // The stage inside the layer: what bubblewrap's processes ignore is
+        // the default again, and no descriptor bubblewrap handed down (its
+        // info pipe) reaches the harness; sudo passed none past 2.
+        mount::reset_signals();
+        // SAFETY: close_range with the CLOEXEC flag marks descriptors only.
+        unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_CLOEXEC,
+            );
+        }
     }
     let err = std::process::Command::new(&argv[0])
         .args(&argv[1..])
