@@ -255,3 +255,102 @@ fn bt_11_a_hint_names_only_a_bridge_base_of_its_own_owner() {
     assert!(bridge_owners_for(&root, me + 7, &[tok.as_path()]).is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Request PG-2 (lane PG): how an owner shows through a uid map.
+#[test]
+fn pg_2_an_owner_the_namespace_does_not_map_shows_the_overflow_uid() {
+    assert_eq!(seen_uid_with(0, None, 65534), 0);
+    assert_eq!(
+        seen_uid_with(1000, Some("         0          0 4294967295\n"), 65534),
+        1000
+    );
+    let layer = "       997        997          1\n";
+    assert_eq!(seen_uid_with(997, Some(layer), 65534), 997);
+    assert_eq!(seen_uid_with(0, Some(layer), 65534), 65534);
+    assert_eq!(seen_uid_with(1000, Some(layer), 65534), 65534);
+    assert_eq!(seen_uid_with(5, Some("0 1000 10\n"), 65534), 65534);
+    assert_eq!(seen_uid_with(1003, Some("0 1000 10\n"), 65534), 3);
+    // An account whose own uid is the overflow uid cannot tell root's file
+    // from its own: nothing shows as root's then.
+    assert_eq!(seen_other_with(0, 65534, 65534), None);
+    assert_eq!(seen_other_with(0, 997, 65534), Some(65534));
+    assert_eq!(seen_other_with(997, 997, 997), Some(997));
+}
+
+/// Request PG-2, run (red first: "is not owned by uid 0" on `4126607`): a
+/// root-owned anchor read inside bubblewrap's user namespace, as the second
+/// uid an account would be, is still root's to the reader, and a file of
+/// the reader's own uid (65533, not the overflow uid) in its place is still refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots() {
+    const ROLE: &str = "DERM_PG2_ANCHOR";
+    if let Ok(path) = std::env::var(ROLE) {
+        let p = std::path::Path::new(&path);
+        let base = p.parent().and_then(|d| d.parent()).unwrap();
+        let got = match read_anchor(p, base, 0) {
+            Anchor::Text(_) => "text".to_string(),
+            Anchor::Absent => "absent".to_string(),
+            Anchor::Problem(why) => format!("problem: {why}"),
+        };
+        println!(
+            "PG2 {got} map={:?}",
+            std::fs::read_to_string("/proc/self/uid_map")
+                .unwrap_or_default()
+                .trim()
+        );
+        return;
+    }
+    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::process::CommandExt;
+    // SAFETY: geteuid takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("not run: needs root to make a root-owned anchor and run as a second uid");
+        return;
+    }
+    let bwrap = "/usr/bin/bwrap";
+    if !std::fs::metadata(bwrap).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0) {
+        eprintln!("not run: no root-owned {bwrap}");
+        return;
+    }
+    let base = std::path::Path::new("/run").join(format!("pg2-{}", std::process::id()));
+    let dir = base.join("etc");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("agents.json");
+    std::fs::write(&file, b"{}").unwrap();
+    let me = std::env::current_exe().unwrap();
+    let exe = base.join("t");
+    std::fs::copy(&me, &exe).unwrap();
+    let run = |p: &std::path::Path| {
+        let out = std::process::Command::new(bwrap)
+            .args(["--unshare-user", "--bind", "/", "/", "--"])
+            .arg(&exe)
+            .args(["--exact", "owner::tests::pg_2_inside_the_layers_user_namespace_roots_anchor_still_reads_as_roots", "--nocapture", "--test-threads=1"])
+            .env(ROLE, p)
+            .uid(65533)
+            .gid(65533)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.lines()
+            .find_map(|l| l.find("PG2 ").map(|i| l[i + 4..].to_string()))
+            .unwrap_or_else(|| format!("no line: {text} {}", String::from_utf8_lossy(&out.stderr)))
+    };
+    let roots = run(&file);
+    let own = base.join("own");
+    std::fs::create_dir_all(own.join("etc")).unwrap();
+    std::os::unix::fs::chown(&own, Some(65533), Some(65533)).unwrap();
+    let theirs = own.join("etc/agents.json");
+    std::fs::write(&theirs, b"{}").unwrap();
+    std::os::unix::fs::chown(own.join("etc"), Some(65533), Some(65533)).unwrap();
+    std::os::unix::fs::chown(&theirs, Some(65533), Some(65533)).unwrap();
+    let agents = run(&theirs);
+    let _ = std::fs::remove_dir_all(&base);
+    eprintln!("root's anchor inside the layer: {roots}; the reader's own: {agents}");
+    if roots.starts_with("no line") && roots.contains("uid map") {
+        eprintln!("not run: bubblewrap could not make a user namespace here");
+        return;
+    }
+    assert!(roots.starts_with("text"), "{roots}");
+    assert!(agents.starts_with("problem"), "{agents}");
+}

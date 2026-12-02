@@ -50,6 +50,63 @@ fn none(agent: bool, problem: String) -> Owners {
     }
 }
 
+/// Lane PG's request PG-2: how a file owned by `uid` shows to this process.
+/// In the user namespace of derm's mount layer (bubblewrap, run as an agent
+/// account, maps that account's uid alone: `write_uid_gid_map`,
+/// `bubblewrap.c:956-997` at v0.11.1) every owner the namespace does not
+/// map, root and the person included, shows the overflow uid
+/// (`/proc/sys/kernel/overflowuid`; user_namespaces(7), "Unmapped user and
+/// group IDs"). Everywhere else the map is the identity and this is `uid`.
+/// No process in the namespace can make a file show the overflow uid (it
+/// can chown only to mapped ids), so a file that shows it is owned by
+/// someone other than the account: the gate's checks compare with what
+/// root and the person show as, and still refuse every file of the
+/// account's.
+#[cfg(unix)]
+pub fn seen_uid(uid: u32) -> u32 {
+    let map = std::fs::read_to_string("/proc/self/uid_map").ok();
+    let overflow = std::fs::read_to_string("/proc/sys/kernel/overflowuid")
+        .ok()
+        .and_then(|t| t.trim().parse().ok())
+        .unwrap_or(65534);
+    seen_uid_with(uid, map.as_deref(), overflow)
+}
+
+/// What a file owned by `uid` (another user than this process) shows as,
+/// or `None` when this process's own uid shows the same, so the two cannot
+/// be told apart (an account whose uid is the overflow uid): every check
+/// that asks for `uid` then refuses.
+#[cfg(unix)]
+pub fn seen_other(uid: u32) -> Option<u32> {
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    seen_other_with(uid, me, seen_uid(uid))
+}
+
+/// [`seen_other`] with this process's uid and `uid`'s shown owner given.
+pub fn seen_other_with(uid: u32, me: u32, shown: u32) -> Option<u32> {
+    (uid == me || shown != me).then_some(shown)
+}
+
+/// [`seen_uid`] for a given `uid_map` text (`None`: no map, the identity)
+/// and overflow uid.
+pub fn seen_uid_with(uid: u32, map: Option<&str>, overflow: u32) -> u32 {
+    let Some(map) = map else { return uid };
+    for line in map.lines() {
+        let f: Vec<u64> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if let [inside, outside, count] = f[..] {
+            let u = u64::from(uid);
+            if u >= outside && u - outside < count {
+                return u32::try_from(inside + (u - outside)).unwrap_or(overflow);
+            }
+        }
+    }
+    overflow
+}
+
 /// What an anchor's text says about `uid` (`ownersFor`). `text` `None`: no
 /// file.
 pub fn owners_for(uid: u32, text: Option<&str>) -> Owners {
@@ -181,7 +238,7 @@ pub fn owners_for_account(uid: u32, text: Option<&str>, bridges: &[u32]) -> Opti
 pub fn bridge_owners(root: &std::path::Path, trusted: u32) -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;
     let ok_root = std::fs::symlink_metadata(root)
-        .is_ok_and(|m| m.is_dir() && m.uid() == trusted && m.mode() & 0o022 == 0);
+        .is_ok_and(|m| m.is_dir() && Some(m.uid()) == seen_other(trusted) && m.mode() & 0o022 == 0);
     if !ok_root {
         return Vec::new();
     }
@@ -193,7 +250,7 @@ pub fn bridge_owners(root: &std::path::Path, trusted: u32) -> Vec<u32> {
         .filter_map(|e| {
             let n: u32 = e.file_name().to_str()?.parse().ok()?;
             let m = std::fs::symlink_metadata(e.path()).ok()?;
-            (m.is_dir() && m.uid() == n && m.mode() & 0o022 == 0).then_some(n)
+            (m.is_dir() && Some(m.uid()) == seen_other(n) && m.mode() & 0o022 == 0).then_some(n)
         })
         .collect();
     out.sort_unstable();
@@ -225,7 +282,7 @@ pub fn bridge_owners_for(
 ) -> Vec<u32> {
     use std::os::unix::fs::MetadataExt;
     let ok_root = std::fs::symlink_metadata(root)
-        .is_ok_and(|m| m.is_dir() && m.uid() == trusted && m.mode() & 0o022 == 0);
+        .is_ok_and(|m| m.is_dir() && Some(m.uid()) == seen_other(trusted) && m.mode() & 0o022 == 0);
     if !ok_root {
         return Vec::new();
     }
@@ -245,7 +302,7 @@ pub fn bridge_owners_for(
             continue;
         };
         let ok = std::fs::symlink_metadata(root.join(first))
-            .is_ok_and(|m| m.is_dir() && m.uid() == n && m.mode() & 0o022 == 0);
+            .is_ok_and(|m| m.is_dir() && Some(m.uid()) == seen_other(n) && m.mode() & 0o022 == 0);
         if ok {
             out.push(n);
         }
@@ -312,7 +369,7 @@ pub fn read_anchor(file: &std::path::Path, from: &std::path::Path, trusted: u32)
         if m.file_type().is_symlink() {
             return Anchor::Problem(format!("{} is a link", p.display()));
         }
-        if m.uid() != trusted {
+        if Some(m.uid()) != seen_other(trusted) {
             return Anchor::Problem(format!("{} is not owned by uid {trusted}", p.display()));
         }
         if m.mode() & 0o022 != 0 {
@@ -406,6 +463,9 @@ pub fn set_owners_for_test(o: Option<Owners>) {
 pub fn owned_by_trusted(uid: u32) -> bool {
     match trusted_owners() {
         None => true,
+        #[cfg(unix)]
+        Some(o) => o.uids.iter().any(|t| seen_other(*t) == Some(uid)),
+        #[cfg(not(unix))]
         Some(o) => o.uids.contains(&uid),
     }
 }
