@@ -700,6 +700,7 @@ fn reason(r: &str) -> String {
         "recordingOff" => "recording off".into(),
         "noGateRecord" => "no gate record".into(),
         "telemetrySilent" => "telemetry silent".into(),
+        "deniedRan" => "denied, then ran".into(),
         other => clean(other, 20),
     }
 }

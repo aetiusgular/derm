@@ -72,6 +72,7 @@ fn flag_rank(f: &Value) -> u8 {
         "leftRunning" => 4,
         "noGateRecord" => 5,
         "telemetrySilent" => 5,
+        "deniedRan" => 4,
         _ => 6,
     }
 }

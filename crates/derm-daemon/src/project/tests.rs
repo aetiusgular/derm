@@ -354,6 +354,13 @@ fn bt2_2_a_refused_send_says_it_was_refused() {
     assert_eq!(ok(&r)["delivered"], json!([]));
     assert_eq!(ok(&r)["asked"], json!(["c-b"]));
     assert_eq!(ok(&r)["refused"], json!(["c-b"]), "{r:?}");
+    // S box test Look out for 17 (step 4a: "Derm didn't give a reason"):
+    // each refused target carries why.
+    assert_eq!(
+        ok(&r)["reasons"]["c-b"],
+        json!("the person said no"),
+        "{r:?}"
+    );
     // The reply has exactly the keys the contract lists.
     let schema: Value = serde_json::from_str(include_str!(
         "../../../../contracts/project-tools.schema.json"
@@ -372,6 +379,20 @@ fn bt2_2_a_refused_send_says_it_was_refused() {
     // In its own project nothing is asked or refused.
     let r = s.msg_send(chat("c-a"), "c-a2", "x", None);
     assert_eq!(ok(&r)["refused"], json!([]), "{r:?}");
+    assert_eq!(ok(&r)["reasons"], json!({}), "{r:?}");
+    // A timeout and no approver say so, not that the person refused.
+    for (answer, why) in [
+        (Asked::Timeout, "no one answered the ask in time"),
+        (Asked::NoApprover, "no derm approver is connected to ask"),
+    ] {
+        let fake = Fake::new(answer);
+        let s = state(&fake);
+        s.note_mint("c-a", A);
+        s.note_mint("c-b", B);
+        let r = s.msg_send(chat("c-a"), "c-b", "hello", None);
+        assert_eq!(ok(&r)["refused"], json!(["c-b"]), "{r:?}");
+        assert_eq!(ok(&r)["reasons"]["c-b"], json!(why), "{r:?}");
+    }
     let fake = Fake::new(Asked::Once);
     let s = state(&fake);
     s.note_mint("c-a", A);
@@ -626,7 +647,10 @@ fn a_read_across_projects_asks_and_a_no_serves_nothing() {
     s.note_mint("c-b", B);
     s.screen_put(Caller::Daemon, &put("c-b", "$ cat .env\nKEY=1", 0));
     let e = err(&s.screen_read(chat("c-a"), "c-b", None));
-    assert!(e.contains("did not allow"), "{e}");
+    assert!(
+        e.contains("was not read") && e.contains("the person said no"),
+        "{e}"
+    );
     assert_eq!(fake.asks()[0].tool, TOOL_READ);
     let rec = &fake.records(kinds::READ)[0];
     assert_eq!(

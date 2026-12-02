@@ -57,7 +57,12 @@ impl Host for Daemon {
         match (answer, scope) {
             (Answer::Yes, AnswerScope::Session) => Asked::Session,
             (Answer::Yes, AnswerScope::Once) => Asked::Once,
-            (Answer::No, _) => Asked::No,
+            // S box test Look out for 17: a refusal keeps why.
+            (Answer::No, _) => match by {
+                AnsweredBy::Timeout => Asked::Timeout,
+                AnsweredBy::None => Asked::NoApprover,
+                _ => Asked::No,
+            },
         }
     }
 

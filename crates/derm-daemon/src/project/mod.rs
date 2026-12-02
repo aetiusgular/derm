@@ -81,12 +81,30 @@ pub enum Caller<'a> {
 /// The person's answer to an ask across projects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// No, a timeout, or no approver (case 63).
+    /// No, from the approver.
     No,
+    /// No one answered in time (S box test Look out for 17: told apart, so
+    /// a refusal carries its reason).
+    Timeout,
+    /// No approver connected (case 63).
+    NoApprover,
     /// Yes, this once.
     Once,
     /// Yes, for the rest of the caller's chat (P7).
     Session,
+}
+
+impl Asked {
+    /// Why an answer refused, in the words a refused target's reason
+    /// carries; `None` for a yes.
+    pub fn refused(self) -> Option<&'static str> {
+        match self {
+            Asked::No => Some("the person said no"),
+            Asked::Timeout => Some("no one answered the ask in time"),
+            Asked::NoApprover => Some("no derm approver is connected to ask"),
+            Asked::Once | Asked::Session => None,
+        }
+    }
 }
 
 /// What the project layer needs from the daemon around it.
@@ -491,7 +509,7 @@ impl State {
 
     fn ask(&self, tool: &str, chat: &str, harness: &str, summary: String) -> Asked {
         let Some(host) = self.host() else {
-            return Asked::No;
+            return Asked::NoApprover;
         };
         host.ask(ApprovalRequest {
             id: format!("derm-project-{}", uuid::Uuid::new_v4().simple()),
@@ -617,6 +635,8 @@ impl State {
         // BT2-2 (P box test 2): the targets asked whose answer was no, so the
         // agent is told the message was dropped, not that it waits.
         let mut refused = Vec::new();
+        // S box test Look out for 17: why each refused target was refused.
+        let mut reasons = serde_json::Map::new();
         // F5R-4 (the review): targets allowed that stopped before delivery.
         let mut undelivered = Vec::new();
         for t in targets {
@@ -642,11 +662,13 @@ impl State {
                 if a == Asked::Session {
                     self.grant(chat, harness, &mine, &t.project);
                 }
-                answer = Some(if a == Asked::No { "no" } else { "yes" });
-                if a == Asked::No {
+                let why = a.refused();
+                answer = Some(if why.is_some() { "no" } else { "yes" });
+                if let Some(why) = why {
                     refused.push(t.chat.clone());
+                    reasons.insert(t.chat.clone(), Value::from(why));
                 }
-                a != Asked::No
+                why.is_none()
             };
             if go {
                 if self.deliver(
@@ -691,7 +713,7 @@ impl State {
             );
         }
         ok_result(
-            json!({"id": id, "delivered": delivered, "asked": asked, "refused": refused, "undelivered": undelivered}),
+            json!({"id": id, "delivered": delivered, "asked": asked, "refused": refused, "reasons": reasons, "undelivered": undelivered}),
         )
     }
 
@@ -834,8 +856,9 @@ impl State {
             if a == Asked::Session {
                 self.grant(chat, harness, &mine, &theirs);
             }
-            answer = Some(if a == Asked::No { "no" } else { "yes" });
-            if a == Asked::No {
+            let why = a.refused();
+            answer = Some(if why.is_some() { "no" } else { "yes" });
+            if let Some(why) = why {
                 self.record(
                     target,
                     &target_harness,
@@ -846,7 +869,7 @@ impl State {
                            "sha256": sha256_hex(b""), "asked": true, "answer": "no"}),
                 );
                 return error(format!(
-                    "screen.read: the person did not allow chat {target}'s terminal to be read from this project"
+                    "screen.read: chat {target}'s terminal was not read from this project: {why}"
                 ));
             }
         }

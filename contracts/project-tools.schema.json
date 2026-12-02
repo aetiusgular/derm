@@ -63,6 +63,7 @@
         "delivered",
         "asked",
         "refused",
+        "reasons",
         "undelivered"
       ],
       "properties": {
@@ -88,6 +89,16 @@
           "description": "Targets in another project the person was asked about and refused (or no approver answered): the message was dropped, not queued (BT2-2).",
           "items": {
             "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          }
+        },
+        "reasons": {
+          "type": "object",
+          "description": "Why each refused target was refused: \"the person said no\", \"no one answered the ask in time\" or \"no derm approver is connected to ask\" (S box test Look out for 17).",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "propertyNames": {
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
           }
         },

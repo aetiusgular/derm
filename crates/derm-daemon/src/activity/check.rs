@@ -105,6 +105,9 @@ pub enum FlagReason {
     /// work, and from which no telemetry record arrived (the review of
     /// E1-12, 6-4).
     TelemetrySilent,
+    /// A call derm's gate denied whose post hook still ran: the harness ran
+    /// it (lane PG's request PG-3 with S box test's SBT-3).
+    DeniedRan,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1764,6 +1767,7 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
 
     found.extend(left_running(input, &windows, &tree));
     found.extend(no_gate_record(input));
+    found.extend(denied_then_ran(input));
     found.extend(telemetry_silent(input));
     let flags = dedupe(input.events, found);
     let mut expected = dedupe(input.events, hidden);
@@ -1871,6 +1875,108 @@ fn no_gate_record<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
         out.push(Candidate {
             event: e,
             reason: FlagReason::NoGateRecord,
+            summary: one_line(&summary, 300),
+            tier: None,
+            subject: call.to_string(),
+            grouped_path: None,
+            alone: true,
+        });
+    }
+    // SBT-2 (S box test, step 3): Codex 0.167.2 runs an account chat's shell
+    // commands inside Code Mode's `exec` cells, which the tap sees as code
+    // tool calls and the loop above leaves alone; each nested call reaches
+    // derm's gate under its own id, which no tap record carries. Codex runs
+    // a call's post hook only after its handler ran and succeeded
+    // (`core/src/tools/registry.rs:855-874, 950-963` at 0.167.2: a pre-hook
+    // block returns before the handler), so in a session-flags chat a
+    // post-hook `tool.call` that no tap call and no pre-tool decision
+    // names is a nested call that ran past the gate. A chat token can post
+    // such a record too (case 66); the row then names a forged record.
+    let tapped: HashSet<(&str, &str)> = input
+        .events
+        .iter()
+        .filter(|e| e.source == ActivitySource::Tap && e.kind == "tap.call")
+        .filter_map(|e| Some((e.chat_id.as_str(), str_field(e, "callId")?)))
+        .collect();
+    for e in input.events {
+        if e.source != ActivitySource::Adapter || e.kind != "tool.call" {
+            continue;
+        }
+        if watched.get(e.chat_id.as_str()) != Some(&true) {
+            continue;
+        }
+        let Some(call) = str_field(e, "toolUseId") else {
+            continue;
+        };
+        let tool = str_field(e, "tool").unwrap_or("");
+        let key = (e.chat_id.as_str(), call);
+        if tapped.contains(&key)
+            || decided.contains(&key)
+            || derm_core::policy::no_pre_hook_tool(&e.harness, tool)
+            || !seen.insert(key)
+        {
+            continue;
+        }
+        let summary = format!(
+            "derm's post hook saw {tool} call {call} finish (a call inside a Code Mode cell, which the tap does not see) and no gate decision names it: Codex ran it past derm's gate (the hook failed or timed out, or a workspace's managed-hooks-only rule dropped it), the record was lost, or a chat token posted it"
+        );
+        out.push(Candidate {
+            event: e,
+            reason: FlagReason::NoGateRecord,
+            summary: one_line(&summary, 300),
+            tier: None,
+            subject: call.to_string(),
+            grouped_path: None,
+            alone: true,
+        });
+    }
+    out
+}
+
+/// Lane PG's request PG-3 with S box test's SBT-3 (step 3b): a call derm's
+/// gate denied that the harness ran anyway. When a hook's shell dies while
+/// derm waits on an ask, the orphaned `derm` still posts its deny at the
+/// timeout, but Codex 0.167.2 has already read the dead hook as failed, not
+/// blocking (`hooks/src/events/pre_tool_use.rs:292-297`), and runs the call
+/// (case 70); its post hook then posts the call's `tool.call`. Codex runs a
+/// post hook only after the handler ran and succeeded (`core/src/tools/
+/// registry.rs:855-874, 950-963`), so a `tool.call` for a call whose
+/// decision was a deny means the deny did not hold. Only the post hook's
+/// record counts as having run: a denied call still comes back to the model
+/// with the deny's text as its output, which the tap reads as a result. In
+/// every chat, whatever its route; a chat token can post either record
+/// (case 66), and the row then names what it posted.
+fn denied_then_ran<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
+    let denied: HashSet<(&str, &str)> = input
+        .events
+        .iter()
+        .filter(|e| e.source == ActivitySource::Adapter && e.kind == "approval")
+        .filter(|e| str_field(e, "decision").is_some_and(|d| d.eq_ignore_ascii_case("deny")))
+        .filter_map(|e| Some((e.chat_id.as_str(), str_field(e, "toolUseId")?)))
+        .collect();
+    if denied.is_empty() {
+        return Vec::new();
+    }
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
+    let mut out = Vec::new();
+    for e in input.events {
+        if e.source != ActivitySource::Adapter || e.kind != "tool.call" {
+            continue;
+        }
+        let Some(call) = str_field(e, "toolUseId") else {
+            continue;
+        };
+        let key = (e.chat_id.as_str(), call);
+        if !denied.contains(&key) || !seen.insert(key) {
+            continue;
+        }
+        let tool = str_field(e, "tool").unwrap_or("");
+        let summary = format!(
+            "derm's gate denied {tool} call {call}, and the harness ran it (its post hook ran): the deny did not reach the harness (the hook's shell was killed, or the hook timed out and the harness let the call through), or a chat token posted one of the two records"
+        );
+        out.push(Candidate {
+            event: e,
+            reason: FlagReason::DeniedRan,
             summary: one_line(&summary, 300),
             tier: None,
             subject: call.to_string(),
@@ -2087,6 +2193,7 @@ pub fn reason_key(reason: FlagReason) -> &'static str {
         FlagReason::RecordingOff => "recordingOff",
         FlagReason::NoGateRecord => "noGateRecord",
         FlagReason::TelemetrySilent => "telemetrySilent",
+        FlagReason::DeniedRan => "deniedRan",
     }
 }
 
@@ -3360,6 +3467,151 @@ mod tests {
             assert!(f.summary.contains("no gate decision"), "{}", f.summary);
             assert!(f.summary.contains("managed-hooks-only"), "{}", f.summary);
         }
+    }
+
+    /// SBT-2 (S box test, step 3): an account Codex chat runs its shell
+    /// commands inside Code Mode `exec` cells (every `tap.call` there was
+    /// `exec` or `wait`), and the nested call reaches derm's gate under an
+    /// id no tap record carries. A nested call whose post hook ran with no
+    /// pre-tool decision ran past the gate: flagged once. A nested call with
+    /// a decision, a tap-seen call (judged by the loop for the tap), and
+    /// `write_stdin` are not; nor a chat with no gate.
+    #[test]
+    fn sbt_2_a_nested_code_mode_call_with_no_gate_decision_is_flagged() {
+        let start = |chat: &str, how: &str| {
+            let mut e = chat_ev(
+                &format!("start-{chat}"),
+                1,
+                chat,
+                ActivitySource::Run,
+                "run.start",
+                json!({
+                    "boundary": "landlock",
+                    "gate": {"expected": false, "route": how},
+                    "tap": {"on": true},
+                }),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let tap = |id: &str, chat: &str, call: &str, tool: &str| {
+            let mut e = chat_ev(
+                id,
+                10,
+                chat,
+                ActivitySource::Tap,
+                "tap.call",
+                json!({"callId": call, "toolNormalized": tool, "resultSha256": "ab"}),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let rec = |id: &str, chat: &str, kind: &str, call: &str, tool: &str| {
+            let mut e = chat_ev(
+                id,
+                9,
+                chat,
+                ActivitySource::Adapter,
+                kind,
+                json!({"toolUseId": call, "decision": "allow", "tool": tool}),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let flags = check(
+            &[
+                start("a1", "session-flags"),
+                // The model's call: a Code Mode cell, not judged.
+                tap("t1", "a1", "call_cell", "exec"),
+                // Nested, decided, ran: fine.
+                rec("g1", "a1", "approval", "call_n1", "bash"),
+                rec("p1", "a1", "tool.call", "call_n1", "bash"),
+                // Nested, no decision, ran: flagged (the hook and its derm
+                // were both killed before any record).
+                rec("p2", "a1", "tool.call", "call_n2", "bash"),
+                // Its post record twice: one row.
+                rec("p2b", "a1", "tool.call", "call_n2", "bash"),
+                // A tap-seen call with no decision: the tap's loop flags it
+                // by its tap record, once.
+                tap("t3", "a1", "call_t3", "shell"),
+                rec("p3", "a1", "tool.call", "call_t3", "shell"),
+                // `write_stdin`: no pre hook by design.
+                rec("p4", "a1", "tool.call", "call_n4", "write_stdin"),
+                // No gate by choice.
+                start("a2", "none"),
+                rec("p5", "a2", "tool.call", "call_n5", "bash"),
+            ],
+            &[],
+        );
+        let mut ids: Vec<&str> = flags
+            .iter()
+            .filter(|f| f.reason == FlagReason::NoGateRecord)
+            .map(|f| f.event_id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["p2", "t3"], "{flags:?}");
+        let nested = flags.iter().find(|f| f.event_id == "p2").unwrap();
+        assert!(nested.summary.contains("call_n2"), "{}", nested.summary);
+        assert!(nested.summary.contains("Code Mode"), "{}", nested.summary);
+    }
+
+    /// Lane PG's request PG-3 with SBT-3 (S box test, step 3b): the hook's
+    /// shell was killed; at its timeout the orphaned `derm` posted
+    /// "bash deny", but Codex had read the dead hook as failed, ran the
+    /// call, and its post hook posted "bash done". A deny followed by the
+    /// call's post-hook record is flagged `deniedRan`, in any chat. A deny
+    /// with no post record, an allow with one, and a deny the tap saw come
+    /// back (a denied call returns the deny's text as its output) are not.
+    #[test]
+    fn pg_3_sbt_3_a_call_the_gate_denied_that_then_ran_is_flagged() {
+        let rec = |id: &str, at: i64, chat: &str, kind: &str, call: &str, decision: &str| {
+            let mut e = chat_ev(
+                id,
+                at,
+                chat,
+                ActivitySource::Adapter,
+                kind,
+                json!({"toolUseId": call, "decision": decision, "tool": "bash"}),
+            );
+            e.harness = "codex".into();
+            e
+        };
+        let mut tapped = chat_ev(
+            "t9",
+            12,
+            "c1",
+            ActivitySource::Tap,
+            "tap.call",
+            json!({"callId": "call_d", "toolNormalized": "bash", "resultSha256": "ab"}),
+        );
+        tapped.harness = "codex".into();
+        let flags = check(
+            &[
+                // The box's records 3162, 3163.
+                rec("a1", 10, "c1", "approval", "call_a", "deny"),
+                rec("a1p", 11, "c1", "tool.call", "call_a", "deny"),
+                // Denied, never ran.
+                rec("b1", 10, "c1", "approval", "call_b", "deny"),
+                // Allowed and ran.
+                rec("c1", 10, "c1", "approval", "call_c", "allow"),
+                rec("c1p", 11, "c1", "tool.call", "call_c", "allow"),
+                // Denied; the model got the deny back as its result.
+                rec("d1", 10, "c1", "approval", "call_d", "deny"),
+                tapped,
+                // The same call id in another chat ran: not this chat's.
+                rec("e1p", 11, "c2", "tool.call", "call_b", "allow"),
+            ],
+            &[],
+        );
+        let ran: Vec<&Flag> = flags
+            .iter()
+            .filter(|f| f.reason == FlagReason::DeniedRan)
+            .collect();
+        assert_eq!(ran.len(), 1, "{flags:?}");
+        assert_eq!(ran[0].event_id, "a1p");
+        assert!(ran[0].summary.contains("call_a"), "{}", ran[0].summary);
+        assert!(ran[0].summary.contains("denied"), "{}", ran[0].summary);
+        assert_eq!(reason_key(FlagReason::DeniedRan), "deniedRan");
     }
 
     #[test]
