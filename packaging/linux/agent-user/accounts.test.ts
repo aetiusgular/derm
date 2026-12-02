@@ -335,6 +335,29 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(readFileSync(join(dir, "uninstall-account.sh"), "utf8")).toContain("group-folders");
   });
 
+  // Review P2R-13 (red first): files the accounts made inside a project
+  // carry the group's id too, a registry under a linked folder is not read,
+  // and the uninstaller keeps the group when the helper fails.
+  it("looks inside the project folders and follows no link to a registry (P2R-13)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-p2r13-"));
+    const proj = join(base, "p");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    writeFileSync(join(proj, "src", "made.txt"), "x");
+    const real = join(base, "real");
+    mkdirSync(real);
+    const reg = join(real, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+    const gid = lstatSync(proj).gid;
+    const listed = py("group-folders", String(gid), reg).stdout.split("\n").filter(Boolean);
+    expect(listed).toContain(join(proj, "src", "made.txt"));
+    const linked = join(base, "linked");
+    symlinkSync(real, linked);
+    expect(py("group-folders", String(gid), join(linked, "projects.json")).stdout).toBe("");
+    const un = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
+    expect(un).toContain("could not check which folders still have its id");
+    expect(un).not.toMatch(/group-folders[^\n]*\|\| true/);
+  });
+
   // Request PG-6 (lane PG): the check names what an account chat's mount
   // layer needs, bubblewrap and, where the kernel restricts user
   // namespaces, AppArmor's bwrap-userns-restrict profile. A missing layer
@@ -382,5 +405,25 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
       expect(open[0].skipped, open[0].detail).toBeUndefined();
       expect(open[0].detail).toContain("/usr/bin/bwrap");
     }
+    // Review P2R-14 (red first): --probe runs bubblewrap as derm's layer
+    // does (`mount::probe`): with --dev, the nested user namespace and a
+    // devpts mount, and a tmpfs, so it fails where the layer would.
+    const args = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          "import importlib.util,json,sys\n" +
+            "s=importlib.util.spec_from_file_location('a',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n" +
+            "print(json.dumps(m.PROBE_ARGS))",
+          helper,
+        ],
+        { encoding: "utf8" },
+      ),
+    ) as string[];
+    expect(args.join(" ")).toBe("--unshare-user --die-with-parent --bind / / --dev /dev --tmpfs /tmp -- /bin/true");
+    const rust = readFileSync(join(dir, "..", "..", "..", "crates", "derm-cli", "src", "run", "mount", "mod.rs"), "utf8");
+    for (const a of ["--dev", "--tmpfs", "--die-with-parent"]) expect(rust).toContain(`"${a}"`);
   });
 });

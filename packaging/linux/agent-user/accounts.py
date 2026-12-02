@@ -841,6 +841,14 @@ USERNS_SYSCTL = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
 BWRAP_PROFILE = "/etc/apparmor.d/bwrap-userns-restrict"
 
 
+# Review P2R-14: the probe runs bubblewrap as derm's layer does
+# (crates/derm-cli/src/run/mount/mod.rs, `probe`): --dev makes unprivileged
+# bubblewrap nest a second user namespace and mount a devpts
+# (bubblewrap.c:2136-2143, 3285-3297 at v0.11.1), and a tmpfs, so the check
+# fails where the layer would.
+PROBE_ARGS = ["--unshare-user", "--die-with-parent", "--bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "--", "/bin/true"]
+
+
 def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PROFILE):
     """Request PG-6 (lane PG): what an account chat's mount layer needs.
     derm makes it with Ubuntu's /usr/bin/bwrap, by that path, only when it
@@ -879,7 +887,7 @@ def check_layer(rep, probe, bwrap=BWRAP, sysctl=USERNS_SYSCTL, profile=BWRAP_PRO
         rep.ok(name, detail)
         return
     try:
-        r = subprocess.run([bwrap, "--unshare-user", "--ro-bind", "/", "/", "--", "/bin/true"], capture_output=True, text=True, timeout=10, check=False)
+        r = subprocess.run([bwrap, *PROBE_ARGS], capture_output=True, text=True, timeout=10, check=False)
         made, why = r.returncode == 0, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[0]
     except (OSError, subprocess.SubprocessError) as e:
         made, why = False, str(e)
@@ -1007,18 +1015,40 @@ def cmd_marker(rules=RULES, marker=MARKER):
     os.replace(tmp, marker)
 
 
-def group_folders(gid, registries, cap=1 << 20):
+def open_nofollow(path, flags):
+    """Review P2R-13: opens an absolute `path` one part at a time from `/`,
+    with no link followed at any part (O_NOFOLLOW on each folder and on the
+    file), so a registry under a folder that is a link is not read."""
+    parts = [p for p in path.split("/") if p]
+    if not path.startswith("/") or not parts or any(p in (".", "..") for p in parts):
+        raise OSError(errno.EINVAL, "not a plain absolute path", path)
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     """SBT-6 (S box test): the folders a person's registered projects name,
     and every folder above each, that still carry `gid` (the accounts'
     group, about to be deleted). Each registry (`~/.derm/projects.json`,
-    contracts/projects.md 1.2) is opened with no link followed and read up
-    to `cap` bytes; one that is missing, a link, too big or not JSON names
-    nothing. Paths are read as written (`folder` is a real path when `derm
-    project add` took it) and never followed: lstat only."""
+    contracts/projects.md 1.2) is opened with no link followed at any part
+    (review P2R-13) and read up to `cap` bytes; one that is missing, under a
+    link, too big or not JSON names nothing. Paths are read as written
+    (`folder` is a real path when `derm project add` took it) and never
+    followed: lstat only. Review P2R-13: what the accounts made inside each
+    folder carries their group too, so each is walked, no link followed, up
+    to `walk_cap` entries; a folder with more is named with a note that it
+    was not checked whole."""
     out = set()
     for reg in registries:
         try:
-            fd = os.open(reg, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            fd = open_nofollow(reg, os.O_RDONLY | os.O_NONBLOCK)
         except OSError:
             continue
         try:
@@ -1040,7 +1070,23 @@ def group_folders(gid, registries, cap=1 << 20):
             folder = p.get("folder") if isinstance(p, dict) else None
             if not isinstance(folder, str) or not folder.startswith("/") or "\0" in folder:
                 continue
-            path = os.path.normpath(folder)
+            top = os.path.normpath(folder)
+            seen = 0
+            for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: None):
+                for name in dirs + files:
+                    seen += 1
+                    if seen > walk_cap:
+                        break
+                    q = os.path.join(root, name)
+                    try:
+                        if os.lstat(q).st_gid == gid:
+                            out.add(q)
+                    except OSError:
+                        pass
+                if seen > walk_cap:
+                    out.add(f"{top} (not checked whole: more than {walk_cap} entries)")
+                    break
+            path = top
             while True:
                 try:
                     if os.lstat(path).st_gid == gid:
