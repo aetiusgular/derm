@@ -221,6 +221,65 @@ pub(crate) fn plain(s: &str) -> bool {
     s.starts_with('/') && !s.contains('\'') && !s.chars().any(char::is_control)
 }
 
+/// Second review F3: makes `full` (a cover folder under the project folder
+/// `base`) a real folder, walking from `base` one part at a time with no
+/// link followed and making what is missing (0700, as the account), so
+/// bubblewrap, which follows links on a destination, mounts the cover there
+/// and nowhere else. A link or a file on the way refuses the start.
+pub(crate) fn ensure_cover_dir(base: &str, full: &str) -> Result<(), String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let rel = full
+        .strip_prefix(base.trim_end_matches('/'))
+        .and_then(|r| r.strip_prefix('/'))
+        .ok_or_else(|| format!("{full} is not under {base}"))?;
+    let open = |at: i32, name: &CString| -> std::io::Result<OwnedFd> {
+        // SAFETY: `name` is a C string that lives across the call.
+        let fd = unsafe {
+            libc::openat(
+                at,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a descriptor we just opened and own.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let c = |s: &str| CString::new(s).map_err(|_| format!("{full}: a NUL in the path"));
+    let mut cur = open(libc::AT_FDCWD, &c(base)?).map_err(|e| format!("{base}: {e}"))?;
+    let mut shown = base.trim_end_matches('/').to_string();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        if part == "." || part == ".." {
+            return Err(format!("{full}: not a plain path"));
+        }
+        shown = format!("{shown}/{part}");
+        let name = c(part)?;
+        let next = match open(cur.as_raw_fd(), &name) {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
+                // SAFETY: as above; `cur` is an open folder.
+                if unsafe { libc::mkdirat(cur.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::EEXIST) {
+                        return Err(format!("{shown}: {e}"));
+                    }
+                }
+                open(cur.as_raw_fd(), &name).map_err(|e| format!("{shown}: {e}"))?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "{shown} is a link or not a folder ({e}); remove it and start the chat again"
+                ))
+            }
+        };
+        cur = next;
+    }
+    Ok(())
+}
+
 /// bubblewrap's arguments, before `--`. `data` names, per tool file, the
 /// descriptor its bytes are read from (`--ro-bind-data FD DEST`), and `info`
 /// the descriptor bubblewrap writes the child's pid to.
@@ -251,6 +310,18 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             all.clone(),
         ]);
         a.extend(["--bind".into(), own.clone(), own.clone()]);
+        // Second review F3: before the tool shell's folder, so a cover that
+        // lands on it fails bubblewrap's `--dir` there.
+        for d in &layer.cover_dirs {
+            a.extend([
+                "--perms".into(),
+                "0555".into(),
+                "--tmpfs".into(),
+                d.clone(),
+                "--remount-ro".into(),
+                d.clone(),
+            ]);
+        }
         if let Some(dir) = layer.tool_dir() {
             a.extend(["--perms".into(), "0755".into(), "--dir".into(), dir]);
             for (fd, dest) in data {
@@ -274,16 +345,7 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     for h in &layer.hide {
         a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
     }
-    for d in &layer.cover_dirs {
-        a.extend([
-            "--perms".into(),
-            "0555".into(),
-            "--tmpfs".into(),
-            d.clone(),
-            "--remount-ro".into(),
-            d.clone(),
-        ]);
-    }
+
     if let Some(fd) = info {
         a.extend(["--info-fd".into(), fd.to_string()]);
     }
@@ -455,6 +517,14 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
     }
     let mut layer = layer.clone();
     layer.hide.retain(|h| is_socket(h));
+    for d in &layer.cover_dirs {
+        let Some(base) = layer.project.as_deref() else {
+            return fail(format!("{d}: no project folder to cover it in"));
+        };
+        if let Err(why) = ensure_cover_dir(base, d) {
+            return fail(why);
+        }
+    }
     let stages = match stages(spec, &layer) {
         Ok(s) => s,
         Err(e) => return fail(e),

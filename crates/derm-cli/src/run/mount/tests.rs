@@ -636,3 +636,54 @@ fn p2r_11_only_eacces_on_the_marker_means_inside_a_tool_domain() {
         assert!(marker_says(e(n)).is_err(), "{n}");
     }
 }
+
+/// Second review F3 (red first): a link planted on a cover folder's path
+/// (a tool command can rename `.codex` and make one) would have bubblewrap
+/// mount the cover where the link points, over the tool shell's folder or
+/// root's files. The helper walks the path from the project folder with no
+/// link followed, makes what is missing, and refuses the start on a link
+/// or a file.
+#[test]
+fn r2_f3_a_link_on_the_cover_folders_path_refuses_the_start() {
+    let t = Tree::new();
+    let base = t.p("acct/projects/aaaaaaaaaaaaaaaa");
+    let rel = format!("home/{CODEX_APP_SERVER_DIR}");
+    let full = format!("{base}/{rel}");
+    // Missing: made.
+    ensure_cover_dir(&base, &full).expect("made");
+    assert!(std::path::Path::new(&full).is_dir());
+    ensure_cover_dir(&base, &full).expect("there");
+    // A link at `.codex`.
+    let codex = format!("{base}/home/.codex");
+    std::fs::rename(&codex, format!("{base}/home/.codex-old")).unwrap();
+    std::os::unix::fs::symlink(t.p("acct/projects/.derm-tool"), &codex).unwrap();
+    let e = ensure_cover_dir(&base, &full).unwrap_err();
+    assert!(e.contains(".codex"), "{e}");
+    std::fs::remove_file(&codex).unwrap();
+    // A link at the folder itself, and a file there.
+    std::fs::create_dir(&codex).unwrap();
+    std::os::unix::fs::symlink("../../../.derm-tool", &full).unwrap();
+    assert!(ensure_cover_dir(&base, &full).is_err());
+    std::fs::remove_file(&full).unwrap();
+    std::fs::write(&full, b"x").unwrap();
+    assert!(ensure_cover_dir(&base, &full).is_err());
+    // Not under the project folder.
+    assert!(ensure_cover_dir(&base, "/etc/derm").is_err());
+}
+
+/// Second review F3: the cover comes before the tool shell's folder, so a
+/// cover that lands on it makes bubblewrap fail at `--dir` rather than hide
+/// the tool shell.
+#[test]
+fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
+    let l = layer(true);
+    let joined = argv(
+        &l,
+        &[(7, format!("{}/bash", l.tool_dir().unwrap()))],
+        Some(9),
+    )
+    .join(" ");
+    let cover = joined.find("--remount-ro").unwrap();
+    let tool = joined.find("--dir ").unwrap();
+    assert!(cover < tool, "{joined}");
+}
