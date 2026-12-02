@@ -1898,7 +1898,20 @@ fn no_gate_record<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
         .filter(|e| e.source == ActivitySource::Tap && e.kind == "tap.call")
         .filter_map(|e| Some((e.chat_id.as_str(), str_field(e, "callId")?)))
         .collect();
-    for e in input.events {
+    // Review P2R-7: a decision counts for a nested call only when it came
+    // before the call's post record (the pre hook decides before the
+    // handler runs); one posted after it, by a chat token or late, does not
+    // hide the row. A decision forged before the post record still does
+    // (open: the gate's decisions share the chat's connection).
+    let mut decided_at: HashMap<(&str, &str), usize> = HashMap::new();
+    for (i, e) in input.events.iter().enumerate() {
+        if e.source == ActivitySource::Adapter && e.kind == "approval" {
+            if let Some(call) = str_field(e, "toolUseId") {
+                decided_at.entry((e.chat_id.as_str(), call)).or_insert(i);
+            }
+        }
+    }
+    for (i, e) in input.events.iter().enumerate() {
         if e.source != ActivitySource::Adapter || e.kind != "tool.call" {
             continue;
         }
@@ -1911,7 +1924,7 @@ fn no_gate_record<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
         let tool = str_field(e, "tool").unwrap_or("");
         let key = (e.chat_id.as_str(), call);
         if tapped.contains(&key)
-            || decided.contains(&key)
+            || decided_at.get(&key).is_some_and(|&at| at < i)
             || derm_core::policy::no_pre_hook_tool(&e.harness, tool)
             || !seen.insert(key)
         {
@@ -3537,6 +3550,9 @@ mod tests {
                 rec("p2", "a1", "tool.call", "call_n2", "bash"),
                 // Its post record twice: one row.
                 rec("p2b", "a1", "tool.call", "call_n2", "bash"),
+                // Review P2R-7: a decision posted after the post record
+                // (a chat token can post one) does not hide the row.
+                rec("g2f", "a1", "approval", "call_n2", "bash"),
                 // A tap-seen call with no decision: the tap's loop flags it
                 // by its tap record, once.
                 tap("t3", "a1", "call_t3", "shell"),
