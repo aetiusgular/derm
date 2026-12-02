@@ -56,10 +56,12 @@ fn s3_renewal_asks_only_for_the_harness_s_b1_showed_keeps_its_store() {
     // cloud config bundle's 20 s wait (`cloud-config/src/service.rs:35,
     // 130-153`; a held renewal there ended at 19.99 s on the box, S box
     // test step 8), so derm answers with room for the refresh and the
-    // bundle's own fetch before 20 s.
+    // bundle's own fetch before 20 s. Review P2R-10: the 20 s starts before
+    // the refresh (`service.rs:130-153`, auth() is the first step inside
+    // it), so derm answers by 10 s, leaving 10 s.
     let by = answer_by("codex").unwrap();
     assert!(
-        by <= Duration::from_secs(12) && by >= Duration::from_secs(8),
+        by <= Duration::from_secs(10) && by >= Duration::from_secs(8),
         "{by:?}"
     );
     assert_eq!(answer_by("pi"), None);
@@ -199,10 +201,10 @@ fn s7_c7_the_start_line_says_what_derm_can_gate() {
     // Review SR2-7: the card's own time, 18 s (20 s less the margin).
     assert!(l.contains("each renewal") && l.contains("18 s"), "{l}");
     // Codex on derm's route in ask mode: since S-B1's Codex half passed
-    // (S box test step 8), it asks at each renewal too, within its own 10 s
-    // card (12 s less the margin).
+    // (S box test step 8), it asks at each renewal too, within its own 8 s
+    // card (10 s less the margin; review P2R-10).
     let l = signin_start_line("codex", ask, true, true, "none", false, None);
-    assert!(l.contains("each renewal") && l.contains("10 s"), "{l}");
+    assert!(l.contains("each renewal") && l.contains("8 s"), "{l}");
     let l = signin_start_line("pi", ask, true, false, "none", false, None);
     assert!(l.contains("Pi was not run on an agent account"), "{l}");
     // A dry run says what a run would ask.

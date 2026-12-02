@@ -170,12 +170,13 @@ pub fn renewal_ask_built(service: &str) -> Result<(), &'static str> {
 /// `manager.rs:2603-2617`, and the bundle loader calls it, `cloud-config/
 /// src/chatgpt.rs:33-45`, under `CLOUD_CONFIG_BUNDLE_TIMEOUT`, `service.rs:
 /// 35, 130-153`; S box test step 8: a held renewal ended at 19.99 s and
-/// 20.0 s). 12 s leaves 8 s for the refresh's round trip and the bundle's
-/// own fetch.
+/// 20.0 s). The 20 s starts before the refresh, which is the first step
+/// inside it (`service.rs:130-153`); review P2R-10: 10 s leaves 10 s for
+/// what comes before it, derm's forward and the refresh's round trip.
 pub fn answer_by(service: &str) -> Option<Duration> {
     match service {
         "claude-code" => Some(Duration::from_secs(20)),
-        "codex" => Some(Duration::from_secs(12)),
+        "codex" => Some(Duration::from_secs(10)),
         _ => None,
     }
 }
