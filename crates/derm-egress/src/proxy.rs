@@ -125,13 +125,6 @@ pub struct Refused {
     pub asked: bool,
 }
 
-impl From<String> for Refused {
-    /// A refusal after a card was put (the approver's no, a timeout).
-    fn from(why: String) -> Self {
-        Refused { why, asked: true }
-    }
-}
-
 impl Config {
     /// A chat's proxy with the OS trust store upstream and the OS resolver.
     pub fn new(

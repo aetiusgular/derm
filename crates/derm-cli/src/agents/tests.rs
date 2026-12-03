@@ -1980,7 +1980,10 @@ fn s8_the_tunnels_renewal_ask_refuses_before_any_dial_and_leaves_the_store() {
             let why = why.to_string();
             std::sync::Arc::new(move |h: &str, p: u16| {
                 assert_eq!((h, p), ("platform.claude.com", 443));
-                Err(why.clone().into())
+                Err(derm_egress::Refused {
+                    why: why.clone(),
+                    asked: true,
+                })
             })
         };
         let out = std::thread::scope(|sc| {
