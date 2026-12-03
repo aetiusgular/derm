@@ -57,6 +57,11 @@ export interface LocateDeps {
   home: string;
   /** Whether a file owned by this uid may be trusted (root always is). */
   trusted: (uid: number) => boolean;
+  /**
+   * P2B-6: this process's uid, its `/proc/self/uid_map` and the kernel's
+   * overflow uid, or undefined where uids are not kept (tests replace it).
+   */
+  ids?: () => { me: number; map?: string; overflow: number } | undefined;
   stat?: (p: string) => { uid: number; gid?: number; mode: number; isFile: boolean; isDir: boolean };
   realpath?: (p: string) => string;
   /** Whether a path is itself a link, not followed (FP1-S2). */
@@ -150,6 +155,48 @@ function readSmall(p: string): string | undefined {
   }
 }
 
+/**
+ * P2B-6 (P2 box test, high): how a file owned by `uid` shows to a process
+ * whose uid is `me`, ported from derm-core's `owner.rs` `seen_uid_in`
+ * (review P2R-1 and the second review's F1, P2 integration). In derm's
+ * mount layer, bubblewrap run as an agent account with `--dev` nests a
+ * second user namespace whose map is the one line "<me> 0 1"
+ * (`bubblewrap.c:3285-3297, 3450-3489` at v0.11.1): only `me` shows as
+ * itself and every other owner, root and the person included, shows the
+ * overflow uid (user_namespaces(7), "Unmapped user and group IDs"). Any
+ * other map (none, the identity, a container's ranged map) is read as the
+ * identity: the uids compared are that namespace's own.
+ */
+export function seenUidIn(uid: number, me: number, map: string | undefined, overflow: number): number {
+  return inLayer(me, map) ? (uid === me ? me : overflow) : uid;
+}
+
+/** Whether `map` is derm's layer's: one line that maps `me` alone. */
+function inLayer(me: number, map: string | undefined): boolean {
+  if (map === undefined) return false;
+  const lines = map
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/).filter((w) => w !== ""))
+    .filter((w) => w.length > 0);
+  if (lines.length !== 1) return false;
+  const f = lines[0] as string[];
+  return f.length === 3 && f.every((w) => /^[0-9]+$/.test(w)) && Number(f[0]) === me && Number(f[2]) === 1;
+}
+
+function procIds(): { me: number; map?: string; overflow: number } | undefined {
+  if (typeof process.geteuid !== "function") return undefined;
+  const read = (p: string) => {
+    try {
+      return readFileSync(p, "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+  const o = Number((read("/proc/sys/kernel/overflowuid") ?? "").trim());
+  const map = read("/proc/self/uid_map");
+  return { me: process.geteuid(), ...(map !== undefined ? { map } : {}), overflow: Number.isInteger(o) && o >= 0 ? o : 65534 };
+}
+
 function realStat(p: string): { uid: number; gid?: number; mode: number; isFile: boolean; isDir: boolean } {
   const s = statSync(p);
   return { uid: s.uid, gid: s.gid, mode: s.mode, isFile: s.isFile(), isDir: s.isDirectory() };
@@ -228,7 +275,18 @@ function examine(candidate: string, d: LocateDeps): { file: string } | { why: st
   }
   if (inside(candidate, d.cwd, P) || inside(file, cwdReal, P)) return { why: "inside the session's folder, which a project can write" };
   if (d.platform === "win32") return { file: candidate };
-  const owned = (uid: number) => uid === 0 || d.trusted(uid);
+  // P2B-6: inside derm's layer root shows the overflow uid (`seenUidIn`),
+  // and the account's own files are never trusted there: an account's chats
+  // write them (derm-core's `owner.rs`, review R2's rule), whatever this
+  // plugin's trusted-owner rule says. An account whose uid is the overflow
+  // uid cannot tell root from itself, and trusts no one.
+  const ids = (d.ids ?? procIds)();
+  const layer = ids !== undefined && inLayer(ids.me, ids.map);
+  const owned = (uid: number) => {
+    if (!layer || ids === undefined) return uid === 0 || d.trusted(uid);
+    if (uid === ids.me || ids.me === ids.overflow) return false;
+    return uid === seenUidIn(0, ids.me, ids.map, ids.overflow);
+  };
   const macos = d.platform === "darwin";
   let groups: number[] | undefined | null = null;
   const inAdmin = () => {
