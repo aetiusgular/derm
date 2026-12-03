@@ -980,7 +980,7 @@ fn s3_a_pass_through_renewal_waits_for_the_gate_and_a_no_reaches_nothing() {
         let w = why.to_string();
         let gate: derm_egress::PassGate = Arc::new(move |h: &str, p: u16| {
             assert_eq!((h, p), ("platform.claude.com", 443));
-            Err(w.clone())
+            Err(w.clone().into())
         });
         let r = rig_gated(
             b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok",

@@ -3000,8 +3000,23 @@ fn renewal_gate(
         let line =
             crate::signin::ask_line(&chat, &harness_id, &ask, crate::signin::At::Renewal, by);
         let got = crate::signin::ask_daemon(&socket, &token, &line, by);
-        decide_renewal(t0.elapsed(), by, got).map(|()| true)
+        let shown = renewal_card_shown(&got);
+        decide_renewal(t0.elapsed(), by, got)
+            .map(|()| true)
+            .map_err(|why| derm_egress::Refused { why, asked: shown })
     })
+}
+
+/// P2B-7 (P2 box test): whether a renewal's ask put a card to anyone. The
+/// quiet window refuses with no card, no approver means no one saw one, and
+/// an ask that did not reach the daemon showed nothing; the approver's no, a
+/// timeout and a late yes followed a card (the daemon's `signin.ask` `by`,
+/// `contracts/events.md` 7.6).
+pub(crate) fn renewal_card_shown(got: &Result<crate::signin::Answer, String>) -> bool {
+    match got {
+        Ok(a) => !a.quiet && a.by != "none",
+        Err(_) => false,
+    }
 }
 
 /// `run.start`'s `signin` (contracts/events.md 7.6).
@@ -4166,7 +4181,9 @@ mod end_to_end {
         assert_eq!(gate("platform.claude.com", 8443), Ok(false));
         let t = std::time::Instant::now();
         let e = gate("platform.claude.com", 443).unwrap_err();
-        assert!(e.contains("did not reach"), "{e}");
+        assert!(e.why.contains("did not reach"), "{e:?}");
+        // P2B-7: an ask that never reached the daemon showed no card.
+        assert!(!e.asked, "{e:?}");
         assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 

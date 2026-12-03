@@ -454,35 +454,16 @@ pub struct Outcome {
     pub no_credential: bool,
     /// Step S3: the renewal ask's answer, when one was asked.
     pub asked: Option<bool>,
+    /// P2B-7: a card was put to someone (false for a refusal in the quiet
+    /// window, with no approver, or with an ask that failed).
+    pub shown: bool,
 }
 
 /// A chat tunnel's record of one connection (Tony's call 3b): what was
 /// asked, the answer, the server name, the bytes, start and end; never the
 /// credential or a byte of what was carried.
 fn post(rc: &Recorder, o: &Outcome, started: i64) {
-    let (host, port) = o
-        .target
-        .as_deref()
-        .and_then(|t| t.rsplit_once(':'))
-        .map(|(h, p)| (Some(h.to_string()), p.parse::<u16>().ok()))
-        .unwrap_or((None, None));
-    let mut d = serde_json::Map::new();
-    d.insert("connectHost".into(), json!(host));
-    d.insert("port".into(), json!(port));
-    d.insert("verdict".into(), json!(o.verdict));
-    if let Some(r) = &o.reason {
-        d.insert("reason".into(), json!(r));
-    }
-    d.insert("sni".into(), json!(o.server_name));
-    d.insert("bytesUp".into(), json!(o.up));
-    d.insert("bytesDown".into(), json!(o.down));
-    d.insert("startedAt".into(), json!(started));
-    d.insert("endedAt".into(), json!(now_ms()));
-    d.insert("route".into(), json!("tunnel"));
-    if let Some(yes) = o.asked {
-        d.insert("asked".into(), json!(true));
-        d.insert("answer".into(), json!(if yes { "yes" } else { "no" }));
-    }
+    let d = detail(o, started, now_ms());
     let summary = format!(
         "{} {}",
         o.verdict,
@@ -501,6 +482,40 @@ fn post(rc: &Recorder, o: &Outcome, started: i64) {
         pid: None,
         approval_id: None,
     }]);
+}
+
+/// `signin.connect`'s `detail` for one connection (`contracts/events.md`).
+pub(crate) fn detail(
+    o: &Outcome,
+    started: i64,
+    ended: i64,
+) -> serde_json::Map<String, serde_json::Value> {
+    let (host, port) = o
+        .target
+        .as_deref()
+        .and_then(|t| t.rsplit_once(':'))
+        .map(|(h, p)| (Some(h.to_string()), p.parse::<u16>().ok()))
+        .unwrap_or((None, None));
+    let mut d = serde_json::Map::new();
+    d.insert("connectHost".into(), json!(host));
+    d.insert("port".into(), json!(port));
+    d.insert("verdict".into(), json!(o.verdict));
+    if let Some(r) = &o.reason {
+        d.insert("reason".into(), json!(r));
+    }
+    d.insert("sni".into(), json!(o.server_name));
+    d.insert("bytesUp".into(), json!(o.up));
+    d.insert("bytesDown".into(), json!(o.down));
+    d.insert("startedAt".into(), json!(started));
+    d.insert("endedAt".into(), json!(ended));
+    d.insert("route".into(), json!("tunnel"));
+    if let Some(yes) = o.asked {
+        // P2B-7: whether a card was put to anyone, not only that the gate
+        // decided.
+        d.insert("asked".into(), json!(o.shown));
+        d.insert("answer".into(), json!(if yes { "yes" } else { "no" }));
+    }
+    d
 }
 
 fn now_ms() -> i64 {
@@ -610,16 +625,20 @@ pub fn serve_gated_noting(
             .and_then(|(_, p)| p.parse::<u16>().ok())
             .unwrap_or(443);
         match gate(&host, port) {
-            Err(why) => {
+            Err(r) => {
                 out.asked = Some(false);
-                out.reason = Some(why);
+                out.shown = r.asked;
+                out.reason = Some(r.why);
                 let _ = c.write_all(
                     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                 );
                 return out;
             }
             // Review SR-12: an answer only where the gate asked.
-            Ok(asked) => out.asked = asked.then_some(true),
+            Ok(asked) => {
+                out.asked = asked.then_some(true);
+                out.shown = asked;
+            }
         }
     }
     let mut up = match dial(&t) {

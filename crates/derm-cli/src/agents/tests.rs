@@ -1980,7 +1980,7 @@ fn s8_the_tunnels_renewal_ask_refuses_before_any_dial_and_leaves_the_store() {
             let why = why.to_string();
             std::sync::Arc::new(move |h: &str, p: u16| {
                 assert_eq!((h, p), ("platform.claude.com", 443));
-                Err(why.clone())
+                Err(why.clone().into())
             })
         };
         let out = std::thread::scope(|sc| {
@@ -2132,4 +2132,69 @@ fn sr2_6_a_host_counts_as_reached_only_when_admitted() {
         let got = reached.lock().unwrap().clone();
         assert_eq!(!got.is_empty(), want, "{name}: {got:?}");
     }
+}
+
+/// P2B-7 (P2 box test, low): a renewal refused with no card (the quiet
+/// window, no approver, an ask that failed) is recorded as not asked; the
+/// box's nine quiet refusals in 1.4 s each said `asked: true`.
+#[test]
+fn p2b_7_a_refusal_that_showed_no_card_is_not_recorded_as_asked() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+    let allow = vec!["platform.claude.com:443".to_string()];
+    let cred = derm_egress::auth::ProxyCredential::mint().unwrap();
+    let pa = format!("Proxy-Authorization: {}\r\n", cred.header_value());
+    for (shown, want) in [(false, false), (true, true)] {
+        let refused = std::sync::Mutex::new(Vec::new());
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = front.local_addr().unwrap();
+        let gate: tunnel::RenewalGate = std::sync::Arc::new(move |_: &str, _: u16| {
+            Err(derm_egress::Refused {
+                why: "derm: renewals of this sign-in are refused with no card for 10 minutes after one was refused or unanswered (ask mode)".into(),
+                asked: shown,
+            })
+        });
+        let out = std::thread::scope(|sc| {
+            let srv = sc.spawn(|| {
+                let (c, _) = front.accept().unwrap();
+                tunnel::serve_gated(
+                    c,
+                    &allow,
+                    &refused,
+                    Some(&cred),
+                    &|_: &str| -> Result<TcpStream, String> { panic!("dialed on a refusal") },
+                    Some(&gate),
+                )
+            });
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.write_all(format!("CONNECT platform.claude.com:443 HTTP/1.1\r\n{pa}\r\n").as_bytes())
+                .unwrap();
+            let mut r = String::new();
+            c.read_to_string(&mut r).unwrap();
+            srv.join().unwrap()
+        });
+        let d = tunnel::detail(&out, 0, 0);
+        assert_eq!(d["verdict"], "refused");
+        assert_eq!(d["answer"], "no");
+        assert_eq!(d["asked"], want, "a card shown: {shown}");
+    }
+}
+
+/// P2B-7: which renewal answers followed a card.
+#[test]
+fn p2b_7_a_card_was_shown_for_a_no_a_timeout_and_a_late_yes_only() {
+    use crate::signin::Answer;
+    let a = |yes: bool, by: &str, quiet: bool| -> Result<Answer, String> {
+        Ok(Answer {
+            yes,
+            by: by.into(),
+            quiet,
+        })
+    };
+    assert!(crate::run::renewal_card_shown(&a(false, "approver", false)));
+    assert!(crate::run::renewal_card_shown(&a(false, "timeout", false)));
+    assert!(crate::run::renewal_card_shown(&a(true, "approver", false)));
+    assert!(!crate::run::renewal_card_shown(&a(false, "none", true)));
+    assert!(!crate::run::renewal_card_shown(&a(false, "none", false)));
+    assert!(!crate::run::renewal_card_shown(&Err("socket".into())));
 }

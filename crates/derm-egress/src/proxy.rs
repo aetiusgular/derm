@@ -113,7 +113,24 @@ pub struct Config {
 }
 
 /// A pass-through's renewal ask (`Config::pass_through_gate`).
-pub type PassGate = Arc<dyn Fn(&str, u16) -> Result<bool, String> + Send + Sync>;
+pub type PassGate = Arc<dyn Fn(&str, u16) -> Result<bool, Refused> + Send + Sync>;
+
+/// A renewal the gate refused: why, and whether a person was asked (a card
+/// was put to someone, answered or not). P2B-7 (P2 box test): a refusal in
+/// the quiet window, with no approver, or with an ask that failed shows no
+/// card, and its record must not say anyone was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub why: String,
+    pub asked: bool,
+}
+
+impl From<String> for Refused {
+    /// A refusal after a card was put (the approver's no, a timeout).
+    fn from(why: String) -> Self {
+        Refused { why, asked: true }
+    }
+}
 
 impl Config {
     /// A chat's proxy with the OS trust store upstream and the OS resolver.
@@ -768,12 +785,12 @@ impl Shared {
             // before any byte reaches the vendor; a no is a refused CONNECT,
             // which leaves the harness's store as it was (note CF section 3).
             if let Some(gate) = &self.config.pass_through_gate {
-                if let Err(why) = gate(&t.host, t.port) {
+                if let Err(r) = gate(&t.host, t.port) {
                     t.pass = true;
                     let _ = client
                         .w
-                        .write_all(&http::status_page(403, "Forbidden", &why));
-                    t.blocked = Some(why);
+                        .write_all(&http::status_page(403, "Forbidden", &r.why));
+                    t.blocked = Some(r.why);
                     return;
                 }
             }
