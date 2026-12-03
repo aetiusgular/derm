@@ -1,0 +1,65 @@
+# tests/vm: the box tests as scripts, for the rig's test VM
+
+`plans/autonomous_build_plan.md` 3.4 (the suite bullet) and 4.2 S0-3. The
+worker (`scripts/auto/lib/autolib/worker.py`) restores the VM's `clean`
+snapshot, pushes the build under test to `/root/derm-src` and this folder (at
+the request's `suiteRef`) to `/root/derm-suite/tests/vm`, and runs
+
+    run-suite.sh --src /root/derm-src --out /root/out <step> ...
+
+as root inside the VM, with `TZ=UTC`. Nothing here runs on the rig itself.
+
+## A step
+
+One file in `steps/`, `<id>.sh`, run by `bash`, with a header:
+
+    # tag: auto | tony
+    # harness: claude-code,codex,pi,none
+    # qwen: yes | no
+    # timeout: <seconds>
+    # needs: <feature>            (optional)
+    # source: <the box test doc and step it comes from>
+
+It passes or fails on exit codes, derm's own records and exact strings, never
+on a model's judgment (rules 9.12). Each harness turn is one short prompt with
+a fixed expected reply, on the cheapest model. Exit codes:
+
+| Code | Meaning | The worker records |
+|---|---|---|
+| 0 | pass | `pass` |
+| 1 | fail | `fail`, then triage (3.7 row 6) |
+| 77 | a `tony` step, not run: needs Tony at a browser or a yes | `tony` |
+| 78 | `needs` not met: the feature is not in this build | `needs` |
+| 79 | a `qwen: yes` step found llama-swap down | `waiting`; the step is held and run again when the next check finds llama-swap up (3.8 row 7) |
+
+A step prints `TURNS <n>` once per harness turn, so `auto-budget` can count
+test turns (AC-7).
+
+## Tags
+
+- `auto`: runs unattended, on the test account's stored subscription
+  sign-ins (`/srv/signin`, made once by Tony in T4; AC-2). Revision 9: no API
+  keys.
+- `tony`: needs Tony: a fresh sign-in, a logout or revoke (which would end
+  the stored sign-in every other step uses), a card a person answers, a
+  Business ChatGPT sign-in. `run-suite.sh` runs it only with
+  `DERM_VM_TONY=1`, which the worker sets only for a request Tony started.
+- `qwen: yes`: a Pi turn that is not about Pi's sign-in; it goes to Qwen 3.8
+  27B through llama-swap on the host's bridge address, port 8080, and waits
+  when llama-swap is down (3.7 row 12, 3.8 row 7).
+
+## The sign-in store
+
+`/srv/signin` is an Incus custom volume, attached without `dependent`, so a
+snapshot restore leaves it as it was (research-notes/CI_autonomous_setup.md
+F20). `run-suite.sh` binds `/srv/signin/<harness>` over the account's
+`signin/<harness>` after the install, and unbinds it before any uninstall,
+since `userdel --remove` deletes the home (`acctP2_box_test.md` Look out for
+1). No step reads a store's content or prints a token; a size or a mode is
+all a step may print.
+
+## Written, not run
+
+Every step was written from the box test docs on 3 Dec 2026 and has not run
+yet: the first run is S0-5 on the rig. A command shape the docs left open is
+named in the step as `# I:` and the first run settles it.

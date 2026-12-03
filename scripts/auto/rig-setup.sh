@@ -143,7 +143,10 @@ host() {
 	for f in "$SRC"/scripts/auto/lib/autolib/*.py; do run install -m 0644 "$f" "$LIB/lib/autolib/"; done
 	run install -m 0644 "$SRC/scripts/auto/net/derm_auto.nft" "$LIB/net/"
 	run install -m 0755 "$SRC/scripts/auto/net/net-up.sh" "$SRC/scripts/auto/net/net-down.sh" "$LIB/net/"
-	for f in "$SRC"/tests/vm/*; do [ -f "$f" ] && run install -m 0644 "$f" "$LIB/vm/"; done
+	for f in "$SRC"/tests/vm/*; do
+		case "$f" in *.sh) m=0755 ;; *) m=0644 ;; esac
+		[ -f "$f" ] && run install -m "$m" "$f" "$LIB/vm/"
+	done
 	if [ "$DRY" = 0 ]; then
 		(cd "$LIB" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$ETC/install.sha256"
 		git -C "$SRC" rev-parse HEAD >"$ETC/install.commit" 2>/dev/null || true

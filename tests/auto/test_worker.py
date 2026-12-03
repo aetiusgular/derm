@@ -8,6 +8,7 @@ from pathlib import Path
 
 from helpers import AutoCase, LIMITS, git
 from autolib import worker, limits
+from standins.http import LlamaServer
 
 
 class FakeVm:
@@ -55,6 +56,8 @@ class WorkerBase(AutoCase):
             git(src, "config", k, v)
         (src / "tests" / "vm").mkdir(parents=True)
         (src / "tests" / "vm" / "run-suite.sh").write_text("#!/bin/sh\n")
+        (src / "tests" / "vm" / "steps").mkdir()
+        (src / "tests" / "vm" / "steps" / "ORDER").write_text("# order\nr02\nr03\n")
         (src / "a").write_text("1")
         git(src, "add", "-A")
         git(src, "commit", "-qm", "one")
@@ -74,7 +77,8 @@ class WorkerBase(AutoCase):
 
     def req(self, rid, commit=None, branch="integration/acct-p2", steps=("r02",), harnesses=("claude-code",)):
         r = {"id": rid, "commit": commit or self.c2, "branch": branch, "suiteRef": self.c2,
-             "suiteBranch": "integration/acct-p2", "steps": list(steps), "harnesses": list(harnesses)}
+             "suiteBranch": "integration/acct-p2", "steps": steps if isinstance(steps, str) else list(steps),
+             "harnesses": list(harnesses)}
         (self.results / "queue" / (rid + ".json")).write_text(json.dumps(r))
         git(self.results, "add", "-A")
         git(self.results, "commit", "-qm", "req")
@@ -187,6 +191,59 @@ class Worker(WorkerBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StepCodes(WorkerBase):
+    """tests/vm/README.md: 77 tony, 78 needs, 79 waiting for Qwen. None of them
+    is a failure, and none goes to triage."""
+
+    def _run(self, rid, outcomes, steps, harnesses=("claude-code",)):
+        self.req(rid, steps=steps, harnesses=harnesses)
+        worker.run_once(worker.load_cfg(), FakeVm(outcomes), jev_mode="shadow")
+        return json.loads(self.remote_file("results/%s/result.json" % rid))
+
+    def test_a_tony_step_is_recorded_tony_and_not_triaged(self):
+        res = self._run("r-20261204-0101", {"r07": (77, "TONY: a card a person answers")}, ("r07",))
+        self.assertEqual(res["steps"]["r07"]["result"], "tony")
+        self.assertIsNone(self.remote_file("results/r-20261204-0101/triage/r07.json"))
+
+    def test_a_step_whose_feature_is_not_built_is_recorded_needs_and_not_triaged(self):
+        res = self._run("r-20261204-0102", {"ba03": (78, "NEEDS: acct-A4")}, ("ba03",))
+        self.assertEqual(res["steps"]["ba03"]["result"], "needs")
+        self.assertIsNone(self.remote_file("results/r-20261204-0102/triage/ba03.json"))
+
+    def test_a_qwen_step_that_found_llama_swap_down_waits_held_and_is_not_triaged(self):
+        res = self._run("r-20261204-0103", {"r05q": (79, "WAITING: llama-swap is down")}, ("r02", "r05q"),
+                        harnesses=("claude-code", "pi"))
+        self.assertEqual(res["steps"]["r05q"]["result"], "waiting")
+        self.assertEqual(res["steps"]["r02"]["result"], "pass")
+        self.assertIsNone(self.remote_file("results/r-20261204-0103/triage/r05q.json"))
+        again = json.loads(self.remote_file("queue/held/r-20261204-0103-q2.json"))
+        self.assertEqual(again["steps"], ["r05q"])
+        self.assertIn("qwen", again["harnesses"])
+        self.assertIsNone(self.remote_file("queue/r-20261204-0103-q2.json"))
+
+    def test_a_held_qwen_request_goes_back_to_the_queue_only_when_llama_swap_answers(self):
+        with LlamaServer() as llama:
+            self.write_cfg(derm_url=str(self.derm), llama_url=llama.url)
+            self._run("r-20261204-0104", {"r05q": (79, "WAITING")}, ("r05q",), harnesses=("pi",))
+            llama.replies.append((503, {}, {}))
+            self.assertEqual(worker.release_qwen(worker.load_cfg()), [])
+            self.assertIsNotNone(self.remote_file("queue/held/r-20261204-0104-q2.json"))
+            self.assertEqual(worker.release_qwen(worker.load_cfg()), ["r-20261204-0104-q2"])
+            self.assertIsNotNone(self.remote_file("queue/r-20261204-0104-q2.json"))
+
+    def test_the_order_file_gives_ids_and_skips_comments(self):
+        order = worker.suite_order("r01\n# a comment\n\nr02\nba05\n../x\n")
+        self.assertEqual(order, ["r01", "r02", "ba05"])
+
+    def test_a_request_for_all_steps_runs_the_suites_order_at_its_suite_ref(self):
+        self.req("r-20261204-0105", steps="all")
+        vm = FakeVm()
+        worker.run_once(worker.load_cfg(), vm)
+        self.assertIn(("run", ("r02", "r03")), vm.calls)
+        res = json.loads(self.remote_file("results/r-20261204-0105/result.json"))
+        self.assertEqual(sorted(res["steps"]), ["r02", "r03"])
 
 
 class Traces(WorkerBase):

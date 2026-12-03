@@ -6,7 +6,10 @@ it, triages each failed step, and pushes the results. Code of the commit
 under test never runs on the host: the host only runs `git archive` on it.
 
 A usage limit in a step holds the request unchanged (3.10); a run cut off is
-redone from its start."""
+redone from its start. A step's exit code 77 is a `tony` step not run, 78 a
+feature not in the build, 79 a Qwen step that found llama-swap down: none is a
+failure or goes to triage; 79's steps wait in queue/held/ as a new request
+until llama-swap answers (tests/vm/README.md; 3.8 row 7)."""
 
 import fcntl
 import json
@@ -15,6 +18,7 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.request
 from pathlib import Path
 
 from . import labels, limits, state, triage
@@ -23,11 +27,47 @@ from .common import (bin_path, commit_push, ensure_results, git, iso, journal, k
                      now, read_json, run, sync, write_json)
 from .scrub import scrub_tree
 
-ID = re.compile(r"^r-\d{8}-\d{4}(-r\d)?$")
+ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!refs/)(?!pull/)[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
 STEP = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
-HARNESS = {"claude-code", "codex", "pi", "none"}
+HARNESS = {"claude-code", "codex", "pi", "none", "qwen"}
+CODES = {0: "pass", 77: "tony", 78: "needs", 79: "waiting"}
+
+
+def suite_order(text):
+    """The step ids of tests/vm/steps/ORDER, in order; comments, blanks and
+    anything that is not a step id are skipped."""
+    out = []
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and STEP.match(line):
+            out.append(line)
+    return out
+
+
+def qwen_up(cfg):
+    try:
+        with urllib.request.urlopen(cfg["llama_url"].rstrip("/") + "/running", timeout=5) as r:
+            return r.status == 200
+    except Exception:  # noqa: BLE001 - down is down, whatever the reason
+        return False
+
+
+def release_qwen(cfg):
+    """Moves held requests that wait only on Qwen back to the queue when
+    llama-swap answers; returns their ids. Requests also held by a usage
+    limit stay held (limits.release skips them)."""
+    repo = Path(cfg["results"])
+    if not any("qwen" in (read_json(p, {}) or {}).get("harnesses", []) for p in (repo / "queue" / "held").glob("*.json")):
+        return []
+    if not qwen_up(cfg):
+        return []
+    store = limits.Store(Path(cfg["root"]) / "limits.json")
+    back = limits.release(repo, "qwen", still_open=store.kinds())
+    if back:
+        commit_push(repo, cfg, "worker: llama-swap is up, released %s" % ",".join(back))
+    return back
 
 
 def validate(r):
@@ -43,7 +83,8 @@ def validate(r):
         if not isinstance(r.get(k), str) or not BRANCH.match(r[k]):
             errs.append(k)
     steps = r.get("steps")
-    if not isinstance(steps, list) or not steps or not all(isinstance(s, str) and STEP.match(s) for s in steps):
+    if steps != "all" and (not isinstance(steps, list) or not steps
+                           or not all(isinstance(s, str) and STEP.match(s) for s in steps)):
         errs.append("steps")
     hs = r.get("harnesses", [])
     if not isinstance(hs, list) or not all(h in HARNESS for h in hs):
@@ -218,6 +259,16 @@ def run_once(cfg, vm=None, jev_mode=None):
             limits.hold(repo, h)
         commit_push(repo, cfg, "worker: held %s (%s limited)" % (rid, ",".join(blocked)))
         return rid
+    if req["steps"] == "all":
+        p = subprocess.run(["git", "show", "%s:tests/vm/steps/ORDER" % req["suiteRef"]], cwd=_mirror(cfg),
+                           capture_output=True, text=True)
+        req["steps"] = suite_order(p.stdout) if p.returncode == 0 else []
+        if not req["steps"]:
+            qp.unlink()
+            _write_result(repo, rid, {"id": rid, "status": "refused", "why": ["no tests/vm/steps/ORDER at suiteRef"],
+                                      "at": iso(now())})
+            commit_push(repo, cfg, "worker: refused %s" % rid)
+            return rid
     b = Budget(cfg)
     turns = len(req["steps"])
     if not b.allow("test_turns", turns):
@@ -251,7 +302,7 @@ def run_once(cfg, vm=None, jev_mode=None):
         attempt = int(req.get("attempt", 1))
         tri = {}
         for s in req["steps"]:
-            if steps.get(s, {}).get("rc", 1) != 0:
+            if steps.get(s, {}).get("rc", 1) not in CODES:
                 tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
                                             harnesses=req.get("harnesses", []), repo=repo)
         held = [t for t in tri.values() if t["verdict"] == "limit"]
@@ -274,13 +325,19 @@ def run_once(cfg, vm=None, jev_mode=None):
             shutil.copytree(out / "screens", rd / "screens")
         for s, t in tri.items():
             write_json(rd / "triage" / (s + ".json"), t)
+        waiting = [s for s in req["steps"] if steps.get(s, {}).get("rc") == 79]
+        if waiting:
+            later = dict(req, id="%s-q%d" % (rid, attempt + 1), steps=waiting, attempt=attempt + 1,
+                         harnesses=sorted(set(req.get("harnesses", [])) | {"qwen"}))
+            (repo / "queue" / "held").mkdir(parents=True, exist_ok=True)
+            write_json(repo / "queue" / "held" / (later["id"] + ".json"), later)
         reruns = [s for s, t in tri.items() if t.get("action") == "rerun"]
         if reruns:
             again = dict(req, id=rid + "-r2", steps=reruns, attempt=attempt + 1)
             write_json(repo / "queue" / (again["id"] + ".json"), again)
         result = {"id": rid, "status": "done", "commit": req["commit"], "branch": req["branch"],
                   "suiteRef": req["suiteRef"], "started": started, "finished": iso(now()),
-                  "steps": {s: {"result": "pass" if steps.get(s, {}).get("rc", 1) == 0 else "fail",
+                  "steps": {s: {"result": CODES.get(steps.get(s, {}).get("rc", 1), "fail"),
                                 "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
                                 "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
         write_json(rd / "result.json", result)
@@ -324,5 +381,6 @@ def main(argv):
         if not got:
             journal("the VM is busy")
             return 0
+        release_qwen(cfg)
         run_once(cfg)
     return 0

@@ -1,0 +1,29 @@
+# The order the worker runs steps in when a request names none. One id a line.
+# ba05 before ba04 (the probe file), ba00 first and ba11 before ba10, and the
+# uninstalls (r10, ba10) last; r11 (tony) after them only by hand.
+r01
+r02
+r03
+r04
+r05
+r05q
+r06
+r07
+r08
+n01
+n02
+ba00
+ba01
+ba02
+ba03
+ba05
+ba04
+ba06
+ba07
+ba08
+ba09
+ba11
+r09
+r10
+ba10
+r11

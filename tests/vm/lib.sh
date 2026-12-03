@@ -1,0 +1,79 @@
+# Helpers for tests/vm steps. Sourced by run-suite.sh and each step.
+# shellcheck shell=bash disable=SC2034
+set -uo pipefail
+export LC_ALL=C TZ=UTC
+DERM=/usr/local/bin/derm
+PERSON=tester
+ACCOUNT=box
+ACCOUNT_USER=derm-box
+ACCOUNT_HOME=/var/lib/derm/agents/box
+STORE="$ACCOUNT_HOME/signin"
+PA=/srv/agents/pa
+PB=/srv/agents/pb
+LLAMA=http://10.211.77.1:8080
+OUT="${DERM_VM_OUT:-/root/out}"
+
+log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+fail() { log "FAIL: $*"; exit 1; }
+pass() { log "PASS${1:+: $1}"; exit 0; }
+tony_only() { [ "${DERM_VM_TONY:-0}" = 1 ] || { log "TONY: $*"; exit 77; }; }
+needs() { log "NEEDS: $*"; exit 78; }
+
+as_person() { /usr/sbin/runuser -u "$PERSON" -- env HOME=/home/$PERSON XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
+as_account() { /usr/bin/sudo -n -u "$ACCOUNT_USER" "$@"; }
+
+# One harness turn as the account, in project pa unless told otherwise.
+#   turn <harness> <prompt> [cwd]  -> prints the harness's output; TURNS 1
+turn() {
+	local h="$1" prompt="$2" cwd="${3:-$PA}" args=()
+	case "$h" in
+	claude-code) args=(-- -p "$prompt" --model haiku) ;;          # I: the cheapest alias
+	codex) args=(-- exec --skip-git-repo-check "$prompt") ;;      # I: codex's default model
+	pi) args=(-- -p "$prompt") ;;                                  # V: Pi 1.6.0 docs/cli.md:47
+	pi-qwen)                                                       # V: docs/cli.md:65-68
+		h=pi
+		args=(-- -p "$prompt" --provider derm-qwen --model "$(qwen_model)") ;;
+	*) fail "no such harness $h" ;;
+	esac
+	echo "TURNS 1" >&2                                              # to the step's log, not into $(turn ...)
+	as_person "$DERM" run "$h" --boundary none --account "$ACCOUNT" --cwd "$cwd" "${args[@]}" 2>&1
+}
+
+# The test daemon's records: the JSON lines of its activity log.
+records() { cat /home/$PERSON/.local/share/derm/activity/*.jsonl 2>/dev/null; }
+record_count() { records | grep -c "\"kind\":\"$1\"" || true; }
+
+# Qwen steps: llama-swap on the host's bridge address (3.7 row 12). A step that
+# finds it down exits 79: the worker holds the step and tries again (3.8 row 7).
+qwen_up() { curl -fsS -m 5 "$LLAMA/running" >/dev/null 2>&1; }
+qwen_wait() { qwen_up || { log "WAITING: llama-swap is down at $LLAMA"; exit 79; }; }
+# The first Qwen model llama-swap lists. I: llama-swap's /v1/models lists its
+# configured models; the rig's model names are not read yet (llama-swap is not
+# running on the rig, note CI).
+qwen_model() {
+	curl -fsS -m 5 "$LLAMA/v1/models" |
+		python3 -I -c 'import json,sys;print(next(m["id"] for m in json.load(sys.stdin)["data"] if "qwen" in m["id"].lower()))'
+}
+# Pi's provider for Qwen, in the account's own Pi folder. V: Pi 1.6.0
+# docs/configuration.md:3 (<agent-dir> defaults to ~/.pi/agent) and
+# docs/models-configuration.md (providers.<id>.baseUrl, api, models[].id);
+# derm's account chats keep that layout (crates/derm-cli/src/run/user/project.rs:216).
+# I: that derm's per-account egress rules let the account reach the bridge.
+qwen_provider() {
+	local d="$ACCOUNT_HOME/.pi/agent" m
+	m="$(qwen_model)" || return 1
+	install -d -o "$ACCOUNT_USER" -m 0700 "$d" || return 1
+	python3 -I -c '
+import json, sys
+path, base, model = sys.argv[1:4]
+zero = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+cfg = {"providers": {"derm-qwen": {"baseUrl": base, "api": "openai-completions", "apiKey": "none",
+       "models": [{"id": model, "contextWindow": 32768, "maxTokens": 2048, "cost": zero}]}}}
+json.dump(cfg, open(path, "w"), indent=1)
+' "$d/models.json" "$LLAMA/v1" "$m" || return 1
+	chown "$ACCOUNT_USER" "$d/models.json" && chmod 0600 "$d/models.json"
+}
+
+# A4 (home projects with access lists) is in this build when `derm init` takes
+# --account. I: the flag name as acctA4_research.md BA-1 writes it ("flags as built").
+need_a4() { as_person "$DERM" init --help 2>&1 | grep -q -- '--account' || needs "acct-A4: derm init takes no --account in this build"; }
