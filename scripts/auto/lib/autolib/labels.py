@@ -89,9 +89,11 @@ def main(argv):
     else:
         repo, args = Path(cfg["results"]), argv
     if len(args) == 3 and args[0] == "label":
-        sync(repo, cfg)
-        label(repo, args[1], args[2])
-        commit_push(repo, cfg, "labels: %s %s" % (args[1], args[2]))
+        from .common import lock_for
+        with lock_for(cfg, repo):
+            sync(repo, cfg)
+            label(repo, args[1], args[2])
+            commit_push(repo, cfg, "labels: %s %s" % (args[1], args[2]))
         print("mode: " + get_mode(repo))
         return 0
     if args == ["mode"]:

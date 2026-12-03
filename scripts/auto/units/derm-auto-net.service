@@ -16,6 +16,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/lib/derm-auto/net/net-up.sh
 ExecStop=/usr/local/lib/derm-auto/net/net-down.sh
+ExecReload=/usr/local/lib/derm-auto/net/net-up.sh
 
 [Install]
 WantedBy=multi-user.target

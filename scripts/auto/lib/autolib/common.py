@@ -172,6 +172,17 @@ def results_lock(cfg, timeout=1800):
         os.close(fd)
 
 
+def lock_for(cfg, repo):
+    """results_lock when `repo` is the rig's own clone (a CLI run on the rig);
+    nothing for a cloud session's clone (the re-review's RR-10)."""
+    try:
+        if Path(repo).resolve() == Path(cfg["results"]).resolve():
+            return results_lock(cfg)
+    except OSError:
+        pass
+    return contextlib.nullcontext()
+
+
 def git(repo, *args, check=True, timeout=120):
     p = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
@@ -179,50 +190,92 @@ def git(repo, *args, check=True, timeout=120):
     return p.stdout
 
 
-def repair(repo):
-    """A run cut off mid-commit can leave a rebase in progress or changes not
-    committed, and every later rebase would then refuse (the review's
-    finding 1). Ends the rebase and commits what is there, saying so."""
+class PushError(RuntimeError):
+    """The results repository could not be pushed; the commit stays local and
+    the next sync pushes it."""
+
+
+def repair(repo, cfg=None):
+    """A run cut off mid-change can leave a rebase in progress, a stale index
+    lock, temp files and half-written files. Writers redo their work from
+    what is committed, so leftovers are discarded, never committed (the
+    re-review's RR-6). Commits not yet pushed are kept."""
     g = Path(repo) / ".git"
     if (g / "rebase-merge").exists() or (g / "rebase-apply").exists():
         git(repo, "rebase", "--abort", check=False)
         journal("results: ended a rebase left in progress")
     lock = g / "index.lock"
-    if lock.exists():
-        lock.unlink()
-        journal("results: removed a stale index.lock")
+    try:
+        if time.time() - lock.stat().st_mtime > 600:
+            lock.unlink()
+            journal("results: removed an index.lock over 10 minutes old")
+    except FileNotFoundError:
+        pass
     if git(repo, "status", "--porcelain").strip():
-        git(repo, "add", "-A")
-        git(repo, "commit", "-q", "-m", "recover: changes left by an interrupted run")
-        journal("results: committed changes left by an interrupted run")
+        git(repo, "reset", "-q", "--hard", "HEAD")
+        git(repo, "clean", "-fdq")
+        journal("results: discarded changes left by an interrupted run")
+
+
+def _stuck(repo, cfg, branch):
+    """A local commit that cannot be rebased onto the remote (it changed the
+    same file) is set aside under refs/stuck/ and the clone follows the
+    remote; every writer derives its change again. Said in stuck.json, which
+    the watcher alerts on (the re-review's RR-3)."""
+    git(repo, "rebase", "--abort", check=False)
+    ref = "refs/stuck/" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    git(repo, "update-ref", ref, "HEAD")
+    git(repo, "reset", "-q", "--hard", "origin/" + branch)
+    journal("results: a local commit conflicted with the remote; kept at %s, clone reset" % ref)
+    if cfg:
+        write_json(Path(cfg["root"]) / "stuck.json", {"at": iso(now()), "ref": ref})
 
 
 def sync(repo, cfg):
-    """Fetch and rebase the results repository onto its remote."""
+    """Fetch and rebase the results repository onto its remote, and push
+    any commit an earlier run made but could not push."""
     branch = cfg.get("results_branch", "main")
-    repair(repo)
+    repair(repo, cfg)
     git(repo, "fetch", "-q", "origin", branch)
-    git(repo, "rebase", "-q", "origin/" + branch)
+    p = subprocess.run(["git", "rebase", "-q", "origin/" + branch], cwd=repo, capture_output=True, text=True,
+                       timeout=120)
+    if p.returncode != 0:
+        _stuck(repo, cfg, branch)
+        return
+    if cfg.get("push", True) and git(repo, "rev-list", "--count", "origin/%s..HEAD" % branch).strip() not in ("", "0"):
+        _push(repo, cfg, branch)
+
+
+def _push(repo, cfg, branch, tries=4):
+    waits = cfg.get("push_backoff", [5, 15, 45])
+    for i in range(tries):
+        p = subprocess.run(["git", "push", "-q", "origin", "HEAD:" + branch], cwd=repo,
+                           capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            return True
+        if i == tries - 1:
+            break
+        time.sleep(waits[min(i, len(waits) - 1)] if waits else 0)
+        git(repo, "fetch", "-q", "origin", branch)
+        q = subprocess.run(["git", "rebase", "-q", "origin/" + branch], cwd=repo, capture_output=True, text=True,
+                           timeout=120)
+        if q.returncode != 0:
+            _stuck(repo, cfg, branch)
+            raise PushError("push: a conflict with the remote; the commit is kept under refs/stuck/")
+    raise PushError("push failed after %d tries; the commit stays local and the next sync pushes it" % tries)
 
 
 def commit_push(repo, cfg, message, paths=None, tries=4):
     """Commit what changed and push, rebasing on a remote change; returns
-    True when something was pushed."""
+    True when something was committed. A push that keeps failing raises
+    PushError with the commit kept."""
     git(repo, "add", "-A", *(paths or []))
     if not git(repo, "status", "--porcelain").strip():
         return False
     git(repo, "commit", "-q", "-m", message)
     if not cfg.get("push", True):
         return True
-    branch = cfg.get("results_branch", "main")
-    for _ in range(tries):
-        p = subprocess.run(["git", "push", "-q", "origin", "HEAD:" + branch], cwd=repo,
-                           capture_output=True, text=True, timeout=120)
-        if p.returncode == 0:
-            return True
-        git(repo, "fetch", "-q", "origin", branch)
-        git(repo, "rebase", "-q", "origin/" + branch)
-    raise RuntimeError("push failed after %d tries" % tries)
+    return _push(repo, cfg, cfg.get("results_branch", "main"), tries)
 
 
 def read_json(path, default=None):

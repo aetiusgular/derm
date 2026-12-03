@@ -233,12 +233,15 @@ host() {
 				destination=10.211.77.1/32 destination_port=53
 			run "$INCUS" network acl rule add derm-vm egress action=allow protocol=tcp \
 				destination=10.211.77.1/32 destination_port=53
-			# No reject of the private ranges here: Incus checks drop, then reject,
-			# then allow, so a reject of 10.0.0.0/8 would beat the allow of
-			# llama-swap's port above (Incus docs, network ACLs, "rule evaluation
-			# order"; the review's finding 9). derm's own nftables table
-			# (net/derm_auto.nft) drops the LAN, the tailnet and the host's other
-			# services, ahead of every other table.
+			# Incus checks drop, then reject, then allow, so a reject of 10.0.0.0/8
+			# would beat the allow of llama-swap's port above (Incus docs, network
+			# ACLs, "rule evaluation order"; the review's finding 9). The reject
+			# names 10.0.0.0/8 without the bridge's own 10.211.77.0/24, in CIDR
+			# blocks (the re-review's RR-7), as a second layer under derm's
+			# nftables table (net/derm_auto.nft), which drops the LAN, the tailnet
+			# and the host's other services ahead of every other table.
+			run "$INCUS" network acl rule add derm-vm egress action=reject \
+				destination=10.0.0.0/9,10.128.0.0/10,10.192.0.0/12,10.208.0.0/15,10.210.0.0/16,10.211.0.0/18,10.211.64.0/21,10.211.72.0/22,10.211.76.0/24,10.211.78.0/23,10.211.80.0/20,10.211.96.0/19,10.211.128.0/17,10.212.0.0/14,10.216.0.0/13,10.224.0.0/11,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16
 			run "$INCUS" network set "$NET" security.acls=derm-vm \
 				security.acls.default.egress.action=allow security.acls.default.ingress.action=drop
 		fi
@@ -266,7 +269,7 @@ host() {
 			# shellcheck disable=SC2086
 			out="$(/usr/sbin/ufw $rule 2>&1)" || { echo "$out"; exit 1; }
 			echo "  $out"
-			case "$out" in *Skipping*) ;; *) record ufw "$rule" ;; esac
+			case "$out" in *"Rule added"* | *"Rules updated"*) record ufw "$rule" ;; esac
 		done
 	fi
 
@@ -301,27 +304,49 @@ host() {
 # The worker's timer is stopped while the VM changes, and its last run waited
 # for, so no suite runs during a rebuild (the review's finding 2). No lock file
 # of derm-auto's is opened as root (case 37).
-WORKER_WAS=""
+# The worker and the watcher (whose limit probe restores the VM) are both
+# stopped. A oneshot unit reads `activating` while it runs, which
+# `is-active` does not count, so ActiveState is read (systemd.service(5); the
+# re-review's RR-4).
+TIMERS_WAS=""
+unit_busy() {
+	case "$(/usr/bin/systemctl show -p ActiveState --value "$1" 2>/dev/null)" in
+	active | activating | deactivating | reloading) return 0 ;;
+	*) return 1 ;;
+	esac
+}
 pause_worker() {
 	[ "$SYSTEM" = 1 ] || return 0
-	if /usr/bin/systemctl is-active --quiet derm-auto-worker.timer 2>/dev/null; then
-		WORKER_WAS=1
-		run /usr/bin/systemctl stop derm-auto-worker.timer
-	fi
+	for t in derm-auto-worker.timer derm-auto-watch.timer; do
+		if /usr/bin/systemctl is-active --quiet "$t" 2>/dev/null; then
+			TIMERS_WAS="$TIMERS_WAS $t"
+			run /usr/bin/systemctl stop "$t"
+		fi
+	done
 	if [ "$DRY" = 0 ]; then
-		while /usr/bin/systemctl is-active --quiet derm-auto-worker.service 2>/dev/null; do sleep 10; done
+		while unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; do sleep 10; done
 	fi
 }
 resume_worker() {
-	[ -n "$WORKER_WAS" ] && run /usr/bin/systemctl start derm-auto-worker.timer
+	local t
+	for t in $TIMERS_WAS; do run /usr/bin/systemctl start "$t"; done
+	TIMERS_WAS=""
 	return 0
 }
 
 vm() {
 	say "11. the test VM ($VM)"
-	[ "$SYSTEM" = 1 ] || [ -n "${DERM_AUTO_TEST_INCUS:-}" ] || { echo "  (skipped, --no-system)"; return 0; }
+	[ "$SYSTEM" = 1 ] || { [ "$DRY" = 1 ] && [ -n "${DERM_AUTO_TEST_INCUS:-}" ]; } || { echo "  (skipped, --no-system)"; return 0; }
 	BUILT=0
 	pause_worker
+	trap resume_worker EXIT
+	# A VM left half-built (provisioning failed) has no `clean`: stop here
+	# rather than report done (the re-review's RR-5).
+	if [ "$REBUILD" = 0 ] && "$INCUS" info "$VM" >/dev/null 2>&1 &&
+		! "$INCUS" snapshot show "$VM" clean >/dev/null 2>&1; then
+		echo "  $VM exists without its clean snapshot (half-built): run rig-setup.sh --rebuild-vm" >&2
+		exit 1
+	fi
 	if [ "$REBUILD" = 1 ] && "$INCUS" info "$VM" >/dev/null 2>&1; then
 		run "$INCUS" delete --force "$VM"
 	fi

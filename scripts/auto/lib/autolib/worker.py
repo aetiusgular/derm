@@ -25,6 +25,7 @@ from . import labels, limits, state, triage
 from .budget import Budget
 from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
                      now, read_json, results_lock, run, sync, write_json)
+from .common import PushError
 from .scrub import scrub_tree
 
 ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}$")
@@ -257,33 +258,77 @@ def _int(v):
         return 0
 
 
+TRIES = 3
+
+
+def _alert(key, line, priority="default"):
+    from . import alert
+    return alert.send(key, line, priority)
+
+
+def _permanent(e):
+    """An error the same request meets on every try: a commit whose archive
+    the tar filter refuses, or a request that cannot be read."""
+    return isinstance(e, (tarfile.FilterError, tarfile.ReadError, ValueError, KeyError, TypeError))
+
+
 def run_once(cfg, vm=None, jev_mode=None):
-    """Takes at most one request. Returns its id, or None. Any error while a
-    request is handled parks it with an `error` result instead of leaving it
-    to run again every minute (the review's finding 11)."""
+    """Takes at most one request. Returns its id, or None. An error of the
+    machine (Incus, the VM, a lock) leaves the request queued for another
+    try; on its third, or on an error that repeats on every try, it is
+    parked with an `error` result and Tony told (the reviews' 11 and RR-1). A
+    push that fails keeps its commit for the next sync (RR-2)."""
     with results_lock(cfg):
         got = _take(cfg, jev_mode)
     if got is None or isinstance(got, str):
         return got
-    req, qp = got
+    req, qp, orig = got
     rid = req["id"]
+    root = Path(cfg["root"])
     try:
-        return _run(cfg, vm, req, qp)
+        return _run(cfg, vm, req, qp, orig)
     except (KeyboardInterrupt, SystemExit):
         raise
-    except Exception as e:  # noqa: BLE001 - every error parks the request, said in its result
-        journal("error %s: %s" % (rid, e))
+    except PushError as e:
+        journal("push later %s: %s" % (rid, e))
+        _done_inflight(root)
+        return rid
+    except Exception as e:  # noqa: BLE001 - every other error is counted and said
+        tries = read_json(root / "tries.json", {}) or {}
+        n = int(tries.get(rid, 0)) + 1
+        tries[rid] = n
+        journal("error %s (try %d): %s" % (rid, n, e))
+        if n < TRIES and not _permanent(e):
+            write_json(root / "tries.json", tries)
+            _done_inflight(root)
+            return None
+        tries.pop(rid, None)
+        write_json(root / "tries.json", tries)
         repo = Path(cfg["results"])
         with results_lock(cfg):
             sync(repo, cfg)
-            _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "at": iso(now())})
-            if qp.exists():
-                qp.unlink()
-            commit_push(repo, cfg, "worker: error %s" % rid)
-        inflight = Path(cfg["root"]) / "inflight.json"
-        if inflight.exists():
-            inflight.unlink()
+            res = read_json(repo / "results" / rid / "result.json") or {}
+            if res.get("status") != "done":
+                _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "tries": n,
+                                          "at": iso(now())})
+                if qp.exists():
+                    qp.unlink()
+                try:
+                    commit_push(repo, cfg, "worker: error %s" % rid)
+                except PushError as pe:
+                    journal("push later %s: %s" % (rid, pe))
+        try:
+            _alert("error-" + rid, "derm VM run %s parked after %d tries: %s" % (rid, n, str(e)[:100]))
+        except Exception as ae:  # noqa: BLE001
+            journal("alert failed: %s" % ae)
+        _done_inflight(root)
         return rid
+
+
+def _done_inflight(root):
+    p = Path(root) / "inflight.json"
+    if p.exists():
+        p.unlink()
 
 
 def _take(cfg, jev_mode):
@@ -355,10 +400,10 @@ def _take(cfg, jev_mode):
         journal("held %s: the VM's network rules are not loaded (%s missing)" % (rid, marker))
         return None
     write_json(root / "inflight.json", {"id": rid, "at": iso(now())})
-    return req, qp
+    return req, qp, qp.read_text()
 
 
-def _run(cfg, vm, req, qp):
+def _run(cfg, vm, req, qp, orig):
     repo = Path(cfg["results"])
     rid = req["id"]
     vm = vm or IncusVm(cfg)
@@ -401,13 +446,16 @@ def _run(cfg, vm, req, qp):
                                             harnesses=req.get("harnesses", []), repo=repo)
         with results_lock(cfg):
             sync(repo, cfg)
-            return _finish(cfg, req, qp, steps, logs, tri, attempt, started, out)
+            return _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig)
 
 
-def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out):
+def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig):
     repo = Path(cfg["results"])
     root = Path(cfg["root"])
     rid = req["id"]
+    # The driver may have cancelled or changed the request during the run: its
+    # queue file is then left as the driver left it (the re-review's RR-12).
+    ours = qp.exists() and qp.read_text() in (orig, json.dumps(req, indent=1, sort_keys=True) + "\n")
     store = limits.Store(root / "limits.json")
     held = [t for t in tri.values() if t["verdict"] == "limit"]
     if held:
@@ -415,7 +463,8 @@ def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out):
         # kinds added, so it cannot run again into the same limit (6a).
         kinds = sorted({t["kind"] for t in held})
         req["harnesses"] = sorted(set(req.get("harnesses", [])) | set(kinds))
-        write_json(qp, req)
+        if ours:
+            write_json(qp, req)
         for t in held:
             store.open(t["kind"], limits.parse_iso(t["reset"]) if t.get("reset") else None, now())
         for k in kinds:
@@ -451,7 +500,7 @@ def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out):
                             "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
                             "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
     write_json(rd / "result.json", result)
-    if qp.exists():
+    if ours:
         qp.unlink()
     commit_push(repo, cfg, "worker: results %s" % rid)
     (root / "inflight.json").unlink()

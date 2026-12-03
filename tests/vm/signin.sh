@@ -41,15 +41,26 @@ done
 # No suite runs while this does: the worker's timer is stopped and its last
 # run waited for, and started again on the way out. Root opens no file of
 # derm-auto's (case 37; the review's finding 5).
+# The watcher too: its limit probe restores the VM. A oneshot unit reads
+# `activating` while it runs, so ActiveState is read (the re-review's RR-4).
 incus() { /usr/bin/incus "$@"; }
 WAS=""
-if /usr/bin/systemctl is-active --quiet derm-auto-worker.timer; then
-	WAS=1
-	/usr/bin/systemctl stop derm-auto-worker.timer
-fi
-trap '[ -n "$WAS" ] && /usr/bin/systemctl start derm-auto-worker.timer' EXIT
-while /usr/bin/systemctl is-active --quiet derm-auto-worker.service; do
-	echo "   waiting for the worker's run to end"
+for t in derm-auto-worker.timer derm-auto-watch.timer; do
+	if /usr/bin/systemctl is-active --quiet "$t"; then
+		WAS="$WAS $t"
+		/usr/bin/systemctl stop "$t"
+	fi
+done
+restart_timers() { for t in $WAS; do /usr/bin/systemctl start "$t"; done; }
+trap restart_timers EXIT
+busy() {
+	case "$(/usr/bin/systemctl show -p ActiveState --value "$1")" in
+	active | activating | deactivating | reloading) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+while busy derm-auto-worker.service || busy derm-auto-watch.service; do
+	echo "   waiting for the worker's or the watcher's run to end"
 	sleep 15
 done
 

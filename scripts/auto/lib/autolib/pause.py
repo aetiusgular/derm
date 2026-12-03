@@ -9,7 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .common import iso, now, parse_iso, read_json, write_json
+from .common import iso, now, parse_iso, write_json
 
 PARTS = ("rig", "mac", "driver")
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
@@ -63,11 +63,37 @@ def resume(folder, part):
         p.unlink()
 
 
+def _read(path):
+    """A pause file, read without following a link or waiting on a FIFO, at
+    most 4 KiB (root reads these in a folder Tony's group writes; the
+    re-review's RR-16). Missing: None. Anything else unreadable: a marker that
+    counts as a pause."""
+    import os
+    import stat
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return {"until": None}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 4096:
+            return {"until": None}
+        import json
+        try:
+            return json.loads(os.read(fd, 4097))
+        except ValueError:
+            return {"until": None}
+    finally:
+        os.close(fd)
+
+
 def active(folder, t=None):
     t = t or now()
     out = []
     for part in PARTS:
-        rec = read_json(Path(folder) / (part + ".json"))
+        rec = _read(Path(folder) / (part + ".json"))
         try:
             if rec and parse_iso(rec["until"]) > t:
                 out.append(part)
@@ -78,7 +104,7 @@ def active(folder, t=None):
 
 def records(folder, t=None):
     t = t or now()
-    return {p: read_json(Path(folder) / (p + ".json")) for p in active(folder, t)}
+    return {p: _read(Path(folder) / (p + ".json")) for p in active(folder, t)}
 
 
 def main(argv, resume_cmd=False):

@@ -16,6 +16,8 @@ import os
 import re
 import shutil
 import time
+import urllib.error
+import urllib.request
 from datetime import timedelta
 from pathlib import Path
 
@@ -138,9 +140,13 @@ NOT_A_JOB = LLAMA + ("Xorg", "Xwayland", "gnome-shell", "mutter", "gdm-wayland-s
 
 
 def gpu_users(proc="/proc"):
-    """The programs (comm) that hold a /dev/nvidia* file open, read from /proc,
-    so a GPU whose driver no longer answers nvidia-smi still shows who uses
-    it (the review's finding 7). None when /proc cannot be read."""
+    """The programs (comm) that hold CUDA's device (/dev/nvidia-uvm) open,
+    read from /proc, so a GPU whose driver no longer answers nvidia-smi still
+    shows whose compute job runs (the review's finding 7). Graphics clients
+    (a browser, a terminal) hold /dev/nvidia0 and /dev/nvidiactl but not
+    nvidia-uvm (I: from NVIDIA's split of the UVM module for CUDA; the
+    re-review's RR-8), so an open window holds no reboot. None when /proc
+    cannot be read."""
     out = []
     try:
         pids = [p for p in os.listdir(proc) if p.isdigit()]
@@ -152,7 +158,7 @@ def gpu_users(proc="/proc"):
             links = [os.readlink(os.path.join(fd, f)) for f in os.listdir(fd)]
         except OSError:
             continue
-        if any(x.startswith("/dev/nvidia") for x in links):
+        if "/dev/nvidia-uvm" in links:
             try:
                 with open(os.path.join(proc, pid, "comm")) as f:
                     out.append(f.read().strip())
@@ -265,9 +271,7 @@ def observe(cfg):
         ts = rc == 0 and bool(json.loads(out)["Self"]["Online"])
     except (ValueError, KeyError, TypeError):
         ts = False
-    # The internet without Tailscale: GitHub's API answers (any HTTP status).
-    rc, _, _ = run([bin_path(cfg, "curl"), "-sS", "-o", "/dev/null", "-m", "10", "https://api.github.com/"], timeout=20)
-    inet = rc == 0
+    inet = internet_ok()
     rc, out, _ = run([bin_path(cfg, "nvidia-smi"), "-L"], timeout=20)
     gok = gpu_ok(rc, out)
     rc2, xid, _ = run([bin_path(cfg, "journalctl"), "-k", "--since", "-10min", "--no-pager", "-o", "cat",
@@ -363,8 +367,25 @@ def net_rules(cfg):
     rc, _, _ = run([bin_path(cfg, "nft"), "list", "table", "inet", "derm_auto"], timeout=20)
     if rc == 0:
         return []
+    # No VM starts while the rules are gone (the re-review's RR-7).
+    try:
+        Path(cfg.get("net_marker", "/run/derm-auto-net.ok")).unlink()
+    except FileNotFoundError:
+        pass
     run([bin_path(cfg, "systemctl"), "restart", "derm-auto-net.service"], timeout=60)
     return ["alert:vm-net-reloaded"]
+
+
+def internet_ok(url="https://api.github.com/"):
+    """The internet without Tailscale, in-process (no curl needed; the
+    re-review's RR-11): any HTTP answer counts."""
+    try:
+        with urllib.request.urlopen(url, timeout=10):
+            return True
+    except urllib.error.HTTPError:
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def check(cfg, alert):

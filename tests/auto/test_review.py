@@ -132,17 +132,18 @@ class F7Gpu(AutoCase):
         return proc
 
     def test_f7_a_gpu_user_is_read_from_proc_and_display_servers_do_not_count(self):
-        proc = self._proc([(10, "Xorg", "/dev/nvidia0"), (11, "llama-server", "/dev/nvidia0"),
+        # CUDA's device marks a compute job (the re-review's RR-8).
+        proc = self._proc([(10, "Xorg", "/dev/nvidia0"), (11, "llama-server", "/dev/nvidia-uvm"),
                            (12, "bash", "/dev/null")])
         self.assertFalse(recover.foreign_gpu_job([], "", recover.gpu_users(proc)))
-        proc2 = self._proc([(20, "python3", "/dev/nvidiactl")])
+        proc2 = self._proc([(20, "python3", "/dev/nvidia-uvm")])
         self.assertTrue(recover.foreign_gpu_job([], "", recover.gpu_users(proc2)))
 
     def test_f7_a_hung_gpu_still_reads_tonys_gpu_job(self):
         bins = REPO / "tests" / "auto" / "standins" / "bin"
         self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
                              "loginctl": "/nonexistent", "nmcli": "/nonexistent", "journalctl": "/nonexistent"},
-                       proc=str(self._proc([(30, "python3", "/dev/nvidia0")])), pause_dir=str(self.tmp / "p"),
+                       proc=str(self._proc([(30, "python3", "/dev/nvidia-uvm")])), pause_dir=str(self.tmp / "p"),
                        root_state=str(self.tmp / "rs"))
         with mock.patch.dict(os.environ, {"STANDIN_NVSMI": "lost"}):
             o = recover.observe(recover.load_cfg())
@@ -272,10 +273,6 @@ class F15ProbeBudget(AutoCase):
             self.assertEqual(srv.requests, [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class F19Network(unittest.TestCase):
     def _obs(self, **kw):
         base = {"net_ok": True, "gpu_ok": True, "disk_pct": 50, "paused": False, "active_login": False,
@@ -353,4 +350,194 @@ class F5Signin(unittest.TestCase):
 class F9Acl(unittest.TestCase):
     def test_f9_the_incus_acl_rejects_no_range_that_holds_the_bridge(self):
         text = (REPO / "scripts/auto/rig-setup.sh").read_text()
-        self.assertNotIn("destination=10.0.0.0/8", text)
+        self.assertNotIn("destination=10.0.0.0/8,", text)
+
+
+# ---- The re-review of the fix pass (RR-n, 3 Dec) ---------------------------
+
+class RR1Errors(WorkerBase):
+    def test_rr1_an_infrastructure_error_keeps_the_request_queued_until_its_third_try(self):
+        self.req("r-20261204-0301")
+        alerts = []
+        with mock.patch.object(worker, "_alert", side_effect=lambda *a, **k: alerts.append(a)):
+            for n in range(1, 4):
+                with mock.patch.object(worker, "_export", side_effect=RuntimeError("incus: not answering")):
+                    worker.run_once(worker.load_cfg(), FakeVm())
+                queued = self.remote_file("queue/r-20261204-0301.json")
+                if n < 3:
+                    self.assertIsNotNone(queued, n)
+        self.assertIsNone(queued)
+        self.assertEqual(json.loads(self.remote_file("results/r-20261204-0301/result.json"))["status"], "error")
+        self.assertEqual(len(alerts), 1)
+
+    def test_rr1_an_error_that_repeats_on_every_try_is_parked_at_once(self):
+        import tarfile
+        self.req("r-20261204-0302")
+        with mock.patch.object(worker, "_alert"):
+            with mock.patch.object(worker, "_export", side_effect=tarfile.AbsoluteLinkError(mock.Mock(name="x"))):
+                worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertEqual(json.loads(self.remote_file("results/r-20261204-0302/result.json"))["status"], "error")
+
+    def test_rr1_an_error_result_counts_as_finished_for_the_watcher(self):
+        (self.results / "results" / "r-x").mkdir(parents=True)
+        (self.results / "results" / "r-x" / "result.json").write_text(json.dumps({"status": "error"}))
+        self.assertTrue(watch._vm_results(self.results, ["vm:r-x"])["r-x"]["done"])
+
+
+class RR2Push(WorkerBase):
+    def test_rr2_a_push_that_fails_never_turns_a_finished_run_into_an_error(self):
+        self.write_cfg(derm_url=str(self.derm), push_backoff=[0, 0, 0])
+        self.req("r-20261204-0303")
+        real = common.subprocess.run
+        fails = {"n": 6}
+
+        def flaky(argv, *a, **k):
+            if argv[:2] == ["git", "push"] and fails["n"] > 0:
+                fails["n"] -= 1
+                return subprocess.CompletedProcess(argv, 1, "", "rejected")
+            return real(argv, *a, **k)
+
+        with mock.patch.object(common.subprocess, "run", side_effect=flaky), mock.patch.object(worker, "_alert"):
+            worker.run_once(worker.load_cfg(), FakeVm())
+        common.sync(self.results, common.load_cfg())  # the next run pushes what waited
+        self.assertEqual(json.loads(self.remote_file("results/r-20261204-0303/result.json"))["status"], "done")
+
+
+class RR3Conflict(AutoCase):
+    def test_rr3_a_local_commit_that_conflicts_is_set_aside_and_sync_goes_on(self):
+        cfg = common.load_cfg()
+        (self.results / "state.json").write_text('{"local": 1}\n')
+        git(self.results, "commit", "-qam", "local")
+        other = self.tmp / "other"
+        git(self.tmp, "clone", "-q", str(self.remote), str(other))
+        for k, v in (("user.name", "t"), ("user.email", "t@example.invalid")):
+            git(other, "config", k, v)
+        (other / "state.json").write_text('{"remote": 1}\n')
+        git(other, "commit", "-qam", "remote")
+        git(other, "push", "-q")
+        common.sync(self.results, cfg)
+        self.assertIn('"remote"', (self.results / "state.json").read_text())
+        self.assertTrue(git(self.results, "for-each-ref", "refs/stuck/").strip())
+        self.assertTrue((self.tmp / "var" / "stuck.json").exists())
+
+
+class RR6Repair(AutoCase):
+    def test_rr6_leftovers_of_a_cut_off_run_are_discarded_not_committed(self):
+        (self.results / ".state.json.abc123.tmp").write_text("{")
+        (self.results / "state.json").write_text("{\"half\": ")
+        common.sync(self.results, common.load_cfg())
+        self.assertFalse((self.results / ".state.json.abc123.tmp").exists())
+        self.assertIsNone(self.remote_file(".state.json.abc123.tmp"))
+        json.loads((self.results / "state.json").read_text())
+
+
+class RR8GpuUvm(AutoCase):
+    def test_rr8_only_cudas_device_marks_a_gpu_job(self):
+        proc = self.tmp / "proc"
+        for pid, comm, dev in ((40, "firefox", "/dev/nvidiactl"), (41, "kitty", "/dev/nvidia0"),
+                               (42, "python3", "/dev/nvidia-uvm")):
+            fd = proc / str(pid) / "fd"
+            fd.mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(comm + "\n")
+            os.symlink(dev, fd / "3")
+        self.assertEqual(recover.gpu_users(proc), ["python3"])
+
+
+class RR9ScrubCut(AutoCase):
+    def test_rr9_a_cut_through_a_token_with_no_newline_keeps_none_of_it(self):
+        from autolib import scrub
+        d = self.tmp / "o"
+        d.mkdir()
+        tok = "sk-ant-oat01-" + "Q" * 80
+        (d / "a.log").write_text("head\n" + "z" * 50 + " " + tok)
+        scrub.scrub_tree(d, [], max_bytes=60)
+        self.assertNotIn("Q" * 8, (d / "a.log").read_text())
+
+    def test_rr9_a_known_secret_cut_in_half_is_still_removed(self):
+        from autolib import scrub
+        d = self.tmp / "o2"
+        d.mkdir()
+        secret = "topic-" + "k" * 40
+        (d / "a.log").write_text("x" * 100 + "\n" + secret[20:] + " then the end\n")
+        scrub.scrub_tree(d, [secret], max_bytes=60)
+        out = (d / "a.log").read_text()
+        self.assertNotIn(secret[20:], out)
+        self.assertIn("then the end", out)
+
+    def test_rr9_a_tail_whose_only_newline_is_last_keeps_its_line(self):
+        from autolib import scrub
+        d = self.tmp / "o3"
+        d.mkdir()
+        (d / "a.log").write_text("y" * 100 + " FAIL: the reason\n")
+        scrub.scrub_tree(d, [], max_bytes=40)
+        self.assertIn("FAIL: the reason", (d / "a.log").read_text())
+
+
+class RR12Queue(WorkerBase):
+    def test_rr12_a_request_the_driver_cancelled_during_the_run_stays_cancelled(self):
+        self.req("r-20261204-0304")
+
+        class Cancels(FakeVm):
+            def run_suite(inner, steps, out_dir, timeout):
+                other = self.tmp / "drv"
+                git(self.tmp, "clone", "-q", str(self.remote), str(other))
+                for k, v in (("user.name", "t"), ("user.email", "t@example.invalid")):
+                    git(other, "config", k, v)
+                git(other, "rm", "-q", "queue/r-20261204-0304.json")
+                git(other, "commit", "-qm", "cancel")
+                git(other, "push", "-q")
+                FakeVm.run_suite(inner, steps, out_dir, timeout)
+
+        # The run hits a limit, which would hold the request: a cancelled one
+        # is not brought back.
+        worker.run_once(worker.load_cfg(), Cancels({"r02": (1, (LIMITS / "claude-code-5h.txt").read_text())}))
+        self.assertIsNone(self.remote_file("queue/r-20261204-0304.json"))
+        self.assertIsNone(self.remote_file("queue/held/r-20261204-0304.json"))
+
+
+class RR14Malformed(AutoCase):
+    def test_rr14_a_malformed_queue_file_does_not_stop_a_hold_or_a_release(self):
+        (self.results / "queue" / "r-20261204-0000.json").write_text("{not json")
+        (self.results / "queue" / "r-20261204-0001.json").write_text(json.dumps({"id": "r-20261204-0001",
+                                                                                 "harnesses": ["codex"]}))
+        self.assertEqual(limits.hold(self.results, "codex"), ["r-20261204-0001"])
+        (self.results / "queue" / "held" / "r-20261204-0002.json").write_text("{nope")
+        self.assertEqual(limits.release(self.results, "codex"), ["r-20261204-0001"])
+
+
+class RR16PauseFiles(AutoCase):
+    def test_rr16_a_fifo_as_a_pause_file_neither_hangs_nor_is_read(self):
+        folder = self.tmp / "pz"
+        folder.mkdir()
+        os.mkfifo(folder / "rig.json")
+        t0 = time.monotonic()
+        self.assertEqual(pause.active(folder), ["rig"])  # unreadable counts as a pause (fails safe)
+        self.assertLess(time.monotonic() - t0, 2)
+
+
+class RR7Acl(unittest.TestCase):
+    def test_rr7_the_acl_rejects_the_private_ranges_but_not_the_bridge(self):
+        import ipaddress
+        import re
+        text = (REPO / "scripts/auto/rig-setup.sh").read_text()
+        m = re.search(r"action=reject[^\n]*\n?[^\n]*destination=([0-9./,]+)", text)
+        self.assertIsNotNone(m)
+        nets = [ipaddress.ip_network(x) for x in m.group(1).split(",")]
+        self.assertFalse(any(ipaddress.ip_address("10.211.77.1") in n for n in nets))
+        for probe in ("10.0.0.5", "10.211.78.1", "192.168.1.1", "100.100.1.1", "172.16.0.1", "169.254.169.254"):
+            self.assertTrue(any(ipaddress.ip_address(probe) in n for n in nets), probe)
+        unit = (REPO / "scripts/auto/units/derm-auto-net.service").read_text()
+        self.assertIn("ExecReload=", unit)
+
+
+class RR11Inet(AutoCase):
+    def test_rr11_the_internet_check_needs_no_curl(self):
+        with mock.patch.object(recover.urllib.request, "urlopen") as op:
+            op.return_value.__enter__.return_value.status = 200
+            self.assertTrue(recover.internet_ok())
+        with mock.patch.object(recover.urllib.request, "urlopen", side_effect=OSError("down")):
+            self.assertFalse(recover.internet_ok())
+
+
+if __name__ == "__main__":
+    unittest.main()

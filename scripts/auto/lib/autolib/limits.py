@@ -216,6 +216,16 @@ def _queue(repo):
     return Path(repo) / "queue"
 
 
+def _load(p):
+    """A queue file as a dict, or None: one file no one can read stops no
+    hold or release (the re-review's RR-14)."""
+    try:
+        req = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    return req if isinstance(req, dict) and isinstance(req.get("harnesses", []), list) else None
+
+
 def hold(repo, kind):
     """Moves every queued request that has a `kind` turn to queue/held/,
     unchanged; returns their ids in order."""
@@ -224,8 +234,8 @@ def hold(repo, kind):
     held.mkdir(exist_ok=True)
     moved = []
     for p in sorted(q.glob("*.json")):
-        req = json.loads(p.read_text())
-        if kind in req.get("harnesses", []):
+        req = _load(p)
+        if req and kind in req.get("harnesses", []):
             p.rename(held / p.name)
             moved.append(req["id"])
     return moved
@@ -237,7 +247,9 @@ def release(repo, kind, still_open=()):
     q = _queue(repo)
     back = []
     for p in sorted((q / "held").glob("*.json")):
-        req = json.loads(p.read_text())
+        req = _load(p)
+        if not req:
+            continue
         hs = req.get("harnesses", [])
         if kind in hs and not any(k in hs for k in still_open):
             p.rename(q / p.name)

@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .common import commit_push, git, iso, load_cfg, now, parse_iso, sync  # noqa: F401
+from .common import commit_push, git, iso, load_cfg, now, parse_iso, results_lock, sync, write_json  # noqa: F401
 
 KEYS = {"step", "status", "updated", "session", "next", "waitsFor", "note"}
 STATUS = {"running", "done", "waiting", "blocked"}
@@ -65,7 +65,7 @@ def write(repo, obj, message):
     if errs:
         raise StateError("; ".join(errs))
     cfg = load_cfg()
-    (Path(repo) / "state.json").write_text(json.dumps(obj, indent=1) + "\n")
+    write_json(Path(repo) / "state.json", obj)  # by rename, never half a file (RR-6)
     commit_push(repo, cfg, "state: " + message, ["state.json"])
 
 
@@ -103,6 +103,12 @@ def main(argv=None):
     sub.add_parser("check", help="validate the current state.json")
     a = ap.parse_args(argv)
     repo = Path(a.repo)
+    from .common import lock_for
+    with lock_for(load_cfg(), repo):
+        return _main(a, repo)
+
+
+def _main(a, repo):
     if a.cmd == "check":
         errs = validate(read(repo))
         print("ok" if not errs else "; ".join(errs))

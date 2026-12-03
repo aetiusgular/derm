@@ -145,7 +145,7 @@ def _vm_results(repo, waits):
             continue
         failed = [s for s, v in res.get("steps", {}).items() if v.get("result") == "fail"]
         triaged = all((Path(repo) / "results" / rid / "triage" / (s + ".json")).exists() for s in failed)
-        out[rid] = {"done": res.get("status") in ("done", "refused"), "triaged": triaged}
+        out[rid] = {"done": res.get("status") in ("done", "refused", "error"), "triaged": triaged}
     return out
 
 
@@ -256,6 +256,11 @@ def run_check(cfg, health=None, alert=None, probe=None):
                 alert("fire-failing", "derm driver will not start: %d failed fires, %s" % (fails["count"], code))
     else:
         journal("no fire: %s" % d.reason)
+    stuck = read_json(root / "stuck.json")
+    if stuck and stuck.get("ref") not in local.get("stuckSaid", []):
+        alert("stuck", "derm results: a local commit conflicted and was set aside at %s" % stuck.get("ref"))
+        local.setdefault("stuckSaid", []).append(stuck.get("ref"))
+        local["stuckSaid"] = local["stuckSaid"][-20:]
     boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json")
     if boot and boot.get("unplanned") and boot.get("bootId") not in local.get("reported", []):
         at = boot.get("at", "")[11:16]

@@ -207,6 +207,28 @@ def _is_text(data):
         return False
 
 
+TOKEN_CHARS = re.compile(r"^[A-Za-z0-9_\-./+=:~]+")
+
+
+def _cut_head(text, secrets):
+    """The tail of a log after a cut. Its first line may start inside a token
+    the patterns no longer match, so that line is dropped when another line
+    follows it; otherwise the leading run of token characters is. Any end of
+    a known secret (8 or more characters) at the start of what is kept is
+    removed too (the re-review's RR-9)."""
+    first, nl, rest = text.partition("\n")
+    if nl and rest.strip():
+        out = rest
+    else:
+        out = TOKEN_CHARS.sub("", first) + nl + rest
+    for sec in secrets or []:
+        for k in range(len(sec) - 1, 7, -1):
+            if out.startswith(sec[-k:]):
+                out = "[cut]" + out[k:]
+                break
+    return out
+
+
 def scrub_tree(root, secrets, max_bytes=8 * 1024 * 1024):
     """Scrubs every text file under root in place. Links, special files,
     binary files and files over max_bytes are removed, never followed or kept."""
@@ -242,7 +264,7 @@ def scrub_tree(root, secrets, max_bytes=8 * 1024 * 1024):
             if is_log:
                 text = data.replace(b"\0", b"").decode("utf-8", errors="replace")
                 if cut:
-                    text = "[cut: the first %d bytes were dropped]\n" % (st.st_size - max_bytes) + text.split("\n", 1)[-1]
+                    text = "[cut: the first %d bytes were dropped]\n" % (st.st_size - max_bytes) + _cut_head(text, secrets)
             elif not _is_text(data):
                 p.unlink()
                 report["dropped"].append(rel)
