@@ -25,6 +25,13 @@ class Detect(unittest.TestCase):
             "claude-code-weekly.txt": datetime(2026, 12, 5, 15, 0, tzinfo=UTC),
             "claude-code-opus.txt": datetime(2026, 12, 4, 15, 30, tzinfo=UTC),
             "claude-code-nodate.txt": None,
+            # The separate research review (3 Dec): the other texts 2.1.322 prints.
+            "claude-code-bare.txt": datetime(2026, 12, 4, 15, 0, tzinfo=UTC),
+            "claude-code-fast.txt": datetime(2026, 12, 4, 15, 30, tzinfo=UTC),
+            "claude-code-monthly-spend.txt": datetime(2027, 1, 1, 0, 0, tzinfo=UTC),
+            "claude-code-team-budget.txt": None,
+            "claude-code-credits.txt": None,
+            "claude-code-extra.txt": None,
         }
         for name, reset in cases.items():
             hit = limits.detect("claude-code", "some output\n" + msg(name) + "more", NOW)
@@ -37,6 +44,8 @@ class Detect(unittest.TestCase):
             "codex-plus-later-day.txt": datetime(2026, 12, 4, 15, 5, tzinfo=UTC),
             "codex-nodate.txt": None,
             "codex-api-json.txt": datetime(2026, 12, 3, 16, 0, tzinfo=UTC),
+            "codex-workspace-credits.txt": None,
+            "codex-spend-cap.txt": None,
         }
         for name, reset in cases.items():
             hit = limits.detect("codex", msg(name), NOW)
@@ -55,7 +64,7 @@ class Detect(unittest.TestCase):
     def test_other_text_is_not_a_limit(self):
         for text in ["You've hit your stride", "rate limit exceeded on the mirror",
                      "Server is temporarily limiting requests (not your usage limit)",
-                     "You've hit your team's shared budget"]:
+                     "You've hit your target", "the rate limit is fine"]:
             self.assertIsNone(limits.detect("claude-code", text, NOW), text)
             self.assertIsNone(limits.detect("codex", text, NOW), text)
 

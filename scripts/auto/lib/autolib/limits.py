@@ -24,11 +24,21 @@ UTC = timezone.utc
 MONTHS = {m: i + 1 for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
 
-# Claude Code 2.1.322: `You've hit your ${A_e[type]} · resets ${time} (${zone})`.
-CC_NAMES = r"(?:5-hour limit|weekly limit|Opus limit|Sonnet limit|Fable limit|usage credit limit|usage limit|session limit)"
-CC_RE = re.compile(r"You've hit your " + CC_NAMES + r"(?: · resets (?P<t>[^·\n]+?))?\s*(?:·|$)", re.M)
-# Codex 0.167.2: `You’ve hit your usage limit...` (U+2019), `...try again at <t>.`
-CX_RE = re.compile(r"You[’']ve hit your usage limit[^\n]*")
+# Claude Code 2.1.322 (its binary's strings): `You've hit your ${name}${suffix}`,
+# where the name is one of A_e's (5-hour, weekly, Opus, Sonnet, Fable, usage
+# credit, usage, session), `fast limit`, a bare `limit`, `monthly spend limit`,
+# `channel's monthly spend limit`, `org's monthly usage limit` or `team's shared
+# budget`, and the suffix may hold ` · resets <time> (<zone>)`, or ` · your
+# <name> resets <time>`. Also `You're out of usage credits`, `You're out of extra
+# usage` and `Your org is out of usage`. A spend limit holds work like any other
+# (3.10): no turn can pass until it lifts, and no code is at fault.
+CC_RE = re.compile(r"(?:You've hit your (?:[A-Za-z0-9'’-]+ ){0,3}(?:limit|budget)\b"
+                   r"|You're out of (?:usage credits|extra usage)|Your org is out of usage)[^\n]*")
+CC_RESET = re.compile(r"\bresets (?P<t>[^\u00b7\n]+?)\s*(?:\u00b7|$)")
+# Codex 0.167.2: `You’ve hit your usage limit...` (U+2019), `...try again at <t>.`;
+# its workspace texts `Your workspace is out of credits.` and `You hit your
+# spend cap set ...` (its binary's strings).
+CX_RE = re.compile(r"(?:You[’']ve hit your usage limit|Your workspace is out of credits|You hit your spend cap)[^\n]*")
 CX_AT = re.compile(r"[Tt]ry again at (?P<t>[^\n]+?)\.\s*$")
 CX_JSON = re.compile(r'"type"\s*:\s*"usage_limit_reached"')
 CX_RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{9,11})')
@@ -96,7 +106,8 @@ def detect(kind, text, t):
         m = CC_RE.search(text)
         if not m:
             return None
-        return Hit(kind, parse_reset(m.group("t"), t) if m.group("t") else None, m.group(0).strip())
+        r = CC_RESET.search(m.group(0))
+        return Hit(kind, parse_reset(r.group("t"), t) if r else None, m.group(0).strip())
     if kind == "codex":
         m = CX_RE.search(text)
         if m:
