@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .common import commit_push, iso, journal, load_cfg, parse_iso, read_json, sync, write_json  # noqa: F401
+from .common import PushError, commit_push, iso, journal, load_cfg, parse_iso, read_json, sync, write_json  # noqa: F401
 from .common import now as clock
 
 KINDS = ("driver", "claude-code", "codex")
@@ -291,15 +291,24 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
                       clear=True)
         else:
             store.probe_failed(kind, t, None)
-    if out["cleared"] and Path(cfg["results"]).exists():
+    # Every check releases held work whose limits are all closed, not only on
+    # the check that cleared one, so a release whose commit was lost (a push
+    # that failed, a commit set aside) is made again (the second re-review's
+    # R3-6). Work waiting for Qwen stays held: worker.release_qwen moves it.
+    held = Path(cfg["results"]) / "queue" / "held"
+    if held.is_dir() and any(held.glob("*.json")):
         repo = Path(cfg["results"])
         try:
             sync(repo, cfg)
         except RuntimeError:
             pass
         moved = []
-        for kind in out["cleared"]:
-            moved += release(repo, kind, still_open=store.kinds())
+        for kind in KINDS:
+            if kind not in store.kinds():
+                moved += release(repo, kind, still_open=list(store.kinds()) + ["qwen"])
         if moved:
-            commit_push(repo, cfg, "limits: release " + ", ".join(moved))
+            try:
+                commit_push(repo, cfg, "limits: release " + ", ".join(moved))
+            except PushError as e:
+                journal("limits: release kept for the next push: %s" % e)
     return out

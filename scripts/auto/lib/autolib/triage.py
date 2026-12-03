@@ -98,7 +98,10 @@ def _qwen(cfg, body):
     return out
 
 
-def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None):
+def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None, sink=None):
+    """`sink`: a list that takes the Jev rows instead of the results tree, for
+    a caller that writes them under its lock after its sync (the second
+    re-review's R3-1)."""
     from pathlib import Path
     repo = Path(repo or cfg["results"])
     v = classify(text + "\n" + screen, harnesses)
@@ -141,7 +144,10 @@ def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None):
             row.update(pick=None, p=None, band=None)
         else:
             row.update(pick="yes" if p >= 0.5 else "no", p=round(p, 4), band=labels.band(p))
-        labels.record(repo, row)
+        if sink is not None:
+            sink.append(row)
+        else:
+            labels.record(repo, row)
         answers[name] = row
     oc = answers["outside_cause"]
     rec["source"] = "jev"

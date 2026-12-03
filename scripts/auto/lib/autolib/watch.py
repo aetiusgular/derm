@@ -256,6 +256,9 @@ def run_check(cfg, health=None, alert=None, probe=None):
                 alert("fire-failing", "derm driver will not start: %d failed fires, %s" % (fails["count"], code))
     else:
         journal("no fire: %s" % d.reason)
+    unp = read_json(root / "unpushed.json")
+    if unp and t - parse_iso(unp["since"]) > timedelta(hours=1):
+        alert("unpushed", "derm results: commits on the rig not pushed since %s UTC" % unp["since"][11:16])
     stuck = read_json(root / "stuck.json")
     if stuck and stuck.get("ref") not in local.get("stuckSaid", []):
         alert("stuck", "derm results: a local commit conflicted and was set aside at %s" % stuck.get("ref"))

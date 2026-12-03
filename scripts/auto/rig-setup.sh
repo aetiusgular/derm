@@ -240,10 +240,14 @@ host() {
 			# blocks (the re-review's RR-7), as a second layer under derm's
 			# nftables table (net/derm_auto.nft), which drops the LAN, the tailnet
 			# and the host's other services ahead of every other table.
-			run "$INCUS" network acl rule add derm-vm egress action=reject \
-				destination=10.0.0.0/9,10.128.0.0/10,10.192.0.0/12,10.208.0.0/15,10.210.0.0/16,10.211.0.0/18,10.211.64.0/21,10.211.72.0/22,10.211.76.0/24,10.211.78.0/23,10.211.80.0/20,10.211.96.0/19,10.211.128.0/17,10.212.0.0/14,10.216.0.0/13,10.224.0.0/11,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16
 			run "$INCUS" network set "$NET" security.acls=derm-vm \
 				security.acls.default.egress.action=allow security.acls.default.ingress.action=drop
+		fi
+		# The reject is added whenever it is missing, so an ACL made by an
+		# earlier run gets it too (the second re-review's R3-9).
+		if ! "$INCUS" network acl show derm-vm 2>/dev/null | grep -q "action: reject"; then
+			run "$INCUS" network acl rule add derm-vm egress action=reject \
+				destination=10.0.0.0/9,10.128.0.0/10,10.192.0.0/12,10.208.0.0/15,10.210.0.0/16,10.211.0.0/18,10.211.64.0/21,10.211.72.0/22,10.211.76.0/24,10.211.78.0/23,10.211.80.0/20,10.211.96.0/19,10.211.128.0/17,10.212.0.0/14,10.216.0.0/13,10.224.0.0/11,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16
 		fi
 		if ! "$INCUS" storage volume show "$POOL" signin >/dev/null 2>&1; then
 			run "$INCUS" storage volume create "$POOL" signin size=1GiB
@@ -319,8 +323,8 @@ pause_worker() {
 	[ "$SYSTEM" = 1 ] || return 0
 	for t in derm-auto-worker.timer derm-auto-watch.timer; do
 		if /usr/bin/systemctl is-active --quiet "$t" 2>/dev/null; then
-			TIMERS_WAS="$TIMERS_WAS $t"
 			run /usr/bin/systemctl stop "$t"
+			TIMERS_WAS="$TIMERS_WAS $t"
 		fi
 	done
 	if [ "$DRY" = 0 ]; then
@@ -338,13 +342,17 @@ vm() {
 	say "11. the test VM ($VM)"
 	[ "$SYSTEM" = 1 ] || { [ "$DRY" = 1 ] && [ -n "${DERM_AUTO_TEST_INCUS:-}" ]; } || { echo "  (skipped, --no-system)"; return 0; }
 	BUILT=0
-	pause_worker
+	# The trap first, so a stop that fails or a Ctrl-C in the wait still
+	# starts the timers again (the second re-review's R3-8).
 	trap resume_worker EXIT
+	pause_worker
 	# A VM left half-built (provisioning failed) has no `clean`: stop here
 	# rather than report done (the re-review's RR-5).
 	if [ "$REBUILD" = 0 ] && "$INCUS" info "$VM" >/dev/null 2>&1 &&
 		! "$INCUS" snapshot show "$VM" clean >/dev/null 2>&1; then
 		echo "  $VM exists without its clean snapshot (half-built): run rig-setup.sh --rebuild-vm" >&2
+		echo "  the worker's and watcher's timers stay stopped until then" >&2
+		TIMERS_WAS=""
 		exit 1
 	fi
 	if [ "$REBUILD" = 1 ] && "$INCUS" info "$VM" >/dev/null 2>&1; then

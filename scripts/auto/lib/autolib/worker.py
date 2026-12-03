@@ -259,6 +259,13 @@ def _int(v):
 
 
 TRIES = 3
+MACHINE_WAIT = 15 * 60
+
+
+class MachineError(RuntimeError):
+    """The VM itself would not restore or start: no request is at fault, so
+    the queue waits, nothing is counted against a request, and Tony is told
+    once (the second re-review's R3-4)."""
 
 
 def _alert(key, line, priority="default"):
@@ -286,13 +293,28 @@ def run_once(cfg, vm=None, jev_mode=None):
     rid = req["id"]
     root = Path(cfg["root"])
     try:
-        return _run(cfg, vm, req, qp, orig)
+        out = _run(cfg, vm, req, qp, orig)
+        _clear_tries(root, rid)
+        return out
     except (KeyboardInterrupt, SystemExit):
         raise
     except PushError as e:
         journal("push later %s: %s" % (rid, e))
+        _clear_tries(root, rid)
         _done_inflight(root)
         return rid
+    except MachineError as e:
+        m = read_json(root / "machine.json", {}) or {}
+        first = not m
+        write_json(root / "machine.json", {"since": m.get("since", iso(now())), "last": iso(now()), "why": str(e)[:300]})
+        journal("machine %s: %s; the queue waits" % (rid, e))
+        if first:
+            try:
+                _alert("machine-vm", "derm test VM will not restore or start: %s; the queue waits" % str(e)[:100])
+            except Exception as ae:  # noqa: BLE001
+                journal("alert failed: %s" % ae)
+        _done_inflight(root)
+        return None
     except Exception as e:  # noqa: BLE001 - every other error is counted and said
         tries = read_json(root / "tries.json", {}) or {}
         n = int(tries.get(rid, 0)) + 1
@@ -302,27 +324,38 @@ def run_once(cfg, vm=None, jev_mode=None):
             write_json(root / "tries.json", tries)
             _done_inflight(root)
             return None
-        tries.pop(rid, None)
-        write_json(root / "tries.json", tries)
         repo = Path(cfg["results"])
-        with results_lock(cfg):
-            sync(repo, cfg)
-            res = read_json(repo / "results" / rid / "result.json") or {}
-            if res.get("status") != "done":
-                _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "tries": n,
-                                          "at": iso(now())})
-                if qp.exists():
-                    qp.unlink()
-                try:
-                    commit_push(repo, cfg, "worker: error %s" % rid)
-                except PushError as pe:
-                    journal("push later %s: %s" % (rid, pe))
         try:
-            _alert("error-" + rid, "derm VM run %s parked after %d tries: %s" % (rid, n, str(e)[:100]))
-        except Exception as ae:  # noqa: BLE001
-            journal("alert failed: %s" % ae)
-        _done_inflight(root)
+            with results_lock(cfg):
+                sync(repo, cfg)
+                res = read_json(repo / "results" / rid / "result.json") or {}
+                if res.get("status") != "done":
+                    _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "tries": n,
+                                              "at": iso(now())})
+                    if qp.exists():
+                        qp.unlink()
+                    try:
+                        commit_push(repo, cfg, "worker: error %s" % rid)
+                    except PushError as pe:
+                        journal("push later %s: %s" % (rid, pe))
+            # The count goes only once the error result is committed (R3-3).
+            _clear_tries(root, rid)
+        except Exception as fe:  # noqa: BLE001
+            journal("could not park %s yet: %s" % (rid, fe))
+        finally:
+            try:
+                _alert("error-" + rid, "derm VM run %s parked after %d tries: %s" % (rid, n, str(e)[:100]))
+            except Exception as ae:  # noqa: BLE001
+                journal("alert failed: %s" % ae)
+            _done_inflight(root)
         return rid
+
+
+def _clear_tries(root, rid):
+    tries = read_json(Path(root) / "tries.json", {}) or {}
+    if rid in tries:
+        tries.pop(rid)
+        write_json(Path(root) / "tries.json", tries)
 
 
 def _done_inflight(root):
@@ -395,6 +428,9 @@ def _take(cfg, jev_mode):
         return None
     # The VM's network rules (net-up.sh's marker): a VM is never started
     # without them (the review's finding 8).
+    m = read_json(root / "machine.json")
+    if m and (now() - limits.parse_iso(m["last"])).total_seconds() < MACHINE_WAIT:
+        return None  # the VM failed lately: wait, then try again (R3-4)
     marker = Path(cfg.get("net_marker", "/run/derm-auto-net.ok"))
     if not marker.exists():
         journal("held %s: the VM's network rules are not loaded (%s missing)" % (rid, marker))
@@ -405,6 +441,7 @@ def _take(cfg, jev_mode):
 
 def _run(cfg, vm, req, qp, orig):
     repo = Path(cfg["results"])
+    root = Path(cfg["root"])
     rid = req["id"]
     vm = vm or IncusVm(cfg)
     started = iso(now())
@@ -414,8 +451,14 @@ def _run(cfg, vm, req, qp, orig):
         _export(cfg, req["suiteRef"], work / "suite", ("tests/vm",))
         out = work / "out"
         out.mkdir()
-        vm.restore("clean")
-        vm.start()
+        try:
+            vm.restore("clean")
+            vm.start()
+        except Exception as e:  # noqa: BLE001 - the machine's, not the request's
+            raise MachineError(str(e)) from e
+        mp = root / "machine.json"
+        if mp.exists():
+            mp.unlink()
         vm.push_tree(work / "src", "/root/derm-src")
         vm.push_tree(work / "suite", "/root/derm-suite")
         try:
@@ -440,12 +483,17 @@ def _run(cfg, vm, req, qp, orig):
             logs[s] = f.read_text(errors="replace") if f.exists() else ""
         attempt = _int(req.get("attempt", 1)) or 1
         tri = {}
+        rows = []
         for s in req["steps"]:
             if steps.get(s, {}).get("rc", 1) not in CODES:
                 tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
-                                            harnesses=req.get("harnesses", []), repo=repo)
+                                            harnesses=req.get("harnesses", []), repo=repo, sink=rows)
         with results_lock(cfg):
             sync(repo, cfg)
+            # Jev's rows go in after the sync, which discards anything not
+            # committed (the second re-review's R3-1).
+            for row in rows:
+                labels.record(repo, row)
             return _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig)
 
 

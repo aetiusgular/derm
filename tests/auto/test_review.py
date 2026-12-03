@@ -539,5 +539,129 @@ class RR11Inet(AutoCase):
             self.assertFalse(recover.internet_ok())
 
 
+# ---- The second re-review (R3-n, fix round 3) -------------------------------
+
+class R3Rows(WorkerBase):
+    def test_r3_1_jev_rows_the_worker_records_reach_the_remote(self):
+        from standins.http import DecisionsServer
+        with DecisionsServer() as srv:
+            self.secret("openrouter-key", srv.key)
+            self.write_cfg(derm_url=str(self.derm), openrouter_url=srv.url + "/api/alpha/decisions")
+            self.req("r-20261204-0401")
+            worker.run_once(worker.load_cfg(), FakeVm({"r02": (1, "FAIL r02: something odd happened")}))
+        rows = self.remote_file("decisions.jsonl")
+        self.assertIsNotNone(rows)
+        tri = json.loads(self.remote_file("results/r-20261204-0401/triage/r02.json"))
+        for i in tri["jev"]["ids"]:
+            self.assertIn(i, rows)
+
+
+class R3Push(WorkerBase):
+    def _flaky(self, n):
+        real = common.subprocess.run
+        left = {"n": n}
+
+        def run(argv, *a, **k):
+            if argv[:2] == ["git", "push"] and left["n"] > 0:
+                left["n"] -= 1
+                return subprocess.CompletedProcess(argv, 1, "", "rejected")
+            return real(argv, *a, **k)
+        return mock.patch.object(common.subprocess, "run", side_effect=run)
+
+    def test_r3_2_someone_elses_unpushed_commit_does_not_throw_away_a_run(self):
+        self.write_cfg(derm_url=str(self.derm), push_backoff=[0, 0, 0])
+        self.req("r-20261204-0402")
+        (self.results / "heartbeat").mkdir(exist_ok=True)
+        (self.results / "heartbeat" / "rig.json").write_text("{}\n")
+        git(self.results, "add", "-A")
+        git(self.results, "commit", "-qm", "heartbeat that could not be pushed")
+        vm = FakeVm()
+        with self._flaky(12), mock.patch.object(worker, "_alert"):
+            worker.run_once(worker.load_cfg(), vm)
+        self.assertEqual([c for c in vm.calls if c[0] == "run"], [("run", ("r02",))])
+        common.sync(self.results, common.load_cfg())
+        self.assertEqual(json.loads(self.remote_file("results/r-20261204-0402/result.json"))["status"], "done")
+
+    def test_r3_3_the_error_path_keeps_its_count_when_its_own_push_fails(self):
+        self.write_cfg(derm_url=str(self.derm), push_backoff=[0, 0, 0])
+        self.req("r-20261204-0403")
+        root = Path(self.cfg["root"])
+        (root / "tries.json").write_text(json.dumps({"r-20261204-0403": 2}))
+        alerts = []
+        with self._flaky(100), mock.patch.object(worker, "_alert", side_effect=lambda *a, **k: alerts.append(a)), \
+                mock.patch.object(worker, "_export", side_effect=RuntimeError("incus down")):
+            worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertEqual(len(alerts), 1)
+        self.assertFalse((root / "inflight.json").exists())
+
+    def test_r3_7_a_success_clears_the_requests_try_count(self):
+        self.req("r-20261204-0404")
+        root = Path(self.cfg["root"])
+        (root / "tries.json").write_text(json.dumps({"r-20261204-0404": 2}))
+        worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertNotIn("r-20261204-0404", json.loads((root / "tries.json").read_text()))
+
+
+class R3Machine(WorkerBase):
+    def test_r3_4_a_vm_that_will_not_restore_holds_the_queue_and_parks_nothing(self):
+        self.req("r-20261204-0405")
+        self.req("r-20261204-0406")
+
+        class NoClean(FakeVm):
+            def restore(self, snap):
+                raise RuntimeError("incus snapshot restore: no snapshot clean")
+
+        alerts = []
+        with mock.patch.object(worker, "_alert", side_effect=lambda *a, **k: alerts.append(a)):
+            for _ in range(5):
+                worker.run_once(worker.load_cfg(), NoClean())
+        self.assertIsNotNone(self.remote_file("queue/r-20261204-0405.json"))
+        self.assertIsNotNone(self.remote_file("queue/r-20261204-0406.json"))
+        self.assertIsNone(self.remote_file("results/r-20261204-0405/result.json"))
+        self.assertEqual(len(alerts), 1)
+
+
+class R3CloudClone(AutoCase):
+    def test_r3_5_a_clone_that_is_not_the_rigs_is_never_reset(self):
+        other = self.tmp / "cloud"
+        git(self.tmp, "clone", "-q", str(self.remote), str(other))
+        (other / "queue" / "r-20261204-0407.json").write_text("{}")
+        with self.assertRaises(RuntimeError):
+            common.sync(other, common.load_cfg())
+        self.assertTrue((other / "queue" / "r-20261204-0407.json").exists())
+
+
+class R3LimitsPush(AutoCase):
+    def test_r3_6_held_work_with_no_open_limit_is_released_at_the_next_check(self):
+        (self.results / "queue" / "held" / "r-20261204-0408.json").write_text(
+            json.dumps({"id": "r-20261204-0408", "harnesses": ["codex"]}))
+        git(self.results, "add", "-A")
+        git(self.results, "commit", "-qm", "held")
+        git(self.results, "push", "-q")
+        store = limits.Store(Path(self.cfg["root"]) / "limits.json")
+        limits.check(limits.load_cfg(), store, probe=lambda k: False)
+        self.assertIsNotNone(self.remote_file("queue/r-20261204-0408.json"))
+
+    def test_r3_6_a_push_failure_in_a_limit_check_does_not_stop_the_check(self):
+        self.write_cfg(push_backoff=[0, 0, 0])
+        store = limits.Store(Path(self.cfg["root"]) / "limits.json")
+        store.open("codex", None, self.now - timedelta(hours=1))
+        (self.results / "queue" / "held" / "r-20261204-0409.json").write_text(
+            json.dumps({"id": "r-20261204-0409", "harnesses": ["codex"]}))
+        git(self.results, "add", "-A")
+        git(self.results, "commit", "-qm", "held")
+        git(self.results, "push", "-q")
+        with mock.patch.object(limits, "commit_push", side_effect=common.PushError("rejected")):
+            out = limits.check(limits.load_cfg(), store, probe=lambda k: True)
+        self.assertEqual(out["cleared"], ["codex"])
+
+
+class R3Inet(unittest.TestCase):
+    def test_r3_11_a_garbled_http_answer_is_no_crash(self):
+        import http.client
+        with mock.patch.object(recover.urllib.request, "urlopen", side_effect=http.client.BadStatusLine("x")):
+            self.assertFalse(recover.internet_ok())
+
+
 if __name__ == "__main__":
     unittest.main()

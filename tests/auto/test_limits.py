@@ -148,6 +148,11 @@ class Check(AutoCase):
     def test_a_failing_probe_leaves_the_item_and_the_queue_as_they_were(self):
         self.store.open("claude-code", None, NOW - timedelta(minutes=20))
         (self.results / "queue" / "held" / "r-1.json").write_text(json.dumps({"id": "r-1", "harnesses": ["claude-code"]}))
+        # Committed, as every queue file on the rig is: the check's sync
+        # discards what is not (the second re-review's R3-6).
+        git(self.results, "add", "-A")
+        git(self.results, "commit", "-qm", "held")
+        git(self.results, "push", "-q")
         before = sorted(str(p) for p in (self.results / "queue").rglob("*.json"))
         out = limits.check(watch.load_cfg(), self.store, probe=lambda kind: False, now=NOW, alert=lambda *a, **k: None)
         self.assertEqual(out["cleared"], [])

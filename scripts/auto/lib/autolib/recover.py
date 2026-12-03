@@ -11,6 +11,7 @@ llama-swap's runs, or after the boot-loop guard tripped (more than 3
 unplanned boots in an hour). Stale SSH logins and GDM's greeter do not hold a
 reboot (note CI F33)."""
 
+import http.client
 import json
 import os
 import re
@@ -384,7 +385,7 @@ def internet_ok(url="https://api.github.com/"):
             return True
     except urllib.error.HTTPError:
         return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return False
 
 

@@ -227,23 +227,58 @@ def _stuck(repo, cfg, branch):
     git(repo, "update-ref", ref, "HEAD")
     git(repo, "reset", "-q", "--hard", "origin/" + branch)
     journal("results: a local commit conflicted with the remote; kept at %s, clone reset" % ref)
-    if cfg:
+    if cfg and is_rig_clone(cfg, repo):
         write_json(Path(cfg["root"]) / "stuck.json", {"at": iso(now()), "ref": ref})
+
+
+def is_rig_clone(cfg, repo):
+    try:
+        return Path(repo).resolve() == Path(cfg["results"]).resolve()
+    except OSError:
+        return False
 
 
 def sync(repo, cfg):
     """Fetch and rebase the results repository onto its remote, and push
-    any commit an earlier run made but could not push."""
+    any commit an earlier run made but could not push. Only the rig's own
+    clone is repaired or reset; any other clone with changes is refused, never
+    discarded (the second re-review's R3-5). A pending push that fails again
+    is said, not raised: the caller's own commit_push carries it (R3-2)."""
     branch = cfg.get("results_branch", "main")
-    repair(repo, cfg)
+    rig = is_rig_clone(cfg, repo)
+    if rig:
+        repair(repo, cfg)
+    elif git(repo, "status", "--porcelain").strip():
+        raise RuntimeError("%s has uncommitted changes; commit or remove them first" % repo)
     git(repo, "fetch", "-q", "origin", branch)
     p = subprocess.run(["git", "rebase", "-q", "origin/" + branch], cwd=repo, capture_output=True, text=True,
                        timeout=120)
     if p.returncode != 0:
+        if not rig:
+            git(repo, "rebase", "--abort", check=False)
+            raise RuntimeError("%s: a local commit conflicts with the remote: %s" % (repo, p.stderr.strip()[:200]))
         _stuck(repo, cfg, branch)
         return
     if cfg.get("push", True) and git(repo, "rev-list", "--count", "origin/%s..HEAD" % branch).strip() not in ("", "0"):
-        _push(repo, cfg, branch)
+        try:
+            _push(repo, cfg, branch)
+            _unpushed(cfg, None, rig)
+        except PushError as e:
+            journal("results: %s" % e)
+            _unpushed(cfg, iso(now()), rig)
+
+
+def _unpushed(cfg, since, rig):
+    """Since when the rig's clone holds commits it could not push; the watcher
+    alerts past an hour."""
+    if not rig:
+        return
+    p = Path(cfg["root"]) / "unpushed.json"
+    if since is None:
+        with contextlib.suppress(FileNotFoundError):
+            p.unlink()
+    elif not p.exists():
+        write_json(p, {"since": since})
 
 
 def _push(repo, cfg, branch, tries=4):
@@ -260,6 +295,9 @@ def _push(repo, cfg, branch, tries=4):
         q = subprocess.run(["git", "rebase", "-q", "origin/" + branch], cwd=repo, capture_output=True, text=True,
                            timeout=120)
         if q.returncode != 0:
+            if not is_rig_clone(cfg, repo):
+                git(repo, "rebase", "--abort", check=False)
+                raise PushError("push: a conflict with the remote; nothing reset in %s" % repo)
             _stuck(repo, cfg, branch)
             raise PushError("push: a conflict with the remote; the commit is kept under refs/stuck/")
     raise PushError("push failed after %d tries; the commit stays local and the next sync pushes it" % tries)
