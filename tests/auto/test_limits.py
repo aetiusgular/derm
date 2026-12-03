@@ -157,7 +157,7 @@ class Check(AutoCase):
             self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire", ci_api="")
             watch.run_check(watch.load_cfg(), health=lambda cfg: [], probe=lambda kind: True)
             self.assertEqual(len(srv.requests), 1)
-        self.assertEqual(self.store.kinds(), [])
+        self.assertEqual(limits.Store(self.tmp / "var" / "limits.json").kinds(), [])
         self.assertEqual(json.loads(self.remote_file("state.json"))["waitsFor"], [])
 
     def test_a_paused_driver_is_not_probed(self):

@@ -1,0 +1,259 @@
+"""auto-watch (plan 3.2): the rig's 15-minute check. It runs whatever the
+state, a usage limit included; reads state.json, the VM results, the driver's
+heartbeat, the pauses, health and open limits; fires the driver when, and only
+when, a rule below holds; writes heartbeat/rig.json. No model is asked."""
+
+import hashlib
+import json
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+from . import limits, pause, state
+from .budget import Budget
+from .common import (SecretError, commit_push, iso, journal, load_cfg, now, parse_iso,  # noqa: F401
+                     read_json, read_secret, sync, write_json)
+
+load_cfg = load_cfg
+STALE_LEAD = timedelta(minutes=90)
+PROBE_WAIT = timedelta(minutes=30)
+FAIL_ALERT_AFTER = 3
+FAIL_ALERT_TIME = timedelta(hours=2)
+
+
+@dataclass
+class Decision:
+    fire: bool
+    reason: str = ""
+    key: str = ""
+    text: str = ""
+
+
+@dataclass
+class FireResult:
+    status: int
+    session_url: str = ""
+    limited: bool = False
+    retry_after: int = 0
+    error: str = ""
+
+
+def _key(reason, st, extra=""):
+    h = hashlib.sha256(json.dumps(st, sort_keys=True).encode() + extra.encode()).hexdigest()[:16]
+    return reason + ":" + h
+
+
+def decide(c):
+    """The fire rules (3.2 step 2 and 3), on plain data."""
+    t = parse_iso(c["now"])
+    st = c["state"]
+    waits = st.get("waitsFor", [])
+    if "driver" in c["paused"] or not c["budget_ok"]:
+        return Decision(False, "held")
+    if "driver" in c["open_limits"]:
+        return Decision(False, "limit:driver")
+    if st.get("status") == "waiting" and any(w.startswith("tony:") for w in waits):
+        return Decision(False, "tony")
+    step, nxt = st.get("step", "?"), st.get("next") or "-"
+    if "driver" in c["cleared_limits"]:
+        d = Decision(True, "limit-cleared", _key("limit-cleared", st, c["now"]))
+        d.text = "resume after a usage limit: %s (%s)" % (step, st.get("status"))
+        return d
+    d = Decision(False, "nothing")
+    if st.get("status") == "done" and st.get("next"):
+        d = Decision(True, "done", _key("done", st), "done: %s -> %s" % (step, nxt))
+    elif st.get("status") == "waiting":
+        ok = True
+        for w in waits:
+            kind, _, val = w.partition(":")
+            if kind == "vm":
+                r = c["vm_results"].get(val)
+                ok = ok and bool(r and r.get("done") and r.get("triaged"))
+            elif kind == "ci":
+                ok = ok and c["ci"].get(val) == "completed"
+            elif kind == "limit":
+                ok = ok and val.partition(":")[0] not in c["open_limits"]
+        if ok:
+            d = Decision(True, "waits-met", _key("waits-met", st), "waits met: %s, next %s" % (step, nxt))
+    elif st.get("status") == "running":
+        hb = (c.get("driver_hb") or {}).get("updated")
+        if not hb or t - parse_iso(hb) > STALE_LEAD:
+            d = Decision(True, "stale-lead", _key("stale-lead", st, hb or ""),
+                         "resume: the lead of %s has no heartbeat for 90 minutes" % step)
+    if d.fire and d.key in c["fired"]:
+        return Decision(False, "fired")
+    return d
+
+
+def fire(cfg, text):
+    token = read_secret(cfg, "fire-token")
+    url = cfg["fire_url"].format(trigger=cfg["trigger_id"])
+    body = json.dumps({"text": text[:4000]}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Authorization": "Bearer " + token,
+        "anthropic-version": "2023-06-01",
+        "anthropic-beta": "experimental-cc-routine-2026-04-01",
+        "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            out = json.loads(r.read())
+            return FireResult(r.status, out.get("claude_code_session_url", ""))
+    except urllib.error.HTTPError as e:
+        ra = e.headers.get("Retry-After") if e.headers else None
+        try:
+            ra = int(ra) if ra else 0
+        except ValueError:
+            ra = 0
+        return FireResult(e.code, limited=(e.code == 429), retry_after=ra, error="http %d" % e.code)
+    except (urllib.error.URLError, OSError) as e:
+        return FireResult(0, error="unreachable: %s" % getattr(e, "reason", e))
+
+
+def _ci_status(cfg, sha):
+    if not cfg.get("ci_api"):
+        return "unknown"
+    try:
+        with urllib.request.urlopen(cfg["ci_api"].format(sha=sha), timeout=20) as r:
+            runs = json.loads(r.read()).get("check_runs", [])
+    except Exception:
+        return "unknown"
+    if runs and all(x.get("status") == "completed" for x in runs):
+        return "completed"
+    return "pending"
+
+
+def _vm_results(repo, waits):
+    out = {}
+    for w in waits:
+        if not w.startswith("vm:"):
+            continue
+        rid = w[3:]
+        res = read_json(Path(repo) / "results" / rid / "result.json")
+        if not res:
+            continue
+        failed = [s for s, v in res.get("steps", {}).items() if v.get("result") == "fail"]
+        triaged = all((Path(repo) / "results" / rid / "triage" / (s + ".json")).exists() for s in failed)
+        out[rid] = {"done": res.get("status") in ("done", "refused"), "triaged": triaged}
+    return out
+
+
+def _default_alert(key, line, priority="default", clear=False):
+    from . import alert
+    return alert.send(key, line, priority, clear)
+
+
+def _make_probe(cfg, store, hb_path):
+    def probe(kind):
+        t = now()
+        if kind == "driver":
+            rec = store.get("driver") or {}
+            fired = rec.get("probeFired")
+            hb = read_json(hb_path, {}) or {}
+            if fired and hb.get("updated") and parse_iso(hb["updated"]) > parse_iso(fired):
+                return True
+            if fired and t - parse_iso(fired) < PROBE_WAIT:
+                return False
+            r = fire(cfg, "resume after a usage limit (probe)")
+            if r.status == 200:
+                rec["probeFired"] = iso(t)
+                store._save()
+            return False
+        from . import worker
+        return worker.probe(cfg, kind)
+    return probe
+
+
+def run_check(cfg, health=None, alert=None, probe=None):
+    t = now()
+    root = Path(cfg["root"])
+    repo = Path(cfg["results"])
+    alert = alert or _default_alert
+    local = read_json(root / "watch.json", {}) or {}
+    try:
+        sync(repo, cfg)
+        github_ok = True
+    except Exception:
+        github_ok = False
+    st = state.read(repo)
+    hb_path = repo / "heartbeat" / "driver.json"
+    driver_hb = read_json(hb_path)
+    paused = pause.active(root / "pause", t)
+    budget = Budget(cfg)
+    checks = health(cfg) if health else []
+
+    store = limits.Store(root / "limits.json")
+    lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path), now=t, paused=paused, alert=alert)
+
+    # The open limits in state.json's waits, so the driver sees them.
+    want = store.wait_items()
+    have = [w for w in st["waitsFor"] if w.startswith("limit:")]
+    if github_ok and sorted(want) != sorted(have):
+        try:
+            state.update_waits(repo, add=[w for w in want if w not in have],
+                               remove=[w for w in have if w not in want], message="limits")
+            st = state.read(repo)
+        except Exception as e:
+            journal("could not update waits: %s" % e)
+
+    ci = {w[3:]: _ci_status(cfg, w[3:]) for w in st["waitsFor"] if w.startswith("ci:")}
+    ctx = {"now": iso(t), "state": st, "driver_hb": driver_hb, "vm_results": _vm_results(repo, st["waitsFor"]),
+           "ci": ci, "open_limits": store.kinds(), "cleared_limits": lim["cleared"], "paused": paused,
+           "budget_ok": budget.allow("fires"), "fired": local.get("fired", [])}
+    d = decide(ctx)
+    last_fire = local.get("lastFire")
+    if d.fire:
+        try:
+            r = fire(cfg, d.text)
+        except SecretError as e:
+            r = FireResult(0, error=str(e))
+        budget.add("fires")
+        if r.status == 200:
+            local.setdefault("fired", []).append(d.key)
+            local["fired"] = local["fired"][-200:]
+            local["fails"] = {}
+            last_fire = {"at": iso(t), "reason": d.reason, "session": r.session_url}
+            local["lastFire"] = last_fire
+            journal("fired: %s (%s)" % (d.reason, r.session_url))
+        elif r.limited:
+            store.open("driver", t + timedelta(seconds=max(r.retry_after, 900)), t)
+            journal("fire limited: retry after %ds" % r.retry_after)
+        else:
+            fails = local.get("fails") or {"count": 0, "since": iso(t)}
+            fails["count"] += 1
+            fails["last"] = r.error or str(r.status)
+            local["fails"] = fails
+            journal("fire failed: %s" % fails["last"])
+            if fails["count"] >= FAIL_ALERT_AFTER or t - parse_iso(fails["since"]) >= FAIL_ALERT_TIME:
+                code = "status %d" % r.status if r.status else (r.error or "no answer")
+                alert("fire-failing", "derm driver will not start: %d failed fires, %s" % (fails["count"], code))
+    else:
+        journal("no fire: %s" % d.reason)
+    boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json")
+    if boot and boot.get("unplanned") and boot.get("bootId") not in local.get("reported", []):
+        at = boot.get("at", "")[11:16]
+        alert("boot-" + str(boot.get("bootId")),
+              "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at))
+        local.setdefault("reported", []).append(boot.get("bootId"))
+        local["reported"] = local["reported"][-20:]
+    write_json(root / "watch.json", local)
+
+    hb = {"updated": iso(t), "health": {c["name"]: c["ok"] for c in checks},
+          "healthDetail": {c["name"]: c["detail"] for c in checks},
+          "limits": {k: store.get(k) for k in store.kinds()}, "paused": pause.records(root / "pause", t),
+          "lastFire": last_fire, "decision": d.reason, "budget": budget.summary(),
+          "boot": boot}
+    if github_ok:
+        write_json(repo / "heartbeat" / "rig.json", hb)
+        try:
+            commit_push(repo, cfg, "heartbeat: rig " + iso(t))
+        except Exception as e:
+            journal("heartbeat push failed: %s" % e)
+    return d
+
+
+def main(argv):
+    from . import health
+    run_check(load_cfg(), health=health.run_checks)
+    return 0

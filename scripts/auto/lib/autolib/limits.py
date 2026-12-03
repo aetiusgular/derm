@@ -1,0 +1,244 @@
+"""auto-limits (plan 3.10): a usage limit holds work, is probed every 15
+minutes, and starts again by itself once it has reset.
+
+Each harness's message is read from its source at its pin (note CI F5, F7;
+tests/auto/standins/limits/README.md). The VM runs in UTC, so a reset time a
+harness prints is UTC; one in another zone, or one that cannot be read, is
+`unknown`, and then the probe runs every 15 minutes. A known reset is waited
+for first, since whether a refused turn counts against a limit was not found
+(note CI F9)."""
+
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from .common import commit_push, iso, journal, load_cfg, parse_iso, read_json, sync, write_json  # noqa: F401
+from .common import now as clock
+
+KINDS = ("driver", "claude-code", "codex")
+EVERY = timedelta(minutes=15)
+LONG = timedelta(hours=12)
+UTC = timezone.utc
+MONTHS = {m: i + 1 for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
+
+# Claude Code 2.1.322: `You've hit your ${A_e[type]} · resets ${time} (${zone})`.
+CC_NAMES = r"(?:5-hour limit|weekly limit|Opus limit|Sonnet limit|Fable limit|usage credit limit|usage limit|session limit)"
+CC_RE = re.compile(r"You've hit your " + CC_NAMES + r"(?: · resets (?P<t>[^·\n]+?))?\s*(?:·|$)", re.M)
+# Codex 0.167.2: `You’ve hit your usage limit...` (U+2019), `...try again at <t>.`
+CX_RE = re.compile(r"You[’']ve hit your usage limit[^\n]*")
+CX_AT = re.compile(r"[Tt]ry again at (?P<t>[^\n]+?)\.\s*$")
+CX_JSON = re.compile(r'"type"\s*:\s*"usage_limit_reached"')
+CX_RESETS_AT = re.compile(r'"resets_at"\s*:\s*(\d{9,11})')
+
+
+@dataclass
+class Hit:
+    kind: str
+    reset: datetime | None
+    line: str
+
+
+def _clock(s):
+    """`3pm`, `3:30pm`, `3:05 PM` -> (hour, minute)."""
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?\s*([ap])\.?m\.?", s.strip(), re.I)
+    if not m:
+        return None
+    h, mi, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3).lower()
+    if not 1 <= h <= 12 or mi > 59:
+        return None
+    return (h % 12 + (12 if ap == "p" else 0), mi)
+
+
+def _date_time(s, t):
+    """`Dec 5, 3pm`, `Dec 5, 2027, 3pm` (Claude Code) or `Dec 4th, 2026 3:05 PM`
+    (Codex) -> an aware UTC datetime, or None."""
+    m = re.fullmatch(r"([A-Za-z]{3})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(.+)", s.strip())
+    if not m:
+        return None
+    mon = MONTHS.get(m.group(1).lower())
+    hm = _clock(m.group(4))
+    if not mon or not hm:
+        return None
+    year = int(m.group(3)) if m.group(3) else t.year
+    try:
+        dt = datetime(year, mon, int(m.group(2)), hm[0], hm[1], tzinfo=UTC)
+    except ValueError:
+        return None
+    if not m.group(3) and dt < t - timedelta(days=180):
+        dt = dt.replace(year=year + 1)
+    return dt
+
+
+def parse_reset(s, t):
+    """A reset time in a harness's own words, read as UTC; None when it is in
+    another zone or cannot be read."""
+    s = s.strip()
+    z = re.search(r"\(([^)]*)\)\s*$", s)
+    if z:
+        if z.group(1).strip() not in ("UTC", "Etc/UTC", "GMT", "Etc/GMT", "Universal", "Zulu"):
+            return None
+        s = s[:z.start()].strip()
+    hm = _clock(s)
+    if hm:
+        dt = t.replace(hour=hm[0], minute=hm[1], second=0, microsecond=0)
+        if dt <= t:
+            dt += timedelta(days=1)
+        return dt
+    return _date_time(s, t)
+
+
+def detect(kind, text, t):
+    """A usage limit of `kind` in a harness's output, or None."""
+    if kind == "claude-code":
+        m = CC_RE.search(text)
+        if not m:
+            return None
+        return Hit(kind, parse_reset(m.group("t"), t) if m.group("t") else None, m.group(0).strip())
+    if kind == "codex":
+        m = CX_RE.search(text)
+        if m:
+            at = CX_AT.search(m.group(0))
+            return Hit(kind, parse_reset(at.group("t"), t) if at else None, m.group(0).strip())
+        if CX_JSON.search(text):
+            r = CX_RESETS_AT.search(text)
+            reset = datetime.fromtimestamp(int(r.group(1)), UTC) if r else None
+            return Hit(kind, reset, "usage_limit_reached")
+        return None
+    raise ValueError("no limit message for " + kind)
+
+
+class Store:
+    """Open limits on the rig: {kind: {seen, reset, next, probes, alerted}}."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.data = read_json(self.path, {})
+
+    def _save(self):
+        write_json(self.path, self.data)
+
+    def kinds(self):
+        return sorted(self.data)
+
+    def get(self, kind):
+        return self.data.get(kind)
+
+    def open(self, kind, reset, t):
+        if kind not in KINDS:
+            raise ValueError(kind)
+        rec = self.data.get(kind)
+        if rec:
+            if reset and (not rec.get("reset") or parse_iso(rec["reset"]) < reset):
+                rec["reset"] = iso(reset)
+                rec["next"] = iso(max(reset, t))
+        else:
+            first = reset if reset else t + EVERY
+            self.data[kind] = {"seen": iso(t), "reset": iso(reset) if reset else None,
+                               "next": iso(first), "probes": 0, "alerted": False}
+        self._save()
+
+    def due(self, t):
+        return sorted(k for k, r in self.data.items() if parse_iso(r["next"]) <= t)
+
+    def probe_failed(self, kind, t, reset):
+        rec = self.data[kind]
+        rec["probes"] += 1
+        nxt = t + EVERY
+        if reset and reset > nxt:
+            rec["reset"] = iso(reset)
+            nxt = reset
+        rec["next"] = iso(nxt)
+        self._save()
+
+    def clear(self, kind):
+        rec = self.data.pop(kind)
+        self._save()
+        return rec
+
+    def wait_items(self):
+        return ["limit:%s:%s" % (k, r["reset"] or "unknown") for k, r in sorted(self.data.items())]
+
+
+def _queue(repo):
+    return Path(repo) / "queue"
+
+
+def hold(repo, kind):
+    """Moves every queued request that has a `kind` turn to queue/held/,
+    unchanged; returns their ids in order."""
+    q = _queue(repo)
+    held = q / "held"
+    held.mkdir(exist_ok=True)
+    moved = []
+    for p in sorted(q.glob("*.json")):
+        req = json.loads(p.read_text())
+        if kind in req.get("harnesses", []):
+            p.rename(held / p.name)
+            moved.append(req["id"])
+    return moved
+
+
+def release(repo, kind, still_open=()):
+    """Moves back every held request that needs `kind` and no other open
+    limit; returns their ids in their old order (ids sort by time)."""
+    q = _queue(repo)
+    back = []
+    for p in sorted((q / "held").glob("*.json")):
+        req = json.loads(p.read_text())
+        hs = req.get("harnesses", [])
+        if kind in hs and not any(k in hs for k in still_open):
+            p.rename(q / p.name)
+            back.append(req["id"])
+    return back
+
+
+def check(cfg, store, probe, now=None, paused=(), alert=None):
+    """One limit check: probe what is due, clear what passes, release held
+    work, alert once past 12 hours and once when that clears. Returns
+    {"cleared": [...], "probed": [...]}; the caller's fire rules run next in
+    the same check."""
+    t = now or clock()
+    out = {"cleared": [], "probed": []}
+    for kind in store.kinds():
+        rec = store.get(kind)
+        held_for = t - parse_iso(rec["seen"])
+        if held_for > LONG and not rec.get("alerted") and alert:
+            reset = rec["reset"] or "unknown"
+            alert("limit-" + kind, "%s usage limit since %s UTC; reset %s" % (kind, rec["seen"][11:16], reset))
+            rec["alerted"] = True
+            store._save()
+    for kind in store.due(t):
+        if kind == "driver" and "driver" in paused:
+            continue
+        out["probed"].append(kind)
+        ok = probe(kind)
+        if ok:
+            rec = store.clear(kind)
+            out["cleared"].append(kind)
+            minutes = int((t - parse_iso(rec["seen"])).total_seconds() // 60)
+            line = {"kind": kind, "seen": rec["seen"], "cleared": iso(t), "heldMinutes": minutes,
+                    "probes": rec["probes"] + 1}
+            log = Path(cfg["root"]) / "limits.log"
+            with open(log, "a") as f:
+                f.write(json.dumps(line, sort_keys=True) + "\n")
+            journal("limit cleared: %s after %d min" % (kind, minutes))
+            if rec.get("alerted") and alert:
+                alert("limit-" + kind + "-cleared", "%s usage limit cleared after %d h" % (kind, minutes // 60),
+                      clear=True)
+        else:
+            store.probe_failed(kind, t, None)
+    if out["cleared"] and Path(cfg["results"]).exists():
+        repo = Path(cfg["results"])
+        try:
+            sync(repo, cfg)
+        except RuntimeError:
+            pass
+        moved = []
+        for kind in out["cleared"]:
+            moved += release(repo, kind, still_open=store.kinds())
+        if moved:
+            commit_push(repo, cfg, "limits: release " + ", ".join(moved))
+    return out

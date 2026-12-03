@@ -93,7 +93,8 @@ class FireServer(_Base):
                 return 400, {}, {"type": "error", "error": {"type": "invalid_request_error", "message": "content-type"}}
             text = json.loads(body).get("text", "")
             if len(text) > 65536:
-                return 400, {}, {"type": "error", "error": {"type": "invalid_request_error", "message": "text exceeds 65,536 characters"}}
+                return 400, {}, {"type": "error", "error": {"type": "invalid_request_error",
+                                                             "message": "text exceeds 65,536 characters"}}
         n = len(self.requests)
         return 200, {}, {"type": "routine_fire", "claude_code_session_id": "session_standin%02d" % n,
                          "claude_code_session_url": "https://claude.ai/code/session_standin%02d" % n}
@@ -137,7 +138,8 @@ class NtfyServer(_Base):
     def answer(self, method, path, headers, body):
         if self.replies:
             return self.replies.pop(0)
-        return 200, {}, {"id": "standin", "event": "message", "topic": path.strip("/"),
+        return 200, {}, {"id": "standin", "event": "message",
+                         "topic": path.strip("/"),
                          "message": body.decode("utf-8", "replace")}
 
     def messages(self):

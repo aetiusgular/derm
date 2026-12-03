@@ -1,0 +1,185 @@
+"""Config, clock, secrets and git for every auto script."""
+
+import json
+import os
+import stat
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+CONFIG = "/etc/derm-auto/config.json"
+
+DEFAULTS = {
+    "root": "/var/lib/derm-auto",
+    "results": "/var/lib/derm-auto/results",
+    "results_branch": "main",
+    "push": True,
+    "secrets": "/etc/derm-auto/secrets",
+    "derm_url": "https://github.com/aetiusgular/derm",
+    "trigger_id": "",
+    "fire_url": "https://api.anthropic.com/v1/claude_code/routines/{trigger}/fire",
+    "ci_api": "https://api.github.com/repos/aetiusgular/derm/commits/{sha}/check-runs",
+    "ntfy_base": "https://ntfy.sh",
+    "openrouter_url": "https://openrouter.ai/api/alpha/decisions",
+    "jev_model": "typesafe/jev-1.14",
+    "llama_url": "http://127.0.0.1:8080",
+    "qwen_model": "qwen27b-q4",
+    "vm": "derm-vm",
+    "mac_host": "Tony’s MacBook Pro",
+    "tz": "America/Los_Angeles",
+    "vram_log": "/var/log/vram-watchdog.log",
+    "budget": {"fires_per_day": 24, "jev_usd_per_day": 1.0, "test_turns_per_day": 300},
+    "run_timeout_s": 4 * 3600,
+    "bins": {},
+}
+
+
+class SecretError(Exception):
+    pass
+
+
+def load_cfg():
+    path = os.environ.get("DERM_AUTO_CONFIG", CONFIG)
+    cfg = json.loads(json.dumps(DEFAULTS))
+    try:
+        with open(path) as f:
+            got = json.load(f)
+    except FileNotFoundError:
+        got = {}
+    for k, v in got.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    return cfg
+
+
+def now():
+    """The current time in UTC; DERM_AUTO_NOW sets it in tests."""
+    fixed = os.environ.get("DERM_AUTO_NOW")
+    if fixed:
+        return parse_iso(fixed)
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def iso(dt):
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s):
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def read_secret(cfg, name, required=True):
+    """A secret file: a regular file, no link, nobody but its owner and group
+    may write it, nobody else may read it (rules section 5, item 1)."""
+    p = Path(cfg["secrets"]) / name
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        if required:
+            raise SecretError("missing secret: " + name) from None
+        return None
+    except OSError as e:
+        raise SecretError("cannot open secret %s: %s" % (name, e.strerror)) from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SecretError("secret %s is not a regular file" % name)
+        if st.st_mode & 0o007:
+            raise SecretError("secret %s is readable or writable by others" % name)
+        if st.st_mode & 0o020:
+            raise SecretError("secret %s is writable by its group" % name)
+        value = os.read(fd, 65536).decode().strip()
+    finally:
+        os.close(fd)
+    if not value:
+        raise SecretError("secret %s is empty" % name)
+    return value
+
+
+def known_secrets(cfg):
+    """Every secret value this loop holds, for the scrub."""
+    out = []
+    for name in ("fire-token", "ntfy-topic", "openrouter-key"):
+        try:
+            v = read_secret(cfg, name, required=False)
+        except SecretError:
+            v = None
+        if v:
+            out.append(v)
+    return out
+
+
+def bin_path(cfg, name):
+    return cfg.get("bins", {}).get(name, name)
+
+
+def run(argv, timeout=60, input=None, env=None):
+    """Runs a program by argument list (never a shell string); returns
+    (rc, stdout, stderr); a timeout is rc 124."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input, env=env)
+        return p.returncode, p.stdout, p.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except FileNotFoundError:
+        return 127, "", "not found: " + argv[0]
+
+
+def git(repo, *args, check=True, timeout=120):
+    p = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, timeout=timeout)
+    if check and p.returncode != 0:
+        raise RuntimeError("git %s: %s" % (" ".join(args), p.stderr.strip()))
+    return p.stdout
+
+
+def sync(repo, cfg):
+    """Fetch and rebase the results repository onto its remote."""
+    branch = cfg.get("results_branch", "main")
+    git(repo, "fetch", "-q", "origin", branch)
+    git(repo, "rebase", "-q", "origin/" + branch)
+
+
+def commit_push(repo, cfg, message, paths=None, tries=4):
+    """Commit what changed and push, rebasing on a remote change; returns
+    True when something was pushed."""
+    git(repo, "add", "-A", *(paths or []))
+    if not git(repo, "status", "--porcelain").strip():
+        return False
+    git(repo, "commit", "-q", "-m", message)
+    if not cfg.get("push", True):
+        return True
+    branch = cfg.get("results_branch", "main")
+    for _ in range(tries):
+        p = subprocess.run(["git", "push", "-q", "origin", "HEAD:" + branch], cwd=repo,
+                           capture_output=True, text=True, timeout=120)
+        if p.returncode == 0:
+            return True
+        git(repo, "fetch", "-q", "origin", branch)
+        git(repo, "rebase", "-q", "origin/" + branch)
+    raise RuntimeError("push failed after %d tries" % tries)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def write_json(path, obj):
+    """Write by rename, so a reader never sees half a file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name("." + path.name + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def journal(line):
+    """One line to the journal (stdout of a systemd unit)."""
+    print(line, flush=True)

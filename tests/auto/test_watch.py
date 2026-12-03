@@ -157,7 +157,7 @@ class Check(AutoCase):
             self.secret("fire-token", "sk-ant-oat01-wrong")
             self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire", ci_api="")
             sent = []
-            for i in range(4):
+            for _ in range(4):
                 self.set_now(self.now + timedelta(minutes=15))
                 watch.run_check(watch.load_cfg(), health=lambda cfg: [],
                                 alert=lambda key, line, **kw: sent.append((key, line)))
@@ -169,3 +169,39 @@ class Check(AutoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BootReport(AutoCase):
+    """3.9: after an unplanned boot the first check reports its cause once."""
+
+    def test_an_unplanned_boot_is_reported_once_with_its_cause(self):
+        import os
+        rs = self.tmp / "rootstate"
+        rs.mkdir()
+        (rs / "boot-report.json").write_text(json.dumps(
+            {"bootId": "b1", "at": "2026-12-04T03:15:00Z", "unplanned": True, "cause": "hardware watchdog",
+             "prevTail": []}))
+        os.chmod(rs / "boot-report.json", 0o644)
+        self.write_cfg(root_state=str(rs), ci_api="")
+        sent = []
+        with FireServer() as srv:
+            self.secret("fire-token", srv.token)
+            self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire")
+            for _ in range(2):
+                watch.run_check(watch.load_cfg(), health=lambda cfg: [],
+                                alert=lambda key, line, **kw: sent.append((key, line)))
+        boots = [s for s in sent if s[0].startswith("boot-")]
+        self.assertEqual(len(boots), 1)
+        self.assertIn("hardware watchdog", boots[0][1])
+        self.assertEqual(json.loads(self.remote_file("heartbeat/rig.json"))["boot"]["cause"], "hardware watchdog")
+
+    def test_a_clean_boot_is_not_reported(self):
+        rs = self.tmp / "rootstate"
+        rs.mkdir()
+        (rs / "boot-report.json").write_text(json.dumps({"bootId": "b2", "at": "2026-12-04T03:15:00Z",
+                                                          "unplanned": False, "cause": "clean", "prevTail": []}))
+        self.write_cfg(root_state=str(rs), ci_api="")
+        sent = []
+        watch.run_check(watch.load_cfg(), health=lambda cfg: [], probe=lambda k: False,
+                        alert=lambda key, line, **kw: sent.append(key))
+        self.assertEqual([s for s in sent if s.startswith("boot-")], [])

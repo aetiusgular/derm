@@ -7,7 +7,6 @@ import json
 import os
 import unittest
 from datetime import timedelta
-from pathlib import Path
 
 from helpers import AutoCase, STANDIN_BIN
 from autolib import budget, flake, health, pause
