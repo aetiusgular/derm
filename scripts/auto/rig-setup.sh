@@ -30,7 +30,12 @@
 #      loader, the recover timer and the boot record
 #  10. the units, enabled; the watcher's and worker's timers stay off until --start
 #  11. the VM: Ubuntu 26.04 with the host's kernel, the pinned harnesses,
-#      derm built once, TZ=UTC; snapshots `clean` and `clean-prev`
+#      Rust 1.97.0, TZ=UTC; snapshots `clean` and `clean-prev` (derm is built
+#      inside the VM at each run, from the commit under test)
+#
+# Open, for Tony (plans/parallel/auto_setup.md): incus-admin gives derm-auto
+# full control of Incus, which is root on this host in effect (the review's
+# finding 3; plan section 8 names the risk).
 #
 # Nothing here prints a secret. Every program is named by its absolute path.
 set -euo pipefail
