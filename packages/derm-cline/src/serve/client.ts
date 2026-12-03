@@ -192,9 +192,19 @@ function procIds(): { me: number; map?: string; overflow: number } | undefined {
       return undefined;
     }
   };
-  const o = Number((read("/proc/sys/kernel/overflowuid") ?? "").trim());
+  return idsFrom(read, process.geteuid());
+}
+
+/**
+ * The ids `ids` gives, from a reader of `/proc`. An overflow uid that
+ * cannot be read or is not a number is 65534, as derm-core's `owner.rs`
+ * reads it (review F8: an empty read was 0, root's).
+ */
+export function idsFrom(read: (p: string) => string | undefined, me: number): { me: number; map?: string; overflow: number } {
+  const text = (read("/proc/sys/kernel/overflowuid") ?? "").trim();
+  const o = /^[0-9]+$/.test(text) ? Number(text) : NaN;
   const map = read("/proc/self/uid_map");
-  return { me: process.geteuid(), ...(map !== undefined ? { map } : {}), overflow: Number.isInteger(o) && o >= 0 ? o : 65534 };
+  return { me, ...(map !== undefined ? { map } : {}), overflow: Number.isInteger(o) && o >= 0 ? o : 65534 };
 }
 
 function realStat(p: string): { uid: number; gid?: number; mode: number; isFile: boolean; isDir: boolean } {

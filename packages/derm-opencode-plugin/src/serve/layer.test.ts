@@ -1,6 +1,6 @@
 // derm-opencode-plugin's own copy of the serve client (P2B-6).
 import { describe, expect, it } from "vitest";
-import { locateDerm, seenUidIn, type LocateDeps } from "./client.ts";
+import { idsFrom, locateDerm, seenUidIn, type LocateDeps } from "./client.ts";
 
 // P2B-6 (P2 box test, high): inside derm's mount layer (bubblewrap run as
 // the agent account, with `--dev`, which nests a second user namespace whose
@@ -55,5 +55,13 @@ describe("P2B-6: the route to derm inside derm's mount layer", () => {
     expect(seenUidIn(0, 0, "0 100000 65536\n", OVERFLOW)).toBe(0);
     expect(seenUidIn(0, ACCOUNT, undefined, OVERFLOW)).toBe(0);
     expect(seenUidIn(0, ACCOUNT, IDENTITY.map, OVERFLOW)).toBe(0);
+  });
+  // Review F8: an overflow uid that cannot be read is 65534, as owner.rs
+  // reads it, never 0 (root's).
+  it("reads the overflow uid as derm-core does when its file cannot be read", () => {
+    const read = (p: string) => (p === "/proc/self/uid_map" ? LAYER.map : undefined);
+    expect(idsFrom(read, ACCOUNT)?.overflow).toBe(65534);
+    expect(idsFrom((p) => (p === "/proc/sys/kernel/overflowuid" ? "65533\n" : undefined), ACCOUNT)?.overflow).toBe(65533);
+    expect(idsFrom((p) => (p === "/proc/sys/kernel/overflowuid" ? "" : undefined), ACCOUNT)?.overflow).toBe(65534);
   });
 });
