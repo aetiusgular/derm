@@ -82,9 +82,16 @@ echo "$B ALL=(root) NOPASSWD: $S/envcheck.sh" >"$S/sudoers"
 visudo -cf "$S/sudoers" >/dev/null && ok "visudo accepts the NOPASSWD rule" || bad "visudo refused the rule"
 install -o root -g wheel -m 0440 "$S/sudoers" "$SUDOERS"
 out="$(as "$B" env PATH="/private/tmp/derm-ci-evil:/usr/bin:/bin" BASH_ENV=/x PYTHONPATH=/y /usr/bin/sudo -n "$S/envcheck.sh" 2>&1)"
+# macOS's sudoers sets no secure_path, so env_reset keeps the caller's PATH
+# even without SETENV (macOS 26.7.2, CI run 47193444187): a root helper must
+# set its own PATH and call programs by absolute path, as B0 says.
 case "$out" in
-"euid=0 bash_env= pythonpath= evil_path=") ok "without SETENV: root runs it; no PATH, BASH_ENV or PYTHONPATH of the caller" ;;
+"euid=0 bash_env= pythonpath= evil_path="*) ok "without SETENV: root runs it; no BASH_ENV or PYTHONPATH of the caller" ;;
 *) bad "without SETENV: $out" ;;
+esac
+case "$out" in
+*evil_path=set*) note "without SETENV the caller's PATH still reaches root (no secure_path on macOS)" ;;
+*) note "without SETENV the caller's PATH does not reach root" ;;
 esac
 out="$(as "$B" env BASH_ENV=/x /usr/bin/sudo -n -E "$S/envcheck.sh" 2>&1)"
 case "$out" in
