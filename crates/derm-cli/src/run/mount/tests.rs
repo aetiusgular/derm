@@ -225,16 +225,32 @@ struct Tree {
     base: std::path::PathBuf,
 }
 
+/// The socket the run tests bind deepest in a tree (`listen` below).
+const DEEPEST_SOCKET: &str = "acct/projects/bbbbbbbbbbbbbbbb/run/inbox.sock";
+
+/// P2B-1 (P2 box test, low): where a tree goes. Root: `/run`. Anyone else:
+/// the workspace's `target`, with a short name, since a socket path must
+/// fit `sun_path`'s 108 bytes (unix(7)) and the box's checkout made it 116
+/// (case 111's class). `manifest` is the crate's folder (`CARGO_MANIFEST_DIR`).
+fn tree_base(manifest: &std::path::Path, root: bool) -> std::path::PathBuf {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    if root {
+        return std::path::Path::new("/run").join(format!("pg-{id}"));
+    }
+    let target = manifest
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(|w| w.join("target"))
+        .unwrap_or_else(|| manifest.join("target"));
+    target.join(format!("p{}", &id[..8]))
+}
+
 impl Tree {
     fn new() -> Tree {
-        let name = format!("pg-{}", uuid::Uuid::new_v4().simple());
-        let base = if role_uid().is_some() {
-            std::path::Path::new("/run").join(name)
-        } else {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target")
-                .join(name)
-        };
+        let base = tree_base(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            role_uid().is_some(),
+        );
         for d in [
             "acct/projects/aaaaaaaaaaaaaaaa/home",
             "acct/projects/aaaaaaaaaaaaaaaa/tmp",
@@ -378,7 +394,15 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
     let Some(derm) = ready() else { return };
     let t = Tree::new();
     let _resolve = listen(&t.p("fake/resolve.sock"));
-    let _other = listen(&t.p("acct/projects/bbbbbbbbbbbbbbbb/run/inbox.sock"));
+    let deep = t.p(DEEPEST_SOCKET);
+    if deep.len() >= 108 {
+        eprintln!(
+            "not run: {deep} is {} bytes, over sun_path's 108 (run from a shorter checkout path)",
+            deep.len()
+        );
+        return;
+    }
+    let _other = listen(&deep);
     // SBT-5 and review P2R-8: a Codex app-server daemon started as the
     // account outside derm listens in the project home's Codex home, and it
     // may start after the chat does: the daemon here binds only once the
@@ -916,4 +940,17 @@ fn p2b_5_a_stat_line_is_read_after_its_last_parenthesis() {
     assert_eq!(state_of(b"42 (a) S (b) R 1 42"), Some('R'));
     assert_eq!(state_of(b"42 (x) t 1"), Some('t'));
     assert_eq!(state_of(b"garbage"), None);
+}
+
+/// P2B-1: from the box's checkout (`/home/opone/acctP2-box/derm`, 116
+/// bytes before) the deepest socket a run test binds fits `sun_path`.
+#[test]
+fn p2b_1_the_run_tests_sockets_fit_sun_path_from_the_boxs_checkout() {
+    let base = tree_base(
+        std::path::Path::new("/home/opone/acctP2-box/derm/crates/derm-cli"),
+        false,
+    );
+    let sock = base.join(DEEPEST_SOCKET);
+    let n = sock.as_os_str().len();
+    assert!(n < 108, "{} is {n} bytes", sock.display());
 }
