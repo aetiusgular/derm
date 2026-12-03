@@ -159,6 +159,21 @@ class IncusVm:
         run([self.incus, "stop", self.name, "--force"], timeout=120)
 
 
+def keep_traces(cfg, rid, out):
+    """auto-traces (3.7 row 19): Pi-on-Qwen traces the suite wrote, already
+    scrubbed, kept on the rig for Tony's own fine-tuning; never pushed (R35:
+    only Pi on Qwen; Claude Code transcripts never)."""
+    src = Path(out) / "pi-traces"
+    if not src.is_dir():
+        return
+    dest = Path(cfg["root"]) / "traces" / now().strftime("%Y-%m-%d") / rid
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest, symlinks=False)
+    shutil.rmtree(src)
+
+
 def _write_result(repo, rid, result):
     d = Path(repo) / "results" / rid
     d.mkdir(parents=True, exist_ok=True)
@@ -226,6 +241,7 @@ def run_once(cfg, vm=None, jev_mode=None):
         finally:
             vm.stop()
         scrub_tree(out, known_secrets(cfg))
+        keep_traces(cfg, rid, out)
         res = read_json(out / "result.json", {"steps": {}}) or {"steps": {}}
         steps = res.get("steps", {})
         b.add("test_turns", sum(int(v.get("turns", 0)) for v in steps.values()))

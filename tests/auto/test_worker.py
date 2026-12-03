@@ -43,7 +43,7 @@ class FakeVm:
         self.calls.append(("stop",))
 
 
-class Worker(AutoCase):
+class WorkerBase(AutoCase):
     def setUp(self):
         super().setUp()
         # A stand-in of aetiusgular/derm: two branches and a pull request ref.
@@ -81,6 +81,8 @@ class Worker(AutoCase):
         git(self.results, "push", "-q")
         return r
 
+
+class Worker(WorkerBase):
     def test_a_commit_on_a_branch_passes_the_ref_check(self):
         self.assertTrue(worker.ref_ok(worker.load_cfg(), "integration/acct-p2", self.c2))
         self.assertTrue(worker.ref_ok(worker.load_cfg(), "integration/acct-p2", self.c1))
@@ -185,3 +187,23 @@ class Worker(AutoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Traces(WorkerBase):
+    """auto-traces (3.7 row 19, AC-9 on, R35): Pi-on-Qwen traces kept on the
+    rig, scrubbed, never pushed."""
+
+    def test_pi_traces_are_kept_scrubbed_on_the_rig_and_not_pushed(self):
+        self.req("r-20261204-0010", harnesses=("pi",))
+
+        class WithTraces(FakeVm):
+            def run_suite(self, steps, out_dir, timeout):
+                super().run_suite(steps, out_dir, timeout)
+                (Path(out_dir) / "pi-traces").mkdir()
+                (Path(out_dir) / "pi-traces" / "r02.jsonl").write_text('{"m":"hi","key":"token=abc123"}\n')
+
+        worker.run_once(worker.load_cfg(), WithTraces())
+        kept = list((Path(self.cfg["root"]) / "traces").rglob("r02.jsonl"))
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn("abc123", kept[0].read_text())
+        self.assertIsNone(self.remote_file("results/r-20261204-0010/pi-traces/r02.jsonl"))
