@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import labels, limits, state, triage
 from .budget import Budget
-from .common import (bin_path, commit_push, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
+from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
                      now, read_json, run, sync, write_json)
 from .scrub import scrub_tree
 
@@ -184,6 +184,7 @@ def run_once(cfg, vm=None, jev_mode=None):
     """Takes at most one request. Returns its id, or None."""
     repo = Path(cfg["results"])
     root = Path(cfg["root"])
+    ensure_results(cfg)
     sync(repo, cfg)
     if jev_mode:
         labels.set_mode(repo, jev_mode)

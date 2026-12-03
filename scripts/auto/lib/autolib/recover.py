@@ -231,7 +231,7 @@ def observe(cfg):
     from . import pause
     du = shutil.disk_usage("/")
     return {"net_ok": nm and ts, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
-            "paused": "rig" in pause.active(Path(cfg["root"]) / "pause", t),
+            "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
             "foreign_gpu_job": foreign_gpu_job(apps, queue) if gok else False,
             "upgrade_running": rc == 0,

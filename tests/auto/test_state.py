@@ -73,3 +73,26 @@ class Write(AutoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Seed(AutoCase):
+    """The first check clones the results repository Tony made (T3) and, when
+    it is empty, seeds it with a state that never fires: blocked on Tony's
+    "auto, start" (T7)."""
+
+    def test_an_empty_results_repository_is_seeded_blocked(self):
+        empty = self.tmp / "empty.git"
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(empty))
+        target = self.tmp / "var" / "results2"
+        self.write_cfg(results=str(target), results_remote=str(empty))
+        from autolib import common
+        common.ensure_results(common.load_cfg())
+        s = json.loads((target / "state.json").read_text())
+        self.assertEqual(s["status"], "blocked")
+        self.assertEqual(s["waitsFor"], ["tony:auto-start"])
+        self.assertEqual(state.validate(s), [])
+        for d in ("queue", "queue/held", "results", "heartbeat"):
+            self.assertTrue((target / d).is_dir(), d)
+        self.remote = empty
+        self.assertIsNotNone(self.remote_file("state.json"))
+        common.ensure_results(common.load_cfg())  # a second call changes nothing

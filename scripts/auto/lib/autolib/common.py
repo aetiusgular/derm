@@ -13,6 +13,7 @@ DEFAULTS = {
     "root": "/var/lib/derm-auto",
     "results": "/var/lib/derm-auto/results",
     "results_branch": "main",
+    "results_remote": "git@github.com:aetiusgular/derm-vm-results.git",
     "push": True,
     "secrets": "/etc/derm-auto/secrets",
     "derm_url": "https://github.com/aetiusgular/derm",
@@ -183,3 +184,35 @@ def write_json(path, obj):
 def journal(line):
     """One line to the journal (stdout of a systemd unit)."""
     print(line, flush=True)
+
+
+SEED_STATE = {"step": "setup", "status": "blocked", "updated": "1970-01-01T00:00:00Z", "session": "",
+              "next": "A0", "waitsFor": ["tony:auto-start"], "note": "seeded by the rig; T7 starts it"}
+
+
+def ensure_results(cfg):
+    """Clones the results repository on first use, and seeds an empty one
+    with a state that never fires (blocked on Tony's "auto, start")."""
+    repo = Path(cfg["results"])
+    if not (repo / ".git").exists():
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        p = subprocess.run(["git", "clone", "-q", cfg["results_remote"], str(repo)], capture_output=True,
+                           text=True, timeout=300)
+        if p.returncode != 0:
+            raise RuntimeError("clone failed: " + p.stderr.strip()[:200])
+        git(repo, "config", "user.name", cfg.get("git_name", "derm-auto (rig)"))
+        git(repo, "config", "user.email", cfg.get("git_email", "derm-auto@users.noreply.github.com"))
+    if (repo / "state.json").exists():
+        return False
+    for d in ("queue/held", "results", "heartbeat", "triage", "labels"):
+        (repo / d).mkdir(parents=True, exist_ok=True)
+        (repo / d / ".keep").write_text("")
+    seed = dict(SEED_STATE, updated=iso(now()))
+    (repo / "state.json").write_text(json.dumps(seed, indent=1) + "\n")
+    branch = cfg.get("results_branch", "main")
+    git(repo, "checkout", "-q", "-B", branch)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "seed: blocked until auto, start")
+    if cfg.get("push", True):
+        git(repo, "push", "-q", "-u", "origin", branch)
+    return True

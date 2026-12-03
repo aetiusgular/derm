@@ -34,6 +34,15 @@ def _end(reason, tz, t):
     raise ValueError("cannot read the end time %r" % what)
 
 
+def folder(cfg):
+    """/var/lib/derm-auto-pause on the rig (group derm-auto-ctl, so Tony can
+    pause without root); <root>/pause where the config names none."""
+    return Path(cfg.get("pause_dir") or Path(cfg["root"]) / "pause")
+
+
+folder_of = folder
+
+
 def set_pause(folder, part, reason, tz="America/Los_Angeles"):
     if part not in PARTS:
         raise ValueError("part must be one of " + ", ".join(PARTS))
@@ -73,7 +82,7 @@ def main(argv, resume_cmd=False):
     import sys
     from .common import load_cfg
     cfg = load_cfg()
-    folder = Path(cfg["root"]) / "pause"
+    folder = folder_of(cfg)
     if resume_cmd:
         if len(argv) != 1:
             print("usage: auto-resume rig|mac|driver", file=sys.stderr)

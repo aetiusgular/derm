@@ -1,0 +1,9 @@
+#!/usr/bin/python3 -I
+# derm's autonomous loop (plans/autonomous_build_plan.md); see scripts/auto/README.md.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from autolib import cli  # noqa: E402
+
+sys.exit(cli.main("auto-health", sys.argv[1:]))

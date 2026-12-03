@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import limits, pause, state
 from .budget import Budget
-from .common import (SecretError, commit_push, iso, journal, load_cfg, now, parse_iso,  # noqa: F401
+from .common import (SecretError, commit_push, ensure_results, iso, journal, load_cfg, now, parse_iso,  # noqa: F401
                      read_json, read_secret, sync, write_json)
 
 load_cfg = load_cfg
@@ -172,6 +172,7 @@ def run_check(cfg, health=None, alert=None, probe=None):
     alert = alert or _default_alert
     local = read_json(root / "watch.json", {}) or {}
     try:
+        ensure_results(cfg)
         sync(repo, cfg)
         github_ok = True
     except Exception:
@@ -179,7 +180,7 @@ def run_check(cfg, health=None, alert=None, probe=None):
     st = state.read(repo)
     hb_path = repo / "heartbeat" / "driver.json"
     driver_hb = read_json(hb_path)
-    paused = pause.active(root / "pause", t)
+    paused = pause.active(pause.folder(cfg), t)
     budget = Budget(cfg)
     checks = health(cfg) if health else []
 
@@ -241,7 +242,7 @@ def run_check(cfg, health=None, alert=None, probe=None):
 
     hb = {"updated": iso(t), "health": {c["name"]: c["ok"] for c in checks},
           "healthDetail": {c["name"]: c["detail"] for c in checks},
-          "limits": {k: store.get(k) for k in store.kinds()}, "paused": pause.records(root / "pause", t),
+          "limits": {k: store.get(k) for k in store.kinds()}, "paused": pause.records(pause.folder(cfg), t),
           "lastFire": last_fire, "decision": d.reason, "budget": budget.summary(),
           "boot": boot}
     if github_ok:
