@@ -2,9 +2,13 @@
 # derm's agent accounts on Linux (plans/parallel_build_accounts.md, lane L2;
 # note CB sections 2.1 and 5). One helper for install.sh, uninstall.sh and
 # derm: it validates names, keeps /etc/derm/agents.json, writes the nftables
-# table, and checks what is installed. Run it with `python3 -I`.
+# table, and checks what is installed. Run it with `python3 -I`. Installed
+# as /usr/local/lib/derm/agents.py (install-account.sh's HELPER), which is
+# the name a check on a machine uses (P2 box test, Look out for 11).
 #
 #   accounts.py check [--probe] [--json]       anyone; --probe as an agent account
+#                                              (sudo -n -u derm-<slug> /usr/bin/python3 -I
+#                                              /usr/local/lib/derm/agents.py check --probe)
 #   accounts.py render                         the table for the installed accounts
 #   accounts.py nftables-dropin                the drop-in on nftables.service (BT2-6)
 #   accounts.py valid-slug <slug> | valid-label <label>
