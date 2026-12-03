@@ -1128,19 +1128,24 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     # `walk_cap` entries is named as not checked whole.
     for a in sorted(above):
         try:
-            names = os.listdir(a)
+            it = os.scandir(a)
         except OSError:
             continue
-        if len(names) > walk_cap:
-            out.add(f"{a}: not checked whole (more than {walk_cap} entries); find {a} -maxdepth 1 -gid {gid}")
-            continue
-        for name in names:
-            entry = os.path.join(a, name)
-            try:
-                if os.lstat(entry).st_gid == gid:
-                    out.add(entry)
-            except OSError:
-                pass
+        with it:
+            for n, e in enumerate(it):
+                # Review F9: the listing is bounded as it is read.
+                if n >= walk_cap:
+                    out.add(f"{a}: not checked whole (more than {walk_cap} entries); find {a} -maxdepth 1 -gid {gid}")
+                    break
+                try:
+                    st = e.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if st.st_gid == gid:
+                    out.add(e.path)
+                    # Review F9: what was made inside it carries the id too.
+                    if stat.S_ISDIR(st.st_mode):
+                        out.add(f"{e.path}: what is inside may carry it too; find {e.path} -gid {gid}")
     return sorted(out), problems
 
 

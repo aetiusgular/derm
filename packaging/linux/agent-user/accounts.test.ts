@@ -324,7 +324,12 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     const listed = r.stdout.split("\n").filter(Boolean);
     expect(listed).toContain(proj);
     expect(listed).toContain(join(base, "srv", "agents"));
-    for (const p of listed) expect(lstatSync(p).gid, p).toBe(gid);
+    // A line is a path, or a path, ": " and what is inside it (P2R-13,
+    // review F9's find lines); each path carries the id.
+    for (const l of listed) {
+      const p = l.includes(": ") ? l.slice(0, l.indexOf(": ")) : l;
+      expect(lstatSync(p).gid, l).toBe(gid);
+    }
     // A gid nothing carries lists nothing.
     expect(py("group-folders", "4294967000", reg).stdout).toBe("");
     // A registry reached through a link is not read (and the helper fails:
@@ -387,6 +392,9 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     const listed = py("group-folders", String(gid), reg).stdout.split("\n").filter(Boolean);
     expect(listed).toContain(base);
     expect(listed, listed.join("\n")).toContain(other);
+    // Review F9: a folder listed beside the project gets its find line, so
+    // what was made inside it is not left with the id.
+    expect(listed.some((l) => l.startsWith(`${other}: `) && l.includes(`find ${other} -gid ${gid}`)), listed.join("\n")).toBe(true);
   });
 
   // Request PG-6 (lane PG): the check names what an account chat's mount
