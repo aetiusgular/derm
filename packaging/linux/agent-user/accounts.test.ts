@@ -370,6 +370,25 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(un).not.toMatch(/group-folders[^\n]*\|\| true/);
   });
 
+  // P2B-10 (P2 box test, low, red first): a folder beside a registered
+  // project, in a folder above it that carries the group (a setgid parent
+  // passes its group to what is made in it), carries the id too and is
+  // listed. On the box `/srv/agents/v-test` (gid 971, made in the S box test
+  // and never registered) was missed.
+  it("lists what sits beside a registered project in a folder above it that carries the group (P2B-10)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-p2b10-"));
+    const pa = join(base, "pa");
+    const other = join(base, "v-test");
+    mkdirSync(pa);
+    mkdirSync(other);
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: pa, name: "pa", added: 1 }] }));
+    const gid = lstatSync(base).gid;
+    const listed = py("group-folders", String(gid), reg).stdout.split("\n").filter(Boolean);
+    expect(listed).toContain(base);
+    expect(listed, listed.join("\n")).toContain(other);
+  });
+
   // Request PG-6 (lane PG): the check names what an account chat's mount
   // layer needs, bubblewrap and, where the kernel restricts user
   // namespaces, AppArmor's bwrap-userns-restrict profile. A missing layer

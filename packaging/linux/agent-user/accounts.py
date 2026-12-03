@@ -1047,8 +1047,10 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     folder carries their group too, so each is walked, no link followed, up
     to `walk_cap` entries, and counted in one line per folder (second
     review F9: not every file); a folder with more is named as not checked
-    whole."""
+    whole. P2B-10: the entries beside a project in a folder above it that
+    carries the group are listed too."""
     out = set()
+    above = set()
     problems = []
     for reg in registries:
         if not os.path.lexists(reg):
@@ -1107,11 +1109,34 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
                 try:
                     if os.lstat(path).st_gid == gid:
                         out.add(path)
+                        if path != top:
+                            above.add(path)
                 except OSError:
                     pass
                 if path == "/":
                     break
                 path = os.path.dirname(path)
+    # P2B-10 (P2 box test): a folder above a project that carries the group
+    # passes it to what is made in it when it is setgid (the box's
+    # /srv/agents, 2770), so its entries beside the project carry the id
+    # too: each such entry is listed (one level, no link followed; what is
+    # inside one is for the find line it gets). A folder with more than
+    # `walk_cap` entries is named as not checked whole.
+    for a in sorted(above):
+        try:
+            names = os.listdir(a)
+        except OSError:
+            continue
+        if len(names) > walk_cap:
+            out.add(f"{a}: not checked whole (more than {walk_cap} entries); find {a} -maxdepth 1 -gid {gid}")
+            continue
+        for name in names:
+            entry = os.path.join(a, name)
+            try:
+                if os.lstat(entry).st_gid == gid:
+                    out.add(entry)
+            except OSError:
+                pass
     return sorted(out), problems
 
 
