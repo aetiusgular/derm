@@ -1,0 +1,95 @@
+"""Shared set-up for the auto scripts' tests: a temporary root, a config that
+points every path and program there, and a results repository with a bare
+remote, so nothing touches the real machine or the network."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+sys.path.insert(0, str(REPO / "scripts" / "auto" / "lib"))
+STANDIN_BIN = HERE / "standins" / "bin"
+LIMITS = HERE / "standins" / "limits"
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+class AutoCase(unittest.TestCase):
+    """A temporary install: config at <tmp>/etc/config.json, state at <tmp>/var."""
+
+    now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "etc" / "secrets").mkdir(parents=True)
+        (self.tmp / "var").mkdir()
+        # Results repository: a bare remote and the worker's clone.
+        remote = self.tmp / "remote.git"
+        git(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        seed = self.tmp / "seed"
+        git(self.tmp, "init", "-q", "-b", "main", str(seed))
+        for k, v in (("user.name", "t"), ("user.email", "t@example.invalid")):
+            git(seed, "config", k, v)
+        (seed / "queue" / "held").mkdir(parents=True)
+        (seed / "queue" / ".keep").write_text("")
+        (seed / "queue" / "held" / ".keep").write_text("")
+        (seed / "state.json").write_text(json.dumps(
+            {"step": "A0", "status": "done", "updated": "2026-12-04T09:00:00Z", "session": "",
+             "next": "A1", "waitsFor": [], "note": "seed"}) + "\n")
+        git(seed, "add", "-A")
+        git(seed, "commit", "-q", "-m", "seed")
+        git(seed, "remote", "add", "origin", str(remote))
+        git(seed, "push", "-q", "origin", "main")
+        self.results = self.tmp / "var" / "results"
+        git(self.tmp, "clone", "-q", str(remote), str(self.results))
+        for k, v in (("user.name", "derm-auto"), ("user.email", "derm-auto@example.invalid")):
+            git(self.results, "config", k, v)
+        self.remote = remote
+        self.cfg = {
+            "root": str(self.tmp / "var"),
+            "results": str(self.results),
+            "secrets": str(self.tmp / "etc" / "secrets"),
+            "results_branch": "main",
+            "push": True,
+            "trigger_id": "trig_01STANDIN",
+            "bins": {},
+        }
+        self.cfg_path = self.tmp / "etc" / "config.json"
+        self.cfg_path.write_text(json.dumps(self.cfg))
+        os.environ["DERM_AUTO_CONFIG"] = str(self.cfg_path)
+        os.environ["DERM_AUTO_NOW"] = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def tearDown(self):
+        os.environ.pop("DERM_AUTO_CONFIG", None)
+        os.environ.pop("DERM_AUTO_NOW", None)
+        self._tmp.cleanup()
+
+    def set_now(self, dt):
+        self.now = dt
+        os.environ["DERM_AUTO_NOW"] = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def write_cfg(self, **kw):
+        self.cfg.update(kw)
+        self.cfg_path.write_text(json.dumps(self.cfg))
+
+    def secret(self, name, value):
+        p = self.tmp / "etc" / "secrets" / name
+        p.write_text(value + "\n")
+        p.chmod(0o600)
+        return p
+
+    def remote_file(self, path):
+        """A file as the remote holds it (a fresh clone), or None."""
+        c = self.tmp / ("peek%d" % len(list(self.tmp.glob("peek*"))))
+        git(self.tmp, "clone", "-q", str(self.remote), str(c))
+        p = c / path
+        return p.read_text() if p.exists() else None

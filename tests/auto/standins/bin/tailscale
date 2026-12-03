@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in of `tailscale status --json` (Tailscale 1.104.5 field names, read on
+# the rig 3 Dec 2026; note CI F39). STANDIN_TAILSCALE_MAC_ONLINE=true|false,
+# STANDIN_TAILSCALE_SELF_ONLINE=true|false.
+[ "$1 $2" = "status --json" ] || { echo "standin: unsupported: $*" >&2; exit 2; }
+cat <<J
+{"Self":{"HostName":"panda","OS":"linux","Online":${STANDIN_TAILSCALE_SELF_ONLINE:-true}},
+ "Peer":{"nodekey:a":{"HostName":"Tony’s MacBook Pro","OS":"macOS","Online":${STANDIN_TAILSCALE_MAC_ONLINE:-true}},
+         "nodekey:b":{"HostName":"DESKTOP-DCV9S0R","OS":"windows","Online":false}}}
+J

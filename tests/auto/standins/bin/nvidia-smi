@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in of nvidia-smi (595.99.02 on the rig). STANDIN_NVSMI=ok|hang|lost,
+# STANDIN_NVSMI_APPS="pid, name" lines for --query-compute-apps.
+case "${STANDIN_NVSMI:-ok}" in
+  hang) sleep 60 ;;
+  lost) echo "Unable to determine the device handle for GPU0000:01:00.0: GPU is lost.  Reboot the system to recover this GPU"; exit 15 ;;
+esac
+case "$*" in
+  *query-compute-apps*) printf '%s\n' "${STANDIN_NVSMI_APPS:-}" ;;
+  -L) echo "GPU 0: NVIDIA GeForce RTX 3090 (UUID: GPU-00000000-0000-0000-0000-000000000000)" ;;
+  *) echo "NVIDIA GeForce RTX 3090, 595.99.02, 280.00 W" ;;
+esac
