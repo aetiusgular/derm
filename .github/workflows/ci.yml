@@ -2,8 +2,9 @@ name: ci
 
 on:
   push:
-    # base/** since the wave 5 base (plans/parallel_build_tk.md section 7c).
-    branches: [main, "base/**", "lane/**", "integration/**"]
+    # base/** since the wave 5 base (plans/parallel_build_tk.md section 7c);
+    # auto/** since the autonomous build's setup (autonomous_build_plan.md S0-4).
+    branches: [main, "base/**", "lane/**", "integration/**", "auto/**"]
   pull_request:
 
 permissions:
@@ -88,6 +89,44 @@ jobs:
       # A CLI's whole process group ends with its check (Mac test w2, MW6,
       # seen on macOS only); the macOS runner has Node.
       - run: node tests/cli-contract/lib/procs.selftest.mjs
+  # The autonomous build's rig scripts (scripts/auto, tests/auto, tests/vm;
+  # autonomous_build_plan.md 3.7, 4.2 S0-2 to S0-4): their unit tests against
+  # the stand-ins, ruff and shellcheck. Python 3.14 is the rig's.
+  auto:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install ruff==0.16.9
+      - run: ruff check --select E,F,W,B --line-length 130 scripts/auto tests/auto
+      - run: shellcheck --version && shellcheck -S warning -x scripts/auto/*.sh scripts/auto/net/*.sh scripts/auto/ci/*.sh tests/vm/*.sh
+      - run: shellcheck -S warning -x -s bash tests/vm/steps/*.sh
+      - run: python -m unittest discover -s tests/auto -t tests/auto
+  # Root jobs (autonomous_build_plan.md 3.5): pushes only, never a pull
+  # request (R8), on GitHub's own runners, which give passwordless sudo (R7).
+  # root-linux: the agent-account e2e that needs no 7.0 kernel, and the auto
+  # tests as root (rig-setup's prefix runs and file modes as root sees them).
+  root-linux:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl
+      - run: sudo DERM_L2_ROOT_TEST=1 packaging/linux/agent-user/tests/root-e2e.sh
+      - run: sudo python3 -m unittest discover -s tests/auto -t tests/auto
+  # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
+  # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
+  # collector's non-screen tests run in rust-macos. What stays for the Mac
+  # milestone: the Orca plugin, the collector with Full Disk Access, and any
+  # keychain dialog (it needs a screen).
+  root-macos:
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/root-macos.sh
   node:
     runs-on: ubuntu-24.04
     steps:
