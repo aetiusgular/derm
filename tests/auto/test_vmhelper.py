@@ -1,6 +1,7 @@
 """auto-vm, the root helper (vmhelper.py; Tony's call of 3 Dec 13:39, option
 (c) of auto_setup.md Look out for 2): derm-auto leaves incus-admin, and its
-only way to the VM is this helper through sudo, with fixed verbs."""
+only way to the VM is this helper, a socket-activated root service with fixed
+verbs."""
 
 import io
 import json
@@ -480,6 +481,206 @@ class Round1(AutoCase):
         out.mkdir()
         with mock.patch.object(worker, "MAX_OUT_MEMBERS", 20), self.assertRaises(RuntimeError):
             worker.extract_output(p, out)
+
+
+class Round2(AutoCase):
+    """The helper re-review's findings (round 2; plans/parallel/auto_setup.md)."""
+
+    def test_r2_1_a_huge_extended_header_is_refused_before_it_is_read(self):
+        import tracemalloc
+        p = self.tmp / "o.tar"
+        size = 40 << 20
+        ti = tarfile.TarInfo("././@PaxHeader")
+        ti.type = tarfile.XHDTYPE
+        ti.size = size
+        with open(p, "wb") as f:
+            f.write(ti.tobuf(tarfile.USTAR_FORMAT))
+            f.seek(size, 1)
+            f.write(b"\0" * 1024)
+        out = self.tmp / "x"
+        out.mkdir()
+        tracemalloc.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                worker.extract_output(p, out)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 8 << 20)
+
+    def test_r2_1_a_compressed_output_tar_is_refused(self):
+        p = self.tmp / "o.tar.gz"
+        with tarfile.open(p, "w:gz") as tf:
+            tf.addfile(tarfile.TarInfo("a"), io.BytesIO(b""))
+        out = self.tmp / "x"
+        out.mkdir()
+        with self.assertRaises(RuntimeError):
+            worker.extract_output(p, out)
+
+    def test_r2_1_the_worker_has_a_memory_ceiling(self):
+        self.assertIn("MemoryMax=", (AUTO / "units" / "derm-auto-worker.service").read_text())
+
+    def test_r2_2_one_check_probes_at_most_one_vm_kind(self):
+        from autolib import limits
+        from datetime import datetime, timedelta, timezone
+        t = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        store = limits.Store(self.tmp / "var" / "limits.json")
+        store.open("claude-code", None, t - timedelta(hours=1))
+        store.open("codex", None, t - timedelta(hours=1))
+        probed = []
+        limits.check(worker.load_cfg(), store, probe=lambda k: probed.append(k) or False, now=t)
+        self.assertEqual(len([k for k in probed if k != "driver"]), 1, probed)
+
+    def test_r2_2_the_watchers_vm_probe_runs_outside_the_results_lock(self):
+        from autolib import common, limits, watch
+        from datetime import timedelta
+        cfg = worker.load_cfg()
+        store = limits.Store(Path(cfg["root"]) / "limits.json")
+        t = common.now() if hasattr(common, "now") else watch.now()
+        store.open("codex", None, t - timedelta(hours=1))
+        seen = []
+
+        def probe(c, kind, vm=None):
+            seen.append((kind, dict(common._held)))
+            return False
+        with mock.patch.object(worker, "probe", probe), \
+                mock.patch.object(watch, "run_check", lambda cfg, **kw: seen.append(("run", kw.get("vm_probed")))):
+            watch.main([])
+        self.assertEqual(seen[0][0], "codex")
+        self.assertFalse(any(seen[0][1].values()), "the probe ran under the results lock")
+        self.assertEqual(seen[1], ("run", {"codex": False}))
+
+    def _noisy_server(self, stub_patch):
+        Served(self.tmp).close()
+        stub = self.tmp / "incus"
+        text = stub.read_text()
+        for a, b in stub_patch:
+            assert a in text, a
+            text = text.replace(a, b)
+        stub.write_text(text)
+
+    def _build_tar(self, extra=b""):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            tf.addfile(tarfile.TarInfo("derm-src/a"), io.BytesIO(b""))
+        return buf.getvalue()
+
+    def test_r2_3_and_4_a_caller_that_leaves_mid_suite_ends_it_and_the_vm_stops(self):
+        done = self.tmp / "stopped"
+        self._noisy_server([
+            ('elif "run-suite.sh" in " ".join(args):\n    print("suite log line")',
+             'elif "run-suite.sh" in " ".join(args):\n    import time; time.sleep(60)'),
+            ('if args[:1] == ["list"]:',
+             'if args[:1] == ["stop"]:\n    sys.stderr.write("stopping\\n"); sys.stderr.flush()\n'
+             '    open(%r, "w").close()\nelif args[:1] == ["list"]:' % str(done))])
+        a, b = socket.socketpair(socket.AF_UNIX)
+        t, _ = serve_in_thread(a, self.tmp)
+        b.sendall(b'{"argv": ["run-suite", "r02"]}\n' + self._build_tar())
+        b.shutdown(socket.SHUT_WR)
+        time.sleep(2)
+        b.close()
+        t.join(timeout=30)
+        self.assertFalse(t.is_alive(), "the suite ran on after its caller left")
+        self.assertTrue(done.exists(), "the VM was not stopped")
+        a.close()
+
+    def test_r2_4_the_stop_after_a_failure_keeps_the_first_error(self):
+        done = self.tmp / "stopped"
+        self._noisy_server([
+            ('if "-x" in args:\n', 'if "-x" in args:\n    sys.exit(3)\n'),
+            ('if args[:1] == ["list"]:',
+             'if args[:1] == ["stop"]:\n    sys.stderr.write("stopping\\n"); sys.stderr.flush()\n'
+             '    import time; time.sleep(1)\n'
+             '    open(%r, "w").close()\nelif args[:1] == ["list"]:' % str(done))])
+
+        class Gone:
+            def write(self, b):
+                raise BrokenPipeError(32, "gone")
+        h = vmhelper.Helper({"vm": "derm-vm"}, incus=str(self.tmp / "incus"), out=io.BytesIO(), err=Gone(),
+                            stdin=io.BytesIO(self._build_tar()))
+        with self.assertRaises(RuntimeError) as cm:
+            h.run_suite(["r02"], 60)
+        self.assertIn("exited 3", str(cm.exception))
+        self.assertTrue(done.exists(), "the stop did not finish")
+
+    def test_r2_5_frames_from_two_streams_are_never_cut(self):
+        self._noisy_server([
+            ('elif args[-3:] == ["-C", "/root/out", "."]:\n',
+             'elif args[-3:] == ["-C", "/root/out", "."]:\n'
+             '    import threading\n'
+             '    def noise():\n'
+             '        for _ in range(400):\n'
+             '            sys.stderr.write("e" * 9000); sys.stderr.flush()\n'
+             '    th = threading.Thread(target=noise); th.start()\n'
+             '    for _ in range(400):\n'
+             '        sys.stdout.buffer.write(b"\\0" * 9000); sys.stdout.flush()\n'
+             '    th.join(); sys.exit(0)\n')])
+        for _ in range(3):
+            a, b = socket.socketpair(socket.AF_UNIX)
+            t, _ = serve_in_thread(a, self.tmp)
+            b.sendall(b'{"argv": ["run-suite", "r02"]}\n' + self._build_tar())
+            b.shutdown(socket.SHUT_WR)
+            out, err = io.BytesIO(), io.BytesIO()
+            self.assertEqual(vmhelper.read_frames(b, out, err), 0)
+            self.assertEqual(len(out.getvalue()), 400 * 9000)
+            t.join(timeout=10)
+            a.close()
+            b.close()
+
+    def test_r2_5_the_client_refuses_a_frame_over_its_size(self):
+        import tracemalloc
+        a, b = socket.socketpair(socket.AF_UNIX)
+
+        def send():
+            try:
+                a.sendall(b"o" + (2 ** 31).to_bytes(4, "big") + b"\0" * (32 << 20))
+                a.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        th = threading.Thread(target=send, daemon=True)
+        th.start()
+        tracemalloc.start()
+        try:
+            with self.assertRaises(RuntimeError):
+                vmhelper.read_frames(b, io.BytesIO(), io.BytesIO())
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            b.close()
+            th.join(timeout=5)
+            a.close()
+        self.assertLess(peak, 8 << 20)
+
+    def test_r2_6_a_request_line_sent_a_byte_at_a_time_is_cut_at_its_deadline(self):
+        Served(self.tmp).close()
+        a, b = socket.socketpair(socket.AF_UNIX)
+        with mock.patch.object(vmhelper, "REQ_TIMEOUT", 1.5):
+            t, _ = serve_in_thread(a, self.tmp)
+            t0 = time.monotonic()
+            try:
+                while t.is_alive() and time.monotonic() < t0 + 8:
+                    b.sendall(b" ")
+                    time.sleep(0.3)
+            except OSError:
+                pass
+            took = time.monotonic() - t0
+            t.join(timeout=3)
+        self.assertLess(took, 4, "a trickled request line kept the instance")
+        a.close()
+        b.close()
+
+    def test_r2_7_the_budget_counts_kills_joins_and_the_error_frames(self):
+        per_step = vmhelper.TERM_GRACE + vmhelper.KILL_WAIT + 3 * vmhelper.JOIN_WAIT
+        self.assertGreaterEqual(vmhelper.budget("stop"),
+                                vmhelper.LOCK_WAIT + vmhelper.T_STOP + per_step + 2 * vmhelper.SEND_TIMEOUT)
+
+    def test_r2_8_and_9_tasks_room_for_incus_and_undo_stops_the_vm(self):
+        svc = (AUTO / "units" / "derm-auto-vm@.service").read_text()
+        n = int(re.search(r"^TasksMax=(\d+)$", svc, re.M).group(1))
+        self.assertGreaterEqual(n, 256)
+        undo = (AUTO / "rig-undo.sh").read_text()
+        one = undo[undo.index('say "1.'):undo.index('say "2.')]
+        self.assertIn("stop --force", one)
 
 
 class Units(unittest.TestCase):

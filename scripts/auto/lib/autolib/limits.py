@@ -271,11 +271,21 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
             reset = rec["reset"] or "unknown"
             alert("limit-" + kind, "%s usage limit since %s UTC; reset %s" % (kind, rec["seen"][11:16], reset))
             store.set(kind, "alerted", True)
+    vm_probed = False
     for kind in store.due(t):
         if kind == "driver" and "driver" in paused:
             continue
-        out["probed"].append(kind)
+        # One VM probe per check: each restores and starts the VM, and two
+        # would not fit the watcher's run (the re-review's finding 2). The
+        # others stay due for the next check.
+        if kind != "driver":
+            if vm_probed:
+                continue
+            vm_probed = True
         ok = probe(kind)
+        if ok is None:
+            continue  # not probed in this check
+        out["probed"].append(kind)
         if ok:
             rec = store.clear(kind)
             out["cleared"].append(kind)

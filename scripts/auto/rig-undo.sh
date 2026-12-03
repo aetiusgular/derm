@@ -52,6 +52,10 @@ for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-recover.timer de
 done
 # What already runs: a helper instance, a worker or a watcher mid-run.
 sys /usr/bin/systemctl stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service
+# And the VM itself, before the host's rules for it go (step 3).
+if [ "$SYSTEM" = 1 ] && [ -x /usr/bin/incus ] && /usr/bin/incus info derm-vm >/dev/null 2>&1; then
+	run /usr/bin/incus stop --force derm-vm
+fi
 run rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"
 
 say "2. watchdog and sysctls"

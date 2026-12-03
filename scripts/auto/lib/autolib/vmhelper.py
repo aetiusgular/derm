@@ -74,8 +74,12 @@ MAX_ERR = 16 * 1024 ** 2     # log text passed back
 # stuck instance: wait briefly, then fail and let the next cycle retry.
 LOCK_WAIT = 120
 REQ_TIMEOUT = 30            # for the request line
-SEND_TIMEOUT = 300          # for every send and for the build coming in
+SEND_TIMEOUT = 60           # for every send and for the build coming in; the
+                            # client sends and reads without pause
 TERM_GRACE = 10             # SIGTERM, then SIGKILL
+KILL_WAIT = 10              # after SIGKILL
+JOIN_WAIT = 10              # each of a call's up to three stream threads
+MAX_FRAME = 1 << 20         # FrameSink's chunk; the client refuses more
 # Each incus step's own timeout (Helper below), in one place for budget().
 T_STOP, T_RESTORE, T_START, T_READY = 180, 900, 300, 240
 T_CLEAN, T_TAR_IN, T_TAR_OUT = 300, 1800, 1800
@@ -95,7 +99,10 @@ def budget(verb, timeout=MAX_TIMEOUT):
         "run-suite": [T_CLEAN, T_TAR_IN, timeout, T_TAR_OUT, T_STOP],
     }[verb]
     lock = 0 if verb == "status" else LOCK_WAIT
-    return lock + sum(steps) + TERM_GRACE * len(steps) + 30
+    per_step = TERM_GRACE + KILL_WAIT + 3 * JOIN_WAIT
+    # The request line, and on an error its log and exit frames.
+    frames = REQ_TIMEOUT + 2 * SEND_TIMEOUT
+    return lock + sum(steps) + per_step * len(steps) + frames
 
 
 class Refused(Exception):
@@ -163,13 +170,17 @@ class Capped:
 
 
 class Helper:
-    def __init__(self, cfg, incus=INCUS, suite_dir=SUITE_DIR, out=None, err=None, stdin=None, state=STATE):
+    def __init__(self, cfg, incus=INCUS, suite_dir=SUITE_DIR, out=None, err=None, stdin=None, state=STATE,
+                 gone=None):
         self.vm = vm_name(cfg)
         self.incus = incus
         self.suite_dir = suite_dir
         self.out = out if out is not None else io.BytesIO()
         self.err = err if err is not None else io.BytesIO()
         self.stdin = stdin
+        # True once the caller has hung up: every call then ends at once (the
+        # re-review's finding 3), so a dead worker never holds the VM.
+        self.gone = gone or (lambda: False)
         self.env = {"PATH": PATH, "LANG": "C.UTF-8", "HOME": state, "INCUS_CONF": os.path.join(state, "incus")}
 
     def _call(self, args, timeout=600, stdin=None, out=None, out_cap=MAX_OUT, check=True):
@@ -221,6 +232,8 @@ class Helper:
         deadline = time.monotonic() + timeout
         try:
             while p.poll() is None:
+                if self.gone():
+                    raise RuntimeError("incus %s: the caller left" % args[0])
                 if time.monotonic() > deadline or sink_out.over or sink_err.over or errs:
                     raise RuntimeError("incus %s: %s" % (args[0], "timed out" if time.monotonic() > deadline else
                                                          "output over its cap" if sink_out.over else
@@ -230,9 +243,12 @@ class Helper:
             _kill_group(p)
             raise
         for th in threads:
-            th.join(timeout=30)
+            th.join(timeout=JOIN_WAIT)
         if sink_out.over or sink_err.over:
             raise RuntimeError("incus %s: output over its cap" % args[0])
+        if errs:
+            # A stream that failed after the child had already exited.
+            raise RuntimeError("incus %s: %s" % (args[0], errs[0]))
         if check and p.returncode != 0:
             raise RuntimeError("incus %s exited %d" % (args[0], p.returncode))
         return p.returncode
@@ -277,8 +293,15 @@ class Helper:
             self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=T_TAR_OUT,
                        out=self.out)
         except BaseException:
-            # Whatever the guest left running stops before the lock goes.
-            self.stop()
+            # Whatever the guest left running stops before the lock goes. The
+            # stop logs nowhere, so a caller that has gone cannot cut it short,
+            # and its own failure never hides the first error.
+            self.err = io.BytesIO()
+            self.gone = lambda: False
+            try:
+                self.stop()
+            except Exception as e:  # noqa: BLE001 - the first error is raised below
+                sys.stderr.write("auto-vm: stop after a failed suite: %s\n" % e)
             raise
         return 0
 
@@ -302,7 +325,7 @@ def _kill_group(p):
     """SIGTERM to the child's group first: incus forwards it to the command
     in the guest (incus 6.0.5 cmd/incus/exec_unix.go), which SIGKILL cannot.
     Then SIGKILL to what is left."""
-    for sig, wait in ((signal.SIGTERM, TERM_GRACE), (signal.SIGKILL, 10)):
+    for sig, wait in ((signal.SIGTERM, TERM_GRACE), (signal.SIGKILL, KILL_WAIT)):
         try:
             os.killpg(p.pid, sig)
         except OSError:
@@ -321,12 +344,22 @@ def frame(kind, data):
 
 
 class FrameSink:
-    def __init__(self, conn, kind):
+    """Frames of one kind on a connection. Sinks of one connection share a
+    lock, so two streams' frames never interleave (the re-review's finding 5)."""
+
+    def __init__(self, conn, kind, lock=None):
         self.conn, self.kind = conn, kind
+        self.lock = lock or threading.Lock()
 
     def write(self, b):
-        for i in range(0, len(b), 1 << 20):
-            self.conn.sendall(frame(self.kind, b[i:i + (1 << 20)]))
+        for i in range(0, len(b), MAX_FRAME):
+            data = frame(self.kind, b[i:i + MAX_FRAME])
+            if not self.lock.acquire(timeout=SEND_TIMEOUT):
+                raise OSError("auto-vm: the connection is stuck")
+            try:
+                self.conn.sendall(data)
+            finally:
+                self.lock.release()
 
 
 def read_frames(conn, out, err, deadline=None):
@@ -339,6 +372,8 @@ def read_frames(conn, out, err, deadline=None):
         if len(head) < 5:
             raise RuntimeError("auto-vm closed the connection before its exit code")
         kind, n = head[:1], struct.unpack(">I", head[1:])[0]
+        if n > MAX_FRAME:
+            raise RuntimeError("auto-vm: a frame over %d bytes" % MAX_FRAME)
         data = f.read(n)
         if len(data) < n:
             raise RuntimeError("auto-vm: a frame was cut")
@@ -360,21 +395,25 @@ def peer_uid(conn):
 def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
     """One connection: check the peer, read the request, run it under the
     lock, send its frames and its exit code."""
-    err = FrameSink(conn, b"e")
+    sends = threading.Lock()
+    err = FrameSink(conn, b"e", sends)
+    hup = select.poll()
+    hup.register(conn.fileno(), select.POLLHUP | select.POLLERR)
+
+    def gone():
+        return bool(hup.poll(0))
     rc = 1
     try:
         uid = peer_uid(conn)
         if uid not in allowed_uids:
             raise Refused("uid %d may not use the VM" % uid)
-        conn.settimeout(REQ_TIMEOUT)
+        line = _read_line(conn, time.monotonic() + REQ_TIMEOUT)
         f = conn.makefile("rb")
-        line = f.readline(MAX_LINE)
-        if not line.endswith(b"\n"):
-            raise Refused("no request line")
         req = json.loads(line)
         verb, args = parse(req.get("argv") if isinstance(req, dict) else None)
         conn.settimeout(SEND_TIMEOUT)
-        h = Helper(cfg, out=FrameSink(conn, b"o"), err=err, stdin=f if verb == "run-suite" else None, **helper_kw)
+        h = Helper(cfg, out=FrameSink(conn, b"o", sends), err=err, stdin=f if verb == "run-suite" else None,
+                   gone=gone, **helper_kw)
         if verb == "status":
             # incus list only reads: no lock, so the health check answers
             # while a suite runs (the helper review's round 1, finding 1).
@@ -382,7 +421,7 @@ def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
         else:
             fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
-                _take_lock(fd, conn)
+                _take_lock(fd, gone)
                 rc = h.do(verb, args)
             finally:
                 os.close(fd)
@@ -393,18 +432,36 @@ def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
         rc = 1
         _say(err, "auto-vm: %s\n" % e)
     try:
-        conn.sendall(frame(b"x", str(rc).encode()))
+        FrameSink(conn, b"x", sends).write(str(rc).encode())
     except OSError:
         pass
     return rc
 
 
-def _take_lock(fd, conn):
+def _read_line(conn, end):
+    """The request line, by an absolute deadline: a caller that sends a byte
+    at a time cannot hold the instance (the re-review's finding 6). One byte
+    per read, so nothing past the line is taken from the build."""
+    buf = bytearray()
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            raise Refused("no request line within %d s" % REQ_TIMEOUT)
+        conn.settimeout(left)
+        b = conn.recv(1)
+        if not b:
+            raise Refused("no request line")
+        buf += b
+        if b == b"\n":
+            return bytes(buf)
+        if len(buf) >= MAX_LINE:
+            raise Refused("request line over %d bytes" % MAX_LINE)
+
+
+def _take_lock(fd, gone):
     """The VM's lock within LOCK_WAIT; gives up as soon as the caller has
     gone (its socket hangs up: the caller shut its writing side already, so
     end of input says nothing)."""
-    p = select.poll()
-    p.register(conn.fileno(), select.POLLHUP | select.POLLERR)
     end = time.monotonic() + LOCK_WAIT
     while True:
         try:
@@ -412,7 +469,7 @@ def _take_lock(fd, conn):
             return
         except BlockingIOError:
             pass
-        if p.poll(0):
+        if gone():
             raise RuntimeError("the caller left while the VM was busy")
         if time.monotonic() > end:
             raise RuntimeError("the VM is busy (lock held %d s)" % LOCK_WAIT)

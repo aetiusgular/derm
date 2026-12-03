@@ -154,7 +154,7 @@ def _default_alert(key, line, priority="default", clear=False):
     return alert.send(key, line, priority, clear)
 
 
-def _make_probe(cfg, store, hb_path):
+def _make_probe(cfg, store, hb_path, vm_probed=None):
     def probe(kind):
         t = now()
         if kind == "driver":
@@ -175,12 +175,15 @@ def _make_probe(cfg, store, hb_path):
             if r.status == 200:
                 store.set("driver", "probeFired", iso(t))
             return False
+        if vm_probed is not None:
+            # Probed by main, outside the results lock; None: not this check.
+            return vm_probed.get(kind)
         from . import worker
         return worker.probe(cfg, kind)
     return probe
 
 
-def run_check(cfg, health=None, alert=None, probe=None):
+def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
     t = now()
     root = Path(cfg["root"])
     repo = Path(cfg["results"])
@@ -209,7 +212,7 @@ def run_check(cfg, health=None, alert=None, probe=None):
     checks = health(cfg) if health else []
 
     store = limits.Store(root / "limits.json")
-    lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path), now=t, paused=paused, alert=alert)
+    lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path, vm_probed), now=t, paused=paused, alert=alert)
 
     # The open limits in state.json's waits, so the driver sees them.
     want = store.wait_items()
@@ -291,6 +294,23 @@ def main(argv):
     from . import health
     from .common import results_lock
     cfg = load_cfg()
+    vm_probed = probe_one_vm(cfg)
     with results_lock(cfg):
-        run_check(cfg, health=health.run_checks)
+        run_check(cfg, health=health.run_checks, vm_probed=vm_probed)
     return 0
+
+
+def probe_one_vm(cfg):
+    """The one VM limit probe of this check, before the results lock: a probe
+    restores and starts the VM, and the CLIs wait on that lock (the
+    re-review's finding 2). {kind: passed}, or {} when none is due."""
+    from . import worker
+    try:
+        store = limits.Store(Path(cfg["root"]) / "limits.json")
+        due = [k for k in store.due(now()) if k != "driver"]
+    except (OSError, ValueError) as e:
+        journal("limit probe skipped: %s" % e)
+        return {}
+    if not due:
+        return {}
+    return {due[0]: bool(worker.probe(cfg, due[0]))}

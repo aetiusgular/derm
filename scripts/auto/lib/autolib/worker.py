@@ -262,10 +262,40 @@ class HelperVm:
             return 1, str(e)
 
 
+MAX_EXT_HEADER = 1 << 20
+
+
+def _check_headers(tar_path):
+    """Walk the tar's headers without tarfile: an extended header (pax, GNU
+    long name) over MAX_EXT_HEADER or a GNU sparse member is refused before
+    tarfile would read it whole into memory (the re-review's finding 1)."""
+    with open(tar_path, "rb") as f:
+        while True:
+            h = f.read(512)
+            if len(h) < 512 or h == bytes(512):
+                return
+            try:
+                size = tarfile.nti(h[124:136])
+            except tarfile.TarError:
+                raise RuntimeError("the VM's output tar has a bad header") from None
+            kind = h[156:157]
+            if kind == tarfile.GNUTYPE_SPARSE:
+                raise RuntimeError("the VM's output has a sparse file")
+            if kind in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK) \
+                    and size > MAX_EXT_HEADER:
+                raise RuntimeError("the VM's output has a header of %d bytes" % size)
+            if size < 0:
+                raise RuntimeError("the VM's output tar has a bad header")
+            f.seek((size + 511) // 512 * 512, 1)
+
+
 def extract_output(tar_path, out_dir):
-    """The VM's output tar, which the guest wrote: no links, no sparse files,
-    tarfile's data filter, and at most MAX_OUT_MEMBERS members and
-    MAX_OUT_BYTES in all (the helper review's round 1, finding 10)."""
+    """The VM's output tar, which the guest wrote: uncompressed only, no
+    links, no sparse files, no extended header over 1 MiB, tarfile's data
+    filter, and at most MAX_OUT_MEMBERS members and MAX_OUT_BYTES in all (the
+    helper review's finding 10 and the re-review's finding 1)."""
+    _check_headers(tar_path)
+
     def members(t):
         n = total = 0
         for m in t:
@@ -276,8 +306,11 @@ def extract_output(tar_path, out_dir):
             if n > MAX_OUT_MEMBERS or total > MAX_OUT_BYTES:
                 raise RuntimeError("the VM's output is over %d files or %d bytes" % (MAX_OUT_MEMBERS, MAX_OUT_BYTES))
             yield m
-    with tarfile.open(tar_path) as t:
-        t.extractall(out_dir, members=members(t), filter=_no_links)
+    try:
+        with tarfile.open(tar_path, "r:") as t:
+            t.extractall(out_dir, members=members(t), filter=_no_links)
+    except tarfile.TarError as e:
+        raise RuntimeError("the VM's output tar: %s" % e) from None
 
 
 def _no_links(member, path):
