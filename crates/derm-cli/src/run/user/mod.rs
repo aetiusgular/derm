@@ -985,4 +985,29 @@ mod tests {
         assert!(trusted_tool("/nonexistent/sudo", true).is_err());
         assert!(trusted_tool(ENV, true).unwrap_err().contains("set-user-id"));
     }
+
+    // ---- Step A4: projects in the person's home by ACL (A4 research; note CG) ----
+
+    /// Plan step A4 (`plans/toolkit_agent_accounts_plan.md` section 2's
+    /// "Root and project folders" row): projects stay in the person's home and
+    /// the account reaches them through access lists (note CG section 3: an
+    /// account with a named entry on a 0750 home and the project writes there,
+    /// run). A chat folder the account cannot write is then a missing grant,
+    /// and the refusal names the command that makes it, never a folder outside
+    /// the home shared with the account (the setgid `/srv/agents` route the
+    /// README gives today). The account route and wave 5's single user share
+    /// this refusal on 86c2f01; a lane that splits them moves this test to the
+    /// account's, changed, not weakened.
+    #[test]
+    #[ignore = "A4 not built: on 86c2f01 the refusal sends the project to a folder outside your home, shared with the account, and names no grant"]
+    fn a4_a_folder_the_account_cannot_write_names_the_grant_not_a_folder_outside_the_home() {
+        let f = Found {
+            nowrite: vec!["/home/tony/proj".into()],
+            ..Default::default()
+        };
+        let why = f.refusal("derm-max", "claude").unwrap();
+        assert!(!why.contains("outside your home"), "{why}");
+        assert!(why.contains("derm project add"), "{why}");
+        assert!(why.contains("access list") || why.contains("ACL"), "{why}");
+    }
 }

@@ -474,3 +474,63 @@ fn the_arguments_are_checked() {
     // anything.
     assert_eq!(main(&[]), 2);
 }
+
+// ---- Step A4: derm init's one question (A4 research; note CG section 6) ----
+
+/// Plan step A4: `derm init` offers the whole agent-account setup in one
+/// question. The plan it shows names what the root step installs (the line
+/// `derm agents add` prints today, `install.sh --account`), its undo
+/// (`uninstall.sh --account`), and that registered projects in the home get
+/// the account by access list. It asks once, and a no runs nothing. Linux
+/// only: agent accounts are Linux's until steps B1 to B3.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "A4 not built: on 86c2f01 derm init's plan names no agent account and asks no question about one"]
+fn a4_the_plan_offers_agent_accounts_in_one_question_with_the_root_step_and_its_undo() {
+    let home = scratch("a4-ask");
+    let r = run_with(
+        &home,
+        vec![agent("claude-code", "built", "yes", "own-prompt")],
+        vec![],
+        &[false, false],
+        false,
+        None,
+        &none,
+    );
+    assert!(r.said.contains("agent account"), "{}", r.said);
+    assert!(r.said.contains("install.sh --account"), "{}", r.said);
+    assert!(r.said.contains("uninstall.sh --account"), "{}", r.said);
+    assert!(
+        r.said.contains("access list") || r.said.contains("ACL"),
+        "{}",
+        r.said
+    );
+    let asked: Vec<&String> = r
+        .asked
+        .iter()
+        .filter(|q| q.contains("agent account"))
+        .collect();
+    assert_eq!(asked.len(), 1, "{:?}", r.asked);
+}
+
+/// The same plan on a dry run: shown, nothing asked, nothing written.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "A4 not built: on 86c2f01 derm init's dry run names no agent account"]
+fn a4_a_dry_run_shows_the_account_step_and_asks_nothing() {
+    let home = scratch("a4-dry");
+    let r = run_with(
+        &home,
+        vec![agent("codex", "built", "yes", "approver-or-deny")],
+        vec![],
+        &[true],
+        true,
+        None,
+        &none,
+    );
+    assert_eq!(r.code, 0);
+    assert!(r.asked.is_empty(), "{:?}", r.asked);
+    assert!(r.said.contains("agent account"), "{}", r.said);
+    assert!(r.said.contains("install.sh --account"), "{}", r.said);
+    assert!(!home.join(".derm").exists());
+}
