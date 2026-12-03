@@ -911,7 +911,7 @@ fn status(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             let last = match &renewals {
                 None => "unknown (no daemon data folder to read)".to_string(),
                 Some(r) => match r.by.get(&(a.name.clone(), h.id.to_string())) {
-                    Some(at) => format!("{} (derm's signin.connect record)", shown_time(*at)),
+                    Some(at) => renewal_seen(*at),
                     // Review SR-11: a cut read cannot say there was none.
                     None if r.cut => format!(
                         "unknown (derm read only its newest {RENEWAL_RECORDS} records of the last {RENEWAL_DAYS} days)"
@@ -974,6 +974,17 @@ pub(crate) fn audit_rules_line(dir: &Path, uid: u32) -> String {
             file.display()
         ),
     }
+}
+
+/// P2B-9 (P2 box test): what derm saw of a renewal. Its record is a
+/// connection it admitted to the harness's sign-in host; it reads none of
+/// the bytes (the vendor's own TLS), so a refused refresh (a revoked token)
+/// looks the same, and the line says so.
+pub(crate) fn renewal_seen(at: i64) -> String {
+    format!(
+        "{}, a connection derm admitted to the sign-in host (signin.connect; whether the vendor renewed is not read)",
+        shown_time(at)
+    )
 }
 
 /// How far back `status` reads derm's records for a last renewal.

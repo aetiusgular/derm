@@ -146,10 +146,10 @@ pub fn render_signin(v: &Value) -> String {
     if let Some(r) = v["lastRenewals"].as_array() {
         for x in r {
             lines.push(format!(
-                "  {} {}: last renewal through derm's route {} (signin.connect)",
+                "  {} {}: last renewal: {}",
                 x["account"].as_str().unwrap_or(""),
                 x["harness"].as_str().unwrap_or(""),
-                crate::agents::shown_time(x["at"].as_i64().unwrap_or(0))
+                crate::agents::renewal_seen(x["at"].as_i64().unwrap_or(0))
             ));
         }
     }
@@ -1564,5 +1564,22 @@ mod signin_status_tests {
             "{t}"
         );
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// P2B-9 (P2 box test, low): derm's record of a renewal is a connection
+    /// it admitted to the sign-in host; it reads none of the bytes, so it
+    /// cannot say the vendor renewed (after Codex's logout, OpenAI refused
+    /// the revoked token on an admitted connection, and the line said
+    /// "last renewal"). The line says what derm saw.
+    #[test]
+    fn p2b_9_the_last_renewal_line_says_only_what_derm_saw() {
+        let v = serde_json::json!({
+            "modes": {},
+            "secrets": {},
+            "lastRenewals": [{"account": "derm-box", "harness": "codex", "at": 0}],
+        });
+        let t = render_signin(&v);
+        assert!(t.contains("whether the vendor renewed is not read"), "{t}");
+        assert!(!t.contains("last renewal through"), "{t}");
     }
 }
