@@ -464,7 +464,9 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
          test -d {own} && echo ownRun=1 || echo ownRun=0; \
          touch /tmp/mine && echo tmpWrite=1 || echo tmpWrite=0; \
          touch {base}/outside 2>/dev/null && echo outsideWrite=1 || echo outsideWrite=0; \
+         ls {projects} >/dev/null 2>&1 && echo projectsListed=1 || echo projectsListed=0; \
          echo uid=$(id -u)",
+        projects = t.p("acct/projects"),
         res = t.p("fake/resolve.sock"),
         other = t.p("acct/projects/bbbbbbbbbbbbbbbb"),
         own = a("run"),
@@ -488,6 +490,11 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
         ("ownRun", "1"),
         ("tmpWrite", "1"),
         ("outsideWrite", "0"),
+        // P2B-3 (P2 box test): the chat's domain gives no read right on the
+        // account's `projects/` itself, so listing it is refused before the
+        // layer shows anything (the box: "Permission denied"); the layer's
+        // own hiding of another project is `otherProject` above.
+        ("projectsListed", "0"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
     }
