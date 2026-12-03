@@ -16,9 +16,12 @@ import io
 import json
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
+import threading
+import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -152,44 +155,66 @@ class Lock:
         self.f.close()
 
 
-VM_CMD = ["/usr/bin/sudo", "-n", "/usr/local/lib/derm-auto/bin/auto-vm"]
+VM_SOCKET = "/run/derm-auto-vm.sock"
 MAX_OUT_TAR = 4 * 1024 ** 3
 
 
 class HelperVm:
-    """The test VM through the root helper `auto-vm` (vmhelper.py), by sudo:
-    derm-auto is not in incus-admin (Tony's call of 3 Dec 13:39). The build
-    and the suite go in as one tar on the helper's stdin, made here as
-    derm-auto without following a link; the VM's output comes back as a tar
-    on its stdout, extracted here with tarfile's data filter."""
+    """The test VM through the root helper `auto-vm` (vmhelper.py), over its
+    socket: derm-auto is not in incus-admin (Tony's call of 3 Dec 13:39). The
+    build and the suite go in as one tar, made here as derm-auto without
+    following a link; the VM's output comes back as a tar, extracted here with
+    no links and tarfile's data filter."""
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.cmd = list(cfg.get("vm_cmd") or VM_CMD)
+        self.path = cfg.get("vm_socket", VM_SOCKET)
         self.pending = {}
 
     def _helper(self, *args, timeout=900, stdin=None, stdout=None):
-        p = subprocess.run([*self.cmd, *args], stdin=stdin if stdin is not None else subprocess.DEVNULL,
-                           stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=timeout)
-        if p.returncode != 0:
-            err = (p.stderr or b"").decode("utf-8", "replace").strip()[-300:]
-            raise RuntimeError("auto-vm %s exited %d: %s" % (args[0], p.returncode, err))
-        return p
+        from . import vmhelper
+        out = stdout if stdout is not None else io.BytesIO()
+        err = vmhelper.Capped(io.BytesIO(), 256 * 1024)
+        deadline = time.monotonic() + timeout
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(self.path)
+            s.sendall(json.dumps({"argv": list(args)}).encode() + b"\n")
+
+            def send():
+                # In a thread: the helper's log frames are read while the
+                # tar goes in, so neither side waits on a full buffer.
+                try:
+                    while stdin is not None:
+                        b = stdin.read(1 << 20)
+                        if not b:
+                            break
+                        s.sendall(b)
+                    s.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+            th = threading.Thread(target=send, daemon=True)
+            th.start()
+            rc = vmhelper.read_frames(s, vmhelper.Capped(out, MAX_OUT_TAR), err, deadline)
+            th.join(timeout=30)
+        if rc != 0:
+            text = err.sink.getvalue().decode("utf-8", "replace").strip()[-300:]
+            raise RuntimeError("auto-vm %s exited %d: %s" % (args[0], rc, text))
+        return out
 
     def status(self):
-        return self._helper("status", timeout=120).stdout.decode("utf-8", "replace").strip()
+        return self._helper("status", timeout=120).getvalue().decode("utf-8", "replace").strip()
 
     def restore(self, snap):
-        self._helper("restore", snap, timeout=1200)
+        self._helper("restore", snap, timeout=3 * 3600)
 
     def start(self):
-        self._helper("start", timeout=600)
+        self._helper("start", timeout=3 * 3600)
 
     def stop(self):
         try:
-            self._helper("stop", timeout=300)
-        except RuntimeError as e:
+            self._helper("stop", timeout=3 * 3600)
+        except (RuntimeError, OSError) as e:
             journal("stop: %s" % e)
 
     def push_tree(self, src, dest):
@@ -211,20 +236,21 @@ class HelperVm:
         data = self._tar(self.pending)
         self.pending = {}
         with tempfile.TemporaryDirectory() as d:
-            tin, tout = Path(d) / "in.tar", Path(d) / "out.tar"
-            tin.write_bytes(data)
-            with open(tin, "rb") as fi, open(tout, "wb") as fo:
-                self._helper("run-suite", *steps, "--timeout", str(int(timeout)), timeout=timeout + 3600,
-                             stdin=fi, stdout=fo)
-            if tout.stat().st_size > MAX_OUT_TAR:
-                raise RuntimeError("the VM's output is over %d bytes" % MAX_OUT_TAR)
+            tout = Path(d) / "out.tar"
+            with open(tout, "wb") as fo:
+                # The helper waits up to 2 h for the VM's lock, then runs the
+                # suite: the client's deadline covers both.
+                self._helper("run-suite", *steps, "--timeout", str(int(timeout)), timeout=timeout + 4 * 3600,
+                             stdin=io.BytesIO(data), stdout=fo)
             with tarfile.open(tout) as t:
                 t.extractall(out_dir, filter=_no_links)
 
-    def exec_probe(self, kind, timeout=900):
-        p = subprocess.run([*self.cmd, "probe", kind], stdin=subprocess.DEVNULL, capture_output=True,
-                           timeout=timeout)
-        return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
+    def exec_probe(self, kind, timeout=3 * 3600):
+        try:
+            out = self._helper("probe", kind, timeout=timeout)
+            return 0, out.getvalue().decode("utf-8", "replace")
+        except RuntimeError as e:
+            return 1, str(e)
 
 
 def _no_links(member, path):

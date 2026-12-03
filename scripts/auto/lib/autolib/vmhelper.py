@@ -2,49 +2,73 @@
 (plans/parallel/auto_setup.md, Look out for 2, option (c), Tony's call of
 3 Dec 13:39). derm-auto is not in incus-admin, whose members have "full
 control over Incus", which is root on the host in effect (the review's
-finding 3). sudo lets derm-auto run this file as root with only the verbs below
-(scripts/auto/conf/sudoers-derm-auto-vm.in); this file checks them again.
+finding 3).
 
-    auto-vm status
-    auto-vm restore clean|clean-prev
-    auto-vm start
-    auto-vm stop
-    auto-vm run-suite <step>... [--timeout <seconds>]
-    auto-vm probe claude-code|codex
+It runs as a socket-activated root service, one instance per connection
+(units/derm-auto-vm.socket, Accept=yes; derm-auto-vm@.service), on
+/run/derm-auto-vm.sock, mode 0660, group derm-auto. Not sudo: under sudo the
+helper inherited the calling unit's read-only file system, and derm-auto's
+units had to give up NoNewPrivileges, which opened every setuid program on
+the host to derm-auto (the helper review's findings 1 and 2).
+
+The verbs:
+
+    status
+    restore clean|clean-prev
+    start
+    stop
+    run-suite <step>... [--timeout <seconds>]
+    probe claude-code|codex
+
+The protocol: the client sends one JSON line, {"argv": [...]}, then, for
+run-suite only, the build and the suite as a tar, then closes its side. The
+helper answers in frames of one type byte and a 4-byte big-endian length:
+b"o" output bytes (run-suite's output tar, status's line, probe's output),
+b"e" log text, b"x" the exit code as text, last.
 
 Rules it keeps (case 37):
-- Root opens no file derm-auto can write. run-suite takes the build and the
-  suite as a tar on stdin and pipes it, unread, into the VM, where it is
-  extracted; it writes the VM's output as a tar on stdout, which the worker
-  (derm-auto) extracts itself. probe pushes only the root-owned probe.sh.
-- Its own config is /etc/derm-auto/config.json (root's); no environment
-  variable, argument or file of derm-auto's names a program or a path.
-- Programs by absolute path, with a PATH of its own; one root lock per call,
-  so two calls never act on the VM at once.
-- The VM's name, a step and a snapshot are checked against fixed patterns.
+- Root opens no file derm-auto can write: the tar it is sent is piped, unread,
+  into the VM; the tar it sends back comes from the VM. probe pushes only the
+  root-owned probe.sh.
+- Its config is root's file; the peer must be derm-auto or root (SO_PEERCRED);
+  programs by absolute path with an environment of its own; every child in
+  its own process group, killed on a timeout, on a dropped connection or on
+  any error; byte caps on what goes in and out; one root lock per call, with
+  a deadline.
 """
 
 import fcntl
 import io
 import json
 import os
+import pwd
 import re
+import signal
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 
 ROOT_CONFIG = "/etc/derm-auto/config.json"
 INCUS = "/usr/bin/incus"
 SUITE_DIR = "/usr/local/lib/derm-auto/vm"
 LOCK = "/run/derm-auto-vm.lock"
+STATE = "/var/lib/derm-auto-root"
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
-VM_NAME = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
-STEP = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+VM_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
+STEP = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 SNAPS = ("clean", "clean-prev")
 PROBES = ("claude-code", "codex")
 MAX_TIMEOUT = 6 * 3600
 MAX_STEPS = 200
+MAX_LINE = 64 * 1024
+MAX_IN = 4 * 1024 ** 3       # the build and the suite
+MAX_OUT = 4 * 1024 ** 3      # the VM's output tar
+MAX_ERR = 16 * 1024 ** 2     # log text passed back
+LOCK_WAIT = 2 * 3600
 
 
 class Refused(Exception):
@@ -52,9 +76,8 @@ class Refused(Exception):
 
 
 def parse(argv):
-    """The verb and its arguments, or Refused. The same set the sudoers
-    file names, checked again here."""
-    if not argv:
+    """The verb and its arguments, or Refused."""
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise Refused("no verb")
     verb, rest = argv[0], argv[1:]
     if verb in ("status", "start", "stop"):
@@ -78,7 +101,7 @@ def parse(argv):
                 timeout = int(rest[i + 1])
                 i += 2
                 continue
-            if not STEP.match(a):
+            if not STEP.fullmatch(a):
                 raise Refused("not a step: %r" % a[:60])
             steps.append(a)
             i += 1
@@ -92,56 +115,104 @@ def parse(argv):
 
 def vm_name(cfg):
     name = cfg.get("vm", "derm-vm")
-    if not isinstance(name, str) or not VM_NAME.match(name):
+    if not isinstance(name, str) or not VM_NAME.fullmatch(name):
         raise Refused("bad VM name in the config")
     return name
 
 
+class Capped:
+    """A sink that takes at most `cap` bytes; past it, `over` is set."""
+
+    def __init__(self, sink, cap):
+        self.sink, self.cap, self.n, self.over = sink, cap, 0, False
+
+    def write(self, b):
+        if self.n + len(b) > self.cap:
+            self.over = True
+            b = b[:max(0, self.cap - self.n)]
+        self.n += len(b)
+        if b:
+            self.sink.write(b)
+
+
 class Helper:
-    def __init__(self, cfg, incus=INCUS, suite_dir=SUITE_DIR, out=None, err=None, stdin=None):
+    def __init__(self, cfg, incus=INCUS, suite_dir=SUITE_DIR, out=None, err=None, stdin=None, state=STATE):
         self.vm = vm_name(cfg)
         self.incus = incus
         self.suite_dir = suite_dir
-        self.out = out if out is not None else sys.stdout.buffer
-        self.err = err if err is not None else sys.stderr.buffer
-        self.stdin = stdin if stdin is not None else sys.stdin.buffer
-        self.env = {"PATH": PATH, "LANG": "C.UTF-8", "HOME": "/root"}
+        self.out = out if out is not None else io.BytesIO()
+        self.err = err if err is not None else io.BytesIO()
+        self.stdin = stdin
+        self.env = {"PATH": PATH, "LANG": "C.UTF-8", "HOME": state, "INCUS_CONF": os.path.join(state, "incus")}
 
-    @staticmethod
-    def _fd(f):
-        """A stream with a file descriptor is handed to the child as is (the
-        tars stream through, never held in memory); one without (a test's
-        BytesIO) gets a pipe copied into it."""
-        try:
-            f.fileno()
-            return f, None
-        except (AttributeError, OSError, io.UnsupportedOperation):
-            return subprocess.PIPE, f
+    def _call(self, args, timeout=600, stdin=None, out=None, out_cap=MAX_OUT, check=True):
+        """incus with args, in its own process group, its streams pumped with
+        caps; killed with its group on a timeout, a cap or an error."""
+        p = subprocess.Popen([self.incus, *args], stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env, start_new_session=True)
+        sink_out = Capped(out if out is not None else self.err, out_cap)
+        sink_err = Capped(self.err, MAX_ERR)
+        errs = []
 
-    def _call(self, args, timeout=600, stdin=None, stdout=None, check=True):
-        out, out_copy = self._fd(stdout if stdout is not None else self.err)
-        err, err_copy = self._fd(self.err)
-        sin, data = subprocess.DEVNULL, None
+        def pump(src, sink):
+            try:
+                while True:
+                    b = src.read1(65536) if hasattr(src, "read1") else src.read(65536)
+                    if not b:
+                        break
+                    sink.write(b)
+                    if getattr(sink, "over", False):
+                        break
+            except Exception as e:  # noqa: BLE001 - reported below, the child is killed
+                errs.append(e)
+
+        def feed():
+            sink = Capped(p.stdin, MAX_IN)
+            try:
+                while True:
+                    b = stdin.read(65536)
+                    if not b:
+                        break
+                    sink.write(b)
+                    if sink.over:
+                        errs.append(RuntimeError("input over %d bytes" % MAX_IN))
+                        break
+            except Exception as e:  # noqa: BLE001
+                errs.append(e)
+            finally:
+                try:
+                    p.stdin.close()
+                except OSError:
+                    pass
+
+        threads = [threading.Thread(target=pump, args=(p.stdout, sink_out), daemon=True),
+                   threading.Thread(target=pump, args=(p.stderr, sink_err), daemon=True)]
         if stdin is not None:
-            sin, sin_copy = self._fd(stdin)
-            if sin_copy is not None:
-                data = sin_copy.read()
-        io_args = {"input": data} if data is not None else {"stdin": sin}
-        p = subprocess.run([self.incus, *args], stdout=out, stderr=err, env=self.env, timeout=timeout, **io_args)
-        if out_copy is not None and p.stdout:
-            out_copy.write(p.stdout)
-        if err_copy is not None and p.stderr:
-            err_copy.write(p.stderr)
+            threads.append(threading.Thread(target=feed, daemon=True))
+        for th in threads:
+            th.start()
+        deadline = time.monotonic() + timeout
+        try:
+            while p.poll() is None:
+                if time.monotonic() > deadline or sink_out.over or errs:
+                    raise RuntimeError("incus %s: %s" % (args[0], "timed out" if time.monotonic() > deadline else
+                                                         "output over its cap" if sink_out.over else errs[0]))
+                time.sleep(0.05)
+        except BaseException:
+            _kill_group(p)
+            raise
+        for th in threads:
+            th.join(timeout=30)
+        if sink_out.over:
+            raise RuntimeError("incus %s: output over its cap" % args[0])
         if check and p.returncode != 0:
             raise RuntimeError("incus %s exited %d" % (args[0], p.returncode))
         return p.returncode
 
     def status(self):
-        p = subprocess.run([self.incus, "list", self.vm, "--format", "json"], stdin=subprocess.DEVNULL,
-                           capture_output=True, env=self.env, timeout=60)
-        if p.returncode != 0:
-            raise RuntimeError("incus list exited %d" % p.returncode)
-        rows = json.loads(p.stdout or b"[]")
+        buf = io.BytesIO()
+        self._call(["list", self.vm, "--format", "json"], timeout=60, out=buf, out_cap=MAX_LINE * 16)
+        rows = json.loads(buf.getvalue() or b"[]")
         st = next((r.get("status", "?") for r in rows if r.get("name") == self.vm), "missing")
         self.out.write((st + "\n").encode())
         return 0
@@ -157,24 +228,24 @@ class Helper:
 
     def start(self):
         self._call(["start", self.vm], timeout=300)
-        for _ in range(90):
+        end = time.monotonic() + 240
+        while time.monotonic() < end:
             if self._call(["exec", self.vm, "--", "true"], timeout=20, check=False) == 0:
                 return 0
             time.sleep(2)
         raise RuntimeError("the VM's agent did not answer")
 
     def run_suite(self, steps, timeout):
-        # The build and the suite: derm-auto's tar, piped unread into the VM.
         self._call(["exec", self.vm, "--", "rm", "-rf", "/root/derm-src", "/root/derm-suite", "/root/out"],
                    timeout=300)
         self._call(["exec", self.vm, "--", "tar", "-x", "--no-same-owner", "-C", "/root"], timeout=1800,
                    stdin=self.stdin)
-        # The suite's own output goes to stderr: stdout carries only the tar.
+        # The suite's own output is log text; only the output tar is output.
         rc = self._call(["exec", self.vm, "--env", "TZ=UTC", "--", "/bin/bash",
                          "/root/derm-suite/tests/vm/run-suite.sh", "--src", "/root/derm-src", "--out", "/root/out",
-                         *steps], timeout=timeout, check=False)
+                         *steps], timeout=timeout, check=False, out_cap=MAX_ERR)
         self.err.write(("auto-vm: run-suite.sh exited %d\n" % rc).encode())
-        self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=1800, stdout=self.out)
+        self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=1800, out=self.out)
         return 0
 
     def probe(self, kind):
@@ -184,13 +255,118 @@ class Helper:
             raise Refused("%s is not a root-owned file only root can write" % src)
         self._call(["file", "push", src, "%s/root/probe.sh" % self.vm], timeout=120)
         return self._call(["exec", self.vm, "--env", "TZ=UTC", "--", "/bin/bash", "/root/probe.sh", kind],
-                          timeout=600, stdout=self.out, check=False)
+                          timeout=600, out=self.out, out_cap=MAX_ERR, check=False)
 
     def do(self, verb, args):
         return {"status": self.status, "stop": self.stop, "start": self.start,
                 "restore": lambda: self.restore(args["snap"]),
                 "run-suite": lambda: self.run_suite(args["steps"], args["timeout"]),
                 "probe": lambda: self.probe(args["kind"])}[verb]()
+
+
+def _kill_group(p):
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+# ---- the socket protocol -----------------------------------------------------
+
+def frame(kind, data):
+    return kind + struct.pack(">I", len(data)) + data
+
+
+class FrameSink:
+    def __init__(self, conn, kind):
+        self.conn, self.kind = conn, kind
+
+    def write(self, b):
+        for i in range(0, len(b), 1 << 20):
+            self.conn.sendall(frame(self.kind, b[i:i + (1 << 20)]))
+
+
+def read_frames(conn, out, err, deadline=None):
+    """Client side: frames into `out` and `err`; returns the exit code."""
+    f = conn.makefile("rb")
+    while True:
+        if deadline and time.monotonic() > deadline:
+            raise RuntimeError("auto-vm: no answer before the deadline")
+        head = f.read(5)
+        if len(head) < 5:
+            raise RuntimeError("auto-vm closed the connection before its exit code")
+        kind, n = head[:1], struct.unpack(">I", head[1:])[0]
+        data = f.read(n)
+        if len(data) < n:
+            raise RuntimeError("auto-vm: a frame was cut")
+        if kind == b"o":
+            out.write(data)
+        elif kind == b"e":
+            err.write(data)
+        elif kind == b"x":
+            return int(data or b"1")
+        else:
+            raise RuntimeError("auto-vm: unknown frame %r" % kind)
+
+
+def peer_uid(conn):
+    data = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    return struct.unpack("3i", data)[1]
+
+
+def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
+    """One connection: check the peer, read the request, run it under the
+    lock, send its frames and its exit code."""
+    err = FrameSink(conn, b"e")
+    rc = 1
+    try:
+        uid = peer_uid(conn)
+        if uid not in allowed_uids:
+            raise Refused("uid %d may not use the VM" % uid)
+        f = conn.makefile("rb")
+        line = f.readline(MAX_LINE)
+        if not line.endswith(b"\n"):
+            raise Refused("no request line")
+        req = json.loads(line)
+        verb, args = parse(req.get("argv") if isinstance(req, dict) else None)
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            end = time.monotonic() + LOCK_WAIT
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > end:
+                        raise RuntimeError("the VM is busy (lock held %d s)" % LOCK_WAIT) from None
+                    time.sleep(1)
+            h = Helper(cfg, out=FrameSink(conn, b"o"), err=err, stdin=f if verb == "run-suite" else None,
+                       **helper_kw)
+            rc = h.do(verb, args)
+        finally:
+            os.close(fd)
+    except Refused as e:
+        rc = 2
+        _say(err, "auto-vm: refused: %s\n" % e)
+    except (RuntimeError, OSError, ValueError) as e:
+        rc = 1
+        _say(err, "auto-vm: %s\n" % e)
+    try:
+        conn.sendall(frame(b"x", str(rc).encode()))
+    except OSError:
+        pass
+    return rc
+
+
+def _say(sink, text):
+    try:
+        sink.write(text.encode())
+    except OSError:
+        pass
 
 
 def load_root_cfg(path=ROOT_CONFIG):
@@ -203,22 +379,23 @@ def load_root_cfg(path=ROOT_CONFIG):
 
 
 def main(argv):
+    """Run by derm-auto-vm@.service with the connection as fd 3 (systemd's
+    socket passing, LISTEN_FDS; systemd.socket(5): Accept=yes passes only the
+    connection socket)."""
+    fds = int(os.environ.get("LISTEN_FDS", "0")) if os.environ.get("LISTEN_PID") == str(os.getpid()) else 0
     os.environ.clear()
     os.environ.update({"PATH": PATH, "LANG": "C.UTF-8"})
-    try:
-        verb, args = parse(argv)
-        if os.geteuid() != 0:
-            raise Refused("run through sudo, as root")
-        cfg = load_root_cfg()
-        fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            return Helper(cfg).do(verb, args)
-        finally:
-            os.close(fd)
-    except Refused as e:
-        sys.stderr.write("auto-vm: refused: %s\n" % e)
+    for s in (signal.SIGTSTP, signal.SIGTTIN, signal.SIGTTOU, signal.SIGPIPE):
+        signal.signal(s, signal.SIG_IGN)
+    if argv != ["--socket"] or fds < 1 or os.geteuid() != 0:
+        sys.stderr.write("auto-vm: run by derm-auto-vm.socket only\n")
         return 2
-    except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError) as e:
-        sys.stderr.write("auto-vm: %s\n" % e)
+    conn = socket.socket(fileno=3)
+    try:
+        cfg = load_root_cfg()
+        user = cfg.get("user", "derm-auto")
+        allowed = {0, pwd.getpwnam(user).pw_uid}
+    except (Refused, OSError, KeyError, ValueError) as e:
+        conn.sendall(frame(b"e", ("auto-vm: %s\n" % e).encode()) + frame(b"x", b"1"))
         return 1
+    return serve(conn, cfg, allowed)

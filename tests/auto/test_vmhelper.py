@@ -10,6 +10,8 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
+import socket
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -18,7 +20,6 @@ from helpers import AutoCase, REPO
 from autolib import health, vmhelper, worker
 
 AUTO = REPO / "scripts" / "auto"
-SUDOERS_IN = AUTO / "conf" / "sudoers-derm-auto-vm.in"
 
 STUB = r'''#!/usr/bin/python3
 import json, sys, os, io, tarfile
@@ -92,7 +93,7 @@ class Helper(unittest.TestCase):
     def test_children_get_only_the_helpers_environment(self):
         with mock.patch.dict(os.environ, {"PYTHONPATH": "/tmp/evil", "DERM_AUTO_CONFIG": "/tmp/x"}):
             self.helper().do("stop", {})
-        self.assertEqual(self.calls()[0]["env"], ["HOME", "LANG", "PATH"])
+        self.assertEqual(self.calls()[0]["env"], ["HOME", "INCUS_CONF", "LANG", "PATH"])
 
     def test_run_suite_pipes_stdin_into_the_vm_and_writes_only_the_out_tar_to_stdout(self):
         payload = b"x" * 5000
@@ -126,155 +127,211 @@ class Helper(unittest.TestCase):
 
     def test_the_root_config_is_never_taken_from_the_environment(self):
         seen = []
-        real = vmhelper.load_root_cfg
 
         def spy(path=vmhelper.ROOT_CONFIG):
             seen.append(path)
             raise vmhelper.Refused("stop here")
-        with mock.patch.object(vmhelper, "load_root_cfg", spy), \
-                mock.patch.dict(os.environ, {"DERM_AUTO_CONFIG": str(self.d / "evil.json")}), \
-                mock.patch.object(vmhelper.os, "geteuid", return_value=0):
-            self.assertEqual(vmhelper.main(["status"]), 2)
-        self.assertEqual(seen, [vmhelper.ROOT_CONFIG])
-        self.assertIs(real, vmhelper.load_root_cfg)
-
-
-class Sudoers(unittest.TestCase):
-    def rendered(self, user="derm-auto", helper="/usr/local/lib/derm-auto/bin/auto-vm"):
-        return SUDOERS_IN.read_text().replace("@USER@", user).replace("@HELPER@", helper)
-
-    def test_the_rule_names_each_verb_and_nothing_wider(self):
-        text = self.rendered()
-        rule = [x for x in text.splitlines() if x and not x.startswith("#")]
-        self.assertEqual(len(rule), 1)
-        self.assertNotIn("SETENV", rule[0])
-        self.assertNotIn("ALL :", rule[0])
-        self.assertIn("ALL=(root) NOPASSWD:", rule[0])
-        cmds = [c.strip() for c in rule[0].split("NOPASSWD:", 1)[1].split(",")]
-        self.assertEqual(sorted(cmds), sorted("/usr/local/lib/derm-auto/bin/auto-vm " + v for v in (
-            "status", "restore clean", "restore clean-prev", "start", "stop", "run-suite *",
-            "probe claude-code", "probe codex")))
-
-    @unittest.skipUnless(shutil.which("visudo"), "no visudo here")
-    def test_visudo_accepts_it(self):
-        with tempfile.NamedTemporaryFile("w", delete=False) as f:
-            f.write(self.rendered())
+        a, b = socket.socketpair(socket.AF_UNIX)
+        saved = os.dup(3) if self._fd_open(3) else None
+        os.dup2(a.fileno(), 3)
         try:
-            p = subprocess.run(["visudo", "-c", "-f", f.name], capture_output=True, text=True)
-            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            env = {"DERM_AUTO_CONFIG": str(self.d / "evil.json"), "LISTEN_PID": str(os.getpid()), "LISTEN_FDS": "1"}
+            with mock.patch.object(vmhelper, "load_root_cfg", spy), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(vmhelper.os, "geteuid", return_value=0), mock.patch.object(vmhelper.signal, "signal"):
+                self.assertEqual(vmhelper.main(["--socket"]), 1)
         finally:
-            os.unlink(f.name)
+            if saved is not None:
+                os.dup2(saved, 3)
+                os.close(saved)
+            a.close()
+            b.close()
+        self.assertEqual(seen, [vmhelper.ROOT_CONFIG])
+
+    @staticmethod
+    def _fd_open(fd):
+        try:
+            os.fstat(fd)
+            return True
+        except OSError:
+            return False
 
 
-@unittest.skipUnless(os.geteuid() == 0 and shutil.which("sudo") and shutil.which("useradd"), "root and sudo only")
-class SudoEndToEnd(unittest.TestCase):
-    """As root in a throwaway workspace (the cloud, CI's root-linux): a real
-    sudo lets a test user run the verbs and refuses everything else. Classic
-    sudo here; the rig runs sudo-rs 0.2.13, whose run is rig-setup's own check
-    and S0-5."""
-
-    USER = "dermvmtest"
-
-    def setUp(self):
-        subprocess.run(["useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", self.USER],
-                       check=True, capture_output=True)
-        self.dir = Path(tempfile.mkdtemp(prefix="dermvm-"))
-        os.chmod(self.dir, 0o755)
-        self.helper = self.dir / "auto-vm"
-        self.helper.write_text("#!/bin/sh\n[ \"$1\" = run-suite ] && [ \"$2\" = bin ] && exec cat\n"
-                               "echo \"verb:$*\" \"path:$PATH\" \"py:${PYTHONPATH:-}\"\n")
-        os.chmod(self.helper, 0o755)
-        self.sudoers = Path("/etc/sudoers.d/dermvmtest")
-        text = SUDOERS_IN.read_text().replace("@USER@", self.USER).replace("@HELPER@", str(self.helper))
-        self.sudoers.write_text(text)
-        os.chmod(self.sudoers, 0o440)
-
-    def tearDown(self):
-        self.sudoers.unlink()
-        subprocess.run(["userdel", self.USER], capture_output=True)
-        shutil.rmtree(self.dir)
-
-    def as_user(self, *args, env=None):
-        e = {"PATH": "/tmp/evil:/usr/bin:/bin", "PYTHONPATH": "/tmp/evil"}
-        return subprocess.run(["runuser", "-u", self.USER, "--", "env", *("%s=%s" % kv for kv in e.items()),
-                               "sudo", "-n", str(self.helper), *args], capture_output=True, text=True)
-
-    def test_each_verb_runs_and_nothing_else_does(self):
-        for a in (["status"], ["restore", "clean"], ["start"], ["stop"], ["run-suite", "r01", "r02"],
-                  ["probe", "codex"]):
-            p = self.as_user(*a)
-            self.assertEqual(p.returncode, 0, (a, p.stderr))
-            self.assertIn("verb:" + " ".join(a), p.stdout)
-            self.assertNotIn("/tmp/evil", p.stdout)
-        for a in (["restore", "other"], ["probe", "pi"], ["shell"], ["status", "x"], []):
-            p = self.as_user(*a)
-            self.assertNotEqual(p.returncode, 0, a)
-        p = subprocess.run(["runuser", "-u", self.USER, "--", "sudo", "-n", "/bin/id"], capture_output=True, text=True)
-        self.assertNotEqual(p.returncode, 0)
-
-    def test_binary_streams_pass_through_sudo_unchanged_with_no_terminal(self):
-        data = os.urandom(1 << 20) + b"\r\n\x00\x03\x04\x1a"
-        p = subprocess.run(["runuser", "-u", self.USER, "--", "sudo", "-n", str(self.helper), "run-suite", "bin"],
-                           input=data, capture_output=True)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout, data)
-
-
-class Install(unittest.TestCase):
-    def test_derm_auto_is_not_in_incus_admin_and_its_units_can_reach_sudo(self):
-        setup = (AUTO / "rig-setup.sh").read_text()
-        self.assertNotIn("--groups incus-admin", setup)
-        self.assertIn("sudoers-derm-auto-vm.in", setup)
-        for u in ("derm-auto-worker.service", "derm-auto-watch.service"):
-            text = (AUTO / "units" / u).read_text()
-            self.assertNotIn("SupplementaryGroups=incus-admin", text, u)
-            self.assertNotIn("NoNewPrivileges=yes", text, u)
-        self.assertIn("/etc/sudoers.d/derm-auto-vm", (AUTO / "rig-undo.sh").read_text())
-
-    def test_the_install_lays_down_the_helper_and_its_sudoers_file_with_their_modes(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = subprocess.run(["bash", str(AUTO / "rig-setup.sh"), "--no-system", "--prefix=" + d],
-                               capture_output=True, text=True, timeout=120)
-            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-            helper = Path(d) / "usr/local/lib/derm-auto/bin/auto-vm"
-            self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755)
-            s = Path(d) / "etc/sudoers.d/derm-auto-vm"
-            self.assertEqual(stat.S_IMODE(s.stat().st_mode), 0o440)
-            self.assertIn("derm-auto ALL=(root) NOPASSWD: /usr/local/lib/derm-auto/bin/auto-vm status", s.read_text())
-
-
-class WorkerThroughTheHelper(AutoCase):
-    def setUp(self):
-        super().setUp()
-        self.log = self.tmp / "calls"
-        fake = self.tmp / "fake-auto-vm"
-        fake.write_text(r'''#!/usr/bin/python3
+STUB_VM = r'''#!/usr/bin/python3
 import io, json, sys, tarfile
+log = %(log)r
 args = sys.argv[1:]
-data = sys.stdin.buffer.read() if args[:1] == ["run-suite"] else b""
 names = []
-if data:
+if "-x" in args:
+    data = sys.stdin.buffer.read()
     with tarfile.open(fileobj=io.BytesIO(data)) as t:
         names = sorted(m.name for m in t.getmembers())
-with open(%r, "a") as f:
+with open(log, "a") as f:
     f.write(json.dumps({"args": args, "names": names}) + "\n")
-if args[:1] == ["run-suite"]:
+if args[:1] == ["list"]:
+    print(json.dumps([{"name": "derm-vm", "status": "Running"}]))
+elif "run-suite.sh" in " ".join(args):
+    print("suite log line")
+elif args[-3:] == ["-C", "/root/out", "."]:
     b = io.BytesIO()
     with tarfile.open(fileobj=b, mode="w") as t:
         d = json.dumps({"steps": {"r02": {"rc": 0, "turns": 1}}}).encode()
         ti = tarfile.TarInfo("./result.json"); ti.size = len(d); t.addfile(ti, io.BytesIO(d))
         ln = tarfile.TarInfo("./evil"); ln.type = tarfile.SYMTYPE; ln.linkname = "/etc/passwd"; t.addfile(ln)
     sys.stdout.buffer.write(b.getvalue())
-elif args[:1] == ["status"]:
-    print("Running")
-elif args[:1] == ["probe"]:
+elif "/root/probe.sh" in args:
     print("derm-probe-ok")
-''' % str(self.log))
-        fake.chmod(0o755)
-        self.write_cfg(vm_cmd=[str(fake)])
+'''
+
+
+class Served:
+    """A real AF_UNIX socket served by vmhelper.serve in a thread, with a
+    stand-in incus: the protocol end to end, without systemd."""
+
+    def __init__(self, tmp, allowed=None):
+        self.log = tmp / "incus.log"
+        stub = tmp / "incus"
+        stub.write_text(STUB_VM % {"log": str(self.log)})
+        stub.chmod(0o755)
+        suite = tmp / "suite"
+        suite.mkdir(exist_ok=True)
+        (suite / "probe.sh").write_text("echo derm-probe-ok\n")
+        os.chmod(suite / "probe.sh", 0o755)
+        self.path = str(tmp / "vm.sock")
+        self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.srv.bind(self.path)
+        self.srv.listen(4)
+        self.allowed = allowed if allowed is not None else {os.getuid()}
+        kw = {"incus": str(stub), "suite_dir": str(suite), "state": str(tmp)}
+        lock = str(tmp / "vm.lock")
+
+        def loop():
+            while True:
+                try:
+                    c, _ = self.srv.accept()
+                except OSError:
+                    return
+                with c:
+                    vmhelper.serve(c, {"vm": "derm-vm"}, self.allowed, lock=lock, **kw)
+        self.t = threading.Thread(target=loop, daemon=True)
+        self.t.start()
 
     def calls(self):
-        return [json.loads(x) for x in self.log.read_text().splitlines()]
+        return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def close(self):
+        self.srv.close()
+
+
+class Protocol(AutoCase):
+    def test_a_peer_that_is_not_derm_auto_or_root_is_refused(self):
+        sv = Served(self.tmp, allowed={123456})
+        try:
+            self.write_cfg(vm_socket=sv.path)
+            with self.assertRaises(RuntimeError) as cm:
+                worker.HelperVm(worker.load_cfg()).status()
+            self.assertIn("may not use the VM", str(cm.exception))
+            self.assertEqual(sv.calls(), [])
+        finally:
+            sv.close()
+
+    def test_a_request_outside_the_verbs_is_refused_before_incus_runs(self):
+        sv = Served(self.tmp)
+        try:
+            for argv in (["exec", "derm-vm", "--", "id"], ["restore", "other"], ["run-suite", "../x"]):
+                with socket.socket(socket.AF_UNIX) as s:
+                    s.connect(sv.path)
+                    s.sendall(json.dumps({"argv": argv}).encode() + b"\n")
+                    s.shutdown(socket.SHUT_WR)
+                    err = io.BytesIO()
+                    self.assertEqual(vmhelper.read_frames(s, io.BytesIO(), err), 2, argv)
+            self.assertEqual(sv.calls(), [])
+        finally:
+            sv.close()
+
+    def test_the_peer_uid_is_the_kernels_word(self):
+        a, b = socket.socketpair(socket.AF_UNIX)
+        with a, b:
+            self.assertEqual(vmhelper.peer_uid(a), os.getuid())
+
+    def test_a_vm_whose_output_never_ends_is_cut_at_its_cap(self):
+        h = vmhelper.Helper({"vm": "derm-vm"}, incus="/usr/bin/yes", out=io.BytesIO(), err=io.BytesIO())
+        with self.assertRaises(RuntimeError) as cm:
+            h._call(["x"], timeout=60, out=h.out, out_cap=1 << 20)
+        self.assertIn("cap", str(cm.exception))
+        self.assertLessEqual(len(h.out.getvalue()), 1 << 20)
+
+
+class NoDeadlock(AutoCase):
+    def test_a_large_build_goes_in_while_the_helper_logs_a_lot(self):
+        sv = Served(self.tmp)
+        try:
+            noisy = self.tmp / "incus"
+            text = noisy.read_text().replace('if "-x" in args:', 'if "-x" in args:\n    sys.stderr.write("x" * 4_000_000)')
+            noisy.write_text(text)
+            self.write_cfg(vm_socket=sv.path)
+            vm = worker.HelperVm(worker.load_cfg())
+            big = self.tmp / "big"
+            big.mkdir()
+            (big / "blob").write_bytes(os.urandom(8 << 20))
+            vm.push_tree(big, "/root/derm-src")
+            vm.push_tree(big, "/root/derm-suite")
+            out = self.tmp / "out"
+            out.mkdir()
+            vm.run_suite(["r02"], out, 300)
+            self.assertTrue((out / "result.json").exists())
+            self.assertFalse((out / "evil").exists())
+        finally:
+            sv.close()
+
+
+class Units(unittest.TestCase):
+    def test_the_helper_is_a_socket_activated_root_service_for_group_derm_auto(self):
+        sock = (AUTO / "units" / "derm-auto-vm.socket").read_text()
+        for line in ("ListenStream=/run/derm-auto-vm.sock", "SocketUser=root", "SocketGroup=derm-auto",
+                     "SocketMode=0660", "Accept=yes"):
+            self.assertIn(line, sock)
+        svc = (AUTO / "units" / "derm-auto-vm@.service").read_text()
+        self.assertIn("ExecStart=/usr/local/lib/derm-auto/bin/auto-vm --socket", svc)
+        self.assertIn("NoNewPrivileges=yes", svc)
+        self.assertNotIn("User=", svc)
+
+
+class Install(unittest.TestCase):
+    def test_derm_auto_is_not_in_incus_admin_and_keeps_no_new_privileges(self):
+        setup = (AUTO / "rig-setup.sh").read_text()
+        self.assertNotIn("--groups incus-admin", setup)
+        self.assertIn("enable --now derm-auto-vm.socket", setup)
+        self.assertNotIn("sudoers", setup)
+        for u in ("derm-auto-worker.service", "derm-auto-watch.service"):
+            text = (AUTO / "units" / u).read_text()
+            self.assertNotIn("SupplementaryGroups=incus-admin", text, u)
+            self.assertIn("NoNewPrivileges=yes", text, u)
+        self.assertIn("derm-auto-vm.socket", (AUTO / "rig-undo.sh").read_text())
+
+    def test_the_install_lays_down_the_helper_and_its_units(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", str(AUTO / "rig-setup.sh"), "--no-system", "--prefix=" + d],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            helper = Path(d) / "usr/local/lib/derm-auto/bin/auto-vm"
+            self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755)
+            for u in ("derm-auto-vm.socket", "derm-auto-vm@.service"):
+                self.assertTrue((Path(d) / "etc/systemd/system" / u).exists(), u)
+            self.assertEqual(stat.S_IMODE((Path(d) / "var/lib/derm-auto-root/incus").stat().st_mode), 0o700)
+
+
+class WorkerThroughTheHelper(AutoCase):
+    def setUp(self):
+        super().setUp()
+        self.sv = Served(self.tmp)
+        self.write_cfg(vm_socket=self.sv.path)
+
+    def tearDown(self):
+        self.sv.close()
+        super().tearDown()
+
+    def calls(self):
+        return self.sv.calls()
 
     def test_the_worker_reaches_the_vm_only_through_the_helper(self):
         src = self.tmp / "src"
@@ -294,10 +351,12 @@ elif args[:1] == ["probe"]:
         vm.run_suite(["r02"], out, 600)
         vm.stop()
         args = [c["args"] for c in self.calls()]
-        self.assertEqual(args[:2], [["restore", "clean"], ["start"]])
-        self.assertEqual(args[2][:2], ["run-suite", "r02"])
-        self.assertEqual(args[3], ["stop"])
-        names = self.calls()[2]["names"]
+        self.assertEqual(args[:3], [["stop", "derm-vm", "--force"], ["snapshot", "restore", "derm-vm", "clean"],
+                                    ["start", "derm-vm"]])
+        run = [a for a in args if "run-suite.sh" in " ".join(a)][0]
+        self.assertEqual(run[-1], "r02")
+        self.assertEqual(args[-1], ["stop", "derm-vm", "--force"])
+        names = [c for c in self.calls() if "-x" in c["args"]][0]["names"]
         self.assertIn("derm-src/a/f", names)
         self.assertIn("derm-src/link", names)  # a link stays a link; its target is not read
         self.assertIn("derm-suite/tests/vm/run-suite.sh", names)
@@ -320,8 +379,11 @@ elif args[:1] == ["probe"]:
         self.assertEqual(checks["vm"]["detail"], "Running")
 
     def test_the_probe_goes_through_the_helper(self):
+        if os.geteuid() != 0:
+            self.skipTest("the probe script must be root's")
         self.assertTrue(worker.probe(worker.load_cfg(), "codex", vm=worker.HelperVm(worker.load_cfg())))
-        self.assertIn(["probe", "codex"], [c["args"] for c in self.calls()])
+        self.assertIn(["exec", "derm-vm", "--env", "TZ=UTC", "--", "/bin/bash", "/root/probe.sh", "codex"],
+                      [c["args"] for c in self.calls()])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+# derm's root helper for the test VM (scripts/auto/lib/autolib/vmhelper.py):
+# derm-auto's only way to Incus (it is not in incus-admin). One root service
+# instance per connection; only root and group derm-auto can connect, and the
+# helper checks the peer's uid again (SO_PEERCRED).
+[Unit]
+Description=derm auto: the test VM's root helper socket
+
+[Socket]
+ListenStream=/run/derm-auto-vm.sock
+SocketUser=root
+SocketGroup=derm-auto
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

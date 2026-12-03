@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 # derm's root helper for the test VM (scripts/auto/lib/autolib/vmhelper.py).
-# Run by derm-auto through sudo (/etc/sudoers.d/derm-auto-vm); root-owned.
+# Run as root by derm-auto-vm@.service, one instance per connection to
+# /run/derm-auto-vm.sock; root-owned.
 import sys
 from pathlib import Path
 

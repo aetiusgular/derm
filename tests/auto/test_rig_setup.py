@@ -102,9 +102,9 @@ class Units(unittest.TestCase):
         for name in ("derm-auto-watch.service", "derm-auto-worker.service"):
             t = (units / name).read_text()
             self.assertIn("User=derm-auto", t)
-            # No NoNewPrivileges here since the root helper (sudo): its loss
-            # is the cost of leaving incus-admin (test_vmhelper.Install).
-            self.assertNotIn("NoNewPrivileges=yes", t)
+            # The VM is reached through the root helper's socket, so the
+            # units keep no-new-privileges (the helper review's finding 2).
+            self.assertIn("NoNewPrivileges=yes", t)
             self.assertNotIn("incus-admin", t)
             self.assertIn("ConditionPathExists=!/var/lib/derm-auto-root/bootloop", t)
 

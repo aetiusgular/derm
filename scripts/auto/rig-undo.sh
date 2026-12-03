@@ -47,7 +47,7 @@ fi
 
 say "1. timers and units"
 for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-recover.timer derm-auto-boot.service \
-	derm-auto-net.service derm-auto-watchdog.service; do
+	derm-auto-net.service derm-auto-watchdog.service derm-auto-vm.socket; do
 	sys /usr/bin/systemctl disable --now "$u"
 done
 
@@ -89,8 +89,6 @@ for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits a
 	[ -L "$PREFIX/usr/local/bin/$c" ] && run rm -f "$PREFIX/usr/local/bin/$c"
 done
 run rm -rf "$LIB" "$PREFIX/var/lib/derm-auto-root" "$PREFIX/var/lib/derm-auto-pause"
-
-run rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"
 
 say "6. user and groups"
 if [ "$SYSTEM" = 1 ]; then

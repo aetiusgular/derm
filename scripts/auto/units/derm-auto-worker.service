@@ -13,8 +13,9 @@ ExecStart=/usr/local/lib/derm-auto/bin/auto-worker
 TimeoutStartSec=5h
 Restart=on-failure
 RestartSec=120
-# No NoNewPrivileges: the VM is reached through sudo and the root helper
-# auto-vm (vmhelper.py), which a no-new-privileges process cannot start.
+NoNewPrivileges=yes
+# The VM is reached through /run/derm-auto-vm.sock (the root helper,
+# vmhelper.py); derm-auto has no Incus group of its own.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

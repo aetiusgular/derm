@@ -1,0 +1,18 @@
+# One connection to derm's root helper (derm-auto-vm.socket). Root, in a
+# sandbox of its own: it reaches Incus's socket and nothing of derm-auto's.
+[Unit]
+Description=derm auto: the test VM's root helper
+After=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/derm-auto/bin/auto-vm --socket
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=7h
+KillMode=control-group

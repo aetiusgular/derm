@@ -137,8 +137,12 @@ host() {
 				--shell /usr/sbin/nologin --user-group --groups derm-auto-ctl derm-auto
 			record users derm-auto
 		fi
-		# An earlier install put derm-auto in incus-admin: take it out.
+		# An earlier install put derm-auto in incus-admin: take it out, with its
+		# timers stopped and their runs ended, so no running process keeps the
+		# group (the helper review's finding 6).
 		if /usr/bin/id -nG derm-auto 2>/dev/null | tr ' ' '\n' | grep -qx incus-admin; then
+			trap resume_worker EXIT
+			pause_worker
 			run /usr/bin/gpasswd -d derm-auto incus-admin
 		fi
 		if ! /usr/bin/id -nG "$PERSON" | tr ' ' '\n' | grep -qx derm-auto-ctl; then
@@ -173,32 +177,9 @@ host() {
 		(cd "$LIB" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$ETC/install.sha256"
 		git -C "$SRC" rev-parse HEAD >"$ETC/install.commit" 2>/dev/null || true
 	fi
-	say "4b. the root helper's sudoers rule (derm-auto may run auto-vm's verbs only)"
-	SUDOERS="$PREFIX/etc/sudoers.d/derm-auto-vm"
-	run install -d -m 0755 "$PREFIX/etc/sudoers.d"
-	if [ "$DRY" = 0 ]; then
-		tmp="$(mktemp)"
-		sed -e 's|@USER@|derm-auto|g' -e 's|@HELPER@|/usr/local/lib/derm-auto/bin/auto-vm|g' \
-			"$SRC/scripts/auto/conf/sudoers-derm-auto-vm.in" >"$tmp"
-		if [ "$SYSTEM" = 1 ]; then
-			# The rig's sudo is sudo-rs 0.2.13 (note CI); a file sudo cannot
-			# parse could lock sudo out, so it is checked before it goes in,
-			# and sudo is asked after.
-			/usr/sbin/visudo -c -f "$tmp" || { rm -f "$tmp"; echo "visudo refused the rule" >&2; exit 1; }
-		fi
-		install -m 0440 "$tmp" "$SUDOERS"
-		rm -f "$tmp"
-		if [ "$SYSTEM" = 1 ]; then
-			if ! /usr/bin/sudo -n -l -U derm-auto 2>/dev/null | grep -q /usr/local/lib/derm-auto/bin/auto-vm; then
-				rm -f "$SUDOERS"
-				echo "sudo does not list the helper for derm-auto; the rule was removed" >&2
-				exit 1
-			fi
-			echo "  sudo -l -U derm-auto lists auto-vm"
-		fi
-	else
-		printf '+ install -m 0440 (rendered %s) %s\n' "conf/sudoers-derm-auto-vm.in" "$SUDOERS"
-	fi
+	# derm-auto reaches the VM through the root helper's socket
+	# (derm-auto-vm.socket, step 10); its incus client state is root's.
+	run install -d -m 0700 "$VARR/incus"
 
 	run install -d -m 0755 "$PREFIX/usr/local/bin"
 	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state; do
@@ -333,6 +314,8 @@ host() {
 	sys /usr/bin/systemctl enable --now derm-auto-net.service derm-auto-watchdog.service
 	sys /usr/bin/systemctl enable derm-auto-boot.service
 	sys /usr/bin/systemctl enable --now derm-auto-recover.timer
+	# The root helper: one root instance per connection, group derm-auto only.
+	sys /usr/bin/systemctl enable --now derm-auto-vm.socket
 	# PID 1 reads [Manager] settings when it re-executes (systemd-system.conf(5)).
 	sys /usr/bin/systemctl daemon-reexec
 	if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
