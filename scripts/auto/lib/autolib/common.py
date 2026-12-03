@@ -1,9 +1,13 @@
 """Config, clock, secrets and git for every auto script."""
 
+import contextlib
+import fcntl
 import json
 import os
+import secrets as _secrets
 import stat
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -120,12 +124,52 @@ def run(argv, timeout=60, input=None, env=None):
     """Runs a program by argument list (never a shell string); returns
     (rc, stdout, stderr); a timeout is rc 124."""
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, input=input, env=env)
-        return p.returncode, p.stdout, p.stderr
+        p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, input=input,
+                           env=env)
+        return p.returncode, p.stdout[-MAX_OUT:], p.stderr[-MAX_OUT:]
     except subprocess.TimeoutExpired:
         return 124, "", "timeout"
     except FileNotFoundError:
         return 127, "", "not found: " + argv[0]
+
+
+MAX_OUT = 4 * 1024 * 1024
+_held = {}
+
+
+@contextlib.contextmanager
+def results_lock(cfg, timeout=1800):
+    """One lock for every read, change, commit and push of the results
+    repository, shared by the watcher, the worker and the CLIs (the review's
+    finding 1). Re-entrant within a process; opened without following a link."""
+    path = str(Path(cfg["root"]) / "results.lock")
+    if _held.get(path):
+        _held[path] += 1
+        try:
+            yield
+        finally:
+            _held[path] -= 1
+        return
+    Path(cfg["root"]).mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640)
+    try:
+        end = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise RuntimeError("results.lock held for %d s" % timeout) from None
+                time.sleep(1)
+        _held[path] = 1
+        try:
+            yield
+        finally:
+            _held.pop(path, None)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def git(repo, *args, check=True, timeout=120):
@@ -135,9 +179,28 @@ def git(repo, *args, check=True, timeout=120):
     return p.stdout
 
 
+def repair(repo):
+    """A run cut off mid-commit can leave a rebase in progress or changes not
+    committed, and every later rebase would then refuse (the review's
+    finding 1). Ends the rebase and commits what is there, saying so."""
+    g = Path(repo) / ".git"
+    if (g / "rebase-merge").exists() or (g / "rebase-apply").exists():
+        git(repo, "rebase", "--abort", check=False)
+        journal("results: ended a rebase left in progress")
+    lock = g / "index.lock"
+    if lock.exists():
+        lock.unlink()
+        journal("results: removed a stale index.lock")
+    if git(repo, "status", "--porcelain").strip():
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "recover: changes left by an interrupted run")
+        journal("results: committed changes left by an interrupted run")
+
+
 def sync(repo, cfg):
     """Fetch and rebase the results repository onto its remote."""
     branch = cfg.get("results_branch", "main")
+    repair(repo)
     git(repo, "fetch", "-q", "origin", branch)
     git(repo, "rebase", "-q", "origin/" + branch)
 
@@ -174,11 +237,19 @@ def write_json(path, obj):
     """Write by rename, so a reader never sees half a file."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name("." + path.name + ".tmp")
-    with open(tmp, "w") as f:
-        json.dump(obj, f, indent=1, sort_keys=True)
-        f.write("\n")
-    os.replace(tmp, path)
+    # A fresh name, made exclusively and never through a link: root writes some
+    # of these files in a folder another user can write (the review's 4a).
+    tmp = path.with_name(".%s.%s.tmp" % (path.name, _secrets.token_hex(6)))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(obj, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def journal(line):

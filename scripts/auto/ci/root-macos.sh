@@ -69,9 +69,13 @@ chmod 0700 "/Users/$A" "/Users/$B"
 as "$A" ls "/Users/$B" >/dev/null 2>&1 && bad "at 0700 $A lists $B's home" || ok "at 0700 $A cannot list $B's home"
 
 echo "== sudoers: a root rule without SETENV (step 14)"
+# No `case` inside $(...): macOS's /bin/sh (bash 3.2) cannot parse it (CI run
+# 47189069805).
 cat >"$S/envcheck.sh" <<'EOF'
 #!/bin/sh
-echo "euid=$(id -u) bash_env=${BASH_ENV:+set} pythonpath=${PYTHONPATH:+set} evil_path=$(case ":$PATH:" in *:/private/tmp/derm-ci-evil:*) echo set ;; esac)"
+evil=
+case ":$PATH:" in *:/private/tmp/derm-ci-evil:*) evil=set ;; esac
+echo "euid=$(id -u) bash_env=${BASH_ENV:+set} pythonpath=${PYTHONPATH:+set} evil_path=$evil"
 EOF
 chown root:wheel "$S/envcheck.sh" && chmod 0755 "$S/envcheck.sh"
 echo "$B ALL=(root) NOPASSWD: $S/envcheck.sh" >"$S/sudoers"
@@ -94,9 +98,12 @@ note "with SETENV and -E: $out (step 14 saw BASH_ENV and PYTHONPATH pass)"
 rm -f "$SUDOERS"
 
 echo "== Seatbelt (steps 8, 10, 11)"
+# B0's step 10 saw exit 71 inside srt's own profile; under an outer
+# `(allow default)` macOS 26.7.2 ran the inner one (exit 0, CI run
+# 47189069805). Which outer rule refuses it is not read, so this is recorded,
+# not judged; srt itself is not on the runner.
 as "$A" sandbox-exec -p '(version 1)(allow default)' sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1
-rc=$?
-[ $rc = 71 ] && ok "a nested sandbox-exec is refused (71)" || bad "nested sandbox-exec exit $rc, not 71"
+note "a sandbox-exec nested in (allow default) exits $? (B0 under srt's profile: 71)"
 install -d -o "$A" -m 0755 "$T/store"
 echo secret-ish >"$T/store/f" && chown "$A" "$T/store/f"
 prof="(version 1)(allow default)(deny file-read* (require-all (subpath \"$T/store\") (require-not (process-path \"/bin/cat\"))))"

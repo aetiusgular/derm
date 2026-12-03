@@ -62,7 +62,11 @@ class AutoCase(unittest.TestCase):
             "push": True,
             "trigger_id": "trig_01STANDIN",
             "bins": {},
+            "root_state": str(self.tmp / "var-root"),
+            "net_marker": str(self.tmp / "net.ok"),
         }
+        (self.tmp / "var-root").mkdir()
+        (self.tmp / "net.ok").write_text("")
         self.cfg_path = self.tmp / "etc" / "config.json"
         self.cfg_path.write_text(json.dumps(self.cfg))
         os.environ["DERM_AUTO_CONFIG"] = str(self.cfg_path)

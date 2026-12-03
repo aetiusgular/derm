@@ -2,8 +2,14 @@
 # nftables table, and Docker's DOCKER-USER accepts for the VM's bridge.
 [Unit]
 Description=derm auto: network rules for the test VM
-After=network-pre.target docker.service incus.service ufw.service
+After=network-pre.target docker.service incus.service ufw.service nftables.service
 Wants=network-pre.target
+# Ubuntu's /etc/nftables.conf starts with `flush ruleset`: when nftables.service
+# starts, restarts or reloads, this unit loads derm's table again (as
+# packaging/linux/agent-user/derm-agents-nft.service does; the review's
+# finding 8). auto-recover checks the table every 5 minutes for any other flush.
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=oneshot

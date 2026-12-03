@@ -223,17 +223,34 @@ def scrub_tree(root, secrets, max_bytes=8 * 1024 * 1024):
             p = Path(dirpath) / name
             rel = str(p.relative_to(root))
             st = os.lstat(p)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            if not stat.S_ISREG(st.st_mode):
                 p.unlink()
                 report["dropped"].append(rel)
                 continue
-            data = p.read_bytes()
-            if not _is_text(data):
+            # A log keeps its last max_bytes, and a bad byte is replaced, so
+            # triage still sees how a step ended (the review's finding 19).
+            is_log = name.endswith((".log", ".txt", ".json", ".jsonl"))
+            if st.st_size > max_bytes and not is_log:
                 p.unlink()
                 report["dropped"].append(rel)
                 continue
-            out, n = scrub_text(data.decode("utf-8"), secrets)
-            if n:
+            with open(p, "rb") as f:
+                if st.st_size > max_bytes:
+                    f.seek(st.st_size - max_bytes)
+                data = f.read(max_bytes)
+            cut = st.st_size > max_bytes
+            if is_log:
+                text = data.replace(b"\0", b"").decode("utf-8", errors="replace")
+                if cut:
+                    text = "[cut: the first %d bytes were dropped]\n" % (st.st_size - max_bytes) + text.split("\n", 1)[-1]
+            elif not _is_text(data):
+                p.unlink()
+                report["dropped"].append(rel)
+                continue
+            else:
+                text = data.decode("utf-8")
+            out, n = scrub_text(text, secrets)
+            if n or cut or is_log:
                 p.write_text(out)
             report["files"] += 1
             report["redactions"] += n

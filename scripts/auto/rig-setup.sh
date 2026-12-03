@@ -79,7 +79,19 @@ run() {
 	[ "$DRY" = 1 ] && return 0
 	"$@"
 }
-sys() { [ "$SYSTEM" = 1 ] && run "$@" || printf '  (skipped, --no-system) %s\n' "$*"; }
+# A failed system command stops the setup; it is never shown as skipped (the
+# review's finding 17).
+sys() {
+	if [ "$SYSTEM" = 1 ]; then
+		run "$@"
+	else
+		printf '  (skipped, --no-system) %s\n' "$*"
+	fi
+}
+# Incus by absolute path (case 37). Tests stand it in only for a dry run, which
+# acts on nothing (the review's finding 2).
+INCUS=/usr/bin/incus
+if [ "$DRY" = 1 ] && [ -n "${DERM_AUTO_TEST_INCUS:-}" ]; then INCUS="$DERM_AUTO_TEST_INCUS"; fi
 record() { [ "$DRY" = 1 ] || printf '%s\n' "$2" >>"$UNDO/$1"; }
 
 if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
@@ -169,7 +181,7 @@ host() {
 		 "trigger_id": "",
 		 "vm": "$VM",
 		 "suite_dir": "/usr/local/lib/derm-auto/vm",
-		 "bins": {"incus": "/usr/bin/incus", "tailscale": "/usr/bin/tailscale", "nvidia-smi": "/usr/bin/nvidia-smi",
+		 "bins": {"incus": "$INCUS", "tailscale": "/usr/bin/tailscale", "nvidia-smi": "/usr/bin/nvidia-smi",
 		          "nmcli": "/usr/bin/nmcli", "systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl",
 		          "loginctl": "/usr/bin/loginctl"}
 		}
@@ -204,30 +216,34 @@ host() {
 
 	say "7. Incus: pool, bridge, ACL, sign-in volume"
 	if [ "$SYSTEM" = 1 ]; then
-		if ! /usr/bin/incus storage show "$POOL" >/dev/null 2>&1; then
-			run /usr/bin/incus storage create "$POOL" dir
+		if ! "$INCUS" storage show "$POOL" >/dev/null 2>&1; then
+			run "$INCUS" storage create "$POOL" dir
 			record incus "storage $POOL"
 		fi
-		if ! /usr/bin/incus network show "$NET" >/dev/null 2>&1; then
-			run /usr/bin/incus network create "$NET" ipv4.address=10.211.77.1/24 ipv4.nat=true ipv6.address=none
+		if ! "$INCUS" network show "$NET" >/dev/null 2>&1; then
+			run "$INCUS" network create "$NET" ipv4.address=10.211.77.1/24 ipv4.nat=true ipv6.address=none
 			record incus "network $NET"
 		fi
-		if ! /usr/bin/incus network acl show derm-vm >/dev/null 2>&1; then
-			run /usr/bin/incus network acl create derm-vm
+		if ! "$INCUS" network acl show derm-vm >/dev/null 2>&1; then
+			run "$INCUS" network acl create derm-vm
 			record incus "acl derm-vm"
-			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=tcp \
+			run "$INCUS" network acl rule add derm-vm egress action=allow protocol=tcp \
 				destination=10.211.77.1/32 destination_port=8080
-			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=udp \
+			run "$INCUS" network acl rule add derm-vm egress action=allow protocol=udp \
 				destination=10.211.77.1/32 destination_port=53
-			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=tcp \
+			run "$INCUS" network acl rule add derm-vm egress action=allow protocol=tcp \
 				destination=10.211.77.1/32 destination_port=53
-			run /usr/bin/incus network acl rule add derm-vm egress action=reject \
-				destination=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16
-			run /usr/bin/incus network set "$NET" security.acls=derm-vm \
+			# No reject of the private ranges here: Incus checks drop, then reject,
+			# then allow, so a reject of 10.0.0.0/8 would beat the allow of
+			# llama-swap's port above (Incus docs, network ACLs, "rule evaluation
+			# order"; the review's finding 9). derm's own nftables table
+			# (net/derm_auto.nft) drops the LAN, the tailnet and the host's other
+			# services, ahead of every other table.
+			run "$INCUS" network set "$NET" security.acls=derm-vm \
 				security.acls.default.egress.action=allow security.acls.default.ingress.action=drop
 		fi
-		if ! /usr/bin/incus storage volume show "$POOL" signin >/dev/null 2>&1; then
-			run /usr/bin/incus storage volume create "$POOL" signin size=1GiB
+		if ! "$INCUS" storage volume show "$POOL" signin >/dev/null 2>&1; then
+			run "$INCUS" storage volume create "$POOL" signin size=1GiB
 			record incus "volume $POOL signin"
 		fi
 	fi
@@ -241,9 +257,16 @@ host() {
 			"allow in on $NET to 10.211.77.1 port 53" \
 			"allow in on $NET to 10.211.77.1 port 8080 proto tcp" \
 			"route allow in on $NET out on $out_if"; do
+			# Recorded for the undo only when ufw added it: a rule Tony already had
+			# stays his (the review's finding 20).
+			if [ "$DRY" = 1 ]; then
+				printf '+ /usr/sbin/ufw %s\n' "$rule"
+				continue
+			fi
 			# shellcheck disable=SC2086
-			run /usr/sbin/ufw $rule
-			record ufw "$rule"
+			out="$(/usr/sbin/ufw $rule 2>&1)" || { echo "$out"; exit 1; }
+			echo "  $out"
+			case "$out" in *Skipping*) ;; *) record ufw "$rule" ;; esac
 		done
 	fi
 
@@ -275,32 +298,60 @@ host() {
 	fi
 }
 
+# The worker's timer is stopped while the VM changes, and its last run waited
+# for, so no suite runs during a rebuild (the review's finding 2). No lock file
+# of derm-auto's is opened as root (case 37).
+WORKER_WAS=""
+pause_worker() {
+	[ "$SYSTEM" = 1 ] || return 0
+	if /usr/bin/systemctl is-active --quiet derm-auto-worker.timer 2>/dev/null; then
+		WORKER_WAS=1
+		run /usr/bin/systemctl stop derm-auto-worker.timer
+	fi
+	if [ "$DRY" = 0 ]; then
+		while /usr/bin/systemctl is-active --quiet derm-auto-worker.service 2>/dev/null; do sleep 10; done
+	fi
+}
+resume_worker() {
+	[ -n "$WORKER_WAS" ] && run /usr/bin/systemctl start derm-auto-worker.timer
+	return 0
+}
+
 vm() {
 	say "11. the test VM ($VM)"
-	[ "$SYSTEM" = 1 ] || { echo "  (skipped, --no-system)"; return 0; }
-	if [ "$REBUILD" = 1 ] && /usr/bin/incus info "$VM" >/dev/null 2>&1; then
-		run /usr/bin/incus delete --force "$VM"
+	[ "$SYSTEM" = 1 ] || [ -n "${DERM_AUTO_TEST_INCUS:-}" ] || { echo "  (skipped, --no-system)"; return 0; }
+	BUILT=0
+	pause_worker
+	if [ "$REBUILD" = 1 ] && "$INCUS" info "$VM" >/dev/null 2>&1; then
+		run "$INCUS" delete --force "$VM"
 	fi
-	if ! /usr/bin/incus info "$VM" >/dev/null 2>&1; then
-		run /usr/bin/incus init images:ubuntu/26.04 "$VM" --vm --storage "$POOL" --network "$NET" \
+	if [ "$REBUILD" = 1 ] || ! "$INCUS" info "$VM" >/dev/null 2>&1; then
+		BUILT=1
+		run "$INCUS" init images:ubuntu/26.04 "$VM" --vm --storage "$POOL" --network "$NET" \
 			-c limits.cpu=8 -c limits.memory=16GiB -c boot.autostart=true \
 			-d root,size=40GiB
 		grep -qx "vm $VM" "$UNDO/incus" 2>/dev/null || record incus "vm $VM"
-		run /usr/bin/incus config device add "$VM" signin disk pool="$POOL" source=signin path=/srv/signin
-		run /usr/bin/incus start "$VM"
-		for _ in $(seq 90); do /usr/bin/incus exec "$VM" -- true 2>/dev/null && break; sleep 2; done
-		run /usr/bin/incus file push "$SRC/tests/vm/provision.sh" "$VM/root/provision.sh"
-		run /usr/bin/incus exec "$VM" --env "HOST_KERNEL=$HOST_KERNEL" --env "PIN_CLAUDE=$PINS_CLAUDE" \
+		run "$INCUS" config device add "$VM" signin disk pool="$POOL" source=signin path=/srv/signin
+		run "$INCUS" start "$VM"
+		[ "$DRY" = 1 ] || for _ in $(seq 90); do "$INCUS" exec "$VM" -- true 2>/dev/null && break; sleep 2; done
+		run "$INCUS" file push "$SRC/tests/vm/provision.sh" "$VM/root/provision.sh"
+		run "$INCUS" exec "$VM" --env "HOST_KERNEL=$HOST_KERNEL" --env "PIN_CLAUDE=$PINS_CLAUDE" \
 			--env "PIN_CODEX=$PINS_CODEX" --env "PIN_PI=$PINS_PI" -- /bin/bash /root/provision.sh
-		run /usr/bin/incus restart "$VM"
-		for _ in $(seq 90); do /usr/bin/incus exec "$VM" -- true 2>/dev/null && break; sleep 2; done
-		run /usr/bin/incus exec "$VM" -- /bin/bash -c 'test "$(uname -r)" = "'"$HOST_KERNEL"'"'
-		run /usr/bin/incus stop "$VM"
+		run "$INCUS" restart "$VM"
+		[ "$DRY" = 1 ] || for _ in $(seq 90); do "$INCUS" exec "$VM" -- true 2>/dev/null && break; sleep 2; done
+		run "$INCUS" exec "$VM" -- /bin/bash -c 'test "$(uname -r)" = "'"$HOST_KERNEL"'"'
+		run "$INCUS" stop "$VM"
 	fi
-	/usr/bin/incus snapshot delete "$VM" clean-prev 2>/dev/null || true
-	/usr/bin/incus snapshot rename "$VM" clean clean-prev 2>/dev/null || true
-	run /usr/bin/incus snapshot create "$VM" clean
-	/usr/bin/incus snapshot show "$VM" clean-prev >/dev/null 2>&1 || run /usr/bin/incus snapshot create "$VM" clean-prev
+	# Snapshots only of a VM built in this run (the review's finding 2): a
+	# re-run never turns a VM a suite left dirty into `clean`, and a dry run
+	# changes nothing.
+	if [ "$BUILT" = 1 ]; then
+		run "$INCUS" snapshot create "$VM" clean
+		run "$INCUS" snapshot create "$VM" clean-prev
+	else
+		echo "  $VM exists: its snapshots are left as they are (--rebuild-vm builds it again)"
+	fi
+	resume_worker
 }
 
 case "$ONLY" in

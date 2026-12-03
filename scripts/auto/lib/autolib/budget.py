@@ -26,8 +26,13 @@ class Budget:
         return self.used(what) + amount <= cap + 1e-9
 
     def add(self, what, amount=1):
-        self.counts[what] = self.used(what) + amount
-        write_json(self.path, {"day": self.day, "counts": self.counts})
+        """Adds to what the file holds now, not to this object's first read,
+        so two writers lose no count (the review's finding 13)."""
+        data = read_json(self.path, {}) or {}
+        counts = data.get("counts", {}) if data.get("day") == self.day else {}
+        counts[what] = counts.get(what, 0) + amount
+        self.counts = counts
+        write_json(self.path, {"day": self.day, "counts": counts})
 
     def summary(self):
         return {k: {"used": round(self.used(k), 4), "cap": self.caps.get(v)} for k, v in CAPS.items()}

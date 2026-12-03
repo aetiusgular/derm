@@ -6,8 +6,9 @@
 table inet derm_auto {
 	chain input {
 		type filter hook input priority filter - 1; policy accept;
-		iifname "dermvm" udp dport { 53, 67 } accept
-		iifname "dermvm" tcp dport 53 accept
+		iifname "dermvm" udp dport 67 accept
+		iifname "dermvm" ip daddr 10.211.77.1 udp dport 53 accept
+		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 53 accept
 		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 8080 accept
 		iifname "dermvm" counter drop
 	}

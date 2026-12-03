@@ -47,10 +47,21 @@ def decide(o, st, t):
         st["rebooted"] = reason
         return ["reboot:" + reason]
 
-    # Network.
+    # Network. Tailscale down while the internet answers is Tailscale's
+    # outage, not the rig's: tailscaled is restarted once and Tony told, and
+    # the rig never reboots for it (the review's finding 19).
     if o["net_ok"]:
         st.pop("netDown", None)
         st.pop("netActs", None)
+    elif o.get("inet_ok"):
+        since = parse_iso(st.setdefault("netDown", iso(t)))
+        done = st.setdefault("netActs", [])
+        if t - since >= WAIT and "tailscaled" not in done:
+            done.append("tailscaled")
+            acts.append("restart:tailscaled")
+        if t - since >= NET_REBOOT and "alert" not in done:
+            done.append("alert")
+            acts.append("alert:tailscale-down")
     else:
         since = parse_iso(st.setdefault("netDown", iso(t)))
         done = st.setdefault("netActs", [])
@@ -98,11 +109,15 @@ def decide(o, st, t):
 
 def active_login(sessions, t):
     """A login holds a reboot if its terminal had input in the last 30
-    minutes, or it is a desktop session that is not idle. Greeters and
-    managers do not count."""
+    minutes, or it is a desktop session that is not idle, or it has no
+    terminal at all (`ssh host cmd`, VS Code Remote: it exists only while
+    something of Tony's runs; the review's finding 7). Greeters and managers
+    do not count."""
     for s in sessions:
         if s.get("class") not in ("user", None):
             continue
+        if s.get("no_tty"):
+            return True
         if s.get("type") in ("wayland", "x11", "mir"):
             if s.get("idle_hint") is False:
                 return True
@@ -113,12 +128,52 @@ def active_login(sessions, t):
     return False
 
 
-def foreign_gpu_job(apps, queue_text=""):
-    """A GPU process that is not llama-swap's server, or a job gpu-queue.md
-    marks running (no such file on the rig on 3 Dec; note CI F35)."""
+LLAMA = ("llama-server", "llama-swap", "llama-swap-linux-amd64", "llama-swap-linu")
+# Programs that hold the GPU's device files on any desktop and are no job of
+# Tony's: the display server, the shell and NVIDIA's own daemons (I: the set
+# GNOME on Ubuntu 26.04 runs; a name not listed holds the reboot, which fails
+# safe). The kernel keeps 15 characters of a program's name (comm).
+NOT_A_JOB = LLAMA + ("Xorg", "Xwayland", "gnome-shell", "mutter", "gdm-wayland-ses", "gdm-x-session",
+                     "nvidia-persiste", "nvidia-powerd", "gsd-xsettings", "gsd-color", "gsd-power")
+
+
+def gpu_users(proc="/proc"):
+    """The programs (comm) that hold a /dev/nvidia* file open, read from /proc,
+    so a GPU whose driver no longer answers nvidia-smi still shows who uses
+    it (the review's finding 7). None when /proc cannot be read."""
+    out = []
+    try:
+        pids = [p for p in os.listdir(proc) if p.isdigit()]
+    except OSError:
+        return None
+    for pid in pids:
+        fd = os.path.join(proc, pid, "fd")
+        try:
+            links = [os.readlink(os.path.join(fd, f)) for f in os.listdir(fd)]
+        except OSError:
+            continue
+        if any(x.startswith("/dev/nvidia") for x in links):
+            try:
+                with open(os.path.join(proc, pid, "comm")) as f:
+                    out.append(f.read().strip())
+            except OSError:
+                out.append("?")
+    return out
+
+
+def foreign_gpu_job(apps, queue_text="", users=()):
+    """A GPU process that is not llama-swap's server (nvidia-smi's list, and
+    /proc's holders of the device files), or a job gpu-queue.md marks running
+    (no such file on the rig on 3 Dec; note CI F35). Users unknown (None):
+    held, fail safe."""
+    if users is None:
+        return True
     for a in apps:
         name = os.path.basename(a.get("name", ""))
-        if name not in ("llama-server", "llama-swap", "llama-swap-linux-amd64"):
+        if name not in LLAMA:
+            return True
+    for comm in users:
+        if comm not in NOT_A_JOB:
             return True
     return bool(re.search(r"\brunning\b", queue_text, re.I))
 
@@ -190,6 +245,8 @@ def _sessions(cfg, t):
         p = dict(line.split("=", 1) for line in o.splitlines() if "=" in line)
         s = {"class": p.get("Class"), "type": p.get("Type"), "idle_hint": p.get("IdleHint") == "yes"}
         tty = p.get("TTY") or r.get("tty") or ""
+        if not tty and s["type"] not in ("wayland", "x11", "mir"):
+            s["no_tty"] = True
         if tty and re.fullmatch(r"(pts/\d+|tty\d+)", tty):
             try:
                 s["idle_seconds"] = time.time() - os.stat("/dev/" + tty).st_atime
@@ -208,6 +265,9 @@ def observe(cfg):
         ts = rc == 0 and bool(json.loads(out)["Self"]["Online"])
     except (ValueError, KeyError, TypeError):
         ts = False
+    # The internet without Tailscale: GitHub's API answers (any HTTP status).
+    rc, _, _ = run([bin_path(cfg, "curl"), "-sS", "-o", "/dev/null", "-m", "10", "https://api.github.com/"], timeout=20)
+    inet = rc == 0
     rc, out, _ = run([bin_path(cfg, "nvidia-smi"), "-L"], timeout=20)
     gok = gpu_ok(rc, out)
     rc2, xid, _ = run([bin_path(cfg, "journalctl"), "-k", "--since", "-10min", "--no-pager", "-o", "cat",
@@ -230,24 +290,39 @@ def observe(cfg):
     rc, out, _ = run(["pgrep", "-x", "apt|apt-get|dpkg|unattended-upgr|aptitude"], timeout=10)
     from . import pause
     du = shutil.disk_usage("/")
-    return {"net_ok": nm and ts, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
+    return {"net_ok": nm and ts, "inet_ok": nm and inet, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
             "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
-            "foreign_gpu_job": foreign_gpu_job(apps, queue) if gok else False,
+            "foreign_gpu_job": foreign_gpu_job(apps, queue, gpu_users(cfg.get("proc", "/proc"))),
             "upgrade_running": rc == 0,
             "bootloop": BootLog(cfg.get("root_state", ROOT_STATE)).tripped()}
 
 
 def _prune(cfg):
-    """Only derm's own run folders and traces, never anything of Tony's."""
+    """Only derm's own run folders and traces, never anything of Tony's. Root
+    runs this in a folder derm-auto owns, so nothing is reached through a
+    link: each folder is opened with O_NOFOLLOW and removed by descriptor
+    (shutil.rmtree's dir_fd form follows no link; the review's finding 4b)."""
     cutoff = time.time() - 7 * 86400
-    for sub in ("runs", "traces"):
-        d = Path(cfg["root"]) / sub
-        if not d.is_dir():
-            continue
-        for p in d.iterdir():
-            if p.is_dir() and not p.is_symlink() and p.stat().st_mtime < cutoff:
-                shutil.rmtree(p, ignore_errors=True)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        base = os.open(cfg["root"], flags)
+    except OSError:
+        return
+    try:
+        for sub in ("runs", "traces"):
+            try:
+                d = os.open(sub, flags, dir_fd=base)
+            except OSError:
+                continue
+            try:
+                for e in os.scandir(d):
+                    if e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < cutoff:
+                        shutil.rmtree(e.name, dir_fd=d, ignore_errors=True)
+            finally:
+                os.close(d)
+    finally:
+        os.close(base)
 
 
 def act(cfg, acts, alert):
@@ -258,7 +333,10 @@ def act(cfg, acts, alert):
         if kind == "restart":
             run([bin_path(cfg, "systemctl"), "restart", what + ".service"], timeout=120)
         elif kind == "stop":
-            run(["pkill", "-TERM", "-f", "llama-swap"], timeout=10)
+            # By exact program name, never by a pattern a command line of
+            # Tony's could hold (the review's finding 19).
+            run(["pkill", "-TERM", "-x", "llama-swap"], timeout=10)
+            run(["pkill", "-TERM", "-x", "llama-swap-linu"], timeout=10)
             run(["pkill", "-TERM", "-x", "llama-server"], timeout=10)
         elif kind == "prune":
             _prune(cfg)
@@ -267,7 +345,9 @@ def act(cfg, acts, alert):
                      "reboot-held:paused": "rig needs a reboot (network or GPU) but is paused; held",
                      "reboot-held:active_login": "rig needs a reboot (network or GPU) but someone is using it; held",
                      "reboot-held:foreign_gpu_job": "rig needs a reboot but a GPU job of yours runs; held",
-                     "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held"}
+                     "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held",
+                     "tailscale-down": "rig: Tailscale down 30 min while the internet answers; no reboot",
+                     "vm-net-reloaded": "rig: the VM's network rules were gone (ruleset flushed?); loaded again"}
             alert(what, lines.get(what, "rig: " + what))
         elif kind == "reboot":
             write_json(rs / "last-reboot.json", {"at": iso(now()), "reason": what})
@@ -275,9 +355,22 @@ def act(cfg, acts, alert):
             run([bin_path(cfg, "systemctl"), "reboot"], timeout=60)
 
 
+def net_rules(cfg):
+    """derm's table for the VM's bridge must be loaded: a flush of the ruleset
+    (Ubuntu's nftables.conf starts with `flush ruleset`) takes it away without
+    a word. If it is gone, derm-auto-net is started again and Tony told (the
+    review's finding 8)."""
+    rc, _, _ = run([bin_path(cfg, "nft"), "list", "table", "inet", "derm_auto"], timeout=20)
+    if rc == 0:
+        return []
+    run([bin_path(cfg, "systemctl"), "restart", "derm-auto-net.service"], timeout=60)
+    return ["alert:vm-net-reloaded"]
+
+
 def check(cfg, alert):
     rs = Path(cfg.get("root_state", ROOT_STATE))
     st = read_json(rs / "recover.json", {}) or {}
+    act(cfg, net_rules(cfg), alert)
     acts = decide(observe(cfg), st, now())
     write_json(rs / "recover.json", st)
     act(cfg, acts, alert)

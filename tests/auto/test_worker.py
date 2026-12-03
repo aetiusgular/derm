@@ -58,6 +58,8 @@ class WorkerBase(AutoCase):
         (src / "tests" / "vm" / "run-suite.sh").write_text("#!/bin/sh\n")
         (src / "tests" / "vm" / "steps").mkdir()
         (src / "tests" / "vm" / "steps" / "ORDER").write_text("# order\nr02\nr03\n")
+        (src / "tests" / "vm" / "steps" / "r02.sh").write_text("# tag: auto\n# harness: claude-code\n")
+        (src / "tests" / "vm" / "steps" / "r05.sh").write_text("# tag: auto\n# harness: pi\n")
         (src / "a").write_text("1")
         git(src, "add", "-A")
         git(src, "commit", "-qm", "one")
@@ -153,10 +155,11 @@ class Worker(WorkerBase):
 
     def test_a_pi_only_request_runs_while_claude_code_is_limited(self):
         limits.Store(Path(self.cfg["root"]) / "limits.json").open("claude-code", None, self.now)
-        self.req("r-20261204-0006", harnesses=("pi",))
+        # The step's own header names its harness (the review's finding 6a).
+        self.req("r-20261204-0006", steps=("r05",), harnesses=("pi",))
         vm = FakeVm()
         worker.run_once(worker.load_cfg(), vm)
-        self.assertIn(("run", ("r02",)), vm.calls)
+        self.assertIn(("run", ("r05",)), vm.calls)
 
     def test_the_daily_test_turn_cap_holds_a_run_in_the_queue(self):
         self.write_cfg(budget={"test_turns_per_day": 0})
@@ -187,10 +190,6 @@ class Worker(WorkerBase):
         worker.run_once(worker.load_cfg(), vm)
         pushes = [c for c in vm.calls if c[0] == "push"]
         self.assertEqual({p[2] for p in pushes}, {"/root/derm-src", "/root/derm-suite"})
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class StepCodes(WorkerBase):
@@ -225,7 +224,7 @@ class StepCodes(WorkerBase):
 
     def test_a_held_qwen_request_goes_back_to_the_queue_only_when_llama_swap_answers(self):
         with LlamaServer() as llama:
-            self.write_cfg(derm_url=str(self.derm), llama_url=llama.url)
+            self.write_cfg(derm_url=str(self.derm), vm_llama_url=llama.url)
             self._run("r-20261204-0104", {"r05q": (79, "WAITING")}, ("r05q",), harnesses=("pi",))
             llama.replies.append((503, {}, {}))
             self.assertEqual(worker.release_qwen(worker.load_cfg()), [])
@@ -264,3 +263,7 @@ class Traces(WorkerBase):
         self.assertEqual(len(kept), 1)
         self.assertNotIn("abc123", kept[0].read_text())
         self.assertIsNone(self.remote_file("results/r-20261204-0010/pi-traces/r02.jsonl"))
+
+
+if __name__ == "__main__":
+    unittest.main()

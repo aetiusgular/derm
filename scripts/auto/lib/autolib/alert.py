@@ -5,6 +5,7 @@ At most one alert per problem per 6 hours, and one when it clears; priority
 `default`, or `high` for a boot loop: below the GPU watchdog's `urgent` kill
 alert. The line is scrubbed before it leaves."""
 
+import os
 import urllib.error
 import urllib.request
 from datetime import timedelta
@@ -20,7 +21,10 @@ PRIORITIES = ("min", "low", "default", "high")
 class Alerter:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.path = Path(cfg["root"]) / "alerts.json"
+        # Root (auto-recover, the boot unit) keeps its own alert state in its
+        # own folder, never in one derm-auto can write (the review's 4a).
+        folder = cfg.get("root_state", "/var/lib/derm-auto-root") if os.geteuid() == 0 else cfg["root"]
+        self.path = Path(folder) / "alerts.json"
         self.store = read_json(self.path, {})
 
     def _post(self, line, priority, title):

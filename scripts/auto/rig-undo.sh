@@ -104,4 +104,4 @@ if [ "$SYSTEM" = 1 ] && [ -f "$UNDO/packages" ]; then
 	run /usr/bin/apt-get remove -y -q $(cat "$UNDO/packages")
 fi
 run rm -rf "$ETC"
-say "done. Revoke at their sites: the fire token (T6), the OpenRouter key (T8), the deploy key (T3)."
+say "done. Revoke at their sites: the fire token (T6), the OpenRouter key (T8), the deploy key (T3), and the test account's Claude, ChatGPT and Pi sign-ins that were in the deleted signin volume (T4: sign out the sessions on each account's page)."

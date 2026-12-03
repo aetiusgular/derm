@@ -100,8 +100,24 @@ def parse_reset(s, t):
     return _date_time(s, t)
 
 
+MAX_RESET = timedelta(days=32)  # a monthly spend limit resets within a month
+
+
+def _cap(reset, t):
+    """A reset further out than a monthly limit can be is read as unknown, so
+    text in a log cannot hold work for months (the review's finding 6b)."""
+    return reset if reset and reset - t <= MAX_RESET else None
+
+
 def detect(kind, text, t):
     """A usage limit of `kind` in a harness's output, or None."""
+    hit = _detect(kind, text, t)
+    if hit:
+        hit.reset = _cap(hit.reset, t)
+    return hit
+
+
+def _detect(kind, text, t):
     if kind == "claude-code":
         m = CC_RE.search(text)
         if not m:
@@ -126,10 +142,28 @@ class Store:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.data = read_json(self.path, {})
+        self.data = read_json(self.path, {}) or {}
+        self._touched, self._cleared = set(), set()
 
     def _save(self):
-        write_json(self.path, self.data)
+        """The watcher and the worker both keep a Store; each save writes only
+        the kinds this one changed over what the file holds now, so neither
+        loses the other's (the review's finding 13)."""
+        disk = read_json(self.path, {}) or {}
+        for k in self._touched:
+            if k in self.data:
+                disk[k] = self.data[k]
+        for k in self._cleared:
+            disk.pop(k, None)
+        for k, v in disk.items():
+            if k not in self._touched:
+                self.data[k] = v
+        write_json(self.path, disk)
+
+    def set(self, kind, key, value):
+        self.data[kind][key] = value
+        self._touched.add(kind)
+        self._save()
 
     def kinds(self):
         return sorted(self.data)
@@ -149,6 +183,8 @@ class Store:
             first = reset if reset else t + EVERY
             self.data[kind] = {"seen": iso(t), "reset": iso(reset) if reset else None,
                                "next": iso(first), "probes": 0, "alerted": False}
+        self._touched.add(kind)
+        self._cleared.discard(kind)
         self._save()
 
     def due(self, t):
@@ -162,10 +198,13 @@ class Store:
             rec["reset"] = iso(reset)
             nxt = reset
         rec["next"] = iso(nxt)
+        self._touched.add(kind)
         self._save()
 
     def clear(self, kind):
         rec = self.data.pop(kind)
+        self._touched.discard(kind)
+        self._cleared.add(kind)
         self._save()
         return rec
 
@@ -219,8 +258,7 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
         if held_for > LONG and not rec.get("alerted") and alert:
             reset = rec["reset"] or "unknown"
             alert("limit-" + kind, "%s usage limit since %s UTC; reset %s" % (kind, rec["seen"][11:16], reset))
-            rec["alerted"] = True
-            store._save()
+            store.set(kind, "alerted", True)
     for kind in store.due(t):
         if kind == "driver" and "driver" in paused:
             continue

@@ -1,0 +1,356 @@
+"""The separate code review of auto/setup (3 Dec; plans/parallel/auto_setup.md,
+"Review"): one red test per finding fixed, named by the finding. Each failed
+on 1af7228 before its fix."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest import mock
+
+from helpers import AutoCase, LIMITS, REPO, git
+from autolib import alert, budget, common, limits, pause, recover, watch, worker
+from test_worker import FakeVm, WorkerBase
+
+SETUP = REPO / "scripts" / "auto" / "rig-setup.sh"
+
+
+class F1ResultsTree(AutoCase):
+    def test_f1_a_tree_left_dirty_by_a_cut_off_run_does_not_wedge_sync(self):
+        (self.results / "state.json").write_text("{}\n")  # a modified tracked file
+        (self.results / "queue" / ".keep").unlink()        # a deleted one
+        common.sync(self.results, common.load_cfg())       # raised "cannot rebase" before
+        self.assertEqual(git(self.results, "status", "--porcelain").strip(), "")
+
+    def test_f1_one_lock_serialises_every_writer_of_the_results_tree(self):
+        cfg = common.load_cfg()
+        code = ("import sys,time; sys.path.insert(0,%r); from autolib import common;"
+                "cm=common.results_lock(common.load_cfg()); cm.__enter__(); print('held',flush=True); time.sleep(5)"
+                % str(REPO / "scripts" / "auto" / "lib"))
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, env=os.environ.copy())
+        try:
+            self.assertEqual(p.stdout.readline().strip(), "held")
+            with self.assertRaises(RuntimeError):
+                with common.results_lock(cfg, timeout=1):
+                    pass
+        finally:
+            p.kill()
+            p.wait()
+        with common.results_lock(cfg, timeout=5):
+            with common.results_lock(cfg, timeout=1):  # re-entrant in one process
+                pass
+
+
+class F4RootWrites(AutoCase):
+    def test_f4a_a_link_at_the_temp_name_is_never_written_through(self):
+        target = self.tmp / "victim"
+        target.write_text("tony's\n")
+        d = self.tmp / "var"
+        os.symlink(target, d / ".alerts.json.tmp")
+        common.write_json(d / "alerts.json", {"k": 1})
+        self.assertEqual(target.read_text(), "tony's\n")
+
+    def test_f4a_roots_alert_state_lives_in_roots_own_folder(self):
+        self.write_cfg(root_state=str(self.tmp / "rootstate"))
+        with mock.patch.object(alert.os, "geteuid", return_value=0):
+            a = alert.Alerter(alert.load_cfg())
+        self.assertEqual(a.path, self.tmp / "rootstate" / "alerts.json")
+
+    def test_f4b_the_prune_never_follows_a_linked_folder(self):
+        tony = self.tmp / "tony"
+        old = tony / "projects"
+        old.mkdir(parents=True)
+        t = time.time() - 30 * 86400
+        os.utime(old, (t, t))
+        os.symlink(tony, self.tmp / "var" / "traces")
+        recover._prune(recover.load_cfg())
+        self.assertTrue(old.exists())
+
+    def test_f4b_the_prune_still_removes_derms_own_old_runs(self):
+        d = self.tmp / "var" / "runs" / "r-old"
+        d.mkdir(parents=True)
+        t = time.time() - 30 * 86400
+        os.utime(d, (t, t))
+        recover._prune(recover.load_cfg())
+        self.assertFalse(d.exists())
+
+
+class F2SetupSnapshots(unittest.TestCase):
+    def test_f2_a_dry_run_on_a_rig_whose_vm_exists_changes_no_snapshot(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "incus.log"
+            stub = Path(d) / "incus"
+            stub.write_text("#!/bin/sh\necho \"$*\" >> %s\nexit 0\n" % log)
+            stub.chmod(0o755)
+            env = dict(os.environ, DERM_AUTO_TEST_INCUS=str(stub))
+            p = subprocess.run(["bash", str(SETUP), "--dry-run", "--only", "vm", "--prefix=" + d], env=env,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            calls = log.read_text().splitlines() if log.exists() else []
+            acted = [c for c in calls if not c.startswith(("info", "snapshot show", "storage show", "network show",
+                                                           "network acl show", "storage volume show"))]
+            self.assertEqual(acted, [])
+
+
+class F6Holds(WorkerBase):
+    def test_f6a_a_request_that_lists_no_harness_is_still_held_by_its_limit(self):
+        self.req("r-20261204-0201", harnesses=())
+        worker.run_once(worker.load_cfg(), FakeVm({"r02": (1, (LIMITS / "claude-code-5h.txt").read_text())}))
+        self.assertIsNone(self.remote_file("queue/r-20261204-0201.json"))
+        held = json.loads(self.remote_file("queue/held/r-20261204-0201.json"))
+        self.assertIn("claude-code", held["harnesses"])
+
+    def test_f6a_a_requests_harnesses_come_from_its_steps_headers_too(self):
+        limits.Store(Path(self.cfg["root"]) / "limits.json").open("claude-code", None, self.now)
+        self.req("r-20261204-0202", harnesses=())
+        vm = FakeVm()
+        worker.run_once(worker.load_cfg(), vm)
+        self.assertEqual(vm.calls, [])
+        self.assertIsNotNone(self.remote_file("queue/held/r-20261204-0202.json"))
+
+    def test_f6b_a_reset_further_out_than_a_month_is_read_as_unknown(self):
+        hit = limits.detect("claude-code", "You've hit your weekly limit · resets Dec 5, 2099, 3pm (UTC)", self.now)
+        self.assertIsNotNone(hit)
+        self.assertIsNone(hit.reset)
+        hit = limits.detect("codex", '{"type":"usage_limit_reached","resets_at":4102444800}', self.now)
+        self.assertIsNone(hit.reset)
+
+
+class F7Gpu(AutoCase):
+    def _proc(self, comms):
+        proc = self.tmp / "proc"
+        for pid, comm, dev in comms:
+            fd = proc / str(pid) / "fd"
+            fd.mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(comm + "\n")
+            os.symlink(dev, fd / "3")
+        return proc
+
+    def test_f7_a_gpu_user_is_read_from_proc_and_display_servers_do_not_count(self):
+        proc = self._proc([(10, "Xorg", "/dev/nvidia0"), (11, "llama-server", "/dev/nvidia0"),
+                           (12, "bash", "/dev/null")])
+        self.assertFalse(recover.foreign_gpu_job([], "", recover.gpu_users(proc)))
+        proc2 = self._proc([(20, "python3", "/dev/nvidiactl")])
+        self.assertTrue(recover.foreign_gpu_job([], "", recover.gpu_users(proc2)))
+
+    def test_f7_a_hung_gpu_still_reads_tonys_gpu_job(self):
+        bins = REPO / "tests" / "auto" / "standins" / "bin"
+        self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
+                             "loginctl": "/nonexistent", "nmcli": "/nonexistent", "journalctl": "/nonexistent"},
+                       proc=str(self._proc([(30, "python3", "/dev/nvidia0")])), pause_dir=str(self.tmp / "p"),
+                       root_state=str(self.tmp / "rs"))
+        with mock.patch.dict(os.environ, {"STANDIN_NVSMI": "lost"}):
+            o = recover.observe(recover.load_cfg())
+        self.assertFalse(o["gpu_ok"])
+        self.assertTrue(o["foreign_gpu_job"])
+
+    def test_f7_a_session_with_no_terminal_holds_a_reboot(self):
+        self.assertTrue(recover.active_login([{"class": "user", "type": "tty", "no_tty": True}], None))
+
+
+class F10Resume(AutoCase):
+    def test_f10_auto_resume_rig_clears_the_guard_where_root_keeps_it(self):
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        (rs / "bootloop").write_text("x\n")
+        self.write_cfg(root_state=str(rs), pause_dir=str(self.tmp / "p"))
+        (self.tmp / "p").mkdir()
+        pause.main(["rig"], resume_cmd=True)
+        self.assertFalse((rs / "bootloop").exists())
+
+
+class F11Robust(WorkerBase):
+    def test_f11_a_bad_turn_count_from_the_vm_still_finishes_the_request(self):
+        self.req("r-20261204-0203")
+
+        class Bad(FakeVm):
+            def run_suite(self, steps, out_dir, timeout):
+                super().run_suite(steps, out_dir, timeout)
+                (Path(out_dir) / "result.json").write_text(json.dumps({"steps": {"r02": {"rc": 0, "turns": "x"}}}))
+
+        worker.run_once(worker.load_cfg(), Bad())
+        self.assertIsNone(self.remote_file("queue/r-20261204-0203.json"))
+        self.assertIsNotNone(self.remote_file("results/r-20261204-0203/result.json"))
+
+    def test_f11_a_request_whose_handling_raises_is_parked_with_an_error(self):
+        self.req("r-20261204-0204")
+        with mock.patch.object(worker, "_export", side_effect=ValueError("absolute link")):
+            worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertIsNone(self.remote_file("queue/r-20261204-0204.json"))
+        res = json.loads(self.remote_file("results/r-20261204-0204/result.json"))
+        self.assertEqual(res["status"], "error")
+
+
+class F12State(AutoCase):
+    def test_f12_a_malformed_state_still_gets_a_heartbeat(self):
+        (self.results / "state.json").write_text(json.dumps({"step": "A0"}) + "\n")
+        git(self.results, "commit", "-qam", "bad")
+        git(self.results, "push", "-q")
+        alerts = []
+        watch.run_check(watch.load_cfg(), health=lambda c: [], alert=lambda *a, **k: alerts.append(a),
+                        probe=lambda k: False)
+        self.assertIsNotNone(self.remote_file("heartbeat/rig.json"))
+        self.assertTrue(any("state.json" in a[1] for a in alerts), alerts)
+
+
+class F13Merge(AutoCase):
+    def test_f13_two_budget_writers_lose_no_count(self):
+        cfg = budget.load_cfg()
+        a, b = budget.Budget(cfg), budget.Budget(cfg)
+        a.add("fires")
+        b.add("fires")
+        self.assertEqual(budget.Budget(cfg).used("fires"), 2)
+
+    def test_f13_two_limit_store_writers_lose_no_limit(self):
+        p = Path(self.cfg["root"]) / "limits.json"
+        a, b = limits.Store(p), limits.Store(p)
+        a.open("driver", None, self.now)
+        b.open("claude-code", None, self.now)
+        self.assertEqual(limits.Store(p).kinds(), ["claude-code", "driver"])
+
+
+class F14Fetch(WorkerBase):
+    def test_f14_a_fetch_that_fails_leaves_the_request_queued(self):
+        self.req("r-20261204-0205")
+        self.write_cfg(derm_url=str(self.tmp / "gone.git"))
+        worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertIsNotNone(self.remote_file("queue/r-20261204-0205.json"))
+        self.assertIsNone(self.remote_file("results/r-20261204-0205/result.json"))
+
+
+class F16Refire(unittest.TestCase):
+    def _ctx(self, fired, last_fire, hb):
+        from datetime import datetime, timezone
+        t = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+        st = {"step": "A0", "status": "done", "next": "A1", "waitsFor": [], "updated": "2026-12-04T10:00:00Z"}
+        key = watch._key("done", st)
+        return t, key, {"now": common.iso(t), "state": st, "driver_hb": hb, "vm_results": {}, "ci": {},
+                        "open_limits": [], "cleared_limits": [], "paused": [], "budget_ok": True,
+                        "fired": fired(key), "last_fire": last_fire(key, t)}
+
+    def test_f16_a_fire_that_started_no_session_is_fired_once_more(self):
+        t, key, c = self._ctx(lambda k: [k], lambda k, t: {"key": k, "at": common.iso(t - timedelta(minutes=40))},
+                              {"updated": "2026-12-04T09:00:00Z"})
+        d = watch.decide(c)
+        self.assertTrue(d.fire)
+        self.assertNotEqual(d.key, key)
+        c["fired"].append(d.key)
+        self.assertFalse(watch.decide(c).fire)
+
+    def test_f16_a_fire_whose_session_wrote_its_heartbeat_is_not_repeated(self):
+        t, key, c = self._ctx(lambda k: [k], lambda k, t: {"key": k, "at": common.iso(t - timedelta(minutes=40))},
+                              {"updated": "2026-12-04T11:40:00Z"})
+        self.assertFalse(watch.decide(c).fire)
+
+
+class F15ProbeBudget(AutoCase):
+    def test_f15_a_driver_probe_fire_counts_against_the_days_fires(self):
+        from standins.http import FireServer
+        with FireServer() as srv:
+            self.secret("fire-token", srv.token)
+            self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire")
+            cfg = watch.load_cfg()
+            store = limits.Store(Path(cfg["root"]) / "limits.json")
+            store.open("driver", None, self.now)
+            watch._make_probe(cfg, store, self.results / "heartbeat" / "driver.json")("driver")
+            self.assertEqual(budget.Budget(cfg).used("fires"), 1)
+
+    def test_f15_no_probe_fire_past_the_days_cap(self):
+        from standins.http import FireServer
+        with FireServer() as srv:
+            self.secret("fire-token", srv.token)
+            self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire", budget={"fires_per_day": 0})
+            cfg = watch.load_cfg()
+            store = limits.Store(Path(cfg["root"]) / "limits.json")
+            store.open("driver", None, self.now)
+            watch._make_probe(cfg, store, self.results / "heartbeat" / "driver.json")("driver")
+            self.assertEqual(srv.requests, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class F19Network(unittest.TestCase):
+    def _obs(self, **kw):
+        base = {"net_ok": True, "gpu_ok": True, "disk_pct": 50, "paused": False, "active_login": False,
+                "foreign_gpu_job": False, "upgrade_running": False, "bootloop": False, "inet_ok": True}
+        base.update(kw)
+        return base
+
+    def test_f19_tailscale_down_with_the_internet_up_restarts_tailscaled_and_never_reboots(self):
+        from datetime import datetime, timezone
+        t0 = datetime(2026, 12, 4, 3, 0, tzinfo=timezone.utc)
+        st, acts = {}, []
+        for m in range(0, 120, 5):
+            acts += recover.decide(self._obs(net_ok=False, inet_ok=True), st, t0 + timedelta(minutes=m))
+        self.assertIn("restart:tailscaled", acts)
+        self.assertNotIn("restart:NetworkManager", acts)
+        self.assertFalse(any(a.startswith("reboot") for a in acts), acts)
+        self.assertIn("alert:tailscale-down", acts)
+
+
+class F8NetRules(AutoCase):
+    def test_f8_missing_vm_network_rules_are_loaded_again_and_said(self):
+        nft = self.tmp / "nft"
+        nft.write_text("#!/bin/sh\nexit 1\n")
+        nft.chmod(0o755)
+        sysd = self.tmp / "systemctl"
+        sysd.write_text("#!/bin/sh\necho \"$*\" >> %s\n" % (self.tmp / "sysd.log"))
+        sysd.chmod(0o755)
+        self.write_cfg(bins={"nft": str(nft), "systemctl": str(sysd)})
+        acts = recover.net_rules(recover.load_cfg())
+        self.assertEqual(acts, ["alert:vm-net-reloaded"])
+        self.assertIn("restart derm-auto-net.service", (self.tmp / "sysd.log").read_text())
+
+    def test_f8_the_net_unit_follows_nftables(self):
+        unit = (REPO / "scripts/auto/units/derm-auto-net.service").read_text()
+        self.assertIn("PartOf=nftables.service", unit)
+        self.assertIn("ReloadPropagatedFrom=nftables.service", unit)
+        up = (REPO / "scripts/auto/net/net-up.sh").read_text()
+        self.assertIn("/run/derm-auto-net.ok", up)
+
+
+class F19Scrub(AutoCase):
+    def test_f19_a_log_with_a_bad_byte_or_too_long_keeps_its_scrubbed_tail(self):
+        from autolib import scrub
+        d = self.tmp / "out"
+        d.mkdir()
+        (d / "a.log").write_bytes(b"line one\n\xff bad byte\nFAIL: the reason sk-ant-oat01-" + b"x" * 40 + b"\n")
+        (d / "b.log").write_bytes(b"y" * 400 + b"\nthe last line\n")
+        scrub.scrub_tree(d, [], max_bytes=200)
+        a = (d / "a.log").read_text()
+        self.assertIn("FAIL: the reason", a)
+        self.assertNotIn("x" * 40, a)
+        self.assertIn("the last line", (d / "b.log").read_text())
+
+
+class F18Steps(unittest.TestCase):
+    def test_f18_an_uninstall_step_stops_if_a_store_is_still_mounted(self):
+        for s in ("r10", "ba10"):
+            text = (REPO / "tests/vm/steps" / (s + ".sh")).read_text()
+            self.assertIn("still mounted", text, s)
+
+    def test_f18_ba10_refuses_with_no_account_uid(self):
+        text = (REPO / "tests/vm/steps/ba10.sh").read_text()
+        self.assertIn('[ -n "$uid" ]', text)
+
+
+class F5Signin(unittest.TestCase):
+    def test_f5_signin_runs_git_as_derm_auto_and_opens_no_lock_of_derm_autos(self):
+        text = (REPO / "tests/vm/signin.sh").read_text()
+        self.assertNotIn("vm.lock", text)
+        for line in text.splitlines():
+            if "git -C" in line and not line.lstrip().startswith("#"):
+                self.assertIn("sudo -u derm-auto", line, line)
+
+
+class F9Acl(unittest.TestCase):
+    def test_f9_the_incus_acl_rejects_no_range_that_holds_the_bridge(self):
+        text = (REPO / "scripts/auto/rig-setup.sh").read_text()
+        self.assertNotIn("destination=10.0.0.0/8", text)

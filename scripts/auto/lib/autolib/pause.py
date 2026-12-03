@@ -68,8 +68,11 @@ def active(folder, t=None):
     out = []
     for part in PARTS:
         rec = read_json(Path(folder) / (part + ".json"))
-        if rec and parse_iso(rec["until"]) > t:
-            out.append(part)
+        try:
+            if rec and parse_iso(rec["until"]) > t:
+                out.append(part)
+        except (KeyError, TypeError, ValueError):
+            out.append(part)  # a pause file no one can read counts as a pause (fails safe)
     return out
 
 
@@ -91,7 +94,7 @@ def main(argv, resume_cmd=False):
         if argv[0] == "rig":
             from .recover import BootLog
             try:
-                BootLog(Path(cfg["root"])).resume()
+                BootLog(Path(cfg.get("root_state", "/var/lib/derm-auto-root"))).resume()
             except PermissionError:
                 print("the boot-loop guard is root's: sudo auto-resume rig clears it", file=sys.stderr)
         print("resumed " + argv[0])

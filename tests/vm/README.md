@@ -43,7 +43,7 @@ test turns (AC-7).
 - `tony`: needs Tony: a fresh sign-in, a logout or revoke (which would end
   the stored sign-in every other step uses), a card a person answers, a
   Business ChatGPT sign-in. `run-suite.sh` runs it only with
-  `DERM_VM_TONY=1`, which the worker sets only for a request Tony started.
+  `DERM_VM_TONY=1`, which the worker sets only for a request carrying `"tony": true`; only `auto-tony` (Tony's own command on the rig) writes one. Not built yet: until it is, every `tony` step exits 77 in a worker run.
 - `qwen: yes`: a Pi turn that is not about Pi's sign-in; it goes to Qwen 3.8
   27B through llama-swap on the host's bridge address, port 8080, and waits
   when llama-swap is down (3.7 row 12, 3.8 row 7).

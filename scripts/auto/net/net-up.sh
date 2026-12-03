@@ -12,3 +12,5 @@ if "$IPT" -L DOCKER-USER -n >/dev/null 2>&1; then
 	"$IPT" -C DOCKER-USER -o dermvm -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null ||
 		"$IPT" -I DOCKER-USER -o dermvm -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 fi
+# The worker starts no VM without this mark (the review's finding 8).
+install -m 0644 /dev/null /run/derm-auto-net.ok

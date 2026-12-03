@@ -18,6 +18,7 @@ from .common import (SecretError, commit_push, ensure_results, iso, journal, loa
 
 load_cfg = load_cfg
 STALE_LEAD = timedelta(minutes=90)
+NO_SESSION = timedelta(minutes=30)
 PROBE_WAIT = timedelta(minutes=30)
 FAIL_ALERT_AFTER = 3
 FAIL_ALERT_TIME = timedelta(hours=2)
@@ -83,6 +84,15 @@ def decide(c):
             d = Decision(True, "stale-lead", _key("stale-lead", st, hb or ""),
                          "resume: the lead of %s has no heartbeat for 90 minutes" % step)
     if d.fire and d.key in c["fired"]:
+        # A 200 whose session never wrote its heartbeat (it died before it
+        # started its work) gets one more fire after 30 minutes (the review's
+        # finding 16); the retry has its own key, so it is fired once.
+        lf = c.get("last_fire") or {}
+        hb = (c.get("driver_hb") or {}).get("updated")
+        retry = d.key + "#retry"
+        if (lf.get("key") == d.key and lf.get("at") and t - parse_iso(lf["at"]) >= NO_SESSION
+                and (not hb or parse_iso(hb) < parse_iso(lf["at"])) and retry not in c["fired"]):
+            return Decision(True, "no-session", retry, "again (the last fire started no session): " + d.text)
         return Decision(False, "fired")
     return d
 
@@ -155,10 +165,15 @@ def _make_probe(cfg, store, hb_path):
                 return True
             if fired and t - parse_iso(fired) < PROBE_WAIT:
                 return False
+            # A probe fire is a fire: counted, and held past the day's cap (the
+            # review's finding 15).
+            b = Budget(cfg)
+            if not b.allow("fires"):
+                return False
             r = fire(cfg, "resume after a usage limit (probe)")
+            b.add("fires")
             if r.status == 200:
-                rec["probeFired"] = iso(t)
-                store._save()
+                store.set("driver", "probeFired", iso(t))
             return False
         from . import worker
         return worker.probe(cfg, kind)
@@ -177,7 +192,16 @@ def run_check(cfg, health=None, alert=None, probe=None):
         github_ok = True
     except Exception:
         github_ok = False
-    st = state.read(repo)
+    try:
+        st = state.read(repo)
+    except (OSError, ValueError):
+        st = None
+    errs = state.validate(st) if isinstance(st, dict) else ["not JSON"]
+    if errs:
+        # A state no rule can read fires nothing, and the heartbeat, the limit
+        # probes and the alert still run (the review's finding 12).
+        alert("state-bad", "derm state.json cannot be read (%s); no fire until it is fixed" % ", ".join(errs)[:120])
+        st = {"step": "?", "status": "blocked", "waitsFor": [], "next": None}
     hb_path = repo / "heartbeat" / "driver.json"
     driver_hb = read_json(hb_path)
     paused = pause.active(pause.folder(cfg), t)
@@ -201,7 +225,8 @@ def run_check(cfg, health=None, alert=None, probe=None):
     ci = {w[3:]: _ci_status(cfg, w[3:]) for w in st["waitsFor"] if w.startswith("ci:")}
     ctx = {"now": iso(t), "state": st, "driver_hb": driver_hb, "vm_results": _vm_results(repo, st["waitsFor"]),
            "ci": ci, "open_limits": store.kinds(), "cleared_limits": lim["cleared"], "paused": paused,
-           "budget_ok": budget.allow("fires"), "fired": local.get("fired", [])}
+           "budget_ok": budget.allow("fires"), "fired": local.get("fired", []),
+           "last_fire": local.get("lastFire")}
     d = decide(ctx)
     last_fire = local.get("lastFire")
     if d.fire:
@@ -214,7 +239,7 @@ def run_check(cfg, health=None, alert=None, probe=None):
             local.setdefault("fired", []).append(d.key)
             local["fired"] = local["fired"][-200:]
             local["fails"] = {}
-            last_fire = {"at": iso(t), "reason": d.reason, "session": r.session_url}
+            last_fire = {"at": iso(t), "reason": d.reason, "session": r.session_url, "key": d.key}
             local["lastFire"] = last_fire
             journal("fired: %s (%s)" % (d.reason, r.session_url))
         elif r.limited:
@@ -256,5 +281,8 @@ def run_check(cfg, health=None, alert=None, probe=None):
 
 def main(argv):
     from . import health
-    run_check(load_cfg(), health=health.run_checks)
+    from .common import results_lock
+    cfg = load_cfg()
+    with results_lock(cfg):
+        run_check(cfg, health=health.run_checks)
     return 0

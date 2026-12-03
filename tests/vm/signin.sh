@@ -38,9 +38,20 @@ MIRROR=/var/lib/derm-auto/mirror.git
 for h in "${HARNESSES[@]}"; do
 	case "$h" in claude-code | codex | pi) ;; *) echo "no such harness: $h" >&2; exit 2 ;; esac
 done
-# The worker's own lock: no suite runs while this does.
-exec 9>>/var/lib/derm-auto/vm.lock
-flock -n 9 || { echo "the VM is busy (a suite run); try again later" >&2; exit 1; }
+# No suite runs while this does: the worker's timer is stopped and its last
+# run waited for, and started again on the way out. Root opens no file of
+# derm-auto's (case 37; the review's finding 5).
+incus() { /usr/bin/incus "$@"; }
+WAS=""
+if /usr/bin/systemctl is-active --quiet derm-auto-worker.timer; then
+	WAS=1
+	/usr/bin/systemctl stop derm-auto-worker.timer
+fi
+trap '[ -n "$WAS" ] && /usr/bin/systemctl start derm-auto-worker.timer' EXIT
+while /usr/bin/systemctl is-active --quiet derm-auto-worker.service; do
+	echo "   waiting for the worker's run to end"
+	sleep 15
+done
 
 echo "1. Restore $VM to clean and start it."
 incus stop "$VM" --force 2>/dev/null || true
@@ -51,9 +62,11 @@ for _ in $(seq 60); do incus exec "$VM" -- true 2>/dev/null && break; sleep 2; d
 echo "2. derm's packaging at $BRANCH, and the account."
 [ -d "$MIRROR" ] || sudo -u derm-auto git init -q --bare "$MIRROR"
 sudo -u derm-auto git -C "$MIRROR" fetch -q --no-tags "$URL" "+refs/heads/$BRANCH:refs/check/$BRANCH"
-echo "   at $(git -C "$MIRROR" rev-parse "refs/check/$BRANCH")"
+# git runs as the mirror's owner, never as root on a repository another user
+# can write (git refuses it anyway: "dubious ownership").
+echo "   at $(sudo -u derm-auto git -C "$MIRROR" rev-parse "refs/check/$BRANCH")"
 incus exec "$VM" -- install -d -m 0700 /root/derm-src
-git -C "$MIRROR" archive --format=tar "refs/check/$BRANCH" packaging | incus exec "$VM" -- tar -x -C /root/derm-src
+sudo -u derm-auto git -C "$MIRROR" archive --format=tar "refs/check/$BRANCH" packaging | incus exec "$VM" -- tar -x -C /root/derm-src
 incus exec "$VM" -- /root/derm-src/packaging/linux/agent-user/install.sh --account box --subscription "derm VM test" --owner tester --yes
 uid="$(incus exec "$VM" -- id -u derm-box)"
 echo "   derm-box is uid $uid"

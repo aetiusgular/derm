@@ -24,7 +24,7 @@ from pathlib import Path
 from . import labels, limits, state, triage
 from .budget import Budget
 from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
-                     now, read_json, run, sync, write_json)
+                     now, read_json, results_lock, run, sync, write_json)
 from .scrub import scrub_tree
 
 ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}$")
@@ -47,8 +47,11 @@ def suite_order(text):
 
 
 def qwen_up(cfg):
+    """llama-swap as the VM reaches it: the bridge address, not the host's
+    loopback (the review's finding 9)."""
+    url = cfg.get("vm_llama_url", "http://10.211.77.1:8080")
     try:
-        with urllib.request.urlopen(cfg["llama_url"].rstrip("/") + "/running", timeout=5) as r:
+        with urllib.request.urlopen(url.rstrip("/") + "/running", timeout=5) as r:
             return r.status == 200
     except Exception:  # noqa: BLE001 - down is down, whatever the reason
         return False
@@ -109,7 +112,13 @@ def ref_ok(cfg, branch, commit):
     p = subprocess.run(["git", "fetch", "-q", "--no-tags", cfg["derm_url"], "+refs/heads/%s:%s" % (branch, local)],
                        cwd=m, capture_output=True, text=True, timeout=600)
     if p.returncode != 0:
-        return False
+        # No such branch is a refusal; a fetch that could not reach the
+        # repository is a wait (the review's finding 14).
+        q = subprocess.run(["git", "ls-remote", "--heads", cfg["derm_url"], "refs/heads/" + branch], cwd=m,
+                           capture_output=True, text=True, timeout=120)
+        if q.returncode == 0 and not q.stdout.strip():
+            return False
+        raise FetchError("fetch of %s failed: %s" % (branch, (p.stderr or q.stderr).strip()[:200]))
     p = subprocess.run(["git", "merge-base", "--is-ancestor", commit, local], cwd=m, capture_output=True)
     return p.returncode == 0
 
@@ -221,8 +230,65 @@ def _write_result(repo, rid, result):
     write_json(d / "result.json", result)
 
 
+class FetchError(Exception):
+    """aetiusgular/derm could not be reached: the request waits, it is not
+    refused (the review's finding 14)."""
+
+
+def _suite_harnesses(cfg, ref, steps):
+    """The harnesses the steps' own headers name (`# harness: ...`), read at
+    the suite's commit, so a request that lists none is still held by the
+    right limits (the review's finding 6a)."""
+    out = set()
+    for st in steps:
+        p = subprocess.run(["git", "show", "%s:tests/vm/steps/%s.sh" % (ref, st)], cwd=_mirror(cfg),
+                           capture_output=True, text=True, errors="replace")
+        for line in p.stdout.splitlines()[:12]:
+            m = re.match(r"#\s*harness:\s*(.+)$", line)
+            if m:
+                out |= {h.strip() for h in m.group(1).split(",") if h.strip() in HARNESS}
+    return out
+
+
+def _int(v):
+    try:
+        return max(0, int(v))
+    except (TypeError, ValueError):
+        return 0
+
+
 def run_once(cfg, vm=None, jev_mode=None):
-    """Takes at most one request. Returns its id, or None."""
+    """Takes at most one request. Returns its id, or None. Any error while a
+    request is handled parks it with an `error` result instead of leaving it
+    to run again every minute (the review's finding 11)."""
+    with results_lock(cfg):
+        got = _take(cfg, jev_mode)
+    if got is None or isinstance(got, str):
+        return got
+    req, qp = got
+    rid = req["id"]
+    try:
+        return _run(cfg, vm, req, qp)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as e:  # noqa: BLE001 - every error parks the request, said in its result
+        journal("error %s: %s" % (rid, e))
+        repo = Path(cfg["results"])
+        with results_lock(cfg):
+            sync(repo, cfg)
+            _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "at": iso(now())})
+            if qp.exists():
+                qp.unlink()
+            commit_push(repo, cfg, "worker: error %s" % rid)
+        inflight = Path(cfg["root"]) / "inflight.json"
+        if inflight.exists():
+            inflight.unlink()
+        return rid
+
+
+def _take(cfg, jev_mode):
+    """Under the results lock: picks the first request, refuses or holds it,
+    or returns (request, path) to run."""
     repo = Path(cfg["results"])
     root = Path(cfg["root"])
     ensure_results(cfg)
@@ -237,13 +303,19 @@ def run_once(cfg, vm=None, jev_mode=None):
         req = json.loads(qp.read_text())
     except ValueError:
         req = {"id": qp.stem}
+    if not isinstance(req, dict):
+        req = {"id": qp.stem}
     rid = req.get("id") if isinstance(req.get("id"), str) and ID.match(req.get("id", "")) else None
     errs = validate(req)
     if not errs:
-        if not ref_ok(cfg, req["branch"], req["commit"]):
-            errs.append("commit %s is not on refs/heads/%s" % (req["commit"][:12], req["branch"]))
-        elif not ref_ok(cfg, req["suiteBranch"], req["suiteRef"]):
-            errs.append("suite %s is not on refs/heads/%s" % (req["suiteRef"][:12], req["suiteBranch"]))
+        try:
+            if not ref_ok(cfg, req["branch"], req["commit"]):
+                errs.append("commit %s is not on refs/heads/%s" % (req["commit"][:12], req["branch"]))
+            elif not ref_ok(cfg, req["suiteBranch"], req["suiteRef"]):
+                errs.append("suite %s is not on refs/heads/%s" % (req["suiteRef"][:12], req["suiteBranch"]))
+        except FetchError as e:
+            journal("waiting %s: %s" % (rid, e))
+            return None
     if errs:
         qp.unlink()
         if rid:
@@ -252,13 +324,6 @@ def run_once(cfg, vm=None, jev_mode=None):
         journal("refused %s: %s" % (rid or qp.name, "; ".join(errs)))
         return rid
 
-    store = limits.Store(root / "limits.json")
-    blocked = [h for h in req.get("harnesses", []) if h in store.kinds()]
-    if blocked:
-        for h in blocked:
-            limits.hold(repo, h)
-        commit_push(repo, cfg, "worker: held %s (%s limited)" % (rid, ",".join(blocked)))
-        return rid
     if req["steps"] == "all":
         p = subprocess.run(["git", "show", "%s:tests/vm/steps/ORDER" % req["suiteRef"]], cwd=_mirror(cfg),
                            capture_output=True, text=True)
@@ -269,13 +334,33 @@ def run_once(cfg, vm=None, jev_mode=None):
                                       "at": iso(now())})
             commit_push(repo, cfg, "worker: refused %s" % rid)
             return rid
-    b = Budget(cfg)
-    turns = len(req["steps"])
-    if not b.allow("test_turns", turns):
+    # What the request names, and what its steps' headers name.
+    req["harnesses"] = sorted(set(req.get("harnesses", [])) | _suite_harnesses(cfg, req["suiteRef"], req["steps"]))
+
+    store = limits.Store(root / "limits.json")
+    blocked = [h for h in req["harnesses"] if h in store.kinds()]
+    if blocked:
+        write_json(qp, req)
+        for h in blocked:
+            limits.hold(repo, h)
+        commit_push(repo, cfg, "worker: held %s (%s limited)" % (rid, ",".join(blocked)))
+        return rid
+    if not Budget(cfg).allow("test_turns", len(req["steps"])):
         journal("held %s: test turns cap" % rid)
         return None
-
+    # The VM's network rules (net-up.sh's marker): a VM is never started
+    # without them (the review's finding 8).
+    marker = Path(cfg.get("net_marker", "/run/derm-auto-net.ok"))
+    if not marker.exists():
+        journal("held %s: the VM's network rules are not loaded (%s missing)" % (rid, marker))
+        return None
     write_json(root / "inflight.json", {"id": rid, "at": iso(now())})
+    return req, qp
+
+
+def _run(cfg, vm, req, qp):
+    repo = Path(cfg["results"])
+    rid = req["id"]
     vm = vm or IncusVm(cfg)
     started = iso(now())
     with tempfile.TemporaryDirectory() as d:
@@ -295,53 +380,79 @@ def run_once(cfg, vm=None, jev_mode=None):
         scrub_tree(out, known_secrets(cfg))
         keep_traces(cfg, rid, out)
         res = read_json(out / "result.json", {"steps": {}}) or {"steps": {}}
-        steps = res.get("steps", {})
-        b.add("test_turns", sum(int(v.get("turns", 0)) for v in steps.values()))
-        logs = {s: (out / "steps" / (s + ".log")).read_text() if (out / "steps" / (s + ".log")).exists() else ""
-                for s in req["steps"]}
-        attempt = int(req.get("attempt", 1))
+        steps = res.get("steps", {}) if isinstance(res, dict) else {}
+        if not isinstance(steps, dict):
+            steps = {}
+        steps = {k: (v if isinstance(v, dict) else {}) for k, v in steps.items()}
+        for v in steps.values():
+            v["turns"] = _int(v.get("turns"))
+            if not isinstance(v.get("rc"), int):
+                v["rc"] = 1
+        Budget(cfg).add("test_turns", sum(v["turns"] for v in steps.values()))
+        logs = {}
+        for s in req["steps"]:
+            f = out / "steps" / (s + ".log")
+            logs[s] = f.read_text(errors="replace") if f.exists() else ""
+        attempt = _int(req.get("attempt", 1)) or 1
         tri = {}
         for s in req["steps"]:
             if steps.get(s, {}).get("rc", 1) not in CODES:
                 tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
                                             harnesses=req.get("harnesses", []), repo=repo)
-        held = [t for t in tri.values() if t["verdict"] == "limit"]
-        if held:
-            for t in held:
-                store.open(t["kind"], limits.parse_iso(t["reset"]) if t.get("reset") else None, now())
-                limits.hold(repo, t["kind"])
-            commit_push(repo, cfg, "worker: %s held by a usage limit" % rid)
-            state.update_waits(repo, add=store.wait_items(), remove=[], message="limit seen by the worker")
-            (root / "inflight.json").unlink()
-            journal("held %s: usage limit %s" % (rid, ",".join(t["kind"] for t in held)))
-            return rid
-        rd = repo / "results" / rid
-        if rd.exists():
-            shutil.rmtree(rd)
-        (rd / "steps").mkdir(parents=True)
-        for s, text in logs.items():
-            (rd / "steps" / (s + ".log")).write_text(text[-200000:])
-        if (out / "screens").is_dir():
-            shutil.copytree(out / "screens", rd / "screens")
-        for s, t in tri.items():
-            write_json(rd / "triage" / (s + ".json"), t)
-        waiting = [s for s in req["steps"] if steps.get(s, {}).get("rc") == 79]
-        if waiting:
-            later = dict(req, id="%s-q%d" % (rid, attempt + 1), steps=waiting, attempt=attempt + 1,
-                         harnesses=sorted(set(req.get("harnesses", [])) | {"qwen"}))
-            (repo / "queue" / "held").mkdir(parents=True, exist_ok=True)
-            write_json(repo / "queue" / "held" / (later["id"] + ".json"), later)
-        reruns = [s for s, t in tri.items() if t.get("action") == "rerun"]
-        if reruns:
-            again = dict(req, id=rid + "-r2", steps=reruns, attempt=attempt + 1)
-            write_json(repo / "queue" / (again["id"] + ".json"), again)
-        result = {"id": rid, "status": "done", "commit": req["commit"], "branch": req["branch"],
-                  "suiteRef": req["suiteRef"], "started": started, "finished": iso(now()),
-                  "steps": {s: {"result": CODES.get(steps.get(s, {}).get("rc", 1), "fail"),
-                                "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
-                                "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
-        write_json(rd / "result.json", result)
-    qp.unlink()
+        with results_lock(cfg):
+            sync(repo, cfg)
+            return _finish(cfg, req, qp, steps, logs, tri, attempt, started, out)
+
+
+def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out):
+    repo = Path(cfg["results"])
+    root = Path(cfg["root"])
+    rid = req["id"]
+    store = limits.Store(root / "limits.json")
+    held = [t for t in tri.values() if t["verdict"] == "limit"]
+    if held:
+        # This request is held whatever its own list says, with the limited
+        # kinds added, so it cannot run again into the same limit (6a).
+        kinds = sorted({t["kind"] for t in held})
+        req["harnesses"] = sorted(set(req.get("harnesses", [])) | set(kinds))
+        write_json(qp, req)
+        for t in held:
+            store.open(t["kind"], limits.parse_iso(t["reset"]) if t.get("reset") else None, now())
+        for k in kinds:
+            limits.hold(repo, k)
+        commit_push(repo, cfg, "worker: %s held by a usage limit" % rid)
+        state.update_waits(repo, add=store.wait_items(), remove=[], message="limit seen by the worker")
+        (root / "inflight.json").unlink()
+        journal("held %s: usage limit %s" % (rid, ",".join(kinds)))
+        return rid
+    rd = repo / "results" / rid
+    if rd.exists():
+        shutil.rmtree(rd)
+    (rd / "steps").mkdir(parents=True)
+    for s, text in logs.items():
+        (rd / "steps" / (s + ".log")).write_text(text[-200000:])
+    if (out / "screens").is_dir():
+        shutil.copytree(out / "screens", rd / "screens")
+    for s, t in tri.items():
+        write_json(rd / "triage" / (s + ".json"), t)
+    waiting = [s for s in req["steps"] if steps.get(s, {}).get("rc") == 79]
+    if waiting:
+        later = dict(req, id="%s-q%d" % (rid, attempt + 1), steps=waiting, attempt=attempt + 1,
+                     harnesses=sorted(set(req.get("harnesses", [])) | {"qwen"}))
+        (repo / "queue" / "held").mkdir(parents=True, exist_ok=True)
+        write_json(repo / "queue" / "held" / (later["id"] + ".json"), later)
+    reruns = [s for s, t in tri.items() if t.get("action") == "rerun"]
+    if reruns:
+        again = dict(req, id=rid + "-r2", steps=reruns, attempt=attempt + 1)
+        write_json(repo / "queue" / (again["id"] + ".json"), again)
+    result = {"id": rid, "status": "done", "commit": req["commit"], "branch": req["branch"],
+              "suiteRef": req["suiteRef"], "started": started, "finished": iso(now()),
+              "steps": {s: {"result": CODES.get(steps.get(s, {}).get("rc", 1), "fail"),
+                            "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
+                            "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
+    write_json(rd / "result.json", result)
+    if qp.exists():
+        qp.unlink()
     commit_push(repo, cfg, "worker: results %s" % rid)
     (root / "inflight.json").unlink()
     journal("done %s" % rid)
@@ -381,6 +492,7 @@ def main(argv):
         if not got:
             journal("the VM is busy")
             return 0
-        release_qwen(cfg)
+        with results_lock(cfg):
+            release_qwen(cfg)
         run_once(cfg)
     return 0
