@@ -25,7 +25,7 @@ import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-from . import labels, limits, state, triage
+from . import labels, limits, state, triage, vmhelper
 from .budget import Budget
 from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
                      now, read_json, results_lock, run, sync, write_json)
@@ -157,6 +157,8 @@ class Lock:
 
 VM_SOCKET = "/run/derm-auto-vm.sock"
 MAX_OUT_TAR = 4 * 1024 ** 3
+MAX_OUT_MEMBERS = 100_000
+MAX_OUT_BYTES = 8 * 1024 ** 3
 
 
 class HelperVm:
@@ -171,15 +173,22 @@ class HelperVm:
         self.path = cfg.get("vm_socket", VM_SOCKET)
         self.pending = {}
 
-    def _helper(self, *args, timeout=900, stdin=None, stdout=None):
-        from . import vmhelper
+    def _helper(self, *args, timeout=None, stdin=None, stdout=None):
+        if timeout is None:
+            # The helper's own worst case, and a minute for the socket.
+            timeout = vmhelper.budget(args[0]) + 60
         out = stdout if stdout is not None else io.BytesIO()
         err = vmhelper.Capped(io.BytesIO(), 256 * 1024)
         deadline = time.monotonic() + timeout
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
             s.connect(self.path)
-            s.sendall(json.dumps({"argv": list(args)}).encode() + b"\n")
+            try:
+                s.sendall(json.dumps({"argv": list(args)}).encode() + b"\n")
+            except BrokenPipeError:
+                # The helper refused before reading (a wrong peer): its
+                # frames still wait to be read.
+                stdin = None
 
             def send():
                 # In a thread: the helper's log frames are read while the
@@ -203,17 +212,17 @@ class HelperVm:
         return out
 
     def status(self):
-        return self._helper("status", timeout=120).getvalue().decode("utf-8", "replace").strip()
+        return self._helper("status").getvalue().decode("utf-8", "replace").strip()
 
     def restore(self, snap):
-        self._helper("restore", snap, timeout=3 * 3600)
+        self._helper("restore", snap)
 
     def start(self):
-        self._helper("start", timeout=3 * 3600)
+        self._helper("start")
 
     def stop(self):
         try:
-            self._helper("stop", timeout=3 * 3600)
+            self._helper("stop")
         except (RuntimeError, OSError) as e:
             journal("stop: %s" % e)
 
@@ -238,19 +247,37 @@ class HelperVm:
         with tempfile.TemporaryDirectory() as d:
             tout = Path(d) / "out.tar"
             with open(tout, "wb") as fo:
-                # The helper waits up to 2 h for the VM's lock, then runs the
-                # suite: the client's deadline covers both.
-                self._helper("run-suite", *steps, "--timeout", str(int(timeout)), timeout=timeout + 4 * 3600,
-                             stdin=io.BytesIO(data), stdout=fo)
-            with tarfile.open(tout) as t:
-                t.extractall(out_dir, filter=_no_links)
+                # Never more than the helper allows (vmhelper.MAX_TIMEOUT); the
+                # client's deadline is the helper's own worst case.
+                timeout = max(60, min(int(timeout), vmhelper.MAX_TIMEOUT))
+                self._helper("run-suite", *steps, "--timeout", str(timeout),
+                             timeout=vmhelper.budget("run-suite", timeout) + 60, stdin=io.BytesIO(data), stdout=fo)
+            extract_output(tout, out_dir)
 
-    def exec_probe(self, kind, timeout=3 * 3600):
+    def exec_probe(self, kind):
         try:
-            out = self._helper("probe", kind, timeout=timeout)
+            out = self._helper("probe", kind)
             return 0, out.getvalue().decode("utf-8", "replace")
         except RuntimeError as e:
             return 1, str(e)
+
+
+def extract_output(tar_path, out_dir):
+    """The VM's output tar, which the guest wrote: no links, no sparse files,
+    tarfile's data filter, and at most MAX_OUT_MEMBERS members and
+    MAX_OUT_BYTES in all (the helper review's round 1, finding 10)."""
+    def members(t):
+        n = total = 0
+        for m in t:
+            n += 1
+            total += m.size
+            if m.issparse():
+                raise RuntimeError("the VM's output has a sparse file: %r" % m.name[:80])
+            if n > MAX_OUT_MEMBERS or total > MAX_OUT_BYTES:
+                raise RuntimeError("the VM's output is over %d files or %d bytes" % (MAX_OUT_MEMBERS, MAX_OUT_BYTES))
+            yield m
+    with tarfile.open(tar_path) as t:
+        t.extractall(out_dir, members=members(t), filter=_no_links)
 
 
 def _no_links(member, path):

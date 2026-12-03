@@ -14,5 +14,11 @@ NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
-TimeoutStartSec=7h
+# vmhelper.budget("run-suite") is about 5.2 h; the tests check it fits.
+TimeoutStartSec=6h
 KillMode=control-group
+# A refused or failed connection leaves no unit loaded in PID 1
+# (systemd.socket(5), Accept=yes; the helper review's round 1, finding 3).
+CollectMode=inactive-or-failed
+TasksMax=64
+MemoryMax=1G

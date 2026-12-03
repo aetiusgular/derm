@@ -10,7 +10,8 @@ Type=oneshot
 User=derm-auto
 Group=derm-auto
 ExecStart=/usr/local/lib/derm-auto/bin/auto-worker
-TimeoutStartSec=5h
+# vmhelper.budget: restore, start, the suite and stop, at most about 6.3 h.
+TimeoutStartSec=7h
 Restart=on-failure
 RestartSec=120
 NoNewPrivileges=yes

@@ -50,6 +50,9 @@ for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-recover.timer de
 	derm-auto-net.service derm-auto-watchdog.service derm-auto-vm.socket; do
 	sys /usr/bin/systemctl disable --now "$u"
 done
+# What already runs: a helper instance, a worker or a watcher mid-run.
+sys /usr/bin/systemctl stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service
+run rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"
 
 say "2. watchdog and sysctls"
 run rm -f "$PREFIX/etc/systemd/system.conf.d/20-derm-watchdog.conf" "$PREFIX/etc/sysctl.d/90-derm-recover.conf"

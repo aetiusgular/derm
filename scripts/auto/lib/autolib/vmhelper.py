@@ -43,6 +43,7 @@ import json
 import os
 import pwd
 import re
+import select
 import signal
 import socket
 import struct
@@ -62,13 +63,39 @@ VM_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")
 SNAPS = ("clean", "clean-prev")
 PROBES = ("claude-code", "codex")
-MAX_TIMEOUT = 6 * 3600
+MAX_TIMEOUT = 4 * 3600      # the suite's own run; the worker's default
 MAX_STEPS = 200
 MAX_LINE = 64 * 1024
 MAX_IN = 4 * 1024 ** 3       # the build and the suite
 MAX_OUT = 4 * 1024 ** 3      # the VM's output tar
 MAX_ERR = 16 * 1024 ** 2     # log text passed back
-LOCK_WAIT = 2 * 3600
+# Every caller that changes the VM (the worker's run, the watcher's limit
+# probe) already holds derm-auto's own worker lock, so a busy VM lock means a
+# stuck instance: wait briefly, then fail and let the next cycle retry.
+LOCK_WAIT = 120
+REQ_TIMEOUT = 30            # for the request line
+SEND_TIMEOUT = 300          # for every send and for the build coming in
+TERM_GRACE = 10             # SIGTERM, then SIGKILL
+# Each incus step's own timeout (Helper below), in one place for budget().
+T_STOP, T_RESTORE, T_START, T_READY = 180, 900, 300, 240
+T_CLEAN, T_TAR_IN, T_TAR_OUT = 300, 1800, 1800
+T_LIST, T_PUSH, T_PROBE = 60, 120, 600
+
+
+def budget(verb, timeout=MAX_TIMEOUT):
+    """The most seconds one call of `verb` can take in the helper, lock wait
+    and kill grace included; the units' timeouts are checked against it
+    (test_vmhelper.Round1)."""
+    steps = {
+        "status": [T_LIST],
+        "stop": [T_STOP],
+        "restore": [T_STOP, T_RESTORE],
+        "start": [T_START, T_READY + 20],
+        "probe": [T_PUSH, T_PROBE],
+        "run-suite": [T_CLEAN, T_TAR_IN, timeout, T_TAR_OUT, T_STOP],
+    }[verb]
+    lock = 0 if verb == "status" else LOCK_WAIT
+    return lock + sum(steps) + TERM_GRACE * len(steps) + 30
 
 
 class Refused(Exception):
@@ -194,16 +221,17 @@ class Helper:
         deadline = time.monotonic() + timeout
         try:
             while p.poll() is None:
-                if time.monotonic() > deadline or sink_out.over or errs:
+                if time.monotonic() > deadline or sink_out.over or sink_err.over or errs:
                     raise RuntimeError("incus %s: %s" % (args[0], "timed out" if time.monotonic() > deadline else
-                                                         "output over its cap" if sink_out.over else errs[0]))
+                                                         "output over its cap" if sink_out.over else
+                                                         "log over its cap" if sink_err.over else errs[0]))
                 time.sleep(0.05)
         except BaseException:
             _kill_group(p)
             raise
         for th in threads:
             th.join(timeout=30)
-        if sink_out.over:
+        if sink_out.over or sink_err.over:
             raise RuntimeError("incus %s: output over its cap" % args[0])
         if check and p.returncode != 0:
             raise RuntimeError("incus %s exited %d" % (args[0], p.returncode))
@@ -211,24 +239,24 @@ class Helper:
 
     def status(self):
         buf = io.BytesIO()
-        self._call(["list", self.vm, "--format", "json"], timeout=60, out=buf, out_cap=MAX_LINE * 16)
+        self._call(["list", self.vm, "--format", "json"], timeout=T_LIST, out=buf, out_cap=MAX_LINE * 16)
         rows = json.loads(buf.getvalue() or b"[]")
         st = next((r.get("status", "?") for r in rows if r.get("name") == self.vm), "missing")
         self.out.write((st + "\n").encode())
         return 0
 
     def stop(self):
-        self._call(["stop", self.vm, "--force"], timeout=180, check=False)
+        self._call(["stop", self.vm, "--force"], timeout=T_STOP, check=False)
         return 0
 
     def restore(self, snap):
         self.stop()
-        self._call(["snapshot", "restore", self.vm, snap], timeout=900)
+        self._call(["snapshot", "restore", self.vm, snap], timeout=T_RESTORE)
         return 0
 
     def start(self):
-        self._call(["start", self.vm], timeout=300)
-        end = time.monotonic() + 240
+        self._call(["start", self.vm], timeout=T_START)
+        end = time.monotonic() + T_READY
         while time.monotonic() < end:
             if self._call(["exec", self.vm, "--", "true"], timeout=20, check=False) == 0:
                 return 0
@@ -236,16 +264,22 @@ class Helper:
         raise RuntimeError("the VM's agent did not answer")
 
     def run_suite(self, steps, timeout):
-        self._call(["exec", self.vm, "--", "rm", "-rf", "/root/derm-src", "/root/derm-suite", "/root/out"],
-                   timeout=300)
-        self._call(["exec", self.vm, "--", "tar", "-x", "--no-same-owner", "-C", "/root"], timeout=1800,
-                   stdin=self.stdin)
-        # The suite's own output is log text; only the output tar is output.
-        rc = self._call(["exec", self.vm, "--env", "TZ=UTC", "--", "/bin/bash",
-                         "/root/derm-suite/tests/vm/run-suite.sh", "--src", "/root/derm-src", "--out", "/root/out",
-                         *steps], timeout=timeout, check=False, out_cap=MAX_ERR)
-        self.err.write(("auto-vm: run-suite.sh exited %d\n" % rc).encode())
-        self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=1800, out=self.out)
+        try:
+            self._call(["exec", self.vm, "--", "rm", "-rf", "/root/derm-src", "/root/derm-suite", "/root/out"],
+                       timeout=T_CLEAN)
+            self._call(["exec", self.vm, "--", "tar", "-x", "--no-same-owner", "-C", "/root"], timeout=T_TAR_IN,
+                       stdin=self.stdin)
+            # The suite's own output is log text; only the output tar is output.
+            rc = self._call(["exec", self.vm, "--env", "TZ=UTC", "--", "/bin/bash",
+                             "/root/derm-suite/tests/vm/run-suite.sh", "--src", "/root/derm-src", "--out",
+                             "/root/out", *steps], timeout=timeout, check=False, out_cap=MAX_ERR)
+            self.err.write(("auto-vm: run-suite.sh exited %d\n" % rc).encode())
+            self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=T_TAR_OUT,
+                       out=self.out)
+        except BaseException:
+            # Whatever the guest left running stops before the lock goes.
+            self.stop()
+            raise
         return 0
 
     def probe(self, kind):
@@ -253,9 +287,9 @@ class Helper:
         st = os.lstat(src)
         if not os.path.isfile(src) or os.path.islink(src) or st.st_uid != 0 or st.st_mode & 0o022:
             raise Refused("%s is not a root-owned file only root can write" % src)
-        self._call(["file", "push", src, "%s/root/probe.sh" % self.vm], timeout=120)
+        self._call(["file", "push", src, "%s/root/probe.sh" % self.vm], timeout=T_PUSH)
         return self._call(["exec", self.vm, "--env", "TZ=UTC", "--", "/bin/bash", "/root/probe.sh", kind],
-                          timeout=600, out=self.out, out_cap=MAX_ERR, check=False)
+                          timeout=T_PROBE, out=self.out, out_cap=MAX_ERR, check=False)
 
     def do(self, verb, args):
         return {"status": self.status, "stop": self.stop, "start": self.start,
@@ -265,14 +299,19 @@ class Helper:
 
 
 def _kill_group(p):
-    try:
-        os.killpg(p.pid, signal.SIGKILL)
-    except OSError:
-        pass
-    try:
-        p.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        pass
+    """SIGTERM to the child's group first: incus forwards it to the command
+    in the guest (incus 6.0.5 cmd/incus/exec_unix.go), which SIGKILL cannot.
+    Then SIGKILL to what is left."""
+    for sig, wait in ((signal.SIGTERM, TERM_GRACE), (signal.SIGKILL, 10)):
+        try:
+            os.killpg(p.pid, sig)
+        except OSError:
+            return
+        try:
+            p.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            pass
 
 
 # ---- the socket protocol -----------------------------------------------------
@@ -327,28 +366,26 @@ def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
         uid = peer_uid(conn)
         if uid not in allowed_uids:
             raise Refused("uid %d may not use the VM" % uid)
+        conn.settimeout(REQ_TIMEOUT)
         f = conn.makefile("rb")
         line = f.readline(MAX_LINE)
         if not line.endswith(b"\n"):
             raise Refused("no request line")
         req = json.loads(line)
         verb, args = parse(req.get("argv") if isinstance(req, dict) else None)
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        try:
-            end = time.monotonic() + LOCK_WAIT
-            while True:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() > end:
-                        raise RuntimeError("the VM is busy (lock held %d s)" % LOCK_WAIT) from None
-                    time.sleep(1)
-            h = Helper(cfg, out=FrameSink(conn, b"o"), err=err, stdin=f if verb == "run-suite" else None,
-                       **helper_kw)
+        conn.settimeout(SEND_TIMEOUT)
+        h = Helper(cfg, out=FrameSink(conn, b"o"), err=err, stdin=f if verb == "run-suite" else None, **helper_kw)
+        if verb == "status":
+            # incus list only reads: no lock, so the health check answers
+            # while a suite runs (the helper review's round 1, finding 1).
             rc = h.do(verb, args)
-        finally:
-            os.close(fd)
+        else:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                _take_lock(fd, conn)
+                rc = h.do(verb, args)
+            finally:
+                os.close(fd)
     except Refused as e:
         rc = 2
         _say(err, "auto-vm: refused: %s\n" % e)
@@ -360,6 +397,26 @@ def serve(conn, cfg, allowed_uids, lock=LOCK, **helper_kw):
     except OSError:
         pass
     return rc
+
+
+def _take_lock(fd, conn):
+    """The VM's lock within LOCK_WAIT; gives up as soon as the caller has
+    gone (its socket hangs up: the caller shut its writing side already, so
+    end of input says nothing)."""
+    p = select.poll()
+    p.register(conn.fileno(), select.POLLHUP | select.POLLERR)
+    end = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            pass
+        if p.poll(0):
+            raise RuntimeError("the caller left while the VM was busy")
+        if time.monotonic() > end:
+            raise RuntimeError("the VM is busy (lock held %d s)" % LOCK_WAIT)
+        time.sleep(0.5)
 
 
 def _say(sink, text):

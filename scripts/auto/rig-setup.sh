@@ -33,10 +33,10 @@
 #      Rust 1.97.0, TZ=UTC; snapshots `clean` and `clean-prev` (derm is built
 #      inside the VM at each run, from the commit under test)
 #
-# derm-auto reaches the VM only through the root helper auto-vm, by sudo with
-# fixed verbs (step 4b; Tony's call of 3 Dec 13:39): incus-admin would give it
-# full control of Incus, which is root on this host in effect (the review's
-# finding 3).
+# derm-auto reaches the VM only through the root helper auto-vm, a socket-
+# activated root service with fixed verbs (derm-auto-vm.socket, step 10;
+# Tony's call of 3 Dec 13:39): incus-admin would give it full control of
+# Incus, which is root on this host in effect (the review's finding 3).
 #
 # Nothing here prints a secret. Every program is named by its absolute path.
 set -euo pipefail
@@ -145,6 +145,8 @@ host() {
 			pause_worker
 			run /usr/bin/gpasswd -d derm-auto incus-admin
 		fi
+		# The sudo rule of af9cf48, if that version was ever installed.
+		run rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"
 		if ! /usr/bin/id -nG "$PERSON" | tr ' ' '\n' | grep -qx derm-auto-ctl; then
 			run /usr/sbin/usermod -aG derm-auto-ctl "$PERSON"
 			record person-groups "$PERSON"

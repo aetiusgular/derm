@@ -4,6 +4,9 @@ only way to the VM is this helper through sudo, with fixed verbs."""
 
 import io
 import json
+import time
+import re
+import fcntl
 import os
 import shutil
 import stat
@@ -284,6 +287,201 @@ class NoDeadlock(AutoCase):
             sv.close()
 
 
+def unit_seconds(name):
+    """TimeoutStartSec= of a unit, in seconds (h, min or s)."""
+    text = (AUTO / "units" / name).read_text()
+    v = re.search(r"^TimeoutStartSec=(\S+)$", text, re.M).group(1)
+    m = re.fullmatch(r"(\d+)(h|min|s)?", v)
+    return int(m.group(1)) * {"h": 3600, "min": 60, "s": 1, None: 1}[m.group(2)]
+
+
+def hold_lock(path):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def serve_in_thread(conn, tmp, **kw):
+    box = {}
+
+    def go():
+        box["rc"] = vmhelper.serve(conn, {"vm": "derm-vm"}, {os.getuid()}, lock=str(tmp / "vm.lock"),
+                                   incus=str(tmp / "incus"), suite_dir=str(tmp / "suite"), state=str(tmp), **kw)
+    t = threading.Thread(target=go, daemon=True)
+    t.start()
+    return t, box
+
+
+class Round1(AutoCase):
+    """The helper review's round 1 (plans/parallel/auto_setup.md)."""
+
+    def test_r1_1_status_answers_while_a_suite_holds_the_lock(self):
+        sv = Served(self.tmp)
+        fd = hold_lock(str(self.tmp / "vm.lock"))
+        try:
+            self.write_cfg(vm_socket=sv.path)
+            t0 = time.monotonic()
+            self.assertEqual(worker.HelperVm(worker.load_cfg()).status(), "Running")
+            self.assertLess(time.monotonic() - t0, 10)
+        finally:
+            os.close(fd)
+            sv.close()
+
+    def test_r1_1_a_caller_that_leaves_while_waiting_for_the_lock_frees_its_instance(self):
+        Served(self.tmp).close()  # writes the stand-in incus
+        fd = hold_lock(str(self.tmp / "vm.lock"))
+        a, b = socket.socketpair(socket.AF_UNIX)
+        try:
+            t, _ = serve_in_thread(a, self.tmp)
+            b.sendall(b'{"argv": ["start"]}\n')
+            b.shutdown(socket.SHUT_WR)
+            time.sleep(0.5)
+            b.close()
+            t.join(timeout=8)
+            self.assertFalse(t.is_alive(), "serve still waits for the lock after its caller left")
+        finally:
+            os.close(fd)
+            a.close()
+
+    def test_r1_2_a_caller_that_sends_nothing_is_dropped(self):
+        Served(self.tmp).close()
+        a, b = socket.socketpair(socket.AF_UNIX)
+        with mock.patch.object(vmhelper, "REQ_TIMEOUT", 1):
+            t, _ = serve_in_thread(a, self.tmp)
+            t.join(timeout=8)
+        self.assertFalse(t.is_alive(), "serve still waits for a request line")
+        a.close()
+        b.close()
+
+    def test_r1_2_a_caller_that_stops_reading_is_dropped(self):
+        Served(self.tmp).close()
+        stub = self.tmp / "incus"
+        stub.write_text(stub.read_text().replace('elif "run-suite.sh" in " ".join(args):\n    print("suite log line")',
+                                                 'elif "run-suite.sh" in " ".join(args):\n'
+                                                 '    sys.stderr.write("y" * 12_000_000)'))
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            ti = tarfile.TarInfo("derm-src/a")
+            tf.addfile(ti, io.BytesIO(b""))
+        a, b = socket.socketpair(socket.AF_UNIX)
+        with mock.patch.object(vmhelper, "SEND_TIMEOUT", 1):
+            t, _ = serve_in_thread(a, self.tmp)
+            b.sendall(b'{"argv": ["run-suite", "r02"]}\n' + buf.getvalue())
+            b.shutdown(socket.SHUT_WR)
+            t.join(timeout=30)
+        self.assertFalse(t.is_alive(), "serve still blocks on a caller that reads nothing")
+        a.close()
+        b.close()
+
+    def test_r1_3_connection_instances_are_collected_and_bounded(self):
+        svc = (AUTO / "units" / "derm-auto-vm@.service").read_text()
+        for line in ("CollectMode=inactive-or-failed", "TasksMax=", "MemoryMax="):
+            self.assertIn(line, svc)
+
+    def test_r1_4_a_child_past_its_log_cap_is_ended_at_once(self):
+        noisy = self.tmp / "noisy"
+        noisy.write_text("#!/bin/sh\nexec yes >&2\n")
+        noisy.chmod(0o755)
+        h = vmhelper.Helper({"vm": "derm-vm"}, incus=str(noisy), out=io.BytesIO(), err=io.BytesIO())
+        t0 = time.monotonic()
+        with mock.patch.object(vmhelper, "MAX_ERR", 1 << 16), self.assertRaises(RuntimeError):
+            h._call(["x"], timeout=60)
+        self.assertLess(time.monotonic() - t0, 15)
+
+    def test_r1_5_a_timeout_sends_sigterm_before_sigkill(self):
+        mark = self.tmp / "termed"
+        slow = self.tmp / "slow"
+        slow.write_text("#!/bin/sh\ntrap 'touch %s; exit 0' TERM\nwhile :; do sleep 0.1; done\n" % mark)
+        slow.chmod(0o755)
+        h = vmhelper.Helper({"vm": "derm-vm"}, incus=str(slow), out=io.BytesIO(), err=io.BytesIO())
+        with self.assertRaises(RuntimeError):
+            h._call(["x"], timeout=1)
+        self.assertTrue(mark.exists(), "the child was not sent SIGTERM first")
+
+    def test_r1_5_a_failed_suite_stops_the_vm_before_the_lock_goes(self):
+        sv = Served(self.tmp)
+        try:
+            stub = self.tmp / "incus"
+            stub.write_text(stub.read_text().replace('if "-x" in args:\n', 'if "-x" in args:\n    sys.exit(3)\n'))
+            self.write_cfg(vm_socket=sv.path)
+            vm = worker.HelperVm(worker.load_cfg())
+            src = self.tmp / "src"
+            src.mkdir()
+            vm.push_tree(src, "/root/derm-src")
+            vm.push_tree(src, "/root/derm-suite")
+            with self.assertRaises(RuntimeError):
+                vm.run_suite(["r02"], self.tmp, 300)
+            self.assertEqual(sv.calls()[-1]["args"], ["stop", "derm-vm", "--force"])
+        finally:
+            sv.close()
+
+    def test_r1_6_every_budget_fits_its_unit(self):
+        run = vmhelper.budget("run-suite", vmhelper.MAX_TIMEOUT)
+        self.assertLess(run, unit_seconds("derm-auto-vm@.service"))
+        for verb in ("status", "restore", "start", "stop", "probe"):
+            self.assertLess(vmhelper.budget(verb), unit_seconds("derm-auto-vm@.service"), verb)
+        # The worker's run: restore, start, the suite, stop, plus 30 min of git.
+        worker_run = sum(vmhelper.budget(v) for v in ("restore", "start", "stop")) + run + 1800
+        self.assertLess(worker_run, unit_seconds("derm-auto-worker.service"))
+        # The watcher's limit probe: restore, start, probe, stop, plus 10 min.
+        probe = sum(vmhelper.budget(v) for v in ("restore", "start", "probe", "stop")) + 600
+        self.assertLess(probe, unit_seconds("derm-auto-watch.service"))
+
+    def test_r1_6_the_worker_never_asks_for_more_than_the_helper_allows(self):
+        sv = Served(self.tmp)
+        try:
+            self.write_cfg(vm_socket=sv.path)
+            vm = worker.HelperVm(worker.load_cfg())
+            src = self.tmp / "src"
+            src.mkdir()
+            vm.push_tree(src, "/root/derm-src")
+            vm.push_tree(src, "/root/derm-suite")
+            out = self.tmp / "out"
+            out.mkdir()
+            vm.run_suite(["r02"], out, 10 * 3600)
+            self.assertTrue((out / "result.json").exists())
+        finally:
+            sv.close()
+
+    def test_r1_7_and_9_setup_and_undo_remove_the_old_sudo_rule_and_undo_stops_what_runs(self):
+        setup = (AUTO / "rig-setup.sh").read_text()
+        undo = (AUTO / "rig-undo.sh").read_text()
+        self.assertIn('rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"', setup)
+        self.assertIn('rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"', undo)
+        self.assertIn("stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service", undo)
+        self.assertNotIn("by sudo", setup)
+
+    def _out_tar(self, members):
+        p = self.tmp / "o.tar"
+        with tarfile.open(p, "w", format=tarfile.GNU_FORMAT) as tf:
+            for ti, data in members:
+                tf.addfile(ti, io.BytesIO(data) if data is not None else None)
+        return p
+
+    def test_r1_10_a_sparse_member_from_the_vm_is_refused(self):
+        p = self._out_tar([])
+        raw = bytearray(p.read_bytes())
+        ti = tarfile.TarInfo("big")
+        ti.size = 0
+        hdr = bytearray(ti.tobuf(tarfile.GNU_FORMAT))
+        hdr[156] = ord("S")  # GNUTYPE_SPARSE, no map: an empty sparse file
+        hdr[148:156] = b" " * 8
+        chk = sum(hdr[:512])
+        hdr[148:156] = ("%06o\0 " % chk).encode()
+        p.write_bytes(bytes(hdr) + bytes(raw))
+        out = self.tmp / "x"
+        out.mkdir()
+        with self.assertRaises(RuntimeError):
+            worker.extract_output(p, out)
+
+    def test_r1_10_too_many_members_are_refused(self):
+        p = self._out_tar([(tarfile.TarInfo("f%d" % i), b"") for i in range(50)])
+        out = self.tmp / "x"
+        out.mkdir()
+        with mock.patch.object(worker, "MAX_OUT_MEMBERS", 20), self.assertRaises(RuntimeError):
+            worker.extract_output(p, out)
+
+
 class Units(unittest.TestCase):
     def test_the_helper_is_a_socket_activated_root_service_for_group_derm_auto(self):
         sock = (AUTO / "units" / "derm-auto-vm.socket").read_text()
@@ -301,7 +499,7 @@ class Install(unittest.TestCase):
         setup = (AUTO / "rig-setup.sh").read_text()
         self.assertNotIn("--groups incus-admin", setup)
         self.assertIn("enable --now derm-auto-vm.socket", setup)
-        self.assertNotIn("sudoers", setup)
+        self.assertNotIn("sudoers-derm-auto-vm.in", setup)
         for u in ("derm-auto-worker.service", "derm-auto-watch.service"):
             text = (AUTO / "units" / u).read_text()
             self.assertNotIn("SupplementaryGroups=incus-admin", text, u)
