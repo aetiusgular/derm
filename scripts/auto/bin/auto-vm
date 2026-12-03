@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+# derm's root helper for the test VM (scripts/auto/lib/autolib/vmhelper.py).
+# Run by derm-auto through sudo (/etc/sudoers.d/derm-auto-vm); root-owned.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from autolib import vmhelper  # noqa: E402
+
+sys.exit(vmhelper.main(sys.argv[1:]))

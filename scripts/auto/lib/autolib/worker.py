@@ -12,6 +12,7 @@ failure or goes to triage; 79's steps wait in queue/held/ as a new request
 until llama-swap answers (tests/vm/README.md; 3.8 row 7)."""
 
 import fcntl
+import io
 import json
 import re
 import shutil
@@ -19,7 +20,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import labels, limits, state, triage
 from .budget import Budget
@@ -151,63 +152,89 @@ class Lock:
         self.f.close()
 
 
-class IncusVm:
-    """The test VM through the Incus CLI (6.0.5; note CI F18 to F21)."""
+VM_CMD = ["/usr/bin/sudo", "-n", "/usr/local/lib/derm-auto/bin/auto-vm"]
+MAX_OUT_TAR = 4 * 1024 ** 3
+
+
+class HelperVm:
+    """The test VM through the root helper `auto-vm` (vmhelper.py), by sudo:
+    derm-auto is not in incus-admin (Tony's call of 3 Dec 13:39). The build
+    and the suite go in as one tar on the helper's stdin, made here as
+    derm-auto without following a link; the VM's output comes back as a tar
+    on its stdout, extracted here with tarfile's data filter."""
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.name = cfg["vm"]
-        self.incus = bin_path(cfg, "incus")
+        self.cmd = list(cfg.get("vm_cmd") or VM_CMD)
+        self.pending = {}
 
-    def _run(self, *args, timeout=600):
-        rc, out, err = run([self.incus, *args], timeout=timeout)
-        if rc != 0:
-            raise RuntimeError("incus %s: %s" % (args[0], err.strip()[:300]))
-        return out
+    def _helper(self, *args, timeout=900, stdin=None, stdout=None):
+        p = subprocess.run([*self.cmd, *args], stdin=stdin if stdin is not None else subprocess.DEVNULL,
+                           stdout=stdout if stdout is not None else subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=timeout)
+        if p.returncode != 0:
+            err = (p.stderr or b"").decode("utf-8", "replace").strip()[-300:]
+            raise RuntimeError("auto-vm %s exited %d: %s" % (args[0], p.returncode, err))
+        return p
+
+    def status(self):
+        return self._helper("status", timeout=120).stdout.decode("utf-8", "replace").strip()
 
     def restore(self, snap):
-        run([self.incus, "stop", self.name, "--force"], timeout=120)
-        self._run("snapshot", "restore", self.name, snap)
+        self._helper("restore", snap, timeout=1200)
 
     def start(self):
-        self._run("start", self.name)
-        import time
-        for _ in range(90):
-            rc, _, _ = run([self.incus, "exec", self.name, "--", "true"], timeout=10)
-            if rc == 0:
-                return
-            time.sleep(2)
-        raise RuntimeError("the VM's agent did not answer")
-
-    def push_tree(self, src, dest):
-        with tempfile.TemporaryDirectory() as d:
-            tf = Path(d) / "t.tar"
-            with tarfile.open(tf, "w") as t:
-                t.add(src, arcname=".")
-            self._run("exec", self.name, "--", "rm", "-rf", dest)
-            self._run("exec", self.name, "--", "mkdir", "-p", dest)
-            self._run("file", "push", str(tf), "%s/root/push.tar" % self.name)
-            self._run("exec", self.name, "--", "tar", "-C", dest, "-xf", "/root/push.tar")
-            self._run("exec", self.name, "--", "rm", "-f", "/root/push.tar")
-
-    def run_suite(self, steps, out_dir, timeout):
-        run([self.incus, "exec", self.name, "--env", "TZ=UTC", "--", "/bin/bash",
-             "/root/derm-suite/tests/vm/run-suite.sh", "--src", "/root/derm-src", "--out", "/root/out", *steps],
-            timeout=timeout)
-        self._run("exec", self.name, "--", "tar", "-C", "/root/out", "-cf", "/root/out.tar", ".")
-        with tempfile.TemporaryDirectory() as d:
-            tf = Path(d) / "out.tar"
-            self._run("file", "pull", "%s/root/out.tar" % self.name, str(tf))
-            with tarfile.open(tf) as t:
-                t.extractall(out_dir, filter="data")
-
-    def exec_probe(self, kind, timeout=300):
-        rc, out, err = run([self.incus, "exec", self.name, "--env", "TZ=UTC", "--", "/bin/bash",
-                            "/root/derm-suite/tests/vm/probe.sh", kind], timeout=timeout)
-        return rc, out + err
+        self._helper("start", timeout=600)
 
     def stop(self):
-        run([self.incus, "stop", self.name, "--force"], timeout=120)
+        try:
+            self._helper("stop", timeout=300)
+        except RuntimeError as e:
+            journal("stop: %s" % e)
+
+    def push_tree(self, src, dest):
+        """Recorded; sent with run_suite. dest is /root/derm-src or
+        /root/derm-suite, the two names the helper extracts."""
+        self.pending[dest] = Path(src)
+
+    def _tar(self, trees):
+        b = io.BytesIO()
+        with tarfile.open(fileobj=b, mode="w") as t:
+            for dest, src in trees.items():
+                name = PurePosixPath(dest).name
+                if name not in ("derm-src", "derm-suite"):
+                    raise ValueError("push to %s: only /root/derm-src and /root/derm-suite" % dest)
+                t.add(str(src), arcname=name)  # tarfile stores links as links (dereference=False)
+        return b.getvalue()
+
+    def run_suite(self, steps, out_dir, timeout):
+        data = self._tar(self.pending)
+        self.pending = {}
+        with tempfile.TemporaryDirectory() as d:
+            tin, tout = Path(d) / "in.tar", Path(d) / "out.tar"
+            tin.write_bytes(data)
+            with open(tin, "rb") as fi, open(tout, "wb") as fo:
+                self._helper("run-suite", *steps, "--timeout", str(int(timeout)), timeout=timeout + 3600,
+                             stdin=fi, stdout=fo)
+            if tout.stat().st_size > MAX_OUT_TAR:
+                raise RuntimeError("the VM's output is over %d bytes" % MAX_OUT_TAR)
+            with tarfile.open(tout) as t:
+                t.extractall(out_dir, filter=_no_links)
+
+    def exec_probe(self, kind, timeout=900):
+        p = subprocess.run([*self.cmd, "probe", kind], stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
+
+
+def _no_links(member, path):
+    """tarfile's data filter, and no link of any kind from the VM."""
+    if member.issym() or member.islnk():
+        return None
+    return tarfile.data_filter(member, path)
+
+
+IncusVm = HelperVm  # the name the rest of this file and the CLIs use
 
 
 def keep_traces(cfg, rid, out):
@@ -569,9 +596,7 @@ def probe(cfg, kind, vm=None):
         try:
             vm.restore("clean")
             vm.start()
-            suite = Path(cfg.get("suite_dir", "/usr/local/lib/derm-auto/vm"))
-            vm.push_tree(suite, "/root/derm-suite/tests/vm")
-            rc, out = vm.exec_probe(kind)
+            rc, out = vm.exec_probe(kind)  # the helper pushes its own root-owned probe.sh
         except RuntimeError as e:
             journal("probe %s: %s" % (kind, e))
             return False

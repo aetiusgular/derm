@@ -13,7 +13,7 @@
 # Its undo is scripts/auto/rig-undo.sh, which reads what this script recorded
 # in /etc/derm-auto/undo/. What it does, in order:
 #   1. apt: incus (6.0.5 in Ubuntu 26.04), util-linux-extra (wdctl), nftables
-#   2. the user derm-auto (system, no login, in incus-admin) and the group
+#   2. the user derm-auto (system, no login, NOT in incus-admin) and the group
 #      derm-auto-ctl (derm-auto and opone: auto-pause without root)
 #   3. folders: /var/lib/derm-auto (derm-auto, 0750), /var/lib/derm-auto-pause
 #      (root:derm-auto-ctl, 2770), /var/lib/derm-auto-root (root, 0755),
@@ -33,9 +33,10 @@
 #      Rust 1.97.0, TZ=UTC; snapshots `clean` and `clean-prev` (derm is built
 #      inside the VM at each run, from the commit under test)
 #
-# Open, for Tony (plans/parallel/auto_setup.md): incus-admin gives derm-auto
+# derm-auto reaches the VM only through the root helper auto-vm, by sudo with
+# fixed verbs (step 4b; Tony's call of 3 Dec 13:39): incus-admin would give it
 # full control of Incus, which is root on this host in effect (the review's
-# finding 3; plan section 8 names the risk).
+# finding 3).
 #
 # Nothing here prints a secret. Every program is named by its absolute path.
 set -euo pipefail
@@ -133,8 +134,12 @@ host() {
 		fi
 		if ! /usr/bin/id derm-auto >/dev/null 2>&1; then
 			run /usr/sbin/useradd --system --home-dir /var/lib/derm-auto --no-create-home \
-				--shell /usr/sbin/nologin --user-group --groups incus-admin,derm-auto-ctl derm-auto
+				--shell /usr/sbin/nologin --user-group --groups derm-auto-ctl derm-auto
 			record users derm-auto
+		fi
+		# An earlier install put derm-auto in incus-admin: take it out.
+		if /usr/bin/id -nG derm-auto 2>/dev/null | tr ' ' '\n' | grep -qx incus-admin; then
+			run /usr/bin/gpasswd -d derm-auto incus-admin
 		fi
 		if ! /usr/bin/id -nG "$PERSON" | tr ' ' '\n' | grep -qx derm-auto-ctl; then
 			run /usr/sbin/usermod -aG derm-auto-ctl "$PERSON"
@@ -168,6 +173,33 @@ host() {
 		(cd "$LIB" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$ETC/install.sha256"
 		git -C "$SRC" rev-parse HEAD >"$ETC/install.commit" 2>/dev/null || true
 	fi
+	say "4b. the root helper's sudoers rule (derm-auto may run auto-vm's verbs only)"
+	SUDOERS="$PREFIX/etc/sudoers.d/derm-auto-vm"
+	run install -d -m 0755 "$PREFIX/etc/sudoers.d"
+	if [ "$DRY" = 0 ]; then
+		tmp="$(mktemp)"
+		sed -e 's|@USER@|derm-auto|g' -e 's|@HELPER@|/usr/local/lib/derm-auto/bin/auto-vm|g' \
+			"$SRC/scripts/auto/conf/sudoers-derm-auto-vm.in" >"$tmp"
+		if [ "$SYSTEM" = 1 ]; then
+			# The rig's sudo is sudo-rs 0.2.13 (note CI); a file sudo cannot
+			# parse could lock sudo out, so it is checked before it goes in,
+			# and sudo is asked after.
+			/usr/sbin/visudo -c -f "$tmp" || { rm -f "$tmp"; echo "visudo refused the rule" >&2; exit 1; }
+		fi
+		install -m 0440 "$tmp" "$SUDOERS"
+		rm -f "$tmp"
+		if [ "$SYSTEM" = 1 ]; then
+			if ! /usr/bin/sudo -n -l -U derm-auto 2>/dev/null | grep -q /usr/local/lib/derm-auto/bin/auto-vm; then
+				rm -f "$SUDOERS"
+				echo "sudo does not list the helper for derm-auto; the rule was removed" >&2
+				exit 1
+			fi
+			echo "  sudo -l -U derm-auto lists auto-vm"
+		fi
+	else
+		printf '+ install -m 0440 (rendered %s) %s\n' "conf/sudoers-derm-auto-vm.in" "$SUDOERS"
+	fi
+
 	run install -d -m 0755 "$PREFIX/usr/local/bin"
 	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state; do
 		run ln -sfn "/usr/local/lib/derm-auto/bin/$c" "$PREFIX/usr/local/bin/$c"

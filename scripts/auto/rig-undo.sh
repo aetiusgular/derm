@@ -90,6 +90,8 @@ for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits a
 done
 run rm -rf "$LIB" "$PREFIX/var/lib/derm-auto-root" "$PREFIX/var/lib/derm-auto-pause"
 
+run rm -f "$PREFIX/etc/sudoers.d/derm-auto-vm"
+
 say "6. user and groups"
 if [ "$SYSTEM" = 1 ]; then
 	lines person-groups | while read -r p; do run /usr/bin/gpasswd -d "$p" derm-auto-ctl; done

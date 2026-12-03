@@ -10,13 +10,12 @@ ConditionPathExists=!/var/lib/derm-auto-root/bootloop
 Type=oneshot
 User=derm-auto
 Group=derm-auto
-# A usage-limit probe restores and starts the VM (3.10).
-SupplementaryGroups=incus-admin
 ExecStart=/usr/local/lib/derm-auto/bin/auto-watch
 TimeoutStartSec=25min
 Restart=on-failure
 RestartSec=60
-NoNewPrivileges=yes
+# No NoNewPrivileges: the VM is reached through sudo and the root helper
+# auto-vm (vmhelper.py), which a no-new-privileges process cannot start.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

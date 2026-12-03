@@ -1,0 +1,6 @@
+# derm's test VM (plans/parallel/auto_setup.md; scripts/auto/lib/autolib/vmhelper.py).
+# @USER@ may run the root helper with these arguments only, as root, with no
+# password. No SETENV, no other user, no shell: the helper checks its
+# arguments again and builds its own environment. Installed as
+# /etc/sudoers.d/derm-auto-vm (no '.' in the name: sudo skips such files).
+@USER@ ALL=(root) NOPASSWD: @HELPER@ status, @HELPER@ restore clean, @HELPER@ restore clean-prev, @HELPER@ start, @HELPER@ stop, @HELPER@ run-suite *, @HELPER@ probe claude-code, @HELPER@ probe codex

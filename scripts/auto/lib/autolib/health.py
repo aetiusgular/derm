@@ -48,16 +48,13 @@ def run_checks(cfg):
     pct = round(100 * du.used / du.total, 1)
     add("disk", pct < 90, "%s%% used" % pct)
 
-    rc, o, _ = sh([bin_path(cfg, "incus"), "list", cfg["vm"], "--format", "json"], timeout=30)
-    if rc == 0:
-        try:
-            vms = json.loads(o)
-            st = vms[0]["status"] if vms else "missing"
-        except (ValueError, KeyError, IndexError):
-            st = "unreadable"
+    # Through the root helper (derm-auto is not in incus-admin).
+    from .worker import HelperVm
+    try:
+        st = HelperVm(cfg).status()
         add("vm", st in ("Running", "Stopped"), st)
-    else:
-        add("vm", False, "incus rc %d" % rc)
+    except Exception as e:  # noqa: BLE001 - a check reports, it does not raise
+        add("vm", False, str(e)[:120])
 
     try:
         with urllib.request.urlopen(cfg["llama_url"].rstrip("/") + "/running", timeout=5) as r:
