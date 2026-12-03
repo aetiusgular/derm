@@ -1,0 +1,23 @@
+# derm's VM worker (plans/autonomous_build_plan.md 3.4): one request per run.
+[Unit]
+Description=derm auto: the VM worker
+Wants=network-online.target
+After=network-online.target incus.service
+ConditionPathExists=!/var/lib/derm-auto-root/bootloop
+
+[Service]
+Type=oneshot
+User=derm-auto
+Group=derm-auto
+SupplementaryGroups=incus-admin
+ExecStart=/usr/local/lib/derm-auto/bin/auto-worker
+TimeoutStartSec=5h
+Restart=on-failure
+RestartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/derm-auto
+Environment=HOME=/var/lib/derm-auto
+Environment="GIT_SSH_COMMAND=ssh -i /var/lib/derm-auto/.ssh/derm-vm-results -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/derm-auto/.ssh/known_hosts"

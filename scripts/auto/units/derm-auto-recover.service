@@ -1,0 +1,11 @@
+# derm's self-recovery, layer 4 (plans/autonomous_build_plan.md 3.9; AC-15 (a)).
+# Root: it restarts NetworkManager and tailscaled, stops llama-swap and reboots,
+# each only after its wait and under its guards (scripts/auto/lib/autolib/recover.py).
+[Unit]
+Description=derm auto: self-recovery check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/derm-auto/bin/auto-recover
+TimeoutStartSec=10min
+Environment=DERM_AUTO_CONFIG=/etc/derm-auto/config.json

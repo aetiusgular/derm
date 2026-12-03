@@ -1,0 +1,19 @@
+# derm's test VM on the host (plans/autonomous_build_plan.md 3.4; note CI
+# F18, F19). The VM's bridge `dermvm` (10.211.77.0/24, no IPv6) may reach the
+# host only for DHCP and DNS (Incus's dnsmasq) and llama-swap's port 8080 on
+# the bridge address; it may not reach the LAN, the tailnet, link-local or
+# the host's other services. A drop here holds whatever other tables accept.
+table inet derm_auto {
+	chain input {
+		type filter hook input priority filter - 1; policy accept;
+		iifname "dermvm" udp dport { 53, 67 } accept
+		iifname "dermvm" tcp dport 53 accept
+		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 8080 accept
+		iifname "dermvm" counter drop
+	}
+	chain forward {
+		type filter hook forward priority filter - 1; policy accept;
+		iifname "dermvm" meta nfproto ipv6 counter drop
+		iifname "dermvm" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 224.0.0.0/4 } counter drop
+	}
+}

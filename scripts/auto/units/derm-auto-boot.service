@@ -1,0 +1,12 @@
+# Once per boot: the previous boot's cause, the boot-loop guard (3.9).
+[Unit]
+Description=derm auto: record this boot and its cause
+After=local-fs.target systemd-journald.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/derm-auto/bin/auto-recover --boot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

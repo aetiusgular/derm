@@ -1,0 +1,15 @@
+# The test VM's network rules on the host (3.4; note CI F18, F19): derm's own
+# nftables table, and Docker's DOCKER-USER accepts for the VM's bridge.
+[Unit]
+Description=derm auto: network rules for the test VM
+After=network-pre.target docker.service incus.service ufw.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/derm-auto/net/net-up.sh
+ExecStop=/usr/local/lib/derm-auto/net/net-down.sh
+
+[Install]
+WantedBy=multi-user.target

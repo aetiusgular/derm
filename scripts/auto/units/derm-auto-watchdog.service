@@ -1,0 +1,19 @@
+# Layer 1 (3.9): Ubuntu's kernel package blacklists sp5100_tco and
+# systemd-modules-load honours the blacklist (KMOD_PROBE_APPLY_BLACKLIST,
+# systemd v259 src/shared/module-util.c:113-125), so modules-load.d cannot
+# load it. modprobe by name ignores the blacklist (modprobe(8), -b), and
+# PID 1 opens /dev/watchdog0 at its next ping once it exists
+# (src/shared/watchdog.c:534-547). research-notes/CI_autonomous_setup.md F22-F25.
+[Unit]
+Description=derm auto: load the chipset watchdog driver (sp5100_tco)
+DefaultDependencies=no
+After=systemd-modules-load.service
+Before=sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/modprobe sp5100_tco
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

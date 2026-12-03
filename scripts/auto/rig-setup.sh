@@ -1,0 +1,308 @@
+#!/bin/bash
+# derm's autonomous loop on the rig: install (plans/autonomous_build_plan.md
+# 4.1 T2; research-notes/CI_autonomous_setup.md). Tony reads this whole file
+# and runs it as root on the rig, once:
+#
+#   sudo bash scripts/auto/rig-setup.sh --dry-run    # prints every step, changes nothing
+#   sudo bash scripts/auto/rig-setup.sh              # host, then the VM
+#   sudo bash scripts/auto/rig-setup.sh --only host  # or --only vm
+#   sudo bash scripts/auto/rig-setup.sh --rebuild-vm # deletes and rebuilds the VM and its snapshots
+#   sudo bash scripts/auto/rig-setup.sh --start      # T7: the watcher's and worker's timers on
+#   sudo bash scripts/auto/rig-setup.sh --stop       # "auto, stop": those timers off
+#
+# Its undo is scripts/auto/rig-undo.sh, which reads what this script recorded
+# in /etc/derm-auto/undo/. What it does, in order:
+#   1. apt: incus (6.0.5 in Ubuntu 26.04), util-linux-extra (wdctl), nftables
+#   2. the user derm-auto (system, no login, in incus-admin) and the group
+#      derm-auto-ctl (derm-auto and opone: auto-pause without root)
+#   3. folders: /var/lib/derm-auto (derm-auto, 0750), /var/lib/derm-auto-pause
+#      (root:derm-auto-ctl, 2770), /var/lib/derm-auto-root (root, 0755),
+#      /etc/derm-auto (root, 0755), /etc/derm-auto/secrets (root:derm-auto, 0750)
+#   4. root-owned copies of the scripts in /usr/local/lib/derm-auto, hashed
+#   5. /etc/derm-auto/config.json; a random ntfy topic in secrets/ntfy-topic
+#   6. the results repository's deploy key (for T3) and GitHub's host keys
+#      from https://api.github.com/meta
+#   7. Incus: a storage pool `derm` (dir), the bridge `dermvm`
+#      (10.211.77.1/24, NAT, no IPv6), the ACL `derm-vm`, the volume `signin`
+#   8. host rules: derm's nftables table and DOCKER-USER accepts (a unit), and
+#      UFW rules for DHCP, DNS and port 8080 from dermvm
+#   9. self-recovery (3.9): the watchdog drop-in, the sysctl file, the module
+#      loader, the recover timer and the boot record
+#  10. the units, enabled; the watcher's and worker's timers stay off until --start
+#  11. the VM: Ubuntu 26.04 with the host's kernel, the pinned harnesses,
+#      derm built once, TZ=UTC; snapshots `clean` and `clean-prev`
+#
+# Nothing here prints a secret. Every program is named by its absolute path.
+set -euo pipefail
+export LC_ALL=C
+
+DRY=0
+ONLY=all
+REBUILD=0
+ACTION=install
+PREFIX=""   # tests only: install files under a prefix
+SYSTEM=1    # tests only: 0 skips every system command
+for a in "$@"; do
+	case "$a" in
+	--dry-run) DRY=1 ;;
+	--only) ;;
+	host | vm) ONLY="$a" ;;
+	--rebuild-vm) REBUILD=1 ONLY=vm ;;
+	--start) ACTION=start ;;
+	--stop) ACTION=stop ;;
+	--prefix=*) PREFIX="${a#--prefix=}" ;;
+	--no-system) SYSTEM=0 ;;
+	*) echo "unknown argument: $a" >&2; exit 2 ;;
+	esac
+done
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+LIB="$PREFIX/usr/local/lib/derm-auto"
+ETC="$PREFIX/etc/derm-auto"
+VAR="$PREFIX/var/lib/derm-auto"
+VARP="$PREFIX/var/lib/derm-auto-pause"
+VARR="$PREFIX/var/lib/derm-auto-root"
+UNITS="$PREFIX/etc/systemd/system"
+UNDO="$ETC/undo"
+PERSON="${DERM_AUTO_PERSON:-opone}"
+VM=derm-vm
+POOL=derm
+NET=dermvm
+HOST_KERNEL="$(uname -r)"
+PINS_CLAUDE=2.1.322
+PINS_CODEX=0.167.2
+PINS_PI=1.6.0
+
+say() { printf '== %s\n' "$*"; }
+run() {
+	printf '+ %s\n' "$*"
+	[ "$DRY" = 1 ] && return 0
+	"$@"
+}
+sys() { [ "$SYSTEM" = 1 ] && run "$@" || printf '  (skipped, --no-system) %s\n' "$*"; }
+record() { [ "$DRY" = 1 ] || printf '%s\n' "$2" >>"$UNDO/$1"; }
+
+if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
+	[ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 2; }
+	. /etc/os-release
+	[ "$VERSION_ID" = 26.04 ] || { echo "this is written for Ubuntu 26.04; found $VERSION_ID" >&2; exit 2; }
+fi
+
+if [ "$ACTION" != install ]; then
+	for t in derm-auto-watch.timer derm-auto-worker.timer; do
+		if [ "$ACTION" = start ]; then sys /usr/bin/systemctl enable --now "$t"; else sys /usr/bin/systemctl disable --now "$t"; fi
+	done
+	exit 0
+fi
+
+host() {
+	say "1. packages"
+	[ "$DRY" = 1 ] || mkdir -p "$UNDO"
+	if [ "$SYSTEM" = 1 ]; then
+		for p in incus util-linux-extra nftables; do
+			if ! /usr/bin/dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
+				record packages "$p"
+			fi
+		done
+		run /usr/bin/apt-get update -q
+		run /usr/bin/apt-get install -y -q incus util-linux-extra nftables
+	fi
+
+	say "2. user derm-auto, group derm-auto-ctl"
+	if [ "$SYSTEM" = 1 ]; then
+		if ! /usr/bin/getent group derm-auto-ctl >/dev/null; then
+			run /usr/sbin/groupadd --system derm-auto-ctl
+			record groups derm-auto-ctl
+		fi
+		if ! /usr/bin/id derm-auto >/dev/null 2>&1; then
+			run /usr/sbin/useradd --system --home-dir /var/lib/derm-auto --no-create-home \
+				--shell /usr/sbin/nologin --user-group --groups incus-admin,derm-auto-ctl derm-auto
+			record users derm-auto
+		fi
+		if ! /usr/bin/id -nG "$PERSON" | tr ' ' '\n' | grep -qx derm-auto-ctl; then
+			run /usr/sbin/usermod -aG derm-auto-ctl "$PERSON"
+			record person-groups "$PERSON"
+		fi
+	fi
+
+	say "3. folders"
+	run install -d -m 0755 "$LIB" "$ETC" "$VARR" "$UNDO"
+	run install -d -m 0750 "$VAR"
+	run install -d -m 2770 "$VARP"
+	run install -d -m 0750 "$ETC/secrets"
+	if [ "$SYSTEM" = 1 ]; then
+		run chown derm-auto:derm-auto "$VAR"
+		run chown root:derm-auto-ctl "$VARP"
+		run chown root:derm-auto "$ETC/secrets"
+	fi
+
+	say "4. root-owned copies, hashed"
+	run rm -rf "$LIB/bin" "$LIB/lib" "$LIB/net" "$LIB/vm"
+	run install -d -m 0755 "$LIB/bin" "$LIB/lib/autolib" "$LIB/net" "$LIB/vm"
+	for f in "$SRC"/scripts/auto/bin/auto-*; do run install -m 0755 "$f" "$LIB/bin/"; done
+	for f in "$SRC"/scripts/auto/lib/autolib/*.py; do run install -m 0644 "$f" "$LIB/lib/autolib/"; done
+	run install -m 0644 "$SRC/scripts/auto/net/derm_auto.nft" "$LIB/net/"
+	run install -m 0755 "$SRC/scripts/auto/net/net-up.sh" "$SRC/scripts/auto/net/net-down.sh" "$LIB/net/"
+	for f in "$SRC"/tests/vm/*; do [ -f "$f" ] && run install -m 0644 "$f" "$LIB/vm/"; done
+	if [ "$DRY" = 0 ]; then
+		(cd "$LIB" && find . -type f -print0 | sort -z | xargs -0 sha256sum) >"$ETC/install.sha256"
+		git -C "$SRC" rev-parse HEAD >"$ETC/install.commit" 2>/dev/null || true
+	fi
+	run install -d -m 0755 "$PREFIX/usr/local/bin"
+	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state; do
+		run ln -sfn "/usr/local/lib/derm-auto/bin/$c" "$PREFIX/usr/local/bin/$c"
+	done
+
+	say "5. config and derm's ntfy topic"
+	if [ "$DRY" = 0 ] && [ ! -e "$ETC/config.json" ]; then
+		cat >"$ETC/config.json" <<-JSON
+		{
+		 "root": "/var/lib/derm-auto",
+		 "root_state": "/var/lib/derm-auto-root",
+		 "pause_dir": "/var/lib/derm-auto-pause",
+		 "results": "/var/lib/derm-auto/results",
+		 "results_remote": "git@github.com:aetiusgular/derm-vm-results.git",
+		 "secrets": "/etc/derm-auto/secrets",
+		 "trigger_id": "",
+		 "vm": "$VM",
+		 "suite_dir": "/usr/local/lib/derm-auto/vm",
+		 "bins": {"incus": "/usr/bin/incus", "tailscale": "/usr/bin/tailscale", "nvidia-smi": "/usr/bin/nvidia-smi",
+		          "nmcli": "/usr/bin/nmcli", "systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl",
+		          "loginctl": "/usr/bin/loginctl"}
+		}
+		JSON
+		chmod 0644 "$ETC/config.json"
+	fi
+	if [ "$DRY" = 0 ] && [ ! -e "$ETC/secrets/ntfy-topic" ]; then
+		# 32 random bytes as 43 URL-safe characters: ntfy.sh has no token on
+		# its free tier, so the name is the secret (note CI F13, F14).
+		printf 'derm-%s\n' "$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')" >"$ETC/secrets/ntfy-topic"
+		chmod 0640 "$ETC/secrets/ntfy-topic"
+		[ "$SYSTEM" = 1 ] && chown root:derm-auto "$ETC/secrets/ntfy-topic"
+		echo "  derm's ntfy topic written to /etc/derm-auto/secrets/ntfy-topic (not printed; T9 reads it)"
+	fi
+
+	say "6. deploy key for derm-vm-results (T3) and GitHub's host keys"
+	if [ "$SYSTEM" = 1 ]; then
+		run install -d -m 0700 -o derm-auto -g derm-auto "$VAR/.ssh"
+		if [ "$DRY" = 0 ] && [ ! -e "$VAR/.ssh/derm-vm-results" ]; then
+			run /usr/sbin/runuser -u derm-auto -- /usr/bin/ssh-keygen -q -t ed25519 -N '' \
+				-C "derm-vm-results worker on $(hostname)" -f "$VAR/.ssh/derm-vm-results"
+		fi
+		if [ "$DRY" = 0 ]; then
+			/usr/bin/curl -fsS https://api.github.com/meta | /usr/bin/python3 -I -c \
+				'import json,sys; [print("github.com " + k) for k in json.load(sys.stdin)["ssh_keys"]]' \
+				>"$VAR/.ssh/known_hosts"
+			chown derm-auto:derm-auto "$VAR/.ssh/known_hosts"
+			echo "  T3: add this public key to aetiusgular/derm-vm-results as a deploy key with write access:"
+			sed 's/^/    /' "$VAR/.ssh/derm-vm-results.pub"
+		fi
+	fi
+
+	say "7. Incus: pool, bridge, ACL, sign-in volume"
+	if [ "$SYSTEM" = 1 ]; then
+		if ! /usr/bin/incus storage show "$POOL" >/dev/null 2>&1; then
+			run /usr/bin/incus storage create "$POOL" dir
+			record incus "storage $POOL"
+		fi
+		if ! /usr/bin/incus network show "$NET" >/dev/null 2>&1; then
+			run /usr/bin/incus network create "$NET" ipv4.address=10.211.77.1/24 ipv4.nat=true ipv6.address=none
+			record incus "network $NET"
+		fi
+		if ! /usr/bin/incus network acl show derm-vm >/dev/null 2>&1; then
+			run /usr/bin/incus network acl create derm-vm
+			record incus "acl derm-vm"
+			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=tcp \
+				destination=10.211.77.1/32 destination_port=8080
+			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=udp \
+				destination=10.211.77.1/32 destination_port=53
+			run /usr/bin/incus network acl rule add derm-vm egress action=allow protocol=tcp \
+				destination=10.211.77.1/32 destination_port=53
+			run /usr/bin/incus network acl rule add derm-vm egress action=reject \
+				destination=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16
+			run /usr/bin/incus network set "$NET" security.acls=derm-vm \
+				security.acls.default.egress.action=allow security.acls.default.ingress.action=drop
+		fi
+		if ! /usr/bin/incus storage volume show "$POOL" signin >/dev/null 2>&1; then
+			run /usr/bin/incus storage volume create "$POOL" signin size=1GiB
+			record incus "volume $POOL signin"
+		fi
+	fi
+
+	say "8. host rules for the VM's bridge"
+	run install -d -m 0755 "$UNITS"
+	run install -m 0644 "$SRC/scripts/auto/units/derm-auto-net.service" "$UNITS/"
+	if [ "$SYSTEM" = 1 ] && /usr/sbin/ufw status | grep -q "Status: active"; then
+		out_if="$(/usr/sbin/ip route show default | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')"
+		for rule in "allow in on $NET to any port 67 proto udp" \
+			"allow in on $NET to 10.211.77.1 port 53" \
+			"allow in on $NET to 10.211.77.1 port 8080 proto tcp" \
+			"route allow in on $NET out on $out_if"; do
+			# shellcheck disable=SC2086
+			run /usr/sbin/ufw $rule
+			record ufw "$rule"
+		done
+	fi
+
+	say "9. self-recovery (3.9)"
+	PREV="$UNDO/sysctl.previous"
+	if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ] && [ ! -e "$PREV" ]; then
+		for k in kernel.panic kernel.panic_on_oops kernel.softlockup_panic kernel.hardlockup_panic \
+			kernel.hung_task_timeout_secs kernel.hung_task_panic; do
+			printf '%s = %s\n' "$k" "$(/usr/sbin/sysctl -n "$k")" >>"$PREV"
+		done
+	fi
+	run install -d -m 0755 "$PREFIX/etc/systemd/system.conf.d" "$PREFIX/etc/sysctl.d"
+	run install -m 0644 "$SRC/scripts/auto/conf/20-derm-watchdog.conf" "$PREFIX/etc/systemd/system.conf.d/"
+	run install -m 0644 "$SRC/scripts/auto/conf/90-derm-recover.conf" "$PREFIX/etc/sysctl.d/"
+	sys /usr/sbin/sysctl -p /etc/sysctl.d/90-derm-recover.conf
+
+	say "10. units"
+	for u in "$SRC"/scripts/auto/units/*; do run install -m 0644 "$u" "$UNITS/"; done
+	sys /usr/bin/systemctl daemon-reload
+	sys /usr/bin/systemctl enable --now derm-auto-net.service derm-auto-watchdog.service
+	sys /usr/bin/systemctl enable derm-auto-boot.service
+	sys /usr/bin/systemctl enable --now derm-auto-recover.timer
+	# PID 1 reads [Manager] settings when it re-executes (systemd-system.conf(5)).
+	sys /usr/bin/systemctl daemon-reexec
+	if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
+		echo "  the chipset watchdog, as the driver saw it:"
+		/usr/bin/journalctl -k -b --no-pager -o cat | grep -i sp5100 | tail -5 | sed 's/^/    /' || true
+		/usr/bin/wdctl 2>&1 | sed 's/^/    /' || echo "    no watchdog device: layer 1 is absent (see the lines above)"
+	fi
+}
+
+vm() {
+	say "11. the test VM ($VM)"
+	[ "$SYSTEM" = 1 ] || { echo "  (skipped, --no-system)"; return 0; }
+	if [ "$REBUILD" = 1 ] && /usr/bin/incus info "$VM" >/dev/null 2>&1; then
+		run /usr/bin/incus delete --force "$VM"
+	fi
+	if ! /usr/bin/incus info "$VM" >/dev/null 2>&1; then
+		run /usr/bin/incus init images:ubuntu/26.04 "$VM" --vm --storage "$POOL" --network "$NET" \
+			-c limits.cpu=8 -c limits.memory=16GiB -c boot.autostart=true \
+			-d root,size=40GiB
+		grep -qx "vm $VM" "$UNDO/incus" 2>/dev/null || record incus "vm $VM"
+		run /usr/bin/incus config device add "$VM" signin disk pool="$POOL" source=signin path=/srv/signin
+		run /usr/bin/incus start "$VM"
+		for _ in $(seq 90); do /usr/bin/incus exec "$VM" -- true 2>/dev/null && break; sleep 2; done
+		run /usr/bin/incus file push "$SRC/tests/vm/provision.sh" "$VM/root/provision.sh"
+		run /usr/bin/incus exec "$VM" --env "HOST_KERNEL=$HOST_KERNEL" --env "PIN_CLAUDE=$PINS_CLAUDE" \
+			--env "PIN_CODEX=$PINS_CODEX" --env "PIN_PI=$PINS_PI" -- /bin/bash /root/provision.sh
+		run /usr/bin/incus restart "$VM"
+		for _ in $(seq 90); do /usr/bin/incus exec "$VM" -- true 2>/dev/null && break; sleep 2; done
+		run /usr/bin/incus exec "$VM" -- /bin/bash -c 'test "$(uname -r)" = "'"$HOST_KERNEL"'"'
+		run /usr/bin/incus stop "$VM"
+	fi
+	/usr/bin/incus snapshot delete "$VM" clean-prev 2>/dev/null || true
+	/usr/bin/incus snapshot rename "$VM" clean clean-prev 2>/dev/null || true
+	run /usr/bin/incus snapshot create "$VM" clean
+	/usr/bin/incus snapshot show "$VM" clean-prev >/dev/null 2>&1 || run /usr/bin/incus snapshot create "$VM" clean-prev
+}
+
+case "$ONLY" in
+all) host; vm ;;
+host) host ;;
+vm) vm ;;
+esac
+say "done. Undo: sudo bash $SRC/scripts/auto/rig-undo.sh"

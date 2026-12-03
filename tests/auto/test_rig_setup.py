@@ -1,0 +1,110 @@
+"""rig-setup.sh and rig-undo.sh (plan 4.1 T2): in the cloud, with a prefix
+and no system commands, the install lays out root-owned copies, the config
+and derm's ntfy topic with the modes it says, and the undo leaves nothing of
+derm's behind. The system half (apt, users, Incus, UFW, units, the VM) runs
+only on the rig, on Tony's yes (S0-5)."""
+
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import REPO
+
+SETUP = REPO / "scripts" / "auto" / "rig-setup.sh"
+UNDO = REPO / "scripts" / "auto" / "rig-undo.sh"
+
+
+def sh(*args):
+    return subprocess.run(["bash", *map(str, args)], capture_output=True, text=True, timeout=120)
+
+
+class Setup(unittest.TestCase):
+    def test_a_dry_run_names_every_stage_and_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = sh(SETUP, "--dry-run", "--no-system", "--prefix=" + d)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            for n in range(1, 12):
+                self.assertIn("== %d. " % n, p.stdout)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
+    def test_the_install_and_its_undo_with_a_prefix(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = sh(SETUP, "--no-system", "--prefix=" + d)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            lib = root / "usr/local/lib/derm-auto"
+            self.assertEqual(sorted(x.name for x in (lib / "bin").iterdir()),
+                             sorted(x.name for x in (REPO / "scripts/auto/bin").iterdir()))
+            for f in (lib / "bin").iterdir():
+                self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o755, f)
+            for f in (lib / "lib/autolib").iterdir():
+                self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o644, f)
+            sums = (root / "etc/derm-auto/install.sha256").read_text()
+            self.assertIn("./bin/auto-watch", sums)
+            cfg = json.loads((root / "etc/derm-auto/config.json").read_text())
+            self.assertEqual(cfg["results_remote"], "git@github.com:aetiusgular/derm-vm-results.git")
+            topic = root / "etc/derm-auto/secrets/ntfy-topic"
+            self.assertEqual(stat.S_IMODE(topic.stat().st_mode), 0o640)
+            self.assertGreaterEqual(len(topic.read_text().strip()), 40)
+            self.assertNotIn(topic.read_text().strip(), p.stdout)
+            self.assertEqual(stat.S_IMODE((root / "var/lib/derm-auto-pause").stat().st_mode), 0o2770)
+            for u in (REPO / "scripts/auto/units").iterdir():
+                self.assertTrue((root / "etc/systemd/system" / u.name).exists(), u.name)
+            self.assertTrue((root / "etc/systemd/system.conf.d/20-derm-watchdog.conf").exists())
+            self.assertTrue((root / "etc/sysctl.d/90-derm-recover.conf").exists())
+            # A second run keeps the topic.
+            before = topic.read_text()
+            self.assertEqual(sh(SETUP, "--no-system", "--prefix=" + d).returncode, 0)
+            self.assertEqual(topic.read_text(), before)
+
+            u = sh(UNDO, "--no-system", "--prefix=" + d)
+            self.assertEqual(u.returncode, 0, u.stdout + u.stderr)
+            left = [str(p.relative_to(root)) for p in root.rglob("*") if "derm" in p.name]
+            self.assertEqual(left, [])
+
+    def test_the_launchers_run_from_the_installed_copy(self):
+        with tempfile.TemporaryDirectory() as d:
+            sh(SETUP, "--no-system", "--prefix=" + d)
+            env = dict(os.environ, DERM_AUTO_CONFIG="/nonexistent")
+            p = subprocess.run([str(Path(d) / "usr/local/lib/derm-auto/bin/auto-limits"), "detect", "codex",
+                                str(REPO / "tests/auto/standins/limits/codex-nodate.txt")],
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(json.loads(p.stdout)["kind"], "codex", p.stderr)
+
+
+@unittest.skipUnless(os.geteuid() == 0 and Path("/usr/sbin/nft").exists(), "needs root and nft (cloud or CI)")
+class HostRules(unittest.TestCase):
+    def test_derms_nftables_table_loads_and_goes(self):
+        f = REPO / "scripts/auto/net/derm_auto.nft"
+        p = subprocess.run(["/usr/sbin/nft", "-f", str(f)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        listed = subprocess.run(["/usr/sbin/nft", "list", "table", "inet", "derm_auto"], capture_output=True, text=True)
+        self.assertIn('iifname "dermvm" counter', listed.stdout)
+        subprocess.run(["/usr/sbin/nft", "delete", "table", "inet", "derm_auto"], check=True)
+
+
+class Units(unittest.TestCase):
+    def test_every_unit_names_installed_paths_only_and_the_timers_have_services(self):
+        units = REPO / "scripts/auto/units"
+        for u in units.iterdir():
+            text = u.read_text()
+            for line in text.splitlines():
+                if line.startswith("ExecStart="):
+                    prog = line.split("=", 1)[1].split()[0]
+                    self.assertTrue(prog.startswith("/usr/local/lib/derm-auto/") or prog == "/usr/sbin/modprobe",
+                                    (u.name, prog))
+            if u.suffix == ".timer":
+                self.assertTrue((units / (u.stem + ".service")).exists(), u.name)
+        for name in ("derm-auto-watch.service", "derm-auto-worker.service"):
+            t = (units / name).read_text()
+            self.assertIn("User=derm-auto", t)
+            self.assertIn("NoNewPrivileges=yes", t)
+            self.assertIn("ConditionPathExists=!/var/lib/derm-auto-root/bootloop", t)
+
+
+if __name__ == "__main__":
+    unittest.main()
