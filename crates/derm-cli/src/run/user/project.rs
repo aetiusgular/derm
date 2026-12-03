@@ -489,8 +489,9 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
 
 /// Lane PG, call 1a: the harnesses whose tool commands derm's tool shell can
 /// take, read at the versions in use: Claude Code 2.1.322 runs each Bash
-/// command, hook and MCP server's command line through
-/// `CLAUDE_CODE_SHELL_PREFIX` (its binary: `$Hn`, `Gwe`, `mcpShellPrefix`);
+/// command, hook and stdio MCP server through `CLAUDE_CODE_SHELL_PREFIX`
+/// (its binary: `$Hn` and `Gwe` for commands and hooks; the MCP connect
+/// spawns the prefix whole, P2B-2);
 /// Codex 0.167.2 runs every command and hook with the `bash` it finds on
 /// `PATH` when the account's login shell is not one (`shell_detect.rs:205-
 /// 247`). Pi 1.6.0's `shellPath` (`core/settings-manager.js`) is not wired.
@@ -502,14 +503,19 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 }
 
 /// The variables that send `harness`'s tool commands through the tool
-/// shell in `dir` (call 1a): Claude Code's prefix (`<dir>/bash -c`, which
-/// Claude Code splits at its last " -", the binary's `Gwe`), Codex's `PATH`
-/// with `dir` first. Applied over [`project_env`]'s.
+/// shell in `dir` (call 1a): Claude Code's prefix (`<dir>/prefix`, one
+/// program that takes one command string: Claude Code 2.1.322 spawns a
+/// stdio MCP server as the prefix whole, P2B-2, and runs a Bash command or
+/// hook as `'<prefix>' '<command>'` when the prefix has no " -", `Gwe`),
+/// Codex's `PATH` with `dir` first. Applied over [`project_env`]'s.
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
     match harness {
         "claude-code" => {
             env.retain(|(k, _)| k != "CLAUDE_CODE_SHELL_PREFIX");
-            env.push(("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/bash -c")));
+            env.push((
+                "CLAUDE_CODE_SHELL_PREFIX".into(),
+                format!("{dir}/{}", crate::run::mount::PREFIX),
+            ));
         }
         "codex" => {
             for (k, v) in env.iter_mut() {
@@ -1040,8 +1046,9 @@ mod tests {
         let dir = "/var/lib/derm/agents/max/projects/.derm-tool";
         let mut cc = project_env(&chat(&id, &f, "claude-code"));
         tool_shell_env("claude-code", dir, &mut cc);
+        // P2B-2: one program, no " -" for Claude Code to split or spawn whole.
         assert!(
-            cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/bash -c"))),
+            cc.contains(&("CLAUDE_CODE_SHELL_PREFIX".into(), format!("{dir}/prefix"))),
             "{cc:?}"
         );
         let mut cx = project_env(&chat(&id, &f, "codex"));

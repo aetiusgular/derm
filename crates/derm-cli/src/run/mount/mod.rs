@@ -76,6 +76,13 @@ pub(crate) const TOOL_DIR: &str = ".derm-tool";
 /// The marker the tool shell probes: readable in the chat's domain, not in
 /// a tool command's, so a tool shell inside one adds no second layer.
 pub(crate) const MARKER: &str = "outer";
+/// P2B-2: Claude Code's `CLAUDE_CODE_SHELL_PREFIX`, one program that takes
+/// one command string. Claude Code 2.1.322 runs a stdio MCP server as the
+/// whole prefix with the server's quoted command line as its one argument
+/// (no split), and a Bash command or hook as `'<prefix>' '<command>'` when
+/// the prefix has no " -" (`Gwe`); `<dir>/bash -c` split for the second and
+/// was spawned whole, and failed, for the first ([`prefix_script`]).
+pub(crate) const PREFIX: &str = "prefix";
 
 /// The layer's description, inside the chat's spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +207,7 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             keep(&mut t.write);
             keep(&mut t.unix);
             t.exec.push(format!("{dir}/bash"));
+            t.exec.push(format!("{dir}/{PREFIX}"));
             Some(t)
         }
     };
@@ -207,12 +215,35 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
 }
 
 /// The tool shell's script: the harness's shell route runs it with the
-/// shell's own arguments (Claude Code's `CLAUDE_CODE_SHELL_PREFIX` as
-/// `'<dir>/bash' -c '<command>'`, the binary's `Gwe`; Codex's `bash` found
-/// on `PATH`, `shell_detect.rs:205-247` at `rust-v0.167.2`), and it runs
-/// bash in a further domain without the store.
+/// shell's own arguments (Codex's `bash` found on `PATH`,
+/// `shell_detect.rs:205-247` at `rust-v0.167.2`; Claude Code reaches it
+/// through [`prefix_script`]), and it runs bash in a further domain without
+/// the store.
 pub(crate) fn tool_script(derm: &str, dir: &str) -> String {
     format!("#!/bin/sh\nexec '{derm}' landlock --tool '{dir}/tool.json' -- /bin/bash \"$@\"\n")
+}
+
+/// P2B-2: Claude Code's prefix ([`PREFIX`]): its one argument is a command
+/// string, run by bash in the tool domain as the tool shell runs `-c`. Any
+/// other count of arguments is not one Claude Code 2.1.322 sends (its MCP
+/// connect, `Gwe`), and stops.
+pub(crate) fn prefix_script(derm: &str, dir: &str) -> String {
+    format!(
+        "#!/bin/sh\n[ \"$#\" -eq 1 ] || {{ echo \"derm's tool shell prefix: one command string expected, got $#\" >&2; exit 2; }}\nexec '{derm}' landlock --tool '{dir}/tool.json' -- /bin/bash -c \"$1\"\n"
+    )
+}
+
+/// The tool shell's files, by name in its folder, as the layer binds them.
+pub(crate) fn tool_files(derm: &str, dir: &str, spec: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("bash", tool_script(derm, dir).into_bytes()),
+        (PREFIX, prefix_script(derm, dir).into_bytes()),
+        ("tool.json", spec),
+        (
+            MARKER,
+            b"derm's tool shell adds its domain where this can be read\n".to_vec(),
+        ),
+    ]
 }
 
 /// Whether `s` can sit inside a single-quoted shell word and a bubblewrap
@@ -325,7 +356,7 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
         if let Some(dir) = layer.tool_dir() {
             a.extend(["--perms".into(), "0755".into(), "--dir".into(), dir]);
             for (fd, dest) in data {
-                let perms = if dest.ends_with("/bash") {
+                let perms = if dest.ends_with("/bash") || dest.ends_with(&format!("/{PREFIX}")) {
                     "0555"
                 } else {
                     "0444"
@@ -540,15 +571,7 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
             Ok(j) => j,
             Err(e) => return fail(e.to_string()),
         };
-        let files = [
-            ("bash", tool_script(&derm, &dir).into_bytes()),
-            ("tool.json", json),
-            (
-                MARKER,
-                b"derm's tool shell adds its domain where this can be read\n".to_vec(),
-            ),
-        ];
-        for (n, bytes) in files {
+        for (n, bytes) in tool_files(&derm, &dir, json) {
             match memfd(n, &bytes) {
                 Ok(f) => {
                     data.push((f.as_raw_fd(), format!("{dir}/{n}")));

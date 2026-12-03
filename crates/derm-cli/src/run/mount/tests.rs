@@ -470,7 +470,8 @@ fn pg_inside_its_layer_a_chat_sees_its_own_tmp_dev_and_project_only() {
 }
 
 /// Call 1a and SBT-3, run: the harness (the chat's `sh`) reads the sign-in
-/// store; a command through the tool shell cannot, and cannot signal a
+/// store; a command through the tool shell (or Claude Code's prefix,
+/// P2B-2) cannot, and cannot signal a
 /// process of the chat's own domain (a hook's shell, SBT-3), while it still
 /// runs a nested tool shell (no second layer) and writes its project.
 #[test]
@@ -496,6 +497,9 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
          kill -0 $H && echo chatSignals=1 || echo chatSignals=0; \
          {dir}/bash -c '{dir}/bash -c \"echo nested=1\"'; \
          {dir}/bash -c 'touch {home}/x && echo toolWrites=1 || echo toolWrites=0'; \
+         {dir}/prefix 'cat {cred} >/dev/null 2>&1' && echo prefixReads=1 || echo prefixReads=0; \
+         {dir}/prefix 'echo prefixRuns=1'; \
+         {dir}/prefix a b 2>/dev/null; echo prefixTwoArgs=$?; \
          kill $H"
     );
     let (code, out) = run_chat(&derm, &chat(&t, true), &script).expect("ran");
@@ -509,6 +513,11 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
         ("chatSignals", "1"),
         ("nested", "1"),
         ("toolWrites", "1"),
+        // P2B-2: Claude Code's prefix runs its one command string in the
+        // tool domain, and stops on any other count.
+        ("prefixReads", "0"),
+        ("prefixRuns", "1"),
+        ("prefixTwoArgs", "2"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
     }
@@ -686,4 +695,124 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
     let cover = joined.find("--remount-ro").unwrap();
     let tool = joined.find("--dir ").unwrap();
     assert!(cover < tool, "{joined}");
+}
+
+/// P2B-2 (P2 box test, high): Claude Code 2.1.322 starts a stdio MCP server
+/// with the whole `CLAUDE_CODE_SHELL_PREFIX` as the program and the server's
+/// command line, shell-quoted, as its one argument (its binary, the stdio
+/// branch of the MCP connect, two copies: `Z=k||r.command,
+/// re=k?[no([r.command,...r.args])]:r.args`; read at 2.1.322,
+/// `@anthropic-ai/claude-code-linux-x64`, sha256 bfb3703a...). Run against
+/// the real 2.1.322 here: with the prefix `<dir>/bash -c`, `claude mcp
+/// list` says "ENOENT: no such file or directory, posix_spawn '<dir>/bash
+/// -c'", the box's error. This spawns the server the same way, from the
+/// variables derm sets and the files the layer binds, with a stand-in for
+/// `derm` that drops `landlock --tool <spec> --` and runs the rest.
+#[test]
+fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("p2b2-{}", std::process::id()));
+    let dir = root.join(".derm-tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let derm = root.join("derm-stand-in");
+    // `derm landlock --tool <spec> -- <shell> <args>`: the stand-in drops
+    // the first four words, as the real one does after adding its domain.
+    std::fs::write(&derm, "#!/bin/sh\nshift 4\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&derm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = dir.to_str().unwrap();
+    for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let mut env: Vec<(String, String)> = Vec::new();
+    crate::run::user::project::tool_shell_env("claude-code", d, &mut env);
+    let prefix = env
+        .iter()
+        .find(|(k, _)| k == "CLAUDE_CODE_SHELL_PREFIX")
+        .map(|(_, v)| v.clone())
+        .expect("a prefix for claude-code");
+    // As Claude Code: the program is the prefix whole, the one argument the
+    // command line its `no()` quotes (single quotes, as POSIX shells read).
+    let line = "'/bin/echo' 'derm_project-started'";
+    let out = Command::new(&prefix)
+        .arg(line)
+        .stdin(Stdio::null())
+        .output();
+    let _ = std::fs::remove_dir_all(&root);
+    let out = out
+        .unwrap_or_else(|e| panic!("Claude Code's spawn of {prefix:?} fails as on the box: {e}"));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "derm_project-started",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// P2B-2 against the real Claude Code: `claude mcp list` with derm's prefix
+/// and a stdio server connects. Run with `DERM_CLAUDE_CODE_BIN` naming a
+/// Claude Code 2.1.322 binary (`npm pack @anthropic-ai/claude-code-linux-x64
+/// @2.1.322`); it reads nothing of the person's (its own `HOME`). On the old
+/// prefix it said "ENOENT: ... posix_spawn '<dir>/bash -c'" (run here).
+#[test]
+#[ignore = "needs DERM_CLAUDE_CODE_BIN (a Claude Code 2.1.322 binary)"]
+fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(cc) = std::env::var_os("DERM_CLAUDE_CODE_BIN") else {
+        panic!("not run: no DERM_CLAUDE_CODE_BIN");
+    };
+    let root = std::env::temp_dir().join(format!("p2b2cc-{}", std::process::id()));
+    let dir = root.join(".derm-tool");
+    let home = root.join("home");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let derm = root.join("derm-stand-in");
+    std::fs::write(&derm, "#!/bin/sh\nshift 4\nexec \"$@\"\n").unwrap();
+    std::fs::set_permissions(&derm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = dir.to_str().unwrap();
+    for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
+        let p = dir.join(name);
+        std::fs::write(&p, bytes).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    // A stdio MCP server that answers initialize and tools/list.
+    let srv = root.join("srv.sh");
+    std::fs::write(
+        &srv,
+        "#!/bin/sh\nwhile IFS= read -r l; do id=$(printf '%s' \"$l\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p'); \
+         case \"$l\" in *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\\n' \"$id\";; \
+         *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[]}}\\n' \"$id\";; \
+         *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\";; esac; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&srv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        serde_json::json!({"mcpServers": {"derm_project": {"type": "stdio", "command": srv, "args": []}}})
+            .to_string(),
+    )
+    .unwrap();
+    let mut env: Vec<(String, String)> = Vec::new();
+    crate::run::user::project::tool_shell_env("claude-code", d, &mut env);
+    let out = Command::new(cc)
+        .args(["mcp", "list"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .envs(env)
+        .stdin(Stdio::null())
+        .output()
+        .expect("claude ran");
+    let _ = std::fs::remove_dir_all(&root);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!("{text}");
+    assert!(
+        text.contains("derm_project") && text.contains("Connected"),
+        "{text}"
+    );
 }
