@@ -28,7 +28,10 @@
 //!   is resized with it.
 //! - **Suspend.** SIGTSTP sent to `derm run` gives the person's terminal its
 //!   settings back and stops derm; SIGCONT puts raw mode back and reads the
-//!   size again. The harness, in its own session, keeps running.
+//!   size again. The harness, in its own session, keeps running. A child
+//!   that stops (sudo stopping its own group when an account chat's harness
+//!   suspends itself, P2B-5) stops derm the same way, and derm continues it
+//!   when it is continued.
 //!
 //! Windows (case 142) is not built here: `derm run` there keeps today's
 //! console path, and [`usable`] does not exist off Unix.
@@ -89,6 +92,37 @@ const CAUGHT: [libc::c_int; 6] = [
     libc::SIGTSTP,
     libc::SIGCONT,
 ];
+
+#[cfg(test)]
+static HOLD_STOPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static STOPS: AtomicU32 = AtomicU32::new(0);
+
+/// Tests: count derm's own stops instead of stopping the test process.
+#[cfg(test)]
+pub(crate) fn hold_stops_for_test(on: bool) {
+    STOPS.store(0, Ordering::SeqCst);
+    HOLD_STOPS.store(on, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn stops_for_test() -> u32 {
+    STOPS.load(Ordering::SeqCst)
+}
+
+/// Stops this process with SIGTSTP (its default action set by the caller).
+fn stop_self() {
+    #[cfg(test)]
+    if HOLD_STOPS.load(Ordering::SeqCst) {
+        STOPS.fetch_add(1, Ordering::SeqCst);
+        return;
+    }
+    // SAFETY: a signal to this process; with SIGTSTP at its default action
+    // and unblocked, the process stops before kill returns.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGTSTP);
+    }
+}
 
 fn set_handler(sig: libc::c_int, handler: usize) -> libc::sigaction {
     // SAFETY: a zeroed sigaction with a handler that only does an atomic
@@ -429,14 +463,41 @@ impl Session {
     fn suspend(&mut self) {
         self.cooked();
         set_handler(libc::SIGTSTP, libc::SIG_DFL);
-        // SAFETY: a signal to this process; with SIGTSTP at its default
-        // action and unblocked, the process stops before kill returns.
-        unsafe {
-            libc::kill(libc::getpid(), libc::SIGTSTP);
-        }
+        stop_self();
         set_handler(libc::SIGTSTP, on_signal as *const () as usize);
         self.raw_mode();
         self.resize();
+    }
+
+    /// P2B-5: whether the child stopped since the last look (`waitid` with
+    /// `WSTOPPED` alone, so an exit is left for `try_wait`).
+    fn child_stopped(&self) -> bool {
+        let pid = self.child.id() as libc::pid_t;
+        // SAFETY: waitid into a zeroed siginfo, for our own child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WSTOPPED | libc::WNOHANG,
+            )
+        };
+        // SAFETY: si_pid of a siginfo waitid filled (0 when nothing changed).
+        r == 0 && unsafe { info.si_pid() } == pid
+    }
+
+    /// P2B-5: the child stopped (sudo stopping its own group when the
+    /// harness suspended itself): derm stops too, with the person's
+    /// terminal given back, so the person's shell gets its job; continued
+    /// (`fg`), it continues the child, as util-linux `script` does
+    /// (`term-utils/script.c:656-664` at v2.41).
+    fn follow_child_stop(&mut self) {
+        self.suspend();
+        // SAFETY: SIGCONT to our own child, which stays ours until reaped.
+        unsafe {
+            libc::kill(self.child.id() as libc::pid_t, libc::SIGCONT);
+        }
     }
 
     /// Handles the signals that came since the last call. True when the
@@ -521,6 +582,10 @@ impl Session {
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             if self.signals(status.is_none()) {
+                dirty = true;
+            }
+            if status.is_none() && self.child_stopped() {
+                self.follow_child_stop();
                 dirty = true;
             }
             if status.is_none() {

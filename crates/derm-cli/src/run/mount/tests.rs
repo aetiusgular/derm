@@ -816,3 +816,104 @@ fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
         "{text}"
     );
 }
+
+/// P2B-5 (P2 box test, medium), run: a harness that stops itself (a TUI's
+/// Ctrl-Z) inside the layer stops the helper too, as sudo-rs 0.2.13's
+/// monitor needs to see its command stop (`exec/use_pty/monitor.rs:435`,
+/// `WaitOptions::untraced()`; the parent then stops its own group,
+/// `parent.rs:627-628`), and when the helper is continued (sudo sends its
+/// command SIGCONT on resume, `monitor.rs:328-346`) the harness is too.
+/// bubblewrap's monitor waits with `WNOHANG` only (`monitor_child`,
+/// `bubblewrap.c:572` at v0.11.1), so it never sees the stop; before this
+/// fix the helper ran on and the chat froze (the box: harness `Tl+`, the
+/// helper and bubblewrap `S`). The helper stops with SIGSTOP, as util-linux
+/// `script` does (`term-utils/script.c:656-664` at v2.41): a group with no
+/// parent in its session would drop a SIGTSTP.
+#[test]
+fn p2b_5_a_harness_that_stops_itself_stops_the_helper_and_resumes_with_it() {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let mut spec = chat(&t, false);
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let mut c = Command::new(&derm.path);
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    let mut child = c
+        .args([
+            "landlock",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo ready; kill -STOP $$; echo back",
+        ])
+        .env(
+            crate::run::user::landlock::SPEC_VAR,
+            serde_json::to_string(&spec).unwrap(),
+        )
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    // Wait for the helper to stop (WSTOPPED only: an exit is left for
+    // `wait` below).
+    let t0 = std::time::Instant::now();
+    let mut stopped = false;
+    while t0.elapsed() < std::time::Duration::from_secs(5) {
+        // SAFETY: waitid into a zeroed siginfo for our own child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WSTOPPED | libc::WNOHANG,
+            )
+        };
+        // SAFETY: si_pid of a siginfo waitid filled.
+        if r == 0 && unsafe { info.si_pid() } == pid {
+            stopped = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if !stopped {
+        // The old helper runs on while the harness is stopped: end it, and
+        // bubblewrap's `--die-with-parent` ends the rest.
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the helper did not stop when the harness stopped itself");
+    }
+    // SAFETY: SIGCONT to our own stopped child.
+    unsafe {
+        libc::kill(pid, libc::SIGCONT);
+    }
+    let status = child.wait().unwrap();
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(out.contains("ready") && out.contains("back"), "{out}");
+}
+
+/// P2B-5: the state letter comes after the last ')' (proc(5)), whatever
+/// the command name holds.
+#[test]
+fn p2b_5_a_stat_line_is_read_after_its_last_parenthesis() {
+    assert_eq!(state_of(b"42 (claude) T 1 42 42"), Some('T'));
+    assert_eq!(state_of(b"42 (a) S (b) R 1 42"), Some('R'));
+    assert_eq!(state_of(b"42 (x) t 1"), Some('t'));
+    assert_eq!(state_of(b"garbage"), None);
+}

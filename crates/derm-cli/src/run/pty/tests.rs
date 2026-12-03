@@ -654,4 +654,51 @@ mod session_tests {
         assert!(t.chars().any(char::is_alphanumeric), "{t:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// P2B-5 (P2 box test, medium): the harness's own suspend reaches the
+    /// person's shell. An account chat's child is sudo, in its own session
+    /// on derm's pty (`setsid` above), and sudo-rs 0.2.13 stops its own group
+    /// when its command stops (`use_pty/parent.rs:74, 627-628`), so derm's
+    /// child stops and derm, which waited for an exit only (`try_wait`), ran
+    /// on with the person's terminal raw: the chat froze and `fg` went into
+    /// it. derm now stops itself when its child stops, with the person's
+    /// terminal given back, and continues the child when it is continued
+    /// (util-linux `script`, `term-utils/script.c:656-664` at v2.41).
+    #[test]
+    fn p2b_5_a_child_that_stops_stops_derm_and_is_continued_with_it() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        session::hold_stops_for_test(true);
+        let p = Person::new();
+        let h = run(&p, "echo ready; kill -STOP $$; echo back", None);
+        p.wait_for("ready");
+        let t = Instant::now();
+        while !p.seen().contains("back") && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let stops = session::stops_for_test();
+        if !p.seen().contains("back") {
+            // The old loop leaves the child stopped: continue it so the
+            // session ends, then fail.
+            let pid = std::process::Command::new("pgrep")
+                .args(["-f", "kill -STOP"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            for l in pid.lines() {
+                if let Ok(n) = l.trim().parse::<libc::pid_t>() {
+                    // SAFETY: SIGCONT to a pid pgrep named.
+                    unsafe {
+                        libc::kill(n, libc::SIGCONT);
+                    }
+                }
+            }
+            let _ = h.join();
+            session::hold_stops_for_test(false);
+            panic!("the child stayed stopped; derm stopped {stops} times");
+        }
+        let (st, _, _) = h.join().unwrap();
+        session::hold_stops_for_test(false);
+        assert!(st.success());
+        assert_eq!(stops, 1, "derm stops once for the child's stop");
+    }
 }

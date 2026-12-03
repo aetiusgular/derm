@@ -660,12 +660,57 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
                 libc::kill(pid, sig);
             }
         }
+        if let Some(pid) = harness {
+            relay_stop(pid);
+        }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     if harness.is_none() {
         return fail(format!("{} did not start ({status})", layer.bwrap));
     }
     exit_as(status)
+}
+
+/// P2B-5 (P2 box test): a harness that stopped itself (a TUI's Ctrl-Z) is
+/// bubblewrap's child, and bubblewrap's monitor waits with `WNOHANG` only
+/// (`monitor_child`, `bubblewrap.c:572` at v0.11.1), so no one above it saw
+/// the stop and the chat froze. This process is sudo's command: it stops
+/// itself, so sudo-rs's monitor sees its command stop (`use_pty/monitor.rs:
+/// 435` at v0.2.13, `untraced`) and its parent stops its own group
+/// (`parent.rs:627-628`), which `derm run` passes on to the person's shell;
+/// when sudo continues it (`monitor.rs:328-346`), it continues the harness.
+/// It stops with SIGSTOP and continues with SIGCONT, as util-linux `script`
+/// does (`term-utils/script.c:656-664` at v2.41): a SIGTSTP to a group with
+/// no parent in its own session is dropped. Read by the harness's state in
+/// `/proc` (it is not this process's child); 't', a tracer's stop, is not
+/// passed on.
+fn relay_stop(pid: i32) {
+    if harness_state(pid) != Some('T') {
+        return;
+    }
+    // SAFETY: SIGSTOP to this process; it stops before kill returns and
+    // runs on when continued.
+    unsafe {
+        libc::kill(libc::getpid(), libc::SIGSTOP);
+    }
+    // SAFETY: SIGCONT to the harness's pid.
+    unsafe {
+        libc::kill(pid, libc::SIGCONT);
+    }
+}
+
+/// The state letter of `/proc/<pid>/stat` (proc(5): the field after the
+/// command name, which is in parentheses and may hold any byte, so read
+/// after the last ')').
+pub(crate) fn harness_state(pid: i32) -> Option<char> {
+    let text = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    state_of(&text)
+}
+
+pub(crate) fn state_of(stat: &[u8]) -> Option<char> {
+    let close = stat.iter().rposition(|b| *b == b')')?;
+    let rest = std::str::from_utf8(stat.get(close + 1..)?).ok()?;
+    rest.split_whitespace().next()?.chars().next()
 }
 
 fn argv_for(layer: &Layer, data: &[(i32, String)], info: i32) -> Vec<String> {
