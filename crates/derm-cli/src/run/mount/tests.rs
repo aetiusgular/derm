@@ -961,3 +961,96 @@ fn p2b_1_the_run_tests_sockets_fit_sun_path_from_the_boxs_checkout() {
     let n = sock.as_os_str().len();
     assert!(n < 108, "{} is {n} bytes", sock.display());
 }
+
+/// Review F1 and F3 (P2 fix's separate review, medium): Claude Code 2.1.322
+/// suspends with `process.kill(0,"SIGTSTP")` (its binary), a stop of its
+/// whole group, so the harness's own children (its stdio MCP servers) stop
+/// with it; sudo-rs 0.2.13 continues only its command, the helper
+/// (`use_pty/monitor.rs:323-346`, "FIXME: We should call `killpg`"). The
+/// stand-in does what Claude Code does, with a child in its group, and the
+/// helper sits in its own group under a parent in the same session, as
+/// sudo-rs's monitor puts its command (`monitor.rs:262-263`); it is
+/// continued as sudo-rs continues it, by its pid alone.
+#[test]
+fn review_f1_a_group_stop_is_continued_whole_when_the_helper_is() {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let mut spec = chat(&t, false);
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let mut c = Command::new(&derm.path);
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    c.process_group(0);
+    let mut child = c
+        .args([
+            "landlock",
+            "--",
+            "/bin/sh",
+            "-c",
+            "(sleep 0.3; echo childback) & echo ready; kill -TSTP 0; wait; echo back",
+        ])
+        .env(
+            crate::run::user::landlock::SPEC_VAR,
+            serde_json::to_string(&spec).unwrap(),
+        )
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    let t0 = std::time::Instant::now();
+    let mut continued = 0;
+    let mut status = None;
+    while t0.elapsed() < std::time::Duration::from_secs(8) {
+        // SAFETY: waitid into a zeroed siginfo for our own child.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WSTOPPED | libc::WNOHANG,
+            )
+        };
+        // SAFETY: si_pid of a siginfo waitid filled.
+        if r == 0 && unsafe { info.si_pid() } == pid {
+            continued += 1;
+            // As sudo-rs: SIGCONT to its command's pid alone.
+            // SAFETY: SIGCONT to our own stopped child.
+            unsafe {
+                libc::kill(pid, libc::SIGCONT);
+            }
+        }
+        if let Some(s) = child.try_wait().unwrap() {
+            status = Some(s);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if status.is_none() {
+        // SAFETY: SIGCONT to the test's own child's group, then end it.
+        unsafe {
+            libc::kill(-pid, libc::SIGCONT);
+        }
+        let _ = child.kill();
+    }
+    // A child try_wait reaped keeps its status; this is a no-op then.
+    let _ = child.wait();
+    let mut out = String::new();
+    let _ = child.stdout.take().unwrap().read_to_string(&mut out);
+    assert!(continued >= 1, "the helper never stopped: {out}");
+    assert_eq!(
+        status.and_then(|s| s.code()),
+        Some(0),
+        "stuck after the resume: {out}"
+    );
+    assert!(out.contains("childback") && out.contains("back"), "{out}");
+}

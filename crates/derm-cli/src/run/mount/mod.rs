@@ -625,6 +625,17 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         Ok(c) => c,
         Err(e) => return fail(format!("{}: {e}", layer.bwrap)),
     };
+    // Review F2: this process stops only by [`relay_stop`], never by a
+    // job-control stop the harness sends its group (`kill(0, SIGTSTP)`,
+    // which reaches it where Landlock has no signal scope). Set after the
+    // spawn: an ignored signal stays ignored across exec (POSIX), and the
+    // harness must keep SIGTSTP's default.
+    for s in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+        // SAFETY: SIG_IGN for a catchable signal, in this process only.
+        unsafe {
+            libc::signal(s, libc::SIG_IGN);
+        }
+    }
     drop(info_w);
     drop(held);
     // bubblewrap writes `{"child-pid": N, ...}` ending "\n}\n" once the
@@ -659,8 +670,11 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
             unsafe {
                 libc::kill(pid, sig);
             }
-        }
-        if let Some(pid) = harness {
+            // Review F5: a stopped harness acts on an end only once
+            // continued; without this the end waited and the stop was
+            // passed on as a suspend.
+            continue_group();
+        } else if let Some(pid) = harness {
             relay_stop(pid);
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -678,12 +692,17 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
 /// itself, so sudo-rs's monitor sees its command stop (`use_pty/monitor.rs:
 /// 435` at v0.2.13, `untraced`) and its parent stops its own group
 /// (`parent.rs:627-628`), which `derm run` passes on to the person's shell;
-/// when sudo continues it (`monitor.rs:328-346`), it continues the harness.
-/// It stops with SIGSTOP and continues with SIGCONT, as util-linux `script`
-/// does (`term-utils/script.c:656-664` at v2.41): a SIGTSTP to a group with
-/// no parent in its own session is dropped. Read by the harness's state in
-/// `/proc` (it is not this process's child); 't', a tracer's stop, is not
-/// passed on.
+/// when sudo continues it (`monitor.rs:328-346`, its pid alone), it
+/// continues its whole group (review F1: Claude Code 2.1.322 stops its group
+/// with `process.kill(0,"SIGTSTP")`, its MCP servers with it). It stops with
+/// SIGSTOP, as util-linux `script` does (`term-utils/script.c:656-664` at
+/// v2.41): sudo-rs passes the command's stop signal on to its own group,
+/// which, session leader on `derm run`'s pty, has no parent in its session,
+/// and the kernel drops a job-control stop there (`kernel/signal.c`
+/// `get_signal`, `is_current_pgrp_orphaned`; review F4: not the helper's
+/// group, which sudo-rs's monitor parents in its session). Read by the
+/// harness's state in `/proc` (it is not this process's child); 't', a
+/// tracer's stop, is not passed on.
 fn relay_stop(pid: i32) {
     if harness_state(pid) != Some('T') {
         return;
@@ -693,9 +712,16 @@ fn relay_stop(pid: i32) {
     unsafe {
         libc::kill(libc::getpid(), libc::SIGSTOP);
     }
-    // SAFETY: SIGCONT to the harness's pid.
+    continue_group();
+}
+
+/// SIGCONT to this process's group: the harness, what it started in its
+/// group, and bubblewrap (review F1, F2). This process runs outside the
+/// chat's Landlock domain, so its signal scope does not stop it.
+fn continue_group() {
+    // SAFETY: killpg on this process's own group with SIGCONT.
     unsafe {
-        libc::kill(pid, libc::SIGCONT);
+        libc::killpg(libc::getpgrp(), libc::SIGCONT);
     }
 }
 
