@@ -14,7 +14,7 @@ NoNewPrivileges=yes
 ProtectSystem=full
 ProtectHome=yes
 PrivateTmp=yes
-# vmhelper.budget("run-suite") is about 5.4 h; the tests check it fits.
+# vmhelper.budget("run-suite") is about 5.3 h; the tests check it fits.
 TimeoutStartSec=6h
 KillMode=control-group
 # A refused or failed connection leaves no unit loaded in PID 1

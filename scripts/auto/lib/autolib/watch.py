@@ -313,4 +313,10 @@ def probe_one_vm(cfg):
         return {}
     if not due:
         return {}
-    return {due[0]: bool(worker.probe(cfg, due[0]))}
+    try:
+        ok = worker.probe(cfg, due[0])
+    except Exception as e:  # noqa: BLE001 - the check, heartbeat and fires still run
+        journal("limit probe %s failed to run: %s" % (due[0], e))
+        return {}
+    # None: the worker was running, so not probed (the third review's finding 4).
+    return {due[0]: None if ok is None else bool(ok)}

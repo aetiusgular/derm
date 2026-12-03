@@ -98,10 +98,11 @@ def _qwen(cfg, body):
     return out
 
 
-def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None, sink=None):
+def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None, sink=None, ask=True):
     """`sink`: a list that takes the Jev rows instead of the results tree, for
     a caller that writes them under its lock after its sync (the second
-    re-review's R3-1)."""
+    re-review's R3-1). `ask` False: signatures only, no model (the worker's
+    triage time is spent)."""
     from pathlib import Path
     repo = Path(repo or cfg["results"])
     v = classify(text + "\n" + screen, harnesses)
@@ -115,6 +116,10 @@ def triage_step(cfg, step, text, screen, attempt, harnesses, repo=None, sink=Non
         return rec
     if v.verdict == "env":
         rec.update(action="rerun" if attempt == 1 else "claude", signature=v.signature)
+        return rec
+    if not ask:
+        rec["action"] = "claude"
+        rec["jev"] = {"error": "time"}
         return rec
     mode = labels.get_mode(repo)
     body = jev_request(cfg["jev_model"], text, screen)

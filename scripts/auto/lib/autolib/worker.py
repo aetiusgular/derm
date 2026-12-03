@@ -265,11 +265,21 @@ class HelperVm:
 MAX_EXT_HEADER = 1 << 20
 
 
+LONG_TYPES = (tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
+
+
 def _check_headers(tar_path):
-    """Walk the tar's headers without tarfile: an extended header (pax, GNU
-    long name) over MAX_EXT_HEADER or a GNU sparse member is refused before
-    tarfile would read it whole into memory (the re-review's finding 1)."""
+    """Walk the tar's headers as tarfile will, without reading any data. The
+    VM writes GNU format (vmhelper.run_suite), so a pax header of any kind
+    (x, g, Solaris X) and a sparse member are refused: nothing can then move
+    a size or carry a sparse map. A GNU long name or link is at most
+    MAX_EXT_HEADER, and at most two in a row. Data is skipped by tarfile's own
+    rule: only for regular files and unknown types (CPython Lib/tarfile.py,
+    TarInfo._proc_builtin), so no entry can hide a header in its size (the
+    re-review's finding 1 and the third review's finding 1)."""
+    refused = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE, tarfile.GNUTYPE_SPARSE)
     with open(tar_path, "rb") as f:
+        run = 0
         while True:
             h = f.read(512)
             if len(h) < 512 or h == bytes(512):
@@ -279,14 +289,19 @@ def _check_headers(tar_path):
             except tarfile.TarError:
                 raise RuntimeError("the VM's output tar has a bad header") from None
             kind = h[156:157]
-            if kind == tarfile.GNUTYPE_SPARSE:
-                raise RuntimeError("the VM's output has a sparse file")
-            if kind in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK) \
-                    and size > MAX_EXT_HEADER:
-                raise RuntimeError("the VM's output has a header of %d bytes" % size)
+            if kind in refused:
+                raise RuntimeError("the VM's output has a pax or sparse header (type %r)" % kind)
             if size < 0:
                 raise RuntimeError("the VM's output tar has a bad header")
-            f.seek((size + 511) // 512 * 512, 1)
+            if kind in LONG_TYPES:
+                run += 1
+                if size > MAX_EXT_HEADER or run > 2:
+                    raise RuntimeError("the VM's output has a long name over %d bytes or in a chain" % MAX_EXT_HEADER)
+                f.seek((size + 511) // 512 * 512, 1)
+                continue
+            run = 0
+            if kind in tarfile.REGULAR_TYPES or kind not in tarfile.SUPPORTED_TYPES:
+                f.seek((size + 511) // 512 * 512, 1)
 
 
 def extract_output(tar_path, out_dir):
@@ -372,6 +387,7 @@ def _int(v):
 
 
 TRIES = 3
+TRIAGE_TIME = 1800  # Jev and Qwen questions per run; past it, signatures only
 MACHINE_WAIT = 15 * 60
 
 
@@ -405,6 +421,16 @@ def run_once(cfg, vm=None, jev_mode=None):
     req, qp, orig = got
     rid = req["id"]
     root = Path(cfg["root"])
+    # The try is counted before the run, so a run that is killed (out of
+    # memory, its unit's timeout) still counts; one more than TRIES means
+    # every run was killed: parked without another (the third review's
+    # finding 2).
+    tries = read_json(root / "tries.json", {}) or {}
+    n = int(tries.get(rid, 0)) + 1
+    tries[rid] = n
+    write_json(root / "tries.json", tries)
+    if n > TRIES:
+        return _park(cfg, root, rid, qp, "every run was killed (%d tries)" % (n - 1), n - 1)
     try:
         out = _run(cfg, vm, req, qp, orig)
         _clear_tries(root, rid)
@@ -417,6 +443,7 @@ def run_once(cfg, vm=None, jev_mode=None):
         _done_inflight(root)
         return rid
     except MachineError as e:
+        _uncount(root, rid)  # the queue waits; the request did not fail
         m = read_json(root / "machine.json", {}) or {}
         first = not m
         write_json(root / "machine.json", {"since": m.get("since", iso(now())), "last": iso(now()), "why": str(e)[:300]})
@@ -429,39 +456,50 @@ def run_once(cfg, vm=None, jev_mode=None):
         _done_inflight(root)
         return None
     except Exception as e:  # noqa: BLE001 - every other error is counted and said
-        tries = read_json(root / "tries.json", {}) or {}
-        n = int(tries.get(rid, 0)) + 1
-        tries[rid] = n
         journal("error %s (try %d): %s" % (rid, n, e))
         if n < TRIES and not _permanent(e):
-            write_json(root / "tries.json", tries)
             _done_inflight(root)
             return None
-        repo = Path(cfg["results"])
+        return _park(cfg, root, rid, qp, str(e), n)
+
+
+def _uncount(root, rid):
+    tries = read_json(Path(root) / "tries.json", {}) or {}
+    if tries.get(rid):
+        tries[rid] = int(tries[rid]) - 1
+        if tries[rid] <= 0:
+            tries.pop(rid)
+        write_json(Path(root) / "tries.json", tries)
+
+
+def _park(cfg, root, rid, qp, why, n):
+    """An `error` result for the request, its queue file gone, Tony told."""
+    e = why
+    repo = Path(cfg["results"])
+    try:
+        with results_lock(cfg):
+            sync(repo, cfg)
+            res = read_json(repo / "results" / rid / "result.json") or {}
+            if res.get("status") != "done":
+                _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "tries": n,
+                                          "at": iso(now())})
+                if qp.exists():
+                    qp.unlink()
+                try:
+                    commit_push(repo, cfg, "worker: error %s" % rid)
+                except PushError as pe:
+                    journal("push later %s: %s" % (rid, pe))
+        # The count goes only once the error result is committed (R3-3).
+        _clear_tries(root, rid)
+    except Exception as fe:  # noqa: BLE001
+        journal("could not park %s yet: %s" % (rid, fe))
+    finally:
         try:
-            with results_lock(cfg):
-                sync(repo, cfg)
-                res = read_json(repo / "results" / rid / "result.json") or {}
-                if res.get("status") != "done":
-                    _write_result(repo, rid, {"id": rid, "status": "error", "why": str(e)[:500], "tries": n,
-                                              "at": iso(now())})
-                    if qp.exists():
-                        qp.unlink()
-                    try:
-                        commit_push(repo, cfg, "worker: error %s" % rid)
-                    except PushError as pe:
-                        journal("push later %s: %s" % (rid, pe))
-            # The count goes only once the error result is committed (R3-3).
-            _clear_tries(root, rid)
-        except Exception as fe:  # noqa: BLE001
-            journal("could not park %s yet: %s" % (rid, fe))
-        finally:
-            try:
-                _alert("error-" + rid, "derm VM run %s parked after %d tries: %s" % (rid, n, str(e)[:100]))
-            except Exception as ae:  # noqa: BLE001
-                journal("alert failed: %s" % ae)
-            _done_inflight(root)
-        return rid
+            _alert("error-" + rid, "derm VM run %s parked after %d tries: %s" % (rid, n, str(e)[:100]))
+        except Exception as ae:  # noqa: BLE001
+            journal("alert failed: %s" % ae)
+        _done_inflight(root)
+    return rid
 
 
 def _clear_tries(root, rid):
@@ -597,10 +635,14 @@ def _run(cfg, vm, req, qp, orig):
         attempt = _int(req.get("attempt", 1)) or 1
         tri = {}
         rows = []
+        # Model questions only for TRIAGE_TIME; after it, signatures only, so
+        # the run fits its unit (the third review's finding 5).
+        ask_until = time.monotonic() + TRIAGE_TIME
         for s in req["steps"]:
             if steps.get(s, {}).get("rc", 1) not in CODES:
                 tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
-                                            harnesses=req.get("harnesses", []), repo=repo, sink=rows)
+                                            harnesses=req.get("harnesses", []), repo=repo, sink=rows,
+                                            ask=time.monotonic() < ask_until)
         with results_lock(cfg):
             sync(repo, cfg)
             # Jev's rows go in after the sync, which discards anything not
@@ -678,7 +720,7 @@ def probe(cfg, kind, vm=None):
     vm = vm or IncusVm(cfg)
     with Lock(cfg) as got:
         if not got:
-            return False
+            return None  # the worker is running: not probed, not failed
         try:
             vm.restore("clean")
             vm.start()

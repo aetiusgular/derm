@@ -100,8 +100,11 @@ def budget(verb, timeout=MAX_TIMEOUT):
     }[verb]
     lock = 0 if verb == "status" else LOCK_WAIT
     per_step = TERM_GRACE + KILL_WAIT + 3 * JOIN_WAIT
-    # The request line, and on an error its log and exit frames.
-    frames = REQ_TIMEOUT + 2 * SEND_TIMEOUT
+    # The request line, then the error and exit frames: each write waits up
+    # to SEND_TIMEOUT for the send lock and again for the send.
+    frames = REQ_TIMEOUT + 2 * 2 * SEND_TIMEOUT
+    if verb == "run-suite":
+        frames += 2 * SEND_TIMEOUT  # the suite's exit-code line
     return lock + sum(steps) + per_step * len(steps) + frames
 
 
@@ -244,6 +247,10 @@ class Helper:
             raise
         for th in threads:
             th.join(timeout=JOIN_WAIT)
+        if any(th.is_alive() for th in threads):
+            # A stream still being sent could follow the exit frame and be
+            # lost (the third review's finding 7).
+            raise RuntimeError("incus %s: a stream did not finish" % args[0])
         if sink_out.over or sink_err.over:
             raise RuntimeError("incus %s: output over its cap" % args[0])
         if errs:
@@ -290,19 +297,23 @@ class Helper:
                              "/root/derm-suite/tests/vm/run-suite.sh", "--src", "/root/derm-src", "--out",
                              "/root/out", *steps], timeout=timeout, check=False, out_cap=MAX_ERR)
             self.err.write(("auto-vm: run-suite.sh exited %d\n" % rc).encode())
-            self._call(["exec", self.vm, "--", "tar", "-c", "-C", "/root/out", "."], timeout=T_TAR_OUT,
-                       out=self.out)
+            # GNU format: no pax header, so nothing in the guest's tar can
+            # change a size or carry a sparse map (the third review's finding 1).
+            self._call(["exec", self.vm, "--", "tar", "-c", "--format=gnu", "-C", "/root/out", "."],
+                       timeout=T_TAR_OUT, out=self.out)
         except BaseException:
-            # Whatever the guest left running stops before the lock goes. The
-            # stop logs nowhere, so a caller that has gone cannot cut it short,
-            # and its own failure never hides the first error.
+            # After a failure the stop logs nowhere, so a caller that has gone
+            # cannot cut it short, and its own failure never hides the first.
             self.err = io.BytesIO()
             self.gone = lambda: False
+            raise
+        finally:
+            # Every suite ends with the VM stopped before the lock goes, so a
+            # guest never runs on after its run (the third review's finding 9).
             try:
                 self.stop()
-            except Exception as e:  # noqa: BLE001 - the first error is raised below
-                sys.stderr.write("auto-vm: stop after a failed suite: %s\n" % e)
-            raise
+            except Exception as e:  # noqa: BLE001 - a run's own result or error stands
+                sys.stderr.write("auto-vm: stop after the suite: %s\n" % e)
         return 0
 
     def probe(self, kind):
@@ -363,12 +374,19 @@ class FrameSink:
 
 
 def read_frames(conn, out, err, deadline=None):
-    """Client side: frames into `out` and `err`; returns the exit code."""
+    """Client side: frames into `out` and `err`; returns the exit code. The
+    deadline is hard: every read waits only for what is left of it."""
     f = conn.makefile("rb")
     while True:
-        if deadline and time.monotonic() > deadline:
-            raise RuntimeError("auto-vm: no answer before the deadline")
-        head = f.read(5)
+        if deadline:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise RuntimeError("auto-vm: no answer before the deadline")
+            conn.settimeout(max(1.0, left))
+        try:
+            head = f.read(5)
+        except TimeoutError:
+            raise RuntimeError("auto-vm: no answer before the deadline") from None
         if len(head) < 5:
             raise RuntimeError("auto-vm closed the connection before its exit code")
         kind, n = head[:1], struct.unpack(">I", head[1:])[0]

@@ -12,8 +12,9 @@ User=derm-auto
 Group=derm-auto
 ExecStart=/usr/local/lib/derm-auto/bin/auto-watch
 # Usually seconds; the one limit probe of a check restores and starts the VM,
-# at most about 76 min (vmhelper.budget).
-TimeoutStartSec=90min
+# about 78 min at most with the client's deadlines (vmhelper.budget), then up
+# to 30 min for the results lock: about 118 min.
+TimeoutStartSec=125min
 Restart=on-failure
 RestartSec=60
 NoNewPrivileges=yes

@@ -10,8 +10,9 @@ Type=oneshot
 User=derm-auto
 Group=derm-auto
 ExecStart=/usr/local/lib/derm-auto/bin/auto-worker
-# vmhelper.budget: restore, start, the suite and stop, at most about 6.6 h.
-TimeoutStartSec=7h
+# vmhelper.budget with the client's deadlines (restore, start, the suite, stop),
+# git and 30 min of triage: at most about 7.5 h.
+TimeoutStartSec=8h
 # The VM output tar is extracted here: a ceiling of its own, so a hostile
 # guest can at worst end this run (the helper re-review's finding 1).
 MemoryMax=4G

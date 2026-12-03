@@ -278,13 +278,13 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
         # One VM probe per check: each restores and starts the VM, and two
         # would not fit the watcher's run (the re-review's finding 2). The
         # others stay due for the next check.
-        if kind != "driver":
-            if vm_probed:
-                continue
-            vm_probed = True
+        if kind != "driver" and vm_probed:
+            continue
         ok = probe(kind)
         if ok is None:
-            continue  # not probed in this check
+            continue  # not probed in this check: its slot stays free (the third review's finding 3)
+        if kind != "driver":
+            vm_probed = True
         out["probed"].append(kind)
         if ok:
             rec = store.clear(kind)
