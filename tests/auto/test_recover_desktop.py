@@ -325,3 +325,17 @@ class GpuQuery(AutoCase):
         for m in range(60, 100, 5):
             acts += recover.decide(down, st, T0 + timedelta(minutes=m))
         self.assertEqual(acts.count("alert:reboot-held:foreign_gpu_job"), 2, acts)
+
+    def test_lacts_daemon_is_not_a_job(self):
+        # The fifth drill (cut 09:34:09, host at e993f27): the reboot held at
+        # 10:11:11 named the holder, "held (lact)": LACT's GPU control daemon
+        # (unit lactd, comm lact) held /dev/nvidia-uvm across both reads. A
+        # system daemon running since boot, not a job of Tony's.
+        proc = self._proc([(50, "lact", "/dev/nvidia-uvm")])
+        self.assertFalse(recover.foreign_gpu_job([], "", recover.gpu_users(proc)))
+
+    def test_more_daemons_can_be_named_in_the_config(self):
+        proc = self._proc([(51, "my-gpu-daemon", "/dev/nvidia-uvm")])
+        users = recover.gpu_users(proc)
+        self.assertTrue(recover.foreign_gpu_job([], "", users))
+        self.assertFalse(recover.foreign_gpu_job([], "", users, not_a_job=["my-gpu-daemon"]))

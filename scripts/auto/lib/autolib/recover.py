@@ -158,7 +158,10 @@ NOT_A_JOB = LLAMA + ("Xorg", "Xwayland", "gnome-shell", "mutter", "gdm-wayland-s
                      # nvidia-smi opens /dev/nvidia-uvm for every query (V, strace
                      # on the rig, 4 Dec 08:30); Tony's vram-watchdog runs one
                      # every few seconds. A query, not a job.
-                     "nvidia-smi")
+                     "nvidia-smi",
+                     # LACT's GPU control daemon (unit lactd) holds /dev/nvidia-uvm
+                     # for as long as it runs (the fifth drill, 4 Dec 10:11).
+                     "lact")
 
 
 def gpu_users(proc="/proc"):
@@ -232,15 +235,16 @@ def steady_gpu_users(first, second):
     return [c for c in first if c in second]
 
 
-def foreign_gpu_names(apps, users=()):
-    """The programs that count as a GPU job of Tony's, for the held alert."""
+def foreign_gpu_names(apps, users=(), not_a_job=()):
+    """The programs that count as a GPU job of Tony's, for the held alert.
+    `not_a_job`: more daemons named in config.json's `not_a_job`."""
     names = [os.path.basename(a.get("name", "")) for a in apps]
     names = [n for n in names if n not in LLAMA]
-    names += [c for c in (users or ()) if c not in NOT_A_JOB]
+    names += [c for c in (users or ()) if c not in NOT_A_JOB and c not in not_a_job]
     return sorted(set(names))
 
 
-def foreign_gpu_job(apps, queue_text="", users=()):
+def foreign_gpu_job(apps, queue_text="", users=(), not_a_job=()):
     """A GPU process that is not llama-swap's server (nvidia-smi's list, and
     /proc's holders of the device files), or a job gpu-queue.md marks running
     (no such file on the rig on 3 Dec; note CI F35). Users unknown (None):
@@ -252,7 +256,7 @@ def foreign_gpu_job(apps, queue_text="", users=()):
         if name not in LLAMA:
             return True
     for comm in users:
-        if comm not in NOT_A_JOB:
+        if comm not in NOT_A_JOB and comm not in not_a_job:
             return True
     return bool(re.search(r"\brunning\b", queue_text, re.I))
 
@@ -395,8 +399,9 @@ def observe(cfg):
         if "," in line:
             pid, name = line.split(",", 1)
             apps.append({"pid": pid.strip(), "name": name.strip()})
+    extra = tuple(cfg.get("not_a_job", ()))
     users = gpu_users(cfg.get("proc", "/proc"))
-    if users and foreign_gpu_names([], users):
+    if users and foreign_gpu_names([], users, extra):
         time.sleep(float(cfg.get("gpu_reread_s", 2)))
         users = steady_gpu_users(users, gpu_users(cfg.get("proc", "/proc")))
     queue = ""
@@ -412,8 +417,8 @@ def observe(cfg):
     return {"net_ok": nm and ts and inet, "inet_ok": nm and inet, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
             "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
-            "foreign_gpu_job": foreign_gpu_job(apps, queue, users),
-            "gpu_holders": foreign_gpu_names(apps, users),
+            "foreign_gpu_job": foreign_gpu_job(apps, queue, users, extra),
+            "gpu_holders": foreign_gpu_names(apps, users, extra),
             "upgrade_running": upgrade_running(cfg.get("proc", "/proc")),
             "bootloop": BootLog(cfg.get("root_state", ROOT_STATE)).tripped()}
 
