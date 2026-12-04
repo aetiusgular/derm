@@ -11,6 +11,17 @@ cp -a /root/derm-src/. /home/$PERSON/p2/ && chown -R "$PERSON" /home/$PERSON/p2
 out="$(as_person bash -lc 'cd ~/p2 && cargo test -q -p derm-cli --bin derm -- mount:: p2b_ review_f1 --nocapture 2>&1')"
 rc=$?
 printf '%s\n' "$out" | tail -60
+# Evidence for triage, not a verdict (S0-5's 0504: p2b_5 failed in the VM,
+# passed on the box): each failed test again alone, then alone in a
+# terminal (`script`), since the box ran it at one.
+if [ $rc != 0 ]; then
+	for t in $(printf '%s\n' "$out" | sed -n 's/^\([A-Za-z0-9_:]*\) --- FAILED$/\1/p' | sort -u); do
+		log "again alone: $t"
+		as_person bash -lc "cd ~/p2 && cargo test -q -p derm-cli --bin derm -- --exact $t --test-threads=1 2>&1" | tail -8
+		log "again alone in a terminal: $t"
+		as_person bash -lc "cd ~/p2 && script -qec 'cargo test -q -p derm-cli --bin derm -- --exact $t --test-threads=1' /dev/null 2>&1" | tail -8
+	done
+fi
 printf '%s\n' "$out" | grep -q "not run" && fail "a run test says not run on this kernel"
 [ $rc = 0 ] || fail "cargo test exit $rc"
 pass "mount::, p2b_ and review_f1 tests on $(uname -r)"

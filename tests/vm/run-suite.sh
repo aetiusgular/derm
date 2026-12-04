@@ -63,6 +63,17 @@ setup() {
 			{ echo "/srv/signin/$h is uid $(stat -c %u "/srv/signin/$h"), $ACCOUNT_USER is $uid: run T4 again"; return 1; }
 		mount --bind "/srv/signin/$h" "$STORE/$h" || return 1
 	done
+	# The person's policy, as `derm init` writes it where there is none: the
+	# default preset's `policy` (setup/presets.rs `policy_text`), the
+	# person's, 0600. With none, derm's gate asks on every call and, with no
+	# approver connected, refuses it (S0-5's 0504); on the box the person had
+	# one (acctP_box_test2_steps.md step 2).
+	as_person mkdir -p "/home/$PERSON/.derm" || return 1
+	local pol
+	pol="$(mktemp)" || return 1
+	python3 -I -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1]))["policy"],indent=2,ensure_ascii=False))' "$SRC/crates/derm-cli/src/setup/presets/workspace-write.json" >"$pol" || return 1
+	install -m 0600 -o "$PERSON" -g "$PERSON" "$pol" "/home/$PERSON/.derm/policy.json" || return 1
+	rm -f "$pol"
 	# derm-daemon and derm-audit-feed as the person's user services, from
 	# derm's own units at the commit under test (packaging/deb), as the person
 	# ran both on the box. `derm-daemon` serves only with --foreground, which

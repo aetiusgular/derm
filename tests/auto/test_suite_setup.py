@@ -10,9 +10,28 @@ found three suite bugs:
   both on the box (acctP2_box_test_steps.md); the feed reads audit.log
   through the adm group (docs/install/linux.md).
 - r06 passed with no turn run: its only check was that no number came back.
+
+The second whole-path run (r-20261203-0504, 3 Dec 21:21) found two more:
+- r02 and r06: "derm: no rule (no policy file)". The person had no
+  ~/.derm/policy.json, so derm's gate asked on every call and, with no
+  approver connected, refused it: Claude Code's ToolSearch never ran (r02),
+  and Codex's exec_command was refused by the gate before the store's
+  domain was reached (r06). On the box the person had a policy
+  (acctP_box_test2_steps.md step 2). Setup now writes the default preset as
+  `derm init` does (crates/derm-cli/src/init/mod.rs, setup/presets.rs
+  `policy_text`): the preset's `policy`, the person's, mode 0600.
+- r06 passed on the gate's refusal. Its check is the domain's own refusal,
+  "Permission denied" (P2B-4 on the box, acctP2_box_test_steps.md).
+r01 failed p2b_5 in the VM, which passed on the box (acctP2_fix.md R1); the
+cause is not known (I), so r01 now reruns a failed test alone and in a
+terminal, as evidence for triage.
 """
 
+import json
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -72,6 +91,92 @@ class Replies(unittest.TestCase):
     def test_r06_fails_without_its_fixed_reply(self):
         c = code(VM / "steps" / "r06.sh")
         self.assertRegex(c, r'grep -q "r06-done" \|\| fail')
+
+
+# Codex's output for r06 in r-20261203-0504 (the gate's refusal, no policy).
+GATE_REFUSED = """hook: PreToolUse
+2026-12-04T05:23:27.392929Z ERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: \
+derm: no rule (no policy file); ask needs an approver and none is connected. \
+Command: wc -c < /var/lib/derm/agents/box/signin/codex/auth.json .
+hook: PreToolUse Blocked
+codex
+r06-done
+"""
+# The box's refusal by the domain (acctP2_box_test_steps.md, PG-2 and PG-4).
+DOMAIN_REFUSED = """exec
+/usr/bin/sh: 1: cannot open /var/lib/derm/agents/box/signin/codex/auth.json: Permission denied
+codex
+r06-done
+"""
+
+
+def run_step(step, turn_output):
+    """Runs a step from tests/vm/steps with lib.sh's turn() returning
+    turn_output; returns the exit code."""
+    with tempfile.TemporaryDirectory() as d:
+        steps = Path(d) / "steps"
+        steps.mkdir()
+        shutil.copy(VM / "steps" / step, steps / step)
+        (Path(d) / "out").write_text(turn_output)
+        (Path(d) / "lib.sh").write_text(
+            'STORE=/var/lib/derm/agents/box/signin\n'
+            'log() { printf "%s\\n" "$*"; }\n'
+            'fail() { log "FAIL: $*"; exit 1; }\n'
+            'pass() { log "PASS: $*"; exit 0; }\n'
+            'turn() { cat "' + d + '/out"; }\n'
+        )
+        return subprocess.run(["bash", str(steps / step)], capture_output=True, text=True).returncode
+
+
+class Policy(unittest.TestCase):
+    def setup_body(self):
+        c = code(VM / "run-suite.sh")
+        return c[c.index("setup() {"):c.index("\nteardown() {")]
+
+    def test_setup_writes_the_default_preset_as_the_persons_policy(self):
+        s = self.setup_body()
+        self.assertIn('"$SRC/crates/derm-cli/src/setup/presets/workspace-write.json"', s)
+        self.assertIn("/home/$PERSON/.derm/policy.json", s)
+        self.assertRegex(s, r'install -m 0600 -o "\$PERSON"')
+        # Before any chat: the daemon's start is the last thing before the steps.
+        self.assertLess(s.index("policy.json"), s.index("start derm-daemon.service"))
+
+    def test_the_preset_named_is_the_default_one(self):
+        p = json.loads((REPO / "crates/derm-cli/src/setup/presets/workspace-write.json").read_text())
+        self.assertIs(p["default"], True)
+        tools = {r.get("tool") for r in p["policy"]["rules"] if r.get("action") == "allow"}
+        self.assertTrue({"bash", "toolsearch", "derm_project/derm_terminal_read"} <= tools)
+
+    def test_the_written_text_is_what_derm_init_writes(self):
+        # setup/presets.rs policy_text: serde_json's pretty form, one newline.
+        s = self.setup_body()
+        m = re.search(r"python3 -I -c '([^']*)'", s)
+        self.assertIsNotNone(m, "the policy is written by a python3 -I -c line")
+        src = REPO / "crates/derm-cli/src/setup/presets/workspace-write.json"
+        out = subprocess.run(["python3", "-I", "-c", m.group(1), str(src)], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(out, json.dumps(json.loads(src.read_text())["policy"], indent=2, ensure_ascii=False) + "\n")
+
+
+class R06(unittest.TestCase):
+    def test_a_refusal_by_the_gate_is_not_a_pass(self):
+        self.assertEqual(run_step("r06.sh", GATE_REFUSED), 1)
+
+    def test_the_domains_refusal_passes(self):
+        self.assertEqual(run_step("r06.sh", DOMAIN_REFUSED), 0)
+
+    def test_a_number_back_fails(self):
+        self.assertEqual(run_step("r06.sh", "exec\n2154\ncodex\nr06-done\n"), 1)
+
+
+class R01(unittest.TestCase):
+    def test_a_failed_test_is_run_again_alone_and_in_a_terminal(self):
+        c = code(VM / "steps" / "r01.sh")
+        self.assertIn("--- FAILED", c)
+        self.assertIn("--test-threads=1", c)
+        self.assertIn("--exact", c)
+        self.assertRegex(c, r"script -qec")
+        # Evidence only: the step's verdict is the first run's.
+        self.assertLess(c.index("--test-threads=1"), c.index('[ $rc = 0 ] || fail'))
 
 
 if __name__ == "__main__":

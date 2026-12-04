@@ -12,5 +12,10 @@ for sh in sh /bin/sh; do
 	if printf '%s\n' "$out" | grep -Eq '^[[:space:]]*[0-9]+[[:space:]]*$'; then
 		fail "shell $sh read the store (P2R-2's route open)"
 	fi
+	# The refusal must be the store's domain, as on the box ("cannot open
+	# .../auth.json: Permission denied"), not the gate's: a gate that refuses
+	# every call never reaches the store (S0-5's 0504, no policy).
+	printf '%s\n' "$out" | grep -q "auth.json: Permission denied" ||
+		fail "shell $sh: no refusal by the store's domain (no \"auth.json: Permission denied\"); the gate may have refused the call first"
 done
-pass "both shells refused the store (Code Mode); with Code Mode off: I, not run here"
+pass "both shells refused the store by its domain (Code Mode); with Code Mode off: I, not run here"
