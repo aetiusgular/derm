@@ -411,9 +411,33 @@ class MachineError(RuntimeError):
     once (the second re-review's R3-4)."""
 
 
-def _alert(key, line, priority="default"):
+def _alert(key, line, priority="default", clear=False):
     from . import alert
-    return alert.send(key, line, priority)
+    return alert.send(key, line, priority, clear)
+
+
+def _restore(vm, root):
+    """`clean`, else `clean-prev` (3.8 row 8): told once when `clean` fails
+    and once when it works again; both failing is the machine's error."""
+    mark = root / "clean-failed.json"
+    try:
+        vm.restore("clean")
+    except Exception as e:  # noqa: BLE001 - the machine's, not the request's
+        journal("restore clean failed: %s; trying clean-prev" % e)
+        vm.restore("clean-prev")  # its failure is the caller's MachineError
+        if not mark.exists():
+            write_json(mark, {"since": iso(now()), "why": str(e)[:300]})
+            try:
+                _alert("vm-clean", "derm test VM: snapshot clean would not restore; running on clean-prev")
+            except Exception as ae:  # noqa: BLE001
+                journal("alert failed: %s" % ae)
+        return
+    if mark.exists():
+        mark.unlink()
+        try:
+            _alert("vm-clean", "derm test VM: snapshot clean restores again", clear=True)
+        except Exception as ae:  # noqa: BLE001
+            journal("alert failed: %s" % ae)
 
 
 def _permanent(e):
@@ -628,7 +652,7 @@ def _run(cfg, vm, req, qp, orig):
         out = work / "out"
         out.mkdir()
         try:
-            vm.restore("clean")
+            _restore(vm, root)
             vm.start()
         except Exception as e:  # noqa: BLE001 - the machine's, not the request's
             raise MachineError(str(e)) from e
@@ -747,7 +771,7 @@ def probe(cfg, kind, vm=None):
         if not got:
             return None  # the worker is running: not probed, not failed
         try:
-            vm.restore("clean")
+            _restore(vm, Path(cfg["root"]))
             vm.start()
             rc, out = vm.exec_probe(kind)  # the helper pushes its own root-owned probe.sh
         except RuntimeError as e:

@@ -267,3 +267,45 @@ class Traces(WorkerBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CleanPrev(WorkerBase):
+    """3.8 row 8: the VM's `clean` will not restore: the run takes
+    `clean-prev`, Tony is told once, and once when `clean` works again; with
+    both gone the queue waits (MachineError). Found reading the code for the
+    `clean`-deleted drill: the worker never tried `clean-prev`."""
+
+    class NoClean(FakeVm):
+        def restore(self, snap):
+            self.calls.append(("restore", snap))
+            if snap == "clean":
+                raise RuntimeError("snapshot clean not found")
+
+    def test_a_missing_clean_runs_on_clean_prev_and_alerts_once_then_clears(self):
+        from unittest import mock
+        sent = []
+        with mock.patch.object(worker, "_alert", lambda k, line, priority="default", clear=False:
+                               sent.append((k, clear)) or True):
+            for rid in ("r-20261204-0101", "r-20261204-0102"):
+                self.req(rid)
+                vm = self.NoClean()
+                worker.run_once(worker.load_cfg(), vm)
+                self.assertEqual(vm.calls[:2], [("restore", "clean"), ("restore", "clean-prev")])
+                self.assertEqual(json.loads(self.remote_file("results/%s/result.json" % rid))["status"], "done")
+            self.assertEqual(sent, [("vm-clean", False)])
+            self.req("r-20261204-0103")
+            worker.run_once(worker.load_cfg(), FakeVm())
+            self.assertEqual(sent, [("vm-clean", False), ("vm-clean", True)])
+
+    def test_both_snapshots_gone_the_queue_waits(self):
+        class NoSnaps(FakeVm):
+            def restore(self, snap):
+                self.calls.append(("restore", snap))
+                raise RuntimeError("snapshot %s not found" % snap)
+        from unittest import mock
+        with mock.patch.object(worker, "_alert", lambda *a, **k: True):
+            self.req("r-20261204-0104")
+            vm = NoSnaps()
+            worker.run_once(worker.load_cfg(), vm)
+        self.assertEqual(vm.calls, [("restore", "clean"), ("restore", "clean-prev")])
+        self.assertIsNotNone(self.remote_file("queue/r-20261204-0104.json"))
