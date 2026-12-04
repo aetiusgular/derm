@@ -23,7 +23,7 @@ start)
 	printf '%s vram=96 WARN core,power=80,280.0 (derm drill)\n' "$(date -Iseconds)" >"$DRILL"
 	chmod 0644 "$DRILL"
 	setlog "$DRILL"
-	queue "r-$(date -u +%Y%m%d)-drill-gpu" r05q
+	queue "r-$(date -u +%Y%m%d)-$(date -u +%H%M)" r05q
 	echo "warning on; within 15 minutes: the run held, gpu-watchdog false in heartbeat/rig.json"
 	;;
 stop)

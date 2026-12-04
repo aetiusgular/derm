@@ -56,3 +56,22 @@ class OtherDrills(unittest.TestCase):
         t = self.text("mac-due.sh")
         self.assertIn("${waits:+$waits,}mac:drill-m1", t)
         self.assertIn("grep -vx 'mac:drill-m1'", t)
+
+
+class DrillIds(unittest.TestCase):
+    """clean-gone (4 Dec 12:51) queued r-20261204-drill-cleanA: the worker
+    refused it (its id pattern is r-YYYYMMDD-NNNN) and wrote no result.json,
+    so the drill waited for a result that never came. Every id a drill queues
+    must be one the worker accepts."""
+
+    def test_every_queued_id_matches_the_workers_pattern(self):
+        import re as _re
+        from autolib import worker
+        day = "20261204"
+        for name in ("clean-gone.sh", "gpu-warn.sh"):
+            t = (DRILLS / name).read_text()
+            ids = _re.findall(r'"(r-\$\(date -u \+%Y%m%d\)-[^"]+)"', t)
+            self.assertTrue(ids, name)
+            for i in ids:
+                rid = i.replace("$(date -u +%Y%m%d)", day).replace("$(date -u +%H%M)", "1251")
+                self.assertRegex(rid, worker.ID, (name, rid))

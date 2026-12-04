@@ -18,12 +18,12 @@ back() { "$INCUS" snapshot rename "$VM" clean-drill clean 2>/dev/null && echo "c
 trap back EXIT
 "$INCUS" snapshot rename "$VM" clean clean-drill
 echo "clean hidden as clean-drill"
-id1="r-$(date -u +%Y%m%d)-drill-cleanA"
+id1="r-$(date -u +%Y%m%d)-$(date -u +%H%M)"
 queue "$id1" r06
 wait_result "$id1" 20
 back
 trap - EXIT
-id2="r-$(date -u +%Y%m%d)-drill-cleanB"
+id2="r-$(date -u +%Y%m%d)-$(date -u +%H%M)"
 queue "$id2" r06
 wait_result "$id2" 20
 echo "expect two ntfy alerts: 'snapshot clean would not restore; running on clean-prev', then 'clean restores again'"
