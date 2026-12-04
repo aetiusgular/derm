@@ -311,7 +311,10 @@ def pstore_panic(folder, seen):
 # ---- the machine ----------------------------------------------------------
 
 def _sessions(cfg, t):
-    rc, out, _ = run([bin_path(cfg, "loginctl"), "list-sessions", "--no-legend", "-o", "json"], timeout=20)
+    # --json=short: `-o json` formats journal lines for *-status only, and
+    # list-sessions printed its table, so every check read "unreadable, hold"
+    # (systemd 259 on the rig, 4 Dec 03:15).
+    rc, out, _ = run([bin_path(cfg, "loginctl"), "list-sessions", "--json=short"], timeout=20)
     if rc != 0:
         return [{"class": "user", "idle_seconds": 0}]  # unreadable: hold, fail safe
     try:

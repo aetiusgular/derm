@@ -61,7 +61,11 @@ class Sessions(AutoCase):
         (self.tmp / "rows.json").write_text(json.dumps(rows))
         for k, v in props.items():
             (self.tmp / ("p-" + k)).write_text(v)
-        stand.write_text("#!/bin/sh\nif [ \"$1\" = list-sessions ]; then cat %s/rows.json; "
+        # As systemd 259's loginctl on the rig (4 Dec 03:15): list-sessions
+        # prints JSON only for --json=short; `-o json` is journal formatting
+        # for user-status and session-status, and the table comes out.
+        stand.write_text("#!/bin/sh\nif [ \"$1\" = list-sessions ]; then\n"
+                         "  case \" $* \" in *\" --json=short \"*) cat %s/rows.json ;; *) echo '  1  1001 agent - 2473 manager - no -' ;; esac\n"
                          "else cat %s/p-$2; fi\n" % (self.tmp, self.tmp))
         stand.chmod(0o755)
         sessions = recover._sessions({"bins": {"loginctl": str(stand)}}, T0)
