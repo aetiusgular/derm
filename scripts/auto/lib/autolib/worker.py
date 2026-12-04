@@ -71,6 +71,9 @@ def release_qwen(cfg):
         return []
     if not qwen_up(cfg):
         return []
+    from .health import gpu_watchdog
+    if not gpu_watchdog(cfg)[0]:
+        return []  # 3.8 row 10: Qwen waits while the GPU watchdog warns
     store = limits.Store(Path(cfg["root"]) / "limits.json")
     back = limits.release(repo, "qwen", still_open=store.kinds())
     if back:
@@ -384,6 +387,8 @@ def _suite_harnesses(cfg, ref, steps):
     for st in steps:
         v = _step_header(cfg, ref, st, "harness") or ""
         out |= {h.strip() for h in v.split(",") if h.strip() in HARNESS}
+        if (_step_header(cfg, ref, st, "qwen") or "no").lower() == "yes":
+            out.add("qwen")  # a step that turns on Qwen (tests/vm/README.md)
     return out
 
 
@@ -604,6 +609,17 @@ def _take(cfg, jev_mode):
     # What the request names, and what its steps' headers name.
     req["harnesses"] = sorted(set(req.get("harnesses", [])) | _suite_harnesses(cfg, req["suiteRef"], req["steps"]))
 
+    # 3.8 row 10: while Tony's GPU watchdog warns, Qwen's turns wait; derm
+    # never restarts llama-swap. release_qwen moves the request back.
+    from .health import gpu_watchdog
+    if "qwen" in req["harnesses"]:
+        clear, why = gpu_watchdog(cfg)
+        if not clear:
+            write_json(qp, req)
+            limits.hold(repo, "qwen")
+            journal("held %s: the GPU watchdog is not clear (%s)" % (rid, why[:80]))
+            commit_push(repo, cfg, "worker: held %s (GPU watchdog)" % rid)
+            return rid
     store = limits.Store(root / "limits.json")
     blocked = [h for h in req["harnesses"] if h in store.kinds()]
     if blocked:

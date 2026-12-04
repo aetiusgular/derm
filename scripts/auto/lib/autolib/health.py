@@ -13,6 +13,20 @@ from .common import bin_path, load_cfg, now, parse_iso, read_json
 from .common import run as sh
 
 
+def gpu_watchdog(cfg):
+    """(clear, detail) from the last line of Tony's GPU watchdog log: WARN,
+    KILL or read-fail is not clear, nor a log that cannot be read (3.8 row
+    10: derm's Qwen turns wait until it is clear)."""
+    try:
+        with open(cfg["vram_log"], "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - 4096))
+            last = f.read().decode("utf-8", "replace").strip().splitlines()[-1]
+    except (OSError, IndexError, KeyError):
+        return False, "log unreadable"
+    return not any(w in last for w in ("KILL", "WARN", "read-fail")), last[:120]
+
+
 def mac_online(cfg):
     rc, out, _ = sh([bin_path(cfg, "tailscale"), "status", "--json"], timeout=20)
     if rc != 0:
@@ -100,15 +114,8 @@ def run_checks(cfg):
     add("driver-heartbeat", age is not None and age <= timedelta(minutes=45),
         "none" if age is None else "%d min" % (age.total_seconds() // 60))
 
-    try:
-        with open(cfg["vram_log"], "rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 4096))
-            last = f.read().decode("utf-8", "replace").strip().splitlines()[-1]
-        bad = any(w in last for w in ("KILL", "WARN", "read-fail"))
-        add("gpu-watchdog", not bad, last[:120])
-    except (OSError, IndexError):
-        add("gpu-watchdog", False, "log unreadable")
+    ok, detail = gpu_watchdog(cfg)
+    add("gpu-watchdog", ok, detail)
 
     lim = read_json(root / "limits.json", {}) or {}
     add("limits", not lim, ",".join(sorted(lim)) or "none")

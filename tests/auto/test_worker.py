@@ -60,6 +60,7 @@ class WorkerBase(AutoCase):
         (src / "tests" / "vm" / "steps" / "ORDER").write_text("# order\nr02\nr03\n")
         (src / "tests" / "vm" / "steps" / "r02.sh").write_text("# tag: auto\n# harness: claude-code\n")
         (src / "tests" / "vm" / "steps" / "r05.sh").write_text("# tag: auto\n# harness: pi\n")
+        (src / "tests" / "vm" / "steps" / "r05q.sh").write_text("# tag: auto\n# harness: pi\n# qwen: yes\n")
         (src / "a").write_text("1")
         git(src, "add", "-A")
         git(src, "commit", "-qm", "one")
@@ -309,3 +310,42 @@ class CleanPrev(WorkerBase):
             worker.run_once(worker.load_cfg(), vm)
         self.assertEqual(vm.calls, [("restore", "clean"), ("restore", "clean-prev")])
         self.assertIsNotNone(self.remote_file("queue/r-20261204-0104.json"))
+
+
+class GpuWatchdog(WorkerBase):
+    """3.8 row 10: while Tony's GPU watchdog warns (its log's last line says
+    WARN, KILL or read-fail), derm's Qwen turns stop until it is clear; derm
+    never restarts llama-swap. Found reading the code for the GPU-warning
+    drill (4 Dec 01:40): the watchdog's state was read by auto-health only,
+    and nothing held a Qwen step."""
+
+    def log(self, line):
+        p = self.tmp / "vram-watchdog.log"
+        p.write_text("2026-12-04T01:00:00-08:00 vram=40 core,power=30,100.0\n" + line + "\n")
+        self.write_cfg(vram_log=str(p))
+
+    def test_a_qwen_step_is_held_while_the_watchdog_warns(self):
+        self.log("2026-12-04T01:00:15-08:00 vram=96 WARN core,power=80,280.0")
+        self.req("r-20261204-0201", steps=("r05q",), harnesses=())
+        vm = FakeVm()
+        worker.run_once(worker.load_cfg(), vm)
+        self.assertEqual(vm.calls, [])
+        self.assertIsNotNone(self.remote_file("queue/held/r-20261204-0201.json"))
+
+    def test_a_step_without_qwen_still_runs(self):
+        self.log("2026-12-04T01:00:15-08:00 vram=96 WARN core,power=80,280.0")
+        self.req("r-20261204-0202", steps=("r02",))
+        vm = FakeVm()
+        worker.run_once(worker.load_cfg(), vm)
+        self.assertEqual(vm.calls[0], ("restore", "clean"))
+
+    def test_held_qwen_work_waits_for_the_watchdog_to_clear(self):
+        from unittest import mock
+        self.log("2026-12-04T01:00:15-08:00 vram=96 WARN core,power=80,280.0")
+        self.req("r-20261204-0203", steps=("r05q",), harnesses=())
+        worker.run_once(worker.load_cfg(), FakeVm())
+        git(self.results, "pull", "-q")
+        with mock.patch.object(worker, "qwen_up", lambda cfg: True):
+            self.assertEqual(worker.release_qwen(worker.load_cfg()), [])
+            self.log("2026-12-04T01:01:00-08:00 vram=60 core,power=40,150.0")
+            self.assertEqual(worker.release_qwen(worker.load_cfg()), ["r-20261204-0203"])
