@@ -25,10 +25,44 @@ kernel_packages() {
 	fi
 	printf '%s\n' "linux-image-$HOST_KERNEL" "linux-modules-$HOST_KERNEL"
 }
-# Sourced by tests/auto/test_provision.py for the function above only.
+# The test person. The image ships its own user at UID 1000 (T2 at 21c5c3c:
+# "useradd: UID 1000 is not unique"); it is left alone, and the person gets
+# UID and GID 2000: derm's installer needs a person's uid >= 1000
+# (packaging/linux/agent-user/install.sh), creates its accounts with
+# `useradd --system` (a free system uid), and nothing in the suite needs the
+# rig's own uid: the VM shares no files with the host by uid.
+PERSON=tester
+PERSON_UID=2000
+PERSON_GID=2000
+
+# Every uid, gid and name the person needs is free (or is already exactly
+# ours); otherwise say which entry holds it and create nothing.
+person_ids_free() {
+	local e bad=0
+	e="$(getent passwd "$PERSON" || true)"
+	if [ -n "$e" ]; then
+		[ "$(printf '%s\n' "$e" | cut -d: -f3,4)" = "$PERSON_UID:$PERSON_GID" ] && return 0
+		echo "provision: the user $PERSON already exists in the image at another UID or GID: $e" >&2
+		bad=1
+	fi
+	e="$(getent passwd "$PERSON_UID" || true)"
+	[ -z "$e" ] || { echo "provision: UID $PERSON_UID is taken in the image: $e" >&2; bad=1; }
+	e="$(getent group "$PERSON_GID" || true)"
+	[ -z "$e" ] || { echo "provision: GID $PERSON_GID is taken in the image: $e" >&2; bad=1; }
+	e="$(getent group "$PERSON" || true)"
+	[ -z "$e" ] || { echo "provision: the group $PERSON already exists in the image: $e" >&2; bad=1; }
+	if [ "$bad" = 1 ]; then
+		echo "provision: nothing was created for $PERSON. Set PERSON_UID and PERSON_GID in tests/vm/provision.sh" >&2
+		echo "provision: to numbers free in the image, then rig-setup.sh --rebuild-vm." >&2
+		return 1
+	fi
+}
+# Sourced by tests/auto/test_provision.py for the functions above only.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 
 : "${HOST_KERNEL:?}" "${PIN_CLAUDE:?}" "${PIN_CODEX:?}" "${PIN_PI:?}"
+echo "provision: the image's own UID 1000: $(getent passwd 1000 || echo none)"
+person_ids_free || exit 1  # before the long installs, so a clash fails fast
 timedatectl set-timezone UTC
 apt-get update -q
 mapfile -t KERNEL_PKGS < <(kernel_packages)
@@ -50,7 +84,12 @@ ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup
 npm install -g --prefix /usr/local "@anthropic-ai/claude-code@$PIN_CLAUDE" "@openai/codex@$PIN_CODEX" \
 	"@earendil-works/pi-coding-agent@$PIN_PI"
 # The person whose chats run as the account.
-id tester >/dev/null 2>&1 || useradd --create-home --uid 1000 --shell /bin/bash tester
-loginctl enable-linger tester
+# Checked again: the packages above may have added users.
+person_ids_free || exit 1
+if ! id "$PERSON" >/dev/null 2>&1; then
+	groupadd --gid "$PERSON_GID" "$PERSON"
+	useradd --uid "$PERSON_UID" --gid "$PERSON_GID" --create-home --shell /bin/bash "$PERSON"
+fi
+loginctl enable-linger "$PERSON"
 install -d -m 0755 /srv/agents
 echo "provisioned: $(uname -r) now, $HOST_KERNEL after the restart"

@@ -19,7 +19,7 @@ pass() { log "PASS${1:+: $1}"; exit 0; }
 tony_only() { [ "${DERM_VM_TONY:-0}" = 1 ] || { log "TONY: $*"; exit 77; }; }
 needs() { log "NEEDS: $*"; exit 78; }
 
-as_person() { /usr/sbin/runuser -u "$PERSON" -- env HOME=/home/$PERSON XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
+as_person() { /usr/sbin/runuser -u "$PERSON" -- env HOME=/home/$PERSON "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" "$@"; }
 as_account() { /usr/bin/sudo -n -u "$ACCOUNT_USER" "$@"; }
 
 # One harness turn as the account, in project pa unless told otherwise.

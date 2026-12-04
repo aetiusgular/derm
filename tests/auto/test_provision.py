@@ -73,5 +73,69 @@ class Provision(unittest.TestCase):
         self.assertNotIn("provisioned", p.stdout + p.stderr)
 
 
+# getent as the VM answers: "<db> <key>" lines mapped to an entry; anything
+# else is not found (exit 2, as getent(1) says for a missing key).
+GETENT = """#!/bin/sh
+while IFS='|' read -r k v; do
+	[ "$k" = "$1 $2" ] && { echo "$v"; exit 0; }
+done <<'T'
+%s
+T
+exit 2
+"""
+IMAGE = ["passwd 1000|ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash", "group 1000|ubuntu:x:1000:"]
+
+
+def person_ids(table):
+    with tempfile.TemporaryDirectory() as d:
+        stub = Path(d) / "getent"
+        stub.write_text(GETENT % "\n".join(table))
+        stub.chmod(0o755)
+        env = dict(os.environ, PATH=d + ":/usr/bin:/bin", HOST_KERNEL=K)
+        return subprocess.run(["bash", "-c", 'source "$1"; person_ids_free', "_", str(PROVISION)],
+                              env=env, capture_output=True, text=True, timeout=30)
+
+
+class PersonIds(unittest.TestCase):
+    """T2 at 21c5c3c (Tony, 17:44): "useradd: UID 1000 is not unique". The
+    image ships its own user at 1000; the test person `tester` is created at
+    UID and GID 2000 (derm's installer needs a person's uid >= 1000), after a
+    check that both numbers and both names are free."""
+
+    def test_the_images_user_at_1000_is_no_conflict(self):
+        p = person_ids(IMAGE)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_a_taken_uid_stops_with_its_entry(self):
+        p = person_ids(IMAGE + ["passwd 2000|someone:x:2000:2000::/home/someone:/bin/sh"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("UID 2000", p.stderr)
+        self.assertIn("someone", p.stderr)
+
+    def test_a_taken_gid_stops_with_its_entry(self):
+        p = person_ids(IMAGE + ["group 2000|staff2:x:2000:"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("GID 2000", p.stderr)
+
+    def test_the_name_taken_at_another_uid_stops(self):
+        p = person_ids(IMAGE + ["passwd tester|tester:x:1000:1000::/home/tester:/bin/bash"])
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("tester", p.stderr)
+
+    def test_creation_uses_the_checked_numbers_after_the_check(self):
+        text = PROVISION.read_text()
+        self.assertNotIn("--uid 1000", text)
+        check = text.index("person_ids_free ||", text.index("apt-get install"))
+        self.assertLess(check, text.index('groupadd --gid "$PERSON_GID"'))
+        self.assertLess(text.index('groupadd --gid "$PERSON_GID"'), text.index('useradd --uid "$PERSON_UID"'))
+        # Checked once before the long installs as well, so a clash fails fast.
+        self.assertLess(text.index("person_ids_free ||"), text.index("apt-get update"))
+
+    def test_the_suite_reads_the_persons_uid_instead_of_assuming_1000(self):
+        lib = (REPO / "tests" / "vm" / "lib.sh").read_text()
+        self.assertNotIn("/run/user/1000", lib)
+        self.assertIn('"XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")"', lib)
+
+
 if __name__ == "__main__":
     unittest.main()
