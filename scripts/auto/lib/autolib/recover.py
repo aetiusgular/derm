@@ -176,6 +176,39 @@ def gpu_users(proc="/proc"):
     return out
 
 
+UPGRADERS = ("apt", "apt-get", "dpkg", "aptitude")
+
+
+def upgrade_running(proc="/proc"):
+    """apt, apt-get, dpkg or aptitude, or unattended-upgrades' upgrader
+    itself (/usr/bin/unattended-upgrade). Not its shutdown helper
+    (`unattended-upgrade-shutdown --wait-for-signal`), which Ubuntu runs all
+    the time under the same 15-character name, `unattended-upgr`: matched by
+    name it made every check read "an upgrade is running" (both network-cut
+    drills, 4 Dec)."""
+    try:
+        pids = [x for x in os.listdir(proc) if x.isdigit()]
+    except OSError:
+        return False
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "comm")) as f:
+                comm = f.read().strip()
+        except OSError:
+            continue
+        if comm in UPGRADERS:
+            return True
+        if comm == "unattended-upgr":
+            try:
+                with open(os.path.join(proc, pid, "cmdline"), "rb") as f:
+                    argv = f.read().split(b"\0")
+            except OSError:
+                continue
+            if any(a.endswith(b"/unattended-upgrade") or a == b"unattended-upgrade" for a in argv):
+                return True
+    return False
+
+
 def foreign_gpu_job(apps, queue_text="", users=()):
     """A GPU process that is not llama-swap's server (nvidia-smi's list, and
     /proc's holders of the device files), or a job gpu-queue.md marks running
@@ -334,7 +367,6 @@ def observe(cfg):
             queue += Path(q).read_text()
         except OSError:
             pass
-    rc, out, _ = run(["pgrep", "-x", "apt|apt-get|dpkg|unattended-upgr|aptitude"], timeout=10)
     from . import pause
     du = shutil.disk_usage("/")
     # The internet answering is part of net_ok: on 4 Dec a link that carried
@@ -343,7 +375,7 @@ def observe(cfg):
             "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
             "foreign_gpu_job": foreign_gpu_job(apps, queue, gpu_users(cfg.get("proc", "/proc"))),
-            "upgrade_running": rc == 0,
+            "upgrade_running": upgrade_running(cfg.get("proc", "/proc")),
             "bootloop": BootLog(cfg.get("root_state", ROOT_STATE)).tripped()}
 
 

@@ -218,3 +218,36 @@ class Reachability(AutoCase):
     def test_connected_online_and_answering_is_up(self):
         o = self.observe(True)
         self.assertTrue(o["net_ok"])
+
+
+class Upgrade(AutoCase):
+    """Both network-cut drills (4 Dec 01:35 and 02:27): auto-recover did
+    nothing at all, recover.json stayed `{}`. Its upgrade check was
+    `pgrep -x 'apt|apt-get|dpkg|unattended-upgr|aptitude'`, and Ubuntu runs
+    `unattended-upgrade-shutdown --wait-for-signal` all the time (comm
+    `unattended-upgr`, pid 2291 on the rig), so every check read "an upgrade
+    is running" and acted on nothing. Read on the rig at 03:11. Only the
+    upgrader itself (/usr/bin/unattended-upgrade), apt, apt-get, dpkg or
+    aptitude count now."""
+
+    def proc(self, procs):
+        root = self.tmp / "proc"
+        for pid, comm, argv in procs:
+            d = root / str(pid)
+            d.mkdir(parents=True)
+            (d / "comm").write_text(comm + "\n")
+            (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        return root
+
+    def test_the_shutdown_helper_is_not_an_upgrade(self):
+        p = self.proc([(2291, "unattended-upgr", ["/usr/bin/python3",
+                                                   "/usr/share/unattended-upgrades/unattended-upgrade-shutdown",
+                                                   "--wait-for-signal"]),
+                       (1, "systemd", ["/sbin/init"])])
+        self.assertFalse(recover.upgrade_running(p))
+
+    def test_the_upgrader_and_apt_are(self):
+        self.assertTrue(recover.upgrade_running(self.proc(
+            [(10, "unattended-upgr", ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])])))
+        self.assertTrue(recover.upgrade_running(self.proc([(11, "apt-get", ["apt-get", "install", "x"])])))
+        self.assertTrue(recover.upgrade_running(self.proc([(12, "dpkg", ["/usr/bin/dpkg", "--configure", "-a"])])))
