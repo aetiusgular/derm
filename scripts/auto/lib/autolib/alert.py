@@ -54,7 +54,9 @@ class Alerter:
         rec = self.store.get(key, {})
         last = rec.get("sent")
         if last and t - parse_iso(last) < EVERY:
-            return False
+            # Told already: None, so root's outbox does not keep it as an
+            # alert that could not leave (the fifth network-cut drill).
+            return None
         if not self._post(line, priority, "derm"):
             return False
         self.store[key] = {"sent": iso(t), "open": True}

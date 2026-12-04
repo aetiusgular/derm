@@ -74,3 +74,32 @@ class Alert(AutoCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RateLimitedIsNotUnsent(AutoCase):
+    """After the fifth network-cut drill (4 Dec 10:11) the held alert
+    "held (lact)" stayed in root's outbox with the network back: its key had
+    been sent at ~08:25, inside the 6-hour window, and the alerter answered
+    False, which the outbox reads as "could not leave", so it was tried at
+    every check for 6 hours. A rate-limited alert has been told already:
+    None, not False."""
+
+    def test_inside_the_window_is_none_and_unreachable_is_false(self):
+        self.secret("ntfy-topic", "derm-" + "Qx7" * 13)
+        with NtfyServer() as srv:
+            self.write_cfg(ntfy_base=srv.url)
+            self.assertTrue(alert.Alerter(alert.load_cfg()).send("k", "one"))
+            self.assertIsNone(alert.Alerter(alert.load_cfg()).send("k", "two"))
+        self.write_cfg(ntfy_base="http://127.0.0.1:9")
+        self.assertIs(alert.Alerter(alert.load_cfg()).send("other", "three"), False)
+
+    def test_the_outbox_drops_what_is_rate_limited(self):
+        from autolib import recover
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        self.write_cfg(root_state=str(rs))
+        cfg = recover.load_cfg()
+        recover._send(cfg, lambda *a, **k: False, "reboot-held:foreign_gpu_job", "held (lact)")
+        self.assertEqual(len(recover.read_json(rs / "outbox.json", [])), 1)
+        recover.flush(cfg, lambda *a, **k: None, self.now)
+        self.assertEqual(recover.read_json(rs / "outbox.json", []), [])
