@@ -10,8 +10,8 @@ minutes or a desktop session is not idle, while a GPU process that is not
 llama-swap's runs, or after the boot-loop guard tripped (more than 3
 unplanned boots in an hour). Stale SSH logins and GDM's greeter do not hold a
 reboot (note CI F33), nor a login that has ended but left a program running
-(logind's State=closing), nor a locked desktop; a held alert that could not
-be sent is tried again at the next check (S0-5, Tony's 22:59 question)."""
+(logind's State=closing), nor a locked desktop; an alert that could not
+leave waits in root's outbox and goes out at the next check that can send it (S0-5, Tony's 22:59 question)."""
 
 import http.client
 import json
@@ -339,11 +339,48 @@ def _prune(cfg):
         os.close(base)
 
 
-def act(cfg, acts, alert):
-    """Carries out `acts`; returns the alert keys whose send failed (the
-    network down, ntfy unreachable), so a held alert can be tried again."""
+LINES = {"disk-full": "rig disk over 95% after pruning derm's old runs; nothing rebooted",
+         "reboot-held:paused": "rig needs a reboot (network or GPU) but is paused; held",
+         "reboot-held:active_login": "rig needs a reboot (network or GPU) but someone is using it; held",
+         "reboot-held:foreign_gpu_job": "rig needs a reboot but a GPU job of yours runs; held",
+         "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held",
+         "tailscale-down": "rig: Tailscale down 30 min while the internet answers; no reboot",
+         "vm-net-reloaded": "rig: the VM's network rules were gone (ruleset flushed?); loaded again"}
+OUTBOX_KEEP = timedelta(hours=6)
+
+
+def _send(cfg, alert, key, line, priority="default", t=None):
+    """Sends an alert; one that cannot leave (the network down, or not up yet
+    at boot) waits in root's outbox for the next check (S0-5, 3 Dec 23:49)."""
+    ok = alert(key, line, priority=priority)
+    if ok is False:
+        rs = Path(cfg.get("root_state", ROOT_STATE))
+        box = read_json(rs / "outbox.json", []) or []
+        if not any(e.get("key") == key for e in box):
+            box.append({"key": key, "line": line, "priority": priority, "at": iso(t or now())})
+            write_json(rs / "outbox.json", box)
+    return ok
+
+
+def flush(cfg, alert, t):
+    """Sends what waits in the outbox, oldest first; drops what is older than
+    the alerter's own 6-hour window."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
-    failed = []
+    box = read_json(rs / "outbox.json", []) or []
+    if not box:
+        return
+    keep = []
+    for e in box:
+        if t - parse_iso(e["at"]) > OUTBOX_KEEP:
+            continue
+        if alert(e["key"], e["line"], priority=e.get("priority", "default")) is False:
+            keep.append(e)
+    write_json(rs / "outbox.json", keep)
+
+
+def act(cfg, acts, alert):
+    """Carries out `acts`; an alert that cannot leave waits in the outbox."""
+    rs = Path(cfg.get("root_state", ROOT_STATE))
     for a in acts:
         journal("auto-recover: " + a)
         kind, _, what = a.partition(":")
@@ -358,20 +395,13 @@ def act(cfg, acts, alert):
         elif kind == "prune":
             _prune(cfg)
         elif kind == "alert":
-            lines = {"disk-full": "rig disk over 95% after pruning derm's old runs; nothing rebooted",
-                     "reboot-held:paused": "rig needs a reboot (network or GPU) but is paused; held",
-                     "reboot-held:active_login": "rig needs a reboot (network or GPU) but someone is using it; held",
-                     "reboot-held:foreign_gpu_job": "rig needs a reboot but a GPU job of yours runs; held",
-                     "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held",
-                     "tailscale-down": "rig: Tailscale down 30 min while the internet answers; no reboot",
-                     "vm-net-reloaded": "rig: the VM's network rules were gone (ruleset flushed?); loaded again"}
-            if alert(what, lines.get(what, "rig: " + what)) is False:
-                failed.append(what)
+            _send(cfg, alert, what, LINES.get(what, "rig: " + what))
         elif kind == "reboot":
             write_json(rs / "last-reboot.json", {"at": iso(now()), "reason": what})
+            # Not kept in the outbox: with the network down it cannot leave,
+            # and the watcher reports the boot after it (watch.py).
             alert("reboot-" + what, "rig rebooting itself: %s down past its wait" % what)
             run([bin_path(cfg, "systemctl"), "reboot"], timeout=60)
-    return failed
 
 
 def net_rules(cfg):
@@ -410,17 +440,23 @@ def check(cfg, alert):
 
 def check_with(cfg, o, t, alert):
     """One check on observations `o`. The state is written before acting (a
-    reboot may not come back to write it); a held alert whose send failed
-    is forgotten, so the next check sends it again."""
+    reboot may not come back to write it); the outbox goes first, so an
+    alert held while the network was down leaves once it is back."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
+    flush(cfg, alert, t)
     st = read_json(rs / "recover.json", {}) or {}
     acts = decide(o, st, t)
     write_json(rs / "recover.json", st)
-    failed = act(cfg, acts, alert)
-    if st.get("held") and st["held"][len("alert:"):] in failed:
-        st.pop("held")
-        write_json(rs / "recover.json", st)
+    act(cfg, acts, alert)
     return acts
+
+
+def boot_alert(cfg, alert, tripped, t=None):
+    """The boot-loop alert, sent from the boot record, which runs before the
+    network is up: it waits in the outbox when it cannot leave."""
+    if tripped:
+        _send(cfg, alert, "bootloop", "rig: more than 3 unplanned boots in an hour; derm's timers stopped until "
+              "'sudo auto-resume rig'", priority="high", t=t)
 
 
 def boot(cfg, alert):
@@ -456,9 +492,7 @@ def boot(cfg, alert):
     report = {"bootId": rid, "at": iso(t), "unplanned": not clean, "cause": cause, "prevTail": last}
     write_json(rs / "boot-report.json", report)
     os.chmod(rs / "boot-report.json", 0o644)
-    if tripped:
-        alert("bootloop", "rig: more than 3 unplanned boots in an hour; derm's timers stopped until "
-              "'sudo auto-resume rig'", priority="high")
+    boot_alert(cfg, alert, tripped, t)
     return report
 
 

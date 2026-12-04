@@ -97,6 +97,64 @@ class HeldAlert(AutoCase):
         self.assertEqual(sent.count("reboot-held:paused"), 1)
 
 
+class Outbox(AutoCase):
+    """A derm alert that could not leave (the network down, or not up yet at
+    boot) waits in root's outbox and goes out at the next check that can
+    send it. The rig, 3 Dec 23:49: the boot record ran before the network
+    (Tony's own GPU watchdog logged "ntfy-fail" at the same second), so a
+    boot-loop alert sent from it would be lost; and a held reboot's alert
+    whose condition cleared before the network came back was never sent."""
+
+    def root_cfg(self):
+        rs = self.tmp / "rs"
+        rs.mkdir(exist_ok=True)
+        self.write_cfg(root_state=str(rs))
+        return recover.load_cfg(), rs
+
+    def test_a_held_alert_goes_out_once_the_network_is_back_even_if_the_hold_has_cleared(self):
+        cfg, rs = self.root_cfg()
+        down = dict(net_ok=False, inet_ok=False, gpu_ok=True, disk_pct=50, paused=True, active_login=False,
+                    foreign_gpu_job=False, upgrade_running=False, bootloop=False)
+        fail = lambda key, line, **kw: False  # noqa: E731
+        for m in range(0, 40, 5):
+            recover.check_with(cfg, down, T0 + timedelta(minutes=m), fail)
+        up = dict(down, net_ok=True, inet_ok=True)
+        sent = []
+        for m in (40, 45):
+            recover.check_with(cfg, up, T0 + timedelta(minutes=m),
+                               lambda key, line, **kw: sent.append((key, line)) or True)
+        self.assertEqual([k for k, _ in sent], ["reboot-held:paused"])
+        self.assertIn("paused", sent[0][1])
+
+    def test_a_boot_loop_alert_at_boot_goes_out_at_the_first_check(self):
+        cfg, rs = self.root_cfg()
+        tried = []
+        for i in range(4):
+            (rs / "boot-report.json").unlink(missing_ok=True)
+            with_boot = recover.BootLog(rs)
+            tripped = with_boot.record(T0 + timedelta(minutes=5 * i), False, "kernel panic")
+        self.assertTrue(tripped)
+        recover.boot_alert(cfg, lambda key, line, **kw: tried.append(key) or False, tripped)
+        self.assertEqual(tried, ["bootloop"])
+        sent = []
+        ok = dict(net_ok=True, inet_ok=True, gpu_ok=True, disk_pct=50, paused=False, active_login=False,
+                  foreign_gpu_job=False, upgrade_running=False, bootloop=True)
+        for m in (30, 35):
+            recover.check_with(cfg, ok, T0 + timedelta(minutes=m),
+                               lambda key, line, priority="default", **kw: sent.append((key, priority)) or True)
+        self.assertEqual(sent, [("bootloop", "high")])
+
+    def test_an_entry_older_than_six_hours_is_dropped(self):
+        cfg, rs = self.root_cfg()
+        ok = dict(net_ok=True, inet_ok=True, gpu_ok=True, disk_pct=50, paused=False, active_login=False,
+                  foreign_gpu_job=False, upgrade_running=False, bootloop=False)
+        recover.boot_alert(cfg, lambda key, line, **kw: False, True, t=T0)
+        sent = []
+        recover.check_with(cfg, ok, T0 + timedelta(hours=6, minutes=1),
+                           lambda key, line, **kw: sent.append(key) or True)
+        self.assertEqual(sent, [])
+
+
 class RecoveryReboot(AutoCase):
     def run_watch(self, report, result=True):
         rs = self.tmp / "rootstate"
