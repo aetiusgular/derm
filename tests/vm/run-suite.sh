@@ -67,16 +67,17 @@ setup() {
 	# derm's own units at the commit under test (packaging/deb), as the person
 	# ran both on the box. `derm-daemon` serves only with --foreground, which
 	# the unit passes (S0-5, 18:49: a bare start printed its usage and left).
-	local puid ud="/home/$PERSON/.config/systemd/user"
-	puid="$(id -u "$PERSON")"
+	local ud="/home/$PERSON/.config/systemd/user"
 	as_person mkdir -p "/home/$PERSON/.local/share/derm" "$ud"
 	sed 's|/usr/bin/|/usr/local/bin/|' "$SRC/packaging/deb/derm-daemon.service" >"$ud/derm-daemon.service" || return 1
 	sed 's|/usr/bin/|/usr/local/bin/|' "$SRC/packaging/deb/derm-audit-feed.service" >"$ud/derm-audit-feed.service" || return 1
 	chown "$PERSON": "$ud/derm-daemon.service" "$ud/derm-audit-feed.service"
 	systemctl --user -M "$PERSON@" daemon-reload || return 1
 	systemctl --user -M "$PERSON@" start derm-daemon.service derm-audit-feed.service || return 1
-	for _ in $(seq 30); do [ -e "/run/user/$puid/derm/daemon.token" ] && break; sleep 1; done
-	if ! [ -e "/run/user/$puid/derm/daemon.token" ]; then
+	# The token sits beside the socket, $HOME/.derm/run/derm on Linux
+	# (derm_core::runtime::socket_path).
+	for _ in $(seq 30); do [ -e "/home/$PERSON/.derm/run/derm/daemon.token" ] && break; sleep 1; done
+	if ! [ -e "/home/$PERSON/.derm/run/derm/daemon.token" ]; then
 		echo "derm-daemon did not start:"
 		journalctl _SYSTEMD_USER_UNIT=derm-daemon.service -n 20 --no-pager
 		return 1

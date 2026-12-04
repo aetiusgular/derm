@@ -55,7 +55,11 @@ class Daemon(unittest.TestCase):
 
     def test_setup_fails_unless_the_daemon_is_up(self):
         c = code(VM / "run-suite.sh")
-        self.assertIn('/run/user/$puid/derm/daemon.token', c)
+        # derm_core::runtime::socket_path: $HOME/.derm/run/derm/daemon.sock on
+        # Linux, the token beside it (S0-5's 0503: the daemon listened there
+        # while setup waited in /run/user/<uid>/derm and failed).
+        self.assertIn('/home/$PERSON/.derm/run/derm/daemon.token', c)
+        self.assertNotIn('/run/user/$puid/derm', c)
         self.assertIn("derm-daemon did not start", c)
 
     def test_teardown_stops_the_services(self):
