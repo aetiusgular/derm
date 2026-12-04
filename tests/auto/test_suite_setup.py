@@ -22,6 +22,9 @@ The second whole-path run (r-20261203-0504, 3 Dec 21:21) found two more:
   `policy_text`): the preset's `policy`, the person's, mode 0600.
 - r06 passed on the gate's refusal. Its check is the domain's own refusal,
   "Permission denied" (P2B-4 on the box, acctP2_box_test_steps.md).
+r-20261203-0505: r02's model called derm_terminal_read, got "chat is
+required" back, and stopped to ask instead of replying: P2B-2 is that the
+server connects, so any answer from it is enough, and the prompt says so.
 r01 failed p2b_5 in the VM, which passed on the box (acctP2_fix.md R1); the
 cause is not known (I), so r01 now reruns a failed test alone and in a
 terminal, as evidence for triage.
@@ -166,6 +169,15 @@ class R06(unittest.TestCase):
 
     def test_a_number_back_fails(self):
         self.assertEqual(run_step("r06.sh", "exec\n2154\ncodex\nr06-done\n"), 1)
+
+
+class R02(unittest.TestCase):
+    def test_the_reply_does_not_wait_on_the_tools_answer(self):
+        c = code(VM / "steps" / "r02.sh")
+        first = re.search(r'turn claude-code "([^"]*)"', c).group(1)
+        self.assertIn("derm_terminal_read", first)
+        self.assertIn("even an error", first)
+        self.assertIn("r02-done", first)
 
 
 class R01(unittest.TestCase):
