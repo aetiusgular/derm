@@ -1,9 +1,8 @@
-"""Pi's sign-in in the VM (Tony, 3 Dec 15:58): Pi 1.6.0's /login is a menu of
-providers; signin.sh pins it to `anthropic`, "Anthropic (Claude Pro/Max)",
-which Pi marks a subscription (dist/bundle/chunks/anthropic.js,
-`isSubscription:!0`). So Pi's sign-in is for `tony` steps only, no `auto`
-step runs Pi against a subscription model, and Pi's unattended turns stay on
-Qwen (plan 3.7 row 12)."""
+"""Pi in the VM (Tony, 3 Dec 15:58 and 18:06): a Pi sign-in would be Tony's
+Claude subscription (Pi 1.6.0's "Anthropic (Claude Pro/Max)"), so it serves
+`tony` steps only, no `auto` step runs Pi on its stored sign-in, and Pi's
+unattended turns stay on Qwen (plan 3.7 row 12). At this derm T4 has no
+route for Pi at all (test_signin_route)."""
 
 import re
 import unittest
@@ -19,10 +18,12 @@ def header(path, key):
 
 
 class PiSignin(unittest.TestCase):
-    def test_signin_pins_pis_provider_to_anthropic(self):
+    def test_signin_does_not_sign_pi_in_around_derm(self):
+        # Superseded (Tony, 18:06): T4 signs in only through `derm agents
+        # login`, which knows claude-code and codex; Pi has no route at this
+        # derm, so signin.sh signs Pi in no way at all (test_signin_route).
         text = (REPO / "tests" / "vm" / "signin.sh").read_text()
-        self.assertIn("/usr/local/bin/pi auth login anthropic", text)
-        self.assertIn("Copy code login (headless)", text)
+        self.assertNotIn("pi auth login", text)
 
     def test_no_auto_step_runs_pi_on_its_stored_sign_in(self):
         for step in sorted(STEPS.glob("*.sh")):
