@@ -279,6 +279,18 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
             if alert(key, line, priority="high") is not False:
                 local.setdefault("kernelSaid", []).append(key)
                 local["kernelSaid"] = local["kernelSaid"][-20:]
+    # 3.8 row 1: a `mac:` item waits and the Mac is offline on the tailnet:
+    # Tony is told once per item, and once when the Mac is back.
+    mac_ok = next((c["ok"] for c in checks if c.get("name") == "mac"), None)
+    said = local.setdefault("macSaid", [])
+    for m in [w[4:] for w in st.get("waitsFor", []) if w.startswith("mac:")]:
+        if mac_ok is False and m not in said:
+            if alert("mac-" + m, "derm: %s waits on the Mac, and the Mac is offline on the tailnet" % m[:60]) is not False:
+                said.append(m)
+    if mac_ok is True:
+        for m in list(said):
+            if alert("mac-" + m, "derm: the Mac is back online; %s can run" % m[:60], clear=True) is not False:
+                said.remove(m)
     boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json")
     # An unplanned boot, and auto-recover's own reboot (recorded as planned so
     # it counts toward no boot loop, and whose alert before the reboot cannot

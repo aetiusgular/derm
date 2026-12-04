@@ -35,3 +35,24 @@ class NetCut(unittest.TestCase):
         if p.returncode != 0 and "Operation not permitted" in p.stderr:
             self.skipTest("nft -c needs CAP_NET_ADMIN here")
         self.assertEqual(p.returncode, 0, p.stderr)
+
+
+class OtherDrills(unittest.TestCase):
+    def text(self, name):
+        return (DRILLS / name).read_text()
+
+    def test_clean_gone_puts_clean_back_on_any_exit(self):
+        t = self.text("clean-gone.sh")
+        self.assertLess(t.index("trap back EXIT"), t.index("snapshot rename \"$VM\" clean clean-drill"))
+        self.assertIn("clean-prev", t[:t.index("trap back EXIT")])  # refuses without the fallback
+
+    def test_gpu_warn_never_touches_tonys_watchdog_log(self):
+        t = self.text("gpu-warn.sh")
+        code = "\n".join(line for line in t.splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("/var/log/vram-watchdog.log\"", code.replace("get(\"vram_log\", \"/var/log/vram-watchdog.log\")", ""))
+        self.assertIn("/etc/derm-auto/undo/vram_log", code)
+
+    def test_mac_due_keeps_the_tony_item_so_nothing_fires(self):
+        t = self.text("mac-due.sh")
+        self.assertIn("${waits:+$waits,}mac:drill-m1", t)
+        self.assertIn("grep -vx 'mac:drill-m1'", t)
