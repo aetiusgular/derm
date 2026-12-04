@@ -32,6 +32,21 @@ NET_REBOOT = timedelta(minutes=30)
 ACTIVE = timedelta(minutes=30)
 LOOP_WINDOW = timedelta(hours=1)
 LOOP_MAX = 3
+# A network or GPU reboot that did not fix it is not made again for this
+# long: the boot-loop guard counts unplanned boots only (plan 3.9), so
+# nothing else stops a reboot every 35 minutes on a network that stays dead.
+REBOOT_AGAIN = timedelta(hours=6)
+LADDER = ("netDown", "netActs", "gpuBad", "gpuActs", "held", "heldBy", "againSaid")
+
+
+def new_boot_state(st):
+    """A boot starts every ladder again: the old outage's steps do not count
+    as done for a new one (the paused drill, 4 Dec 11:07, did nothing because
+    the sixth drill's `netActs` survived its reboot). When the last recovery
+    reboot happened is kept (`rebootedAt`)."""
+    for k in LADDER:
+        st.pop(k, None)
+    return st
 
 
 def decide(o, st, t):
@@ -53,7 +68,14 @@ def decide(o, st, t):
                         st["heldBy"] = o.get("gpu_holders") or []
                     return [key]
                 return []
+        last = (st.get("rebootedAt") or {}).get(reason)
+        if last and t - parse_iso(last) < REBOOT_AGAIN:
+            if st.get("againSaid") != reason:
+                st["againSaid"] = reason
+                return ["alert:reboot-again:" + reason]
+            return []
         st["rebooted"] = reason
+        st.setdefault("rebootedAt", {})[reason] = iso(t)
         return ["reboot:" + reason]
 
     # Network. Tailscale down while the internet answers is Tailscale's
@@ -118,6 +140,7 @@ def decide(o, st, t):
     if not wanted:
         st.pop("held", None)
         st.pop("heldBy", None)
+        st.pop("againSaid", None)
     return acts
 
 
@@ -489,6 +512,8 @@ LINES = {"disk-full": "rig disk over 95% after pruning derm's old runs; nothing 
          "reboot-held:active_login": "rig needs a reboot (network or GPU) but someone is using it; held",
          "reboot-held:foreign_gpu_job": "rig needs a reboot but a GPU job of yours runs; held",
          "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held",
+         "reboot-again:network": "rig: network still down after a reboot in the last 6 h; no further reboot until it is back",
+         "reboot-again:gpu": "rig: GPU still failing after a reboot in the last 6 h; no further reboot until it clears",
          "tailscale-down": "rig: Tailscale down 30 min while the internet answers; no reboot",
          "vm-net-reloaded": "rig: the VM's network rules were gone (ruleset flushed?); loaded again"}
 OUTBOX_KEEP = timedelta(hours=6)
@@ -636,6 +661,7 @@ def boot(cfg, alert):
             cause = "kernel panic"
         clean = cause == "clean"
     tripped = BootLog(rs).record(t, clean, cause)
+    write_json(rs / "recover.json", new_boot_state(read_json(rs / "recover.json", {}) or {}))
     rid = ""
     try:
         rid = Path("/proc/sys/kernel/random/boot_id").read_text().strip()

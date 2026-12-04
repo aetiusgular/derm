@@ -390,3 +390,58 @@ class Census(AutoCase):
         locks.write_text("1: POSIX  ADVISORY  WRITE 4176 00:01:999999 0 EOF\n")
         self.assertFalse(recover.dpkg_lock_held(str(lock), str(locks)))
         self.assertFalse(recover.dpkg_lock_held(str(self.tmp / "none"), str(locks)))
+
+
+class AfterARecoveryReboot(AutoCase):
+    """The paused drill (4 Dec, cut 11:07:19, nine checks during the cut)
+    did nothing: no restart, no held alert. recover.json still held the sixth
+    drill's ladder (`netDown` 18:26:33Z, `netActs` NetworkManager, tailscaled,
+    reboot) because the first check after that reboot (11:08:23) already saw
+    the new cut: the old outage's steps counted as done. A boot starts every
+    ladder again. And a network or GPU reboot that did not fix it is not
+    made again within 6 hours (plan 3.9's boot-loop guard counts unplanned
+    boots only, so nothing else stops a reboot every 35 minutes): one alert
+    instead."""
+
+    DOWN = {"net_ok": False, "inet_ok": False, "gpu_ok": True, "disk_pct": 50, "paused": False,
+            "active_login": False, "foreign_gpu_job": False, "upgrade_running": False, "bootloop": False}
+
+    def _ladder(self, st, start, minutes=40, o=None):
+        acts = []
+        for m in range(0, minutes, 5):
+            acts += recover.decide(o or self.DOWN, st, start + timedelta(minutes=m))
+        return acts
+
+    def test_a_boot_starts_the_ladder_again(self):
+        st = {}
+        self.assertIn("reboot:network", self._ladder(st, T0))
+        recover.new_boot_state(st)
+        paused = dict(self.DOWN, paused=True)
+        acts = self._ladder(st, T0 + timedelta(minutes=45), o=paused)
+        self.assertIn("restart:NetworkManager", acts)
+        self.assertIn("restart:tailscaled", acts)
+        self.assertIn("alert:reboot-held:paused", acts)
+
+    def test_no_second_network_reboot_within_6_hours(self):
+        st = {}
+        self._ladder(st, T0)
+        recover.new_boot_state(st)
+        acts = self._ladder(st, T0 + timedelta(minutes=45))
+        self.assertNotIn("reboot:network", acts)
+        self.assertEqual(acts.count("alert:reboot-again:network"), 1, acts)
+        recover.new_boot_state(st)
+        later = self._ladder(st, T0 + timedelta(hours=7))
+        self.assertIn("reboot:network", later)
+
+    def test_boot_clears_the_ladder_in_root_state(self):
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        (rs / "recover.json").write_text(json.dumps({"netDown": "2026-12-04T18:26:33Z", "netActs": [
+            "NetworkManager", "tailscaled", "reboot"], "rebooted": "network", "held": "x"}))
+        self.write_cfg(root_state=str(rs), pstore_dir=str(self.tmp / "ps"),
+                       bins={"journalctl": "/nonexistent"})
+        recover.boot(recover.load_cfg(), lambda *a, **k: True)
+        st = json.loads((rs / "recover.json").read_text())
+        self.assertNotIn("netDown", st)
+        self.assertNotIn("netActs", st)
+        self.assertNotIn("held", st)
