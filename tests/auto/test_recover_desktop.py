@@ -65,7 +65,10 @@ class Sessions(AutoCase):
         # prints JSON only for --json=short; `-o json` is journal formatting
         # for user-status and session-status, and the table comes out.
         stand.write_text("#!/bin/sh\nif [ \"$1\" = list-sessions ]; then\n"
-                         "  case \" $* \" in *\" --json=short \"*) cat %s/rows.json ;; *) echo '  1  1001 agent - 2473 manager - no -' ;; esac\n"
+                         "  case \" $* \" in\n"
+                         "    *\" --json=short \"*) cat %s/rows.json ;;\n"
+                         "    *) echo '  1  1001 agent - 2473 manager - no -' ;;\n"
+                         "  esac\n"
                          "else cat %s/p-$2; fi\n" % (self.tmp, self.tmp))
         stand.chmod(0o755)
         sessions = recover._sessions({"bins": {"loginctl": str(stand)}}, T0)
