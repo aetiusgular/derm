@@ -75,3 +75,29 @@ class DrillIds(unittest.TestCase):
             for i in ids:
                 rid = i.replace("$(date -u +%Y%m%d)", day).replace("$(date -u +%H%M)", "1251")
                 self.assertRegex(rid, worker.ID, (name, rid))
+
+
+class FireDrills(unittest.TestCase):
+    """S0-6 (plan 4.2): one real fire on a test transition and a second check
+    that does not fire again; 3.8 row 4: a fire with a bad token alerts after
+    3 failed fires. Both put state.json (and the token) back on any exit."""
+
+    def text(self, name):
+        return (DRILLS / name).read_text()
+
+    def test_fire_test_saves_and_restores_state_on_any_exit(self):
+        t = self.text("fire-test.sh")
+        self.assertLess(t.index("trap back EXIT"), t.index("status=done"))
+        self.assertIn("step=s0-6-test", t)
+        self.assertEqual(t.count("\nwatch_once\n"), 2)
+
+    def test_bad_token_restores_the_real_token_first_on_any_exit(self):
+        t = self.text("bad-token.sh")
+        self.assertLess(t.index("trap back EXIT"), t.index("drill-invalid"))
+        self.assertIn("mv -f \"$UNDO/fire-token\" \"$TOKEN\"", t)
+        self.assertEqual(t.count("systemctl start derm-auto-watch.service"), 1)
+        self.assertIn("for i in 1 2 3", t)
+
+    def test_the_drills_parse(self):
+        for name in ("fire-test.sh", "bad-token.sh"):
+            subprocess.run(["bash", "-n", str(DRILLS / name)], check=True)
