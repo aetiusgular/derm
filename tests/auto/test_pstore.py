@@ -26,7 +26,27 @@ DMESG = """Panic#1 Part1
 """
 
 
+# The rig, 4 Dec 00:15 (systemd 259, efi_pstore on 7.0): the record came as
+# parts named dmesg-efi_pstore-<id><part><count>, and systemd-pstore wrote no
+# dmesg.txt beside them. Part 01 holds the newest lines, the panic's among them.
+PARTS = {"dmesg-efi_pstore-179637211301001": DMESG,
+         "dmesg-efi_pstore-179637211302001": "Panic#1 Part2\n<6>[   40.100000] wlp8s0: associated\n"}
+
+
 class Pstore(AutoCase):
+    def parts(self, rid="1796372113", count="001", parts=None):
+        d = self.tmp / "pstore" / rid / count
+        d.mkdir(parents=True)
+        for name, text in (parts or PARTS).items():
+            (d / name).write_text(text)
+        return self.tmp / "pstore"
+
+    def test_the_rigs_part_files_with_no_dmesg_txt_are_read(self):
+        root = self.parts()
+        paths, line = recover.pstore_panic(root, [])
+        self.assertEqual(line, "Kernel panic - not syncing: sysrq triggered crash")
+        self.assertEqual(recover.pstore_panic(root, paths)[1], None)
+
     def tree(self, text=DMESG, rid="1796371234", count="001"):
         d = self.tmp / "pstore" / rid / count
         d.mkdir(parents=True)

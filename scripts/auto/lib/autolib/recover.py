@@ -247,25 +247,31 @@ PANIC_LINE = re.compile(r"(Kernel panic - not syncing:.*|BUG: .*|Oops: .*|genera
 
 
 def pstore_panic(folder, seen):
-    """New records in systemd-pstore's archive (<id>/<count>/dmesg.txt,
-    systemd src/pstore/pstore.c) and the first panic line among them,
-    without its log-level and time prefix, scrubbed; (paths, None) when no
-    new record names one (Tony, 4 Dec 00:00: pstore in place of kdump)."""
+    """New records in systemd-pstore's archive (<id>/<count>/) and the first
+    panic line among them, without its log-level and time prefix, scrubbed;
+    (records, None) when no new record names one (Tony, 4 Dec 00:00: pstore
+    in place of kdump). A record is its dmesg.txt where systemd wrote one
+    (src/pstore/pstore.c), else its part files: on the rig (systemd 259,
+    7.0's efi_pstore, 4 Dec 00:15) they came as dmesg-efi_pstore-<id><part>
+    <count> with no dmesg.txt, part 01 the newest, the panic's among them."""
     from .scrub import scrub_text
     try:
-        paths = sorted(str(p) for p in Path(folder).glob("*/*/dmesg.txt"))
+        records = sorted(str(d) for d in Path(folder).glob("*/*") if d.is_dir())
     except OSError:
         return [], None
-    new = [p for p in paths if p not in seen]
-    for p in new:
-        try:
-            text = Path(p).read_text(errors="replace")
-        except OSError:
-            continue
-        for line in text.splitlines():
-            m = PANIC_LINE.search(line)
-            if m:
-                return new, scrub_text(m.group(1).strip(), [])[0][:120]
+    new = [r for r in records if r not in seen]
+    for r in new:
+        d = Path(r)
+        files = [d / "dmesg.txt"] if (d / "dmesg.txt").is_file() else sorted(d.glob("dmesg-*"))
+        for f in files:
+            try:
+                text = f.read_text(errors="replace")
+            except OSError:
+                continue
+            for line in text.splitlines():
+                m = PANIC_LINE.search(line)
+                if m:
+                    return new, scrub_text(m.group(1).strip(), [])[0][:120]
     return new, None
 
 
