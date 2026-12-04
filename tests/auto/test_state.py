@@ -96,3 +96,17 @@ class Seed(AutoCase):
         self.remote = empty
         self.assertIsNotNone(self.remote_file("state.json"))
         common.ensure_results(common.load_cfg())  # a second call changes nothing
+
+
+class FiredSessionUrl(unittest.TestCase):
+    """S0-6's real fire (4 Dec 14:30:41): /fire answered with
+    claude_code_session_url https://claude.ai/code/cse_01TRckF7WTRveRTtRNDmukZC.
+    The driver records its session in state.json, and that shape must pass."""
+
+    def test_the_fired_shape_and_the_older_shape_pass(self):
+        from autolib import state
+        for url in ("https://claude.ai/code/cse_01TRckF7WTRveRTtRNDmukZC",
+                    "https://claude.ai/code/session_01abc", ""):
+            self.assertTrue(state.SESSION.match(url), url)
+        for bad in ("https://claude.ai/code/cse_", "https://evil.example/code/cse_1", "https://claude.ai/code/x_1"):
+            self.assertFalse(state.SESSION.match(bad), bad)

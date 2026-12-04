@@ -13,7 +13,9 @@ STATUS = {"running", "done", "waiting", "blocked"}
 STEP = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 WAIT = re.compile(r"^(vm|ci|tony|mac):[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 LIMIT = re.compile(r"^limit:(driver|claude-code|codex):(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ|unknown)$")
-SESSION = re.compile(r"^(|https://claude\.ai/code/session_[A-Za-z0-9]{1,64})$")
+# /fire's claude_code_session_url came back as .../code/cse_<id> on 4 Dec
+# (S0-6's real fire, 14:30:41); session_<id> is the app's own URL shape.
+SESSION = re.compile(r"^(|https://claude\.ai/code/(session|cse)_[A-Za-z0-9]{1,64})$")
 
 
 class StateError(Exception):
