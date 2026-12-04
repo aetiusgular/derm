@@ -40,8 +40,10 @@ def decide(o, st, t):
     if o["upgrade_running"]:
         return []
     acts = []
+    wanted = []
 
     def reboot(reason):
+        wanted.append(reason)
         for g in ("paused", "active_login", "foreign_gpu_job", "bootloop"):
             if o.get(g):
                 key = "alert:reboot-held:" + g
@@ -111,6 +113,11 @@ def decide(o, st, t):
     else:
         st.pop("pruned", None)
         st.pop("diskAlerted", None)
+    # No reboot wanted this check: the next one held is told again (after the
+    # third network-cut drill the held key stayed with the network back).
+    if not wanted:
+        st.pop("held", None)
+        st.pop("heldBy", None)
     return acts
 
 

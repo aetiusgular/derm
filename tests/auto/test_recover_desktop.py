@@ -308,3 +308,20 @@ class GpuQuery(AutoCase):
         held = [ln for k, ln in lines if k == "reboot-held:foreign_gpu_job"]
         self.assertEqual(len(held), 1, lines)
         self.assertIn("python3", held[0])
+
+    def test_a_later_outage_held_by_the_same_guard_alerts_again(self):
+        # On the rig after the drill (08:30), recover.json kept
+        # `held: alert:reboot-held:foreign_gpu_job` with the network back:
+        # the next outage held by a GPU job would have said nothing.
+        st = {}
+        down = {"net_ok": False, "inet_ok": False, "gpu_ok": True, "disk_pct": 50, "paused": False,
+                "active_login": False, "foreign_gpu_job": True, "gpu_holders": ["python3"],
+                "upgrade_running": False, "bootloop": False}
+        up = dict(down, net_ok=True, inet_ok=True)
+        acts = []
+        for m in range(0, 40, 5):
+            acts += recover.decide(down, st, T0 + timedelta(minutes=m))
+        recover.decide(up, st, T0 + timedelta(minutes=45))
+        for m in range(60, 100, 5):
+            acts += recover.decide(down, st, T0 + timedelta(minutes=m))
+        self.assertEqual(acts.count("alert:reboot-held:foreign_gpu_job"), 2, acts)
