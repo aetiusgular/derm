@@ -77,8 +77,11 @@ def _qwen(cfg, body):
     OpenAI-compatible endpoint; shape I). None when it cannot answer."""
     out = {}
     for name, q in body["questions"].items():
+        # Qwen 3.8 reasons first unless its chat template is told not to; the
+        # one token read here would be reasoning (the rig, 3 Dec 23:22). With
+        # enable_thinking false it answered "Yes" at logprob -0.05 (23:26).
         req = {"model": cfg["qwen_model"], "max_tokens": 1, "logprobs": True, "top_logprobs": 5,
-               "temperature": 0,
+               "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
                "messages": [{"role": "system", "content": "Answer yes or no. " + q["instructions"]},
                             {"role": "user", "content": body["state"]}]}
         r = urllib.request.Request(cfg["llama_url"].rstrip("/") + "/v1/chat/completions",

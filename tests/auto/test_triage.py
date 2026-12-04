@@ -154,6 +154,20 @@ class Route(AutoCase):
         self.assertEqual(t["standin"]["model"], "qwen27b-q4")
         self.assertEqual(t["standin"]["mode"], "shadow")
 
+    def test_qwen_answers_with_its_reasoning_turned_off(self):
+        # S0-5, 3 Dec 23:22: Qwen 3.8 put its first token into reasoning, so a
+        # one-token yes/no read nothing. The request turns reasoning off.
+        with DecisionsServer() as srv, LlamaServer() as llama:
+            srv.replies.append((503, {}, {"error": {"message": "down"}}))
+            llama.p_yes, llama.thinks = 0.9, True
+            self.secret("openrouter-key", srv.key)
+            self.write_cfg(openrouter_url=srv.url + "/api/alpha/decisions", llama_url=llama.url)
+            t = triage.triage_step(triage.load_cfg(), step="r02", text="FAIL", screen="", attempt=1, harnesses=[])
+        self.assertIn("standin", t)
+        self.assertAlmostEqual(t["standin"]["answers"]["outside_cause"], 0.9, places=3)
+        sent = [json.loads(r["body"]) for r in llama.requests if r["path"] == "/v1/chat/completions"]
+        self.assertTrue(sent and all(b["chat_template_kwargs"]["enable_thinking"] is False for b in sent))
+
     def test_a_signature_decides_without_jev(self):
         with DecisionsServer() as srv:
             t = self.triage_one(srv, 0.5, "live", text="No space left on device")

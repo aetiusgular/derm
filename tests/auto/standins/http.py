@@ -155,6 +155,10 @@ class LlamaServer(_Base):
         super().__init__()
         self.running = [{"model": "qwen27b-q4", "state": "ready"}]
         self.p_yes = 0.5
+        # Qwen 3.8 reasons first unless its chat template is told not to
+        # (the rig, 3 Dec 23:22: content "", reasoning_content "We need to
+        # respond" for a 4-token reply). True: answer as it did there.
+        self.thinks = False
 
     def answer(self, method, path, headers, body):
         if self.replies:
@@ -163,6 +167,13 @@ class LlamaServer(_Base):
             return 200, {}, {"running": self.running}
         if path == "/v1/chat/completions":
             import math
+            req = json.loads(body or b"{}")
+            off = (req.get("chat_template_kwargs") or {}).get("enable_thinking") is False
+            if self.thinks and not off:
+                return 200, {}, {"choices": [{"finish_reason": "length", "message": {
+                    "role": "assistant", "content": "", "reasoning_content": "We"},
+                    "logprobs": {"content": [{"token": "We", "top_logprobs": [
+                        {"token": "We", "logprob": -0.1}, {"token": "The", "logprob": -2.5}]}]}}]}
             ly, ln = math.log(max(self.p_yes, 1e-9)), math.log(max(1 - self.p_yes, 1e-9))
             return 200, {}, {"choices": [{"message": {"content": "yes" if self.p_yes >= 0.5 else "no"},
                                           "logprobs": {"content": [{"token": "yes", "top_logprobs": [
