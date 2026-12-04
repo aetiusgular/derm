@@ -286,8 +286,10 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
     recovered = str(boot.get("cause", "")).startswith("auto-recover:") if boot else False
     if boot and (boot.get("unplanned") or recovered) and boot.get("bootId") not in local.get("reported", []):
         at = boot.get("at", "")[11:16]
-        if alert("boot-" + str(boot.get("bootId")),
-                 "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at)) is not False:
+        line = "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at)
+        if boot.get("panic"):  # the boot record's first panic line from pstore, scrubbed there
+            line = (line + ": " + str(boot["panic"]))[:200]
+        if alert("boot-" + str(boot.get("bootId")), line) is not False:
             local.setdefault("reported", []).append(boot.get("bootId"))
             local["reported"] = local["reported"][-20:]
     write_json(root / "watch.json", local)

@@ -242,6 +242,33 @@ def boot_cause(prev_tail, bootstatus, new_crash_dirs):
     return "unknown: power loss or hang"
 
 
+PSTORE = "/var/lib/systemd/pstore"
+PANIC_LINE = re.compile(r"(Kernel panic - not syncing:.*|BUG: .*|Oops: .*|general protection fault.*|watchdog: .*)")
+
+
+def pstore_panic(folder, seen):
+    """New records in systemd-pstore's archive (<id>/<count>/dmesg.txt,
+    systemd src/pstore/pstore.c) and the first panic line among them,
+    without its log-level and time prefix, scrubbed; (paths, None) when no
+    new record names one (Tony, 4 Dec 00:00: pstore in place of kdump)."""
+    from .scrub import scrub_text
+    try:
+        paths = sorted(str(p) for p in Path(folder).glob("*/*/dmesg.txt"))
+    except OSError:
+        return [], None
+    new = [p for p in paths if p not in seen]
+    for p in new:
+        try:
+            text = Path(p).read_text(errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            m = PANIC_LINE.search(line)
+            if m:
+                return new, scrub_text(m.group(1).strip(), [])[0][:120]
+    return new, None
+
+
 # ---- the machine ----------------------------------------------------------
 
 def _sessions(cfg, t):
@@ -474,12 +501,18 @@ def boot(cfg, alert):
         crashes = []
     new = [c for c in crashes if c not in seen]
     write_json(rs / "crash-seen.json", crashes)
+    pseen = read_json(rs / "pstore-seen.json", []) or []
+    pnew, panic = pstore_panic(cfg.get("pstore_dir", PSTORE), pseen)
+    if pnew:
+        write_json(rs / "pstore-seen.json", (pseen + pnew)[-200:])
     planned = read_json(rs / "last-reboot.json")
     if planned:
         (rs / "last-reboot.json").unlink()
         cause, clean = "auto-recover: " + planned.get("reason", "?"), True
     else:
         cause = boot_cause(tail if rc == 0 else "", bootstatus, new)
+        if panic and cause in ("clean", "unknown: power loss or hang"):
+            cause = "kernel panic"
         clean = cause == "clean"
     tripped = BootLog(rs).record(t, clean, cause)
     rid = ""
@@ -490,6 +523,8 @@ def boot(cfg, alert):
     from .scrub import scrub_text
     last = [scrub_text(x, [])[0][:160] for x in tail.splitlines()[-8:]]
     report = {"bootId": rid, "at": iso(t), "unplanned": not clean, "cause": cause, "prevTail": last}
+    if panic and not clean:
+        report["panic"] = panic
     write_json(rs / "boot-report.json", report)
     os.chmod(rs / "boot-report.json", 0o644)
     boot_alert(cfg, alert, tripped, t)

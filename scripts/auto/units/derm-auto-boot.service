@@ -1,7 +1,7 @@
 # Once per boot: the previous boot's cause, the boot-loop guard (3.9).
 [Unit]
 Description=derm auto: record this boot and its cause
-After=local-fs.target systemd-journald.service
+After=local-fs.target systemd-journald.service systemd-pstore.service
 
 [Service]
 Type=oneshot
