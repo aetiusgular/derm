@@ -28,6 +28,8 @@ DEFAULTS = {
     "openrouter_url": "https://openrouter.ai/api/alpha/decisions",
     "jev_model": "typesafe/jev-1.14",
     "llama_url": "http://127.0.0.1:8080",
+    # The kernel rig-setup built the VM on (root's file; Tony, 3 Dec 16:15).
+    "vm_kernel_file": "/etc/derm-auto/vm-kernel",
     "qwen_model": "qwen27b-q4",
     "vm": "derm-vm",
     "mac_host": "Tony’s MacBook Pro",

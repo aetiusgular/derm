@@ -267,6 +267,18 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
         alert("stuck", "derm results: a local commit conflicted and was set aside at %s" % stuck.get("ref"))
         local.setdefault("stuckSaid", []).append(stuck.get("ref"))
         local["stuckSaid"] = local["stuckSaid"][-20:]
+    # The VM's kernel against the rig's: one alert per pair of versions (Tony,
+    # 3 Dec 16:15); the worker holds kernel steps until they match.
+    from .health import kernel_mismatch
+    mm = kernel_mismatch(cfg)
+    if mm:
+        key = "kernel-%s-%s" % mm
+        if key not in local.get("kernelSaid", []):
+            line = ("derm VM kernel %s, rig %s: kernel steps held. Rebuild: sudo bash scripts/auto/rig-setup.sh "
+                    "--rebuild-vm" % (mm[1][:40], mm[0][:40]))
+            if alert(key, line, priority="high") is not False:
+                local.setdefault("kernelSaid", []).append(key)
+                local["kernelSaid"] = local["kernelSaid"][-20:]
     boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json")
     if boot and boot.get("unplanned") and boot.get("bootId") not in local.get("reported", []):
         at = boot.get("at", "")[11:16]

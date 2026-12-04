@@ -3,6 +3,7 @@ Each check is {name, ok, detail}; a check that cannot run is not ok and says
 why, never an exception."""
 
 import json
+import os
 import shutil
 import urllib.request
 from datetime import timedelta
@@ -24,6 +25,35 @@ def mac_online(cfg):
         if p.get("HostName") == cfg["mac_host"]:
             return bool(p.get("Online"))
     return None
+
+
+def host_kernel():
+    return os.uname().release
+
+
+def vm_kernel(cfg):
+    """The kernel the VM was built on, as rig-setup recorded it, or None."""
+    try:
+        v = Path(cfg["vm_kernel_file"]).read_text().strip()
+    except OSError:
+        return None
+    return v[:64] or None
+
+
+def kernel_mismatch(cfg):
+    """(rig, VM) when the VM's kernel is not the rig's running kernel, the VM's
+    as "unknown" when nothing was recorded; None when they match. The VM is
+    built on the rig's kernel (tests/vm/provision.sh) and keeps it through a
+    kernel update until `rig-setup.sh --rebuild-vm`."""
+    rig, vm = host_kernel(), vm_kernel(cfg)
+    return None if vm == rig else (rig, vm or "unknown")
+
+
+def kernel_check(cfg):
+    mm = kernel_mismatch(cfg)
+    if mm is None:
+        return {"name": "vm-kernel", "ok": True, "detail": host_kernel()}
+    return {"name": "vm-kernel", "ok": False, "detail": "rig %s, VM %s" % mm}
 
 
 def _age(path, t):
@@ -85,6 +115,7 @@ def run_checks(cfg):
 
     boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json", {}) or {}
     add("last-boot", not boot.get("unplanned"), boot.get("cause", "unknown"))
+    out.append(kernel_check(cfg))
     return out
 
 

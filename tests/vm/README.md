@@ -18,7 +18,15 @@ One file in `steps/`, `<id>.sh`, run by `bash`, with a header:
     # qwen: yes | no
     # timeout: <seconds>
     # needs: <feature>            (optional)
+    # kernel: yes | no             (optional; yes when absent)
     # source: <the box test doc and step it comes from>
+
+`kernel`: whether the step's result depends on the VM running the rig's
+kernel. The VM is built on the rig's running kernel and keeps it through a
+kernel update; while the two differ, the worker holds every request with a
+`kernel: yes` step and the watcher alerts once with the rebuild line (`sudo
+bash scripts/auto/rig-setup.sh --rebuild-vm`). Every step today runs through
+derm's sandbox layer, so none says `no`.
 
 It passes or fails on exit codes, derm's own records and exact strings, never
 on a model's judgment (rules 9.12). Each harness turn is one short prompt with

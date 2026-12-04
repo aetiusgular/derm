@@ -200,6 +200,7 @@ host() {
 		 "secrets": "/etc/derm-auto/secrets",
 		 "trigger_id": "",
 		 "vm": "$VM",
+		 "vm_kernel_file": "/etc/derm-auto/vm-kernel",
 		 "suite_dir": "/usr/local/lib/derm-auto/vm",
 		 "bins": {"incus": "$INCUS", "tailscale": "/usr/bin/tailscale", "nvidia-smi": "/usr/bin/nvidia-smi",
 		          "nmcli": "/usr/bin/nmcli", "systemctl": "/usr/bin/systemctl", "journalctl": "/usr/bin/journalctl",
@@ -395,6 +396,15 @@ vm() {
 		run "$INCUS" restart "$VM"
 		[ "$DRY" = 1 ] || for _ in $(seq 90); do "$INCUS" exec "$VM" -- true 2>/dev/null && break; sleep 2; done
 		run "$INCUS" exec "$VM" -- /bin/bash -c 'test "$(uname -r)" = "'"$HOST_KERNEL"'"'
+		# The kernel the VM now runs, for auto-health's check against the rig's
+		# own (Tony, 3 Dec 16:15): a rig kernel update holds kernel steps and
+		# alerts once until --rebuild-vm.
+		if [ "$DRY" = 1 ]; then
+			printf '+ record %s in %s\n' "$HOST_KERNEL" "$ETC/vm-kernel"
+		else
+			printf '%s\n' "$HOST_KERNEL" >"$ETC/vm-kernel"
+			chmod 0644 "$ETC/vm-kernel"
+		fi
 		run "$INCUS" stop "$VM"
 	fi
 	# Snapshots only of a VM built in this run (the review's finding 2): a

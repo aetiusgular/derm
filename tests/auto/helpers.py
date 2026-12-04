@@ -64,7 +64,10 @@ class AutoCase(unittest.TestCase):
             "bins": {},
             "root_state": str(self.tmp / "var-root"),
             "net_marker": str(self.tmp / "net.ok"),
+            # The VM's kernel as rig-setup records it; the rig's own by default.
+            "vm_kernel_file": str(self.tmp / "vm-kernel"),
         }
+        (self.tmp / "vm-kernel").write_text(os.uname().release + "\n")
         (self.tmp / "var-root").mkdir()
         (self.tmp / "net.ok").write_text("")
         self.cfg_path = self.tmp / "etc" / "config.json"

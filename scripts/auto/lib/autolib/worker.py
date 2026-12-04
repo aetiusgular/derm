@@ -364,19 +364,33 @@ class FetchError(Exception):
     refused (the review's finding 14)."""
 
 
+def _step_header(cfg, ref, step, key):
+    """A step's own header line `# <key>: <value>`, read at the suite's
+    commit; None when the step has none."""
+    p = subprocess.run(["git", "show", "%s:tests/vm/steps/%s.sh" % (ref, step)], cwd=_mirror(cfg),
+                       capture_output=True, text=True, errors="replace")
+    for line in p.stdout.splitlines()[:12]:
+        m = re.match(r"#\s*%s:\s*(.+)$" % re.escape(key), line)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
 def _suite_harnesses(cfg, ref, steps):
     """The harnesses the steps' own headers name (`# harness: ...`), read at
     the suite's commit, so a request that lists none is still held by the
     right limits (the review's finding 6a)."""
     out = set()
     for st in steps:
-        p = subprocess.run(["git", "show", "%s:tests/vm/steps/%s.sh" % (ref, st)], cwd=_mirror(cfg),
-                           capture_output=True, text=True, errors="replace")
-        for line in p.stdout.splitlines()[:12]:
-            m = re.match(r"#\s*harness:\s*(.+)$", line)
-            if m:
-                out |= {h.strip() for h in m.group(1).split(",") if h.strip() in HARNESS}
+        v = _step_header(cfg, ref, st, "harness") or ""
+        out |= {h.strip() for h in v.split(",") if h.strip() in HARNESS}
     return out
+
+
+def _kernel_steps(cfg, ref, steps):
+    """The steps that depend on the kernel: all but those whose header says
+    `# kernel: no`."""
+    return [st for st in steps if (_step_header(cfg, ref, st, "kernel") or "yes").lower() != "no"]
 
 
 def _int(v):
@@ -574,6 +588,17 @@ def _take(cfg, jev_mode):
             limits.hold(repo, h)
         commit_push(repo, cfg, "worker: held %s (%s limited)" % (rid, ",".join(blocked)))
         return rid
+    # The VM's kernel must be the rig's for any step that depends on it; the
+    # request waits in the queue, and the watcher has said so once (Tony,
+    # 3 Dec 16:15).
+    from .health import kernel_mismatch
+    mm = kernel_mismatch(cfg)
+    if mm:
+        dep = _kernel_steps(cfg, req["suiteRef"], req["steps"])
+        if dep:
+            journal("held %s: the VM's kernel is %s, the rig's %s (%s); sudo bash scripts/auto/rig-setup.sh "
+                    "--rebuild-vm" % (rid, mm[1], mm[0], ",".join(dep[:5])))
+            return None
     if not Budget(cfg).allow("test_turns", len(req["steps"])):
         journal("held %s: test turns cap" % rid)
         return None
