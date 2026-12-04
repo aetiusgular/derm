@@ -1,0 +1,130 @@
+"""3.9's guards and reports, read against the rig on 3 Dec at 23:00 (Tony's
+question, 22:59: does an idle desktop session block every layer-4 reboot?).
+
+What the rig showed (`loginctl list-sessions` and `show-session`, read only):
+- no desktop login and no auto-login (`/etc/gdm3/custom.conf` has none); the
+  gnome-shell in nvidia-smi is GDM's greeter (class greeter, IdleHint yes),
+  which the guard already skips;
+- session c19, `State=closing`, no terminal, Service tailscaled: Orca's remote
+  daemon left running after its SSH login ended at 16:34. A login with no
+  terminal held a reboot whatever its state, so this one held every layer-4
+  reboot. A closing session is a login that has ended (logind's State);
+  what it left running is not a person at the rig;
+- GNOME's idle-delay is 600 s with the lock on and lock-delay 0: a desktop
+  left alone is idle after 10 minutes and locked at once. A locked screen
+  is nobody using it, even when an app holds the idle hint off.
+Two report gaps, found reading the code for the Wi-Fi drill:
+- a held reboot's alert, sent while the network is down, failed and was
+  never tried again (the held key was kept);
+- auto-recover's own reboot is recorded as planned, and its alert before the
+  reboot cannot leave while the network is down, so the watcher never said
+  the rig rebooted itself (3.9: "every recovery is reported").
+"""
+
+import json
+import os
+from datetime import timedelta
+
+from helpers import AutoCase, REPO  # noqa: F401
+from autolib import recover, watch
+from standins.http import FireServer
+
+T0 = recover.parse_iso("2026-12-04T07:00:00Z")
+
+
+class Sessions(AutoCase):
+    def test_a_closing_session_with_no_terminal_holds_no_reboot(self):
+        s = [{"class": "user", "type": "tty", "no_tty": True, "state": "closing"}]
+        self.assertFalse(recover.active_login(s, T0))
+
+    def test_an_active_session_with_no_terminal_still_holds(self):
+        s = [{"class": "user", "type": "tty", "no_tty": True, "state": "active"}]
+        self.assertTrue(recover.active_login(s, T0))
+
+    def test_a_locked_desktop_holds_no_reboot_even_when_not_idle(self):
+        s = [{"class": "user", "type": "wayland", "idle_hint": False, "locked": True, "state": "active"}]
+        self.assertFalse(recover.active_login(s, T0))
+
+    def test_an_unlocked_desktop_in_use_holds(self):
+        s = [{"class": "user", "type": "wayland", "idle_hint": False, "locked": False, "state": "active"}]
+        self.assertTrue(recover.active_login(s, T0))
+
+    def test_the_rigs_sessions_as_read_hold_no_reboot(self):
+        # loginctl's answers on the rig at 23:00, through a stand-in.
+        stand = self.tmp / "loginctl"
+        rows = [{"session": "c1", "uid": 60578, "user": "gdm-greeter", "seat": "seat0", "tty": "tty1"},
+                {"session": "c19", "uid": 1000, "user": "opone", "seat": None, "tty": None},
+                {"session": "3", "uid": 1000, "user": "opone", "seat": None, "tty": None}]
+        props = {"c1": "Class=greeter\nType=wayland\nTTY=tty1\nIdleHint=yes\nLockedHint=no\nState=active\n",
+                 "c19": "Class=user\nType=tty\nTTY=\nIdleHint=no\nLockedHint=no\nState=closing\n",
+                 "3": "Class=manager\nType=unspecified\nTTY=\nIdleHint=no\nLockedHint=no\nState=active\n"}
+        (self.tmp / "rows.json").write_text(json.dumps(rows))
+        for k, v in props.items():
+            (self.tmp / ("p-" + k)).write_text(v)
+        stand.write_text("#!/bin/sh\nif [ \"$1\" = list-sessions ]; then cat %s/rows.json; "
+                         "else cat %s/p-$2; fi\n" % (self.tmp, self.tmp))
+        stand.chmod(0o755)
+        sessions = recover._sessions({"bins": {"loginctl": str(stand)}}, T0)
+        self.assertEqual({s.get("state") for s in sessions}, {"active", "closing"})
+        self.assertFalse(recover.active_login(sessions, T0))
+
+
+class HeldAlert(AutoCase):
+    def test_a_held_alert_that_could_not_be_sent_is_tried_again(self):
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        self.write_cfg(root_state=str(rs))
+        cfg = recover.load_cfg()
+        o = {"net_ok": False, "inet_ok": False, "gpu_ok": True, "disk_pct": 50, "paused": True,
+             "active_login": False, "foreign_gpu_job": False, "upgrade_running": False, "bootloop": False}
+        tries = []
+
+        def down(key, line, **kw):
+            tries.append(key)
+            return False  # the network is down: ntfy unreachable
+        for m in range(0, 50, 5):
+            recover.check_with(cfg, o, T0 + timedelta(minutes=m), down)
+        held = [k for k in tries if k == "reboot-held:paused"]
+        self.assertGreaterEqual(len(held), 2, tries)
+
+        sent = []
+
+        def up(key, line, **kw):
+            sent.append(key)
+            return True
+        recover.check_with(cfg, o, T0 + timedelta(minutes=50), up)
+        recover.check_with(cfg, o, T0 + timedelta(minutes=55), up)
+        self.assertEqual(sent.count("reboot-held:paused"), 1)
+
+
+class RecoveryReboot(AutoCase):
+    def run_watch(self, report, result=True):
+        rs = self.tmp / "rootstate"
+        rs.mkdir(exist_ok=True)
+        (rs / "boot-report.json").write_text(json.dumps(report))
+        os.chmod(rs / "boot-report.json", 0o644)
+        self.write_cfg(root_state=str(rs), ci_api="")
+        sent = []
+        with FireServer() as srv:
+            self.secret("fire-token", srv.token)
+            self.write_cfg(fire_url=srv.url + "/v1/claude_code/routines/{trigger}/fire")
+            for r in (result if isinstance(result, list) else [result, result]):
+                watch.run_check(watch.load_cfg(), health=lambda cfg: [], probe=lambda k: False,
+                                alert=lambda key, line, _r=r, **kw: (sent.append((key, line, _r)), _r)[1])
+        return [s for s in sent if s[0].startswith("boot-")]
+
+    def test_auto_recovers_own_reboot_is_reported_once(self):
+        boots = self.run_watch({"bootId": "b3", "at": "2026-12-04T07:31:00Z", "unplanned": False,
+                                "cause": "auto-recover: network", "prevTail": []})
+        self.assertEqual(len([b for b in boots if b[2]]), 1)
+        self.assertIn("auto-recover: network", boots[0][1])
+
+    def test_a_boot_report_that_could_not_be_sent_is_tried_again(self):
+        boots = self.run_watch({"bootId": "b4", "at": "2026-12-04T07:31:00Z", "unplanned": True,
+                                "cause": "kernel panic", "prevTail": []}, result=[False, True, True])
+        self.assertEqual([b[2] for b in boots], [False, True])
+
+    def test_a_clean_boot_is_still_not_reported(self):
+        boots = self.run_watch({"bootId": "b5", "at": "2026-12-04T07:31:00Z", "unplanned": False,
+                                "cause": "clean", "prevTail": []})
+        self.assertEqual(boots, [])

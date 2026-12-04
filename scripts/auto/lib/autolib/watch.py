@@ -280,12 +280,16 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
                 local.setdefault("kernelSaid", []).append(key)
                 local["kernelSaid"] = local["kernelSaid"][-20:]
     boot = read_json(Path(cfg.get("root_state", "/var/lib/derm-auto-root")) / "boot-report.json")
-    if boot and boot.get("unplanned") and boot.get("bootId") not in local.get("reported", []):
+    # An unplanned boot, and auto-recover's own reboot (recorded as planned so
+    # it counts toward no boot loop, and whose alert before the reboot cannot
+    # leave while the network is down): each reported once, once sent.
+    recovered = str(boot.get("cause", "")).startswith("auto-recover:") if boot else False
+    if boot and (boot.get("unplanned") or recovered) and boot.get("bootId") not in local.get("reported", []):
         at = boot.get("at", "")[11:16]
-        alert("boot-" + str(boot.get("bootId")),
-              "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at))
-        local.setdefault("reported", []).append(boot.get("bootId"))
-        local["reported"] = local["reported"][-20:]
+        if alert("boot-" + str(boot.get("bootId")),
+                 "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at)) is not False:
+            local.setdefault("reported", []).append(boot.get("bootId"))
+            local["reported"] = local["reported"][-20:]
     write_json(root / "watch.json", local)
 
     hb = {"updated": iso(t), "health": {c["name"]: c["ok"] for c in checks},

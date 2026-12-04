@@ -9,7 +9,9 @@ sent, while the rig is paused, while a terminal was used in the last 30
 minutes or a desktop session is not idle, while a GPU process that is not
 llama-swap's runs, or after the boot-loop guard tripped (more than 3
 unplanned boots in an hour). Stale SSH logins and GDM's greeter do not hold a
-reboot (note CI F33)."""
+reboot (note CI F33), nor a login that has ended but left a program running
+(logind's State=closing), nor a locked desktop; a held alert that could not
+be sent is tried again at the next check (S0-5, Tony's 22:59 question)."""
 
 import http.client
 import json
@@ -112,17 +114,23 @@ def decide(o, st, t):
 
 def active_login(sessions, t):
     """A login holds a reboot if its terminal had input in the last 30
-    minutes, or it is a desktop session that is not idle, or it has no
-    terminal at all (`ssh host cmd`, VS Code Remote: it exists only while
-    something of Tony's runs; the review's finding 7). Greeters and managers
-    do not count."""
+    minutes, or it is a desktop session that is neither idle nor locked, or
+    it has no terminal at all (`ssh host cmd`, VS Code Remote: it exists only
+    while something of Tony's runs; the review's finding 7). Greeters and
+    managers do not count, nor a login that has ended (State=closing: its
+    person is gone, what it left running is not someone at the rig; on 3 Dec
+    Orca's remote daemon left one that held every reboot). GNOME marks a
+    desktop idle after its idle-delay (600 s on the rig) and locks it; a
+    locked screen is nobody using it, even when an app keeps it from idle."""
     for s in sessions:
         if s.get("class") not in ("user", None):
+            continue
+        if s.get("state") == "closing":
             continue
         if s.get("no_tty"):
             return True
         if s.get("type") in ("wayland", "x11", "mir"):
-            if s.get("idle_hint") is False:
+            if s.get("idle_hint") is False and not s.get("locked"):
                 return True
             continue
         idle = s.get("idle_seconds")
@@ -248,9 +256,10 @@ def _sessions(cfg, t):
     for r in rows:
         sid = str(r.get("session"))
         rc, o, _ = run([bin_path(cfg, "loginctl"), "show-session", sid, "-p", "Class", "-p", "Type",
-                        "-p", "TTY", "-p", "IdleHint"], timeout=10)
+                        "-p", "TTY", "-p", "IdleHint", "-p", "LockedHint", "-p", "State"], timeout=10)
         p = dict(line.split("=", 1) for line in o.splitlines() if "=" in line)
-        s = {"class": p.get("Class"), "type": p.get("Type"), "idle_hint": p.get("IdleHint") == "yes"}
+        s = {"class": p.get("Class"), "type": p.get("Type"), "idle_hint": p.get("IdleHint") == "yes",
+             "locked": p.get("LockedHint") == "yes", "state": p.get("State")}
         tty = p.get("TTY") or r.get("tty") or ""
         if not tty and s["type"] not in ("wayland", "x11", "mir"):
             s["no_tty"] = True
@@ -331,7 +340,10 @@ def _prune(cfg):
 
 
 def act(cfg, acts, alert):
+    """Carries out `acts`; returns the alert keys whose send failed (the
+    network down, ntfy unreachable), so a held alert can be tried again."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
+    failed = []
     for a in acts:
         journal("auto-recover: " + a)
         kind, _, what = a.partition(":")
@@ -353,11 +365,13 @@ def act(cfg, acts, alert):
                      "reboot-held:bootloop": "rig needs a reboot but the boot-loop guard is set; held",
                      "tailscale-down": "rig: Tailscale down 30 min while the internet answers; no reboot",
                      "vm-net-reloaded": "rig: the VM's network rules were gone (ruleset flushed?); loaded again"}
-            alert(what, lines.get(what, "rig: " + what))
+            if alert(what, lines.get(what, "rig: " + what)) is False:
+                failed.append(what)
         elif kind == "reboot":
             write_json(rs / "last-reboot.json", {"at": iso(now()), "reason": what})
             alert("reboot-" + what, "rig rebooting itself: %s down past its wait" % what)
             run([bin_path(cfg, "systemctl"), "reboot"], timeout=60)
+    return failed
 
 
 def net_rules(cfg):
@@ -390,12 +404,22 @@ def internet_ok(url="https://api.github.com/"):
 
 
 def check(cfg, alert):
+    act(cfg, net_rules(cfg), alert)
+    return check_with(cfg, observe(cfg), now(), alert)
+
+
+def check_with(cfg, o, t, alert):
+    """One check on observations `o`. The state is written before acting (a
+    reboot may not come back to write it); a held alert whose send failed
+    is forgotten, so the next check sends it again."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
     st = read_json(rs / "recover.json", {}) or {}
-    act(cfg, net_rules(cfg), alert)
-    acts = decide(observe(cfg), st, now())
+    acts = decide(o, st, t)
     write_json(rs / "recover.json", st)
-    act(cfg, acts, alert)
+    failed = act(cfg, acts, alert)
+    if st.get("held") and st["held"][len("alert:"):] in failed:
+        st.pop("held")
+        write_json(rs / "recover.json", st)
     return acts
 
 
