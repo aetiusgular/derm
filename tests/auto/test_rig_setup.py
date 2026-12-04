@@ -128,3 +128,21 @@ class HostPause(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Sync(unittest.TestCase):
+    """S0-5, 4 Dec 00:02: a forced panic seconds after `--only host` left
+    every file that run wrote at 0 bytes (45 files: the units, so every
+    derm-auto unit read as masked; the watchdog drop-in; the sysctl file,
+    so kernel.panic read 0; the scripts). ext4 had not yet written them
+    out. Setup and undo now sync before they say done."""
+
+    def test_setup_and_undo_sync_before_done(self):
+        for name in ("rig-setup.sh", "rig-undo.sh"):
+            text = (REPO / "scripts" / "auto" / name).read_text()
+            done = text.rindex('say "done.')
+            self.assertIn("run /usr/bin/sync", text[:done], name)
+            self.assertLess(text.rindex("run /usr/bin/sync"), done, name)
+            # Nothing that writes comes after the sync.
+            tail = text[text.rindex("run /usr/bin/sync"):done]
+            self.assertNotRegex(tail, r"\binstall\b|>\s*\"?\$|\bcp\b|\bmv\b", name)

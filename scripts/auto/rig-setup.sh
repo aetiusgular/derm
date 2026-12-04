@@ -431,4 +431,7 @@ all) host; vm ;;
 host) host ;;
 vm) vm ;;
 esac
+# Written files reach the disk before "done": a crash seconds after an
+# install left every file it wrote at 0 bytes (S0-5, 4 Dec 00:02).
+run /usr/bin/sync
 say "done. Undo: sudo bash $SRC/scripts/auto/rig-undo.sh"
