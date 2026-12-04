@@ -3,6 +3,11 @@
 [Unit]
 Description=derm auto: the test VM's root helper
 After=incus.service
+# A refused or failed connection leaves no unit loaded in PID 1
+# (systemd.socket(5), Accept=yes; the helper review's round 1, finding 3).
+# A unit option (systemd.unit(5)): in the service section systemd ignored it (the
+# rig's journal, S0-5).
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot
@@ -17,8 +22,5 @@ PrivateTmp=yes
 # vmhelper.budget("run-suite") is about 5.3 h; the tests check it fits.
 TimeoutStartSec=6h
 KillMode=control-group
-# A refused or failed connection leaves no unit loaded in PID 1
-# (systemd.socket(5), Accept=yes; the helper review's round 1, finding 3).
-CollectMode=inactive-or-failed
 TasksMax=256
 MemoryMax=1G

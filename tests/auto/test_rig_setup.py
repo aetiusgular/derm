@@ -109,5 +109,22 @@ class Units(unittest.TestCase):
             self.assertIn("ConditionPathExists=!/var/lib/derm-auto-root/bootloop", t)
 
 
+
+class HostPause(unittest.TestCase):
+    """S0-5 (3 Dec 18:48): `--only host` reinstalls /usr/local/lib/derm-auto
+    (step 4 removes and copies it) and the units (step 10); with the timers on,
+    that would pull the files from under a running worker or helper. The host
+    part stops both timers and waits for a run to end first, as the VM part
+    does, and starts them again after."""
+
+    def test_the_host_part_pauses_the_worker_around_the_copies(self):
+        text = (Path(__file__).resolve().parents[2] / "scripts" / "auto" / "rig-setup.sh").read_text()
+        body = text[text.index("host() {"):text.index("\n}\n", text.index("host() {"))]
+        pause = body.index("pause_worker")
+        self.assertLess(body.index("trap resume_worker EXIT"), pause)
+        self.assertLess(pause, body.index('say "4. root-owned copies, hashed"'))
+        self.assertGreater(body.rindex("resume_worker"), body.index('say "10. units"'))
+
+
 if __name__ == "__main__":
     unittest.main()

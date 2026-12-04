@@ -378,6 +378,25 @@ class Round1(AutoCase):
         svc = (AUTO / "units" / "derm-auto-vm@.service").read_text()
         for line in ("CollectMode=inactive-or-failed", "TasksMax=", "MemoryMax="):
             self.assertIn(line, svc)
+        # CollectMode= is a [Unit] option (systemd.unit(5)); in [Service] systemd
+        # ignores it (the rig's journal, S0-5, 3 Dec 18:47).
+        unit = svc[svc.index("[Unit]"):svc.index("[Service]")]
+        self.assertIn("CollectMode=inactive-or-failed", unit)
+
+    def test_every_unit_has_only_keys_systemd_knows(self):
+        tool = shutil.which("systemd-analyze")
+        if not tool:
+            self.skipTest("no systemd-analyze")
+        with tempfile.TemporaryDirectory() as d:
+            for u in (AUTO / "units").iterdir():
+                shutil.copy(u, d)
+            bad = []
+            for u in sorted(Path(d).iterdir()):
+                p = subprocess.run([tool, "verify", "--man=no", str(u)], capture_output=True, text=True,
+                                   timeout=60, cwd=d)
+                bad += [line for line in (p.stdout + p.stderr).splitlines()
+                        if re.search(r"Unknown (key|section)|Invalid section", line)]
+        self.assertEqual(sorted(set(bad)), [])
 
     def test_r1_4_a_child_past_its_log_cap_is_ended_at_once(self):
         noisy = self.tmp / "noisy"

@@ -164,6 +164,11 @@ host() {
 		run chown root:derm-auto "$ETC/secrets"
 	fi
 
+	# The copies and units below replace what a running worker, watcher or
+	# helper uses: both timers stop and a run in progress ends first (S0-5,
+	# 3 Dec 18:48), and they start again after step 10.
+	trap resume_worker EXIT
+	pause_worker
 	say "4. root-owned copies, hashed"
 	run rm -rf "$LIB/bin" "$LIB/lib" "$LIB/net" "$LIB/vm"
 	run install -d -m 0755 "$LIB/bin" "$LIB/lib/autolib" "$LIB/net" "$LIB/vm"
@@ -326,6 +331,7 @@ host() {
 		/usr/bin/journalctl -k -b --no-pager -o cat | grep -i sp5100 | tail -5 | sed 's/^/    /' || true
 		/usr/bin/wdctl 2>&1 | sed 's/^/    /' || echo "    no watchdog device: layer 1 is absent (see the lines above)"
 	fi
+	resume_worker
 }
 
 # The worker's timer is stopped while the VM changes, and its last run waited
@@ -350,7 +356,8 @@ pause_worker() {
 			TIMERS_WAS="$TIMERS_WAS $t"
 		fi
 	done
-	if [ "$DRY" = 0 ]; then
+	if [ "$DRY" = 0 ] && { unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; }; then
+		echo "  waiting for the worker's or the watcher's run to end (a suite can take hours)"
 		while unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; do sleep 10; done
 	fi
 }
