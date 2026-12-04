@@ -15,7 +15,8 @@
 #      0700, and starts the harness's own sign-in as derm-box, pointed at it:
 #        Claude Code: CLAUDE_SECURESTORAGE_CONFIG_DIR (P-B1), then /login, then /exit
 #        Codex:       CODEX_HOME, `codex login --device-auth` (V: the flag is in 0.167.2's `codex login --help`; the device flow needs no callback to the VM's localhost)
-#        Pi:          PI_CODING_AGENT_DIR (Pi 1.6.0 docs/configuration.md:9), then /login, then /exit
+#        Pi:          PI_CODING_AGENT_DIR (Pi 1.6.0 docs/configuration.md:9), then `pi auth login anthropic`
+#                     (docs/cli.md): Tony's Claude subscription, for tony steps only
 #   4. Prints each store's file names, sizes and modes, never content.
 #   5. Stops the VM and restores clean. /srv/signin is a custom volume
 #      attached without `dependent`, so the restore keeps it (note CI F20).
@@ -98,8 +99,13 @@ for h in "${HARNESSES[@]}"; do
 		incus exec -t "$VM" -- runuser -u derm-box -- env HOME="$tmp" CODEX_HOME="$s" /usr/local/bin/codex login --device-auth
 		;;
 	pi)
-		echo "   Pi starts. Type /login, choose the subscription, finish in the browser, then /exit."
-		incus exec -t "$VM" -- runuser -u derm-box -- env HOME="$tmp" PI_CODING_AGENT_DIR="$s" /usr/local/bin/pi
+		# Pinned to `anthropic`, "Anthropic (Claude Pro/Max)", a subscription in Pi 1.6.0
+		# (dist/bundle/chunks/anthropic.js; docs/cli.md, `pi auth login <provider>`). So Pi's
+		# sign-in serves tony steps only (r05); Pi's auto turns run on Qwen (plan 3.7 row 12).
+		echo "   Pi's sign-in to Anthropic (Claude Pro/Max) starts. Choose \"Copy code login (headless)\","
+		echo "   open the URL it prints, sign in, paste the code back."
+		incus exec -t "$VM" -- runuser -u derm-box -- env HOME="$tmp" PI_CODING_AGENT_DIR="$s" \
+			/usr/local/bin/pi auth login anthropic
 		;;
 	esac
 	incus exec "$VM" -- rm -rf "$tmp"
