@@ -63,14 +63,29 @@ setup() {
 			{ echo "/srv/signin/$h is uid $(stat -c %u "/srv/signin/$h"), $ACCOUNT_USER is $uid: run T4 again"; return 1; }
 		mount --bind "/srv/signin/$h" "$STORE/$h" || return 1
 	done
-	as_person mkdir -p /home/$PERSON/.local/share/derm
-	as_person bash -c 'nohup /usr/local/bin/derm-daemon >/home/tester/daemon.log 2>&1 &'
-	sleep 2
+	# derm-daemon and derm-audit-feed as the person's user services, from
+	# derm's own units at the commit under test (packaging/deb), as the person
+	# ran both on the box. `derm-daemon` serves only with --foreground, which
+	# the unit passes (S0-5, 18:49: a bare start printed its usage and left).
+	local puid ud="/home/$PERSON/.config/systemd/user"
+	puid="$(id -u "$PERSON")"
+	as_person mkdir -p "/home/$PERSON/.local/share/derm" "$ud"
+	sed 's|/usr/bin/|/usr/local/bin/|' "$SRC/packaging/deb/derm-daemon.service" >"$ud/derm-daemon.service" || return 1
+	sed 's|/usr/bin/|/usr/local/bin/|' "$SRC/packaging/deb/derm-audit-feed.service" >"$ud/derm-audit-feed.service" || return 1
+	chown "$PERSON": "$ud/derm-daemon.service" "$ud/derm-audit-feed.service"
+	systemctl --user -M "$PERSON@" daemon-reload || return 1
+	systemctl --user -M "$PERSON@" start derm-daemon.service derm-audit-feed.service || return 1
+	for _ in $(seq 30); do [ -e "/run/user/$puid/derm/daemon.token" ] && break; sleep 1; done
+	if ! [ -e "/run/user/$puid/derm/daemon.token" ]; then
+		echo "derm-daemon did not start:"
+		journalctl _SYSTEMD_USER_UNIT=derm-daemon.service -n 20 --no-pager
+		return 1
+	fi
 	for h in claude-code codex pi; do as_person "$DERM" signin mode "$h" auto >/dev/null || return 1; done
 }
 teardown() {
 	for h in claude-code codex pi; do mountpoint -q "$STORE/$h" && umount "$STORE/$h"; done
-	pkill -u "$PERSON" -f derm-daemon || true
+	systemctl --user -M "$PERSON@" stop derm-audit-feed.service derm-daemon.service || true
 }
 trap teardown EXIT
 if ! setup >"$OUT/setup.log" 2>&1; then

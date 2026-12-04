@@ -91,5 +91,13 @@ if ! id "$PERSON" >/dev/null 2>&1; then
 	useradd --uid "$PERSON_UID" --gid "$PERSON_GID" --create-home --shell /bin/bash "$PERSON"
 fi
 loginctl enable-linger "$PERSON"
+# The audit feed runs as the person and reads /var/log/audit/audit.log through
+# the adm group (docs/install/linux.md), as on the box. The VM restarts before
+# its snapshot, so the person's user manager starts with the group.
+usermod -aG adm "$PERSON"
+# Rust for the person too: r01 runs `cargo test` as the person, and root's
+# toolchain under /root (0700) is out of the person's reach (S0-5, 18:49).
+runuser -u "$PERSON" -- env HOME="/home/$PERSON" bash -c 'curl -fsSL https://sh.rustup.rs -o "$HOME/rustup-init.sh" && sh "$HOME/rustup-init.sh" -y -q --default-toolchain none --profile minimal && rm "$HOME/rustup-init.sh"'
+runuser -u "$PERSON" -- env HOME="/home/$PERSON" "/home/$PERSON/.cargo/bin/rustup" toolchain install 1.97.0 --profile minimal
 install -d -m 0755 /srv/agents
 echo "provisioned: $(uname -r) now, $HOST_KERNEL after the restart"
