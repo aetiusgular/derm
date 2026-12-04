@@ -22,6 +22,7 @@ Two report gaps, found reading the code for the Wi-Fi drill:
 """
 
 import json
+from unittest import mock
 import os
 from datetime import timedelta
 
@@ -339,3 +340,53 @@ class GpuQuery(AutoCase):
         users = recover.gpu_users(proc)
         self.assertTrue(recover.foreign_gpu_job([], "", users))
         self.assertFalse(recover.foreign_gpu_job([], "", users, not_a_job=["my-gpu-daemon"]))
+
+
+class Census(AutoCase):
+    """research-notes/CJ_layer4_guards.md: NVIDIA documents
+    `--query-compute-apps` (NVML's running compute processes) as the list of
+    active compute jobs; holding /dev/nvidia-uvm is not running one (nvidia-smi
+    itself, nvidia-persistenced, LACT all hold it). The /proc read is for the
+    case it was added for (the re-review's RR-8): a GPU that no longer answers
+    nvidia-smi. And the documented signal that a package upgrade runs is a
+    holder of dpkg's frontend lock, which unattended-upgrades keeps for its
+    whole run (Launchpad 1789637)."""
+
+    def _cfg(self, rows):
+        proc = self.tmp / "proc"
+        for pid, comm, dev in rows:
+            fd = proc / str(pid) / "fd"
+            fd.mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(comm + "\n")
+            os.symlink(dev, fd / "3")
+        bins = REPO / "tests" / "auto" / "standins" / "bin"
+        self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
+                             "loginctl": "/nonexistent", "nmcli": "/nonexistent", "journalctl": "/nonexistent"},
+                       proc=str(proc), pause_dir=str(self.tmp / "p"), root_state=str(self.tmp / "rs"))
+        return recover.load_cfg()
+
+    def test_an_answering_gpu_with_no_compute_apps_runs_no_job(self):
+        cfg = self._cfg([(60, "some-gpu-daemon", "/dev/nvidia-uvm")])
+        with mock.patch.dict(os.environ, {"STANDIN_NVSMI": "ok", "STANDIN_NVSMI_APPS": ""}):
+            o = recover.observe(cfg)
+        self.assertTrue(o["gpu_ok"])
+        self.assertFalse(o["foreign_gpu_job"], o)
+
+    def test_a_compute_app_is_a_job(self):
+        cfg = self._cfg([])
+        with mock.patch.dict(os.environ, {"STANDIN_NVSMI": "ok", "STANDIN_NVSMI_APPS": "4242, /usr/bin/python3"}):
+            o = recover.observe(cfg)
+        self.assertTrue(o["foreign_gpu_job"])
+        self.assertEqual(o["gpu_holders"], ["python3"])
+
+    def test_a_held_dpkg_frontend_lock_is_an_upgrade(self):
+        lock = self.tmp / "lock-frontend"
+        lock.write_text("")
+        st = os.stat(lock)
+        dev = "%02x:%02x:%d" % (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+        locks = self.tmp / "locks"
+        locks.write_text("1: POSIX  ADVISORY  WRITE 4176 %s 0 EOF\n" % dev)
+        self.assertTrue(recover.dpkg_lock_held(str(lock), str(locks)))
+        locks.write_text("1: POSIX  ADVISORY  WRITE 4176 00:01:999999 0 EOF\n")
+        self.assertFalse(recover.dpkg_lock_held(str(lock), str(locks)))
+        self.assertFalse(recover.dpkg_lock_held(str(self.tmp / "none"), str(locks)))

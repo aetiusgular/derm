@@ -193,6 +193,34 @@ def gpu_users(proc="/proc"):
 
 
 UPGRADERS = ("apt", "apt-get", "dpkg", "aptitude")
+DPKG_LOCK = "/var/lib/dpkg/lock-frontend"
+
+
+def dpkg_lock_held(lock_file=DPKG_LOCK, locks="/proc/locks"):
+    """True while some process holds dpkg's frontend lock: apt, PackageKit,
+    and unattended-upgrades, which takes it at its start and keeps it to the
+    end (Launchpad 1789637; research-notes/CJ_layer4_guards.md section 2).
+    Read from /proc/locks, which takes no lock. Its sixth field is
+    MAJOR:MINOR:INODE (proc_locks(5)); major and minor printed in hex (I: the
+    man page's example `00:2f:32388`), the inode in decimal."""
+    try:
+        st = os.stat(lock_file)
+        text = Path(locks).read_text()
+    except OSError:
+        return False
+    want = (os.major(st.st_dev), os.minor(st.st_dev), st.st_ino)
+    for line in text.splitlines():
+        for field in line.split():
+            parts = field.split(":")
+            if len(parts) != 3:
+                continue
+            try:
+                got = (int(parts[0], 16), int(parts[1], 16), int(parts[2]))
+            except ValueError:
+                continue
+            if got == want:
+                return True
+    return False
 
 
 def upgrade_running(proc="/proc"):
@@ -392,15 +420,20 @@ def observe(cfg):
                        "-g", r"NVRM: Xid.*: 79,|fallen off the bus"], timeout=20)
     if rc2 == 0 and xid.strip():
         gok = False
-    rc, apps_out, _ = run([bin_path(cfg, "nvidia-smi"), "--query-compute-apps=pid,process_name",
-                           "--format=csv,noheader"], timeout=20)
+    rc_apps, apps_out, _ = run([bin_path(cfg, "nvidia-smi"), "--query-compute-apps=pid,process_name",
+                                "--format=csv,noheader"], timeout=20)
     apps = []
     for line in apps_out.splitlines():
         if "," in line:
             pid, name = line.split(",", 1)
             apps.append({"pid": pid.strip(), "name": name.strip()})
     extra = tuple(cfg.get("not_a_job", ()))
-    users = gpu_users(cfg.get("proc", "/proc"))
+    # NVIDIA's census of compute jobs is NVML's list (`--query-compute-apps`);
+    # holding /dev/nvidia-uvm is not a job (nvidia-smi, nvidia-persistenced,
+    # LACT hold it). /proc is read only when the GPU does not answer, the
+    # case it was added for (RR-8; research-notes/CJ_layer4_guards.md 1).
+    census = gok and rc_apps == 0
+    users = [] if census else gpu_users(cfg.get("proc", "/proc"))
     if users and foreign_gpu_names([], users, extra):
         time.sleep(float(cfg.get("gpu_reread_s", 2)))
         users = steady_gpu_users(users, gpu_users(cfg.get("proc", "/proc")))
@@ -419,7 +452,8 @@ def observe(cfg):
             "active_login": active_login(_sessions(cfg, t), t),
             "foreign_gpu_job": foreign_gpu_job(apps, queue, users, extra),
             "gpu_holders": foreign_gpu_names(apps, users, extra),
-            "upgrade_running": upgrade_running(cfg.get("proc", "/proc")),
+            "upgrade_running": upgrade_running(cfg.get("proc", "/proc"))
+            or dpkg_lock_held(cfg.get("dpkg_lock", DPKG_LOCK), cfg.get("proc_locks", "/proc/locks")),
             "bootloop": BootLog(cfg.get("root_state", ROOT_STATE)).tripped()}
 
 
