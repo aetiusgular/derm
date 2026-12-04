@@ -258,3 +258,53 @@ class Upgrade(AutoCase):
             [(10, "unattended-upgr", ["/usr/bin/python3", "/usr/bin/unattended-upgrade"])])))
         self.assertTrue(recover.upgrade_running(self.proc([(11, "apt-get", ["apt-get", "install", "x"])])))
         self.assertTrue(recover.upgrade_running(self.proc([(12, "dpkg", ["/usr/bin/dpkg", "--configure", "-a"])])))
+
+
+class GpuQuery(AutoCase):
+    """The third network-cut drill (4 Dec 07:41, host at acf8410): at 08:16
+    auto-recover restarted NetworkManager and tailscaled, then held the reboot
+    with "a GPU job of yours runs" while no compute job ran (nvidia-smi listed
+    none at 08:24, no llama-swap). nvidia-smi itself opens /dev/nvidia-uvm
+    (V, strace on the rig, 08:30: both the temperature query Tony's
+    vram-watchdog runs every few seconds and the compute-apps query), so a
+    check that read /proc while any nvidia-smi ran saw a GPU job. A job holds
+    the device for its whole run; a query for under a second."""
+
+    def _proc(self, rows, name="proc"):
+        proc = self.tmp / name
+        for pid, comm, dev in rows:
+            fd = proc / str(pid) / "fd"
+            fd.mkdir(parents=True)
+            (proc / str(pid) / "comm").write_text(comm + "\n")
+            os.symlink(dev, fd / "3")
+        return proc
+
+    def test_nvidia_smi_holding_cuda_is_not_a_job(self):
+        proc = self._proc([(40, "nvidia-smi", "/dev/nvidia-uvm")])
+        self.assertFalse(recover.foreign_gpu_job([], "", recover.gpu_users(proc)))
+
+    def test_a_holder_seen_in_one_read_only_is_not_a_job(self):
+        first = recover.gpu_users(self._proc([(41, "gddr6", "/dev/nvidia-uvm")], "p1"))
+        second = recover.gpu_users(self._proc([(42, "bash", "/dev/null")], "p2"))
+        self.assertEqual(recover.steady_gpu_users(first, second), [])
+        self.assertEqual(recover.steady_gpu_users(["python3"], ["python3", "x"]), ["python3"])
+        self.assertIsNone(recover.steady_gpu_users(None, ["python3"]))
+
+    def test_the_held_alert_names_the_program(self):
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        self.write_cfg(root_state=str(rs))
+        cfg = recover.load_cfg()
+        o = {"net_ok": False, "inet_ok": False, "gpu_ok": True, "disk_pct": 50, "paused": False,
+             "active_login": False, "foreign_gpu_job": True, "gpu_holders": ["python3"],
+             "upgrade_running": False, "bootloop": False}
+        lines = []
+
+        def up(key, line, **kw):
+            lines.append((key, line))
+            return True
+        for m in range(0, 40, 5):
+            recover.check_with(cfg, o, T0 + timedelta(minutes=m), up)
+        held = [ln for k, ln in lines if k == "reboot-held:foreign_gpu_job"]
+        self.assertEqual(len(held), 1, lines)
+        self.assertIn("python3", held[0])

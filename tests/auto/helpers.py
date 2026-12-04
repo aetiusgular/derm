@@ -68,6 +68,7 @@ class AutoCase(unittest.TestCase):
             "vm_kernel_file": str(self.tmp / "vm-kernel"),
             # Tony's GPU watchdog log, clear by default (3.8 row 10).
             "vram_log": str(self.tmp / "vram-watchdog.log"),
+            "gpu_reread_s": 0,
         }
         (self.tmp / "vm-kernel").write_text(os.uname().release + "\n")
         (self.tmp / "vram-watchdog.log").write_text("2026-12-04T01:00:00-08:00 vram=40 core,power=30,100.0\n")

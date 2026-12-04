@@ -47,6 +47,8 @@ def decide(o, st, t):
                 key = "alert:reboot-held:" + g
                 if st.get("held") != key:
                     st["held"] = key
+                    if g == "foreign_gpu_job":
+                        st["heldBy"] = o.get("gpu_holders") or []
                     return [key]
                 return []
         st["rebooted"] = reason
@@ -145,7 +147,11 @@ LLAMA = ("llama-server", "llama-swap", "llama-swap-linux-amd64", "llama-swap-lin
 # GNOME on Ubuntu 26.04 runs; a name not listed holds the reboot, which fails
 # safe). The kernel keeps 15 characters of a program's name (comm).
 NOT_A_JOB = LLAMA + ("Xorg", "Xwayland", "gnome-shell", "mutter", "gdm-wayland-ses", "gdm-x-session",
-                     "nvidia-persiste", "nvidia-powerd", "gsd-xsettings", "gsd-color", "gsd-power")
+                     "nvidia-persiste", "nvidia-powerd", "gsd-xsettings", "gsd-color", "gsd-power",
+                     # nvidia-smi opens /dev/nvidia-uvm for every query (V, strace
+                     # on the rig, 4 Dec 08:30); Tony's vram-watchdog runs one
+                     # every few seconds. A query, not a job.
+                     "nvidia-smi")
 
 
 def gpu_users(proc="/proc"):
@@ -207,6 +213,24 @@ def upgrade_running(proc="/proc"):
             if any(a.endswith(b"/unattended-upgrade") or a == b"unattended-upgrade" for a in argv):
                 return True
     return False
+
+
+def steady_gpu_users(first, second):
+    """The holders seen in both of two reads taken a moment apart: a job
+    holds CUDA's device for its whole run, a query (nvidia-smi, a sensor
+    tool) for under a second (the third network-cut drill, 4 Dec 08:16).
+    None when either read failed (held, fail safe)."""
+    if first is None or second is None:
+        return None
+    return [c for c in first if c in second]
+
+
+def foreign_gpu_names(apps, users=()):
+    """The programs that count as a GPU job of Tony's, for the held alert."""
+    names = [os.path.basename(a.get("name", "")) for a in apps]
+    names = [n for n in names if n not in LLAMA]
+    names += [c for c in (users or ()) if c not in NOT_A_JOB]
+    return sorted(set(names))
 
 
 def foreign_gpu_job(apps, queue_text="", users=()):
@@ -364,6 +388,10 @@ def observe(cfg):
         if "," in line:
             pid, name = line.split(",", 1)
             apps.append({"pid": pid.strip(), "name": name.strip()})
+    users = gpu_users(cfg.get("proc", "/proc"))
+    if users and foreign_gpu_names([], users):
+        time.sleep(float(cfg.get("gpu_reread_s", 2)))
+        users = steady_gpu_users(users, gpu_users(cfg.get("proc", "/proc")))
     queue = ""
     for q in cfg.get("gpu_queue", ["/home/opone/lab-notes/gpu-queue.md", "/home/opone/oss/rig/gpu-queue.md"]):
         try:
@@ -377,7 +405,8 @@ def observe(cfg):
     return {"net_ok": nm and ts and inet, "inet_ok": nm and inet, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
             "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
-            "foreign_gpu_job": foreign_gpu_job(apps, queue, gpu_users(cfg.get("proc", "/proc"))),
+            "foreign_gpu_job": foreign_gpu_job(apps, queue, users),
+            "gpu_holders": foreign_gpu_names(apps, users),
             "upgrade_running": upgrade_running(cfg.get("proc", "/proc")),
             "bootloop": BootLog(cfg.get("root_state", ROOT_STATE)).tripped()}
 
@@ -448,7 +477,7 @@ def flush(cfg, alert, t):
     write_json(rs / "outbox.json", keep)
 
 
-def act(cfg, acts, alert):
+def act(cfg, acts, alert, st=None):
     """Carries out `acts`; an alert that cannot leave waits in the outbox."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
     for a in acts:
@@ -465,7 +494,10 @@ def act(cfg, acts, alert):
         elif kind == "prune":
             _prune(cfg)
         elif kind == "alert":
-            _send(cfg, alert, what, LINES.get(what, "rig: " + what))
+            line = LINES.get(what, "rig: " + what)
+            if what == "reboot-held:foreign_gpu_job" and (st or {}).get("heldBy"):
+                line += " (%s)" % ", ".join(st["heldBy"])[:80]
+            _send(cfg, alert, what, line)
         elif kind == "reboot":
             write_json(rs / "last-reboot.json", {"at": iso(now()), "reason": what})
             # Not kept in the outbox: with the network down it cannot leave,
@@ -517,7 +549,7 @@ def check_with(cfg, o, t, alert):
     st = read_json(rs / "recover.json", {}) or {}
     acts = decide(o, st, t)
     write_json(rs / "recover.json", st)
-    act(cfg, acts, alert)
+    act(cfg, acts, alert, st)
     return acts
 
 
