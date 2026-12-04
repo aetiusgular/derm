@@ -186,3 +186,35 @@ class RecoveryReboot(AutoCase):
         boots = self.run_watch({"bootId": "b5", "at": "2026-12-04T07:31:00Z", "unplanned": False,
                                 "cause": "clean", "prevTail": []})
         self.assertEqual(boots, [])
+
+
+class Reachability(AutoCase):
+    """The network-cut drill (4 Dec 01:35 to 02:15): every outbound packet
+    dropped for 40 minutes, DHCP failing in NetworkManager's log, SSH out;
+    auto-recover ran every 5 minutes and acted on nothing. NetworkManager
+    still said `connected` and Tailscale still reported itself Online, and
+    net_ok was read from those two alone. The internet answering is now part
+    of net_ok: a link that is up but carries nothing is down."""
+
+    def observe(self, inet):
+        import os
+        from unittest import mock
+        bins = REPO / "tests" / "auto" / "standins" / "bin"
+        nmcli = self.tmp / "nmcli"
+        nmcli.write_text("#!/bin/sh\necho connected\n")
+        nmcli.chmod(0o755)
+        self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
+                             "nmcli": str(nmcli), "loginctl": "/nonexistent", "journalctl": "/nonexistent"},
+                       pause_dir=str(self.tmp / "p"), root_state=str(self.tmp / "rs"), proc=str(self.tmp / "noproc"))
+        with mock.patch.object(recover, "internet_ok", lambda *a, **k: inet), \
+                mock.patch.dict(os.environ, {"STANDIN_TAILSCALE_SELF_ONLINE": "true"}):
+            return recover.observe(recover.load_cfg())
+
+    def test_connected_and_online_but_no_internet_is_down(self):
+        o = self.observe(False)
+        self.assertFalse(o["net_ok"])
+        self.assertFalse(o["inet_ok"])
+
+    def test_connected_online_and_answering_is_up(self):
+        o = self.observe(True)
+        self.assertTrue(o["net_ok"])

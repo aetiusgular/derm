@@ -337,7 +337,9 @@ def observe(cfg):
     rc, out, _ = run(["pgrep", "-x", "apt|apt-get|dpkg|unattended-upgr|aptitude"], timeout=10)
     from . import pause
     du = shutil.disk_usage("/")
-    return {"net_ok": nm and ts, "inet_ok": nm and inet, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
+    # The internet answering is part of net_ok: on 4 Dec a link that carried
+    # nothing for 40 minutes still read `connected` and Online (the drill).
+    return {"net_ok": nm and ts and inet, "inet_ok": nm and inet, "gpu_ok": gok, "disk_pct": 100 * du.used / du.total,
             "paused": "rig" in pause.active(pause.folder(cfg), t),
             "active_login": active_login(_sessions(cfg, t), t),
             "foreign_gpu_job": foreign_gpu_job(apps, queue, gpu_users(cfg.get("proc", "/proc"))),
