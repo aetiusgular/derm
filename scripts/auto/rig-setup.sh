@@ -343,6 +343,10 @@ host() {
 # re-review's RR-4).
 TIMERS_WAS=""
 unit_busy() {
+	# A unit waiting to be started again after a failure (Restart=on-failure,
+	# SubState auto-restart) runs nothing (S0-5, 4 Dec 00:26: a crash loop
+	# held --only host forever).
+	[ "$(/usr/bin/systemctl show -p SubState --value "$1" 2>/dev/null)" = auto-restart ] && return 1
 	case "$(/usr/bin/systemctl show -p ActiveState --value "$1" 2>/dev/null)" in
 	active | activating | deactivating | reloading) return 0 ;;
 	*) return 1 ;;
@@ -354,6 +358,13 @@ pause_worker() {
 		if /usr/bin/systemctl is-active --quiet "$t" 2>/dev/null; then
 			run /usr/bin/systemctl stop "$t"
 			TIMERS_WAS="$TIMERS_WAS $t"
+		fi
+	done
+	local s
+	for s in derm-auto-worker.service derm-auto-watch.service; do
+		# One waiting to restart would start again mid-copy: stop it.
+		if [ "$(/usr/bin/systemctl show -p SubState --value "$s" 2>/dev/null)" = auto-restart ]; then
+			run /usr/bin/systemctl stop "$s"
 		fi
 	done
 	if [ "$DRY" = 0 ] && { unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; }; then

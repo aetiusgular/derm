@@ -146,3 +146,34 @@ class Sync(unittest.TestCase):
             # Nothing that writes comes after the sync.
             tail = text[text.rindex("run /usr/bin/sync"):done]
             self.assertNotRegex(tail, r"\binstall\b|>\s*\"?\$|\bcp\b|\bmv\b", name)
+
+
+class CrashLoop(unittest.TestCase):
+    """S0-5, 4 Dec 00:26: after an install left recover.py empty, the worker
+    and the watcher failed at import and systemd restarted them (Restart=
+    on-failure): ActiveState `activating`, SubState `auto-restart`, no
+    process. `--only host` waited for them forever. A unit waiting to be
+    restarted is running nothing: it is not busy, and the pause stops it."""
+
+    def busy(self, active, sub):
+        text = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()
+        fn = text[text.index("unit_busy() {"):text.index("\n}\n", text.index("unit_busy() {")) + 3]
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "systemctl"
+            stub.write_text('#!/bin/sh\ncase "$*" in *SubState*) echo %s ;; *) echo %s ;; esac\n' % (sub, active))
+            stub.chmod(0o755)
+            fn = fn.replace("/usr/bin/systemctl", str(stub))
+            return subprocess.run(["bash", "-c", fn + '\nunit_busy x.service'], check=False).returncode == 0
+
+    def test_a_unit_waiting_to_restart_is_not_busy(self):
+        self.assertFalse(self.busy("activating", "auto-restart"))
+
+    def test_a_running_unit_is_busy(self):
+        self.assertTrue(self.busy("activating", "start"))
+        self.assertTrue(self.busy("active", "running"))
+
+    def test_the_pause_stops_the_services_waiting_to_restart(self):
+        text = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()
+        body = text[text.index("pause_worker() {"):text.index("\n}\n", text.index("pause_worker() {"))]
+        self.assertIn("auto-restart", body)
+        self.assertRegex(body, r"systemctl stop \"\$s\"")
