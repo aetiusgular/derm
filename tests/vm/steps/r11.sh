@@ -2,6 +2,7 @@
 # harness: claude-code,codex
 # qwen: no
 # timeout: 600
+# ends-signin: yes
 # source: acctP2_fix.md, box step R11: logouts before the uninstall
 . "$(dirname "$0")/../lib.sh"
 tony_only "a logout revokes the stored sign-in every other step uses; only at the end, and Tony makes a new one after (T4)"

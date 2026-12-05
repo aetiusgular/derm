@@ -304,6 +304,13 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
         if alert("boot-" + str(boot.get("bootId")), line) is not False:
             local.setdefault("reported", []).append(boot.get("bootId"))
             local["reported"] = local["reported"][-20:]
+    # 3.8 row 11: the `tony` steps that wait, in one line with the command
+    # that starts them; the alerter sends it at most once per 6 hours.
+    try:
+        from . import tony
+        tony.alert_waiting(cfg, repo, alert)
+    except Exception as e:  # noqa: BLE001 - the check, heartbeat and fires still run
+        journal("tony steps: %s" % e)
     write_json(root / "watch.json", local)
 
     hb = {"updated": iso(t), "health": {c["name"]: c["ok"] for c in checks},

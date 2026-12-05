@@ -1,0 +1,104 @@
+# scripts/auto: derm's autonomous loop on the rig
+
+The design is `plans/autonomous_build_plan.md` (3.2 to 3.10); the install is
+`rig-setup.sh`, its undo `rig-undo.sh`; the suite the VM runs is `tests/vm/`
+(its README). The tests are `tests/auto/`. This file holds the notes a
+script's own docstring cannot.
+
+## auto-tony
+
+Tony's call C2 (a), 5 Dec 2026: "the command that starts the `tony` steps",
+and the ntfy line that lists the waiting ones (plan 3.8 row 11). Code:
+`lib/autolib/tony.py`; tests: `tests/auto/test_tony.py`.
+
+    sudo auto-tony                                  what waits, and a run line per result
+    sudo auto-tony run [--from <result id>] <step>...
+    sudo auto-tony approver                         (a second terminal, for r07)
+    auto-tony waiting --repo <derm-vm-results clone> [--json]   (anyone; the driver)
+
+### What it does
+
+1. Root, at Tony's terminal only (euid 0 and a terminal, else it refuses).
+   Refuses while another auto-tony run is live (`/run/derm-auto-tony.json`)
+   or the VM's network rules are not loaded (`/run/derm-auto-net.ok`).
+2. Starts its derm-auto half with `runuser -u derm-auto` and a fresh
+   environment (the worker unit's `GIT_SSH_COMMAND`). That half takes the
+   worker's own lock (`/var/lib/derm-auto/vm.lock`, waiting for a running
+   suite to end) and keeps it to the end, so the worker and the watcher's
+   limit probe find the VM busy. It syncs derm-vm-results, finds the result
+   the steps wait on (or `--from`), checks the commit and the suite against
+   `refs/heads/<branch>` of aetiusgular/derm (`worker.ref_ok`), checks the
+   VM's kernel, orders the steps (`# after:`), and sends root one header line
+   and the `git archive` tar.
+3. Root checks the header is a tony request (`worker.validate(req,
+   tony=True)`), prints the plan, asks for a typed `yes` when a step has
+   `# ends-signin: yes` (r11), names `sudo auto-tony approver` for a step
+   with `# approver: yes` (r07), then under the helper's root lock
+   (`/run/derm-auto-vm.lock`): restores `clean` (else `clean-prev`), starts
+   the VM, pipes the tar in unread, runs `run-suite.sh` with
+   `DERM_VM_TONY=1`, takes the output tar back, stops the VM. The VM's log
+   lines reach Tony's terminal without control characters.
+4. The derm-auto half extracts the output with the worker's guards, scrubs,
+   triages, and writes `results/t-<YYYYMMDD>-<HHMM>/` in the worker's format
+   with `"tony": true`, `"from"` and `"suiteBranch"`, then pushes. A usage
+   limit writes no result and holds the kind, as the worker does (3.10).
+   Nothing is queued again: a `tony` step in a worker run is only ever 77.
+
+A step waits when the newest worker result that has it recorded it `tony`
+(77), and auto-tony has not run it on that result's commit since.
+
+### The ntfy line
+
+The watcher (`watch.run_check`) calls `tony.alert_waiting` every check:
+`derm: <n> tony steps wait: <ids>. Start them on the rig: sudo
+/usr/local/bin/auto-tony`, key `tony-steps`, priority `default`, at most one
+per 6 hours (the alerter's rate limit), and `derm: no tony steps wait` once
+when none wait. Only ids that match the step pattern go in; at most 200
+characters, one line. No repository text, no secret.
+
+### Why this route (sources; V verified, I inference, NF not found)
+
+| # | Claim | Mark | Source |
+|---|---|---|---|
+| 1 | A `tony` step runs only when Tony starts it; root on the rig host is his yes per step | V | rules_of_engagement.md section 11 |
+| 2 | r07 needs a person at derm's approver while it runs; the approver reads answers only from its controlling terminal | V | tests/vm/steps/r07.sh; crates/derm-cli/src/watch/approve.rs:11-14 |
+| 3 | `incus exec -t` forces a pseudo-terminal; only root (incus-admin) may run it here | V | https://linuxcontainers.org/incus/docs/main/reference/manpages/incus/exec/ ("Force pseudo-terminal allocation"); rig-setup.sh steps 2 and 7; T4 ran `signin.sh`'s `incus exec -t` on the rig |
+| 4 | No other `tony` step needs a terminal: `derm agents logout` has no terminal check (only `add` and `login` do), and run-suite.sh sends each step's output to its log | V | crates/derm-cli/src/agents/mod.rs:590 (`add`), 1513 (`login`), 1238 (`logout`); tests/vm/run-suite.sh, the step loop |
+| 5 | The helper's protocol carries no terminal; giving it one would widen a root service, so `auto-vm` is unchanged | V (read) | lib/autolib/vmhelper.py (frames `o`, `e`, `x`); test_tony `test_the_root_helper_never_sets_tony` |
+| 6 | Prior art: Tony's own root command into the VM, with the mirror fetched as derm-auto and the archive piped in | V | tests/vm/signin.sh (T4) |
+| 7 | Holding the worker's lock is enough for one run at a time (flock on one file; the worker exits "the VM is busy", the probe returns None) | V (test) | worker.py `Lock`, `main`, `probe`; test_tony `test_one_run_at_a_time_with_the_worker` |
+| 8 | `runuser -u derm-auto` works on the rig | V (run) | rig-setup.sh step 6 made the deploy key with it (T3) |
+| 9 | An ntfy button cannot start it: actions are view, broadcast, http (a request to a URL when tapped) and copy; there is no listener on the rig and none is added | V | https://docs.ntfy.sh/publish/ ("Action buttons"); which device sends `http` is not said there (NF) |
+| 10 | A `copy` button could put the command on the phone's clipboard | V (docs), I (Tony's app version) | https://docs.ntfy.sh/publish/ (`copy, <label>, <value>`); not used |
+| 11 | Priority `default` is below the GPU watchdog's `urgent` | V | https://docs.ntfy.sh/publish/ (priorities 3 and 5); alert.py `PRIORITIES` |
+| 12 | `sudo` finds `/usr/local/bin/auto-tony` | I | Ubuntu's sudoers `secure_path`, not read on the rig; the alert names the full path |
+
+### Where this differs from the plan's text
+
+- Plan 3.6 says root on the rig host is "the setup night only"; auto-tony is
+  root each run, on Tony's own `sudo`, as T4's `signin.sh` is. Rules section
+  11 (newer) allows it per step on Tony's yes.
+- Plan 3.6 and 3.8 row 11 say Tony can start the steps "by a tap on the ntfy
+  alert": not without a listener (row 9 above). The alert carries the command.
+
+### Install, and its undo
+
+    git fetch -q origin && git checkout -q <sha> && git log --oneline -1
+    sudo bash scripts/auto/rig-setup.sh --only host     # adds /usr/local/bin/auto-tony
+    sudo bash scripts/auto/rig-undo.sh                  # undo of the whole install, the link included
+
+To take out auto-tony alone: `sudo rm /usr/local/bin/auto-tony
+/usr/local/lib/derm-auto/bin/auto-tony /usr/local/lib/derm-auto/lib/autolib/tony.py`
+(the watcher's alert then logs "tony steps: ..." and goes on), or install the
+commit before it.
+
+### For a security review
+
+Root's half (`root_run`, `root_approver`, `TonyHelper`) is new root code on
+the rig host, run only by Tony's own `sudo`. Check: it opens no file
+derm-auto can write (pipes only; root's config by `vmhelper.load_root_cfg`;
+writes only `/run/derm-auto-tony.json` and a `mkdtemp` folder); every
+program by absolute path; it trusts the header derm-auto sends only after
+`validate(req, tony=True)`, and passes only validated step ids to the VM;
+the approver runs only while a live auto-tony marker exists, so it never
+answers a worker run. The root helper `auto-vm` is unchanged.

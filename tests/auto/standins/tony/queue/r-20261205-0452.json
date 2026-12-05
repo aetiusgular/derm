@@ -1,0 +1,8 @@
+{
+ "branch": "integration/acct-p2",
+ "commit": "5a3b9adb610d16443a9bb132b740ed54e6c35334",
+ "id": "r-20261205-0452",
+ "steps": "all",
+ "suiteBranch": "auto/setup",
+ "suiteRef": "95166c278c25168e02d53065d72b436750c40e30"
+}

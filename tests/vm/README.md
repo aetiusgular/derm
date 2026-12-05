@@ -19,6 +19,9 @@ One file in `steps/`, `<id>.sh`, run by `bash`, with a header:
     # timeout: <seconds>
     # needs: <feature>            (optional)
     # kernel: yes | no             (optional; yes when absent)
+    # after: <step>                (optional: runs after that step in an auto-tony run)
+    # ends-signin: yes             (optional: logs out the stored sign-ins; auto-tony asks for a typed yes)
+    # approver: yes                (optional: needs Tony at derm's approver; auto-tony says how)
     # source: <the box test doc and step it comes from>
 
 `kernel`: whether the step's result depends on the VM running the rig's
@@ -50,8 +53,13 @@ test turns (AC-7).
   keys.
 - `tony`: needs Tony: a fresh sign-in, a logout or revoke (which would end
   the stored sign-in every other step uses), a card a person answers, a
-  Business ChatGPT sign-in. `run-suite.sh` runs it only with
-  `DERM_VM_TONY=1`, which the worker sets only for a request carrying `"tony": true`; only `auto-tony` (Tony's own command on the rig) writes one. Not built yet: until it is, every `tony` step exits 77 in a worker run.
+  Business ChatGPT sign-in. A step runs its part only with
+  `DERM_VM_TONY=1` (lib.sh `tony_only`), which only `auto-tony` sets:
+  Tony's own command, as root in his terminal on the rig (`sudo auto-tony`;
+  scripts/auto/README.md, "auto-tony"). The worker never sets it, and refuses
+  a queue request that carries `"tony"`; in a worker run every `tony` step
+  exits 77. auto-tony's results are `results/t-<date>-<time>/`, in the
+  worker's format with `"tony": true`.
 - `qwen: yes`: a Pi turn that is not about Pi's sign-in; it goes to Qwen 3.8
   27B through llama-swap on the host's bridge address, port 8080, and waits
   when llama-swap is down (3.7 row 12, 3.8 row 7).
@@ -62,7 +70,8 @@ test turns (AC-7).
 is one restore of `clean`, so the steps share the VM. The two uninstall
 steps go last, ba10 then r10. Each one first installs the account again
 (`lib.sh` `install_account`) when the step before it removed it. r11
-(`tony`) comes after them, and only by hand.
+(`tony`) comes after them, and only by hand (`sudo auto-tony run --from
+<id> r11 r09`; r09's `after: r11` puts it last).
 
 ## The harnesses' packages
 

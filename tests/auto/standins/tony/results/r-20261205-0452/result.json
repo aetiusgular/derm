@@ -1,0 +1,173 @@
+{
+ "branch": "integration/acct-p2",
+ "commit": "5a3b9adb610d16443a9bb132b740ed54e6c35334",
+ "finished": "2026-12-05T04:56:43Z",
+ "id": "r-20261205-0452",
+ "started": "2026-12-05T04:53:01Z",
+ "status": "done",
+ "steps": {
+  "ba00": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba01": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba02": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "tony",
+   "turns": 0
+  },
+  "ba03": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba04": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba05": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba06": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba07": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba08": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba09": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba10": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba11": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "n01": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "n02": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r01": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r02": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r03": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 1
+  },
+  "r04": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r05": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r05q": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 1
+  },
+  "r05r": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r06": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r07": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r08": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r09": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r10": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r11": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  }
+ },
+ "suiteRef": "95166c278c25168e02d53065d72b436750c40e30"
+}

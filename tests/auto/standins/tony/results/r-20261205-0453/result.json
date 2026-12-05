@@ -1,0 +1,173 @@
+{
+ "branch": "lane/acct-A4",
+ "commit": "bc5f0324537b55ae0d655828fa5c9a3472f3f599",
+ "finished": "2026-12-05T05:02:12Z",
+ "id": "r-20261205-0453",
+ "started": "2026-12-05T04:57:49Z",
+ "status": "done",
+ "steps": {
+  "ba00": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba01": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba02": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "ba03": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba04": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 1
+  },
+  "ba05": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba06": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 1
+  },
+  "ba07": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 1
+  },
+  "ba08": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba09": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba10": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "ba11": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 1
+  },
+  "n01": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "n02": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r01": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r02": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r03": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 1
+  },
+  "r04": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r05": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r05q": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 1
+  },
+  "r05r": {
+   "rc": 78,
+   "result": "needs",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r06": {
+   "rc": 1,
+   "result": "fail",
+   "tag": "auto",
+   "turns": 2
+  },
+  "r07": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r08": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r09": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  },
+  "r10": {
+   "rc": 0,
+   "result": "pass",
+   "tag": "auto",
+   "turns": 0
+  },
+  "r11": {
+   "rc": 77,
+   "result": "tony",
+   "tag": "tony",
+   "turns": 0
+  }
+ },
+ "suiteRef": "95166c278c25168e02d53065d72b436750c40e30"
+}

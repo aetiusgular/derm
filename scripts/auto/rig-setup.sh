@@ -189,7 +189,8 @@ host() {
 	run install -d -m 0700 "$VARR/incus"
 
 	run install -d -m 0755 "$PREFIX/usr/local/bin"
-	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state; do
+	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state \
+		auto-tony; do
 		run ln -sfn "/usr/local/lib/derm-auto/bin/$c" "$PREFIX/usr/local/bin/$c"
 	done
 

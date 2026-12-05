@@ -81,12 +81,23 @@ def release_qwen(cfg):
     return back
 
 
-def validate(r):
+TONY_ID = re.compile(r"^t-\d{8}-\d{4}(-\d)?$")
+
+
+def validate(r, tony=False):
+    """A queue request, or with `tony` auto-tony's own request (tony.py).
+    A queue request may never carry `tony`: the results repository is written
+    by cloud sessions, and only Tony's own command on the rig runs a `tony`
+    step (tests/vm/README.md; C2 (a))."""
     errs = []
     if not isinstance(r, dict):
         return ["not an object"]
-    if not isinstance(r.get("id"), str) or not ID.match(r["id"]):
+    if not isinstance(r.get("id"), str) or not (TONY_ID if tony else ID).match(r["id"]):
         errs.append("id")
+    if tony and r.get("tony") is not True:
+        errs.append("tony")
+    if not tony and "tony" in r:
+        errs.append("tony: only auto-tony, Tony's own command on the rig, runs tony steps")
     for k in ("commit", "suiteRef"):
         if not isinstance(r.get(k), str) or not SHA.match(r[k]):
             errs.append(k)
@@ -658,7 +669,6 @@ def _take(cfg, jev_mode):
 def _run(cfg, vm, req, qp, orig):
     repo = Path(cfg["results"])
     root = Path(cfg["root"])
-    rid = req["id"]
     vm = vm or IncusVm(cfg)
     started = iso(now())
     with tempfile.TemporaryDirectory() as d:
@@ -681,33 +691,9 @@ def _run(cfg, vm, req, qp, orig):
             vm.run_suite(req["steps"], out, cfg.get("run_timeout_s", 4 * 3600))
         finally:
             vm.stop()
-        scrub_tree(out, known_secrets(cfg))
-        keep_traces(cfg, rid, out)
-        res = read_json(out / "result.json", {"steps": {}}) or {"steps": {}}
-        steps = res.get("steps", {}) if isinstance(res, dict) else {}
-        if not isinstance(steps, dict):
-            steps = {}
-        steps = {k: (v if isinstance(v, dict) else {}) for k, v in steps.items()}
-        for v in steps.values():
-            v["turns"] = _int(v.get("turns"))
-            if not isinstance(v.get("rc"), int):
-                v["rc"] = 1
-        Budget(cfg).add("test_turns", sum(v["turns"] for v in steps.values()))
-        logs = {}
-        for s in req["steps"]:
-            f = out / "steps" / (s + ".log")
-            logs[s] = f.read_text(errors="replace") if f.exists() else ""
+        steps, logs = collect(cfg, req, out)
         attempt = _int(req.get("attempt", 1)) or 1
-        tri = {}
-        rows = []
-        # Model questions only for TRIAGE_TIME; after it, signatures only, so
-        # the run fits its unit (the third review's finding 5).
-        ask_until = time.monotonic() + TRIAGE_TIME
-        for s in req["steps"]:
-            if steps.get(s, {}).get("rc", 1) not in CODES:
-                tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
-                                            harnesses=req.get("harnesses", []), repo=repo, sink=rows,
-                                            ask=time.monotonic() < ask_until)
+        tri, rows = triage_all(cfg, req, steps, logs, repo, attempt)
         with results_lock(cfg):
             sync(repo, cfg)
             # Jev's rows go in after the sync, which discards anything not
@@ -715,6 +701,69 @@ def _run(cfg, vm, req, qp, orig):
             for row in rows:
                 labels.record(repo, row)
             return _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig)
+
+
+def collect(cfg, req, out):
+    """The suite's output, scrubbed: each step's rc, turns and tag, and its
+    log; Pi's traces kept on the rig; the turns counted (AC-7)."""
+    scrub_tree(out, known_secrets(cfg))
+    keep_traces(cfg, req["id"], out)
+    res = read_json(out / "result.json", {"steps": {}}) or {"steps": {}}
+    steps = res.get("steps", {}) if isinstance(res, dict) else {}
+    if not isinstance(steps, dict):
+        steps = {}
+    steps = {k: (v if isinstance(v, dict) else {}) for k, v in steps.items()}
+    for v in steps.values():
+        v["turns"] = _int(v.get("turns"))
+        if not isinstance(v.get("rc"), int):
+            v["rc"] = 1
+    Budget(cfg).add("test_turns", sum(v["turns"] for v in steps.values()))
+    logs = {}
+    for s in req["steps"]:
+        f = out / "steps" / (s + ".log")
+        logs[s] = f.read_text(errors="replace") if f.exists() else ""
+    return steps, logs
+
+
+def triage_all(cfg, req, steps, logs, repo, attempt):
+    """Triage of every step that failed; Jev's rows in a list for the
+    caller to record under its lock after its sync (R3-1)."""
+    tri = {}
+    rows = []
+    # Model questions only for TRIAGE_TIME; after it, signatures only, so
+    # the run fits its unit (the third review's finding 5).
+    ask_until = time.monotonic() + TRIAGE_TIME
+    for s in req["steps"]:
+        if steps.get(s, {}).get("rc", 1) not in CODES:
+            tri[s] = triage.triage_step(cfg, step=s, text=logs[s], screen="", attempt=attempt,
+                                        harnesses=req.get("harnesses", []), repo=repo, sink=rows,
+                                        ask=time.monotonic() < ask_until)
+    return tri, rows
+
+
+def write_results(repo, req, steps, logs, tri, out, started, extra=None):
+    """results/<id>/: result.json, each step's log, the screens and the
+    triage, in the one format the driver and auto-tony read."""
+    rid = req["id"]
+    rd = Path(repo) / "results" / rid
+    if rd.exists():
+        shutil.rmtree(rd)
+    (rd / "steps").mkdir(parents=True)
+    for s, text in logs.items():
+        (rd / "steps" / (s + ".log")).write_text(text[-200000:])
+    if (out / "screens").is_dir():
+        shutil.copytree(out / "screens", rd / "screens")
+    for s, t in tri.items():
+        write_json(rd / "triage" / (s + ".json"), t)
+    result = {"id": rid, "status": "done", "commit": req["commit"], "branch": req["branch"],
+              "suiteRef": req["suiteRef"], "suiteBranch": req.get("suiteBranch"), "started": started,
+              "finished": iso(now()),
+              "steps": {s: {"result": CODES.get(steps.get(s, {}).get("rc", 1), "fail"),
+                            "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
+                            "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
+    result.update(extra or {})
+    write_json(rd / "result.json", result)
+    return result
 
 
 def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig):
@@ -742,16 +791,7 @@ def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig):
         (root / "inflight.json").unlink()
         journal("held %s: usage limit %s" % (rid, ",".join(kinds)))
         return rid
-    rd = repo / "results" / rid
-    if rd.exists():
-        shutil.rmtree(rd)
-    (rd / "steps").mkdir(parents=True)
-    for s, text in logs.items():
-        (rd / "steps" / (s + ".log")).write_text(text[-200000:])
-    if (out / "screens").is_dir():
-        shutil.copytree(out / "screens", rd / "screens")
-    for s, t in tri.items():
-        write_json(rd / "triage" / (s + ".json"), t)
+    write_results(repo, req, steps, logs, tri, out, started)
     waiting = [s for s in req["steps"] if steps.get(s, {}).get("rc") == 79]
     if waiting:
         later = dict(req, id="%s-q%d" % (rid, attempt + 1), steps=waiting, attempt=attempt + 1,
@@ -762,12 +802,6 @@ def _finish(cfg, req, qp, steps, logs, tri, attempt, started, out, orig):
     if reruns:
         again = dict(req, id=rid + "-r2", steps=reruns, attempt=attempt + 1)
         write_json(repo / "queue" / (again["id"] + ".json"), again)
-    result = {"id": rid, "status": "done", "commit": req["commit"], "branch": req["branch"],
-              "suiteRef": req["suiteRef"], "started": started, "finished": iso(now()),
-              "steps": {s: {"result": CODES.get(steps.get(s, {}).get("rc", 1), "fail"),
-                            "rc": steps.get(s, {}).get("rc"), "turns": steps.get(s, {}).get("turns", 0),
-                            "tag": steps.get(s, {}).get("tag")} for s in req["steps"]}}
-    write_json(rd / "result.json", result)
     if ours:
         qp.unlink()
     commit_push(repo, cfg, "worker: results %s" % rid)

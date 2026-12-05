@@ -2,6 +2,7 @@
 # harness: none
 # qwen: no
 # timeout: 300
+# after: r11
 # source: acctP2_fix.md, box step R9 (P2B-9): derm agents status after the logouts
 . "$(dirname "$0")/../lib.sh"
 tony_only "runs after R11's logouts, which end the stored sign-in"
