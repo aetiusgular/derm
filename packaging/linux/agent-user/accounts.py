@@ -1216,6 +1216,53 @@ def raise_nofile():
         pass
 
 
+def back_out(fd, want):
+    """Why the walk could not come back out of the folder `fd` to the
+    folder whose (device, inode) is `want`, or None when it can (review R1,
+    A2 round 5: `..` needs search permission on the folder)."""
+    try:
+        up = os.open("..", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=fd)
+    except OSError as e:
+        return e.strerror or str(e)
+    try:
+        st = os.fstat(up)
+    finally:
+        os.close(up)
+    return None if (st.st_dev, st.st_ino) == want else "its folder is not the one walked"
+
+
+def reach(top, top_fd, levels, sink):
+    """The folder of the last of `levels`, opened again from `top_fd` (the
+    project `top`'s own) by each level's name and checked against its
+    (device, inode) (review R1, A2 round 5; what fts does with FTS_NOCHDIR,
+    from the path). A level that
+    cannot be reached again is dropped with every level below it, each
+    named with the walk's names it had left, and the deepest level reached
+    is returned (`top_fd` for the project's own)."""
+    at = top_fd
+    for i in range(1, len(levels)):
+        name, want = levels[i][0], levels[i][1]
+        try:
+            nxt = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+        except OSError as e:
+            why = e.strerror or str(e)
+        else:
+            st = os.fstat(nxt)
+            if (st.st_dev, st.st_ino) == want:
+                if at != top_fd:
+                    os.close(at)
+                at = nxt
+                continue
+            os.close(nxt)
+            why = "moved while walked"
+        for j in range(i, len(levels)):
+            left = sum(1 for _ in levels[j][2])
+            sink.append(f"{Where(top, levels[:j], levels[j][0])}: not reached again ({why}), so the {left} names left in it were not checked")
+        del levels[i:]
+        return at
+    return at
+
+
 def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
     """Step A4, Tony's call C-1 (a) (review RA4-6): as root, takes the agent
     account's uid off every access and default list in each registered
@@ -1240,9 +1287,16 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
     by `..`, checked against the device and inode it kept, and each level
     keeps its own name, not its folder's path: memory and descriptors no
     longer grow with the depth squared and the depth (an account can make a
-    chain deep enough to run root out of memory). A folder moved while it
-    is walked stops the walk of that project and is named, so the step
-    fails and keeps the uid. The first 20 problems of a project are named
+    chain deep enough to run root out of memory). Review R1 (A2 round 5):
+    nothing inside the project stops the walk; each case is named, so the
+    step fails and keeps the uid, and the walk goes on. A folder the walk
+    cannot come back out of (`..` from it cannot be opened, as the person's
+    dry run cannot in a folder of mode 444, or is not the folder walked) is
+    not gone into. A folder closed or moved while it is walked: the folders
+    above it are opened again from the project by the names walked, each
+    checked against its device and inode (reach); a level not reached
+    again is named with the names it had left, and the walk goes on from
+    the deepest level reached. The first 20 problems of a project are named
     and the rest counted."""
     raise_nofile()
     folders, problems = registry_folders(registries, cap)
@@ -1325,19 +1379,22 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
                             cur = top_fd
                             continue
                         try:
-                            up = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=cur)
+                            up = os.open("..", os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=cur)
                         except OSError as e:
-                            sink.append(f"{Where(top, levels, gone[0])}: its folder not reopened ({e.strerror or e}); the rest of {top} was not checked")
-                            whole = None
-                            break
-                        st = os.fstat(up)
-                        if (st.st_dev, st.st_ino) != levels[-1][1]:
-                            os.close(up)
-                            sink.append(f"{Where(top, levels, gone[0])}: moved while walked; the rest of {top} was not checked")
-                            whole = None
-                            break
+                            up, why = None, f"could not go back up from it ({e.strerror or e})"
+                        else:
+                            st = os.fstat(up)
+                            if (st.st_dev, st.st_ino) != levels[-1][1]:
+                                os.close(up)
+                                up, why = None, "moved while walked"
                         os.close(cur)
-                        cur = up
+                        if up is None:
+                            # Review R1 (A2 round 5): the walk goes on from
+                            # the folders above, opened again from the top.
+                            sink.append(f"{Where(top, levels, gone[0])}: {why}; the folders above it were opened again from {top}")
+                            cur = reach(top, top_fd, levels, sink)
+                        else:
+                            cur = up
                         continue
                     seen += 1
                     if walk_cap is not None and seen > walk_cap:
@@ -1357,6 +1414,14 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
                         if (st.st_dev, st.st_ino) not in done_keys and acl_takeback_one(cfd, show, uid, dry, sink):
                             count += 1
                         if stat.S_ISDIR(st.st_mode):
+                            # Review R1 (A2 round 5): only into a folder the
+                            # walk can come back out of (gnulib's fts_build
+                            # does not descend into a folder it cannot
+                            # change into).
+                            why = back_out(cfd, levels[-1][1])
+                            if why:
+                                sink.append(f"{show}: could not come back out of this folder ({why}), so did not go into it")
+                                continue
                             dfd = os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
                             try:
                                 names = iter(sorted(os.listdir(dfd)))

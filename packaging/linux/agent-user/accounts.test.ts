@@ -634,6 +634,106 @@ else:
     }
   }, 600_000);
 
+  // Review R1 (A2 round 5): the take-back went back up by `..`, which needs
+  // search permission on the folder just finished, and a failure there
+  // ended the walk of the whole project ("the rest ... was not checked").
+  // Root searches any folder (CAP_DAC_READ_SEARCH), but the uninstaller's
+  // dry run runs as the person (uninstall-account.sh allows --dry-run
+  // without root): a folder of mode 444 early in name order hid everything
+  // after it. Run as a user the kernel holds to permissions (uid 65534 when
+  // this runs as root): the folder is named, and the walk goes on to
+  // `a/z/g`.
+  it("names a folder it cannot go back up from and walks on past it (R1)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-r1-"));
+    chmodSync(base, 0o755);
+    const tool = join(base, "acl.py");
+    writeFileSync(tool, aclTool);
+    const proj = join(base, "proj");
+    mkdirSync(join(proj, "a", "x"), { recursive: true });
+    mkdirSync(join(proj, "a", "z"), { recursive: true });
+    writeFileSync(join(proj, "a", "x", "f"), "x");
+    writeFileSync(join(proj, "a", "z", "g"), "x");
+    execFileSync("python3", ["-I", tool, "set", "54322", join(proj, "a", "x", "f"), join(proj, "a", "z", "g")]);
+    chmodSync(join(proj, "a", "x"), 0o444);
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+    const as = userInfo().uid === 0 ? { uid: 65534, gid: 65534 } : {};
+    try {
+      const r = spawnSync("python3", ["-I", helper, "acl-takeback", "54322", "--dry-run", reg], { encoding: "utf8", ...as });
+      expect(r.stdout, r.stderr).toContain(`${proj}: uid 54322 named 1 entries inside`);
+      expect(r.stderr).toContain(`${join(proj, "a", "x")}:`);
+      expect(r.stderr).not.toContain("was not checked");
+      expect(r.status).toBe(3);
+    } finally {
+      chmodSync(join(proj, "a", "x"), 0o755);
+    }
+  });
+
+  // Review R1: a folder closed (chmod 444) or moved while the walk is in
+  // it no longer ends the walk: the folders above are opened again from
+  // the project by the names walked, a level not reached again is named
+  // with its names left, and the walk goes on (here to `b/g`). The change
+  // is made from inside the walk, through the module's own
+  // acl_takeback_one, as an account racing the uninstaller would.
+  it("goes on past a folder closed or moved while it is walked (R1)", () => {
+    const race = (mode: "close" | "move") => {
+      const base = mkdtempSync(join(tmpdir(), `derm-r1${mode}-`));
+      chmodSync(base, 0o777);
+      const tool = join(base, "acl.py");
+      writeFileSync(tool, aclTool);
+      const proj = join(base, "proj");
+      mkdirSync(join(proj, "a", "x", "y"), { recursive: true });
+      mkdirSync(join(proj, "b"), { recursive: true });
+      for (const f of [["a", "x", "y", "f"], ["a", "x", "z"], ["b", "g"]]) writeFileSync(join(proj, ...f), "x");
+      execFileSync("python3", ["-I", tool, "set", "54322", join(proj, "b", "g"), join(proj, "a", "x", "z")]);
+      if (userInfo().uid === 0) execFileSync("chown", ["-R", "65534:65534", proj]);
+      const reg = join(base, "projects.json");
+      writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+      const as = userInfo().uid === 0 ? { uid: 65534, gid: 65534 } : {};
+      const r = spawnSync(
+        "python3",
+        [
+          "-I",
+          "-c",
+          "import importlib.util,os,sys\n" +
+            "s=importlib.util.spec_from_file_location('a',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n" +
+            "proj,mode=sys.argv[3],sys.argv[4]\n" +
+            "one=m.acl_takeback_one\n" +
+            "def hook(fd,show,uid,dry,problems):\n" +
+            "    if str(show).endswith('/a/x/y/f'):\n" +
+            "        if mode=='close':\n" +
+            "            os.chmod(os.path.join(proj,'a','x','y'),0o444); os.chmod(os.path.join(proj,'a'),0o444)\n" +
+            "        else:\n" +
+            "            os.rename(os.path.join(proj,'a','x'),os.path.join(proj,'moved'))\n" +
+            "    return one(fd,show,uid,dry,problems)\n" +
+            "m.acl_takeback_one=hook\n" +
+            "lines,problems=m.acl_takeback(54322,[sys.argv[2]],dry=True)\n" +
+            "print('\\n'.join(lines));print('\\n'.join(problems),file=sys.stderr)",
+          helper,
+          reg,
+          proj,
+          mode,
+        ],
+        { encoding: "utf8", ...as },
+      );
+      if (mode === "close") {
+        execFileSync("chmod", ["755", join(proj, "a"), join(proj, "a", "x", "y")]);
+      }
+      return { ...r, proj };
+    };
+    const closed = race("close");
+    expect(closed.status, closed.stderr).toBe(0);
+    // b/g is named; a/x/z, behind the closed folder, is not reached.
+    expect(closed.stdout, closed.stderr).toContain(`${closed.proj}: uid 54322 named 1 entries inside`);
+    expect(closed.stderr).toContain(`${join(closed.proj, "a", "x", "y")}: could not go back up from it`);
+    expect(closed.stderr).toContain(`${join(closed.proj, "a", "x")}: not reached again (Permission denied), so the 1 names left in it were not checked`);
+    const moved = race("move");
+    expect(moved.status, moved.stderr).toBe(0);
+    // b/g is named, and so is a/x/z (in a/x, now moved, still walked).
+    expect(moved.stdout, moved.stderr).toContain(`${moved.proj}: uid 54322 named 2 entries inside`);
+    expect(moved.stderr).toContain("moved while walked");
+  });
+
   // Review RA4b-1: a uid read back from agents.json or the kept file is
   // taken back only while no user holds it; one useradd gave to someone
   // else since is skipped, named, and kept for a later run. The live
