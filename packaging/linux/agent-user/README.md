@@ -69,8 +69,10 @@ them). `derm project remove` takes back exactly what it recorded
 (`contracts/projects.md` section 1.6), and `derm agents add` gives a new
 account the projects you registered. The home's `--x` lets an account open,
 by name and outside a chat, what others may read in your home; `derm run`
-names those at each account chat's start and `derm doctor <agent>` names
-them from your side.
+at each account chat's start, and `derm doctor <agent>` from your side,
+name those of a fixed list of credential and config files the account can
+open (`run::user::EXPOSED_IN_HOME`), not every file: `ls -la ~` shows the
+rest.
 
 ### A folder shared with the account
 
