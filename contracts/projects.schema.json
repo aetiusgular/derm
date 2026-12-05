@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/aetiusgular/derm/contracts/projects.schema.json",
   "title": "derm projects",
-  "description": "~/.derm/projects.json (step P's base, 20 Nov 2026; contracts/projects.md section 1): the folders the person named as projects. 0600, the person's; read whole by crates/derm-cli/src/project/ (lane PA), unknown fields refused. Each id is the first 16 hex characters of the SHA-256 of its folder's real path (derm_core::project::ProjectId::of_real_path), which the reader checks and a schema cannot.",
+  "description": "~/.derm/projects.json (step P's base, 20 Nov 2026; contracts/projects.md section 1): the folders the person named as projects. 0600, the person's; read whole by crates/derm-cli/src/project/ (lane PA), unknown fields refused. Each id is the first 16 hex characters of the SHA-256 of its folder's real path (derm_core::project::ProjectId::of_real_path), which the reader checks and a schema cannot. Since lane A4 (A2's integration, 5 Dec 2026, request R-1) each project may carry `acl`, the access-list entries derm added for agent accounts, by number (contracts/projects.md section 1.6); the reader checks each entry as acl::parse_entry does.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -45,7 +45,96 @@
           "added": {
             "type": "integer",
             "minimum": 0
+          },
+          "acl": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/aclRecord"
+            }
           }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "entry": {
+      "type": "string",
+      "pattern": "^(default:)?(user|group):(0|[1-9][0-9]{0,9}):[r-][w-][xX-]$"
+    },
+    "below": {
+      "type": "string",
+      "maxLength": 4096,
+      "pattern": "^(/(?!\\.{1,2}(/|$))[^/\\u0000-\\u001f]+)+$"
+    },
+    "mask": {
+      "type": "string",
+      "pattern": "^[r-][w-][x-]$"
+    },
+    "aclRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "hadAcl",
+        "entries"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^(/|(/(?!\\.{1,2}(/|$))[^/\\u0000-\\u001f]+)+)$"
+        },
+        "hadAcl": {
+          "type": "boolean"
+        },
+        "hadDefault": {
+          "type": "boolean"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/entry"
+          }
+        },
+        "tree": {
+          "type": "boolean"
+        },
+        "listedBefore": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/below"
+          }
+        },
+        "defaultBefore": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/below"
+          }
+        },
+        "kept": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "entries"
+            ],
+            "properties": {
+              "path": {
+                "$ref": "#/$defs/below"
+              },
+              "entries": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/entry"
+                }
+              }
+            }
+          }
+        },
+        "oldMask": {
+          "$ref": "#/$defs/mask"
         }
       }
     }

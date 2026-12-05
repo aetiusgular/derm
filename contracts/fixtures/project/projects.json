@@ -1,7 +1,19 @@
 {
   "version": 1,
   "projects": [
-    {"id": "6853732bf2a99f2b", "folder": "/home/u/work", "name": "work", "added": 1763700000000},
+    {"id": "6853732bf2a99f2b", "folder": "/home/u/work", "name": "work", "added": 1763700000000,
+     "acl": [
+       {"path": "/home/u/work", "hadAcl": false, "hadDefault": false,
+        "entries": ["user:996:rwx", "default:user:996:rwx", "default:user:1000:rwx"]},
+       {"path": "/home/u", "hadAcl": false, "hadDefault": false,
+        "entries": ["user:996:--x"]},
+       {"path": "/home/u/work", "hadAcl": false, "hadDefault": false,
+        "entries": ["default:user:1000:rwx", "default:user:996:rwx", "user:996:rwx"],
+        "tree": true,
+        "listedBefore": ["/home/u/work/shared.txt"],
+        "defaultBefore": [],
+        "kept": [{"path": "/home/u/work/shared.txt", "entries": ["user:996:---"]}]}
+     ]},
     {"id": "33030342aa31362e", "folder": "/home/u/notes", "name": "notes and local files", "added": 1763700060000}
   ]
 }
