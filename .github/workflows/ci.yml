@@ -54,10 +54,16 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          log="${RUNNER_TEMP:-/tmp}/root-test.log"
           for t in b1_the_root_helper_ends_every_process_the_account_left_running \
                    b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check; do
             sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t"
+              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t" 2>&1 | tee "$log"
+            # A name that matches nothing runs 0 tests and passes: the step
+            # fails unless exactly this test ran and passed.
+            grep -Fxq "test contracts_acctb::$t ... ok" "$log" \
+              && grep -Eq '^test result: ok\. 1 passed; 0 failed; ' "$log" \
+              || { echo "::error::contracts_acctb::$t did not run as exactly one passing test"; exit 1; }
           done
   # The daemon's macOS-only code (activity/collector.rs `sm`, the collector
   # paths) compiles nowhere else: the cloud cannot install the Apple target.
@@ -108,11 +114,17 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          log="${RUNNER_TEMP:-/tmp}/root-test.log"
           for t in b1_the_root_helper_ends_every_process_the_account_left_running \
                    b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check \
                    b1_the_locked_uid_list_always_holds_a_process_that_keeps_forking_and_exiting; do
             sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t"
+              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t" 2>&1 | tee "$log"
+            # A name that matches nothing runs 0 tests and passes: the step
+            # fails unless exactly this test ran and passed.
+            grep -Fxq "test contracts_acctb::$t ... ok" "$log" \
+              && grep -Eq '^test result: ok\. 1 passed; 0 failed; ' "$log" \
+              || { echo "::error::contracts_acctb::$t did not run as exactly one passing test"; exit 1; }
           done
   # Root jobs (autonomous_build_plan.md 3.5, from `auto/setup`): pushes only,
   # never a pull request (R8), on GitHub's own runners, which give
