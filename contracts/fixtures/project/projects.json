@@ -3,8 +3,9 @@
   "projects": [
     {"id": "6853732bf2a99f2b", "folder": "/home/u/work", "name": "work", "added": 1763700000000,
      "acl": [
-       {"path": "/home/u/work", "hadAcl": false, "hadDefault": false,
-        "entries": ["user:996:rwx", "default:user:996:rwx", "default:user:1000:rwx"]},
+       {"path": "/home/u/work", "hadAcl": false, "hadDefault": true,
+        "entries": ["user:996:rwx", "default:user:996:rwx", "default:user:1000:rwx"],
+        "maskBefore": [{"path": "/home/u/work", "default": true}]},
        {"path": "/home/u", "hadAcl": false, "hadDefault": false,
         "entries": ["user:996:--x"]},
        {"path": "/home/u/work", "hadAcl": false, "hadDefault": false,
@@ -12,7 +13,8 @@
         "tree": true,
         "listedBefore": ["/home/u/work/shared.txt"],
         "defaultBefore": [],
-        "kept": [{"path": "/home/u/work/shared.txt", "entries": ["user:996:---"]}]}
+        "kept": [{"path": "/home/u/work/shared.txt", "entries": ["user:996:---"], "file": "259:1:1048601:1763699000.123456789"}],
+        "maskBefore": [{"path": "/home/u/work/shared.txt", "mask": "r--", "cut": ["user:1001:rw-", "group::rw-"], "file": "259:1:1048601:1763699000.123456789"}]}
      ]},
     {"id": "33030342aa31362e", "folder": "/home/u/notes", "name": "notes and local files", "added": 1763700060000}
   ]

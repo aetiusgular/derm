@@ -439,9 +439,26 @@ describe("step P contracts", () => {
     expect(check("projects.schema.json", withAcl([{ ...top, path: "proj" }]))).not.toEqual([]);
     expect(check("projects.schema.json", withAcl([{ path: top.path, entries: top.entries }]))).not.toEqual([]);
     expect(check("projects.schema.json", withAcl([{ ...acl[2], kept: [{ path: "/home/u/work/a", entries: ["user:996:r--"], x: 1 }] }]))).not.toEqual([]);
-    // The old mask per path (Tony's call C6 (b)), added by A2's code fix.
-    expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "r-x" }]))).toEqual([]);
-    expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "rwz" }]))).not.toEqual([]);
+    // Tony's call C6 (b) and review RA4b-5 (A2's code fix): each list's mask
+    // before the grant and the entries it cut, and the file's identity on
+    // `kept` and `maskBefore`. The fixture carries both; a record without
+    // them (written before that fix) is still read, by path and with the
+    // mask cut to the union.
+    const tree = acl[2] ?? {};
+    expect(Array.isArray(top.maskBefore) && Array.isArray(tree.maskBefore)).toBe(true);
+    expect((tree.kept as { file?: string }[])[0]?.file).toMatch(/^\d+:\d+:\d+:-?\d+\.\d+$/);
+    const { maskBefore: _m, ...oldTop } = top;
+    const { maskBefore: _t, kept, ...oldTree } = tree;
+    const oldKept = (kept as Record<string, unknown>[]).map(({ file: _f, ...k }) => k);
+    expect(check("projects.schema.json", withAcl([oldTop, { ...oldTree, kept: oldKept }]))).toEqual([]);
+    const was = (w: Record<string, unknown>) => withAcl([{ ...top, maskBefore: [{ path: "/home/u/work", ...w }] }]);
+    expect(check("projects.schema.json", was({ mask: "r-x", cut: ["group::rw-", "group:20:r-x", "user:7:rwx"] }))).toEqual([]);
+    expect(check("projects.schema.json", was({ mask: "rwz" }))).not.toEqual([]);
+    expect(check("projects.schema.json", was({ cut: ["default:user:7:rwx"] }))).not.toEqual([]);
+    expect(check("projects.schema.json", was({ cut: ["mask::rwx"] }))).not.toEqual([]);
+    expect(check("projects.schema.json", was({ file: "259:1:12" }))).not.toEqual([]);
+    expect(check("projects.schema.json", was({ oldMask: "r--" }))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "r-x" }]))).not.toEqual([]);
   });
 
   it("every step P record fixture validates, and a forged source or project does not", () => {

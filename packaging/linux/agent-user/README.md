@@ -49,13 +49,84 @@ sudo /usr/local/libexec/derm/agent-user/uninstall.sh --account <slug>
 ```
 
 does every undo, in the reverse order: the sudoers rule first, then the
-account's processes, its entry, the table, the user, and the group with the
+account's processes, its entries in your projects' access lists (step 2b,
+below), its entry, the table, the user, and the group with the
 last account, then, with the last account, TIOCSTI as before, the helper and
 the undo's own copy, last, so a step that stops leaves the undo there to run
 again. That copy checks itself first: every folder to it root's alone and
 each file the sha256 the install recorded, or it changes nothing. It removes
 only a user install.sh made (its comment is `derm agent <slug>`), and runs on
 a half-installed account too.
+
+### Projects in your home, by access list
+
+`derm project add <folder>` gives every account in `/etc/derm/agents.json`
+the folder by access list, as you and with no root: `rwx` and a default
+`rwx` per account on the folder, your own default `rwx` so you keep write
+on what agents make, `rwX` on what you own inside, and `--x` per account on
+each folder above it that the account could not pass (your home among
+them). `derm project remove` takes back exactly what it recorded
+(`contracts/projects.md` section 1.6), and `derm agents add` gives a new
+account the projects you registered. The home's `--x` lets an account open,
+by name and outside a chat, what others may read in your home; `derm run`
+names those at each account chat's start and `derm doctor <agent>` names
+them from your side.
+
+### A folder shared with the account
+
+For a filesystem that keeps no access lists (`derm project add` says so and
+changes nothing), the route meant for it is a folder outside your home,
+shared with the accounts' group and setgid, so what agents make there keeps
+the group:
+
+```
+sudo install -d -o <you> -g derm-agents -m 2770 /srv/agents/<project>
+```
+
+Not usable yet: on such a filesystem `derm project add` refuses the folder
+while any account exists, and an account chat in no project does not start
+(`contracts/projects.md` sections 1.4 and 1.6). Keep projects on a filesystem
+that keeps lists (ext4, tmpfs, btrfs, XFS) until that is fixed. On a
+filesystem that keeps lists, a folder like this is given by list as any
+other.
+
+### Taking the account's entries back (step 2b)
+
+`uninstall.sh --account <slug>`, after the account's processes are gone and
+before its entry and its user go, takes the account's uid off every access
+list in the projects you registered: for each person with a
+`/etc/tmpfiles.d/derm-accounts-<person>.conf`, the registry
+`<their home>/.derm/projects.json`, each registered folder, every folder
+above it and what it holds (up to 200,000 entries), as root
+(`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
+followed and changed through the held descriptor; only entries naming that
+uid go, and no right is widened. The registry is left as it is: a later
+`derm project remove` finds those entries gone and changes nothing. A file
+with entries it could not change is named in step 6.
+
+Between runs the uids still to take back, and the registries, are kept in
+`/etc/derm/uninstall-<slug>.uid`, root's, 0600 (written with `umask 077` to a
+`.new` file and renamed over):
+
+```
+<uid> [<uid> ...]
+/home/<person>/.derm/projects.json
+...
+```
+
+The first line holds one or more uids, separated by spaces; each later line
+one registry path. It is written before the take-back, so a run that stops
+after `userdel` can still name the uid, and removed once no uid is left. A
+later run reads it only when it is a regular file and not a link, takes
+words of the first line that are decimal and not 0, and lines after it that
+start with `/`. The uids it takes back: the account's own while its user
+exists, else the one `/etc/derm/agents.json` recorded, and each kept uid.
+A kept uid that a user holds now (`useradd` gave the number again after the
+account was removed) is not taken back, since its entries may be that
+user's: the run names it, keeps it in the file, and leaves it to you
+(`getfacl -n` shows which entries are whose; remove the file to forget it).
+When the slug was made again since a run that stopped, the new uid and the
+kept old one are both taken back.
 
 ### The mount layer
 
