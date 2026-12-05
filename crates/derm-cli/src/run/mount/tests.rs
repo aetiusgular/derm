@@ -198,7 +198,16 @@ impl Derm {
         std::fs::create_dir(&dir).ok()?;
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).ok()?;
         let path = dir.join("derm");
-        std::fs::copy(&built, &path).ok()?;
+        // Copied by `cp`, not in this process (F-A0-1: ETXTBSY, [`write_exec`]).
+        if !Command::new("/bin/cp")
+            .arg(&built)
+            .arg(&path)
+            .status()
+            .ok()?
+            .success()
+        {
+            return None;
+        }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).ok()?;
         Some(Derm {
             path,
@@ -213,6 +222,45 @@ impl Drop for Derm {
             let _ = std::fs::remove_dir_all(d);
         }
     }
+}
+
+/// The helper (`derm landlock`), as `nobody` when root runs the tests.
+/// A1 fix, F-A0-1: in a process group of its own, where the chat's helper
+/// runs in use (`derm run`'s pty child calls `setsid`, `run/pty/session.rs`;
+/// sudo-rs's monitor gives its command its own group, `use_pty/monitor.rs:
+/// 262-263` at v0.2.13). In the test binary's group, one test's
+/// [`continue_group`] (a forwarded SIGTERM) continued another test's
+/// stopped harness, and P2B-5's stop was lost (r-20261205-0258, r01).
+fn helper(derm: &Derm) -> Command {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(&derm.path);
+    if let Some(u) = role_uid() {
+        c.uid(u).gid(u);
+    }
+    c.process_group(0);
+    c
+}
+
+/// A1 fix, F-A0-1's second cause: writes an executable from a child
+/// process, so this process never holds the file open for writing. A
+/// descriptor this process holds is inherited by any fork another test's
+/// thread makes meanwhile and kept until that child's exec (`O_CLOEXEC`
+/// closes it only there), and an exec of the file then fails with ETXTBSY
+/// (rust-lang/rust#114554, open; Linux execve(2)): S0-5's 0505 r01,
+/// "derm-stand-in: Text file busy", and `Derm::new`'s copy here as root.
+fn write_exec(path: &std::path::Path, bytes: &[u8], mode: u32) {
+    use std::io::Write;
+    let mut c = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod \"$2\" \"$1\"", "sh"])
+        .arg(path)
+        .arg(format!("{mode:o}"))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Dropped at the end of the statement: the child sees EOF.
+    c.stdin.take().unwrap().write_all(bytes).unwrap();
+    let status = c.wait().unwrap();
+    assert!(status.success(), "writing {}: {status}", path.display());
 }
 
 fn role_uid() -> Option<u32> {
@@ -333,15 +381,11 @@ fn chat(t: &Tree, tool: bool) -> Spec {
 /// Runs `script` with `/bin/sh` as the chat, through the real helper and the
 /// real layer; `None` when this machine cannot.
 fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
-    use std::os::unix::process::CommandExt;
     let mut spec = spec.clone();
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
-    let mut c = Command::new(&derm.path);
-    if let Some(u) = role_uid() {
-        c.uid(u).gid(u);
-    }
+    let mut c = helper(derm);
     c.args(["landlock", "--", "/bin/sh", "-c", script])
         .env(
             crate::run::user::landlock::SPEC_VAR,
@@ -597,11 +641,8 @@ fn pg_the_helper_exits_as_the_harness_did_through_the_layer() {
     t.own();
     let (code, _) = run_chat(&derm, &chat(&t, false), "exit 7").expect("ran");
     assert_eq!(code, 7);
-    let mut c = Command::new(&derm.path);
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
-    if let Some(u) = role_uid() {
-        c.uid(u).gid(u);
-    }
+    use std::os::unix::process::ExitStatusExt;
+    let mut c = helper(&derm);
     let status = c
         .args(["landlock", "--", "/bin/sh", "-c", "kill -TERM $$"])
         .env(
@@ -619,7 +660,7 @@ fn pg_the_helper_exits_as_the_harness_did_through_the_layer() {
 /// (`monitor_child` reads SIGCHLD only), and the helper ends as it did.
 #[test]
 fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::os::unix::process::ExitStatusExt;
     let Some(derm) = ready() else { return };
     let t = Tree::new();
     t.own();
@@ -627,10 +668,7 @@ fn pg_a_sigterm_to_the_helper_reaches_the_harness_inside_the_layer() {
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
-    let mut c = Command::new(&derm.path);
-    if let Some(u) = role_uid() {
-        c.uid(u).gid(u);
-    }
+    let mut c = helper(&derm);
     let mut child = c
         .args([
             "landlock",
@@ -741,20 +779,16 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
 /// `derm` that drops `landlock --tool <spec> --` and runs the rest.
 #[test]
 fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
-    use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("p2b2-{}", std::process::id()));
     let dir = root.join(".derm-tool");
     std::fs::create_dir_all(&dir).unwrap();
     let derm = root.join("derm-stand-in");
     // `derm landlock --tool <spec> -- <shell> <args>`: the stand-in drops
     // the first four words, as the real one does after adding its domain.
-    std::fs::write(&derm, "#!/bin/sh\nshift 4\nexec \"$@\"\n").unwrap();
-    std::fs::set_permissions(&derm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_exec(&derm, b"#!/bin/sh\nshift 4\nexec \"$@\"\n", 0o755);
     let d = dir.to_str().unwrap();
     for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
-        let p = dir.join(name);
-        std::fs::write(&p, bytes).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
+        write_exec(&dir.join(name), &bytes, 0o555);
     }
     let mut env: Vec<(String, String)> = Vec::new();
     crate::run::user::project::tool_shell_env("claude-code", d, &mut env);
@@ -789,7 +823,6 @@ fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
 #[test]
 #[ignore = "needs DERM_CLAUDE_CODE_BIN (a Claude Code 2.1.322 binary)"]
 fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(cc) = std::env::var_os("DERM_CLAUDE_CODE_BIN") else {
         panic!("not run: no DERM_CLAUDE_CODE_BIN");
     };
@@ -799,25 +832,22 @@ fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     let derm = root.join("derm-stand-in");
-    std::fs::write(&derm, "#!/bin/sh\nshift 4\nexec \"$@\"\n").unwrap();
-    std::fs::set_permissions(&derm, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_exec(&derm, b"#!/bin/sh\nshift 4\nexec \"$@\"\n", 0o755);
     let d = dir.to_str().unwrap();
     for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
-        let p = dir.join(name);
-        std::fs::write(&p, bytes).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o555)).unwrap();
+        write_exec(&dir.join(name), &bytes, 0o555);
     }
     // A stdio MCP server that answers initialize and tools/list.
     let srv = root.join("srv.sh");
-    std::fs::write(
+    write_exec(
         &srv,
         "#!/bin/sh\nwhile IFS= read -r l; do id=$(printf '%s' \"$l\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p'); \
          case \"$l\" in *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\\n' \"$id\";; \
          *tools/list*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"tools\":[]}}\\n' \"$id\";; \
-         *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\";; esac; done\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&srv, std::fs::Permissions::from_mode(0o755)).unwrap();
+         *) [ -n \"$id\" ] && printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\";; esac; done\n"
+            .as_bytes(),
+        0o755,
+    );
     std::fs::write(
         home.join(".claude.json"),
         serde_json::json!({"mcpServers": {"derm_project": {"type": "stdio", "command": srv, "args": []}}})
@@ -863,7 +893,6 @@ fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
 #[test]
 fn p2b_5_a_harness_that_stops_itself_stops_the_helper_and_resumes_with_it() {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     let Some(derm) = ready() else { return };
     let t = Tree::new();
     t.own();
@@ -871,10 +900,7 @@ fn p2b_5_a_harness_that_stops_itself_stops_the_helper_and_resumes_with_it() {
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
-    let mut c = Command::new(&derm.path);
-    if let Some(u) = role_uid() {
-        c.uid(u).gid(u);
-    }
+    let mut c = helper(&derm);
     let mut child = c
         .args([
             "landlock",
@@ -974,7 +1000,6 @@ fn p2b_1_the_run_tests_sockets_fit_sun_path_from_the_boxs_checkout() {
 #[test]
 fn review_f1_a_group_stop_is_continued_whole_when_the_helper_is() {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     let Some(derm) = ready() else { return };
     let t = Tree::new();
     t.own();
@@ -982,11 +1007,7 @@ fn review_f1_a_group_stop_is_continued_whole_when_the_helper_is() {
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
-    let mut c = Command::new(&derm.path);
-    if let Some(u) = role_uid() {
-        c.uid(u).gid(u);
-    }
-    c.process_group(0);
+    let mut c = helper(&derm);
     let mut child = c
         .args([
             "landlock",
@@ -1053,4 +1074,119 @@ fn review_f1_a_group_stop_is_continued_whole_when_the_helper_is() {
         "stuck after the resume: {out}"
     );
     assert!(out.contains("childback") && out.contains("back"), "{out}");
+}
+
+/// A1 fix, F-A0-1 (r-20261205-0258, r01; S0-5's 0504 to 0506): one chat's
+/// helper continuing its group (a forwarded SIGTERM, [`continue_group`])
+/// does not continue another chat's stopped helper, since each helper runs
+/// in a group of its own ([`helper`]), as in use. Before, both sat in the
+/// test binary's group, and P2B-5's stop was lost whenever
+/// `pg_a_sigterm_...` ran beside it (12 of 15 runs of the pair here).
+#[test]
+fn a1_f1_one_helpers_group_continue_leaves_another_chats_stop_alone() {
+    use std::io::Read;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    t.own();
+    let mut spec = chat(&t, false);
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let json = serde_json::to_string(&spec).unwrap();
+    let start = |script: &str| {
+        helper(&derm)
+            .args(["landlock", "--", "/bin/sh", "-c", script])
+            .env(crate::run::user::landlock::SPEC_VAR, &json)
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    // Chat A stops itself; its helper stops with it.
+    let mut a = start("echo ready; kill -STOP $$; echo back");
+    let pa = a.id() as libc::pid_t;
+    let t0 = std::time::Instant::now();
+    while harness_state(pa) != Some('T') {
+        if t0.elapsed() > std::time::Duration::from_secs(5) {
+            let _ = a.kill();
+            let _ = a.wait();
+            panic!("chat A's helper did not stop");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // Chat B gets a SIGTERM, which its helper forwards and follows with a
+    // SIGCONT to its group.
+    let mut b = start("trap 'exit 42' TERM; echo up; sleep 30 & wait");
+    let mut line = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(b.stdout.take().unwrap()),
+        &mut line,
+    )
+    .unwrap();
+    assert_eq!(line.trim(), "up");
+    // SAFETY: SIGTERM to our own child.
+    unsafe { libc::kill(b.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(b.wait().unwrap().code(), Some(42));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let after = harness_state(pa);
+    // SAFETY: SIGCONT to our own child, stopped or not.
+    unsafe { libc::kill(pa, libc::SIGCONT) };
+    let status = a.wait().unwrap();
+    let mut out = String::new();
+    let _ = a.stdout.take().unwrap().read_to_string(&mut out);
+    assert_eq!(after, Some('T'), "chat B's continue reached chat A: {out}");
+    assert_eq!(status.code(), Some(0), "{out}");
+    assert!(out.contains("ready") && out.contains("back"), "{out}");
+}
+
+/// A1 fix, F-A0-1's second cause: a script [`write_exec`] wrote runs at
+/// once, while other threads of this process keep forking (as the test
+/// binary's other tests do). Written in this process (`std::fs::write`),
+/// the run failed with ETXTBSY (S0-5's 0505 r01).
+#[test]
+fn a1_f1_a_script_written_while_other_threads_fork_runs_at_once() {
+    use std::os::unix::process::CommandExt;
+    let root = std::env::temp_dir().join(format!("a1f1-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&root).unwrap();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let forkers: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    let mut c = Command::new("/bin/true");
+                    // SAFETY: usleep is async-signal-safe; the child holds
+                    // what it inherited a little longer before its exec.
+                    unsafe {
+                        c.pre_exec(|| {
+                            libc::usleep(2000);
+                            Ok(())
+                        });
+                    }
+                    let _ = c.status();
+                }
+            })
+        })
+        .collect();
+    let mut busy = Vec::new();
+    for i in 0..300 {
+        let p = root.join(format!("s{i}"));
+        write_exec(&p, b"#!/bin/sh\nexit 0\n", 0o755);
+        match Command::new(&p).status() {
+            Ok(s) => assert!(s.success(), "{s}"),
+            Err(e) => busy.push(format!("{i}: {e}")),
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    for f in forkers {
+        let _ = f.join();
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        busy.is_empty(),
+        "{} of 300 runs failed: {busy:?}",
+        busy.len()
+    );
 }
