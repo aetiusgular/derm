@@ -768,62 +768,142 @@ fn add(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let id = ProjectId::of_real_path(&real_text);
-    // Step A4: each agent account gets the project by access list, before
-    // the registry names it; a refusal writes nothing.
-    let granted = match grant_for(&real, accounts, &acls) {
-        Ok(g) => g,
-        Err(why) => return fail(err, why),
-    };
+    // Step A4: each agent account gets the project by access list; a
+    // refusal writes nothing. Review F3: the registry names the project,
+    // with a provisional record of the grant, before the grant writes
+    // anything, so a grant that stops part way leaves a record that `derm
+    // project remove` and the uninstaller find, and its entries are never
+    // read later as the person's own; the grant's records replace it.
+    let (who, mut notes) = grantees(accounts);
+    let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
     reg.projects.push(Project {
         id: id.clone(),
         folder: real.clone(),
         name,
         added,
     });
-    if !granted.0.is_empty() {
-        acls.insert(id.as_str().to_string(), granted.0.clone());
+    let ahead = provisional_for(&real, &who);
+    if !ahead.is_empty() {
+        acls.insert(id.as_str().to_string(), ahead);
     }
     if let Err(why) = save(file, &reg, &acls) {
-        undo_for(&granted.0, &acls, id.as_str(), accounts);
         return fail(err, why);
     }
-    for n in &granted.1 {
+    if !who.is_empty() {
+        match grant_with(&real, &who, &others) {
+            Ok((records, n)) => {
+                notes.extend(n);
+                if records.is_empty() {
+                    acls.remove(id.as_str());
+                } else {
+                    acls.insert(id.as_str().to_string(), records);
+                }
+            }
+            Err(why) => {
+                // Nothing of the grant stays (it refuses before it writes,
+                // and puts back what it wrote); the project goes too. Were
+                // this save to fail, the provisional record stays for
+                // `derm project remove`.
+                reg.projects.pop();
+                acls.remove(id.as_str());
+                let _ = save(file, &reg, &acls);
+                return fail(err, why);
+            }
+        }
+        if stop_here("add") {
+            return 99;
+        }
+        if let Err(why) = save(file, &reg, &acls) {
+            return fail(
+                err,
+                format!(
+                    "{why}; the project stays named with its grant recorded as unfinished: derm project remove {} takes it back",
+                    real.display()
+                ),
+            );
+        }
+    }
+    for n in &notes {
         let _ = writeln!(err, "derm project add: {n}");
     }
     let _ = writeln!(out, "{id}\t{}", real.display());
     0
 }
 
-/// The grant for `real`, as records and lines for the person; nothing on a
-/// system with no agent accounts.
-#[cfg(target_os = "linux")]
-fn grant_for(
-    real: &Path,
-    accounts: Accounts,
-    acls: &Acls,
-) -> Result<(Vec<AclRecord>, Vec<String>), String> {
-    let who: Vec<grant::Grantee> = match accounts() {
-        Ok(a) => a
-            .into_iter()
-            .map(|(name, uid)| grant::Grantee { name, uid })
-            .collect(),
-        Err(why) => {
-            return Ok((
-                vec![],
-                vec![format!("no agent account was given this project: {why}")],
-            ))
-        }
-    };
-    if who.is_empty() {
-        return Ok((vec![], vec![]));
+#[cfg(test)]
+thread_local! {
+    /// Review F3's tests: stop `add` or `remove` where a crash would.
+    static TEST_STOP: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a test stops the run here, as a crash would.
+fn stop_here(at: &str) -> bool {
+    #[cfg(test)]
+    if TEST_STOP.with(|s| s.get()) == Some(at) {
+        return true;
     }
-    let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
+    let _ = at;
+    false
+}
+
+/// The accounts a grant is for, and a line when they cannot be read (no
+/// grant then).
+fn grantees(accounts: Accounts) -> (Vec<(String, u32)>, Vec<String>) {
+    if !cfg!(target_os = "linux") {
+        return (vec![], vec![]);
+    }
+    match accounts() {
+        Ok(a) => (a, vec![]),
+        Err(why) => (
+            vec![],
+            vec![format!("no agent account was given this project: {why}")],
+        ),
+    }
+}
+
+/// The provisional record a grant leaves before it writes (review F3).
+#[cfg(target_os = "linux")]
+fn provisional_for(real: &Path, who: &[(String, u32)]) -> Vec<AclRecord> {
+    if who.is_empty() {
+        return vec![];
+    }
+    grant::provisional(
+        real,
+        derm_core::platform::effective_user(),
+        &grantees_of(who),
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn provisional_for(_: &Path, _: &[(String, u32)]) -> Vec<AclRecord> {
+    vec![]
+}
+
+#[cfg(target_os = "linux")]
+fn grantees_of(who: &[(String, u32)]) -> Vec<grant::Grantee> {
+    who.iter()
+        .map(|(name, uid)| grant::Grantee {
+            name: name.clone(),
+            uid: *uid,
+        })
+        .collect()
+}
+
+/// The grant for `real` to `who`, as records and lines for the person;
+/// `others` are the other projects' records.
+#[cfg(target_os = "linux")]
+fn grant_with(
+    real: &Path,
+    who: &[(String, u32)],
+    others: &[AclRecord],
+) -> Result<(Vec<AclRecord>, Vec<String>), String> {
+    let who = grantees_of(who);
     let g = grant::grant(
         real,
         derm_core::platform::effective_user(),
         &who,
         grant::group_id(),
-        &others,
+        others,
     )?;
     let mut notes = g.notes;
     let names: Vec<&str> = who.iter().map(|w| w.name.as_str()).collect();
@@ -835,7 +915,11 @@ fn grant_for(
 }
 
 #[cfg(not(target_os = "linux"))]
-fn grant_for(_: &Path, _: Accounts, _: &Acls) -> Result<(Vec<AclRecord>, Vec<String>), String> {
+fn grant_with(
+    _: &Path,
+    _: &[(String, u32)],
+    _: &[AclRecord],
+) -> Result<(Vec<AclRecord>, Vec<String>), String> {
     Ok((vec![], vec![]))
 }
 
@@ -862,20 +946,29 @@ pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<S
     let gid = grant::group_id();
     for p in &reg.projects {
         let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
+        // Review F3: the grant's provisional record is saved before it
+        // writes, and replaced by its own records after.
+        let key = p.id.as_str().to_string();
+        let had = acls.get(&key).map_or(0, Vec::len);
+        acls.entry(key.clone())
+            .or_default()
+            .extend(grant::provisional(&p.folder, me, &who));
+        save(&file, &reg, &acls)?;
+        let mine = acls.entry(key.clone()).or_default();
+        mine.truncate(had);
         match grant::grant(&p.folder, me, &who, gid, &others) {
             Ok(g) => {
                 notes.extend(g.notes);
                 notes.push(format!("{}: given by access list", p.folder.display()));
-                if !g.records.is_empty() {
-                    acls.entry(p.id.as_str().to_string())
-                        .or_default()
-                        .extend(g.records);
-                }
+                mine.extend(g.records);
             }
             Err(why) => notes.push(format!("{}: not given: {why}", p.folder.display())),
         }
+        if mine.is_empty() {
+            acls.remove(&key);
+        }
+        save(&file, &reg, &acls)?;
     }
-    save(&file, &reg, &acls)?;
     Ok(notes)
 }
 
@@ -945,17 +1038,27 @@ fn remove(
         );
         return 1;
     };
-    let p = reg.projects.remove(i);
     // Step A4 (Tony's call C-1 (a)): the grant is taken back here, exactly
     // the recorded entries; what only the account or root can change is
-    // named with its line.
-    let records = acls.remove(p.id.as_str()).unwrap_or_default();
-    if let Err(why) = save(file, &reg, &acls) {
-        let _ = writeln!(err, "derm project remove: {why}");
-        return 1;
-    }
-    for n in undo_for(&records, &acls, p.id.as_str(), accounts) {
+    // named with its line. Review F3: taken back before the registry drops
+    // the project and its records, so a remove that stops part way leaves
+    // them for the next one (each step of the undo can run twice).
+    let id = reg.projects[i].id.clone();
+    let records = acls.get(id.as_str()).cloned().unwrap_or_default();
+    for n in undo_for(&records, &acls, id.as_str(), accounts) {
         let _ = writeln!(out, "derm project remove: {n}");
+    }
+    if stop_here("remove") {
+        return 99;
+    }
+    let p = reg.projects.remove(i);
+    acls.remove(p.id.as_str());
+    if let Err(why) = save(file, &reg, &acls) {
+        let _ = writeln!(
+            err,
+            "derm project remove: {why}; the grant was taken back, and the project is still named: run it again"
+        );
+        return 1;
     }
     let _ = writeln!(
         out,
@@ -1360,5 +1463,109 @@ mod tests {
             assert_ne!(bad, text, "{from}");
             assert!(parse_full(&bad).is_err(), "{to} was taken");
         }
+    }
+
+    /// `derm project` with one agent account (uid 54322).
+    #[cfg(target_os = "linux")]
+    fn as_acct(home: &Path, args: &[&str]) -> (u8, String, String) {
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let code = run(
+            &a,
+            home,
+            None,
+            &|| Ok(vec![("derm-t".to_string(), 54322)]),
+            &mut o,
+            &mut e,
+        );
+        (
+            code,
+            String::from_utf8(o).unwrap(),
+            String::from_utf8(e).unwrap(),
+        )
+    }
+
+    /// Whether any list on `paths` names the account.
+    #[cfg(target_os = "linux")]
+    fn any_acct(paths: &[PathBuf]) -> Option<PathBuf> {
+        paths
+            .iter()
+            .find(|p| {
+                let h = acl::open_from_root(p, |_| Ok(())).unwrap();
+                [acl::ACCESS, acl::DEFAULT].iter().any(|n| {
+                    h.get(n)
+                        .unwrap()
+                        .is_some_and(|l| l.iter().any(|e| e.tag == acl::USER && e.id == 54322))
+                })
+            })
+            .cloned()
+    }
+
+    /// Review F3 (A2 round 2): an add that stops between the grant and the
+    /// registry's save (a crash) leaves a record, so `derm project remove`
+    /// takes the grant back. Before, the project was not named: the person
+    /// had to add it again, and that grant read the leftover entries as
+    /// their own (decision D-4), so no remove took them back.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f3_an_add_that_stops_after_the_grant_leaves_a_record_remove_takes_back() {
+        let t = tmp("f3add");
+        let home = t.0.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::write(proj.join("src/a.rs"), "x").unwrap();
+        mode(&home, 0o750);
+        let p = proj.to_str().unwrap();
+        TEST_STOP.with(|s| s.set(Some("add")));
+        let (c, _, e) = as_acct(&home, &["add", p]);
+        TEST_STOP.with(|s| s.set(None));
+        assert_ne!(c, 0, "{e}");
+        let all = [
+            home.clone(),
+            proj.clone(),
+            proj.join("src"),
+            proj.join("src/a.rs"),
+        ];
+        assert!(any_acct(&all).is_some(), "the grant was written");
+        let (c, _, _) = as_acct(&home, &["remove", p]);
+        if c != 0 {
+            let (c, _, e) = as_acct(&home, &["add", p]);
+            assert_eq!(c, 0, "{e}");
+            let (c, _, e) = as_acct(&home, &["remove", p]);
+            assert_eq!(c, 0, "{e}");
+        }
+        assert_eq!(any_acct(&all), None);
+    }
+
+    /// Review F3: a remove that stops part way (here before the registry is
+    /// saved) leaves the project and its records named, so running it again
+    /// finishes; nothing of the grant is left after.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f3_a_remove_that_stops_part_way_is_finished_by_the_next() {
+        let t = tmp("f3rm");
+        let home = t.0.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(proj.join("src")).unwrap();
+        std::fs::write(proj.join("src/a.rs"), "x").unwrap();
+        mode(&home, 0o750);
+        let p = proj.to_str().unwrap();
+        let (c, _, e) = as_acct(&home, &["add", p]);
+        assert_eq!(c, 0, "{e}");
+        TEST_STOP.with(|s| s.set(Some("remove")));
+        let (c, _, _) = as_acct(&home, &["remove", p]);
+        TEST_STOP.with(|s| s.set(None));
+        assert_ne!(c, 0);
+        let (c, _, e) = as_acct(&home, &["remove", p]);
+        assert_eq!(c, 0, "the second remove finds the project: {e}");
+        let all = [
+            home.clone(),
+            proj.clone(),
+            proj.join("src"),
+            proj.join("src/a.rs"),
+        ];
+        assert_eq!(any_acct(&all), None);
+        let (_, o, _) = cli(&home, &["list"], None);
+        assert!(!o.contains(p), "{o}");
     }
 }

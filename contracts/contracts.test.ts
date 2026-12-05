@@ -458,6 +458,12 @@ describe("step P contracts", () => {
     expect(check("projects.schema.json", was({ cut: ["mask::rwx"] }))).not.toEqual([]);
     expect(check("projects.schema.json", was({ file: "259:1:12" }))).not.toEqual([]);
     expect(check("projects.schema.json", was({ oldMask: "r--" }))).not.toEqual([]);
+    // Review F3 (A2 round 2): a grant's provisional record, written before
+    // it writes anything and replaced after.
+    const notes = (reg.projects[1]?.acl ?? [])[0] ?? {};
+    expect(notes.provisional).toBe(true);
+    expect(check("projects.schema.json", withAcl([{ ...tree, provisional: true }]))).toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...tree, provisional: "yes" }]))).not.toEqual([]);
     expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "r-x" }]))).not.toEqual([]);
   });
 

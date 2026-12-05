@@ -111,6 +111,16 @@ pub struct Record {
     /// (review RA4-4), and drops nothing on a guess.
     #[serde(default, rename = "maskBefore", skip_serializing_if = "Vec::is_empty")]
     pub mask_before: Vec<MaskWas>,
+    /// Written before the grant writes anything, and replaced by the real
+    /// records once it has (review F3): a grant that stopped part way (a
+    /// crash, a kill) leaves this, so a later `derm project remove` or the
+    /// uninstaller finds the project and takes the accounts' ids back. It
+    /// knows nothing of what was there before, so its undo keeps every
+    /// list (as if each path had it) and takes only the named entries of
+    /// its ids, the person's own earlier ones for those ids included:
+    /// that only narrows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provisional: bool,
 }
 
 /// One list's mask before a grant, and the entries the grant cut.
@@ -197,6 +207,9 @@ impl Record {
 
     /// Whether `path` (this record's own) had the list before the grant.
     fn had(&self, default: bool) -> bool {
+        if self.provisional {
+            return true;
+        }
         if default {
             self.had_default.unwrap_or(self.had_acl)
         } else {
@@ -292,7 +305,7 @@ impl<'a> Ix<'a> {
 
     /// For a tree record: whether `path` below had the list before.
     fn listed(&self, path: &str, default: bool) -> bool {
-        self.listed[usize::from(default)].contains(path)
+        self.r.provisional || self.listed[usize::from(default)].contains(path)
     }
 
     /// For a tree record: whether the file at `at` had `(list, id)` of the
@@ -474,6 +487,51 @@ fn cut_note(path: &Path, list: &str, was: &acl::Was) -> Option<String> {
 
 fn texts(default: bool, es: &[Entry]) -> Vec<String> {
     es.iter().map(|e| acl::entry_text(default, e)).collect()
+}
+
+/// The records [`grant`] would leave for `accounts` on `project`, written
+/// before it writes anything (review F3; [`Record::provisional`]): search
+/// on each folder above, `rwx` and its default on the project and on what
+/// it holds, the person's own default entry. Replaced by the grant's own
+/// records once it is done.
+pub fn provisional(project: &Path, me: u32, accounts: &[Grantee]) -> Vec<Record> {
+    let rec = |path: &Path, entries: Vec<String>, tree: bool| Record {
+        path: path.to_string_lossy().into_owned(),
+        had_acl: true,
+        had_default: Some(true),
+        entries,
+        tree,
+        listed_before: vec![],
+        default_before: None,
+        kept: vec![],
+        mask_before: vec![],
+        provisional: true,
+    };
+    let user = |default: bool, perm: u16, id: u32| {
+        acl::entry_text(
+            default,
+            &Entry {
+                tag: USER,
+                perm,
+                id,
+            },
+        )
+    };
+    let mut own: Vec<String> = accounts
+        .iter()
+        .flat_map(|a| [user(false, 7, a.uid), user(true, 7, a.uid)])
+        .collect();
+    own.push(user(true, 7, me));
+    let search: Vec<String> = accounts.iter().map(|a| user(false, 1, a.uid)).collect();
+    let mut out: Vec<Record> = project
+        .ancestors()
+        .skip(1)
+        .map(|p| rec(p, search.clone(), false))
+        .collect();
+    out.reverse();
+    out.push(rec(project, own.clone(), false));
+    out.push(rec(project, own, true));
+    out
 }
 
 /// Grants `accounts` the project at `project` (a real path) for the person
@@ -662,6 +720,7 @@ pub fn grant(
             default_before: None,
             kept: vec![],
             mask_before: top_was,
+            provisional: false,
         });
     }
 
@@ -723,6 +782,7 @@ pub fn grant(
             default_before: None,
             kept: vec![],
             mask_before: above_was,
+            provisional: false,
         });
     }
 
@@ -917,6 +977,7 @@ pub fn grant(
         default_before: Some(default_before),
         kept,
         mask_before: tree_was,
+        provisional: false,
     });
     Ok(out)
 }

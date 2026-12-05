@@ -95,6 +95,9 @@
         "tree": {
           "type": "boolean"
         },
+        "provisional": {
+          "type": "boolean"
+        },
         "listedBefore": {
           "type": "array",
           "items": {

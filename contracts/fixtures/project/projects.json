@@ -16,6 +16,11 @@
         "kept": [{"path": "/home/u/work/shared.txt", "entries": ["user:996:---"], "file": "259:1:1048601:1763699000.123456789"}],
         "maskBefore": [{"path": "/home/u/work/shared.txt", "mask": "r--", "cut": ["user:1001:rw-", "group::rw-"], "file": "259:1:1048601:1763699000.123456789"}]}
      ]},
-    {"id": "33030342aa31362e", "folder": "/home/u/notes", "name": "notes and local files", "added": 1763700060000}
+    {"id": "33030342aa31362e", "folder": "/home/u/notes", "name": "notes and local files", "added": 1763700060000,
+     "acl": [
+       {"path": "/home/u/notes", "hadAcl": true, "hadDefault": true,
+        "entries": ["user:996:rwx", "default:user:996:rwx", "default:user:1000:rwx"],
+        "tree": true, "provisional": true}
+     ]}
   ]
 }
