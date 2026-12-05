@@ -663,6 +663,108 @@ const PWPOLICY: &str = "/usr/bin/pwpolicy";
 const VISUDO: &str = "/usr/sbin/visudo";
 const MV: &str = "/bin/mv";
 
+// ---- Part 3 (lane B2): declared first as stubs, so the red tests run.
+
+/// The mark the installer gives an account (`sysadminctl -addUser <name>
+/// -fullName <mark>`), as Linux's comment `derm agent <slug>`
+/// (`packaging/linux/agent-user/uninstall.sh:76-78`). The uninstaller
+/// deletes no account whose `RealName` is not exactly this.
+pub(crate) fn account_mark(slug: &str) -> String {
+    format!("derm agent {slug}")
+}
+
+/// `dscl`, by absolute path (rules case 37).
+pub(crate) const DSCL: &str = "/usr/bin/dscl";
+
+/// What a `dscl . -read` of an account or a group found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Existing {
+    /// No such record.
+    Gone,
+    /// There, and derm's (the mark and the id match).
+    Ours,
+    /// There and not derm's, or the read could not be understood: never
+    /// deleted.
+    NotOurs(String),
+}
+
+/// Reads `dscl . -read /Users/<name> RealName UniqueID`'s exit and output.
+pub(crate) fn account_existing(_code: i32, _out: &str, _name: &str, _uid: u32) -> Existing {
+    Existing::NotOurs("not built: lane B2 part 3".into())
+}
+
+/// Removes one account (`name`, one of `spec.accounts`); the shared parts
+/// go only with the last account.
+pub(crate) fn run_uninstall_account(
+    _host: &mut dyn Host,
+    _spec: &UninstallSpec<'_>,
+    _name: &str,
+    _gid: u32,
+) -> Undone {
+    Undone {
+        notes: Vec::new(),
+        failures: vec!["not built: lane B2 part 3".into()],
+    }
+}
+
+/// `derm agents check` on macOS (contract C4): the probes run as the
+/// account `uid` by the root copy of derm (`<derm> agents macos-probe`,
+/// which prints [`super::probe::probe_line`]), read against `person`, the
+/// same probes run as the person (the control).
+pub(crate) fn agents_check(
+    _host: &mut dyn Host,
+    _uid: u32,
+    _derm: &str,
+    _person: &super::Probes,
+) -> super::Verdict {
+    super::Verdict::Refuse("not built: lane B2 part 3".into())
+}
+
+/// How the real host runs a command as an agent account: in a new
+/// security session made by root (`SessionCreate`), dropped to the
+/// account (contract C5). Lane B1's helper code supplies it.
+pub(crate) trait SessionDrop {
+    fn run_as(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran;
+}
+
+/// The drop until lane B1's is wired: it refuses every command.
+pub(crate) struct NoSession;
+
+impl SessionDrop for NoSession {
+    fn run_as(&mut self, _uid: u32, _argv: &[String], _stdin: Option<&str>) -> Ran {
+        Ran {
+            code: -1,
+            out: "not built".into(),
+        }
+    }
+}
+
+/// The real system, as root.
+pub(crate) struct SystemHost<S: SessionDrop> {
+    pub session: S,
+}
+
+impl<S: SessionDrop> Host for SystemHost<S> {
+    fn run(&mut self, _argv: &[String], _stdin: Option<&str>) -> Ran {
+        Ran {
+            code: -1,
+            out: "not built".into(),
+        }
+    }
+    fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+        self.session.run_as(uid, argv, stdin)
+    }
+    fn lstat(&self, _path: &str) -> Option<Stat> {
+        None
+    }
+    fn read(&self, _path: &str) -> Option<String> {
+        None
+    }
+    fn write(&mut self, _path: &str, _text: &str, _mode: u32) -> Result<(), String> {
+        Err("not built".into())
+    }
+}
+
 #[cfg(test)]
 #[path = "apply_tests.rs"]
 mod tests;

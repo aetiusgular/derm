@@ -27,7 +27,24 @@ struct Stub {
     /// argv joined by spaces → (code, out), for commands other than
     /// `rm` and `test`, whose answers follow the map.
     replies: BTreeMap<String, (i32, String)>,
+    /// The directory's users (name → uid, RealName) and groups, as
+    /// `dscl . -read` answers them (part 3; the output's shape is I, see
+    /// [`dscl_user`]).
+    users: BTreeMap<String, (u32, String)>,
+    groups: std::collections::BTreeSet<String>,
 }
+
+/// What `dscl . -read /Users/<name> RealName UniqueID` prints for a user
+/// whose RealName has a space: the value on the next line, indented by
+/// one space (dscl's form for a value with white space; from memory, not
+/// read in a source or run here: I, M1 step (e)).
+fn dscl_user(real: &str, uid: u32) -> String {
+    format!("RealName:\n {real}\nUniqueID: {uid}\n")
+}
+
+/// What `dscl` prints for a record that is not there (I, as above; the
+/// exit 56 is I too, and the parser goes by the error's name).
+const DSCL_NOT_FOUND: &str = "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)\n";
 
 fn dir(uid: u32, mode: u32) -> Stat {
     Stat {
@@ -103,6 +120,62 @@ impl Stub {
             let p = argv[2].clone();
             let under = format!("{p}/");
             self.stat.retain(|k, _| *k != p && !k.starts_with(&under));
+            self.files.retain(|k, _| *k != p && !k.starts_with(&under));
+            return Ran::default();
+        }
+        if let Some(r) = self.replies.get(&joined) {
+            return Ran {
+                code: r.0,
+                out: r.1.clone(),
+            };
+        }
+        if argv[0] == "/usr/bin/dscl" && argv.len() >= 4 && argv[2] == "-read" {
+            if let Some(name) = argv[3].strip_prefix("/Users/") {
+                return match self.users.get(name) {
+                    Some((uid, real)) => Ran {
+                        code: 0,
+                        out: dscl_user(real, *uid),
+                    },
+                    None => Ran {
+                        code: 56,
+                        out: DSCL_NOT_FOUND.into(),
+                    },
+                };
+            }
+            if let Some(name) = argv[3].strip_prefix("/Groups/") {
+                return if self.groups.contains(name) {
+                    Ran {
+                        code: 0,
+                        out: "PrimaryGroupID: 601\n".into(),
+                    }
+                } else {
+                    Ran {
+                        code: 56,
+                        out: DSCL_NOT_FOUND.into(),
+                    }
+                };
+            }
+        }
+        if argv[0] == "/usr/sbin/sysadminctl" && argv[1] == "-deleteUser" {
+            self.users.remove(&argv[2]);
+            return Ran::default();
+        }
+        if argv[0] == "/usr/sbin/sysadminctl" && argv[1] == "-addUser" {
+            let real = argv
+                .iter()
+                .position(|a| a == "-fullName")
+                .map(|i| argv[i + 1].clone())
+                .unwrap_or_default();
+            let uid = argv
+                .iter()
+                .position(|a| a == "-UID")
+                .map(|i| argv[i + 1].parse().unwrap())
+                .unwrap_or(0);
+            self.users.insert(argv[2].clone(), (uid, real));
+            return Ran::default();
+        }
+        if argv[0] == "/usr/sbin/dseditgroup" && argv[2] == "delete" {
+            self.groups.remove(&argv[3]);
             return Ran::default();
         }
         if argv[0] == "/bin/mkdir" {
@@ -158,8 +231,9 @@ impl Host for Stub {
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
     }
-    fn write(&mut self, path: &str, text: &str, _mode: u32) -> Result<(), String> {
+    fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
         self.files.insert(path.into(), text.into());
+        self.stat.insert(path.into(), file(0, mode));
         Ok(())
     }
 }
@@ -199,6 +273,10 @@ fn installed() -> Stub {
     s.files
         .insert(CRON_DENY.into(), "# the person's\nbob\nderm-max\n".into());
     s.files.insert(AT_DENY.into(), "derm-max\n".into());
+    // The account with derm's mark, and the group (part 3).
+    s.users
+        .insert("derm-max".into(), (601, account_mark("max")));
+    s.groups.insert("derm-agents".into());
     s
 }
 
@@ -797,4 +875,413 @@ fn the_install_never_writes_through_a_link() {
         .unwrap_err()
         .contains("link"));
     assert!(h.calls.is_empty());
+}
+
+// ---- Part 3: written before the code (red first), each failing on the
+// part 2 head for the reason in its comment.
+
+const ADA: &str = "/private/var/lib/derm/agents/ada";
+
+/// Two accounts installed: max (601) and ada (602).
+fn installed_two() -> Stub {
+    let mut s = installed();
+    s.put(ADA, dir(602, 0o700));
+    s.users
+        .insert("derm-ada".into(), (602, account_mark("ada")));
+    s.files.insert(
+        CRON_DENY.into(),
+        "# the person's\nbob\nderm-max\nderm-ada\n".into(),
+    );
+    s.files
+        .insert(AT_DENY.into(), "derm-max\nderm-ada\n".into());
+    s.files.insert(
+        PF_ANCHOR_FILE.into(),
+        crate::agents::macos::install::pf_anchor(&[601, 602], 601).unwrap(),
+    );
+    s.put(PF_ANCHOR_FILE, file(0, 0o644));
+    s
+}
+
+#[test]
+fn an_account_without_derms_mark_is_never_deleted() {
+    // Part 2 deleted any `derm-<slug>` name (Look out 6).
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    h.users.insert("derm-max".into(), (601, "Max Smith".into()));
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(
+        done.failures
+            .first()
+            .is_some_and(|f| f.starts_with("nothing removed") && f.contains("derm-max")),
+        "{done:?}"
+    );
+    assert!(
+        !h.calls
+            .iter()
+            .any(|c| c.contains("-deleteUser") || c.contains("/bin/rm") || c.contains("bootout")),
+        "{:?}",
+        h.calls
+    );
+    assert!(h.users.contains_key("derm-max"));
+    // A mark with another uid is not derm's account either.
+    let mut h = installed();
+    h.users
+        .insert("derm-max".into(), (777, account_mark("max")));
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(done.failures[0].starts_with("nothing removed"), "{done:?}");
+    // A read derm cannot understand removes nothing (fail safe).
+    let mut h = installed();
+    h.reply(
+        "/usr/bin/dscl . -read /Users/derm-max RealName UniqueID",
+        1,
+        "eDSPermissionError\n",
+    );
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(done.failures[0].starts_with("nothing removed"), "{done:?}");
+    assert!(!h.calls.iter().any(|c| c.contains("-deleteUser")));
+}
+
+#[test]
+fn an_account_or_group_already_gone_is_read_first_and_not_deleted_again() {
+    // Part 2 ran `sysadminctl -deleteUser` and `dseditgroup -o delete`
+    // blind, and their failure for "not there" failed the run (Look out 4).
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    h.users.clear();
+    h.groups.clear();
+    // What a delete of nothing would answer (I): a failure.
+    h.reply(
+        "/usr/sbin/sysadminctl -deleteUser derm-max -secure",
+        1,
+        "user not found\n",
+    );
+    h.reply(
+        "/usr/sbin/dseditgroup -o delete derm-agents",
+        1,
+        "not found\n",
+    );
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(!h.calls.iter().any(|c| c.contains("-deleteUser")));
+    assert!(!h.calls.iter().any(|c| c.contains("dseditgroup")));
+    assert!(done.notes.iter().any(|n| n == "derm-max: already gone"));
+    assert!(done.notes.iter().any(|n| n == "derm-agents: already gone"));
+    // The reads come before the deletes on a real run.
+    let mut h = installed();
+    run_uninstall(&mut h, &spec(&accts));
+    let pos = |needle: &str| h.calls.iter().position(|c| c.contains(needle)).unwrap();
+    assert!(pos("dscl . -read /Users/derm-max") < pos("-deleteUser derm-max"));
+    assert!(pos("dscl . -read /Groups/derm-agents") < pos("dseditgroup -o delete"));
+}
+
+fn spec_two<'a>(accounts: &'a [(&'a str, u32, &'a str)]) -> UninstallSpec<'a> {
+    spec(accounts)
+}
+
+#[test]
+fn removing_one_of_two_accounts_keeps_the_shared_parts_and_drops_its_uid_from_the_anchor() {
+    // Part 2 had only the full removal (Look out 5).
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let mut h = installed_two();
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat(HOME).is_none());
+    assert!(!h.users.contains_key("derm-max"));
+    // ada and every shared part stay.
+    assert!(h.lstat(ADA).is_some() && h.users.contains_key("derm-ada"));
+    for p in [
+        PF_DAEMON_PLIST,
+        PF_TOKEN_FILE,
+        "/private/etc/sudoers.d/derm-tony",
+    ]
+    .into_iter()
+    .chain(ROOTS)
+    {
+        assert!(h.lstat(p).is_some(), "{p} removed with one account of two");
+    }
+    for c in &h.calls {
+        assert!(
+            !c.contains("dseditgroup")
+                && !c.contains("bootout system/")
+                && !c.contains("pfctl -X")
+                && !c.contains(" -F all")
+                && !c.contains("chmod -a"),
+            "{c}"
+        );
+    }
+    // The anchor names only ada now, and is loaded again after the delete.
+    let anchor = &h.files[PF_ANCHOR_FILE];
+    assert!(
+        anchor.contains("user { 602 }") && !anchor.contains("601 "),
+        "{anchor}"
+    );
+    let pos = |needle: &str| h.calls.iter().position(|c| c.contains(needle)).unwrap();
+    assert!(pos("-deleteUser derm-max") < pos("pfctl -a com.apple/derm-agents -f"));
+    assert!(pos("bootout user/601") < pos("-deleteUser derm-max"));
+    assert_eq!(h.files[CRON_DENY], "# the person's\nbob\nderm-ada\n");
+    assert_eq!(h.files[AT_DENY], "derm-ada\n");
+    // The other account's mark is not needed to remove this one, but this
+    // one's is.
+    let mut h = installed_two();
+    h.users.insert("derm-max".into(), (601, "Max Smith".into()));
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert!(done.failures[0].starts_with("nothing removed"), "{done:?}");
+    assert!(h.lstat(HOME).is_some());
+    // A name that is not one of the accounts removes nothing.
+    let mut h = installed_two();
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-bob", 601);
+    assert!(done.failures[0].starts_with("nothing removed"), "{done:?}");
+    assert!(h.calls.is_empty());
+}
+
+#[test]
+fn removing_the_last_account_removes_the_shared_parts_too() {
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    let done = run_uninstall_account(&mut h, &spec(&accts), "derm-max", 601);
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    for p in [HOME, PF_DAEMON_PLIST, PF_TOKEN_FILE]
+        .into_iter()
+        .chain(ROOTS)
+    {
+        assert!(h.lstat(p).is_none(), "{p} left");
+    }
+    assert!(h.calls.iter().any(|c| c.contains("dseditgroup -o delete")));
+}
+
+#[test]
+fn the_install_marks_the_account_as_derms() {
+    // Part 2's `-addUser` carried no mark (Look out 6).
+    let mut h = install_host();
+    run_install(&mut h, &install_spec(None)).unwrap();
+    assert!(
+        h.calls
+            .iter()
+            .any(|c| c.contains("sysadminctl -addUser derm-max -fullName derm agent max -UID 601")),
+        "{:?}",
+        h.calls
+    );
+    assert_eq!(h.users["derm-max"], (601, "derm agent max".to_string()));
+}
+
+#[test]
+fn a_failed_visudo_check_leaves_no_derm_new_file() {
+    // Part 2 left `<sudoers>.derm-new` behind (Look out 9).
+    let tmp = "/private/etc/sudoers.d/derm-tony.derm-new";
+    let mut h = install_host();
+    h.reply(&format!("/usr/sbin/visudo -cf {tmp}"), 1, "syntax error");
+    let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+    assert!(e.contains("visudo"), "{e}");
+    assert!(h.lstat(tmp).is_none(), "{tmp} left behind");
+    assert!(h.calls.contains(&format!("root: /bin/rm -f {tmp}")));
+    assert!(!h.calls.iter().any(|c| c.contains("/bin/mv")));
+    // And when the move fails.
+    let mut h = install_host();
+    h.reply(
+        &format!("/bin/mv -f {tmp} /private/etc/sudoers.d/derm-tony"),
+        1,
+        "denied",
+    );
+    assert!(run_install(&mut h, &install_spec(None)).is_err());
+    assert!(h.lstat(tmp).is_none(), "{tmp} left behind");
+}
+
+#[test]
+fn dscls_answers_are_read_as_gone_ours_or_not_ours() {
+    let n = "derm-max";
+    assert_eq!(account_existing(56, DSCL_NOT_FOUND, n, 601), Existing::Gone);
+    assert_eq!(
+        account_existing(0, &dscl_user("derm agent max", 601), n, 601),
+        Existing::Ours
+    );
+    // The single-line form too (a value with no white space is printed on
+    // the key's line; I).
+    assert_eq!(
+        account_existing(0, "RealName: x\nUniqueID: 601\n", n, 601),
+        Existing::NotOurs(
+            "derm-max: RealName \"x\" is not \"derm agent max\": not derm's account".into()
+        )
+    );
+    for (code, out) in [
+        (0, dscl_user("derm agent max", 602)),
+        (0, dscl_user("derm agent maxi", 601)),
+        (0, "UniqueID: 601\n".to_string()),
+        (
+            0,
+            dscl_user("derm agent max", 601) + "RealName:\n derm agent max\n",
+        ),
+        (1, "eDSPermissionError\n".to_string()),
+        (0, String::new()),
+    ] {
+        assert!(
+            matches!(account_existing(code, &out, n, 601), Existing::NotOurs(_)),
+            "{code} {out:?}"
+        );
+    }
+}
+
+#[test]
+fn agents_check_runs_the_probes_as_the_account_and_reads_them_against_the_person() {
+    use super::super::probe::probe_line;
+    use super::super::{Probes, Verdict};
+    let open = Probes {
+        tcp4: true,
+        tcp6: true,
+        udp_other: true,
+        dns_udp: true,
+        dns_tcp: true,
+    };
+    let derm = "/usr/local/lib/derm/bin/derm";
+    let mut h = Stub::mac();
+    h.reply(
+        &format!("{derm} agents macos-probe"),
+        0,
+        &format!("{}\n", probe_line(&Probes::default())),
+    );
+    let v = agents_check(&mut h, 601, derm, &open);
+    assert!(matches!(v, Verdict::Start { .. }), "{v:?}");
+    assert_eq!(h.calls, [format!("601: {derm} agents macos-probe")]);
+    // The account reaches out: refused, naming the probe.
+    let mut h = Stub::mac();
+    let leak = Probes {
+        tcp4: true,
+        ..Probes::default()
+    };
+    h.reply(&format!("{derm} agents macos-probe"), 0, &probe_line(&leak));
+    let Verdict::Refuse(why) = agents_check(&mut h, 601, derm, &open) else {
+        panic!("an open account passed")
+    };
+    assert!(why.contains("IPv4"), "{why}");
+    // The account's run failed or printed something else: refused.
+    for (code, out) in [(1, String::new()), (0, "garbage\n".to_string())] {
+        let mut h = Stub::mac();
+        h.reply(&format!("{derm} agents macos-probe"), code, &out);
+        assert!(matches!(
+            agents_check(&mut h, 601, derm, &open),
+            Verdict::Refuse(_)
+        ));
+    }
+    // A derm that is not the root copy is never run as the account.
+    let mut h = Stub::mac();
+    assert!(matches!(
+        agents_check(&mut h, 601, "/opt/homebrew/bin/derm", &open),
+        Verdict::Refuse(_)
+    ));
+    assert!(h.calls.is_empty());
+}
+
+#[test]
+fn the_installer_copies_the_root_helper_and_the_undo_checks_it() {
+    // Part 2 copied only `bin/derm`; C5's sudoers rule names the helper
+    // (Look out 3).
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let (code, out, err) = script(
+        "install.sh",
+        &["--dry-run", "--account", "max", "--derm", derm],
+    );
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains(&format!(
+            "$ /usr/bin/install -o root -g wheel -m 0755 {derm} {HELPER}"
+        )),
+        "{out}"
+    );
+    assert!(out.contains(&format!(
+        "sha256 of /usr/local/lib/derm/bin/derm, {HELPER} and"
+    )));
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/macos/agent-user/uninstall.sh"),
+    )
+    .unwrap();
+    assert!(text.contains("ROOT_HELPER=$ROOT_LIB/bin/derm-macos-account"));
+    assert!(text.contains("\"$ROOT_DERM\" \"$ROOT_HELPER\" \"$ROOT_UNDO\""));
+}
+
+#[test]
+fn the_uninstaller_removes_the_ssh_file_only_after_the_last_account() {
+    // Part 2 removed C9's file first, with any account.
+    let (code, out, err) = script("uninstall.sh", &["--dry-run", "--account", "max"]);
+    assert_eq!(code, 0, "{err}");
+    let derm_step = out.find("agents macos-uninstall").unwrap();
+    let ssh_step = out.find("SSH (contract C9)").unwrap();
+    assert!(derm_step < ssh_step, "{out}");
+    assert!(out.contains("only when that was the last account"), "{out}");
+}
+
+#[cfg(unix)]
+mod system_host {
+    use super::super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tmp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("derm-b2p3-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn the_real_host_runs_argv_with_a_clean_environment_and_stdin() {
+        let mut h = SystemHost { session: NoSession };
+        let r = h.run(
+            &[
+                "/bin/sh".into(),
+                "-c".into(),
+                "read x; echo \"got $x\"; echo \"home=${HOME:-none}\" >&2; exit 3".into(),
+            ],
+            Some("hello\n"),
+        );
+        assert_eq!(r.code, 3);
+        assert!(
+            r.out.contains("got hello") && r.out.contains("home=none"),
+            "{r:?}"
+        );
+        // A relative program is refused, never looked up on PATH.
+        assert_ne!(
+            h.run(&["sh".into(), "-c".into(), "true".into()], None).code,
+            0
+        );
+    }
+
+    #[test]
+    fn the_real_host_reads_links_as_links_and_never_writes_through_one() {
+        let d = tmp("host");
+        let f = d.join("f");
+        let l = d.join("l");
+        std::fs::write(&f, "text").unwrap();
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        let mut h = SystemHost { session: NoSession };
+        let (f, l) = (f.to_str().unwrap(), l.to_str().unwrap());
+        let s = h.lstat(l).unwrap();
+        assert!(s.link && !s.dir);
+        assert!(!h.lstat(f).unwrap().link);
+        assert!(h.lstat(d.join("none").to_str().unwrap()).is_none());
+        assert_eq!(h.read(f).as_deref(), Some("text"));
+        assert_eq!(h.read(l), None, "read through a link");
+        assert!(h.write(l, "x", 0o644).is_err());
+        assert_eq!(std::fs::read_to_string(f).unwrap(), "text");
+        let n = d.join("n");
+        h.write(n.to_str().unwrap(), "new\n", 0o640).unwrap();
+        assert_eq!(std::fs::read_to_string(&n).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::metadata(&n).unwrap().permissions().mode() & 0o7777,
+            0o640
+        );
+        h.write(f, "replaced", 0o600).unwrap();
+        assert_eq!(std::fs::read_to_string(f).unwrap(), "replaced");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn without_lane_b1s_session_drop_nothing_runs_as_the_account() {
+        let mut h = SystemHost { session: NoSession };
+        let r = h.run_as_account(601, &["/usr/bin/true".into()], None);
+        assert_ne!(r.code, 0);
+        assert!(
+            r.out.contains("SessionCreate") && r.out.contains("lane B1"),
+            "{r:?}"
+        );
+    }
 }

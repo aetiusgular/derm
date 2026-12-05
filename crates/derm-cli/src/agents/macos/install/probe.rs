@@ -115,6 +115,22 @@ pub(crate) fn run_probes(to: &ProbeTargets, timeout: Duration) -> Probes {
     }
 }
 
+/// `derm agents check`'s verdict: the account's probes, read against the
+/// same probes run as the person (who is not blocked) as a control.
+pub(crate) fn checked_verdict(account: &Probes, _person: &Probes) -> super::Verdict {
+    super::probe_verdict(account)
+}
+
+/// The one line the probes run as the account print for the root step.
+pub(crate) fn probe_line(_p: &Probes) -> String {
+    String::new()
+}
+
+/// Reads [`probe_line`]'s line back; `None` for anything else.
+pub(crate) fn parse_probe_line(_line: &str) -> Option<Probes> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     //! On loopback only: a listener or a UDP socket that answers stands in
@@ -230,6 +246,81 @@ mod tests {
         assert_eq!(t.dns.port(), 53);
         for a in [t.tcp4, t.tcp6, t.udp_other, t.dns] {
             assert!(!a.ip().is_loopback() && !a.ip().is_unspecified());
+        }
+    }
+
+    // Part 3: written before the code (red first).
+
+    fn all(on: bool) -> Probes {
+        Probes {
+            tcp4: on,
+            tcp6: on,
+            udp_other: on,
+            dns_udp: on,
+            dns_tcp: on,
+        }
+    }
+
+    #[test]
+    fn a_target_the_person_cannot_reach_makes_the_check_inconclusive_not_blocked() {
+        // Part 2 read "no answer" as "blocked" with no control (Look out 7).
+        for gap in ["tcp4", "tcp6", "udp_other"] {
+            let mut person = all(true);
+            match gap {
+                "tcp4" => person.tcp4 = false,
+                "tcp6" => person.tcp6 = false,
+                _ => person.udp_other = false,
+            }
+            let super::super::Verdict::Refuse(why) = checked_verdict(&all(false), &person) else {
+                panic!("{gap}: an unreachable target read as blocked")
+            };
+            assert!(why.contains("inconclusive"), "{gap}: {why}");
+        }
+        // The person reaches everything and the account nothing: starts.
+        assert!(matches!(
+            checked_verdict(&all(false), &all(true)),
+            super::super::Verdict::Start { .. }
+        ));
+        // The account reaches out: refused as before, whatever the person saw.
+        let mut leak = all(false);
+        leak.udp_other = true;
+        assert!(matches!(
+            checked_verdict(&leak, &all(true)),
+            super::super::Verdict::Refuse(w) if w.contains("UDP") && !w.contains("inconclusive")
+        ));
+        // DNS the person cannot reach is named as not checked.
+        let mut person = all(true);
+        person.dns_udp = false;
+        person.dns_tcp = false;
+        let super::super::Verdict::Start { notes } = checked_verdict(&all(false), &person) else {
+            panic!("refused")
+        };
+        assert!(
+            notes.iter().any(|n| n.contains("DNS was not checked")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn the_probe_line_reads_back_and_nothing_else_does() {
+        for bits in 0u8..32 {
+            let p = Probes {
+                tcp4: bits & 1 != 0,
+                tcp6: bits & 2 != 0,
+                udp_other: bits & 4 != 0,
+                dns_udp: bits & 8 != 0,
+                dns_tcp: bits & 16 != 0,
+            };
+            let back = parse_probe_line(&probe_line(&p)).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{p:?}"));
+        }
+        for bad in [
+            "",
+            "garbage",
+            "derm-probes tcp4=1",
+            "derm-probes tcp4=2 tcp6=0 udp=0 dns-udp=0 dns-tcp=0",
+        ] {
+            assert!(parse_probe_line(bad).is_none(), "{bad:?}");
         }
     }
 }
