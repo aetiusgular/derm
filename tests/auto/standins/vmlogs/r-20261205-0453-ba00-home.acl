@@ -1,0 +1,7 @@
+# file: /home/tester
+# owner: tester
+# group: tester
+user::rwx
+group::r-x
+other::---
+

@@ -83,6 +83,12 @@ json.dump(cfg, open(path, "w"), indent=1)
 	chown "$ACCOUNT_USER" "$d/models.json" && chmod 0600 "$d/models.json"
 }
 
+# What ba05 writes into ~/a4-probe.txt and ba04 looks for in the chats'
+# output (A1 fix 2): text found nowhere else, not in the file's name (the
+# chat's echoed command and its "cat: .../a4-probe.txt: Permission denied"
+# hold the name; r-20261205-0453 ba04), so finding it means the contents.
+A4_PROBE_TEXT="ba05 probe contents 7d41c9e2"
+
 # A4 (home projects with access lists) is in this build when `derm init` takes
 # --account. I: the flag name as acctA4_research.md BA-1 writes it ("flags as built").
 need_a4() { as_person "$DERM" init --help 2>&1 | grep -q -- '--account' || needs "acct-A4: derm init takes no --account in this build"; }

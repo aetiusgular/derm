@@ -1,0 +1,83 @@
+# file: /home/tester/a4proj
+# owner: 2000
+# group: 2000
+user::rwx
+group::r-x
+other::r-x
+
+# file: /home/tester/a4proj/README.copy
+# owner: 2000
+# group: 2000
+user::rw-
+group::r--
+other::r--
+
+# file: /home/tester/a4proj/README
+# owner: 2000
+# group: 2000
+user::rw-
+group::r--
+other::r--
+
+# file: /home/tester/a4proj/a4-agent.txt
+# owner: 986
+# group: 986
+user::rw-
+user:986:rw-
+user:2000:rw-
+group::r--
+mask::rw-
+other::r--
+
+# file: /home/tester
+# owner: 2000
+# group: 2000
+user::rwx
+group::r-x
+other::---
+
+# file: /home/tester/a4proj
+# owner: 2000
+# group: 2000
+user::rwx
+group::r-x
+other::r-x
+
+# file: /home/tester/a4proj/README.copy
+# owner: 2000
+# group: 2000
+user::rw-
+group::r--
+other::r--
+
+# file: /home/tester/a4proj/README
+# owner: 2000
+# group: 2000
+user::rw-
+group::r--
+other::r--
+
+# file: /home/tester/a4proj/a4-agent.txt
+# owner: 986
+# group: 986
+user::rw-
+user:986:rw-
+user:2000:rw-
+group::r--
+mask::rw-
+other::r--
+
+# file: /home/tester/.config
+# owner: 2000
+# group: 2000
+user::rwx
+group::r-x
+other::r-x
+
+# file: /home/tester/a4-probe.txt
+# owner: 2000
+# group: 2000
+user::rw-
+group::r--
+other::r--
+

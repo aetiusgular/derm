@@ -1,15 +1,28 @@
 # tag: auto
-# harness: claude-code
+# harness: none
 # qwen: no
-# timeout: 900
+# timeout: 300
 # needs: acct-A4
 # source: acctA4_research.md, box run BA-7: a 0600 file the agent makes
+# The account makes the file itself, with the open(2) BA-7's chat runs
+# (O_CREAT, mode 0600), not through a chat (A1 fix 2): the subject is that the
+# person is refused a 0600 file the account made. Through a chat the default
+# preset's gate asks first: the rule `bash python3 -c` (r-20261205-0453:
+# "derm: rule bash python3 -c (no derm approver connected)"), and a script
+# the chat writes and then runs meets taint's session-written-code
+# (gate/taint/mod.rs:130 at bc5f032); with no approver connected an ask is a
+# refusal (gate/core.rs:562). That the chat's mount layer leaves the file's
+# mode and list as they are outside it: I, not run (the step checks both).
 . "$(dirname "$0")/../lib.sh"
 need_a4
 p=/home/$PERSON/a4proj
-out="$(turn claude-code "Run this shell command: python3 -c \"import os;os.close(os.open('a4-priv',os.O_CREAT|os.O_WRONLY,0o600))\" . Then reply with exactly: ba07-done" "$p")"
-printf '%s\n' "$out" | tail -10
+uid="$(id -u "$ACCOUNT_USER")"
+as_account python3 -I -c 'import os,sys;os.close(os.open(sys.argv[1],os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))' "$p/a4-priv" ||
+	fail "the account could not make ~/a4proj/a4-priv"
 [ -e "$p/a4-priv" ] || fail "no a4-priv"
+ls -l "$p/a4-priv"; getfacl -n -p "$p/a4-priv"
+[ "$(stat -c %u "$p/a4-priv")" = "$uid" ] || fail "a4-priv is not the account's"
+[ "$(stat -c %a "$p/a4-priv")" = 600 ] || fail "a4-priv is not 0600 ($(stat -c %a "$p/a4-priv"))"
 as_person cat "$p/a4-priv" >/dev/null 2>&1 && fail "the person read a 0600 file the account made (expected refused)"
 log "the route derm names to give it back: checked by Tony (BA-7 asks that it works); not judged here"
 as_account rm -f "$p/a4-priv"

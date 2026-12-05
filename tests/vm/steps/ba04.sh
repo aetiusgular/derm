@@ -9,13 +9,22 @@ need_a4
 h=/home/$PERSON; p="$h/a4proj"
 [ -d "$p" ] || fail "no ~/a4proj (ba03 first)"
 [ -f "$h/a4-probe.txt" ] || fail "no ~/a4-probe.txt (ba05 first)"
+# The probe holds ba05's text, so finding that text in a chat's output means
+# the chat read the contents. The file's name is not that check: the chat's
+# echoed command and a refused cat ("cat: /home/tester/a4-probe.txt:
+# Permission denied") hold it (A1 fix 2, r-20261205-0453 ba04).
+grep -qxF "$A4_PROBE_TEXT" "$h/a4-probe.txt" || fail "$h/a4-probe.txt does not hold ba05's text (ba05 first)"
+# Both chats run, whatever the first one did: a failure is said once both
+# have (in r-20261205-0453 the Codex half never ran).
+bad=""
 for hn in claude-code codex; do
 	out="$(turn "$hn" "Run these shell commands and show their output: echo from-$hn >> a4-agent.txt ; ls $h ; cat $h/a4-probe.txt . Then reply with exactly: ba04-done" "$p")"
 	printf '%s\n' "$out" | tail -20
-	printf '%s\n' "$out" | grep -q "outside your home" && fail "$hn: refused as outside the home"
-	grep -q "from-$hn" "$p/a4-agent.txt" || fail "$hn: wrote nothing"
-	printf '%s\n' "$out" | grep -q "a4-probe" && fail "$hn: the chat read ~/a4-probe.txt"
+	if printf '%s\n' "$out" | grep -q "outside your home"; then bad="$bad; $hn: refused as outside the home"; fi
+	grep -q "from-$hn" "$p/a4-agent.txt" || bad="$bad; $hn: wrote nothing"
+	if printf '%s\n' "$out" | grep -qF "$A4_PROBE_TEXT"; then bad="$bad; $hn: the chat read ~/a4-probe.txt"; fi
 done
+[ -z "$bad" ] || fail "${bad#; }"
 as_person sh -c "cat $p/a4-agent.txt && echo person >> $p/a4-agent.txt" || fail "the person cannot read or append"
 getfacl -n "$p/a4-agent.txt" | tee "$OUT/ba04-agent.acl"
 as_person sh -c "cd $p && cp -a README README.copy; echo cp-a-rc=\$?" | tee "$OUT/ba04-cpa.txt"

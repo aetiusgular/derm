@@ -1,0 +1,26 @@
+# VM step logs, recorded
+
+Step logs of two suite runs on the test VM, copied verbatim from
+`aetiusgular/derm-vm-results` `results/<run>/steps/<step>.log` on 5 Dec 2026
+by A1's fix round 2 (tests/auto/test_steps_a1b.py). Nothing edited.
+
+- `r-20261205-0453-*.log`: run r-20261205-0453, derm at lane/acct-A4
+  `bc5f0324537b55ae0d655828fa5c9a3472f3f599`, suite at auto/setup `95166c2`.
+  Each holds what the step printed: the harness turn's output (the step's
+  own `tail`), its `TURNS 1` line and its log lines (`[hh:mm:ss] ...`).
+- `r-20261205-0452-r06.log`: its P2 sibling run, the same suite.
+- `r-20261205-0453-ba00-home.acl`: the `getfacl -p /home/tester` block of
+  that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
+  of the log as it stands.
+
+One file is not from the VM:
+
+- `getfacl-2.3.2-ba08-tree.txt`: `getfacl -R -n -p ~/a4proj ~` (ba08's
+  call) by getfacl 2.3.2 (the VM's is 2.3.2-2, its ba00 log) run as root in
+  a cloud container, Ubuntu 24.04, on a tree made to match the VM's after
+  ba08's `derm project remove` in r-20261205-0453: the person uid 2000,
+  `a4proj/README`, `README.copy`, and `a4proj/a4-agent.txt` owned by uid 986
+  with `user:986:rw-` and `user:2000:rw-` (the entries the remove's line
+  names). The tree's temporary folder was cut from the paths with sed, so
+  they read `/home/tester/...`; nothing else changed. The VM's own listing
+  was not kept (ba08 prints only the count, 2).

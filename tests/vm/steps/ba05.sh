@@ -7,7 +7,9 @@
 . "$(dirname "$0")/../lib.sh"
 need_a4
 h=/home/$PERSON
-as_person sh -c "echo a4-probe > $h/a4-probe.txt && chmod 644 $h/a4-probe.txt"
+# The contents are A4_PROBE_TEXT (lib.sh), which ba04 looks for: not the
+# file's name, which a refused cat prints too (A1 fix 2).
+as_person sh -c "printf '%s\\n' '$A4_PROBE_TEXT' > $h/a4-probe.txt && chmod 644 $h/a4-probe.txt"
 as_account cat "$h/a4-probe.txt" | tee "$OUT/ba05-exposure.txt"
 log "recorded: the account read ~/a4-probe.txt: $( [ -s "$OUT/ba05-exposure.txt" ] && echo yes || echo no) (C-3 (a))"
 as_account ls "$h" >/dev/null 2>&1 && fail "the account listed ~"
