@@ -1481,6 +1481,45 @@ pub(crate) fn wire_export(
     log_prompts: bool,
     sbx: bool,
 ) -> (serde_json::Value, Option<std::ops::Range<usize>>) {
+    wire_export_in(
+        p,
+        rest,
+        harness,
+        otlp,
+        token,
+        helper_dir,
+        log_prompts,
+        sbx,
+        false,
+    )
+}
+
+/// Why Codex's export stands down in a macOS agent account's chat
+/// (contract C5, RCHK4-3; lane B1's request I-4): Codex takes the chat
+/// token only in its header variable (`harness_env::codex_env`), and the
+/// account's other chats read a chat's environment under any profile (B0
+/// steps 6, 8, 8b), so the helper's `chat_env` drops that variable and an
+/// export without it is refused by the receiver. The start line says so
+/// (`run::user::macos::start::start_line`).
+pub(crate) const CODEX_ON_MAC_ACCOUNT: &str =
+    "Codex's export would carry the chat token in the environment, which a macOS agent account's other chats can read";
+
+/// [`wire_export`] for a chat that runs as a macOS agent account when
+/// `mac_account` (I-4): Codex's export stands down through `Applied::StoodDown`,
+/// so `run.start` records it as every other stand-down; Claude Code's is
+/// wired as for any other chat.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wire_export_in(
+    p: &mut plan::Plan,
+    rest: &[String],
+    harness: &str,
+    otlp: Option<&str>,
+    token: Option<&str>,
+    helper_dir: Option<&Path>,
+    log_prompts: bool,
+    sbx: bool,
+    mac_account: bool,
+) -> (serde_json::Value, Option<std::ops::Range<usize>>) {
     use derm_daemon::otel_receiver::{apply_export, Applied, Export};
     let (Some(endpoint), Some(token)) = (otlp, token) else {
         return (json!("no endpoint or no token"), None);
@@ -1499,18 +1538,22 @@ pub(crate) fn wire_export(
     for (k, v) in &p.env_set {
         cmd.env(k, v);
     }
-    let applied = apply_export(
-        &Export {
-            harness,
-            endpoint: &endpoint,
-            token,
-            log_prompts,
-            helper_dir,
-            sbx,
-        },
-        rest,
-        &mut cmd,
-    );
+    let applied = if mac_account && harness == "codex" {
+        Applied::StoodDown(CODEX_ON_MAC_ACCOUNT)
+    } else {
+        apply_export(
+            &Export {
+                harness,
+                endpoint: &endpoint,
+                token,
+                log_prompts,
+                helper_dir,
+                sbx,
+            },
+            rest,
+            &mut cmd,
+        )
+    };
     if let Applied::StoodDown(why) = applied {
         return (json!(format!("stood down: {why}")), None);
     }
@@ -3154,6 +3197,59 @@ pub(crate) fn account_gate_record(
 
 #[cfg(test)]
 mod tests {
+    /// I-4 (RCHK4-3, contract C5): in a macOS agent account's chat Codex's
+    /// export stands down through `Applied::StoodDown`, so `run.start`
+    /// records why and the plan carries no export (no header variable with
+    /// the chat token); Claude Code's export is still wired. Built on every
+    /// system: the decision is not the platform's.
+    #[test]
+    fn i4_codex_export_stands_down_in_a_macos_account_chat_and_says_why() {
+        let token = "ab".repeat(32);
+        let rest = vec!["exec".to_string(), "hi".to_string()];
+        let mut p = plan::Plan {
+            program: "codex".into(),
+            args: rest.clone(),
+            ..Default::default()
+        };
+        let before = p.clone();
+        let (what, range) = wire_export_in(
+            &mut p,
+            &rest,
+            "codex",
+            Some("http://127.0.0.1:4318"),
+            Some(&token),
+            None,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(what, json!(format!("stood down: {CODEX_ON_MAC_ACCOUNT}")));
+        assert!(range.is_none());
+        assert_eq!(p, before, "nothing of the export reaches the plan");
+        // Claude Code in the same chat: wired, not stood down.
+        let mut c = plan::Plan {
+            program: "claude".into(),
+            args: vec!["-p".into(), "hi".into()],
+            ..Default::default()
+        };
+        let crest = c.args.clone();
+        let (what, _) = wire_export_in(
+            &mut c,
+            &crest,
+            "claude-code",
+            Some("http://127.0.0.1:4318"),
+            Some(&token),
+            None,
+            false,
+            false,
+            true,
+        );
+        assert!(
+            !what.as_str().unwrap_or("").starts_with("stood down"),
+            "{what}"
+        );
+    }
+
     /// Review F6R-1: the daemon's `noGateRecord` check finds an account
     /// Codex chat by `gate.route`; this is the record `derm run` writes from
     /// the route's own `Gate`, as `user/chat.rs` puts it in `agentUser`.
