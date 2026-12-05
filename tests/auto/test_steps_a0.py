@@ -26,8 +26,9 @@ S+   /usr/bin/bwrap --unshare-user --die-with-parent --bind / / --dev /dev
 Sl+  /usr/local/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex -c model_provider="derm-tap"
 S    /usr/local/bin/derm-daemon project-mcp
 Ss   /usr/local/bin/derm landlock -- /usr/lib/cargo/bin/coreutils/env HOME=/x TMPDIR=/y codex
-"""
-STOPPED_PS = FG_PS.replace("Sl+  /usr/local/lib", "Tl+  /usr/local/lib").replace("S+   /usr/local/bin/derm", "T+   /usr/local/bin/derm")
+"""  # noqa: E501
+STOPPED_PS = (FG_PS.replace("Sl+  /usr/local/lib", "Tl+  /usr/local/lib")
+              .replace("S+   /usr/local/bin/derm", "T+   /usr/local/bin/derm"))
 
 
 def harness_stats(ps_text, binary):
@@ -69,6 +70,44 @@ class FA03StatColumn(unittest.TestCase):
         text = (STEPS / "r04.sh").read_text()
         self.assertNotIn('grep -q " T"', text)
         self.assertNotIn('grep -qv " T"', text)
+
+
+def r04_reads(ps_text, which):
+    """Runs r04.sh's own read of the harness's STAT after the stop (which=0)
+    or after fg (which=1), from `st="$(harness_stats "$bin")"` to the line
+    after it that checks the state, against a ps that prints `ps_text`."""
+    text = (STEPS / "r04.sh").read_text()
+    fn = re.search(r"^harness_stats\(\) \{\n.*?^\}\n", text, re.S | re.M).group(0)
+    blocks = re.findall(r'^\tst="\$\(harness_stats "\$bin"\)"\n(?:\t.*\n)*?\t.*grep -q.*\n', text, re.M)
+    with tempfile.TemporaryDirectory() as d:
+        ps = Path(d) / "ps"
+        (Path(d) / "out").write_text(ps_text)
+        ps.write_text('#!/bin/sh\ncat "%s/out"\n' % d)
+        ps.chmod(ps.stat().st_mode | stat.S_IXUSR)
+        env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], ACCOUNT_USER="derm-box")
+        script = ('log() { :; }; fail() { echo "FAIL: $*"; exit 1; }\n' + fn
+                  + 'h=codex; bin=codex\n' + blocks[which] + 'echo READ-OK\n')
+        return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=30).stdout
+
+
+class RF2NoHarnessProcess(unittest.TestCase):
+    """RF-2 (A1's review): r04 fails, not passes, when ps shows no process
+    of the harness at all, after the stop and after fg. e8c09b4 has the
+    check; this covers it."""
+
+    NONE = "S    /usr/local/bin/derm-daemon project-mcp\n"
+
+    def test_rf_2_no_harness_process_after_the_stop_fails(self):
+        self.assertIn("FAIL: codex: no codex process to read\n", r04_reads(self.NONE, 0))
+        self.assertIn("READ-OK", r04_reads(STOPPED_PS, 0))
+
+    def test_rf_2_no_harness_process_after_fg_fails(self):
+        self.assertIn("FAIL: codex: no codex process to read after fg", r04_reads(self.NONE, 1))
+        self.assertIn("READ-OK", r04_reads(FG_PS, 1))
+
+    def test_rf_2_a_harness_left_stopped_or_running_still_fails(self):
+        self.assertIn("FAIL: codex: the harness is not stopped", r04_reads(FG_PS, 0))
+        self.assertIn("FAIL: codex: still stopped after fg", r04_reads(STOPPED_PS, 1))
 
 
 class FA04SetgidAgents(unittest.TestCase):
