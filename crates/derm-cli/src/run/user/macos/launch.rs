@@ -228,7 +228,7 @@ pub(crate) fn helper_profile(
     }
     let mut roots = vec![chat_dir.to_string()];
     roots.extend(p.write_roots.iter().filter(|w| *w != chat_dir).cloned());
-    crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
+    let mut text = crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
         chat,
         write_roots: &roots,
         deny_read: p.deny_read,
@@ -236,7 +236,47 @@ pub(crate) fn helper_profile(
         store,
         store_reader: reader,
         account_home: home,
-    })
+    })?;
+    // P3B-R3 (`plans/parallel/auto_A2B_p3b.md`): the account's other chats
+    // and other projects are closed to reads by the helper itself, without
+    // listing the home and whatever the caller's `--deny-read` names:
+    // every folder under `<home>/chats` but this chat's, every folder under
+    // `<home>/projects` but those of this chat's project write roots. After
+    // every allow (the last match wins); srt 0.0.81's carve-out shape, as
+    // the home's write deny (`require-all` with `require-not`). That
+    // Seatbelt applies it to reads as written is I until the macOS profile
+    // test runs it (M1).
+    let chats = format!("{home}/chats");
+    let projects = format!("{home}/projects");
+    let mut own: Vec<String> = Vec::new();
+    for w in &roots {
+        if let Some(rest) = w.strip_prefix(&format!("{projects}/")) {
+            let p = format!("{projects}/{}", rest.split('/').next().unwrap_or(rest));
+            if !own.contains(&p) {
+                own.push(p);
+            }
+        }
+    }
+    let rule = |under: &str, keep: &[String]| {
+        if keep.is_empty() {
+            format!("(deny file-read* (subpath \"{under}\"))\n")
+        } else {
+            let carve: String = keep
+                .iter()
+                .map(|k| format!(" (require-not (subpath \"{k}\"))"))
+                .collect();
+            format!("(deny file-read* (require-all (subpath \"{under}\"){carve}))\n")
+        }
+    };
+    let own_chat: Vec<String> = if inside(chat_dir, &chats) {
+        vec![chat_dir.to_string()]
+    } else {
+        Vec::new()
+    };
+    text.push_str("; Reads of the account's other chats and projects (P3B-R3)\n");
+    text.push_str(&rule(&chats, &own_chat));
+    text.push_str(&rule(&projects, &own));
+    Ok(text)
 }
 
 /// The names a sign-in's plan may hand it (lane B3's `signin::login_env`,
@@ -851,7 +891,9 @@ mod tests {
         // With no project write root, every project is denied.
         let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
         assert!(
-            bare.ends_with(&format!("(deny file-read* (subpath \"{HOME}/projects\"))\n")),
+            bare.ends_with(&format!(
+                "(deny file-read* (subpath \"{HOME}/projects\"))\n"
+            )),
             "{bare}"
         );
         // The store gate and the home's write deny are always there.
