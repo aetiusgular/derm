@@ -52,17 +52,18 @@ chmod 0755 "$WORK"
 TIOCSTI_PRE="$(cat "$TIOCSTI" 2>/dev/null || echo absent)"
 DROPIN_DIR_PRE="$([ -e "$(dirname "$DROPIN")" ] && echo present || echo absent)"
 cleanup() {
-	for a in max1 t2 foreign; do "$UNINSTALL" --account "$a" --yes >/dev/null 2>&1 || true; done
+	for a in max1 t2 foreign l3; do "$UNINSTALL" --account "$a" --yes >/dev/null 2>&1 || true; done
 	# Whatever a failed case left: the value this test found, and its files.
 	if [ "$TIOCSTI_PRE" != absent ]; then echo "$TIOCSTI_PRE" >"$TIOCSTI" 2>/dev/null || true; fi
 	rm -f "$SYSCTL_CONF" /etc/derm/tiocsti.before "$SUMS" 2>/dev/null || true
 	chmod 0755 /usr/local/libexec /usr/local/libexec/derm 2>/dev/null || true
 	rm -rf "$LIBEXEC" 2>/dev/null || true
-	rm -f /etc/derm/uninstall-max1.uid 2>/dev/null || true
+	rm -f /etc/derm/uninstall-max1.uid /etc/derm/uninstall-l3.uid 2>/dev/null || true
 	rmdir /usr/local/libexec/derm /etc/derm 2>/dev/null || true
 	"$NFT" delete table inet l2e2e_accept >/dev/null 2>&1 || true
 	for u in "$OWNER" "$OTHER"; do userdel --remove "$u" >/dev/null 2>&1 || true; done
 	userdel derm-rv2reuse >/dev/null 2>&1 || true
+	userdel derm-rv2l3 >/dev/null 2>&1 || true
 	groupdel derm-agents >/dev/null 2>&1 || true
 	kill "${LISTENER_PID:-}" >/dev/null 2>&1 || true
 	rm -rf "$WORK"
@@ -456,11 +457,17 @@ printf '{"version":1,"projects":[{"id":"6853732bf2a99f2b","folder":"%s","name":"
 # re-run; the re-run takes nothing of theirs back, says why, and keeps it.
 useradd -M -N -u "$UID1" -s /usr/sbin/nologin derm-rv2reuse
 "$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1r.log" 2>&1; expect "uninstall max1 again, its uid given to another user" 0 "$?"
-grep -q "uid $UID1 was derm-max1's, but the user derm-rv2reuse has it now" "$WORK/un1r.log"; expect "...names the user that has the uid now (RA4b-1)" 0 "$?"
+grep -q "uid $UID1 was derm-max1's, and the user derm-rv2reuse has it now" "$WORK/un1r.log"; expect "...names the user that has the uid now (RA4b-1)" 0 "$?"
 grep -q "uid $UID1 taken off" "$WORK/un1r.log"; expect "...and takes nothing back for it" 1 "$?"
 case " $(acl_as names "$PROJ" access) " in *" $UID1 "*) r=0 ;; *) r=1 ;; esac; expect "...the project's list still names the uid" 0 "$r"
 expect "...the home's list too" "$UID1" "$(acl_as names "$OHOME" access)"
 expect "...and the kept uid stays for a later run" "$UID1" "$(head -n 1 /etc/derm/uninstall-max1.uid 2>/dev/null)"
+# Review F4 (A2 round 2): what the new holder of the number reaches is
+# said, path by path, and step 6 names every uid.
+grep -q "derm-rv2reuse can reach what derm-max1 was given" "$WORK/un1r.log"; expect "...says what the new holder reaches (F4)" 0 "$?"
+grep -q "^     $PROJ: uid $UID1 named" "$WORK/un1r.log"; expect "...naming the project's list" 0 "$?"
+grep -q "^     $OHOME: uid $UID1 named" "$WORK/un1r.log"; expect "...and the home's" 0 "$?"
+grep -q "^== 6\..*uid .*$UID1" "$WORK/un1r.log"; expect "...and step 6 names the uid" 0 "$?"
 userdel derm-rv2reuse
 "$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1b.log" 2>&1; expect "uninstall max1 again, the user gone" 0 "$?"
 grep -q "uid $UID1 taken off" "$WORK/un1b.log"; expect "...takes the uid back by the kept number" 0 "$?"
@@ -471,6 +478,19 @@ expect "...nor a file inside" "" "$(acl_as names "$PROJ/src/a.rs" access)"
 expect "...the home's mode is as it was" "$HOME_MODE_PRE" "$(stat -c '%a' "$OHOME")"
 [ -e /etc/derm/uninstall-max1.uid ]; expect "...and the kept uid is gone" 1 "$?"
 rm -rf "$PROJ" "$OHOME/.derm"
+# Review L3 (A2 round 2): an account whose user was removed by hand, its
+# number given again, and no kept-uid file yet: the uninstaller reads the
+# number from agents.json, takes nothing back, and keeps it for later.
+"$INSTALL" --account l3 --subscription "L3" --owner "$OWNER" --yes >/dev/null 2>&1; expect "install l3" 0 "$?"
+UID3="$(id -u derm-l3)"
+userdel --remove derm-l3
+useradd -M -N -u "$UID3" -s /usr/sbin/nologin derm-rv2l3
+[ -e /etc/derm/uninstall-l3.uid ]; expect "...no kept-uid file before the run" 1 "$?"
+"$ROOT_UNINSTALL" --account l3 --yes >"$WORK/unl3.log" 2>&1; expect "uninstall l3, its user removed by hand and its uid given again" 0 "$?"
+grep -q "uid $UID3 was derm-l3's, and the user derm-rv2l3 has it now" "$WORK/unl3.log"; expect "...names the new holder (L3)" 0 "$?"
+expect "...and keeps the uid it read from agents.json" "$UID3" "$(head -n 1 /etc/derm/uninstall-l3.uid 2>/dev/null)"
+userdel derm-rv2l3
+rm -f /etc/derm/uninstall-l3.uid
 # Step S7 (box test Look out for 43): removing an account signs nothing out
 # at the vendor, so the uninstaller names each harness's logout first.
 grep -q "derm agents logout claude-code --account max1" "$WORK/un1.log"; expect "...names Claude Code's logout first" 0 "$?"

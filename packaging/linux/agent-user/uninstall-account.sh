@@ -179,13 +179,33 @@ stash() {
 	(umask 077; { echo "$1"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH")
 }
 say "2b. the access lists in the registered projects that name $ACCOUNT's uid${TAKE[*]:+ ${TAKE[*]}}"
+# Review F4 (A2 round 2): a uid held now by another user carries what
+# $ACCOUNT was given: rwx (and its default) on each registered project and
+# what it holds, and search on the folders above. Each path is named, with
+# the line that takes it off; none is taken off here, as some may be the
+# new user's own.
 for h in "${HELD[@]}"; do
-	echo "   uid ${h%%:*} was $ACCOUNT's, but the user ${h#*:} has it now (it was given again after $ACCOUNT was removed): not taken back, as its entries may be ${h#*:}'s; $STASH keeps it. Take $ACCOUNT's entries off by hand once you know which they are (getfacl -n), or remove $STASH to forget it"
+	u="${h%%:*}" who="${h#*:}"
+	echo "   uid $u was $ACCOUNT's, and the user $who has it now (useradd gave it again after $ACCOUNT was removed). $who can reach what $ACCOUNT was given, by number: rwx on the registered projects and what they hold, and search on the folders above them. Not taken back, as some of these entries may be $who's own; $STASH keeps the uid."
+	named="$("${A[@]}" acl-takeback "$u" --dry-run "${REGS[@]}" 2>&1)" || true
+	if [ -n "$named" ]; then
+		echo "   the access lists that name uid $u ($who now):"
+		printf '%s\n' "$named" | while IFS= read -r l; do echo "     $l"; done
+		echo "   take $ACCOUNT's entries off each once you know they are not $who's: sudo setfacl -x u:$u,d:u:$u <folder> (sudo setfacl -R -P -x u:$u <folder> for what it holds), then remove $STASH"
+	else
+		echo "   no registered project's list names uid $u now"
+	fi
 done
 PEND=""
 for h in "${HELD[@]}"; do PEND="${PEND:+$PEND }${h%%:*}"; done
 if [ "${#TAKE[@]}" = 0 ]; then
 	[ "${#HELD[@]}" -gt 0 ] || echo "   its uid is not known (no user $ACCOUNT, no entry in $ANCHOR, no $STASH): nothing taken back"
+	# Review L3 (A2 round 2): a uid read from $ANCHOR that a user holds now
+	# is kept even when no $STASH was there before: step 3 removes its
+	# entry, and nothing else would know the number.
+	if [ "${#HELD[@]}" -gt 0 ] && [ "$DRY" = 0 ]; then
+		stash "$PEND" || echo "   could not keep the uid in $STASH; a later run will not know it"
+	fi
 elif [ "$DRY" = 1 ]; then
 	for AUID in "${TAKE[@]}"; do
 		tb="$("${A[@]}" acl-takeback "$AUID" --dry-run "${REGS[@]}" 2>&1)" || true
@@ -277,18 +297,38 @@ else
 	echo "   no user $ACCOUNT"
 fi
 
-say "6. the group $GROUP$([ -n "$AUID" ] && echo ", and access lists that name $ACCOUNT's uid $AUID")"
+# Review F4 (A2 round 2): every uid that was the account's, the ones
+# taken back and the ones another user holds now, not only the first.
+ALLU=("${TAKE[@]}")
+for h in "${HELD[@]}"; do ALLU+=("${h%%:*}"); done
+# Runs group-folders <gid|-> once per uid (once with none when no uid is
+# known) and prints the paths named, each once; fails when any run did.
+folders_naming() {
+	local g="$1" rc=0 out u
+	shift
+	if [ "${#ALLU[@]}" = 0 ]; then
+		"${A[@]}" group-folders "$g" "$@" 2>&1 || return 1
+		return 0
+	fi
+	out=""
+	for u in "${ALLU[@]}"; do
+		out="$out$("${A[@]}" group-folders "$g" --uid "$u" "$@" 2>&1)"$'\n' || rc=1
+	done
+	printf '%s' "$out" | awk 'NF && !seen[$0]++'
+	return "$rc"
+}
+say "6. the group $GROUP$([ "${#ALLU[@]}" -gt 0 ] && echo ", and access lists that name $ACCOUNT's uid ${ALLU[*]}")"
 if [ "$LEFT" -gt 0 ]; then
 	echo "   kept: $LEFT account(s) use it"
 	# Step A4: the account's own entries in the registered projects' access
 	# lists (derm project add's grant), named by number with the line that
-	# takes each back; a user made later with this uid would get them.
-	if [ -n "$AUID" ]; then
-		if held="$("${A[@]}" group-folders - "${UIDARG[@]}" "${REGS[@]}" 2>&1)"; then :; else
-			echo "   derm could not check every folder's access list for uid $AUID:"
+	# takes each back; a user made later with one of these uids gets them.
+	if [ "${#ALLU[@]}" -gt 0 ]; then
+		if held="$(folders_naming - "${REGS[@]}")"; then :; else
+			echo "   derm could not check every folder's access list for uid ${ALLU[*]}:"
 		fi
 		if [ -n "$held" ]; then
-			echo "   these access lists still name uid $AUID (step 2b could not take them all back); as root:"
+			echo "   these access lists still name uid ${ALLU[*]} (taken back where step 2b could, and not where another user holds the number now); as root:"
 			printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
 		fi
 	fi
@@ -299,7 +339,7 @@ elif getent group "$GROUP" >/dev/null; then
 	# Review P2R-13: a helper that fails keeps the group.
 	# Step A4: with the account's uid, so a list that still names either
 	# number keeps the group and is named with its setfacl -x line.
-	if held="$("${A[@]}" group-folders "$gid" "${UIDARG[@]}" "${REGS[@]}" 2>&1)"; then checked=1; else checked=0; fi
+	if held="$(folders_naming "$gid" "${REGS[@]}")"; then checked=1; else checked=0; fi
 	if [ -n "$users$members" ]; then
 		echo "   kept: $users $members still use it"
 	elif [ "$checked" = 0 ]; then
@@ -307,7 +347,7 @@ elif getent group "$GROUP" >/dev/null; then
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
 		echo "   check your project folders (find <folder> -gid $gid), give each another group, then remove the group: sudo groupdel $GROUP"
 	elif [ -n "$held" ]; then
-		echo "   kept: these folders still have its id ($gid)$([ -n "$AUID" ] && echo " or uid $AUID in an access list"), which a group or user made later with that id would get:"
+		echo "   kept: these folders still have its id ($gid)$([ "${#ALLU[@]}" -gt 0 ] && echo " or uid ${ALLU[*]} in an access list"), which a group or user made later with that id would get:"
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
 		echo "   give each another group (sudo chgrp <your group> <path>; for a folder's entries inside, the find line it names with -exec chgrp <your group> {} +), run each setfacl -x line named, then remove the group: sudo groupdel $GROUP"
 	else

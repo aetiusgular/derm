@@ -97,7 +97,8 @@ before its entry and its user go, takes the account's uid off every access
 list in the projects you registered: for each person with a
 `/etc/tmpfiles.d/derm-accounts-<person>.conf`, the registry
 `<their home>/.derm/projects.json`, each registered folder, every folder
-above it and what it holds (up to 200,000 entries), as root
+above it and what it holds (up to 200,000 entries; past that it says so
+and fails, so the uid stays kept for a later run), as root
 (`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
 followed and changed through the held descriptor; only entries naming that
 uid go, and no right is widened. The registry is left as it is: a later
@@ -121,10 +122,16 @@ later run reads it only when it is a regular file and not a link, takes
 words of the first line that are decimal and not 0, and lines after it that
 start with `/`. The uids it takes back: the account's own while its user
 exists, else the one `/etc/derm/agents.json` recorded, and each kept uid.
-A kept uid that a user holds now (`useradd` gave the number again after the
-account was removed) is not taken back, since its entries may be that
-user's: the run names it, keeps it in the file, and leaves it to you
-(`getfacl -n` shows which entries are whose; remove the file to forget it).
+A uid read back (from the file or from `agents.json`) that a user holds now
+(`useradd` gave the number again after the account was removed) is not taken
+back, since some of its entries may be that user's own. Until you take them
+off, **that user has what the account was given**: `rwx` and its default on
+each registered project and what it holds, and search on the folders above.
+The run says so, names each list that names the number (as
+`acl-takeback --dry-run` finds them) with the `setfacl -x` line that takes
+it off, names it again in step 6, and keeps the number in the file, written
+now if there was none (A2 round 2, reviews F4 and L3). Remove the file once
+the entries are off, to forget it.
 When the slug was made again since a run that stopped, the new uid and the
 kept old one are both taken back.
 
