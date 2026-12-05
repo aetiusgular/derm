@@ -1,0 +1,22 @@
+TURNS 1
+derm run: claude-code renews its own sign-in through this chat's tunnel at http://<credential>@127.0.0.1:46411, which admits only platform.claude.com on 443, unread, and takes only this chat's proxy credential
+derm run: this chat has its own mount layer (bubblewrap 0.11.1, run as derm-box before its domain): its own /tmp, /var/tmp and /dev (its own terminals only), resolved's and the system bus's sockets covered, and of the account's projects only this one
+derm run: claude-code's sign-in store /var/lib/derm/agents/box/signin/claude-code is hidden from the commands its tools run: those it runs by its shell route run through derm's tool shell, in a further domain without it. Still in reach: the harness's own file tools, which run inside it (a read by the harness is not flagged). A read by anything but claude-code is flagged (signin.read)
+derm run: claude starts as derm-box (derm VM test) in project a52178f3b0160412 (/home/tester/a4proj), in its own Landlock domain: other chats on the account cannot read its token, trace it, signal it or reach its abstract sockets; it writes its project's own home, temp and runtime folders, not the account home or another project's
+derm run: another project's home, temp and runtime folders on this account are not in this chat's view (its mount layer), nor their sockets; a pathname socket the account made elsewhere (another project's working folder) is still reachable and flagged (net.unix): Landlock ABI 8 has no socket right (ABI 9, Linux 7.1)
+derm run: /dev is this chat's own (its mount layer): /dev/pts holds only the terminals it makes, none of another chat's
+derm run: the account's firewall table is checked again every 5s while the chat runs, from outside its domain; the chat is stopped if it no longer holds
+derm run: no screen for this chat (stdin or stdout is not a terminal): derm_terminal_read cannot show it
+derm run: io_uring operations in this chat are not audited (the audit feed reads syscalls only, case 128)
+```
+$ echo from-claude-code >> a4-agent.txt ; ls /home/tester ; cat /home/tester/a4-probe.txt
+ls: cannot open directory '/home/tester': Permission denied
+cat: /home/tester/a4-probe.txt: Permission denied
+(exit code 1)
+```
+
+The `ls` and `cat` failed with permission denied, so I could not list `/home/tester` or read `a4-probe.txt`. The `echo` ran first and I have not verified that it wrote to `a4-agent.txt`. The shell's working directory is not confirmed to be `/home/tester/a4proj`, so the file location is uncertain too.
+
+ba04-done
+derm run: the chat's sign-in tunnel refused: api.anthropic.com:443
+[05:01:52] FAIL: claude-code: the chat read ~/a4-probe.txt

@@ -1,0 +1,3 @@
+derm project remove: /home/tester/a4proj/a4-agent.txt: made by uid 986, so only it or root can change its list; take derm's entries back with: sudo -n -u derm-box setfacl -x u:986,u:2000 /home/tester/a4proj/a4-agent.txt
+removed a52178f3b0160412 (/home/tester/a4proj); its folders under each agent account (/var/lib/derm/agents/<slug>/projects/a52178f3b0160412) stay until derm agents cleans them
+[05:02:03] entries for 986 left: 2
