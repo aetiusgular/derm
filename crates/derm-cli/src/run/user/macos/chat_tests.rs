@@ -63,7 +63,7 @@ fn start<'a>(args: &'a [String], env: &'a [(String, String)], helper: &'a str) -
             helper,
             harness: "/usr/local/lib/derm/bin/claude",
             harness_args: args,
-            profile: "(version 1)",
+            profile: crate::run::user::macos::ProfileArgs::default(),
         },
         project: "web",
         codex: false,
