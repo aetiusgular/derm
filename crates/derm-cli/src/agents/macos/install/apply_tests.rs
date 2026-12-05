@@ -710,7 +710,7 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
     let last = out
         .lines()
         .filter_map(|l| l.strip_prefix("   $ "))
-        .last()
+        .next_back()
         .unwrap()
         .to_string();
     assert_eq!(
