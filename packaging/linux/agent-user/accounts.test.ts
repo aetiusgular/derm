@@ -427,6 +427,23 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(py("acl-takeback", "x", reg).status).toBe(2);
   });
 
+  // Review RA4b-1: a uid read back from agents.json or the kept file is
+  // taken back only while no user holds it; one useradd gave to someone
+  // else since is skipped, named, and kept for a later run. The live
+  // account's own uid is taken back as before.
+  it("takes back no kept uid that a user holds now (RA4b-1)", () => {
+    const un = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
+    const check = un.indexOf('getent passwd "$u"');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(un.indexOf('acl-takeback "$AUID" "${REGS[@]}"'));
+    expect(un).toContain('[ "$u" != "$LIVE" ]');
+    expect(un).toContain("has it now");
+    // What was not taken back stays in the kept file; it goes only when
+    // nothing is left.
+    expect(un).toContain('stash "$PEND"');
+    expect(un).not.toMatch(/^\s*rm -f "\$STASH"\s*$/m);
+  });
+
   it("names what the mount layer needs (PG-6)", () => {
     const run = (bwrap: string, restrict: string | null, profile: string) => {
       const base = mkdtempSync(join(tmpdir(), "derm-pg6-"));

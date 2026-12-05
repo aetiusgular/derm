@@ -58,9 +58,11 @@ cleanup() {
 	rm -f "$SYSCTL_CONF" /etc/derm/tiocsti.before "$SUMS" 2>/dev/null || true
 	chmod 0755 /usr/local/libexec /usr/local/libexec/derm 2>/dev/null || true
 	rm -rf "$LIBEXEC" 2>/dev/null || true
+	rm -f /etc/derm/uninstall-max1.uid 2>/dev/null || true
 	rmdir /usr/local/libexec/derm /etc/derm 2>/dev/null || true
 	"$NFT" delete table inet l2e2e_accept >/dev/null 2>&1 || true
 	for u in "$OWNER" "$OTHER"; do userdel --remove "$u" >/dev/null 2>&1 || true; done
+	userdel derm-rv2reuse >/dev/null 2>&1 || true
 	groupdel derm-agents >/dev/null 2>&1 || true
 	kill "${LISTENER_PID:-}" >/dev/null 2>&1 || true
 	rm -rf "$WORK"
@@ -450,6 +452,16 @@ chown "$OWNER" "$OHOME/.derm/projects.json"
 grep -q "^== 2b. the access lists in the registered projects that name derm-max1's uid $UID1" "$WORK/un1.log"; expect "...step 2b names the uid (RA4-6)" 0 "$?"
 expect "...a registry it cannot read keeps the uid for a later run" "$UID1" "$(head -n 1 /etc/derm/uninstall-max1.uid 2>/dev/null)"
 printf '{"version":1,"projects":[{"id":"6853732bf2a99f2b","folder":"%s","name":"p","added":1}]}\n' "$PROJ" >"$OHOME/.derm/projects.json"
+# Review RA4b-1: useradd gives the kept number to someone else before the
+# re-run; the re-run takes nothing of theirs back, says why, and keeps it.
+useradd -M -N -u "$UID1" -s /usr/sbin/nologin derm-rv2reuse
+"$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1r.log" 2>&1; expect "uninstall max1 again, its uid given to another user" 0 "$?"
+grep -q "uid $UID1 was derm-max1's, but the user derm-rv2reuse has it now" "$WORK/un1r.log"; expect "...names the user that has the uid now (RA4b-1)" 0 "$?"
+grep -q "uid $UID1 taken off" "$WORK/un1r.log"; expect "...and takes nothing back for it" 1 "$?"
+case " $(acl_as names "$PROJ" access) " in *" $UID1 "*) r=0 ;; *) r=1 ;; esac; expect "...the project's list still names the uid" 0 "$r"
+expect "...the home's list too" "$UID1" "$(acl_as names "$OHOME" access)"
+expect "...and the kept uid stays for a later run" "$UID1" "$(head -n 1 /etc/derm/uninstall-max1.uid 2>/dev/null)"
+userdel derm-rv2reuse
 "$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1b.log" 2>&1; expect "uninstall max1 again, the user gone" 0 "$?"
 grep -q "uid $UID1 taken off" "$WORK/un1b.log"; expect "...takes the uid back by the kept number" 0 "$?"
 expect "the home's list names no max1" "" "$(acl_as names "$OHOME" access)"

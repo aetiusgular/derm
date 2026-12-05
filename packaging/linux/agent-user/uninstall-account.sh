@@ -113,14 +113,41 @@ fi
 # registries it reads, in a file only root writes until its take-back is
 # done; a later run reads it back.
 STASH="/etc/derm/uninstall-$SLUG.uid"
+LIVE="$AUID"
+KEPT=""
 if [ -z "$AUID" ]; then AUID="$("${A[@]}" anchor-uid "$SLUG" 2>/dev/null || true)"; fi
 if [ -f "$STASH" ] && [ ! -L "$STASH" ]; then
-	[ -n "$AUID" ] || AUID="$(head -n 1 "$STASH")"
+	KEPT="$(head -n 1 "$STASH")"
 	while IFS= read -r r; do
 		case "$r" in /*) REGS+=("$r") ;; esac
 	done < <(tail -n +2 "$STASH")
 fi
 case "$AUID" in ''|0|*[!0-9]*) AUID="" ;; esac
+# Review RA4b-1: the uids to take back. The live account's own (made by
+# install.sh, checked above), and a number read back from agents.json or
+# from $STASH, which was the account's but has had no user since step 5:
+# useradd may have given it again since (note CG run U3), so it is taken
+# back only while no user holds it. One a live account holds now, someone
+# other than the one recorded, is skipped and named, and $STASH keeps it.
+# A slug made again since a run that stopped has its new uid live and the
+# old one in $STASH: both are taken back, and $STASH keeps what is left.
+TAKE=()
+HELD=()
+[ -n "$LIVE" ] && TAKE+=("$LIVE")
+read -r -a KEPTS <<<"$KEPT" || true
+SEEN="$LIVE"
+for u in "$AUID" "${KEPTS[@]}"; do
+	case "$u" in ''|0|*[!0-9]*) continue ;; esac
+	case " $SEEN " in *" $u "*) continue ;; esac
+	SEEN="$SEEN $u"
+	if [ "$u" != "$LIVE" ] && who="$(getent passwd "$u" | cut -d: -f1)" && [ -n "$who" ]; then
+		HELD+=("$u:$who")
+	else
+		TAKE+=("$u")
+	fi
+done
+[ -n "$AUID" ] || AUID="${TAKE[0]-}"
+case " ${TAKE[*]} " in *" $AUID "*) ;; *) AUID="${TAKE[0]-}" ;; esac
 UIDARG=()
 [ -n "$AUID" ] && UIDARG=(--uid "$AUID")
 
@@ -144,25 +171,40 @@ fi
 # opens every part with no link followed and writes through the held inode
 # (accounts.py acl-takeback); it takes only entries naming this uid and
 # widens nothing.
-say "2b. the access lists in the registered projects that name $ACCOUNT's uid${AUID:+ $AUID}"
-if [ -z "$AUID" ]; then
-	echo "   its uid is not known (no user $ACCOUNT, no entry in $ANCHOR, no $STASH): nothing taken back"
+# Keeps, in $STASH, the uids not yet taken back (first line) and the
+# registries; removes it when none is left.
+stash() {
+	[ -d /etc/derm ] && [ ! -L /etc/derm ] || return 1
+	if [ -z "$1" ]; then rm -f "$STASH"; return 0; fi
+	(umask 077; { echo "$1"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH")
+}
+say "2b. the access lists in the registered projects that name $ACCOUNT's uid${TAKE[*]:+ ${TAKE[*]}}"
+for h in "${HELD[@]}"; do
+	echo "   uid ${h%%:*} was $ACCOUNT's, but the user ${h#*:} has it now (it was given again after $ACCOUNT was removed): not taken back, as its entries may be ${h#*:}'s; $STASH keeps it. Take $ACCOUNT's entries off by hand once you know which they are (getfacl -n), or remove $STASH to forget it"
+done
+PEND=""
+for h in "${HELD[@]}"; do PEND="${PEND:+$PEND }${h%%:*}"; done
+if [ "${#TAKE[@]}" = 0 ]; then
+	[ "${#HELD[@]}" -gt 0 ] || echo "   its uid is not known (no user $ACCOUNT, no entry in $ANCHOR, no $STASH): nothing taken back"
 elif [ "$DRY" = 1 ]; then
-	tb="$("${A[@]}" acl-takeback "$AUID" --dry-run "${REGS[@]}" 2>&1)" || true
-	[ -n "$tb" ] && printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done
+	for AUID in "${TAKE[@]}"; do
+		tb="$("${A[@]}" acl-takeback "$AUID" --dry-run "${REGS[@]}" 2>&1)" || true
+		[ -n "$tb" ] && printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done
+	done
 	echo "   (dry run: taken off nothing)"
 else
-	if [ -d /etc/derm ] && [ ! -L /etc/derm ]; then
-		(umask 077; { echo "$AUID"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH") ||
-			echo "   could not keep the uid in $STASH; a run stopped after step 5 will not know it"
-	fi
-	if tb="$("${A[@]}" acl-takeback "$AUID" "${REGS[@]}" 2>&1)"; then
-		rm -f "$STASH"
-	else
-		echo "   not every list was changed; step 6 names what is left, and running this again tries again:"
-	fi
-	if [ -n "$tb" ]; then printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done; else echo "   none named it"; fi
+	stash "$(printf '%s ' "${TAKE[@]}" $PEND | sed 's/ $//')" ||
+		echo "   could not keep the uid in $STASH; a run stopped after step 5 will not know it"
+	for AUID in "${TAKE[@]}"; do
+		if tb="$("${A[@]}" acl-takeback "$AUID" "${REGS[@]}" 2>&1)"; then :; else
+			PEND="${PEND:+$PEND }$AUID"
+			echo "   not every list was changed for uid $AUID; step 6 names what is left, and running this again tries again:"
+		fi
+		if [ -n "$tb" ]; then printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done; else echo "   none named uid $AUID"; fi
+	done
+	stash "$PEND" || true
 fi
+AUID="${UIDARG[1]-}"
 
 say "3. the entry for $ACCOUNT in $ANCHOR"
 LEFT=0
