@@ -30,6 +30,10 @@
 //! a sibling of that project can still do, and (c)'s per-chat ports in the
 //! profile are a second wall that M1 settles (`run::seatbelt`).
 
+/// The per-account lock (C2 (5)): `lock::lock_account`.
+pub(crate) mod lock;
+mod sweep;
+
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).
 pub(crate) struct LaunchSpec<'a> {
@@ -101,7 +105,7 @@ pub(crate) fn chat_env(_spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>,
 /// safe). A row of the account whose project is missing or empty, or that
 /// is no longer seen alive with no `run.stop` yet, counts as another
 /// project's. Each refusal names the chat that holds the account and its
-/// project. Not built: lane B1.
+/// project.
 pub(crate) fn account_project_verdict(
     running: Result<&[serde_json::Value], &str>,
     account: &str,
@@ -157,7 +161,7 @@ fn row_str<'a>(row: &'a serde_json::Value, key: &str) -> Option<&'a str> {
 /// [`account_project_verdict`]) and ends nothing. `Err(why)` when the list
 /// could not be read: at a start the chat is refused (as
 /// [`account_project_verdict`] refuses it); at an end nothing is ended and
-/// the next start sweeps. Not built: lane B1.
+/// the next start sweeps.
 pub(crate) fn account_idle(
     running: Result<&[serde_json::Value], &str>,
     account: &str,
@@ -178,7 +182,7 @@ pub(crate) fn account_idle(
 /// count). `Err(why)` naming the account, how many remain and their pids,
 /// or why the list could not be read: the chat is refused (fail safe; a
 /// process the sweep missed would read the next chat's environment, and
-/// with it that project's proxy credential). Not built: lane B1.
+/// with it that project's proxy credential).
 pub(crate) fn leftover_verdict(
     procs: Result<&[derm_core::kinfo::Owned], &str>,
     account: &str,
@@ -228,9 +232,9 @@ pub(crate) fn leftover_verdict(
 /// [`derm_core::kinfo::pids_by_uid`], under the process-list lock). `Err` for
 /// uid 0 and for the caller's own real uid (never as root, never the
 /// person; derm's Linux `run/landlock/reprobe.rs` `sweep_allowed`), and
-/// when the drop or the list fails. Not built: lane B1.
-pub(crate) fn end_processes_of(_uid: u32, _gid: u32) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+/// when the drop or the list fails.
+pub(crate) fn end_processes_of(uid: u32, gid: u32) -> Result<(), String> {
+    sweep::end_rounds(uid, gid).map(|_| ())
 }
 
 /// RCHK6-1 (contract C2 (6) step (3), Revise 7): the check after the
@@ -242,7 +246,7 @@ pub(crate) fn end_processes_of(_uid: u32, _gid: u32) -> Result<(), String> {
 /// account, the uid and the pids; `Err(why)` when the list could not be read
 /// (an error, a full buffer). The caller reads again for a short bound
 /// before it refuses ([`sweep_and_check`]): launchd reaps an orphan's
-/// zombie. Not built: lane B1.
+/// zombie.
 pub(crate) fn uid_list_verdict(
     pids: Result<&[u32], &str>,
     account: &str,
@@ -293,9 +297,9 @@ pub(crate) struct Swept {
 /// pass; every miss of the sweep (a process that keeps forking, one forked
 /// during a round, one launchd started) ends in `Err`, naming the account
 /// and the pids. `Err` for uid 0 and for the caller's own real uid, as
-/// [`end_processes_of`]. Not built: lane B1.
-pub(crate) fn sweep_and_check(_account: &str, _uid: u32, _gid: u32) -> Result<Swept, String> {
-    Err("not built: lane B1 (contract C2 (6) step (3), RCHK6-1)".into())
+/// [`end_processes_of`].
+pub(crate) fn sweep_and_check(account: &str, uid: u32, gid: u32) -> Result<Swept, String> {
+    sweep::sweep_and_check(account, uid, gid)
 }
 
 /// What the start check read about the account's keychain, inside the
@@ -315,7 +319,7 @@ pub(crate) struct KeychainProbe<'a> {
 
 /// `Ok` only when the account's default keychain is the installer's locked
 /// one (exit 36, interaction not allowed, B0 R4c) inside a new session; any
-/// other reading refuses the start, naming it. Not built: lane B1.
+/// other reading refuses the start, naming it.
 pub(crate) fn keychain_verdict(p: &KeychainProbe<'_>) -> Result<(), String> {
     /// `errSecInteractionNotAllowed`'s exit from `security show-keychain-info`
     /// on a locked keychain with no user interaction (B0 R4c, V by run).
