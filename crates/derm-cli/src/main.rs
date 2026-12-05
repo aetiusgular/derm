@@ -61,6 +61,29 @@ fn main() -> ExitCode {
     // Case 114: `derm run` holds a chat token and the harness it starts
     // inherits the limit (P2-4).
     derm_core::platform::no_core_dumps();
+    // The macOS root helper (contracts/macos-accounts.md C5, lane B1's
+    // request I-1): the root copy installed as
+    // /usr/local/lib/derm/bin/derm-macos-account is this binary, told by its
+    // own name, before any argument parsing, config, logging or environment
+    // read. A non-UTF-8 argument is refused.
+    #[cfg(target_os = "macos")]
+    {
+        let mut raw = std::env::args_os();
+        let named = raw.next().is_some_and(|a0| {
+            std::path::Path::new(&a0).file_name()
+                == Some(std::ffi::OsStr::new("derm-macos-account"))
+        });
+        if named {
+            let Some(rest) = raw
+                .map(|a| a.into_string().ok())
+                .collect::<Option<Vec<String>>>()
+            else {
+                eprintln!("derm-macos-account: refused: an argument is not UTF-8");
+                return ExitCode::from(1);
+            };
+            return run::user::macos::helper::main(&rest);
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // What an exited harness left running outlives `derm`, as on Unix (case
     // 68); until `derm` returns, or unwinds out of here, a late console close
