@@ -86,6 +86,57 @@ pub struct Record {
     /// (review RA4-3; decision D-4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<Kept>,
+    /// What the grant changed, besides its own entries, on a list that was
+    /// there before: the old mask and the entries it cut to what that mask
+    /// gave them (Tony's call C6 (b), review RA4b-2), per path and list, so
+    /// the undo puts the list back as it was. Absent in records made before
+    /// it: the undo then cuts the mask to the union left, never widening
+    /// (review RA4-4), and drops nothing on a guess.
+    #[serde(default, rename = "maskBefore", skip_serializing_if = "Vec::is_empty")]
+    pub mask_before: Vec<MaskWas>,
+}
+
+/// One list's mask before a grant, and the entries the grant cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaskWas {
+    pub path: String,
+    /// The default list's (else the access list's).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
+    /// The old mask, `rwx`; absent: the list had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
+    /// The entries cut, with their perms before: `user:<uid>:rwx`,
+    /// `group:<gid>:rwx`, `group::rwx` (the owning group).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<String>,
+}
+
+impl MaskWas {
+    fn of(path: &str, default: bool, w: &acl::Was) -> MaskWas {
+        MaskWas {
+            path: path.to_string(),
+            default,
+            mask: w.mask.map(acl::perm_text),
+            cut: w.cut.iter().map(acl::cut_text).collect(),
+        }
+    }
+
+    /// Read back; `None` when a part is not one derm writes (the record's
+    /// check refuses such a file before this is reached).
+    pub(crate) fn was(&self) -> Option<acl::Was> {
+        let mask = match &self.mask {
+            Some(m) => Some(acl::parse_perm(m)?),
+            None => None,
+        };
+        let cut = self
+            .cut
+            .iter()
+            .map(|c| acl::parse_cut(c))
+            .collect::<Option<Vec<_>>>()?;
+        Some(acl::Was { mask, cut })
+    }
 }
 
 /// Entries one path below a tree record had before the grant.
@@ -127,6 +178,8 @@ struct Ix<'a> {
     listed: [HashSet<&'a str>; 2],
     /// For a tree record, what each path below had of the person's.
     kept: HashMap<&'a str, Vec<(bool, u32)>>,
+    /// Each list's mask before the grant, by path and list (`maskBefore`).
+    was: HashMap<(&'a str, bool), &'a MaskWas>,
 }
 
 impl<'a> Ix<'a> {
@@ -159,13 +212,23 @@ impl<'a> Ix<'a> {
                     .map(|(d, e)| (d, e.id)),
             );
         }
+        let mut was = HashMap::new();
+        for w in &r.mask_before {
+            was.entry((w.path.as_str(), w.default)).or_insert(w);
+        }
         Ix {
             r,
             drops,
             ids,
             listed,
             kept,
+            was,
         }
+    }
+
+    /// The list's mask before this record's grant, when it recorded one.
+    fn was(&self, path: &str, default: bool) -> Option<acl::Was> {
+        self.was.get(&(path, default)).and_then(|w| w.was())
     }
 
     /// For a tree record: whether `path` below had the list before.
@@ -328,21 +391,15 @@ fn plan(
     p
 }
 
-/// A line when giving the accounts their entries widened what another entry
-/// gets through the mask (review RA4-4: the mask is shared by the group
-/// class).
-fn widen_note(
-    path: &Path,
-    list: &str,
-    before: &[Entry],
-    after: &[Entry],
-    ids: &[u32],
-) -> Option<String> {
-    let w = acl::widened(before, after, ids);
-    if w.is_empty() {
+/// A line when the accounts' entries needed a wider mask than the list
+/// had: derm widened it and cut every other entry of the group class to
+/// what the old mask gave it (Tony's call C6 (b)), and says whom.
+fn cut_note(path: &Path, list: &str, was: &acl::Was) -> Option<String> {
+    if was.cut.is_empty() {
         return None;
     }
-    let who: Vec<String> = w
+    let who: Vec<String> = was
+        .cut
         .iter()
         .map(|e| match e.tag {
             acl::GROUP_OBJ => "the owning group".to_string(),
@@ -351,7 +408,7 @@ fn widen_note(
         })
         .collect();
     Some(format!(
-        "{}: the {list} list's mask had cut what {} get; the accounts' entries need it wider, so they get more now",
+        "{}: the {list} list's mask was narrower than the accounts need; derm widened it for them alone and cut {} to what the old mask gave, so no one else gets more; `derm project remove` puts the list back as it was",
         path.display(),
         who.join(", ")
     ))
@@ -483,23 +540,26 @@ pub fn grant(
     want_d.push((me, 7));
     let pa = plan(access.as_deref(), &want, others, &top_path, false);
     let pd = plan(default.as_deref(), &want_d, others, &top_path, true);
+    let mut top_was: Vec<MaskWas> = Vec::new();
     if !pa.write.is_empty() {
         let old = access
             .clone()
             .unwrap_or_else(|| acl::from_mode(top.st.st_mode));
-        let l = acl::with(old.clone(), &pa.write);
+        let (l, was) = acl::with_was(old, &pa.write);
         top.set(ACCESS, Some(&l)).map_err(|e| match e {
             Error::NoLists(w) => no_lists(project, &w),
             e => e.to_string(),
         })?;
-        out.notes
-            .extend(widen_note(project, "access", &old, &l, &ids));
+        if access.is_some() && was.changed(&l) {
+            top_was.push(MaskWas::of(&top_path, false, &was));
+        }
+        out.notes.extend(cut_note(project, "access", &was));
     }
     if !pd.write.is_empty() {
         let old = default
             .clone()
             .unwrap_or_else(|| acl::base_of(access.as_deref(), top.st.st_mode));
-        let l = acl::with(old.clone(), &pd.write);
+        let (l, was) = acl::with_was(old, &pd.write);
         if let Err(e) = top.set(DEFAULT, Some(&l)) {
             // Review RA4-10: the access list written above has no record
             // yet; put it back as it was before refusing.
@@ -516,10 +576,10 @@ pub fn grant(
             }
             return Err(e.to_string());
         }
-        let mut all = ids.clone();
-        all.push(me);
-        out.notes
-            .extend(widen_note(project, "default", &old, &l, &all));
+        if default.is_some() && was.changed(&l) {
+            top_was.push(MaskWas::of(&top_path, true, &was));
+        }
+        out.notes.extend(cut_note(project, "default", &was));
     }
     let mut entries = texts(false, &pa.rec);
     entries.extend(texts(true, &pd.rec));
@@ -533,6 +593,7 @@ pub fn grant(
             listed_before: vec![],
             default_before: None,
             kept: vec![],
+            mask_before: top_was,
         });
     }
 
@@ -561,11 +622,12 @@ pub fn grant(
                     .is_some_and(|l| l.iter().any(|x| x.tag == USER && x.id == e.id))
             })
             .collect();
+        let mut above_was = Vec::new();
         if !fresh.is_empty() {
             let old = current
                 .clone()
                 .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
-            let l = acl::with(old.clone(), &fresh);
+            let (l, was) = acl::with_was(old, &fresh);
             if let Err(e) = h.set(ACCESS, Some(&l)) {
                 out.notes.push(format!(
                     "{}: not changed ({e}); an account may not reach the project through it",
@@ -573,8 +635,10 @@ pub fn grant(
                 ));
                 continue;
             }
-            out.notes
-                .extend(widen_note(&h.path, "access", &old, &l, &ids));
+            if current.is_some() && was.changed(&l) {
+                above_was.push(MaskWas::of(&path, false, &was));
+            }
+            out.notes.extend(cut_note(&h.path, "access", &was));
         }
         out.records.push(Record {
             path,
@@ -585,6 +649,7 @@ pub fn grant(
             listed_before: vec![],
             default_before: None,
             kept: vec![],
+            mask_before: above_was,
         });
     }
 
@@ -611,6 +676,7 @@ pub fn grant(
     let mut listed_before = Vec::new();
     let mut default_before = Vec::new();
     let mut kept = Vec::new();
+    let mut tree_was = Vec::new();
     let mut seen = 0usize;
     walk(top, &mut seen, &mut |h: &Held| {
         if h.is_link() {
@@ -707,13 +773,15 @@ pub fn grant(
             let old = access
                 .clone()
                 .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
-            let l = acl::with(old.clone(), &pa.write);
+            let (l, was) = acl::with_was(old, &pa.write);
             if let Err(e) = h.set(ACCESS, Some(&l)) {
                 out.notes.push(format!("not changed: {e}"));
                 return;
             }
-            out.notes
-                .extend(widen_note(&h.path, "access", &old, &l, &ids));
+            if access.is_some() && was.changed(&l) {
+                tree_was.push(MaskWas::of(&p, false, &was));
+            }
+            out.notes.extend(cut_note(&h.path, "access", &was));
         }
         if dir {
             want = ids.iter().map(|&i| (i, 7)).collect();
@@ -733,9 +801,14 @@ pub fn grant(
                 let old = default
                     .clone()
                     .unwrap_or_else(|| acl::base_of(access.as_deref(), h.st.st_mode));
-                let l = acl::with(old, &pd.write);
+                let (l, was) = acl::with_was(old, &pd.write);
                 if let Err(e) = h.set(DEFAULT, Some(&l)) {
                     out.notes.push(format!("not changed: {e}"));
+                } else {
+                    if default.is_some() && was.changed(&l) {
+                        tree_was.push(MaskWas::of(&p, true, &was));
+                    }
+                    out.notes.extend(cut_note(&h.path, "default", &was));
                 }
             }
         }
@@ -763,6 +836,7 @@ pub fn grant(
         listed_before,
         default_before: Some(default_before),
         kept,
+        mask_before: tree_was,
     });
     Ok(out)
 }
@@ -822,6 +896,17 @@ fn merged(records: &[Record]) -> Vec<Record> {
                 let theirs: HashSet<&String> = r.listed_before.iter().collect();
                 m.listed_before.retain(|p| theirs.contains(p));
                 m.kept.extend(r.kept.iter().cloned());
+                // The first grant's mask is the one from before derm: a
+                // later grant's saw the first one's widening.
+                for w in &r.mask_before {
+                    if !m
+                        .mask_before
+                        .iter()
+                        .any(|x| x.path == w.path && x.default == w.default)
+                    {
+                        m.mask_before.push(w.clone());
+                    }
+                }
             }
             None => out.push(r.clone()),
         }
@@ -884,7 +969,15 @@ pub fn undo(
                         .filter(|&&id| claim(others, &p, default, id).is_none())
                         .map(|&id| (id, None))
                         .collect();
-                    if let Err((e, specs)) = take_back(h, name, &drop, x.listed(&p, default)) {
+                    let held = |id: u32| claim(others, &p, default, id);
+                    if let Err((e, specs)) = take_back(
+                        h,
+                        name,
+                        &drop,
+                        x.listed(&p, default),
+                        x.was(&p, default),
+                        &held,
+                    ) {
                         notes.push(refused_line(h, &e, &specs, me, names));
                     }
                 }
@@ -898,7 +991,15 @@ pub fn undo(
                     .filter(|(d, e)| *d == default && e.tag == USER)
                     .map(|(_, e)| (e.id, claim(others, &r.path, default, e.id)))
                     .collect();
-                if let Err((e, specs)) = take_back(&held, name, &drop, r.had(default)) {
+                let still = |id: u32| claim(others, &r.path, default, id);
+                if let Err((e, specs)) = take_back(
+                    &held,
+                    name,
+                    &drop,
+                    r.had(default),
+                    x.was(&r.path, default),
+                    &still,
+                ) {
                     notes.push(refused_line(&held, &e, &specs, me, names));
                 }
             }
@@ -938,9 +1039,14 @@ fn refused_line(
 /// with `keep` `None` the named user entry goes; with `Some(perm)` another
 /// project still holds it, and it is cut to what that project needs (a
 /// share of a folder above holds `--x` where this project's own entry was
-/// `rwx`). The mask never widens ([`acl::without`]). A list left with only
-/// the base entries that was not there before (`had` false) is dropped:
-/// the access list as the mode, the owning group cut to the mask
+/// `rwx`). Then the mask: with `was` (the list's mask before the grant and
+/// the entries the grant cut, Tony's call C6 (b)) the list is put back as
+/// it was, the mask widened only by what `held` says other registered
+/// projects' entries left on it need ([`acl::Was::restore`]); with none (a
+/// list derm made, or a record from before `maskBefore`), the old mask cut
+/// to the union left, so it never widens ([`acl::narrow`]). A list left
+/// with only the base entries that was not there before (`had` false) is
+/// dropped: the access list as the mode, the owning group cut to the mask
 /// ([`acl::strip`]); the default list removed. Errors carry the `setfacl`
 /// specs for the line that would do it.
 fn take_back(
@@ -948,6 +1054,8 @@ fn take_back(
     name: &str,
     drop: &[(u32, Option<u16>)],
     had: bool,
+    was: Option<acl::Was>,
+    held: &dyn Fn(u32) -> Option<u16>,
 ) -> Result<(), (Error, Vec<String>)> {
     let default = name == DEFAULT;
     let spec = |id: u32| {
@@ -958,7 +1066,7 @@ fn take_back(
         }
     };
     let all: Vec<String> = drop.iter().map(|(id, _)| spec(*id)).collect();
-    if drop.is_empty() {
+    if drop.is_empty() && was.is_none() {
         return Ok(());
     }
     let list = match h.get(name) {
@@ -968,7 +1076,6 @@ fn take_back(
     };
     let mut left = list.clone();
     let mut specs = Vec::new();
-    let mut changed = false;
     for &(id, keep) in drop {
         let Some(pos) = left.iter().position(|e| e.tag == USER && e.id == id) else {
             continue;
@@ -977,21 +1084,26 @@ fn take_back(
             None => {
                 left.remove(pos);
                 specs.push(spec(id));
-                changed = true;
             }
-            Some(need) => {
-                let cut = left[pos].perm & need;
-                if cut != left[pos].perm {
-                    left[pos].perm = cut;
-                    changed = true;
-                }
-            }
+            Some(need) => left[pos].perm &= need,
         }
     }
-    if !changed {
+    match &was {
+        Some(w) => {
+            let need = left
+                .iter()
+                .filter(|e| e.tag == USER)
+                .filter_map(|e| held(e.id).map(|p| p & e.perm))
+                .fold(0, |a, p| a | p);
+            w.restore(&mut left, need);
+        }
+        None if left != list => acl::narrow(&mut left),
+        None => {}
+    }
+    left.sort_by_key(|e| (e.tag, e.id));
+    if left == list {
         return Ok(());
     }
-    acl::narrow(&mut left);
     let res = if acl::only_base(&left) && !had {
         if default {
             h.set(DEFAULT, None)
@@ -1379,7 +1491,9 @@ mod tests {
 
     /// Review RA4-4, the grant's half: a mask the person had narrowed widens
     /// only by what the accounts need, not to the whole union as setfacl
-    /// would, and the widening that is left is named.
+    /// would; since Tony's call C6 (b) the other entries are cut to what the
+    /// old mask gave them, which is named, and the undo puts the list back
+    /// exactly (it had kept the widened mask, `rw-`, before C6 (b)).
     #[test]
     fn the_grant_widens_a_narrowed_mask_only_by_what_it_adds_and_says_so() {
         let d = tmp("mask");
@@ -1427,18 +1541,171 @@ mod tests {
             "{:?}",
             g.notes
         );
-        // The undo never widens the mask past what it is; it cannot narrow
-        // it back to r-- without the old mask stored (fix round 1, RA4-4:
-        // setfacl -x would leave the union, rwx).
+        // Bob, rwx through r--, is cut to r--: he reads as before, no more.
+        let bob = after
+            .iter()
+            .find(|e| e.tag == USER && e.id == 54400)
+            .unwrap();
+        assert_eq!(bob.perm, 4, "{after:?}");
+        // The undo puts the mask back to r-- and bob's own entry to rwx (the
+        // old mask stored, C6 (b); setfacl -x would leave the union, rwx).
         undo(&g.records, &[], me(), &|_| None);
         let back = list(&f, ACCESS).unwrap();
-        assert_eq!(
-            back.iter().find(|e| e.tag == acl::MASK).unwrap().perm,
-            6,
-            "{back:?}"
+        assert_eq!(back, l, "the list as it was");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Every list and mode under `paths`, for an exact comparison.
+    type Lists = (u32, Option<Vec<Entry>>, Option<Vec<Entry>>);
+
+    fn snapshot(paths: &[PathBuf]) -> Vec<Lists> {
+        paths
+            .iter()
+            .map(|p| {
+                let h = acl::open_from_root(p, |_| Ok(())).unwrap();
+                let d = if acl::is_dir(&h.st) {
+                    h.get(DEFAULT).unwrap()
+                } else {
+                    None
+                };
+                (h.st.st_mode & 0o7777, h.get(ACCESS).unwrap(), d)
+            })
+            .collect()
+    }
+
+    fn named(perm: u16, id: u32) -> Entry {
+        Entry {
+            tag: USER,
+            perm,
+            id,
+        }
+    }
+
+    /// A list of the person's naming BOB, then a `chmod` to `mode`, which
+    /// sets the mask from its group bits (`__posix_acl_chmod_masq`).
+    fn bob_then_chmod(p: &Path, bob: u16, mode: u32) {
+        let h = acl::open_from_root(p, |_| Ok(())).unwrap();
+        let l = acl::with(acl::from_mode(h.st.st_mode), &[named(bob, 54400)]);
+        h.set(ACCESS, Some(&l)).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Tony's call C6 (b): grant then remove gives back every list exactly
+    /// as it was, mask included: a folder above with a narrowed mask, the
+    /// project's access list and a default list with a narrowed mask, a
+    /// default list of the base entries alone (no mask), a file with a
+    /// narrowed mask, and a folder and files with no list at all. While
+    /// granted, nothing but the accounts' entries gives more than before.
+    #[test]
+    fn a_grant_and_its_remove_give_back_each_list_exactly_mask_included() {
+        let d = tmp("exact");
+        let home = d.join("home");
+        let proj = home.join("proj");
+        let src = proj.join("src");
+        let (a, b, plain) = (src.join("a.rs"), src.join("b.rs"), proj.join("plain.txt"));
+        std::fs::write(&b, "b").unwrap();
+        std::fs::write(&plain, "p").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // The home: bob r-x, cut to r-- by `chmod 740`.
+        bob_then_chmod(&home, 5, 0o740);
+        // The project: bob rwx through r-x; a default list with mask r--.
+        bob_then_chmod(&proj, 7, 0o750);
+        let ph = acl::open_from_root(&proj, |_| Ok(())).unwrap();
+        let mut def = acl::with(acl::from_mode(0o750), &[named(7, 54400)]);
+        def.iter_mut()
+            .filter(|e| e.tag == acl::MASK)
+            .for_each(|e| e.perm = 4);
+        ph.set(DEFAULT, Some(&def)).unwrap();
+        // A folder inside with a default list of the base entries alone.
+        let sh = acl::open_from_root(&src, |_| Ok(())).unwrap();
+        sh.set(DEFAULT, Some(&acl::from_mode(0o750))).unwrap();
+        // A file with bob rw- cut to r-- by `chmod 640`.
+        bob_then_chmod(&b, 6, 0o640);
+        let paths = [
+            home.clone(),
+            proj.clone(),
+            src.clone(),
+            a.clone(),
+            b.clone(),
+            plain.clone(),
+        ];
+        let before = snapshot(&paths);
+        assert!(before[2]
+            .2
+            .as_ref()
+            .is_some_and(|l| acl::mask_of(l).is_none()));
+
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&proj, ACCESS), ACCT) && names(&list(&b, ACCESS), ACCT));
+        // Bob and the owning group get nothing more through the wider masks.
+        let through = |l: &[Entry], tag: u16, id: u32| {
+            let m = acl::mask_of(l).unwrap_or(7);
+            l.iter()
+                .find(|e| e.tag == tag && (tag != USER || e.id == id))
+                .map_or(0, |e| e.perm & m)
+        };
+        for (i, p) in paths.iter().enumerate() {
+            for (was, now) in [
+                (&before[i].1, list(p, ACCESS)),
+                (
+                    &before[i].2,
+                    if p.is_dir() { list(p, DEFAULT) } else { None },
+                ),
+            ] {
+                let (Some(was), Some(now)) = (was, now) else {
+                    continue;
+                };
+                for (tag, id) in [(USER, 54400), (acl::GROUP_OBJ, 0)] {
+                    assert!(
+                        through(&now, tag, id) & !through(was, tag, id) == 0,
+                        "{}: {tag:#x} gained: {was:?} -> {now:?}",
+                        p.display()
+                    );
+                }
+            }
+        }
+        assert!(
+            g.notes
+                .iter()
+                .any(|n| n.contains("b.rs") && n.contains("user 54400")),
+            "{:?}",
+            g.notes
         );
-        assert!(!names(&Some(back.clone()), ACCT));
-        assert!(back.iter().any(|e| e.tag == USER && e.id == 54400));
+        let rec: serde_json::Value = serde_json::to_value(&g.records).unwrap();
+        assert!(rec.to_string().contains("maskBefore"), "{rec}");
+
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(snapshot(&paths), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A record from before `maskBefore` (no stored mask) is read the old
+    /// way: the undo never widens and drops no list it cannot tell was
+    /// derm's (review RA4-4), though it cannot put a cut entry back.
+    #[test]
+    fn a_record_with_no_stored_mask_is_undone_without_widening() {
+        let d = tmp("nomask");
+        let proj = d.join("home/proj");
+        let b = proj.join("src/b.rs");
+        std::fs::write(&b, "b").unwrap();
+        bob_then_chmod(&b, 6, 0o640);
+        let before = snapshot(std::slice::from_ref(&b));
+        let mut g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        for r in &mut g.records {
+            r.mask_before.clear();
+        }
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        let after = list(&b, ACCESS).unwrap();
+        assert!(!names(&Some(after.clone()), ACCT));
+        let m = acl::mask_of(&after).unwrap();
+        assert_eq!(m & !acl::mask_of(before[0].1.as_ref().unwrap()).unwrap(), 0);
+        let bob = after
+            .iter()
+            .find(|e| e.tag == USER && e.id == 54400)
+            .unwrap();
+        assert_eq!(bob.perm & m, 4, "bob reads as before, no more: {after:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

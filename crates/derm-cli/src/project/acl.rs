@@ -224,7 +224,7 @@ fn group_class(entries: &[Entry]) -> u16 {
         .fold(0, |a, e| a | e.perm)
 }
 
-fn mask_of(entries: &[Entry]) -> Option<u16> {
+pub fn mask_of(entries: &[Entry]) -> Option<u16> {
     entries.iter().find(|e| e.tag == MASK).map(|e| e.perm)
 }
 
@@ -245,25 +245,146 @@ fn set_mask(entries: &mut Vec<Entry>, perm: u16) {
 /// The mask: with none before, the union of the group class, as setfacl
 /// computes it (setfacl(1), acl 2.3.2 `tools/do_set.c:392-402`
 /// `acl_calc_mask`). With a mask before, the old mask widened only by the
-/// bits of `add` (review RA4-4): setfacl recomputes the whole union, which
-/// gives back to every other entry what a `chmod` or a narrowed mask took
-/// (run with setfacl 2.3.2: `chmod 700` then `setfacl -m u:X:rwx` gave a
-/// named `r--` entry its `r` again). [`widened`] names what still grows.
-pub fn with(mut entries: Vec<Entry>, add: &[Entry]) -> Vec<Entry> {
+/// bits of `add` (review RA4-4), and every other entry of the group class
+/// (the owning group and each named entry not in `add`) cut to what it got
+/// through the old mask, `perm & old_mask`, so the wider mask gives no one
+/// else anything (Tony's call C6 (b), review RA4b-2: a third party the
+/// person shut out with `chmod` does not read again). The kernel grants a
+/// group-class entry `perm & mask` (acl(5); `fs/posix_acl.c:374-434`), so
+/// each keeps exactly its old rights. setfacl recomputes the whole union
+/// and cuts nothing, which gives back to every other entry what a `chmod`
+/// or a narrowed mask took (run with setfacl 2.3.2: `chmod 700` then
+/// `setfacl -m u:X:rwx` gave a named `r--` entry its `r` again). [`Was`]
+/// holds what the undo needs to put the list back.
+#[cfg(test)]
+pub fn with(entries: Vec<Entry>, add: &[Entry]) -> Vec<Entry> {
+    with_was(entries, add).0
+}
+
+/// [`with`], and what it changed besides `add`: the old mask and the old
+/// entries it cut.
+pub fn with_was(mut entries: Vec<Entry>, add: &[Entry]) -> (Vec<Entry>, Was) {
     let old = mask_of(&entries);
+    let mut was = Was {
+        mask: old,
+        cut: vec![],
+    };
     for a in add {
         entries.retain(|e| !(e.tag == a.tag && e.id == a.id));
         entries.push(*a);
     }
     if !only_base(&entries) {
         let m = match old {
-            Some(m) => m | add.iter().fold(0, |a, e| a | e.perm),
+            Some(m) => {
+                for e in entries.iter_mut() {
+                    let added = add.iter().any(|a| a.tag == e.tag && a.id == e.id);
+                    if matches!(e.tag, USER | GROUP | GROUP_OBJ) && !added && e.perm & !m != 0 {
+                        was.cut.push(*e);
+                        e.perm &= m;
+                    }
+                }
+                m | add.iter().fold(0, |a, e| a | e.perm)
+            }
             None => group_class(&entries),
         };
         set_mask(&mut entries, m);
     }
     entries.sort_by_key(|e| (e.tag, e.id));
-    entries
+    (entries, was)
+}
+
+/// What a grant changed on a list besides the entries it added: the mask
+/// before it (`None`: the list had no mask, a default list of the base
+/// entries alone) and the entries it cut, with their perms before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Was {
+    pub mask: Option<u16>,
+    pub cut: Vec<Entry>,
+}
+
+impl Was {
+    /// Whether the grant changed anything the undo must put back.
+    pub fn changed(&self, after: &[Entry]) -> bool {
+        !self.cut.is_empty() || self.mask != mask_of(after)
+    }
+
+    /// Puts back, in `left` (the list with this grant's own entries taken
+    /// out), the mask and the cut entries, never widening anyone past what
+    /// they had before the grant or past what the list gives now:
+    ///
+    /// - the mask: the old one, cut to the mask now (a `chmod` the person
+    ///   made since stays), widened only by `need`, the bits other
+    ///   registered projects' entries still on the list need;
+    /// - each cut entry, when it still holds the perm the grant cut it to
+    ///   (else the person changed it since, and it is left): its old perm,
+    ///   less any bit the mask now gives that the old mask did not;
+    /// - an old list with no mask and only the base entries left: no mask.
+    ///
+    /// With `need` empty and no change since, the list is as it was.
+    pub fn restore(&self, left: &mut Vec<Entry>, need: u16) {
+        let now = mask_of(left);
+        let Some(old) = self.mask else {
+            if only_base(left) {
+                left.retain(|e| e.tag != MASK);
+            } else {
+                narrow(left);
+            }
+            return;
+        };
+        let m = (old & now.unwrap_or(7)) | need;
+        for c in &self.cut {
+            if let Some(e) = left
+                .iter_mut()
+                .find(|e| e.tag == c.tag && e.id == c.id && e.perm == c.perm & old)
+            {
+                e.perm = c.perm & (old | !m) & 7;
+            }
+        }
+        set_mask(left, m);
+    }
+}
+
+/// A cut entry, or the owning group's, as text: `user:<uid>:rwx`,
+/// `group:<gid>:rwx`, `group::rwx` (the owning group).
+pub fn cut_text(e: &Entry) -> String {
+    if e.tag == GROUP_OBJ {
+        let p = |b: u16, c: char| if e.perm & b != 0 { c } else { '-' };
+        return format!("group::{}{}{}", p(4, 'r'), p(2, 'w'), p(1, 'x'));
+    }
+    entry_text(false, e)
+}
+
+/// [`cut_text`] read back.
+pub fn parse_cut(s: &str) -> Option<Entry> {
+    if let Some(rest) = s.strip_prefix("group::") {
+        let (_, e) = parse_entry(&format!("group:0:{rest}"))?;
+        return Some(Entry {
+            tag: GROUP_OBJ,
+            perm: e.perm,
+            id: UNDEFINED,
+        });
+    }
+    match parse_entry(s)? {
+        (false, e) => Some(e),
+        (true, _) => None,
+    }
+}
+
+/// A mask as text (`rwx`, `r--`), and read back.
+pub fn perm_text(p: u16) -> String {
+    entry_text(
+        false,
+        &Entry {
+            tag: USER,
+            perm: p,
+            id: 0,
+        },
+    )[7..]
+        .to_string()
+}
+
+pub fn parse_perm(s: &str) -> Option<u16> {
+    parse_entry(&format!("user:0:{s}")).map(|(_, e)| e.perm)
 }
 
 /// `entries` without the named entries of `drop` (by tag and id). The mask
@@ -306,21 +427,6 @@ pub fn strip(entries: &[Entry]) -> Vec<Entry> {
             }
             e
         })
-        .collect()
-}
-
-/// The entries of the group class, other than `ids` (the ones just added),
-/// whose rights through the mask grew from `before` to `after`.
-pub fn widened(before: &[Entry], after: &[Entry], ids: &[u32]) -> Vec<Entry> {
-    let m0 = mask_of(before).unwrap_or(7);
-    let m1 = mask_of(after).unwrap_or(7);
-    before
-        .iter()
-        .filter(|e| {
-            matches!(e.tag, USER | GROUP | GROUP_OBJ) && !(e.tag == USER && ids.contains(&e.id))
-        })
-        .filter(|e| e.perm & m1 & !m0 != 0)
-        .copied()
         .collect()
 }
 

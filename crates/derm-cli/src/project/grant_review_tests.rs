@@ -156,3 +156,54 @@ fn rev_new_default_group_from_mask() {
         "setfacl copies group:: (r-x), derm took the mask"
     );
 }
+
+/// Review 2's probe (`acctA4_review2.md`, RA4b-2; Tony's call C6 (b)): a
+/// project file is 0640 with `user:bob:r--`; the person runs `chmod 600`,
+/// so the mask is `---` and bob reads nothing. `derm project add` must not
+/// give bob (or the owning group) read through the mask the accounts need,
+/// and `derm project remove` puts the list back as it was, mask included.
+#[test]
+fn rv2_third_party_regains_read_through_the_mask() {
+    let d = tmp("rv2mask");
+    let proj = d.join("home/proj");
+    let f = proj.join("src/a.rs");
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let l = acl::with(
+        acl::from_mode(0o640),
+        &[Entry {
+            tag: USER,
+            perm: 4,
+            id: BOB,
+        }],
+    );
+    h(&f).set(ACCESS, Some(&l)).unwrap();
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let before = h(&f).get(ACCESS).unwrap().unwrap();
+    assert_eq!(acl::mask_of(&before), Some(0), "{before:?}");
+    // What `who` gets through the list: its entry's perm masked.
+    let through = |l: &[Entry], tag: u16, id: u32| {
+        let m = acl::mask_of(l).unwrap_or(7);
+        l.iter()
+            .find(|e| e.tag == tag && (tag != USER || e.id == id))
+            .map_or(0, |e| e.perm & m)
+    };
+    let g = grant(&proj, me(), &who(), None, &[]).unwrap();
+    let during = h(&f).get(ACCESS).unwrap().unwrap();
+    assert_eq!(through(&during, USER, ACCT), 6, "{during:?}");
+    assert_eq!(
+        through(&during, USER, BOB),
+        0,
+        "bob reads again: {during:?}"
+    );
+    assert_eq!(
+        through(&during, GROUP_OBJ, 0),
+        0,
+        "the owning group reads again: {during:?}"
+    );
+    let notes = undo(&g.records, &[], me(), &|_| None);
+    assert!(notes.is_empty(), "{notes:?}");
+    let after = h(&f).get(ACCESS).unwrap().unwrap();
+    assert_eq!(after, before, "the list as it was, mask included");
+    let m = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+    assert_eq!(m, 0o600);
+}

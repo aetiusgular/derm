@@ -322,6 +322,17 @@ fn check_acl(records: &[AclRecord]) -> Result<(), String> {
                 "acl entry {bad:?} is not user:<uid>:<rwx> or group:<gid>:<rwx>"
             ));
         }
+        // Tony's call C6 (b): each list's mask before the grant, and the
+        // entries it cut.
+        for w in &r.mask_before {
+            check_folder_text(&w.path).or_else(|e| if w.path == "/" { Ok(()) } else { Err(e) })?;
+            if w.was().is_none() {
+                return Err(format!(
+                    "acl maskBefore {:?} is not a mask (rwx) and entries user:<uid>:<rwx>, group:<gid>:<rwx> or group::<rwx>",
+                    w.mask.iter().chain(&w.cut).collect::<Vec<_>>()
+                ));
+            }
+        }
     }
     Ok(())
 }
