@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/aetiusgular/derm/contracts/projects.schema.json",
   "title": "derm projects",
-  "description": "~/.derm/projects.json (step P's base, 20 Nov 2026; contracts/projects.md section 1): the folders the person named as projects. 0600, the person's; read whole by crates/derm-cli/src/project/ (lane PA), unknown fields refused. Each id is the first 16 hex characters of the SHA-256 of its folder's real path (derm_core::project::ProjectId::of_real_path), which the reader checks and a schema cannot. Since lane A4 (A2's integration, 5 Dec 2026, request R-1) each project may carry `acl`, the access-list entries derm added for agent accounts, by number (contracts/projects.md section 1.6); the reader checks each entry as acl::parse_entry does.",
+  "description": "~/.derm/projects.json (step P's base, 20 Nov 2026; contracts/projects.md section 1): the folders the person named as projects. 0600, the person's; read whole by crates/derm-cli/src/project/ (lane PA), unknown fields refused. Each id is the first 16 hex characters of the SHA-256 of its folder's real path (derm_core::project::ProjectId::of_real_path), which the reader checks and a schema cannot. Since lane A4 (A2's integration, 5 Dec 2026, request R-1) each project may carry `acl`, the access-list entries derm added for agent accounts, by number (contracts/projects.md section 1.6); the reader checks each entry as acl::parse_entry does. The file is read up to 1 MiB, which a schema cannot check; derm's save never writes a larger one, and a grant's record is held to the room left (section 1.6, Size; A2 round 3, review N1).",
   "type": "object",
   "additionalProperties": false,
   "required": [
