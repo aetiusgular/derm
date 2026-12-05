@@ -1342,6 +1342,14 @@ impl Daemon {
                         m.insert("folders".into(), json!(c.folders));
                     }
                     m.insert("chat".into(), Value::String(chat.clone()));
+                    // The project a macOS account chat checks its account
+                    // against (contracts/macos-accounts.md C2 (5), request
+                    // R-1); empty when the chat has none, which the check
+                    // reads as "no project" and refuses on.
+                    m.insert(
+                        "project".into(),
+                        Value::String(self.project.project_of(chat)),
+                    );
                     m.insert("pid".into(), Value::from(run.pid));
                     m.insert("alive".into(), Value::Bool(run.alive()));
                 }
