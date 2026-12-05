@@ -691,7 +691,7 @@ impl Found {
             return None;
         }
         Some(format!(
-            "{user} can pass through your home (its access list) and so read these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one",
+            "{user} can pass through your home (its access list) and so read these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one; derm doctor <agent> names them too",
             self.exposed.join(", ")
         ))
     }
@@ -1089,14 +1089,144 @@ mod tests {
         assert!(f.nowrite.is_empty() && f.reach.is_empty());
         assert_eq!(f.refusal("derm-max", "sh"), None);
         assert!(f.exposed_note("derm-max").unwrap().contains(&git));
-        // Review RA4-9: derm doctor does not name them yet (C-3 (a)'s doctor
-        // half is not built), so the note does not say it does.
-        assert!(!f.exposed_note("derm-max").unwrap().contains("doctor"));
+        // Review RA4-9 held this note to "no doctor" while C-3 (a)'s doctor
+        // half was not built; A2 built it (`doctor::exposed_for`), and the
+        // note now says so (`a2_the_start_note_and_derm_doctor_name_the_same_home_files`).
+        assert!(f.exposed_note("derm-max").unwrap().contains("derm doctor"));
         let f = p(&["--", &proj]);
         assert!(f.exposed.is_empty());
         let names = exposed_candidates("/home/t", &["/home/t/.claude.json".to_string()]);
         assert!(names.contains(&"/home/t/.gitconfig".to_string()));
         assert!(!names.contains(&"/home/t/.claude.json".to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C-3 (a), both halves (A2's integration): the account route's start
+    /// note (the probe, run as the account) and `derm doctor` (read from the
+    /// person's side, `doctor::exposed_for`) name the same paths of a home
+    /// whose access list lets the account pass: a file others may read, a
+    /// folder others may search, a link to a readable file; not a closed
+    /// file, a folder closed to search, a file whose own list names the
+    /// account with no read, a link into a folder closed to it, or a link
+    /// to nothing. Runs the probe as another uid, so it needs root; says it
+    /// was not run otherwise.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a2_the_start_note_and_derm_doctor_name_the_same_home_files() {
+        use crate::project::acl::{self, Entry, ACCESS, GROUP_OBJ, MASK, OTHER, USER, USER_OBJ};
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use std::os::unix::process::CommandExt;
+        if euid() != 0 {
+            eprintln!("not run: the probe must run as another uid, which needs root");
+            return;
+        }
+        const ACCT: u32 = 54_397;
+        let mode = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        let d = std::env::temp_dir().join(format!("derm-a2-agree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let home = d.join("home");
+        for f in [&home, &d.join("outside"), &d.join("closed")] {
+            std::fs::create_dir_all(f).unwrap();
+        }
+        mode(&d, 0o755);
+        mode(&d.join("outside"), 0o755);
+        mode(&d.join("closed"), 0o700);
+        for (name, m) in [
+            (".gitconfig", 0o644),
+            (".netrc", 0o600),
+            (".npmrc", 0o640),
+            (".claude.json", 0o644),
+        ] {
+            std::fs::write(home.join(name), "x").unwrap();
+            mode(&home.join(name), m);
+        }
+        for (name, m) in [(".config", 0o755), (".ssh", 0o700), (".aws", 0o754)] {
+            std::fs::create_dir(home.join(name)).unwrap();
+            mode(&home.join(name), m);
+        }
+        for t in ["outside/bashrc", "closed/profile"] {
+            std::fs::write(d.join(t), "x").unwrap();
+            mode(&d.join(t), 0o644);
+        }
+        symlink(d.join("outside/bashrc"), home.join(".bashrc")).unwrap();
+        symlink(d.join("closed/profile"), home.join(".profile")).unwrap();
+        symlink(d.join("gone"), home.join(".zsh_history")).unwrap();
+        let e = |tag, perm, id| Entry { tag, perm, id };
+        let set = |p: &Path, list: &[Entry]| {
+            acl::open_from_root(p, |_| Ok(()))
+                .unwrap()
+                .set(ACCESS, Some(list))
+        };
+        // The home as `derm project add` leaves it: 0700 and the account's
+        // `--x` in its list.
+        mode(&home, 0o700);
+        let traverse = [
+            e(USER_OBJ, 7, u32::MAX),
+            e(USER, 1, ACCT),
+            e(GROUP_OBJ, 0, u32::MAX),
+            e(MASK, 1, u32::MAX),
+            e(OTHER, 0, u32::MAX),
+        ];
+        let lists = match set(&home, &traverse) {
+            Err(acl::Error::NoLists(why)) => {
+                eprintln!("no access lists here ({why}); the home is 0711 instead");
+                mode(&home, 0o711);
+                false
+            }
+            r => {
+                r.unwrap();
+                true
+            }
+        };
+        if lists {
+            let named_no_read = [
+                e(USER_OBJ, 6, u32::MAX),
+                e(USER, 0, ACCT),
+                e(GROUP_OBJ, 4, u32::MAX),
+                e(MASK, 4, u32::MAX),
+                e(OTHER, 4, u32::MAX),
+            ];
+            set(&home.join(".claude.json"), &named_no_read).unwrap();
+        }
+        let shown = home.display().to_string();
+        let mut hidden = vec![format!("{shown}/.derm")];
+        for h in super::super::harness::HARNESSES {
+            if let Some(c) = h.credential {
+                hidden.push(format!("{shown}/{c}"));
+            }
+        }
+        let candidates = exposed_candidates(&shown, &hidden);
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(PROBE_SCRIPT)
+            .arg("derm-probe")
+            .arg("/usr/bin:/bin")
+            .arg("sh")
+            .arg("--")
+            .arg("--")
+            .args(&candidates)
+            .current_dir("/")
+            .uid(ACCT)
+            .gid(ACCT)
+            .output()
+            .unwrap();
+        let f = parse(&out.stdout).expect("the probe finished");
+        let doctor = crate::doctor::exposed_for(&home, ACCT, &[ACCT]).expect("the account passes");
+        let s = |n: &str| format!("{shown}/{n}");
+        let mut want = vec![s(".gitconfig")];
+        if !lists {
+            want.push(s(".claude.json"));
+        }
+        want.extend([s(".bashrc"), s(".config")]);
+        assert_eq!(f.exposed, want, "the probe, as uid {ACCT}");
+        assert_eq!(doctor, f.exposed, "derm doctor, from the person's side");
+        let note = f.exposed_note("derm-max").unwrap();
+        for p in &doctor {
+            assert!(note.contains(p.as_str()), "{note}");
+        }
+        assert!(note.contains("derm doctor"), "{note}");
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -1142,3 +1142,139 @@ fn call_4a_doctor_names_the_store_variables_release() {
     let p = r["problems"][0].as_str().unwrap();
     assert!(p.contains("unverified at 2.1.330"), "{p}");
 }
+
+// ---- Step A4's doctor half (Tony's call C-3 (a); A2's integration) ----
+
+/// A home the person owns, for the exposure checks: `mode` on the home
+/// itself, and the files and folders named with their modes.
+#[cfg(target_os = "linux")]
+fn exposed_home(h: &Home, mode: u32, entries: &[(&str, bool, u32)]) -> PathBuf {
+    let home = h.root.join("home");
+    for (name, dir, m) in entries {
+        let p = home.join(name);
+        if *dir {
+            std::fs::create_dir_all(&p).unwrap();
+        } else {
+            std::fs::write(&p, "x").unwrap();
+        }
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(*m)).unwrap();
+    }
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::set_permissions(&h.root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::canonicalize(home).unwrap()
+}
+
+/// C-3 (a), doctor's half: when an agent account can pass through the home,
+/// doctor names, from the person's side, each file of `EXPOSED_IN_HOME` that
+/// the account can read and each such folder it can search; a file closed
+/// to others, a missing one and a folder others cannot search are not
+/// named. It is a note, never a problem (doctor's exit stays 0 for it).
+#[cfg(target_os = "linux")]
+#[test]
+fn a2_doctor_names_the_home_files_an_account_can_open_by_mode() {
+    let h = home("exposed");
+    let home = exposed_home(
+        &h,
+        0o711,
+        &[
+            (".gitconfig", false, 0o644),
+            (".netrc", false, 0o600),
+            (".npmrc", false, 0o640),
+            (".config", true, 0o755),
+            (".ssh", true, 0o700),
+            (".aws", true, 0o754),
+        ],
+    );
+    let s = |n: &str| home.join(n).display().to_string();
+    let got = super::exposed_for(&home, 54_397, &[54_397]).expect("the account passes 0711");
+    assert_eq!(got, vec![s(".gitconfig"), s(".config")]);
+
+    let mut r = json!({"problems": [], "agent": "claude-code"});
+    super::home_exposed_into(
+        &mut r,
+        &home,
+        &[("derm-max".to_string(), 54_397)],
+        &[54_397],
+    );
+    assert!(r["problems"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["homeExposed"][0]["account"], "derm-max");
+    assert_eq!(
+        r["homeExposed"][0]["paths"],
+        json!([s(".gitconfig"), s(".config")])
+    );
+    let text = render(&r);
+    assert!(
+        text.contains("derm-max can pass through your home"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&s(".gitconfig")) && !text.contains(&s(".netrc")),
+        "{text}"
+    );
+    assert!(text.contains("nothing to do"), "{text}");
+
+    // A home the account cannot pass: nothing named, nothing kept.
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(super::exposed_for(&home, 54_397, &[54_397]), None);
+    let mut r = json!({"problems": []});
+    super::home_exposed_into(
+        &mut r,
+        &home,
+        &[("derm-max".to_string(), 54_397)],
+        &[54_397],
+    );
+    assert!(r.get("homeExposed").is_none(), "{r}");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The home's access list naming the account (the grant's `--x`, the way
+/// `derm project add` makes it) is what lets it pass a 0700 home, and a
+/// file whose own list names the account with no read is not named, even
+/// when others may read it. Needs a filesystem with access lists; says so
+/// otherwise.
+#[cfg(target_os = "linux")]
+#[test]
+fn a2_doctor_reads_the_homes_access_list_and_each_files_own() {
+    use crate::project::acl::{self, Entry, ACCESS, GROUP_OBJ, MASK, OTHER, USER, USER_OBJ};
+    let h = home("exposed-acl");
+    let home = exposed_home(
+        &h,
+        0o700,
+        &[(".gitconfig", false, 0o644), (".claude.json", false, 0o644)],
+    );
+    let e = |tag, perm, id| Entry { tag, perm, id };
+    let held = acl::open_from_root(&home, |_| Ok(())).unwrap();
+    let list = [
+        e(USER_OBJ, 7, u32::MAX),
+        e(USER, 1, 54_397),
+        e(GROUP_OBJ, 0, u32::MAX),
+        e(MASK, 1, u32::MAX),
+        e(OTHER, 0, u32::MAX),
+    ];
+    match held.set(ACCESS, Some(&list)) {
+        Err(acl::Error::NoLists(why)) => {
+            eprintln!("not run: {why}");
+            return;
+        }
+        r => r.unwrap(),
+    }
+    let cj = acl::open_from_root(&home.join(".claude.json"), |_| Ok(())).unwrap();
+    cj.set(
+        ACCESS,
+        Some(&[
+            e(USER_OBJ, 6, u32::MAX),
+            e(USER, 0, 54_397),
+            e(GROUP_OBJ, 4, u32::MAX),
+            e(MASK, 4, u32::MAX),
+            e(OTHER, 4, u32::MAX),
+        ]),
+    )
+    .unwrap();
+    let s = |n: &str| home.join(n).display().to_string();
+    assert_eq!(
+        super::exposed_for(&home, 54_397, &[54_397]),
+        Some(vec![s(".gitconfig")])
+    );
+    // Another uid the list does not name, with the home's other bits off.
+    assert_eq!(super::exposed_for(&home, 54_398, &[54_398]), None);
+}

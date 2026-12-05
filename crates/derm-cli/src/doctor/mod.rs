@@ -99,21 +99,25 @@ pub fn main(args: &[String]) -> u8 {
         eprintln!("derm doctor: running `{cli} --version` as you, with a clean environment and a time limit");
     }
     let mut report = doctor(&row, &env, &Probes::real(), live, run_gate);
+    #[cfg(target_os = "linux")]
+    let (accounts, _) = crate::run::user::accounts::load_default();
+    // Step A4 (Tony's call C-3 (a)): with agent accounts, what each can open
+    // in your home through its traverse entry, named from your side.
+    #[cfg(target_os = "linux")]
+    if let (false, Some(home)) = (accounts.is_empty(), env.home.as_deref()) {
+        let named: Vec<(String, u32)> = accounts.iter().map(|a| (a.name.clone(), a.uid)).collect();
+        let gids: Vec<u32> = crate::project::grant::group_id().into_iter().collect();
+        home_exposed_into(&mut report, home, &named, &gids);
+    }
     // Tony's call 4a: on a machine with agent accounts, the Claude Code they
     // run (the root install on the account chats' PATH) against the release
     // the shared sign-in store variable was verified at.
     #[cfg(target_os = "linux")]
-    if id_of(&row) == "claude-code" {
-        let (accounts, _) = crate::run::user::accounts::load_default();
-        if !accounts.is_empty() {
-            let found =
-                crate::run::user::chat::root_install("claude", crate::run::user::project::PATH)
-                    .ok()
-                    .and_then(|(_, real)| {
-                        crate::agents::signin::claude_version_of(Path::new(&real))
-                    });
-            account_store_into(&mut report, found.as_deref());
-        }
+    if id_of(&row) == "claude-code" && !accounts.is_empty() {
+        let found = crate::run::user::chat::root_install("claude", crate::run::user::project::PATH)
+            .ok()
+            .and_then(|(_, real)| crate::agents::signin::claude_version_of(Path::new(&real)));
+        account_store_into(&mut report, found.as_deref());
     }
     report["at"] = json!(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -302,6 +306,117 @@ pub(crate) fn account_store_into(report: &mut Value, found: Option<&str>) {
         if let Some(p) = report.get_mut("problems").and_then(Value::as_array_mut) {
             p.push(json!(note));
         }
+    }
+}
+
+/// Step A4 (Tony's call C-3 (a); A2's integration): what an agent account
+/// (`uid`, in groups `gids`) can open by name in `home` outside a chat, read
+/// from the person's side: each path of the start probe's list
+/// (`run::user::EXPOSED_IN_HOME`, less what the probe hides) that it can
+/// read (a file) or search (a folder), by each part's mode and access list
+/// in the kernel's order (`fs/posix_acl.c:374-434` at Linux v7.0, as
+/// `project::acl::may_search` reads it), every folder from `/` included and
+/// a link judged by its target, as the probe's `[ -r ]` and `[ -x ]` judge
+/// it. `None` when the account cannot pass through the home at all.
+/// Not judged: capabilities and the groups the account is not given here.
+#[cfg(target_os = "linux")]
+pub(crate) fn exposed_for(home: &Path, uid: u32, gids: &[u32]) -> Option<Vec<String>> {
+    use crate::project::acl;
+    let list = |h: &acl::Held| h.get(acl::ACCESS).ok().flatten();
+    let passes = |real: &Path, want: u16| -> Option<bool> {
+        let mut open = true;
+        let held = acl::open_from_root(real, |f| {
+            open &= may(&f.st, list(f).as_deref(), uid, gids, 1);
+            Ok(())
+        })
+        .ok()?;
+        let want = if acl::is_dir(&held.st) { 1 } else { want };
+        Some(open && may(&held.st, list(&held).as_deref(), uid, gids, want))
+    };
+    let real_home = std::fs::canonicalize(home).ok()?;
+    if passes(&real_home, 1) != Some(true) {
+        return None;
+    }
+    let shown = home.to_string_lossy();
+    let shown = shown.trim_end_matches('/');
+    let mut hidden = vec![format!("{shown}/.derm")];
+    for h in crate::run::harness::HARNESSES {
+        if let Some(c) = h.credential {
+            hidden.push(format!("{shown}/{c}"));
+        }
+    }
+    let mut out = Vec::new();
+    for c in crate::run::user::exposed_candidates(shown, &hidden) {
+        let Ok(real) = std::fs::canonicalize(&c) else {
+            continue;
+        };
+        if passes(&real, 4) == Some(true) {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// Whether `uid` in `gids` gets `want` (4 read, 1 search) on a file with
+/// this owner, mode and access list, by the kernel's order: owner, named
+/// user, the group class under the mask, other.
+#[cfg(target_os = "linux")]
+fn may(
+    st: &libc::stat,
+    list: Option<&[crate::project::acl::Entry]>,
+    uid: u32,
+    gids: &[u32],
+    want: u16,
+) -> bool {
+    use crate::project::acl::{GROUP, GROUP_OBJ, MASK, OTHER, USER};
+    let mode = st.st_mode as u16;
+    if st.st_uid == uid {
+        return (mode >> 6) & want == want;
+    }
+    let Some(list) = list else {
+        if gids.contains(&st.st_gid) {
+            return (mode >> 3) & want == want;
+        }
+        return mode & want == want;
+    };
+    let mask = list.iter().find(|e| e.tag == MASK).map_or(7, |e| e.perm);
+    if let Some(e) = list.iter().find(|e| e.tag == USER && e.id == uid) {
+        return e.perm & mask & want == want;
+    }
+    let mut in_group = false;
+    for e in list {
+        if (e.tag == GROUP_OBJ && gids.contains(&st.st_gid))
+            || (e.tag == GROUP && gids.contains(&e.id))
+        {
+            in_group = true;
+            if e.perm & mask & want == want {
+                return true;
+            }
+        }
+    }
+    !in_group && list.iter().any(|e| e.tag == OTHER && e.perm & want == want)
+}
+
+/// C-3 (a), doctor's half: `homeExposed` in the report, one entry per
+/// account that can pass through the home and open something there. A
+/// note, never a problem: the traverse is Tony's accepted call, and the
+/// start of each account chat names the same paths.
+#[cfg(target_os = "linux")]
+pub(crate) fn home_exposed_into(
+    report: &mut Value,
+    home: &Path,
+    accounts: &[(String, u32)],
+    gids: &[u32],
+) {
+    let found: Vec<Value> = accounts
+        .iter()
+        .filter_map(|(name, uid)| {
+            let paths = exposed_for(home, *uid, gids)?;
+            (!paths.is_empty()).then(|| json!({"account": name, "uid": uid, "paths": paths}))
+        })
+        .collect();
+    if !found.is_empty() {
+        report["homeExposed"] = Value::Array(found);
     }
 }
 
@@ -1693,6 +1808,26 @@ pub fn render(r: &Value) -> String {
         }
     ));
     out.push_str(&format!("  live:       {}\n", s("/live")));
+    // Step A4 (C-3 (a)): what the home's traverse opens to an account.
+    for e in r
+        .get("homeExposed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let paths: Vec<String> = e["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(clean)
+            .collect();
+        out.push_str(&format!(
+            "  home:       {} can pass through your home and so open these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one\n",
+            clean(e["account"].as_str().unwrap_or("")),
+            paths.join(", ")
+        ));
+    }
     let problems = r
         .get("problems")
         .and_then(Value::as_array)
