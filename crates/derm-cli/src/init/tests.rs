@@ -47,8 +47,12 @@ struct Run {
     said: String,
     asked: Vec<String>,
     connected: Vec<Vec<String>>,
+    /// Step A4: the account steps run, as (slug, label).
+    installed: Vec<(String, String)>,
 }
 
+/// `run_offering(.., true)`: on Linux the plan offers the agent account
+/// (step A4), as `derm init` does on a system with none set up.
 fn run_with(
     home: &std::path::Path,
     agents: Vec<Value>,
@@ -57,6 +61,35 @@ fn run_with(
     dry: bool,
     packages: Option<PathBuf>,
     stale: &dyn Fn(&str) -> Vec<String>,
+) -> Run {
+    run_offering(home, agents, rows, answers, dry, packages, stale, true)
+}
+
+/// The light tier alone, as on a system where no agent account is offered
+/// (off Linux, or one set up already): the tests of the light tier's own
+/// question count, written before step A4 added the account's question.
+fn run_light(
+    home: &std::path::Path,
+    agents: Vec<Value>,
+    rows: Vec<Value>,
+    answers: &[bool],
+    dry: bool,
+    packages: Option<PathBuf>,
+    stale: &dyn Fn(&str) -> Vec<String>,
+) -> Run {
+    run_offering(home, agents, rows, answers, dry, packages, stale, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_offering(
+    home: &std::path::Path,
+    agents: Vec<Value>,
+    rows: Vec<Value>,
+    answers: &[bool],
+    dry: bool,
+    packages: Option<PathBuf>,
+    stale: &dyn Fn(&str) -> Vec<String>,
+    offer: bool,
 ) -> Run {
     let mut io = Script {
         answers: answers.to_vec(),
@@ -68,6 +101,23 @@ fn run_with(
         connected.push(a.to_vec());
         0u8
     };
+    let mut installed: Vec<(String, String)> = Vec::new();
+    let mut install = |s: &str, l: &str| {
+        installed.push((s.to_string(), l.to_string()));
+        0u8
+    };
+    let account = if offer && cfg!(target_os = "linux") {
+        Some(AccountStep {
+            slug: "main".into(),
+            label: "default".into(),
+            not_offered: None,
+            installer: (6, "0".repeat(64)),
+            projects: vec![],
+            install: &mut install,
+        })
+    } else {
+        None
+    };
     let mut ctx = Ctx {
         home: home.to_path_buf(),
         io: &mut io,
@@ -77,6 +127,7 @@ fn run_with(
         stale,
         connect: &mut connect,
         dry_run: dry,
+        account,
     };
     let code = run(&mut ctx);
     Run {
@@ -84,6 +135,7 @@ fn run_with(
         said: io.said,
         asked: io.asked,
         connected,
+        installed,
     }
 }
 
@@ -178,7 +230,7 @@ fn a_dry_run_says_the_plan_and_writes_nothing() {
 #[test]
 fn a_yes_writes_the_default_policy_and_registers_each_gate_through_connect() {
     let home = scratch("yes");
-    let r = run_with(
+    let r = run_light(
         &home,
         vec![
             agent("crush", "built", "no", "own-prompt"),
@@ -241,7 +293,7 @@ fn a_policy_you_have_is_kept() {
     let home = scratch("keep");
     std::fs::create_dir_all(home.join(".derm")).unwrap();
     std::fs::write(home.join(".derm/policy.json"), "{\"version\":1}").unwrap();
-    let r = run_with(&home, vec![], vec![], &[true], false, None, &none);
+    let r = run_light(&home, vec![], vec![], &[true], false, None, &none);
     assert_eq!(r.code, 0);
     assert!(r.said.contains("kept:"), "{}", r.said);
     // Nothing else to do: no question.
@@ -485,7 +537,6 @@ fn the_arguments_are_checked() {
 /// only: agent accounts are Linux's until steps B1 to B3.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "A4 not built: on 86c2f01 derm init's plan names no agent account and asks no question about one"]
 fn a4_the_plan_offers_agent_accounts_in_one_question_with_the_root_step_and_its_undo() {
     let home = scratch("a4-ask");
     let r = run_with(
@@ -516,7 +567,6 @@ fn a4_the_plan_offers_agent_accounts_in_one_question_with_the_root_step_and_its_
 /// The same plan on a dry run: shown, nothing asked, nothing written.
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "A4 not built: on 86c2f01 derm init's dry run names no agent account"]
 fn a4_a_dry_run_shows_the_account_step_and_asks_nothing() {
     let home = scratch("a4-dry");
     let r = run_with(
@@ -533,4 +583,89 @@ fn a4_a_dry_run_shows_the_account_step_and_asks_nothing() {
     assert!(r.said.contains("agent account"), "{}", r.said);
     assert!(r.said.contains("install.sh --account"), "{}", r.said);
     assert!(!home.join(".derm").exists());
+}
+
+/// A yes to the account's question runs the root step's route once, with
+/// the slug and label shown, after the light tier's own question was
+/// answered no; a no runs nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a4_a_yes_runs_the_account_step_once_and_a_no_runs_nothing() {
+    let home = scratch("a4-yes");
+    let r = run_with(
+        &home,
+        vec![agent("claude-code", "built", "yes", "own-prompt")],
+        vec![],
+        &[false, true],
+        false,
+        None,
+        &none,
+    );
+    assert_eq!(r.code, 0, "{}", r.said);
+    assert_eq!(
+        r.installed,
+        vec![("main".to_string(), "default".to_string())]
+    );
+    assert!(r.said.contains("derm-main"), "{}", r.said);
+    let home = scratch("a4-no");
+    let r = run_with(
+        &home,
+        vec![agent("claude-code", "built", "yes", "own-prompt")],
+        vec![],
+        &[false, false],
+        false,
+        None,
+        &none,
+    );
+    assert!(r.installed.is_empty());
+    assert!(r.said.contains("No agent account was set up"), "{}", r.said);
+}
+
+/// A step not offered (set up already, root, a refused agents.json) is
+/// named in the plan and asks nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a4_an_account_not_offered_is_named_and_not_asked() {
+    let home = scratch("a4-not");
+    let mut io = Script {
+        answers: vec![true, true],
+        said: String::new(),
+        asked: Vec::new(),
+    };
+    let mut connect = |_: &[String]| 0u8;
+    let mut ran = 0;
+    let mut install = |_: &str, _: &str| {
+        ran += 1;
+        0u8
+    };
+    let mut ctx = Ctx {
+        home: home.clone(),
+        io: &mut io,
+        agents: vec![],
+        rows: vec![],
+        packages: None,
+        stale: &none,
+        connect: &mut connect,
+        dry_run: false,
+        account: Some(AccountStep {
+            slug: "main".into(),
+            label: "default".into(),
+            not_offered: Some("derm-main is set up already".into()),
+            installer: (6, "0".repeat(64)),
+            projects: vec![],
+            install: &mut install,
+        }),
+    };
+    run(&mut ctx);
+    assert!(
+        io.said.contains("not offered: derm-main is set up already"),
+        "{}",
+        io.said
+    );
+    assert!(
+        !io.asked.iter().any(|q| q.contains("agent account")),
+        "{:?}",
+        io.asked
+    );
+    assert_eq!(ran, 0);
 }

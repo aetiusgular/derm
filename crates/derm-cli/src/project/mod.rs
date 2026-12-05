@@ -788,6 +788,54 @@ fn grant_for(_: &Path, _: Accounts, _: &Acls) -> Result<(Vec<AclRecord>, Vec<Str
     Ok((vec![], vec![]))
 }
 
+/// Step A4 (`derm agents add` and `derm init`, after the installer): gives
+/// `accounts` every project the person registered, as `derm project add`
+/// would, and records the grants. Lines for the person: what each project
+/// got, or why not (a refusal for one project does not stop the others).
+#[cfg(target_os = "linux")]
+pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<String>, String> {
+    let file = path_in(home);
+    let (reg, mut acls) = load_full(&file)?;
+    let who: Vec<grant::Grantee> = accounts
+        .iter()
+        .map(|(name, uid)| grant::Grantee {
+            name: name.clone(),
+            uid: *uid,
+        })
+        .collect();
+    let mut notes = Vec::new();
+    if who.is_empty() || reg.projects.is_empty() {
+        return Ok(notes);
+    }
+    let me = derm_core::platform::effective_user();
+    let gid = grant::group_id();
+    for p in &reg.projects {
+        let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
+        match grant::grant(&p.folder, me, &who, gid, &others) {
+            Ok(g) => {
+                notes.extend(g.notes);
+                notes.push(format!("{}: given by access list", p.folder.display()));
+                if !g.records.is_empty() {
+                    acls.entry(p.id.as_str().to_string())
+                        .or_default()
+                        .extend(g.records);
+                }
+            }
+            Err(why) => notes.push(format!("{}: not given: {why}", p.folder.display())),
+        }
+    }
+    save(&file, &reg, &acls)?;
+    Ok(notes)
+}
+
+/// The projects `grant_registered` would give a new account, for the plan
+/// shown before the yes.
+pub fn registered_folders(home: &Path) -> Vec<PathBuf> {
+    load(&path_in(home))
+        .map(|r| r.projects.into_iter().map(|p| p.folder).collect())
+        .unwrap_or_default()
+}
+
 /// Takes back `records` (project `id`'s), keeping what the other projects'
 /// records still name; lines for the person.
 #[cfg(target_os = "linux")]

@@ -242,6 +242,61 @@ pub fn main(args: &[String]) -> u8 {
     run(&mut ctx, args)
 }
 
+/// Step A4: `derm init`'s route to `derm agents add <slug> --subscription
+/// <label>`, after init's own one question was answered yes: the same plan
+/// and checks, the same hash-checked root step, with init's yes standing for
+/// add's own question (so the person is asked once; sudo asks for the
+/// password itself).
+pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
+    struct Asked;
+    impl Confirm for Asked {
+        fn confirm(&mut self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    let mut asked = Asked;
+    let env = |k: &str| std::env::var(k).ok();
+    let mut ctx = Ctx {
+        registry: PathBuf::from(registry::PATH),
+        registry_root: PathBuf::from("/"),
+        settings: Path::new(&home).join(".derm").join("settings.json"),
+        registry_owner: 0,
+        sudo: PathBuf::from("/usr/bin/sudo"),
+        sh: PathBuf::from("/bin/sh"),
+        helper: helper(),
+        login_path_first: None,
+        harness_path: &harness_install,
+        path_env: "/usr/bin:/bin".into(),
+        check_tools: true,
+        package: PACKAGE,
+        root_tmp: PathBuf::from("/var/lib"),
+        linux: cfg!(target_os = "linux"),
+        terminal: terminal(),
+        in_chat: inside_a_chat(),
+        confirm: &mut asked,
+        env: &env,
+        activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
+        record: std::sync::Arc::new(post_to_daemon),
+        out: &mut out,
+        err: &mut err,
+    };
+    let args: Vec<String> = ["add", slug, "--subscription", label]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    run(&mut ctx, &args)
+}
+
+/// The installer's file count and the sha256 of its list, as `derm agents
+/// add` prints them, for `derm init`'s plan.
+pub(crate) fn installer_hash() -> Result<(usize, String), String> {
+    let (_, sums) = package_check(PACKAGE)?;
+    Ok((PACKAGE.len(), sha256_hex(sums.as_bytes())))
+}
+
 /// Posts `e` to the person's daemon with its daemon-scope token, as `derm
 /// run` posts its own records; `Err` names why not (no daemon).
 #[cfg(unix)]
@@ -433,7 +488,7 @@ fn default_slug(ctx: &mut Ctx<'_>) -> Option<String> {
 }
 
 /// One word quoted for a POSIX shell, so a printed line pastes as given.
-fn quote(s: &str) -> String {
+pub(crate) fn quote(s: &str) -> String {
     if !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_./:=@".contains(&b))
@@ -584,6 +639,26 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         "  undo: sudo /usr/local/libexec/derm/agent-user/uninstall.sh --account {}",
         quote(slug)
     );
+    // Step A4: then, as you and with no root, the new account gets each
+    // project you registered by access list (derm project remove takes it
+    // back).
+    let home = ctx
+        .settings
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    let folders = home
+        .as_deref()
+        .map(crate::project::registered_folders)
+        .unwrap_or_default();
+    if !folders.is_empty() {
+        let shown: Vec<String> = folders.iter().map(|f| f.display().to_string()).collect();
+        let _ = writeln!(
+            ctx.out,
+            "  then, as you: derm-{slug} gets your projects by access list (search on the folders above each that need it): {}",
+            shown.join(", ")
+        );
+    }
     if print_only {
         return 0;
     }
@@ -634,7 +709,25 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     };
     let _ = std::fs::remove_dir_all(&dir);
     if code == 0 {
-        let held = accounts(ctx).iter().any(|a| &a.slug == slug);
+        let made = accounts(ctx).into_iter().find(|a| &a.slug == slug);
+        let held = made.is_some();
+        #[cfg(target_os = "linux")]
+        if let (Some(a), Some(home)) = (&made, &home) {
+            match crate::project::grant_registered(home, &[(a.name.clone(), a.uid)]) {
+                Ok(lines) => {
+                    for l in lines {
+                        let _ = writeln!(ctx.out, "  {l}");
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(
+                        ctx.out,
+                        "  your projects were not given to {}: {e}; derm project remove and add again gives each",
+                        a.name
+                    );
+                }
+            }
+        }
         let _ = writeln!(
             ctx.out,
             "{}",

@@ -199,7 +199,11 @@ pub fn grant(
         e => e.to_string(),
     })?;
     let default = top.get(DEFAULT).map_err(|e| e.to_string())?;
-    let had = access.is_some() || default.is_some();
+    // A list an earlier grant of derm's made is not the person's own.
+    let had = others
+        .iter()
+        .find(|r| !r.tree && r.path == top_path)
+        .map_or(access.is_some() || default.is_some(), |r| r.had_acl);
     let mut acc_add = Vec::new();
     let mut def_add = Vec::new();
     let has = |l: &Option<Vec<Entry>>, id: u32| {
@@ -444,7 +448,23 @@ pub fn undo(
     names: &dyn Fn(u32) -> Option<String>,
 ) -> Vec<String> {
     let mut notes = Vec::new();
+    // A project granted at two times (a second account, `derm agents add`)
+    // holds two tree records for one path: taken back as one, with the
+    // paths listed before every grant (the intersection) kept.
+    let mut merged: Vec<Record> = Vec::new();
     for r in records {
+        match merged
+            .iter_mut()
+            .find(|m| m.tree && r.tree && m.path == r.path)
+        {
+            Some(m) => {
+                m.entries.extend(r.entries.iter().cloned());
+                m.listed_before.retain(|p| r.listed_before.contains(p));
+            }
+            None => merged.push(r.clone()),
+        }
+    }
+    for r in &merged {
         let drops: Vec<(bool, Entry)> = r
             .drops()
             .into_iter()
@@ -687,6 +707,46 @@ mod tests {
         assert!(names(&list(&home, ACCESS), ACCT), "proj2 still needs it");
         undo(&g2.records, &[], me(), &|_| None);
         assert!(list(&home, ACCESS).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A second account given the same project later (`derm agents add`):
+    /// both grants' records taken back together leave no list (A4-C8).
+    #[test]
+    fn a_second_account_granted_later_is_taken_back_with_the_first() {
+        let d = tmp("second");
+        let home = d.join("home");
+        let proj = home.join("proj");
+        let a = vec![Grantee {
+            name: "derm-a".into(),
+            uid: ACCT,
+        }];
+        let b = vec![Grantee {
+            name: "derm-b".into(),
+            uid: ACCT + 1,
+        }];
+        let g1 = grant(&proj, me(), &a, None, &[]).unwrap();
+        let g2 = grant(&proj, me(), &b, None, &g1.records).unwrap();
+        assert!(names(&list(&proj.join("src/a.rs"), ACCESS), ACCT + 1));
+        let mut all = g1.records.clone();
+        all.extend(g2.records);
+        let notes = undo(&all, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        for p in [
+            home.clone(),
+            proj.clone(),
+            proj.join("src"),
+            proj.join("src/a.rs"),
+        ] {
+            assert!(
+                list(&p, ACCESS).is_none(),
+                "{}: {:?}",
+                p.display(),
+                list(&p, ACCESS)
+            );
+        }
+        assert!(list(&proj, DEFAULT).is_none());
+        assert!(list(&proj.join("src"), DEFAULT).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

@@ -8,11 +8,26 @@
 //! tap, computer use, the shims.
 //!
 //! ```text
-//! derm init [--packages <folder>]   show the plan, ask once, then write
-//! derm init --dry-run               show the plan; ask and write nothing
+//! derm init [--packages <folder>] [--account <slug>] [--subscription <label>]
+//!                                   show the plan, ask, then write
+//! derm init --dry-run [...]         show the plan; ask and write nothing
 //! ```
 //!
-//! What it never does: start or install a daemon; run anything as root;
+//! Step A4 (plan step A4; Tony's calls C-4 (a) and C-5 (a),
+//! `plans/parallel_build_accounts.md` 8.11): on Linux, the plan also offers
+//! an agent account in one question: what the root step installs
+//! (`install.sh --account`, the files and the sha256 of their list, as
+//! `derm agents add` prints it), its undo, and that your registered projects
+//! get the account by access list. One yes runs that root step through
+//! `derm agents add`'s route (sudo asks for your password itself) and then
+//! the grants, as you. It names the other root lines (derm's own root
+//! copies, root-owned harness installs, bubblewrap) and runs none of them.
+//! The slug and label come from `--account` and `--subscription`, else
+//! `main` and "default", shown in the plan. Refused: off Linux, run as root,
+//! with an `agents.json` derm does not trust, a slug already set up.
+//!
+//! What it never does: start or install a daemon; run anything as root
+//! except the one account step above, on your yes;
 //! write a vendor's sandbox settings (the Standard tier holds only when
 //! `derm run` delivers it, note AZ A2 and A4: a project file beats the
 //! user's, so a user-file write would be advisory; it names
@@ -35,14 +50,18 @@ use serde_json::Value;
 
 use crate::gate::locallog;
 
-pub const USAGE: &str = "usage: derm init [--packages <folder>]
-       derm init --dry-run
+pub const USAGE: &str =
+    "usage: derm init [--packages <folder>] [--account <slug>] [--subscription <label>]
+       derm init --dry-run [--account <slug>] [--subscription <label>]
 
   Finds your agents, writes the default policy if you have none, and
   registers derm's gate per agent (derm connect asks before each write).
   With no daemon, each gate decision is a line in ~/.derm/local/<chat>.jsonl.
   --packages  the folder of a derm release's source or a clone, which holds
-              packages/ (the gates that are a plugin, not derm hook)";
+              packages/ (the gates that are a plugin, not derm hook)
+  --account, --subscription
+              Linux: the agent account offered (default main, \"default\");
+              one yes runs its root step (sudo asks your password)";
 
 /// Questions and output, so tests answer from a script.
 pub trait Io {
@@ -123,15 +142,56 @@ pub struct Ctx<'a> {
     /// Runs `derm connect` with these arguments (it asks on its own).
     pub connect: &'a mut dyn FnMut(&[String]) -> u8,
     pub dry_run: bool,
+    /// Step A4: the agent account offered (Linux only), or why not.
+    pub account: Option<AccountStep<'a>>,
+}
+
+/// The agent account step of the plan (step A4).
+pub struct AccountStep<'a> {
+    /// The slug (`derm-<slug>`) and the subscription label.
+    pub slug: String,
+    pub label: String,
+    /// Why the step is not offered (set up already, run as root, an
+    /// `agents.json` derm does not trust); shown in the plan instead.
+    pub not_offered: Option<String>,
+    /// The installer's file count and the sha256 of its list.
+    pub installer: (usize, String),
+    /// The person's registered projects, which get the account by list.
+    pub projects: Vec<PathBuf>,
+    /// Runs `derm agents add`'s route after the yes (the root step, then
+    /// the grants); its exit code.
+    pub install: &'a mut dyn FnMut(&str, &str) -> u8,
 }
 
 pub fn main(args: &[String]) -> u8 {
     let mut dry_run = false;
     let mut packages = None;
+    let mut slug = "main".to_string();
+    let mut label = "default".to_string();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--dry-run" => dry_run = true,
+            "--account" | "--subscription" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("derm init: {} takes a value\n{USAGE}", args[i]);
+                    return 2;
+                };
+                if args[i] == "--account" {
+                    if !crate::agents::registry::slug_ok(v) {
+                        eprintln!("derm init: {v:?} is not a slug (1 to {} of a-z, 0-9 and -; agent, agents and agent-* are reserved)", crate::agents::registry::SLUG_MAX);
+                        return 2;
+                    }
+                    slug = v.clone();
+                } else {
+                    if !crate::agents::registry::label_ok(v) {
+                        eprintln!("derm init: a subscription label is 1 to {} characters with no control or format characters and no space at either end", crate::agents::registry::LABEL_MAX);
+                        return 2;
+                    }
+                    label = v.clone();
+                }
+                i += 1;
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return 0;
@@ -178,6 +238,8 @@ pub fn main(args: &[String]) -> u8 {
     let agents = crate::watch::status::agents(&env, false);
     let stale = |id: &str| crate::doctor::stale_registrations(id, &env);
     let mut connect = |a: &[String]| crate::connect::main(a);
+    let mut install = |s: &str, l: &str| crate::agents::add_asked(s, l);
+    let account = account_step(&home, slug, label, &mut install);
     let mut tty = Tty;
     let mut ctx = Ctx {
         home,
@@ -188,8 +250,103 @@ pub fn main(args: &[String]) -> u8 {
         stale: &stale,
         connect: &mut connect,
         dry_run,
+        account,
     };
     run(&mut ctx)
+}
+
+/// The account step on Linux, read from the real system: offered unless
+/// derm runs as root, `agents.json` is refused, or the slug is set up.
+#[cfg(target_os = "linux")]
+fn account_step<'a>(
+    home: &Path,
+    slug: String,
+    label: String,
+    install: &'a mut dyn FnMut(&str, &str) -> u8,
+) -> Option<AccountStep<'a>> {
+    let installer = crate::agents::installer_hash().unwrap_or((0, "not read".into()));
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    let reg =
+        crate::agents::registry::load(Path::new(crate::agents::registry::PATH), Path::new("/"), 0);
+    let not_offered = if root {
+        Some("derm init runs as root: there is no person to own the account's grants; run it as yourself".into())
+    } else {
+        match &reg {
+            Err(why) => Some(format!("{} is not used ({why})", crate::agents::registry::PATH)),
+            Ok(a) if a.iter().any(|a| a.slug == slug) => Some(format!(
+                "derm-{slug} is set up already (derm agents list); derm project add gives it a project"
+            )),
+            Ok(_) => None,
+        }
+    };
+    Some(AccountStep {
+        slug,
+        label,
+        not_offered,
+        installer,
+        projects: crate::project::registered_folders(home),
+        install,
+    })
+}
+
+/// Agent accounts are Linux's until plan steps B1 to B3.
+#[cfg(not(target_os = "linux"))]
+fn account_step<'a>(
+    _: &Path,
+    _: String,
+    _: String,
+    _: &'a mut dyn FnMut(&str, &str) -> u8,
+) -> Option<AccountStep<'a>> {
+    None
+}
+
+/// The account step's lines in the plan (step A4).
+fn account_plan(a: &AccountStep) -> Vec<String> {
+    let mut p = vec![
+        String::new(),
+        "An agent account (Linux), in one question:".to_string(),
+    ];
+    if let Some(why) = &a.not_offered {
+        p.push(format!("  not offered: {why}"));
+        return p;
+    }
+    let q = crate::agents::quote;
+    p.push(format!(
+        "  derm-{} for the subscription \"{}\": a separate user your agents run as, kept to its project folders and to loopback. The installer, as root (sudo asks your password), makes the account in group {}, its home, its entry in {}, the firewall table, and your sudoers rule to start it:",
+        a.slug,
+        crate::agents::registry::shown(&a.label),
+        crate::agents::registry::GROUP,
+        crate::agents::registry::PATH
+    ));
+    p.push(format!(
+        "    sudo install.sh --account {} --subscription {}",
+        q(&a.slug),
+        q(&a.label)
+    ));
+    p.push(format!(
+        "    installer: {} files, sha256 of their list {}",
+        a.installer.0, a.installer.1
+    ));
+    p.push(format!(
+        "    undo: sudo /usr/local/libexec/derm/agent-user/uninstall.sh --account {}",
+        q(&a.slug)
+    ));
+    if a.projects.is_empty() {
+        p.push("  then, as you: each project you name with derm project add gets the account by access list (search on the folders above it that need it); derm project remove takes it back".into());
+    } else {
+        let f: Vec<String> = a.projects.iter().map(|f| f.display().to_string()).collect();
+        p.push(format!(
+            "  then, as you: these projects get the account by access list (search on the folders above each that need it): {}",
+            f.join(", ")
+        ));
+    }
+    p.push("  not run by derm init, yours to run as root (packaging/linux/agent-user/README.md, \"Agent accounts\"): root's copies of derm, derm-daemon and derm-audit-feed in /usr/local/bin; each harness installed as root; bubblewrap".into());
+    p.push(format!(
+        "  then sign a harness in: derm agents login <harness> --account {}",
+        q(&a.slug)
+    ));
+    p
 }
 
 /// Why this process looks like it runs inside a `derm run` chat, or `None`
@@ -389,7 +546,16 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     let preset = if have_policy { None } else { default_preset() };
 
     // The plan.
-    let mut plan = vec!["derm init: the light tier (no daemon, no root)".to_string()];
+    let header = if ctx
+        .account
+        .as_ref()
+        .is_some_and(|a| a.not_offered.is_none())
+    {
+        "derm init: the light tier (no daemon, no root), and an agent account (one root step, on its own yes)"
+    } else {
+        "derm init: the light tier (no daemon, no root)"
+    };
+    let mut plan = vec![header.to_string()];
     plan.push(String::new());
     plan.push("Policy:".into());
     match (&preset, have_policy) {
@@ -467,6 +633,9 @@ pub fn run(ctx: &mut Ctx) -> u8 {
         "The log: with no daemon, each gate decision is a line in {}. The agent can write that file: an edited, dropped or reordered line shows (derm audit verify); a cut at the end or a whole rewrite shows only against an anchor (derm audit anchor). For the daemon, a boundary and the OS's own records, run derm setup.",
         locallog::folder(&ctx.home).join("<chat>.jsonl").display()
     ));
+    if let Some(a) = &ctx.account {
+        plan.extend(account_plan(a));
+    }
     ctx.io.say(&plan.join("\n"));
 
     let todo = preset.is_some() || gates.iter().any(|(_, g)| matches!(g, Gate::Connect(_)));
@@ -475,6 +644,46 @@ pub fn run(ctx: &mut Ctx) -> u8 {
             .say("\nA dry run: nothing is asked and nothing is written.");
         return 0;
     }
+    let light = light_tier(ctx, todo, preset, &gates, &policy_path);
+    let account = account_run(ctx);
+    light.max(account)
+}
+
+/// Step A4: the one question for the agent account, and on a yes the root
+/// step and the grants. 0 when not offered or declined.
+fn account_run(ctx: &mut Ctx) -> u8 {
+    let Some(a) = ctx.account.as_mut() else {
+        return 0;
+    };
+    if a.not_offered.is_some() {
+        return 0;
+    }
+    let q = format!(
+        "\nSet up the agent account derm-{} now (one sudo run, then your projects by access list)?",
+        a.slug
+    );
+    if !ctx.io.yes(&q) {
+        ctx.io.say("No agent account was set up.");
+        return 0;
+    }
+    let (slug, label) = (a.slug.clone(), a.label.clone());
+    let code = (a.install)(&slug, &label);
+    if code != 0 {
+        ctx.io.say(&format!(
+            "The agent account step exited {code}; the undo line above takes back what it made."
+        ));
+    }
+    code
+}
+
+/// The light tier's writes after the plan: the policy and each gate.
+fn light_tier(
+    ctx: &mut Ctx,
+    todo: bool,
+    preset: Option<PolicyPlan>,
+    gates: &[(String, Gate)],
+    policy_path: &Path,
+) -> u8 {
     if !todo {
         ctx.io.say("\nNothing to write.");
         return 0;
@@ -490,7 +699,7 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     let mut changed: Vec<String> = Vec::new();
     let mut problems = 0u8;
     if let Some(p) = preset {
-        match write_new_private(&policy_path, &p.text) {
+        match write_new_private(policy_path, &p.text) {
             Ok(()) => changed.push(format!("{}: the {} preset", policy_path.display(), p.name)),
             Err(e) => {
                 problems += 1;
@@ -498,7 +707,7 @@ pub fn run(ctx: &mut Ctx) -> u8 {
             }
         }
     }
-    for (id, gate) in &gates {
+    for (id, gate) in gates {
         let Gate::Connect(args) = gate else {
             continue;
         };

@@ -1,6 +1,6 @@
 # Quick start: the light tier
 
-`derm init` sets up derm's gate for the agents you have, in one command. It needs no root, no daemon and no Docker sign-in. With no daemon running, each gate decision goes to a log file per chat.
+`derm init` sets up derm's gate for the agents you have, in one command. It needs no root, no daemon and no Docker sign-in. On Linux its plan also offers an agent account (a separate user your agents run as) in one question: a yes runs one root step, `install.sh --account`, shown with its files' hash and its undo before you answer (sudo asks for your password), and then gives the account your registered projects by access list, as you. `--account <slug> --subscription <label>` names it (default `main`, "default"); a no, or `--dry-run`, runs nothing. With no daemon running, each gate decision goes to a log file per chat.
 
 This is the light tier. It gates tool calls and keeps a record of them. It does not sandbox the agent and does not see what the OS saw. For that, run [derm setup](setup.md), which adds the daemon, a boundary around the agent and the OS's own records.
 
