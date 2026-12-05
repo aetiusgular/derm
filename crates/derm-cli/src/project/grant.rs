@@ -336,6 +336,17 @@ pub fn grant(
             ));
             return;
         }
+        // A file with a second name may be one of the person's files
+        // elsewhere, linked in by an agent where the kernel allows it
+        // (fs.protected_hardlinks off): never widened through the project.
+        if !acl::is_dir(&h.st) && h.st.st_nlink > 1 {
+            out.notes.push(format!(
+                "skipped a file with {} names (a hard link may reach a file outside the project): {}",
+                h.st.st_nlink,
+                h.path.display()
+            ));
+            return;
+        }
         if h.st.st_uid != me {
             out.notes.push(format!(
                 "not yours (uid {}), left as it is: {}",
@@ -664,6 +675,16 @@ mod tests {
             .any(|e| e.tag == USER && e.id == ACCT && e.perm == 1));
         // A file made after the grant inherits.
         std::fs::write(proj.join("new.txt"), "y").unwrap();
+        // A second name for a file outside the project is never widened.
+        std::fs::hard_link(home.join(".gitconfig"), proj.join("hl")).unwrap();
+        let g2 = grant(&proj, me(), &who, None, &g.records).unwrap();
+        assert!(list(&home.join(".gitconfig"), ACCESS).is_none());
+        assert!(
+            g2.notes.iter().any(|n| n.contains("hard link")),
+            "{:?}",
+            g2.notes
+        );
+        std::fs::remove_file(proj.join("hl")).unwrap();
         assert!(names(&list(&proj.join("new.txt"), ACCESS), ACCT));
 
         let notes = undo(&g.records, &[], me(), &|_| None);
