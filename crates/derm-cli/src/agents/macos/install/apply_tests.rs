@@ -18,11 +18,11 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-struct Stub {
-    stat: BTreeMap<String, Stat>,
-    files: BTreeMap<String, String>,
+pub(crate) struct Stub {
+    pub(crate) stat: BTreeMap<String, Stat>,
+    pub(crate) files: BTreeMap<String, String>,
     /// Every command, as `root: argv` or `<uid>: argv`, with `stdin` noted.
-    calls: Vec<String>,
+    pub(crate) calls: Vec<String>,
     stdins: Vec<String>,
     /// argv joined by spaces → (code, out), for commands other than
     /// `rm` and `test`, whose answers follow the map.
@@ -30,8 +30,8 @@ struct Stub {
     /// The directory's users (name → uid, RealName) and groups, as
     /// `dscl . -read` answers them (part 3; the output's shape is I, see
     /// [`dscl_user`]).
-    users: BTreeMap<String, (u32, String)>,
-    groups: std::collections::BTreeSet<String>,
+    pub(crate) users: BTreeMap<String, (u32, String)>,
+    pub(crate) groups: std::collections::BTreeSet<String>,
 }
 
 /// What `dscl . -read /Users/<name> RealName UniqueID` prints for a user
@@ -46,7 +46,7 @@ fn dscl_user(real: &str, uid: u32) -> String {
 /// exit 56 is I too, and the parser goes by the error's name).
 const DSCL_NOT_FOUND: &str = "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)\n";
 
-fn dir(uid: u32, mode: u32) -> Stat {
+pub(crate) fn dir(uid: u32, mode: u32) -> Stat {
     Stat {
         uid,
         mode,
@@ -54,7 +54,7 @@ fn dir(uid: u32, mode: u32) -> Stat {
         link: false,
     }
 }
-fn file(uid: u32, mode: u32) -> Stat {
+pub(crate) fn file(uid: u32, mode: u32) -> Stat {
     Stat {
         uid,
         mode,
@@ -62,7 +62,7 @@ fn file(uid: u32, mode: u32) -> Stat {
         link: false,
     }
 }
-fn link() -> Stat {
+pub(crate) fn link() -> Stat {
     Stat {
         uid: 0,
         mode: 0o755,
@@ -75,7 +75,7 @@ impl Stub {
     /// `/` and the root folders on the way to every path the tests use,
     /// root's 0755, as on the Mac (`/private/var/lib` root:wheel 0755,
     /// B0-2).
-    fn mac() -> Self {
+    pub(crate) fn mac() -> Self {
         let mut s = Stub::default();
         for d in [
             "/",
@@ -101,10 +101,10 @@ impl Stub {
         }
         s
     }
-    fn put(&mut self, p: &str, st: Stat) {
+    pub(crate) fn put(&mut self, p: &str, st: Stat) {
         self.stat.insert(p.into(), st);
     }
-    fn reply(&mut self, argv: &str, code: i32, out: &str) {
+    pub(crate) fn reply(&mut self, argv: &str, code: i32, out: &str) {
         self.replies.insert(argv.into(), (code, out.into()));
     }
     fn answer(&mut self, argv: &[String]) -> Ran {
@@ -775,7 +775,7 @@ fn install_spec<'a>(acl: Option<&'a str>) -> InstallSpec<'a> {
     }
 }
 
-fn install_host() -> Stub {
+pub(crate) fn install_host() -> Stub {
     let mut h = keychain_host();
     h.stat.remove(KC);
     // `security -i` makes the keychain file (B0 R4c: 0644, the account's).

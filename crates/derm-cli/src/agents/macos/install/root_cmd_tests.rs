@@ -1,0 +1,432 @@
+//! Integration p3a: the root copy's account steps on a stand-in host (lane
+//! B2's `Stub`, whose replies are copied from B0's runs and named in its
+//! header; `dscl -list`'s shape is I there, as `free_id` says).
+
+use super::super::apply::tests::{file, install_host, Stub};
+use super::super::apply::{Host, NoSession, Ran, SessionDrop, Stat};
+use super::super::{Probes, PF_DAEMON_PLIST};
+use super::*;
+
+const PERSON_UID: u32 = 501;
+const REG: &str = "/private/etc/derm/agents.json";
+
+struct Env {
+    euid: u32,
+    exe: String,
+    sudo_user: Option<String>,
+    auid: u32,
+}
+
+impl Env {
+    fn good() -> Self {
+        Env {
+            euid: 0,
+            exe: root_derm(),
+            sudo_user: Some("tony".into()),
+            auid: PERSON_UID,
+        }
+    }
+}
+
+impl RootEnv for Env {
+    fn euid(&self) -> u32 {
+        self.euid
+    }
+    fn current_exe(&self) -> Result<String, String> {
+        Ok(self.exe.clone())
+    }
+    fn sudo_user(&self) -> Option<String> {
+        self.sudo_user.clone()
+    }
+    fn uid_of(&self, name: &str) -> Option<u32> {
+        match name {
+            "tony" => Some(PERSON_UID),
+            "bob" => Some(502),
+            "root" => Some(0),
+            _ => None,
+        }
+    }
+    fn audit_uid(&self) -> Result<u32, String> {
+        Ok(self.auid)
+    }
+}
+
+/// The stand-in with derm's root copy in place (C6) and dscl's listings.
+fn mac() -> Stub {
+    let mut h = install_host();
+    h.put(&root_derm(), file(0, 0o755));
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "_www 70\nnobody -2\nroot 0\ntony 501\n",
+    );
+    h.reply(
+        "/usr/bin/dscl . -list /Groups PrimaryGroupID",
+        0,
+        "admin 80\nstaff 20\nwheel 0\n",
+    );
+    h
+}
+
+/// The real host's account side until a drop exists: lane B2's
+/// `NoSession`, which refuses every command (fails closed).
+struct NoDrop(Stub);
+
+impl Host for NoDrop {
+    fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+        self.0.run(argv, stdin)
+    }
+    fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+        self.0.calls.push(format!("{uid}: {}", argv.join(" ")));
+        NoSession.run_as(uid, argv, stdin)
+    }
+    fn lstat(&self, path: &str) -> Option<Stat> {
+        self.0.lstat(path)
+    }
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read(path)
+    }
+    fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        self.0.write(path, text, mode)
+    }
+}
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+fn install_max(env: &Env, h: &mut dyn Host) -> Said {
+    install(
+        env,
+        h,
+        &args(&["--account", "max", "--subscription", "Claude Max"]),
+    )
+}
+
+#[test]
+fn p3a_install_writes_the_registry_then_runs_the_installer_with_free_ids() {
+    let mut h = mac();
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 0, "{said:?}");
+    let reg = read_registry(&h).unwrap().expect("written");
+    assert_eq!(reg.gid, Some(601));
+    assert_eq!(reg.accounts.len(), 1);
+    let a = &reg.accounts[0];
+    assert_eq!(
+        (
+            a.name.as_str(),
+            a.uid,
+            a.subscription.as_str(),
+            a.home.as_str()
+        ),
+        (
+            "derm-max",
+            601,
+            "Claude Max",
+            "/private/var/lib/derm/agents/max"
+        )
+    );
+    let pos = |needle: &str| h.calls.iter().position(|c| c.contains(needle)).unwrap();
+    assert!(pos("dscl . -list /Users UniqueID") < pos("sysadminctl -addUser derm-max"));
+    assert!(h
+        .calls
+        .last()
+        .unwrap()
+        .ends_with("/private/etc/sudoers.d/derm-tony"));
+    // No ACL unless asked (C2 (4) is optional).
+    assert!(h.lstat(super::super::apply::HOME_ACL_RECORD).is_none());
+}
+
+#[test]
+fn p3a_the_root_steps_refuse_unless_root_from_the_root_copy_for_the_audit_person() {
+    let cases: Vec<(Env, &str)> = vec![
+        (
+            Env {
+                euid: 501,
+                ..Env::good()
+            },
+            "run as root",
+        ),
+        (
+            Env {
+                exe: "/Users/tony/.cargo/bin/derm".into(),
+                ..Env::good()
+            },
+            "not derm's root copy",
+        ),
+        (
+            Env {
+                sudo_user: None,
+                ..Env::good()
+            },
+            "SUDO_USER is not set",
+        ),
+        (
+            Env {
+                sudo_user: Some("root".into()),
+                ..Env::good()
+            },
+            "not a person's plain login name",
+        ),
+        (
+            Env {
+                sudo_user: Some("bob".into()),
+                ..Env::good()
+            },
+            "is not the audit session's user",
+        ),
+        (
+            Env {
+                auid: u32::MAX,
+                ..Env::good()
+            },
+            "root or unset",
+        ),
+        (
+            Env {
+                sudo_user: Some("ghost".into()),
+                ..Env::good()
+            },
+            "is not a user on this Mac",
+        ),
+    ];
+    for (env, says) in cases {
+        for which in ["install", "uninstall"] {
+            let mut h = mac();
+            let said = if which == "install" {
+                install_max(&env, &mut h)
+            } else {
+                uninstall(&env, &mut h, &args(&["--account", "max"]))
+            };
+            assert_eq!(said.code, 1, "{which}: {said:?}");
+            assert!(said.err.join("\n").contains(says), "{which}: {said:?}");
+            assert!(h.calls.is_empty(), "{which} ran {:?}", h.calls);
+            assert!(h.files.is_empty(), "{which} wrote {:?}", h.files.keys());
+        }
+    }
+    // A root copy that someone else can change is not one.
+    let mut h = mac();
+    h.put(&root_derm(), file(501, 0o755));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1);
+    assert!(h.calls.is_empty());
+}
+
+#[test]
+fn p3a_a_fail_closed_install_leaves_the_account_in_the_registry_and_the_undo_removes_it() {
+    let env = Env::good();
+    let mut h = NoDrop(mac());
+    let said = install_max(&env, &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(err.contains("no SessionCreate drop yet"), "{err}");
+    assert!(
+        err.contains("sudo /usr/local/lib/derm/agent-user/uninstall.sh --account max"),
+        "{err}"
+    );
+    // It stopped at the keychain: no sudoers rule, the account made.
+    assert!(h.lstat("/private/etc/sudoers.d/derm-tony").is_none());
+    assert!(h.0.users.contains_key("derm-max"));
+    let reg = read_registry(&h).unwrap().expect("the undo's record");
+    assert_eq!(reg.accounts[0].name, "derm-max");
+    // A second install refuses and names the undo.
+    let again = install_max(&env, &mut h);
+    assert_eq!(again.code, 1);
+    assert!(again.err.join("\n").contains("in the registry already"));
+    // The undo the contract allows (C2 (3)) removes what was made.
+    let undo = uninstall(&env, &mut h, &args(&["--account", "max"]));
+    assert_eq!(undo.code, 0, "{undo:?}");
+    assert!(!h.0.users.contains_key("derm-max"));
+    assert!(!h.0.groups.contains("derm-agents"));
+    for p in [
+        "/private/var/lib/derm/agents/max",
+        REG,
+        PF_DAEMON_PLIST,
+        "/private/etc/derm",
+        "/usr/local/lib/derm",
+    ] {
+        assert!(h.lstat(p).is_none(), "{p} left");
+    }
+}
+
+#[test]
+fn p3a_uninstall_of_one_of_two_rewrites_the_registry_without_it() {
+    let env = Env::good();
+    let mut h = mac();
+    assert_eq!(install_max(&env, &mut h).code, 0);
+    // The second account: the group is there now, its gid reused.
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\nderm-max 601\n",
+    );
+    // The stand-in's keychain answers, for the second account (as
+    // `install_host` gives them for the first).
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 0, "{said:?}");
+    let reg = read_registry(&h).unwrap().unwrap();
+    assert_eq!(
+        reg.accounts.iter().map(|a| a.uid).collect::<Vec<_>>(),
+        vec![601, 602]
+    );
+    assert!(!h
+        .calls
+        .iter()
+        .any(|c| c.contains("dseditgroup -o create -i 602")));
+    let undo = uninstall(&env, &mut h, &args(&["--account", "max"]));
+    assert_eq!(undo.code, 0, "{undo:?}");
+    let reg = read_registry(&h).unwrap().unwrap();
+    assert_eq!(reg.accounts.len(), 1);
+    assert_eq!(reg.accounts[0].name, "derm-pro");
+    assert_eq!(reg.gid, Some(601));
+    // Nothing shared went (the stand-in does not model `mv`, so the
+    // sudoers rule is read from the calls).
+    assert!(!h
+        .calls
+        .iter()
+        .any(|c| c.contains("rm -f /private/etc/sudoers.d/derm-tony")));
+    assert!(h.lstat("/usr/local/lib/derm").is_some());
+    assert!(h.lstat(PF_DAEMON_PLIST).is_some());
+}
+
+#[test]
+fn p3a_a_registry_that_is_not_roots_alone_changes_nothing() {
+    let env = Env::good();
+    let mut h = mac();
+    h.files.insert(REG.into(), "{}".into());
+    h.put(REG, file(501, 0o644));
+    let said = install_max(&env, &mut h);
+    assert_eq!(said.code, 1);
+    assert!(said.err.join("\n").contains("not a file of root's"));
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+    let said = uninstall(&env, &mut h, &args(&["--account", "max"]));
+    assert_eq!(said.code, 1);
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+    // Not C1's shape: refused too.
+    h.put(REG, file(0, 0o644));
+    let said = install_max(&env, &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
+#[test]
+fn p3a_an_account_not_in_the_registry_is_never_removed() {
+    let env = Env::good();
+    let mut h = mac();
+    assert_eq!(install_max(&env, &mut h).code, 0);
+    let before = h.calls.len();
+    let said = uninstall(&env, &mut h, &args(&["--account", "other"]));
+    assert_eq!(said.code, 1);
+    assert!(said.err.join("\n").contains("not in the registry"));
+    assert_eq!(h.calls.len(), before);
+}
+
+#[test]
+fn p3a_the_flags_are_checked_before_anything() {
+    let env = Env::good();
+    for a in [
+        vec!["--account", "max"],
+        vec!["--account", "Max!", "--subscription", "x"],
+        vec!["--account", "max", "--subscription", "x", "--yes"],
+        vec![
+            "--account",
+            "max",
+            "--account",
+            "pro",
+            "--subscription",
+            "x",
+        ],
+    ] {
+        let mut h = mac();
+        let said = install(&env, &mut h, &args(&a));
+        assert_eq!(said.code, 2, "{a:?}: {said:?}");
+        assert!(h.calls.is_empty());
+    }
+    // A label C1 refuses is never written.
+    let mut h = mac();
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "max", "--subscription", "bad\u{7}label"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(h.lstat(REG).is_none());
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
+#[test]
+fn p3a_check_runs_each_account_through_the_drop_and_fails_closed_without_one() {
+    let env = Env::good();
+    let mut h = mac();
+    assert_eq!(install_max(&env, &mut h).code, 0);
+    let open = || Probes {
+        tcp4: true,
+        tcp6: true,
+        udp_other: true,
+        dns_udp: true,
+        dns_tcp: true,
+    };
+    // The stand-in drop: the account's probes print a blocked line.
+    h.reply(
+        "/usr/local/lib/derm/bin/derm agents macos-probe",
+        0,
+        "derm-probes tcp4=0 tcp6=0 udp=0 dns-udp=0 dns-tcp=0\n",
+    );
+    let said = check(&env, &mut h, &[], &open);
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(said.out[0].starts_with("derm-max: blocked"), "{said:?}");
+    assert!(h
+        .calls
+        .iter()
+        .any(|c| c == "601: /usr/local/lib/derm/bin/derm agents macos-probe"));
+    // The real host until a drop exists: refused, never "blocked".
+    let mut h = NoDrop(h);
+    let said = check(&env, &mut h, &[], &open);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.out[0].contains("REFUSED"), "{said:?}");
+    // Not root, not the root copy: refused, naming the line to run.
+    let said = check(
+        &Env {
+            euid: 501,
+            ..Env::good()
+        },
+        &mut h,
+        &[],
+        &open,
+    );
+    assert_eq!(said.code, 1);
+    assert!(said
+        .err
+        .join("\n")
+        .contains("sudo /usr/local/lib/derm/bin/derm agents check"));
+}
+
+#[test]
+fn p3a_the_registry_text_is_c1s_and_read_back_by_the_one_parser() {
+    let a = Account {
+        name: "derm-max".into(),
+        uid: 601,
+        subscription: "Claude \"Max\"".into(),
+        home: "/private/var/lib/derm/agents/max".into(),
+    };
+    let t = registry_text(std::slice::from_ref(&a), 601).unwrap();
+    let r = parse_os(&t, Os::MacOs).unwrap();
+    assert_eq!(r.accounts, vec![a.clone()]);
+    assert!(registry_text(&[a], 0).is_err());
+}
