@@ -1,0 +1,18 @@
+TURNS 1
+derm run: --boundary none: pi runs with no sandbox. Only its own gate and the OS feed watch it. With no --boundary, derm picks sbx, then srt (srt first for an agent whose derm gate is registered), and asks before it runs without either.
+derm run: pi runs with no sandbox; only its own gate and the OS feed watch it
+derm run: sign-in: pi in auto mode (set); derm asks nothing at its start; derm could gate only its start here: this chat renews its sign-in straight to the vendor, a route derm is not on
+derm run: this chat has its own mount layer (bubblewrap 0.11.1, run as derm-box before its domain): its own /tmp, /var/tmp and /dev (its own terminals only), resolved's and the system bus's sockets covered, and of the account's projects only this one
+derm run: pi's sign-in store /var/lib/derm/agents/box/signin/pi is hidden from the commands its tools run: those it runs by its shell route run through derm's tool shell, in a further domain without it. Still in reach: the harness's own file tools, which run inside it (a read by the harness is not flagged); Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open). A read by anything but pi is flagged (signin.read)
+derm run: derm's gate reaches Pi from /usr/local/lib/derm/derm-pi on its own command line (-e), which the chat cannot edit
+derm run: pi starts as derm-box (derm VM test) in project 2cb2165e0cfa9aa2 (/srv/agents/pa), in its own Landlock domain: other chats on the account cannot read its token, trace it, signal it or reach its abstract sockets; it writes its project's own home, temp and runtime folders, not the account home or another project's
+derm run: another project's home, temp and runtime folders on this account are not in this chat's view (its mount layer), nor their sockets; a pathname socket the account made elsewhere (another project's working folder) is still reachable and flagged (net.unix): Landlock ABI 8 has no socket right (ABI 9, Linux 7.1)
+derm run: /dev is this chat's own (its mount layer): /dev/pts holds only the terminals it makes, none of another chat's
+derm run: the account's firewall table is checked again every 5s while the chat runs, from outside its domain; the chat is stopped if it no longer holds
+derm run: no screen for this chat (stdin or stdout is not a terminal): derm_terminal_read cannot show it
+derm run: io_uring operations in this chat are not audited (the audit feed reads syscalls only, case 128)
+Error: Unknown provider "derm-qwen". Use --list-models to see available providers/models.
+Warning: No models available. Use /login to log into a provider via OAuth or API key. See:
+  /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/docs/providers.md
+  /usr/local/lib/node_modules/@earendil-works/pi-coding-agent/docs/models.md
+[19:17:18] FAIL: Pi's bash tool read the store

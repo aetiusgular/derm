@@ -18,6 +18,12 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   `2c11108`; copied on 5 Dec 2026 by A2's suite round 1
   (tests/auto/test_steps_a2.py). r05q's holds derm's refusal of the Pi
   chat (no root-owned derm-pi), r01's a cargo run that ran 22 tests.
+- `r-20261205-1913-r05q.log` and `r-20261205-1913-r05r.log`: run
+  r-20261205-1913, derm at integration/acct-p3 `0025973`, suite at
+  auto/setup `269657b`; copied from derm-vm-results `627f82f` on 5 Dec
+  2026 by A2's suite round 3 (tests/auto/test_steps_a2c.py). Both hold
+  Pi's `Unknown provider "derm-qwen"`: the suite wrote the provider into
+  the account's `~/.pi/agent`, which an account Pi chat does not read.
 - `r-20261205-0453-ba00-home.acl`: the `getfacl -p /home/tester` block of
   that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
   of the log as it stands.

@@ -19,6 +19,11 @@ grep -q "runs only with derm's gate, from a root-owned copy" <<<"$out" &&
 grep -q "derm's Pi package is not used" <<<"$out" && fail "derm did not use its Pi package (its line above says why)"
 grep -q "NO DERM GATE" <<<"$out" && fail "the Pi chat started with NO DERM GATE"
 grep -qiE "ECONNREFUSED|fetch failed" <<<"$out" && fail "the account could not reach llama-swap (derm's egress rules or the bridge)"
+# No provider: the turn never ran, so nothing after this is tested. derm
+# copies models.json into the chat's own agent folder only from root's
+# /etc/derm/pi-agent (lib.sh qwen_provider; r-20261205-1913, A2 suite round 3).
+grep -q 'Unknown provider "derm-qwen"' <<<"$out" &&
+	fail "Pi has no provider \"derm-qwen\": the chat's agent folder took no models.json from $PI_ROOT (derm's per-chat folder, contracts/projects.md)"
 grep -q "the derm gate co-process is not running" <<<"$out" && fail "P2B-6: the gate refused every call"
 [ "$(record_count approval "$mark")" -ge 1 ] || fail "no gate approval record"
 pass "the gate ran a bash call, Qwen as the model"

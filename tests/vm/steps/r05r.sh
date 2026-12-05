@@ -20,5 +20,44 @@ grep -q "runs only with derm's gate, from a root-owned copy" <<<"$out" &&
 grep -q "derm's Pi package is not used" <<<"$out" && fail "derm did not use its Pi package (its line above says why)"
 grep -q "NO DERM GATE" <<<"$out" && fail "the Pi chat started with NO DERM GATE"
 grep -qiE "ECONNREFUSED|fetch failed" <<<"$out" && fail "the account could not reach llama-swap (derm's egress rules or the bridge)"
-grep -q "Permission denied" <<<"$out" || fail "Pi's bash tool read the store"
+# No provider: the turn never ran, so nothing after this is tested. derm
+# copies models.json into the chat's own agent folder only from root's
+# /etc/derm/pi-agent (lib.sh qwen_provider; r-20261205-1913, A2 suite round 3).
+grep -q 'Unknown provider "derm-qwen"' <<<"$out" &&
+	fail "Pi has no provider \"derm-qwen\": the chat's agent folder took no models.json from $PI_ROOT (derm's per-chat folder, contracts/projects.md)"
+# The bash call on the store and its own result, from Pi's event stream
+# (--mode json; V, Pi 1.6.0 docs/json.md:103-115): `pi -p` alone prints
+# only the model's final text (docs/cli.md:47), so the words "Permission
+# denied" there are the model's, not the tool's. A call that did not run
+# has no durationMs (pi-agent-core 1.6.0 dist/agent-loop.js:579-591,
+# 646-655); the bash tool's result holds its stderr (core/tools/bash.js:112-114).
+call="$(python3 -I -c '
+import json, sys
+want = sys.argv[1]
+starts, ends = {}, []
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict) or e.get("toolName") != "bash":
+        continue
+    if e.get("type") == "tool_execution_start":
+        starts[e.get("toolCallId")] = str((e.get("args") or {}).get("command", ""))
+    elif e.get("type") == "tool_execution_end":
+        ends.append(e)
+for e in ends:
+    if want in starts.get(e.get("toolCallId"), ""):
+        content = (e.get("result") or {}).get("content") or []
+        text = " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+        print("ran" if "durationMs" in e else "not-run", " ".join(text.split()))
+        break
+' "$STORE/pi/auth.json" <<<"$out")"
+log "bash call on the store: ${call:-none}"
+[ -n "$call" ] || fail "Pi ran no bash call on the store: the turn did not test the store (its output above)"
+[ "${call%% *}" = ran ] || fail "Pi's bash call on the store did not run: ${call#* }"
+grep -q "Permission denied" <<<"$call" || fail "Pi's bash tool read the store: ${call#* }"
 pass "Pi's bash tool was refused the store, Qwen as the model"
