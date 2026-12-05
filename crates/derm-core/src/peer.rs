@@ -14,8 +14,9 @@
 //! `LOCAL_PEERPID` gives the pid of the process that last used the peer's
 //! socket (`so->last_pid`, rewritten on listen, connect, send, receive and
 //! poll: XNU `bsd/kern/uipc_usrreq.c`, `uipc_socket.c`), not the one that
-//! connected. Ancestry from `proc_pidinfo(PROC_PIDTBSDINFO)`, the program
-//! from `proc_pidpath`. A pid can be reused once its process exits, so a pid
+//! connected. Ancestry and start time from `kern.proc.pid` (`kinfo::read`,
+//! contract C12: no uid check, unlike `proc_pidinfo(PROC_PIDTBSDINFO)`),
+//! the program from `proc_pidpath`. A pid can be reused once its process exits, so a pid
 //! read here names a process only while it runs; the daemon's check should
 //! use `SO_PEERPIDFD` (Linux 6.5) or the audit token's pid version instead.
 
@@ -371,37 +372,25 @@ mod os {
         super::procargs2_environ(&buf).map(<[u8]>::to_vec)
     }
 
+    /// The parent of a live `pid`, by `kern.proc.pid` (contract C12,
+    /// request R-2): no uid or privilege check, so another user's process
+    /// reads as it does on Linux. A zombie, a gone pid or a read error is
+    /// `None`.
     pub fn parent(pid: u32) -> Option<u32> {
-        // SAFETY: a zeroed proc_bsdinfo is valid; proc_pidinfo writes at most
-        // `size` bytes.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let n = unsafe {
-            libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                size,
-            )
-        };
-        (n == size).then_some(info.pbi_ppid)
+        live(pid).map(|i| i.parent)
     }
 
+    /// `p_starttime.tv_sec` of a live `pid` (the same seconds
+    /// `pbi_start_tvsec` gave), by `kern.proc.pid`; `None` as in `parent`.
     pub fn start_time(pid: u32) -> Option<u64> {
-        // SAFETY: as in `parent`.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-        let n = unsafe {
-            libc::proc_pidinfo(
-                pid as libc::c_int,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                (&mut info as *mut libc::proc_bsdinfo).cast(),
-                size,
-            )
-        };
-        (n == size).then_some(info.pbi_start_tvsec)
+        live(pid).map(|i| i.start_time)
+    }
+
+    fn live(pid: u32) -> Option<crate::kinfo::ProcInfo> {
+        match crate::kinfo::read(pid) {
+            Ok(crate::kinfo::Read::Found(i)) if !i.zombie => Some(i),
+            _ => None,
+        }
     }
 
     pub fn pidfd(_fd: i32) -> Option<std::os::fd::OwnedFd> {
