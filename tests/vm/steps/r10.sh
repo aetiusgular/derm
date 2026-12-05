@@ -4,6 +4,7 @@
 # timeout: 600
 # source: acctP2_fix.md, box step R10 (P2B-10, N3): the uninstaller names every folder with the group
 . "$(dirname "$0")/../lib.sh"
+install_account || fail "could not install the account $ACCOUNT again"
 gid="$(getent group derm-agents | cut -d: -f3)"
 # As on the box (acctP2_box_test.md: /srv/agents "opone:971 2770", the
 # group's id, setgid) and as the step's source says (acctP2_fix.md R10, "a

@@ -6,6 +6,7 @@
 # source: acctA4_research.md, box run BA-10: the uninstaller with a project registered; Tony's call C-1 (a) (parallel_build_accounts.md 8.11): the grant is taken back "on derm project remove and by the uninstaller" (uninstall-account.sh step 2b, lane acct-A4 at bc5f032; acctA4_review2.md Look out 13)
 . "$(dirname "$0")/../lib.sh"
 need_a4
+install_account || fail "could not install the account $ACCOUNT again"
 h=/home/$PERSON
 uid="$(id -u "$ACCOUNT_USER")"; gid="$(getent group derm-agents | cut -d: -f3)"
 [ -n "$uid" ] && [ -n "$gid" ] || fail "no account or group"

@@ -12,6 +12,15 @@ PA=/srv/agents/pa
 PB=/srv/agents/pb
 LLAMA=http://10.211.77.1:8080
 OUT="${DERM_VM_OUT:-/root/out}"
+DERM_SRC="${DERM_VM_SRC:-/root/derm-src}"
+
+# The agent account, as run-suite.sh's setup (R0) makes it. Each uninstall
+# step (ba10, r10) runs it first: in one run the uninstall step before it
+# has removed the account (A1's F-A1-8). Nothing to do when it is there.
+install_account() {
+	id "$ACCOUNT_USER" >/dev/null 2>&1 && return 0
+	"$DERM_SRC/packaging/linux/agent-user/install.sh" --account "$ACCOUNT" --subscription "derm VM test" --owner "$PERSON" --yes
+}
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 fail() { log "FAIL: $*"; exit 1; }

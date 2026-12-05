@@ -1,6 +1,10 @@
 # The order the worker runs steps in when a request names none. One id a line.
 # ba05 before ba04 (the probe file), ba00 first and ba11 before ba10, and the
-# uninstalls (r10, ba10) last; r11 (tony) after them only by hand.
+# uninstalls last: ba10, then r10 (A1's F-A1-8). One run is one VM restore, so
+# each uninstall step installs the account again first when the one before it
+# removed it (lib.sh install_account). ba10 goes first so its step 6 sees only
+# setup's folders with the group, not r10's /srv/agents (acctA4_review2.md
+# Look out 13). r11 (tony) after them only by hand.
 r01
 r02
 r03
@@ -25,6 +29,6 @@ ba08
 ba09
 ba11
 r09
-r10
 ba10
+r10
 r11

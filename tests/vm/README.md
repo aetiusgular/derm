@@ -56,6 +56,25 @@ test turns (AC-7).
   27B through llama-swap on the host's bridge address, port 8080, and waits
   when llama-swap is down (3.7 row 12, 3.8 row 7).
 
+## Order
+
+`steps/ORDER` is the order for a request that names no steps. One request
+is one restore of `clean`, so the steps share the VM. The two uninstall
+steps go last, ba10 then r10. Each one first installs the account again
+(`lib.sh` `install_account`) when the step before it removed it. r11
+(`tony`) comes after them, and only by hand.
+
+## The harnesses' packages
+
+derm runs a harness on an agent account only from an npm package whose
+every entry is root's and closed to group and other writes. npm 9.2.0 run
+as root keeps each tarball entry's owner, so Pi's isexe came in as uid
+501. `provision.sh` (`harness_packages_root`) makes the three packages
+root's after the install, and stops if any entry is still not root's.
+The `clean` snapshot built before that fix lacks it, so run-suite.sh's
+setup runs the same function on every run. That call can go once
+`rig-setup.sh --rebuild-vm` has run.
+
 ## The sign-in store
 
 `/srv/signin` is an Incus custom volume, attached without `dependent`, so a

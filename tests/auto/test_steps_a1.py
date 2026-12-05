@@ -124,7 +124,7 @@ class FA16PackagesRootsAlone(unittest.TestCase):
         c = code(VM / "run-suite.sh")
         call = c.index('(. "$HERE/provision.sh" && harness_packages_root) || return 1')
         self.assertLess(c.index("setup() {"), call)
-        self.assertLess(call, c.index("install.sh"))
+        self.assertLess(call, c.index("install_account || return 1"))
 
     def test_f_a1_6_all_three_harnesses(self):
         text = PROVISION.read_text()
@@ -206,6 +206,51 @@ class FA17Ba10TakeBack(unittest.TestCase):
         self.assertNotRegex(c, r"(^|[;&|]\s*)groupdel ", "the group is step 6's to remove")
         self.assertIn("/etc/derm/uninstall-$ACCOUNT.uid", c)
         self.assertIn("/etc/tmpfiles.d/derm-accounts-$PERSON.conf", c)
+
+
+# F-A1-8: ORDER ran r10 (which uninstalls the account) before ba10, which
+# needs it ("no account or group"); one run is one VM restore (worker.py
+# _run). The uninstall steps go last, ba10 then r10, and each installs the
+# account again first when the step before it removed it.
+def order():
+    return [w for line in (STEPS / "ORDER").read_text().splitlines()
+            if not line.lstrip().startswith("#") for w in line.split()]
+
+
+def uninstall_steps():
+    return sorted(p.stem for p in STEPS.glob("*.sh") if "agent-user/uninstall.sh --account" in code(p))
+
+
+class FA18UninstallsLast(unittest.TestCase):
+    def test_f_a1_8_the_uninstall_steps_run_last_ba10_then_r10(self):
+        self.assertEqual(uninstall_steps(), ["ba10", "r10"])
+        o = order()
+        self.assertEqual(o[-3:], ["ba10", "r10", "r11"])  # r11 (tony) only by hand, after them
+        self.assertLess(o.index("ba11"), o.index("ba10"))
+
+    def test_f_a1_8_each_uninstall_step_has_the_account_first(self):
+        for s in uninstall_steps():
+            c = code(STEPS / (s + ".sh"))
+            self.assertIn('install_account || fail', c, s)
+            self.assertLess(c.index("install_account ||"), c.index("uninstall.sh --account"), s)
+            self.assertLess(c.index("install_account ||"), c.index("getent group derm-agents"), s)
+
+    def test_f_a1_8_setup_and_the_steps_install_it_the_same_way(self):
+        self.assertIn("install_account || return 1", code(VM / "run-suite.sh"))
+        self.assertNotIn("agent-user/install.sh", code(VM / "run-suite.sh"))
+
+    def test_f_a1_8_install_account_runs_the_install_only_when_the_account_is_gone(self):
+        with tempfile.TemporaryDirectory() as d:
+            inst = Path(d) / "packaging/linux/agent-user/install.sh"
+            inst.parent.mkdir(parents=True)
+            inst.write_text('#!/bin/sh\necho "INSTALL $*"\n')
+            inst.chmod(0o755)
+            for there, want in ((True, ""), (False, "INSTALL --account box --subscription derm VM test --owner tester --yes")):
+                stub = 'id() { %s; }; ' % ("return 0" if there else "return 1")
+                r = subprocess.run(["bash", "-c", 'source "$1"; ' + stub + "install_account", "_", str(VM / "lib.sh")],
+                                   env=dict(os.environ, DERM_VM_SRC=d), capture_output=True, text=True, timeout=30)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(r.stdout.strip(), want)
 
 
 if __name__ == "__main__":

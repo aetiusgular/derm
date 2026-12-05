@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do
 	*) STEPS+=("$1"); shift ;;
 	esac
 done
-export DERM_VM_OUT="$OUT"
+export DERM_VM_OUT="$OUT" DERM_VM_SRC="$SRC"
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 mkdir -p "$OUT/steps"
@@ -56,7 +56,7 @@ setup() {
 	# (rig-setup.sh --rebuild-vm). A subshell: provision.sh sets -e.
 	# shellcheck source=provision.sh
 	(. "$HERE/provision.sh" && harness_packages_root) || return 1
-	"$SRC/packaging/linux/agent-user/install.sh" --account "$ACCOUNT" --subscription "derm VM test" --owner "$PERSON" --yes || return 1
+	install_account || return 1
 	install -d -o "$PERSON" -g derm-agents -m 2770 "$PA" "$PB"
 	as_person "$DERM" project add "$PA" && as_person "$DERM" project add "$PB" || return 1
 	local uid
