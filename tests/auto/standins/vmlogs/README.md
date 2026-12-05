@@ -24,6 +24,12 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   2026 by A2's suite round 3 (tests/auto/test_steps_a2c.py). Both hold
   Pi's `Unknown provider "derm-qwen"`: the suite wrote the provider into
   the account's `~/.pi/agent`, which an account Pi chat does not read.
+- `r-20261205-1936-r05q.log` and `r-20261205-1936-r05r.log`: run
+  r-20261205-1936, derm at integration/acct-p3 `0025973`, suite at
+  auto/setup `5614ed7`; copied from derm-vm-results
+  `results/r-20261205-1936/steps/` on 5 Dec 2026 by A2's suite round 4
+  (tests/auto/test_steps_a2d.py). Every Pi request in both got `connect
+  EHOSTUNREACH 10.211.77.1:8080`: the account's table refuses the bridge.
 - `r-20261205-0453-ba00-home.acl`: the `getfacl -p /home/tester` block of
   that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
   of the log as it stands.

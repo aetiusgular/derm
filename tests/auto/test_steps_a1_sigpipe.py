@@ -23,7 +23,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_steps_a1b import LOGS, STAMP, VM, Step, turns_of
+from test_steps_a1b import LOGS, STAMP, VM, Step, lib_line, turns_of
+from test_steps_a2d import ANSWER_Q, qwen_stubs, real, records
 
 N = 200_000
 FAIL_LINE = re.compile(r"^\[\d\d:\d\d:\d\d\] FAIL: (.*)$", re.M)
@@ -140,18 +141,23 @@ class R05qBigOutput(unittest.TestCase):
 
     def run_r05q(self, out):
         with tempfile.TemporaryDirectory() as d:
-            s = Step(d, "r05q", 'qwen_wait() { :; }\nqwen_provider() { :; }\nrecord_count() { echo 1; }\n')
+            # A2 suite round 4: its C1, forwarder and C2 helpers as
+            # test_steps_a2d.py stubs them; the records are there, as before.
+            s = Step(d, "r05q", qwen_stubs(f"{d}/store") + 'record_count() { echo 1; }\ntool_shell_on() { echo yes; }\n')
             s.record("pi-qwen", out)
             return s.run()
 
     def test_r05q_sigpipe_200000_lines_of_ls_pass(self):
-        r = self.run_r05q(self.turn + self.ls + "r05q-done\n")
+        # Round 4: a pass needs Qwen's answer and a bash call that ran (C2).
+        r = self.run_r05q(self.turn + self.ls + "r05q-done\n" + ANSWER_Q)
         self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr)
 
     def test_r05q_sigpipe_handwritten_llama_swap_refused_before_200000_lines_fails(self):
         r = self.run_r05q(self.turn + self.refused + self.ls)
         self.assertEqual(r.returncode, 1, r.stdout[-2000:])
-        self.assertEqual(fails(r), ["the account could not reach llama-swap (derm's egress rules or the bridge)"])
+        # Round 4 names the cause, from the turn's own words (C10 (a)).
+        self.assertEqual(fails(r), ["the account's Pi reached no model: ECONNREFUSED 10.211.77.1:8080 "
+                                    "(Pi's provider is http://127.0.0.1:8080/v1, the forwarder's log is above)"])
 
     def test_r05q_sigpipe_handwritten_gate_refused_before_200000_lines_fails(self):
         r = self.run_r05q(self.turn + self.gate + self.ls)
@@ -199,6 +205,9 @@ class R06BigOutput(unittest.TestCase):
 # (its README); their kind and detail values are the steps' strings.
 REC = (LOGS / "activity-chainwriter.jsonl").read_text().splitlines(True)
 APPROVAL_R02, MCP_OK, MCP_FAILED, APPROVAL_R05Q = REC
+# Handwritten in that envelope (A2 suite round 4): the gate's tool.call for
+# r05q's chat (derm-daemon otel_receiver/normalize.rs:145-151 at 0025973).
+TOOL_CALL_R05Q = records(kinds=("tool.call",), tool_shell=None, chat="c-r05q")
 
 
 def lib_functions(*names):
@@ -226,9 +235,14 @@ class OwnRecords(unittest.TestCase):
             nf.write_text("".join(new))
             return s.run(T_RECORDS=str(rf), T_NEW=str(nf) if new else "")
 
+    # A2 suite round 4: the turn has Qwen's answer and its bash call, and a
+    # pass needs the chat's tool.call record too (C2; TOOL_CALL_R05Q).
     def r05q(self, before, new):
-        return self.run_step("r05q", "qwen_wait() { :; }\nqwen_provider() { :; }\n", before, new,
-                             {("pi-qwen", None): "r05q-done\n"})
+        return self.run_step("r05q", "qwen_wait() { :; }\nqwen_provider() { :; }\nqwen_bridge() { :; }\n"
+                             'bridge_from_account() { echo "connect: EHOSTUNREACH"; }\ntool_shell_on() { echo yes; }\n'
+                             + "".join(lib_line(v) + "\n" for v in ("QWEN_LOCAL", "QWEN_LOCAL_URL", "QWEN_UPSTREAM"))
+                             + real("output_tokens", "bash_call", "unreachable_cause"), before, new,
+                             {("pi-qwen", None): "r05q-done\n" + ANSWER_Q})
 
     def test_records_r05q_an_earlier_steps_approval_is_not_its_own(self):
         r = self.r05q([APPROVAL_R02], [])
@@ -236,7 +250,7 @@ class OwnRecords(unittest.TestCase):
         self.assertEqual(fails(r), ["no gate approval record"])
 
     def test_records_r05q_its_own_approval_passes(self):
-        r = self.r05q([APPROVAL_R02], [APPROVAL_R05Q])
+        r = self.r05q([APPROVAL_R02], [APPROVAL_R05Q, TOOL_CALL_R05Q])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def r02(self, before, new):

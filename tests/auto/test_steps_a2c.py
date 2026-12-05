@@ -38,7 +38,8 @@ from pathlib import Path
 
 from helpers import REPO
 from test_steps_a1_sigpipe import fails
-from test_steps_a1b import LOGS, VM, Step, lib_line, turns_of
+from test_steps_a1b import LOGS, VM, Step, turns_of
+from test_steps_a2d import qwen_stubs
 
 ROOT = os.geteuid() == 0
 LIB = VM / "lib.sh"
@@ -96,7 +97,9 @@ class QwenProviderInDermsFolder(unittest.TestCase):
             self.assertTrue(os.stat(f).st_mode & 0o004, oct(os.stat(f).st_mode))
             cfg = json.loads(f.read_text())
             prov = cfg["providers"]["derm-qwen"]
-            self.assertEqual(prov["baseUrl"], "http://10.211.77.1:8080/v1")
+            # A2 suite round 4 (call C10 (a)): the forwarder on loopback, not the
+            # bridge, which the account's table refuses (test_steps_a2d.py).
+            self.assertEqual(prov["baseUrl"], "http://127.0.0.1:8080/v1")
             self.assertEqual(prov["api"], "openai-completions")
             self.assertEqual([m["id"] for m in prov["models"]], ["qwen4-35b"])
             self.assertFalse((acct / ".pi").exists())
@@ -121,8 +124,9 @@ class QwenProviderInDermsFolder(unittest.TestCase):
 class R05qrNoProvider(unittest.TestCase):
     def run_step(self, name, out):
         with tempfile.TemporaryDirectory() as d:
-            s = Step(d, name, 'qwen_wait() { :; }\nqwen_provider() { :; }\nrecord_count() { echo 1; }\n'
-                     f'needs() {{ log "NEEDS: $*"; exit 78; }}\nSTORE="{d}/store"\n' + lib_line("PI_ROOT") + "\n")
+            # Round 4's helpers (C1, the forwarder, C2) as test_steps_a2d.py
+            # stubs them; record_count still answers 1, as before.
+            s = Step(d, name, qwen_stubs(f"{d}/store") + 'record_count() { echo 1; }\n')
             (Path(d) / "store" / "pi").mkdir(parents=True)
             (Path(d) / "store" / "pi" / "auth.json").write_text("{}")
             s.record("pi-qwen", out)
@@ -160,7 +164,9 @@ def events(store, result=None, ran=True, final="r05r-done", command=None):
             end["durationMs"] = 12
         out += [{"type": "tool_execution_start", "toolCallId": "call_1", "toolName": "bash", "args": {"command": cmd}},
                 end]
-    out += [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": final}]}},
+    # usage: Pi 1.6.0's, as r-20261205-1936's logs hold it (A2 suite round 4).
+    out += [{"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": final}],
+                                                "usage": {"input": 900, "output": 5}}},
             {"type": "agent_end", "messages": [], "willRetry": False}, {"type": "agent_settled", "aborted": False}]
     return "derm run: pi starts as derm-box (derm VM test) in project x\n" + "".join(json.dumps(e) + "\n" for e in out)
 
@@ -169,7 +175,9 @@ class R05rBashResult(unittest.TestCase):
     def run_r05r(self, make):
         with tempfile.TemporaryDirectory() as d:
             store = f"{d}/store"
-            s = Step(d, "r05r", f'qwen_wait() {{ :; }}\nqwen_provider() {{ :; }}\nSTORE="{store}"\n')
+            # Round 4's C2 records are test_steps_a2d.py's to test: here they
+            # are there, and the turn's answer has output tokens (events()).
+            s = Step(d, "r05r", qwen_stubs(store) + 'record_count() { echo 1; }\ntool_shell_on() { echo yes; }\n')
             (Path(store) / "pi").mkdir(parents=True)
             (Path(store) / "pi" / "auth.json").write_text("{}")
             s.record("pi-qwen", make(store))

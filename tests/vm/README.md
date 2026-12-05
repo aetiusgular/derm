@@ -60,9 +60,16 @@ test turns (AC-7).
   a queue request that carries `"tony"`; in a worker run every `tony` step
   exits 77. auto-tony's results are `results/t-<date>-<time>/`, in the
   worker's format with `"tony": true`.
-- `qwen: yes`: a Pi turn that is not about Pi's sign-in; it goes to Qwen 3.8
-  27B through llama-swap on the host's bridge address, port 8080, and waits
-  when llama-swap is down (3.7 row 12, 3.8 row 7).
+- `qwen: yes`: a Pi turn that is not about Pi's sign-in; it goes to Qwen
+  (`qwen4-35b`) through llama-swap on the host's bridge address, port 8080,
+  and waits when llama-swap is down (3.7 row 12, 3.8 row 7). The agent
+  account's firewall table refuses the bridge (EHOSTUNREACH) and admits
+  loopback, so the step's account chat reaches Qwen through a forwarder root
+  runs on 127.0.0.1:8080 alone for the step's length (`lib.sh` `qwen_bridge`,
+  `qwen-forward.py`, Python's standard library; call C10 (a)), and the step
+  first checks, as the account, that the bridge is still refused
+  (`bridge_from_account`). A port already held fails the step as the
+  environment's.
 
 ## Order
 

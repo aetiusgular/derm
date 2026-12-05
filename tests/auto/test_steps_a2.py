@@ -32,6 +32,7 @@ from pathlib import Path
 
 from helpers import REPO
 from test_steps_a1_sigpipe import fails
+from test_steps_a2d import ANSWER_Q, qwen_stubs
 from test_steps_a1b import LOGS, STAMP, STEPS, VM, Step, a_home, turns_of
 
 PROVISION = VM / "provision.sh"
@@ -162,8 +163,10 @@ class R05qRefusal(unittest.TestCase):
 
     def run_step(self, name, out, extra=""):
         with tempfile.TemporaryDirectory() as d:
-            s = Step(d, name, 'qwen_wait() { :; }\nqwen_provider() { :; }\nrecord_count() { echo 1; }\n'
-                     f'needs() {{ log "NEEDS: $*"; exit 78; }}\nSTORE="{d}/store"\n' + extra)
+            # A2 suite round 4: its C1, forwarder and C2 helpers as
+            # test_steps_a2d.py stubs them; the records are there, as before.
+            s = Step(d, name, qwen_stubs(f"{d}/store") + 'record_count() { echo 1; }\ntool_shell_on() { echo yes; }\n'
+                     + extra)
             (Path(d) / "store" / "pi").mkdir(parents=True)
             (Path(d) / "store" / "pi" / "auth.json").write_text("{}")
             s.record("pi-qwen", out)
@@ -194,7 +197,8 @@ class R05qRefusal(unittest.TestCase):
         self.assertIn("NO DERM GATE", fails(r)[0])
 
     def test_a2_1_r05q_without_the_refusal_passes(self):
-        r = self.run_step("r05q", self.turn.replace(REFUSAL + "\n", "") + "r05q-done\n")
+        # Round 4: a pass needs Qwen's answer and a bash call that ran (C2).
+        r = self.run_step("r05q", self.turn.replace(REFUSAL + "\n", "") + ANSWER_Q)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_a2_1_r05r_the_recorded_refusal_fails_as_a_refusal(self):

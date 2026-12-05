@@ -73,6 +73,7 @@ record_count() { records_since "${2:?record_count needs a mark}" | grep -c "\"ki
 
 # Qwen steps: llama-swap on the host's bridge address (3.7 row 12). A step that
 # finds it down exits 79: the worker holds the step and tries again (3.8 row 7).
+# Root reaches it there; the account does not (QWEN_LOCAL below).
 qwen_up() { curl -fsS -m 5 "$LLAMA/running" >/dev/null 2>&1; }
 qwen_wait() { qwen_up || { log "WAITING: llama-swap is down at $LLAMA"; exit 79; }; }
 # The model the Qwen steps use, by name (Tony, 5 Dec: Qwen4-35B-A3B, UD-IQ4_XS,
@@ -98,7 +99,9 @@ qwen_model() {
 # so Tony's own Pi chat in r05 keeps its provider. The helper reads it as
 # the account: 0644. Written in r-20261205-1913 into ~/.pi/agent, Pi said
 # `Unknown provider "derm-qwen"` (A2 suite round 3).
-# I: that derm's per-account egress rules let the account reach the bridge.
+# The provider names the forwarder on loopback, not the bridge (QWEN_LOCAL;
+# call C10 (a), A2 suite round 4): in r-20261205-1936 every request of the
+# account's Pi got `connect EHOSTUNREACH 10.211.77.1:8080`.
 PI_ROOT=/etc/derm/pi-agent
 qwen_provider() {
 	local m p u mode tmp
@@ -112,7 +115,7 @@ zero = {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
 cfg = {"providers": {"derm-qwen": {"baseUrl": base, "api": "openai-completions", "apiKey": "none",
        "models": [{"id": model, "contextWindow": 32768, "maxTokens": 2048, "cost": zero}]}}}
 json.dump(cfg, open(path, "w"), indent=1)
-' "$tmp" "$LLAMA/v1" "$m" &&
+' "$tmp" "$QWEN_LOCAL_URL/v1" "$m" &&
 		chown root:root "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$PI_ROOT/models.json" ||
 		{ rm -f "$tmp"; return 1; }
 	# As derm reads it (owner.rs read_anchor): a part it would refuse fails
@@ -126,6 +129,175 @@ json.dump(cfg, open(path, "w"), indent=1)
 		[ "$p" = / ] && break
 		p="$(dirname "$p")"
 	done
+}
+
+# Qwen for an account chat, on loopback (call C10 (a), A2 suite round 4). V:
+# derm's table for the agent accounts admits loopback only and rejects the
+# rest with icmpx admin-prohibited, which a TCP connect gets as EHOSTUNREACH
+# (packaging/linux/agent-user/accounts.py:257-293 at integration/acct-p3
+# 0025973); whatever listens on 127.0.0.1 is the agents' to reach (its README,
+# "Not covered"). So root runs a forwarder on 127.0.0.1:8080 alone, to
+# llama-swap on the bridge, for the step's length, and the account's Pi is
+# given that address (qwen_provider). r-20261205-1936: EHOSTUNREACH on every
+# request of r05q's and r05r's chats.
+QWEN_LOCAL=127.0.0.1:8080
+QWEN_LOCAL_URL="http://$QWEN_LOCAL"
+QWEN_UPSTREAM=10.211.77.1:8080
+VM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+QWEN_FORWARD_PID=
+# Starts the forwarder (tests/vm/qwen-forward.py, Python's standard library:
+# socat is not in the VM's image) and stops it when the step exits. Its start,
+# pid and every connection go to the step's log. A port already held fails the
+# step as the environment's, before anything is started.
+qwen_bridge() {
+	local held="" ready line _
+	if command -v ss >/dev/null 2>&1; then
+		held="$(ss -Htlnp "sport = :${QWEN_LOCAL##*:}" 2>/dev/null)"
+	fi
+	[ -z "$held" ] ||
+		fail "environment: ${QWEN_LOCAL##*:} is already held in this VM, so the Qwen forwarder cannot listen on $QWEN_LOCAL: $held"
+	ready="$(mktemp)" || fail "environment: no temporary file for the Qwen forwarder"
+	python3 -I "$VM_DIR/qwen-forward.py" --listen "$QWEN_LOCAL" --to "$QWEN_UPSTREAM" --ready "$ready" --watch "$$" &
+	QWEN_FORWARD_PID=$!
+	trap qwen_bridge_stop EXIT
+	trap 'exit 143' TERM
+	trap 'exit 130' INT
+	for _ in $(seq 100); do
+		[ -s "$ready" ] && break
+		kill -0 "$QWEN_FORWARD_PID" 2>/dev/null || break
+		sleep 0.1
+	done
+	line="$(cat "$ready" 2>/dev/null)"
+	rm -f "$ready"
+	case "$line" in
+	"listening $QWEN_FORWARD_PID")
+		log "Qwen forwarder started: pid $QWEN_FORWARD_PID, $QWEN_LOCAL -> llama-swap at $QWEN_UPSTREAM" ;;
+	busy*)
+		QWEN_FORWARD_PID=
+		fail "environment: $QWEN_LOCAL is already held in this VM (${line#busy }), so the Qwen forwarder cannot listen there" ;;
+	*)
+		fail "environment: the Qwen forwarder did not start on $QWEN_LOCAL (${line:-no word from it in 10 s})" ;;
+	esac
+}
+qwen_bridge_stop() {
+	[ -n "${QWEN_FORWARD_PID:-}" ] || return 0
+	kill "$QWEN_FORWARD_PID" 2>/dev/null
+	wait "$QWEN_FORWARD_PID" 2>/dev/null
+	log "Qwen forwarder (pid $QWEN_FORWARD_PID) stopped"
+	QWEN_FORWARD_PID=
+}
+
+# C1: a TCP connect to llama-swap's bridge address as the account, as derm
+# runs the account's chats (sudo -u, the account's uid: the table matches
+# `meta skuid`). Prints `connect: <what it got>`: the table's answer is
+# EHOSTUNREACH at once (derm's own netcheck.rs judges it so, within 1 s); a
+# slower one names the time. `bridge_from_account [host port]`.
+bridge_from_account() {
+	local host="${1:-${QWEN_UPSTREAM%:*}}" port="${2:-${QWEN_UPSTREAM##*:}}"
+	as_account python3 -I -c '
+import errno, socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.settimeout(5)
+t = time.monotonic()
+try:
+    s.connect((sys.argv[1], int(sys.argv[2])))
+    print("connect: connected")
+except socket.timeout:
+    print("connect: timeout after 5s")
+except OSError as e:
+    took = time.monotonic() - t
+    name = errno.errorcode.get(e.errno, str(e.errno))
+    print("connect: " + (name if took < 1 else "%s after %.1fs" % (name, took)))
+' "$host" "$port" 2>&1
+}
+
+# Why a Pi turn reached no model, from its output: the first of
+# EHOSTUNREACH, ECONNREFUSED (each with its address) or "fetch failed".
+unreachable_cause() {
+	local out c
+	out="$(cat)"
+	c="$(grep -oE 'EHOSTUNREACH [0-9a-fA-F.:]+|ECONNREFUSED [0-9a-fA-F.:]+|fetch failed' <<<"$out")"
+	printf '%s' "${c%%$'\n'*}"
+}
+
+# The most output tokens of any assistant message in a Pi --mode json turn
+# (its `usage.output`, Pi 1.6.0, as in r-20261205-1936's logs); 0 if none.
+output_tokens() {
+	python3 -I -c '
+import json, sys
+best = 0
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    m = e.get("message") if isinstance(e, dict) else None
+    if e.get("type") in ("message_end", "turn_end") and isinstance(m, dict) and m.get("role") == "assistant":
+        n = (m.get("usage") or {}).get("output")
+        if isinstance(n, int) and n > best:
+            best = n
+print(best)
+'
+}
+
+# The bash call whose command holds $1, from Pi's event stream on stdin
+# (--mode json; V, Pi 1.6.0 docs/json.md:103-115): `ran <its result>`,
+# `not-run <its result>`, or nothing. A call that did not run has no
+# durationMs (pi-agent-core 1.6.0 dist/agent-loop.js:579-591, 646-655); the
+# bash tool's result holds its stderr (core/tools/bash.js:112-114).
+bash_call() {
+	python3 -I -c '
+import json, sys
+want = sys.argv[1]
+starts, ends = {}, []
+for line in sys.stdin:
+    line = line.strip()
+    if not line.startswith("{"):
+        continue
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(e, dict) or e.get("toolName") != "bash":
+        continue
+    if e.get("type") == "tool_execution_start":
+        starts[e.get("toolCallId")] = str((e.get("args") or {}).get("command", ""))
+    elif e.get("type") == "tool_execution_end":
+        ends.append(e)
+for e in ends:
+    if want in starts.get(e.get("toolCallId"), ""):
+        content = (e.get("result") or {}).get("content") or []
+        text = " ".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+        print("ran" if "durationMs" in e else "not-run", " ".join(text.split()))
+        break
+' "$1"
+}
+
+# Whether the step's own Pi chat ran its bash calls through derm's tool shell
+# (<account>/projects/.derm-tool/bash): its run.start record's
+# detail.agentUser.mount.toolShell (V, derm at 0025973: run/user/chat.rs:513-530,
+# run/mod.rs:2749-2772), the shell derm sets as Pi's shellPath
+# (run/landlock/setup.rs pi_agent_dir). Prints yes (every Pi run.start since the
+# mark says true), no, or none. `tool_shell_on <mark>`.
+tool_shell_on() {
+	records_since "${1:?tool_shell_on needs a mark}" | python3 -I -c '
+import json, sys
+seen = []
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+    except ValueError:
+        continue
+    e = r.get("event", r) if isinstance(r, dict) else {}
+    if not isinstance(e, dict) or e.get("kind") != "run.start" or e.get("harness") != "pi":
+        continue
+    m = ((e.get("detail") or {}).get("agentUser") or {}).get("mount") or {}
+    seen.append(m.get("toolShell") is True)
+print("none" if not seen else "yes" if all(seen) else "no")
+'
 }
 
 # What ba05 writes into ~/a4-probe.txt and ba04 looks for in the chats'
