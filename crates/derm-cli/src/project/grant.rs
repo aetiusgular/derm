@@ -527,24 +527,33 @@ fn refused_line(
     me: u32,
     names: &dyn Fn(u32) -> Option<String>,
 ) -> String {
+    // A default entry only on a folder: setfacl refuses `d:` on a file.
+    let dir = acl::is_dir(&h.st);
     let list: Vec<String> = ids
         .iter()
-        .flat_map(|i| [format!("u:{i}"), format!("d:u:{i}")])
+        .flat_map(|i| {
+            let mut v = vec![format!("u:{i}")];
+            if dir {
+                v.push(format!("d:u:{i}"));
+            }
+            v
+        })
         .collect();
     let path = h.path.display();
+    let quoted = crate::agents::quote(&h.path.to_string_lossy());
     match e {
         Error::NotYours(_) if h.st.st_uid != me => {
             let as_who = names(h.st.st_uid)
                 .map(|n| format!("sudo -n -u {n} "))
                 .unwrap_or_else(|| "sudo ".into());
             format!(
-                "{path}: made by uid {}, so only it or root can change its list; take derm's entries back with: {as_who}setfacl -x {} '{path}'",
+                "{path}: made by uid {}, so only it or root can change its list; take derm's entries back with: {as_who}setfacl -x {} {quoted}",
                 h.st.st_uid,
                 list.join(",")
             )
         }
         e => format!(
-            "{path}: not taken back ({e}); with root: sudo setfacl -x {} '{path}'",
+            "{path}: not taken back ({e}); with root: sudo setfacl -x {} {quoted}",
             list.join(",")
         ),
     }
