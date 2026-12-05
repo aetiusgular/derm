@@ -30,11 +30,13 @@
 //! a sibling of that project can still do, and (c)'s per-chat ports in the
 //! profile are a second wall that M1 settles (`run::seatbelt`).
 
+pub(crate) mod helper;
 /// The per-account lock (C2 (5)): `lock::lock_account`.
 /// The plan's values to the helper (the design), the line, the
 /// environment: `launch.rs`.
 pub(crate) mod launch;
 pub(crate) mod lock;
+pub(crate) mod start;
 mod sweep;
 
 /// What a chat's launch is built from. Every program is a root-owned copy
@@ -74,6 +76,19 @@ pub(crate) fn launch_argv(spec: &LaunchSpec<'_>) -> Result<Vec<String>, String> 
 /// [`launch_argv`] with `--plan <path>` among the helper's arguments: the
 /// 0600 file of the person's that holds the plan's values (the design in
 /// `launch.rs`; the helper checks it with `launch::plan_file_verdict`).
+/// The line [`helper::main`] takes (part 3): [`launch_argv_with_plan`]
+/// plus `--store <home>/signin/<harness>` (contract C10) and, when
+/// [`account_idle`] read the daemon's list as idle under the per-account
+/// lock, `--idle` (the helper then runs [`sweep_and_check`]).
+pub(crate) fn helper_argv(
+    spec: &LaunchSpec<'_>,
+    plan: &str,
+    store: &str,
+    idle: bool,
+) -> Result<Vec<String>, String> {
+    launch::helper_argv(spec, plan, store, idle)
+}
+
 pub(crate) fn launch_argv_with_plan(
     spec: &LaunchSpec<'_>,
     plan: &str,
@@ -307,6 +322,31 @@ pub(crate) struct Swept {
     pub bootout: Option<String>,
     /// How many `kill(-1)` rounds [`end_processes_of`] sent.
     pub rounds: u32,
+    /// RCHK7-2 (part 3): after a failed `bootout`, what `launchctl print
+    /// user/<uid>` showed, when [`loaded_jobs_verdict`] let the start go on
+    /// ("no job listed"); `None` when `bootout` ran clean or on Linux.
+    pub jobs: Option<String>,
+}
+
+/// RCHK7-2 (`acctB_base.md`, Recheck of Revise 7; part 3): after any
+/// non-zero `launchctl bootout user/<uid>`, `launchctl print user/<uid>`
+/// (run as root, empty environment) must show the domain with **no job**
+/// listed, or the start is refused: a job a failed `bootout` left loaded
+/// (a timer, a `KeepAlive`) could start after the process check and read
+/// the next chat's environment. `printed` is `Ok(stdout)` when `print`
+/// exited 0, else `Err(what failed)`. `launchctl print`'s output is "NOT
+/// API" (its man page) and launchctl is closed source, so the parse is
+/// fail safe: `Ok` only when the output holds a `services = {` block and
+/// that block lists nothing; a listed line, no block, an unclosed block or
+/// a failed `print` refuses, naming the account, the uid and up to five
+/// labels. Whether a failed `bootout` can leave a job listed, and the
+/// shape of `print`'s reply, are I (M1 step 8 (c)).
+pub(crate) fn loaded_jobs_verdict(
+    printed: Result<&str, &str>,
+    account: &str,
+    uid: u32,
+) -> Result<(), String> {
+    sweep::loaded_jobs_verdict(printed, account, uid)
 }
 
 /// RCHK6-1 (contract C2 (6), as Revise 7 amends step (3)): the root

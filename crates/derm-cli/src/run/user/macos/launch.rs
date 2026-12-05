@@ -84,7 +84,7 @@ pub(super) fn account_name_ok(account: &str) -> bool {
     })
 }
 
-fn chat_id_ok(chat: &str) -> bool {
+pub(super) fn chat_id_ok(chat: &str) -> bool {
     !chat.is_empty()
         && chat.len() <= 128
         && chat
@@ -94,7 +94,7 @@ fn chat_id_ok(chat: &str) -> bool {
 
 /// An absolute path with no `.` or `..` part, no empty part, no NUL and
 /// no newline: what the helper checks again by real path.
-fn plain_abs(p: &str) -> bool {
+pub(super) fn plain_abs(p: &str) -> bool {
     p.starts_with('/')
         && p.len() > 1
         && !p.ends_with('/')
@@ -105,15 +105,50 @@ fn plain_abs(p: &str) -> bool {
             .all(|c| !c.is_empty() && c != "." && c != "..")
 }
 
-fn inside(child: &str, parent: &str) -> bool {
+pub(super) fn inside(child: &str, parent: &str) -> bool {
     child
         .strip_prefix(parent)
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// Contract C10: the store is `<home>/signin/<harness>`, one plain part.
+pub(super) fn store_ok(store: &str, home: &str) -> bool {
+    plain_abs(store)
+        && store
+            .strip_prefix(home)
+            .and_then(|r| r.strip_prefix("/signin/"))
+            .is_some_and(|name| {
+                !name.is_empty()
+                    && !name.contains('/')
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            })
+}
+
 pub(super) fn launch_argv(
     spec: &super::LaunchSpec<'_>,
     plan: Option<&str>,
+) -> Result<Vec<String>, String> {
+    launch_argv_inner(spec, plan, None, false)
+}
+
+/// The line the helper ([`super::helper`]) takes: `--plan`, `--store`
+/// and, when the daemon's list shows the account idle, `--idle` (part 3).
+pub(super) fn helper_argv(
+    spec: &super::LaunchSpec<'_>,
+    plan: &str,
+    store: &str,
+    idle: bool,
+) -> Result<Vec<String>, String> {
+    launch_argv_inner(spec, Some(plan), Some(store), idle)
+}
+
+fn launch_argv_inner(
+    spec: &super::LaunchSpec<'_>,
+    plan: Option<&str>,
+    store: Option<&str>,
+    idle: bool,
 ) -> Result<Vec<String>, String> {
     let bad = |what: &str, v: &str| Err(format!("derm run: the launch's {what} {v:?} is refused"));
     if !account_name_ok(spec.account) {
@@ -159,6 +194,15 @@ pub(super) fn launch_argv(
             return bad("plan file", p);
         }
         flag("--plan", p);
+    }
+    if let Some(st) = store {
+        if !store_ok(st, spec.home) {
+            return bad("sign-in store (not <home>/signin/<harness>)", st);
+        }
+        flag("--store", st);
+    }
+    if idle {
+        v.push("--idle".into());
     }
     v.push("--".into());
     v.push(spec.harness.to_string());
@@ -307,6 +351,45 @@ pub(crate) fn encode_plan(env: &[(String, String)]) -> Result<String, String> {
         s.push('\n');
     }
     Ok(s)
+}
+
+/// The plan file's one line that carries the chat token (part 3): the
+/// helper takes it out before [`super::chat_env`] and writes it to
+/// `DERM_CHAT_TOKEN_FILE` as the account; it never reaches the chat's
+/// environment (`PLAN_NAMES` does not hold it, and `chat_env` refuses any
+/// kept value that holds the token).
+pub(crate) const PLAN_TOKEN: &str = "DERM_CHAT_TOKEN";
+
+/// The plan file's text for `derm run` to write: [`encode_plan`] of `env`
+/// with the chat token on its own [`PLAN_TOKEN`] line. Refuses an `env`
+/// that already names [`PLAN_TOKEN`].
+pub(crate) fn encode_plan_with_token(
+    env: &[(String, String)],
+    token: &str,
+) -> Result<String, String> {
+    if env.iter().any(|(n, _)| n == PLAN_TOKEN) {
+        return Err(format!("derm run: the plan already names {PLAN_TOKEN}"));
+    }
+    let mut all = env.to_vec();
+    all.push((PLAN_TOKEN.to_string(), token.to_string()));
+    encode_plan(&all)
+}
+
+/// The helper's split of a decoded plan: the chat token (exactly one
+/// [`PLAN_TOKEN`] line, else refused) and every other line.
+pub(crate) fn split_token(
+    plan: Vec<(String, String)>,
+) -> Result<(String, Vec<(String, String)>), String> {
+    let (tok, rest): (Vec<_>, Vec<_>) = plan.into_iter().partition(|(n, _)| n == PLAN_TOKEN);
+    match tok.as_slice() {
+        [(_, t)] => Ok((t.clone(), rest)),
+        [] => Err(format!(
+            "derm: the plan file is refused: it has no {PLAN_TOKEN} line"
+        )),
+        _ => Err(format!(
+            "derm: the plan file is refused: it has more than one {PLAN_TOKEN} line"
+        )),
+    }
 }
 
 /// [`encode_plan`]'s reverse; any line it would not write refuses.

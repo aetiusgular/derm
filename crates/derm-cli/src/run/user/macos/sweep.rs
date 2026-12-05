@@ -194,7 +194,95 @@ pub(super) fn sweep_and_check(account: &str, uid: u32, gid: u32) -> Result<super
     super::uid_list_verdict(pids.as_deref().map_err(String::as_str), account, uid)?;
     let procs = derm_core::kinfo::processes_of(uid);
     super::leftover_verdict(procs.as_deref().map_err(String::as_str), account, uid)?;
-    Ok(super::Swept { bootout, rounds })
+    // RCHK7-2: a failed bootout may have left a job loaded; refuse if
+    // `launchctl print` lists one (or cannot be read).
+    #[cfg(target_os = "macos")]
+    let jobs = match &bootout {
+        None => None,
+        Some(_) => {
+            let printed = print_domain(uid);
+            loaded_jobs_verdict(printed.as_deref().map_err(String::as_str), account, uid)?;
+            Some(format!("launchctl print user/{uid}: no job listed"))
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let jobs = None;
+    Ok(super::Swept {
+        bootout,
+        rounds,
+        jobs,
+    })
+}
+
+/// `launchctl print user/<uid>` as root with an empty environment:
+/// `Ok(stdout)` when it exited 0.
+#[cfg(target_os = "macos")]
+fn print_domain(uid: u32) -> Result<String, String> {
+    let domain = format!("user/{uid}");
+    match std::process::Command::new("/bin/launchctl")
+        .args(["print", &domain])
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+        Ok(o) => {
+            let said = String::from_utf8_lossy(&o.stderr);
+            let said: String = said.trim().chars().take(300).collect();
+            Err(format!("launchctl print {domain}: {}: {said}", o.status))
+        }
+        Err(e) => Err(format!("launchctl print {domain}: not run: {e}")),
+    }
+}
+
+/// [`super::loaded_jobs_verdict`].
+pub(super) fn loaded_jobs_verdict(
+    printed: Result<&str, &str>,
+    account: &str,
+    uid: u32,
+) -> Result<(), String> {
+    let refuse = |why: String| {
+        Err(format!(
+            "derm run: {account} (uid {uid}): launchctl bootout failed and {why}; the chat is \
+             refused (RCHK7-2)"
+        ))
+    };
+    let text = match printed {
+        Ok(t) => t,
+        Err(e) => {
+            return refuse(format!(
+                "whether a job is still loaded cannot be read ({e})"
+            ))
+        }
+    };
+    let mut lines = text.lines();
+    if !lines.by_ref().any(|l| l.trim() == "services = {") {
+        return refuse("launchctl print shows no services block to read".into());
+    }
+    let mut listed: Vec<String> = Vec::new();
+    let mut closed = false;
+    for l in lines {
+        let t = l.trim();
+        if t == "}" {
+            closed = true;
+            break;
+        }
+        if !t.is_empty() {
+            listed.push(t.split_whitespace().last().unwrap_or(t).to_string());
+        }
+    }
+    if !closed {
+        return refuse("launchctl print's services block does not close".into());
+    }
+    if listed.is_empty() {
+        return Ok(());
+    }
+    let n = listed.len();
+    listed.truncate(5);
+    refuse(format!(
+        "launchctl print user/{uid} still lists {n} job(s) ({})",
+        listed.join(", ")
+    ))
 }
 
 #[cfg(test)]
@@ -229,5 +317,35 @@ mod tests {
         assert!(e.contains("drop to uid 47619"), "{e}");
         let e = sweep_and_check("derm-x", 47_619, 47_619).unwrap_err();
         assert!(e.contains("refused"), "{e}");
+    }
+
+    /// RCHK7-2: after a failed bootout, a listed job, a failed print, no
+    /// services block or an unclosed one refuses; an empty block passes.
+    #[test]
+    fn a_failed_bootout_that_leaves_a_job_listed_refuses_the_start() {
+        let empty = "user/47611 = {\n\ttype = user\n\tservices = {\n\t}\n\tactive count = 0\n}\n";
+        assert!(loaded_jobs_verdict(Ok(empty), "derm-max", 47_611).is_ok());
+        let one = "user/47611 = {\n\tservices = {\n\t\t       0      -  \tcom.evil.timer\n\t}\n}\n";
+        let e = loaded_jobs_verdict(Ok(one), "derm-max", 47_611).unwrap_err();
+        assert!(
+            e.contains("derm-max") && e.contains("1 job(s)") && e.contains("com.evil.timer"),
+            "{e}"
+        );
+        let e = loaded_jobs_verdict(Err("exit status: 113"), "derm-max", 47_611).unwrap_err();
+        assert!(e.contains("cannot be read") && e.contains("113"), "{e}");
+        let e = loaded_jobs_verdict(Ok("user/47611 = {\n}\n"), "derm-max", 47_611).unwrap_err();
+        assert!(e.contains("no services block"), "{e}");
+        let e =
+            loaded_jobs_verdict(Ok("\tservices = {\n\t\t0 - a\n"), "derm-max", 47_611).unwrap_err();
+        assert!(e.contains("does not close"), "{e}");
+        let many: String = (0..7)
+            .map(|i| format!("\t\t0 - job.{i}\n"))
+            .collect::<String>();
+        let many = format!("\tservices = {{\n{many}\t}}\n");
+        let e = loaded_jobs_verdict(Ok(&many), "derm-max", 47_611).unwrap_err();
+        assert!(
+            e.contains("7 job(s)") && e.contains("job.4") && !e.contains("job.5"),
+            "{e}"
+        );
     }
 }
