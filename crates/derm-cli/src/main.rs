@@ -83,6 +83,23 @@ fn main() -> ExitCode {
             };
             return run::user::macos::helper::main(&rest);
         }
+        // The installer's root-only run-as (design p3c (a) (1), review
+        // condition C1): after the helper's arm, so sudo's rule (which runs
+        // only a program named `derm-macos-account`) never reaches it; the
+        // entry itself refuses unless the real and effective uid are 0 and
+        // this is derm's root copy. Before config, logging or any thread.
+        let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).take(2).collect();
+        if args.len() == 2 && args[0] == "agents" && args[1] == "macos-run-as" {
+            let Some(rest) = std::env::args_os()
+                .skip(3)
+                .map(|a| a.into_string().ok())
+                .collect::<Option<Vec<String>>>()
+            else {
+                eprintln!("derm agents macos-run-as: refused: an argument is not UTF-8");
+                return ExitCode::from(1);
+            };
+            return run::user::macos::run_as::main(&rest);
+        }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // What an exited harness left running outlives `derm`, as on Unix (case

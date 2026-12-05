@@ -42,8 +42,6 @@
 use super::launch::{self, account_name_ok, chat_id_ok, inside, plain_abs, store_ok, PlanFile};
 use super::{ChatEnvSpec, KeychainProbe, Swept};
 
-/// Where every root-owned program lives (contract C6).
-const ROOT_PREFIX: &str = "/usr/local/lib/derm/";
 /// Seatbelt's command-line front end (C7).
 pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
@@ -55,9 +53,13 @@ pub(crate) struct Args {
     pub chat: String,
     pub chat_dir: String,
     pub store: String,
-    pub profile: String,
     pub plan: String,
     pub idle: bool,
+    /// The write roots besides the chat folder (each inside the home).
+    pub write_roots: Vec<String>,
+    /// C7's profile text, built by the helper itself from the checked
+    /// parts ([`launch::helper_profile`]; finding F1).
+    pub profile: String,
     pub harness: String,
     pub harness_args: Vec<String>,
 }
@@ -142,32 +144,63 @@ pub(crate) fn expected_keychain(home: &str) -> String {
     crate::agents::macos::install::apply::keychain_path(home)
 }
 
-/// Parses the helper's argv (after the program's name): each of
-/// `--account --home --chat --chat-dir --store --profile --plan` exactly
-/// once, `--idle` at most once, then `--` and the harness with its
-/// arguments. Anything else refuses, naming it.
-pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
-    let bad = |why: String| Err(format!("derm-macos-account: refused: {why}"));
-    let mut vals: [Option<String>; 7] = Default::default();
-    const NAMES: [&str; 7] = [
-        "--account",
-        "--home",
-        "--chat",
-        "--chat-dir",
-        "--store",
-        "--profile",
-        "--plan",
-    ];
+/// The helper's mode words: the first word picks one; anything else is the
+/// chat start. A mode word anywhere else is an unknown argument.
+pub(crate) const LOGIN: &str = "--login";
+pub(crate) const PRESENT: &str = "--present";
+pub(crate) const SWEEP_ONLY: &str = "--sweep-only";
+
+/// The root-only run-as's words (`run_as.rs`): never the helper's, in
+/// any position before `--` (review C1).
+const RUN_AS_WORDS: [&str; 3] = ["agents", "macos-run-as", "--run-as"];
+
+/// What [`parse_flags`] read.
+struct Parsed {
+    single: Vec<String>,
+    repeated: Vec<Vec<String>>,
+    idle: bool,
+    /// The words after `--`, when the mode takes them.
+    rest: Vec<String>,
+}
+
+fn bad<T>(why: String) -> Result<T, String> {
+    Err(format!("derm-macos-account: refused: {why}"))
+}
+
+/// Each of `singles` exactly once, each of `repeats` any number of times
+/// (at most 64), `--idle` at most once when `idle_ok`; then, when
+/// `with_rest`, `--` and at least one word, else the end of the line.
+fn parse_flags(
+    argv: &[String],
+    singles: &[&str],
+    repeats: &[&str],
+    idle_ok: bool,
+    with_rest: bool,
+) -> Result<Parsed, String> {
+    let mut single: Vec<Option<String>> = vec![None; singles.len()];
+    let mut repeated: Vec<Vec<String>> = vec![Vec::new(); repeats.len()];
     let mut idle = false;
     let mut i = 0;
-    let end = loop {
+    let rest = loop {
         let Some(a) = argv.get(i) else {
-            return bad("no `--` before the harness".into());
+            if with_rest {
+                return bad("no `--` before the program".into());
+            }
+            break Vec::new();
         };
-        if a == "--" {
-            break i;
+        if RUN_AS_WORDS.contains(&a.as_str()) {
+            return bad(format!(
+                "{a:?}: the root-only run-as is not the helper's (contract C5)"
+            ));
         }
-        if a == "--idle" {
+        if a == "--" && with_rest {
+            let rest = argv[i + 1..].to_vec();
+            if rest.is_empty() {
+                return bad("nothing after `--`".into());
+            }
+            break rest;
+        }
+        if a == "--idle" && idle_ok {
             if idle {
                 return bad("--idle given twice".into());
             }
@@ -175,40 +208,87 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             i += 1;
             continue;
         }
-        let Some(k) = NAMES.iter().position(|n| n == a) else {
+        let k = singles.iter().position(|n| n == a);
+        let r = repeats.iter().position(|n| n == a);
+        if k.is_none() && r.is_none() {
             return bad(format!("unknown argument {a:?}"));
-        };
+        }
         let Some(v) = argv.get(i + 1) else {
             return bad(format!("{a} has no value"));
         };
-        if vals[k].is_some() {
-            return bad(format!("{a} given twice"));
+        if let Some(k) = k {
+            if single[k].is_some() {
+                return bad(format!("{a} given twice"));
+            }
+            single[k] = Some(v.clone());
+        } else if let Some(r) = r {
+            if repeated[r].len() >= 64 {
+                return bad(format!("{a} given more than 64 times"));
+            }
+            repeated[r].push(v.clone());
         }
-        vals[k] = Some(v.clone());
         i += 2;
     };
-    let mut got = Vec::with_capacity(7);
-    for (k, v) in vals.into_iter().enumerate() {
+    let mut got = Vec::with_capacity(singles.len());
+    for (k, v) in single.into_iter().enumerate() {
         match v {
             Some(v) => got.push(v),
-            None => return bad(format!("{} is missing", NAMES[k])),
+            None => return bad(format!("{} is missing", singles[k])),
         }
     }
-    let [account, home, chat, chat_dir, store, profile, plan]: [String; 7] = got
-        .try_into()
-        .map_err(|_| "derm-macos-account: refused".to_string())?;
-    let Some(harness) = argv.get(end + 1).cloned() else {
-        return bad("no harness after `--`".into());
-    };
-    let harness_args = argv[end + 2..].to_vec();
-    if !account_name_ok(&account) {
+    Ok(Parsed {
+        single: got,
+        repeated,
+        idle,
+        rest,
+    })
+}
+
+/// The account name and home every mode takes, checked as text.
+fn check_account_home(account: &str, home: &str) -> Result<(), String> {
+    if !account_name_ok(account) {
         return bad(format!("{account:?} is not an agent account"));
     }
+    if !plain_abs(home) {
+        return bad(format!("the home {home:?} is not a plain absolute path"));
+    }
+    Ok(())
+}
+
+/// Parses the chat start's argv (after the program's name): each of
+/// `--account --home --chat --chat-dir --store --plan` exactly once,
+/// `--write-root`, `--deny-read` and `--port` any number of times,
+/// `--idle` at most once, then `--` and the harness with its arguments.
+/// The harness is one of C6's harness programs and the profile is built
+/// here from the checked parts ([`launch::helper_profile`], finding F1);
+/// a `--profile` is an unknown argument. Anything else refuses, naming it.
+pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
+    const NAMES: [&str; 6] = [
+        "--account",
+        "--home",
+        "--chat",
+        "--chat-dir",
+        "--store",
+        "--plan",
+    ];
+    let p = parse_flags(
+        argv,
+        &NAMES,
+        &["--write-root", "--deny-read", "--port"],
+        true,
+        true,
+    )?;
+    let [account, home, chat, chat_dir, store, plan]: [String; 6] = p
+        .single
+        .try_into()
+        .map_err(|_| "derm-macos-account: refused".to_string())?;
+    let harness = p.rest[0].clone();
+    let harness_args = p.rest[1..].to_vec();
+    check_account_home(&account, &home)?;
     if !chat_id_ok(&chat) {
         return bad(format!("{chat:?} is not a chat id"));
     }
     for (what, p) in [
-        ("home", &home),
         ("chat folder", &chat_dir),
         ("plan file", &plan),
         ("harness", &harness),
@@ -225,53 +305,164 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             "the store {store:?} is not {home}/signin/<harness>"
         ));
     }
-    if !harness.starts_with(ROOT_PREFIX) {
-        return bad(format!(
-            "the harness {harness:?} is not under {ROOT_PREFIX}"
-        ));
-    }
-    if profile.trim().is_empty() || profile.contains('\0') {
-        return bad("the profile is empty or holds a NUL".into());
+    let mut ports = Vec::new();
+    for v in &p.repeated[2] {
+        match v.parse::<u16>() {
+            Ok(n) if v.bytes().all(|b| b.is_ascii_digit()) => ports.push(n),
+            _ => return bad(format!("the port {v:?} is not a port number")),
+        }
     }
     if harness_args.iter().any(|a| a.contains('\0')) {
         return bad("a harness argument holds a NUL".into());
     }
+    let write_roots = p.repeated[0].clone();
+    let deny_read = p.repeated[1].clone();
+    let profile = launch::helper_profile(
+        &chat,
+        &chat_dir,
+        &home,
+        &store,
+        &harness,
+        &launch::ProfileArgs {
+            write_roots: &write_roots,
+            deny_read: &deny_read,
+            ports: &ports,
+        },
+    )?;
     Ok(Args {
         account,
         home,
         chat,
         chat_dir,
         store,
-        profile,
         plan,
-        idle,
+        idle: p.idle,
+        write_roots,
+        profile,
         harness,
         harness_args,
     })
 }
 
-/// The helper's steps (module doc), in order. Returns only on a refusal
-/// or a failed exec, with the line to print.
-pub(crate) fn run(host: &mut dyn Host, argv: &[String]) -> String {
-    match run_steps(host, argv) {
-        Ok(never) => match never {},
-        Err(e) => e,
-    }
+/// `--login`'s checked arguments (B3-R3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoginArgs {
+    pub account: String,
+    pub home: String,
+    pub store: String,
+    pub store_id: &'static str,
+    pub plan: String,
+    pub harness: String,
+    pub words: Vec<String>,
 }
 
-/// Every mode (stub).
+/// `--login --account <a> --home <h> --store <s> --plan <f> -- <harness>
+/// <words>` (lane B3's `signin::login_argv`): the harness from C6's list
+/// (review C2, the same check as a chat's), the store its own id's.
+fn parse_login(argv: &[String]) -> Result<LoginArgs, String> {
+    let p = parse_flags(
+        argv,
+        &["--account", "--home", "--store", "--plan"],
+        &[],
+        false,
+        true,
+    )?;
+    let [account, home, store, plan]: [String; 4] = p
+        .single
+        .try_into()
+        .map_err(|_| "derm-macos-account: refused".to_string())?;
+    check_account_home(&account, &home)?;
+    if !plain_abs(&plan) {
+        return bad(format!(
+            "the plan file {plan:?} is not a plain absolute path"
+        ));
+    }
+    let harness = p.rest[0].clone();
+    let (store_id, _) = launch::harness_entry(&harness)?;
+    if store != format!("{home}/signin/{store_id}") {
+        return bad(format!("the store {store:?} is not {store_id}'s in {home}"));
+    }
+    let words = p.rest[1..].to_vec();
+    if words.iter().any(|w| w.contains('\0')) {
+        return bad("a sign-in word holds a NUL".into());
+    }
+    Ok(LoginArgs {
+        account,
+        home,
+        store,
+        store_id,
+        plan,
+        harness,
+        words,
+    })
+}
+
+/// `--present --account <a> --home <h> -- <rel>`: `rel` one of
+/// `signin::store_file`'s names (review C3).
+fn parse_present(argv: &[String]) -> Result<(String, String, String), String> {
+    let p = parse_flags(argv, &["--account", "--home"], &[], false, true)?;
+    let [account, home]: [String; 2] = p
+        .single
+        .try_into()
+        .map_err(|_| "derm-macos-account: refused".to_string())?;
+    check_account_home(&account, &home)?;
+    let known = derm_core::project::layout::SIGNIN_HARNESSES
+        .iter()
+        .filter_map(|h| crate::agents::macos::signin::store_file(h))
+        .any(|f| p.rest.len() == 1 && f == p.rest[0]);
+    if !known {
+        return bad(format!(
+            "{:?} is not a sign-in store file derm asks about",
+            p.rest.join(" ")
+        ));
+    }
+    Ok((account, home, p.rest[0].clone()))
+}
+
+/// `--sweep-only --account <a> --home <h>`, nothing after.
+fn parse_sweep(argv: &[String]) -> Result<(String, String), String> {
+    let p = parse_flags(argv, &["--account", "--home"], &[], false, false)?;
+    let [account, home]: [String; 2] = p
+        .single
+        .try_into()
+        .map_err(|_| "derm-macos-account: refused".to_string())?;
+    check_account_home(&account, &home)?;
+    Ok((account, home))
+}
+
+/// The chat start (module doc), as before; the line to print.
+pub(crate) fn run(host: &mut dyn Host, argv: &[String]) -> String {
+    run_mode(host, argv).1
+}
+
+/// Every mode: the environment cleared first, then the mode the first word
+/// names (`--login`, `--present`, `--sweep-only`; anything else the chat
+/// start). The exit code and the line for stderr (empty when none).
 pub(crate) fn run_mode(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
-    (1, run(host, argv))
+    host.clear_env();
+    let first = argv.first().map(String::as_str);
+    let rest = argv.get(1..).unwrap_or(&[]);
+    let done = match first {
+        Some(LOGIN) => run_login(host, rest),
+        Some(PRESENT) => return run_present(host, rest),
+        Some(SWEEP_ONLY) => return run_sweep_only(host, rest),
+        _ => run_steps(host, argv),
+    };
+    match done {
+        Ok(never) => match never {},
+        Err(e) => (1, e),
+    }
 }
 
 enum Never {}
 
-fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
-    // 1.
-    host.clear_env();
-    // 2.
-    let a = parse_args(argv)?;
-    // 3. Before SessionCreate.
+/// Steps 3 and 4 (module doc), shared by every mode: the caller the
+/// kernel names, and the account against the registry with `home`.
+fn caller_and_account(
+    host: &mut dyn Host,
+    account: &str,
+    home: &str,
+) -> Result<(u32, Account), String> {
     let caller = host.audit_uid()?;
     if caller == 0 || caller == u32::MAX {
         return Err(format!(
@@ -279,39 +470,52 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
              root or unset"
         ));
     }
-    // 4.
-    let acct = host.account(&a.account)?;
+    let acct = host.account(account)?;
     if acct.uid == 0 || acct.gid == 0 {
         return Err(format!(
-            "derm-macos-account: refused: {} has uid or group 0",
-            a.account
+            "derm-macos-account: refused: {account} has uid or group 0"
         ));
     }
     if caller == acct.uid {
         return Err(format!(
             "derm-macos-account: refused: the caller the kernel names (audit uid {caller}) is \
-             {} itself",
-            a.account
+             {account} itself"
         ));
     }
-    if acct.home != a.home {
+    if acct.home != home {
         return Err(format!(
-            "derm-macos-account: refused: {}'s home is {:?}, not {:?}",
-            a.account, acct.home, a.home
+            "derm-macos-account: refused: {account}'s home is {:?}, not {home:?}",
+            acct.home
         ));
     }
+    Ok((caller, acct))
+}
+
+fn same_real_path(host: &mut dyn Host, what: &str, p: &str) -> Result<(), String> {
+    let real = host.real_path(p)?;
+    if real != p {
+        return Err(format!(
+            "derm-macos-account: refused: the {what} {p:?} is {real:?} by its real path"
+        ));
+    }
+    Ok(())
+}
+
+fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
+    // 1. (in run_mode) 2.
+    let a = parse_args(argv)?;
+    // 3, 4. Before SessionCreate.
+    let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
     // 5. Real paths, as named.
     for (what, p) in [
         ("home", &a.home),
         ("chat folder", &a.chat_dir),
         ("store", &a.store),
     ] {
-        let real = host.real_path(p)?;
-        if &real != p {
-            return Err(format!(
-                "derm-macos-account: refused: the {what} {p:?} is {real:?} by its real path"
-            ));
-        }
+        same_real_path(host, what, p)?;
+    }
+    for w in &a.write_roots {
+        same_real_path(host, "write root", w)?;
     }
     // 6.
     let account_uid = acct.uid;
@@ -357,7 +561,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // 11.
     let token_path = format!("{}/{}", a.chat_dir, launch::TOKEN_FILE);
     host.write_token(&token_path, &token, acct.uid)?;
-    // 13.
+    // 13. The helper's own profile (F1).
     let mut argv = vec![
         SANDBOX_EXEC.to_string(),
         "-p".to_string(),
@@ -372,14 +576,141 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     ))
 }
 
-/// The helper's entry (integration dispatches to it when the program runs
+/// `--login` (B3-R3; review C2): every check a chat start makes that a
+/// sign-in has (the caller, the account and its home against C1, real
+/// paths, the store a 0700 folder of the account's, the plan file by
+/// [`launch::plan_file_verdict`]), then S, D, the keychain check, and the
+/// harness exec'd with [`launch::login_env`] of the plan. No chat, no
+/// sweep, no token, no profile (B3 Look out 0d).
+fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
+    let a = parse_login(argv)?;
+    let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
+    same_real_path(host, "home", &a.home)?;
+    same_real_path(host, "store", &a.store)?;
+    match host.lstat(&a.store)? {
+        Some(st) if st.dir && st.owner == acct.uid && st.mode & 0o7777 == 0o700 => {}
+        other => {
+            return Err(format!(
+            "derm-macos-account: refused: the store {} is not a 0700 folder of {}'s ({other:?})",
+            a.store, a.account
+        ))
+        }
+    }
+    let account_uid = acct.uid;
+    let check = move |f: PlanFile| launch::plan_file_verdict(f, caller, account_uid);
+    let text = host.read_plan(&a.plan, &check)?;
+    let env = launch::login_env(
+        &a.account,
+        &a.home,
+        &a.store,
+        a.store_id,
+        &launch::decode_plan(&text)?,
+    )?;
+    let in_new_session = host.session_create()?;
+    if !in_new_session {
+        return Err(
+            "derm-macos-account: refused: SessionCreate did not give a new security session".into(),
+        );
+    }
+    host.drop_to(acct.uid, acct.gid)?;
+    let expected = expected_keychain(&a.home);
+    let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
+    super::keychain_verdict(&KeychainProbe {
+        in_new_session,
+        default_keychain: &default_keychain,
+        expected: &expected,
+        show_info_exit,
+    })?;
+    let mut x = vec![a.harness.clone()];
+    x.extend(a.words.iter().cloned());
+    Err(format!(
+        "derm-macos-account: could not start {}: {}",
+        a.harness,
+        host.exec(&x, &env)
+    ))
+}
+
+/// `--present` (B3-R3; review C3): the caller and the account checked,
+/// the drop (no session: no account code runs), then `lstat` of
+/// `<home>/<rel>` as the account. Exit 0 for a regular file, 3 for
+/// nothing there, 1 otherwise. Never an open, never an exec.
+fn run_present(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
+    let mut go = || -> Result<u8, String> {
+        let (account, home, rel) = parse_present(argv)?;
+        let (_, acct) = caller_and_account(host, &account, &home)?;
+        same_real_path(host, "home", &home)?;
+        host.drop_to(acct.uid, acct.gid)?;
+        Ok(match host.lstat(&format!("{home}/{rel}"))? {
+            Some(st) if st.regular => 0,
+            None => 3,
+            Some(_) => 1,
+        })
+    };
+    match go() {
+        Ok(code) => (code, String::new()),
+        Err(e) => (1, e),
+    }
+}
+
+/// `--sweep-only` (I-3, C2 (6)'s hygiene at the end of the account's last
+/// chat; review C4): the caller and the account checked, then
+/// [`super::sweep_and_check`] as root with **no** `SessionCreate` (the
+/// sweep needs no session: `launchctl bootout user/<uid>` names its
+/// domain, `kill` and the process lists go by uid; so no fork follows a
+/// `SessionCreate` here). Its `Swept` is one JSON line on stdout, the
+/// sweep's line on stderr; exit 0, or 1 with the refusal. The caller holds
+/// the per-account lock (`lock.rs`) and read the daemon's list again under
+/// it; where `derm run` records the result is Tony's (I-6).
+fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
+    let mut go = || -> Result<(), String> {
+        let (account, home) = parse_sweep(argv)?;
+        let (_, acct) = caller_and_account(host, &account, &home)?;
+        same_real_path(host, "home", &home)?;
+        let swept = host.sweep(&account, acct.uid, acct.gid)?;
+        let line = serde_json::json!({
+            "account": account,
+            "uid": acct.uid,
+            "rounds": swept.rounds,
+            "bootout": swept.bootout,
+            "jobs": swept.jobs,
+        })
+        .to_string();
+        host.out(&line);
+        if let Some(l) = super::start::sweep_line(&account, acct.uid, Some(&swept)) {
+            host.say(&l);
+        }
+        Ok(())
+    };
+    match go() {
+        Ok(()) => (0, String::new()),
+        Err(e) => (1, e),
+    }
+}
+
+/// The macOS registry (C1), as root: root's file at its real path, every
+/// folder from `/` root's and none a link (integration I-2 / R-4).
+pub(crate) fn load_macos_registry() -> Result<crate::run::user::accounts::Registry, String> {
+    use crate::agents::macos::install::{agents_path, Os};
+    crate::run::user::accounts::load_registry(
+        std::path::Path::new(agents_path(Os::MacOs)),
+        std::path::Path::new("/"),
+        0,
+        Os::MacOs,
+    )
+    .map_err(|why| format!("derm-macos-account: refused: the registry: {why}"))
+}
+
+/// The helper's entry (`main.rs` dispatches to it when the program runs
 /// as `derm-macos-account`; R-4): `args` are the arguments after the
-/// program's name. Exit 1 with one line on stderr on any refusal.
+/// program's name. Exit 1 with one line on stderr on any refusal;
+/// `--present` and `--sweep-only` exit as their docs say.
 pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
     let mut host = RealHost;
-    let why = run(&mut host, args);
-    eprintln!("{why}");
-    std::process::ExitCode::from(1)
+    let (code, why) = run_mode(&mut host, args);
+    if !why.is_empty() {
+        eprintln!("{why}");
+    }
+    std::process::ExitCode::from(code)
 }
 
 /// `S_ISREG` (`mode_t` is a `u16` on macOS, a `u32` on Linux).
@@ -397,70 +728,33 @@ fn mode_bits(mode: libc::mode_t) -> u32 {
 /// every macOS-only step refuses.
 pub(crate) struct RealHost;
 
-#[cfg(target_os = "macos")]
-mod sys {
-    use std::os::raw::c_int;
-
-    #[link(name = "Security", kind = "framework")]
-    extern "C" {
-        // Security/AuthSession.h: OSStatus SessionCreate(SessionCreationFlags,
-        // SessionAttributeBits); OSStatus SessionGetInfo(SecuritySessionId,
-        // SecuritySessionId *, SessionAttributeBits *). Each type a UInt32.
-        pub fn SessionCreate(flags: u32, attributes: u32) -> i32;
-        pub fn SessionGetInfo(session: u32, id: *mut u32, attributes: *mut u32) -> i32;
-    }
-    extern "C" {
-        // bsm/audit.h: int getauid(au_id_t *); au_id_t is a uid_t.
-        pub fn getauid(auid: *mut u32) -> c_int;
-    }
-    /// `callerSecuritySession`: `(SecuritySessionId)-1`.
-    pub const CALLER: u32 = u32::MAX;
-}
-
 impl Host for RealHost {
-    fn lstat(&mut self, _path: &str) -> Result<Option<FileStat>, String> {
-        Err("not built".into())
+    fn lstat(&mut self, path: &str) -> Result<Option<FileStat>, String> {
+        use std::os::unix::fs::MetadataExt as _;
+        match std::fs::symlink_metadata(path) {
+            Ok(m) => Ok(Some(FileStat {
+                regular: m.file_type().is_file(),
+                dir: m.file_type().is_dir(),
+                owner: m.uid(),
+                mode: m.mode(),
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("derm-macos-account: refused: lstat {path:?}: {e}")),
+        }
     }
     fn out(&mut self, line: &str) {
         println!("{line}");
     }
     fn clear_env(&mut self) {
-        let names: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();
-        for k in names {
-            std::env::remove_var(k);
-        }
+        super::stage::clear_env();
     }
 
     fn audit_uid(&mut self) -> Result<u32, String> {
-        #[cfg(target_os = "macos")]
-        {
-            let mut auid: u32 = u32::MAX;
-            // SAFETY: getauid writes one au_id_t into auid.
-            if unsafe { sys::getauid(&mut auid) } != 0 {
-                return Err(format!(
-                    "derm-macos-account: refused: getauid: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            Ok(auid)
-        }
-        #[cfg(not(target_os = "macos"))]
-        Err("derm-macos-account: refused: the audit user id is read on macOS only".into())
+        super::stage::audit_uid()
     }
 
     fn account(&mut self, name: &str) -> Result<Account, String> {
-        // C1's macOS registry (integration I-2 / R-4): root's file at its
-        // real path, every folder from `/` root's and none a link.
-        use crate::agents::macos::install::{agents_path, Os};
-        let file = agents_path(Os::MacOs);
-        let reg = crate::run::user::accounts::load_registry(
-            std::path::Path::new(file),
-            std::path::Path::new("/"),
-            0,
-            Os::MacOs,
-        )
-        .map_err(|why| format!("derm-macos-account: refused: {name}: {why}"))?;
-        registry_account(&reg, name)
+        registry_account(&load_macos_registry()?, name)
     }
 
     fn real_path(&mut self, p: &str) -> Result<String, String> {
@@ -524,32 +818,7 @@ impl Host for RealHost {
     }
 
     fn session_create(&mut self) -> Result<bool, String> {
-        #[cfg(target_os = "macos")]
-        {
-            let (mut before, mut after, mut attrs) = (0u32, 0u32, u32::MAX);
-            // SAFETY: out-parameters are valid u32s.
-            let got_before =
-                unsafe { sys::SessionGetInfo(sys::CALLER, &mut before, &mut attrs) } == 0;
-            // SAFETY: plain call; B0 R4 ran SessionCreate(0, 0) as root.
-            let rc = unsafe { sys::SessionCreate(0, 0) };
-            if rc != 0 {
-                return Err(format!(
-                    "derm-macos-account: refused: SessionCreate failed (OSStatus {rc})"
-                ));
-            }
-            attrs = u32::MAX;
-            // SAFETY: as above.
-            let rc = unsafe { sys::SessionGetInfo(sys::CALLER, &mut after, &mut attrs) };
-            if rc != 0 {
-                return Err(format!(
-                    "derm-macos-account: refused: SessionGetInfo failed (OSStatus {rc})"
-                ));
-            }
-            // B0 R4: the new session's attributes read back as 0x0.
-            Ok(attrs == 0 && (!got_before || before != after))
-        }
-        #[cfg(not(target_os = "macos"))]
-        Err("derm-macos-account: refused: SessionCreate is macOS only".into())
+        super::stage::fresh_session()
     }
 
     fn sweep(&mut self, account: &str, uid: u32, gid: u32) -> Result<Swept, String> {
@@ -557,32 +826,7 @@ impl Host for RealHost {
     }
 
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String> {
-        // SAFETY: plain id calls; their results are checked.
-        unsafe {
-            let g = gid as libc::gid_t;
-            if libc::setgroups(1, &g) != 0
-                || libc::setgid(g) != 0
-                || libc::setuid(uid as libc::uid_t) != 0
-            {
-                return Err(format!(
-                    "derm-macos-account: refused: the drop to uid {uid} failed: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            if libc::getuid() != uid
-                || libc::geteuid() != uid
-                || libc::getgid() != g
-                || libc::getegid() != g
-            {
-                return Err(format!(
-                    "derm-macos-account: refused: the ids after the drop are not uid {uid}"
-                ));
-            }
-            if libc::setuid(0) == 0 {
-                return Err("derm-macos-account: refused: root could be regained".into());
-            }
-        }
-        Ok(())
+        super::stage::drop_to(uid, gid)
     }
 
     fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String> {
@@ -656,13 +900,7 @@ impl Host for RealHost {
     }
 
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
-        use std::os::unix::process::CommandExt as _;
-        let e = std::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k, v)))
-            .exec();
-        e.to_string()
+        super::stage::exec_clean(argv, env)
     }
 }
 

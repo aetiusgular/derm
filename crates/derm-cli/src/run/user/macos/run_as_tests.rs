@@ -7,6 +7,9 @@ const HOME: &str = "/private/var/lib/derm/agents/max";
 const KC: &str = "/private/var/lib/derm/agents/max/Library/Keychains/derm.keychain-db";
 const UID: u32 = 47_611;
 
+/// What the entry exec'd: argv and environment.
+type Exec = (Vec<String>, Vec<(String, String)>);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fail {
     None,
@@ -22,7 +25,7 @@ struct Fake {
     acct: Account,
     fail: Fail,
     calls: Vec<String>,
-    exec: Option<(Vec<String>, Vec<(String, String)>)>,
+    exec: Option<Exec>,
 }
 
 impl Fake {

@@ -164,12 +164,33 @@ pub(crate) const HARNESSES: [(&str, &str, &str); 3] = [
 ];
 
 /// `harness`'s store id and store reader from [`HARNESSES`], or a refusal.
+/// Only the exact path matches: no other program under
+/// `/usr/local/lib/derm/` is ever run as the account by the helper.
 pub(crate) fn harness_entry(harness: &str) -> Result<(&'static str, &'static str), String> {
-    let _ = harness;
-    Err("not built".into())
+    HARNESSES
+        .iter()
+        .find(|(p, _, _)| *p == harness)
+        .map(|(_, id, reader)| (*id, *reader))
+        .ok_or_else(|| {
+            format!(
+                "derm-macos-account: refused: the harness {harness:?} is not one of derm's \
+                 harness programs ({})",
+                HARNESSES.map(|h| h.0).join(", ")
+            )
+        })
 }
 
-/// The chat's profile text, built by the helper from checked arguments.
+/// At most this many of each repeated profile part.
+const MAX_PARTS: usize = 64;
+
+/// The chat's profile text (contract C7), built by the helper itself from
+/// its checked arguments (finding F1): [`crate::run::seatbelt::chat_profile`]
+/// with the chat's own folder always the first write root, every other
+/// write root inside the account's home (and, by `chat_profile`, never the
+/// home itself or its `Library`), the store `<home>/signin/<id>` of the
+/// harness's own id, and the store reader from [`HARNESSES`]. The caller
+/// chooses only folders inside the home to write, folders to deny and
+/// loopback ports; never the rules. Refuses, naming it.
 pub(crate) fn helper_profile(
     chat: &str,
     chat_dir: &str,
@@ -178,11 +199,67 @@ pub(crate) fn helper_profile(
     harness: &str,
     p: &ProfileArgs<'_>,
 ) -> Result<String, String> {
-    let _ = (chat, chat_dir, home, store, harness, p);
-    Err("not built".into())
+    let refuse = |why: String| Err(format!("derm-macos-account: refused: {why}"));
+    let (id, reader) = harness_entry(harness)?;
+    if store != format!("{home}/signin/{id}") {
+        return refuse(format!("the store {store:?} is not {id}'s store in {home}"));
+    }
+    if !plain_abs(chat_dir) || !inside(chat_dir, home) {
+        return refuse(format!("the chat folder {chat_dir:?} is not inside {home}"));
+    }
+    if p.write_roots.len() > MAX_PARTS || p.deny_read.len() > MAX_PARTS || p.ports.len() > MAX_PARTS
+    {
+        return refuse(format!("more than {MAX_PARTS} profile parts of one kind"));
+    }
+    for w in p.write_roots {
+        if !plain_abs(w) || !inside(w, home) {
+            return refuse(format!("the write root {w:?} is not inside {home}"));
+        }
+    }
+    for d in p.deny_read {
+        if !plain_abs(d) {
+            return refuse(format!(
+                "the read denial {d:?} is not a plain absolute path"
+            ));
+        }
+    }
+    if p.ports.contains(&0) {
+        return refuse("port 0".into());
+    }
+    let mut roots = vec![chat_dir.to_string()];
+    roots.extend(p.write_roots.iter().filter(|w| *w != chat_dir).cloned());
+    crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
+        chat,
+        write_roots: &roots,
+        deny_read: p.deny_read,
+        loopback_ports: p.ports,
+        store,
+        store_reader: reader,
+        account_home: home,
+    })
 }
 
-/// A sign-in's environment as the helper's `--login` builds it.
+/// The names a sign-in's plan may hand it (lane B3's `signin::login_env`,
+/// B3 Look out 0b), besides the constants the helper sets.
+const LOGIN_NAMES: [&str; 6] = [
+    "TERM",
+    "LANG",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// A sign-in's environment as the helper's `--login` builds it (B3-R3,
+/// B3 Look out 0b): the constants (`HOME`, `USER`, `LOGNAME` the
+/// account's, `PATH` [`CHAT_PATH`], `SHELL=/bin/sh`, the store's variable:
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for
+/// Codex) win; of the plan only [`LOGIN_NAMES`] and, for Claude Code, its
+/// updater keys (`agents::CLAUDE_NO_UPDATES`) are kept, every other name
+/// dropped (a loader variable such as `DYLD_INSERT_LIBRARIES` or
+/// `NODE_OPTIONS` never reaches the account's process). Refuses
+/// `CLAUDE_CODE_OAUTH_TOKEN` (case 286), a chat token's line, a value with
+/// a NUL or a newline, a name set twice to two values.
 pub(crate) fn login_env(
     account: &str,
     home: &str,
@@ -190,8 +267,53 @@ pub(crate) fn login_env(
     store_id: &str,
     plan_env: &[(String, String)],
 ) -> Result<Vec<(String, String)>, String> {
-    let _ = (account, home, store, store_id, plan_env);
-    Err("not built".into())
+    let refuse = |why: String| Err(format!("derm-macos-account: the sign-in is refused: {why}"));
+    let mut env: Vec<(String, String)> = vec![
+        ("HOME".into(), home.into()),
+        ("USER".into(), account.into()),
+        ("LOGNAME".into(), account.into()),
+        ("PATH".into(), CHAT_PATH.into()),
+        ("SHELL".into(), "/bin/sh".into()),
+    ];
+    match store_id {
+        "claude-code" => env.push((crate::agents::signin::CLAUDE_STORE_VAR.into(), store.into())),
+        "codex" => env.push(("CODEX_HOME".into(), store.into())),
+        _ => {}
+    }
+    let claude_keys: Vec<&str> = if store_id == "claude-code" {
+        crate::agents::CLAUDE_NO_UPDATES
+            .iter()
+            .map(|(k, _)| *k)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (n, v) in plan_env {
+        if REFUSED_NAMES.contains(&n.as_str()) {
+            return refuse(format!(
+                "its plan carries {n}, a subscription token (rules case 286)"
+            ));
+        }
+        if n == PLAN_TOKEN {
+            return refuse(format!("its plan carries a {PLAN_TOKEN} line"));
+        }
+        if !LOGIN_NAMES.contains(&n.as_str()) && !claude_keys.contains(&n.as_str()) {
+            continue;
+        }
+        if v.contains('\0') || v.contains('\n') {
+            return refuse(format!("{n}'s value holds a NUL or a newline"));
+        }
+        if let Some((_, was)) = kept.iter().find(|(k, _)| k == n) {
+            if was != v {
+                return refuse(format!("its plan sets {n} twice, to two values"));
+            }
+            continue;
+        }
+        kept.push((n.clone(), v.clone()));
+    }
+    env.extend(kept);
+    Ok(env)
 }
 
 pub(super) fn launch_argv(

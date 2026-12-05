@@ -463,8 +463,8 @@ fn macos_probe(
 /// `derm agents macos-install`, `macos-uninstall` and (on macOS) `check`:
 /// lane B2's request 2, as root from derm's root copy
 /// (`macos::install::root_cmd`), on the real system. The account-side
-/// steps go through `apply::NoSession` until the root helper's drop
-/// exists, so they fail closed (`root_cmd`'s module doc).
+/// steps go through `run::user::macos::run_as::FreshDrop` (each a fresh
+/// `derm agents macos-run-as` of the root copy: session, drop, exec).
 fn macos_root(verb: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     if !cfg!(target_os = "macos") {
         let _ = writeln!(err, "derm agents: {verb} is for macOS");
@@ -475,7 +475,7 @@ fn macos_root(verb: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Wr
         use macos::install::{apply, probe, root_cmd};
         let env = root_cmd::RealEnv;
         let mut host = apply::SystemHost {
-            session: apply::NoSession,
+            session: crate::run::user::macos::run_as::FreshDrop,
         };
         let said = match verb {
             "macos-install" => root_cmd::install(&env, &mut host, args),

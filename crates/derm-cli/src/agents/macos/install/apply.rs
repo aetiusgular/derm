@@ -1039,6 +1039,8 @@ pub(crate) trait SessionDrop {
 }
 
 /// The drop until lane B1's is wired: it refuses every command.
+// Since p3d the real host uses `run_as::FreshDrop`; the tests keep this.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct NoSession;
 
 impl SessionDrop for NoSession {
