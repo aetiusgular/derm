@@ -146,6 +146,17 @@ pub struct RawEvent {
     pub tcc_identity: Option<String>,
     /// Milliseconds since the epoch, from `time`.
     pub time_ms: i64,
+    /// `process.audit_token.euid`: the acting process's effective uid
+    /// (XNU fills the token's `val[1]` from `cr_uid`, `kern_prot.c:1662` at
+    /// xnu-12377.121.6). eslogger's JSON key is NF until M1's capture.
+    pub euid: Option<u32>,
+    /// `process.audit_token.ruid`: its real uid (`val[3]`, `cr_ruid`,
+    /// `kern_prot.c:1664`).
+    pub ruid: Option<u32>,
+    /// `exec` only: `event.exec.target.audit_token`'s `euid` and `ruid`,
+    /// the credentials the new image runs with (a `sudo -u <account>` exec
+    /// is the account's first command while its acting process is sudo's).
+    pub target_uids: Option<(Option<u32>, Option<u32>)>,
 }
 
 impl RawEvent {
@@ -204,7 +215,8 @@ pub fn parse_eslogger_line(line: &str) -> Option<RawEvent> {
         .iter()
         .find_map(|(k, v)| RawKind::from_es_name(k).map(|kind| (kind, v)))?;
     let process = root.get("process")?;
-    let pid = get_u32(process.get("audit_token")?.get("pid")?)?;
+    let token = process.get("audit_token")?;
+    let pid = get_u32(token.get("pid")?)?;
     let ppid = process.get("ppid").and_then(get_u32);
     let id_of = |key: &str| process.get(key).and_then(get_u32);
     let time_ms = timefmt::parse_rfc3339_ms(root.get("time")?.as_str()?)?;
@@ -217,11 +229,19 @@ pub fn parse_eslogger_line(line: &str) -> Option<RawEvent> {
         session_id: id_of("session_id"),
         exe: file_path(process.get("executable")),
         time_ms,
+        euid: token.get("euid").and_then(get_u32),
+        ruid: token.get("ruid").and_then(get_u32),
         ..RawEvent::default()
     };
     match name {
         RawKind::Exec => {
             let target = body.get("target")?;
+            if let Some(t) = target.get("audit_token") {
+                raw.target_uids = Some((
+                    t.get("euid").and_then(get_u32),
+                    t.get("ruid").and_then(get_u32),
+                ));
+            }
             let target_exe = file_path(target.get("executable"));
             if target_exe.is_some() {
                 raw.exe = target_exe;

@@ -2,6 +2,7 @@
 //! free of macOS calls so it builds and is tested on any host. Detection
 //! only: nothing here blocks.
 
+pub mod agents;
 pub mod bundle;
 pub mod caller;
 pub mod daemon;
