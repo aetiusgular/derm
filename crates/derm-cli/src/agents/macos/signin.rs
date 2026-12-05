@@ -33,17 +33,17 @@ use crate::run::user::macos::KeychainProbe;
 /// sudo by its absolute path (contract C5's line).
 pub(crate) const SUDO: &str = "/usr/bin/sudo";
 
-/// The root helper the person's `sudoers.d` rule names (contract C5; the
-/// same text as lane B2's `install::apply::HELPER` at `725a3aa`).
-pub(crate) const HELPER: &str = "/usr/local/lib/derm/bin/derm-macos-account";
+/// The root helper the person's `sudoers.d` rule names (contract C5):
+/// lane B2's `install::apply::HELPER` itself (integration, B3-R5).
+pub(crate) const HELPER: &str = crate::agents::macos::install::apply::HELPER;
 
 /// Where every root-owned program an account runs lives (contract C6).
 pub(crate) const ROOT_LIB: &str = "/usr/local/lib/derm/";
 
 /// The sign-in's `PATH`: root-owned folders only, no home folder (box
-/// research BR-4; the same text as lane B1's `launch::CHAT_PATH` at
-/// `8346c77`).
-pub(crate) const LOGIN_PATH: &str = "/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+/// research BR-4): lane B1's `launch::CHAT_PATH` itself (integration,
+/// B3-R5).
+pub(crate) const LOGIN_PATH: &str = crate::run::user::macos::launch::CHAT_PATH;
 
 /// Codex's home variable: its sign-in goes to `$CODEX_HOME/auth.json`
 /// (`agents/harness.rs`, Codex 0.167.2, V by read).

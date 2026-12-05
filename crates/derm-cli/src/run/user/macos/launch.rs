@@ -29,7 +29,7 @@
 use std::fmt::Write as _;
 
 /// The root-owned folders on a chat's `PATH` (contract C6).
-pub(super) const CHAT_PATH: &str = "/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+pub(crate) const CHAT_PATH: &str = "/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const SHELL: &str = "/bin/zsh";
 const LANG: &str = "en_US.UTF-8";
 const TERM: &str = "xterm-256color";
