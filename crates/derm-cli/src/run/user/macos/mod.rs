@@ -103,11 +103,48 @@ pub(crate) fn chat_env(_spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>,
 /// project's. Each refusal names the chat that holds the account and its
 /// project. Not built: lane B1.
 pub(crate) fn account_project_verdict(
-    _running: Result<&[serde_json::Value], &str>,
-    _account: &str,
-    _project: &str,
+    running: Result<&[serde_json::Value], &str>,
+    account: &str,
+    project: &str,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2, call B-C4 (d))".into())
+    let rows = running.map_err(|why| {
+        format!(
+            "derm run: cannot read the daemon's list of running chats ({why}); on macOS \
+             {account} runs one project's chats at a time, so this chat starts only once \
+             that list can be read (see derm status)"
+        )
+    })?;
+    for row in rows.iter().filter(|r| row_account(r) == Some(account)) {
+        let chat = row_str(row, "chat").unwrap_or("(a chat with no id)");
+        let theirs = row_str(row, "project").filter(|p| !p.is_empty());
+        let alive = row.get("alive").and_then(serde_json::Value::as_bool) == Some(true);
+        let why = match theirs {
+            None => "has no project in the daemon's list".to_string(),
+            Some(_) if !alive => "is no longer seen alive and has not stopped yet".to_string(),
+            Some(p) if p != project => format!("runs project {p}"),
+            Some(_) => continue,
+        };
+        return Err(format!(
+            "derm run: {account} is held by chat {chat}, which {why} (project {}); on macOS \
+             an account runs one project's chats at a time, so this chat of project \
+             {project} is refused until that chat stops (see derm status)",
+            theirs.unwrap_or("unknown")
+        ));
+    }
+    Ok(())
+}
+
+/// The account a row of `report.running` runs as: its `agentUser`, a name,
+/// or an object's `user` (fail safe: a row that names it either way counts).
+fn row_account(row: &serde_json::Value) -> Option<&str> {
+    match row.get("agentUser")? {
+        serde_json::Value::String(s) => Some(s),
+        other => other.get("user")?.as_str(),
+    }
+}
+
+fn row_str<'a>(row: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    row.get(key)?.as_str()
 }
 
 /// RCHK5-1 (contract C2 (6), Revise 6): whether the account is idle, so
@@ -122,11 +159,17 @@ pub(crate) fn account_project_verdict(
 /// [`account_project_verdict`] refuses it); at an end nothing is ended and
 /// the next start sweeps. Not built: lane B1.
 pub(crate) fn account_idle(
-    _running: Result<&[serde_json::Value], &str>,
-    _account: &str,
-    _except_chat: Option<&str>,
+    running: Result<&[serde_json::Value], &str>,
+    account: &str,
+    except_chat: Option<&str>,
 ) -> Result<bool, String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+    let rows = running.map_err(|why| {
+        format!("cannot read the daemon's list of running chats ({why}): {account} is not known to be idle")
+    })?;
+    Ok(!rows.iter().any(|r| {
+        row_account(r) == Some(account)
+            && (except_chat.is_none() || row_str(r, "chat") != except_chat)
+    }))
 }
 
 /// RCHK5-1 (contract C2 (6)): after [`end_processes_of`], `Ok` only when no
@@ -137,11 +180,30 @@ pub(crate) fn account_idle(
 /// process the sweep missed would read the next chat's environment, and
 /// with it that project's proxy credential). Not built: lane B1.
 pub(crate) fn leftover_verdict(
-    _procs: Result<&[derm_core::kinfo::Owned], &str>,
-    _account: &str,
-    _uid: u32,
+    procs: Result<&[derm_core::kinfo::Owned], &str>,
+    account: &str,
+    uid: u32,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+    let procs = procs.map_err(|why| {
+        format!(
+            "derm run: cannot list the processes of {account} (uid {uid}): {why}; the chat is \
+             refused, since a process left behind would read its environment"
+        )
+    })?;
+    let live: Vec<String> = procs
+        .iter()
+        .filter(|p| !p.zombie && (p.ruid == uid || p.euid == uid || p.svuid == uid))
+        .map(|p| p.pid.to_string())
+        .collect();
+    if live.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "derm run: {} process(es) of {account} (uid {uid}) still run after the sweep (pids \
+         {}); the chat is refused, since they would read its environment",
+        live.len(),
+        live.join(", ")
+    ))
 }
 
 /// RCHK5-1 (contract C2 (6)): the root helper ends every process of the
@@ -182,11 +244,25 @@ pub(crate) fn end_processes_of(_uid: u32, _gid: u32) -> Result<(), String> {
 /// before it refuses ([`sweep_and_check`]): launchd reaps an orphan's
 /// zombie. Not built: lane B1.
 pub(crate) fn uid_list_verdict(
-    _pids: Result<&[u32], &str>,
-    _account: &str,
-    _uid: u32,
+    pids: Result<&[u32], &str>,
+    account: &str,
+    uid: u32,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6) step (3), RCHK6-1)".into())
+    let pids = pids.map_err(|why| {
+        format!(
+            "derm run: cannot list the pids of {account} (uid {uid}): {why}; the chat is refused"
+        )
+    })?;
+    if pids.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = pids.iter().map(u32::to_string).collect();
+    Err(format!(
+        "derm run: {account} (uid {uid}) still has {} process(es) after the sweep (pids {}); \
+         the chat is refused",
+        pids.len(),
+        named.join(", ")
+    ))
 }
 
 /// What [`sweep_and_check`] did before it let a start go on: for the start
@@ -240,6 +316,35 @@ pub(crate) struct KeychainProbe<'a> {
 /// `Ok` only when the account's default keychain is the installer's locked
 /// one (exit 36, interaction not allowed, B0 R4c) inside a new session; any
 /// other reading refuses the start, naming it. Not built: lane B1.
-pub(crate) fn keychain_verdict(_p: &KeychainProbe<'_>) -> Result<(), String> {
-    Err("not built: lane B1 (contracts C2, C10)".into())
+pub(crate) fn keychain_verdict(p: &KeychainProbe<'_>) -> Result<(), String> {
+    /// `errSecInteractionNotAllowed`'s exit from `security show-keychain-info`
+    /// on a locked keychain with no user interaction (B0 R4c, V by run).
+    const LOCKED: i32 = 36;
+    if !p.in_new_session {
+        return Err(
+            "derm run: the chat did not start in a new security session (SessionCreate); \
+             refused, since the account's keychain could ask on the person's screen"
+                .into(),
+        );
+    }
+    if p.default_keychain != p.expected {
+        return Err(format!(
+            "derm run: the account's default keychain is {:?}, not derm's locked keychain {:?}; \
+             refused",
+            p.default_keychain, p.expected
+        ));
+    }
+    match p.show_info_exit {
+        LOCKED => Ok(()),
+        0 => Err(format!(
+            "derm run: the account's keychain {:?} is unlocked (security show-keychain-info \
+             exited 0); refused",
+            p.expected
+        )),
+        n => Err(format!(
+            "derm run: security show-keychain-info {:?} exited {n}, not {LOCKED} (locked); \
+             refused",
+            p.expected
+        )),
+    }
 }

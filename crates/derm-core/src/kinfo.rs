@@ -763,6 +763,101 @@ mod tests {
         assert!(linux::parse_status(7, "Uid:\t1\t2\t3\t4\n").is_err());
     }
 
+    // macOS: lane B1's own checks against the kernel, not ignored, so CI's
+    // `rust-macos` runs them on every push (the red tests in
+    // `derm-cli/src/contracts_acctb.rs` are no lane's to un-ignore).
+
+    /// `pbi_start_tvsec` and `pbi_ppid` by `proc_pidinfo(PROC_PIDTBSDINFO)`,
+    /// the oracle for a process of this user (`proc_info.c:691, 703`).
+    #[cfg(target_os = "macos")]
+    fn bsdinfo(pid: u32) -> Option<(u64, u32)> {
+        // SAFETY: a zeroed proc_bsdinfo is valid; proc_pidinfo writes at
+        // most `size` bytes.
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                size,
+            )
+        };
+        (n == size).then_some((info.pbi_start_tvsec, info.pbi_ppid))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_the_kernel_fills_one_copy_and_read_matches_proc_pidinfo() {
+        assert_eq!(kernel_size(), Ok(layout().unwrap().size));
+        let me = std::process::id();
+        let (start, ppid) = bsdinfo(me).expect("proc_pidinfo of this process");
+        assert_eq!(
+            read(me),
+            Ok(Read::Found(ProcInfo {
+                start_time: start,
+                parent: ppid,
+                zombie: false
+            }))
+        );
+        // launchd: another user's process, read with no privilege.
+        match read(1) {
+            Ok(Read::Found(i)) => assert!(!i.zombie && i.start_time > 0, "{i:?}"),
+            other => panic!("read(1): {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_a_zombie_reads_as_one_and_a_reaped_child_as_gone() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        // SAFETY: a zeroed siginfo_t is valid; waitid writes into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(r, 0, "waitid: {}", std::io::Error::last_os_error());
+        let zombie = read(pid);
+        // SAFETY: getuid cannot fail.
+        let by_uid = pids_by_uid(unsafe { libc::getuid() });
+        child.wait().unwrap();
+        match zombie {
+            Ok(Read::Found(i)) => {
+                assert!(i.zombie, "{i:?}");
+                assert_eq!(i.parent, std::process::id());
+            }
+            other => panic!("read({pid}) of a zombie: {other:?}"),
+        }
+        // proc_listpids walks zombproc too (`proc_info.c:470-473`).
+        assert!(
+            by_uid.unwrap().contains(&pid),
+            "the zombie {pid} not listed"
+        );
+        assert_eq!(read(pid), Ok(Read::Gone));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_this_users_processes_are_listed_by_all_three_uids_and_by_pid() {
+        // SAFETY: getuid cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let me = std::process::id();
+        let mine = processes_of(uid).unwrap();
+        let o = mine.iter().find(|o| o.pid == me).expect("this process");
+        assert_eq!((o.ruid, o.euid, o.svuid, o.zombie), (uid, uid, uid, false));
+        assert!(pids_by_uid(uid).unwrap().contains(&me));
+        assert!(processes_of(0).unwrap().iter().any(|o| o.pid == 1));
+        assert!(pids_by_uid(0).unwrap().contains(&1));
+        assert!(!pids_by_uid(47_699).unwrap().contains(&me));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn this_process_is_listed_by_its_uids_and_not_by_another() {
