@@ -27,6 +27,21 @@ use super::acl::{self, Entry, Error, Held, ACCESS, DEFAULT, USER};
 /// reached is named.
 const WALK_CAP: usize = 200_000;
 
+#[cfg(test)]
+thread_local! {
+    /// A smaller cap for a test, so padding past it is cheap.
+    static TEST_WALK_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The grant's cap ([`WALK_CAP`]; a test may set a smaller one).
+fn walk_cap() -> usize {
+    #[cfg(test)]
+    if let Some(c) = TEST_WALK_CAP.with(|c| c.get()) {
+        return c;
+    }
+    WALK_CAP
+}
+
 /// One account to grant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grantee {
@@ -736,7 +751,7 @@ pub fn grant(
     let mut kept = Vec::new();
     let mut tree_was = Vec::new();
     let mut seen = 0usize;
-    walk(top, &mut seen, &mut |h: &Held| {
+    walk(top, &mut seen, Some(walk_cap()), &mut |h: &Held| {
         if h.is_link() {
             out.notes.push(format!(
                 "skipped a link (not followed): {}",
@@ -883,10 +898,11 @@ pub fn grant(
             });
         }
     });
-    if seen > WALK_CAP {
+    if seen > walk_cap() {
         out.notes.push(format!(
-            "{}: more than {WALK_CAP} entries; what lies past them was not given to the accounts",
-            project.display()
+            "{}: more than {} entries; what lies past them was not given to the accounts",
+            project.display(),
+            walk_cap()
         ));
     }
     tree_entries.sort();
@@ -906,15 +922,18 @@ pub fn grant(
 }
 
 /// Every entry below `dir`, depth first, no link followed (a link is passed
-/// to `each` and not entered), up to [`WALK_CAP`].
-fn walk(dir: &Held, seen: &mut usize, each: &mut dyn FnMut(&Held)) {
+/// to `each` and not entered), up to `cap` entries (the grant's, so its
+/// record stays small); with none, all of them (the undo, review F2: an
+/// agent can make the project's first 200,001 names, and an undo that
+/// stopped there would leave the account every entry after them).
+fn walk(dir: &Held, seen: &mut usize, cap: Option<usize>, each: &mut dyn FnMut(&Held)) {
     let Ok(mut names) = dir.names() else {
         return;
     };
     names.sort();
     for n in names {
         *seen += 1;
-        if *seen > WALK_CAP {
+        if cap.is_some_and(|c| *seen > c) {
             return;
         }
         let Ok(child) = dir.child(&n) else {
@@ -922,7 +941,7 @@ fn walk(dir: &Held, seen: &mut usize, each: &mut dyn FnMut(&Held)) {
         };
         each(&child);
         if acl::is_dir(&child.st) && !child.is_link() {
-            walk(&child, seen, each);
+            walk(&child, seen, cap, each);
         }
     }
 }
@@ -1012,7 +1031,7 @@ pub fn undo(
         if r.tree {
             let ids = &x.ids;
             let mut seen = 0usize;
-            walk(&held, &mut seen, &mut |h: &Held| {
+            walk(&held, &mut seen, None, &mut |h: &Held| {
                 if h.is_link() {
                     return;
                 }
@@ -1081,6 +1100,13 @@ pub fn undo(
                     }
                 }
             });
+            if seen > walk_cap() {
+                notes.push(format!(
+                    "{}: {seen} entries, more than the {} a grant walks; every one was checked, so what was added after the grant is taken back too",
+                    r.path,
+                    walk_cap()
+                ));
+            }
         } else {
             let file = held.identity();
             let at = At {
@@ -1620,6 +1646,30 @@ mod tests {
             notes
                 .iter()
                 .any(|n| n.contains("a.rs") && n.contains("2 names")),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review F2 (A2 round 2): an agent pads the project with names that
+    /// sort first, past the walk's cap; the undo walks on, takes the
+    /// account's entry off the file after them, and says how far it went.
+    #[test]
+    fn the_undo_walks_past_the_cap_and_says_so() {
+        let d = tmp("padded");
+        let proj = d.join("home/proj");
+        let a = proj.join("src/a.rs");
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&a, ACCESS), ACCT));
+        for i in 0..12 {
+            std::fs::write(proj.join(format!("0pad{i:02}")), "").unwrap();
+        }
+        TEST_WALK_CAP.with(|c| c.set(Some(5)));
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        TEST_WALK_CAP.with(|c| c.set(None));
+        assert!(!names(&list(&a, ACCESS), ACCT), "{:?}", list(&a, ACCESS));
+        assert!(
+            notes.iter().any(|n| n.contains("more than the 5")),
             "{notes:?}"
         );
         let _ = std::fs::remove_dir_all(&d);
