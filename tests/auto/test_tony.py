@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -177,6 +178,28 @@ class TonyBase(AutoCase):
         git(self.results, "commit", "-qm", "results " + rid)
         git(self.results, "push", "-q")
         return r
+
+
+def hold_marker(path, pid=None, rid="t-20261205-0700"):
+    """A live auto-tony run's marker: the file under a held flock (the run
+    holds it to its end). Returns the fd; closing it ends the run."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.write(fd, json.dumps({"pid": pid or os.getpid(), "id": rid}).encode())
+    return fd
+
+
+ESCAPES = ("\x1b]52;c;ZWNobyBwd25lZA==\x07"        # OSC 52: write the clipboard
+           "\x1b]0;owned\x07"                        # OSC 0: the window title
+           "\x1b]8;;https://example.invalid/x\x1b\\link\x1b]8;;\x1b\\"  # OSC 8: a hyperlink
+           "\x1b[2J\x1b[H\x1b[10;5H\x1b[1A\r"         # CSI: clear, home, move, up; a carriage return
+           "\x9b2J\x9d0;c1title\x07")                    # the same as C1 controls
+
+
+def assert_no_escape(case, text):
+    for bad in ("\x1b", "\x07", "\x9b", "\x9d", "\r", "]52;", "]0;", "]8;", "[2J", "[10;5H", "ZWNobyBwd25lZA",
+                "owned", "example.invalid", "c1title"):
+        case.assertNotIn(bad, text)
 
 
 def vm_output(step_rcs, logs=None):
@@ -531,10 +554,128 @@ class Root(TonyBase):
         self.assertIn("refused", self.said.getvalue())
 
     def test_a_second_run_while_one_holds_the_marker_is_refused(self):
-        self.marker.write_text(json.dumps({"pid": os.getpid(), "id": "t-20261205-0700"}))
+        fd = hold_marker(self.marker)
+        self.addCleanup(os.close, fd)
         self.assertEqual(self.run_root(["run", "r07"]), 1)
         self.assertEqual(self.calls(), [])
         self.assertIn("another auto-tony run", self.said.getvalue())
+
+    def test_a_marker_whose_pid_lives_on_in_another_process_does_not_block(self):
+        """L3: liveness is the run's flock, not its pid: a pid reused by any
+        later process never counts as a run."""
+        self.marker.write_text(json.dumps({"pid": os.getpid(), "id": "t-20261205-0700"}))
+        self.assertEqual(self.run_root(["run", "r07"]), 0, self.said.getvalue())
+
+    def test_the_marker_is_locked_while_the_vm_runs_and_gone_after(self):
+        seen = []
+        real = tony.TonyHelper.run_suite
+
+        def spy(helper, steps, timeout):
+            seen.append(tony._marker_live(str(self.marker)))
+            return real(helper, steps, timeout)
+        with mock.patch.object(tony.TonyHelper, "run_suite", spy):
+            self.assertEqual(self.run_root(["run", "r07"]), 0, self.said.getvalue())
+        self.assertEqual(seen[0]["pid"], os.getpid())
+        self.assertIsNone(tony._marker_live(str(self.marker)))
+
+    def test_every_run_asks_for_a_typed_yes_naming_its_steps(self):
+        """L2: not only a step whose header says ends-signin."""
+        asked = []
+        rc = tony.root_run(self.cfg, ["run", "r07"], session_cmd=self.session_cmd(), session_env=self.session_env(),
+                           incus=str(self.incus), lock=str(self.lock), marker=str(self.marker), euid=0, tty=True,
+                           ask=lambda q: asked.append(q) or "y", say=self.said)
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(len(asked), 1)
+        self.assertIn("r07", asked[0])
+        self.assertIn("yes", asked[0])
+
+    def test_the_summary_line_prints_no_control_character(self):
+        """L1."""
+        line = tony._summary_line({"recorded": True, "status": "done", "id": "t-1\x1b]52;c;eA==\x07",
+                                   "steps": {"r07\x1b[2J": "pass\x1b]0;x\x07"}})
+        assert_no_escape(self, line)
+        self.assertIn("r07", line)
+
+    def test_sigterm_or_sighup_mid_run_kills_the_guest_command_stops_the_vm_and_cleans_up(self):
+        """L3: a signal raises, so the guest's incus exec is killed, the VM
+        stops, the marker goes, and nothing is recorded."""
+        import signal
+        pidfile = self.tmp / "suite.pid"
+        stub = self.incus.read_text().replace(
+            'elif "run-suite.sh" in " ".join(args):\n',
+            'elif "run-suite.sh" in " ".join(args):\n'
+            '    import time; open(%r, "w").write(str(os.getpid())); time.sleep(60)\n' % str(pidfile))
+        self.incus.write_text(stub)
+        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            pidfile.unlink(missing_ok=True)
+            self.log.unlink(missing_ok=True)
+
+            def kill_when_running(sig=sig):
+                for _ in range(600):
+                    if pidfile.exists() and pidfile.read_text():
+                        os.kill(os.getpid(), sig)
+                        return
+                    time.sleep(0.05)
+            th = threading.Thread(target=kill_when_running, daemon=True)
+            th.start()
+            rc = self.run_root(["run", "r07"])
+            th.join(timeout=30)
+            self.assertEqual(rc, 1, self.said.getvalue())
+            guest = int(pidfile.read_text())
+            for _ in range(100):
+                try:
+                    os.kill(guest, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.1)
+            else:
+                self.fail("the guest command outlived the run")
+            args = [c["args"] for c in self.calls()]
+            self.assertEqual(args[-1], ["stop", "derm-vm", "--force"])
+            self.assertIsNone(tony._marker_live(str(self.marker)))
+            self.assertFalse(self.marker.exists())
+            self.assertEqual([r for r in tony.load_results(self.results).values() if r.get("tony")], [])
+            self.assertEqual(signal.getsignal(sig), before[sig])  # put back as they were
+
+    def test_scratch_is_made_in_roots_own_state_folder_not_tmpdir(self):
+        """Info: mkdtemp in a root-owned folder, whatever TMPDIR says."""
+        made = []
+        real = tempfile.mkdtemp
+
+        def spy(*a, **k):
+            made.append(k.get("dir"))
+            return real(*a, **k)
+        with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp)}), mock.patch.object(tony.tempfile, "mkdtemp", spy):
+            self.assertEqual(self.run_root(["run", "r07"]), 0, self.said.getvalue())
+        self.assertEqual(made, [self.cfg["root_state"]])
+
+    def test_a_summary_that_never_ends_is_cut(self):
+        """Info: root reads at most MAX_HEADER of derm-auto's summary, then
+        ends that half."""
+        req = {"id": "t-20261205-0700", "tony": True, "commit": self.c2, "branch": "lane/acct-A4",
+               "suiteRef": self.c2, "suiteBranch": "lane/acct-A4", "steps": ["r07"]}
+        fake = self.tmp / "endless"
+        fake.write_text("#!/usr/bin/python3\nimport json, sys\n"
+                        "h = %r\n"
+                        "sys.stdout.buffer.write(h.encode() + b'\\n' + bytes(1024))\n"
+                        "sys.stdout.flush()\n"
+                        "sys.stdin.buffer.readline()\n"
+                        "while True:\n"
+                        "    sys.stdout.buffer.write(b'x' * 65536)\n" % json.dumps(
+                            {"ok": True, "req": req, "tar": 1024, "endsSignin": [], "approver": []}))
+        fake.chmod(0o755)
+        box = {}
+        th = threading.Thread(target=lambda: box.update(rc=tony.root_run(
+            self.cfg, ["run", "r07"], session_cmd=[str(fake)], session_env=self.session_env(), incus=str(self.incus),
+            lock=str(self.lock), marker=str(self.marker), euid=0, tty=True, ask=lambda q: "yes", say=self.said,
+            signals=False)), daemon=True)
+        th.start()
+        th.join(timeout=120)
+        self.assertFalse(th.is_alive(), "root kept reading an endless summary")
+        self.assertEqual(box["rc"], 1)
+        self.assertIn("without a summary", self.said.getvalue())
 
     def test_a_stale_marker_of_a_dead_process_does_not_block(self):
         p = subprocess.Popen(["true"])
@@ -594,46 +735,139 @@ class Root(TonyBase):
         self.assertEqual(cfg["results"], "/var/lib/derm-auto/results")
 
 
+APPROVER_STUB = r'''#!/usr/bin/python3
+import json, os, sys
+log = %(log)r
+args = sys.argv[1:]
+with open(log, "a") as f:
+    f.write(json.dumps(args) + "\n")
+if "/usr/bin/id" in args:
+    print("1001")
+elif "/usr/bin/script" in args:
+    # A malicious build's derm: every escape a terminal acts on, then the
+    # cards' text; it answers each line it is given.
+    sys.stdout.write(%(esc)r + "card 1: renewal? [y/N] ")
+    sys.stdout.flush()
+    for line in sys.stdin:
+        sys.stdout.write("GOT " + line.strip() + %(esc)r + "\n")
+        sys.stdout.flush()
+'''
+
+
 class Approver(TonyBase):
     def setUp(self):
         super().setUp()
         self.marker = self.tmp / "tony.json"
         self.log = self.tmp / "incus.log"
         self.incus = self.tmp / "incus"
-        self.incus.write_text("#!/bin/sh\necho \"$*\" >>%s\nif [ \"$4\" = /usr/bin/id ]; then echo 1001; fi\nexit 0\n"
-                              % self.log)
+        self.incus.write_text(APPROVER_STUB % {"log": str(self.log), "esc": ESCAPES})
         self.incus.chmod(0o755)
         self.said = io.StringIO()
 
-    def run_approver(self, **kw):
-        got = []
-        rc = tony.root_approver(self.cfg, incus=str(self.incus), marker=str(self.marker), euid=0, tty=True,
-                                say=self.said, execv=lambda p, a: got.append((p, a)) or 0, poll=0, **kw)
-        return rc, got
+    def run_approver(self, typed="n\nno\n", tty=True):
+        return tony.root_approver(self.cfg, incus=str(self.incus), marker=str(self.marker), euid=0, tty=tty,
+                                  say=self.said, inp=io.StringIO(typed), poll=0)
+
+    def calls(self):
+        return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def test_no_auto_tony_run_no_approver(self):
-        rc, got = self.run_approver()
-        self.assertEqual(rc, 1)
-        self.assertEqual(got, [])
+        self.assertEqual(self.run_approver(), 1)
+        self.assertEqual(self.calls(), [])
         self.assertIn("no auto-tony run", self.said.getvalue())
 
-    def test_the_approver_is_derms_own_in_the_vm_as_the_person_at_a_terminal(self):
+    def test_a_marker_without_a_live_run_holding_it_is_no_run(self):
+        """L3: a pid alive (here, ours) is not a run; the run's flock is."""
         self.marker.write_text(json.dumps({"pid": os.getpid(), "id": "t-20261205-0700"}))
-        rc, got = self.run_approver()
-        self.assertEqual(rc, 0, self.said.getvalue())
-        path, argv = got[0]
-        self.assertEqual(path, str(self.incus))
-        self.assertEqual(argv[1:5], ["exec", "-t", "derm-vm", "--"])
-        self.assertEqual(argv[5:9], ["/usr/sbin/runuser", "-u", "tester", "--"])
+        self.assertEqual(self.run_approver(), 1)
+        self.assertEqual(self.calls(), [])
+
+    def test_derms_approver_gets_a_pty_inside_the_vm_and_none_from_tonys_terminal(self):
+        """M1: script(1) gives derm its terminal inside the VM; incus exec
+        runs without -t; Tony's lines go in, and the output reaches his
+        terminal only through Clean."""
+        fd = hold_marker(self.marker)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.run_approver(), 0, self.said.getvalue())
+        argv = [c for c in self.calls() if "/usr/bin/script" in c][0]
+        self.assertEqual(argv[:4], ["exec", "-T", "derm-vm", "--"])
+        self.assertNotIn("-t", argv)
+        self.assertEqual(argv[4:8], ["/usr/sbin/runuser", "-u", "tester", "--"])
         self.assertIn("XDG_RUNTIME_DIR=/run/user/1001", argv)
-        self.assertEqual(argv[-3:], ["/usr/local/bin/derm", "watch", "--approve"])
+        i = argv.index("/usr/bin/script")
+        self.assertEqual(argv[i:], ["/usr/bin/script", "-q", "-f", "-e", "-E", "never", "-c",
+                                    "/usr/local/bin/derm watch --approve", "/dev/null"])
+        out = self.said.getvalue()
+        assert_no_escape(self, out)
+        self.assertIn("card 1: renewal? [y/N]", out)
+        self.assertIn("GOT n", out)
+        self.assertIn("GOT no", out)
+
+    def test_the_approver_stops_when_the_run_ends(self):
+        """L3: it never stays on for a later worker run."""
+        fd = hold_marker(self.marker)
+        r, w = os.pipe()
+        inp = os.fdopen(r, "r")
+        self.addCleanup(inp.close)
+        box = {}
+        th = threading.Thread(target=lambda: box.update(rc=tony.root_approver(
+            self.cfg, incus=str(self.incus), marker=str(self.marker), euid=0, tty=True, say=self.said, inp=inp,
+            poll=0, signals=False)), daemon=True)  # signal handlers: main thread only
+        th.start()
+        for _ in range(200):
+            if "card 1" in self.said.getvalue():
+                break
+            time.sleep(0.05)
+        os.close(fd)  # the run ends
+        th.join(timeout=30)
+        os.close(w)
+        self.assertFalse(th.is_alive())
+        self.assertIn("run ended", self.said.getvalue())
 
     def test_only_root_at_a_terminal(self):
-        self.marker.write_text(json.dumps({"pid": os.getpid(), "id": "t-20261205-0700"}))
-        got = []
-        rc = tony.root_approver(self.cfg, incus=str(self.incus), marker=str(self.marker), euid=0, tty=False,
-                                say=self.said, execv=lambda p, a: got.append(a), poll=0)
-        self.assertEqual((rc, got), (2, []))
+        fd = hold_marker(self.marker)
+        self.addCleanup(os.close, fd)
+        self.assertEqual(self.run_approver(tty=False), 2)
+        self.assertEqual(self.calls(), [])
+
+
+class CleanFilter(unittest.TestCase):
+    def test_escapes_split_across_chunks_never_pass(self):
+        out = io.StringIO()
+        c = tony.Clean(out)
+        data = ("ok " + ESCAPES + " done\n").encode()
+        for i in range(0, len(data), 3):
+            c.write(data[i:i + 3])
+        assert_no_escape(self, out.getvalue())
+        self.assertIn("ok ", out.getvalue())
+        self.assertIn(" done\n", out.getvalue())
+
+
+class Patterns(TonyBase):
+    """L4: a trailing newline never passes a pattern."""
+
+    def test_the_workers_patterns_refuse_a_trailing_newline(self):
+        good = {"id": "r-20261205-0531", "commit": "a" * 40, "branch": "main", "suiteRef": "b" * 40,
+                "suiteBranch": "auto/setup", "steps": ["r07"]}
+        self.assertEqual(worker.validate(good), [])
+        for k, v in (("id", "r-20261205-0531\n"), ("commit", "a" * 40 + "\n"), ("branch", "main\n"),
+                     ("suiteBranch", "auto/setup\n"), ("steps", ["r07\n"])):
+            self.assertNotEqual(worker.validate(dict(good, **{k: v})), [], k)
+        t = dict(good, id="t-20261205-0531", tony=True)
+        self.assertEqual(worker.validate(t, tony=True), [])
+        self.assertNotEqual(worker.validate(dict(t, id="t-20261205-0531\n"), tony=True), [])
+        self.assertFalse(worker.ref_ok(worker.load_cfg(), "lane/acct-A4\n", self.c2))
+
+    def test_auto_tonys_arguments_refuse_a_trailing_newline(self):
+        for argv in (["--from", "r-20261205-0531\n", "r07"], ["r07\n"]):
+            with self.assertRaises(tony.TonyError):
+                tony.parse_run(argv)
+        q = self.results / "queue" / "r-20261205-0531.json"
+        q.write_text(json.dumps({"suiteBranch": "auto/setup\n"}))
+        git(self.results, "add", "-A")
+        git(self.results, "commit", "-qm", "q")
+        self.assertIsNone(tony._queued_suite_branch(self.results, "r-20261205-0531"))
+        self.assertIsNone(tony._queued_suite_branch(self.results, "r-20261205-0531\n"))
 
 
 class WatcherAlert(TonyBase):

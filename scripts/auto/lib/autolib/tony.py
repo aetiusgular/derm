@@ -45,14 +45,18 @@ What it keeps:
   writes only in /run and its own temporary folder.
 """
 
+import codecs
 import fcntl
 import json
 import os
 import re
 import shutil
+import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -444,7 +448,22 @@ def _step_note(cfg, ref, step):
 
 
 def _printable(text):
-    return "".join(c for c in str(text) if c.isprintable())
+    """One line for Tony's terminal: every escape sequence and control
+    character taken out (Clean), newlines and tabs too."""
+    sink = _Sink()
+    Clean(sink).write(str(text))
+    return "".join(c for c in sink.text if c not in "\n\t")
+
+
+class _Sink:
+    def __init__(self):
+        self.text = ""
+
+    def write(self, t):
+        self.text += t
+
+    def flush(self):
+        pass
 
 
 def list_text(cfg, out):
@@ -546,15 +565,54 @@ class Bounded:
 
 
 class Clean:
-    """The VM's log text to Tony's terminal without control characters (an
-    escape sequence from the guest never reaches the terminal)."""
+    """Text from the VM (or from derm-auto's half) to Tony's terminal with no
+    escape sequence left in it (the review's M1): ESC sequences, CSI, and the
+    string sequences OSC, DCS, SOS, PM and APC (OSC 52 clipboard writes, OSC 0
+    titles, OSC 8 links) are dropped whole, in their 7-bit and C1 forms
+    (ECMA-48 5.3 to 5.6), even when split across writes; every other control
+    character but newline and tab is dropped, carriage return included. An
+    unterminated string sequence hides the rest of the output: it fails safe."""
+
+    STRINGS = "\x90\x98\x9d\x9e\x9f"  # DCS, SOS, OSC, PM, APC
 
     def __init__(self, say):
         self.say = say
+        self.dec = codecs.getincrementaldecoder("utf-8")("replace")
+        self.state = None
 
     def write(self, b):
-        t = b.decode("utf-8", "replace") if isinstance(b, bytes) else str(b)
-        self.say.write("".join(c for c in t if c.isprintable() or c in "\n\t"))
+        t = self.dec.decode(b) if isinstance(b, (bytes, bytearray)) else str(b)
+        out = []
+        for c in t:
+            st = self.state
+            if st is None:
+                if c == "\x1b":
+                    self.state = "esc"
+                elif c == "\x9b":
+                    self.state = "csi"
+                elif c in self.STRINGS:
+                    self.state = "str"
+                elif c in "\n\t" or c.isprintable():
+                    out.append(c)
+            elif st == "esc":
+                if c == "[":
+                    self.state = "csi"
+                elif c in "]PX^_":
+                    self.state = "str"
+                elif not ("\x20" <= c <= "\x2f"):  # an intermediate keeps it open; anything else ends it
+                    self.state = None
+            elif st == "csi":
+                if "\x40" <= c <= "\x7e":
+                    self.state = None
+            elif st == "str":
+                if c in "\x07\x9c":
+                    self.state = None
+                elif c == "\x1b":
+                    self.state = "str-esc"
+            elif st == "str-esc":
+                self.state = None if c == "\\" else "str"
+        if out:
+            self.say.write("".join(out))
         self.say.flush()
 
 
@@ -584,16 +642,94 @@ def session_command(cfg):
 
 
 def _marker_live(marker):
-    m = read_json(marker)
-    if not isinstance(m, dict) or not isinstance(m.get("pid"), int) or m["pid"] <= 1:
+    """The live run's marker, or None. Live means a run holds the file's
+    flock, which it does to its end; a pid that exists means nothing, since a
+    reused pid (a later worker run's or anything's) never holds it (the
+    review's L3)."""
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
         return None
     try:
-        os.kill(m["pid"], 0)
-    except ProcessLookupError:
-        return None
-    except PermissionError:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None  # nobody holds it: a run that ended without its cleanup
+        except BlockingIOError:
+            pass
+        try:
+            m = json.loads(os.read(fd, 65536) or b"{}")
+        except ValueError:
+            m = {}
+        return m if isinstance(m, dict) else {}
+    finally:
+        os.close(fd)
+
+
+def _take_marker(marker, info):
+    """Creates and locks the marker for this run; None while another run
+    holds it. The lock must be on the file the path names now, so a run
+    that unlinked it between our open and our lock does not count."""
+    for _ in range(3):
+        fd = os.open(marker, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        try:
+            same = os.fstat(fd).st_ino == os.stat(marker, follow_symlinks=False).st_ino
+        except FileNotFoundError:
+            same = False
+        if same:
+            os.ftruncate(fd, 0)
+            os.write(fd, json.dumps(info, sort_keys=True).encode())
+            return fd
+        os.close(fd)
+    return None
+
+
+def _drop_marker(marker, fd):
+    try:
+        os.unlink(marker)
+    except FileNotFoundError:
         pass
-    return m
+    os.close(fd)
+
+
+class _Signals:
+    """SIGTERM and SIGHUP (Tony's terminal closed) raise KeyboardInterrupt,
+    so every finally runs: the guest command's process group is killed
+    (vmhelper.Helper._call), the VM stopped, the marker and the locks dropped
+    (the review's L3). Put back as they were on the way out. Main thread
+    only, as the signal module requires."""
+
+    def __init__(self, on=True):
+        self.on, self.old = on, {}
+
+    @staticmethod
+    def _raise(signum, frame):
+        raise KeyboardInterrupt("signal %d" % signum)
+
+    def __enter__(self):
+        if self.on:
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                self.old[sig] = signal.signal(sig, self._raise)
+        return self
+
+    def __exit__(self, *a):
+        for sig, h in self.old.items():
+            signal.signal(sig, h)
+
+
+def _scratch(cfg):
+    """Root's scratch folder for the VM's output: in root's own state folder,
+    never TMPDIR (the review's info item), refused unless that folder is
+    root's and closed to group and other writes."""
+    d = cfg.get("root_state", vmhelper.STATE)
+    st = os.stat(d, follow_symlinks=False)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise TonyError("%s must be a folder of root's that only root can write" % d)
+    return tempfile.mkdtemp(prefix="auto-tony-", dir=d)
 
 
 def _lock(fd, wait):
@@ -610,16 +746,19 @@ def _lock(fd, wait):
 
 
 def _summary_line(s):
+    """The derm-auto half's summary for Tony's terminal: every field through
+    _printable (the review's L1)."""
     if s.get("recorded") and s.get("status") == "done":
-        return "recorded %s: %s" % (s.get("id"), ", ".join("%s %s" % (k, v) for k, v in
-                                                            sorted((s.get("steps") or {}).items())))
+        steps = s.get("steps") if isinstance(s.get("steps"), dict) else {}
+        return "recorded %s: %s" % (_printable(s.get("id")), ", ".join(
+            "%s %s" % (_printable(k), _printable(v)) for k, v in sorted(steps.items(), key=lambda kv: str(kv[0]))))
     if s.get("recorded"):
-        return "recorded %s as an error: %s" % (s.get("id"), _printable(s.get("why")))
+        return "recorded %s as an error: %s" % (_printable(s.get("id")), _printable(s.get("why")))
     return "not recorded: %s" % _printable(s.get("why") or "no reason given")
 
 
 def root_run(cfg, argv, session_cmd=None, session_env=None, incus=vmhelper.INCUS, lock=vmhelper.LOCK,
-             marker=MARKER, euid=None, tty=None, ask=None, say=None, lock_wait=vmhelper.LOCK_WAIT):
+             marker=MARKER, euid=None, tty=None, ask=None, say=None, lock_wait=vmhelper.LOCK_WAIT, signals=True):
     """Tony's run: his own root process at his terminal."""
     say = say or sys.stdout
     euid = os.geteuid() if euid is None else euid
@@ -641,13 +780,21 @@ def root_run(cfg, argv, session_cmd=None, session_env=None, incus=vmhelper.INCUS
         p("the VM's network rules are not loaded (%s missing): not run" % cfg.get("net_marker",
                                                                               "/run/derm-auto-net.ok"))
         return 1
+    try:
+        tmpd = _scratch(cfg)
+    except (TonyError, OSError) as e:
+        p("not run: %s" % _printable(e))
+        return 1
     if session_cmd is None:
         session_cmd, session_env = session_command(cfg)
     proc = subprocess.Popen(list(session_cmd) + ["run", *argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             env=session_env, start_new_session=True)
-    tmpd = tempfile.mkdtemp(prefix="auto-tony-")
     try:
-        return _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, Path(tmpd))
+        with _Signals(signals):
+            return _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, Path(tmpd))
+    except KeyboardInterrupt:
+        p("stopped; nothing recorded")
+        return 1
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
         # Both pipes closed first: a half still writing its tar gets a broken
@@ -705,12 +852,19 @@ def _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, tmpd):
     if ends:
         p("%s logs out the test account's stored sign-ins, which every auto step uses; after this run, sign in "
           "again with T4: %s" % (" ".join(ends), SIGNIN))
-        if (ask("Type yes to run it: ") or "").strip() != "yes":
-            p("not run")
-            tar.drain()
-            _tell(proc, {"outcome": "none", "why": "Tony did not say yes"})
-            return 1
-    write_json(marker, {"pid": os.getpid(), "id": req["id"], "started": iso(now())})
+    # A typed yes on every run, naming its steps (the review's L2): the
+    # headers come from the commit under test and decide nothing alone.
+    if (ask("Run %s in the VM now? Type yes: " % " ".join(req["steps"])) or "").strip() != "yes":
+        p("not run")
+        tar.drain()
+        _tell(proc, {"outcome": "none", "why": "Tony did not say yes"})
+        return 1
+    mfd = _take_marker(marker, {"pid": os.getpid(), "id": req["id"], "started": iso(now())})
+    if mfd is None:
+        p("another auto-tony run has the VM; not run")
+        tar.drain()
+        _tell(proc, {"outcome": "none", "why": "another auto-tony run has the VM"})
+        return 1
     out_tar = tmpd / "out.tar"
     outcome = {"outcome": "none", "why": "not run"}
     try:
@@ -736,25 +890,31 @@ def _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, tmpd):
     except (TonyError, RuntimeError, OSError, vmhelper.Refused) as e:
         outcome = {"outcome": "none", "why": str(e)[:300]}
     finally:
-        try:
-            os.unlink(marker)
-        except FileNotFoundError:
-            pass
+        _drop_marker(marker, mfd)
     tar.drain()
-    if outcome["outcome"] == "ran" and not outcome["bytes"]:
-        outcome = {"outcome": "none", "why": "the VM gave no output"}
+    if outcome["outcome"] == "ran" and not 0 < outcome["bytes"] <= worker.MAX_OUT_TAR:
+        outcome = {"outcome": "none", "why": "the VM gave no output, or more than %d bytes" % worker.MAX_OUT_TAR}
     if outcome["outcome"] != "ran":
         p("not run to the end: %s" % _printable(outcome["why"]))
     _tell(proc, outcome, out_tar if outcome["outcome"] == "ran" else None)
+    # At most MAX_HEADER of summary (the review's info item); past it the
+    # half is ended by root_run's cleanup.
+    buf = b""
+    while len(buf) <= MAX_HEADER:
+        b = proc.stdout.read1(1 << 16)
+        if not b:
+            break
+        buf += b
     last = None
-    for line in proc.stdout:
-        try:
-            last = json.loads(line)
-        except ValueError:
-            continue
-    proc.wait()
+    if len(buf) <= MAX_HEADER:
+        for line in buf.splitlines():
+            try:
+                last = json.loads(line)
+            except ValueError:
+                continue
     if not isinstance(last, dict):
-        p("derm-auto's half ended without a summary")
+        p("derm-auto's half ended without a summary%s" % (" (over %d bytes)" % MAX_HEADER
+                                                          if len(buf) > MAX_HEADER else ""))
         return 1
     p(_summary_line(last))
     if last.get("recorded") and ends:
@@ -772,8 +932,7 @@ def root_list(cfg, session_cmd=None, session_env=None, euid=None, say=None):
         session_cmd, session_env = session_command(cfg)
     p = subprocess.run(list(session_cmd) + ["list"], stdin=subprocess.DEVNULL, capture_output=True, env=session_env,
                        timeout=1800)
-    text = p.stdout.decode("utf-8", "replace")
-    say.write("".join(c for c in text if c.isprintable() or c == "\n"))
+    Clean(say).write(p.stdout[:4 * MAX_HEADER])
     if p.returncode != 0:
         say.write(_printable(p.stderr.decode("utf-8", "replace")[-400:]) + "\n")
     say.flush()
@@ -785,16 +944,24 @@ def _incus_env():
             "INCUS_CONF": os.path.join(vmhelper.STATE, "incus")}
 
 
-def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None, say=None, execv=None, poll=3,
-                  wait_s=1800):
+def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None, say=None, inp=None, poll=3,
+                  wait_s=1800, signals=True):
     """derm's own terminal approver (`derm watch --approve`), as the suite's
-    person, inside the VM, at Tony's terminal; only while an auto-tony run
-    holds the VM, so it never answers a worker run."""
+    person, inside the VM; only while an auto-tony run holds the VM, so it
+    never answers a worker run, and it stops when that run ends.
+
+    Tony's terminal is never handed to the guest (the review's M1): derm gets
+    its terminal from script(1) inside the VM (util-linux v2.41:
+    lib/pty-session.c:291-293 setsid and TIOCSCTTY on the slave; :745-749 EOF
+    on a pipe stdin goes to the child as EOF; script.1.adoc:72-77, -E never
+    keeps the slave's ECHO off). incus exec runs with -T (no pseudo-terminal),
+    each line Tony types goes in as printable text, and everything that comes
+    back passes through Clean. Tony's own terminal echoes what he types."""
     say = say or sys.stdout
+    inp = inp if inp is not None else sys.stdin
     euid = os.geteuid() if euid is None else euid
     tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else tty
     env = _incus_env()
-    execv = execv or (lambda path, argv: os.execve(path, argv, env))
 
     def p(s):
         say.write(s + "\n")
@@ -803,17 +970,18 @@ def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None,
         p("the approver is Tony's, as root at his own terminal: sudo auto-tony approver")
         return 2
     m = _marker_live(marker)
-    if not m:
+    if m is None:
         p("no auto-tony run holds the VM: the approver answers only a run you started (sudo auto-tony run ...)")
         return 1
     vm = vmhelper.vm_name(cfg)
 
     def vm_run(*argv):
-        return subprocess.run([incus, "exec", vm, "--", *argv], capture_output=True, text=True, timeout=60, env=env)
+        return subprocess.run([incus, "exec", "-T", vm, "--", *argv], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=60, env=env)
     end = time.monotonic() + wait_s
     said = False
     while vm_run("/usr/bin/test", "-e", TOKEN).returncode != 0:
-        if not _marker_live(marker):
+        if _marker_live(marker) is None:
             p("the auto-tony run ended")
             return 1
         if time.monotonic() > end:
@@ -823,16 +991,63 @@ def root_approver(cfg, incus=vmhelper.INCUS, marker=MARKER, euid=None, tty=None,
             p("waiting for the test daemon in the VM (the build takes a few minutes)")
             said = True
         time.sleep(poll)
-    uid = vm_run("/usr/bin/id", "-u", PERSON).stdout.strip()
+    uid = vm_run("/usr/bin/id", "-u", PERSON).stdout.decode("ascii", "replace").strip()
     if not uid.isdigit():
         p("the suite's person %s has no uid in the VM" % PERSON)
         return 1
-    p("derm's approver for %s: answer each card here (y allows one call; anything else denies)" %
-      _printable(m.get("id")))
-    argv = [incus, "exec", "-t", vm, "--", "/usr/sbin/runuser", "-u", PERSON, "--", "/usr/bin/env",
+    p("derm's approver for %s: answer each card here and press Enter (y allows one call; anything else denies). "
+      "Do not type a password here." % _printable(m.get("id")))
+    argv = [incus, "exec", "-T", vm, "--", "/usr/sbin/runuser", "-u", PERSON, "--", "/usr/bin/env",
             "HOME=/home/" + PERSON, "XDG_RUNTIME_DIR=/run/user/" + uid, "PATH=/usr/local/bin:/usr/bin:/bin",
-            "/usr/local/bin/derm", "watch", "--approve"]
-    execv(incus, argv)
+            "SHELL=/bin/sh", "/usr/bin/script", "-q", "-f", "-e", "-E", "never", "-c",
+            "/usr/local/bin/derm watch --approve", "/dev/null"]
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env,
+                            start_new_session=True)
+    ended = threading.Event()
+
+    def feed():
+        try:
+            for line in inp:
+                text = "".join(c for c in str(line)[:256] if c.isprintable()) + "\n"
+                proc.stdin.write(text.encode())
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
+    def watch_run():
+        while proc.poll() is None:
+            if _marker_live(marker) is None:
+                ended.set()
+                vmhelper._kill_group(proc)
+                return
+            time.sleep(max(poll, 0.2))
+    threading.Thread(target=feed, daemon=True).start()
+    threading.Thread(target=watch_run, daemon=True).start()
+    clean = Clean(say)
+    try:
+        with _Signals(signals):
+            while True:
+                b = proc.stdout.read1(4096)
+                if not b:
+                    break
+                clean.write(b)
+    except KeyboardInterrupt:
+        p("")
+        p("approver stopped")
+    finally:
+        if proc.poll() is None:
+            vmhelper._kill_group(proc)
+        proc.wait()
+        proc.stdout.close()
+    if ended.is_set():
+        p("")
+        p("the auto-tony run ended; the approver stopped")
+        return 1
     return 0
 
 
@@ -865,7 +1080,6 @@ def main(argv):
         if os.geteuid() == 0 and not os.environ.get("DERM_AUTO_CONFIG"):
             print("auto-tony _session runs as derm-auto, started by sudo auto-tony", file=sys.stderr)
             return 2
-        import signal
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         return session(load_cfg(), argv[1:], sys.stdin.buffer, sys.stdout.buffer, sys.stderr)
     if argv[:1] == ["waiting"]:

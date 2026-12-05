@@ -32,10 +32,12 @@ from .common import (bin_path, commit_push, ensure_results, git, iso, journal, k
 from .common import PushError
 from .scrub import scrub_tree
 
-ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}$")
-SHA = re.compile(r"^[0-9a-f]{40}$")
-BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!refs/)(?!pull/)[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$")
-STEP = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+# \Z, not $: $ also matches before a trailing newline, so "main\n" passed
+# (the auto-tony review's L4).
+ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}\Z")
+SHA = re.compile(r"^[0-9a-f]{40}\Z")
+BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!refs/)(?!pull/)[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
+STEP = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}\Z")
 HARNESS = {"claude-code", "codex", "pi", "none", "qwen"}
 CODES = {0: "pass", 77: "tony", 78: "needs", 79: "waiting"}
 
@@ -81,7 +83,7 @@ def release_qwen(cfg):
     return back
 
 
-TONY_ID = re.compile(r"^t-\d{8}-\d{4}(-\d)?$")
+TONY_ID = re.compile(r"^t-\d{8}-\d{4}(-\d)?\Z")
 
 
 def validate(r, tony=False):
