@@ -35,6 +35,11 @@
 //! 7). Nothing here writes `/etc/derm/agents.json` (section 2).
 
 pub mod harness;
+// macOS accounts (the B base; lanes B2 and B3). Declared only; its tests
+// are `contracts_acctb`. Declared only, so its fields are not read yet;
+// lane B2 drops the `allow`.
+#[allow(dead_code)]
+pub(crate) mod macos;
 pub mod registry;
 // Step P: the sign-in store and its links (lane PB). `link_project_home`
 // is lane PA's helper's to call; until that is wired it has no caller here.
