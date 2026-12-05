@@ -159,6 +159,11 @@ class LlamaServer(_Base):
         # (the rig, 3 Dec 23:22: content "", reasoning_content "We need to
         # respond" for a 4-token reply). True: answer as it did there.
         self.thinks = False
+        # Qwen4-35B-A3B opens with markdown even with reasoning off (the rig,
+        # 5 Dec 11:20): tokens "**", "Yes", ".**"; the first token's own
+        # Yes and No are a ~3% tail that can point the wrong way. True: answer
+        # as it did there, one token per max_tokens.
+        self.markdown = False
 
     def answer(self, method, path, headers, body):
         if self.replies:
@@ -175,6 +180,17 @@ class LlamaServer(_Base):
                     "logprobs": {"content": [{"token": "We", "top_logprobs": [
                         {"token": "We", "logprob": -0.1}, {"token": "The", "logprob": -2.5}]}]}}]}
             ly, ln = math.log(max(self.p_yes, 1e-9)), math.log(max(1 - self.p_yes, 1e-9))
+            if self.markdown:
+                word = "Yes" if self.p_yes >= 0.5 else "No"
+                toks = [{"token": "**", "top_logprobs": [
+                            {"token": "**", "logprob": -0.05}, {"token": "No", "logprob": -3.85},
+                            {"token": "#", "logprob": -4.09}, {"token": "Yes", "logprob": -4.87}]},
+                        {"token": word, "top_logprobs": [
+                            {"token": "Yes", "logprob": ly}, {"token": "No", "logprob": ln}]},
+                        {"token": ".**", "top_logprobs": [{"token": ".**", "logprob": -0.01}]}]
+                toks = toks[:max(1, int(req.get("max_tokens") or 1))]
+                return 200, {}, {"choices": [{"message": {"content": "".join(t["token"] for t in toks)},
+                                              "logprobs": {"content": toks}}]}
             return 200, {}, {"choices": [{"message": {"content": "yes" if self.p_yes >= 0.5 else "no"},
                                           "logprobs": {"content": [{"token": "yes", "top_logprobs": [
                                               {"token": "yes", "logprob": ly}, {"token": "no", "logprob": ln}]}]}}]}

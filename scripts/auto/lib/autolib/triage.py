@@ -80,7 +80,10 @@ def _qwen(cfg, body):
         # Qwen 3.8 reasons first unless its chat template is told not to; the
         # one token read here would be reasoning (the rig, 3 Dec 23:22). With
         # enable_thinking false it answered "Yes" at logprob -0.05 (23:26).
-        req = {"model": cfg["qwen_model"], "max_tokens": 1, "logprobs": True, "top_logprobs": 5,
+        # Qwen4-35B-A3B opens with markdown even so ("**", "Yes", ".**"; the
+        # rig, 5 Dec 11:20): its first token's Yes and No were a ~3% tail.
+        # Three tokens are asked for and the first that is not markdown read.
+        req = {"model": cfg["qwen_model"], "max_tokens": 3, "logprobs": True, "top_logprobs": 5,
                "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
                "messages": [{"role": "system", "content": "Answer yes or no. " + q["instructions"]},
                             {"role": "user", "content": body["state"]}]}
@@ -90,12 +93,14 @@ def _qwen(cfg, body):
         try:
             with urllib.request.urlopen(r, timeout=120) as resp:
                 d = json.loads(resp.read())
-            top = d["choices"][0]["logprobs"]["content"][0]["top_logprobs"]
+            toks = d["choices"][0]["logprobs"]["content"]
+            top = next(t["top_logprobs"] for t in toks if t["token"].strip("*#_` \n"))
         except Exception:
             return None
         py = sum(math.exp(x["logprob"]) for x in top if x["token"].strip().lower() == "yes")
         pn = sum(math.exp(x["logprob"]) for x in top if x["token"].strip().lower() == "no")
-        if py + pn <= 0:
+        # Yes and No must be most of that token's mass, not a tail renormalized.
+        if py + pn < 0.5:
             return None
         out[name] = py / (py + pn)
     return out

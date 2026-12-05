@@ -168,6 +168,32 @@ class Route(AutoCase):
         sent = [json.loads(r["body"]) for r in llama.requests if r["path"] == "/v1/chat/completions"]
         self.assertTrue(sent and all(b["chat_template_kwargs"]["enable_thinking"] is False for b in sent))
 
+    def test_qwen_is_read_past_a_markdown_opening(self):
+        # The rig, 5 Dec 11:20: Qwen4-35B-A3B answered "**Yes.**"; its first
+        # token's Yes and No held 3% of the mass and gave P(yes) 0.23 for a
+        # DNS failure. The first token that is not markdown holds the answer.
+        with DecisionsServer() as srv, LlamaServer() as llama:
+            srv.replies.append((503, {}, {"error": {"message": "down"}}))
+            llama.p_yes, llama.markdown = 0.95, True
+            self.secret("openrouter-key", srv.key)
+            self.write_cfg(openrouter_url=srv.url + "/api/alpha/decisions", llama_url=llama.url)
+            t = triage.triage_step(triage.load_cfg(), step="r02", text="FAIL", screen="", attempt=1, harnesses=[])
+        self.assertAlmostEqual(t["standin"]["answers"]["outside_cause"], 0.95, places=3)
+        self.assertAlmostEqual(t["standin"]["answers"]["before_code_ran"], 0.95, places=3)
+
+    def test_yes_and_no_from_a_thin_tail_are_no_answer(self):
+        thin = {"choices": [{"message": {"content": "**"}, "logprobs": {"content": [{"token": "**", "top_logprobs": [
+            {"token": "**", "logprob": -0.05}, {"token": "No", "logprob": -3.85},
+            {"token": "#", "logprob": -4.09}, {"token": "Yes", "logprob": -4.87}]}]}}]}
+        with DecisionsServer() as srv, LlamaServer() as llama:
+            srv.replies.append((503, {}, {"error": {"message": "down"}}))
+            llama.replies.extend([(200, {}, thin), (200, {}, thin)])
+            self.secret("openrouter-key", srv.key)
+            self.write_cfg(openrouter_url=srv.url + "/api/alpha/decisions", llama_url=llama.url)
+            t = triage.triage_step(triage.load_cfg(), step="r02", text="FAIL", screen="", attempt=1, harnesses=[])
+        self.assertNotIn("standin", t)
+        self.assertEqual(t["action"], "claude")
+
     def test_a_signature_decides_without_jev(self):
         with DecisionsServer() as srv:
             t = self.triage_one(srv, 0.5, "live", text="No space left on device")
