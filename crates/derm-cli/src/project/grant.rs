@@ -89,7 +89,9 @@ pub struct Record {
     /// What the grant changed, besides its own entries, on a list that was
     /// there before: the old mask and the entries it cut to what that mask
     /// gave them (Tony's call C6 (b), review RA4b-2), per path and list, so
-    /// the undo puts the list back as it was. Absent in records made before
+    /// the undo puts the list back as it was. Recorded for every list that
+    /// was there before the grant, changed or not: a mask wider than the
+    /// grant needs is otherwise cut to the union at the undo (review M1). Absent in records made before
     /// it: the undo then cuts the mask to the union left, never widening
     /// (review RA4-4), and drops nothing on a guess.
     #[serde(default, rename = "maskBefore", skip_serializing_if = "Vec::is_empty")]
@@ -601,7 +603,7 @@ pub fn grant(
             Error::NoLists(w) => no_lists(project, &w),
             e => e.to_string(),
         })?;
-        if access.is_some() && was.changed(&l) {
+        if access.is_some() {
             top_was.push(MaskWas::of(top_at, false, &was));
         }
         out.notes.extend(cut_note(project, "access", &was));
@@ -627,7 +629,7 @@ pub fn grant(
             }
             return Err(e.to_string());
         }
-        if default.is_some() && was.changed(&l) {
+        if default.is_some() {
             top_was.push(MaskWas::of(top_at, true, &was));
         }
         out.notes.extend(cut_note(project, "default", &was));
@@ -686,7 +688,7 @@ pub fn grant(
                 ));
                 continue;
             }
-            if current.is_some() && was.changed(&l) {
+            if current.is_some() {
                 let file = h.identity();
                 let at = At {
                     path: &path,
@@ -839,7 +841,7 @@ pub fn grant(
                 out.notes.push(format!("not changed: {e}"));
                 return;
             }
-            if access.is_some() && was.changed(&l) {
+            if access.is_some() {
                 tree_was.push(MaskWas::of(at, false, &was));
             }
             out.notes.extend(cut_note(&h.path, "access", &was));
@@ -866,7 +868,7 @@ pub fn grant(
                 if let Err(e) = h.set(DEFAULT, Some(&l)) {
                     out.notes.push(format!("not changed: {e}"));
                 } else {
-                    if default.is_some() && was.changed(&l) {
+                    if default.is_some() {
                         tree_was.push(MaskWas::of(at, true, &was));
                     }
                     out.notes.extend(cut_note(&h.path, "default", &was));
@@ -1840,6 +1842,28 @@ mod tests {
         let notes = undo(&g.records, &[], me(), &|_| None);
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(acct_perm(&a), None, "{:?}", list(&a, ACCESS));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review M1 (A2 round 2): a mask wider than the grant needs is not
+    /// changed by the grant, and the undo must not narrow it to the union
+    /// left: bob `r--`, then `chmod 674` (mask `rwx`), grant, remove, and
+    /// the file is 0674 with mask `rwx` again.
+    #[test]
+    fn a_mask_wider_than_the_grant_needs_comes_back_as_it_was() {
+        let d = tmp("widemask");
+        let proj = d.join("home/proj");
+        let b = proj.join("src/b.rs");
+        std::fs::write(&b, "b").unwrap();
+        bob_then_chmod(&b, 4, 0o674);
+        let before = snapshot(std::slice::from_ref(&b));
+        assert_eq!(acl::mask_of(before[0].1.as_ref().unwrap()), Some(7));
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(snapshot(std::slice::from_ref(&b)), before);
+        let m = std::fs::metadata(&b).unwrap().permissions().mode() & 0o777;
+        assert_eq!(m, 0o674);
         let _ = std::fs::remove_dir_all(&d);
     }
 

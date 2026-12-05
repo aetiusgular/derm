@@ -303,11 +303,6 @@ pub struct Was {
 }
 
 impl Was {
-    /// Whether the grant changed anything the undo must put back.
-    pub fn changed(&self, after: &[Entry]) -> bool {
-        !self.cut.is_empty() || self.mask != mask_of(after)
-    }
-
     /// Puts back, in `left` (the list with this grant's own entries taken
     /// out), the mask and the cut entries, never widening anyone past what
     /// they had before the grant or past what the list gives now:
