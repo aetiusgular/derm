@@ -30,6 +30,8 @@
 //! a sibling of that project can still do, and (c)'s per-chat ports in the
 //! profile are a second wall that M1 settles (`run::seatbelt`).
 
+/// `derm run`'s side of an account chat (I-3): `chat::prepare`, `chat::finish`.
+pub(crate) mod chat;
 pub(crate) mod helper;
 /// The per-account lock (C2 (5)): `lock::lock_account`.
 /// The plan's values to the helper (the design), the line, the

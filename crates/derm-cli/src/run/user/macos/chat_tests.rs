@@ -1,0 +1,254 @@
+//! I-3's order and refusals, on every system (`chat.rs`).
+
+use super::*;
+use serde_json::json;
+
+const HOME: &str = "/private/var/lib/derm/agents/max";
+const DIR: &str = "/private/var/lib/derm/agents/max/chats/c1";
+const STORE: &str = "/private/var/lib/derm/agents/max/signin/claude-code";
+const HELPER: &str = "/usr/local/lib/derm/bin/derm-macos-account";
+const TOKEN: &str = "c0ffee00c0ffee00c0ffee00c0ffee00";
+
+/// Records every step, in order.
+#[derive(Default)]
+struct Fake {
+    steps: Vec<String>,
+    locked: Option<String>,
+    running: Option<Result<Vec<Value>, String>>,
+    plans: Vec<(String, String)>,
+    write_fails: bool,
+}
+
+#[derive(Debug)]
+struct FakeLock;
+
+impl Seam for Fake {
+    type Lock = FakeLock;
+    fn lock(&mut self, account: &str) -> Result<FakeLock, String> {
+        self.steps.push(format!("lock {account}"));
+        match &self.locked {
+            Some(why) => Err(why.clone()),
+            None => Ok(FakeLock),
+        }
+    }
+    fn running(&mut self) -> Result<Vec<Value>, String> {
+        self.steps.push("running".into());
+        self.running.clone().unwrap_or(Ok(Vec::new()))
+    }
+    fn write_plan(&mut self, chat: &str, text: &str) -> Result<String, String> {
+        self.steps.push("write_plan".into());
+        if self.write_fails {
+            return Err("disk full".into());
+        }
+        let path = format!("/Users/p/.derm/plans/run-{chat}-1");
+        self.plans.push((path.clone(), text.to_string()));
+        Ok(path)
+    }
+    fn remove_plan(&mut self, path: &str) {
+        self.steps.push(format!("remove_plan {path}"));
+        self.plans.retain(|(p, _)| p != path);
+    }
+    fn say(&mut self, line: &str) {
+        self.steps.push(format!("say {line}"));
+    }
+}
+
+fn start<'a>(args: &'a [String], env: &'a [(String, String)], helper: &'a str) -> ChatStart<'a> {
+    ChatStart {
+        spec: LaunchSpec {
+            account: "derm-max",
+            home: HOME,
+            chat: "c1",
+            chat_dir: DIR,
+            helper,
+            harness: "/usr/local/lib/derm/bin/claude",
+            harness_args: args,
+            profile: "(version 1)",
+        },
+        project: "web",
+        codex: false,
+        store: STORE,
+        plan_env: env,
+        token: TOKEN,
+    }
+}
+
+fn row(chat: &str, account: &str, project: &str) -> Value {
+    json!({"chat": chat, "agentUser": account, "project": project, "alive": true})
+}
+
+#[test]
+fn i3_an_idle_accounts_start_locks_reads_the_list_writes_the_plan_says_the_line_and_sweeps() {
+    let args = vec!["-p".to_string()];
+    let env = vec![("DERM_HARNESS".to_string(), "claude-code".to_string())];
+    let mut f = Fake::default();
+    let p = prepare(&mut f, &start(&args, &env, HELPER)).unwrap();
+    assert_eq!(f.steps[0], "lock derm-max");
+    assert_eq!(f.steps[1], "running");
+    assert_eq!(f.steps[2], "write_plan");
+    assert!(
+        f.steps[3].starts_with("say derm run: on macOS, derm-max runs only web's chats"),
+        "{:?}",
+        f.steps
+    );
+    assert_eq!(f.steps.len(), 4);
+    assert!(p.idle);
+    // The line: sudo, the helper, the plan by path, the store, --idle; the
+    // token only in the plan file.
+    assert_eq!(&p.argv[..3], ["/usr/bin/sudo", "-n", "--"]);
+    assert_eq!(p.argv[3], HELPER);
+    let at = |w: &str| p.argv.iter().position(|x| x == w).unwrap();
+    assert_eq!(p.argv[at("--plan") + 1], p.plan);
+    assert_eq!(p.argv[at("--store") + 1], STORE);
+    assert!(p.argv.iter().any(|x| x == "--idle"), "{:?}", p.argv);
+    assert!(!p.argv.iter().any(|x| x.contains(TOKEN)), "{:?}", p.argv);
+    let (_, text) = &f.plans[0];
+    assert!(
+        text.contains(TOKEN) && text.contains("DERM_HARNESS"),
+        "{text}"
+    );
+    // The chat's end: the plan file goes.
+    let plan = p.plan.clone();
+    finish(&mut f, p);
+    assert_eq!(f.steps.last().unwrap(), &format!("remove_plan {plan}"));
+    assert!(f.plans.is_empty());
+}
+
+#[test]
+fn i3_a_chat_of_the_same_project_joins_without_a_sweep_and_another_project_is_refused() {
+    let args: Vec<String> = Vec::new();
+    let mut f = Fake {
+        running: Some(Ok(vec![
+            row("c0", "derm-max", "web"),
+            row("x", "derm-ann", "api"),
+        ])),
+        ..Fake::default()
+    };
+    let p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
+    assert!(!p.idle);
+    assert!(!p.argv.iter().any(|x| x == "--idle"), "{:?}", p.argv);
+
+    let mut f = Fake {
+        running: Some(Ok(vec![row("c0", "derm-max", "api")])),
+        ..Fake::default()
+    };
+    let e = prepare(&mut f, &start(&args, &[], HELPER)).unwrap_err();
+    assert!(
+        e.contains("held by chat c0") && e.contains("runs project api"),
+        "{e}"
+    );
+    assert_eq!(f.steps, ["lock derm-max", "running"], "nothing written");
+}
+
+#[test]
+fn i3_an_unread_list_a_held_lock_or_a_bad_plan_refuses_and_leaves_no_plan_file() {
+    let args: Vec<String> = Vec::new();
+    // The list cannot be read: refused, naming why (case 104: never a tail).
+    let mut f = Fake {
+        running: Some(Err("the daemon is not running".into())),
+        ..Fake::default()
+    };
+    let e = prepare(&mut f, &start(&args, &[], HELPER)).unwrap_err();
+    assert!(e.contains("the daemon is not running"), "{e}");
+    assert!(f.plans.is_empty());
+    // Another start holds the lock: nothing read or written.
+    let mut f = Fake {
+        locked: Some("another start of derm-max holds its lock".into()),
+        ..Fake::default()
+    };
+    assert!(prepare(&mut f, &start(&args, &[], HELPER)).is_err());
+    assert_eq!(f.steps, ["lock derm-max"]);
+    // Case 286: the plan refuses a token variable; no file is written.
+    let env = vec![("DERM_CHAT_TOKEN".to_string(), "x".to_string())];
+    let mut f = Fake::default();
+    assert!(prepare(&mut f, &start(&args, &env, HELPER)).is_err());
+    assert!(!f.steps.iter().any(|s| s == "write_plan"), "{:?}", f.steps);
+    // The file could not be written: refused, nothing said.
+    let mut f = Fake {
+        write_fails: true,
+        ..Fake::default()
+    };
+    assert!(prepare(&mut f, &start(&args, &[], HELPER)).is_err());
+    assert!(!f.steps.iter().any(|s| s.starts_with("say")));
+    // The line refuses (a helper outside derm's root copies) after the plan
+    // was written: the plan file is removed.
+    let mut f = Fake::default();
+    let e = prepare(&mut f, &start(&args, &[], "/opt/homebrew/bin/derm")).unwrap_err();
+    assert!(e.contains("helper"), "{e}");
+    assert!(f.plans.is_empty(), "{:?}", f.steps);
+    assert!(f.steps.iter().any(|s| s.starts_with("remove_plan")));
+}
+
+#[test]
+fn i3_a_codex_chat_says_its_export_is_off() {
+    let args: Vec<String> = Vec::new();
+    let mut s = start(&args, &[], HELPER);
+    s.codex = true;
+    let mut f = Fake::default();
+    prepare(&mut f, &s).unwrap();
+    assert!(
+        f.steps
+            .iter()
+            .any(|l| l.contains("Codex's telemetry export is off")),
+        "{:?}",
+        f.steps
+    );
+}
+
+#[test]
+fn i3_running_is_read_from_the_daemons_report_and_a_reply_without_it_refuses() {
+    let rows = running_of(Ok(json!({"report": {"running": [{"chat": "c0"}]}}))).unwrap();
+    assert_eq!(rows[0]["chat"], "c0");
+    assert!(running_of(Ok(json!({"report": {"events": 3}}))).is_err());
+    assert_eq!(running_of(Err("down".into())).unwrap_err(), "down");
+}
+
+struct Dir(PathBuf);
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn i3_the_real_seam_keeps_its_lock_and_a_0600_plan_in_the_persons_private_folders() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let d = Dir(std::env::temp_dir().join(format!("dchat-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    std::fs::create_dir_all(&d.0).unwrap();
+    let read = || Ok(vec![]);
+    let mut seam = RealSeam {
+        state: d.0.clone(),
+        running: &read,
+        // A retake after a drop waits out another thread's fork window (lock.rs).
+        wait: Duration::from_secs(1),
+    };
+    let args: Vec<String> = Vec::new();
+    let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();
+    let plans = d.0.join("plans");
+    let m = std::fs::metadata(&plans).unwrap();
+    assert_eq!(m.mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(d.0.join("locks")).unwrap().mode() & 0o777,
+        0o700
+    );
+    let file = std::fs::symlink_metadata(&p.plan).unwrap();
+    assert!(file.file_type().is_file());
+    assert_eq!(file.mode() & 0o777, 0o600);
+    assert!(std::fs::read_to_string(&p.plan).unwrap().contains(TOKEN));
+    // A second start of the account while the first runs: the lock is held.
+    let e = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap_err();
+    assert!(e.contains("holds its lock"), "{e}");
+    let plan = p.plan.clone();
+    finish(&mut seam, p);
+    assert!(!Path::new(&plan).exists());
+    // remove_plan touches only its own files.
+    let other = d.0.join("plans").join("login-x");
+    std::fs::write(&other, "").unwrap();
+    seam.remove_plan(other.to_str().unwrap());
+    assert!(other.exists());
+    // A plans folder others can read refuses the start.
+    std::fs::set_permissions(&plans, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let e = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap_err();
+    assert!(e.contains("0700"), "{e}");
+}

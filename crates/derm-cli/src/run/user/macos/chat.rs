@@ -1,0 +1,229 @@
+//! `derm run`'s side of a macOS agent account's chat (lane B1's request
+//! I-3, contract C2 (5) and (6), C5, C11; integration A2 part 3b).
+//!
+//! In this order, as the person: take the account's lock
+//! ([`super::lock::lock_account`] in the person's `~/.derm/locks`); read the
+//! daemon's own list of running chats (`report.running`, never a tail;
+//! rules cases 104, 211); [`super::account_project_verdict`]; `idle =`
+//! [`super::account_idle`]`(running, account, None)`; write the plan file
+//! (0600, `~/.derm/plans/run-<chat>-<uuid>`) with
+//! [`super::launch::encode_plan_with_token`]; say
+//! [`super::start::start_line`]; build [`super::helper_argv`], which
+//! `derm run` starts in place of the harness. When the chat ends,
+//! [`finish`] removes the plan file and lets the lock go.
+//!
+//! The lock is held for the chat's life (I-3's words). Contract C2 (5)
+//! needs it only until the daemon lists the chat's own row alive
+//! (RCHK4-2); holding it longer is stricter: a second chat of the same
+//! account and project waits for the first to end, then is refused after
+//! [`LOCK_WAIT`] (fail safe; the A2 p3b status doc names it).
+//!
+//! Not here: the end-of-last-chat hygiene sweep (C2 (6), RCHK6-3) needs a
+//! root helper mode that does not exist yet (request P3B-R1, a
+//! `--sweep-only`); the sweep's result in `run.start` (I-6) is Tony's call.
+//!
+//! Every step is behind [`Seam`], so the order and each refusal are tested
+//! on Linux; [`RealSeam`] is the person's files and the daemon.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::LaunchSpec;
+
+/// How long a start waits for another start or chat of the account to let
+/// its lock go.
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// What `derm run` starts a macOS account chat from.
+pub(crate) struct ChatStart<'a> {
+    pub spec: LaunchSpec<'a>,
+    /// The chat's project id (contract C2 (5)); a chat with none is refused
+    /// by the start line's check.
+    pub project: &'a str,
+    pub codex: bool,
+    /// `<home>/signin/<harness>` (contract C10).
+    pub store: &'a str,
+    /// The plan's variables (`Plan::env_set`), for the helper's `chat_env`.
+    pub plan_env: &'a [(String, String)],
+    /// The chat token: in the plan file on its own line, never on argv.
+    pub token: &'a str,
+}
+
+/// The system steps of a start, one method each.
+pub(crate) trait Seam {
+    type Lock;
+    fn lock(&mut self, account: &str) -> Result<Self::Lock, String>;
+    /// The daemon's `report.running`, or why it could not be read.
+    fn running(&mut self) -> Result<Vec<Value>, String>;
+    /// Writes the plan file, 0600, and gives its path.
+    fn write_plan(&mut self, chat: &str, text: &str) -> Result<String, String>;
+    fn remove_plan(&mut self, path: &str);
+    fn say(&mut self, line: &str);
+}
+
+/// A start that passed every check: what to run, and what to undo at the
+/// chat's end ([`finish`]).
+#[derive(Debug)]
+pub(crate) struct Prepared<L> {
+    /// `/usr/bin/sudo -n -- <helper> ...`: the line `derm run` starts.
+    pub argv: Vec<String>,
+    pub plan: String,
+    /// The account ran no chat: the helper sweeps it (`--idle`).
+    pub idle: bool,
+    pub lock: L,
+}
+
+/// I-3's steps up to the start (module text). Any refusal leaves no plan
+/// file behind and lets the lock go.
+pub(crate) fn prepare<S: Seam>(
+    seam: &mut S,
+    s: &ChatStart<'_>,
+) -> Result<Prepared<S::Lock>, String> {
+    let account = s.spec.account;
+    let lock = seam.lock(account)?;
+    let running = seam.running();
+    let rows = running.as_deref().map_err(String::as_str);
+    super::account_project_verdict(rows, account, s.project)?;
+    let idle = super::account_idle(rows, account, None)?;
+    let line = super::start::start_line(account, s.project, s.codex)?;
+    let text = super::launch::encode_plan_with_token(s.plan_env, s.token)?;
+    let plan = seam.write_plan(s.spec.chat, &text)?;
+    let argv = match super::helper_argv(&s.spec, &plan, s.store, idle) {
+        Ok(a) => a,
+        Err(why) => {
+            seam.remove_plan(&plan);
+            return Err(why);
+        }
+    };
+    seam.say(&line);
+    Ok(Prepared {
+        argv,
+        plan,
+        idle,
+        lock,
+    })
+}
+
+/// The chat ended: its plan file goes, then its lock.
+pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
+    seam.remove_plan(&p.plan);
+    drop(p.lock);
+}
+
+/// The person's files and the daemon.
+pub(crate) struct RealSeam<'a> {
+    /// The person's `~/.derm`: `locks/` and `plans/` (each 0700, theirs).
+    pub state: PathBuf,
+    /// Reads `report.running` with the daemon's token (`run::Daemon`).
+    pub running: &'a dyn Fn() -> Result<Vec<Value>, String>,
+    pub wait: Duration,
+}
+
+/// `PLAN_PREFIX<chat>-<uuid>`: the plan files [`RealSeam`] writes and alone
+/// removes.
+const PLAN_PREFIX: &str = "run-";
+
+impl RealSeam<'_> {
+    /// `<state>/<name>`, made 0700 when missing; refused when it is a link,
+    /// not the caller's, or open to group or others.
+    fn private_dir(&self, name: &str) -> Result<PathBuf, String> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        let d = self.state.join(name);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&d)
+            .map_err(|e| format!("derm run: {}: {e}", d.display()))?;
+        let m =
+            std::fs::symlink_metadata(&d).map_err(|e| format!("derm run: {}: {e}", d.display()))?;
+        if !m.file_type().is_dir()
+            || m.uid() != derm_core::platform::effective_user()
+            || m.permissions().mode() & 0o077 != 0
+        {
+            return Err(format!(
+                "derm run: {} must be a folder of yours at 0700; the chat is refused",
+                d.display()
+            ));
+        }
+        Ok(d)
+    }
+}
+
+impl Seam for RealSeam<'_> {
+    type Lock = super::lock::AccountLock;
+
+    fn lock(&mut self, account: &str) -> Result<Self::Lock, String> {
+        let d = self.private_dir("locks")?;
+        super::lock::lock_account(&d, account, self.wait)
+    }
+
+    fn running(&mut self) -> Result<Vec<Value>, String> {
+        (self.running)()
+    }
+
+    fn write_plan(&mut self, chat: &str, text: &str) -> Result<String, String> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if chat.is_empty()
+            || !chat
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(format!("derm run: {chat:?} is not a chat id"));
+        }
+        let d = self.private_dir("plans")?;
+        let f = d.join(format!(
+            "{PLAN_PREFIX}{chat}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&f)
+            .map_err(|e| format!("derm run: {}: {e}", f.display()))?;
+        if let Err(e) = file
+            .write_all(text.as_bytes())
+            .and_then(|_| file.sync_all())
+        {
+            let _ = std::fs::remove_file(&f);
+            return Err(format!("derm run: {}: {e}", f.display()));
+        }
+        Ok(f.display().to_string())
+    }
+
+    fn remove_plan(&mut self, path: &str) {
+        let p = Path::new(path);
+        let plans = self.state.join("plans");
+        if p.parent() == Some(plans.as_path())
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(PLAN_PREFIX))
+        {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+}
+
+/// `report.running` out of the daemon's reply to `{"op": "report"}`: the
+/// rows, or why there are none (a daemon before the list has no
+/// `report.running`, and the chat is then refused: contract C2 (5)).
+pub(crate) fn running_of(reply: Result<Value, String>) -> Result<Vec<Value>, String> {
+    let reply = reply?;
+    reply
+        .pointer("/report/running")
+        .and_then(Value::as_array)
+        .cloned()
+        .ok_or_else(|| "the daemon's reply has no report.running".to_string())
+}
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod tests;

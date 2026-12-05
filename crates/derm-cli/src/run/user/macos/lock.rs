@@ -144,6 +144,18 @@ mod tests {
         Dir(p)
     }
     const NOW: Duration = Duration::ZERO;
+    /// For taking a lock right after its holder dropped it. `flock` belongs
+    /// to the open file description, and a program another thread of the
+    /// test binary is starting holds a copy of every descriptor from its
+    /// `fork` until its `exec` closes the close-on-exec ones; a lock dropped
+    /// in that window stays held until the `exec` (V by run: about 1 in 16
+    /// zero-wait retakes failed with a thread starting `/bin/true` in a
+    /// loop). So a retake waits, as `derm run`'s does; far less than
+    /// [`CHILD_SECS`], so a descriptor a started program kept would still
+    /// fail it.
+    const RETAKE: Duration = Duration::from_secs(1);
+    /// How long the started program of the inheritance test runs.
+    const CHILD_SECS: &str = "5";
 
     #[test]
     fn one_holder_per_account_and_a_drop_releases_it() {
@@ -158,7 +170,7 @@ mod tests {
         // Another account is not held.
         let other = lock_account(&d.0, "derm-ann", NOW).unwrap();
         drop(first);
-        let again = lock_account(&d.0, "derm-max", NOW).unwrap();
+        let again = lock_account(&d.0, "derm-max", RETAKE).unwrap();
         drop((other, again));
         let mode = std::fs::metadata(d.0.join("derm-max.lock")).unwrap().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -183,16 +195,45 @@ mod tests {
         // A program started while the lock is held, still running after
         // the holder lets go (as sudo and the helper are).
         let mut child = std::process::Command::new("/bin/sleep")
-            .arg("2")
+            .arg(CHILD_SECS)
             .spawn()
             .unwrap();
         drop(held);
         // Were the descriptor inherited, the sleeping child would still
-        // hold the lock.
-        let r = lock_account(&d.0, "derm-max", NOW);
+        // hold the lock for longer than the retake waits.
+        let r = lock_account(&d.0, "derm-max", RETAKE);
         let _ = child.kill();
         let _ = child.wait();
         r.unwrap();
+    }
+
+    #[test]
+    fn a_lock_dropped_while_another_thread_starts_programs_is_retaken_within_the_wait() {
+        // The cause of the inheritance test's flake (part 1's review): a
+        // program being started by another thread holds the dropped lock's
+        // descriptor until its exec. A retake that waits gets it.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let d = dir("fork");
+        let stop = Arc::new(AtomicBool::new(false));
+        let starting = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::process::Command::new("/bin/true").status();
+                }
+            })
+        };
+        let mut missed = Vec::new();
+        for i in 0..300 {
+            match lock_account(&d.0, "derm-max", RETAKE) {
+                Ok(held) => drop(held),
+                Err(e) => missed.push(format!("{i}: {e}")),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        starting.join().unwrap();
+        assert!(missed.is_empty(), "{missed:?}");
     }
 
     #[test]
