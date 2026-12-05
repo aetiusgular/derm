@@ -312,9 +312,9 @@ impl Was {
     /// out), the mask and the cut entries, never widening anyone past what
     /// they had before the grant or past what the list gives now:
     ///
-    /// - the mask: the old one, cut to the mask now (a `chmod` the person
-    ///   made since stays), widened only by `need`, the bits other
-    ///   registered projects' entries still on the list need;
+    /// - the mask: the old one, widened only by `need` (the bits other
+    ///   registered projects' entries still on the list need), and cut to
+    ///   the mask now, so a `chmod` the person made since stays;
     /// - each cut entry, when it still holds the perm the grant cut it to
     ///   (else the person changed it since, and it is left): its old perm,
     ///   less any bit the mask now gives that the old mask did not;
@@ -331,7 +331,9 @@ impl Was {
             }
             return;
         };
-        let m = (old & now.unwrap_or(7)) | need;
+        // Never past the mask now, `need` included: a `chmod` the person
+        // made since the grant stays.
+        let m = (old | need) & now.unwrap_or(7);
         for c in &self.cut {
             if let Some(e) = left
                 .iter_mut()
@@ -575,6 +577,42 @@ impl Held {
 
     pub fn is_link(&self) -> bool {
         is_link(&self.st)
+    }
+
+    /// What tells this file from any other across a rename (review RA4b-5):
+    /// its device, inode number and birth time, read through the held
+    /// descriptor (statx(2) with `AT_EMPTY_PATH`, which takes an `O_PATH`
+    /// descriptor), as `<major>:<minor>:<ino>:<sec>.<nsec>`. The inode
+    /// number alone is not enough: a file made after one is removed can be
+    /// given the same number, and would then pass for the old one. `None`
+    /// where the filesystem keeps no birth time (statx leaves
+    /// `STATX_BTIME` out of the mask it answers): the caller then keys by
+    /// path, as before.
+    pub fn identity(&self) -> Option<String> {
+        // SAFETY: an all-zero statx is a valid out buffer; the descriptor is
+        // open and the path an empty C string.
+        let mut sx: libc::statx = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::statx(
+                self.fd.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH,
+                libc::STATX_INO | libc::STATX_BTIME,
+                &mut sx,
+            )
+        };
+        let want = libc::STATX_INO | libc::STATX_BTIME;
+        if r != 0 || sx.stx_mask & want != want {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}:{}.{}",
+            sx.stx_dev_major,
+            sx.stx_dev_minor,
+            sx.stx_ino,
+            sx.stx_btime.tv_sec,
+            sx.stx_btime.tv_nsec
+        ))
     }
 
     /// The names in this folder, read through the held descriptor.

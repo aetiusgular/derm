@@ -322,6 +322,30 @@ fn check_acl(records: &[AclRecord]) -> Result<(), String> {
                 "acl entry {bad:?} is not user:<uid>:<rwx> or group:<gid>:<rwx>"
             ));
         }
+        // Review RA4b-5: a file's identity, `<major>:<minor>:<ino>:<s>.<ns>`.
+        let ident = |f: &String| {
+            let p: Vec<&str> = f.split([':', '.']).collect();
+            p.len() == 5
+                && p.iter().enumerate().all(|(i, x)| {
+                    let x = if i == 3 {
+                        x.strip_prefix('-').unwrap_or(x)
+                    } else {
+                        x
+                    };
+                    !x.is_empty() && x.len() <= 20 && x.bytes().all(|b| b.is_ascii_digit())
+                })
+        };
+        if let Some(bad) = r
+            .kept
+            .iter()
+            .filter_map(|k| k.file.as_ref())
+            .chain(r.mask_before.iter().filter_map(|w| w.file.as_ref()))
+            .find(|f| !ident(f))
+        {
+            return Err(format!(
+                "acl file {bad:?} is not <major>:<minor>:<inode>:<seconds>.<nanoseconds>"
+            ));
+        }
         // Tony's call C6 (b): each list's mask before the grant, and the
         // entries it cut.
         for w in &r.mask_before {
@@ -1293,5 +1317,48 @@ mod tests {
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         v["projects"][0]["acl"][1]["kept"][0]["path"] = "/home/p/proj/a\u{7}".into();
         assert!(parse_full(&v.to_string()).unwrap_err().contains("control"));
+    }
+
+    /// A2 (Tony's call C6 (b), review RA4b-5): `maskBefore` and the files'
+    /// identities are read and written back whole; a mask or a cut entry
+    /// that is not one derm writes, or an identity of another shape,
+    /// refuses the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_stored_masks_and_file_identities_round_trip_and_are_checked() {
+        let id = ProjectId::of_real_path("/home/p/proj");
+        let text = serde_json::json!({"version": 1, "projects": [{
+        "id": id.as_str(), "folder": "/home/p/proj", "name": "proj", "added": 0,
+        "acl": [
+            {"path": "/home/p/proj", "hadAcl": true, "hadDefault": true,
+             "entries": ["user:996:rwx", "default:user:996:rwx"],
+             "maskBefore": [
+                {"path": "/home/p/proj", "mask": "r-x",
+                 "cut": ["user:54400:rwx", "group::rwx"]},
+                {"path": "/home/p/proj", "default": true}]},
+            {"path": "/home/p/proj", "hadAcl": false, "hadDefault": false,
+             "entries": ["user:996:rwx"], "tree": true, "defaultBefore": [],
+             "kept": [{"path": "/home/p/proj/a", "entries": ["user:996:r--"],
+                       "file": "254:0:1237730:1796494872.123"}],
+             "maskBefore": [{"path": "/home/p/proj/b", "mask": "---",
+                             "cut": ["group:7:r--"],
+                             "file": "254:0:1237731:1796494872.5"}]}
+        ]}]})
+        .to_string();
+        let (reg, acls) = parse_full(&text).unwrap();
+        let back: serde_json::Value = serde_json::from_str(&to_text(&reg, &acls)).unwrap();
+        let want: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, want);
+        for (from, to) in [
+            ("\"r-x\"", "\"r-y\""),
+            ("group::rwx", "mask::rwx"),
+            ("group::rwx", "default:user:1:rwx"),
+            ("254:0:1237730:1796494872.123", "254:0:1237730"),
+            ("254:0:1237731:1796494872.5", "254:0:x:1796494872.5"),
+        ] {
+            let bad = text.replace(from, to);
+            assert_ne!(bad, text, "{from}");
+            assert!(parse_full(&bad).is_err(), "{to} was taken");
+        }
     }
 }

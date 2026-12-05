@@ -111,12 +111,17 @@ pub struct MaskWas {
     /// `group:<gid>:rwx`, `group::rwx` (the owning group).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<String>,
+    /// The file's identity, as [`Kept::file`]: the undo finds the list's
+    /// old mask by it after a rename. Absent: the path is the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl MaskWas {
-    fn of(path: &str, default: bool, w: &acl::Was) -> MaskWas {
+    fn of(at: At, default: bool, w: &acl::Was) -> MaskWas {
         MaskWas {
-            path: path.to_string(),
+            path: at.path.to_string(),
+            file: at.file.map(str::to_string),
             default,
             mask: w.mask.map(acl::perm_text),
             cut: w.cut.iter().map(acl::cut_text).collect(),
@@ -143,8 +148,26 @@ impl MaskWas {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Kept {
+    /// Where the file was at the grant (for display, and the key for a
+    /// record with no `file`).
     pub path: String,
     pub entries: Vec<String>,
+    /// What tells the file from any other across a rename
+    /// ([`acl::Held::identity`]; review RA4b-5): the undo finds the
+    /// person's entries by it, wherever the file is now, and a new file at
+    /// the old path is not taken for the old one. Absent where the
+    /// filesystem keeps no birth time, and in records made before it: the
+    /// path is the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+/// A path as the walk reached it, with its file's identity when there is
+/// one ([`acl::Held::identity`]).
+#[derive(Clone, Copy)]
+struct At<'a> {
+    path: &'a str,
+    file: Option<&'a str>,
 }
 
 impl Record {
@@ -176,9 +199,13 @@ struct Ix<'a> {
     ids: [BTreeSet<u32>; 2],
     /// For a tree record, the paths below that had each list before.
     listed: [HashSet<&'a str>; 2],
-    /// For a tree record, what each path below had of the person's.
+    /// For a tree record, what each file below had of the person's: by
+    /// identity, and by path for an entry with none.
+    kept_file: HashMap<&'a str, Vec<(bool, u32)>>,
     kept: HashMap<&'a str, Vec<(bool, u32)>>,
-    /// Each list's mask before the grant, by path and list (`maskBefore`).
+    /// Each list's mask before the grant, by identity or else by path, and
+    /// list (`maskBefore`).
+    was_file: HashMap<(&'a str, bool), &'a MaskWas>,
     was: HashMap<(&'a str, bool), &'a MaskWas>,
 }
 
@@ -203,8 +230,13 @@ impl<'a> Ix<'a> {
                 .collect(),
         ];
         let mut kept: HashMap<&str, Vec<(bool, u32)>> = HashMap::new();
+        let mut kept_file: HashMap<&str, Vec<(bool, u32)>> = HashMap::new();
         for k in &r.kept {
-            kept.entry(k.path.as_str()).or_default().extend(
+            let map = match &k.file {
+                Some(f) => kept_file.entry(f.as_str()),
+                None => kept.entry(k.path.as_str()),
+            };
+            map.or_default().extend(
                 k.entries
                     .iter()
                     .filter_map(|e| acl::parse_entry(e))
@@ -213,22 +245,32 @@ impl<'a> Ix<'a> {
             );
         }
         let mut was = HashMap::new();
+        let mut was_file = HashMap::new();
         for w in &r.mask_before {
-            was.entry((w.path.as_str(), w.default)).or_insert(w);
+            match &w.file {
+                Some(f) => was_file.entry((f.as_str(), w.default)).or_insert(w),
+                None => was.entry((w.path.as_str(), w.default)).or_insert(w),
+            };
         }
         Ix {
             r,
             drops,
             ids,
             listed,
+            kept_file,
             kept,
+            was_file,
             was,
         }
     }
 
-    /// The list's mask before this record's grant, when it recorded one.
-    fn was(&self, path: &str, default: bool) -> Option<acl::Was> {
-        self.was.get(&(path, default)).and_then(|w| w.was())
+    /// The list's mask before this record's grant, when it recorded one:
+    /// found by the file's identity, or by path for a record with none.
+    fn was(&self, at: At, default: bool) -> Option<acl::Was> {
+        let by_file = at.file.and_then(|f| self.was_file.get(&(f, default)));
+        by_file
+            .or_else(|| self.was.get(&(at.path, default)))
+            .and_then(|w| w.was())
     }
 
     /// For a tree record: whether `path` below had the list before.
@@ -236,11 +278,15 @@ impl<'a> Ix<'a> {
         self.listed[usize::from(default)].contains(path)
     }
 
-    /// For a tree record: whether `path` had `(list, id)` of the person's
-    /// before the grant.
-    fn kept_has(&self, path: &str, default: bool, id: u32) -> bool {
-        self.kept
-            .get(path)
+    /// For a tree record: whether the file at `at` had `(list, id)` of the
+    /// person's before the grant. By its identity when the record holds
+    /// one for it (wherever it was renamed to); else by path, only among
+    /// entries recorded with no identity, so a new file at the path of one
+    /// recorded by identity is not taken for it.
+    fn kept_has(&self, at: At, default: bool, id: u32) -> bool {
+        let by_file = at.file.and_then(|f| self.kept_file.get(f));
+        by_file
+            .or_else(|| self.kept.get(at.path))
             .is_some_and(|v| v.contains(&(default, id)))
     }
 }
@@ -298,7 +344,8 @@ fn below(path: &str, root: &str) -> bool {
 /// lists; a tree record holds every id it lists on every path strictly below
 /// its own (`rwx`), but for what it kept as the person's there. Nested
 /// projects (`--nested`) hold their part through this (review RA4-2).
-fn claim(others: &[Ix], path: &str, default: bool, id: u32) -> Option<u16> {
+fn claim(others: &[Ix], at: At, default: bool, id: u32) -> Option<u16> {
+    let path = at.path;
     let mut perm: Option<u16> = None;
     for x in others {
         if !x.r.tree && x.r.path == path {
@@ -310,7 +357,7 @@ fn claim(others: &[Ix], path: &str, default: bool, id: u32) -> Option<u16> {
         } else if x.r.tree
             && below(path, &x.r.path)
             && x.ids[usize::from(default)].contains(&id)
-            && !x.kept_has(path, default, id)
+            && !x.kept_has(at, default, id)
         {
             perm = Some(perm.unwrap_or(0) | 7);
         }
@@ -353,13 +400,7 @@ struct Plan {
     person: Vec<u32>,
 }
 
-fn plan(
-    list: Option<&[Entry]>,
-    want: &[(u32, u16)],
-    others: &[Ix],
-    path: &str,
-    default: bool,
-) -> Plan {
+fn plan(list: Option<&[Entry]>, want: &[(u32, u16)], others: &[Ix], at: At, default: bool) -> Plan {
     let mut p = Plan {
         write: vec![],
         rec: vec![],
@@ -376,7 +417,7 @@ fn plan(
                 p.write.push(e);
                 p.rec.push(e);
             }
-            Some(cur) if claim(others, path, default, id).is_some() => {
+            Some(cur) if claim(others, at, default, id).is_some() => {
                 if cur.perm | perm != cur.perm {
                     p.write.push(Entry {
                         perm: cur.perm | perm,
@@ -457,6 +498,11 @@ pub fn grant(
     let mut plan_above: Vec<Above> = Vec::new();
     for h in above {
         let path = h.path.to_string_lossy().into_owned();
+        let file = h.identity();
+        let h_at = At {
+            path: &path,
+            file: file.as_deref(),
+        };
         // A folder above on a filesystem with no lists is read by mode; any
         // other error refuses the add before anything is written (review
         // RA4-10: never read as "no list" and written over).
@@ -476,7 +522,7 @@ pub fn grant(
             let named = list
                 .as_ref()
                 .and_then(|l| l.iter().find(|e| e.tag == USER && e.id == a.uid));
-            let derm = claim(others, &path, false, a.uid).is_some();
+            let derm = claim(others, h_at, false, a.uid).is_some();
             let e = Entry {
                 tag: USER,
                 perm: 1,
@@ -527,6 +573,11 @@ pub fn grant(
     // 2. The project itself first: a filesystem with no lists refuses here,
     //    before any folder above is changed.
     let top_path = top.path.to_string_lossy().into_owned();
+    let top_file = top.identity();
+    let top_at = At {
+        path: &top_path,
+        file: top_file.as_deref(),
+    };
     let access = top.get(ACCESS).map_err(|e| match e {
         Error::NoLists(w) => no_lists(project, &w),
         e => e.to_string(),
@@ -538,8 +589,8 @@ pub fn grant(
     let want: Vec<(u32, u16)> = ids.iter().map(|&i| (i, 7)).collect();
     let mut want_d = want.clone();
     want_d.push((me, 7));
-    let pa = plan(access.as_deref(), &want, others, &top_path, false);
-    let pd = plan(default.as_deref(), &want_d, others, &top_path, true);
+    let pa = plan(access.as_deref(), &want, others, top_at, false);
+    let pd = plan(default.as_deref(), &want_d, others, top_at, true);
     let mut top_was: Vec<MaskWas> = Vec::new();
     if !pa.write.is_empty() {
         let old = access
@@ -551,7 +602,7 @@ pub fn grant(
             e => e.to_string(),
         })?;
         if access.is_some() && was.changed(&l) {
-            top_was.push(MaskWas::of(&top_path, false, &was));
+            top_was.push(MaskWas::of(top_at, false, &was));
         }
         out.notes.extend(cut_note(project, "access", &was));
     }
@@ -577,7 +628,7 @@ pub fn grant(
             return Err(e.to_string());
         }
         if default.is_some() && was.changed(&l) {
-            top_was.push(MaskWas::of(&top_path, true, &was));
+            top_was.push(MaskWas::of(top_at, true, &was));
         }
         out.notes.extend(cut_note(project, "default", &was));
     }
@@ -636,7 +687,12 @@ pub fn grant(
                 continue;
             }
             if current.is_some() && was.changed(&l) {
-                above_was.push(MaskWas::of(&path, false, &was));
+                let file = h.identity();
+                let at = At {
+                    path: &path,
+                    file: file.as_deref(),
+                };
+                above_was.push(MaskWas::of(at, false, &was));
             }
             out.notes.extend(cut_note(&h.path, "access", &was));
         }
@@ -708,6 +764,11 @@ pub fn grant(
             return;
         }
         let p = h.path.to_string_lossy().into_owned();
+        let file = h.identity();
+        let at = At {
+            path: &p,
+            file: file.as_deref(),
+        };
         let dir = acl::is_dir(&h.st);
         // Review RA4-10: a list that cannot be read is never written over.
         let access = match h.get(ACCESS) {
@@ -743,8 +804,8 @@ pub fn grant(
         let mine = access
             .as_ref()
             .is_some_and(|l| l.iter().any(|e| e.tag == USER && e.id == me))
-            && claim(others, &p, false, me).is_none();
-        let pa = plan(access.as_deref(), &want, others, &p, false);
+            && claim(others, at, false, me).is_none();
+        let pa = plan(access.as_deref(), &want, others, at, false);
         let mut keep: Vec<String> = pa
             .person
             .iter()
@@ -779,14 +840,14 @@ pub fn grant(
                 return;
             }
             if access.is_some() && was.changed(&l) {
-                tree_was.push(MaskWas::of(&p, false, &was));
+                tree_was.push(MaskWas::of(at, false, &was));
             }
             out.notes.extend(cut_note(&h.path, "access", &was));
         }
         if dir {
             want = ids.iter().map(|&i| (i, 7)).collect();
             want.push((me, 7));
-            let pd = plan(default.as_deref(), &want, others, &p, true);
+            let pd = plan(default.as_deref(), &want, others, at, true);
             keep.extend(pd.person.iter().map(|&id| {
                 acl::entry_text(
                     true,
@@ -806,7 +867,7 @@ pub fn grant(
                     out.notes.push(format!("not changed: {e}"));
                 } else {
                     if default.is_some() && was.changed(&l) {
-                        tree_was.push(MaskWas::of(&p, true, &was));
+                        tree_was.push(MaskWas::of(at, true, &was));
                     }
                     out.notes.extend(cut_note(&h.path, "default", &was));
                 }
@@ -814,8 +875,9 @@ pub fn grant(
         }
         if !keep.is_empty() {
             kept.push(Kept {
-                path: p,
+                path: p.clone(),
                 entries: keep,
+                file: file.clone(),
             });
         }
     });
@@ -902,7 +964,7 @@ fn merged(records: &[Record]) -> Vec<Record> {
                     if !m
                         .mask_before
                         .iter()
-                        .any(|x| x.path == w.path && x.default == w.default)
+                        .any(|x| x.default == w.default && same_file(x, w))
                     {
                         m.mask_before.push(w.clone());
                     }
@@ -912,6 +974,15 @@ fn merged(records: &[Record]) -> Vec<Record> {
         }
     }
     out
+}
+
+/// Whether two stored masks are for one file: by identity when both have
+/// one, else by path.
+fn same_file(a: &MaskWas, b: &MaskWas) -> bool {
+    match (&a.file, &b.file) {
+        (Some(x), Some(y)) => x == y,
+        _ => a.path == b.path,
+    }
 }
 
 /// Takes back what `records` added, keeping every entry another registered
@@ -945,6 +1016,11 @@ pub fn undo(
                 }
                 let dir = acl::is_dir(&h.st);
                 let p = h.path.to_string_lossy().into_owned();
+                let file = h.identity();
+                let at = At {
+                    path: &p,
+                    file: file.as_deref(),
+                };
                 // Review RA4-8: a file with a second name may be another
                 // project's, linked in by an agent; its entries are not
                 // this project's to take.
@@ -965,17 +1041,17 @@ pub fn undo(
                     }
                     let drop: Vec<(u32, Option<u16>)> = ids[i]
                         .iter()
-                        .filter(|&&id| !x.kept_has(&p, default, id))
-                        .filter(|&&id| claim(others, &p, default, id).is_none())
+                        .filter(|&&id| !x.kept_has(at, default, id))
+                        .filter(|&&id| claim(others, at, default, id).is_none())
                         .map(|&id| (id, None))
                         .collect();
-                    let held = |id: u32| claim(others, &p, default, id);
+                    let held = |id: u32| claim(others, at, default, id);
                     if let Err((e, specs)) = take_back(
                         h,
                         name,
                         &drop,
                         x.listed(&p, default),
-                        x.was(&p, default),
+                        x.was(at, default),
                         &held,
                     ) {
                         notes.push(refused_line(h, &e, &specs, me, names));
@@ -983,21 +1059,26 @@ pub fn undo(
                 }
             });
         } else {
+            let file = held.identity();
+            let at = At {
+                path: &r.path,
+                file: file.as_deref(),
+            };
             for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
                 let default = i == 1;
                 let drop: Vec<(u32, Option<u16>)> = x
                     .drops
                     .iter()
                     .filter(|(d, e)| *d == default && e.tag == USER)
-                    .map(|(_, e)| (e.id, claim(others, &r.path, default, e.id)))
+                    .map(|(_, e)| (e.id, claim(others, at, default, e.id)))
                     .collect();
-                let still = |id: u32| claim(others, &r.path, default, id);
+                let still = |id: u32| claim(others, at, default, id);
                 if let Err((e, specs)) = take_back(
                     &held,
                     name,
                     &drop,
                     r.had(default),
-                    x.was(&r.path, default),
+                    x.was(at, default),
                     &still,
                 ) {
                     notes.push(refused_line(&held, &e, &specs, me, names));
@@ -1706,6 +1787,79 @@ mod tests {
             .find(|e| e.tag == USER && e.id == 54400)
             .unwrap();
         assert_eq!(bob.perm & m, 4, "bob reads as before, no more: {after:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The person's own `user:<acct>:r--` on a file inside, before the grant.
+    fn persons_entry(f: &Path) {
+        let h = acl::open_from_root(f, |_| Ok(())).unwrap();
+        let l = acl::with(acl::from_mode(h.st.st_mode), &[named(4, ACCT)]);
+        h.set(ACCESS, Some(&l)).unwrap();
+    }
+
+    fn acct_perm(p: &Path) -> Option<u16> {
+        list(p, ACCESS)?
+            .into_iter()
+            .find(|e| e.tag == USER && e.id == ACCT)
+            .map(|e| e.perm)
+    }
+
+    /// Review RA4b-5: the person's earlier entry is kept by the file, not by
+    /// its path: a file renamed (`git mv`, an editor's save by rename) or
+    /// moved inside the project between the grant and the undo keeps it.
+    #[test]
+    fn the_persons_entry_on_a_file_renamed_since_the_grant_stays_after_the_undo() {
+        let d = tmp("renamed");
+        let proj = d.join("home/proj");
+        let a = proj.join("src/a.rs");
+        persons_entry(&a);
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert_eq!(acct_perm(&a), Some(4), "the person's entry is left");
+        let moved = proj.join("moved.rs");
+        std::fs::rename(&a, &moved).unwrap();
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(acct_perm(&moved), Some(4), "{:?}", list(&moved, ACCESS));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review RA4b-5's other side: a new file made at the path of a file
+    /// whose entry was kept (the old one removed; its inode number may be
+    /// given again) is not taken for it: the account's entry it inherited
+    /// from the default list is taken back.
+    #[test]
+    fn a_new_file_at_the_path_of_a_kept_one_is_not_taken_for_it() {
+        let d = tmp("replaced");
+        let proj = d.join("home/proj");
+        let a = proj.join("src/a.rs");
+        persons_entry(&a);
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        std::fs::remove_file(&a).unwrap();
+        std::fs::write(&a, "new").unwrap();
+        assert!(acct_perm(&a).is_some(), "inherited from the default list");
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(acct_perm(&a), None, "{:?}", list(&a, ACCESS));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Tony's call C6 (b): the undo puts the old mask back but never past a
+    /// `chmod` the person made after the grant.
+    #[test]
+    fn the_undo_keeps_a_chmod_made_after_the_grant() {
+        let d = tmp("chmodafter");
+        let proj = d.join("home/proj");
+        let b = proj.join("src/b.rs");
+        std::fs::write(&b, "b").unwrap();
+        bob_then_chmod(&b, 6, 0o640);
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o600)).unwrap();
+        undo(&g.records, &[], me(), &|_| None);
+        let after = list(&b, ACCESS).unwrap();
+        assert_eq!(acl::mask_of(&after), Some(0), "{after:?}");
+        assert_eq!(acct_perm(&b), None);
+        let m = std::fs::metadata(&b).unwrap().permissions().mode() & 0o777;
+        assert_eq!(m, 0o600);
         let _ = std::fs::remove_dir_all(&d);
     }
 
