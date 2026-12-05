@@ -733,3 +733,58 @@ fn a4_a_policy_you_have_is_kept_and_only_the_account_is_asked() {
         "{\"version\":1}"
     );
 }
+
+/// Review L1 (A2 round 5): `derm init` returned `light.max(account)`, so a
+/// light tier that failed (1: the policy not written, here a `~/.derm`
+/// others can write) beside an account step given a project only in part
+/// (`PARTIAL`, 3) exited 3, which says only that a project was given in
+/// part. A failure wins: it exits 1. A partial beside a light tier that did
+/// its work still exits 3, and a failure of the account step beside a
+/// partial-free light tier still exits with the account step's code.
+#[cfg(target_os = "linux")]
+#[test]
+fn l1_a_failure_wins_over_a_partial_account_step() {
+    use std::os::unix::fs::PermissionsExt;
+    let code = |open_to_others: bool, account: u8| {
+        let home = scratch("l1");
+        std::fs::create_dir(home.join(".derm")).unwrap();
+        let mode = if open_to_others { 0o777 } else { 0o700 };
+        std::fs::set_permissions(home.join(".derm"), std::fs::Permissions::from_mode(mode))
+            .unwrap();
+        let mut io = Script {
+            answers: vec![true, true],
+            said: String::new(),
+            asked: Vec::new(),
+        };
+        let mut connect = |_: &[String]| 0u8;
+        let mut install = |_: &str, _: &str| account;
+        let mut ctx = Ctx {
+            home: home.clone(),
+            io: &mut io,
+            agents: vec![],
+            rows: vec![],
+            packages: None,
+            stale: &none,
+            connect: &mut connect,
+            dry_run: false,
+            account: Some(AccountStep {
+                slug: "main".into(),
+                label: "default".into(),
+                not_offered: None,
+                installer: (6, "0".repeat(64)),
+                projects: vec![],
+                install: &mut install,
+            }),
+        };
+        let c = run(&mut ctx);
+        (c, io.said)
+    };
+    let partial = crate::project::PARTIAL;
+    let (c, said) = code(true, partial);
+    assert!(said.contains("written by others"), "{said}");
+    assert_eq!(c, 1, "a failed light tier and a partial account: {said}");
+    assert_eq!(code(false, partial).0, partial);
+    assert_eq!(code(true, 0).0, 1);
+    assert_eq!(code(false, 1).0, 1);
+    assert_eq!(code(false, 0).0, 0);
+}

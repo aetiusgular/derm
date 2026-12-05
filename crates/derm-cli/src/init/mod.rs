@@ -647,7 +647,19 @@ pub fn run(ctx: &mut Ctx) -> u8 {
     }
     let light = light_tier(ctx, todo, preset, &gates, &policy_path);
     let account = account_run(ctx);
-    light.max(account)
+    worst(light, account)
+}
+
+/// The exit code of two steps: a failure (any code but 0 and
+/// [`crate::project::PARTIAL`]) wins over a partial, and a partial over 0
+/// (review L1, A2 round 5: `max` let a partial 3 hide a failure 1).
+fn worst(a: u8, b: u8) -> u8 {
+    let failed = |c: u8| c != 0 && c != crate::project::PARTIAL;
+    match (failed(a), failed(b)) {
+        (true, false) => a,
+        (false, true) => b,
+        _ => a.max(b),
+    }
 }
 
 /// Step A4: the one question for the agent account, and on a yes the root
