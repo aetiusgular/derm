@@ -117,8 +117,58 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
             return done;
         }
     };
-    for step in &steps {
+    // Part 3: every account's mark and the group are read before any step
+    // (Linux reads `getent passwd` first, `uninstall.sh:75-83`). An account
+    // that is there and not derm's removes nothing at all; one already
+    // gone is not deleted again.
+    let mut gone = std::collections::BTreeSet::new();
+    for (name, uid, _) in spec.accounts {
+        match read_account(host, name, *uid) {
+            Existing::Ours => {}
+            Existing::Gone => {
+                done.notes.push(format!("{name}: already gone"));
+                gone.insert(name.to_string());
+            }
+            Existing::NotOurs(why) => {
+                done.failures.push(format!("nothing removed: {why}"));
+                return done;
+            }
+        }
+    }
+    let group_gone = match read_group(host, spec.group) {
+        Existing::Ours => false,
+        Existing::Gone => {
+            done.notes.push(format!("{}: already gone", spec.group));
+            true
+        }
+        Existing::NotOurs(why) => {
+            done.failures.push(format!("nothing removed: {why}"));
+            return done;
+        }
+    };
+    run_steps(host, &steps, &gone, group_gone, &mut done);
+    let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+    take_deny_lines(host, &names, &mut done);
+    done
+}
+
+/// Runs uninstall steps (see [`run_uninstall`]), skipping the delete of an
+/// account in `gone` and of the group when `group_gone`.
+fn run_steps(
+    host: &mut dyn Host,
+    steps: &[Vec<String>],
+    gone: &std::collections::BTreeSet<String>,
+    group_gone: bool,
+    done: &mut Undone,
+) {
+    for step in steps {
         let shown = step.join(" ");
+        if step[0] == super::SYSADMINCTL && step[1] == "-deleteUser" && gone.contains(&step[2]) {
+            continue;
+        }
+        if step[0] == super::DSEDITGROUP && step[2] == "delete" && group_gone {
+            continue;
+        }
         if step[0] == RM {
             let dir = step[1] == "-rf";
             let path = &step[2];
@@ -167,13 +217,18 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
                 .push(format!("`{shown}` failed ({}): {}", r.code, r.out.trim()));
         }
     }
-    let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+}
+
+/// Takes `names`' lines out of the cron and `at` deny files
+/// (`deny_file_text(.., false)`), every other line kept; a file not there
+/// is left alone.
+fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
     for file in [CRON_DENY, AT_DENY] {
         let Some(old) = host.read(file) else {
             done.notes.push(format!("{file}: not there"));
             continue;
         };
-        match deny_file_text(&old, &names, false) {
+        match deny_file_text(&old, names, false) {
             Ok(new) if new == old => {}
             Ok(new) => {
                 if let Err(e) = host.write(file, &new, 0o644) {
@@ -183,7 +238,6 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
             Err(e) => done.failures.push(format!("{file}: {e}")),
         }
     }
-    done
 }
 
 /// Names the accounts in the cron and `at` deny files (contract C2 (2)),
@@ -547,13 +601,7 @@ pub(crate) fn run_install(
         done.borrow_mut().push(argv.join(" "));
         Ok(())
     };
-    let write = |host: &mut dyn Host, path: &str, text: &str, mode: u32| -> Result<(), String> {
-        parents_root_owned(host, path)?;
-        if host.lstat(path).is_some_and(|s| s.link || s.dir) {
-            return Err(format!("{path} is a link or a folder: not written"));
-        }
-        host.write(path, text, mode)
-    };
+    let write = write_checked;
 
     // C4: the anchor, loaded now and at every boot.
     write(
@@ -592,6 +640,8 @@ pub(crate) fn run_install(
     // C2: the group and the account, disabled (V by run, B0 phase 2).
     let gid = a.gid.to_string();
     let uid = a.uid.to_string();
+    // Part 3: derm's mark, which the uninstaller reads before any delete.
+    let mark = account_mark(&a.name[crate::run::user::slug::PREFIX.len()..]);
     if !spec.group_exists {
         step(
             host,
@@ -615,6 +665,8 @@ pub(crate) fn run_install(
             super::SYSADMINCTL,
             "-addUser",
             a.name,
+            "-fullName",
+            &mark,
             "-UID",
             &uid,
             "-GID",
@@ -654,8 +706,24 @@ pub(crate) fn run_install(
     // C5: the sudoers rule, last, checked before it is in place.
     let tmp = format!("{sudoers}.derm-new");
     write(host, &tmp, &rule, 0o440)?;
-    step(host, &[VISUDO, "-cf", &tmp], None)?;
-    step(host, &[MV, "-f", &tmp, &sudoers], None)?;
+    // Part 3: a check or a move that fails leaves no `.derm-new` behind.
+    let checked = step(host, &[VISUDO, "-cf", &tmp], None)
+        .and_then(|()| step(host, &[MV, "-f", &tmp, &sudoers], None));
+    if let Err(e) = checked {
+        let left = match host.lstat(&tmp) {
+            Some(s) if !s.link && !s.dir => {
+                let r = host.run(&[RM.to_string(), "-f".into(), tmp.clone()], None);
+                if r.code == 0 {
+                    String::new()
+                } else {
+                    format!("; {tmp} is left, remove it by hand: {}", r.out.trim())
+                }
+            }
+            Some(_) => format!("; {tmp} is a link or a folder, left as it is"),
+            None => String::new(),
+        };
+        return Err(format!("{e}{left}"));
+    }
     Ok(done.into_inner())
 }
 
@@ -663,17 +731,21 @@ const PWPOLICY: &str = "/usr/bin/pwpolicy";
 const VISUDO: &str = "/usr/sbin/visudo";
 const MV: &str = "/bin/mv";
 
-// ---- Part 3 (lane B2): declared first as stubs, so the red tests run.
+// ---- Part 3 (lane B2): the account's mark, existence reads before each
+// delete, per-account removal, `derm agents check`, the real host.
 
 /// The mark the installer gives an account (`sysadminctl -addUser <name>
 /// -fullName <mark>`), as Linux's comment `derm agent <slug>`
-/// (`packaging/linux/agent-user/uninstall.sh:76-78`). The uninstaller
-/// deletes no account whose `RealName` is not exactly this.
+/// (`packaging/linux/agent-user/uninstall.sh:76-78`, V by read). The
+/// uninstaller deletes no account whose `RealName` is not exactly this and
+/// whose `UniqueID` is not the registry's. `-fullName` is
+/// sysadminctl's flag for the RealName (I: from its usage text as
+/// remembered, not read or run here; M1 step (a)).
 pub(crate) fn account_mark(slug: &str) -> String {
     format!("derm agent {slug}")
 }
 
-/// `dscl`, by absolute path (rules case 37).
+/// `dscl`, by absolute path (rules case 37; the path is I, M1 step (d)).
 pub(crate) const DSCL: &str = "/usr/bin/dscl";
 
 /// What a `dscl . -read` of an account or a group found.
@@ -688,42 +760,271 @@ pub(crate) enum Existing {
     NotOurs(String),
 }
 
-/// Reads `dscl . -read /Users/<name> RealName UniqueID`'s exit and output.
-pub(crate) fn account_existing(_code: i32, _out: &str, _name: &str, _uid: u32) -> Existing {
-    Existing::NotOurs("not built: lane B2 part 3".into())
+/// The values of `key` in `dscl . -read`'s output: `Key: value` on one
+/// line, or `Key:` then one value per following line indented by a space
+/// (dscl's form for values with white space; I, M1 step (e)).
+fn dscl_values(out: &str, key: &str) -> Vec<String> {
+    let mut vals = Vec::new();
+    let mut lines = out.lines().peekable();
+    while let Some(l) = lines.next() {
+        let Some(rest) = l.strip_prefix(key).and_then(|r| r.strip_prefix(':')) else {
+            continue;
+        };
+        let rest = rest.trim();
+        if !rest.is_empty() {
+            vals.push(rest.to_string());
+            continue;
+        }
+        while let Some(next) = lines.peek() {
+            let Some(v) = next.strip_prefix(' ') else {
+                break;
+            };
+            vals.push(v.trim().to_string());
+            lines.next();
+        }
+    }
+    vals
 }
 
-/// Removes one account (`name`, one of `spec.accounts`); the shared parts
-/// go only with the last account.
-pub(crate) fn run_uninstall_account(
-    _host: &mut dyn Host,
-    _spec: &UninstallSpec<'_>,
-    _name: &str,
-    _gid: u32,
-) -> Undone {
-    Undone {
-        notes: Vec::new(),
-        failures: vec!["not built: lane B2 part 3".into()],
+/// Reads `dscl . -read /Users/<name> RealName UniqueID`'s exit and output:
+/// `Gone` only on dscl's "record not found" error (`eDSRecordNotFound`;
+/// I, M1 step (c)); `Ours` only with exactly one `RealName` that is
+/// [`account_mark`] and one `UniqueID` that is `uid`; anything else is
+/// `NotOurs`, so a read derm cannot understand deletes nothing.
+pub(crate) fn account_existing(code: i32, out: &str, name: &str, uid: u32) -> Existing {
+    if code != 0 {
+        if out.contains("eDSRecordNotFound") {
+            return Existing::Gone;
+        }
+        return Existing::NotOurs(format!(
+            "{name}: `dscl . -read` failed ({code}): {}",
+            out.trim()
+        ));
     }
+    let Some(slug) = name.strip_prefix(crate::run::user::slug::PREFIX) else {
+        return Existing::NotOurs(format!("{name}: not an agent account's name"));
+    };
+    let want = account_mark(slug);
+    let real = dscl_values(out, "RealName");
+    let ids = dscl_values(out, "UniqueID");
+    match (real.as_slice(), ids.as_slice()) {
+        ([r], [id]) if *r == want && *id == uid.to_string() => Existing::Ours,
+        ([r], [_]) if *r != want => Existing::NotOurs(format!(
+            "{name}: RealName {r:?} is not {want:?}: not derm's account"
+        )),
+        ([_], [id]) => Existing::NotOurs(format!(
+            "{name}: UniqueID {id} is not {uid}: not derm's account"
+        )),
+        _ => Existing::NotOurs(format!(
+            "{name}: dscl's answer has not exactly one RealName and one UniqueID: \
+             not derm's account as far as derm can tell"
+        )),
+    }
+}
+
+/// Reads whether the account is there and derm's (see [`account_existing`]).
+fn read_account(host: &mut dyn Host, name: &str, uid: u32) -> Existing {
+    let r = host.run(
+        &[
+            DSCL.to_string(),
+            ".".into(),
+            "-read".into(),
+            format!("/Users/{name}"),
+            "RealName".into(),
+            "UniqueID".into(),
+        ],
+        None,
+    );
+    account_existing(r.code, &r.out, name, uid)
+}
+
+/// Reads whether the group is there: `Gone` on "record not found", `Ours`
+/// when the read succeeds (its name is derm's, checked by
+/// `uninstall_steps`), `NotOurs` when the read fails otherwise.
+fn read_group(host: &mut dyn Host, group: &str) -> Existing {
+    let r = host.run(
+        &[
+            DSCL.to_string(),
+            ".".into(),
+            "-read".into(),
+            format!("/Groups/{group}"),
+            "PrimaryGroupID".into(),
+        ],
+        None,
+    );
+    match r.code {
+        0 => Existing::Ours,
+        _ if r.out.contains("eDSRecordNotFound") => Existing::Gone,
+        c => Existing::NotOurs(format!(
+            "{group}: `dscl . -read` failed ({c}): {}",
+            r.out.trim()
+        )),
+    }
+}
+
+/// Removes one account (`name`, one of `spec.accounts`, which lists every
+/// account in the registry, C1). With the last account it is the full
+/// [`run_uninstall`]. Otherwise only the account's parts go, as Linux's
+/// per-account undo (`packaging/linux/agent-user/README.md`, V by read):
+/// its mark read first (an account that is not derm's removes nothing),
+/// its launchd domain booted out, the account deleted, its home removed
+/// (with the `lstat` checks) and checked gone, then, only when all of
+/// that held, the anchor rewritten without its uid and loaded again (so
+/// the uid stays walled while the account exists), and its cron and `at`
+/// lines taken out. The registry's entry is the caller's (C1, request R-4).
+pub(crate) fn run_uninstall_account(
+    host: &mut dyn Host,
+    spec: &UninstallSpec<'_>,
+    name: &str,
+    gid: u32,
+) -> Undone {
+    let mut done = Undone::default();
+    if let Err(e) = uninstall_steps(spec) {
+        done.failures.push(format!("nothing removed: {e}"));
+        return done;
+    }
+    let Some(&(_, uid, home)) = spec.accounts.iter().find(|(n, _, _)| *n == name) else {
+        done.failures.push(format!(
+            "nothing removed: {name} is not one of derm's accounts"
+        ));
+        return done;
+    };
+    if spec.accounts.len() == 1 {
+        return run_uninstall(host, spec);
+    }
+    let others: Vec<u32> = spec
+        .accounts
+        .iter()
+        .filter(|(n, _, _)| *n != name)
+        .map(|(_, u, _)| *u)
+        .collect();
+    let anchor = match super::pf_anchor(&others, gid) {
+        Ok(a) => a,
+        Err(e) => {
+            done.failures.push(format!("nothing removed: {e}"));
+            return done;
+        }
+    };
+    let mut gone = std::collections::BTreeSet::new();
+    match read_account(host, name, uid) {
+        Existing::Ours => {}
+        Existing::Gone => {
+            done.notes.push(format!("{name}: already gone"));
+            gone.insert(name.to_string());
+        }
+        Existing::NotOurs(why) => {
+            done.failures.push(format!("nothing removed: {why}"));
+            return done;
+        }
+    }
+    let argv = |a: &[&str]| -> Vec<String> { a.iter().map(|s| s.to_string()).collect() };
+    let steps = vec![
+        argv(&[LAUNCHCTL, "bootout", &format!("user/{uid}")]),
+        argv(&[super::SYSADMINCTL, "-deleteUser", name, "-secure"]),
+        argv(&[RM, "-rf", home]),
+        argv(&[TEST, "!", "-e", home]),
+    ];
+    run_steps(host, &steps, &gone, false, &mut done);
+    if done.failures.is_empty() {
+        match write_checked(host, super::PF_ANCHOR_FILE, &anchor, 0o644) {
+            Ok(()) => {
+                let load = argv(&[
+                    super::PFCTL,
+                    "-a",
+                    super::PF_ANCHOR,
+                    "-f",
+                    super::PF_ANCHOR_FILE,
+                ]);
+                let r = host.run(&load, None);
+                if r.code != 0 {
+                    done.failures.push(format!(
+                        "`{}` failed ({}): {}",
+                        load.join(" "),
+                        r.code,
+                        r.out.trim()
+                    ));
+                }
+            }
+            Err(e) => done
+                .failures
+                .push(format!("{}: {e}", super::PF_ANCHOR_FILE)),
+        }
+    } else {
+        done.notes.push(format!(
+            "the pf anchor still names uid {uid}: the account's removal did not finish"
+        ));
+    }
+    take_deny_lines(host, &[name], &mut done);
+    done
+}
+
+/// Writes `path` as root after checking every folder from `/` is root's
+/// alone and the path is not a link or a folder.
+fn write_checked(host: &mut dyn Host, path: &str, text: &str, mode: u32) -> Result<(), String> {
+    parents_root_owned(host, path)?;
+    if host.lstat(path).is_some_and(|s| s.link || s.dir) {
+        return Err(format!("{path} is a link or a folder: not written"));
+    }
+    host.write(path, text, mode)
 }
 
 /// `derm agents check` on macOS (contract C4): the probes run as the
 /// account `uid` by the root copy of derm (`<derm> agents macos-probe`,
-/// which prints [`super::probe::probe_line`]), read against `person`, the
-/// same probes run as the person (the control).
+/// which prints [`super::probe::probe_line`]; the subcommand is request
+/// R-4), read against `person`, the same probes run as the person (the
+/// control, [`super::probe::checked_verdict`]). Only derm's root copy is
+/// ever run as the account (contract C6).
 pub(crate) fn agents_check(
-    _host: &mut dyn Host,
-    _uid: u32,
-    _derm: &str,
-    _person: &super::Probes,
+    host: &mut dyn Host,
+    uid: u32,
+    derm: &str,
+    person: &super::Probes,
 ) -> super::Verdict {
-    super::Verdict::Refuse("not built: lane B2 part 3".into())
+    let root_derm = format!("{ROOT_LIB}/bin/derm");
+    if derm != root_derm {
+        return super::Verdict::Refuse(format!(
+            "{derm} is not derm's root copy {root_derm} (contract C6): nothing run as the account"
+        ));
+    }
+    let r = host.run_as_account(
+        uid,
+        &[derm.to_string(), "agents".into(), "macos-probe".into()],
+        None,
+    );
+    if r.code != 0 {
+        return super::Verdict::Refuse(format!(
+            "the probes did not run as the account ({}): {}",
+            r.code,
+            r.out.trim()
+        ));
+    }
+    let line = r
+        .out
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    match super::probe::parse_probe_line(line) {
+        Some(account) => super::probe::checked_verdict(&account, person),
+        None => super::Verdict::Refuse(format!(
+            "the probes as the account printed {:?}, not their line",
+            r.out.trim()
+        )),
+    }
 }
 
 /// How the real host runs a command as an agent account: in a new
-/// security session made by root (`SessionCreate`), dropped to the
-/// account (contract C5). Lane B1's helper code supplies it.
+/// security session made by root (`SessionCreate(0,0)`, i.e.
+/// `setaudit_addr` with `AU_ASSIGN_ASID`), dropped to the account (groups,
+/// gid, then uid, checked after), with an environment built from constants
+/// (contract C5; `run::user::macos`'s module doc). Lane B1's helper code
+/// supplies it (B1 at `8346c77` has the launch line, `chat_env`,
+/// `keychain_verdict` and the sweep, not the drop itself); until then
+/// [`NoSession`] refuses. A shell `sudo -u` is never a stand-in (B0 step
+/// 15c).
 pub(crate) trait SessionDrop {
+    /// Runs `argv` as `uid` in a new session, with `stdin` when given;
+    /// stdout and stderr together in `Ran::out`.
     fn run_as(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran;
 }
 
@@ -731,37 +1032,139 @@ pub(crate) trait SessionDrop {
 pub(crate) struct NoSession;
 
 impl SessionDrop for NoSession {
-    fn run_as(&mut self, _uid: u32, _argv: &[String], _stdin: Option<&str>) -> Ran {
+    fn run_as(&mut self, uid: u32, argv: &[String], _stdin: Option<&str>) -> Ran {
         Ran {
             code: -1,
-            out: "not built".into(),
+            out: format!(
+                "not run as uid {uid}: no SessionCreate drop yet (lane B1's helper, contract C5): {}",
+                argv.first().map(String::as_str).unwrap_or("")
+            ),
         }
     }
 }
 
-/// The real system, as root.
+/// The real system, as root (the root copy of derm, C6, on the person's
+/// yes). Commands run by absolute path with an empty environment but a
+/// `PATH` of system folders; files are read and written without following
+/// a link; writes go to a new file beside the target, then a rename.
+#[cfg(unix)]
 pub(crate) struct SystemHost<S: SessionDrop> {
     pub session: S,
 }
 
+/// The `PATH` the real host gives a root command.
+#[cfg(unix)]
+const ROOT_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+#[cfg(unix)]
 impl<S: SessionDrop> Host for SystemHost<S> {
-    fn run(&mut self, _argv: &[String], _stdin: Option<&str>) -> Ran {
-        Ran {
-            code: -1,
-            out: "not built".into(),
+    fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let Some(prog) = argv.first().filter(|p| p.starts_with('/')) else {
+            return Ran {
+                code: -1,
+                out: format!("{:?}: not an absolute program path", argv.first()),
+            };
+        };
+        let child = Command::new(prog)
+            .args(&argv[1..])
+            .env_clear()
+            .env("PATH", ROOT_PATH)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                return Ran {
+                    code: -1,
+                    out: format!("{prog}: {e}"),
+                }
+            }
+        };
+        let feeder = match (stdin, child.stdin.take()) {
+            (Some(text), Some(mut pipe)) => {
+                let text = text.to_string();
+                Some(std::thread::spawn(move || {
+                    let _ = pipe.write_all(text.as_bytes());
+                }))
+            }
+            _ => None,
+        };
+        let out = child.wait_with_output();
+        if let Some(f) = feeder {
+            let _ = f.join();
+        }
+        match out {
+            Ok(o) => Ran {
+                code: o.status.code().unwrap_or(-1),
+                out: format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&o.stdout),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+            },
+            Err(e) => Ran {
+                code: -1,
+                out: format!("{prog}: {e}"),
+            },
         }
     }
     fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
         self.session.run_as(uid, argv, stdin)
     }
-    fn lstat(&self, _path: &str) -> Option<Stat> {
-        None
+    fn lstat(&self, path: &str) -> Option<Stat> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::symlink_metadata(path).ok()?;
+        Some(Stat {
+            uid: m.uid(),
+            mode: m.mode() & 0o7777,
+            dir: m.file_type().is_dir(),
+            link: m.file_type().is_symlink(),
+        })
     }
-    fn read(&self, _path: &str) -> Option<String> {
-        None
+    fn read(&self, path: &str) -> Option<String> {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .ok()?;
+        let mut s = String::new();
+        f.read_to_string(&mut s).ok()?;
+        Some(s)
     }
-    fn write(&mut self, _path: &str, _text: &str, _mode: u32) -> Result<(), String> {
-        Err("not built".into())
+    fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        if self.lstat(path).is_some_and(|s| s.link || s.dir) {
+            return Err(format!("{path} is a link or a folder: not written"));
+        }
+        let tmp = format!("{path}.derm-tmp");
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(mode)
+            .open(&tmp)
+            .map_err(|e| format!("{tmp}: {e}"))?;
+        let r = f
+            .write_all(text.as_bytes())
+            .and_then(|()| f.set_permissions(std::fs::Permissions::from_mode(mode)))
+            .and_then(|()| f.sync_all())
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if let Err(e) = r {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{path}: {e}"));
+        }
+        Ok(())
     }
 }
 

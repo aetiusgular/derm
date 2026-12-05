@@ -9,10 +9,13 @@
 # What it does, each step printed before it runs:
 #   1. C6: derm's root copy. /usr/local/lib/derm/bin/derm (root:wheel, 0755),
 #      copied from --derm (default: the derm on PATH); every folder from / to
-#      it must be a real folder of root's that only root can change. The undo,
-#      uninstall.sh, is copied the same way to /usr/local/lib/derm/agent-user/.
-#      Both sha256s, read back from the copies, go in
-#      /private/etc/derm/install.sha256; the undo checks them before it runs.
+#      it must be a real folder of root's that only root can change. The same
+#      binary again as /usr/local/lib/derm/bin/derm-macos-account, the root
+#      helper C5's sudoers rule names (derm starts as the helper when run by
+#      that name: request R-4, main.rs). The undo, uninstall.sh, is copied
+#      the same way to /usr/local/lib/derm/agent-user/. The three sha256s,
+#      read back from the copies, go in /private/etc/derm/install.sha256;
+#      the undo checks them before it runs.
 #   2. C9: /private/etc/ssh/sshd_config.d/100-derm.conf with
 #      "DenyGroups derm-agents", only when sshd_config has its Include line
 #      (else it says so, and you add the line by hand).
@@ -35,6 +38,7 @@ DRY=0
 YES=0
 ROOT_LIB=/usr/local/lib/derm
 ROOT_DERM=$ROOT_LIB/bin/derm
+ROOT_HELPER=$ROOT_LIB/bin/derm-macos-account
 ROOT_UNDO=$ROOT_LIB/agent-user/uninstall.sh
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 ETC_DERM=/private/etc/derm
@@ -57,7 +61,7 @@ while [ $# -gt 0 ]; do
 		--derm) DERM="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -124,12 +128,13 @@ if [ "$DRY" = 0 ]; then root_folders /usr/local/lib; fi
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB" "$ROOT_LIB/bin" "$ETC_DERM"
 if [ "$DRY" = 0 ]; then root_folders "$ROOT_LIB/bin"; root_folders "$ETC_DERM"; fi
 run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_DERM"
+run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_HELPER"
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
 run /usr/bin/install -o root -g wheel -m 0755 "$HERE/uninstall.sh" "$ROOT_UNDO"
-echo "   sha256 of $ROOT_DERM and $ROOT_UNDO, read back from the copies, into $SUMS (root's, 0644)"
+echo "   sha256 of $ROOT_DERM, $ROOT_HELPER and $ROOT_UNDO, read back from the copies, into $SUMS (root's, 0644)"
 if [ "$DRY" = 0 ]; then
-	[ ! -L "$ROOT_DERM" ] && [ ! -L "$ROOT_UNDO" ] || die "a root copy is a link"
-	sum="$(/usr/bin/shasum -a 256 "$ROOT_DERM" "$ROOT_UNDO")"
+	[ ! -L "$ROOT_DERM" ] && [ ! -L "$ROOT_HELPER" ] && [ ! -L "$ROOT_UNDO" ] || die "a root copy is a link"
+	sum="$(/usr/bin/shasum -a 256 "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO")"
 	[ ! -L "$SUMS" ] || die "$SUMS is a link"
 	printf '%s\n' "$sum" >"$SUMS.new"
 	/bin/chmod 0644 "$SUMS.new"

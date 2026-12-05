@@ -115,20 +115,99 @@ pub(crate) fn run_probes(to: &ProbeTargets, timeout: Duration) -> Probes {
     }
 }
 
-/// `derm agents check`'s verdict: the account's probes, read against the
-/// same probes run as the person (who is not blocked) as a control.
-pub(crate) fn checked_verdict(account: &Probes, _person: &Probes) -> super::Verdict {
-    super::probe_verdict(account)
+/// `derm agents check`'s verdict (part 3, part 2's Look out 7): the
+/// account's probes, read against the same probes run as the person, who
+/// pf does not block, as a control. An answer to the account refuses, as
+/// `probe_verdict` says. A TCP or other-UDP target the person cannot reach
+/// either makes the check inconclusive, and it refuses saying so: a target
+/// that is down, or a network that blocks it for everyone, must never read
+/// as the account being blocked (fails safe; on a network with no IPv6
+/// route this refuses every check, I, M1 step (g)). DNS the person cannot
+/// reach is named as not checked and does not refuse (DNS never refuses,
+/// Tony's CHK-3 (b)).
+pub(crate) fn checked_verdict(account: &Probes, person: &Probes) -> super::Verdict {
+    let v = super::probe_verdict(account);
+    let super::Verdict::Start { mut notes } = v else {
+        return v;
+    };
+    let mut gaps = Vec::new();
+    if !person.tcp4 {
+        gaps.push("TCP to a public IPv4 address on port 443");
+    }
+    if !person.tcp6 {
+        gaps.push("TCP to a public IPv6 address on port 443");
+    }
+    if !person.udp_other {
+        gaps.push("UDP to a public address on a port other than 53");
+    }
+    if !gaps.is_empty() {
+        return super::Verdict::Refuse(format!(
+            "inconclusive: {} got no answer as the person either (the target may be down, or \
+             this network blocks it for everyone), so derm cannot tell the account's block \
+             from that (contract C4); run the check again on a network that reaches it",
+            gaps.join("; ")
+        ));
+    }
+    let dns_note = match (person.dns_udp, person.dns_tcp) {
+        (true, true) => None,
+        (false, false) => Some(
+            "DNS was not checked: the public resolver did not answer the person either".to_string(),
+        ),
+        (false, true) => Some(
+            "DNS over UDP was not checked: the public resolver did not answer the person over UDP"
+                .to_string(),
+        ),
+        (true, false) => Some(
+            "DNS over TCP was not checked: the public resolver did not answer the person over TCP"
+                .to_string(),
+        ),
+    };
+    if let Some(n) = dns_note {
+        notes.insert(0, n);
+    }
+    super::Verdict::Start { notes }
 }
 
-/// The one line the probes run as the account print for the root step.
-pub(crate) fn probe_line(_p: &Probes) -> String {
-    String::new()
+/// The line's first word, then each probe as `name=0|1` in this order.
+const LINE_TAG: &str = "derm-probes";
+const LINE_KEYS: [&str; 5] = ["tcp4", "tcp6", "udp", "dns-udp", "dns-tcp"];
+
+/// The one line the probes run as the account print for the root step
+/// (`derm agents macos-probe`, request R-4).
+pub(crate) fn probe_line(p: &Probes) -> String {
+    let vals = [p.tcp4, p.tcp6, p.udp_other, p.dns_udp, p.dns_tcp];
+    let mut s = LINE_TAG.to_string();
+    for (k, v) in LINE_KEYS.iter().zip(vals) {
+        s.push_str(&format!(" {k}={}", u8::from(v)));
+    }
+    s
 }
 
 /// Reads [`probe_line`]'s line back; `None` for anything else.
-pub(crate) fn parse_probe_line(_line: &str) -> Option<Probes> {
-    None
+pub(crate) fn parse_probe_line(line: &str) -> Option<Probes> {
+    let mut words = line.split_whitespace();
+    if words.next()? != LINE_TAG {
+        return None;
+    }
+    let mut vals = [false; 5];
+    for (k, v) in LINE_KEYS.iter().zip(vals.iter_mut()) {
+        let w = words.next()?;
+        *v = match w.strip_prefix(k)?.strip_prefix('=')? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
+    }
+    if words.next().is_some() {
+        return None;
+    }
+    Some(Probes {
+        tcp4: vals[0],
+        tcp6: vals[1],
+        udp_other: vals[2],
+        dns_udp: vals[3],
+        dns_tcp: vals[4],
+    })
 }
 
 #[cfg(test)]

@@ -4,23 +4,29 @@
 #
 #   sudo /usr/local/lib/derm/agent-user/uninstall.sh --account <slug> [--dry-run] [--yes]
 #
-# It first checks itself and derm's root copy: every folder from / to each
-# is root's alone and not a link, and each file's sha256 is the one
-# install.sh recorded in /private/etc/derm/install.sha256; otherwise it
-# changes nothing. Then:
-#   1. C9's SSH file, removed (refused if it is a link), and checked gone.
-#   2. The rest by derm's root copy (`derm agents macos-uninstall`, the runner
-#      in crates/derm-cli/src/agents/macos/install/apply.rs): per account
+# It first checks itself, derm's root copy and the root helper: every
+# folder from / to each is root's alone and not a link, and each file's
+# sha256 is the one install.sh recorded in /private/etc/derm/install.sha256;
+# otherwise it changes nothing. Then:
+#   1. By derm's root copy (`derm agents macos-uninstall`, the runners in
+#      crates/derm-cli/src/agents/macos/install/apply.rs). The account's
+#      mark is read first (dscl RealName "derm agent <slug>" and its uid): an
+#      account that is there and not derm's removes nothing. Then
 #      launchctl bootout user/<uid> (a failure there is read as "not loaded,
-#      already gone"), sysadminctl -deleteUser <name> -secure, the home
-#      (lstat first: a link, or a parent that is not root's alone, is never
-#      removed); the group; the home ACL entry; the LaunchDaemon and its
-#      plist; the pf anchor, its -E token and the token file; the sudoers
-#      file; derm's root folders, this copy last among them. Every removal is
-#      followed by a check that the path is gone; the cron and at lines are
-#      written back without the accounts.
+#      already gone"), sysadminctl -deleteUser <name> -secure (skipped when
+#      the account is already gone), the home (lstat first: a link, or a
+#      parent that is not root's alone, is never removed), the account's
+#      cron and at lines; with other accounts left, the pf anchor is
+#      rewritten without its uid and loaded again, and nothing shared goes.
+#      With the last account, also: the group (skipped when gone); the home
+#      ACL entry; the LaunchDaemon and its plist; the pf anchor, its -E
+#      token and the token file; the sudoers file; derm's root folders, this
+#      copy among them. Every removal is followed by a check that the path
+#      is gone.
 #      NOT BUILT YET: `agents macos-uninstall` is wired by integration
-#      (request R-4); until then step 2 stops and says so.
+#      (request R-4); until then step 1 stops and says so.
+#   2. C9's SSH file, removed (refused if it is a link) and checked gone,
+#      only when that was the last account (derm's /private/etc/derm gone).
 
 set -eu
 umask 022
@@ -30,8 +36,10 @@ DRY=0
 YES=0
 ROOT_LIB=/usr/local/lib/derm
 ROOT_DERM=$ROOT_LIB/bin/derm
+ROOT_HELPER=$ROOT_LIB/bin/derm-macos-account
 ROOT_UNDO=$ROOT_LIB/agent-user/uninstall.sh
-SUMS=/private/etc/derm/install.sha256
+ETC_DERM=/private/etc/derm
+SUMS=$ETC_DERM/install.sha256
 SSHD_DROPIN=/private/etc/ssh/sshd_config.d/100-derm.conf
 
 die() { echo "uninstall.sh: $*" >&2; exit 1; }
@@ -48,7 +56,7 @@ while [ $# -gt 0 ]; do
 		--account) SLUG="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -89,16 +97,16 @@ root_folders() {
 	done
 }
 
-say "0. this copy and derm's root copy, against $SUMS"
+say "0. this copy and derm's root copy, with the root helper, against $SUMS"
 if [ "$DRY" = 0 ]; then
 	root_folders "$ROOT_LIB/bin"
 	root_folders "$ROOT_LIB/agent-user"
-	root_folders /private/etc/derm
-	for f in "$ROOT_DERM" "$ROOT_UNDO" "$SUMS"; do
+	root_folders "$ETC_DERM"
+	for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$SUMS"; do
 		[ -f "$f" ] && [ ! -L "$f" ] || die "$f is not a regular file: nothing changed"
 	done
 	want="$(cat "$SUMS")"
-	have="$(/usr/bin/shasum -a 256 "$ROOT_DERM" "$ROOT_UNDO")"
+	have="$(/usr/bin/shasum -a 256 "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO")"
 	[ "$want" = "$have" ] || die "a root copy's sha256 is not the one install.sh recorded: nothing changed"
 else
 	echo "   (checked on a real run)"
@@ -113,8 +121,16 @@ if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
 	[ "$answer" = y ] || [ "$answer" = Y ] || die "stopped; nothing changed"
 fi
 
-say "1. SSH (contract C9): $SSHD_DROPIN"
-if [ -L "$SSHD_DROPIN" ]; then
+say "1. the account derm-$SLUG, and with the last account derm's root files, by derm's root copy"
+run "$ROOT_DERM" agents macos-uninstall --account "$SLUG" ||
+	die "the root copy's 'agents macos-uninstall' failed or is not built yet (request R-4); run this again once it is"
+
+say "2. SSH (contract C9): $SSHD_DROPIN, only when that was the last account"
+if [ "$DRY" = 1 ]; then
+	echo "   (on a real run: removed only when $ETC_DERM is gone)"
+elif [ -e "$ETC_DERM" ] || [ -L "$ETC_DERM" ]; then
+	echo "   kept: other agent accounts are left ($ETC_DERM is there)"
+elif [ -L "$SSHD_DROPIN" ]; then
 	die "$SSHD_DROPIN is a link: not removed (remove what it is by hand)"
 elif [ -e "$SSHD_DROPIN" ]; then
 	run /bin/rm -f "$SSHD_DROPIN"
@@ -122,8 +138,4 @@ elif [ -e "$SSHD_DROPIN" ]; then
 else
 	echo "   already gone"
 fi
-
-say "2. the account derm-$SLUG and derm's root files, by derm's root copy"
-run "$ROOT_DERM" agents macos-uninstall --account "$SLUG" ||
-	die "the root copy's 'agents macos-uninstall' failed or is not built yet (request R-4); run this again once it is"
 say "done"
