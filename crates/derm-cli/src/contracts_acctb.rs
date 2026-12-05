@@ -4,15 +4,15 @@
 //! RCHK2-1 to RCHK2-3, "Revise 3"; for Tony's call B-C4, "Revise 4"; for
 //! call C9 (a), RCHK4-1, "Revise 5"; for RCHK5-1, "Revise 6"; and for
 //! RCHK6-1 to RCHK6-4, "Revise 7").
-//! Each
-//! `#[ignore]`d with its owner and the reason it fails on the
-//! base, each calling only the functions the base declared
-//! (`run/seatbelt/`, `run/user/macos/`, `agents/macos/install/`). No lane
-//! edits this file (`scripts/lane-ownership.json`, `noLane`); a lane runs its
-//! own with `cargo test -p derm-cli -- --ignored <name>`. CI runs no
-//! `--ignored` (`.github/workflows/ci.yml`), so a macOS-only test is shown
-//! green or red by CI's `rust-macos` job only once its lane drops the
-//! `ignore` on its own branch.
+//! The base `#[ignore]`d each with its owner and the reason it failed;
+//! the B integration (`integration/acct-p4`, request R-3) dropped every
+//! `ignore` whose test passes, so CI runs them (the macOS-only ones in
+//! `rust-macos`, as the runner's own non-root user). Three root tests keep
+//! their `ignore` and run in CI's root step (`sudo -n ... -- --ignored
+//! --exact`, `.github/workflows/ci.yml`), and `b1_role` is a child process,
+//! never a test of its own. Each test calls only the functions the base
+//! declared (`run/seatbelt/`, `run/user/macos/`, `agents/macos/install/`).
+//! No lane edits this file (`scripts/lane-ownership.json`, `noLane`).
 //!
 //! The collector's red test is `macos/activity-collector/tests/contracts_acctb.rs`.
 
@@ -69,7 +69,6 @@ fn macos_shaped_tree(root: &Path) -> PathBuf {
 // ---------- shared (the base's): contract C1 ----------
 
 #[test]
-#[ignore = "B base: agents_path(MacOs) is today's /etc/derm/agents.json, which the reader refuses on macOS"]
 fn c1_the_macos_registry_path_has_no_link_from_the_root() {
     let s = scratch("c1");
     let file = macos_shaped_tree(&s.0);
@@ -101,7 +100,6 @@ fn c1_the_macos_registry_path_has_no_link_from_the_root() {
 // ---------- shared (the base's): contract C3 ----------
 
 #[test]
-#[ignore = "B base: agent_home is today's Linux rule on every system (Tony's C-2 (b) not folded into the parser)"]
 fn c3_the_macos_home_is_the_linux_shape_by_its_real_path() {
     // Tony's call C-2 (b) (`parallel_build_accounts.md` 8.11): the Linux
     // shape, by its real path on macOS (`/var` is a link, rules case 111).
@@ -142,7 +140,6 @@ fn launch_spec(args: &[String]) -> LaunchSpec<'_> {
 }
 
 #[test]
-#[ignore = "lane B1: no macOS launch builder (contract C5)"]
 fn b1_the_macos_launch_is_a_root_step_by_absolute_root_paths() {
     let args = vec!["-p".to_string(), "hello".to_string()];
     let spec = launch_spec(&args);
@@ -201,7 +198,6 @@ fn tap_codex_args(route: &str) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[ignore = "lane B1: no macOS launch builder (contract C5)"]
 fn b1_the_macos_launch_passes_no_environment_through_sudo() {
     // RCHK-2: the rule is `<person> ALL=(root) NOPASSWD: <helper>` without
     // `SETENV` (B0 step 14: a `SETENV` root rule hands the person's PATH,
@@ -426,7 +422,6 @@ fn env_spec<'a>(plan: &'a [(String, String)]) -> ChatEnvSpec<'a> {
 }
 
 #[test]
-#[ignore = "lane B1: no chat environment builder (contract C5, call B-C4)"]
 fn b1_the_chat_environment_keeps_only_the_b_c4_names() {
     // (i) The chat gets the names of B-C4's table and nothing else; the
     // values derm's plan set for those names reach it (as Linux's
@@ -480,7 +475,6 @@ fn b1_the_chat_environment_keeps_only_the_b_c4_names() {
 }
 
 #[test]
-#[ignore = "lane B1: no chat environment builder (contract C5, call B-C4)"]
 fn b1_the_chat_environment_carries_no_chat_token_or_subscription_token_by_value() {
     // (ii) The chat token goes by its file only (RCHK-1; case 156: a
     // sibling that holds it acts in that chat), and the subscription's
@@ -544,7 +538,6 @@ const PROJECT_P: &str = "2cb2165e0cfa9aa2";
 const PROJECT_Q: &str = "7d1e4f0a9b3c5e28";
 
 #[test]
-#[ignore = "lane B1: no project start check (contract C2, call B-C4 (d))"]
 fn b1_an_account_chat_is_refused_while_another_projects_chat_runs_in_the_account() {
     // (iii) Call B-C4 (d): one project per account at a time on macOS.
     let p_runs = vec![
@@ -629,7 +622,6 @@ fn daemon_request(socket: &Path, token: &str, msg: &serde_json::Value) -> serde_
 
 #[cfg(unix)]
 #[test]
-#[ignore = "lane B1: no project start check (contract C2, call B-C4 (d)); then integration: the daemon's running row carries no project"]
 fn b1_the_project_check_reads_the_daemons_running_list_kept_across_a_restart() {
     // (iii) Cases 104 and 211: the check reads the daemon's own list of
     // running chats (`report.running`, `Daemon::running`), which a
@@ -708,7 +700,6 @@ fn b1_the_project_check_reads_the_daemons_running_list_kept_across_a_restart() {
 }
 
 #[test]
-#[ignore = "lane B1: no per-chat profile builder (contract C7, call B-C4 (c))"]
 fn b1_a_chats_profile_admits_loopback_outbound_only_to_its_own_ports() {
     // (iv) Call B-C4 (c): a chat's profile admits loopback outbound only to
     // the ports it was given, its own derm-egress and sign-in tunnel ports
@@ -774,7 +765,6 @@ fn b1_a_chats_profile_admits_loopback_outbound_only_to_its_own_ports() {
 }
 
 #[test]
-#[ignore = "lane B1: no keychain start check (contracts C2, C10)"]
 fn b1_a_start_needs_the_locked_default_keychain_in_a_new_session() {
     // `acctB0.md` "What B base, go must take": the start check proves the
     // account's default keychain is the installer's locked one
@@ -854,7 +844,6 @@ fn deny_rules_with<'t>(flat: &'t str, filter: &str) -> Vec<&'t str> {
 }
 
 #[test]
-#[ignore = "lane B1: no per-chat profile builder (contract C7)"]
 fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_out() {
     let w = vec![format!("{HOME}/projects/p1/home"), CHAT_DIR.to_string()];
     let d = vec![format!("{HOME}/projects/p2"), OTHER_CHAT_DIR.to_string()];
@@ -970,7 +959,6 @@ fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_o
 /// (linker-signed, not `cs_restricted`, I), never a system tool (CHK-8).
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no per-chat profile builder (contract C7)"]
 fn b1_two_chats_of_one_uid_under_derms_profile_cannot_read_each_others_credential_file_or_socket() {
     use std::process::{Command, Stdio};
     let s = scratch("b1");
@@ -1090,7 +1078,6 @@ fn b1_role() {
 // ---------- lane B2: contracts C2, C4 and C10, the uninstaller ----------
 
 #[test]
-#[ignore = "lane B2: no pf anchor renderer (contract C4)"]
 fn b2_the_pf_anchor_passes_loopback_and_blocks_by_user_and_group_with_return_and_no_family() {
     let text = install::pf_anchor(&[601, 602], 4901).expect("contract C4: the anchor");
     let rules: Vec<&str> = text
@@ -1126,7 +1113,6 @@ fn b2_the_pf_anchor_passes_loopback_and_blocks_by_user_and_group_with_return_and
 }
 
 #[test]
-#[ignore = "lane B2: no probe verdict (contract C4, Tony's CHK-3 answer b)"]
 fn b2_an_answered_dns_probe_is_named_and_does_not_refuse_the_chat() {
     // acct_M Part 3: with the Cisco Secure Client filter on, `dig @1.1.1.1`
     // answered over UDP and TCP while TCP to 443 was blocked.
@@ -1178,7 +1164,6 @@ fn b2_an_answered_dns_probe_is_named_and_does_not_refuse_the_chat() {
 }
 
 #[test]
-#[ignore = "lane B2: no keychain recipe (contract C10, store B′)"]
 fn b2_the_keychain_recipe_makes_a_locked_default_keychain_with_a_dropped_password() {
     // `acctB0.md` "What B base, go must take" (R4c, V by run): as the
     // account in a `SessionCreate` session, `security -i` <- these lines;
@@ -1220,7 +1205,6 @@ fn b2_the_keychain_recipe_makes_a_locked_default_keychain_with_a_dropped_passwor
 }
 
 #[test]
-#[ignore = "lane B2: no cron/at deny renderer (contract C2)"]
 fn b2_cron_and_at_deny_name_each_agent_account_once_and_the_undo_restores_the_file() {
     // `acctB0_runs2.md` steps 15 and 15b (V by run): a disabled account
     // installs a crontab and an `at` job unless `cron.deny` and `at.deny`
@@ -1249,7 +1233,6 @@ fn b2_cron_and_at_deny_name_each_agent_account_once_and_the_undo_restores_the_fi
 }
 
 #[test]
-#[ignore = "lane B2: no uninstaller (acctB0.md step 19, Look out 7d)"]
 fn b2_the_uninstaller_boots_out_then_deletes_each_account_with_sysadminctl() {
     // `acctB0.md` step 19 (V by run): `sysadminctl -deleteUser` kills the
     // account's processes and removes its home and Public share point
@@ -1398,7 +1381,6 @@ fn b2_the_uninstaller_boots_out_then_deletes_each_account_with_sysadminctl() {
 // and passes the old read too.
 
 #[test]
-#[ignore = "lane B1: no kinfo_proc copy (contract C12, call C9 (a))"]
 fn b1_derms_kinfo_proc_copy_has_xnus_layout() {
     // XNU 12377.121.6 `bsd/sys/sysctl.h:1047-1074` (`struct kinfo_proc`),
     // `bsd/sys/proc.h:98-151` (`struct extern_proc`), `bsd/sys/vm.h:88-101`
@@ -1446,7 +1428,6 @@ fn bsdinfo(pid: u32) -> Option<(u64, u32)> {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no kinfo_proc reader (contract C12, call C9 (a))"]
 fn b1_derms_kinfo_proc_copy_is_the_size_the_kernel_fills() {
     use derm_core::kinfo::{kernel_size, layout, read, Read};
     // The kernel copies `sizeof_kproc` bytes per process it matches
@@ -1491,7 +1472,6 @@ fn b1_derms_kinfo_proc_copy_is_the_size_the_kernel_fills() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no kinfo_proc reader (contract C12, call C9 (a))"]
 fn b1_a_zombie_reads_as_not_alive_and_a_reaped_pid_as_gone() {
     use derm_core::kinfo::{read, Read};
     use derm_core::platform::peer;
@@ -1614,7 +1594,6 @@ fn children_of(pid: u32) -> Vec<u32> {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no kinfo_proc reader (contract C12); then integration: peer's macOS arm still reads proc_pidinfo (RCHK4-1, call C9 (a))"]
 fn b1_another_users_process_reads_alive_with_its_start_time_and_parent() {
     use derm_core::kinfo::{read, Read};
     use derm_core::platform::peer;
@@ -1669,7 +1648,6 @@ fn b1_another_users_process_reads_alive_with_its_start_time_and_parent() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no kinfo_proc reader (contract C12); then integration: peer's macOS arm still reads proc_pidinfo (RCHK4-1, call C9 (a))"]
 fn b1_a_run_whose_pid_is_another_users_is_alive_and_kept_across_a_restart() {
     // Cases 104 and 211 on macOS: a chat whose `run.start` pid is root's
     // sudo (C5) is listed alive and comes back from `chats.json` after a
@@ -1765,7 +1743,6 @@ fn owned(pid: u32, ruid: u32, euid: u32, svuid: u32, zombie: bool) -> derm_core:
 }
 
 #[test]
-#[ignore = "lane B1: no leftover check (contract C2 (6), RCHK5-1)"]
 fn b1_a_process_the_account_left_running_refuses_the_next_start() {
     const UID: u32 = 601;
     // Nothing of the account is left: the start goes on.
@@ -1815,7 +1792,6 @@ fn b1_a_process_the_account_left_running_refuses_the_next_start() {
 }
 
 #[test]
-#[ignore = "lane B1: no idle check (contract C2 (6), RCHK5-1)"]
 fn b1_the_account_is_swept_only_when_the_daemon_lists_no_chat_of_it() {
     // Another account's chats do not keep this one from being swept.
     let others = vec![running_row("c-ann", "derm-ann", Some(PROJECT_Q), true)];
@@ -1852,7 +1828,6 @@ fn b1_the_account_is_swept_only_when_the_daemon_lists_no_chat_of_it() {
 }
 
 #[test]
-#[ignore = "lane B1: no account process list (contract C2 (6), RCHK5-1)"]
 fn b1_derms_kinfo_proc_copy_has_the_three_uids_where_xnu_puts_them() {
     // XNU 12377.121.6 `bsd/sys/sysctl.h:1040-1045` (`struct _ucred`),
     // `:1095-1103` (`struct user64_pcred`), filled by `fill_user64_eproc`
@@ -1936,7 +1911,7 @@ fn ps_uids() -> Vec<(u32, u32, u32, u32, bool)> {
 }
 
 #[test]
-#[ignore = "lane B1: no sweep of an account's processes (contract C2 (6), RCHK5-1); needs root"]
+#[ignore = "needs root: CI's root step runs it (request R-3)"]
 fn b1_the_root_helper_ends_every_process_the_account_left_running() {
     // Two uids no account and no user holds (none of them in /etc/passwd
     // is needed to run a process as them): A is the account, B another.
@@ -1997,7 +1972,6 @@ fn b1_the_root_helper_ends_every_process_the_account_left_running() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no account process list (contract C2 (6), RCHK5-1)"]
 fn b1_the_account_process_list_reads_every_process_by_its_three_uids() {
     use derm_core::kinfo::processes_of;
     let uid = me();
@@ -2086,7 +2060,6 @@ fn peer_running(pid: u32) -> bool {
 // decides.
 
 #[test]
-#[ignore = "lane B1: no locked uid list (contract C2 (6) step (3), RCHK6-1)"]
 fn b1_the_locked_uid_list_refuses_while_it_names_any_pid_and_a_full_buffer_is_an_error() {
     use crate::run::user::macos::uid_list_verdict;
     use derm_core::kinfo::{listpids_count, PROC_RUID_ONLY, PROC_UID_ONLY};
@@ -2319,7 +2292,7 @@ fn root_and_unused(uid: u32) {
 }
 
 #[test]
-#[ignore = "lane B1: no sweep and locked check (contract C2 (6) step (3), RCHK6-1); needs root"]
+#[ignore = "needs root: CI's root step runs it (request R-3)"]
 fn b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check() {
     use crate::run::user::macos::sweep_and_check;
     // A uid no account and no user holds; not Revise 6's (its root test
@@ -2391,7 +2364,7 @@ fn b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no locked uid list (contract C2 (6) step (3), RCHK6-1); needs root"]
+#[ignore = "needs root: CI's root step runs it on macOS (request R-3)"]
 fn b1_the_locked_uid_list_always_holds_a_process_that_keeps_forking_and_exiting() {
     use derm_core::kinfo::{pids_by_uid, processes_of};
     const A: u32 = 47_615;
@@ -2459,7 +2432,6 @@ fn sexp_at(flat: &str, start: usize) -> &str {
 }
 
 #[test]
-#[ignore = "lane B1: no per-chat profile builder (contract C7, RCHK6-2)"]
 fn b1_a_chats_profile_denies_writes_to_the_account_home_outside_its_own_folders() {
     let project = format!("{HOME}/projects/p1/home");
     let temp = "/private/var/folders/zz/derm-c0ffee/T".to_string();
@@ -2524,7 +2496,6 @@ fn b1_a_chats_profile_denies_writes_to_the_account_home_outside_its_own_folders(
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "lane B1: no per-chat profile builder (contract C7, RCHK6-2)"]
 fn b1_a_chat_under_its_profile_writes_its_folders_and_nothing_else_in_the_account_home() {
     use std::process::Command;
     let s = scratch("b1h");

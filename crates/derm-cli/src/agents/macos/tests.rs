@@ -325,7 +325,6 @@ fn the_logins_keychain_check_refuses_outside_a_new_session() {
 /// reading on this branch); its `ignore` goes at integration, when B1's is
 /// in.
 #[test]
-#[ignore = "lane B1's keychain_verdict: the base's stub on lane/acct-B3 refuses everything"]
 fn the_logins_keychain_check_passes_the_locked_default_keychain() {
     let kc = "/private/var/lib/derm/agents/work/Library/Keychains/derm.keychain-db";
     let p = KeychainProbe {

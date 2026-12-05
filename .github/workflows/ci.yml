@@ -46,6 +46,19 @@ jobs:
               exit 1
             }
           done
+      # The contracts' root tests (contracts/macos-accounts.md, request R-3):
+      # the root helper's sweep runs as root, so they stay `ignore`d in the
+      # plain run and run here, one by one, under the runner's passwordless
+      # sudo with the caller's toolchain.
+      - name: root tests (R-3)
+        shell: bash
+        run: |
+          set -o pipefail
+          for t in b1_the_root_helper_ends_every_process_the_account_left_running \
+                   b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check; do
+            sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t"
+          done
   # The daemon's macOS-only code (activity/collector.rs `sm`, the collector
   # paths) compiles nowhere else: the cloud cannot install the Apple target.
   # Added by integration w1's fix pass after the Mac test found the build
@@ -88,6 +101,47 @@ jobs:
       # A CLI's whole process group ends with its check (Mac test w2, MW6,
       # seen on macOS only); the macOS runner has Node.
       - run: node tests/cli-contract/lib/procs.selftest.mjs
+      # As in `rust`, plus the macOS-only hopper test (request R-3). The
+      # cross-user tests are not here: they run in `cargo test --workspace`
+      # above as the runner's own user, never under sudo (RCHK5-4).
+      - name: root tests (R-3)
+        shell: bash
+        run: |
+          set -o pipefail
+          for t in b1_the_root_helper_ends_every_process_the_account_left_running \
+                   b1_a_leftover_that_keeps_forking_and_exiting_never_passes_the_start_check \
+                   b1_the_locked_uid_list_always_holds_a_process_that_keeps_forking_and_exiting; do
+            sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+              cargo test -p derm-cli --bin derm -- --ignored --exact "contracts_acctb::$t"
+          done
+  # Root jobs (autonomous_build_plan.md 3.5, from `auto/setup`): pushes only,
+  # never a pull request (R8), on GitHub's own runners, which give
+  # passwordless sudo (R7). root-linux: the agent-account e2e that needs no
+  # 7.0 kernel. (`auto/setup`'s third step, `tests/auto` as root, is the
+  # rig's: its files are not on the integration branches.)
+  root-linux:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl
+      # The e2e expects the table's EPERM for a UDP send to 2001:db8::1. The
+      # runner has no IPv6 route, so the kernel answers ENETUNREACH before
+      # netfilter sees the packet (CI run 47186367237). A route for the
+      # documentation prefix only, through lo, lets the rule be what answers.
+      - run: sudo ip -6 route add 2001:db8::/32 dev lo
+      - run: sudo DERM_L2_ROOT_TEST=1 packaging/linux/agent-user/tests/root-e2e.sh
+  # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
+  # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
+  # collector's non-screen tests run in rust-macos. What stays for the Mac
+  # milestone: the Orca plugin, the collector with Full Disk Access, and any
+  # keychain dialog (it needs a screen).
+  root-macos:
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/root-macos.sh
   node:
     runs-on: ubuntu-24.04
     steps:
