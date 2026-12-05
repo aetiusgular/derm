@@ -37,11 +37,14 @@ fn put(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// A stand-in on the fake PATH, written from a child so no exec of it meets
+/// ETXTBSY while another test forks (rules case 154,
+/// `tests/support/exec.rs`).
 #[cfg(unix)]
 fn program(h: &Home, name: &str, body: &str) {
     let p = h.root.join("bin").join(name);
-    put(&p, &format!("#!/bin/sh\n{body}\n"));
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    crate::test_exec::write_exec(&p, format!("#!/bin/sh\n{body}\n").as_bytes(), 0o755);
 }
 
 fn env(h: &Home) -> Env {
@@ -106,16 +109,18 @@ fn claude_install(h: &Home, src: &Path) -> PathBuf {
 fn derm_at_home(h: &Home) {
     let bin = h.root.join("home/.local/bin");
     let body = "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOME/derm-argv\"\ncat >/dev/null\ncase \"$2\" in\nclaude-code) printf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"derm: rule bash deny\"}}' ;;\ncodex) echo 'derm: rule bash deny' >&2; exit 2 ;;\ngemini) printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"derm: rule bash deny\"}'; exit 2 ;;\nesac\n";
-    put(&bin.join("derm"), body);
+    // On Unix written from a child (rules case 154, `tests/support/exec.rs`):
+    // the gate runs this file. Elsewhere, with no /bin/sh, in-process as before.
     #[cfg(unix)]
-    for p in [
-        h.root.join("home"),
-        h.root.join("home/.local"),
-        bin.clone(),
-        bin.join("derm"),
-    ] {
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::test_exec::write_exec(&bin.join("derm"), body.as_bytes(), 0o755);
+        for p in [h.root.join("home"), h.root.join("home/.local"), bin.clone()] {
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
+    #[cfg(not(unix))]
+    put(&bin.join("derm"), body);
 }
 
 fn repo() -> PathBuf {
@@ -1164,6 +1169,26 @@ fn exposed_home(h: &Home, mode: u32, entries: &[(&str, bool, u32)]) -> PathBuf {
     std::fs::canonicalize(home).unwrap()
 }
 
+/// Whether another user can pass every folder above `p` by its mode: a
+/// `TMPDIR` made by `mktemp -d` (0700) is closed to the account, and the
+/// checks below would then be about it, not about the home.
+#[cfg(target_os = "linux")]
+fn others_pass_above(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let p = std::fs::canonicalize(p).unwrap();
+    let open = p
+        .ancestors()
+        .skip(1)
+        .all(|a| std::fs::metadata(a).is_ok_and(|m| m.mode() & 0o001 != 0));
+    if !open {
+        eprintln!(
+            "not run: a folder above {} is closed to other users (TMPDIR 0700?)",
+            p.display()
+        );
+    }
+    open
+}
+
 /// C-3 (a), doctor's half: when an agent account can pass through the home,
 /// doctor names, from the person's side, each file of `EXPOSED_IN_HOME` that
 /// the account can read and each such folder it can search; a file closed
@@ -1185,6 +1210,9 @@ fn a2_doctor_names_the_home_files_an_account_can_open_by_mode() {
             (".aws", true, 0o754),
         ],
     );
+    if !others_pass_above(&home) {
+        return;
+    }
     let s = |n: &str| home.join(n).display().to_string();
     let got = super::exposed_for(&home, 54_397, &[54_397]).expect("the account passes 0711");
     assert_eq!(got, vec![s(".gitconfig"), s(".config")]);
@@ -1242,6 +1270,9 @@ fn a2_doctor_reads_the_homes_access_list_and_each_files_own() {
         0o700,
         &[(".gitconfig", false, 0o644), (".claude.json", false, 0o644)],
     );
+    if !others_pass_above(&home) {
+        return;
+    }
     let e = |tag, perm, id| Entry { tag, perm, id };
     let held = acl::open_from_root(&home, |_| Ok(())).unwrap();
     let list = [

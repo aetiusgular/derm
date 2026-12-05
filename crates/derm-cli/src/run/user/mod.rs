@@ -1131,6 +1131,21 @@ mod tests {
             std::fs::create_dir_all(f).unwrap();
         }
         mode(&d, 0o755);
+        {
+            use std::os::unix::fs::MetadataExt;
+            let open = d
+                .ancestors()
+                .skip(1)
+                .all(|a| std::fs::metadata(a).is_ok_and(|m| m.mode() & 0o001 != 0));
+            if !open {
+                eprintln!(
+                    "not run: a folder above {} is closed to other users (TMPDIR 0700?)",
+                    d.display()
+                );
+                let _ = std::fs::remove_dir_all(&d);
+                return;
+            }
+        }
         mode(&d.join("outside"), 0o755);
         mode(&d.join("closed"), 0o700);
         for (name, m) in [
