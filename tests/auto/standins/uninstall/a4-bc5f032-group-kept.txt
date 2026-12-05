@@ -1,0 +1,30 @@
+This removes the agent account derm-box (derm).
+Its sign-ins stay live at the vendor: removing the account only deletes their files. Sign them out first, from your own terminal: derm agents logout claude-code --account box (Claude Code's logout revokes the sign-in at Anthropic), and derm agents logout codex --account box (Codex's logout asks OpenAI to revoke the sign-in but does not report a failed revoke, so sign it out in ChatGPT's own settings too).
+== 1. /etc/sudoers.d/derm-box
+   $ rm -f /etc/sudoers.d/derm-box
+== 2. the processes of derm-box
+   $ pkill -KILL -u derm-box
+== 2b. the access lists in the registered projects that name derm-box's uid 996
+   /var/tmp/a1e2e/pa: uid 996 taken off
+   /var/tmp/a1e2e/pb: uid 996 taken off
+   /home/a1pers: uid 996 taken off
+   /home/a1pers/a4proj: uid 996 taken off
+== 3. the entry for derm-box in /etc/derm/agents.json
+   accounts left: 0
+== 4. the table inet derm_agents
+   $ /usr/sbin/nft delete table inet derm_agents
+   $ rm -f /etc/derm/agents.nft /etc/systemd/system/derm-agents-nft.service /etc/systemd/system/nftables.service.d/derm-agents.conf /run/derm/agents-nft.loaded
+   $ rm -f /etc/tmpfiles.d/derm-accounts-a1pers.conf
+== 5. the user derm-box, with its home, signin/ and projects/
+   $ userdel --remove derm-box
+userdel: derm-box mail spool (/var/mail/derm-box) not found
+== 6. the group derm-agents, and access lists that name derm-box's uid 996
+   kept: these folders still have its id (995) or uid 996 in an access list, which a group or user made later with that id would get:
+     /var/tmp/a1e2e/pa
+     /var/tmp/a1e2e/pb
+   give each another group (sudo chgrp <your group> <path>; for a folder's entries inside, the find line it names with -exec chgrp <your group> {} +), run each setfacl -x line named, then remove the group: sudo groupdel derm-agents
+== 7. with the last account: TIOCSTI as before, the helper, and this undo's copy
+   dev.tty.legacy_tiocsti = 1, as before the install; /etc/sysctl.d/90-derm-agents.conf removed
+   removed /usr/local/libexec/derm/agent-user and /etc/derm/uninstall.sha256
+   $ rm -f /usr/local/lib/derm/agents.py
+== done

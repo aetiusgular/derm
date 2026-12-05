@@ -133,5 +133,80 @@ class FA16PackagesRootsAlone(unittest.TestCase):
         self.assertEqual(tuple(m.group(1).split()), PACKAGES)
 
 
+# F-A1-7: ba10 under Tony's call C-1 (a): the uninstaller takes the uid's
+# entries back itself (uninstall-account.sh step 2b, lane acct-A4 at bc5f032;
+# acctA4_review2.md Look out 13). The outputs are the real uninstaller's
+# (standins/uninstall/README.md says how they were made).
+UNINSTALL = Path(__file__).resolve().parent / "standins" / "uninstall"
+# What the recordings were made with: the person's home, the projects, the uid.
+REC = {"h": "/home/a1pers", "PA": "/var/tmp/a1e2e/pa", "PB": "/var/tmp/a1e2e/pb", "uid": "996"}
+STUBS = """\
+getfacl() { printf '%s' "${GETFACL_OUT:-}"; }
+getent() { [ "$1 $2" = "group derm-agents" ] && [ "${GROUP_THERE:-0}" = 1 ] && echo "derm-agents:x:995:"; }
+log() { echo "LOG $*"; }
+fail() { echo "FAIL $*"; exit 1; }
+pass() { echo "PASS $*"; exit 0; }
+setfacl() { echo "RAN setfacl $*"; }
+groupdel() { echo "RAN groupdel $*"; }
+rm() { echo "RAN rm $*"; }
+"""
+
+
+def ba10_checks(out, group_there, getfacl_out=""):
+    """ba10.sh's checks after its uninstall, run on `out` as the uninstall's
+    output, with getfacl and getent answering as told."""
+    text = (STEPS / "ba10.sh").read_text()
+    at = text.index('out="$(/usr/local/libexec/derm/agent-user/uninstall.sh')
+    body = text[text.index("\n", at) + 1:]
+    env = dict(os.environ, OUT_TEXT=out, GROUP_THERE="1" if group_there else "0", GETFACL_OUT=getfacl_out,
+               h=REC["h"], PA=REC["PA"], PB=REC["PB"], uid=REC["uid"], ACCOUNT="a1-test-none")
+    return subprocess.run(["bash", "-c", STUBS + 'out="$OUT_TEXT"\n' + body], env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+class FA17Ba10TakeBack(unittest.TestCase):
+    kept = (UNINSTALL / "a4-bc5f032-group-kept.txt").read_text()
+    deleted = (UNINSTALL / "a4-bc5f032-group-deleted.txt").read_text()
+
+    def test_f_a1_7_the_real_take_back_passes_with_the_group_kept_or_deleted(self):
+        r = ba10_checks(self.kept, group_there=True)
+        self.assertIn("PASS", r.stdout, r.stdout + r.stderr)
+        r = ba10_checks(self.deleted, group_there=False)
+        self.assertIn("PASS", r.stdout, r.stdout + r.stderr)
+
+    def test_f_a1_7_the_group_must_follow_step_6(self):
+        r = ba10_checks(self.deleted, group_there=True)
+        self.assertIn("FAIL derm-agents is still there after step 6's groupdel", r.stdout)
+        r = ba10_checks(self.kept, group_there=False)
+        self.assertIn("FAIL derm-agents removed while step 6 says:", r.stdout)
+
+    def test_f_a1_7_an_entry_left_fails(self):
+        r = ba10_checks(self.kept, group_there=True, getfacl_out="# file: x\ndefault:user:996:rwx\n")
+        self.assertIn("FAIL entries for uid 996 left", r.stdout)
+        r = ba10_checks(self.kept, group_there=True, getfacl_out="user:9960:rwx\nuser:30034:rwx\n")
+        self.assertIn("PASS", r.stdout)
+
+    def test_f_a1_7_no_take_back_or_the_project_unnamed_fails(self):
+        no2b = "\n".join(line for line in self.kept.splitlines() if not line.startswith("== 2b.") and "taken off" not in line)
+        self.assertIn("FAIL no step 2b", ba10_checks(no2b, group_there=True).stdout)
+        unnamed = self.kept.replace(REC["h"] + "/a4proj: uid 996 taken off\n", "")
+        self.assertIn("FAIL step 2b did not name", ba10_checks(unnamed, group_there=True).stdout)
+        partial = self.kept.replace(
+            "== 3.", "   not every list was changed; step 6 names what is left, and running this again tries again:\n== 3.")
+        self.assertIn("FAIL step 2b could not take every entry back", ba10_checks(partial, group_there=True).stdout)
+
+    def test_f_a1_7_a_kept_group_needs_a_reason(self):
+        bare = "\n".join(line for line in self.kept.splitlines() if "kept:" not in line)
+        bare = bare.replace("accounts left: 0", "accounts left: 1")
+        self.assertIn("FAIL the group is kept with no reason named", ba10_checks(bare, group_there=True).stdout)
+
+    def test_f_a1_7_the_step_runs_no_undo_of_its_own(self):
+        c = code(STEPS / "ba10.sh")
+        self.assertNotRegex(c, r"(^|[;&|]\s*)setfacl ", "the uninstaller takes the entries back, not the step")
+        self.assertNotRegex(c, r"(^|[;&|]\s*)groupdel ", "the group is step 6's to remove")
+        self.assertIn("/etc/derm/uninstall-$ACCOUNT.uid", c)
+        self.assertIn("/etc/tmpfiles.d/derm-accounts-$PERSON.conf", c)
+
+
 if __name__ == "__main__":
     unittest.main()
