@@ -691,7 +691,7 @@ impl Found {
             return None;
         }
         Some(format!(
-            "{user} can pass through your home (its access list) and so read these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one; derm doctor names them too",
+            "{user} can pass through your home (its access list) and so read these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one",
             self.exposed.join(", ")
         ))
     }
@@ -1089,6 +1089,9 @@ mod tests {
         assert!(f.nowrite.is_empty() && f.reach.is_empty());
         assert_eq!(f.refusal("derm-max", "sh"), None);
         assert!(f.exposed_note("derm-max").unwrap().contains(&git));
+        // Review RA4-9: derm doctor does not name them yet (C-3 (a)'s doctor
+        // half is not built), so the note does not say it does.
+        assert!(!f.exposed_note("derm-max").unwrap().contains("doctor"));
         let f = p(&["--", &proj]);
         assert!(f.exposed.is_empty());
         let names = exposed_candidates("/home/t", &["/home/t/.claude.json".to_string()]);

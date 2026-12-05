@@ -670,3 +670,66 @@ fn a4_an_account_not_offered_is_named_and_not_asked() {
     );
     assert_eq!(ran, 0);
 }
+
+/// Review RA4-7: `derm init`'s default on Linux (the account offered)
+/// with a yes to the light tier: the policy written and each gate
+/// registered through `connect`, then the account's own question; a no to
+/// the account installs nothing, a yes runs its step once.
+#[cfg(target_os = "linux")]
+#[test]
+fn a4_a_yes_to_the_light_tier_with_the_account_offered_writes_and_connects() {
+    for account in [false, true] {
+        let home = scratch("a4-both");
+        let r = run_with(
+            &home,
+            vec![
+                agent("crush", "built", "no", "own-prompt"),
+                agent("pi", "built", "yes", "own-prompt"),
+            ],
+            vec![],
+            &[true, account],
+            false,
+            None,
+            &none,
+        );
+        assert_eq!(r.code, 0, "{}", r.said);
+        assert_eq!(r.asked.len(), 2, "{:?}", r.asked);
+        assert_eq!(
+            r.connected,
+            vec![vec!["crush".to_string(), "--gate".into(), "--write".into()]]
+        );
+        let text = std::fs::read_to_string(home.join(".derm/policy.json")).unwrap();
+        crate::setup::presets::matcher_reads(&text).unwrap();
+        assert!(r.said.contains("Written:"), "{}", r.said);
+        if account {
+            assert_eq!(
+                r.installed,
+                vec![("main".to_string(), "default".to_string())]
+            );
+        } else {
+            assert!(r.installed.is_empty());
+            assert!(r.said.contains("No agent account was set up"), "{}", r.said);
+        }
+    }
+}
+
+/// Review RA4-7: a policy you have is kept with the account offered: the
+/// light tier has nothing to write and asks nothing, so the account's is
+/// the only question.
+#[cfg(target_os = "linux")]
+#[test]
+fn a4_a_policy_you_have_is_kept_and_only_the_account_is_asked() {
+    let home = scratch("a4-keep");
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    std::fs::write(home.join(".derm/policy.json"), "{\"version\":1}").unwrap();
+    let r = run_with(&home, vec![], vec![], &[false], false, None, &none);
+    assert_eq!(r.code, 0, "{}", r.said);
+    assert!(r.said.contains("kept:"), "{}", r.said);
+    assert!(r.said.contains("Nothing to write."), "{}", r.said);
+    assert_eq!(r.asked.len(), 1, "{:?}", r.asked);
+    assert!(r.installed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(home.join(".derm/policy.json")).unwrap(),
+        "{\"version\":1}"
+    );
+}
