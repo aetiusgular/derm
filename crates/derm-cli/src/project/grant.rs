@@ -2031,6 +2031,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Review L2 (A2 round 2): a `chmod` that widened the mask after the
+    /// grant is not kept. derm cannot tell that widening from the grant's
+    /// own, so the undo puts the old mask back, and the list is as it was
+    /// before the grant. Only a narrowing made since stays (the test below).
+    #[test]
+    fn a_chmod_that_widened_the_mask_after_the_grant_goes_back_to_the_old_mask() {
+        let d = tmp("chmodwider");
+        let proj = d.join("home/proj");
+        let b = proj.join("src/b.rs");
+        std::fs::write(&b, "b").unwrap();
+        bob_then_chmod(&b, 6, 0o640);
+        let before = snapshot(std::slice::from_ref(&b));
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o670)).unwrap();
+        undo(&g.records, &[], me(), &|_| None);
+        assert_eq!(snapshot(std::slice::from_ref(&b)), before);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review L1 (A2 round 2): two grants on one list (the home's search
+    /// entry for two projects of two accounts) removed in the other order
+    /// than they were made. The second grant stored the mask the first had
+    /// widened, so the list may not come back exactly (the mask can stay
+    /// wider than the group class needs, as `contracts/projects.md` 1.6
+    /// says), but no entry gets more than it had before either grant.
+    #[test]
+    fn two_grants_on_one_list_removed_out_of_order_never_widen() {
+        let d = tmp("outoforder");
+        let home = d.join("home");
+        let (p1, p2) = (home.join("proj"), home.join("p2"));
+        std::fs::create_dir_all(&p2).unwrap();
+        bob_then_chmod(&home, 5, 0o740);
+        let before = list(&home, ACCESS).unwrap();
+        let through = |l: &[Entry], tag: u16, id: u32| {
+            let m = acl::mask_of(l).unwrap_or(7);
+            l.iter()
+                .find(|e| e.tag == tag && (tag != USER || e.id == id))
+                .map_or(0, |e| e.perm & m)
+        };
+        let b2 = vec![Grantee {
+            name: "derm-b".into(),
+            uid: ACCT + 1,
+        }];
+        let g1 = grant(&p1, me(), &one(), None, &[]).unwrap();
+        let g2 = grant(&p2, me(), &b2, None, &g1.records).unwrap();
+        // The first project goes first: the second's search entry stays.
+        undo(&g1.records, &g2.records, me(), &|_| None);
+        let mid = list(&home, ACCESS).unwrap();
+        assert_eq!(through(&mid, USER, ACCT + 1), 1, "{mid:?}");
+        assert_eq!(through(&mid, USER, ACCT), 0, "{mid:?}");
+        undo(&g2.records, &[], me(), &|_| None);
+        let after = list(&home, ACCESS).unwrap();
+        for (tag, id) in [
+            (USER, 54400),
+            (acl::GROUP_OBJ, 0),
+            (USER, ACCT),
+            (USER, ACCT + 1),
+        ] {
+            assert_eq!(
+                through(&after, tag, id) & !through(&before, tag, id),
+                0,
+                "{tag:#x} {id} widened: {before:?} -> {after:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     /// Tony's call C6 (b): the undo puts the old mask back but never past a
     /// `chmod` the person made after the grant.
     #[test]

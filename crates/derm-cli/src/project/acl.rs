@@ -309,7 +309,9 @@ impl Was {
     ///
     /// - the mask: the old one, widened only by `need` (the bits other
     ///   registered projects' entries still on the list need), and cut to
-    ///   the mask now, so a `chmod` the person made since stays;
+    ///   the mask now, so a `chmod` that narrowed the mask since stays. One
+    ///   that widened it does not: derm cannot tell it from the grant's own
+    ///   widening, and the old mask comes back (review L2);
     /// - each cut entry, when it still holds the perm the grant cut it to
     ///   (else the person changed it since, and it is left): its old perm,
     ///   less any bit the mask now gives that the old mask did not;
@@ -326,8 +328,9 @@ impl Was {
             }
             return;
         };
-        // Never past the mask now, `need` included: a `chmod` the person
-        // made since the grant stays.
+        // Never past the mask now, `need` included: a `chmod` that narrowed
+        // the mask since the grant stays; one that widened it is taken back
+        // to the old mask (review L2).
         let m = (old | need) & now.unwrap_or(7);
         for c in &self.cut {
             if let Some(e) = left
@@ -386,7 +389,8 @@ pub fn parse_perm(s: &str) -> Option<u16> {
 
 /// `entries` without the named entries of `drop` (by tag and id). The mask
 /// never widens (review RA4-4): the old mask intersected with the union of
-/// what is left, so a `chmod` the person made after the grant stays. With
+/// what is left, so a `chmod` that narrowed the mask after the grant stays
+/// (one that widened it is cut to the union too). With
 /// no mask before, the union. (The undo cuts in place with [`narrow`].)
 #[cfg(test)]
 pub fn without(mut entries: Vec<Entry>, drop: &[Entry]) -> Vec<Entry> {
