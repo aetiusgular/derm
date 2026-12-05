@@ -1160,11 +1160,27 @@ def acl_takeback_one(fd, show, uid, dry, problems):
     return hit
 
 
-def acl_takeback(uid, registries, dry=False, walk_cap=200000, cap=1 << 20):
+def raise_nofile():
+    """Raises the soft RLIMIT_NOFILE to the hard one: any process may raise
+    its soft limit up to its hard limit (setrlimit(2)), and the walk below
+    holds a descriptor for each level of the folder it is in (review S3, A2
+    round 3). A limit that cannot be raised is left as it is; the walk then
+    names what it could not open."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != hard:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except (ImportError, ValueError, OSError):
+        pass
+
+
+def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
     """Step A4, Tony's call C-1 (a) (review RA4-6): as root, takes the agent
     account's uid off every access and default list in each registered
     project, on the project's folder, every folder above it, and what it
-    holds (up to `walk_cap` entries), by number: an entry keeps its number
+    holds (every entry, as `derm project remove`'s undo walks them, review
+    F2: an agent can make 200,000 names first; `walk_cap` is for a test), by number: an entry keeps its number
     after userdel, and a user made later with it would get the project
     (note CG run U3). Every part is opened from `/` with O_PATH|O_NOFOLLOW,
     a link at any part is not followed (inside: skipped), folders are walked
@@ -1173,7 +1189,15 @@ def acl_takeback(uid, registries, dry=False, walk_cap=200000, cap=1 << 20):
     which inode is reached, never makes root follow a link (note CG S2/S3).
     Only entries naming `uid` go, and no right widens (acl_without_uid), so
     a file an agent linked in loses only the gone account's entry. Returns
-    (lines, problems)."""
+    (lines, problems).
+
+    Review S3 (A2 round 3): the walk holds one descriptor per level (each
+    folder's names read whole, its entries taken in order, a folder entered
+    when it is met), not one for every folder still to walk, which ran out
+    of descriptors (EMFILE) in a wide project; the soft RLIMIT_NOFILE is
+    raised to the hard one first (raise_nofile), and what cannot be opened
+    is named."""
+    raise_nofile()
     folders, problems = registry_folders(registries, cap)
     lines = []
     done = set()
@@ -1216,44 +1240,55 @@ def acl_takeback(uid, registries, dry=False, walk_cap=200000, cap=1 << 20):
                 continue
             count = 0
             seen = 0
-            stack = [(top, os.open(f"/proc/self/fd/{held[-1][1]}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))]
             whole = True
+            try:
+                top_fd = os.open(f"/proc/self/fd/{held[-1][1]}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+            except OSError as e:
+                problems.append(f"{top}: not read ({e.strerror or e})")
+                continue
+            # (path, descriptor, its names still to take); names None until read.
+            stack = [[top, top_fd, None]]
             while stack:
-                dpath, dfd = stack.pop()
-                try:
+                frame = stack[-1]
+                dpath, dfd = frame[0], frame[1]
+                if frame[2] is None:
                     try:
-                        names = sorted(os.listdir(dfd))
+                        frame[2] = iter(sorted(os.listdir(dfd)))
                     except OSError as e:
                         problems.append(f"{dpath}: not read ({e.strerror or e})")
+                        os.close(dfd)
+                        stack.pop()
                         continue
-                    for name in names:
-                        seen += 1
-                        if seen > walk_cap:
-                            whole = False
-                            break
-                        full = os.path.join(dpath, name)
-                        try:
-                            cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
-                        except OSError:
-                            continue
-                        try:
-                            st = os.fstat(cfd)
-                            if stat.S_ISLNK(st.st_mode):
-                                continue
-                            if full not in done and acl_takeback_one(cfd, full, uid, dry, problems):
-                                count += 1
-                            if stat.S_ISDIR(st.st_mode):
-                                stack.append((full, os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)))
-                        except OSError as e:
-                            problems.append(f"{full}: {e.strerror or e}")
-                        finally:
-                            os.close(cfd)
-                finally:
+                name = next(frame[2], None)
+                if name is None:
                     os.close(dfd)
-                if not whole:
+                    stack.pop()
+                    continue
+                seen += 1
+                if walk_cap is not None and seen > walk_cap:
+                    whole = False
                     break
-            for _, dfd in stack:
-                os.close(dfd)
+                full = os.path.join(dpath, name)
+                try:
+                    cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+                except OSError as e:
+                    if e.errno != errno.ENOENT:
+                        problems.append(f"{full}: not opened ({e.strerror or e})")
+                    continue
+                try:
+                    st = os.fstat(cfd)
+                    if stat.S_ISLNK(st.st_mode):
+                        continue
+                    if full not in done and acl_takeback_one(cfd, full, uid, dry, problems):
+                        count += 1
+                    if stat.S_ISDIR(st.st_mode):
+                        stack.append([full, os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), None])
+                except OSError as e:
+                    problems.append(f"{full}: {e.strerror or e}")
+                finally:
+                    os.close(cfd)
+            for frame in stack:
+                os.close(frame[1])
             if count:
                 lines.append(f"{top}: uid {uid} {'named' if dry else 'taken off'} {count} entries inside")
             if not whole:

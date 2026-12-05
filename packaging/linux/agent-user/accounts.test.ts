@@ -427,6 +427,99 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(py("acl-takeback", "x", reg).status).toBe(2);
   });
 
+  // Review S3 (A2 round 3): the take-back held a descriptor for every
+  // folder still to walk, one per sibling, so a wide project ran out of
+  // descriptors (EMFILE) and left the uid on what it could not open; and it
+  // stopped at 200,000 entries, which an agent can make first. Now it walks
+  // holding one descriptor per level, raises its soft RLIMIT_NOFILE to the
+  // hard one, and walks every entry, as the undo does (review F2).
+  const aclTool = `import os, sys
+def enc(es):
+    out = (2).to_bytes(4, "little")
+    for t, p, i in sorted(es, key=lambda e: (e[0], e[2])):
+        out += t.to_bytes(2, "little") + p.to_bytes(2, "little") + i.to_bytes(4, "little")
+    return out
+def names(path):
+    try:
+        raw = os.getxattr(path, "system.posix_acl_access", follow_symlinks=False)
+    except OSError:
+        return []
+    return [int.from_bytes(raw[i + 4:i + 8], "little") for i in range(4, len(raw), 8) if int.from_bytes(raw[i:i + 2], "little") == 2]
+if sys.argv[1] == "set":
+    for path in sys.argv[3:]:
+        m = os.lstat(path).st_mode
+        es = [(1, (m >> 6) & 7, 0xFFFFFFFF), (4, (m >> 3) & 7, 0xFFFFFFFF), (0x20, m & 7, 0xFFFFFFFF), (2, 6, int(sys.argv[2])), (0x10, 6 | ((m >> 3) & 7), 0xFFFFFFFF)]
+        os.setxattr(path, "system.posix_acl_access", enc(es), follow_symlinks=False)
+else:
+    left = [p for p in sys.argv[3:] if int(sys.argv[2]) in names(p)]
+    print(len(left))
+`;
+  const takebackUnder = (soft: number, hard: number, ...args: string[]) =>
+    spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import os,resource,sys\n" +
+          "resource.setrlimit(resource.RLIMIT_NOFILE,(int(sys.argv[1]),int(sys.argv[2])))\n" +
+          "os.execv(sys.executable,[sys.executable,'-I']+sys.argv[3:])",
+        String(soft),
+        String(hard),
+        helper,
+        "acl-takeback",
+        ...args,
+      ],
+      { encoding: "utf8", maxBuffer: 1 << 26 },
+    );
+  it("takes the uid back in a wide project with few descriptors, and past 200,000 entries (S3)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-s3-"));
+    const tool = join(base, "acl.py");
+    writeFileSync(tool, aclTool);
+    const proj = join(base, "proj");
+    mkdirSync(proj);
+    const files: string[] = [];
+    for (let i = 0; i < 300; i++) {
+      const d = join(proj, `d${String(i).padStart(3, "0")}`);
+      mkdirSync(d);
+      writeFileSync(join(d, "f"), "x");
+      files.push(join(d, "f"));
+    }
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+    const tag = (...paths: string[]) => execFileSync("python3", ["-I", tool, "set", "54322", ...paths]);
+    const left = (...paths: string[]) => execFileSync("python3", ["-I", tool, "left", "54322", ...paths], { encoding: "utf8" }).trim();
+    tag(...files);
+    expect(left(...files)).toBe("300");
+    // Wide: 300 folders side by side, 64 descriptors.
+    let r = takebackUnder(64, 64, "54322", reg);
+    expect(r.status, r.stderr).toBe(0);
+    expect(left(...files)).toBe("0");
+    // Deep: 150 levels, a soft limit of 64 under a hard one that allows them.
+    let deep = proj;
+    for (let i = 0; i < 150; i++) deep = join(deep, "n");
+    mkdirSync(deep, { recursive: true });
+    writeFileSync(join(deep, "f"), "x");
+    tag(join(deep, "f"));
+    r = takebackUnder(64, 4096, "54322", reg);
+    expect(r.status, r.stderr).toBe(0);
+    expect(left(join(deep, "f"))).toBe("0");
+    // Past 200,000 entries: a folder of them, a file walked after it and
+    // one in a folder the old walk reached only after it.
+    const pad = join(proj, "1pad");
+    mkdirSync(pad);
+    execFileSync("python3", ["-I", "-c", "import os,sys\nfor i in range(200001): open(os.path.join(sys.argv[1], '%06d' % i), 'w').close()", pad]);
+    const last = join(proj, "zz");
+    writeFileSync(last, "x");
+    mkdirSync(join(proj, "0a"));
+    const first = join(proj, "0a", "f");
+    writeFileSync(first, "x");
+    tag(last, first);
+    r = takebackUnder(1024, 4096, "54322", reg);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain("more than");
+    expect(left(last, first)).toBe("0");
+  }, 300_000);
+
   // Review RA4b-1: a uid read back from agents.json or the kept file is
   // taken back only while no user holds it; one useradd gave to someone
   // else since is skipped, named, and kept for a later run. The live

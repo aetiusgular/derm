@@ -99,9 +99,10 @@ before its entry and its user go, takes the account's uid off every access
 list in the projects you registered: for each person with a
 `/etc/tmpfiles.d/derm-accounts-<person>.conf`, the registry
 `<their home>/.derm/projects.json`, each registered folder, every folder
-above it and what it holds (up to 200,000 entries; past that it says so
-and fails, so the uid stays kept for a later run), as root
-(`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
+above it and what it holds (every entry, holding one descriptor per
+level, with its soft descriptor limit raised to the hard one; a folder or
+entry it cannot open is named and fails the step, so the uid stays kept for
+a later run), as root (`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
 followed and changed through the held descriptor; only entries naming that
 uid go, and no right is widened. The registry is left as it is: a later
 `derm project remove` finds those entries gone and changes nothing. A file
