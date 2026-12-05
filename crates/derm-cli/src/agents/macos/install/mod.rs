@@ -522,5 +522,8 @@ pub(crate) fn pf_token(printed: &str) -> Option<String> {
     })
 }
 
+pub(crate) mod apply;
+pub(crate) mod probe;
+
 #[cfg(test)]
 mod tests;
