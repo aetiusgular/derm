@@ -972,12 +972,22 @@ fn b1_two_chats_of_one_uid_under_derms_profile_cannot_read_each_others_credentia
         b.to_string_lossy().into_owned(),
     );
     let store = s.0.join("store").to_string_lossy().into_owned();
+    // The scratch folder stands for the account home: C7 refuses a store
+    // outside the home (`run/seatbelt/profile.rs`, lane B1), and the
+    // scratch store is where this test can make one.
+    let home = s.0.to_string_lossy().into_owned();
     let (wa, wb) = (vec![a.clone()], vec![b.clone()]);
     let (da, db) = (vec![b.clone()], vec![a.clone()]);
-    let text_a = chat_profile(&profile_spec("b1a", &wa, &da, &[], &store))
-        .expect("contract C7: chat A's profile");
-    let text_b = chat_profile(&profile_spec("b1b", &wb, &db, &[], &store))
-        .expect("contract C7: chat B's profile");
+    let text_a = chat_profile(&ProfileSpec {
+        account_home: &home,
+        ..profile_spec("b1a", &wa, &da, &[], &store)
+    })
+    .expect("contract C7: chat A's profile");
+    let text_b = chat_profile(&ProfileSpec {
+        account_home: &home,
+        ..profile_spec("b1b", &wb, &db, &[], &store)
+    })
+    .expect("contract C7: chat B's profile");
     let exe = std::env::current_exe().unwrap();
     let role = |role: &str| {
         let mut c = Command::new(&exe);
