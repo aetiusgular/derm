@@ -26,6 +26,12 @@
 //! `main` and "default", shown in the plan. Refused: off Linux, run as root,
 //! with an `agents.json` derm does not trust, a slug already set up.
 //!
+//! On macOS (lane B2's request 4, integration p3a) the same one question,
+//! after the light tier's, shows lane B2's installer: its dry run, its
+//! real line and its undo. On its own yes it runs `derm agents add`'s route
+//! on lane B3's macOS host, which does not run the installer yet and prints
+//! the line to run; nothing runs as root from `derm init` on macOS.
+//!
 //! What it never does: start or install a daemon; run anything as root
 //! except the one account step above, on your yes;
 //! write a vendor's sandbox settings (the Standard tier holds only when
@@ -61,7 +67,9 @@ pub const USAGE: &str =
               packages/ (the gates that are a plugin, not derm hook)
   --account, --subscription
               Linux: the agent account offered (default main, \"default\");
-              one yes runs its root step (sudo asks your password)";
+              one yes runs its root step (sudo asks your password).
+              macOS: the same question shows the installer's lines and,
+              on its yes, prints the line to run (derm does not run it yet)";
 
 /// Questions and output, so tests answer from a script.
 pub trait Io {
@@ -146,8 +154,9 @@ pub struct Ctx<'a> {
     pub account: Option<AccountStep<'a>>,
 }
 
-/// The agent account step of the plan (step A4).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// The agent account step of the plan (step A4; macOS: lane B2's request
+/// 4, integration p3a).
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub struct AccountStep<'a> {
     /// The slug (`derm-<slug>`) and the subscription label.
     pub slug: String,
@@ -162,6 +171,9 @@ pub struct AccountStep<'a> {
     /// Runs `derm agents add`'s route after the yes (the root step, then
     /// the grants); its exit code.
     pub install: &'a mut dyn FnMut(&str, &str) -> u8,
+    /// The macOS installer's step (lane B2's `packaging/macos/agent-user/`)
+    /// in place of Linux's.
+    pub macos: bool,
 }
 
 pub fn main(args: &[String]) -> u8 {
@@ -288,11 +300,59 @@ fn account_step<'a>(
         installer,
         projects: crate::project::registered_folders(home),
         install,
+        macos: false,
     })
 }
 
-/// Agent accounts are Linux's until plan steps B1 to B3.
-#[cfg(not(target_os = "linux"))]
+/// The account step on macOS (lane B2's request 4): offered unless derm
+/// runs as root, C1's registry is refused, or the slug is set up. The yes
+/// runs `derm agents add`'s route (lane B3's, on its macOS host), which
+/// does not run the installer yet and prints the line to run instead.
+#[cfg(target_os = "macos")]
+fn account_step<'a>(
+    _: &Path,
+    slug: String,
+    label: String,
+    install: &'a mut dyn FnMut(&str, &str) -> u8,
+) -> Option<AccountStep<'a>> {
+    use crate::agents::macos::install::{agents_path, Os};
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    let path = agents_path(Os::MacOs);
+    let not_offered = if root {
+        Some(
+            "derm init runs as root: the installer needs the person it is for; run it as yourself"
+                .into(),
+        )
+    } else if std::fs::symlink_metadata(path).is_err() {
+        None
+    } else {
+        match crate::run::user::accounts::load_registry(
+            Path::new(path),
+            Path::new("/"),
+            0,
+            Os::MacOs,
+        ) {
+            Err(why) => Some(format!("{path} is not used ({why})")),
+            Ok(r) if r.accounts.iter().any(|a| a.slug() == slug) => {
+                Some(format!("derm-{slug} is set up already (derm agents list)"))
+            }
+            Ok(_) => None,
+        }
+    };
+    Some(AccountStep {
+        slug,
+        label,
+        not_offered,
+        installer: (0, String::new()),
+        projects: Vec::new(),
+        install,
+        macos: true,
+    })
+}
+
+/// Agent accounts are Linux's and macOS's (plan steps B1 to B3).
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn account_step<'a>(
     _: &Path,
     _: String,
@@ -302,8 +362,47 @@ fn account_step<'a>(
     None
 }
 
+/// The macOS account step's lines (lane B2's request 4): what the
+/// installer makes, its dry run first, its real line, its undo, and what is
+/// not built yet.
+fn account_plan_macos(a: &AccountStep) -> Vec<String> {
+    let mut p = vec![
+        String::new(),
+        "An agent account (macOS), in one question:".to_string(),
+    ];
+    if let Some(why) = &a.not_offered {
+        p.push(format!("  not offered: {why}"));
+        return p;
+    }
+    let q = crate::agents::quote;
+    let args = format!("--account {} --subscription {}", q(&a.slug), q(&a.label));
+    p.push(format!(
+        "  derm-{} for the subscription \"{}\": a separate user your agents run as, kept to loopback by pf. The installer, as root (sudo asks your password), makes the account (disabled) in group {}, its home {} (0700), a locked keychain, its cron and at deny lines, the pf anchor and its LaunchDaemon, its entry in {}, and last your sudoers rule for derm's root helper:",
+        a.slug,
+        crate::agents::registry::shown(&a.label),
+        crate::agents::registry::GROUP,
+        crate::agents::macos::install::agent_home(crate::agents::macos::install::Os::MacOs, &a.slug),
+        crate::agents::macos::install::agents_path(crate::agents::macos::install::Os::MacOs),
+    ));
+    p.push(format!(
+        "    see it first (changes nothing): sh packaging/macos/agent-user/install.sh --dry-run {args}"
+    ));
+    p.push(format!(
+        "    then: sudo packaging/macos/agent-user/install.sh {args}"
+    ));
+    p.push(format!(
+        "    undo: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account {}",
+        q(&a.slug)
+    ));
+    p.push("  not built yet: the steps as the account (its keychain) wait on derm's root helper, so the installer stops after the account is made and names the undo; and derm init does not run the installer on macOS yet: on your yes it prints the line to run yourself".into());
+    p
+}
+
 /// The account step's lines in the plan (step A4).
 fn account_plan(a: &AccountStep) -> Vec<String> {
+    if a.macos {
+        return account_plan_macos(a);
+    }
     let mut p = vec![
         String::new(),
         "An agent account (Linux), in one question:".to_string(),

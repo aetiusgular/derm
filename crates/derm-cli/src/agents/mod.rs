@@ -278,10 +278,13 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
     let mut err = std::io::stderr();
     let mut asked = Asked;
     let env = |k: &str| std::env::var(k).ok();
+    let settings = Path::new(&home).join(".derm").join("settings.json");
+    #[cfg(target_os = "macos")]
+    let mut mac = mac_host::MacHost::real(&settings, Path::new(&home));
     let mut ctx = Ctx {
         registry: PathBuf::from(registry::PATH),
         registry_root: PathBuf::from("/"),
-        settings: Path::new(&home).join(".derm").join("settings.json"),
+        settings,
         registry_owner: 0,
         sudo: PathBuf::from("/usr/bin/sudo"),
         sh: PathBuf::from("/bin/sh"),
@@ -299,7 +302,11 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
         env: &env,
         activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
         record: std::sync::Arc::new(post_to_daemon),
-        // `derm init`'s route on macOS is lane B2's request 4 (left).
+        // `derm init`'s route on macOS (lane B2's request 4): lane B3's
+        // `add` on its host, which prints the installer line to run.
+        #[cfg(target_os = "macos")]
+        mac_host: Some(&mut mac),
+        #[cfg(not(target_os = "macos"))]
         mac_host: None,
         out: &mut out,
         err: &mut err,

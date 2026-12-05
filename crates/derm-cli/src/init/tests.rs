@@ -851,7 +851,11 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
             "{said}"
         );
         assert!(!said.contains("An agent account (Linux)"), "{said}");
-        assert!(!said.contains("/etc/derm/agents.json,"), "{said}");
+        assert!(!said.contains("entry in /etc/derm/agents.json"), "{said}");
+        assert!(
+            said.contains("entry in /private/etc/derm/agents.json"),
+            "{said}"
+        );
         if !dry {
             // The light tier's question first, then the account's own.
             assert!(io.asked.len() >= 2, "{:?}", io.asked);
