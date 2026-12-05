@@ -36,6 +36,10 @@ mod run;
 // Step P's red tests that call derm-cli's own functions (the base; no lane's).
 #[cfg(all(test, target_os = "linux"))]
 mod contracts_acctp;
+// macOS accounts' red tests that call derm-cli's own functions (the B base;
+// no lane's). Unix: the registry's trust check is `cfg(unix)`.
+#[cfg(all(test, unix))]
+mod contracts_acctb;
 mod secret;
 #[cfg(unix)]
 mod setup;

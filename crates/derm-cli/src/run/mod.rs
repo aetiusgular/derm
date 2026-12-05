@@ -49,6 +49,11 @@ pub(crate) mod claude_gate; // fix pass 6, note BE section 1.5 (e); pub(crate) f
                             // keeps its console path (case 142), so the reader is unused there.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) mod pty;
+// The per-chat Seatbelt profile of a macOS account chat (the B base,
+// contract C7; lane B1's). Declared only, so its fields are not read yet;
+// lane B1 drops the `allow`. Its tests are `contracts_acctb`.
+#[allow(dead_code)]
+pub(crate) mod seatbelt;
 // Lane PG (P9): the chat's mount layer by bubblewrap, for agent account
 // chats (Linux only). Moved here from `run/landlock/mod.rs` by P2
 // integration (request PG-1).

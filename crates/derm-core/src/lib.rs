@@ -19,6 +19,10 @@ pub mod event;
 pub mod harness;
 // Wave 5 lane X's seam (the wave 5 base): `policy::evaluate` calls it.
 pub mod installs;
+// The B base, Revise 5 (contract C12, call C9 (a)): macOS's `kern.proc.pid`
+// reader, lane B1's; `peer`'s macOS arm switches to it (integration).
+#[cfg(unix)]
+pub mod kinfo;
 #[cfg(unix)]
 pub mod peer;
 // Wave 5 lane Z's seam (the wave 5 base): `platform/windows/` is cfg(windows).

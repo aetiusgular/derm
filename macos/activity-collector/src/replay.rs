@@ -50,3 +50,15 @@ pub fn replay<R: BufRead>(mut reader: R, setup: &Setup) -> io::Result<Vec<Activi
     }
     Ok(out)
 }
+
+/// `replay`, with the uids of root's agent accounts (contract C8, the B base;
+/// lane B3's): an event whose acting process's audit token has one of them
+/// as its `euid` or `ruid` is kept whether or not a tree registered it, with
+/// `uid` in its detail. Not built: the uids are not read yet.
+pub fn replay_with_agent_uids<R: BufRead>(
+    reader: R,
+    setup: &Setup,
+    _agent_uids: &[u32],
+) -> io::Result<Vec<ActivityEvent>> {
+    replay(reader, setup)
+}
