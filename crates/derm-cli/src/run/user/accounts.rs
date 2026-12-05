@@ -30,10 +30,18 @@ struct File {
     version: u32,
     group: String,
     /// The accounts' primary group's number: macOS only (contract C1, pf
-    /// needs it); a Linux file that names one is refused.
-    #[serde(default)]
-    gid: Option<u32>,
+    /// needs it); a Linux file that names the key is refused, whatever its
+    /// value (`"gid": null` too: the key is read as given, never as `None`).
+    #[serde(default, deserialize_with = "key_present")]
+    gid: Option<Value>,
     accounts: Vec<Account>,
+}
+
+/// `Some(value)` whenever the key is there, `null` included (serde calls
+/// this only for a key that is present; `#[serde(default)]` gives `None`
+/// for a missing one).
+fn key_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
 }
 
 /// The registry as one system's reader takes it (contract C1).
@@ -142,12 +150,18 @@ pub(crate) fn parse_os(text: &str, os: Os) -> Result<Registry, String> {
     if f.group != GROUP {
         return Err(format!("group {:?} is not {GROUP:?}", f.group));
     }
-    match (os, f.gid) {
+    let gid = match (os, f.gid) {
         (Os::Linux, Some(_)) => return Err("names a gid, which only the macOS file has".into()),
-        (Os::MacOs, None) => return Err("names no gid (contract C1)".into()),
-        (Os::MacOs, Some(0)) => return Err("names gid 0".into()),
-        _ => {}
-    }
+        (Os::Linux, None) => None,
+        (Os::MacOs, None) | (Os::MacOs, Some(Value::Null)) => {
+            return Err("names no gid (contract C1)".into())
+        }
+        (Os::MacOs, Some(v)) => match v.as_u64().and_then(|g| u32::try_from(g).ok()) {
+            Some(0) => return Err("names gid 0".into()),
+            Some(g) => Some(g),
+            None => return Err(format!("gid {v} is not a group number")),
+        },
+    };
     let mut seen_uid = std::collections::BTreeSet::new();
     let mut seen_name = std::collections::BTreeSet::new();
     for a in &f.accounts {
@@ -179,7 +193,7 @@ pub(crate) fn parse_os(text: &str, os: Os) -> Result<Registry, String> {
     }
     Ok(Registry {
         accounts: f.accounts,
-        gid: f.gid,
+        gid,
     })
 }
 
