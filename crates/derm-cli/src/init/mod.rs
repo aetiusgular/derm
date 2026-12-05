@@ -147,6 +147,7 @@ pub struct Ctx<'a> {
 }
 
 /// The agent account step of the plan (step A4).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct AccountStep<'a> {
     /// The slug (`derm-<slug>`) and the subscription label.
     pub slug: String,

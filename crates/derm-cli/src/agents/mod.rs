@@ -292,6 +292,7 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
 
 /// The installer's file count and the sha256 of its list, as `derm agents
 /// add` prints them, for `derm init`'s plan.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn installer_hash() -> Result<(usize, String), String> {
     let (_, sums) = package_check(PACKAGE)?;
     Ok((PACKAGE.len(), sha256_hex(sums.as_bytes())))

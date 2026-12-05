@@ -48,6 +48,7 @@ struct Run {
     asked: Vec<String>,
     connected: Vec<Vec<String>>,
     /// Step A4: the account steps run, as (slug, label).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     installed: Vec<(String, String)>,
 }
 

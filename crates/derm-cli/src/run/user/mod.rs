@@ -537,6 +537,7 @@ pub(super) struct Probe<'a> {
 /// open by name once the home's access list lets it pass (note CG run E3:
 /// `~/.gitconfig` 0644 read). A list that is never whole: the probe names
 /// those of them it can reach; `hidden` (refused) ones are left out.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) const EXPOSED_IN_HOME: &[&str] = &[
     ".gitconfig",
     ".git-credentials",
@@ -561,6 +562,7 @@ pub(crate) const EXPOSED_IN_HOME: &[&str] = &[
 ];
 
 /// [`EXPOSED_IN_HOME`] under `home`, less what `hidden` names already.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn exposed_candidates(home: &str, hidden: &[String]) -> Vec<String> {
     EXPOSED_IN_HOME
         .iter()
@@ -683,6 +685,7 @@ impl Found {
     /// Step A4 (C-3 (a)): what the home's traverse entry opens to the
     /// account by name outside a chat's domain (inside it Landlock refuses
     /// them, note CG run L1). A note, never a refusal.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) fn exposed_note(&self, user: &str) -> Option<String> {
         if self.exposed.is_empty() {
             return None;
