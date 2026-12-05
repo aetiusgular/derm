@@ -156,7 +156,6 @@ fn text(o: &Output) -> String {
 /// `group-folders` must count entries that name the gid in an access or
 /// default list, not only a file's owning group.
 #[test]
-#[ignore = "A4 not built: on 86c2f01 group-folders reads st_gid only, so a folder whose access list names the accounts' group is not named and the group would be deleted"]
 fn a4_the_uninstallers_group_check_names_a_folder_whose_access_list_names_the_group() {
     let root = scratch("gid");
     let proj = root.join("home/proj");
@@ -203,7 +202,6 @@ fn a4_the_uninstallers_group_check_names_a_folder_whose_access_list_names_the_gr
 /// every registered folder, and every folder above it, whose access or
 /// default list names it.
 #[test]
-#[ignore = "A4 not built: on 86c2f01 group-folders takes no uid, so an access list naming a deleted account's uid is never found"]
 fn a4_the_uninstallers_check_names_a_folder_whose_access_list_names_the_accounts_uid() {
     let root = scratch("uid");
     let home = root.join("home");
@@ -254,7 +252,6 @@ fn a4_the_uninstallers_check_names_a_folder_whose_access_list_names_the_accounts
 /// section 4). On 86c2f01 the registry's reader refuses any field it does
 /// not know (`project/mod.rs` `deny_unknown_fields`), so the remove fails.
 #[test]
-#[ignore = "A4 not built: on 86c2f01 projects.json has no record of the grants (its reader refuses the acl field), so remove can neither read nor undo them"]
 fn a4_project_remove_takes_back_the_recorded_grants_and_nothing_else() {
     let root = scratch("remove");
     let home = root.join("home");

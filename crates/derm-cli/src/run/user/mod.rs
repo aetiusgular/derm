@@ -633,7 +633,7 @@ impl Found {
         }
         if !self.nowrite.is_empty() {
             return Some(format!(
-                "{user} cannot write {}: give it the chat's folders (a folder outside your home, shared with {user}; packaging/linux/agent-user/README.md)",
+                "{user} cannot write {}: give it the project by access list with derm project add <folder> (run it again after derm project remove if the list was changed or a chmod cut it); on a filesystem with no access lists, a folder shared with {user} (packaging/linux/agent-user/README.md)",
                 self.nowrite.join(", ")
             ));
         }
@@ -999,7 +999,6 @@ mod tests {
     /// this refusal on 86c2f01; a lane that splits them moves this test to the
     /// account's, changed, not weakened.
     #[test]
-    #[ignore = "A4 not built: on 86c2f01 the refusal sends the project to a folder outside your home, shared with the account, and names no grant"]
     fn a4_a_folder_the_account_cannot_write_names_the_grant_not_a_folder_outside_the_home() {
         let f = Found {
             nowrite: vec!["/home/tony/proj".into()],

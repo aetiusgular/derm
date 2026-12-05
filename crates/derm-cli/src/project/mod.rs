@@ -21,6 +21,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(target_os = "linux")]
+pub mod acl;
+#[cfg(target_os = "linux")]
+pub mod grant;
+
 pub use derm_core::project::ProjectId;
 
 /// The registry's file name inside `~/.derm` (0600 in a 0700 folder).
@@ -97,7 +102,23 @@ struct Entry {
     folder: String,
     name: String,
     added: i64,
+    /// Step A4: what derm granted agent accounts for this project
+    /// (section 1.6), by number. Absent when nothing was granted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    acl: Vec<AclRecord>,
 }
+
+#[cfg(target_os = "linux")]
+pub use grant::Record as AclRecord;
+
+/// Off Linux no grant is made; the record is still read whole and kept.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AclRecord(serde_json::Value);
+
+/// The grant records of each project, by id (kept beside [`Registry`] so its
+/// shape, which the contracts' tests build, is unchanged).
+pub type Acls = std::collections::BTreeMap<String, Vec<AclRecord>>;
 
 /// The registry's path for a person's home.
 pub fn path_in(home: &Path) -> PathBuf {
@@ -118,6 +139,11 @@ pub fn path_in(home: &Path) -> PathBuf {
 /// whose registry sits under `/tmp`, so this is the lane's reading and a
 /// request for P integration (`plans/parallel/acctP_PA.md`).
 pub fn load(path: &Path) -> Result<Registry, String> {
+    load_full(path).map(|(r, _)| r)
+}
+
+/// [`load`], with each project's grant records.
+pub fn load_full(path: &Path) -> Result<(Registry, Acls), String> {
     #[cfg(unix)]
     {
         load_unix(path, derm_core::platform::effective_user())
@@ -130,11 +156,13 @@ pub fn load(path: &Path) -> Result<Registry, String> {
 }
 
 #[cfg(unix)]
-fn load_unix(path: &Path, me: u32) -> Result<Registry, String> {
+fn load_unix(path: &Path, me: u32) -> Result<(Registry, Acls), String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Registry::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Registry::default(), Acls::new()))
+        }
         Err(e) => return Err(format!("{}: {e}", path.display())),
         Ok(_) => {}
     }
@@ -174,7 +202,7 @@ fn load_unix(path: &Path, me: u32) -> Result<Registry, String> {
         .take(MAX_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    parse(&text).map_err(|why| format!("{}: {why}", path.display()))
+    parse_full(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Every folder from `/` to the file's own folder: the person's or root's,
@@ -222,8 +250,10 @@ fn check_folders(file: &Path, me: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The registry's text, whole or not at all (section 1.2).
-pub fn parse(text: &str) -> Result<Registry, String> {
+/// The registry's text, whole or not at all (section 1.2), with each
+/// project's grant records (section 1.6): each path a real absolute path as
+/// a folder's is, each entry one derm writes.
+pub fn parse_full(text: &str) -> Result<(Registry, Acls), String> {
     let f: FileShape =
         serde_json::from_str(text).map_err(|e| format!("is not the expected JSON ({e})"))?;
     if f.version != 1 {
@@ -232,6 +262,7 @@ pub fn parse(text: &str) -> Result<Registry, String> {
     let mut ids = std::collections::BTreeSet::new();
     let mut folders = std::collections::BTreeSet::new();
     let mut out = Vec::with_capacity(f.projects.len());
+    let mut acls = Acls::new();
     for e in f.projects {
         check_folder_text(&e.folder)?;
         check_name(&e.name)?;
@@ -247,6 +278,10 @@ pub fn parse(text: &str) -> Result<Registry, String> {
         if !ids.insert(e.id.clone()) || !folders.insert(e.folder.clone()) {
             return Err(format!("{} or {} is named twice", e.id, e.folder));
         }
+        check_acl(&e.acl)?;
+        if !e.acl.is_empty() {
+            acls.insert(e.id.clone(), e.acl);
+        }
         out.push(Project {
             id,
             folder: PathBuf::from(e.folder),
@@ -254,7 +289,30 @@ pub fn parse(text: &str) -> Result<Registry, String> {
             added: e.added,
         });
     }
-    Ok(Registry { projects: out })
+    Ok((Registry { projects: out }, acls))
+}
+
+#[cfg(target_os = "linux")]
+fn check_acl(records: &[AclRecord]) -> Result<(), String> {
+    for r in records {
+        check_folder_text(&r.path).or_else(|e| if r.path == "/" { Ok(()) } else { Err(e) })?;
+        for e in r.entries.iter().chain(&r.listed_before) {
+            if e.chars().any(char::is_control) {
+                return Err(format!("acl record {e:?} holds a control character"));
+            }
+        }
+        if let Some(bad) = r.entries.iter().find(|e| acl::parse_entry(e).is_none()) {
+            return Err(format!(
+                "acl entry {bad:?} is not user:<uid>:<rwx> or group:<gid>:<rwx>"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn check_acl(_: &[AclRecord]) -> Result<(), String> {
+    Ok(())
 }
 
 /// Absolute, no trailing `/` (but `/` itself is never a project), no `.` or
@@ -287,7 +345,7 @@ fn check_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn to_text(reg: &Registry) -> String {
+fn to_text(reg: &Registry, acls: &Acls) -> String {
     let shape = FileShape {
         version: 1,
         projects: reg
@@ -298,6 +356,7 @@ fn to_text(reg: &Registry) -> String {
                 folder: p.folder.to_string_lossy().into_owned(),
                 name: p.name.clone(),
                 added: p.added,
+                acl: acls.get(p.id.as_str()).cloned().unwrap_or_default(),
             })
             .collect(),
     };
@@ -435,7 +494,33 @@ pub fn main(args: &[String]) -> u8 {
         eprintln!("derm project: your home folder could not be found");
         return 1;
     };
-    run(args, &home, inside_a_chat(), &mut out, &mut err)
+    run(
+        args,
+        &home,
+        inside_a_chat(),
+        &installed_accounts,
+        &mut out,
+        &mut err,
+    )
+}
+
+/// The agent accounts a grant is for: every account in
+/// `/etc/derm/agents.json`, read by the one trusted reader. None off Linux.
+/// The file not being there is no account; a file the reader refuses is
+/// named, and no grant is made (a grant is never made from a file derm does
+/// not trust).
+pub type Accounts<'a> = &'a dyn Fn() -> Result<Vec<(String, u32)>, String>;
+
+fn installed_accounts() -> Result<Vec<(String, u32)>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::agents::registry::load(Path::new(crate::agents::registry::PATH), Path::new("/"), 0)
+            .map(|a| a.into_iter().map(|a| (a.name, a.uid)).collect())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(Vec::new())
+    }
 }
 
 /// A chat token in the environment, or a `derm run` among the ancestors
@@ -460,6 +545,7 @@ fn run(
     args: &[String],
     home: &Path,
     in_chat: Option<String>,
+    accounts: Accounts,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> u8 {
@@ -477,9 +563,9 @@ fn run(
                 return 1;
             }
             if v == "add" {
-                add(&file, home, rest, out, err)
+                add(&file, home, rest, accounts, out, err)
             } else {
-                remove(&file, rest, out, err)
+                remove(&file, rest, accounts, out, err)
             }
         }
         Some("-h" | "--help" | "help") => {
@@ -516,7 +602,7 @@ fn list(
     };
     if json {
         let v: serde_json::Value =
-            serde_json::from_str(&to_text(&reg)).unwrap_or(serde_json::Value::Null);
+            serde_json::from_str(&to_text(&reg, &Acls::new())).unwrap_or(serde_json::Value::Null);
         let _ = writeln!(out, "{}", v["projects"]);
         return 0;
     }
@@ -539,6 +625,7 @@ fn add(
     file: &Path,
     home: &Path,
     rest: &[String],
+    accounts: Accounts,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> u8 {
@@ -598,7 +685,7 @@ fn add(
     if let Err(why) = check_name(&name) {
         return fail(err, why);
     }
-    let mut reg = match load(file) {
+    let (mut reg, mut acls) = match load_full(file) {
         Ok(r) => r,
         Err(why) => return fail(err, why),
     };
@@ -630,22 +717,109 @@ fn add(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let id = ProjectId::of_real_path(&real_text);
+    // Step A4: each agent account gets the project by access list, before
+    // the registry names it; a refusal writes nothing.
+    let granted = match grant_for(&real, accounts, &acls) {
+        Ok(g) => g,
+        Err(why) => return fail(err, why),
+    };
     reg.projects.push(Project {
         id: id.clone(),
         folder: real.clone(),
         name,
         added,
     });
-    if let Err(why) = save(file, &reg) {
+    if !granted.0.is_empty() {
+        acls.insert(id.as_str().to_string(), granted.0.clone());
+    }
+    if let Err(why) = save(file, &reg, &acls) {
+        undo_for(&granted.0, &acls, id.as_str(), accounts);
         return fail(err, why);
+    }
+    for n in &granted.1 {
+        let _ = writeln!(err, "derm project add: {n}");
     }
     let _ = writeln!(out, "{id}\t{}", real.display());
     0
 }
 
+/// The grant for `real`, as records and lines for the person; nothing on a
+/// system with no agent accounts.
+#[cfg(target_os = "linux")]
+fn grant_for(
+    real: &Path,
+    accounts: Accounts,
+    acls: &Acls,
+) -> Result<(Vec<AclRecord>, Vec<String>), String> {
+    let who: Vec<grant::Grantee> = match accounts() {
+        Ok(a) => a
+            .into_iter()
+            .map(|(name, uid)| grant::Grantee { name, uid })
+            .collect(),
+        Err(why) => {
+            return Ok((
+                vec![],
+                vec![format!("no agent account was given this project: {why}")],
+            ))
+        }
+    };
+    if who.is_empty() {
+        return Ok((vec![], vec![]));
+    }
+    let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
+    let g = grant::grant(
+        real,
+        derm_core::platform::effective_user(),
+        &who,
+        grant::group_id(),
+        &others,
+    )?;
+    let mut notes = g.notes;
+    let names: Vec<&str> = who.iter().map(|w| w.name.as_str()).collect();
+    notes.push(format!(
+        "gave {} this project by access list (and search on the folders above it that needed it); derm project remove takes it back",
+        names.join(", ")
+    ));
+    Ok((g.records, notes))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn grant_for(_: &Path, _: Accounts, _: &Acls) -> Result<(Vec<AclRecord>, Vec<String>), String> {
+    Ok((vec![], vec![]))
+}
+
+/// Takes back `records` (project `id`'s), keeping what the other projects'
+/// records still name; lines for the person.
+#[cfg(target_os = "linux")]
+fn undo_for(records: &[AclRecord], acls: &Acls, id: &str, accounts: Accounts) -> Vec<String> {
+    let others: Vec<AclRecord> = acls
+        .iter()
+        .filter(|(k, _)| k.as_str() != id)
+        .flat_map(|(_, v)| v.iter().cloned())
+        .collect();
+    let known = accounts().unwrap_or_default();
+    grant::undo(
+        records,
+        &others,
+        derm_core::platform::effective_user(),
+        &|uid| {
+            known
+                .iter()
+                .find(|(_, u)| *u == uid)
+                .map(|(n, _)| n.clone())
+        },
+    )
+}
+
+#[cfg(not(target_os = "linux"))]
+fn undo_for(_: &[AclRecord], _: &Acls, _: &str, _: Accounts) -> Vec<String> {
+    vec![]
+}
+
 fn remove(
     file: &Path,
     rest: &[String],
+    accounts: Accounts,
     out: &mut dyn std::io::Write,
     err: &mut dyn std::io::Write,
 ) -> u8 {
@@ -653,7 +827,7 @@ fn remove(
         let _ = writeln!(err, "{USAGE}");
         return 2;
     };
-    let mut reg = match load(file) {
+    let (mut reg, mut acls) = match load_full(file) {
         Ok(r) => r,
         Err(why) => {
             let _ = writeln!(err, "derm project remove: {why}");
@@ -673,9 +847,16 @@ fn remove(
         return 1;
     };
     let p = reg.projects.remove(i);
-    if let Err(why) = save(file, &reg) {
+    // Step A4 (Tony's call C-1 (a)): the grant is taken back here, exactly
+    // the recorded entries; what only the account or root can change is
+    // named with its line.
+    let records = acls.remove(p.id.as_str()).unwrap_or_default();
+    if let Err(why) = save(file, &reg, &acls) {
         let _ = writeln!(err, "derm project remove: {why}");
         return 1;
+    }
+    for n in undo_for(&records, &acls, p.id.as_str(), accounts) {
+        let _ = writeln!(out, "derm project remove: {n}");
     }
     let _ = writeln!(
         out,
@@ -689,7 +870,7 @@ fn remove(
 
 /// A new 0600 file beside the registry, renamed over it; `~/.derm` made 0700
 /// when it is not there.
-fn save(file: &Path, reg: &Registry) -> Result<(), String> {
+fn save(file: &Path, reg: &Registry, acls: &Acls) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -717,7 +898,7 @@ fn save(file: &Path, reg: &Registry) -> Result<(), String> {
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
         let done = f
-            .write_all(to_text(reg).as_bytes())
+            .write_all(to_text(reg, acls).as_bytes())
             .and_then(|()| f.sync_all())
             .and_then(|()| std::fs::rename(&tmp, file));
         if let Err(e) = done {
@@ -728,7 +909,7 @@ fn save(file: &Path, reg: &Registry) -> Result<(), String> {
     }
     #[cfg(not(unix))]
     {
-        let _ = (file, reg);
+        let _ = (file, reg, acls);
         Err("derm project: Linux and macOS only for now".into())
     }
 }
@@ -759,7 +940,14 @@ mod tests {
     fn cli(home: &Path, args: &[&str], chat: Option<&str>) -> (u8, String, String) {
         let (mut o, mut e) = (Vec::new(), Vec::new());
         let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-        let code = run(&a, home, chat.map(str::to_string), &mut o, &mut e);
+        let code = run(
+            &a,
+            home,
+            chat.map(str::to_string),
+            &|| Ok(vec![]),
+            &mut o,
+            &mut e,
+        );
         (
             code,
             String::from_utf8(o).unwrap(),

@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import pwd
+import shlex
 import re
 import socket
 import stat
@@ -1037,7 +1038,42 @@ def open_nofollow(path, flags):
         os.close(fd)
 
 
-def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
+ACL_ACCESS = "system.posix_acl_access"
+ACL_DEFAULT = "system.posix_acl_default"
+ACL_USER = 0x02
+ACL_GROUP = 0x08
+
+
+def shq(text):
+    return shlex.quote(text)
+
+
+def acl_names(path, gid, uid):
+    """Step A4: the entries of `path`'s access and default lists that name
+    `gid` (a named group) or `uid` (a named user), as setfacl's specs
+    (`u:<uid>`, `d:g:<gid>`, ...). The lists are read as the kernel stores
+    them (version 2, then le16 tag, le16 perm, le32 id per entry; Linux v7.0
+    include/uapi/linux/posix_acl_xattr.h), never following a link. An entry
+    keeps its number after userdel and groupdel (note CG section 4)."""
+    found = []
+    for name, pre in ((ACL_ACCESS, ""), (ACL_DEFAULT, "d:")):
+        try:
+            raw = os.getxattr(path, name, follow_symlinks=False)
+        except OSError:
+            continue
+        if len(raw) < 4 or (len(raw) - 4) % 8 or int.from_bytes(raw[:4], "little") != 2:
+            continue
+        for i in range(4, len(raw), 8):
+            tag = int.from_bytes(raw[i:i + 2], "little")
+            ident = int.from_bytes(raw[i + 4:i + 8], "little")
+            if tag == ACL_USER and uid is not None and ident == uid:
+                found.append(f"{pre}u:{uid}")
+            elif tag == ACL_GROUP and gid is not None and ident == gid:
+                found.append(f"{pre}g:{gid}")
+    return found
+
+
+def group_folders(gid, registries, cap=1 << 20, walk_cap=200000, uid=None):
     """SBT-6 (S box test): the folders a person's registered projects name,
     and every folder above each, that still carry `gid` (the accounts'
     group, about to be deleted), as (lines, problems). Each registry
@@ -1052,7 +1088,12 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     to `walk_cap` entries, and counted in one line per folder (second
     review F9: not every file); a folder with more is named as not checked
     whole. P2B-10: the entries beside a project in a folder above it that
-    carries the group are listed too."""
+    carries the group are listed too. Step A4: a folder whose access or
+    default list names `gid`, or the account's `uid` when given, is named
+    with the `setfacl -x` line that takes the entries back by number, and
+    the entries inside that carry it are counted in one line with the
+    recursive line (`-P`: no link followed). `gid` None checks the uid
+    only."""
     out = set()
     above = set()
     problems = []
@@ -1090,6 +1131,8 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
             top = os.path.normpath(folder)
             seen = 0
             carry = 0
+            listed = set()
+            listed_n = 0
             whole = True
             for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: None):
                 for name in dirs + files:
@@ -1097,26 +1140,38 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
                     if seen > walk_cap:
                         whole = False
                         break
+                    full = os.path.join(root, name)
                     try:
-                        if os.lstat(os.path.join(root, name)).st_gid == gid:
+                        if gid is not None and os.lstat(full).st_gid == gid:
                             carry += 1
                     except OSError:
                         pass
+                    names = acl_names(full, gid, uid)
+                    if names:
+                        listed_n += 1
+                        listed.update(names)
                 if not whole:
                     break
             if not whole:
-                out.add(f"{top}: not checked whole (more than {walk_cap} entries); find {top} -gid {gid}")
+                find = f"find {top} -gid {gid}; " if gid is not None else ""
+                out.add(f"{top}: not checked whole (more than {walk_cap} entries); {find}sudo getfacl -R -P -n {shq(top)}")
             elif carry:
                 out.add(f"{top}: {carry} entries inside carry it; find {top} -gid {gid}")
+            if listed:
+                spec = ",".join(sorted(listed))
+                out.add(f"{top}: {listed_n} entries inside name it in their access lists; sudo setfacl -R -P -x {spec} {shq(top)}")
             path = top
             while True:
                 try:
-                    if os.lstat(path).st_gid == gid:
+                    if gid is not None and os.lstat(path).st_gid == gid:
                         out.add(path)
                         if path != top:
                             above.add(path)
                 except OSError:
                     pass
+                names = acl_names(path, gid, uid)
+                if names:
+                    out.add(f"{path}: its access list names {', '.join(names)}; sudo setfacl -x {','.join(names)} {shq(path)}")
                 if path == "/":
                     break
                 path = os.path.dirname(path)
@@ -1126,7 +1181,7 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000):
     # too: each such entry is listed (one level, no link followed; what is
     # inside one is for the find line it gets). A folder with more than
     # `walk_cap` entries is named as not checked whole.
-    for a in sorted(above):
+    for a in sorted(above) if gid is not None else []:
         try:
             it = os.scandir(a)
         except OSError:
@@ -1225,8 +1280,18 @@ def main(argv):
         if cmd == "tiocsti-restore" and not rest:
             cmd_tiocsti_restore()
             return 0
-        if cmd == "group-folders" and rest and rest[0].isdigit():
-            lines, problems = group_folders(int(rest[0]), rest[1:])
+        if cmd == "group-folders" and rest and (rest[0].isdigit() or rest[0] == "-"):
+            # group-folders <gid|-> [--uid <uid>] <registry>...
+            gid = int(rest[0]) if rest[0] != "-" else None
+            regs = rest[1:]
+            uid = None
+            if regs[:1] == ["--uid"]:
+                if len(regs) < 2 or not regs[1].isdigit():
+                    print("accounts.py group-folders: --uid takes a number", file=sys.stderr)
+                    return 2
+                uid = int(regs[1])
+                regs = regs[2:]
+            lines, problems = group_folders(gid, regs, uid=uid)
             for line in lines:
                 print(line)
             for why in problems:

@@ -98,11 +98,17 @@ for f in /etc/tmpfiles.d/derm-accounts-*.conf; do
 done
 
 OURS=0
+AUID=""
 if getent passwd "$ACCOUNT" >/dev/null; then
 	comment="$(getent passwd "$ACCOUNT" | cut -d: -f5)"
 	[ "$comment" = "$COMMENT" ] || die "$ACCOUNT was not made by install.sh (comment '$comment'); nothing removed"
 	OURS=1
+	# Step A4: read now, before step 5's userdel; an access-list entry keeps
+	# this number after it (note CG section 4).
+	AUID="$(getent passwd "$ACCOUNT" | cut -d: -f3)"
 fi
+UIDARG=()
+[ -n "$AUID" ] && UIDARG=(--uid "$AUID")
 
 say "1. $SUDOERS"
 run rm -f "$SUDOERS"
@@ -189,15 +195,29 @@ else
 	echo "   no user $ACCOUNT"
 fi
 
-say "6. the group $GROUP"
+say "6. the group $GROUP$([ -n "$AUID" ] && echo ", and access lists that name $ACCOUNT's uid $AUID")"
 if [ "$LEFT" -gt 0 ]; then
 	echo "   kept: $LEFT account(s) use it"
+	# Step A4: the account's own entries in the registered projects' access
+	# lists (derm project add's grant), named by number with the line that
+	# takes each back; a user made later with this uid would get them.
+	if [ -n "$AUID" ]; then
+		if held="$("${A[@]}" group-folders - "${UIDARG[@]}" "${REGS[@]}" 2>&1)"; then :; else
+			echo "   derm could not check every folder's access list for uid $AUID:"
+		fi
+		if [ -n "$held" ]; then
+			echo "   these access lists still name uid $AUID; derm project remove takes its own grant back, or as root:"
+			printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
+		fi
+	fi
 elif getent group "$GROUP" >/dev/null; then
 	gid="$(getent group "$GROUP" | cut -d: -f3)"
 	users="$(getent passwd | awk -F: -v g="$gid" '$4 == g { print $1 }' | grep -vx -- "$ACCOUNT" || true)"
 	members="$(getent group "$GROUP" | cut -d: -f4)"
 	# Review P2R-13: a helper that fails keeps the group.
-	if held="$("${A[@]}" group-folders "$gid" "${REGS[@]}" 2>&1)"; then checked=1; else checked=0; fi
+	# Step A4: with the account's uid, so a list that still names either
+	# number keeps the group and is named with its setfacl -x line.
+	if held="$("${A[@]}" group-folders "$gid" "${UIDARG[@]}" "${REGS[@]}" 2>&1)"; then checked=1; else checked=0; fi
 	if [ -n "$users$members" ]; then
 		echo "   kept: $users $members still use it"
 	elif [ "$checked" = 0 ]; then
@@ -205,9 +225,9 @@ elif getent group "$GROUP" >/dev/null; then
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
 		echo "   check your project folders (find <folder> -gid $gid), give each another group, then remove the group: sudo groupdel $GROUP"
 	elif [ -n "$held" ]; then
-		echo "   kept: these folders still have its id ($gid), which a group made later with that id would get:"
+		echo "   kept: these folders still have its id ($gid)$([ -n "$AUID" ] && echo " or uid $AUID in an access list"), which a group or user made later with that id would get:"
 		printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
-		echo "   give each another group (sudo chgrp <your group> <path>; for a folder's entries inside, the find line it names with -exec chgrp <your group> {} +), then remove the group: sudo groupdel $GROUP"
+		echo "   give each another group (sudo chgrp <your group> <path>; for a folder's entries inside, the find line it names with -exec chgrp <your group> {} +), run each setfacl -x line named, then remove the group: sudo groupdel $GROUP"
 	else
 		run groupdel "$GROUP"
 	fi
