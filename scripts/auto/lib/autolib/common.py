@@ -30,7 +30,7 @@ DEFAULTS = {
     "llama_url": "http://127.0.0.1:8080",
     # The kernel rig-setup built the VM on (root's file; Tony, 3 Dec 16:15).
     "vm_kernel_file": "/etc/derm-auto/vm-kernel",
-    "qwen_model": "qwen27b-q4",
+    "qwen_model": "qwen4-35b",  # Tony, 5 Dec: Qwen4-35B-A3B replaces Qwen 3.8 27B
     "vm": "derm-vm",
     "mac_host": "Tony’s MacBook Pro",
     "tz": "America/Los_Angeles",

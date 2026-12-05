@@ -151,7 +151,7 @@ class Route(AutoCase):
             labels.set_mode(self.results, "live")
             t = triage.triage_step(triage.load_cfg(), step="r02", text="FAIL", screen="", attempt=1, harnesses=[])
         self.assertEqual(t["action"], "claude")
-        self.assertEqual(t["standin"]["model"], "qwen27b-q4")
+        self.assertEqual(t["standin"]["model"], "qwen4-35b")
         self.assertEqual(t["standin"]["mode"], "shadow")
 
     def test_qwen_answers_with_its_reasoning_turned_off(self):

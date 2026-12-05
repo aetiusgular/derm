@@ -72,12 +72,14 @@ record_count() { records_since "${2:?record_count needs a mark}" | grep -c "\"ki
 # finds it down exits 79: the worker holds the step and tries again (3.8 row 7).
 qwen_up() { curl -fsS -m 5 "$LLAMA/running" >/dev/null 2>&1; }
 qwen_wait() { qwen_up || { log "WAITING: llama-swap is down at $LLAMA"; exit 79; }; }
-# The first Qwen model llama-swap lists. I: llama-swap's /v1/models lists its
-# configured models; the rig's model names are not read yet (llama-swap is not
-# running on the rig, note CI).
+# The model the Qwen steps use, by name (Tony, 5 Dec: Qwen4-35B-A3B, UD-IQ4_XS,
+# llama-swap entry `qwen4-35b`). Never the first "qwen" id: llama-swap lists ids
+# sorted, which put Flash-Next first (V on the rig, 5 Dec). A listing without it
+# fails the step instead of taking another model.
+QWEN_MODEL=qwen4-35b
 qwen_model() {
 	curl -fsS -m 5 "$LLAMA/v1/models" |
-		python3 -I -c 'import json,sys;print(next(m["id"] for m in json.load(sys.stdin)["data"] if "qwen" in m["id"].lower()))'
+		python3 -I -c 'import json,sys;want=sys.argv[1];ids=[m["id"] for m in json.load(sys.stdin)["data"]];print(want) if want in ids else sys.exit(1)' "$QWEN_MODEL"
 }
 # Pi's provider for Qwen, in the account's own Pi folder. V: Pi 1.6.0
 # docs/configuration.md:3 (<agent-dir> defaults to ~/.pi/agent) and
