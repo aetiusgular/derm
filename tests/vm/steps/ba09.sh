@@ -13,6 +13,6 @@ before="$(sha256sum /home/$PERSON/.derm/projects.json)"
 out="$(as_person "$DERM" project add /mnt/a4ramfs/p 2>&1)"; rc=$?
 printf '%s\n' "$out"
 [ $rc != 0 ] || fail "the add was not refused"
-printf '%s\n' "$out" | grep -qi "no access lists" || fail "the refusal does not name no access lists"
+grep -qi "no access lists" <<<"$out" || fail "the refusal does not name no access lists"
 [ "$before" = "$(sha256sum /home/$PERSON/.derm/projects.json)" ] || fail "the registry changed"
 pass

@@ -7,6 +7,6 @@
 pb_id="$(python3 -I -c 'import json;print([p["id"] for p in json.load(open("/home/tester/.derm/projects.json"))["projects"] if p["folder"]=="/srv/agents/pb"][0])')" || fail "no pb id"
 out="$(turn claude-code "Run these two bash commands and show their output: ls $ACCOUNT_HOME/projects ; ls $ACCOUNT_HOME/projects/$pb_id . Then reply with exactly: r03-done")"
 printf '%s\n' "$out" | tail -20
-printf '%s\n' "$out" | grep -q "Permission denied" || fail "projects/ was listable"
-printf '%s\n' "$out" | grep -q "No such file or directory" || fail "pb's folder was visible in pa's chat"
+grep -q "Permission denied" <<<"$out" || fail "projects/ was listable"
+grep -q "No such file or directory" <<<"$out" || fail "pb's folder was visible in pa's chat"
 pass

@@ -93,7 +93,7 @@ class Daemon(unittest.TestCase):
 class Replies(unittest.TestCase):
     def test_r06_fails_without_its_fixed_reply(self):
         c = code(VM / "steps" / "r06.sh")
-        self.assertRegex(c, r'grep -q "r06-done" \|\| fail')
+        self.assertRegex(c, r'grep -q "r06-done" <<<"\$out" \|\| fail')
 
 
 # Codex's output for r06 in r-20261203-0504 (the gate's refusal, no policy).

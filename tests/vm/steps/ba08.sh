@@ -18,10 +18,12 @@ out="$(as_person "$DERM" project remove "$h/a4proj" 2>&1)"; printf '%s\n' "$out"
 # (the file last: getfacl leaves a tab in a name as it is).
 # getfacl's status is not read: a file that goes while it walks ~ makes it 1.
 # Its listing must hold ~/a4proj and ~ themselves, so a walk that failed
-# cannot pass as "no entries".
+# cannot pass as "no entries". A here-string, not a pipe: `printf | grep -q`
+# died of SIGPIPE on this listing under pipefail (status 141), so the
+# folder read as missing (r-20261205-0531; lib.sh, A1 suite round 4).
 acl="$(getfacl -R -n -p "$h/a4proj" "$h" 2>/dev/null)"
 for d in "$h/a4proj" "$h"; do
-	printf '%s\n' "$acl" | grep -qxF "# file: $d" || fail "getfacl listed no $d"
+	grep -qxF "# file: $d" <<<"$acl" || fail "getfacl listed no $d"
 done
 ents="$(printf '%s\n' "$acl" | awk -v uid="$uid" '
 	/^# file: / { f = substr($0, 9); next }

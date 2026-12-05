@@ -22,22 +22,22 @@ for h in claude-code codex; do
 	as_person tmux send-keys -t "$s" C-z
 	sleep 3
 	ps -o pid,stat,args --forest -u "$ACCOUNT_USER" -u "$PERSON" | tee "$OUT/r04-$h-stopped.ps"
-	as_person tmux capture-pane -p -t "$s" | grep -qi "stopped" || fail "$h: the shell got no Stopped line"
+	pane="$(as_person tmux capture-pane -p -t "$s")" && grep -qi "stopped" <<<"$pane" || fail "$h: the shell got no Stopped line"
 	st="$(harness_stats "$bin")"
 	log "$h stopped: ${st//$'\n'/ }"
 	[ -n "$st" ] || fail "$h: no $bin process to read"
-	printf '%s\n' "$st" | grep -qv '^T' && fail "$h: the harness is not stopped"
+	grep -qv '^T' <<<"$st" && fail "$h: the harness is not stopped"
 	as_person tmux send-keys -t "$s" "fg" Enter
 	sleep 5
 	ps -o pid,stat,args --forest -u "$ACCOUNT_USER" | tee "$OUT/r04-$h-fg.ps"
 	st="$(harness_stats "$bin")"
 	log "$h after fg: ${st//$'\n'/ }"
 	[ -n "$st" ] || fail "$h: no $bin process to read after fg"
-	printf '%s\n' "$st" | grep -q '^T' && fail "$h: still stopped after fg"
+	grep -q '^T' <<<"$st" && fail "$h: still stopped after fg"
 	# F5: an end while suspended ends the chat, not a second suspend.
 	as_person tmux send-keys -t "$s" C-z
 	sleep 3
-	pid="$(pgrep -u "$PERSON" -f "derm run $h" | head -1)"
+	pid="$(pgrep -u "$PERSON" -f "derm run $h")"; pid="${pid%%$'\n'*}"
 	kill -TERM "$pid"
 	as_person tmux send-keys -t "$s" "fg" Enter
 	sleep 8

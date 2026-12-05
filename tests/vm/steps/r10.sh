@@ -25,7 +25,7 @@ for h in claude-code codex pi; do
 done
 out="$(/usr/local/libexec/derm/agent-user/uninstall.sh --account "$ACCOUNT" --yes 2>&1)"
 printf '%s\n' "$out" | tail -30
-printf '%s\n' "$out" | grep -q "/srv/agents/v-test" || fail "v-test not named"
-printf '%s\n' "$out" | grep -q "find /srv/agents/v-test -gid $gid" || fail "no find line for v-test"
+grep -q "/srv/agents/v-test" <<<"$out" || fail "v-test not named"
+grep -q "find /srv/agents/v-test -gid $gid" <<<"$out" || fail "no find line for v-test"
 getent group derm-agents >/dev/null || fail "the group was removed while folders carry it"
 pass

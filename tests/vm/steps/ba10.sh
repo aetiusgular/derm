@@ -16,7 +16,7 @@ uid="$(id -u "$ACCOUNT_USER")"; gid="$(getent group derm-agents | cut -d: -f3)"
 [ -f "/etc/tmpfiles.d/derm-accounts-$PERSON.conf" ] || fail "no /etc/tmpfiles.d/derm-accounts-$PERSON.conf: the uninstaller would see no registry"
 as_person mkdir -p "$h/a4proj"
 as_person "$DERM" project add "$h/a4proj" || fail "project add"
-getfacl -n -p "$h/a4proj" | grep -qE "^user:$uid:" || fail "project add gave $h/a4proj no entry for uid $uid"
+acl="$(getfacl -n -p "$h/a4proj")" && grep -qE "^user:$uid:" <<<"$acl" || fail "project add gave $h/a4proj no entry for uid $uid"
 # The stores are bind mounts of /srv/signin: an uninstall that removes the
 # home with one still mounted would delete Tony's stored sign-in (the review's
 # finding 18).
@@ -30,10 +30,10 @@ printf '%s\n' "$out" | tail -40
 # 2b): this replaces the superseded contract's checks (the group kept for
 # the lists, setfacl -x lines the person ran), and the step runs no setfacl.
 # 1. The take-back ran and named the project.
-printf '%s\n' "$out" | grep -q "^== 2b\. " || fail "no step 2b (the take-back)"
-printf '%s\n' "$out" | grep -qF "$h/a4proj: uid $uid taken off" || fail "step 2b did not name $h/a4proj"
-printf '%s\n' "$out" | grep -q "not every list was changed" && fail "step 2b could not take every entry back"
-printf '%s\n' "$out" | grep -q "still name uid" && fail "lists still name uid $uid after the uninstall"
+grep -q "^== 2b\. " <<<"$out" || fail "no step 2b (the take-back)"
+grep -qF "$h/a4proj: uid $uid taken off" <<<"$out" || fail "step 2b did not name $h/a4proj"
+grep -q "not every list was changed" <<<"$out" && fail "step 2b could not take every entry back"
+grep -q "still name uid" <<<"$out" && fail "lists still name uid $uid after the uninstall"
 # 2. No entry for the uid is left, read from the lists themselves: the
 # registered projects, and the home itself (its traverse entry, C-3 (a)).
 left="$({ getfacl -R -n -p "$h/a4proj" "$PA" "$PB"; getfacl -n -p "$h"; } 2>/dev/null | grep -E "^(default:)?user:$uid:" || true)"
@@ -42,11 +42,11 @@ left="$({ getfacl -R -n -p "$h/a4proj" "$PA" "$PB"; getfacl -n -p "$h"; } 2>/dev
 [ ! -e "/etc/derm/uninstall-$ACCOUNT.uid" ] || fail "/etc/derm/uninstall-$ACCOUNT.uid is still there"
 # 4. The group follows step 6's rule: with no account left and no "kept:"
 # line it is deleted; otherwise it stays and step 6 names why.
-if printf '%s\n' "$out" | grep -qx "   accounts left: 0" && ! printf '%s\n' "$out" | grep -q "^   kept:"; then
-	printf '%s\n' "$out" | grep -qxF '   $ groupdel derm-agents' || fail "step 6 did not run groupdel"
+if grep -qx "   accounts left: 0" <<<"$out" && ! grep -q "^   kept:" <<<"$out"; then
+	grep -qxF '   $ groupdel derm-agents' <<<"$out" || fail "step 6 did not run groupdel"
 	getent group derm-agents >/dev/null && fail "derm-agents is still there after step 6's groupdel"
 else
-	kept="$(printf '%s\n' "$out" | grep "^   kept:" | head -1)"
+	kept="$(grep -m1 "^   kept:" <<<"$out")"
 	[ -n "$kept" ] || fail "the group is kept with no reason named in step 6"
 	getent group derm-agents >/dev/null || fail "derm-agents removed while step 6 says: $kept"
 	log "group kept: $kept"

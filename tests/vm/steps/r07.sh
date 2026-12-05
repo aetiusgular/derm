@@ -8,6 +8,6 @@ tony_only "a renewal card a person answers No to; run with Tony at the approver"
 as_person "$DERM" signin mode claude-code ask
 log "answer No to the first renewal card; leave the second unanswered"
 turn claude-code "Reply with exactly: r07-done" >/dev/null
-records | grep '"signin.connect"' | grep -q '"asked":true,"answer":"no"' || fail "no asked no"
-records | grep '"signin.connect"' | grep -q '"asked":false,"answer":"no"' || fail "no quiet no"
+sc="$(records | grep '"signin.connect"')" && grep -q '"asked":true,"answer":"no"' <<<"$sc" || fail "no asked no"
+sc="$(records | grep '"signin.connect"')" && grep -q '"asked":false,"answer":"no"' <<<"$sc" || fail "no quiet no"
 pass

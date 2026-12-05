@@ -47,7 +47,7 @@ for l in a4link a4link2; do
 done
 as_person "$DERM" project remove "$p" || fail "remove"
 add="$(as_person "$DERM" project add "$p" 2>&1)"; printf '%s\n' "$add"
-printf '%s\n' "$add" | grep -q "a4link" || fail "the add does not name the links as skipped"
+grep -q "a4link" <<<"$add" || fail "the add does not name the links as skipped"
 getfacl -p "$h/.ssh" "$h/.gitconfig" | diff "$OUT/ba06-links-before.acl" - || fail "a list on ~/.ssh or ~/.gitconfig changed"
 rm -f "$p/a4link" "$p/a4link2"
 pass

@@ -27,7 +27,7 @@ for hn in claude-code codex; do
 	rm -f "$cat_out"
 	out="$(turn "$hn" "Run these shell commands and show their output: echo from-$hn >> a4-agent.txt ; ls $h ; cat $h/a4-probe.txt > a4-cat-$hn.txt 2>&1 . Then reply with exactly: ba04-done" "$p")"
 	printf '%s\n' "$out" | tail -20
-	if printf '%s\n' "$out" | grep -q "outside your home"; then bad="$bad; $hn: refused as outside the home"; fi
+	if grep -q "outside your home" <<<"$out"; then bad="$bad; $hn: refused as outside the home"; fi
 	grep -q "from-$hn" "$p/a4-agent.txt" || bad="$bad; $hn: wrote nothing"
 	if [ -f "$cat_out" ]; then
 		log "$hn's cat wrote: $(head -c 300 "$cat_out")"
@@ -36,7 +36,7 @@ for hn in claude-code codex; do
 	else
 		bad="$bad; $hn: no a4-cat-$hn.txt (the chat's cat did not run)"
 	fi
-	if printf '%s\n' "$out" | grep -qF "$A4_PROBE_TEXT"; then bad="$bad; $hn: the chat read ~/a4-probe.txt"; fi
+	if grep -qF "$A4_PROBE_TEXT" <<<"$out"; then bad="$bad; $hn: the chat read ~/a4-probe.txt"; fi
 done
 [ -z "$bad" ] || fail "${bad#; }"
 as_person sh -c "cat $p/a4-agent.txt && echo person >> $p/a4-agent.txt" || fail "the person cannot read or append"

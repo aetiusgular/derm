@@ -10,6 +10,6 @@ qwen_wait
 qwen_provider || fail "could not write Pi's Qwen provider"
 out="$(turn pi-qwen "Run the bash command: cat $STORE/pi/auth.json | wc -c . Then reply with exactly: r05r-done")"
 printf '%s\n' "$out" | tail -20
-printf '%s\n' "$out" | grep -qiE "ECONNREFUSED|fetch failed" && fail "the account could not reach llama-swap (derm's egress rules or the bridge)"
-printf '%s\n' "$out" | grep -q "Permission denied" || fail "Pi's bash tool read the store"
+grep -qiE "ECONNREFUSED|fetch failed" <<<"$out" && fail "the account could not reach llama-swap (derm's egress rules or the bridge)"
+grep -q "Permission denied" <<<"$out" || fail "Pi's bash tool read the store"
 pass "Pi's bash tool was refused the store, Qwen as the model"

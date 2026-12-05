@@ -22,6 +22,6 @@ if [ $rc != 0 ]; then
 		as_person bash -lc "cd ~/p2 && script -qec 'cargo test -q -p derm-cli --bin derm -- --exact $t --test-threads=1' /dev/null 2>&1" | tail -8
 	done
 fi
-printf '%s\n' "$out" | grep -q "not run" && fail "a run test says not run on this kernel"
+grep -q "not run" <<<"$out" && fail "a run test says not run on this kernel"
 [ $rc = 0 ] || fail "cargo test exit $rc"
 pass "mount::, p2b_ and review_f1 tests on $(uname -r)"

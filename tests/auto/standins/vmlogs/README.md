@@ -1,14 +1,18 @@
 # VM step logs, recorded
 
-Step logs of two suite runs on the test VM, copied verbatim from
+Step logs of three suite runs on the test VM, copied verbatim from
 `aetiusgular/derm-vm-results` `results/<run>/steps/<step>.log` on 5 Dec 2026
-by A1's fix round 2 (tests/auto/test_steps_a1b.py). Nothing edited.
+by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
+(r05q's, below). Nothing edited.
 
 - `r-20261205-0453-*.log`: run r-20261205-0453, derm at lane/acct-A4
   `bc5f0324537b55ae0d655828fa5c9a3472f3f599`, suite at auto/setup `95166c2`.
   Each holds what the step printed: the harness turn's output (the step's
   own `tail`), its `TURNS 1` line and its log lines (`[hh:mm:ss] ...`).
 - `r-20261205-0452-r06.log`: its P2 sibling run, the same suite.
+- `r-20261205-0531-r05q.log`: run r-20261205-0531, derm at lane/acct-A4
+  `c9197fd`, suite at auto/setup `e7e743f`; copied on 5 Dec 2026 by A1's
+  suite round 4 (tests/auto/test_steps_a1_sigpipe.py).
 - `r-20261205-0453-ba00-home.acl`: the `getfacl -p /home/tester` block of
   that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
   of the log as it stands.

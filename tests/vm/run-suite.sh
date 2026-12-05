@@ -21,7 +21,7 @@ export DERM_VM_OUT="$OUT" DERM_VM_SRC="$SRC"
 . "$HERE/lib.sh"
 mkdir -p "$OUT/steps"
 
-header() { sed -n "s/^# $2: *//p" "$1" | head -1; }
+header() { sed -n "/^# $2: */{s///p;q}" "$1"; }
 
 write_result() {
 	python3 -I - "$OUT" "$@" <<'PY'

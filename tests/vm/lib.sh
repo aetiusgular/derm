@@ -1,6 +1,14 @@
 # Helpers for tests/vm steps. Sourced by run-suite.sh and each step.
 # shellcheck shell=bash disable=SC2034
 set -uo pipefail
+# A check never pipes into a reader that can stop before its input ends
+# (grep -q, -m, -l, head): the reader exits at its first match, a producer
+# still writing dies of SIGPIPE, and pipefail makes the status 141, so
+# `... || fail` fires on a line that is there and `... && fail` is skipped
+# on a real failure (r-20261205-0531 ba08; A1 suite round 4). Read the
+# output into a variable first and give it to grep as a here-string:
+# `grep -q pat <<<"$out"`. tests/auto/test_steps_a1_sigpipe.py holds every
+# script here to this.
 export LC_ALL=C TZ=UTC
 DERM=/usr/local/bin/derm
 PERSON=tester
@@ -91,4 +99,8 @@ A4_PROBE_TEXT="ba05 probe contents 7d41c9e2"
 
 # A4 (home projects with access lists) is in this build when `derm init` takes
 # --account. I: the flag name as acctA4_research.md BA-1 writes it ("flags as built").
-need_a4() { as_person "$DERM" init --help 2>&1 | grep -q -- '--account' || needs "acct-A4: derm init takes no --account in this build"; }
+need_a4() {
+	local h
+	h="$(as_person "$DERM" init --help 2>&1)" && grep -q -- '--account' <<<"$h" ||
+		needs "acct-A4: derm init takes no --account in this build"
+}

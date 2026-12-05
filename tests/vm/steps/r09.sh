@@ -7,5 +7,5 @@
 tony_only "runs after R11's logouts, which end the stored sign-in"
 out="$(as_person "$DERM" agents status --account "$ACCOUNT")"
 printf '%s\n' "$out"
-printf '%s\n' "$out" | grep -q "whether the vendor renewed is not read" || fail "the status line claims a renewal"
+grep -q "whether the vendor renewed is not read" <<<"$out" || fail "the status line claims a renewal"
 pass

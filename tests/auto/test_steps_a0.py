@@ -118,8 +118,9 @@ class FA04SetgidAgents(unittest.TestCase):
         self.assertIn("chmod g+s /srv/agents", text)
         self.assertLess(give, text.find("uninstall.sh"))
         # The step's assertions stay as they were.
-        self.assertIn('grep -q "/srv/agents/v-test" || fail "v-test not named"', text)
-        self.assertIn('grep -q "find /srv/agents/v-test -gid $gid" || fail "no find line for v-test"', text)
+        # (A1 suite round 4: fed by a here-string, not a pipe.)
+        self.assertIn('grep -q "/srv/agents/v-test" <<<"$out" || fail "v-test not named"', text)
+        self.assertIn('grep -q "find /srv/agents/v-test -gid $gid" <<<"$out" || fail "no find line for v-test"', text)
 
 
 if __name__ == "__main__":
