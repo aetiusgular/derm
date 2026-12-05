@@ -4,7 +4,8 @@
 #   sudo packaging/linux/agent-user/uninstall.sh --account <slug> [--keep-home] [--dry-run] [--yes]
 #
 # Each step is printed first. In order: the sudoers rule (so nothing new
-# starts as the account), the account's processes, its entry in
+# starts as the account), the account's processes, its uid in the
+# registered projects' access lists, its entry in
 # /etc/derm/agents.json, the table (written again without the account's uid,
 # or deleted with the unit, the nftables drop-in and the marker when it was
 # the last), the user
@@ -54,7 +55,7 @@ while [ $# -gt 0 ]; do
 		--keep-home) KEEP=1; shift ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,19p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,20p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -107,6 +108,19 @@ if getent passwd "$ACCOUNT" >/dev/null; then
 	# this number after it (note CG section 4).
 	AUID="$(getent passwd "$ACCOUNT" | cut -d: -f3)"
 fi
+# Review RA4-6: a run that stopped after step 3 or step 5 has lost the
+# user and its entry in $ANCHOR, so step 2b keeps the uid, and the
+# registries it reads, in a file only root writes until its take-back is
+# done; a later run reads it back.
+STASH="/etc/derm/uninstall-$SLUG.uid"
+if [ -z "$AUID" ]; then AUID="$("${A[@]}" anchor-uid "$SLUG" 2>/dev/null || true)"; fi
+if [ -f "$STASH" ] && [ ! -L "$STASH" ]; then
+	[ -n "$AUID" ] || AUID="$(head -n 1 "$STASH")"
+	while IFS= read -r r; do
+		case "$r" in /*) REGS+=("$r") ;; esac
+	done < <(tail -n +2 "$STASH")
+fi
+case "$AUID" in ''|0|*[!0-9]*) AUID="" ;; esac
 UIDARG=()
 [ -n "$AUID" ] && UIDARG=(--uid "$AUID")
 
@@ -122,6 +136,31 @@ if [ "$OURS" = 1 ]; then
 	fi
 else
 	echo "   no user $ACCOUNT"
+fi
+
+# Step A4, Tony's call C-1 (a) (review RA4-6): the account's entries in the
+# registered projects' access lists are taken back here, by number, while
+# the number is known and with the account's processes gone. The helper
+# opens every part with no link followed and writes through the held inode
+# (accounts.py acl-takeback); it takes only entries naming this uid and
+# widens nothing.
+say "2b. the access lists in the registered projects that name $ACCOUNT's uid${AUID:+ $AUID}"
+if [ -z "$AUID" ]; then
+	echo "   its uid is not known (no user $ACCOUNT, no entry in $ANCHOR, no $STASH): nothing taken back"
+elif [ "$DRY" = 1 ]; then
+	tb="$("${A[@]}" acl-takeback "$AUID" --dry-run "${REGS[@]}" 2>&1)" || true
+	[ -n "$tb" ] && printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done
+	echo "   (dry run: taken off nothing)"
+else
+	if [ -d /etc/derm ] && [ ! -L /etc/derm ]; then
+		(umask 077; { echo "$AUID"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH")
+	fi
+	if tb="$("${A[@]}" acl-takeback "$AUID" "${REGS[@]}" 2>&1)"; then
+		rm -f "$STASH"
+	else
+		echo "   not every list was changed; step 6 names what is left, and running this again tries again:"
+	fi
+	if [ -n "$tb" ]; then printf '%s\n' "$tb" | while IFS= read -r l; do echo "   $l"; done; else echo "   none named it"; fi
 fi
 
 say "3. the entry for $ACCOUNT in $ANCHOR"
@@ -206,7 +245,7 @@ if [ "$LEFT" -gt 0 ]; then
 			echo "   derm could not check every folder's access list for uid $AUID:"
 		fi
 		if [ -n "$held" ]; then
-			echo "   these access lists still name uid $AUID; derm project remove takes its own grant back, or as root:"
+			echo "   these access lists still name uid $AUID (step 2b could not take them all back); as root:"
 			printf '%s\n' "$held" | while IFS= read -r p; do echo "     $p"; done
 		fi
 	fi

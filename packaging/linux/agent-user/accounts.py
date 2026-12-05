@@ -1073,29 +1073,206 @@ def acl_names(path, gid, uid):
     return found
 
 
-def group_folders(gid, registries, cap=1 << 20, walk_cap=200000, uid=None):
-    """SBT-6 (S box test): the folders a person's registered projects name,
-    and every folder above each, that still carry `gid` (the accounts'
-    group, about to be deleted), as (lines, problems). Each registry
-    (`~/.derm/projects.json`, contracts/projects.md 1.2) is opened with no
-    link followed at any part (review P2R-13) and read up to `cap` bytes.
-    A registry that is not there names nothing; one that is there but under
-    a link, not a plain file, too big or not JSON is a problem (second
-    review F9), and the caller keeps the group. Paths are read as written
-    (`folder` is a real path when `derm project add` took it) and never
-    followed: lstat only. Review P2R-13: what the accounts made inside each
-    folder carries their group too, so each is walked, no link followed, up
-    to `walk_cap` entries, and counted in one line per folder (second
-    review F9: not every file); a folder with more is named as not checked
-    whole. P2B-10: the entries beside a project in a folder above it that
-    carries the group are listed too. Step A4: a folder whose access or
-    default list names `gid`, or the account's `uid` when given, is named
-    with the `setfacl -x` line that takes the entries back by number, and
-    the entries inside that carry it are counted in one line with the
-    recursive line (`-P`: no link followed). `gid` None checks the uid
-    only."""
-    out = set()
-    above = set()
+ACL_USER_OBJ = 0x01
+ACL_GROUP_OBJ = 0x04
+ACL_MASK = 0x10
+ACL_OTHER = 0x20
+
+
+def acl_decode(raw):
+    """A list as the kernel stores it (version 2, then le16 tag, le16 perm,
+    le32 id per entry), or None when it is not whole."""
+    if len(raw) < 4 or (len(raw) - 4) % 8 or int.from_bytes(raw[:4], "little") != 2:
+        return None
+    return [
+        [int.from_bytes(raw[i:i + 2], "little"), int.from_bytes(raw[i + 2:i + 4], "little"),
+         int.from_bytes(raw[i + 4:i + 8], "little")]
+        for i in range(4, len(raw), 8)
+    ]
+
+
+def acl_encode(entries):
+    out = (2).to_bytes(4, "little")
+    for tag, perm, ident in sorted(entries, key=lambda e: (e[0], e[2])):
+        out += tag.to_bytes(2, "little") + perm.to_bytes(2, "little") + ident.to_bytes(4, "little")
+    return out
+
+
+def acl_without_uid(entries, uid):
+    """`entries` without the named user entry for `uid`, or None when it has
+    none. The mask never widens: the old mask cut to the union of what is
+    left; with no named entry left, the mask goes and the owning group's
+    entry is cut to it (acl 2.3.2 tools/do_set.c remove_extended_entries:
+    the owning group keeps no right it did not have)."""
+    left = [e for e in entries if not (e[0] == ACL_USER and e[2] == uid)]
+    if len(left) == len(entries):
+        return None
+    mask = next((e for e in left if e[0] == ACL_MASK), None)
+    if mask is not None:
+        union = 0
+        for e in left:
+            if e[0] in (ACL_USER, ACL_GROUP, ACL_GROUP_OBJ):
+                union |= e[1]
+        if any(e[0] in (ACL_USER, ACL_GROUP) for e in left):
+            mask[1] &= union
+        else:
+            for e in left:
+                if e[0] == ACL_GROUP_OBJ:
+                    e[1] &= mask[1]
+            left = [e for e in left if e[0] != ACL_MASK]
+    return left
+
+
+def acl_takeback_one(fd, show, uid, dry, problems):
+    """Takes `uid`'s named user entries off the access list (and, on a
+    folder, the default list) of the inode `fd` holds (an O_PATH descriptor
+    opened with no link followed), through /proc/self/fd/<fd>: the name is
+    never looked up again. A list left with only the base entries is kept
+    by the kernel as the mode (posix_acl_update_mode). True when it named
+    the uid."""
+    st = os.fstat(fd)
+    if stat.S_ISLNK(st.st_mode):
+        return False
+    here = f"/proc/self/fd/{fd}"
+    names = [ACL_ACCESS] + ([ACL_DEFAULT] if stat.S_ISDIR(st.st_mode) else [])
+    hit = False
+    for name in names:
+        try:
+            raw = os.getxattr(here, name)
+        except OSError as e:
+            if e.errno not in (errno.ENODATA, errno.ENOTSUP, errno.EOPNOTSUPP):
+                problems.append(f"{show}: its list not read ({e.strerror or e})")
+            continue
+        entries = acl_decode(raw)
+        if entries is None:
+            problems.append(f"{show}: its list is not one the kernel writes; left as it is")
+            continue
+        left = acl_without_uid(entries, uid)
+        if left is None:
+            continue
+        hit = True
+        if dry:
+            continue
+        try:
+            os.setxattr(here, name, acl_encode(left))
+        except OSError as e:
+            problems.append(f"{show}: uid {uid} not taken off its list ({e.strerror or e})")
+    return hit
+
+
+def acl_takeback(uid, registries, dry=False, walk_cap=200000, cap=1 << 20):
+    """Step A4, Tony's call C-1 (a) (review RA4-6): as root, takes the agent
+    account's uid off every access and default list in each registered
+    project, on the project's folder, every folder above it, and what it
+    holds (up to `walk_cap` entries), by number: an entry keeps its number
+    after userdel, and a user made later with it would get the project
+    (note CG run U3). Every part is opened from `/` with O_PATH|O_NOFOLLOW,
+    a link at any part is not followed (inside: skipped), folders are walked
+    through the held descriptor, and the lists are written through
+    /proc/self/fd/<n> of the held inode: an agent that swaps a name changes
+    which inode is reached, never makes root follow a link (note CG S2/S3).
+    Only entries naming `uid` go, and no right widens (acl_without_uid), so
+    a file an agent linked in loses only the gone account's entry. Returns
+    (lines, problems)."""
+    folders, problems = registry_folders(registries, cap)
+    lines = []
+    done = set()
+
+    def chain(folder):
+        parts = [x for x in folder.split("/") if x]
+        if not folder.startswith("/") or any(x in (".", "..") for x in parts):
+            raise OSError(errno.EINVAL, "not a plain absolute path", folder)
+        fd = os.open("/", os.O_PATH | os.O_CLOEXEC)
+        held = [("/", fd)]
+        path = ""
+        try:
+            for x in parts:
+                path += "/" + x
+                nxt = os.open(x, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=held[-1][1])
+                held.append((path, nxt))
+                if stat.S_ISLNK(os.fstat(nxt).st_mode):
+                    raise OSError(errno.ELOOP, "a link on the path is not followed", path)
+        except OSError:
+            for _, f in held:
+                os.close(f)
+            raise
+        return held
+
+    for folder in folders:
+        top = os.path.normpath(folder)
+        try:
+            held = chain(top)
+        except OSError as e:
+            problems.append(f"{top}: not reached ({e.strerror or e})")
+            continue
+        try:
+            for path, fd in held:
+                if path in done:
+                    continue
+                done.add(path)
+                if acl_takeback_one(fd, path, uid, dry, problems):
+                    lines.append(f"{path}: uid {uid} {'named' if dry else 'taken off'}")
+            if not stat.S_ISDIR(os.fstat(held[-1][1]).st_mode):
+                continue
+            count = 0
+            seen = 0
+            stack = [(top, os.open(f"/proc/self/fd/{held[-1][1]}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC))]
+            whole = True
+            while stack:
+                dpath, dfd = stack.pop()
+                try:
+                    try:
+                        names = sorted(os.listdir(dfd))
+                    except OSError as e:
+                        problems.append(f"{dpath}: not read ({e.strerror or e})")
+                        continue
+                    for name in names:
+                        seen += 1
+                        if seen > walk_cap:
+                            whole = False
+                            break
+                        full = os.path.join(dpath, name)
+                        try:
+                            cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+                        except OSError:
+                            continue
+                        try:
+                            st = os.fstat(cfd)
+                            if stat.S_ISLNK(st.st_mode):
+                                continue
+                            if full not in done and acl_takeback_one(cfd, full, uid, dry, problems):
+                                count += 1
+                            if stat.S_ISDIR(st.st_mode):
+                                stack.append((full, os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)))
+                        except OSError as e:
+                            problems.append(f"{full}: {e.strerror or e}")
+                        finally:
+                            os.close(cfd)
+                finally:
+                    os.close(dfd)
+                if not whole:
+                    break
+            for _, dfd in stack:
+                os.close(dfd)
+            if count:
+                lines.append(f"{top}: uid {uid} {'named' if dry else 'taken off'} {count} entries inside")
+            if not whole:
+                problems.append(f"{top}: more than {walk_cap} entries; what lies past them was not checked: sudo getfacl -R -P -n {shq(top)}")
+        finally:
+            for _, f in held:
+                os.close(f)
+    return lines, problems
+
+
+def registry_folders(registries, cap=1 << 20):
+    """The project folders the person registries name, as (folders,
+    problems). Each registry (`~/.derm/projects.json`, contracts/projects.md
+    1.2) is opened with no link followed at any part (review P2R-13) and read
+    up to `cap` bytes. A registry that is not there names nothing; one that
+    is there but under a link, not a plain file, too big or not JSON is a
+    problem (second review F9). A folder that is not an absolute path is
+    left out."""
+    folders = []
     problems = []
     for reg in registries:
         if not os.path.lexists(reg):
@@ -1128,53 +1305,82 @@ def group_folders(gid, registries, cap=1 << 20, walk_cap=200000, uid=None):
             folder = p.get("folder") if isinstance(p, dict) else None
             if not isinstance(folder, str) or not folder.startswith("/") or "\0" in folder:
                 continue
-            top = os.path.normpath(folder)
-            seen = 0
-            carry = 0
-            listed = set()
-            listed_n = 0
-            whole = True
-            for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: None):
-                for name in dirs + files:
-                    seen += 1
-                    if seen > walk_cap:
-                        whole = False
-                        break
-                    full = os.path.join(root, name)
-                    try:
-                        if gid is not None and os.lstat(full).st_gid == gid:
-                            carry += 1
-                    except OSError:
-                        pass
-                    names = acl_names(full, gid, uid)
-                    if names:
-                        listed_n += 1
-                        listed.update(names)
-                if not whole:
+            folders.append(folder)
+    return folders, problems
+
+
+def group_folders(gid, registries, cap=1 << 20, walk_cap=200000, uid=None):
+    """SBT-6 (S box test): the folders a person's registered projects name,
+    and every folder above each, that still carry `gid` (the accounts'
+    group, about to be deleted), as (lines, problems). Each registry
+    (`~/.derm/projects.json`, contracts/projects.md 1.2) is opened with no
+    link followed at any part (review P2R-13) and read up to `cap` bytes.
+    A registry that is not there names nothing; one that is there but under
+    a link, not a plain file, too big or not JSON is a problem (second
+    review F9), and the caller keeps the group. Paths are read as written
+    (`folder` is a real path when `derm project add` took it) and never
+    followed: lstat only. Review P2R-13: what the accounts made inside each
+    folder carries their group too, so each is walked, no link followed, up
+    to `walk_cap` entries, and counted in one line per folder (second
+    review F9: not every file); a folder with more is named as not checked
+    whole. P2B-10: the entries beside a project in a folder above it that
+    carries the group are listed too. Step A4: a folder whose access or
+    default list names `gid`, or the account's `uid` when given, is named
+    with the `setfacl -x` line that takes the entries back by number, and
+    the entries inside that carry it are counted in one line with the
+    recursive line (`-P`: no link followed). `gid` None checks the uid
+    only."""
+    out = set()
+    above = set()
+    folders, problems = registry_folders(registries, cap)
+    for folder in folders:
+        top = os.path.normpath(folder)
+        seen = 0
+        carry = 0
+        listed = set()
+        listed_n = 0
+        whole = True
+        for root, dirs, files in os.walk(top, followlinks=False, onerror=lambda e: None):
+            for name in dirs + files:
+                seen += 1
+                if seen > walk_cap:
+                    whole = False
                     break
-            if not whole:
-                find = f"find {top} -gid {gid}; " if gid is not None else ""
-                out.add(f"{top}: not checked whole (more than {walk_cap} entries); {find}sudo getfacl -R -P -n {shq(top)}")
-            elif carry:
-                out.add(f"{top}: {carry} entries inside carry it; find {top} -gid {gid}")
-            if listed:
-                spec = ",".join(sorted(listed))
-                out.add(f"{top}: {listed_n} entries inside name it in their access lists; sudo setfacl -R -P -x {spec} {shq(top)}")
-            path = top
-            while True:
+                full = os.path.join(root, name)
                 try:
-                    if gid is not None and os.lstat(path).st_gid == gid:
-                        out.add(path)
-                        if path != top:
-                            above.add(path)
+                    if gid is not None and os.lstat(full).st_gid == gid:
+                        carry += 1
                 except OSError:
                     pass
-                names = acl_names(path, gid, uid)
+                names = acl_names(full, gid, uid)
                 if names:
-                    out.add(f"{path}: its access list names {', '.join(names)}; sudo setfacl -x {','.join(names)} {shq(path)}")
-                if path == "/":
-                    break
-                path = os.path.dirname(path)
+                    listed_n += 1
+                    listed.update(names)
+            if not whole:
+                break
+        if not whole:
+            find = f"find {top} -gid {gid}; " if gid is not None else ""
+            out.add(f"{top}: not checked whole (more than {walk_cap} entries); {find}sudo getfacl -R -P -n {shq(top)}")
+        elif carry:
+            out.add(f"{top}: {carry} entries inside carry it; find {top} -gid {gid}")
+        if listed:
+            spec = ",".join(sorted(listed))
+            out.add(f"{top}: {listed_n} entries inside name it in their access lists; sudo setfacl -R -P -x {spec} {shq(top)}")
+        path = top
+        while True:
+            try:
+                if gid is not None and os.lstat(path).st_gid == gid:
+                    out.add(path)
+                    if path != top:
+                        above.add(path)
+            except OSError:
+                pass
+            names = acl_names(path, gid, uid)
+            if names:
+                out.add(f"{path}: its access list names {', '.join(names)}; sudo setfacl -x {','.join(names)} {shq(path)}")
+            if path == "/":
+                break
+            path = os.path.dirname(path)
     # P2B-10 (P2 box test): a folder above a project that carries the group
     # passes it to what is made in it when it is setgid (the box's
     # /srv/agents, 2770), so its entries beside the project carry the id
@@ -1297,6 +1503,27 @@ def main(argv):
             for why in problems:
                 print(f"group-folders: {why}", file=sys.stderr)
             return 3 if problems else 0
+        if cmd == "acl-takeback" and rest and rest[0].isdigit():
+            # acl-takeback <uid> [--dry-run] <registry>...
+            uid = int(rest[0])
+            regs = rest[1:]
+            dry = regs[:1] == ["--dry-run"]
+            if dry:
+                regs = regs[1:]
+            # The uninstaller runs it as root; run as a person it changes
+            # only lists that person may change.
+            lines, problems = acl_takeback(uid, regs, dry=dry)
+            for line in lines:
+                print(line)
+            for why in problems:
+                print(f"acl-takeback: {why}", file=sys.stderr)
+            return 3 if problems else 0
+        if cmd == "anchor-uid" and len(rest) == 1:
+            data = read_anchor()
+            for a in (data or {}).get("accounts", []):
+                if a["name"] == account_name(rest[0]):
+                    print(a["uid"])
+            return 0
         if cmd == "anchor-names" and not rest:
             data = read_anchor()
             for a in (data or {}).get("accounts", []):

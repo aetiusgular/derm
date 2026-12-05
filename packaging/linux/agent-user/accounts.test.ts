@@ -402,6 +402,31 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
   // namespaces, AppArmor's bwrap-userns-restrict profile. A missing layer
   // is no failure (the chat runs on its domain alone and says so, P-C9), so
   // these are skipped lines that name the fix.
+  // Review RA4-6 (Tony's call C-1 (a)): the uninstaller takes the account's
+  // uid off the registered projects' lists itself, before it removes the
+  // account's entry in agents.json (step 3) and the user (step 5), and
+  // keeps the uid where a run that stopped after those can read it back.
+  it("takes the account's uid back before it loses the number (RA4-6)", () => {
+    const un = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
+    const takeback = un.indexOf('acl-takeback "$AUID" "${REGS[@]}"');
+    expect(takeback).toBeGreaterThan(0);
+    expect(takeback).toBeLessThan(un.indexOf('"${A[@]}" remove "$SLUG"'));
+    expect(takeback).toBeLessThan(un.indexOf("run userdel"));
+    expect(un).toContain('anchor-uid "$SLUG"');
+    expect(un).toContain("$STASH");
+    // No setfacl runs on a path an agent could change.
+    expect(un).not.toMatch(/^[^#]*\brun setfacl/m);
+    const base = mkdtempSync(join(tmpdir(), "derm-ra4-6-"));
+    const proj = join(base, "proj");
+    mkdirSync(proj);
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+    const r = py("acl-takeback", "54322", "--dry-run", reg);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("");
+    expect(py("acl-takeback", "x", reg).status).toBe(2);
+  });
+
   it("names what the mount layer needs (PG-6)", () => {
     const run = (bwrap: string, restrict: string | null, profile: string) => {
       const base = mkdtempSync(join(tmpdir(), "derm-pg6-"));

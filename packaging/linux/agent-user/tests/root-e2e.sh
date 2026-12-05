@@ -400,7 +400,65 @@ AUDIT_MADE=0
 [ -d /etc/audit/rules.d ] || { mkdir -p /etc/audit/rules.d; AUDIT_MADE=1; }
 printf '## derm: the Linux OS feed\n## The agent account derm-max1 (uid 424242), home /var/lib/derm/agents/max1: x\n' >/etc/audit/rules.d/50-derm-424242.rules
 printf '## derm: the Linux OS feed\n## The agent account derm-other9 (uid 424243), home /var/lib/derm/agents/other9: x\n' >/etc/audit/rules.d/50-derm-424243.rules
+# Step A4, Tony's call C-1 (a) (review RA4-6): the owner's registered
+# project names max1's uid in its lists (derm project add's grant, written
+# here as the kernel stores it) and t2's; the uninstaller takes max1's
+# uid back by number and leaves t2's. The registry is unreadable for the
+# first run, so its take-back stops short and keeps the uid; a second run,
+# after the user and its agents.json entry are gone, reads it back.
+OHOME="$(getent passwd "$OWNER" | cut -d: -f6)"
+cat >"$WORK/acl.py" <<'PY'
+import os, sys
+def enc(es):
+    out = (2).to_bytes(4, "little")
+    for t, p, i in sorted(es, key=lambda e: (e[0], e[2])):
+        out += t.to_bytes(2, "little") + p.to_bytes(2, "little") + i.to_bytes(4, "little")
+    return out
+if sys.argv[1] == "set":  # set <path> <access|default> <uid:perm>...
+    path, which = sys.argv[2], "system.posix_acl_" + sys.argv[3]
+    m = os.lstat(path).st_mode
+    es = [(1, (m >> 6) & 7, 0xFFFFFFFF), (4, (m >> 3) & 7, 0xFFFFFFFF), (0x20, m & 7, 0xFFFFFFFF)]
+    union = (m >> 3) & 7
+    for spec in sys.argv[4:]:
+        i, p = spec.split(":")
+        es.append((2, int(p), int(i)))
+        union |= int(p)
+    es.append((0x10, union, 0xFFFFFFFF))
+    os.setxattr(path, which, enc(es), follow_symlinks=False)
+else:  # names <path> <access|default>: the named users' uids
+    try:
+        raw = os.getxattr(sys.argv[2], "system.posix_acl_" + sys.argv[3], follow_symlinks=False)
+    except OSError:
+        raw = b""
+    print(" ".join(str(int.from_bytes(raw[i + 4:i + 8], "little")) for i in range(4, len(raw), 8)
+                   if int.from_bytes(raw[i:i + 2], "little") == 2))
+PY
+acl_as() { runuser -u "$OWNER" -- "$PY" -I "$WORK/acl.py" "$@"; }
+PROJ="$OHOME/ra4-6"
+install -d -o "$OWNER" -m 0700 "$OHOME/.derm"
+install -d -o "$OWNER" -m 0755 "$PROJ" "$PROJ/src"
+runuser -u "$OWNER" -- sh -c "echo x >'$PROJ/src/a.rs'"
+runuser -u "$OWNER" -- ln -s /etc/hostname "$PROJ/src/link"
+HOME_MODE_PRE="$(stat -c '%a' "$OHOME")"
+acl_as set "$OHOME" access "$UID1:1"
+acl_as set "$PROJ" access "$UID1:7" "$UID2:7"
+acl_as set "$PROJ" default "$UID1:7"
+acl_as set "$PROJ/src/a.rs" access "$UID1:6"
+printf 'not json' >"$OHOME/.derm/projects.json"
+chown "$OWNER" "$OHOME/.derm/projects.json"
 "$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1.log" 2>&1; expect "uninstall max1" 0 "$?"
+grep -q "^== 2b. the access lists in the registered projects that name derm-max1's uid $UID1" "$WORK/un1.log"; expect "...step 2b names the uid (RA4-6)" 0 "$?"
+expect "...a registry it cannot read keeps the uid for a later run" "$UID1" "$(head -n 1 /etc/derm/uninstall-max1.uid 2>/dev/null)"
+printf '{"version":1,"projects":[{"id":"6853732bf2a99f2b","folder":"%s","name":"p","added":1}]}\n' "$PROJ" >"$OHOME/.derm/projects.json"
+"$ROOT_UNINSTALL" --account max1 --yes >"$WORK/un1b.log" 2>&1; expect "uninstall max1 again, the user gone" 0 "$?"
+grep -q "uid $UID1 taken off" "$WORK/un1b.log"; expect "...takes the uid back by the kept number" 0 "$?"
+expect "the home's list names no max1" "" "$(acl_as names "$OHOME" access)"
+expect "the project's list keeps t2 only" "$UID2" "$(acl_as names "$PROJ" access)"
+expect "...its default list names no max1" "" "$(acl_as names "$PROJ" default)"
+expect "...nor a file inside" "" "$(acl_as names "$PROJ/src/a.rs" access)"
+expect "...the home's mode is as it was" "$HOME_MODE_PRE" "$(stat -c '%a' "$OHOME")"
+[ -e /etc/derm/uninstall-max1.uid ]; expect "...and the kept uid is gone" 1 "$?"
+rm -rf "$PROJ" "$OHOME/.derm"
 # Step S7 (box test Look out for 43): removing an account signs nothing out
 # at the vendor, so the uninstaller names each harness's logout first.
 grep -q "derm agents logout claude-code --account max1" "$WORK/un1.log"; expect "...names Claude Code's logout first" 0 "$?"

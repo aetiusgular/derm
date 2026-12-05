@@ -335,3 +335,100 @@ fn a4_project_remove_takes_back_the_recorded_grants_and_nothing_else() {
     assert!(get(&home, ACCESS).is_none(), "{:?}", get(&home, ACCESS));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ---- The uninstaller's take-back (fix round 1, review RA4-6) ----
+
+/// Tony's call C-1 (a): the uninstaller takes the account's entries back,
+/// by number, before `userdel` (note CG run U3: a user made later with the
+/// uid reaches the home and the project). `accounts.py acl-takeback <uid>`
+/// takes the uid off the access and default lists of each registered
+/// folder, every folder above it and what it holds; it follows no link (a
+/// link inside to a file outside keeps its entry; a registered path through
+/// a link is not reached and is named); it leaves every other entry (the
+/// person's own) and widens no right (the owning group cut to the mask when
+/// the mask goes). `--dry-run` names and changes nothing. On `e205f98` the
+/// command does not exist (the uninstaller only printed `setfacl` lines).
+#[test]
+fn a4_the_uninstaller_takes_the_accounts_uid_back_by_number_and_follows_no_link() {
+    let root = scratch("takeback");
+    let home = root.join("home");
+    let proj = home.join("proj");
+    let sub = proj.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let file = sub.join("made.txt");
+    std::fs::write(&file, "x").unwrap();
+    let outside = root.join("outside.txt");
+    std::fs::write(&outside, "x").unwrap();
+    std::os::unix::fs::symlink(&outside, proj.join("link")).unwrap();
+    let base = |u: u16, g: u16, m: u16, o: u16| {
+        vec![
+            (USER_OBJ, u, UNDEFINED),
+            (USER, m, ACCOUNT_UID),
+            (GROUP_OBJ, g, UNDEFINED),
+            (MASK, m | g, UNDEFINED),
+            (OTHER, o, UNDEFINED),
+        ]
+    };
+    set(&home, ACCESS, &base(7, 5, 1, 0));
+    let mut p = base(7, 5, 7, 5);
+    p.insert(2, (USER, 5, PERSONS_OWN));
+    set(&proj, ACCESS, &p);
+    set(&proj, DEFAULT, &p);
+    set(&sub, DEFAULT, &base(7, 5, 7, 5));
+    set(&file, ACCESS, &base(6, 4, 6, 4));
+    set(&outside, ACCESS, &base(6, 4, 6, 4));
+    let reg = registry_for(&root, &std::fs::canonicalize(&proj).unwrap());
+    let py = |args: &[&str]| run(Command::new("python3").arg("-I").arg(helper()).args(args));
+    let uid = ACCOUNT_UID.to_string();
+
+    let dry = py(&["acl-takeback", &uid, "--dry-run", reg.to_str().unwrap()]);
+    assert_eq!(dry.status.code(), Some(0), "{}", text(&dry));
+    assert!(text(&dry).contains("named"), "{}", text(&dry));
+    assert!(
+        names(&get(&proj, ACCESS), USER, ACCOUNT_UID),
+        "a dry run changes nothing"
+    );
+
+    let o = py(&["acl-takeback", &uid, reg.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o));
+    for (path, name) in [
+        (&home, ACCESS),
+        (&proj, ACCESS),
+        (&proj, DEFAULT),
+        (&sub, DEFAULT),
+        (&file, ACCESS),
+    ] {
+        assert!(
+            !names(&get(path, name), USER, ACCOUNT_UID),
+            "{} {name}: {:?}",
+            path.display(),
+            get(path, name)
+        );
+    }
+    // The person's own entry stays; the link's target is untouched.
+    assert!(names(&get(&proj, ACCESS), USER, PERSONS_OWN));
+    assert!(names(&get(&proj, DEFAULT), USER, PERSONS_OWN));
+    assert!(names(&get(&outside, ACCESS), USER, ACCOUNT_UID));
+    // Only the base was left on the home and the file: kept as the mode,
+    // the owning group no wider than before.
+    assert!(get(&home, ACCESS).is_none());
+    assert_eq!(
+        std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+        0o750
+    );
+    assert!(get(&file, ACCESS).is_none());
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+
+    // A registered path through a link is not reached: named, exit 3.
+    std::os::unix::fs::symlink(&home, root.join("homelink")).unwrap();
+    set(&proj, ACCESS, &base(7, 5, 7, 5));
+    let linked = registry_for(&root, &root.join("homelink/proj"));
+    let o = py(&["acl-takeback", &uid, linked.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    assert!(text(&o).contains("not reached"), "{}", text(&o));
+    assert!(names(&get(&proj, ACCESS), USER, ACCOUNT_UID));
+    let _ = std::fs::remove_dir_all(&root);
+}
