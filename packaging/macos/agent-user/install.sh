@@ -1,0 +1,169 @@
+#!/bin/sh
+# Sets up derm's agent accounts on macOS (lane B2; contracts/macos-accounts.md).
+# Run as root, on the person's yes. It changes the system: read what it
+# prints first, or run it with --dry-run (which changes nothing and runs
+# anywhere). uninstall.sh undoes every step.
+#
+#   sudo packaging/macos/agent-user/install.sh --account <slug> [--derm <path>] [--dry-run] [--yes]
+#
+# What it does, each step printed before it runs:
+#   1. C6: derm's root copy. /usr/local/lib/derm/bin/derm (root:wheel, 0755),
+#      copied from --derm (default: the derm on PATH); every folder from / to
+#      it must be a real folder of root's that only root can change. The same
+#      binary again as /usr/local/lib/derm/bin/derm-macos-account, the root
+#      helper C5's sudoers rule names (derm starts as the helper when run by
+#      that name: request R-4, main.rs). The undo, uninstall.sh, is copied
+#      the same way to /usr/local/lib/derm/agent-user/. The three sha256s,
+#      read back from the copies, go in /private/etc/derm/install.sha256;
+#      the undo checks them before it runs.
+#   2. C9: /private/etc/ssh/sshd_config.d/100-derm.conf with
+#      "DenyGroups derm-agents", only when sshd_config has its Include line
+#      (else it says so, and you add the line by hand).
+#   3. Lists the system extensions (systemextensionsctl list): a network
+#      extension in front of pf may answer the account's DNS (contract C4).
+#   4. The account steps, run by the root copy (never by a derm the person
+#      can change): the group and the account (C2), its home 0700 and the
+#      sign-in folders (C3, C10), the locked keychain (C10), the cron and at
+#      deny lines (C2 (2)), the pf anchor and its LaunchDaemon (C4), the
+#      sudoers rule last (C5).
+#      NOT BUILT YET: the root copy's `derm agents macos-install` is wired
+#      by integration (request R-4); until then step 4 stops and says so.
+
+set -eu
+umask 022
+
+SLUG=""
+DERM=""
+DRY=0
+YES=0
+ROOT_LIB=/usr/local/lib/derm
+ROOT_DERM=$ROOT_LIB/bin/derm
+ROOT_HELPER=$ROOT_LIB/bin/derm-macos-account
+ROOT_UNDO=$ROOT_LIB/agent-user/uninstall.sh
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+ETC_DERM=/private/etc/derm
+SUMS=$ETC_DERM/install.sha256
+SSHD_CONFIG=/private/etc/ssh/sshd_config
+SSHD_DROPIN=/private/etc/ssh/sshd_config.d/100-derm.conf
+
+die() { echo "install.sh: $*" >&2; exit 1; }
+say() { echo "== $*"; }
+run() {
+	printf '   $'
+	printf ' %s' "$@"
+	printf '\n'
+	if [ "$DRY" = 0 ]; then "$@"; fi
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--account) SLUG="${2:-}"; shift 2 ;;
+		--derm) DERM="${2:-}"; shift 2 ;;
+		--dry-run) DRY=1; shift ;;
+		--yes) YES=1; shift ;;
+		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+		*) die "unknown argument: $1" ;;
+	esac
+done
+
+# The slug as Linux's (run/user/slug.rs): 1 to 15 of a-z, 0-9 and -;
+# agent, agents and agent-* reserved.
+case "$SLUG" in
+	''|*[!a-z0-9-]*) die "--account must be 1 to 15 of a-z, 0-9 and - (got '$SLUG')" ;;
+	agent|agents|agent-*) die "--account $SLUG is reserved" ;;
+esac
+[ "${#SLUG}" -le 15 ] || die "--account must be at most 15 characters"
+ACCOUNT="derm-$SLUG"
+
+if [ "$DRY" = 0 ]; then
+	[ "$(uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
+	[ "$(id -u)" = 0 ] || die "run as root (or with --dry-run)"
+fi
+if [ -z "$DERM" ]; then DERM="$(command -v derm || true)"; fi
+[ -n "$DERM" ] || die "no derm on PATH; name it with --derm <path>"
+case "$DERM" in
+	/*) ;;
+	*) die "--derm must be an absolute path (got '$DERM')" ;;
+esac
+[ -f "$DERM" ] && [ ! -L "$DERM" ] || die "$DERM is not a regular file"
+
+# Every folder from / to $1 is a real folder of root's that only root can
+# change (contract C1's rule, rules case 37). macOS stat: -f '%u %Lp'.
+root_folders() {
+	path="$1"
+	at=""
+	rest="${path#/}"
+	check_one /
+	while [ -n "$rest" ]; do
+		part="${rest%%/*}"
+		if [ "$part" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+		at="$at/$part"
+		[ -e "$at" ] || [ -L "$at" ] || continue
+		check_one "$at"
+	done
+}
+check_one() {
+	[ ! -L "$1" ] || die "$1 is a link: refused (contract C6)"
+	[ -d "$1" ] || die "$1 is not a folder"
+	set -- "$1" "$(stat -f '%u %Lp' "$1")"
+	owner="${2%% *}"
+	mode="${2#* }"
+	[ "$owner" = 0 ] || die "$1 is not root's (owner uid $owner)"
+	case "$mode" in
+		*[2367]?|*[2367]) die "$1 is group or world writable (mode $mode)" ;;
+	esac
+}
+
+echo "This sets up the agent account $ACCOUNT (derm, contracts/macos-accounts.md)."
+echo "derm's root copy: $ROOT_DERM, from $DERM."
+[ "$DRY" = 1 ] && echo "(dry run: nothing changes)"
+if [ "$DRY" = 0 ] && [ "$YES" = 0 ]; then
+	printf 'Go ahead? [y/N] '
+	read -r answer
+	[ "$answer" = y ] || [ "$answer" = Y ] || die "stopped; nothing changed"
+fi
+
+say "1. derm's root copy (contract C6)"
+if [ "$DRY" = 0 ]; then root_folders /usr/local/lib; fi
+run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB" "$ROOT_LIB/bin" "$ETC_DERM"
+if [ "$DRY" = 0 ]; then root_folders "$ROOT_LIB/bin"; root_folders "$ETC_DERM"; fi
+run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_DERM"
+run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_HELPER"
+run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
+run /usr/bin/install -o root -g wheel -m 0755 "$HERE/uninstall.sh" "$ROOT_UNDO"
+echo "   sha256 of $ROOT_DERM, $ROOT_HELPER and $ROOT_UNDO, read back from the copies, into $SUMS (root's, 0644)"
+if [ "$DRY" = 0 ]; then
+	[ ! -L "$ROOT_DERM" ] && [ ! -L "$ROOT_HELPER" ] && [ ! -L "$ROOT_UNDO" ] || die "a root copy is a link"
+	sum="$(/usr/bin/shasum -a 256 "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO")"
+	[ ! -L "$SUMS" ] || die "$SUMS is a link"
+	printf '%s\n' "$sum" >"$SUMS.new"
+	/bin/chmod 0644 "$SUMS.new"
+	/bin/mv -f "$SUMS.new" "$SUMS"
+fi
+
+say "2. SSH (contract C9): $SSHD_DROPIN"
+if [ -f "$SSHD_CONFIG" ] && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+(/private)?/etc/ssh/sshd_config\.d/\*' "$SSHD_CONFIG"; then
+	echo "   DenyGroups derm-agents"
+	if [ "$DRY" = 0 ]; then
+		[ ! -L "$SSHD_DROPIN" ] || die "$SSHD_DROPIN is a link"
+		printf '# derm agent accounts (contract C9): no SSH sign-in. Undo: uninstall.sh\nDenyGroups derm-agents\n' >"$SSHD_DROPIN.new"
+		/bin/chmod 0644 "$SSHD_DROPIN.new"
+		/bin/mv -f "$SSHD_DROPIN.new" "$SSHD_DROPIN"
+	fi
+else
+	echo "   NOT INSTALLED: $SSHD_CONFIG has no 'Include /etc/ssh/sshd_config.d/*'."
+	echo "   Add 'DenyGroups derm-agents' to $SSHD_CONFIG by hand to keep the accounts out of SSH."
+fi
+
+say "3. system extensions (contract C4: one may answer DNS in front of pf)"
+if [ "$DRY" = 0 ]; then
+	/usr/bin/systemextensionsctl list || echo "   (systemextensionsctl list failed; read it by hand)"
+else
+	echo "   \$ /usr/bin/systemextensionsctl list"
+fi
+
+say "4. the account $ACCOUNT, by derm's root copy"
+run "$ROOT_DERM" agents macos-install --account "$SLUG" ||
+	die "the root copy's 'agents macos-install' failed or is not built yet (request R-4); undo with uninstall.sh"
+say "done"
+echo "Undo: sudo $ROOT_UNDO --account $SLUG"
