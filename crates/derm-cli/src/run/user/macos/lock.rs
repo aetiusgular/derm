@@ -36,16 +36,6 @@ impl AccountLock {
     }
 }
 
-/// `derm-` and a slug of lower-case letters, digits and `-`.
-fn account_name_ok(account: &str) -> bool {
-    account.strip_prefix("derm-").is_some_and(|s| {
-        !s.is_empty()
-            && s.len() <= 64
-            && s.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    })
-}
-
 /// Takes the lock of `account` in `dir`, waiting up to `wait` for another
 /// holder. `Err(why)` names the account and why: the chat is refused.
 pub(crate) fn lock_account(
@@ -53,7 +43,7 @@ pub(crate) fn lock_account(
     account: &str,
     wait: Duration,
 ) -> Result<AccountLock, String> {
-    if !account_name_ok(account) {
+    if !super::launch::account_name_ok(account) {
         return Err(format!(
             "derm run: {account:?} is not an agent account's name"
         ));

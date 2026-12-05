@@ -31,6 +31,9 @@
 //! profile are a second wall that M1 settles (`run::seatbelt`).
 
 /// The per-account lock (C2 (5)): `lock::lock_account`.
+/// The plan's values to the helper (the design), the line, the
+/// environment: `launch.rs`.
+pub(crate) mod launch;
 pub(crate) mod lock;
 mod sweep;
 
@@ -57,9 +60,25 @@ pub(crate) struct LaunchSpec<'a> {
     pub profile: &'a str,
 }
 
-/// The argv `derm run` starts. Not built: lane B1.
-pub(crate) fn launch_argv(_spec: &LaunchSpec<'_>) -> Result<Vec<String>, String> {
-    Err("not built: lane B1 (contract C5)".into())
+/// The argv `derm run` starts: `/usr/bin/sudo -n -- <helper> --account
+/// <a> --home <h> --chat <id> --chat-dir <d> --profile <C7's text> --
+/// <harness> <args>` (contract C5). Every program by its root-owned path
+/// under `/usr/local/lib/derm/` (C6), every path plain and absolute, the
+/// chat's folder inside the account's home; anything else refuses. No
+/// sudo option but `-n`; no per-chat secret (the plan's values go by
+/// [`launch_argv_with_plan`]'s file, `launch.rs`).
+pub(crate) fn launch_argv(spec: &LaunchSpec<'_>) -> Result<Vec<String>, String> {
+    launch::launch_argv(spec, None)
+}
+
+/// [`launch_argv`] with `--plan <path>` among the helper's arguments: the
+/// 0600 file of the person's that holds the plan's values (the design in
+/// `launch.rs`; the helper checks it with `launch::plan_file_verdict`).
+pub(crate) fn launch_argv_with_plan(
+    spec: &LaunchSpec<'_>,
+    plan: &str,
+) -> Result<Vec<String>, String> {
+    launch::launch_argv(spec, Some(plan))
 }
 
 /// What the helper builds the chat's environment from (contract C5, B-C4).
@@ -90,9 +109,16 @@ pub(crate) struct ChatEnvSpec<'a> {
 
 /// The environment the helper gives the harness, built from constants,
 /// `spec` and the kept names of `spec.plan_env` alone (the helper reads none
-/// of its own). Not built: lane B1.
-pub(crate) fn chat_env(_spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>, String> {
-    Err("not built: lane B1 (contract C5)".into())
+/// of its own). The constants (`HOME`, `USER`, `LOGNAME` the account's;
+/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder,
+/// `LANG`, `TERM`, `DERM_CHAT_ID`, `DERM_CHAT_TOKEN_FILE`,
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`) win; of the plan only Revise 4's
+/// other 28 names are kept, every other name dropped. Refuses, naming it:
+/// `CLAUDE_CODE_OAUTH_TOKEN` in the plan (case 286), a kept value holding
+/// the chat token, a NUL or a newline, a name set twice to two values, a
+/// chat token too short to check for, a folder or store outside the home.
+pub(crate) fn chat_env(spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>, String> {
+    launch::chat_env(spec)
 }
 
 /// Call B-C4 (d), the start check (contract C2): `Ok` only when no running
