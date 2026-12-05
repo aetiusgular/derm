@@ -33,7 +33,7 @@ pub use derm_core::project::ProjectId;
 /// The registry's file name inside `~/.derm` (0600 in a 0700 folder).
 pub const FILE: &str = "projects.json";
 /// The registry is read up to this size (contracts/projects.md 1.1).
-const MAX_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 1024 * 1024;
 /// A git link file is read up to this size (section 1.5).
 const MAX_GIT_LINK: u64 = 4 * 1024;
 /// A project's label (section 1.2).
@@ -790,7 +790,8 @@ fn add(
         return fail(err, why);
     }
     if !who.is_empty() {
-        match grant_with(&real, &who, &others) {
+        let room = room_left(&reg, &acls, acls.get(id.as_str()).map_or(0, Vec::len));
+        match grant_with(&real, &who, &others, room) {
             Ok((records, n)) => {
                 notes.extend(n);
                 if records.is_empty() {
@@ -896,14 +897,16 @@ fn grant_with(
     real: &Path,
     who: &[(String, u32)],
     others: &[AclRecord],
+    room: usize,
 ) -> Result<(Vec<AclRecord>, Vec<String>), String> {
     let who = grantees_of(who);
-    let g = grant::grant(
+    let g = grant::grant_in(
         real,
         derm_core::platform::effective_user(),
         &who,
         grant::group_id(),
         others,
+        room,
     )?;
     let mut notes = g.notes;
     let names: Vec<&str> = who.iter().map(|w| w.name.as_str()).collect();
@@ -919,6 +922,7 @@ fn grant_with(
     _: &Path,
     _: &[(String, u32)],
     _: &[AclRecord],
+    _: usize,
 ) -> Result<(Vec<AclRecord>, Vec<String>), String> {
     Ok((vec![], vec![]))
 }
@@ -950,13 +954,14 @@ pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<S
         // writes, and replaced by its own records after.
         let key = p.id.as_str().to_string();
         let had = acls.get(&key).map_or(0, Vec::len);
-        acls.entry(key.clone())
-            .or_default()
-            .extend(grant::provisional(&p.folder, me, &who));
+        let ahead = grant::provisional(&p.folder, me, &who);
+        let n = ahead.len();
+        acls.entry(key.clone()).or_default().extend(ahead);
         save(&file, &reg, &acls)?;
+        let room = room_left(&reg, &acls, n);
         let mine = acls.entry(key.clone()).or_default();
         mine.truncate(had);
-        match grant::grant(&p.folder, me, &who, gid, &others) {
+        match grant::grant_in(&p.folder, me, &who, gid, &others, room) {
             Ok(g) => {
                 notes.extend(g.notes);
                 notes.push(format!("{}: given by access list", p.folder.display()));
@@ -1070,13 +1075,38 @@ fn remove(
     0
 }
 
+/// What a grant's tree record may take of the registry (review N1, A2 round
+/// 3): the reader's limit, less the registry as saved with the grant's `n`
+/// provisional records, less room for what the grant's own records on the
+/// project and the folders above it hold besides (its stored masks).
+#[cfg(target_os = "linux")]
+fn room_left(reg: &Registry, acls: &Acls, n: usize) -> usize {
+    let now = to_text(reg, acls).len();
+    (MAX_BYTES as usize).saturating_sub(now + 4096 + 512 * n)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn room_left(_: &Registry, _: &Acls, _: usize) -> usize {
+    0
+}
+
 /// A new 0600 file beside the registry, renamed over it; `~/.derm` made 0700
-/// when it is not there.
+/// when it is not there. A registry over the reader's limit is refused and
+/// nothing is written (review N1, A2 round 3: one was written, and `derm
+/// project remove` could then not read it to take a grant back).
 fn save(file: &Path, reg: &Registry, acls: &Acls) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::io::Write;
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let text = to_text(reg, acls);
+        if text.len() as u64 > MAX_BYTES {
+            return Err(format!(
+                "{} would be {} bytes, over the {MAX_BYTES} it is read up to; not written",
+                file.display(),
+                text.len()
+            ));
+        }
         let dir = file
             .parent()
             .ok_or_else(|| format!("{} has no folder", file.display()))?;
@@ -1100,7 +1130,7 @@ fn save(file: &Path, reg: &Registry, acls: &Acls) -> Result<(), String> {
             .open(&tmp)
             .map_err(|e| format!("{}: {e}", tmp.display()))?;
         let done = f
-            .write_all(to_text(reg, acls).as_bytes())
+            .write_all(text.as_bytes())
             .and_then(|()| f.sync_all())
             .and_then(|()| std::fs::rename(&tmp, file));
         if let Err(e) = done {
@@ -1567,5 +1597,180 @@ mod tests {
         assert_eq!(any_acct(&all), None);
         let (_, o, _) = cli(&home, &["list"], None);
         assert!(!o.contains(p), "{o}");
+    }
+
+    /// Every file below `dir`, depth first (the tests' own trees).
+    #[cfg(target_os = "linux")]
+    fn files_below(dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                files_below(&e.path(), out);
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+
+    /// The named user ids on `p`'s access list.
+    #[cfg(target_os = "linux")]
+    fn users_on(p: &Path) -> Vec<u32> {
+        acl::open_from_root(p, |_| Ok(()))
+            .unwrap()
+            .get(acl::ACCESS)
+            .unwrap()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| e.tag == acl::USER)
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Review N1 (A2 round 3): a second account given a project of many
+    /// files (`derm agents add`, through `grant_registered`) stored the old
+    /// mask of every list it found, each one derm's own from the first
+    /// grant, about 130 bytes a file; past about 8,000 files the registry
+    /// went over the 1 MiB its reader takes, and `derm project remove`
+    /// could not take the grant back. At 9,000 and at 50,000 files (a
+    /// `node_modules`) the registry stays readable, remove takes both
+    /// accounts back, and no list is left.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn n1_a_second_grant_on_50000_listed_files_is_taken_back_by_remove() {
+        for n in [9_000usize, 50_000] {
+            let t = tmp(&format!("n1-{n}"));
+            let home = t.0.join("home");
+            let proj = home.join("proj");
+            std::fs::create_dir_all(&proj).unwrap();
+            mode(&home, 0o750);
+            for d in 0..n.div_ceil(1000) {
+                let dir = proj.join(format!("d{d:03}"));
+                std::fs::create_dir(&dir).unwrap();
+                for i in 0..1000.min(n - d * 1000) {
+                    std::fs::write(dir.join(format!("f{i:04}.js")), "").unwrap();
+                }
+            }
+            let p = proj.to_str().unwrap();
+            let (c, _, e) = as_acct(&home, &["add", p]);
+            assert_eq!(c, 0, "{e}");
+            let notes = grant_registered(&home, &[("derm-b".to_string(), 54323)]).unwrap();
+            let size = std::fs::metadata(path_in(&home)).unwrap().len();
+            eprintln!("N1: {n} listed files, the registry is {size} bytes after the second grant");
+            let mut files = Vec::new();
+            files_below(&proj, &mut files);
+            assert_eq!(files.len(), n);
+            let last = files.iter().max().unwrap();
+            assert_eq!(users_on(last), vec![54322, 54323], "{notes:?}");
+            let (c, o, e) = as_acct(&home, &["remove", p]);
+            assert_eq!(c, 0, "{n} files, {size} bytes: {e}");
+            assert!(!o.contains("not taken back"), "{o}");
+            for f in &files {
+                let h = acl::open_from_root(f, |_| Ok(())).unwrap();
+                assert_eq!(h.get(acl::ACCESS).unwrap(), None, "{}", f.display());
+            }
+        }
+    }
+
+    /// Review N1: a grant whose record would not fit the registry (every
+    /// file already has a list of the person's, so each is named in
+    /// `listedBefore`) stops before it writes the file that would not fit,
+    /// says so, and saves a registry the reader takes; remove takes back
+    /// all it gave and leaves the person's own entries.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn n1_a_grant_whose_record_would_not_fit_stops_before_it_writes() {
+        let t = tmp("n1-big");
+        let home = t.0.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        mode(&home, 0o750);
+        let long = "x".repeat(150);
+        for d in 0..12 {
+            let dir = proj.join(format!("d{d:02}"));
+            std::fs::create_dir(&dir).unwrap();
+            for i in 0..1000 {
+                let f = dir.join(format!("{long}{i:04}"));
+                std::fs::write(&f, "").unwrap();
+                let h = acl::open_from_root(&f, |_| Ok(())).unwrap();
+                let l = acl::with(
+                    acl::from_mode(h.st.st_mode),
+                    &[acl::Entry {
+                        tag: acl::USER,
+                        perm: 4,
+                        id: 54400,
+                    }],
+                );
+                h.set(acl::ACCESS, Some(&l)).unwrap();
+            }
+        }
+        let p = proj.to_str().unwrap();
+        let (c, _, e) = as_acct(&home, &["add", p]);
+        assert_eq!(c, 0, "{e}");
+        let size = std::fs::metadata(path_in(&home)).unwrap().len();
+        assert!(size <= MAX_BYTES, "{size} bytes");
+        load_full(&path_in(&home)).unwrap();
+        assert!(e.contains("not given"), "{e}");
+        let mut files = Vec::new();
+        files_below(&proj, &mut files);
+        let given = files
+            .iter()
+            .filter(|f| users_on(f).contains(&54322))
+            .count();
+        eprintln!(
+            "N1: {} files with lists of the person's, {given} given, the registry is {size} bytes",
+            files.len()
+        );
+        assert!(
+            given > 0 && given < files.len(),
+            "{given} of {}",
+            files.len()
+        );
+        let (c, _, e) = as_acct(&home, &["remove", p]);
+        assert_eq!(c, 0, "{size} bytes: {e}");
+        for f in &files {
+            assert_eq!(users_on(f), vec![54400], "{}", f.display());
+        }
+    }
+
+    /// Review N1: `save` never writes a registry its own reader refuses; the
+    /// file on disk stays as it was.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn n1_save_refuses_a_registry_over_the_readers_limit() {
+        let t = tmp("n1-save");
+        let file = t.0.join(".derm").join(FILE);
+        let proj = t.0.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let real = proj.to_string_lossy().into_owned();
+        let reg = Registry {
+            projects: vec![Project {
+                id: ProjectId::of_real_path(&real),
+                folder: proj.clone(),
+                name: "p".into(),
+                added: 1,
+            }],
+        };
+        save(&file, &reg, &Acls::new()).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let big = AclRecord {
+            path: real.clone(),
+            had_acl: false,
+            had_default: Some(false),
+            entries: vec!["user:54322:rwx".into()],
+            tree: true,
+            listed_before: (0..10_000)
+                .map(|i| format!("{real}/{}{i:05}", "y".repeat(120)))
+                .collect(),
+            default_before: Some(vec![]),
+            kept: vec![],
+            mask_before: vec![],
+            provisional: false,
+        };
+        let mut acls = Acls::new();
+        acls.insert(reg.projects[0].id.as_str().to_string(), vec![big]);
+        let e = save(&file, &reg, &acls).unwrap_err();
+        assert!(e.contains("bytes"), "{e}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        load_full(&file).unwrap();
     }
 }

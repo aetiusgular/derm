@@ -27,6 +27,9 @@ use super::acl::{self, Entry, Error, Held, ACCESS, DEFAULT, USER};
 /// reached is named.
 const WALK_CAP: usize = 200_000;
 
+/// The undo names this many entries it could not walk, then counts the rest.
+const MISSED_SHOWN: usize = 20;
+
 #[cfg(test)]
 thread_local! {
     /// A smaller cap for a test, so padding past it is cheap.
@@ -104,11 +107,15 @@ pub struct Record {
     /// What the grant changed, besides its own entries, on a list that was
     /// there before: the old mask and the entries it cut to what that mask
     /// gave them (Tony's call C6 (b), review RA4b-2), per path and list, so
-    /// the undo puts the list back as it was. Recorded for every list that
-    /// was there before the grant, changed or not: a mask wider than the
-    /// grant needs is otherwise cut to the union at the undo (review M1). Absent in records made before
-    /// it: the undo then cuts the mask to the union left, never widening
-    /// (review RA4-4), and drops nothing on a guess.
+    /// the undo puts the list back as it was. Recorded for a list that was
+    /// there before the grant whenever the undo's fallback would not give
+    /// it back: an entry was cut, or the old mask was not the union of the
+    /// group class (a mask wider than the grant needs is otherwise cut to
+    /// the union at the undo, review M1). Only there: a record of every
+    /// list, about 130 bytes a file, put the registry past what its reader
+    /// takes (review N1, A2 round 3; [`acl::Was::needed`]). Absent: the
+    /// undo cuts the mask to the union left, never widening (review
+    /// RA4-4), and drops nothing on a guess.
     #[serde(default, rename = "maskBefore", skip_serializing_if = "Vec::is_empty")]
     pub mask_before: Vec<MaskWas>,
     /// Written before the grant writes anything, and replaced by the real
@@ -539,12 +546,29 @@ pub fn provisional(project: &Path, me: u32, accounts: &[Grantee]) -> Vec<Record>
 /// entry two projects need is recorded by both. Refuses, writing nothing,
 /// when a folder above is not the person's and closed to an account, or the
 /// filesystem keeps no lists.
+#[cfg(test)]
 pub fn grant(
     project: &Path,
     me: u32,
     accounts: &[Grantee],
     agents_gid: Option<u32>,
     others: &[Record],
+) -> Result<Granted, String> {
+    grant_in(project, me, accounts, agents_gid, others, usize::MAX)
+}
+
+/// [`grant`], its tree record held to `room` bytes of the registry as
+/// `to_string_pretty` writes it (review N1, A2 round 3: the registry is
+/// read up to 1 MiB, and a grant whose record passed that could not be
+/// taken back). The walk stops before it writes the file whose part of the
+/// record would pass `room`, and says so; what it gave is all recorded.
+pub fn grant_in(
+    project: &Path,
+    me: u32,
+    accounts: &[Grantee],
+    agents_gid: Option<u32>,
+    others: &[Record],
+    room: usize,
 ) -> Result<Granted, String> {
     let mut out = Granted::default();
     if accounts.is_empty() {
@@ -676,7 +700,7 @@ pub fn grant(
             Error::NoLists(w) => no_lists(project, &w),
             e => e.to_string(),
         })?;
-        if access.is_some() {
+        if access.as_deref().is_some_and(|b| was.needed(b)) {
             top_was.push(MaskWas::of(top_at, false, &was));
         }
         out.notes.extend(cut_note(project, "access", &was));
@@ -702,7 +726,7 @@ pub fn grant(
             }
             return Err(e.to_string());
         }
-        if default.is_some() {
+        if default.as_deref().is_some_and(|b| was.needed(b)) {
             top_was.push(MaskWas::of(top_at, true, &was));
         }
         out.notes.extend(cut_note(project, "default", &was));
@@ -762,7 +786,7 @@ pub fn grant(
                 ));
                 continue;
             }
-            if current.is_some() {
+            if current.as_deref().is_some_and(|b| was.needed(b)) {
                 let file = h.identity();
                 let at = At {
                     path: &path,
@@ -811,153 +835,193 @@ pub fn grant(
     let mut kept = Vec::new();
     let mut tree_was = Vec::new();
     let mut seen = 0usize;
-    walk(top, &mut seen, Some(walk_cap()), &mut |h: &Held| {
-        if h.is_link() {
-            out.notes.push(format!(
-                "skipped a link (not followed): {}",
-                h.path.display()
-            ));
-            return;
-        }
-        // A file with a second name may be a file of the person's elsewhere
-        // (another project's, say), linked in by an agent: the kernel lets
-        // an account link any file it can read and write, even with
-        // fs.protected_hardlinks on (`fs/namei.c:1312-1334` at v7.0,
-        // `safe_hardlink_source`). Never widened through the project.
-        if !acl::is_dir(&h.st) && h.st.st_nlink > 1 {
-            out.notes.push(format!(
-                "skipped a file with {} names (a hard link may reach a file outside the project): {}",
-                h.st.st_nlink,
-                h.path.display()
-            ));
-            return;
-        }
-        if h.st.st_uid != me {
-            out.notes.push(format!(
-                "not yours (uid {}), left as it is: {}",
-                h.st.st_uid,
-                h.path.display()
-            ));
-            return;
-        }
-        let p = h.path.to_string_lossy().into_owned();
-        let file = h.identity();
-        let at = At {
-            path: &p,
-            file: file.as_deref(),
-        };
-        let dir = acl::is_dir(&h.st);
-        // Review RA4-10: a list that cannot be read is never written over.
-        let access = match h.get(ACCESS) {
-            Ok(l) => l,
-            Err(e) => {
-                out.notes
-                    .push(format!("not given (its list could not be read): {e}"));
+    // Review N1 (A2 round 3): what the tree record has grown by, and the
+    // path where it would have passed `room` (nothing is written there or
+    // after it).
+    let mut used = 0usize;
+    let mut full: Option<String> = None;
+    let mut missed: Vec<String> = Vec::new();
+    walk(
+        top,
+        &mut seen,
+        Some(walk_cap()),
+        &mut |h: &Held| {
+            if full.is_some() {
                 return;
             }
-        };
-        let default = if dir {
-            match h.get(DEFAULT) {
+            if h.is_link() {
+                out.notes.push(format!(
+                    "skipped a link (not followed): {}",
+                    h.path.display()
+                ));
+                return;
+            }
+            // A file with a second name may be a file of the person's
+            // elsewhere (another project's, say), linked in by an agent: the
+            // kernel lets an account link any file it can read and write,
+            // even with fs.protected_hardlinks on (`fs/namei.c:1312-1334` at
+            // v7.0, `safe_hardlink_source`). Never widened through the
+            // project.
+            if !acl::is_dir(&h.st) && h.st.st_nlink > 1 {
+                out.notes.push(format!(
+                    "skipped a file with {} names (a hard link may reach a file outside the project): {}",
+                    h.st.st_nlink,
+                    h.path.display()
+                ));
+                return;
+            }
+            if h.st.st_uid != me {
+                out.notes.push(format!(
+                    "not yours (uid {}), left as it is: {}",
+                    h.st.st_uid,
+                    h.path.display()
+                ));
+                return;
+            }
+            let p = h.path.to_string_lossy().into_owned();
+            let file = h.identity();
+            let at = At {
+                path: &p,
+                file: file.as_deref(),
+            };
+            let dir = acl::is_dir(&h.st);
+            // Review RA4-10: a list that cannot be read is never written over.
+            let access = match h.get(ACCESS) {
                 Ok(l) => l,
                 Err(e) => {
                     out.notes
                         .push(format!("not given (its list could not be read): {e}"));
                     return;
                 }
-            }
-        } else {
-            None
-        };
-        if before(others, &p, false, access.is_some()) {
-            listed_before.push(p.clone());
-        }
-        if before(others, &p, true, default.is_some()) {
-            default_before.push(p.clone());
-        }
-        let perm = acl::rw_cap_x(&h.st);
-        let mut want: Vec<(u32, u16)> = ids.iter().map(|&i| (i, perm)).collect();
-        // The person's own named entry, inherited from the default list, is
-        // derm's on what is made later; one already here is the person's.
-        let mine = access
-            .as_ref()
-            .is_some_and(|l| l.iter().any(|e| e.tag == USER && e.id == me))
-            && claim(others, at, false, me).is_none();
-        let pa = plan(access.as_deref(), &want, others, at, false);
-        let mut keep: Vec<String> = pa
-            .person
-            .iter()
-            .map(|&id| {
-                acl::entry_text(
-                    false,
-                    &Entry {
-                        tag: USER,
-                        perm: 0,
-                        id,
-                    },
-                )
-            })
-            .collect();
-        if mine {
-            keep.push(acl::entry_text(
-                false,
-                &Entry {
-                    tag: USER,
-                    perm: 0,
-                    id: me,
-                },
-            ));
-        }
-        if !pa.write.is_empty() {
-            let old = access
-                .clone()
-                .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
-            let (l, was) = acl::with_was(old, &pa.write);
-            if let Err(e) = h.set(ACCESS, Some(&l)) {
-                out.notes.push(format!("not changed: {e}"));
-                return;
-            }
-            if access.is_some() {
-                tree_was.push(MaskWas::of(at, false, &was));
-            }
-            out.notes.extend(cut_note(&h.path, "access", &was));
-        }
-        if dir {
-            want = ids.iter().map(|&i| (i, 7)).collect();
-            want.push((me, 7));
-            let pd = plan(default.as_deref(), &want, others, at, true);
-            keep.extend(pd.person.iter().map(|&id| {
-                acl::entry_text(
-                    true,
-                    &Entry {
-                        tag: USER,
-                        perm: 0,
-                        id,
-                    },
-                )
-            }));
-            if !pd.write.is_empty() {
-                let old = default
-                    .clone()
-                    .unwrap_or_else(|| acl::base_of(access.as_deref(), h.st.st_mode));
-                let (l, was) = acl::with_was(old, &pd.write);
-                if let Err(e) = h.set(DEFAULT, Some(&l)) {
-                    out.notes.push(format!("not changed: {e}"));
-                } else {
-                    if default.is_some() {
-                        tree_was.push(MaskWas::of(at, true, &was));
+            };
+            let default = if dir {
+                match h.get(DEFAULT) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        out.notes
+                            .push(format!("not given (its list could not be read): {e}"));
+                        return;
                     }
-                    out.notes.extend(cut_note(&h.path, "default", &was));
+                }
+            } else {
+                None
+            };
+            let listed = before(others, &p, false, access.is_some());
+            let listed_d = before(others, &p, true, default.is_some());
+            let perm = acl::rw_cap_x(&h.st);
+            let want: Vec<(u32, u16)> = ids.iter().map(|&i| (i, perm)).collect();
+            // The person's own named entry, inherited from the default list,
+            // is derm's on what is made later; one already here is the
+            // person's.
+            let mine = access
+                .as_ref()
+                .is_some_and(|l| l.iter().any(|e| e.tag == USER && e.id == me))
+                && claim(others, at, false, me).is_none();
+            let pa = plan(access.as_deref(), &want, others, at, false);
+            let zero = |default: bool, id: u32| {
+                acl::entry_text(
+                    default,
+                    &Entry {
+                        tag: USER,
+                        perm: 0,
+                        id,
+                    },
+                )
+            };
+            let mut keep: Vec<String> = pa.person.iter().map(|&id| zero(false, id)).collect();
+            if mine {
+                keep.push(zero(false, me));
+            }
+            let new_access = (!pa.write.is_empty()).then(|| {
+                let old = access
+                    .clone()
+                    .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
+                acl::with_was(old, &pa.write)
+            });
+            let mut new_default = None;
+            if dir {
+                let mut want_d: Vec<(u32, u16)> = ids.iter().map(|&i| (i, 7)).collect();
+                want_d.push((me, 7));
+                let pd = plan(default.as_deref(), &want_d, others, at, true);
+                keep.extend(pd.person.iter().map(|&id| zero(true, id)));
+                if !pd.write.is_empty() {
+                    let old = default
+                        .clone()
+                        .unwrap_or_else(|| acl::base_of(access.as_deref(), h.st.st_mode));
+                    new_default = Some(acl::with_was(old, &pd.write));
                 }
             }
-        }
-        if !keep.is_empty() {
-            kept.push(Kept {
+            // What this path adds to the record, counted before anything is
+            // written on it.
+            let was_of =
+                |before: &Option<Vec<Entry>>, new: &Option<(Vec<Entry>, acl::Was)>, d| match (
+                    before.as_deref(),
+                    new,
+                ) {
+                    (Some(b), Some((_, w))) if w.needed(b) => Some(MaskWas::of(at, d, w)),
+                    _ => None,
+                };
+            let was_a = was_of(&access, &new_access, false);
+            let was_d = was_of(&default, &new_default, true);
+            let kept_here = (!keep.is_empty()).then(|| Kept {
                 path: p.clone(),
                 entries: keep,
                 file: file.clone(),
             });
-        }
-    });
+            let mut cost = 0;
+            if listed {
+                cost += in_record(&p);
+            }
+            if listed_d {
+                cost += in_record(&p);
+            }
+            if let Some(k) = &kept_here {
+                cost += in_record(k);
+            }
+            for w in was_a.iter().chain(was_d.iter()) {
+                cost += in_record(w);
+            }
+            if used.saturating_add(cost) > room {
+                full = Some(p);
+                return;
+            }
+            used += cost;
+            if listed {
+                listed_before.push(p.clone());
+            }
+            if listed_d {
+                default_before.push(p.clone());
+            }
+            if let Some((l, was)) = &new_access {
+                if let Err(e) = h.set(ACCESS, Some(l)) {
+                    out.notes.push(format!("not changed: {e}"));
+                    return;
+                }
+                tree_was.extend(was_a);
+                out.notes.extend(cut_note(&h.path, "access", was));
+            }
+            if let Some((l, was)) = &new_default {
+                if let Err(e) = h.set(DEFAULT, Some(l)) {
+                    out.notes.push(format!("not changed: {e}"));
+                } else {
+                    tree_was.extend(was_d);
+                    out.notes.extend(cut_note(&h.path, "default", was));
+                }
+            }
+            if let Some(k) = kept_here {
+                kept.push(k);
+            }
+        },
+        &mut |e: &Error| missed.push(format!("not walked, so not given to the accounts: {e}")),
+    );
+    out.notes.extend(missed);
+    if let Some(at) = full {
+        out.notes.push(format!(
+            "{}: derm's record of this grant would not fit in ~/.derm/projects.json (read up to {} bytes) past {at}, so that and what the walk reaches after it were not given to the accounts. Each file that already had an access list of yours is named in the record; `derm project remove` takes back what was given",
+            project.display(),
+            crate::project::MAX_BYTES
+        ));
+    }
     if seen > walk_cap() {
         out.notes.push(format!(
             "{}: more than {} entries; what lies past them was not given to the accounts",
@@ -987,9 +1051,20 @@ pub fn grant(
 /// record stays small); with none, all of them (the undo, review F2: an
 /// agent can make the project's first 200,001 names, and an undo that
 /// stopped there would leave the account every entry after them).
-fn walk(dir: &Held, seen: &mut usize, cap: Option<usize>, each: &mut dyn FnMut(&Held)) {
-    let Ok(mut names) = dir.names() else {
-        return;
+///
+/// A folder whose names cannot be read, or an entry that cannot be opened
+/// (`EMFILE` in a wide or deep tree, a folder the person cannot read), is
+/// passed to `missed` (review S1, A2 round 3: it was skipped in silence).
+fn walk(
+    dir: &Held,
+    seen: &mut usize,
+    cap: Option<usize>,
+    each: &mut dyn FnMut(&Held),
+    missed: &mut dyn FnMut(&Error),
+) {
+    let mut names = match dir.names() {
+        Ok(n) => n,
+        Err(e) => return missed(&e),
     };
     names.sort();
     for n in names {
@@ -997,14 +1072,26 @@ fn walk(dir: &Held, seen: &mut usize, cap: Option<usize>, each: &mut dyn FnMut(&
         if cap.is_some_and(|c| *seen > c) {
             return;
         }
-        let Ok(child) = dir.child(&n) else {
-            continue;
+        let child = match dir.child(&n) {
+            Ok(c) => c,
+            Err(e) => {
+                missed(&e);
+                continue;
+            }
         };
         each(&child);
         if acl::is_dir(&child.st) && !child.is_link() {
-            walk(&child, seen, cap, each);
+            walk(&child, seen, cap, each, missed);
         }
     }
+}
+
+/// What `v` adds to a tree record's array in the registry, as
+/// `to_string_pretty` writes it there: each line indented by 12, and a
+/// comma and a line break after it (review N1).
+fn in_record<T: Serialize + ?Sized>(v: &T) -> usize {
+    let s = serde_json::to_string_pretty(v).unwrap_or_default();
+    s.len() + (s.matches('\n').count() + 1) * 12 + 2
 }
 
 /// A project's tree records granted at two times (a second account,
@@ -1018,6 +1105,33 @@ fn merged(records: &[Record]) -> Vec<Record> {
             .find(|m| m.tree && r.tree && m.path == r.path)
         {
             Some(m) => {
+                // The first grant's mask is the one from before derm: a
+                // later grant's saw the first one's widening. Since review
+                // N1 (A2 round 3) a grant stores a mask only where the undo
+                // needs it, so a later grant's is not taken either where
+                // the first saw the person's list there (in `listedBefore`
+                // or `defaultBefore`) and stored none: the undo then cuts
+                // to the union, which never widens.
+                let saw: [HashSet<String>; 2] = [
+                    m.listed_before.iter().cloned().collect(),
+                    m.default_before
+                        .as_ref()
+                        .unwrap_or(&m.listed_before)
+                        .iter()
+                        .cloned()
+                        .collect(),
+                ];
+                for w in &r.mask_before {
+                    let saw = &saw[usize::from(w.default)];
+                    if !m
+                        .mask_before
+                        .iter()
+                        .any(|x| x.default == w.default && same_file(x, w))
+                        && !saw.contains(&w.path)
+                    {
+                        m.mask_before.push(w.clone());
+                    }
+                }
                 m.entries.extend(r.entries.iter().cloned());
                 m.entries.sort();
                 m.entries.dedup();
@@ -1040,17 +1154,6 @@ fn merged(records: &[Record]) -> Vec<Record> {
                 let theirs: HashSet<&String> = r.listed_before.iter().collect();
                 m.listed_before.retain(|p| theirs.contains(p));
                 m.kept.extend(r.kept.iter().cloned());
-                // The first grant's mask is the one from before derm: a
-                // later grant's saw the first one's widening.
-                for w in &r.mask_before {
-                    if !m
-                        .mask_before
-                        .iter()
-                        .any(|x| x.default == w.default && same_file(x, w))
-                    {
-                        m.mask_before.push(w.clone());
-                    }
-                }
             }
             None => out.push(r.clone()),
         }
@@ -1092,35 +1195,41 @@ pub fn undo(
         if r.tree {
             let ids = &x.ids;
             let mut seen = 0usize;
-            walk(&held, &mut seen, None, &mut |h: &Held| {
-                if h.is_link() {
-                    return;
-                }
-                let dir = acl::is_dir(&h.st);
-                let p = h.path.to_string_lossy().into_owned();
-                let file = h.identity();
-                let at = At {
-                    path: &p,
-                    file: file.as_deref(),
-                };
-                // Review F1 (A2 round 2): a file with a second name has its
-                // entries for this project's ids taken back too, whatever
-                // another record claims: the account may have linked it
-                // where it keeps it (its sign-in folder, say, which it can
-                // write), and leaving the entries would keep its access
-                // after the remove. Taking an entry away only narrows. The
-                // claims are by path and cannot see the other name, so the
-                // file is named: another registered project may hold it
-                // there (review RA4-8, `fs/namei.c:1312-1334`).
-                if !dir && h.st.st_nlink > 1 {
-                    let drop: Vec<(u32, Option<u16>)> = ids[0]
-                        .iter()
-                        .filter(|&&id| !x.kept_has(at, false, id))
-                        .map(|&id| (id, None))
-                        .collect();
-                    let held = |id: u32| claim(others, at, false, id);
-                    let before = h.get(ACCESS).ok().flatten();
-                    match take_back(
+            let mut missed: Vec<String> = Vec::new();
+            let mut note_missed = |e: &Error| missed.push(e.to_string());
+            walk(
+                &held,
+                &mut seen,
+                None,
+                &mut |h: &Held| {
+                    if h.is_link() {
+                        return;
+                    }
+                    let dir = acl::is_dir(&h.st);
+                    let p = h.path.to_string_lossy().into_owned();
+                    let file = h.identity();
+                    let at = At {
+                        path: &p,
+                        file: file.as_deref(),
+                    };
+                    // Review F1 (A2 round 2): a file with a second name has its
+                    // entries for this project's ids taken back too, whatever
+                    // another record claims: the account may have linked it
+                    // where it keeps it (its sign-in folder, say, which it can
+                    // write), and leaving the entries would keep its access
+                    // after the remove. Taking an entry away only narrows. The
+                    // claims are by path and cannot see the other name, so the
+                    // file is named: another registered project may hold it
+                    // there (review RA4-8, `fs/namei.c:1312-1334`).
+                    if !dir && h.st.st_nlink > 1 {
+                        let drop: Vec<(u32, Option<u16>)> = ids[0]
+                            .iter()
+                            .filter(|&&id| !x.kept_has(at, false, id))
+                            .map(|&id| (id, None))
+                            .collect();
+                        let held = |id: u32| claim(others, at, false, id);
+                        let before = h.get(ACCESS).ok().flatten();
+                        match take_back(
                         h,
                         ACCESS,
                         &drop,
@@ -1135,32 +1244,49 @@ pub fn undo(
                         )),
                         Ok(()) => {}
                     }
-                    return;
-                }
-                for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
-                    let default = i == 1;
-                    if default && !dir {
-                        continue;
+                        return;
                     }
-                    let drop: Vec<(u32, Option<u16>)> = ids[i]
-                        .iter()
-                        .filter(|&&id| !x.kept_has(at, default, id))
-                        .filter(|&&id| claim(others, at, default, id).is_none())
-                        .map(|&id| (id, None))
-                        .collect();
-                    let held = |id: u32| claim(others, at, default, id);
-                    if let Err((e, specs)) = take_back(
-                        h,
-                        name,
-                        &drop,
-                        x.listed(&p, default),
-                        x.was(at, default),
-                        &held,
-                    ) {
-                        notes.push(refused_line(h, &e, &specs, me, names));
+                    for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
+                        let default = i == 1;
+                        if default && !dir {
+                            continue;
+                        }
+                        let drop: Vec<(u32, Option<u16>)> = ids[i]
+                            .iter()
+                            .filter(|&&id| !x.kept_has(at, default, id))
+                            .filter(|&&id| claim(others, at, default, id).is_none())
+                            .map(|&id| (id, None))
+                            .collect();
+                        let held = |id: u32| claim(others, at, default, id);
+                        if let Err((e, specs)) = take_back(
+                            h,
+                            name,
+                            &drop,
+                            x.listed(&p, default),
+                            x.was(at, default),
+                            &held,
+                        ) {
+                            notes.push(refused_line(h, &e, &specs, me, names));
+                        }
                     }
-                }
-            });
+                },
+                &mut note_missed,
+            );
+            // Review S1 (A2 round 3): what the walk could not open is named,
+            // with the line that shows what derm's entries are left there.
+            let quoted = crate::agents::quote(&r.path);
+            for m in missed.iter().take(MISSED_SHOWN) {
+                notes.push(format!(
+                    "not walked: {m}; entries derm gave this project's accounts in it are left. See them with: getfacl -R -P -n {quoted}, and run derm project remove's line again once it can be read"
+                ));
+            }
+            if missed.len() > MISSED_SHOWN {
+                notes.push(format!(
+                    "{}: {} more folders or files not walked (the same: getfacl -R -P -n {quoted})",
+                    r.path,
+                    missed.len() - MISSED_SHOWN
+                ));
+            }
             if seen > walk_cap() {
                 notes.push(format!(
                     "{}: {seen} entries, more than the {} a grant walks; every one was checked, so what was added after the grant is taken back too",
@@ -2144,6 +2270,73 @@ mod tests {
             names(&list(&src, ACCESS), 54400),
             "the person's own list stays"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review S1 (A2 round 3): a folder the undo cannot open (here: no
+    /// descriptor left, `EMFILE`, in a child process with a low
+    /// `RLIMIT_NOFILE`) is named with the line that shows what is left,
+    /// not skipped in silence.
+    #[test]
+    fn the_undo_names_the_folders_it_could_not_walk() {
+        const KEY: &str = "DERM_TEST_S1_CHILD";
+        if std::env::var_os(KEY).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "project::grant::tests::the_undo_names_the_folders_it_could_not_walk",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(KEY, "1")
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let d = tmp("s1");
+        let proj = d.join("home/proj");
+        let mut deep = proj.clone();
+        for i in 0..12 {
+            deep = deep.join(format!("n{i}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("f"), "x").unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&deep.join("f"), ACCESS), ACCT));
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
+        let mut was = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: a valid out pointer; this child runs this one test alone.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut was) }, 0);
+        let low = libc::rlimit {
+            rlim_cur: (open + 3) as libc::rlim_t,
+            rlim_max: was.rlim_max,
+        };
+        // SAFETY: a valid pointer; lowering the soft limit only.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        // SAFETY: as above, the limit as it was.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);
+        assert!(
+            names(&list(&deep.join("f"), ACCESS), ACCT),
+            "the test reached the file after all"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("not walked") && n.contains("getfacl -R -P -n")),
+            "{notes:?}"
+        );
+        let _ = undo(&g.records, &[], me(), &|_| None);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -303,6 +303,19 @@ pub struct Was {
 }
 
 impl Was {
+    /// Whether the undo needs this stored to put `before` (the list as it
+    /// was before the grant) back: when the grant cut an entry, or when the
+    /// old mask was not the union of the group class. Otherwise the undo's
+    /// fallback, the old mask cut to the union of what is left
+    /// ([`narrow`]), gives the list [`Was::restore`] would (review N1, A2
+    /// round 3: the grant stored every old mask, about 130 bytes a file in
+    /// the registry, most of them the union and of no use to the undo). A
+    /// list with no mask (a default list of the base entries alone) is
+    /// stored, as before.
+    pub fn needed(&self, before: &[Entry]) -> bool {
+        !self.cut.is_empty() || self.mask != Some(group_class(before))
+    }
+
     /// Puts back, in `left` (the list with this grant's own entries taken
     /// out), the mask and the cut entries, never widening anyone past what
     /// they had before the grant or past what the list gives now:
