@@ -1,6 +1,8 @@
 # Quick start: the light tier
 
-`derm init` sets up derm's gate for the agents you have, in one command. It needs no root, no daemon and no Docker sign-in. On Linux its plan also offers an agent account (a separate user your agents run as) in one question: a yes runs one root step, `install.sh --account`, shown with its files' hash and its undo before you answer (sudo asks for your password), and then gives the account your registered projects by access list, as you. `--account <slug> --subscription <label>` names it (default `main`, "default"); a no, or `--dry-run`, runs nothing. With no daemon running, each gate decision goes to a log file per chat.
+`derm init` sets up derm's gate for the agents you have, in one command. It needs no root, no daemon and no Docker sign-in. With no daemon running, each gate decision goes to a log file per chat.
+
+On Linux its plan also offers an agent account, a separate user your agents run as ([agent accounts](../../README.md#agent-accounts-linux)). That is a second question, asked after the light tier's, and the only step that runs as root: a yes to it runs `install.sh --account` once through sudo (which asks for your password), shown in the plan with its files' hash and its undo, and then, as you, gives the account each project you registered by access list. A yes to the light tier's question never starts it. `--account <slug> --subscription <label>` names the account (default `main`, "default"); a no, or `--dry-run`, runs nothing.
 
 This is the light tier. It gates tool calls and keeps a record of them. It does not sandbox the agent and does not see what the OS saw. For that, run [derm setup](setup.md), which adds the daemon, a boundary around the agent and the OS's own records.
 
@@ -22,11 +24,15 @@ It lists the agents it found on PATH and what it would do for each. It asks noth
 derm init
 ```
 
-From a terminal of your own, not inside a `derm run` chat. It shows the same plan and asks once. On a yes:
+From a terminal of your own, not inside a `derm run` chat. It shows the same plan and asks once for the light tier. On a yes:
 
 - **Policy.** With no `~/.derm/policy.json`, it writes the default preset (`workspace-write`, see `derm setup presets`), 0600 in a 0700 folder. A policy you have is kept.
 - **Gates.** For each agent whose gate is `derm hook`, it runs `derm connect <agent> --gate --write`, which shows the change and asks again before it writes.
 - **Plugins.** Claude Code and Codex install derm's plugin through their own commands. `derm init` prints them; you run them. A plugin that installs from a folder (OpenCode, Kilo Code and others) needs `derm init --packages <folder of derm's source>`, or the line it prints.
+
+Then, on Linux, the agent account's own question, whatever the answer to the first:
+
+- **Agent account.** On a yes, `derm agents add <slug> --subscription <label>`'s route: the hash-checked `install.sh --account` as root (sudo asks for your password), then the account gets each registered project by access list, as you (`derm project remove` takes it back, and so does the account's uninstaller). It is not offered, and the plan says why, when you run `derm init` as root, when `/etc/derm/agents.json` is a file derm does not trust, or when that account is set up already. The plan names the other root steps an account needs (root's copies of `derm`, `derm-daemon` and `derm-audit-feed`, each harness installed as root, bubblewrap) and runs none of them. Off Linux the step is not in the plan.
 
 It never writes a vendor's sandbox settings, never changes `tier.default`, and never writes over a file.
 

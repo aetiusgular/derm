@@ -32,9 +32,9 @@ The first 16 lowercase hex characters of the SHA-256 of the folder's real path, 
 
 ### 1.4 `derm project add|list|remove` and the nearest-folder rule
 
-- `derm project add <folder> [--name <label>]`: takes the real path. Refuses `/`, the person's home itself, a folder inside `~/.derm`, a folder already named, and a folder that is not a folder. A folder inside or above a named one is refused unless `--nested` is given (I). Writes a new 0600 file beside the registry and renames it over, as `memory.ts` does.
+- `derm project add <folder> [--name <label>]`: takes the real path. Refuses `/`, the person's home itself, a folder inside `~/.derm`, a folder already named, and a folder that is not a folder. A folder inside or above a named one is refused unless `--nested` is given (I). Writes a new 0600 file beside the registry and renames it over, as `memory.ts` does. With agent accounts (since step A4, 1.6), it first gives each account the folder by access list and records what it added; it refuses, writing nothing, when a folder above is not the person's and closed to an account, or when the folder's filesystem keeps no access lists, and it prints a line for each thing it skipped or widened.
 - `derm project list`: id, folder, name, one per line; `--json` the file's `projects` array.
-- `derm project remove <id|folder>`: deletes the entry and says that the project's folders under each account stay until `derm agents` cleans them (I).
+- `derm project remove <id|folder>`: deletes the entry and says that the project's folders under each account stay until `derm agents` cleans them (I). Since step A4 it then takes back the grant the entry recorded (1.6).
 - The chat's project: its working folder by real path; the deepest named folder that holds it by whole path parts (`/a/b` holds `/a/b/c`, not `/a/bc`). Tony's call 16, this session's reading accepted at 21:41.
 - **No project** (P-C2): a chat on an agent account outside every named folder, and not placed by 1.5, is refused before anything starts: `derm: <folder> is in no project; name one with: derm project add <folder>`. A chat that runs as the person (`--boundary` srt, sbx, the Standard tier, or `none` with no account) gets `project: ""` and is not refused.
 
