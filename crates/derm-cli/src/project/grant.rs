@@ -1023,17 +1023,38 @@ pub fn undo(
                     path: &p,
                     file: file.as_deref(),
                 };
-                // Review RA4-8: a file with a second name may be another
-                // project's, linked in by an agent; its entries are not
-                // this project's to take.
+                // Review F1 (A2 round 2): a file with a second name has its
+                // entries for this project's ids taken back too, whatever
+                // another record claims: the account may have linked it
+                // where it keeps it (its sign-in folder, say, which it can
+                // write), and leaving the entries would keep its access
+                // after the remove. Taking an entry away only narrows. The
+                // claims are by path and cannot see the other name, so the
+                // file is named: another registered project may hold it
+                // there (review RA4-8, `fs/namei.c:1312-1334`).
                 if !dir && h.st.st_nlink > 1 {
-                    let specs: Vec<String> = ids[0].iter().map(|i| format!("u:{i}")).collect();
-                    notes.push(format!(
-                        "{p}: a file with {} names, left as it is (a hard link may reach a file outside the project); if it is this project's own, take derm's entries back with: setfacl -x {} {}",
-                        h.st.st_nlink,
-                        specs.join(","),
-                        crate::agents::quote(&p)
-                    ));
+                    let drop: Vec<(u32, Option<u16>)> = ids[0]
+                        .iter()
+                        .filter(|&&id| !x.kept_has(at, false, id))
+                        .map(|&id| (id, None))
+                        .collect();
+                    let held = |id: u32| claim(others, at, false, id);
+                    let before = h.get(ACCESS).ok().flatten();
+                    match take_back(
+                        h,
+                        ACCESS,
+                        &drop,
+                        x.listed(&p, false),
+                        x.was(at, false),
+                        &held,
+                    ) {
+                        Err((e, specs)) => notes.push(refused_line(h, &e, &specs, me, names)),
+                        Ok(()) if h.get(ACCESS).ok().flatten() != before => notes.push(format!(
+                            "{p}: a file with {} names; derm's entries for this project's accounts are taken off it, wherever its other names are. If another registered project holds it under another name, that project's chats lose the account's entry on it too",
+                            h.st.st_nlink
+                        )),
+                        Ok(()) => {}
+                    }
                     return;
                 }
                 for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
@@ -1544,11 +1565,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Review RA4-8: the undo's walk leaves a file with a second name and
-    /// names it, as the grant's does: an agent can link another project's
-    /// file in (fs/namei.c safe_hardlink_source).
+    /// Review RA4-8, as review F1 (A2 round 2) decided it: the undo's walk
+    /// takes this project's accounts' entries off a file with a second name
+    /// too, and names it, since another registered project may hold it
+    /// under its other name (here P2's file, linked into P1 by an agent;
+    /// fs/namei.c safe_hardlink_source). Taking an entry only narrows; the
+    /// review chose that over leaving access with the account.
     #[test]
-    fn the_undo_leaves_a_hard_linked_file_and_names_it() {
+    fn the_undo_takes_a_hard_linked_file_back_and_names_it() {
         let d = tmp("hlundo");
         let home = d.join("home");
         let p1 = home.join("proj");
@@ -1560,13 +1584,42 @@ mod tests {
         std::fs::hard_link(p2.join("keep.rs"), p1.join("planted")).unwrap();
         let notes = undo(&g1.records, &g2.records, me(), &|_| None);
         assert!(
-            names(&list(&p2.join("keep.rs"), ACCESS), ACCT),
-            "P2's file kept its grant"
+            !names(&list(&p2.join("keep.rs"), ACCESS), ACCT),
+            "the account's entry is taken off the inode"
         );
         assert!(
             notes
                 .iter()
                 .any(|n| n.contains("planted") && n.contains("2 names")),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review F1 (A2 round 2): the account, given rw on a project file by
+    /// the grant, hard-links it into a folder of its own (its sign-in
+    /// folder, which it can write); after `derm project remove` the file,
+    /// by any name, no longer names the account.
+    #[test]
+    fn a_file_the_account_linked_elsewhere_loses_its_entry_at_the_remove() {
+        let d = tmp("hlout");
+        let proj = d.join("home/proj");
+        let a = proj.join("src/a.rs");
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&a, ACCESS), ACCT));
+        let signin = d.join("signin");
+        std::fs::create_dir_all(&signin).unwrap();
+        std::fs::hard_link(&a, signin.join("kept")).unwrap();
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(
+            !names(&list(&signin.join("kept"), ACCESS), ACCT),
+            "{:?}",
+            list(&signin.join("kept"), ACCESS)
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("a.rs") && n.contains("2 names")),
             "{notes:?}"
         );
         let _ = std::fs::remove_dir_all(&d);
