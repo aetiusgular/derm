@@ -102,9 +102,13 @@ list in the projects you registered: for each person with a
 above it and what it holds (every entry, at any depth with a few
 descriptors and memory that grows only with the depth: it holds the folder
 it is in, keeps each level's own name, and goes back up by `..` checked
-against the folder's device and inode; a folder or entry it cannot open,
-or a folder moved while it is walked, is named and fails the step, so the
-uid stays kept for a later run), as root (`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
+against the folder's device and inode; a folder or entry it cannot open is
+named and fails the step, so the uid stays kept for a later run; since A2
+round 5, review R1, nothing in a project stops its walk: a folder it could
+not come back out of is named and not gone into, and a folder closed or
+moved while it is walked is named and the folders above it are opened
+again from the project by the names walked, each checked, and the walk
+goes on), as root (`accounts.py acl-takeback <uid>`). Each part is opened from `/` with no link
 followed and changed through the held descriptor; only entries naming that
 uid go, and no right is widened. The registry is left as it is: a later
 `derm project remove` finds those entries gone and changes nothing. A file
