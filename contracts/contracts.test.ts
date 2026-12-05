@@ -426,11 +426,12 @@ describe("step P contracts", () => {
   // are read by the Rust side too (`contracts_acctp.rs`, `project::load`).
   it("the registry's grant records (section 1.6) validate, and a field or entry derm never writes does not", () => {
     const reg = read("fixtures/project/projects.json") as { version: number; projects: { acl?: Record<string, unknown>[] }[] };
-    const acl = reg.projects[0].acl ?? [];
+    const first = reg.projects[0] ?? {};
+    const acl = first.acl ?? [];
     expect(acl.length).toBeGreaterThanOrEqual(3);
     expect(acl.some((r) => r.tree === true)).toBe(true);
-    const withAcl = (records: unknown[]) => ({ version: 1, projects: [{ ...reg.projects[0], acl: records }] });
-    const top = acl[0];
+    const withAcl = (records: unknown[]) => ({ version: 1, projects: [{ ...first, acl: records }] });
+    const top = acl[0] ?? {};
     expect(check("projects.schema.json", withAcl(acl))).toEqual([]);
     expect(check("projects.schema.json", withAcl([{ ...top, extra: 1 }]))).not.toEqual([]);
     expect(check("projects.schema.json", withAcl([{ ...top, entries: ["mask::rwx"] }]))).not.toEqual([]);
