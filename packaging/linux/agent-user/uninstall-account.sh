@@ -153,7 +153,8 @@ elif [ "$DRY" = 1 ]; then
 	echo "   (dry run: taken off nothing)"
 else
 	if [ -d /etc/derm ] && [ ! -L /etc/derm ]; then
-		(umask 077; { echo "$AUID"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH")
+		(umask 077; { echo "$AUID"; printf '%s\n' "${REGS[@]}"; } >"$STASH.new" && mv -f "$STASH.new" "$STASH") ||
+			echo "   could not keep the uid in $STASH; a run stopped after step 5 will not know it"
 	fi
 	if tb="$("${A[@]}" acl-takeback "$AUID" "${REGS[@]}" 2>&1)"; then
 		rm -f "$STASH"
