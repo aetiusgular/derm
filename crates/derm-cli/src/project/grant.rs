@@ -6,14 +6,17 @@
 //! For each account: `--x` on each folder above the project that the
 //! account cannot search yet (the person's folders only); `rwx` and a
 //! default `rwx` on the project, with the person's own default entry so the
-//! person keeps write on what agents make; and, at the first grant, `rwX` on
-//! what the project already holds that the person owns (a physical walk, no
-//! link followed, links and other owners' files listed). Every entry derm
-//! adds is recorded in the registry by number, and the undo takes back
-//! exactly those, keeping the person's own entries, and drops a list that
-//! was not there before.
+//! person keeps write on what agents make; and `rwX` on what the project
+//! already holds that the person owns (a physical walk, no link followed,
+//! links and other owners' files listed). Every entry derm adds is recorded
+//! in the registry by number, per list, and the undo takes back exactly
+//! those: an entry the person had before is left (on the project and on
+//! each folder above by not being recorded, inside by `kept`), an entry
+//! another registered project's record still holds is kept (or cut back to
+//! what that project needs), and a list derm made is dropped, each list on
+//! its own (fix round 1, reviews RA4-1 to RA4-3).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,9 +41,21 @@ pub struct Grantee {
 pub struct Record {
     /// The real path the entries are on.
     pub path: String,
-    /// Whether the path had an access or default list before derm's grant.
+    /// Whether the path had an access list of the person's before derm's
+    /// grant. Before fix round 1 this meant "an access or a default list";
+    /// a record with no `hadDefault` is read that way for the default list
+    /// (the list is then kept, never dropped on a guess).
     #[serde(rename = "hadAcl")]
     pub had_acl: bool,
+    /// Whether the path had a default list of the person's before the grant
+    /// (review RA4-1: a default list derm leaves behind turns the umask off
+    /// for every file made there, `fs/posix_acl.c:633-650`).
+    #[serde(
+        default,
+        rename = "hadDefault",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub had_default: Option<bool>,
     /// The entries derm added, by number: `user:<uid>:rwx`,
     /// `default:user:<uid>:rwx`.
     pub entries: Vec<String>,
@@ -48,23 +63,127 @@ pub struct Record {
     /// (and on what inherited them since), not on `path` itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tree: bool,
-    /// For a tree record: the paths below that had a list of their own
-    /// before the grant (their lists are kept, only derm's entries go).
+    /// For a tree record: the paths below that had an access list of the
+    /// person's before the grant (before fix round 1: an access or a
+    /// default list).
     #[serde(
         default,
         rename = "listedBefore",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub listed_before: Vec<String>,
+    /// For a tree record: the folders below that had a default list of the
+    /// person's before the grant. Absent in records made before fix round
+    /// 1, which `listedBefore` stands in for.
+    #[serde(
+        default,
+        rename = "defaultBefore",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub default_before: Option<Vec<String>>,
+    /// For a tree record: entries for the recorded ids that a path below
+    /// already had of the person's before the grant, which the undo leaves
+    /// (review RA4-3; decision D-4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Kept>,
+}
+
+/// Entries one path below a tree record had before the grant.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kept {
+    pub path: String,
+    pub entries: Vec<String>,
 }
 
 impl Record {
-    fn drops(&self) -> Vec<(bool, Entry)> {
+    pub(crate) fn drops(&self) -> Vec<(bool, Entry)> {
         self.entries
             .iter()
             .filter_map(|e| acl::parse_entry(e))
             .collect()
     }
+
+    /// Whether `path` (this record's own) had the list before the grant.
+    fn had(&self, default: bool) -> bool {
+        if default {
+            self.had_default.unwrap_or(self.had_acl)
+        } else {
+            self.had_acl
+        }
+    }
+}
+
+/// A record read once for lookups by path (a walk asks for every path).
+struct Ix<'a> {
+    r: &'a Record,
+    drops: Vec<(bool, Entry)>,
+    /// For a tree record, the ids it holds below its path, per list (access,
+    /// default). A default entry is inherited as an access entry too
+    /// (`posix_acl_create`), so every recorded id counts for the access
+    /// list.
+    ids: [BTreeSet<u32>; 2],
+    /// For a tree record, the paths below that had each list before.
+    listed: [HashSet<&'a str>; 2],
+    /// For a tree record, what each path below had of the person's.
+    kept: HashMap<&'a str, Vec<(bool, u32)>>,
+}
+
+impl<'a> Ix<'a> {
+    fn new(r: &'a Record) -> Ix<'a> {
+        let drops = r.drops();
+        let users = |default: bool| {
+            drops
+                .iter()
+                .filter(|(d, e)| e.tag == USER && (!default || *d))
+                .map(|(_, e)| e.id)
+                .collect()
+        };
+        let ids = [users(false), users(true)];
+        let listed = [
+            r.listed_before.iter().map(String::as_str).collect(),
+            r.default_before
+                .as_ref()
+                .unwrap_or(&r.listed_before)
+                .iter()
+                .map(String::as_str)
+                .collect(),
+        ];
+        let mut kept: HashMap<&str, Vec<(bool, u32)>> = HashMap::new();
+        for k in &r.kept {
+            kept.entry(k.path.as_str()).or_default().extend(
+                k.entries
+                    .iter()
+                    .filter_map(|e| acl::parse_entry(e))
+                    .filter(|(_, e)| e.tag == USER)
+                    .map(|(d, e)| (d, e.id)),
+            );
+        }
+        Ix {
+            r,
+            drops,
+            ids,
+            listed,
+            kept,
+        }
+    }
+
+    /// For a tree record: whether `path` below had the list before.
+    fn listed(&self, path: &str, default: bool) -> bool {
+        self.listed[usize::from(default)].contains(path)
+    }
+
+    /// For a tree record: whether `path` had `(list, id)` of the person's
+    /// before the grant.
+    fn kept_has(&self, path: &str, default: bool, id: u32) -> bool {
+        self.kept
+            .get(path)
+            .is_some_and(|v| v.contains(&(default, id)))
+    }
+}
+
+fn index(records: &[Record]) -> Vec<Ix<'_>> {
+    records.iter().map(Ix::new).collect()
 }
 
 /// The result of a grant: the records to keep, and lines for the person.
@@ -105,23 +224,148 @@ fn chain(path: &Path) -> Result<Vec<Held>, Error> {
     Ok(out)
 }
 
-/// Whether another project's record already names `entry` on `path`.
-fn claimed(others: &[Record], path: &str, default: bool, e: &Entry) -> bool {
-    others
+/// Whether `path` lies strictly below `root`.
+fn below(path: &str, root: &str) -> bool {
+    path != root && Path::new(path).starts_with(root)
+}
+
+/// What the other registered projects' records hold for `(list, id)` on
+/// `path`, as the union of their perms; `None` when no record holds it (the
+/// entry, if there, is the person's). A record on the path holds what it
+/// lists; a tree record holds every id it lists on every path strictly below
+/// its own (`rwx`), but for what it kept as the person's there. Nested
+/// projects (`--nested`) hold their part through this (review RA4-2).
+fn claim(others: &[Ix], path: &str, default: bool, id: u32) -> Option<u16> {
+    let mut perm: Option<u16> = None;
+    for x in others {
+        if !x.r.tree && x.r.path == path {
+            for (d, e) in &x.drops {
+                if *d == default && e.tag == USER && e.id == id {
+                    perm = Some(perm.unwrap_or(0) | e.perm);
+                }
+            }
+        } else if x.r.tree
+            && below(path, &x.r.path)
+            && x.ids[usize::from(default)].contains(&id)
+            && !x.kept_has(path, default, id)
+        {
+            perm = Some(perm.unwrap_or(0) | 7);
+        }
+    }
+    perm
+}
+
+/// Whether `path`'s list (there now: `now`) was the person's before any of
+/// derm's grants, as the other records saw it; a list another grant made is
+/// not the person's. With no record that knows, what is there now. Any
+/// record that says "had" wins: a list is kept rather than dropped on a
+/// guess.
+fn before(others: &[Ix], path: &str, default: bool, now: bool) -> bool {
+    if !now {
+        return false;
+    }
+    let mut known: Option<bool> = None;
+    for x in others {
+        let had = if !x.r.tree && x.r.path == path {
+            x.r.had(default)
+        } else if x.r.tree && below(path, &x.r.path) {
+            x.listed(path, default)
+        } else {
+            continue;
+        };
+        known = Some(known.unwrap_or(false) || had);
+    }
+    known.unwrap_or(true)
+}
+
+/// What a grant does with one list on one path, for each `(id, perm)`
+/// wanted: `write` the entries to set (new, or a derm entry another record
+/// holds widened to `perm`); `rec` the entries this grant records (new
+/// ones, and derm's own already there, so the path keeps them while this
+/// project is registered); `person` the ids with an entry of the person's,
+/// left as it is and not recorded (decision D-4).
+struct Plan {
+    write: Vec<Entry>,
+    rec: Vec<Entry>,
+    person: Vec<u32>,
+}
+
+fn plan(
+    list: Option<&[Entry]>,
+    want: &[(u32, u16)],
+    others: &[Ix],
+    path: &str,
+    default: bool,
+) -> Plan {
+    let mut p = Plan {
+        write: vec![],
+        rec: vec![],
+        person: vec![],
+    };
+    for &(id, perm) in want {
+        let e = Entry {
+            tag: USER,
+            perm,
+            id,
+        };
+        match list.and_then(|l| l.iter().find(|x| x.tag == USER && x.id == id)) {
+            None => {
+                p.write.push(e);
+                p.rec.push(e);
+            }
+            Some(cur) if claim(others, path, default, id).is_some() => {
+                if cur.perm | perm != cur.perm {
+                    p.write.push(Entry {
+                        perm: cur.perm | perm,
+                        ..e
+                    });
+                }
+                p.rec.push(e);
+            }
+            Some(_) => p.person.push(id),
+        }
+    }
+    p
+}
+
+/// A line when giving the accounts their entries widened what another entry
+/// gets through the mask (review RA4-4: the mask is shared by the group
+/// class).
+fn widen_note(
+    path: &Path,
+    list: &str,
+    before: &[Entry],
+    after: &[Entry],
+    ids: &[u32],
+) -> Option<String> {
+    let w = acl::widened(before, after, ids);
+    if w.is_empty() {
+        return None;
+    }
+    let who: Vec<String> = w
         .iter()
-        .filter(|r| !r.tree && r.path == path)
-        .any(|r| {
-            r.drops()
-                .iter()
-                .any(|(d, x)| *d == default && x.tag == e.tag && x.id == e.id)
+        .map(|e| match e.tag {
+            acl::GROUP_OBJ => "the owning group".to_string(),
+            acl::GROUP => format!("group {}", e.id),
+            _ => format!("user {}", e.id),
         })
+        .collect();
+    Some(format!(
+        "{}: the {list} list's mask had cut what {} get; the accounts' entries need it wider, so they get more now",
+        path.display(),
+        who.join(", ")
+    ))
+}
+
+fn texts(default: bool, es: &[Entry]) -> Vec<String> {
+    es.iter().map(|e| acl::entry_text(default, e)).collect()
 }
 
 /// Grants `accounts` the project at `project` (a real path) for the person
-/// `me`. `others` are the records the other registered projects hold, so a
-/// traverse entry two projects share is recorded by both. Refuses, writing
-/// nothing, when a folder above is not the person's and closed to an
-/// account, or the filesystem keeps no lists.
+/// `me`. `others` are the records the other registered projects hold, so an
+/// entry two projects need is recorded by both. Refuses, writing nothing,
+/// when a folder above is not the person's and closed to an account, or the
+/// filesystem keeps no lists.
 pub fn grant(
     project: &Path,
     me: u32,
@@ -133,6 +377,7 @@ pub fn grant(
     if accounts.is_empty() {
         return Ok(out);
     }
+    let others = &index(others);
     if !acl::plain(project) {
         return Err(format!(
             "{} is not a plain absolute path",
@@ -145,22 +390,46 @@ pub fn grant(
 
     // 1. What each folder above needs, checked whole before anything is
     //    written.
-    let mut plan_above: Vec<(&Held, Vec<Entry>, bool)> = Vec::new();
+    struct Above<'a> {
+        h: &'a Held,
+        write: Vec<Entry>,
+        rec: Vec<Entry>,
+        had: bool,
+        had_default: bool,
+    }
+    let mut plan_above: Vec<Above> = Vec::new();
     for h in above {
-        // A folder above on a filesystem with no lists is read by mode.
-        let list: Option<Vec<Entry>> = h.get(ACCESS).unwrap_or_default();
-        let mut add = Vec::new();
+        let path = h.path.to_string_lossy().into_owned();
+        // A folder above on a filesystem with no lists is read by mode; any
+        // other error refuses the add before anything is written (review
+        // RA4-10: never read as "no list" and written over).
+        let list: Option<Vec<Entry>> = match h.get(ACCESS) {
+            Ok(l) => l,
+            Err(Error::NoLists(_)) => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        let default = match h.get(DEFAULT) {
+            Ok(l) => l,
+            Err(Error::NoLists(_)) => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut write = Vec::new();
+        let mut rec = Vec::new();
         for a in accounts {
+            let named = list
+                .as_ref()
+                .and_then(|l| l.iter().find(|e| e.tag == USER && e.id == a.uid));
+            let derm = claim(others, &path, false, a.uid).is_some();
+            let e = Entry {
+                tag: USER,
+                perm: 1,
+                id: a.uid,
+            };
             if acl::may_search(&h.st, list.as_deref(), a.uid, &gids) {
-                // Already open to it; record a share of derm's own entry.
-                let e = Entry {
-                    tag: USER,
-                    perm: 1,
-                    id: a.uid,
-                };
-                let path = h.path.to_string_lossy();
-                if claimed(others, &path, false, &e) {
-                    add.push(e);
+                // Open already; when through derm's own entry, this project
+                // needs it too (a share, kept until the last).
+                if named.is_some() && derm {
+                    rec.push(e);
                 }
                 continue;
             }
@@ -173,21 +442,28 @@ pub fn grant(
                     a.name
                 ));
             }
-            add.push(Entry {
-                tag: USER,
-                perm: 1,
-                id: a.uid,
-            });
+            if named.is_some() {
+                // An entry that does not give search (its own bits or the
+                // mask): left as it is, never recorded as derm's.
+                out.notes.push(format!(
+                    "{}: its access list names {} without search; derm leaves that entry as it is, so {} may not reach the project through it",
+                    h.path.display(),
+                    a.name,
+                    a.name
+                ));
+                continue;
+            }
+            write.push(e);
+            rec.push(e);
         }
-        if !add.is_empty() {
-            // A list another project's grant made is not the person's own:
-            // its first record's "had a list before" carries over.
-            let path = h.path.to_string_lossy();
-            let first = others
-                .iter()
-                .find(|r| !r.tree && r.path == path)
-                .map(|r| r.had_acl);
-            plan_above.push((h, add, first.unwrap_or(list.is_some())));
+        if !rec.is_empty() {
+            plan_above.push(Above {
+                h,
+                write,
+                rec,
+                had: before(others, &path, false, list.is_some()),
+                had_default: before(others, &path, true, default.is_some()),
+            });
         }
     }
 
@@ -199,69 +475,84 @@ pub fn grant(
         e => e.to_string(),
     })?;
     let default = top.get(DEFAULT).map_err(|e| e.to_string())?;
-    // A list an earlier grant of derm's made is not the person's own.
-    let had = others
-        .iter()
-        .find(|r| !r.tree && r.path == top_path)
-        .map_or(access.is_some() || default.is_some(), |r| r.had_acl);
-    let mut acc_add = Vec::new();
-    let mut def_add = Vec::new();
-    let has = |l: &Option<Vec<Entry>>, id: u32| {
-        l.as_ref()
-            .is_some_and(|l| l.iter().any(|e| e.tag == USER && e.id == id))
-    };
-    for a in accounts {
-        if !has(&access, a.uid) {
-            acc_add.push(Entry {
-                tag: USER,
-                perm: 7,
-                id: a.uid,
-            });
-        }
-        if !has(&default, a.uid) {
-            def_add.push(Entry {
-                tag: USER,
-                perm: 7,
-                id: a.uid,
-            });
-        }
-    }
-    if !has(&default, me) {
-        def_add.push(Entry {
-            tag: USER,
-            perm: 7,
-            id: me,
-        });
-    }
-    let base = acl::from_mode(top.st.st_mode);
-    if !acc_add.is_empty() {
-        let l = acl::with(access.clone().unwrap_or_else(|| base.clone()), &acc_add);
+    let had = before(others, &top_path, false, access.is_some());
+    let had_default = before(others, &top_path, true, default.is_some());
+    let ids: Vec<u32> = accounts.iter().map(|a| a.uid).collect();
+    let want: Vec<(u32, u16)> = ids.iter().map(|&i| (i, 7)).collect();
+    let mut want_d = want.clone();
+    want_d.push((me, 7));
+    let pa = plan(access.as_deref(), &want, others, &top_path, false);
+    let pd = plan(default.as_deref(), &want_d, others, &top_path, true);
+    if !pa.write.is_empty() {
+        let old = access
+            .clone()
+            .unwrap_or_else(|| acl::from_mode(top.st.st_mode));
+        let l = acl::with(old.clone(), &pa.write);
         top.set(ACCESS, Some(&l)).map_err(|e| match e {
             Error::NoLists(w) => no_lists(project, &w),
             e => e.to_string(),
         })?;
+        out.notes
+            .extend(widen_note(project, "access", &old, &l, &ids));
     }
-    if !def_add.is_empty() {
-        let l = acl::with(default.clone().unwrap_or_else(|| base.clone()), &def_add);
-        top.set(DEFAULT, Some(&l)).map_err(|e| e.to_string())?;
+    if !pd.write.is_empty() {
+        let old = default
+            .clone()
+            .unwrap_or_else(|| acl::base_of(access.as_deref(), top.st.st_mode));
+        let l = acl::with(old.clone(), &pd.write);
+        if let Err(e) = top.set(DEFAULT, Some(&l)) {
+            // Review RA4-10: the access list written above has no record
+            // yet; put it back as it was before refusing.
+            if !pa.write.is_empty() {
+                let back = access
+                    .clone()
+                    .unwrap_or_else(|| acl::from_mode(top.st.st_mode));
+                if let Err(e2) = top.set(ACCESS, Some(&back)) {
+                    return Err(format!(
+                        "{e}; and the access list derm had just written could not be put back ({e2}): take the accounts' entries off {} by hand",
+                        project.display()
+                    ));
+                }
+            }
+            return Err(e.to_string());
+        }
+        let mut all = ids.clone();
+        all.push(me);
+        out.notes
+            .extend(widen_note(project, "default", &old, &l, &all));
     }
-    let mut entries: Vec<String> = acc_add.iter().map(|e| acl::entry_text(false, e)).collect();
-    entries.extend(def_add.iter().map(|e| acl::entry_text(true, e)));
+    let mut entries = texts(false, &pa.rec);
+    entries.extend(texts(true, &pd.rec));
     if !entries.is_empty() {
         out.records.push(Record {
             path: top_path.clone(),
             had_acl: had,
+            had_default: Some(had_default),
             entries,
             tree: false,
             listed_before: vec![],
+            default_before: None,
+            kept: vec![],
         });
     }
 
     // 3. The folders above.
-    for (h, add, had) in plan_above {
+    for a in plan_above {
+        let h = a.h;
         let path = h.path.to_string_lossy().into_owned();
-        let current = h.get(ACCESS).ok().flatten();
-        let fresh: Vec<Entry> = add
+        let current = match h.get(ACCESS) {
+            Ok(l) => l,
+            Err(Error::NoLists(_)) => None,
+            Err(e) => {
+                out.notes.push(format!(
+                    "{}: not changed (its list could not be read: {e}); an account may not reach the project through it",
+                    h.path.display()
+                ));
+                continue;
+            }
+        };
+        let fresh: Vec<Entry> = a
+            .write
             .iter()
             .copied()
             .filter(|e| {
@@ -271,12 +562,10 @@ pub fn grant(
             })
             .collect();
         if !fresh.is_empty() {
-            let l = acl::with(
-                current
-                    .clone()
-                    .unwrap_or_else(|| acl::from_mode(h.st.st_mode)),
-                &fresh,
-            );
+            let old = current
+                .clone()
+                .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
+            let l = acl::with(old.clone(), &fresh);
             if let Err(e) = h.set(ACCESS, Some(&l)) {
                 out.notes.push(format!(
                     "{}: not changed ({e}); an account may not reach the project through it",
@@ -284,38 +573,31 @@ pub fn grant(
                 ));
                 continue;
             }
+            out.notes
+                .extend(widen_note(&h.path, "access", &old, &l, &ids));
         }
         out.records.push(Record {
             path,
-            had_acl: had,
-            entries: add.iter().map(|e| acl::entry_text(false, e)).collect(),
+            had_acl: a.had,
+            had_default: Some(a.had_default),
+            entries: texts(false, &a.rec),
             tree: false,
             listed_before: vec![],
+            default_before: None,
+            kept: vec![],
         });
     }
 
     // 4. What the project holds now, the person's files only.
-    let mut tree_entries: Vec<String> = accounts
+    let mut tree_entries: Vec<String> = ids
         .iter()
-        .flat_map(|a| {
-            [
-                acl::entry_text(
-                    false,
-                    &Entry {
-                        tag: USER,
-                        perm: 7,
-                        id: a.uid,
-                    },
-                ),
-                acl::entry_text(
-                    true,
-                    &Entry {
-                        tag: USER,
-                        perm: 7,
-                        id: a.uid,
-                    },
-                ),
-            ]
+        .flat_map(|&id| {
+            let e = Entry {
+                tag: USER,
+                perm: 7,
+                id,
+            };
+            [acl::entry_text(false, &e), acl::entry_text(true, &e)]
         })
         .collect();
     tree_entries.push(acl::entry_text(
@@ -327,6 +609,8 @@ pub fn grant(
         },
     ));
     let mut listed_before = Vec::new();
+    let mut default_before = Vec::new();
+    let mut kept = Vec::new();
     let mut seen = 0usize;
     walk(top, &mut seen, &mut |h: &Held| {
         if h.is_link() {
@@ -336,9 +620,11 @@ pub fn grant(
             ));
             return;
         }
-        // A file with a second name may be one of the person's files
-        // elsewhere, linked in by an agent where the kernel allows it
-        // (fs.protected_hardlinks off): never widened through the project.
+        // A file with a second name may be a file of the person's elsewhere
+        // (another project's, say), linked in by an agent: the kernel lets
+        // an account link any file it can read and write, even with
+        // fs.protected_hardlinks on (`fs/namei.c:1312-1334` at v7.0,
+        // `safe_hardlink_source`). Never widened through the project.
         if !acl::is_dir(&h.st) && h.st.st_nlink > 1 {
             out.notes.push(format!(
                 "skipped a file with {} names (a hard link may reach a file outside the project): {}",
@@ -355,57 +641,109 @@ pub fn grant(
             ));
             return;
         }
+        let p = h.path.to_string_lossy().into_owned();
         let dir = acl::is_dir(&h.st);
-        let access = h.get(ACCESS).ok().flatten();
+        // Review RA4-10: a list that cannot be read is never written over.
+        let access = match h.get(ACCESS) {
+            Ok(l) => l,
+            Err(e) => {
+                out.notes
+                    .push(format!("not given (its list could not be read): {e}"));
+                return;
+            }
+        };
         let default = if dir {
-            h.get(DEFAULT).ok().flatten()
+            match h.get(DEFAULT) {
+                Ok(l) => l,
+                Err(e) => {
+                    out.notes
+                        .push(format!("not given (its list could not be read): {e}"));
+                    return;
+                }
+            }
         } else {
             None
         };
-        if access.is_some() || default.is_some() {
-            listed_before.push(h.path.to_string_lossy().into_owned());
+        if before(others, &p, false, access.is_some()) {
+            listed_before.push(p.clone());
+        }
+        if before(others, &p, true, default.is_some()) {
+            default_before.push(p.clone());
         }
         let perm = acl::rw_cap_x(&h.st);
-        let acc: Vec<Entry> = accounts
+        let mut want: Vec<(u32, u16)> = ids.iter().map(|&i| (i, perm)).collect();
+        // The person's own named entry, inherited from the default list, is
+        // derm's on what is made later; one already here is the person's.
+        let mine = access
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|e| e.tag == USER && e.id == me))
+            && claim(others, &p, false, me).is_none();
+        let pa = plan(access.as_deref(), &want, others, &p, false);
+        let mut keep: Vec<String> = pa
+            .person
             .iter()
-            .filter(|a| !has(&access, a.uid))
-            .map(|a| Entry {
-                tag: USER,
-                perm,
-                id: a.uid,
+            .map(|&id| {
+                acl::entry_text(
+                    false,
+                    &Entry {
+                        tag: USER,
+                        perm: 0,
+                        id,
+                    },
+                )
             })
             .collect();
-        let base = acl::from_mode(h.st.st_mode);
-        if !acc.is_empty() {
-            let l = acl::with(access.clone().unwrap_or_else(|| base.clone()), &acc);
+        if mine {
+            keep.push(acl::entry_text(
+                false,
+                &Entry {
+                    tag: USER,
+                    perm: 0,
+                    id: me,
+                },
+            ));
+        }
+        if !pa.write.is_empty() {
+            let old = access
+                .clone()
+                .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
+            let l = acl::with(old.clone(), &pa.write);
             if let Err(e) = h.set(ACCESS, Some(&l)) {
                 out.notes.push(format!("not changed: {e}"));
                 return;
             }
+            out.notes
+                .extend(widen_note(&h.path, "access", &old, &l, &ids));
         }
         if dir {
-            let mut d: Vec<Entry> = accounts
-                .iter()
-                .filter(|a| !has(&default, a.uid))
-                .map(|a| Entry {
-                    tag: USER,
-                    perm: 7,
-                    id: a.uid,
-                })
-                .collect();
-            if !has(&default, me) {
-                d.push(Entry {
-                    tag: USER,
-                    perm: 7,
-                    id: me,
-                });
-            }
-            if !d.is_empty() {
-                let l = acl::with(default.unwrap_or(base), &d);
+            want = ids.iter().map(|&i| (i, 7)).collect();
+            want.push((me, 7));
+            let pd = plan(default.as_deref(), &want, others, &p, true);
+            keep.extend(pd.person.iter().map(|&id| {
+                acl::entry_text(
+                    true,
+                    &Entry {
+                        tag: USER,
+                        perm: 0,
+                        id,
+                    },
+                )
+            }));
+            if !pd.write.is_empty() {
+                let old = default
+                    .clone()
+                    .unwrap_or_else(|| acl::base_of(access.as_deref(), h.st.st_mode));
+                let l = acl::with(old, &pd.write);
                 if let Err(e) = h.set(DEFAULT, Some(&l)) {
                     out.notes.push(format!("not changed: {e}"));
                 }
             }
+        }
+        if !keep.is_empty() {
+            kept.push(Kept {
+                path: p,
+                entries: keep,
+            });
         }
     });
     if seen > WALK_CAP {
@@ -419,9 +757,12 @@ pub fn grant(
     out.records.push(Record {
         path: top_path,
         had_acl: false,
+        had_default: Some(false),
         entries: tree_entries,
         tree: true,
         listed_before,
+        default_before: Some(default_before),
+        kept,
     });
     Ok(out)
 }
@@ -448,10 +789,50 @@ fn walk(dir: &Held, seen: &mut usize, each: &mut dyn FnMut(&Held)) {
     }
 }
 
-/// Takes back what `records` added, keeping every entry another project's
-/// record still names (`others`). Returns lines for the person: what could
-/// not be taken back, and the line that does it. `names` maps an account's
-/// uid to `derm-<slug>`, for the line run as the account.
+/// A project's tree records granted at two times (a second account,
+/// `derm agents add`) taken back as one: the entries of both, the paths
+/// listed before both grants (the intersection), what either kept.
+fn merged(records: &[Record]) -> Vec<Record> {
+    let mut out: Vec<Record> = Vec::new();
+    for r in records {
+        match out
+            .iter_mut()
+            .find(|m| m.tree && r.tree && m.path == r.path)
+        {
+            Some(m) => {
+                m.entries.extend(r.entries.iter().cloned());
+                m.entries.sort();
+                m.entries.dedup();
+                let theirs_d: HashSet<&String> = r
+                    .default_before
+                    .as_ref()
+                    .unwrap_or(&r.listed_before)
+                    .iter()
+                    .collect();
+                let mine_d = m
+                    .default_before
+                    .clone()
+                    .unwrap_or_else(|| m.listed_before.clone());
+                m.default_before = Some(
+                    mine_d
+                        .into_iter()
+                        .filter(|p| theirs_d.contains(p))
+                        .collect(),
+                );
+                let theirs: HashSet<&String> = r.listed_before.iter().collect();
+                m.listed_before.retain(|p| theirs.contains(p));
+                m.kept.extend(r.kept.iter().cloned());
+            }
+            None => out.push(r.clone()),
+        }
+    }
+    out
+}
+
+/// Takes back what `records` added, keeping every entry another registered
+/// project's record still holds (`others`). Returns lines for the person:
+/// what could not be taken back, and the line that does it. `names` maps an
+/// account's uid to `derm-<slug>`, for the line run as the account.
 pub fn undo(
     records: &[Record],
     others: &[Record],
@@ -459,31 +840,10 @@ pub fn undo(
     names: &dyn Fn(u32) -> Option<String>,
 ) -> Vec<String> {
     let mut notes = Vec::new();
-    // A project granted at two times (a second account, `derm agents add`)
-    // holds two tree records for one path: taken back as one, with the
-    // paths listed before every grant (the intersection) kept.
-    let mut merged: Vec<Record> = Vec::new();
-    for r in records {
-        match merged
-            .iter_mut()
-            .find(|m| m.tree && r.tree && m.path == r.path)
-        {
-            Some(m) => {
-                m.entries.extend(r.entries.iter().cloned());
-                m.listed_before.retain(|p| r.listed_before.contains(p));
-            }
-            None => merged.push(r.clone()),
-        }
-    }
-    for r in &merged {
-        let drops: Vec<(bool, Entry)> = r
-            .drops()
-            .into_iter()
-            .filter(|(d, e)| r.tree || !claimed(others, &r.path, *d, e))
-            .collect();
-        if drops.is_empty() {
-            continue;
-        }
+    let others = &index(others);
+    let all = merged(records);
+    for x in &index(&all) {
+        let r = x.r;
         let held = match acl::open_from_root(Path::new(&r.path), |_| Ok(())) {
             Ok(h) => h,
             Err(e) => {
@@ -492,28 +852,55 @@ pub fn undo(
             }
         };
         if r.tree {
-            let ids: BTreeSet<u32> = drops.iter().map(|(_, e)| e.id).collect();
-            let keep: BTreeSet<&str> = r.listed_before.iter().map(String::as_str).collect();
+            let ids = &x.ids;
             let mut seen = 0usize;
             walk(&held, &mut seen, &mut |h: &Held| {
                 if h.is_link() {
                     return;
                 }
-                let had = keep.contains(h.path.to_string_lossy().as_ref());
-                if let Err(e) = take_back(h, &ids, had) {
-                    notes.push(refused_line(h, &e, &ids, me, names));
+                let dir = acl::is_dir(&h.st);
+                let p = h.path.to_string_lossy().into_owned();
+                // Review RA4-8: a file with a second name may be another
+                // project's, linked in by an agent; its entries are not
+                // this project's to take.
+                if !dir && h.st.st_nlink > 1 {
+                    let specs: Vec<String> = ids[0].iter().map(|i| format!("u:{i}")).collect();
+                    notes.push(format!(
+                        "{p}: a file with {} names, left as it is (a hard link may reach a file outside the project); if it is this project's own, take derm's entries back with: setfacl -x {} {}",
+                        h.st.st_nlink,
+                        specs.join(","),
+                        crate::agents::quote(&p)
+                    ));
+                    return;
+                }
+                for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
+                    let default = i == 1;
+                    if default && !dir {
+                        continue;
+                    }
+                    let drop: Vec<(u32, Option<u16>)> = ids[i]
+                        .iter()
+                        .filter(|&&id| !x.kept_has(&p, default, id))
+                        .filter(|&&id| claim(others, &p, default, id).is_none())
+                        .map(|&id| (id, None))
+                        .collect();
+                    if let Err((e, specs)) = take_back(h, name, &drop, x.listed(&p, default)) {
+                        notes.push(refused_line(h, &e, &specs, me, names));
+                    }
                 }
             });
         } else {
-            let ids: BTreeSet<u32> = drops.iter().map(|(_, e)| e.id).collect();
-            let only_access = drops.iter().all(|(d, _)| !d);
-            let res = if only_access {
-                take_back_access(&held, &ids, r.had_acl)
-            } else {
-                take_back(&held, &ids, r.had_acl)
-            };
-            if let Err(e) = res {
-                notes.push(refused_line(&held, &e, &ids, me, names));
+            for (i, name) in [ACCESS, DEFAULT].into_iter().enumerate() {
+                let default = i == 1;
+                let drop: Vec<(u32, Option<u16>)> = x
+                    .drops
+                    .iter()
+                    .filter(|(d, e)| *d == default && e.tag == USER)
+                    .map(|(_, e)| (e.id, claim(others, &r.path, default, e.id)))
+                    .collect();
+                if let Err((e, specs)) = take_back(&held, name, &drop, r.had(default)) {
+                    notes.push(refused_line(&held, &e, &specs, me, names));
+                }
             }
         }
     }
@@ -523,22 +910,10 @@ pub fn undo(
 fn refused_line(
     h: &Held,
     e: &Error,
-    ids: &BTreeSet<u32>,
+    specs: &[String],
     me: u32,
     names: &dyn Fn(u32) -> Option<String>,
 ) -> String {
-    // A default entry only on a folder: setfacl refuses `d:` on a file.
-    let dir = acl::is_dir(&h.st);
-    let list: Vec<String> = ids
-        .iter()
-        .flat_map(|i| {
-            let mut v = vec![format!("u:{i}")];
-            if dir {
-                v.push(format!("d:u:{i}"));
-            }
-            v
-        })
-        .collect();
     let path = h.path.display();
     let quoted = crate::agents::quote(&h.path.to_string_lossy());
     match e {
@@ -549,68 +924,84 @@ fn refused_line(
             format!(
                 "{path}: made by uid {}, so only it or root can change its list; take derm's entries back with: {as_who}setfacl -x {} {quoted}",
                 h.st.st_uid,
-                list.join(",")
+                specs.join(",")
             )
         }
         e => format!(
             "{path}: not taken back ({e}); with root: sudo setfacl -x {} {quoted}",
-            list.join(",")
+            specs.join(",")
         ),
     }
 }
 
-/// Removes the named user entries `ids` from the access list (and the
-/// default list of a folder); a list that was not there before and has only
-/// the base and a mask left is dropped.
-fn take_back(h: &Held, ids: &BTreeSet<u32>, had: bool) -> Result<(), Error> {
-    take_back_access(h, ids, had)?;
-    if acl::is_dir(&h.st) {
-        if let Some(d) = h.get(DEFAULT)? {
-            if d.iter().any(|e| e.tag == USER && ids.contains(&e.id)) {
-                let drop: Vec<Entry> = ids
-                    .iter()
-                    .map(|i| Entry {
-                        tag: USER,
-                        perm: 0,
-                        id: *i,
-                    })
-                    .collect();
-                let left = acl::without(d, &drop);
-                if !had && acl::only_base(&left) {
-                    h.set(DEFAULT, None)?;
-                } else {
-                    h.set(DEFAULT, Some(&left))?;
+/// Takes back, from the list `name` of `h`, each `(id, keep)` of `drop`:
+/// with `keep` `None` the named user entry goes; with `Some(perm)` another
+/// project still holds it, and it is cut to what that project needs (a
+/// share of a folder above holds `--x` where this project's own entry was
+/// `rwx`). The mask never widens ([`acl::without`]). A list left with only
+/// the base entries that was not there before (`had` false) is dropped:
+/// the access list as the mode, the owning group cut to the mask
+/// ([`acl::strip`]); the default list removed. Errors carry the `setfacl`
+/// specs for the line that would do it.
+fn take_back(
+    h: &Held,
+    name: &str,
+    drop: &[(u32, Option<u16>)],
+    had: bool,
+) -> Result<(), (Error, Vec<String>)> {
+    let default = name == DEFAULT;
+    let spec = |id: u32| {
+        if default {
+            format!("d:u:{id}")
+        } else {
+            format!("u:{id}")
+        }
+    };
+    let all: Vec<String> = drop.iter().map(|(id, _)| spec(*id)).collect();
+    if drop.is_empty() {
+        return Ok(());
+    }
+    let list = match h.get(name) {
+        Ok(Some(l)) => l,
+        Ok(None) => return Ok(()),
+        Err(e) => return Err((e, all)),
+    };
+    let mut left = list.clone();
+    let mut specs = Vec::new();
+    let mut changed = false;
+    for &(id, keep) in drop {
+        let Some(pos) = left.iter().position(|e| e.tag == USER && e.id == id) else {
+            continue;
+        };
+        match keep {
+            None => {
+                left.remove(pos);
+                specs.push(spec(id));
+                changed = true;
+            }
+            Some(need) => {
+                let cut = left[pos].perm & need;
+                if cut != left[pos].perm {
+                    left[pos].perm = cut;
+                    changed = true;
                 }
             }
         }
     }
-    Ok(())
-}
-
-fn take_back_access(h: &Held, ids: &BTreeSet<u32>, had: bool) -> Result<(), Error> {
-    let Some(a) = h.get(ACCESS)? else {
-        return Ok(());
-    };
-    if !a.iter().any(|e| e.tag == USER && ids.contains(&e.id)) {
+    if !changed {
         return Ok(());
     }
-    let drop: Vec<Entry> = ids
-        .iter()
-        .map(|i| Entry {
-            tag: USER,
-            perm: 0,
-            id: *i,
-        })
-        .collect();
-    let left = acl::without(a, &drop);
-    if !had && acl::only_base(&left) {
-        // The base entries alone: the kernel keeps them as the mode and
-        // drops the attribute (`posix_acl_update_mode`).
-        let base: Vec<Entry> = left.into_iter().filter(|e| e.tag != acl::MASK).collect();
-        h.set(ACCESS, Some(&base))
+    acl::narrow(&mut left);
+    let res = if acl::only_base(&left) && !had {
+        if default {
+            h.set(DEFAULT, None)
+        } else {
+            h.set(ACCESS, Some(&acl::strip(&left)))
+        }
     } else {
-        h.set(ACCESS, Some(&left))
-    }
+        h.set(name, Some(&left))
+    };
+    res.map_err(|e| (e, if specs.is_empty() { all } else { specs }))
 }
 
 #[cfg(test)]
@@ -827,6 +1218,256 @@ mod tests {
         let e = grant(&mid.join("proj"), 0, &who, None, &[]).unwrap_err();
         assert!(e.contains("is not yours"), "{e}");
         assert!(list(&mid, ACCESS).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn one() -> Vec<Grantee> {
+        vec![Grantee {
+            name: "derm-t".into(),
+            uid: ACCT,
+        }]
+    }
+
+    /// Nothing at all is left of either grant: no list anywhere.
+    fn bare(paths: &[PathBuf]) {
+        for p in paths {
+            assert!(
+                list(p, ACCESS).is_none(),
+                "{}: {:?}",
+                p.display(),
+                list(p, ACCESS)
+            );
+            if p.is_dir() {
+                assert!(
+                    list(p, DEFAULT).is_none(),
+                    "{}: {:?}",
+                    p.display(),
+                    list(p, DEFAULT)
+                );
+            }
+        }
+    }
+
+    /// Review RA4-2, both orders: a project nested in another keeps its
+    /// grant while the other is removed, and is cut back to search where it
+    /// only needs to pass through; removing both, in either order, leaves
+    /// no list. The review's own test covers the outer added first and
+    /// removed first.
+    #[test]
+    fn nested_projects_keep_each_others_grant_in_either_order() {
+        for order in 0..4 {
+            let d = tmp(&format!("nest{order}"));
+            let home = d.join("home");
+            let a = home.join("proj");
+            let b = a.join("src");
+            let f = b.join("a.rs");
+            // Closed to others, so the inner project needs its own search
+            // entry on the outer folder in both orders.
+            std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o750)).unwrap();
+            let outer_first = order < 2;
+            let (ga, gb) = if outer_first {
+                let ga = grant(&a, me(), &one(), None, &[]).unwrap();
+                let gb = grant(&b, me(), &one(), None, &ga.records).unwrap();
+                (ga, gb)
+            } else {
+                let gb = grant(&b, me(), &one(), None, &[]).unwrap();
+                let ga = grant(&a, me(), &one(), None, &gb.records).unwrap();
+                (ga, gb)
+            };
+            assert!(names(&list(&a, ACCESS), ACCT) && names(&list(&f, ACCESS), ACCT));
+            let a_entry = |p: &Path| {
+                list(p, ACCESS)
+                    .unwrap_or_else(|| panic!("order {order}: no list on {}", p.display()))
+                    .into_iter()
+                    .find(|e| e.tag == USER && e.id == ACCT)
+                    .unwrap()
+                    .perm
+            };
+            assert_eq!(a_entry(&a), 7, "order {order}: the outer project's own rwx");
+            if order % 2 == 0 {
+                // The outer project goes first: the inner keeps all of its
+                // own, and the outer folder is cut to search.
+                undo(&ga.records, &gb.records, me(), &|_| None);
+                assert!(names(&list(&b, ACCESS), ACCT), "order {order}");
+                assert!(names(&list(&b, DEFAULT), ACCT), "order {order}");
+                assert!(names(&list(&f, ACCESS), ACCT), "order {order}");
+                assert_eq!(a_entry(&a), 1, "order {order}: only search is left");
+                assert!(!names(&list(&a, DEFAULT), ACCT), "order {order}");
+                undo(&gb.records, &[], me(), &|_| None);
+            } else {
+                // The inner project goes first: the outer still holds it all.
+                undo(&gb.records, &ga.records, me(), &|_| None);
+                assert!(names(&list(&b, ACCESS), ACCT), "order {order}");
+                assert!(names(&list(&b, DEFAULT), ACCT), "order {order}");
+                assert!(names(&list(&f, ACCESS), ACCT), "order {order}");
+                assert_eq!(a_entry(&a), 7, "order {order}");
+                undo(&ga.records, &[], me(), &|_| None);
+            }
+            bare(&[home.clone(), a.clone(), b.clone(), f.clone()]);
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+
+    /// Review RA4-3: the project's access list names the account already
+    /// (the person's own entry): only the default entries are recorded, and
+    /// the undo leaves the access entry as it was.
+    #[test]
+    fn the_persons_own_entry_on_the_project_stays_after_the_undo() {
+        let d = tmp("own");
+        let proj = d.join("home/proj");
+        let held = acl::open_from_root(&proj, |_| Ok(())).unwrap();
+        let mine = acl::with(
+            acl::from_mode(held.st.st_mode),
+            &[Entry {
+                tag: USER,
+                perm: 5,
+                id: ACCT,
+            }],
+        );
+        held.set(ACCESS, Some(&mine)).unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        let top = g
+            .records
+            .iter()
+            .find(|r| !r.tree && r.path == proj.to_string_lossy())
+            .unwrap();
+        assert!(
+            top.entries.iter().all(|e| e.starts_with("default:")),
+            "{:?}",
+            top.entries
+        );
+        let notes = undo(&g.records, &[], me(), &|_| None);
+        assert!(notes.is_empty(), "{notes:?}");
+        let after = list(&proj, ACCESS).unwrap();
+        assert!(
+            after
+                .iter()
+                .any(|e| e.tag == USER && e.id == ACCT && e.perm == 5),
+            "{after:?}"
+        );
+        assert!(list(&proj, DEFAULT).is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review RA4-8: the undo's walk leaves a file with a second name and
+    /// names it, as the grant's does: an agent can link another project's
+    /// file in (fs/namei.c safe_hardlink_source).
+    #[test]
+    fn the_undo_leaves_a_hard_linked_file_and_names_it() {
+        let d = tmp("hlundo");
+        let home = d.join("home");
+        let p1 = home.join("proj");
+        let p2 = home.join("p2");
+        std::fs::create_dir_all(&p2).unwrap();
+        std::fs::write(p2.join("keep.rs"), "x").unwrap();
+        let g2 = grant(&p2, me(), &one(), None, &[]).unwrap();
+        let g1 = grant(&p1, me(), &one(), None, &g2.records).unwrap();
+        std::fs::hard_link(p2.join("keep.rs"), p1.join("planted")).unwrap();
+        let notes = undo(&g1.records, &g2.records, me(), &|_| None);
+        assert!(
+            names(&list(&p2.join("keep.rs"), ACCESS), ACCT),
+            "P2's file kept its grant"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("planted") && n.contains("2 names")),
+            "{notes:?}"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review RA4-4, the grant's half: a mask the person had narrowed widens
+    /// only by what the accounts need, not to the whole union as setfacl
+    /// would, and the widening that is left is named.
+    #[test]
+    fn the_grant_widens_a_narrowed_mask_only_by_what_it_adds_and_says_so() {
+        let d = tmp("mask");
+        let proj = d.join("home/proj");
+        let f = proj.join("src/a.rs");
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let h = acl::open_from_root(&f, |_| Ok(())).unwrap();
+        // user:BOB:rwx through a mask cut to r-- (a `chmod 640` after it).
+        let l = vec![
+            Entry {
+                tag: acl::USER_OBJ,
+                perm: 6,
+                id: u32::MAX,
+            },
+            Entry {
+                tag: USER,
+                perm: 7,
+                id: 54400,
+            },
+            Entry {
+                tag: acl::GROUP_OBJ,
+                perm: 4,
+                id: u32::MAX,
+            },
+            Entry {
+                tag: acl::MASK,
+                perm: 4,
+                id: u32::MAX,
+            },
+            Entry {
+                tag: acl::OTHER,
+                perm: 0,
+                id: u32::MAX,
+            },
+        ];
+        h.set(ACCESS, Some(&l)).unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        let after = list(&f, ACCESS).unwrap();
+        let mask = after.iter().find(|e| e.tag == acl::MASK).unwrap().perm;
+        assert_eq!(mask, 6, "r-- | rw-, not the union rwx: {after:?}");
+        assert!(
+            g.notes
+                .iter()
+                .any(|n| n.contains("a.rs") && n.contains("user 54400")),
+            "{:?}",
+            g.notes
+        );
+        // The undo never widens the mask past what it is; it cannot narrow
+        // it back to r-- without the old mask stored (fix round 1, RA4-4:
+        // setfacl -x would leave the union, rwx).
+        undo(&g.records, &[], me(), &|_| None);
+        let back = list(&f, ACCESS).unwrap();
+        assert_eq!(
+            back.iter().find(|e| e.tag == acl::MASK).unwrap().perm,
+            6,
+            "{back:?}"
+        );
+        assert!(!names(&Some(back.clone()), ACCT));
+        assert!(back.iter().any(|e| e.tag == USER && e.id == 54400));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review RA4-1 on the tree: a folder inside with an access list of the
+    /// person's and no default list gets none back after the undo, so files
+    /// made there follow the umask again.
+    #[test]
+    fn a_folder_inside_with_only_an_access_list_has_no_default_after_the_undo() {
+        let d = tmp("treedef");
+        let proj = d.join("home/proj");
+        let src = proj.join("src");
+        let h = acl::open_from_root(&src, |_| Ok(())).unwrap();
+        let l = acl::with(
+            acl::from_mode(h.st.st_mode),
+            &[Entry {
+                tag: USER,
+                perm: 5,
+                id: 54400,
+            }],
+        );
+        h.set(ACCESS, Some(&l)).unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&src, DEFAULT), ACCT));
+        undo(&g.records, &[], me(), &|_| None);
+        assert!(list(&src, DEFAULT).is_none(), "{:?}", list(&src, DEFAULT));
+        assert!(
+            names(&list(&src, ACCESS), 54400),
+            "the person's own list stays"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

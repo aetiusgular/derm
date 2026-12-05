@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 pub mod acl;
 #[cfg(target_os = "linux")]
 pub mod grant;
+#[cfg(all(test, target_os = "linux"))]
+mod grant_review_tests;
 
 pub use derm_core::project::ProjectId;
 
@@ -296,12 +298,26 @@ pub fn parse_full(text: &str) -> Result<(Registry, Acls), String> {
 fn check_acl(records: &[AclRecord]) -> Result<(), String> {
     for r in records {
         check_folder_text(&r.path).or_else(|e| if r.path == "/" { Ok(()) } else { Err(e) })?;
-        for e in r.entries.iter().chain(&r.listed_before) {
+        let kept_paths = r.kept.iter().map(|k| &k.path);
+        let kept_entries = r.kept.iter().flat_map(|k| k.entries.iter());
+        for e in r
+            .entries
+            .iter()
+            .chain(&r.listed_before)
+            .chain(r.default_before.iter().flatten())
+            .chain(kept_paths)
+            .chain(kept_entries.clone())
+        {
             if e.chars().any(char::is_control) {
                 return Err(format!("acl record {e:?} holds a control character"));
             }
         }
-        if let Some(bad) = r.entries.iter().find(|e| acl::parse_entry(e).is_none()) {
+        if let Some(bad) = r
+            .entries
+            .iter()
+            .chain(kept_entries)
+            .find(|e| acl::parse_entry(e).is_none())
+        {
             return Err(format!(
                 "acl entry {bad:?} is not user:<uid>:<rwx> or group:<gid>:<rwx>"
             ));
@@ -1237,5 +1253,34 @@ mod tests {
         std::fs::remove_file(wt.join(".git")).unwrap();
         std::os::unix::fs::symlink(repo.join("x"), wt.join(".git")).unwrap();
         assert_eq!(find(&reg, &wt).how(), "none");
+    }
+
+    /// Fix round 1 (reviews RA4-1, RA4-3): the record's new fields are read
+    /// and written back whole; an entry in `kept` that is not one derm
+    /// writes, or a path with a control character, refuses the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_acl_records_new_fields_round_trip_and_are_checked() {
+        let id = ProjectId::of_real_path("/home/p/proj");
+        let text = serde_json::json!({"version": 1, "projects": [{
+        "id": id.as_str(), "folder": "/home/p/proj", "name": "proj", "added": 0,
+        "acl": [
+            {"path": "/home/p/proj", "hadAcl": true, "hadDefault": false,
+             "entries": ["user:996:rwx", "default:user:996:rwx"]},
+            {"path": "/home/p/proj", "hadAcl": false, "hadDefault": false,
+             "entries": ["user:996:rwx"], "tree": true,
+             "listedBefore": ["/home/p/proj/a"], "defaultBefore": [],
+             "kept": [{"path": "/home/p/proj/a", "entries": ["user:996:r--"]}]}
+        ]}]})
+        .to_string();
+        let (reg, acls) = parse_full(&text).unwrap();
+        let back: serde_json::Value = serde_json::from_str(&to_text(&reg, &acls)).unwrap();
+        let want: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, want);
+        let bad = text.replace("user:996:r--", "mask::r--");
+        assert!(parse_full(&bad).unwrap_err().contains("mask::r--"));
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["projects"][0]["acl"][1]["kept"][0]["path"] = "/home/p/proj/a\u{7}".into();
+        assert!(parse_full(&v.to_string()).unwrap_err().contains("control"));
     }
 }

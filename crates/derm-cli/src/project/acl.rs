@@ -32,9 +32,13 @@ pub const GROUP: u16 = 0x08;
 pub const MASK: u16 = 0x10;
 pub const OTHER: u16 = 0x20;
 const UNDEFINED: u32 = u32::MAX;
-/// The kernel's own cap on a list's entries (`fs/posix_acl.c`,
-/// `posix_acl_xattr_count`; 32 at least on ext4's inline limit): a longer
-/// one read here is refused rather than trusted.
+/// A list read here with more entries is refused rather than trusted. The
+/// kernel's bound is the attribute's size, not a count:
+/// `posix_acl_xattr_count` only divides the size
+/// (`include/linux/posix_acl_xattr.h:25-32` at v7.0), and an attribute
+/// value is at most `XATTR_SIZE_MAX`, 65536 bytes (`fs/xattr.c:616`,
+/// `include/uapi/linux/limits.h`), so a list holds at most
+/// (65536 - 4) / 8 = 8191 entries. 8192 is above that.
 const MAX_ENTRIES: usize = 8192;
 
 /// One entry: tag, perm (`rwx` as 4, 2, 1) and the id for named entries.
@@ -212,44 +216,128 @@ pub fn only_base(entries: &[Entry]) -> bool {
     entries.iter().all(|e| !matches!(e.tag, USER | GROUP))
 }
 
-/// The mask `setfacl` computes: the union of the group class (the owning
-/// group and every named entry); none when no named entry is left and the
-/// list had none (setfacl(1), "the mask is recalculated").
-fn recompute_mask(entries: &mut Vec<Entry>) {
-    let union = entries
+/// The union of the group class (the owning group and every named entry).
+fn group_class(entries: &[Entry]) -> u16 {
+    entries
         .iter()
         .filter(|e| matches!(e.tag, USER | GROUP | GROUP_OBJ))
-        .fold(0, |a, e| a | e.perm);
-    let named = !only_base(entries);
+        .fold(0, |a, e| a | e.perm)
+}
+
+fn mask_of(entries: &[Entry]) -> Option<u16> {
+    entries.iter().find(|e| e.tag == MASK).map(|e| e.perm)
+}
+
+fn set_mask(entries: &mut Vec<Entry>, perm: u16) {
     match entries.iter_mut().find(|e| e.tag == MASK) {
-        Some(m) => m.perm = union,
-        None if named => entries.push(Entry {
+        Some(m) => m.perm = perm,
+        None => entries.push(Entry {
             tag: MASK,
-            perm: union,
+            perm,
             id: UNDEFINED,
         }),
-        None => {}
     }
     entries.sort_by_key(|e| (e.tag, e.id));
 }
 
-/// `entries` with `add` set (an entry of the same tag and id replaced) and
-/// the mask recomputed.
+/// `entries` with `add` set (an entry of the same tag and id replaced).
+///
+/// The mask: with none before, the union of the group class, as setfacl
+/// computes it (setfacl(1), acl 2.3.2 `tools/do_set.c:392-402`
+/// `acl_calc_mask`). With a mask before, the old mask widened only by the
+/// bits of `add` (review RA4-4): setfacl recomputes the whole union, which
+/// gives back to every other entry what a `chmod` or a narrowed mask took
+/// (run with setfacl 2.3.2: `chmod 700` then `setfacl -m u:X:rwx` gave a
+/// named `r--` entry its `r` again). [`widened`] names what still grows.
 pub fn with(mut entries: Vec<Entry>, add: &[Entry]) -> Vec<Entry> {
+    let old = mask_of(&entries);
     for a in add {
         entries.retain(|e| !(e.tag == a.tag && e.id == a.id));
         entries.push(*a);
     }
-    recompute_mask(&mut entries);
+    if !only_base(&entries) {
+        let m = match old {
+            Some(m) => m | add.iter().fold(0, |a, e| a | e.perm),
+            None => group_class(&entries),
+        };
+        set_mask(&mut entries, m);
+    }
+    entries.sort_by_key(|e| (e.tag, e.id));
     entries
 }
 
-/// `entries` without the named entries of `drop` (by tag and id), the mask
-/// recomputed.
+/// `entries` without the named entries of `drop` (by tag and id). The mask
+/// never widens (review RA4-4): the old mask intersected with the union of
+/// what is left, so a `chmod` the person made after the grant stays. With
+/// no mask before, the union. (The undo cuts in place with [`narrow`].)
+#[cfg(test)]
 pub fn without(mut entries: Vec<Entry>, drop: &[Entry]) -> Vec<Entry> {
     entries.retain(|e| !drop.iter().any(|d| d.tag == e.tag && d.id == e.id));
-    recompute_mask(&mut entries);
+    narrow(&mut entries);
     entries
+}
+
+/// The mask after a named entry was taken away or cut: the old mask
+/// intersected with the union of the group class left.
+pub fn narrow(entries: &mut Vec<Entry>) {
+    let union = group_class(entries);
+    match mask_of(entries) {
+        Some(m) => set_mask(entries, m & union),
+        None if !only_base(entries) => set_mask(entries, union),
+        None => {}
+    }
+}
+
+/// The base entries alone, the mask taken out, and the owning group's entry
+/// cut to the mask so it gets nothing it did not have: setfacl's own rule
+/// when it strips a list (acl 2.3.2 `tools/do_set.c:199-247`,
+/// `remove_extended_entries`; run: `chmod 600` after a grant, then
+/// `setfacl -b`, leaves 0600). Written as the access list, the kernel
+/// keeps it as the mode and drops the attribute.
+pub fn strip(entries: &[Entry]) -> Vec<Entry> {
+    let m = mask_of(entries).unwrap_or(7);
+    entries
+        .iter()
+        .filter(|e| matches!(e.tag, USER_OBJ | GROUP_OBJ | OTHER))
+        .map(|e| {
+            let mut e = *e;
+            if e.tag == GROUP_OBJ {
+                e.perm &= m;
+            }
+            e
+        })
+        .collect()
+}
+
+/// The entries of the group class, other than `ids` (the ones just added),
+/// whose rights through the mask grew from `before` to `after`.
+pub fn widened(before: &[Entry], after: &[Entry], ids: &[u32]) -> Vec<Entry> {
+    let m0 = mask_of(before).unwrap_or(7);
+    let m1 = mask_of(after).unwrap_or(7);
+    before
+        .iter()
+        .filter(|e| {
+            matches!(e.tag, USER | GROUP | GROUP_OBJ) && !(e.tag == USER && ids.contains(&e.id))
+        })
+        .filter(|e| e.perm & m1 & !m0 != 0)
+        .copied()
+        .collect()
+}
+
+/// The base a new default list starts from: the access list's owner, owning
+/// group and other entries when it has one (not the mode's group bits,
+/// which are then the mask), else the mode's. setfacl(1), "Automatically
+/// created entries"; acl 2.3.2 `tools/do_set.c:367-390` clones them from the
+/// access list (review RA4-5).
+pub fn base_of(access: Option<&[Entry]>, mode: u32) -> Vec<Entry> {
+    match access {
+        Some(l) => l
+            .iter()
+            .filter(|e| matches!(e.tag, USER_OBJ | GROUP_OBJ | OTHER))
+            .copied()
+            .collect(),
+        None => from_mode(mode),
+    }
 }
 
 /// A file reached from `/` with no link followed at any part, held open as
