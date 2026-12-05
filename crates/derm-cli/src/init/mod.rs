@@ -669,7 +669,9 @@ fn account_run(ctx: &mut Ctx) -> u8 {
     }
     let (slug, label) = (a.slug.clone(), a.label.clone());
     let code = (a.install)(&slug, &label);
-    if code != 0 {
+    if code == crate::project::PARTIAL {
+        ctx.io.say("The agent account is set up, but a project was given to it only in part (named above): derm project remove and derm project add give it again.");
+    } else if code != 0 {
         ctx.io.say(&format!(
             "The agent account step exited {code}; the undo line above takes back what it made."
         ));

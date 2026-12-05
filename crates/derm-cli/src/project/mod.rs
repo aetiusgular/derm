@@ -775,6 +775,7 @@ fn add(
     // project remove` and the uninstaller find, and its entries are never
     // read later as the person's own; the grant's records replace it.
     let (who, mut notes) = grantees(accounts);
+    let mut partial = false;
     let others: Vec<AclRecord> = acls.values().flatten().cloned().collect();
     reg.projects.push(Project {
         id: id.clone(),
@@ -792,7 +793,8 @@ fn add(
     if !who.is_empty() {
         let room = room_left(&reg, &acls, acls.get(id.as_str()).map_or(0, Vec::len));
         match grant_with(&real, &who, &others, room) {
-            Ok((records, n)) => {
+            Ok((records, n, part)) => {
+                partial = part;
                 notes.extend(n);
                 if records.is_empty() {
                     acls.remove(id.as_str());
@@ -828,8 +830,19 @@ fn add(
         let _ = writeln!(err, "derm project add: {n}");
     }
     let _ = writeln!(out, "{id}\t{}", real.display());
-    0
+    // Review D3 (A2 round 4): a grant given in part is added, and says so
+    // in its exit code too.
+    if partial {
+        PARTIAL
+    } else {
+        0
+    }
 }
+
+/// `derm project add`'s and `derm agents add`'s exit code when the project
+/// is added (or the account set up) but an account was given a project only
+/// in part (review D3, A2 round 4; `contracts/projects.md` 1.4).
+pub const PARTIAL: u8 = 3;
 
 #[cfg(test)]
 thread_local! {
@@ -898,7 +911,7 @@ fn grant_with(
     who: &[(String, u32)],
     others: &[AclRecord],
     room: usize,
-) -> Result<(Vec<AclRecord>, Vec<String>), String> {
+) -> Result<(Vec<AclRecord>, Vec<String>, bool), String> {
     let who = grantees_of(who);
     let g = grant::grant_in(
         real,
@@ -910,11 +923,18 @@ fn grant_with(
     )?;
     let mut notes = g.notes;
     let names: Vec<&str> = who.iter().map(|w| w.name.as_str()).collect();
-    notes.push(format!(
-        "gave {} this project by access list (and search on the folders above it that needed it); derm project remove takes it back",
-        names.join(", ")
-    ));
-    Ok((g.records, notes))
+    notes.push(if g.partial {
+        format!(
+            "gave {} this project by access list only in part: what is named above was not given. derm project remove takes back what was given; then derm project add gives it again",
+            names.join(", ")
+        )
+    } else {
+        format!(
+            "gave {} this project by access list (and search on the folders above it that needed it); derm project remove takes it back",
+            names.join(", ")
+        )
+    });
+    Ok((g.records, notes, g.partial))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -923,16 +943,20 @@ fn grant_with(
     _: &[(String, u32)],
     _: &[AclRecord],
     _: usize,
-) -> Result<(Vec<AclRecord>, Vec<String>), String> {
-    Ok((vec![], vec![]))
+) -> Result<(Vec<AclRecord>, Vec<String>, bool), String> {
+    Ok((vec![], vec![], false))
 }
 
 /// Step A4 (`derm agents add` and `derm init`, after the installer): gives
 /// `accounts` every project the person registered, as `derm project add`
 /// would, and records the grants. Lines for the person: what each project
-/// got, or why not (a refusal for one project does not stop the others).
+/// got, or why not (a refusal for one project does not stop the others),
+/// and whether a project was given only in part (review D3).
 #[cfg(target_os = "linux")]
-pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<String>, String> {
+pub fn grant_registered(
+    home: &Path,
+    accounts: &[(String, u32)],
+) -> Result<(Vec<String>, bool), String> {
     let file = path_in(home);
     let (reg, mut acls) = load_full(&file)?;
     let who: Vec<grant::Grantee> = accounts
@@ -943,8 +967,9 @@ pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<S
         })
         .collect();
     let mut notes = Vec::new();
+    let mut partial = false;
     if who.is_empty() || reg.projects.is_empty() {
-        return Ok(notes);
+        return Ok((notes, partial));
     }
     let me = derm_core::platform::effective_user();
     let gid = grant::group_id();
@@ -964,7 +989,15 @@ pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<S
         match grant::grant_in(&p.folder, me, &who, gid, &others, room) {
             Ok(g) => {
                 notes.extend(g.notes);
-                notes.push(format!("{}: given by access list", p.folder.display()));
+                partial |= g.partial;
+                notes.push(if g.partial {
+                    format!(
+                        "{}: given by access list only in part (what is named above was not given)",
+                        p.folder.display()
+                    )
+                } else {
+                    format!("{}: given by access list", p.folder.display())
+                });
                 mine.extend(g.records);
             }
             Err(why) => notes.push(format!("{}: not given: {why}", p.folder.display())),
@@ -974,7 +1007,7 @@ pub fn grant_registered(home: &Path, accounts: &[(String, u32)]) -> Result<Vec<S
         }
         save(&file, &reg, &acls)?;
     }
-    Ok(notes)
+    Ok((notes, partial))
 }
 
 /// The projects `grant_registered` would give a new account, for the plan
@@ -986,16 +1019,22 @@ pub fn registered_folders(home: &Path) -> Vec<PathBuf> {
 }
 
 /// Takes back `records` (project `id`'s), keeping what the other projects'
-/// records still name; lines for the person.
+/// records still name; lines for the person, and how many paths it did not
+/// walk or could not take back that a later run may (review D1).
 #[cfg(target_os = "linux")]
-fn undo_for(records: &[AclRecord], acls: &Acls, id: &str, accounts: Accounts) -> Vec<String> {
+fn undo_for(
+    records: &[AclRecord],
+    acls: &Acls,
+    id: &str,
+    accounts: Accounts,
+) -> (Vec<String>, usize) {
     let others: Vec<AclRecord> = acls
         .iter()
         .filter(|(k, _)| k.as_str() != id)
         .flat_map(|(_, v)| v.iter().cloned())
         .collect();
     let known = accounts().unwrap_or_default();
-    grant::undo(
+    let u = grant::undo_all(
         records,
         &others,
         derm_core::platform::effective_user(),
@@ -1005,12 +1044,13 @@ fn undo_for(records: &[AclRecord], acls: &Acls, id: &str, accounts: Accounts) ->
                 .find(|(_, u)| *u == uid)
                 .map(|(n, _)| n.clone())
         },
-    )
+    );
+    (u.notes, u.left)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn undo_for(_: &[AclRecord], _: &Acls, _: &str, _: Accounts) -> Vec<String> {
-    vec![]
+fn undo_for(_: &[AclRecord], _: &Acls, _: &str, _: Accounts) -> (Vec<String>, usize) {
+    (vec![], 0)
 }
 
 fn remove(
@@ -1050,11 +1090,25 @@ fn remove(
     // them for the next one (each step of the undo can run twice).
     let id = reg.projects[i].id.clone();
     let records = acls.get(id.as_str()).cloned().unwrap_or_default();
-    for n in undo_for(&records, &acls, id.as_str(), accounts) {
+    let (notes, left) = undo_for(&records, &acls, id.as_str(), accounts);
+    for n in notes {
         let _ = writeln!(out, "derm project remove: {n}");
     }
     if stop_here("remove") {
         return 99;
+    }
+    // Review D1 (A2 round 4): what the undo did not walk or could not take
+    // back keeps the project and its record, so a later remove finishes it;
+    // dropping them left the account's entries with nothing to find them.
+    if left > 0 {
+        let _ = writeln!(
+            err,
+            "derm project remove: not finished: {left} {} not walked or not taken back (named above), so {} and derm's record of its grant stay. When each can be reached, or its entries are taken off with the line given, run derm project remove {} again to finish",
+            if left == 1 { "path was" } else { "paths were" },
+            id,
+            id
+        );
+        return 1;
     }
     let p = reg.projects.remove(i);
     acls.remove(p.id.as_str());
@@ -1653,7 +1707,7 @@ mod tests {
             let p = proj.to_str().unwrap();
             let (c, _, e) = as_acct(&home, &["add", p]);
             assert_eq!(c, 0, "{e}");
-            let notes = grant_registered(&home, &[("derm-b".to_string(), 54323)]).unwrap();
+            let (notes, _) = grant_registered(&home, &[("derm-b".to_string(), 54323)]).unwrap();
             let size = std::fs::metadata(path_in(&home)).unwrap().len();
             eprintln!("N1: {n} listed files, the registry is {size} bytes after the second grant");
             let mut files = Vec::new();
@@ -1705,7 +1759,8 @@ mod tests {
         }
         let p = proj.to_str().unwrap();
         let (c, _, e) = as_acct(&home, &["add", p]);
-        assert_eq!(c, 0, "{e}");
+        // Review D3 (A2 round 4): a grant given in part says so in its code.
+        assert_eq!(c, PARTIAL, "{e}");
         let size = std::fs::metadata(path_in(&home)).unwrap().len();
         assert!(size <= MAX_BYTES, "{size} bytes");
         load_full(&path_in(&home)).unwrap();
@@ -1772,5 +1827,129 @@ mod tests {
         assert!(e.contains("bytes"), "{e}");
         assert_eq!(std::fs::read(&file).unwrap(), before);
         load_full(&file).unwrap();
+    }
+
+    /// Review D1 (A2 round 4): what the undo did not walk (here a folder it
+    /// could not read, as no descriptor was left under a low soft
+    /// RLIMIT_NOFILE, in a child process) left the account's entry there
+    /// while `remove` exited 0 and dropped the record, so nothing could
+    /// finish it. Now remove keeps the project and its record, exits 1 and
+    /// says to run it again; the run again finishes it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn d1_remove_keeps_the_record_when_the_undo_did_not_walk_everything() {
+        const KEY: &str = "DERM_TEST_D1_REMOVE_CHILD";
+        if std::env::var_os(KEY).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "project::tests::d1_remove_keeps_the_record_when_the_undo_did_not_walk_everything",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(KEY, "1")
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        }
+        let t = tmp("d1rm");
+        let home = t.0.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(proj.join("sub")).unwrap();
+        std::fs::write(proj.join("sub/f"), "x").unwrap();
+        mode(&home, 0o750);
+        let p = proj.to_str().unwrap();
+        let (c, _, e) = as_acct(&home, &["add", p]);
+        assert_eq!(c, 0, "{e}");
+        let f = proj.join("sub/f");
+        assert_eq!(users_on(&f), vec![54322]);
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
+        let mut was = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: valid pointers; this child runs this one test alone.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut was), 0);
+            let low = libc::rlimit {
+                rlim_cur: (open + 2) as libc::rlim_t,
+                rlim_max: was.rlim_max,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &low), 0);
+        }
+        let (c, o, e) = as_acct(&home, &["remove", p]);
+        // SAFETY: a valid pointer; the limit as it was.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);
+        assert_eq!(
+            users_on(&f),
+            vec![54322],
+            "the test's undo reached sub after all: {o}"
+        );
+        assert!(o.contains("not walked"), "{o}");
+        assert_eq!(c, 1, "{o}{e}");
+        assert!(
+            e.contains("not finished")
+                && e.contains(&format!(
+                    "run derm project remove {} again",
+                    ProjectId::of_real_path(p)
+                )),
+            "{e}"
+        );
+        let (_, listed, _) = as_acct(&home, &["list"]);
+        assert!(listed.contains(p), "the project was dropped: {listed}");
+        let (c, o, e) = as_acct(&home, &["remove", p]);
+        assert_eq!(c, 0, "{o}{e}");
+        assert!(users_on(&f).is_empty(), "{o}");
+        let (_, listed, _) = as_acct(&home, &["list"]);
+        assert!(!listed.contains(p), "{listed}");
+    }
+
+    /// Review D3 (A2 round 4): after a grant given in part ("more than N
+    /// entries; ... not given", here past a test's cap of 2), `derm project
+    /// add` still ended with an unqualified "gave ... this project by
+    /// access list" and exit 0, and `grant_registered` (`derm agents add`)
+    /// with "<folder>: given by access list". Both now say "only in part",
+    /// and add exits PARTIAL (3).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn d3_a_grant_given_in_part_says_so_and_exits_partial() {
+        let t = tmp("d3");
+        let home = t.0.join("home");
+        let proj = home.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        for i in 0..5 {
+            std::fs::write(proj.join(format!("f{i}")), "x").unwrap();
+        }
+        mode(&home, 0o750);
+        let p = proj.to_str().unwrap();
+        grant::TEST_WALK_CAP.with(|c| c.set(Some(2)));
+        let (c, _, e) = as_acct(&home, &["add", p]);
+        let (lines, partial) = grant_registered(&home, &[("derm-b".to_string(), 54323)]).unwrap();
+        grant::TEST_WALK_CAP.with(|c| c.set(None));
+        assert!(e.contains("not given to the accounts"), "{e}");
+        assert_eq!(
+            e.lines().last().unwrap(),
+            "derm project add: gave derm-t this project by access list only in part: what is named above was not given. derm project remove takes back what was given; then derm project add gives it again",
+            "{e}"
+        );
+        assert_eq!(c, PARTIAL, "{e}");
+        assert!(partial, "{lines:?}");
+        assert_eq!(
+            lines.last().unwrap(),
+            &format!(
+                "{}: given by access list only in part (what is named above was not given)",
+                proj.display()
+            ),
+            "{lines:?}"
+        );
+        let (c, o, e) = as_acct(&home, &["remove", p]);
+        assert_eq!(c, 0, "{o}{e}");
     }
 }

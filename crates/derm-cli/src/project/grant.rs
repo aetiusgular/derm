@@ -33,7 +33,7 @@ const MISSED_SHOWN: usize = 20;
 #[cfg(test)]
 thread_local! {
     /// A smaller cap for a test, so padding past it is cheap.
-    static TEST_WALK_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(super) static TEST_WALK_CAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// The grant's cap ([`WALK_CAP`]; a test may set a smaller one).
@@ -337,6 +337,11 @@ fn index(records: &[Record]) -> Vec<Ix<'_>> {
 pub struct Granted {
     pub records: Vec<Record>,
     pub notes: Vec<String>,
+    /// Whether something the grant meant to give was not given: a list it
+    /// could not read or write, what it did not walk, what would not fit the
+    /// record, what lay past the cap (review D3, A2 round 4: the last line
+    /// said it was given all the same).
+    pub partial: bool,
 }
 
 /// The accounts' group's number (`derm-agents`), when it exists.
@@ -756,6 +761,7 @@ pub fn grant_in(
             Ok(l) => l,
             Err(Error::NoLists(_)) => None,
             Err(e) => {
+                out.partial = true;
                 out.notes.push(format!(
                     "{}: not changed (its list could not be read: {e}); an account may not reach the project through it",
                     h.path.display()
@@ -780,6 +786,7 @@ pub fn grant_in(
                 .unwrap_or_else(|| acl::from_mode(h.st.st_mode));
             let (l, was) = acl::with_was(old, &fresh);
             if let Err(e) = h.set(ACCESS, Some(&l)) {
+                out.partial = true;
                 out.notes.push(format!(
                     "{}: not changed ({e}); an account may not reach the project through it",
                     h.path.display()
@@ -889,6 +896,7 @@ pub fn grant_in(
             let access = match h.get(ACCESS) {
                 Ok(l) => l,
                 Err(e) => {
+                    out.partial = true;
                     out.notes
                         .push(format!("not given (its list could not be read): {e}"));
                     return;
@@ -898,6 +906,7 @@ pub fn grant_in(
                 match h.get(DEFAULT) {
                     Ok(l) => l,
                     Err(e) => {
+                        out.partial = true;
                         out.notes
                             .push(format!("not given (its list could not be read): {e}"));
                         return;
@@ -994,6 +1003,7 @@ pub fn grant_in(
             }
             if let Some((l, was)) = &new_access {
                 if let Err(e) = h.set(ACCESS, Some(l)) {
+                    out.partial = true;
                     out.notes.push(format!("not changed: {e}"));
                     return;
                 }
@@ -1002,6 +1012,7 @@ pub fn grant_in(
             }
             if let Some((l, was)) = &new_default {
                 if let Err(e) = h.set(DEFAULT, Some(l)) {
+                    out.partial = true;
                     out.notes.push(format!("not changed: {e}"));
                 } else {
                     tree_was.extend(was_d);
@@ -1014,8 +1025,10 @@ pub fn grant_in(
         },
         &mut |e: &Error| missed.push(format!("not walked, so not given to the accounts: {e}")),
     );
+    out.partial |= !missed.is_empty();
     out.notes.extend(missed);
     if let Some(at) = full {
+        out.partial = true;
         out.notes.push(format!(
             "{}: derm's record of this grant would not fit in ~/.derm/projects.json (read up to {} bytes) past {at}, so that and what the walk reaches after it were not given to the accounts. Each file that already had an access list of yours is named in the record; `derm project remove` takes back what was given",
             project.display(),
@@ -1023,6 +1036,7 @@ pub fn grant_in(
         ));
     }
     if seen > walk_cap() {
+        out.partial = true;
         out.notes.push(format!(
             "{}: more than {} entries; what lies past them was not given to the accounts",
             project.display(),
@@ -1046,33 +1060,86 @@ pub fn grant_in(
     Ok(out)
 }
 
-/// Every entry below `dir`, depth first, no link followed (a link is passed
-/// to `each` and not entered), up to `cap` entries (the grant's, so its
-/// record stays small); with none, all of them (the undo, review F2: an
-/// agent can make the project's first 200,001 names, and an undo that
-/// stopped there would leave the account every entry after them).
+/// Every entry below `top`, depth first in name order, no link followed (a
+/// link is passed to `each` and not entered), up to `cap` entries (the
+/// grant's, so its record stays small); with none, all of them (the undo,
+/// review F2: an agent can make the project's first 200,001 names, and an
+/// undo that stopped there would leave the account every entry after them).
 ///
-/// A folder whose names cannot be read, or an entry that cannot be opened
-/// (`EMFILE` in a wide or deep tree, a folder the person cannot read), is
-/// passed to `missed` (review S1, A2 round 3: it was skipped in silence).
+/// A folder whose names cannot be read, an entry in it that cannot be read
+/// (review D4, A2 round 4), or an entry that cannot be opened (a folder the
+/// person cannot read; `EMFILE` when no descriptor is left), is passed to
+/// `missed` (review S1, A2 round 3: it was skipped in silence).
+///
+/// Review D1 (A2 round 4): the walk was recursive and held a descriptor for
+/// every level, so an account that made a chain of folders 1,500 deep in
+/// the project and moved a file of the person's to its bottom ran it out
+/// of descriptors (and 15,000 deep, out of stack). It is now a loop that
+/// holds the folder it is in and the entry it opens, whatever the depth:
+/// each level keeps only its names still to walk and its key, and the way
+/// back up is `..` from the folder just finished, checked against that key
+/// as gnulib's `fts_safe_changedir` checks it (`lib/fts.c`). A folder found
+/// moved on the way up stops the walk, and the folder is passed to `missed`.
 fn walk(
-    dir: &Held,
+    top: &Held,
     seen: &mut usize,
     cap: Option<usize>,
     each: &mut dyn FnMut(&Held),
     missed: &mut dyn FnMut(&Error),
 ) {
-    let mut names = match dir.names() {
-        Ok(n) => n,
-        Err(e) => return missed(&e),
+    /// A folder on the way down: its key, for the way back up to it, and
+    /// its names still to walk (sorted, the next one last).
+    struct Level {
+        key: acl::Key,
+        left: Vec<std::ffi::OsString>,
+    }
+    fn list(h: &Held, missed: &mut dyn FnMut(&Error)) -> Option<Vec<std::ffi::OsString>> {
+        match h.names() {
+            Ok((mut names, errors)) => {
+                for e in &errors {
+                    missed(e);
+                }
+                names.sort();
+                names.reverse();
+                Some(names)
+            }
+            Err(e) => {
+                missed(&e);
+                None
+            }
+        }
+    }
+    let Some(left) = list(top, missed) else {
+        return;
     };
-    names.sort();
-    for n in names {
+    let mut levels = vec![Level {
+        key: top.key(),
+        left,
+    }];
+    // The folder the walk is in, when it is below `top`.
+    let mut cur: Option<Held> = None;
+    while let Some(level) = levels.last_mut() {
+        let Some(name) = level.left.pop() else {
+            levels.pop();
+            if let (Some(done), true) = (cur.take(), levels.len() > 1) {
+                let key = &levels[levels.len() - 1].key;
+                let path = done
+                    .path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
+                match done.parent(path, key) {
+                    Ok(up) => cur = Some(up),
+                    Err(e) => return missed(&e),
+                }
+            }
+            continue;
+        };
         *seen += 1;
         if cap.is_some_and(|c| *seen > c) {
             return;
         }
-        let child = match dir.child(&n) {
+        let child = match cur.as_ref().unwrap_or(top).child(&name) {
             Ok(c) => c,
             Err(e) => {
                 missed(&e);
@@ -1081,7 +1148,13 @@ fn walk(
         };
         each(&child);
         if acl::is_dir(&child.st) && !child.is_link() {
-            walk(&child, seen, cap, each, missed);
+            if let Some(left) = list(&child, missed) {
+                levels.push(Level {
+                    key: child.key(),
+                    left,
+                });
+                cur = Some(child);
+            }
         }
     }
 }
@@ -1174,13 +1247,43 @@ fn same_file(a: &MaskWas, b: &MaskWas) -> bool {
 /// project's record still holds (`others`). Returns lines for the person:
 /// what could not be taken back, and the line that does it. `names` maps an
 /// account's uid to `derm-<slug>`, for the line run as the account.
+#[cfg(test)]
 pub fn undo(
     records: &[Record],
     others: &[Record],
     me: u32,
     names: &dyn Fn(u32) -> Option<String>,
 ) -> Vec<String> {
+    undo_all(records, others, me, names).notes
+}
+
+/// What [`undo_all`] did: lines for the person, and how many paths it did
+/// not walk or could not take back that a later run may (review D1, A2
+/// round 4: the registry dropped the record anyway, so nothing could finish
+/// them). Not counted, as no run of derm's can change them: a file another
+/// user made (the account; its line names who can), a filesystem that
+/// keeps no lists (no entry can be on it), and a recorded path that is no
+/// longer there.
+#[derive(Debug, Default)]
+pub struct Undone {
+    pub notes: Vec<String>,
+    pub left: usize,
+}
+
+/// [`undo`], with what it left counted.
+pub fn undo_all(
+    records: &[Record],
+    others: &[Record],
+    me: u32,
+    names: &dyn Fn(u32) -> Option<String>,
+) -> Undone {
     let mut notes = Vec::new();
+    let mut left = 0usize;
+    let blocks = |h: &Held, e: &Error| match e {
+        Error::NotYours(_) => h.st.st_uid == me,
+        Error::NoLists(_) => false,
+        _ => true,
+    };
     let others = &index(others);
     let all = merged(records);
     for x in &index(&all) {
@@ -1188,7 +1291,14 @@ pub fn undo(
         let held = match acl::open_from_root(Path::new(&r.path), |_| Ok(())) {
             Ok(h) => h,
             Err(e) => {
-                notes.push(format!("not taken back: {e}"));
+                let gone = std::fs::symlink_metadata(&r.path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+                if gone {
+                    notes.push(format!("not taken back: {e} (it is no longer there)"));
+                } else {
+                    left += 1;
+                    notes.push(format!("not taken back: {e}"));
+                }
                 continue;
             }
         };
@@ -1243,7 +1353,10 @@ pub fn undo(
                         x.was(at, false),
                         &held,
                     ) {
-                        Err((e, specs)) => notes.push(refused_line(h, &e, &specs, me, names)),
+                        Err((e, specs)) => {
+                            left += usize::from(blocks(h, &e));
+                            notes.push(refused_line(h, &e, &specs, me, names));
+                        }
                         Ok(()) if h.get(ACCESS).ok().flatten() != before => notes.push(format!(
                             "{p}: a file with {} names; derm's entries for this project's accounts are taken off it, wherever its other names are. If another registered project holds it under another name, that project's chats lose the account's entry on it too",
                             h.st.st_nlink
@@ -1272,6 +1385,7 @@ pub fn undo(
                             x.was(at, default),
                             &held,
                         ) {
+                            left += usize::from(blocks(h, &e));
                             notes.push(refused_line(h, &e, &specs, me, names));
                         }
                     }
@@ -1280,6 +1394,8 @@ pub fn undo(
             );
             // Review S1 (A2 round 3): what the walk could not open is named,
             // with the line that shows what derm's entries are left there.
+            // Review D1 (A2 round 4): and counted, so the record stays.
+            left += missed.len();
             let quoted = crate::agents::quote(&r.path);
             for m in missed.iter().take(MISSED_SHOWN) {
                 notes.push(format!(
@@ -1323,12 +1439,13 @@ pub fn undo(
                     x.was(at, default),
                     &still,
                 ) {
+                    left += usize::from(blocks(&held, &e));
                     notes.push(refused_line(&held, &e, &specs, me, names));
                 }
             }
         }
     }
-    notes
+    Undone { notes, left }
 }
 
 fn refused_line(
@@ -2368,6 +2485,195 @@ mod tests {
             "{notes:?}"
         );
         let _ = undo(&g.records, &[], me(), &|_| None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Runs the test `name` again in a child process with `key` set, for a
+    /// test that lowers a process limit or may overflow its stack (which
+    /// aborts the process); true in the child.
+    fn in_child(name: &str, key: &str) -> bool {
+        if std::env::var_os(key).is_some() {
+            return true;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("project::grant::tests::{name}"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(key, "1")
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(out.status.success(), "{}: {text}", out.status);
+        assert!(text.contains("1 passed"), "{text}");
+        false
+    }
+
+    /// A chain of `depth` folders named `a` below `proj`, made through
+    /// descriptors (its path passes PATH_MAX), as an account can make it;
+    /// `proj/f` is then moved to its bottom. The bottom's path.
+    fn chain_below(proj: &Path, depth: usize) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &[u8]| std::ffi::CString::new(p).unwrap();
+        // SAFETY: valid C strings; each descriptor is closed once.
+        unsafe {
+            let top = libc::open(
+                c(proj.as_os_str().as_bytes()).as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            );
+            assert!(top >= 0);
+            let mut fd = libc::dup(top);
+            for _ in 0..depth {
+                assert_eq!(libc::mkdirat(fd, c"a".as_ptr(), 0o755), 0);
+                let next = libc::openat(
+                    fd,
+                    c"a".as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                );
+                assert!(next >= 0, "{}", std::io::Error::last_os_error());
+                libc::close(fd);
+                fd = next;
+            }
+            assert_eq!(libc::renameat(top, c"f".as_ptr(), fd, c"f".as_ptr()), 0);
+            libc::close(fd);
+            libc::close(top);
+        }
+        let mut bottom = proj.to_path_buf();
+        for _ in 0..depth {
+            bottom.push("a");
+        }
+        bottom.join("f")
+    }
+
+    fn rm_deep(d: &Path) {
+        let _ = std::process::Command::new("rm").arg("-rf").arg(d).status();
+    }
+
+    fn set_nofile(soft: libc::rlim_t) -> libc::rlimit {
+        let mut was = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: valid pointers; the caller runs alone in a child process.
+        unsafe {
+            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut was), 0);
+            let low = libc::rlimit {
+                rlim_cur: soft.min(was.rlim_max),
+                rlim_max: was.rlim_max,
+            };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &low), 0);
+        }
+        was
+    }
+
+    /// Review D1 (A2 round 4): an account makes a chain of folders 1,500
+    /// deep in the project and moves a file of the person's to its bottom.
+    /// The undo held a descriptor for every level, so under a soft
+    /// RLIMIT_NOFILE (1,024 on most systems; here the descriptors open now
+    /// and 16 more) it stopped part way and left the account's entry on the
+    /// file. It now walks the chain whatever its depth and takes it back.
+    #[test]
+    fn d1_the_undo_reaches_the_bottom_of_a_deep_chain_with_few_descriptors() {
+        if !in_child(
+            "d1_the_undo_reaches_the_bottom_of_a_deep_chain_with_few_descriptors",
+            "DERM_TEST_D1_FD_CHILD",
+        ) {
+            return;
+        }
+        let d = tmp("d1fd");
+        let proj = d.join("home/proj");
+        std::fs::write(proj.join("f"), "the person's").unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(names(&list(&proj.join("f"), ACCESS), ACCT));
+        let f = chain_below(&proj, 1_500);
+        assert!(names(&list(&f, ACCESS), ACCT));
+        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
+        let was = set_nofile((open + 16) as libc::rlim_t);
+        let u = undo_all(&g.records, &[], me(), &|_| None);
+        // SAFETY: a valid pointer; the limit as it was.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);
+        assert!(
+            !names(&list(&f, ACCESS), ACCT),
+            "the account keeps its entry on the file at the bottom: {:?}",
+            u.notes
+        );
+        assert_eq!(u.left, 0, "{:?}", u.notes);
+        assert!(
+            !u.notes.iter().any(|n| n.contains("not walked")),
+            "{:?}",
+            u.notes
+        );
+        rm_deep(&d);
+    }
+
+    /// Review D1: 15,000 levels overflowed the recursive walk's stack (the
+    /// process aborted). Here 5,000 levels on a thread with a 256 KiB
+    /// stack: the walk's stack does not grow with the depth.
+    #[test]
+    fn d1_the_undo_walks_a_deep_chain_on_a_small_stack() {
+        if !in_child(
+            "d1_the_undo_walks_a_deep_chain_on_a_small_stack",
+            "DERM_TEST_D1_STACK_CHILD",
+        ) {
+            return;
+        }
+        let d = tmp("d1stack");
+        let proj = d.join("home/proj");
+        std::fs::write(proj.join("f"), "the person's").unwrap();
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        let f = chain_below(&proj, 5_000);
+        assert!(names(&list(&f, ACCESS), ACCT));
+        let records = g.records.clone();
+        let u = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || undo_all(&records, &[], me(), &|_| None))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!names(&list(&f, ACCESS), ACCT), "{:?}", u.notes);
+        assert_eq!(u.left, 0, "{:?}", u.notes);
+        rm_deep(&d);
+    }
+
+    /// Review D1: a folder moved while the undo walks below it is found on
+    /// the way back up (`..` is no longer the folder it came from), named,
+    /// and counted, so `derm project remove` keeps the record.
+    #[test]
+    fn d1_a_folder_moved_during_the_walk_is_named_and_counted() {
+        let d = tmp("d1moved");
+        let proj = d.join("home/proj");
+        let deep = proj.join("x/y");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("f"), "x").unwrap();
+        let top = acl::open_from_root(&proj, |_| Ok(())).unwrap();
+        let mut seen = 0;
+        let mut missed = Vec::new();
+        let mut moved = false;
+        walk(
+            &top,
+            &mut seen,
+            None,
+            &mut |h: &Held| {
+                if !moved && h.path.ends_with("x/y/f") {
+                    std::fs::rename(proj.join("x/y"), d.join("y")).unwrap();
+                    moved = true;
+                }
+            },
+            &mut |e: &Error| missed.push(e.to_string()),
+        );
+        assert!(moved);
+        assert!(
+            missed
+                .iter()
+                .any(|m| m.contains("moved while derm walked it")),
+            "{missed:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

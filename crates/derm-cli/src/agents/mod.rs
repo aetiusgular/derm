@@ -712,10 +712,13 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if code == 0 {
         let made = accounts(ctx).into_iter().find(|a| &a.slug == slug);
         let held = made.is_some();
+        #[allow(unused_mut)]
+        let mut partial = false;
         #[cfg(target_os = "linux")]
         if let (Some(a), Some(home)) = (&made, &home) {
             match crate::project::grant_registered(home, &[(a.name.clone(), a.uid)]) {
-                Ok(lines) => {
+                Ok((lines, part)) => {
+                    partial = part;
                     for l in lines {
                         let _ = writeln!(ctx.out, "  {l}");
                     }
@@ -741,7 +744,13 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
                 )
             }
         );
-        return if held { 0 } else { 1 };
+        // Review D3 (A2 round 4): a project given only in part is set up,
+        // and says so in the exit code.
+        return match (held, partial) {
+            (false, _) => 1,
+            (true, true) => crate::project::PARTIAL,
+            (true, false) => 0,
+        };
     }
     code
 }

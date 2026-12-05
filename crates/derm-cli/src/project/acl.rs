@@ -460,6 +460,9 @@ pub fn base_of(access: Option<&[Entry]>, mode: u32) -> Vec<Entry> {
     }
 }
 
+/// A folder's device, inode number and identity ([`Held::identity`]).
+pub type Key = (libc::dev_t, libc::ino_t, Option<String>);
+
 /// A file reached from `/` with no link followed at any part, held open as
 /// an `O_PATH` descriptor.
 pub struct Held {
@@ -627,12 +630,43 @@ impl Held {
         ))
     }
 
-    /// The names in this folder, read through the held descriptor.
-    pub fn names(&self) -> Result<Vec<std::ffi::OsString>, Error> {
+    /// The names in this folder, read through the held descriptor, and an
+    /// error for each entry that could not be read (review D4, A2 round 4:
+    /// they were dropped in silence; the walks name them as not walked).
+    pub fn names(&self) -> Result<(Vec<std::ffi::OsString>, Vec<Error>), Error> {
         let p = format!("/proc/self/fd/{}", self.fd.as_raw_fd());
         let rd = std::fs::read_dir(&p)
             .map_err(|e| Error::Other(format!("{}: {e}", self.path.display())))?;
-        Ok(rd.filter_map(|e| e.ok().map(|e| e.file_name())).collect())
+        Ok(split_names(
+            rd.map(|e| e.map(|e| e.file_name())),
+            &self.path,
+        ))
+    }
+
+    /// The folder that holds this one, reached by `..` from the held
+    /// descriptor, when it is still `want` (device and inode, and the
+    /// birth time where the filesystem keeps one): the walk's way back up
+    /// without a descriptor held for every level (review D1, A2 round 4;
+    /// gnulib's `fts_safe_changedir` checks `..` the same way). `path` is
+    /// the name it is shown by. A folder moved while walked is an error.
+    pub fn parent(&self, path: PathBuf, want: &Key) -> Result<Held, Error> {
+        let fd = openat_path(self.fd.as_raw_fd(), b"..", &path)?;
+        let st = fstat(fd.as_raw_fd(), &path)?;
+        let up = Held { fd, path, st };
+        if up.key() != *want {
+            return Err(Error::Other(format!(
+                "{}: moved while derm walked it (its folder {} is not the one it was)",
+                self.path.display(),
+                up.path.display()
+            )));
+        }
+        Ok(up)
+    }
+
+    /// What [`Held::parent`] checks: device, inode number and, where kept,
+    /// the birth time.
+    pub fn key(&self) -> Key {
+        (self.st.st_dev, self.st.st_ino, self.identity())
     }
 
     /// The list stored under `name`, or `None` when there is none.
@@ -709,6 +743,26 @@ impl Held {
             .get(ACCESS)?
             .unwrap_or_else(|| from_mode(self.st.st_mode)))
     }
+}
+
+/// A folder's entries as names, and an error for each entry that could not
+/// be read (review D4, A2 round 4), shown under `dir`.
+fn split_names(
+    entries: impl Iterator<Item = std::io::Result<std::ffi::OsString>>,
+    dir: &Path,
+) -> (Vec<std::ffi::OsString>, Vec<Error>) {
+    let mut names = Vec::new();
+    let mut errors = Vec::new();
+    for e in entries {
+        match e {
+            Ok(n) => names.push(n),
+            Err(e) => errors.push(Error::Other(format!(
+                "{}: an entry could not be read ({e})",
+                dir.display()
+            ))),
+        }
+    }
+    (names, errors)
 }
 
 /// Whether a user `uid` in groups `gids` may search (`x`) a folder with this
@@ -998,5 +1052,26 @@ mod tests {
             Err(Error::NoLists(why)) => assert!(why.contains("no access lists"), "{why}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Review D4 (A2 round 4): an entry of a folder that could not be read
+    /// was dropped in silence (`filter_map(e.ok())`), so the walks could
+    /// not name it as not walked. It now comes back as an error, beside
+    /// the names that could be read.
+    #[test]
+    fn an_entry_that_cannot_be_read_comes_back_as_an_error() {
+        let entries = vec![
+            Ok(std::ffi::OsString::from("a")),
+            Err(std::io::Error::from_raw_os_error(libc::EIO)),
+            Ok(std::ffi::OsString::from("b")),
+        ];
+        let (names, errors) = split_names(entries.into_iter(), Path::new("/p/dir"));
+        assert_eq!(names, vec!["a", "b"]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let e = errors[0].to_string();
+        assert!(
+            e.contains("/p/dir") && e.contains("could not be read"),
+            "{e}"
+        );
     }
 }
