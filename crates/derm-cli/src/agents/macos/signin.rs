@@ -57,6 +57,18 @@ pub(crate) const LOGIN_MODE: &str = "--login";
 /// exit 0 there, 3 not; the same request).
 pub(crate) const PRESENT_MODE: &str = "--present";
 
+/// Codex's flags that keep its MCP OAuth tokens in a file, out of the
+/// keychain (contract C10: "Codex's MCP OAuth (keychain first) is S9's,
+/// pinned to `file` in account chats if M1 shows the dialog"). Codex
+/// 0.167.2 (V by read at `rust-v0.167.2`): `config_toml.rs:313`
+/// `mcp_oauth_credentials_store: Option<OAuthCredentialsStoreMode>`, whose
+/// default `Auto` prefers the keyring (`config/src/types.rs:153-165`) and
+/// whose `File` writes `CODEX_HOME/.credentials.json`; `-c key=value` parses
+/// the value as TOML (`utils/cli/src/config_override.rs:69-79`). Not wired:
+/// the account chat's Codex argv is integration's (`run/mod.rs`, R-4), and
+/// whether the dialog shows is M1 step 10's to say.
+pub(crate) const CODEX_MCP_FILE_STORE: [&str; 2] = ["-c", "mcp_oauth_credentials_store=\"file\""];
+
 /// A path written plainly: absolute, no empty, `.` or `..` part, no trailing
 /// `/`, no NUL or line break (rules cases 111 and 170: real paths only).
 pub(crate) fn plain_abs(p: &str) -> bool {

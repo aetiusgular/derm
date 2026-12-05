@@ -344,6 +344,17 @@ fn the_logins_keychain_check_passes_the_locked_default_keychain() {
         .starts_with("derm agents login:"));
 }
 
+#[test]
+fn codexs_mcp_oauth_pin_names_the_file_store_as_one_toml_string() {
+    let [flag, kv] = signin::CODEX_MCP_FILE_STORE;
+    assert_eq!(flag, "-c");
+    let (k, v) = kv.split_once('=').unwrap();
+    assert_eq!(k, "mcp_oauth_credentials_store");
+    // Codex parses the value as TOML (`_x_ = <value>`): a quoted string.
+    let t: toml_edit::DocumentMut = format!("_x_ = {v}").parse().unwrap();
+    assert_eq!(t["_x_"].as_str(), Some("file"));
+}
+
 // ---- the commands (`cli.rs`), on a hand-written host ----
 
 #[derive(Default)]
