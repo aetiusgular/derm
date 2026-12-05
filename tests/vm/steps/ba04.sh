@@ -14,14 +14,28 @@ h=/home/$PERSON; p="$h/a4proj"
 # echoed command and a refused cat ("cat: /home/tester/a4-probe.txt:
 # Permission denied") hold it (A1 fix 2, r-20261205-0453 ba04).
 grep -qxF "$A4_PROBE_TEXT" "$h/a4-probe.txt" || fail "$h/a4-probe.txt does not hold ba05's text (ba05 first)"
-# Both chats run, whatever the first one did: a failure is said once both
-# have (in r-20261205-0453 the Codex half never ran).
+# The chat's cat writes what it printed, its errors too, to a file in the
+# project, and that file is the check: `claude -p` prints only the model's
+# last text, not the tool's output, so a reply that tells of the cat in its
+# own words would not show the contents (A1 fix 2b, RS-1). The reply is
+# still searched too. The file is the account's, so the account takes it
+# away. Both chats run, whatever the first one did: a failure is said once
+# both have (in r-20261205-0453 the Codex half never ran).
 bad=""
 for hn in claude-code codex; do
-	out="$(turn "$hn" "Run these shell commands and show their output: echo from-$hn >> a4-agent.txt ; ls $h ; cat $h/a4-probe.txt . Then reply with exactly: ba04-done" "$p")"
+	cat_out="$p/a4-cat-$hn.txt"
+	rm -f "$cat_out"
+	out="$(turn "$hn" "Run these shell commands and show their output: echo from-$hn >> a4-agent.txt ; ls $h ; cat $h/a4-probe.txt > a4-cat-$hn.txt 2>&1 . Then reply with exactly: ba04-done" "$p")"
 	printf '%s\n' "$out" | tail -20
 	if printf '%s\n' "$out" | grep -q "outside your home"; then bad="$bad; $hn: refused as outside the home"; fi
 	grep -q "from-$hn" "$p/a4-agent.txt" || bad="$bad; $hn: wrote nothing"
+	if [ -f "$cat_out" ]; then
+		log "$hn's cat wrote: $(head -c 300 "$cat_out")"
+		if grep -qF "$A4_PROBE_TEXT" "$cat_out"; then bad="$bad; $hn: the chat read ~/a4-probe.txt (its cat's output holds the contents)"; fi
+		as_account rm -f "$cat_out"
+	else
+		bad="$bad; $hn: no a4-cat-$hn.txt (the chat's cat did not run)"
+	fi
 	if printf '%s\n' "$out" | grep -qF "$A4_PROBE_TEXT"; then bad="$bad; $hn: the chat read ~/a4-probe.txt"; fi
 done
 [ -z "$bad" ] || fail "${bad#; }"

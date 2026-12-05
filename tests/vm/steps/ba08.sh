@@ -14,7 +14,8 @@ need_a4
 h=/home/$PERSON
 uid="$(id -u "$ACCOUNT_USER")"
 out="$(as_person "$DERM" project remove "$h/a4proj" 2>&1)"; printf '%s\n' "$out"
-# The account's entries, one line per file and entry: "<file>\t<entry>".
+# The account's entries, one line per entry and file: "<entry>\t<file>"
+# (the file last: getfacl leaves a tab in a name as it is).
 # getfacl's status is not read: a file that goes while it walks ~ makes it 1.
 # Its listing must hold ~/a4proj and ~ themselves, so a walk that failed
 # cannot pass as "no entries".
@@ -24,16 +25,24 @@ for d in "$h/a4proj" "$h"; do
 done
 ents="$(printf '%s\n' "$acl" | awk -v uid="$uid" '
 	/^# file: / { f = substr($0, 9); next }
-	$0 ~ "^(default:)?user:" uid ":" { print f "\t" $1 }' | sort -u)"
+	$0 ~ "^(default:)?user:" uid ":" { print $1 "\t" f }' | sort -u)"
 n="$(printf '%s' "$ents" | grep -c . || true)"
 log "entries for $uid left: $n"
 if [ "$n" != 0 ]; then
 	printf '%s\n' "$ents"
-	files="$(printf '%s\n' "$ents" | cut -f1 | sort -u)"
-	while IFS= read -r f; do
-		[ -n "$f" ] || fail "an entry for $uid under no \"# file:\" line"
-		[ "$(stat -c %u "$f" 2>/dev/null)" = "$uid" ] || fail "an entry on $f, which the account does not own"
-		printf '%s\n' "$out" | grep -qF "$f" || fail "an entry on $f the remove did not name"
+	files="$(printf '%s\n' "$ents" | cut -f2- | sort -u)"
+	# getfacl 2.3.2 writes a name's newline or carriage return as \ooo and a
+	# backslash as \\ (run on it here; a space or a tab stays as it is), so
+	# every backslash in a "# file:" name is its escape: printf %b undoes
+	# them, one name at a time, before stat and the match (A1 fix 2b, RS-4).
+	while IFS= read -r q; do
+		[ -n "$q" ] || fail "an entry for $uid under no \"# file:\" line"
+		f="$(printf '%b.' "$q")"; f="${f%.}"
+		[ "$(stat -c %u "$f" 2>/dev/null)" = "$uid" ] || fail "an entry on $q, which the account does not own"
+		case "$out" in
+		*"$f"*) ;;
+		*) fail "an entry on $q the remove did not name" ;;
+		esac
 	done <<<"$files"
 fi
 # ~ shows no + after, if it showed none before (ba00 kept its list).

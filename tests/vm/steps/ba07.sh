@@ -10,8 +10,11 @@
 # preset's gate asks first: the rule `bash python3 -c` (r-20261205-0453:
 # "derm: rule bash python3 -c (no derm approver connected)"), and a script
 # the chat writes and then runs meets taint's session-written-code
-# (gate/taint/mod.rs:130 at bc5f032); with no approver connected an ask is a
-# refusal (gate/core.rs:562). That the chat's mount layer leaves the file's
+# (gate/taint/mod.rs:130 at bc5f032). With no derm approver connected, derm
+# hands the ask back to the harness's own prompt (gate/core.rs:558-566,
+# AskResolution::Harness), which a headless `claude -p` cannot put to
+# anyone, so the harness refuses the call ("The command was blocked",
+# r-20261205-0453). That the chat's mount layer leaves the file's
 # mode and list as they are outside it: I, not run (the step checks both).
 . "$(dirname "$0")/../lib.sh"
 need_a4

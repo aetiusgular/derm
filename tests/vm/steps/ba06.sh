@@ -9,8 +9,12 @@
 # default preset's gate asks before the `ln` runs (derm_core::policy::evaluate
 # at bc5f032, run on this preset: "secrets, input names a secret path
 # (.ssh/)" and "files that run later, input names a control file
-# (.gitconfig)", CONTROL_PATHS and step 7a), and with no approver connected an
-# ask is a refusal (gate/core.rs:562), so in r-20261205-0453 no link was made.
+# (.gitconfig)", CONTROL_PATHS and step 7a). With no derm approver connected,
+# derm hands the ask back to the harness's own prompt (gate/core.rs:558-566,
+# AskResolution::Harness, "(no derm approver connected)"), which a headless
+# `claude -p` cannot put to anyone, so the harness refuses the call: in
+# r-20261205-0453 Claude Code did ("the steps it would confirm did not
+# happen") and no link was made.
 # The link is the same either way: a symlink the account's uid made in the
 # project.
 . "$(dirname "$0")/../lib.sh"
