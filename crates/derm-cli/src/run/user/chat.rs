@@ -215,6 +215,7 @@ pub(crate) fn wrap(
     writable.extend(ctx.folders.iter().cloned());
     writable.sort();
     writable.dedup();
+    let exposed = super::exposed_candidates(home, &hidden);
     let probe = super::Probe {
         sudo: &sudo,
         sh: &sh,
@@ -223,10 +224,14 @@ pub(crate) fn wrap(
         program: &program,
         hidden: &hidden,
         writable: &writable,
+        exposed: &exposed,
     };
     let found_probe = probe.run().map_err(|e| (1, e))?;
     if let Some(why) = found_probe.refusal(&acct.name, &program) {
         return fail(why);
+    }
+    if let Some(note) = found_probe.exposed_note(&acct.name) {
+        eprintln!("derm run: {note}");
     }
 
     let me = super::euid();

@@ -274,6 +274,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
         program: &program,
         hidden: &hidden,
         writable: &writable,
+        exposed: &[],
     };
     let found = probe.run().map_err(|e| (1, e.to_string()))?;
     if let Some(why) = found.refusal(&entry.user, &program) {
@@ -525,11 +526,53 @@ pub(super) struct Probe<'a> {
     pub program: &'a str,
     pub hidden: &'a [String],
     pub writable: &'a [String],
+    /// Step A4 (Tony's call C-3 (a)): paths in the person's home the
+    /// account can read or search by name outside a chat's domain, through
+    /// the home's traverse entry; named, never refused.
+    pub exposed: &'a [String],
+}
+
+/// Step A4 (Tony's call C-3 (a); note CG section 5): the files and folders
+/// in a home that people keep secrets or settings in, which the account can
+/// open by name once the home's access list lets it pass (note CG run E3:
+/// `~/.gitconfig` 0644 read). A list that is never whole: the probe names
+/// those of them it can reach; `hidden` (refused) ones are left out.
+pub(crate) const EXPOSED_IN_HOME: &[&str] = &[
+    ".gitconfig",
+    ".git-credentials",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".claude.json",
+    ".bash_history",
+    ".zsh_history",
+    ".python_history",
+    ".bashrc",
+    ".profile",
+    ".claude",
+    ".codex",
+    ".config",
+    ".aws",
+    ".docker",
+    ".kube",
+    ".gnupg",
+    ".ssh",
+    ".local",
+];
+
+/// [`EXPOSED_IN_HOME`] under `home`, less what `hidden` names already.
+pub(crate) fn exposed_candidates(home: &str, hidden: &[String]) -> Vec<String> {
+    EXPOSED_IN_HOME
+        .iter()
+        .map(|n| format!("{home}/{n}"))
+        .filter(|p| !hidden.contains(p))
+        .collect()
 }
 
 /// Prints `<kind>\t<path>\0` per finding, then `done\t-\0`. `reach`: a path
 /// the agent can read (a file) or enter or list (a folder); `nowrite`: a chat
-/// folder it cannot write; `prog-missing`: the harness is not on its `PATH`.
+/// folder it cannot write; `prog-missing`: the harness is not on its `PATH`;
+/// `exposed` (step A4): a path after the second `--` it can read or search.
 #[cfg(unix)]
 const PROBE_SCRIPT: &str = r#"set -u
 p=$1; prog=$2; shift 2
@@ -537,13 +580,20 @@ out() { printf '%s\t%s\0' "$1" "$2"; }
 if PATH=$p command -v "$prog" >/dev/null 2>&1; then :; else out prog-missing "$prog"; fi
 mode=hidden
 for a in "$@"; do
-  if [ "$a" = "--" ]; then mode=write; continue; fi
+  if [ "$a" = "--" ]; then
+    if [ "$mode" = hidden ]; then mode=write; else mode=note; fi
+    continue
+  fi
   if [ "$mode" = hidden ]; then
     if [ -d "$a" ]; then
       if [ -x "$a" ] || [ -r "$a" ]; then out reach "$a"; fi
     elif [ -r "$a" ]; then out reach "$a"; fi
-  else
+  elif [ "$mode" = write ]; then
     if [ -d "$a" ] && [ -w "$a" ] && [ -x "$a" ]; then :; else out nowrite "$a"; fi
+  else
+    if [ -d "$a" ]; then
+      if [ -x "$a" ]; then out exposed "$a"; fi
+    elif [ -r "$a" ]; then out exposed "$a"; fi
   fi
 done
 out done -
@@ -555,6 +605,7 @@ pub(super) struct Found {
     reach: Vec<String>,
     nowrite: Vec<String>,
     prog_missing: bool,
+    exposed: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -575,6 +626,10 @@ impl Probe<'_> {
         a.extend(self.hidden.iter().cloned());
         a.push("--".into());
         a.extend(self.writable.iter().cloned());
+        if !self.exposed.is_empty() {
+            a.push("--".into());
+            a.extend(self.exposed.iter().cloned());
+        }
         a
     }
 
@@ -615,6 +670,7 @@ fn parse(out: &[u8]) -> Option<Found> {
             "reach" => f.reach.push(path.to_string()),
             "nowrite" => f.nowrite.push(path.to_string()),
             "prog-missing" => f.prog_missing = true,
+            "exposed" => f.exposed.push(path.to_string()),
             "done" => done = true,
             _ => return None,
         }
@@ -624,6 +680,19 @@ fn parse(out: &[u8]) -> Option<Found> {
 
 #[cfg(unix)]
 impl Found {
+    /// Step A4 (C-3 (a)): what the home's traverse entry opens to the
+    /// account by name outside a chat's domain (inside it Landlock refuses
+    /// them, note CG run L1). A note, never a refusal.
+    pub(super) fn exposed_note(&self, user: &str) -> Option<String> {
+        if self.exposed.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{user} can pass through your home (its access list) and so read these by name outside a chat (a chat's own domain refuses them): {}. chmod o-r <file> or o-x <folder> closes one; derm doctor names them too",
+            self.exposed.join(", ")
+        ))
+    }
+
     pub(super) fn refusal(&self, user: &str, program: &str) -> Option<String> {
         if !self.reach.is_empty() {
             return Some(format!(
@@ -987,6 +1056,43 @@ mod tests {
     }
 
     // ---- Step A4: projects in the person's home by ACL (A4 research; note CG) ----
+
+    /// C-3 (a): the probe names what it can read after the second `--`,
+    /// and only that; the old argument shape (no second `--`) is unchanged.
+    /// Run with `sh` as this user, not as an account (no sudo here).
+    #[test]
+    fn a4_the_probe_names_readable_home_files_and_refuses_nothing_for_them() {
+        let d = std::env::temp_dir().join(format!("derm-a4-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("proj")).unwrap();
+        std::fs::write(d.join(".gitconfig"), "x").unwrap();
+        let p = |v: &[&str]| -> Found {
+            let out = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(PROBE_SCRIPT)
+                .arg("derm-probe")
+                .arg("/usr/bin:/bin")
+                .arg("sh")
+                .args(v)
+                .output()
+                .unwrap();
+            parse(&out.stdout).unwrap()
+        };
+        let proj = d.join("proj").display().to_string();
+        let git = d.join(".gitconfig").display().to_string();
+        let gone = d.join(".netrc").display().to_string();
+        let f = p(&["--", &proj, "--", &git, &gone]);
+        assert_eq!(f.exposed, vec![git.clone()]);
+        assert!(f.nowrite.is_empty() && f.reach.is_empty());
+        assert_eq!(f.refusal("derm-max", "sh"), None);
+        assert!(f.exposed_note("derm-max").unwrap().contains(&git));
+        let f = p(&["--", &proj]);
+        assert!(f.exposed.is_empty());
+        let names = exposed_candidates("/home/t", &["/home/t/.claude.json".to_string()]);
+        assert!(names.contains(&"/home/t/.gitconfig".to_string()));
+        assert!(!names.contains(&"/home/t/.claude.json".to_string()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// Plan step A4 (`plans/toolkit_agent_accounts_plan.md` section 2's
     /// "Root and project folders" row): projects stay in the person's home and
