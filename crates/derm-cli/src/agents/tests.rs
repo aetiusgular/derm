@@ -706,6 +706,30 @@ fn b3r1_off_linux_the_verbs_go_to_the_macos_commands_on_its_host() {
     );
 }
 
+/// Integration (B2's request 2): `derm agents macos-probe` prints the probe
+/// line `agents_check` parses, and takes no argument.
+#[test]
+fn b2_macos_probe_prints_the_line_agents_check_parses() {
+    use super::macos::install::probe::{parse_probe_line, probe_line};
+    use super::macos::install::Probes;
+    let fixed = Probes {
+        tcp4: true,
+        tcp6: false,
+        udp_other: false,
+        dns_udp: true,
+        dns_tcp: false,
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(macos_probe(&[], &mut out, &mut err, &|| fixed), 0);
+    let out = String::from_utf8(out).unwrap();
+    let back = parse_probe_line(out.trim_end()).expect("the probe line");
+    assert_eq!(out, format!("{}\n", probe_line(&fixed)));
+    assert_eq!(probe_line(&back), probe_line(&fixed));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(macos_probe(&s(&["x"]), &mut out, &mut err, &|| fixed), 2);
+    assert!(out.is_empty());
+}
+
 // ---- status ----
 
 // Reads the registry, which only Linux reads (one reader, run/user/accounts.rs).

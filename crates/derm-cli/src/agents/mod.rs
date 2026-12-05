@@ -436,6 +436,25 @@ fn inside_a_chat() -> Option<String> {
     None
 }
 
+/// `derm agents macos-probe`: the account's probes (contract C4) as one
+/// `probe::probe_line`, which `apply::agents_check` parses; no argument.
+fn macos_probe(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    probe: &dyn Fn() -> macos::install::Probes,
+) -> u8 {
+    if !args.is_empty() {
+        let _ = writeln!(err, "usage: derm agents macos-probe");
+        return 2;
+    }
+    let line = macos::install::probe::probe_line(&probe());
+    match writeln!(out, "{line}") {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
 /// `derm agents` off Linux with a macOS host (integration B3-R1): lane B3's
 /// commands (`macos::cli::run`) on it ([`mac_host::MacHost`] outside tests).
 fn mac_run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
@@ -458,6 +477,17 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     let verb = args.first().map(String::as_str);
     if verb == Some("installer") {
         return write_package(ctx, &args[1..]);
+    }
+    if verb == Some("macos-probe") {
+        // Lane B2's request 2: run as the account by `agents_check`
+        // through derm's root copy; the line is the check's to parse.
+        let probe = || {
+            macos::install::probe::run_probes(
+                &macos::install::probe::ProbeTargets::public(),
+                std::time::Duration::from_secs(3),
+            )
+        };
+        return macos_probe(&args[1..], ctx.out, ctx.err, &probe);
     }
     if !matches!(verb, Some("add" | "list" | "login" | "status" | "logout")) {
         let _ = writeln!(ctx.err, "{USAGE}");
