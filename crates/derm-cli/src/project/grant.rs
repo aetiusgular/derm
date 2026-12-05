@@ -1076,10 +1076,28 @@ pub fn grant_in(
 /// the project and moved a file of the person's to its bottom ran it out
 /// of descriptors (and 15,000 deep, out of stack). It is now a loop that
 /// holds the folder it is in and the entry it opens, whatever the depth:
-/// each level keeps only its names still to walk and its key, and the way
-/// back up is `..` from the folder just finished, checked against that key
-/// as gnulib's `fts_safe_changedir` checks it (`lib/fts.c`). A folder found
-/// moved on the way up stops the walk, and the folder is passed to `missed`.
+/// each level keeps only its name, its names still to walk and its key,
+/// and the way back up is `..` from the folder just finished, checked
+/// against that key as gnulib's `fts_safe_changedir` checks it
+/// (`lib/fts.c`).
+///
+/// Review R1 (A2 round 5): `..` needs search permission on the folder just
+/// finished, and a failure there ended the whole walk, so an account that
+/// made a folder of its own with mode 444 early in name order kept its
+/// entries on everything after it. Now nothing an account can do inside
+/// the project stops the walk; each case is only skipped and passed to
+/// `missed`:
+/// - a folder the walk cannot come back out of (`..` from it cannot be
+///   opened, or is not the folder it is in) is not walked into, as gnulib's
+///   `fts_build` does not descend into a folder it cannot change into;
+/// - a folder closed or moved while the walk is inside it: the way back up
+///   opens the folder above again from `top`, one walked name at a time,
+///   each checked against its level's key (what `fts` does with
+///   `FTS_NOCHDIR`, from the path); a level that cannot be reached again or
+///   is not the folder it was is left with the names it had still to walk
+///   (each named), and the walk goes on from the deepest level it reached.
+///
+/// `top` is held throughout, so the walk always has a place to go on from.
 fn walk(
     top: &Held,
     seen: &mut usize,
@@ -1087,9 +1105,11 @@ fn walk(
     each: &mut dyn FnMut(&Held),
     missed: &mut dyn FnMut(&Error),
 ) {
-    /// A folder on the way down: its key, for the way back up to it, and
-    /// its names still to walk (sorted, the next one last).
+    /// A folder on the way down: its name in the folder above (empty for
+    /// `top`) and its key, for the way back up to it, and its names still
+    /// to walk (sorted, the next one last).
     struct Level {
+        name: std::ffi::OsString,
         key: acl::Key,
         left: Vec<std::ffi::OsString>,
     }
@@ -1109,10 +1129,50 @@ fn walk(
             }
         }
     }
+    /// The folder of the last level, opened again from `top` by the levels'
+    /// names (review R1), each checked against its key. A level that cannot
+    /// be reached is dropped with every level below it, each named with the
+    /// count of names it had left, and the deepest level reached is
+    /// returned (`None` for `top`).
+    fn reach(top: &Held, levels: &mut Vec<Level>, missed: &mut dyn FnMut(&Error)) -> Option<Held> {
+        let mut at: Option<Held> = None;
+        for i in 1..levels.len() {
+            let here = at.as_ref().unwrap_or(top);
+            let next = here.child(&levels[i].name).and_then(|c| {
+                if acl::is_dir(&c.st) && !c.is_link() && c.key() == levels[i].key {
+                    Ok(c)
+                } else {
+                    Err(Error::Other(format!(
+                        "{}: moved while derm walked it (it is not the folder it was)",
+                        c.path.display()
+                    )))
+                }
+            });
+            match next {
+                Ok(c) => at = Some(c),
+                Err(e) => {
+                    missed(&e);
+                    let mut shown = here.path.clone();
+                    for lv in &levels[i..] {
+                        shown.push(&lv.name);
+                        missed(&Error::Other(format!(
+                            "{}: could not be reached again, so the {} names left in it were not walked",
+                            shown.display(),
+                            lv.left.len()
+                        )));
+                    }
+                    levels.truncate(i);
+                    return at;
+                }
+            }
+        }
+        at
+    }
     let Some(left) = list(top, missed) else {
         return;
     };
     let mut levels = vec![Level {
+        name: std::ffi::OsString::new(),
         key: top.key(),
         left,
     }];
@@ -1128,10 +1188,17 @@ fn walk(
                     .parent()
                     .map(Path::to_path_buf)
                     .unwrap_or_default();
-                match done.parent(path, key) {
-                    Ok(up) => cur = Some(up),
-                    Err(e) => return missed(&e),
-                }
+                cur = match done.parent(path, key) {
+                    Ok(up) => Some(up),
+                    Err(e) => {
+                        missed(&Error::Other(format!(
+                            "{}: derm could not go back up from it ({e}); it opened the folders above again from {}",
+                            done.path.display(),
+                            top.path.display()
+                        )));
+                        reach(top, &mut levels, missed)
+                    }
+                };
             }
             continue;
         };
@@ -1139,7 +1206,8 @@ fn walk(
         if cap.is_some_and(|c| *seen > c) {
             return;
         }
-        let child = match cur.as_ref().unwrap_or(top).child(&name) {
+        let here = cur.as_ref().unwrap_or(top);
+        let child = match here.child(&name) {
             Ok(c) => c,
             Err(e) => {
                 missed(&e);
@@ -1148,8 +1216,18 @@ fn walk(
         };
         each(&child);
         if acl::is_dir(&child.st) && !child.is_link() {
+            // Review R1: only into a folder the walk can come back out of.
+            let key = &levels[levels.len() - 1].key;
+            if let Err(e) = child.parent(here.path.clone(), key) {
+                missed(&Error::Other(format!(
+                    "{}: derm could not come back out of this folder ({e}), so did not go into it",
+                    child.path.display()
+                )));
+                continue;
+            }
             if let Some(left) = list(&child, missed) {
                 levels.push(Level {
+                    name,
                     key: child.key(),
                     left,
                 });
@@ -2674,6 +2752,230 @@ mod tests {
                 .any(|m| m.contains("moved while derm walked it")),
             "{missed:?}"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Runs the test `name` again in a child process with `key` set, as a
+    /// user the kernel holds to each folder's permissions: when this
+    /// process is root (which searches any folder, CAP_DAC_READ_SEARCH), the
+    /// child takes uid and gid 65534 first, with TMPDIR a folder of its
+    /// own. True in the child.
+    fn in_child_unprivileged(name: &str, key: &str) -> bool {
+        use std::os::unix::ffi::OsStrExt;
+        if let Some(v) = std::env::var_os(key) {
+            if me() == 0 {
+                std::env::set_var("TMPDIR", &v);
+                // SAFETY: plain calls; this child runs this one test alone.
+                unsafe {
+                    assert_eq!(libc::setgroups(0, std::ptr::null()), 0);
+                    assert_eq!(libc::setgid(65534), 0);
+                    assert_eq!(libc::setuid(65534), 0);
+                }
+            }
+            return true;
+        }
+        let dir = std::env::temp_dir().join(format!("derm-unpriv-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if me() == 0 {
+            let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid C string.
+            assert_eq!(unsafe { libc::chown(c.as_ptr(), 65534, 65534) }, 0);
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("project::grant::tests::{name}"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(key, &dir)
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        rm_deep(&dir);
+        assert!(out.status.success(), "{}: {text}", out.status);
+        assert!(text.contains("1 passed"), "{text}");
+        false
+    }
+
+    /// A project with `a/x/f` and `a/z/g`, walked in that order.
+    fn r1_tree(tag: &str) -> (PathBuf, PathBuf) {
+        let d = tmp(tag);
+        let proj = d.join("home/proj");
+        std::fs::create_dir_all(proj.join("a/x")).unwrap();
+        std::fs::create_dir_all(proj.join("a/z")).unwrap();
+        std::fs::write(proj.join("a/x/f"), "x").unwrap();
+        std::fs::write(proj.join("a/z/g"), "x").unwrap();
+        (d, proj)
+    }
+
+    fn chmod(p: &Path, mode: u32) {
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Review R1 (A2 round 5): the walk went back up by `..`, which needs
+    /// search permission on the folder just finished, and a failure there
+    /// ended the whole walk. An account makes a folder early in name order
+    /// with mode 444 (here `a/x`, as a user the kernel holds to it): the
+    /// undo named it, and the account kept its entry on everything after it
+    /// (`a/z/g`). The undo now names that folder and walks on.
+    #[test]
+    fn r1_the_undo_walks_on_past_a_folder_it_cannot_search() {
+        if !in_child_unprivileged(
+            "r1_the_undo_walks_on_past_a_folder_it_cannot_search",
+            "DERM_TEST_R1_UNDO_CHILD",
+        ) {
+            return;
+        }
+        let (d, proj) = r1_tree("r1undo");
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(!g.partial, "{:?}", g.notes);
+        assert!(names(&list(&proj.join("a/z/g"), ACCESS), ACCT));
+        chmod(&proj.join("a/x"), 0o444);
+        let u = undo_all(&g.records, &[], me(), &|_| None);
+        assert!(
+            !names(&list(&proj.join("a/z/g"), ACCESS), ACCT),
+            "the account keeps its entry on a/z/g, after the folder: {:?}",
+            u.notes
+        );
+        assert!(u.left > 0, "{:?}", u.notes);
+        assert!(
+            u.notes
+                .iter()
+                .any(|n| n.contains("a/x") && n.contains("not walked")),
+            "{:?}",
+            u.notes
+        );
+        chmod(&proj.join("a/x"), 0o755);
+        let _ = undo(&g.records, &[], me(), &|_| None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review R1: the grant's walk ended at the same folder, so what lay
+    /// after it was not given. It now names the folder (a partial grant)
+    /// and gives the rest.
+    #[test]
+    fn r1_the_grant_walks_on_past_a_folder_it_cannot_search() {
+        if !in_child_unprivileged(
+            "r1_the_grant_walks_on_past_a_folder_it_cannot_search",
+            "DERM_TEST_R1_GRANT_CHILD",
+        ) {
+            return;
+        }
+        let (d, proj) = r1_tree("r1grant");
+        chmod(&proj.join("a/x"), 0o444);
+        let g = grant(&proj, me(), &one(), None, &[]).unwrap();
+        assert!(
+            names(&list(&proj.join("a/z/g"), ACCESS), ACCT),
+            "not given past the folder: {:?}",
+            g.notes
+        );
+        assert!(g.partial, "{:?}", g.notes);
+        assert!(
+            g.notes
+                .iter()
+                .any(|n| n.contains("a/x") && n.contains("not walked")),
+            "{:?}",
+            g.notes
+        );
+        chmod(&proj.join("a/x"), 0o755);
+        let _ = undo(&g.records, &[], me(), &|_| None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review R1: a folder searchable when the walk went into it and made
+    /// unsearchable while the walk is inside (the account owns it and can
+    /// chmod it at any time) no longer ends the walk: the way back up opens
+    /// the folder above again from the top by the names walked, each
+    /// checked against its key, and the walk goes on.
+    #[test]
+    fn r1_a_folder_closed_while_walked_does_not_end_the_walk() {
+        if !in_child_unprivileged(
+            "r1_a_folder_closed_while_walked_does_not_end_the_walk",
+            "DERM_TEST_R1_RACE_CHILD",
+        ) {
+            return;
+        }
+        let (d, proj) = r1_tree("r1race");
+        let top = acl::open_from_root(&proj, |_| Ok(())).unwrap();
+        let mut seen = 0;
+        let mut missed = Vec::new();
+        let mut walked = Vec::new();
+        walk(
+            &top,
+            &mut seen,
+            None,
+            &mut |h: &Held| {
+                if h.path.ends_with("a/x/f") {
+                    chmod(&proj.join("a/x"), 0o444);
+                }
+                walked.push(h.path.clone());
+            },
+            &mut |e: &Error| missed.push(e.to_string()),
+        );
+        assert!(
+            walked.contains(&proj.join("a/z/g")),
+            "{walked:?} {missed:?}"
+        );
+        assert!(missed.iter().any(|m| m.contains("a/x")), "{missed:?}");
+        chmod(&proj.join("a/x"), 0o755);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review R1: when a folder above is closed too, the way back up cannot
+    /// open it again from the top; that level's names still to walk are
+    /// named as not walked, and the walk goes on from the deepest level it
+    /// reached (here `top`), so `b/g` is still walked.
+    #[test]
+    fn r1_a_level_not_reached_again_is_named_and_the_walk_goes_on() {
+        if !in_child_unprivileged(
+            "r1_a_level_not_reached_again_is_named_and_the_walk_goes_on",
+            "DERM_TEST_R1_REACH_CHILD",
+        ) {
+            return;
+        }
+        let d = tmp("r1reach");
+        let proj = d.join("home/proj");
+        std::fs::create_dir_all(proj.join("a/x/y")).unwrap();
+        std::fs::create_dir_all(proj.join("b")).unwrap();
+        std::fs::write(proj.join("a/x/y/f"), "x").unwrap();
+        std::fs::write(proj.join("a/x/z"), "x").unwrap();
+        std::fs::write(proj.join("b/g"), "x").unwrap();
+        let top = acl::open_from_root(&proj, |_| Ok(())).unwrap();
+        let mut seen = 0;
+        let mut missed = Vec::new();
+        let mut walked = Vec::new();
+        walk(
+            &top,
+            &mut seen,
+            None,
+            &mut |h: &Held| {
+                if h.path.ends_with("a/x/y/f") {
+                    chmod(&proj.join("a/x/y"), 0o444);
+                    chmod(&proj.join("a"), 0o444);
+                }
+                walked.push(h.path.clone());
+            },
+            &mut |e: &Error| missed.push(e.to_string()),
+        );
+        assert!(walked.contains(&proj.join("b/g")), "{walked:?} {missed:?}");
+        assert!(!walked.contains(&proj.join("a/x/z")), "{walked:?}");
+        let x = proj.join("a/x");
+        assert!(
+            missed.iter().any(|m| m.starts_with(&format!(
+                "{}: could not be reached again, so the 1 names left",
+                x.display()
+            ))),
+            "{missed:?}"
+        );
+        chmod(&proj.join("a"), 0o755);
+        chmod(&proj.join("a/x/y"), 0o755);
         let _ = std::fs::remove_dir_all(&d);
     }
 }
