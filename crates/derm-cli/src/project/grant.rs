@@ -1221,10 +1221,16 @@ pub fn undo(
                     // claims are by path and cannot see the other name, so the
                     // file is named: another registered project may hold it
                     // there (review RA4-8, `fs/namei.c:1312-1334`).
+                    //
+                    // Review N2 (A2 round 3): an entry another record holds at
+                    // this same path (a nested project, `--nested`) stays, as
+                    // on any file: that project gives the file to the account
+                    // under this name, whatever other names it has.
                     if !dir && h.st.st_nlink > 1 {
                         let drop: Vec<(u32, Option<u16>)> = ids[0]
                             .iter()
                             .filter(|&&id| !x.kept_has(at, false, id))
+                            .filter(|&&id| claim(others, at, false, id).is_none())
                             .map(|&id| (id, None))
                             .collect();
                         let held = |id: u32| claim(others, at, false, id);
@@ -2270,6 +2276,31 @@ mod tests {
             names(&list(&src, ACCESS), 54400),
             "the person's own list stays"
         );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review N2 (A2 round 3): a file with a second name inside a nested
+    /// project (`--nested`), which the outer project's record still holds
+    /// at the same path: removing the inner project keeps the account's
+    /// entry the outer one gave; removing the outer takes it.
+    #[test]
+    fn a_hard_linked_file_another_project_holds_at_its_path_keeps_its_entry() {
+        let d = tmp("n2");
+        let a = d.join("home/proj");
+        let b = a.join("src");
+        let f = b.join("a.rs");
+        let ga = grant(&a, me(), &one(), None, &[]).unwrap();
+        let gb = grant(&b, me(), &one(), None, &ga.records).unwrap();
+        assert!(names(&list(&f, ACCESS), ACCT));
+        std::fs::hard_link(&f, b.join("a2.rs")).unwrap();
+        undo(&gb.records, &ga.records, me(), &|_| None);
+        assert!(
+            names(&list(&f, ACCESS), ACCT),
+            "the outer project still holds src/a.rs: {:?}",
+            list(&f, ACCESS)
+        );
+        undo(&ga.records, &[], me(), &|_| None);
+        assert!(!names(&list(&f, ACCESS), ACCT), "{:?}", list(&f, ACCESS));
         let _ = std::fs::remove_dir_all(&d);
     }
 
