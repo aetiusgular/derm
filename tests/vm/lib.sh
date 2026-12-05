@@ -56,9 +56,17 @@ turn() {
 	as_person "$DERM" run "$h" --boundary none --account "$ACCOUNT" --cwd "$cwd" "${args[@]}" 2>&1
 }
 
-# The test daemon's records: the JSON lines of its activity log.
+# The test daemon's records: the JSON lines of its activity log, oldest
+# first (one file a day, app-YYYY-MM-DD.jsonl, appended to).
 records() { cat /home/$PERSON/.local/share/derm/activity/*.jsonl 2>/dev/null; }
-record_count() { records | grep -c "\"kind\":\"$1\"" || true; }
+# A step's own records: it takes `mark="$(records_mark)"` before its turn,
+# and its checks read only what was written after that. One run shares one
+# log, so a count over all of it took earlier steps' records for the step's
+# own (r05q passed in r-20261205-0531 on r02 to r04's approvals while derm
+# refused to start Pi; A1 suite round 4).
+records_mark() { records | wc -l; }
+records_since() { records | tail -n "+$((${1:?records_since needs a mark} + 1))"; }
+record_count() { records_since "${2:?record_count needs a mark}" | grep -c "\"kind\":\"$1\"" || true; }
 
 # Qwen steps: llama-swap on the host's bridge address (3.7 row 12). A step that
 # finds it down exits 79: the worker holds the step and tries again (3.8 row 7).

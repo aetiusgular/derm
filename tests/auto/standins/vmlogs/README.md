@@ -28,3 +28,12 @@ One file is not from the VM:
   names). The tree's temporary folder was cut from the paths with sed, so
   they read `/home/tester/...`; nothing else changed. The VM's own listing
   was not kept (ba08 prints only the count, 2).
+- `activity-chainwriter.jsonl`: four activity-log lines written by derm's
+  own writer, `derm_daemon::activity::store::ChainWriter` at `d5df507`
+  (built with rustc 1.97.0 in a throwaway example, removed after), as the
+  daemon writes `~/.local/share/derm/activity/app-<day>.jsonl`. The
+  envelope (seq, prev, hash, event) and the event's fields are the
+  writer's; the kind, summary and detail values were chosen to hold the
+  strings r02 and r05q look for (an approval for r02's and r05q's chats,
+  derm_project connected and failed). No activity log of a VM run is kept
+  in derm-vm-results, so none could be copied (A1 suite round 4).

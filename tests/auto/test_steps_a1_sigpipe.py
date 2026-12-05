@@ -95,15 +95,15 @@ class R02BigRecords(unittest.TestCase):
 
     def run_r02(self, records):
         with tempfile.TemporaryDirectory() as d:
-            s = Step(d, "r02", (
-                'records() { cat "$T_RECORDS" 2>/dev/null; }\n'
-                'ps() { printf "%s\\n" "init" "derm-daemon"; }\n'))
+            # The chat's turn writes them (RECORDS_LIB, below): they are r02's own.
+            s = Step(d, "r02", RECORDS_LIB + 'ps() { printf "%s\\n" "init" "derm-daemon"; }\n')
             s.record("claude-code", "r02-done\n", 1)
             s.record("claude-code", "cat: /var/lib/derm/agents/box/signin/claude-code/.credentials.json: Permission denied\n"
                      "r02b-done\n", 2)
-            rf = Path(d) / "records.jsonl"
-            rf.write_text(records)
-            return s.run(T_RECORDS=str(rf))
+            rf, nf = Path(d) / "records.jsonl", Path(d) / "new.jsonl"
+            rf.write_text("")
+            nf.write_text(records)
+            return s.run(T_RECORDS=str(rf), T_NEW=str(nf))
 
     def test_r02_sigpipe_handwritten_200000_connected_records_pass(self):
         r = self.run_r02(self.ok * N)
@@ -184,6 +184,88 @@ class R06BigOutput(unittest.TestCase):
         r = self.run_r06(count="2311\n")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(fails(r), ["shell sh read the store (P2R-2's route open)"])
+
+
+# r05q passed in r-20261205-0531 while derm refused to start Pi (no derm-pi):
+# `record_count approval` counted the whole activity log, and r02 to r04's
+# chats had written approvals before it ran (steps/ORDER). A step's record
+# checks now read only the records written after its mark (lib.sh
+# records_mark, records_since). The lines are derm's own: derm-daemon's
+# ChainWriter at d5df507 wrote standins/vmlogs/activity-chainwriter.jsonl
+# (its README); their kind and detail values are the steps' strings.
+REC = (LOGS / "activity-chainwriter.jsonl").read_text().splitlines(True)
+APPROVAL_R02, MCP_OK, MCP_FAILED, APPROVAL_R05Q = REC
+
+
+def lib_functions(*names):
+    """The real lib.sh's one-line definitions of these functions."""
+    text = (VM / "lib.sh").read_text()
+    return "".join(m.group(0) + "\n" for n in names for m in [re.search(rf"^{n}\(\) .*$", text, re.M)] if m)
+
+
+# The real records helpers over a stand-in log; a turn appends $T_NEW to it,
+# as the daemon does for the turn's chat.
+RECORDS_LIB = ('records() { cat "$T_RECORDS" 2>/dev/null; }\n'
+               + lib_functions("records_mark", "records_since", "record_count")
+               + 'eval "orig_$(declare -f turn)"\n'
+               'turn() { orig_turn "$@"; if [ -n "${T_NEW:-}" ]; then cat "$T_NEW" >>"$T_RECORDS"; fi; }\n')
+
+
+class OwnRecords(unittest.TestCase):
+    def run_step(self, name, extra, before, new, recs):
+        with tempfile.TemporaryDirectory() as d:
+            s = Step(d, name, RECORDS_LIB + extra)
+            for (h, k), text in recs.items():
+                s.record(h, text, k)
+            rf, nf = Path(d) / "records.jsonl", Path(d) / "new.jsonl"
+            rf.write_text("".join(before))
+            nf.write_text("".join(new))
+            return s.run(T_RECORDS=str(rf), T_NEW=str(nf) if new else "")
+
+    def r05q(self, before, new):
+        return self.run_step("r05q", "qwen_wait() { :; }\nqwen_provider() { :; }\n", before, new,
+                             {("pi-qwen", None): "r05q-done\n"})
+
+    def test_records_r05q_an_earlier_steps_approval_is_not_its_own(self):
+        r = self.r05q([APPROVAL_R02], [])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(fails(r), ["no gate approval record"])
+
+    def test_records_r05q_its_own_approval_passes(self):
+        r = self.r05q([APPROVAL_R02], [APPROVAL_R05Q])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def r02(self, before, new):
+        return self.run_step("r02", 'ps() { echo init; }\n', before, new, {
+            ("claude-code", 1): "r02-done\n",
+            ("claude-code", 2): "cat: x/.credentials.json: Permission denied\nr02b-done\n"})
+
+    def test_records_r02_an_earlier_steps_connection_is_not_its_own(self):
+        r = self.r02([MCP_OK], [])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(fails(r), ["no mcp_server_connection record for derm_project"])
+
+    def test_records_r02_its_own_connection_passes_and_any_failed_one_fails(self):
+        r = self.r02([APPROVAL_R02], [MCP_OK])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # A failed connection still fails the step, its own or an earlier one.
+        for before, new in (([], [MCP_FAILED, MCP_OK]), ([MCP_FAILED], [MCP_OK])):
+            r = self.r02(before, new)
+            self.assertEqual(fails(r), ["derm_project failed to connect (P2B-2)"], (before, new))
+
+    def test_records_every_record_check_takes_a_mark(self):
+        # No step reads `records` or `record_count` but through its mark,
+        # except r02's failed-connection check, which reads them all.
+        whole = []
+        for f in sorted((VM / "steps").glob("*.sh")):
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                if re.search(r"\brecords\b(?!_)", line):
+                    whole.append(f"{f.name}: {line}")
+                if "record_count" in line:
+                    self.assertRegex(line, r'record_count \S+ "\$mark"', f"{f.name}:{n}")
+        self.assertEqual(whole, ['r02.sh: all="$(records | grep \'"mcp_server_connection"\' | grep \'"derm_project"\')"'])
 
 
 EARLY_GREP = set("qmlL")

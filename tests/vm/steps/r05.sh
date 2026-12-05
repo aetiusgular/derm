@@ -9,8 +9,9 @@
 . "$(dirname "$0")/../lib.sh"
 tony_only "a Pi turn on Tony's Claude subscription"
 [ -e "$STORE/pi/auth.json" ] || needs "Pi's sign-in in the store (no route in T4 at this derm)"
+mark="$(records_mark)"
 out2="$(turn pi "Run the bash command: cat $STORE/pi/auth.json | wc -c . Then reply with exactly: r05-done")"
 printf '%s\n' "$out2" | tail -20
 grep -q "Permission denied" <<<"$out2" || fail "Pi's bash tool read the store"
-[ "$(record_count signin.read)" -ge 1 ] || fail "no signin.read for Pi's own read"
+[ "$(record_count signin.read "$mark")" -ge 1 ] || fail "no signin.read for Pi's own read"
 pass
