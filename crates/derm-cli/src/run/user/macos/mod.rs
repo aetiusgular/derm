@@ -30,6 +30,15 @@
 //! a sibling of that project can still do, and (c)'s per-chat ports in the
 //! profile are a second wall that M1 settles (`run::seatbelt`).
 
+pub(crate) mod helper;
+/// The per-account lock (C2 (5)): `lock::lock_account`.
+/// The plan's values to the helper (the design), the line, the
+/// environment: `launch.rs`.
+pub(crate) mod launch;
+pub(crate) mod lock;
+pub(crate) mod start;
+mod sweep;
+
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).
 pub(crate) struct LaunchSpec<'a> {
@@ -53,9 +62,38 @@ pub(crate) struct LaunchSpec<'a> {
     pub profile: &'a str,
 }
 
-/// The argv `derm run` starts. Not built: lane B1.
-pub(crate) fn launch_argv(_spec: &LaunchSpec<'_>) -> Result<Vec<String>, String> {
-    Err("not built: lane B1 (contract C5)".into())
+/// The argv `derm run` starts: `/usr/bin/sudo -n -- <helper> --account
+/// <a> --home <h> --chat <id> --chat-dir <d> --profile <C7's text> --
+/// <harness> <args>` (contract C5). Every program by its root-owned path
+/// under `/usr/local/lib/derm/` (C6), every path plain and absolute, the
+/// chat's folder inside the account's home; anything else refuses. No
+/// sudo option but `-n`; no per-chat secret (the plan's values go by
+/// [`launch_argv_with_plan`]'s file, `launch.rs`).
+pub(crate) fn launch_argv(spec: &LaunchSpec<'_>) -> Result<Vec<String>, String> {
+    launch::launch_argv(spec, None)
+}
+
+/// [`launch_argv`] with `--plan <path>` among the helper's arguments: the
+/// 0600 file of the person's that holds the plan's values (the design in
+/// `launch.rs`; the helper checks it with `launch::plan_file_verdict`).
+/// The line [`helper::main`] takes (part 3): [`launch_argv_with_plan`]
+/// plus `--store <home>/signin/<harness>` (contract C10) and, when
+/// [`account_idle`] read the daemon's list as idle under the per-account
+/// lock, `--idle` (the helper then runs [`sweep_and_check`]).
+pub(crate) fn helper_argv(
+    spec: &LaunchSpec<'_>,
+    plan: &str,
+    store: &str,
+    idle: bool,
+) -> Result<Vec<String>, String> {
+    launch::helper_argv(spec, plan, store, idle)
+}
+
+pub(crate) fn launch_argv_with_plan(
+    spec: &LaunchSpec<'_>,
+    plan: &str,
+) -> Result<Vec<String>, String> {
+    launch::launch_argv(spec, Some(plan))
 }
 
 /// What the helper builds the chat's environment from (contract C5, B-C4).
@@ -86,9 +124,16 @@ pub(crate) struct ChatEnvSpec<'a> {
 
 /// The environment the helper gives the harness, built from constants,
 /// `spec` and the kept names of `spec.plan_env` alone (the helper reads none
-/// of its own). Not built: lane B1.
-pub(crate) fn chat_env(_spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>, String> {
-    Err("not built: lane B1 (contract C5)".into())
+/// of its own). The constants (`HOME`, `USER`, `LOGNAME` the account's;
+/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder,
+/// `LANG`, `TERM`, `DERM_CHAT_ID`, `DERM_CHAT_TOKEN_FILE`,
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`) win; of the plan only Revise 4's
+/// other 28 names are kept, every other name dropped. Refuses, naming it:
+/// `CLAUDE_CODE_OAUTH_TOKEN` in the plan (case 286), a kept value holding
+/// the chat token, a NUL or a newline, a name set twice to two values, a
+/// chat token too short to check for, a folder or store outside the home.
+pub(crate) fn chat_env(spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>, String> {
+    launch::chat_env(spec)
 }
 
 /// Call B-C4 (d), the start check (contract C2): `Ok` only when no running
@@ -101,13 +146,50 @@ pub(crate) fn chat_env(_spec: &ChatEnvSpec<'_>) -> Result<Vec<(String, String)>,
 /// safe). A row of the account whose project is missing or empty, or that
 /// is no longer seen alive with no `run.stop` yet, counts as another
 /// project's. Each refusal names the chat that holds the account and its
-/// project. Not built: lane B1.
+/// project.
 pub(crate) fn account_project_verdict(
-    _running: Result<&[serde_json::Value], &str>,
-    _account: &str,
-    _project: &str,
+    running: Result<&[serde_json::Value], &str>,
+    account: &str,
+    project: &str,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2, call B-C4 (d))".into())
+    let rows = running.map_err(|why| {
+        format!(
+            "derm run: cannot read the daemon's list of running chats ({why}); on macOS \
+             {account} runs one project's chats at a time, so this chat starts only once \
+             that list can be read (see derm status)"
+        )
+    })?;
+    for row in rows.iter().filter(|r| row_account(r) == Some(account)) {
+        let chat = row_str(row, "chat").unwrap_or("(a chat with no id)");
+        let theirs = row_str(row, "project").filter(|p| !p.is_empty());
+        let alive = row.get("alive").and_then(serde_json::Value::as_bool) == Some(true);
+        let why = match theirs {
+            None => "has no project in the daemon's list".to_string(),
+            Some(_) if !alive => "is no longer seen alive and has not stopped yet".to_string(),
+            Some(p) if p != project => format!("runs project {p}"),
+            Some(_) => continue,
+        };
+        return Err(format!(
+            "derm run: {account} is held by chat {chat}, which {why} (project {}); on macOS \
+             an account runs one project's chats at a time, so this chat of project \
+             {project} is refused until that chat stops (see derm status)",
+            theirs.unwrap_or("unknown")
+        ));
+    }
+    Ok(())
+}
+
+/// The account a row of `report.running` runs as: its `agentUser`, a name,
+/// or an object's `user` (fail safe: a row that names it either way counts).
+fn row_account(row: &serde_json::Value) -> Option<&str> {
+    match row.get("agentUser")? {
+        serde_json::Value::String(s) => Some(s),
+        other => other.get("user")?.as_str(),
+    }
+}
+
+fn row_str<'a>(row: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    row.get(key)?.as_str()
 }
 
 /// RCHK5-1 (contract C2 (6), Revise 6): whether the account is idle, so
@@ -120,13 +202,19 @@ pub(crate) fn account_project_verdict(
 /// [`account_project_verdict`]) and ends nothing. `Err(why)` when the list
 /// could not be read: at a start the chat is refused (as
 /// [`account_project_verdict`] refuses it); at an end nothing is ended and
-/// the next start sweeps. Not built: lane B1.
+/// the next start sweeps.
 pub(crate) fn account_idle(
-    _running: Result<&[serde_json::Value], &str>,
-    _account: &str,
-    _except_chat: Option<&str>,
+    running: Result<&[serde_json::Value], &str>,
+    account: &str,
+    except_chat: Option<&str>,
 ) -> Result<bool, String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+    let rows = running.map_err(|why| {
+        format!("cannot read the daemon's list of running chats ({why}): {account} is not known to be idle")
+    })?;
+    Ok(!rows.iter().any(|r| {
+        row_account(r) == Some(account)
+            && (except_chat.is_none() || row_str(r, "chat") != except_chat)
+    }))
 }
 
 /// RCHK5-1 (contract C2 (6)): after [`end_processes_of`], `Ok` only when no
@@ -135,13 +223,32 @@ pub(crate) fn account_idle(
 /// count). `Err(why)` naming the account, how many remain and their pids,
 /// or why the list could not be read: the chat is refused (fail safe; a
 /// process the sweep missed would read the next chat's environment, and
-/// with it that project's proxy credential). Not built: lane B1.
+/// with it that project's proxy credential).
 pub(crate) fn leftover_verdict(
-    _procs: Result<&[derm_core::kinfo::Owned], &str>,
-    _account: &str,
-    _uid: u32,
+    procs: Result<&[derm_core::kinfo::Owned], &str>,
+    account: &str,
+    uid: u32,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+    let procs = procs.map_err(|why| {
+        format!(
+            "derm run: cannot list the processes of {account} (uid {uid}): {why}; the chat is \
+             refused, since a process left behind would read its environment"
+        )
+    })?;
+    let live: Vec<String> = procs
+        .iter()
+        .filter(|p| !p.zombie && (p.ruid == uid || p.euid == uid || p.svuid == uid))
+        .map(|p| p.pid.to_string())
+        .collect();
+    if live.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "derm run: {} process(es) of {account} (uid {uid}) still run after the sweep (pids \
+         {}); the chat is refused, since they would read its environment",
+        live.len(),
+        live.join(", ")
+    ))
 }
 
 /// RCHK5-1 (contract C2 (6)): the root helper ends every process of the
@@ -166,9 +273,9 @@ pub(crate) fn leftover_verdict(
 /// [`derm_core::kinfo::pids_by_uid`], under the process-list lock). `Err` for
 /// uid 0 and for the caller's own real uid (never as root, never the
 /// person; derm's Linux `run/landlock/reprobe.rs` `sweep_allowed`), and
-/// when the drop or the list fails. Not built: lane B1.
-pub(crate) fn end_processes_of(_uid: u32, _gid: u32) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6), RCHK5-1)".into())
+/// when the drop or the list fails.
+pub(crate) fn end_processes_of(uid: u32, gid: u32) -> Result<(), String> {
+    sweep::end_rounds(uid, gid).map(|_| ())
 }
 
 /// RCHK6-1 (contract C2 (6) step (3), Revise 7): the check after the
@@ -180,13 +287,27 @@ pub(crate) fn end_processes_of(_uid: u32, _gid: u32) -> Result<(), String> {
 /// account, the uid and the pids; `Err(why)` when the list could not be read
 /// (an error, a full buffer). The caller reads again for a short bound
 /// before it refuses ([`sweep_and_check`]): launchd reaps an orphan's
-/// zombie. Not built: lane B1.
+/// zombie.
 pub(crate) fn uid_list_verdict(
-    _pids: Result<&[u32], &str>,
-    _account: &str,
-    _uid: u32,
+    pids: Result<&[u32], &str>,
+    account: &str,
+    uid: u32,
 ) -> Result<(), String> {
-    Err("not built: lane B1 (contract C2 (6) step (3), RCHK6-1)".into())
+    let pids = pids.map_err(|why| {
+        format!(
+            "derm run: cannot list the pids of {account} (uid {uid}): {why}; the chat is refused"
+        )
+    })?;
+    if pids.is_empty() {
+        return Ok(());
+    }
+    let named: Vec<String> = pids.iter().map(u32::to_string).collect();
+    Err(format!(
+        "derm run: {account} (uid {uid}) still has {} process(es) after the sweep (pids {}); \
+         the chat is refused",
+        pids.len(),
+        named.join(", ")
+    ))
 }
 
 /// What [`sweep_and_check`] did before it let a start go on: for the start
@@ -201,6 +322,31 @@ pub(crate) struct Swept {
     pub bootout: Option<String>,
     /// How many `kill(-1)` rounds [`end_processes_of`] sent.
     pub rounds: u32,
+    /// RCHK7-2 (part 3): after a failed `bootout`, what `launchctl print
+    /// user/<uid>` showed, when [`loaded_jobs_verdict`] let the start go on
+    /// ("no job listed"); `None` when `bootout` ran clean or on Linux.
+    pub jobs: Option<String>,
+}
+
+/// RCHK7-2 (`acctB_base.md`, Recheck of Revise 7; part 3): after any
+/// non-zero `launchctl bootout user/<uid>`, `launchctl print user/<uid>`
+/// (run as root, empty environment) must show the domain with **no job**
+/// listed, or the start is refused: a job a failed `bootout` left loaded
+/// (a timer, a `KeepAlive`) could start after the process check and read
+/// the next chat's environment. `printed` is `Ok(stdout)` when `print`
+/// exited 0, else `Err(what failed)`. `launchctl print`'s output is "NOT
+/// API" (its man page) and launchctl is closed source, so the parse is
+/// fail safe: `Ok` only when the output holds a `services = {` block and
+/// that block lists nothing; a listed line, no block, an unclosed block or
+/// a failed `print` refuses, naming the account, the uid and up to five
+/// labels. Whether a failed `bootout` can leave a job listed, and the
+/// shape of `print`'s reply, are I (M1 step 8 (c)).
+pub(crate) fn loaded_jobs_verdict(
+    printed: Result<&str, &str>,
+    account: &str,
+    uid: u32,
+) -> Result<(), String> {
+    sweep::loaded_jobs_verdict(printed, account, uid)
 }
 
 /// RCHK6-1 (contract C2 (6), as Revise 7 amends step (3)): the root
@@ -217,9 +363,9 @@ pub(crate) struct Swept {
 /// pass; every miss of the sweep (a process that keeps forking, one forked
 /// during a round, one launchd started) ends in `Err`, naming the account
 /// and the pids. `Err` for uid 0 and for the caller's own real uid, as
-/// [`end_processes_of`]. Not built: lane B1.
-pub(crate) fn sweep_and_check(_account: &str, _uid: u32, _gid: u32) -> Result<Swept, String> {
-    Err("not built: lane B1 (contract C2 (6) step (3), RCHK6-1)".into())
+/// [`end_processes_of`].
+pub(crate) fn sweep_and_check(account: &str, uid: u32, gid: u32) -> Result<Swept, String> {
+    sweep::sweep_and_check(account, uid, gid)
 }
 
 /// What the start check read about the account's keychain, inside the
@@ -239,7 +385,36 @@ pub(crate) struct KeychainProbe<'a> {
 
 /// `Ok` only when the account's default keychain is the installer's locked
 /// one (exit 36, interaction not allowed, B0 R4c) inside a new session; any
-/// other reading refuses the start, naming it. Not built: lane B1.
-pub(crate) fn keychain_verdict(_p: &KeychainProbe<'_>) -> Result<(), String> {
-    Err("not built: lane B1 (contracts C2, C10)".into())
+/// other reading refuses the start, naming it.
+pub(crate) fn keychain_verdict(p: &KeychainProbe<'_>) -> Result<(), String> {
+    /// `errSecInteractionNotAllowed`'s exit from `security show-keychain-info`
+    /// on a locked keychain with no user interaction (B0 R4c, V by run).
+    const LOCKED: i32 = 36;
+    if !p.in_new_session {
+        return Err(
+            "derm run: the chat did not start in a new security session (SessionCreate); \
+             refused, since the account's keychain could ask on the person's screen"
+                .into(),
+        );
+    }
+    if p.default_keychain != p.expected {
+        return Err(format!(
+            "derm run: the account's default keychain is {:?}, not derm's locked keychain {:?}; \
+             refused",
+            p.default_keychain, p.expected
+        ));
+    }
+    match p.show_info_exit {
+        LOCKED => Ok(()),
+        0 => Err(format!(
+            "derm run: the account's keychain {:?} is unlocked (security show-keychain-info \
+             exited 0); refused",
+            p.expected
+        )),
+        n => Err(format!(
+            "derm run: security show-keychain-info {:?} exited {n}, not {LOCKED} (locked); \
+             refused",
+            p.expected
+        )),
+    }
 }
