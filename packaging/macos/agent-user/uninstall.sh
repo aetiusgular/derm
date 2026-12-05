@@ -23,8 +23,8 @@
 #      token and the token file; the sudoers file; derm's root folders, this
 #      copy among them. Every removal is followed by a check that the path
 #      is gone.
-#      NOT BUILT YET: `agents macos-uninstall` is wired by integration
-#      (request R-4); until then step 1 stops and says so.
+#      The account's entry then leaves the registry (C1); with the last
+#      account the registry goes with /private/etc/derm.
 #   2. C9's SSH file, removed (refused if it is a link) and checked gone,
 #      only when that was the last account (derm's /private/etc/derm gone).
 
@@ -123,7 +123,7 @@ fi
 
 say "1. the account derm-$SLUG, and with the last account derm's root files, by derm's root copy"
 run "$ROOT_DERM" agents macos-uninstall --account "$SLUG" ||
-	die "the root copy's 'agents macos-uninstall' failed or is not built yet (request R-4); run this again once it is"
+	die "the root copy's 'agents macos-uninstall' did not finish (above); run this again"
 
 say "2. SSH (contract C9): $SSHD_DROPIN, only when that was the last account"
 if [ "$DRY" = 1 ]; then

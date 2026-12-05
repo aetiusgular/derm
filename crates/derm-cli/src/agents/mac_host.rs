@@ -173,12 +173,13 @@ impl Host for MacHost {
             .map_err(|e| format!("{prog}: {e}"))
     }
 
-    fn install(&mut self, slug: &str, _label: &str) -> Result<i32, String> {
+    fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
         // Lane B2's installer is a root step the person runs (its account
         // steps wait on `derm agents macos-install`, B2's request 2):
         // derm does not run it from here yet.
         Err(format!(
-            "derm does not run the installer on macOS yet; run it yourself: sudo packaging/macos/agent-user/install.sh --account {slug}"
+            "derm does not run the installer on macOS yet; run it yourself: sudo packaging/macos/agent-user/install.sh --account {slug} --subscription {}",
+            crate::agents::quote(label)
         ))
     }
 }

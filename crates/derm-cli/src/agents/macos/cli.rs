@@ -204,8 +204,9 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     );
     let _ = writeln!(
         ctx.out,
-        "  sudo <derm's macOS installer folder>/install.sh --account {}",
-        quote(slug)
+        "  sudo <derm's macOS installer folder>/install.sh --account {} --subscription {}",
+        quote(slug),
+        quote(&label)
     );
     let _ = writeln!(
         ctx.out,

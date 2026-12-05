@@ -4,7 +4,7 @@
 # prints first, or run it with --dry-run (which changes nothing and runs
 # anywhere). uninstall.sh undoes every step.
 #
-#   sudo packaging/macos/agent-user/install.sh --account <slug> [--derm <path>] [--dry-run] [--yes]
+#   sudo packaging/macos/agent-user/install.sh --account <slug> --subscription <label> [--derm <path>] [--dry-run] [--yes]
 #
 # What it does, each step printed before it runs:
 #   1. C6: derm's root copy. /usr/local/lib/derm/bin/derm (root:wheel, 0755),
@@ -25,14 +25,19 @@
 #      can change): the group and the account (C2), its home 0700 and the
 #      sign-in folders (C3, C10), the locked keychain (C10), the cron and at
 #      deny lines (C2 (2)), the pf anchor and its LaunchDaemon (C4), the
-#      sudoers rule last (C5).
-#      NOT BUILT YET: the root copy's `derm agents macos-install` is wired
-#      by integration (request R-4); until then step 4 stops and says so.
+#      sudoers rule last (C5); the account goes in the registry
+#      (/private/etc/derm/agents.json, C1) with --subscription's label
+#      before the first of them, so the undo finds it.
+#      NOT BUILT YET: the steps as the account (the keychain, C10) wait on
+#      the root helper's session drop; until then step 4 stops after the
+#      account is made, says so and names the undo (uninstall.sh), which
+#      removes what was made.
 
 set -eu
 umask 022
 
 SLUG=""
+LABEL=""
 DERM=""
 DRY=0
 YES=0
@@ -58,6 +63,7 @@ run() {
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--account) SLUG="${2:-}"; shift 2 ;;
+		--subscription) LABEL="${2:-}"; shift 2 ;;
 		--derm) DERM="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
@@ -74,6 +80,9 @@ case "$SLUG" in
 esac
 [ "${#SLUG}" -le 15 ] || die "--account must be at most 15 characters"
 ACCOUNT="derm-$SLUG"
+# B3-R4: the label goes to C1's `subscription` (as Linux's installer);
+# derm's root copy checks it with the registry's own parser.
+[ -n "$LABEL" ] || die "--subscription <label> is needed (the subscription this account signs in to)"
 
 if [ "$DRY" = 0 ]; then
 	[ "$(uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
@@ -163,7 +172,7 @@ else
 fi
 
 say "4. the account $ACCOUNT, by derm's root copy"
-run "$ROOT_DERM" agents macos-install --account "$SLUG" ||
-	die "the root copy's 'agents macos-install' failed or is not built yet (request R-4); undo with uninstall.sh"
+run "$ROOT_DERM" agents macos-install --account "$SLUG" --subscription "$LABEL" ||
+	die "the root copy's 'agents macos-install' stopped (above); undo with: sudo $ROOT_UNDO --account $SLUG"
 say "done"
 echo "Undo: sudo $ROOT_UNDO --account $SLUG"

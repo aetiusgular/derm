@@ -652,7 +652,15 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
     let derm = derm.to_str().unwrap();
     let (code, out, err) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", derm],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
     );
     assert_eq!(code, 0, "{err}");
     let cmds: Vec<&str> = out
@@ -673,7 +681,7 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
     // The account steps run from the root copy, never from --derm.
     assert_eq!(
         cmds.last().unwrap(),
-        &"/usr/local/lib/derm/bin/derm agents macos-install --account max"
+        &"/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Max"
     );
     // Every program by absolute path (rules case 37).
     assert!(cmds.iter().all(|c| c.starts_with('/')), "{cmds:?}");
@@ -736,7 +744,15 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     ] {
         let (code, out, _) = script(
             "install.sh",
-            &["--dry-run", "--account", bad, "--derm", derm],
+            &[
+                "--dry-run",
+                "--account",
+                bad,
+                "--subscription",
+                "Max",
+                "--derm",
+                derm,
+            ],
         );
         assert_eq!(code, 1, "{bad:?}");
         assert!(!out.contains("== 1."), "{bad:?}: {out}");
@@ -744,11 +760,22 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     // A relative --derm, and a real run off macOS, change nothing.
     let (code, ..) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", "derm"],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            "derm",
+        ],
     );
     assert_eq!(code, 1);
     if !cfg!(target_os = "macos") {
-        let (code, out, err) = script("install.sh", &["--account", "max", "--derm", derm]);
+        let (code, out, err) = script(
+            "install.sh",
+            &["--account", "max", "--subscription", "Max", "--derm", derm],
+        );
         assert_eq!(code, 1);
         assert!(err.contains("for macOS") && !out.contains("== 1."));
     }
@@ -1218,7 +1245,15 @@ fn the_installer_copies_the_root_helper_and_the_undo_checks_it() {
     let derm = derm.to_str().unwrap();
     let (code, out, err) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", derm],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
     );
     assert_eq!(code, 0, "{err}");
     assert!(
