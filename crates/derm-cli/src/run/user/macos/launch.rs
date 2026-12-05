@@ -840,7 +840,20 @@ mod tests {
             account_home: HOME,
         })
         .unwrap();
-        assert_eq!(text, want);
+        // P3B-R3: after chat_profile's text, the account's other chats and
+        // other projects are denied to reads, without listing the home.
+        let tail = format!(
+            "; Reads of the account's other chats and projects (P3B-R3)\n\
+             (deny file-read* (require-all (subpath \"{HOME}/chats\") (require-not (subpath \"{DIR}\"))))\n\
+             (deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/web\"))))\n"
+        );
+        assert_eq!(text, format!("{want}{tail}"));
+        // With no project write root, every project is denied.
+        let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        assert!(
+            bare.ends_with(&format!("(deny file-read* (subpath \"{HOME}/projects\"))\n")),
+            "{bare}"
+        );
         // The store gate and the home's write deny are always there.
         assert!(text.contains("(require-not (process-path \"/usr/local/lib/derm/bin/claude\"))"));
         assert!(text.contains(&format!(
