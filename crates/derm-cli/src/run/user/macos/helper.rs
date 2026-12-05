@@ -71,8 +71,21 @@ pub(crate) struct Account {
     pub home: String,
 }
 
+/// What `lstat` read of a path (no link followed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStat {
+    pub regular: bool,
+    pub dir: bool,
+    pub owner: u32,
+    pub mode: u32,
+}
+
 /// The system calls the helper makes, in [`run`]'s order.
 pub(crate) trait Host {
+    /// `lstat(path)`: `Ok(None)` when nothing is there.
+    fn lstat(&mut self, path: &str) -> Result<Option<FileStat>, String>;
+    /// One line on stdout (`--sweep-only`'s `Swept`).
+    fn out(&mut self, line: &str);
     fn clear_env(&mut self);
     /// The caller's audit user id (`getauid`).
     fn audit_uid(&mut self) -> Result<u32, String>;
@@ -246,6 +259,11 @@ pub(crate) fn run(host: &mut dyn Host, argv: &[String]) -> String {
     }
 }
 
+/// Every mode (stub).
+pub(crate) fn run_mode(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
+    (1, run(host, argv))
+}
+
 enum Never {}
 
 fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
@@ -400,6 +418,12 @@ mod sys {
 }
 
 impl Host for RealHost {
+    fn lstat(&mut self, _path: &str) -> Result<Option<FileStat>, String> {
+        Err("not built".into())
+    }
+    fn out(&mut self, line: &str) {
+        println!("{line}");
+    }
     fn clear_env(&mut self) {
         let names: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();
         for k in names {

@@ -126,6 +126,74 @@ pub(super) fn store_ok(store: &str, home: &str) -> bool {
             })
 }
 
+/// What a chat's Seatbelt profile (contract C7) is built from, besides
+/// the checked account, home, chat, chat folder, store and harness: the
+/// helper builds the text itself ([`helper_profile`]) and never takes one
+/// from its caller (finding F1).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ProfileArgs<'a> {
+    /// Folders the chat may write besides its own folder (always one):
+    /// each inside the account's home, by its real path.
+    pub write_roots: &'a [String],
+    /// Folders no process of the chat may read (only ever a tightening).
+    pub deny_read: &'a [String],
+    /// Loopback ports the chat may reach (C7, B-C4 (c)).
+    pub ports: &'a [u16],
+}
+
+/// The C6 harness programs a chat or a sign-in may run as the account,
+/// each with its sign-in store's harness id (C10) and the program the
+/// store gate lets read the store (C7's READER). Never `node`, derm itself
+/// or the helper (finding F1; review condition C2).
+pub(crate) const HARNESSES: [(&str, &str, &str); 3] = [
+    (
+        "/usr/local/lib/derm/bin/claude",
+        "claude-code",
+        "/usr/local/lib/derm/bin/claude",
+    ),
+    (
+        "/usr/local/lib/derm/bin/codex",
+        "codex",
+        "/usr/local/lib/derm/bin/codex",
+    ),
+    (
+        "/usr/local/lib/derm/bin/pi",
+        "pi",
+        "/usr/local/lib/derm/bin/node",
+    ),
+];
+
+/// `harness`'s store id and store reader from [`HARNESSES`], or a refusal.
+pub(crate) fn harness_entry(harness: &str) -> Result<(&'static str, &'static str), String> {
+    let _ = harness;
+    Err("not built".into())
+}
+
+/// The chat's profile text, built by the helper from checked arguments.
+pub(crate) fn helper_profile(
+    chat: &str,
+    chat_dir: &str,
+    home: &str,
+    store: &str,
+    harness: &str,
+    p: &ProfileArgs<'_>,
+) -> Result<String, String> {
+    let _ = (chat, chat_dir, home, store, harness, p);
+    Err("not built".into())
+}
+
+/// A sign-in's environment as the helper's `--login` builds it.
+pub(crate) fn login_env(
+    account: &str,
+    home: &str,
+    store: &str,
+    store_id: &str,
+    plan_env: &[(String, String)],
+) -> Result<Vec<(String, String)>, String> {
+    let _ = (account, home, store, store_id, plan_env);
+    Err("not built".into())
+}
+
 pub(super) fn launch_argv(
     spec: &super::LaunchSpec<'_>,
     plan: Option<&str>,
@@ -188,7 +256,24 @@ fn launch_argv_inner(
     flag("--home", spec.home);
     flag("--chat", spec.chat);
     flag("--chat-dir", spec.chat_dir);
-    flag("--profile", spec.profile);
+    for w in spec.profile.write_roots {
+        if !plain_abs(w) {
+            return bad("write root", w);
+        }
+        flag("--write-root", w);
+    }
+    for d in spec.profile.deny_read {
+        if !plain_abs(d) {
+            return bad("read denial", d);
+        }
+        flag("--deny-read", d);
+    }
+    for p in spec.profile.ports {
+        if *p == 0 {
+            return bad("loopback port", "0");
+        }
+        flag("--port", &p.to_string());
+    }
     if let Some(p) = plan {
         if !plain_abs(p) {
             return bad("plan file", p);
@@ -446,7 +531,7 @@ mod tests {
             helper,
             harness: "/usr/local/lib/derm/harness/claude-code/claude",
             harness_args: args,
-            profile: "(version 1)",
+            profile: ProfileArgs::default(),
         }
     }
 
@@ -578,6 +663,172 @@ mod tests {
         for (f, caller, want) in cases {
             let e = plan_file_verdict(f, caller, 480).unwrap_err();
             assert!(e.contains(want), "{want}: {e}");
+        }
+    }
+
+    // ---- part 3 slice d: finding F1 and the login's environment ----
+
+    const CLAUDE: &str = "/usr/local/lib/derm/bin/claude";
+    const STORE: &str = "/private/var/lib/derm/agents/max/signin/claude-code";
+
+    #[test]
+    fn f1_only_the_c6_harness_programs_are_taken_never_node_derm_or_the_helper() {
+        assert_eq!(harness_entry(CLAUDE), Ok(("claude-code", CLAUDE)));
+        assert_eq!(
+            harness_entry("/usr/local/lib/derm/bin/codex").map(|e| e.0),
+            Ok("codex")
+        );
+        for bad in [
+            "/usr/local/lib/derm/bin/node",
+            "/usr/local/lib/derm/bin/derm",
+            "/usr/local/lib/derm/bin/derm-macos-account",
+            "/usr/local/lib/derm/agent-user/install.sh",
+            "/usr/local/lib/derm/harness/claude-code/claude",
+            "/usr/local/lib/derm/bin/../bin/claude",
+            "/opt/homebrew/bin/claude",
+            "claude",
+        ] {
+            let e = harness_entry(bad).unwrap_err();
+            assert!(
+                e.contains("not one of derm's harness programs"),
+                "{bad}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn f1_the_helper_builds_the_profile_from_checked_parts_with_its_own_chat_folder() {
+        let project = format!("{HOME}/projects/web/home");
+        let roots = vec![project.clone()];
+        let deny = vec![format!("{HOME}/chats/c2")];
+        let ports = [41011u16];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            deny_read: &deny,
+            ports: &ports,
+        };
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
+        let want = crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
+            chat: "c1",
+            write_roots: &[DIR.to_string(), project.clone()],
+            deny_read: &deny,
+            loopback_ports: &ports,
+            store: STORE,
+            store_reader: CLAUDE,
+            account_home: HOME,
+        })
+        .unwrap();
+        assert_eq!(text, want);
+        // The store gate and the home's write deny are always there.
+        assert!(text.contains("(require-not (process-path \"/usr/local/lib/derm/bin/claude\"))"));
+        assert!(text.contains(&format!(
+            "(deny file-write* (require-all (subpath \"{HOME}\")"
+        )));
+        // Refused: a write root outside the home, the home itself, its
+        // Library; a store that is another harness's; port 0; node.
+        for (roots, store, harness, ports, says) in [
+            (
+                vec!["/private/tmp".to_string()],
+                STORE,
+                CLAUDE,
+                vec![],
+                "not inside",
+            ),
+            (vec![HOME.to_string()], STORE, CLAUDE, vec![], "not inside"),
+            (
+                vec![format!("{HOME}/Library")],
+                STORE,
+                CLAUDE,
+                vec![],
+                "Library",
+            ),
+            (
+                vec![],
+                "/private/var/lib/derm/agents/max/signin/codex",
+                CLAUDE,
+                vec![],
+                "not claude-code's store",
+            ),
+            (vec![], STORE, CLAUDE, vec![0u16], "port 0"),
+            (
+                vec![],
+                STORE,
+                "/usr/local/lib/derm/bin/node",
+                vec![],
+                "harness programs",
+            ),
+        ] {
+            let p = ProfileArgs {
+                write_roots: &roots,
+                deny_read: &[],
+                ports: &ports,
+            };
+            let e = helper_profile("c1", DIR, HOME, store, harness, &p).unwrap_err();
+            assert!(e.contains(says), "want {says:?} in {e}");
+        }
+    }
+
+    #[test]
+    fn f1_the_line_names_the_profiles_parts_never_a_profile_text() {
+        let a = vec!["-p".to_string()];
+        let roots = vec![format!("{HOME}/projects/web/home")];
+        let mut spec = launch(&a, "/usr/local/lib/derm/bin/derm-macos-account", DIR);
+        spec.profile = ProfileArgs {
+            write_roots: &roots,
+            deny_read: &[],
+            ports: &[41011],
+        };
+        let v = super::super::helper_argv(&spec, "/Users/p/plan", STORE, false).unwrap();
+        assert!(!v.iter().any(|x| x == "--profile"), "{v:?}");
+        let end = v.iter().position(|x| x == "--").unwrap();
+        let end = end + 1 + v[end + 1..].iter().position(|x| x == "--").unwrap();
+        let before = &v[..end];
+        assert!(before
+            .windows(2)
+            .any(|w| w[0] == "--write-root" && w[1] == roots[0]));
+        assert!(before
+            .windows(2)
+            .any(|w| w[0] == "--port" && w[1] == "41011"));
+    }
+
+    #[test]
+    fn the_logins_environment_is_constants_and_the_sign_ins_names_only() {
+        let plan: Vec<(String, String)> = [
+            ("HOME", "/Users/p"),
+            ("PATH", "/Users/p/bin"),
+            ("TERM", "xterm"),
+            ("HTTPS_PROXY", "http://u:p@127.0.0.1:4001"),
+            ("https_proxy", "http://u:p@127.0.0.1:4001"),
+            ("NO_PROXY", ""),
+            ("DYLD_INSERT_LIBRARIES", "/Users/p/x.dylib"),
+            ("NODE_OPTIONS", "--require /Users/p/x.js"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        let env = login_env("derm-max", HOME, STORE, "claude-code", &plan).unwrap();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("HOME"), Some(HOME));
+        assert_eq!(get("USER"), Some("derm-max"));
+        assert_eq!(get("PATH"), Some(CHAT_PATH));
+        assert_eq!(get("CLAUDE_SECURESTORAGE_CONFIG_DIR"), Some(STORE));
+        assert_eq!(get("TERM"), Some("xterm"));
+        assert_eq!(get("HTTPS_PROXY"), Some("http://u:p@127.0.0.1:4001"));
+        assert_eq!(get("DYLD_INSERT_LIBRARIES"), None);
+        assert_eq!(get("NODE_OPTIONS"), None);
+        assert_eq!(env.iter().filter(|(n, _)| n == "HOME").count(), 1);
+        let codex = "/private/var/lib/derm/agents/max/signin/codex";
+        let env = login_env("derm-max", HOME, codex, "codex", &plan).unwrap();
+        assert!(env.iter().any(|(n, v)| n == "CODEX_HOME" && v == codex));
+        for bad in [
+            ("CLAUDE_CODE_OAUTH_TOKEN", "sk-x", "case 286"),
+            (PLAN_TOKEN, "c0ffee00c0ffee00", PLAN_TOKEN),
+            ("TERM", "a\nb", "newline"),
+        ] {
+            let mut p = plan.clone();
+            p.push((bad.0.to_string(), bad.1.to_string()));
+            let e = login_env("derm-max", HOME, STORE, "claude-code", &p).unwrap_err();
+            assert!(e.contains(bad.2), "want {:?} in {e}", bad.2);
         }
     }
 }

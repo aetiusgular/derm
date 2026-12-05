@@ -36,8 +36,15 @@ pub(crate) mod helper;
 /// environment: `launch.rs`.
 pub(crate) mod launch;
 pub(crate) mod lock;
+/// The root-only `derm agents macos-run-as` entry and `FreshDrop`, lane
+/// B2's `SessionDrop` (design p3c (a), part 3 slice d).
+pub(crate) mod run_as;
+/// The session, drop and exec stages, shared by the helper and run-as.
+pub(crate) mod stage;
 pub(crate) mod start;
 mod sweep;
+
+pub(crate) use launch::ProfileArgs;
 
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).
@@ -58,13 +65,17 @@ pub(crate) struct LaunchSpec<'a> {
     /// The root-owned harness program.
     pub harness: &'a str,
     pub harness_args: &'a [String],
-    /// Contract C7's profile text (C-1 (c): always one).
-    pub profile: &'a str,
+    /// What contract C7's profile is built from (C-1 (c): always one). The
+    /// helper builds the profile itself from these, checked
+    /// ([`launch::helper_profile`]); no profile text is ever on the line
+    /// (finding F1, `plans/parallel/auto_A2B_p3c_review.md`).
+    pub profile: ProfileArgs<'a>,
 }
 
 /// The argv `derm run` starts: `/usr/bin/sudo -n -- <helper> --account
-/// <a> --home <h> --chat <id> --chat-dir <d> --profile <C7's text> --
-/// <harness> <args>` (contract C5). Every program by its root-owned path
+/// <a> --home <h> --chat <id> --chat-dir <d> [--write-root <p>]...
+/// [--deny-read <p>]... [--port <n>]... -- <harness> <args>` (contract C5;
+/// the helper builds C7's profile from the three repeated flags, F1). Every program by its root-owned path
 /// under `/usr/local/lib/derm/` (C6), every path plain and absolute, the
 /// chat's folder inside the account's home; anything else refuses. No
 /// sudo option but `-n`; no per-chat secret (the plan's values go by

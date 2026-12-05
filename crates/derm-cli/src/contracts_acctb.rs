@@ -135,7 +135,7 @@ fn launch_spec(args: &[String]) -> LaunchSpec<'_> {
         helper: HELPER,
         harness: HARNESS,
         harness_args: args,
-        profile: "(version 1)(deny default)",
+        profile: crate::run::user::macos::ProfileArgs::default(),
     }
 }
 

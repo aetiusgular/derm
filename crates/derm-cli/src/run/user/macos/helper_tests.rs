@@ -7,7 +7,7 @@ const HOME: &str = "/private/var/lib/derm/agents/max";
 const DIR: &str = "/private/var/lib/derm/agents/max/chats/c1";
 const STORE: &str = "/private/var/lib/derm/agents/max/signin/claude-code";
 const PLAN: &str = "/Users/p/.local/state/derm/plans/c1";
-const HARNESS: &str = "/usr/local/lib/derm/harness/claude-code/claude";
+const HARNESS: &str = "/usr/local/lib/derm/bin/claude";
 const TOKEN: &str = "c0ffee00c0ffee00c0ffee00c0ffee00";
 const PERSON: u32 = 501;
 const UID: u32 = 47_611;
@@ -45,6 +45,9 @@ struct Fake {
     said: Vec<String>,
     token_written: Option<(String, String)>,
     exec: Option<Exec>,
+    /// What `lstat` answers, by path; anything else is not there.
+    stats: Vec<(String, FileStat)>,
+    out: Vec<String>,
 }
 
 impl Fake {
@@ -87,6 +90,16 @@ impl Fake {
             said: vec![],
             token_written: None,
             exec: None,
+            stats: vec![(
+                STORE.to_string(),
+                FileStat {
+                    regular: false,
+                    dir: true,
+                    owner: UID,
+                    mode: 0o040700,
+                },
+            )],
+            out: vec![],
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -153,6 +166,17 @@ impl Host for Fake {
     fn say(&mut self, line: &str) {
         self.said.push(line.into());
     }
+    fn out(&mut self, line: &str) {
+        self.out.push(line.into());
+    }
+    fn lstat(&mut self, path: &str) -> Result<Option<FileStat>, String> {
+        self.calls.push("lstat".into());
+        Ok(self
+            .stats
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, st)| *st))
+    }
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         self.calls.push("exec".into());
         self.exec = Some((argv.to_vec(), env.to_vec()));
@@ -160,8 +184,13 @@ impl Host for Fake {
     }
 }
 
+/// The project home the examples' chats may write (inside the home).
+const PROJECT: &str = "/private/var/lib/derm/agents/max/projects/web/home";
+
 fn argv(idle: bool) -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
+    let roots = vec![PROJECT.to_string()];
+    let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -170,7 +199,11 @@ fn argv(idle: bool) -> Vec<String> {
         helper: "/usr/local/lib/derm/bin/derm-macos-account",
         harness: HARNESS,
         harness_args: &args,
-        profile: "(version 1)\n(deny default)",
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            deny_read: &deny,
+            ports: &[41011],
+        },
     };
     let line = super::super::helper_argv(&spec, PLAN, STORE, idle).unwrap();
     // What sudo runs: the helper and its arguments; the helper sees those
@@ -179,10 +212,11 @@ fn argv(idle: bool) -> Vec<String> {
     line[4..].to_vec()
 }
 
-const ALL: [&str; 13] = [
+const ALL: [&str; 14] = [
     "clear_env",
     "audit_uid",
     "account",
+    "real_path",
     "real_path",
     "real_path",
     "real_path",
@@ -204,12 +238,28 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     want.push("exec");
     assert_eq!(h.calls, want);
     let (x, env) = h.exec.unwrap();
+    // F1: the profile is the helper's own, built from the checked parts.
+    let roots = vec![PROJECT.to_string()];
+    let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
+    let profile = launch::helper_profile(
+        "c1",
+        DIR,
+        HOME,
+        STORE,
+        HARNESS,
+        &launch::ProfileArgs {
+            write_roots: &roots,
+            deny_read: &deny,
+            ports: &[41011],
+        },
+    )
+    .unwrap();
     assert_eq!(
         x[..4],
         [
             SANDBOX_EXEC.to_string(),
             "-p".into(),
-            "(version 1)\n(deny default)".into(),
+            profile,
             HARNESS.into()
         ]
     );
@@ -415,8 +465,12 @@ fn the_arguments_refuse_anything_helper_argv_would_not_write() {
             "signin",
         ),
         (with("--plan", "plans/c1"), "plain absolute"),
-        (with("--profile", " "), "profile"),
-        (swap(HARNESS, "/opt/homebrew/bin/claude"), "not under"),
+        (with("--port", "0"), "port"),
+        (with("--write-root", "/private/tmp"), "not inside"),
+        (
+            swap(HARNESS, "/opt/homebrew/bin/claude"),
+            "harness programs",
+        ),
     ];
     let mut twice = good.clone();
     twice.insert(0, "--idle".to_string());
@@ -477,4 +531,312 @@ fn i2_the_helpers_account_is_the_registrys_entry_with_its_gid() {
     });
     let r = registry_account(&no_gid.unwrap(), "derm-max").unwrap_err();
     assert!(r.contains("gid"), "{r}");
+}
+
+// ---------- part 3 slice d: F1, the modes, the run-as words ----------
+
+/// F1: no profile text is ever taken from the caller.
+#[test]
+fn f1_a_caller_supplied_profile_is_refused() {
+    let mut v = argv(true);
+    v.splice(
+        0..0,
+        [
+            "--profile".to_string(),
+            "(version 1)(allow default)".to_string(),
+        ],
+    );
+    let mut h = Fake::new();
+    let why = run(&mut h, &v);
+    assert!(why.contains("unknown argument \"--profile\""), "{why}");
+    assert_eq!(h.calls, ["clear_env"]);
+}
+
+/// F1 (review C2): the harness is one of C6's harness programs, never
+/// node, derm or the helper, for a chat and for a sign-in alike.
+#[test]
+fn f1_node_derm_or_the_helper_as_harness_is_refused_in_a_chat_and_a_login() {
+    for bad in [
+        "/usr/local/lib/derm/bin/node",
+        "/usr/local/lib/derm/bin/derm",
+        "/usr/local/lib/derm/bin/derm-macos-account",
+    ] {
+        let mut v = argv(true);
+        let i = v.iter().position(|x| x == HARNESS).unwrap();
+        v[i] = bad.to_string();
+        let mut h = Fake::new();
+        let why = run(&mut h, &v);
+        assert!(
+            why.contains("not one of derm's harness programs"),
+            "{bad}: {why}"
+        );
+        assert_eq!(h.calls, ["clear_env"], "{bad}");
+        let mut v = login_args();
+        let i = v.iter().position(|x| x == HARNESS).unwrap();
+        v[i] = bad.to_string();
+        let mut h = Fake::new();
+        let why = run(&mut h, &v);
+        assert!(
+            why.contains("not one of derm's harness programs"),
+            "{bad}: {why}"
+        );
+        assert_eq!(h.calls, ["clear_env"], "{bad}");
+    }
+}
+
+/// Review C1: the helper never takes the root-only run-as's words.
+#[test]
+fn the_helper_does_not_take_run_as() {
+    for first in ["agents", "macos-run-as", "--run-as"] {
+        let mut v = vec![first.to_string()];
+        if first == "agents" {
+            v.push("macos-run-as".into());
+        }
+        v.extend(["--uid", "47611", "--", "/usr/bin/security", "-i"].map(String::from));
+        let mut h = Fake::new();
+        let (code, why) = run_mode(&mut h, &v);
+        assert_eq!(code, 1);
+        assert!(why.contains("run-as is not the helper's"), "{first}: {why}");
+        assert_eq!(h.calls, ["clear_env"]);
+    }
+}
+
+fn login_args() -> Vec<String> {
+    use crate::agents::registry::Account as RegAccount;
+    let a = RegAccount {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: UID,
+        subscription: "Claude Max".into(),
+        home: HOME.into(),
+    };
+    let line = crate::agents::macos::signin::login_argv(&crate::agents::macos::signin::LoginSpec {
+        account: &a,
+        harness: &crate::agents::harness::ALL[0],
+        program: HARNESS,
+        words: &["auth", "login"],
+        plan: PLAN,
+    })
+    .unwrap();
+    assert_eq!(&line[..3], ["/usr/bin/sudo", "-n", "--"]);
+    line[4..].to_vec()
+}
+
+fn login_plan() -> String {
+    launch::encode_plan(&[
+        ("HOME".into(), "/Users/p".into()),
+        ("HTTPS_PROXY".into(), "http://u:p@127.0.0.1:4001".into()),
+        ("DYLD_INSERT_LIBRARIES".into(), "/Users/p/x.dylib".into()),
+    ])
+    .unwrap()
+}
+
+/// B3-R3's `--login`, from lane B3's own line (`signin::login_argv`).
+#[test]
+fn login_mode_checks_like_a_start_and_execs_the_plan_env_without_a_sweep_or_profile() {
+    let mut h = Fake::new();
+    h.plan_text = login_plan();
+    let (code, why) = run_mode(&mut h, &login_args());
+    assert_eq!(code, 1);
+    assert!(why.contains("exec stub"), "{why}");
+    assert_eq!(
+        h.calls,
+        [
+            "clear_env",
+            "audit_uid",
+            "account",
+            "real_path",
+            "real_path",
+            "lstat",
+            "read_plan",
+            "plan_read",
+            "session_create",
+            "drop_to",
+            "keychain",
+            "exec"
+        ]
+    );
+    let (x, env) = h.exec.unwrap();
+    // The harness itself, no sandbox-exec, no profile; B3's words after it.
+    assert_eq!(x[0], HARNESS);
+    assert!(!x.iter().any(|a| a == SANDBOX_EXEC));
+    assert_eq!(x[x.len() - 2..], ["auth".to_string(), "login".into()]);
+    assert!(env.iter().any(|(k, v)| k == "HOME" && v == HOME));
+    assert!(env.iter().any(|(k, _)| k == "HTTPS_PROXY"));
+    assert!(env.iter().all(|(k, _)| k != "DYLD_INSERT_LIBRARIES"));
+    assert!(h.token_written.is_none() && h.said.is_empty());
+    // The store must be a 0700 folder of the account's.
+    for st in [
+        None,
+        Some(FileStat {
+            regular: false,
+            dir: true,
+            owner: PERSON,
+            mode: 0o040700,
+        }),
+        Some(FileStat {
+            regular: false,
+            dir: true,
+            owner: UID,
+            mode: 0o040755,
+        }),
+        Some(FileStat {
+            regular: true,
+            dir: false,
+            owner: UID,
+            mode: 0o100700,
+        }),
+    ] {
+        let mut h = Fake::new();
+        h.plan_text = login_plan();
+        h.stats = st.map(|s| (STORE.to_string(), s)).into_iter().collect();
+        let (_, why) = run_mode(&mut h, &login_args());
+        assert!(why.contains("store"), "{st:?}: {why}");
+        assert_eq!(h.calls.last().map(String::as_str), Some("lstat"));
+    }
+    // A plan with the chat token's line, or the keychain unlocked, refuses.
+    let mut h = Fake::new();
+    let (_, why) = run_mode(&mut h, &login_args());
+    assert!(why.contains("DERM_CHAT_TOKEN"), "{why}");
+    assert!(h.exec.is_none());
+    let mut h = Fake::new();
+    h.plan_text = login_plan();
+    h.kc_exit = 0;
+    let (_, why) = run_mode(&mut h, &login_args());
+    assert!(why.contains("unlocked") && h.exec.is_none(), "{why}");
+}
+
+fn present_args(rel: &str) -> Vec<String> {
+    use crate::agents::registry::Account as RegAccount;
+    let a = RegAccount {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: UID,
+        subscription: "Claude Max".into(),
+        home: HOME.into(),
+    };
+    crate::agents::macos::signin::present_argv(&a, rel).unwrap()[4..].to_vec()
+}
+
+/// B3-R3's `--present` (review C3): `rel` from `signin::store_file`'s
+/// table only, `lstat` after the drop, no session, no exec, never an open.
+#[test]
+fn present_mode_lstat_as_the_account_exit_0_3_1_never_opens() {
+    let rel = crate::agents::macos::signin::store_file("codex").unwrap();
+    let file = format!("{HOME}/{rel}");
+    let reg = FileStat {
+        regular: true,
+        dir: false,
+        owner: UID,
+        mode: 0o100600,
+    };
+    for (st, want) in [
+        (Some(reg), 0u8),
+        (None, 3),
+        (
+            Some(FileStat {
+                regular: false,
+                dir: true,
+                ..reg
+            }),
+            1,
+        ),
+    ] {
+        let mut h = Fake::new();
+        h.stats = st.map(|s| (file.clone(), s)).into_iter().collect();
+        let (code, why) = run_mode(&mut h, &present_args(&rel));
+        assert_eq!(code, want, "{st:?}: {why}");
+        assert_eq!(
+            h.calls,
+            [
+                "clear_env",
+                "audit_uid",
+                "account",
+                "real_path",
+                "drop_to",
+                "lstat"
+            ]
+        );
+        assert!(h.exec.is_none());
+    }
+    // A name outside the table, or a path, refuses before the kernel.
+    for bad in [
+        "signin/codex/../../x",
+        "/etc/passwd",
+        "signin/codex/config.toml",
+    ] {
+        let mut v = present_args(&rel);
+        *v.last_mut().unwrap() = bad.to_string();
+        let mut h = Fake::new();
+        let (code, why) = run_mode(&mut h, &v);
+        assert_eq!(code, 1, "{bad}");
+        assert!(why.contains("not a sign-in store file"), "{bad}: {why}");
+        assert_eq!(h.calls, ["clear_env"], "{bad}");
+    }
+}
+
+fn sweep_args() -> Vec<String> {
+    ["--sweep-only", "--account", "derm-max", "--home", HOME]
+        .map(String::from)
+        .to_vec()
+}
+
+/// I-3's `--sweep-only` (review C4): no session, the sweep, its `Swept`
+/// as one JSON line on stdout, the sweep's line on stderr.
+#[test]
+fn sweep_only_prints_one_swept_line_on_stdout_and_refuses_on_a_leftover() {
+    let mut h = Fake::new();
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, 0, "{why}");
+    assert_eq!(
+        h.calls,
+        ["clear_env", "audit_uid", "account", "real_path", "sweep"]
+    );
+    assert_eq!(h.out.len(), 1, "{:?}", h.out);
+    let v: serde_json::Value = serde_json::from_str(&h.out[0]).unwrap();
+    assert_eq!(v["account"], "derm-max");
+    assert_eq!(v["uid"], UID);
+    assert_eq!(v["rounds"], 1);
+    assert!(v["bootout"].is_null() && v["jobs"].is_null(), "{v}");
+    assert!(!h.out[0].contains('\n'));
+    assert_eq!(h.said.len(), 1);
+    assert!(h.said[0].contains("ran clean"), "{:?}", h.said);
+    // A leftover (the sweep's refusal) exits 1 and prints nothing on stdout.
+    let mut h = Fake::new();
+    h.fail = Fail::Sweep;
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, 1);
+    assert!(why.contains("sweep failed") && h.out.is_empty(), "{why}");
+    // Nothing else on the line.
+    let mut v = sweep_args();
+    v.push("--".into());
+    let mut h = Fake::new();
+    let (code, _) = run_mode(&mut h, &v);
+    assert_eq!((code, h.calls.len()), (1, 1));
+}
+
+#[test]
+fn a_mode_word_after_the_first_position_or_twice_refuses() {
+    let mut cases: Vec<Vec<String>> = Vec::new();
+    for w in ["--login", "--present", "--sweep-only"] {
+        let mut v = argv(true);
+        v.insert(2, w.to_string());
+        cases.push(v);
+    }
+    let mut v = sweep_args();
+    v.insert(1, "--sweep-only".into());
+    cases.push(v);
+    let mut v = login_args();
+    v.insert(1, "--present".into());
+    cases.push(v);
+    let mut v = present_args(&crate::agents::macos::signin::store_file("codex").unwrap());
+    v.insert(1, "--login".into());
+    cases.push(v);
+    for v in cases {
+        let mut h = Fake::new();
+        let (code, why) = run_mode(&mut h, &v);
+        assert_eq!(code, 1, "{v:?}");
+        assert!(why.contains("unknown argument"), "{v:?}: {why}");
+        assert_eq!(h.calls, ["clear_env"], "{v:?}");
+    }
 }
