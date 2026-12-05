@@ -502,6 +502,21 @@ mod tests {
         assert_eq!(parse_os(GOOD, Os::Linux).unwrap().gid, None);
     }
 
+    /// Part 2's review, low: Linux's file never names `gid`, whatever its
+    /// value (before part 2, `deny_unknown_fields` refused the key itself;
+    /// `Option<u32>` read `"gid": null` as no key).
+    #[test]
+    fn p3a_the_linux_registry_refuses_the_gid_key_whatever_its_value() {
+        for v in ["null", "601", "0"] {
+            let with = GOOD.replace("\"group\"", &format!("\"gid\":{v},\"group\""));
+            assert!(parse(&with).is_err(), "gid {v} read on Linux");
+            assert!(parse_os(&with, Os::Linux).is_err(), "gid {v} read on Linux");
+        }
+        // macOS: null is no gid, refused as before.
+        let null = MAC_GOOD.replace("\"gid\":601", "\"gid\":null");
+        assert!(parse_os(&null, Os::MacOs).is_err());
+    }
+
     #[test]
     fn i2_load_registry_checks_the_file_as_the_linux_reader_does() {
         let d = dir();
