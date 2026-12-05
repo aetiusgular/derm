@@ -679,6 +679,46 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
     assert!(cmds.iter().all(|c| c.starts_with('/')), "{cmds:?}");
 }
 
+/// B3-R4: `--subscription <label>` is required (as Linux's
+/// `install-account.sh`) and handed to the root copy, which writes it to
+/// C1's `subscription`.
+#[test]
+fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let (code, out, err) = script(
+        "install.sh",
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Tony's Max",
+            "--derm",
+            derm,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let last = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("   $ "))
+        .last()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        last,
+        "/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Tony's Max"
+    );
+    for bad in [&["--subscription", ""][..], &[][..]] {
+        let mut a = vec!["--dry-run", "--account", "max", "--derm", derm];
+        a.extend_from_slice(bad);
+        let (code, out, err) = script("install.sh", &a);
+        assert_eq!(code, 1, "{bad:?}: {out}");
+        assert!(err.contains("--subscription"), "{err}");
+        assert!(!out.contains("== 1."), "{bad:?}: {out}");
+    }
+}
+
 #[test]
 fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     let derm = std::env::current_exe().unwrap();

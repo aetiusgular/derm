@@ -226,16 +226,17 @@ impl Said {
 /// `derm agents macos-install --account <slug> --subscription <label>`.
 pub(crate) fn install(env: &dyn RootEnv, host: &mut dyn Host, args: &[String]) -> Said {
     let said = Said::default();
-    let got =
-        match flags(args, &["--account", "--subscription"]) {
-            Ok(g) => g,
-            Err(e) => return said.fail(
+    let got = match flags(args, &["--account", "--subscription"]) {
+        Ok(g) => g,
+        Err(e) => {
+            return said.fail(
                 2,
                 format!(
                     "{e}; usage: derm agents macos-install --account <slug> --subscription <label>"
                 ),
-            ),
-        };
+            )
+        }
+    };
     let (Some(slug), Some(label)) = (flag(&got, "--account"), flag(&got, "--subscription")) else {
         return said.fail(
             2,
