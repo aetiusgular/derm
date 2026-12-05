@@ -16,6 +16,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agents::macos::install::{agent_home, Os};
+
 pub use super::slug::{AGENTS, GROUP};
 /// The fix a refused or missing file names.
 const FIX: &str = "re-run the installer (sudo packaging/linux/agent-user/install.sh --account <slug> --subscription <label>), or derm agents add <slug>";
@@ -27,7 +29,19 @@ const MAX_LABEL: usize = 120;
 struct File {
     version: u32,
     group: String,
+    /// The accounts' primary group's number: macOS only (contract C1, pf
+    /// needs it); a Linux file that names one is refused.
+    #[serde(default)]
+    gid: Option<u32>,
     accounts: Vec<Account>,
+}
+
+/// The registry as one system's reader takes it (contract C1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Registry {
+    pub accounts: Vec<Account>,
+    /// The top-level `gid`: `Some` on macOS, `None` on Linux.
+    pub gid: Option<u32>,
 }
 
 /// One agent account, as root wrote it.
@@ -58,11 +72,13 @@ pub use super::slug::{plain_slug, PREFIX, SLUG_MAX};
 
 /// The accounts on this machine, and why the file was not used when it is
 /// there and refused.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn load_default() -> (Vec<Account>, Option<String>) {
     load(Path::new(AGENTS), Path::new("/"), 0)
 }
 
 /// [`load_default`] with the root of trust and its owner given (tests).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn load(file: &Path, from: &Path, trusted: u32) -> (Vec<Account>, Option<String>) {
     match std::fs::symlink_metadata(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), None),
@@ -91,7 +107,33 @@ fn read(file: &Path, from: &Path, trusted: u32) -> Result<Vec<Account>, String> 
 
 /// The file's text, whole or not at all (section 2's contract). The one
 /// parser: `derm agents` reads through it too (request L1-8).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse(text: &str) -> Result<Vec<Account>, String> {
+    parse_os(text, Os::Linux).map(|r| r.accounts)
+}
+
+/// `os`'s registry file, checked as [`load`] checks it (root's, every
+/// folder from `from` owned by `trusted` and not group or world writable,
+/// no link, parsed whole), or why not (integration I-2 / R-4: the macOS
+/// root helper reads `/private/etc/derm/agents.json` through it).
+pub(crate) fn load_registry(
+    file: &Path,
+    from: &Path,
+    trusted: u32,
+    os: Os,
+) -> Result<Registry, String> {
+    let meta = std::fs::symlink_metadata(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    super::anchor::trusted_path(file, from, trusted)?;
+    if !meta.file_type().is_file() {
+        return Err(format!("{} is not a regular file", file.display()));
+    }
+    let text = super::anchor::read_nofollow(file)?;
+    parse_os(&text, os).map_err(|why| format!("{}: {why}", file.display()))
+}
+
+/// [`parse`] for `os`: on macOS the file also names the group's `gid`
+/// (not 0) and each home is C3's real path, `/private/var/lib/derm/agents/<slug>`.
+pub(crate) fn parse_os(text: &str, os: Os) -> Result<Registry, String> {
     let f: File =
         serde_json::from_str(text).map_err(|e| format!("is not the expected JSON ({e})"))?;
     if f.version != 1 {
@@ -99,6 +141,12 @@ pub fn parse(text: &str) -> Result<Vec<Account>, String> {
     }
     if f.group != GROUP {
         return Err(format!("group {:?} is not {GROUP:?}", f.group));
+    }
+    match (os, f.gid) {
+        (Os::Linux, Some(_)) => return Err("names a gid, which only the macOS file has".into()),
+        (Os::MacOs, None) => return Err("names no gid (contract C1)".into()),
+        (Os::MacOs, Some(0)) => return Err("names gid 0".into()),
+        _ => {}
     }
     let mut seen_uid = std::collections::BTreeSet::new();
     let mut seen_name = std::collections::BTreeSet::new();
@@ -113,11 +161,9 @@ pub fn parse(text: &str) -> Result<Vec<Account>, String> {
         if a.uid == 0 {
             return Err(format!("{} has uid 0", a.name));
         }
-        if a.home != format!("/var/lib/derm/agents/{slug}") {
-            return Err(format!(
-                "{}'s home {:?} is not /var/lib/derm/agents/{slug}",
-                a.name, a.home
-            ));
+        let home = agent_home(os, slug);
+        if a.home != home {
+            return Err(format!("{}'s home {:?} is not {home}", a.name, a.home));
         }
         if a.subscription.chars().count() > MAX_LABEL
             || a.subscription.chars().any(char::is_control)
@@ -131,12 +177,16 @@ pub fn parse(text: &str) -> Result<Vec<Account>, String> {
             return Err(format!("{} or uid {} is named twice", a.name, a.uid));
         }
     }
-    Ok(f.accounts)
+    Ok(Registry {
+        accounts: f.accounts,
+        gid: f.gid,
+    })
 }
 
 /// The chat's account: the flag, else the default, else none (and then a
 /// refusal when accounts exist, since the chat would otherwise run as the
 /// person beside agent accounts that keep chats apart).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn choose<'a>(
     accounts: &'a [Account],
     flag: Option<&str>,
@@ -184,6 +234,7 @@ pub fn choose<'a>(
 /// tap's and the pre-answer's readers make (a regular file of this user's,
 /// one link, no group or other write bit, at most 64 KiB), and why the file
 /// was not used when it was there.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn default_from(settings: &Path) -> (Option<String>, Option<String>) {
     use std::os::unix::fs::MetadataExt;
     let Ok(meta) = std::fs::symlink_metadata(settings) else {
@@ -218,6 +269,7 @@ pub fn default_from(settings: &Path) -> (Option<String>, Option<String>) {
 }
 
 /// `agents` holds only `default`, a slug or null.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_default(text: &str) -> Result<Option<String>, String> {
     // The whole file against the schema first, as every other reader of it
     // does (`derm_tap::settings::parse`), so a file the tap ignores names no
@@ -413,6 +465,57 @@ mod tests {
         let (d0, w) = default_from(&f);
         assert!(d0.is_none() && w.unwrap().contains("only you can write"));
         assert_eq!(default_from(&d.0.join("none.json")), (None, None));
+    }
+
+    // Integration I-2 / R-4 (contract C1): the macOS registry.
+    const MAC_GOOD: &str = r#"{"version":1,"group":"derm-agents","gid":601,"accounts":[
+        {"name":"derm-max","uid":601,"subscription":"Claude Max","home":"/private/var/lib/derm/agents/max"}]}"#;
+
+    #[test]
+    fn i2_the_macos_registry_takes_the_top_level_gid_and_the_real_home() {
+        let r = parse_os(MAC_GOOD, Os::MacOs).expect("C1's file");
+        assert_eq!(r.gid, Some(601));
+        assert_eq!(r.accounts.len(), 1);
+        assert_eq!(r.accounts[0].home, "/private/var/lib/derm/agents/max");
+        assert_eq!(r.accounts[0].uid, 601);
+    }
+
+    #[test]
+    fn i2_the_macos_registry_refuses_no_gid_gid_0_and_a_linked_home() {
+        for text in [
+            MAC_GOOD.replace("\"gid\":601,", ""),
+            MAC_GOOD.replace("\"gid\":601", "\"gid\":0"),
+            // `/var` is a link into `/private` on macOS (case 111).
+            MAC_GOOD.replace("/private/var/lib", "/var/lib"),
+            MAC_GOOD.replace("\"uid\":601", "\"uid\":0"),
+        ] {
+            assert!(parse_os(&text, Os::MacOs).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn i2_the_linux_registry_still_refuses_a_gid_and_a_private_home() {
+        let with_gid = GOOD.replace("\"group\"", "\"gid\":601,\"group\"");
+        assert!(parse(&with_gid).is_err());
+        assert!(parse_os(&with_gid, Os::Linux).is_err());
+        assert!(parse_os(MAC_GOOD, Os::Linux).is_err());
+        assert_eq!(parse_os(GOOD, Os::Linux).unwrap().gid, None);
+    }
+
+    #[test]
+    fn i2_load_registry_checks_the_file_as_the_linux_reader_does() {
+        let d = dir();
+        let f = write(&d, MAC_GOOD, 0o644);
+        let r = load_registry(&f, &d.0, me(), Os::MacOs).expect("trusted");
+        assert_eq!(r.gid, Some(601));
+        let f = write(&d, MAC_GOOD, 0o666);
+        assert!(load_registry(&f, &d.0, me(), Os::MacOs).is_err());
+        let f = write(&d, MAC_GOOD, 0o644);
+        assert!(load_registry(&f, &d.0, me() + 1, Os::MacOs).is_err());
+        let l = d.0.join("link.json");
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        assert!(load_registry(&l, &d.0, me(), Os::MacOs).is_err());
+        assert!(load_registry(&d.0.join("missing.json"), &d.0, me(), Os::MacOs).is_err());
     }
 
     #[test]

@@ -771,7 +771,7 @@ fn b1_a_start_needs_the_locked_default_keychain_in_a_new_session() {
     // (`show-keychain-info` exits 36 in a `SessionCreate` session, R4c) and
     // refuses a start outside such a session (step 5: a password dialog on
     // the person's screen; step 2c: SecurityAgent with no keychain).
-    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm-store.keychain-db";
+    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm.keychain-db";
     let ok = KeychainProbe {
         in_new_session: true,
         default_keychain: kc,
@@ -1178,7 +1178,7 @@ fn b2_the_keychain_recipe_makes_a_locked_default_keychain_with_a_dropped_passwor
     // `acctB0.md` "What B base, go must take" (R4c, V by run): as the
     // account in a `SessionCreate` session, `security -i` <- these lines;
     // the password is random and kept nowhere (Tony's C-3 B′).
-    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm-store.keychain-db";
+    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm.keychain-db";
     let one = install::keychain_recipe(kc).expect("contract C10: the recipe");
     let two = install::keychain_recipe(kc).expect("contract C10: the recipe");
     let verbs: Vec<&str> = one

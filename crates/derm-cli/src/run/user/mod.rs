@@ -46,7 +46,7 @@ use serde_json::Value;
 
 use super::plan::Plan;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) mod accounts;
 #[cfg(unix)]
 pub(crate) mod anchor;

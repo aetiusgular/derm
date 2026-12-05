@@ -451,3 +451,30 @@ fn the_plan_carries_the_token_on_its_own_line_and_split_takes_it_out() {
         launch::encode_plan_with_token(&[("DERM_CHAT_TOKEN".into(), "x".into())], TOKEN).is_err()
     );
 }
+
+/// Integration I-2: the helper's account is the macOS registry's entry,
+/// with the file's top-level `gid`; anything else refuses.
+#[test]
+fn i2_the_helpers_account_is_the_registrys_entry_with_its_gid() {
+    use crate::agents::macos::install::Os;
+    use crate::run::user::accounts::parse_os;
+    let text = r#"{"version":1,"group":"derm-agents","gid":601,"accounts":[
+        {"name":"derm-max","uid":601,"subscription":"Claude Max","home":"/private/var/lib/derm/agents/max"}]}"#;
+    let reg = parse_os(text, Os::MacOs).unwrap();
+    assert_eq!(
+        registry_account(&reg, "derm-max"),
+        Ok(Account {
+            uid: 601,
+            gid: 601,
+            home: HOME.into()
+        })
+    );
+    let r = registry_account(&reg, "derm-ann").unwrap_err();
+    assert!(r.contains("derm-ann") && r.contains("refused"), "{r}");
+    let no_gid = parse_os(text, Os::MacOs).map(|mut r| {
+        r.gid = None;
+        r
+    });
+    let r = registry_account(&no_gid.unwrap(), "derm-max").unwrap_err();
+    assert!(r.contains("gid"), "{r}");
+}

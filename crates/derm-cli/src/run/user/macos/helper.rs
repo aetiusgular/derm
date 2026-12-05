@@ -100,10 +100,33 @@ pub(crate) trait Host {
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String;
 }
 
+/// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
+/// and its home, or a refusal naming why (integration I-2).
+pub(crate) fn registry_account(
+    reg: &crate::run::user::accounts::Registry,
+    name: &str,
+) -> Result<Account, String> {
+    let gid = reg.gid.ok_or_else(|| {
+        format!("derm-macos-account: refused: {name}: the registry names no gid (C1)")
+    })?;
+    let a = reg
+        .accounts
+        .iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| {
+            format!("derm-macos-account: refused: {name} is not one of the registry's accounts")
+        })?;
+    Ok(Account {
+        uid: a.uid,
+        gid,
+        home: a.home.clone(),
+    })
+}
+
 /// The account's locked keychain (contract C10; lane B2's
 /// `agents::macos::install::apply` names it `derm.keychain-db`).
 pub(crate) fn expected_keychain(home: &str) -> String {
-    format!("{home}/Library/Keychains/derm.keychain-db")
+    crate::agents::macos::install::apply::keychain_path(home)
 }
 
 /// Parses the helper's argv (after the program's name): each of
@@ -402,15 +425,18 @@ impl Host for RealHost {
     }
 
     fn account(&mut self, name: &str) -> Result<Account, String> {
-        // C1's macOS registry reader (`/private/etc/derm/agents.json`,
-        // `run/user/accounts.rs`, `cfg(linux)` today) is integration's
-        // (R-4). Until it is wired here the helper refuses every account
-        // (fail safe): integration replaces this body with the reader's
-        // entry for `name` (uid, gid, home), checked as C1 says.
-        Err(format!(
-            "derm-macos-account: refused: {name} cannot be checked against the registry (C1's \
-             macOS reader is not wired yet, R-4)"
-        ))
+        // C1's macOS registry (integration I-2 / R-4): root's file at its
+        // real path, every folder from `/` root's and none a link.
+        use crate::agents::macos::install::{agents_path, Os};
+        let file = agents_path(Os::MacOs);
+        let reg = crate::run::user::accounts::load_registry(
+            std::path::Path::new(file),
+            std::path::Path::new("/"),
+            0,
+            Os::MacOs,
+        )
+        .map_err(|why| format!("derm-macos-account: refused: {name}: {why}"))?;
+        registry_account(&reg, name)
     }
 
     fn real_path(&mut self, p: &str) -> Result<String, String> {
