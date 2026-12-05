@@ -520,6 +520,120 @@ else:
     expect(left(last, first)).toBe("0");
   }, 300_000);
 
+  // Review D2 (A2 round 4): each level of the take-back's walk held its
+  // folder's whole path, so its memory grew with the depth squared (19,000
+  // levels: 368 MB; 3,000 levels of 200-character names: 887 MB), and the
+  // account being removed could make a chain that runs root's uninstaller
+  // out of memory. Each level now keeps its own name, and the walk holds
+  // the folder it is in (the way back up is `..`, checked against the
+  // folder's device and inode). 10,000 levels of 200-character names (a
+  // path of 2 MB): the uid comes off the file at the bottom with the
+  // address space held to 512 MiB, and again with 64 descriptors.
+  const chainTool = `import os, sys
+D = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
+def down(base, depth, name):
+    fd = os.open(base, D)
+    for _ in range(depth):
+        nxt = os.open(name, D, dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+    return fd
+def acl(fd, uid):
+    m = os.fstat(fd).st_mode
+    es = [(1, (m >> 6) & 7, 0xFFFFFFFF), (2, 6, uid), (4, (m >> 3) & 7, 0xFFFFFFFF), (0x10, 6 | ((m >> 3) & 7), 0xFFFFFFFF), (0x20, m & 7, 0xFFFFFFFF)]
+    out = (2).to_bytes(4, "little")
+    for t, p, i in es:
+        out += t.to_bytes(2, "little") + p.to_bytes(2, "little") + i.to_bytes(4, "little")
+    return out
+cmd, base, depth, uid = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+name = "d" * 200
+if cmd == "make":
+    fd = os.open(base, D)
+    for _ in range(depth):
+        os.mkdir(name, dir_fd=fd)
+        nxt = os.open(name, D, dir_fd=fd)
+        os.close(fd)
+        fd = nxt
+    f = os.open("f", os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC, 0o644, dir_fd=fd)
+    os.setxattr(f, "system.posix_acl_access", acl(f, uid))
+    os.close(f)
+elif cmd == "left":
+    fd = down(base, depth, name)
+    f = os.open("f", os.O_RDONLY | os.O_CLOEXEC, dir_fd=fd)
+    try:
+        raw = os.getxattr(f, "system.posix_acl_access")
+    except OSError:
+        raw = b""
+    print(sum(1 for i in range(4, len(raw), 8) if int.from_bytes(raw[i:i + 2], "little") == 2 and int.from_bytes(raw[i + 4:i + 8], "little") == uid))
+else:
+    fd = down(base, depth, name)
+    os.unlink("f", dir_fd=fd)
+    for _ in range(depth):
+        up = os.open("..", D, dir_fd=fd)
+        os.close(fd)
+        os.rmdir(name, dir_fd=up)
+        fd = up
+`;
+  const takebackBounded = (bytes: number, soft: number, hard: number, ...args: string[]) =>
+    spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import json,resource,subprocess,sys\n" +
+          "a,s,h=int(sys.argv[1]),int(sys.argv[2]),int(sys.argv[3])\n" +
+          "h=min(h,resource.getrlimit(resource.RLIMIT_NOFILE)[1])\n" +
+          "def lim():\n" +
+          "    resource.setrlimit(resource.RLIMIT_AS,(a,a))\n" +
+          "    resource.setrlimit(resource.RLIMIT_NOFILE,(min(s,h),h))\n" +
+          "r=subprocess.run([sys.executable,'-I']+sys.argv[4:],preexec_fn=lim,capture_output=True,text=True)\n" +
+          "sys.stdout.write(r.stdout);sys.stderr.write(r.stderr)\n" +
+          "sys.stderr.write('\\nMAXRSS_KB '+str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)+'\\n')\n" +
+          "sys.exit(r.returncode)",
+        String(bytes),
+        String(soft),
+        String(hard),
+        helper,
+        "acl-takeback",
+        ...args,
+      ],
+      { encoding: "utf8", maxBuffer: 1 << 26 },
+    );
+  it("takes the uid back at the bottom of 10,000 levels of long names in bounded memory (D2)", () => {
+    const base = mkdtempSync(join(tmpdir(), "derm-d2-"));
+    const tool = join(base, "chain.py");
+    writeFileSync(tool, chainTool);
+    const proj = join(base, "proj");
+    mkdirSync(proj);
+    const reg = join(base, "projects.json");
+    writeFileSync(reg, JSON.stringify({ version: 1, projects: [{ id: "6853732bf2a99f2b", folder: proj, name: "p", added: 1 }] }));
+    const depth = "10000";
+    const run = (cmd: string) => execFileSync("python3", ["-I", tool, cmd, proj, depth, "54322"], { encoding: "utf8", maxBuffer: 1 << 26 }).trim();
+    try {
+      run("make");
+      expect(run("left")).toBe("1");
+      const mib = 1 << 20;
+      let r = takebackBounded(512 * mib, 1 << 20, 1 << 20, "54322", reg);
+      const kb = Number(/MAXRSS_KB (\d+)/.exec(r.stderr)?.[1]);
+      console.log(`D2: 10,000 levels of 200-character names, the take-back's peak RSS ${kb} KB`);
+      expect(r.status, r.stderr.slice(-2000)).toBe(0);
+      expect(run("left")).toBe("0");
+      expect(kb).toBeLessThan(128 * 1024);
+      // Again with 64 descriptors: the walk holds none per level.
+      run("rm");
+      run("make");
+      r = takebackBounded(512 * mib, 64, 64, "54322", reg);
+      expect(r.status, r.stderr.slice(-2000)).toBe(0);
+      expect(run("left")).toBe("0");
+    } finally {
+      try {
+        run("rm");
+      } catch {
+        // already gone
+      }
+    }
+  }, 600_000);
+
   // Review RA4b-1: a uid read back from agents.json or the kept file is
   // taken back only while no user holds it; one useradd gave to someone
   // else since is skipped, named, and kept for a later run. The live

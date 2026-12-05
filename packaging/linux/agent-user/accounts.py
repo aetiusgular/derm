@@ -1160,12 +1160,53 @@ def acl_takeback_one(fd, show, uid, dry, problems):
     return hit
 
 
+class Where:
+    """A path inside a walked project, built only when a line names it
+    (review D2, A2 round 4): the walk keeps each level's own name, not its
+    folder's whole path. `levels` is the walk's list of levels (the first
+    is the project's own, unnamed); read when formatted, at once."""
+
+    __slots__ = ("name", "parts", "top")
+
+    def __init__(self, top, levels, name):
+        self.top = top
+        self.parts = levels
+        self.name = name
+
+    def __str__(self):
+        return os.path.join(self.top, *[lv[0] for lv in self.parts[1:]], self.name)
+
+    def __format__(self, spec):
+        return format(str(self), spec)
+
+
+class Capped:
+    """A list of problems that keeps the first `shown` lines of one walk and
+    counts the rest (each line can name a path megabytes long, review D2)."""
+
+    def __init__(self, out, top, shown=20):
+        self.out = out
+        self.top = top
+        self.shown = shown
+        self.n = 0
+
+    def append(self, text):
+        self.n += 1
+        if self.n <= self.shown:
+            self.out.append(text)
+
+    def close(self):
+        if self.n > self.shown:
+            self.out.append(f"{self.top}: {self.n - self.shown} more problems like those above: sudo getfacl -R -P -n {shq(self.top)}")
+
+
 def raise_nofile():
     """Raises the soft RLIMIT_NOFILE to the hard one: any process may raise
-    its soft limit up to its hard limit (setrlimit(2)), and the walk below
-    holds a descriptor for each level of the folder it is in (review S3, A2
-    round 3). A limit that cannot be raised is left as it is; the walk then
-    names what it could not open."""
+    its soft limit up to its hard limit (setrlimit(2)). Since review D2 (A2
+    round 4) the walk below holds a few descriptors at any depth, and the
+    folders above each project one each, so this is a margin only (review
+    S3, A2 round 3). A limit that cannot be raised is left as it is; the
+    walk then names what it could not open."""
     try:
         import resource
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -1191,16 +1232,23 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
     a file an agent linked in loses only the gone account's entry. Returns
     (lines, problems).
 
-    Review S3 (A2 round 3): the walk holds one descriptor per level (each
-    folder's names read whole, its entries taken in order, a folder entered
-    when it is met), not one for every folder still to walk, which ran out
-    of descriptors (EMFILE) in a wide project; the soft RLIMIT_NOFILE is
-    raised to the hard one first (raise_nofile), and what cannot be opened
-    is named."""
+    Review S3 (A2 round 3): each folder's names are read whole, its entries
+    taken in order and a folder entered when it is met, not a descriptor
+    held for every folder still to walk, which ran out of descriptors
+    (EMFILE) in a wide project; what cannot be opened is named. Review D2
+    (A2 round 4): the walk holds only the folder it is in and goes back up
+    by `..`, checked against the device and inode it kept, and each level
+    keeps its own name, not its folder's path: memory and descriptors no
+    longer grow with the depth squared and the depth (an account can make a
+    chain deep enough to run root out of memory). A folder moved while it
+    is walked stops the walk of that project and is named, so the step
+    fails and keeps the uid. The first 20 problems of a project are named
+    and the rest counted."""
     raise_nofile()
     folders, problems = registry_folders(registries, cap)
     lines = []
     done = set()
+    done_keys = set()
 
     def chain(folder):
         parts = [x for x in folder.split("/") if x]
@@ -1234,6 +1282,8 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
                 if path in done:
                     continue
                 done.add(path)
+                st = os.fstat(fd)
+                done_keys.add((st.st_dev, st.st_ino))
                 if acl_takeback_one(fd, path, uid, dry, problems):
                     lines.append(f"{path}: uid {uid} {'named' if dry else 'taken off'}")
             if not stat.S_ISDIR(os.fstat(held[-1][1]).st_mode):
@@ -1246,52 +1296,90 @@ def acl_takeback(uid, registries, dry=False, walk_cap=None, cap=1 << 20):
             except OSError as e:
                 problems.append(f"{top}: not read ({e.strerror or e})")
                 continue
-            # (path, descriptor, its names still to take); names None until read.
-            stack = [[top, top_fd, None]]
-            while stack:
-                frame = stack[-1]
-                dpath, dfd = frame[0], frame[1]
-                if frame[2] is None:
+            # Review D2 (A2 round 4): each level keeps only its own name, its
+            # folder's device and inode, and an iterator of its names still
+            # to take; a path is built only for a line (Where). The walk
+            # holds the folder it is in (`cur`) and the entry it opens, and
+            # goes back up by `..`, checked against the device and inode the
+            # level kept, as gnulib's fts_safe_changedir checks it. Each
+            # level held its folder's whole path and a descriptor, so memory
+            # grew with the depth squared and descriptors with the depth.
+            sink = Capped(problems, top)
+            try:
+                first = iter(sorted(os.listdir(top_fd)))
+            except OSError as e:
+                problems.append(f"{top}: not read ({e.strerror or e})")
+                os.close(top_fd)
+                continue
+            st0 = os.fstat(top_fd)
+            levels = [[None, (st0.st_dev, st0.st_ino), first]]
+            cur = top_fd
+            try:
+                while levels:
+                    name = next(levels[-1][2], None)
+                    if name is None:
+                        gone = levels.pop()
+                        if len(levels) <= 1:
+                            if cur != top_fd:
+                                os.close(cur)
+                            cur = top_fd
+                            continue
+                        try:
+                            up = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=cur)
+                        except OSError as e:
+                            sink.append(f"{Where(top, levels, gone[0])}: its folder not reopened ({e.strerror or e}); the rest of {top} was not checked")
+                            whole = None
+                            break
+                        st = os.fstat(up)
+                        if (st.st_dev, st.st_ino) != levels[-1][1]:
+                            os.close(up)
+                            sink.append(f"{Where(top, levels, gone[0])}: moved while walked; the rest of {top} was not checked")
+                            whole = None
+                            break
+                        os.close(cur)
+                        cur = up
+                        continue
+                    seen += 1
+                    if walk_cap is not None and seen > walk_cap:
+                        whole = False
+                        break
+                    show = Where(top, levels, name)
                     try:
-                        frame[2] = iter(sorted(os.listdir(dfd)))
+                        cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=cur)
                     except OSError as e:
-                        problems.append(f"{dpath}: not read ({e.strerror or e})")
-                        os.close(dfd)
-                        stack.pop()
+                        if e.errno != errno.ENOENT:
+                            sink.append(f"{show}: not opened ({e.strerror or e})")
                         continue
-                name = next(frame[2], None)
-                if name is None:
-                    os.close(dfd)
-                    stack.pop()
-                    continue
-                seen += 1
-                if walk_cap is not None and seen > walk_cap:
-                    whole = False
-                    break
-                full = os.path.join(dpath, name)
-                try:
-                    cfd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
-                except OSError as e:
-                    if e.errno != errno.ENOENT:
-                        problems.append(f"{full}: not opened ({e.strerror or e})")
-                    continue
-                try:
-                    st = os.fstat(cfd)
-                    if stat.S_ISLNK(st.st_mode):
-                        continue
-                    if full not in done and acl_takeback_one(cfd, full, uid, dry, problems):
-                        count += 1
-                    if stat.S_ISDIR(st.st_mode):
-                        stack.append([full, os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC), None])
-                except OSError as e:
-                    problems.append(f"{full}: {e.strerror or e}")
-                finally:
-                    os.close(cfd)
-            for frame in stack:
-                os.close(frame[1])
+                    try:
+                        st = os.fstat(cfd)
+                        if stat.S_ISLNK(st.st_mode):
+                            continue
+                        if (st.st_dev, st.st_ino) not in done_keys and acl_takeback_one(cfd, show, uid, dry, sink):
+                            count += 1
+                        if stat.S_ISDIR(st.st_mode):
+                            dfd = os.open(f"/proc/self/fd/{cfd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+                            try:
+                                names = iter(sorted(os.listdir(dfd)))
+                            except OSError as e:
+                                os.close(dfd)
+                                sink.append(f"{show}: not read ({e.strerror or e})")
+                            else:
+                                levels.append([name, (st.st_dev, st.st_ino), names])
+                                if cur != top_fd:
+                                    os.close(cur)
+                                cur = dfd
+                    except OSError as e:
+                        sink.append(f"{show}: {e.strerror or e}")
+                    finally:
+                        os.close(cfd)
+            finally:
+                if cur != top_fd:
+                    os.close(cur)
+                os.close(top_fd)
+                sink.close()
             if count:
                 lines.append(f"{top}: uid {uid} {'named' if dry else 'taken off'} {count} entries inside")
-            if not whole:
+            if whole is False:
                 problems.append(f"{top}: more than {walk_cap} entries; what lies past them was not checked: sudo getfacl -R -P -n {shq(top)}")
         finally:
             for _, f in held:
