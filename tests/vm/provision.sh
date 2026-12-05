@@ -57,6 +57,58 @@ person_ids_free() {
 		return 1
 	fi
 }
+# The harnesses' npm packages, root's alone (A1's F-A1-6). derm runs a
+# harness on an agent account only from a package every entry of which is
+# root's and closed to group and other writes (closed_package,
+# crates/derm-cli/src/run/user/chat.rs). npm run as root keeps each tarball
+# entry's owner: Ubuntu 26.04's npm is 9.2.0 (Launchpad, resolute
+# 9.2.0~ds1-3build2), whose pacote ^15.0.7 calls tar.x with no uid
+# (pacote 15.0.7 lib/fetcher.js, [_tarxOptions]), and node-tar ^6.1.13 then
+# keeps the owner when run as root (tar 6.1.13 lib/unpack.js:172-174,
+# "default true for root"; pacote 17.0.0 passes preserveOwner: false). Pi
+# 1.6.0's tree holds isexe 2.0.0, whose tarball entries are 501/20
+# (r-20261204-2136 r05q: "isexe/LICENSE is uid 501's, not root's"). Each
+# entry not root's, or writable by group or others, is put right; a link is
+# chowned as itself and never followed, nor chmodded (its mode means
+# nothing). Then checked: anything left wrong stops with its path.
+# Also run by run-suite.sh's setup, as root in the VM, for a `clean`
+# snapshot provisioned before this (`rig-setup.sh --rebuild-vm` makes that
+# call redundant).
+NPM_ROOT=/usr/local/lib/node_modules
+HARNESS_PACKAGES=(@anthropic-ai/claude-code @openai/codex @earendil-works/pi-coding-agent)
+# shellcheck disable=SC2120 # the tests pass a folder; the VM uses $NPM_ROOT
+harness_packages_root() {
+	local root="${1:-$NPM_ROOT}" p d up m bad rc=0
+	root="${root%/}"
+	for p in "${HARNESS_PACKAGES[@]}"; do
+		d="$root/$p"
+		if [ ! -d "$d" ] || [ -L "$d" ]; then
+			echo "provision: $d is not an installed package folder" >&2
+			rc=1
+			continue
+		fi
+		find "$d" \( ! -user 0 -o ! -group 0 \) -exec chown -h 0:0 {} + || rc=1
+		find "$d" ! -type l -perm /022 -exec chmod go-w {} + || rc=1
+		bad="$(find "$d" \( ! -user 0 -o ! -group 0 -o \( ! -type l -perm /022 \) \) -print -quit)"
+		if [ -n "$bad" ]; then
+			echo "provision: $bad in $p is not root's alone ($(stat -c '%u:%g %a' "$bad")); derm runs no harness from it" >&2
+			rc=1
+		fi
+		# The folders above it, up to the npm root: root's, closed to writes.
+		up="${d%/*}"
+		while :; do
+			m="$(stat -c %a "$up")"
+			if [ "$(stat -c %u "$up")" != 0 ] || (( 8#$m & 022 )); then
+				echo "provision: $up is not root's alone ($(stat -c '%u:%g %a' "$up")); derm runs no harness below it" >&2
+				rc=1
+			fi
+			[ "$up" = "$root" ] && break
+			up="${up%/*}"
+			[ -n "$up" ] || break
+		done
+	done
+	return "$rc"
+}
 # Sourced by tests/auto/test_provision.py for the functions above only.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 
@@ -83,6 +135,7 @@ ln -sf /root/.cargo/bin/rustup /usr/local/bin/rustup
 # The harnesses, root-owned, at their pins.
 npm install -g --prefix /usr/local "@anthropic-ai/claude-code@$PIN_CLAUDE" "@openai/codex@$PIN_CODEX" \
 	"@earendil-works/pi-coding-agent@$PIN_PI"
+harness_packages_root || exit 1
 # The person whose chats run as the account.
 # Checked again: the packages above may have added users.
 person_ids_free || exit 1

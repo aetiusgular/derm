@@ -1,0 +1,137 @@
+"""A1's suite findings, round 2 (plans/parallel/auto_A1_suite2.md): one red
+test per finding fixed in tests/vm, named by the finding. Each failed on
+e8c09b4 before its fix; RF-2's covers a check e8c09b4 already has.
+
+F-A1-6: r-20261204-2136 and r-20261205-0258-q2, r05q: derm refused Pi
+because ".../pi-coding-agent/node_modules/isexe/LICENSE is uid 501's, not
+root's". npm 9.2.0 (Ubuntu 26.04's) run as root keeps each tarball entry's
+owner (pacote 15.0.7 passes tar.x no uid; tar 6.1.13 lib/unpack.js:172-174
+then preserves the owner for root), and isexe 2.0.0's tarball entries are
+501/20 (npm pack isexe@2.0.0; tar tv)."""
+
+import os
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import REPO
+
+VM = REPO / "tests" / "vm"
+STEPS = VM / "steps"
+PROVISION = VM / "provision.sh"
+PACKAGES = ("@anthropic-ai/claude-code", "@openai/codex", "@earendil-works/pi-coding-agent")
+ROOT = os.geteuid() == 0
+
+
+def code(path):
+    text = path.read_text().replace("\\\n", " ")
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def packages_root(npm_root):
+    return subprocess.run(["bash", "-c", 'source "$1"; harness_packages_root "$2"', "_", str(PROVISION), str(npm_root)],
+                          capture_output=True, text=True, timeout=60)
+
+
+def npm_tree(d):
+    """The three packages as `npm install -g` lays them out, each with a file,
+    a folder and a dependency."""
+    root = Path(d) / "lib" / "node_modules"
+    for p in PACKAGES:
+        pkg = root / p
+        (pkg / "node_modules" / "isexe").mkdir(parents=True)
+        (pkg / "package.json").write_text("{}")
+        (pkg / "node_modules" / "isexe" / "LICENSE").write_text("ISC")
+    for x in [root.parent.parent, root.parent, *root.rglob("*")]:
+        if x.is_dir():
+            x.chmod(0o755)
+    return root
+
+
+class FA16PackagesRootsAlone(unittest.TestCase):
+    @unittest.skipUnless(ROOT, "needs root: chown to 501 and back (cloud or CI's root-linux)")
+    def test_f_a1_6_entries_of_another_uid_or_open_to_writes_are_put_right(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = npm_tree(d)
+            pi = root / "@earendil-works/pi-coding-agent"
+            lic = pi / "node_modules/isexe/LICENSE"
+            os.chown(lic, 501, 20)                       # as isexe 2.0.0's tarball
+            os.chown(lic.parent, 501, 20)
+            (pi / "node_modules").chmod(0o775)
+            (root / "@openai/codex/package.json").chmod(0o666)
+            # A link of another uid's, to a file outside the package: the link
+            # is made root's, the file it names is left alone.
+            outside = Path(d) / "outside"
+            outside.write_text("x")
+            os.chown(outside, 501, 20)
+            outside.chmod(0o666)
+            link = pi / "node_modules/.bin-link"
+            link.symlink_to(outside)
+            os.lchown(link, 501, 20)
+            r = packages_root(root)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for p in PACKAGES:
+                for x in [root / p, *(root / p).rglob("*")]:
+                    st = x.lstat()
+                    self.assertEqual((st.st_uid, st.st_gid), (0, 0), x)
+                    if not stat.S_ISLNK(st.st_mode):
+                        self.assertEqual(st.st_mode & 0o022, 0, x)
+            st = outside.stat()
+            self.assertEqual((st.st_uid, st.st_gid, st.st_mode & 0o777), (501, 20, 0o666))
+            # Idempotent: a second run (each suite run's setup) changes nothing.
+            r = packages_root(root)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    @unittest.skipUnless(ROOT, "needs root")
+    def test_f_a1_6_a_folder_above_open_to_writes_stops_with_its_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = npm_tree(d)
+            (root / "@openai").chmod(0o777)
+            r = packages_root(root)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn(str(root / "@openai") + " is not root's alone", r.stderr)
+
+    @unittest.skipUnless(ROOT, "needs root")
+    def test_f_a1_6_a_missing_package_stops(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = npm_tree(d)
+            for x in sorted((root / "@openai/codex").rglob("*"), reverse=True):
+                x.rmdir() if x.is_dir() else x.unlink()
+            (root / "@openai/codex").rmdir()
+            r = packages_root(root)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("@openai/codex is not an installed package folder", r.stderr)
+
+    @unittest.skipIf(ROOT, "as a person: nothing can be made root's")
+    def test_f_a1_6_what_cannot_be_made_roots_stops_with_its_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = npm_tree(d)
+            r = packages_root(root)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("is not root's alone", r.stderr)
+
+    def test_f_a1_6_provision_checks_after_the_install_and_before_the_person(self):
+        c = code(PROVISION)
+        npm = c.index("npm install -g --prefix /usr/local")
+        call = c.index("\nharness_packages_root || exit 1")
+        self.assertLess(npm, call)
+        self.assertLess(call, c.index('useradd --uid "$PERSON_UID"'))
+
+    def test_f_a1_6_each_runs_setup_puts_it_right_before_the_steps(self):
+        c = code(VM / "run-suite.sh")
+        call = c.index('(. "$HERE/provision.sh" && harness_packages_root) || return 1')
+        self.assertLess(c.index("setup() {"), call)
+        self.assertLess(call, c.index("install.sh"))
+
+    def test_f_a1_6_all_three_harnesses(self):
+        text = PROVISION.read_text()
+        m = re.search(r"^HARNESS_PACKAGES=\((.*)\)$", text, re.M)
+        self.assertIsNotNone(m)
+        self.assertEqual(tuple(m.group(1).split()), PACKAGES)
+
+
+if __name__ == "__main__":
+    unittest.main()

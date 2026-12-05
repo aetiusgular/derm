@@ -50,6 +50,12 @@ for b in derm derm-daemon derm-audit-feed; do install -m 0755 "$SRC/target/debug
 
 # 2. Setup (R0): the account, the projects, the sign-in store, the daemon.
 setup() {
+	# The harnesses' packages root's alone (A1's F-A1-6): provision.sh does
+	# this since A1's round 2; a `clean` snapshot provisioned before it needs
+	# it here, idempotently. This call can go once the VM is rebuilt
+	# (rig-setup.sh --rebuild-vm). A subshell: provision.sh sets -e.
+	# shellcheck source=provision.sh
+	(. "$HERE/provision.sh" && harness_packages_root) || return 1
 	"$SRC/packaging/linux/agent-user/install.sh" --account "$ACCOUNT" --subscription "derm VM test" --owner "$PERSON" --yes || return 1
 	install -d -o "$PERSON" -g derm-agents -m 2770 "$PA" "$PB"
 	as_person "$DERM" project add "$PA" && as_person "$DERM" project add "$PB" || return 1
