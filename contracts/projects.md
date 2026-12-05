@@ -8,7 +8,7 @@ Pins (note CD section 1): Claude Code **2.1.322**, Codex **0.167.2** (`rust-v0.1
 
 ### 1.1 Where, and the checks
 
-- `~/.derm/projects.json`, the person's own, mode 0600 inside `~/.derm` (0700). No agent account reaches the person's home, and every account chat's probe checks that `~/.derm` is hidden before it starts (V, `run/user/chat.rs:149-161`); srt and the Standard tier deny `~/.derm` (V, `docs/verbs/run.md`, `contracts/sandbox.md`). So no chat can name or move a project (I, from those reads).
+- `~/.derm/projects.json`, the person's own, mode 0600 inside `~/.derm` (0700). No agent account reads `~/.derm`. Since step A4 an account may pass through the person's home (the `--x` a grant adds, 1.6) and open by name what others may read there, but never `~/.derm` (0700), and every account chat's probe checks that `~/.derm` is hidden before it starts (V, `run/user/chat.rs:149-161`); srt and the Standard tier deny `~/.derm` (V, `docs/verbs/run.md`, `contracts/sandbox.md`). So no chat can name or move a project (I, from those reads).
 - One reader, `crates/derm-cli/src/project/` (`project::load`). It refuses the file unless the file and every folder from `/` to it are the person's or root's, none a link, none group or world writable, the file a regular file of at most 1 MiB, parsed whole: unknown fields refused at every level, `version` 1, ids unique, folders unique, each `id` equal to the id of its `folder` (1.3). A missing file is an empty registry. A file that is there and refused stops a start that needs a project and names the fix (the shape of case 277); it never runs the chat without a project. These are case 226's checks, applied to a second file. Folders above `~/.derm` may be root's sticky folders (a home under `/tmp`'s 1777, as the base's own red test has it): in a sticky folder only an entry's owner, the folder's owner or root may rename or remove the entry (chmod(1), "restricted deletion flag"; inode(7), `S_ISVTX`), so no other user can swap the person's folder under it (lane PA's reading, request PA-5; P integration, 22 Nov 2026, kept it). `~/.derm` itself and the file are never group or world writable.
 - A file of its own, not a key in `settings.json`, so no settings reader changes (case 285).
 
@@ -32,9 +32,9 @@ The first 16 lowercase hex characters of the SHA-256 of the folder's real path, 
 
 ### 1.4 `derm project add|list|remove` and the nearest-folder rule
 
-- `derm project add <folder> [--name <label>]`: takes the real path. Refuses `/`, the person's home itself, a folder inside `~/.derm`, a folder already named, and a folder that is not a folder. A folder inside or above a named one is refused unless `--nested` is given (I). Writes a new 0600 file beside the registry and renames it over, as `memory.ts` does.
+- `derm project add <folder> [--name <label>]`: takes the real path. Refuses `/`, the person's home itself, a folder inside `~/.derm`, a folder already named, and a folder that is not a folder. A folder inside or above a named one is refused unless `--nested` is given (I). Writes a new 0600 file beside the registry and renames it over, as `memory.ts` does. With agent accounts (since step A4, 1.6), it first gives each account the folder by access list and records what it added; it refuses, writing nothing, when a folder above is not the person's and closed to an account, or when the folder's filesystem keeps no access lists, and it prints a line for each thing it skipped or widened.
 - `derm project list`: id, folder, name, one per line; `--json` the file's `projects` array.
-- `derm project remove <id|folder>`: deletes the entry and says that the project's folders under each account stay until `derm agents` cleans them (I).
+- `derm project remove <id|folder>`: deletes the entry and says that the project's folders under each account stay until `derm agents` cleans them (I). Since step A4 it then takes back the grant the entry recorded (1.6).
 - The chat's project: its working folder by real path; the deepest named folder that holds it by whole path parts (`/a/b` holds `/a/b/c`, not `/a/bc`). Tony's call 16, this session's reading accepted at 21:41.
 - **No project** (P-C2): a chat on an agent account outside every named folder, and not placed by 1.5, is refused before anything starts: `derm: <folder> is in no project; name one with: derm project add <folder>`. A chat that runs as the person (`--boundary` srt, sbx, the Standard tier, or `none` with no account) gets `project: ""` and is not refused.
 
@@ -48,6 +48,46 @@ Runs only when no named folder holds the working folder.
 4. Read `<gd>/commondir` (relative to `<gd>`, gitrepository-layout's "relative to $GIT_DIR"), take its real path, and apply 1.4's rule to it. A worktree joins the project its common folder sits in.
 
 No git process runs, so no repository config runs (cases 27, 31). git 2.48 writes both links relative when `worktree.useRelativePaths` is on (V, `Documentation/config/worktree.txt:11-19`); 2.43 writes them absolute (V, run). The box's git version: NF (P-B3 step).
+
+### 1.6 The grant record (step A4; Tony's calls C-1 (a), C-2 (N), C-3 (a))
+
+Added by A2's integration (5 Dec 2026, lane A4's request R-1) from the code at `lane/acct-A4` `c9197fd`: `project::parse_full` and `check_acl` (`crates/derm-cli/src/project/mod.rs`), `Record` and `Kept` (`project/grant.rs:39-97`). V by read, and by `the_acl_records_new_fields_round_trip_and_are_checked` and the fixture below, which the Rust reader and the schema both take. Linux only: off Linux the record is read whole and kept, and nothing acts on it.
+
+Since step A4 a project in the person's home reaches an agent account by access list. The setgid folder shared with the accounts' group is meant as the route only on a filesystem that keeps no lists, but as built at `c9197fd` it has no project: `derm project add` refuses a folder on such a filesystem while accounts exist (`grant.rs`, the project's own list read first; `mod.rs`, add fails on the grant's error), and an account chat in no project is refused (1.4, P-C2). Open for A2 (V by read).
+
+- **Where.** Each project in `~/.derm/projects.json` may carry `acl`, an array of records, by number. Absent when nothing was granted: no account in `/etc/derm/agents.json`, or a file the trusted reader refused, in which case the project is still registered and nothing is granted (decision D-5). Schema: `projects.schema.json` (`#/$defs/aclRecord`). Fixture: `fixtures/project/projects.json`, the project `work`, read by `contracts.test.ts` and by `contracts_acctp.rs`'s `pa_the_registry_reads_whole_and_refuses_a_file_others_can_write` through `project::load`.
+- **Who writes it.** `derm project add`, for every account in `/etc/derm/agents.json`; `derm agents add` (and `derm init`'s account step, which runs it) for the new account on every registered project, through `project::grant_registered`. Three kinds of record:
+  - The project's folder: `user:<uid>:rwx` and `default:user:<uid>:rwx` per account, and the person's own `default:user:<uid>:rwx` so the person keeps write on what agents make (C-2 (N)).
+  - Each folder above the project that an account could not search, the person's folders only: `user:<uid>:--x`. The home is one of them, which is C-3 (a)'s traverse (`derm run`'s start note and `derm doctor` name what it opens).
+  - One tree record (`tree: true`) on the project's folder, for what it held at the grant: the person's own files and folders get `user:<uid>:rwX` per account, and folders get the defaults above too. A link, a file another user owns and a file with more than one name are skipped and named.
+  An entry for that id that the person had already is left and not recorded (D-4). derm's own entry that another registered project's record also needs is recorded by both (a share).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `path` | string: an absolute real path, no `.`, `..` or empty part, or `/` | The path the entries are on. For a tree record, the project's folder, whose contents hold them |
+| `hadAcl` | boolean | Whether `path` had an access list of the person's before any of derm's grants. In a record written before fix round 1 (`e205f98`, never released) it meant an access or a default list |
+| `hadDefault` | boolean, optional | Whether `path` had a default list of the person's before. Absent in a pre-round-1 record: `hadAcl` stands in, so that list is kept, never dropped on a guess |
+| `entries` | array of `[default:]user:<id>:<rwx>` (`group:<id>:<rwx>` is read, never written) | What derm added, per list. `X` reads as `x` |
+| `tree` | boolean, optional, `false` when absent | The entries are on what the project held below `path` at the grant, and on what inherited them since, not on `path` |
+| `listedBefore` | array of paths, optional | Tree record: the paths below that had an access list of the person's before (pre-round-1: either list) |
+| `defaultBefore` | array of paths, optional | Tree record: the folders below that had a default list of the person's before. Absent in a pre-round-1 record, where `listedBefore` stands in |
+| `kept` | array of `{path, entries}`, optional | Tree record: per path below, the person's own entries for the recorded ids that were there before the grant (written with perm `---`; only the list and the id count). The undo leaves them |
+| `oldMask` | `rwx` text, optional, per path | **Added by A2's code fix** (Tony's call C6 (b); reviews RA4-4 and RA4b-2): the access list's mask on the path before the grant widened it, which the undo puts back where nothing left needs more. Absent where the path had no mask, and in every record written before that fix, for which the undo keeps the rule below. Not in the code at `c9197fd`: the schema takes it so the fix's merge lines up, and the reader at `c9197fd` refuses it as an unknown field. Its place on a tree record (one per path below) is the code fix's; this row follows the merged code |
+
+The reader (`check_acl`) refuses the whole file, as 1.1 says, on an unknown field at any level; a `path` that is not absolute and plain (or `/`); a control character in any path or entry; and an entry in `entries` or `kept` that derm does not write (`acl::parse_entry`: a named user or group, a number other than 4294967295, three of `r`, `w`, `x` or `-`).
+
+**`derm project remove` takes back exactly these.** The registry entry is saved without the project first; then, per list and per id as recorded:
+
+- An entry another registered project still holds (a record on the same path, or a tree record strictly above it, less what that record kept) stays, cut to what that project needs (a share's `--x`).
+- An entry in `kept` stays.
+- A list derm made (`hadAcl` or `hadDefault` false on the path's record; a path below not in `listedBefore` or `defaultBefore`) is dropped, each list on its own (review RA4-1: a default list left behind turns the umask off, `fs/posix_acl.c:633-650` at Linux v7.0). A list stripped to its base cuts the owning group to the mask, as `setfacl -b` does (acl 2.3.2 `tools/do_set.c:199-247`).
+- The mask is never widened: the old mask is cut to the union of what is left (`acl::narrow`). Without `oldMask` that is not exact: a mask the person had narrowed below the union before the grant comes back at what the grant widened it to (`acctA4.md` Look out 12).
+- A link, a file with more than one name and a file the person cannot change (one an agent made) are never followed or changed; each is named with the line that takes derm's entries back (`sudo -n -u derm-<slug> setfacl -x ...`, the path quoted), which derm does not run.
+- Two tree records of one project (a second account granted later) are taken back as one.
+
+**The uninstaller takes the gone account's uid back too** (C-1 (a); `uninstall-account.sh` step 2b, `accounts.py acl-takeback <uid>`, as root, through descriptors held from `/` with no link followed): every registered folder of each person with a `/etc/tmpfiles.d/derm-accounts-<person>.conf`, each folder above it and what it holds, entries naming that uid only, nothing widened. It leaves the person's registry as it is, so a later `derm project remove` finds those entries gone and changes nothing (`acctA4.md` Look out 13).
+
+Known limits (V by read, `acctA4_review2.md`), open for A2's code fix: `kept` is keyed by path, so the person's earlier entry on a file renamed or moved inside the project is taken back (RA4b-5); a uid the uninstaller kept for a re-run may by then belong to another user (RA4b-1).
 
 ## 2. The layout under each account (lanes PA and PF; plan P2)
 

@@ -421,6 +421,29 @@ describe("step P contracts", () => {
     expect(check("projects.schema.json", { version: 1, projects: [{ ...reg.projects[0], name: "a\u202eb" }] })).not.toEqual([]);
   });
 
+  // Lane A4's request R-1 (A2, 5 Dec 2026): the grant records of section 1.6,
+  // as `project::parse_full` reads them at `c9197fd`; the fixture's records
+  // are read by the Rust side too (`contracts_acctp.rs`, `project::load`).
+  it("the registry's grant records (section 1.6) validate, and a field or entry derm never writes does not", () => {
+    const reg = read("fixtures/project/projects.json") as { version: number; projects: { acl?: Record<string, unknown>[] }[] };
+    const first = reg.projects[0] ?? {};
+    const acl = first.acl ?? [];
+    expect(acl.length).toBeGreaterThanOrEqual(3);
+    expect(acl.some((r) => r.tree === true)).toBe(true);
+    const withAcl = (records: unknown[]) => ({ version: 1, projects: [{ ...first, acl: records }] });
+    const top = acl[0] ?? {};
+    expect(check("projects.schema.json", withAcl(acl))).toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, extra: 1 }]))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, entries: ["mask::rwx"] }]))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, entries: ["user:joe:rwx"] }]))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, path: "proj" }]))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ path: top.path, entries: top.entries }]))).not.toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...acl[2], kept: [{ path: "/home/u/work/a", entries: ["user:996:r--"], x: 1 }] }]))).not.toEqual([]);
+    // The old mask per path (Tony's call C6 (b)), added by A2's code fix.
+    expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "r-x" }]))).toEqual([]);
+    expect(check("projects.schema.json", withAcl([{ ...top, oldMask: "rwz" }]))).not.toEqual([]);
+  });
+
   it("every step P record fixture validates, and a forged source or project does not", () => {
     const recs = read("fixtures/project/records.json") as Record<string, unknown>[];
     expect(check("project-records.schema.json", recs)).toEqual([]);
