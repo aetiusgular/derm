@@ -308,6 +308,8 @@ derm_stub() {
 	remove) setfacl -b "$dir"; echo "removed x ($dir)" ;;
 	add)
 		[ "${T_DERM:-}" = access-only ] && { setfacl -m u:986:rwx "$dir"; return; }
+		# A refusal before any write (round 2: the step must see no write).
+		[ "${T_DERM:-}" = no-write ] && [ "${dir##*/}" = a4pad ] && { echo "derm project add: refused"; return 1; }
 		setfacl -m u:986:rwx "$dir" || return 1
 		if ! setfacl -d -m u:986:rwx,u:2000:rwx "$dir" 2>/dev/null; then
 			echo "derm project add: $dir: No space left on device (os error 28)"
@@ -322,13 +324,13 @@ derm_stub() {
 
 @unittest.skipUnless(ROOT and shutil.which("setfacl"), "needs root (user.pad on a folder of another's) and setfacl")
 class Ba12DefaultWriteRollback(unittest.TestCase):
-    def run_ba12(self, derm=""):
+    def run_ba12(self, derm="", python=""):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as d:
             person, h = a_home(d)
             (h / ".derm").mkdir()
             (h / ".derm" / "projects.json").write_text('{"projects": []}')
             extra = ('as_person() { "$@"; }\nid() { echo 986; }\n'
-                     'needs() { log "NEEDS: $*"; exit 78; }\n' + STANDIN_DERM)
+                     'needs() { log "NEEDS: $*"; exit 78; }\n' + STANDIN_DERM + python)
             r = Step(d, "ba12", extra).run(T_PERSON=person, T_DERM=derm)
             left = sorted(p.name for p in h.iterdir() if p.name.startswith("a4pad"))
             return r, left
@@ -353,9 +355,36 @@ class Ba12DefaultWriteRollback(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("is left on", fails(r)[0])
 
-    def test_a2_2_ba12_no_default_list_on_the_control_is_not_run(self):
+    def test_a2_2_ba12_no_default_list_on_the_control_fails(self):
+        # Round 2 (review of 5c3d2d9, medium): a derm that stopped writing
+        # its default list is a failure, not "not run".
         r, _ = self.run_ba12("access-only")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the control add wrote no default list", fails(r)[0])
+
+    # The probe run by a stub python3 (the step's heredoc probe is the only
+    # `python3 -I -` call): a crash, and a clean run that finds no pad.
+    PROBE_STUB = ('python3() {{ if [ "$1 $2" = "-I -" ]; then cat >/dev/null; {}; else command python3 "$@"; fi; }}\n')
+
+    def test_a2_2_ba12_a_probe_that_crashes_fails(self):
+        crash = 'echo "Traceback (most recent call last): OSError" >&2; return 1'
+        r, _ = self.run_ba12(python=self.PROBE_STUB.format(crash))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("the pad probe failed (exit 1);", fails(r)[0])
+
+    def test_a2_2_ba12_no_pad_on_the_filesystem_is_not_run(self):
+        r, _ = self.run_ba12(python=self.PROBE_STUB.format("return 3"))
         self.assertEqual(r.returncode, 78, r.stdout + r.stderr)
+        self.assertIn("NEEDS: no pad on this filesystem", r.stdout)
+
+    def test_a2_2_ba12_a_refusal_with_no_write_fails(self):
+        # Round 2 (low): the pass must show a write to the folder happened
+        # (its ctime moved) though its list ends as it began.
+        if self.fs() != "ext4":
+            self.skipTest("the pad needs ext4's one xattr block")
+        r, _ = self.run_ba12("no-write")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("no write to", fails(r)[0])
 
     def test_a2_2_ba12_runs_after_ba08_and_before_the_uninstalls(self):
         order = [w for line in (STEPS / "ORDER").read_text().splitlines()

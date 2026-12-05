@@ -15,7 +15,9 @@
 # a control add on a plain folder; the pad is the one at which the kernel,
 # on a scratch folder, takes those exact access bytes and refuses those exact
 # default bytes. A filesystem where no pad does that (another block size,
-# ea_inode, not ext4) is said, not passed (78).
+# ea_inode, not ext4) is said, not passed (78); the probe says so by its exit
+# 3. A control add that wrote no default list, or a probe that stopped any
+# other way, fails (A2 suite round 2, the review of 5c3d2d9).
 . "$(dirname "$0")/../lib.sh"
 need_a4
 h=/home/$PERSON
@@ -29,11 +31,16 @@ pad="$(python3 -I - "$ctl" "$h/a4pad-probe" <<'PY'
 import errno, os, sys
 ctl, probe = sys.argv[1:3]
 A, D = "system.posix_acl_access", "system.posix_acl_default"
-try:
-    a, d = os.getxattr(ctl, A), os.getxattr(ctl, D)
-except OSError as e:
-    print("control: %s" % e, file=sys.stderr)
-    sys.exit(0)
+lists = {}
+for name in (A, D):
+    try:
+        lists[name] = os.getxattr(ctl, name)
+    except OSError as e:
+        if e.errno != errno.ENODATA:
+            raise
+        print("the control add wrote no %s list" % name.rsplit("_", 1)[1], file=sys.stderr)
+        sys.exit(4)
+a, d = lists[A], lists[D]
 print("derm's lists on the control: access %d bytes, default %d" % (len(a), len(d)), file=sys.stderr)
 bs = os.statvfs(ctl).f_bsize
 hits = []
@@ -54,18 +61,30 @@ for n in range(max(0, bs - 1024), bs + 1, 4):
             hits.append(n)
     os.rmdir(p)
 print("pads at which the kernel takes the access list and refuses the default: %s" % (hits or "none"), file=sys.stderr)
-if hits:
-    print(hits[len(hits) // 2])
+if not hits:
+    sys.exit(3)
+print(hits[len(hits) // 2])
 PY
-)"
+)"; prc=$?
 as_person "$DERM" project remove "$ctl" >/dev/null || fail "the control remove on $ctl"
 rm -rf "$ctl"
-[ -n "$pad" ] || { rm -rf "$dir"; needs "no pad on this filesystem ($(findmnt -no FSTYPE -T "$h")) refuses derm's default list after its access list"; }
+case "$prc:$pad" in
+0:[0-9]*) ;;
+3:) rm -rf "$dir"; needs "no pad on this filesystem ($(findmnt -no FSTYPE -T "$h")) refuses derm's default list after its access list" ;;
+4:) fail "the control add wrote no default list on $ctl (or no access list): derm's lists are not there to test" ;;
+*) fail "the pad probe failed (exit $prc); its output: ${pad:-none}" ;;
+esac
 log "pad $pad"
 # 2. The add on a folder with that pad.
 python3 -I -c 'import os,sys;os.setxattr(sys.argv[1],"user.pad",b"x"*int(sys.argv[2]))' "$dir" "$pad" || fail "could not pad $dir"
 home_before="$(getfacl -n -p "$h")"
 reg_before="$(sha256sum "$h/.derm/projects.json" 2>&1)"
+# The folder's ctime moves on each xattr write the kernel takes, and not on
+# one it refuses (setxattr(2), inode change time): with the list as it began
+# after the add, a moved ctime shows derm's access write went in and was put
+# back, not refused at the access write. The clock behind ctime is coarse
+# (a jiffy), hence the pause.
+ctime="$(stat -c %Z.%z "$dir")"; sleep 0.2
 out="$(as_person "$DERM" project add "$dir" 2>&1)"; rc=$?
 printf '%s\n' "$out"
 [ $rc != 0 ] || fail "the add went through at pad $pad, where the kernel refused derm's default list after its access list"
@@ -76,5 +95,6 @@ grep -qE "^user:$uid:" <<<"$acl" && fail "the account's entry is left on $dir af
 grep -q "^default:" <<<"$acl" && fail "a default list is left on $dir after the refused add"
 [ "$home_before" = "$(getfacl -n -p "$h")" ] || fail "the home's list changed on a refused add"
 [ "$reg_before" = "$(sha256sum "$h/.derm/projects.json" 2>&1)" ] || fail "the registry changed on a refused add"
+[ "$ctime" != "$(stat -c %Z.%z "$dir")" ] || fail "no write to $dir before the refusal: derm refused before its access list, so the rollback was not reached"
 rm -rf "$dir"
 pass "refused at pad $pad with the access list put back"
