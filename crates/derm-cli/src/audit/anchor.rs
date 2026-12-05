@@ -450,14 +450,17 @@ mod tests {
         git(&d, &["config", "user.email", "t@example.invalid"]);
         // A hook the repository names: it must not run (case 27).
         let mark = d.join("hook-ran");
+        // Written from a child (case 154): were a hook run, an exec of a
+        // file this process held open for write could fail with ETXTBSY
+        // and hide that it ran.
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for h in ["reference-transaction", "post-commit"] {
-                let p = d.join(".git/hooks").join(h);
-                fs::write(&p, format!("#!/bin/sh\ntouch {}\n", mark.display())).unwrap();
-                fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-            }
+        for h in ["reference-transaction", "post-commit"] {
+            let p = d.join(".git/hooks").join(h);
+            crate::test_exec::write_exec(
+                &p,
+                format!("#!/bin/sh\ntouch {}\n", mark.display()).as_bytes(),
+                0o755,
+            );
         }
         let p = Place::of(&d);
         assert!(matches!(p, Place::Git(_)));
