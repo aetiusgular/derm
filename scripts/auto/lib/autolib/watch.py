@@ -1,4 +1,4 @@
-"""auto-watch (plan 3.2): the rig's 15-minute check. It runs whatever the
+"""auto-watch (plan 3.2): the rig's 5-minute check (15 until Tony, 4 Dec 18:35). It runs whatever the
 state, a usage limit included; reads state.json, the VM results, the driver's
 heartbeat, the pauses, health and open limits; fires the driver when, and only
 when, a rule below holds; writes heartbeat/rig.json. No model is asked."""
@@ -13,8 +13,8 @@ from pathlib import Path
 
 from . import limits, pause, state
 from .budget import Budget
-from .common import (SecretError, commit_push, ensure_results, iso, journal, load_cfg, now, parse_iso,  # noqa: F401
-                     read_json, read_secret, sync, write_json)
+from .common import (SecretError, commit_push, ensure_results, iso, journal, load_cfg, local_time, now,  # noqa: F401
+                     parse_iso, read_json, read_secret, sync, write_json)
 
 load_cfg = load_cfg
 STALE_LEAD = timedelta(minutes=90)
@@ -261,7 +261,7 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
         journal("no fire: %s" % d.reason)
     unp = read_json(root / "unpushed.json")
     if unp and t - parse_iso(unp["since"]) > timedelta(hours=1):
-        alert("unpushed", "derm results: commits on the rig not pushed since %s UTC" % unp["since"][11:16])
+        alert("unpushed", "derm results: commits on the rig not pushed since %s" % local_time(cfg, unp["since"]))
     stuck = read_json(root / "stuck.json")
     if stuck and stuck.get("ref") not in local.get("stuckSaid", []):
         alert("stuck", "derm results: a local commit conflicted and was set aside at %s" % stuck.get("ref"))
@@ -297,8 +297,8 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
     # leave while the network is down): each reported once, once sent.
     recovered = str(boot.get("cause", "")).startswith("auto-recover:") if boot else False
     if boot and (boot.get("unplanned") or recovered) and boot.get("bootId") not in local.get("reported", []):
-        at = boot.get("at", "")[11:16]
-        line = "rig rebooted by itself (%s); back %s UTC" % (str(boot.get("cause"))[:80], at)
+        at = local_time(cfg, boot.get("at"))
+        line = "rig rebooted by itself (%s); back %s" % (str(boot.get("cause"))[:80], at)
         if boot.get("panic"):  # the boot record's first panic line from pstore, scrubbed there
             line = (line + ": " + str(boot["panic"]))[:200]
         if alert("boot-" + str(boot.get("bootId")), line) is not False:

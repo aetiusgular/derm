@@ -24,7 +24,7 @@ start)
 	chmod 0644 "$DRILL"
 	setlog "$DRILL"
 	queue "r-$(date -u +%Y%m%d)-$(date -u +%H%M)" r05q
-	echo "warning on; within 15 minutes: the run held, gpu-watchdog false in heartbeat/rig.json"
+	echo "warning on; within 5 minutes: the run held, gpu-watchdog false in heartbeat/rig.json"
 	;;
 stop)
 	[ -e "$KEEP" ] || { echo "no drill is on" >&2; exit 1; }

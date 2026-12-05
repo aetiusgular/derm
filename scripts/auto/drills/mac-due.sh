@@ -1,8 +1,8 @@
 #!/bin/bash
 # Drill (plan 3.8 row 1): the Mac's milestone is due and the Mac is offline.
 #   sudo bash scripts/auto/drills/mac-due.sh start   adds mac:drill-m1 to state.json's waits
-#   (turn Tailscale off on the Mac: within 15 minutes one ntfy alert;
-#    turn it on again: within 15 minutes the clearing alert)
+#   (turn Tailscale off on the Mac: within 5 minutes one ntfy alert;
+#    turn it on again: within 5 minutes the clearing alert)
 #   sudo bash scripts/auto/drills/mac-due.sh stop    removes it
 # The `tony:` item already in the waits keeps the watcher from firing.
 set -euo pipefail

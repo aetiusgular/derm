@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .common import PushError, commit_push, iso, journal, load_cfg, parse_iso, read_json, sync, write_json  # noqa: F401
+from .common import (PushError, commit_push, iso, journal, load_cfg, local_time, parse_iso, read_json,  # noqa: F401
+                     sync, write_json)
 from .common import now as clock
 
 KINDS = ("driver", "claude-code", "codex")
@@ -268,8 +269,8 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
         rec = store.get(kind)
         held_for = t - parse_iso(rec["seen"])
         if held_for > LONG and not rec.get("alerted") and alert:
-            reset = rec["reset"] or "unknown"
-            alert("limit-" + kind, "%s usage limit since %s UTC; reset %s" % (kind, rec["seen"][11:16], reset))
+            alert("limit-" + kind, "%s usage limit since %s; reset %s"
+                  % (kind, local_time(cfg, rec["seen"]), local_time(cfg, rec["reset"])))
             store.set(kind, "alerted", True)
     vm_probed = False
     for kind in store.due(t):

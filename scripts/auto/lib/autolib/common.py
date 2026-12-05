@@ -77,6 +77,22 @@ def parse_iso(s):
     return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
+def local_time(cfg, s):
+    """A UTC time from iso() as an alert shows it: in the config's zone (the
+    `tz` auto-pause reads, default America/Los_Angeles), 12-hour, with the
+    zone's own abbreviation: "6:31 PM PST", or "PDT" in summer (Tony, 4 Dec
+    18:35). %I with its zero stripped, not glibc's %-I. A value that is not
+    a time comes back as it is, and None as "unknown"."""
+    from zoneinfo import ZoneInfo
+    if not s:
+        return "unknown"
+    try:
+        t = parse_iso(s).astimezone(ZoneInfo(cfg.get("tz", "America/Los_Angeles")))
+    except (TypeError, ValueError):
+        return str(s)
+    return t.strftime("%I:%M %p %Z").lstrip("0")
+
+
 def read_secret(cfg, name, required=True):
     """A secret file: a regular file, no link, nobody but its owner and group
     may write it, nobody else may read it (rules section 5, item 1)."""

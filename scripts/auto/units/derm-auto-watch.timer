@@ -1,9 +1,9 @@
 [Unit]
-Description=derm auto: the 15-minute check
+Description=derm auto: the 5-minute check
 
 [Timer]
 OnBootSec=5min
-OnUnitActiveSec=15min
+OnUnitActiveSec=5min
 AccuracySec=30s
 
 [Install]

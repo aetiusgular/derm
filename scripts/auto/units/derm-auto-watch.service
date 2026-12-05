@@ -1,7 +1,7 @@
-# derm's 15-minute check (plans/autonomous_build_plan.md 3.2). Installed by
+# derm's 5-minute check (plans/autonomous_build_plan.md 3.2; 15 until Tony, 4 Dec 18:35). Installed by
 # scripts/auto/rig-setup.sh; removed by rig-undo.sh.
 [Unit]
-Description=derm auto: the 15-minute check
+Description=derm auto: the 5-minute check
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=!/var/lib/derm-auto-root/bootloop
