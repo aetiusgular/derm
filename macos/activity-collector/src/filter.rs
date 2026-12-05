@@ -66,6 +66,9 @@ pub fn is_sensitive_path(path: &str) -> bool {
     if path == "/private/etc/sudoers" {
         return true;
     }
+    if is_agent_store_path(path) {
+        return true;
+    }
     let Some(rest) = path.strip_prefix("/Users/") else {
         return false;
     };
@@ -87,6 +90,50 @@ pub fn is_sensitive_path(path: &str) -> bool {
         }
     }
     false
+}
+
+/// Where an agent account's home sits on macOS, by its real path (contract
+/// C3: `/private/var/lib/derm/agents/<slug>`; `/var` links into `/private`).
+pub const AGENT_HOMES: &str = "/private/var/lib/derm/agents/";
+
+/// Whether this is a file in an agent account's sign-in store,
+/// `<home>/signin/...` (contract C10), so that its opens are kept (C8: the
+/// account stores join the sensitive paths). Real paths only; a path with a
+/// `..` or `.` part, an empty part or a NUL is not taken as one.
+pub fn is_agent_store_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(AGENT_HOMES) else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    let (Some(slug), Some("signin"), Some(first)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let ok = |p: &str| !p.is_empty() && p != "." && p != ".." && !p.contains('\0');
+    ok(slug) && ok(first) && parts.all(ok)
+}
+
+/// The agent account's uid this event acts as, if any (contract C8): the
+/// acting process's audit token `euid`, then its `ruid`, then for `exec`
+/// the new image's. Uid 0 is never an agent account's and never matches.
+pub fn agent_uid(raw: &RawEvent, agent_uids: &[u32]) -> Option<u32> {
+    let (te, tr) = raw.target_uids.unwrap_or((None, None));
+    [raw.euid, raw.ruid, te, tr]
+        .into_iter()
+        .flatten()
+        .find(|uid| *uid != 0 && agent_uids.contains(uid))
+}
+
+/// Puts the agent `uid` in a kept event's detail; `account_only` (the event
+/// was kept for its uid alone, no tree or grant) sets `tier` to `account`.
+/// The summary is not rebuilt: it is built from the path, argv and exe.
+pub fn put_uid(ev: &mut ActivityEvent, uid: u32, account_only: bool) {
+    if let Value::Object(map) = &mut ev.detail {
+        map.insert("uid".to_owned(), Value::from(uid));
+        if account_only {
+            map.insert("tier".to_owned(), Value::from("account"));
+        }
+    }
 }
 
 /// The protocol's kind name for a raw event, or `None` when it is not kept.

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::agents;
 use crate::event::{self, ActivityEvent, RawKind};
 use crate::filter;
 use crate::lines::{self, Line};
@@ -24,7 +25,7 @@ use crate::log::{self, LogWriter};
 use crate::protocol::{self, EsloggerState, ReadRequest, RegisterRequest, Status};
 use crate::retention;
 use crate::timefmt;
-use crate::tree::{TrackError, Tracker};
+use crate::tree::{Attribution, TrackError, Tracker};
 
 /// The fixed eslogger binary.
 pub const ESLOGGER: &str = "/usr/bin/eslogger";
@@ -55,9 +56,44 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// or `None`. The tracker sees every parsed event, kept or not, so forks
 /// and exits keep it current.
 pub fn process_line(tracker: &mut Tracker, line: &str) -> Option<ActivityEvent> {
+    process_line_with_agent_uids(tracker, line, &[])
+}
+
+/// `process_line` with the uids of root's agent accounts (contract C8,
+/// lane B3): an event whose acting process's audit token has one of them as
+/// its `euid` or `ruid` (or, for `exec`, whose new image runs as one) is
+/// kept whether or not a tree registered it, with `uid` in its detail. An
+/// event a tree attributes keeps its chat; one only the uid keeps has an
+/// empty chat and `tier` `account`. With no agent uids this is
+/// `process_line` exactly.
+pub fn process_line_with_agent_uids(
+    tracker: &mut Tracker,
+    line: &str,
+    agent_uids: &[u32],
+) -> Option<ActivityEvent> {
     let raw = event::parse_eslogger_line(line)?;
-    let attribution = tracker.observe(&raw)?;
-    filter::to_activity(&raw, &attribution)
+    let attribution = tracker.observe(&raw);
+    let uid = filter::agent_uid(&raw, agent_uids);
+    match (attribution, uid) {
+        (Some(attribution), uid) => {
+            let mut ev = filter::to_activity(&raw, &attribution)?;
+            if let Some(uid) = uid {
+                filter::put_uid(&mut ev, uid, false);
+            }
+            Some(ev)
+        }
+        (None, Some(uid)) => {
+            let attribution = Attribution {
+                chat_id: String::new(),
+                grant: None,
+                root: false,
+            };
+            let mut ev = filter::to_activity(&raw, &attribution)?;
+            filter::put_uid(&mut ev, uid, true);
+            Some(ev)
+        }
+        (None, None) => None,
+    }
 }
 
 /// Applies one registration request to the tracker.
@@ -198,6 +234,11 @@ pub struct Shared {
     es: Mutex<EsInfo>,
     /// eslogger's last stderr line, shown while it is not running.
     es_error: Mutex<Option<String>>,
+    /// The agent accounts' uids from C1 (contract C8), read by
+    /// [`Shared::reload_agent_uids`]; empty until then and when refused.
+    pub agent_uids: Mutex<Vec<u32>>,
+    /// Why C1 was last refused, so the reason prints once per change.
+    agent_uids_error: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -216,7 +257,25 @@ impl Shared {
                 missing: Vec::new(),
             }),
             es_error: Mutex::new(None),
+            agent_uids: Mutex::new(Vec::new()),
+            agent_uids_error: Mutex::new(None),
         })
+    }
+
+    /// Reads C1's agent uids again (at start, each maintenance round and
+    /// after each registration: a chat of a new account registers its
+    /// harness first). A refused file keeps no uids and its reason is
+    /// printed once per change.
+    pub fn reload_agent_uids(&self) {
+        let (uids, why) = agents::load_agent_uids();
+        *lock(&self.agent_uids) = uids;
+        let mut last = lock(&self.agent_uids_error);
+        if why != *last {
+            if let Some(why) = &why {
+                eprintln!("activity-collector: agent accounts not read: {why}");
+            }
+            *last = why;
+        }
     }
 
     fn set_es(&self, state: EsloggerState, kept: Option<(Vec<String>, Vec<String>)>) {
@@ -267,7 +326,8 @@ impl Shared {
     /// Processes and logs one eslogger line; compresses a day that just
     /// rolled over. Returns the logged event.
     pub fn ingest(&self, line: &str) -> Option<ActivityEvent> {
-        let ev = process_line(&mut lock(&self.tracker), line)?;
+        let uids = lock(&self.agent_uids).clone();
+        let ev = process_line_with_agent_uids(&mut lock(&self.tracker), line, &uids)?;
         let (logged, finished) = {
             let mut w = lock(&self.writer);
             let logged = w.append(ev);
@@ -288,6 +348,7 @@ impl Shared {
     /// Compresses finished plain days and applies retention. The day the
     /// writer is on is never compressed or deleted.
     pub fn maintain(&self, now_ms: i64) {
+        self.reload_agent_uids();
         let current = lock(&self.writer).current_day();
         if let (Some(current), Ok(files)) = (current, log::list_logs(&self.log_dir)) {
             for f in files.iter().filter(|f| !f.compressed && f.day < current) {
@@ -323,7 +384,10 @@ pub fn handle_register<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut
         };
         let (reply, close) = match req {
             Ok(req) => match apply_register(&mut lock(&shared.tracker), &req) {
-                Ok(()) => (protocol::reply_ok(), false),
+                Ok(()) => {
+                    shared.reload_agent_uids();
+                    (protocol::reply_ok(), false)
+                }
                 Err(e) => (protocol::reply_error(e), false),
             },
             Err(e) => (protocol::reply_error(e), true),
@@ -647,6 +711,22 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// Lane B3 (C8), on a record hand-written in this collector's fixture
+    /// shape (not a capture: eslogger's token keys are NF until M1).
+    #[test]
+    fn handwritten_ingest_keeps_an_agent_uids_event_only_once_its_uid_is_held() {
+        let dir = temp_dir("b3-ingest");
+        let shared = Shared::open(&dir).unwrap();
+        let line = r#"{"time":"2025-10-09T12:00:01.000000000Z","process":{"audit_token":{"pid":4100,"euid":601,"ruid":601},"ppid":1,"executable":{"path":"/bin/zsh"}},"event":{"exec":{"target":{"audit_token":{"pid":4100,"euid":601,"ruid":601},"executable":{"path":"/usr/bin/true"}},"args":["true"]}}}"#;
+        assert!(shared.ingest(line).is_none());
+        *lock(&shared.agent_uids) = vec![601];
+        let ev = shared.ingest(line).expect("kept for uid 601");
+        assert_eq!(ev.detail["uid"], 601);
+        assert_eq!(ev.detail["tier"], "account");
+        assert!(ev.id.starts_with("es-"), "{}", ev.id);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
