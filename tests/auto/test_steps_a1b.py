@@ -170,7 +170,10 @@ class Ba04ProbeContents(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             person, h = a_home(d)
             extra = ('as_person() { "$@"; }\n'
-                     'as_account() { [ "$1" = ls ] && return 2; "$@"; }\n'
+                     # ls's refusal as GNU ls words it (run as nobody here:
+                     # "ls: cannot open directory '/root': Permission denied").
+                     'as_account() { [ "$1" = ls ] && { echo "ls: cannot open directory \'$2\': Permission denied" >&2;'
+                     ' return 2; }; "$@"; }\n'
                      'getfacl() { echo "getfacl $*"; }\n')
             s = Step(d, "ba04", extra)
             s.record("claude-code", claude if claude is not None else self.claude)

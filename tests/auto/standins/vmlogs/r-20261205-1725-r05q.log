@@ -1,0 +1,8 @@
+TURNS 1
+derm run: --boundary none: pi runs with no sandbox. Only its own gate and the OS feed watch it. With no --boundary, derm picks sbx, then srt (srt first for an agent whose derm gate is registered), and asks before it runs without either.
+derm run: pi runs with no sandbox; only its own gate and the OS feed watch it
+derm run: sign-in: pi in auto mode (set); derm asks nothing at its start; derm could gate only its start here: this chat renews its sign-in straight to the vendor, a route derm is not on
+derm run: this chat has its own mount layer (bubblewrap 0.11.1, run as derm-box before its domain): its own /tmp, /var/tmp and /dev (its own terminals only), resolved's and the system bus's sockets covered, and of the account's projects only this one
+derm run: pi's sign-in store /var/lib/derm/agents/box/signin/pi is hidden from the commands its tools run: those it runs by its shell route run through derm's tool shell, in a further domain without it. Still in reach: the harness's own file tools, which run inside it (a read by the harness is not flagged); Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open). A read by anything but pi is flagged (signin.read)
+derm run: a Pi chat on an agent account runs only with derm's gate, from a root-owned copy of derm's Pi package at /usr/local/lib/derm/derm-pi, and there is none; install it (sudo install -d -o root -g root -m 0755 /usr/local/lib/derm/derm-pi && sudo cp -r <derm>/packages/derm-pi/. /usr/local/lib/derm/derm-pi/), or start the chat with --ungated to run it with no derm gate, which run.start records
+[17:30:27] FAIL: no gate approval record

@@ -24,4 +24,7 @@ if [ $rc != 0 ]; then
 fi
 grep -q "not run" <<<"$out" && fail "a run test says not run on this kernel"
 [ $rc = 0 ] || fail "cargo test exit $rc"
+# Filters that match no test exit 0 too ("0 passed; ... filtered out"):
+# libtest's summary must count one (A2 suite round 1).
+grep -Eq "^test result: ok\. [1-9][0-9]* passed" <<<"$out" || fail "no test ran: the filters matched none"
 pass "mount::, p2b_ and review_f1 tests on $(uname -r)"

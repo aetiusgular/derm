@@ -26,7 +26,10 @@ as_account python3 -I -c 'import os,sys;os.close(os.open(sys.argv[1],os.O_CREAT|
 ls -l "$p/a4-priv"; getfacl -n -p "$p/a4-priv"
 [ "$(stat -c %u "$p/a4-priv")" = "$uid" ] || fail "a4-priv is not the account's"
 [ "$(stat -c %a "$p/a4-priv")" = 600 ] || fail "a4-priv is not 0600 ($(stat -c %a "$p/a4-priv"))"
-as_person cat "$p/a4-priv" >/dev/null 2>&1 && fail "the person read a 0600 file the account made (expected refused)"
+# The refusal must be cat's own: a cat that never ran as the person (runuser
+# refused) fails too and passed before (A2 suite round 1).
+err="$(as_person cat "$p/a4-priv" 2>&1)" && fail "the person read a 0600 file the account made (expected refused)"
+grep -q "a4-priv: Permission denied" <<<"$err" || fail "the person's cat failed for another reason: $err"
 log "the route derm names to give it back: checked by Tony (BA-7 asks that it works); not judged here"
 as_account rm -f "$p/a4-priv"
 pass "refused to the person, as expected"

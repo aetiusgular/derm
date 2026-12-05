@@ -109,6 +109,58 @@ harness_packages_root() {
 	done
 	return "$rc"
 }
+# derm's Pi package, root's alone, from the commit under test (A2 suite
+# round 1; r-20261205-1725 r05q). derm runs a Pi chat on an agent account
+# only with its gate, which Pi loads by `-e` from a root-owned copy at
+# /usr/local/lib/derm/derm-pi, and refuses the chat when there is none
+# (lane/acct-A4 c9197fd: crates/derm-cli/src/run/user/project.rs PI_PACKAGE
+# and pi_package, chat.rs pi_gate_decision; contracts/projects.md, "A Pi
+# account chat needs derm's gate"). The install is derm's own line from that
+# refusal. The package has no build step and no dependencies
+# (packages/derm-pi/README.md: "No runtime dependencies"; package.json names
+# its .ts extensions, which Pi loads itself). derm takes the copy only when
+# the folder and every folder above it are root's and closed to group and
+# other writes, every entry under it the same with no link, and its
+# package.json is @aetiusgular/derm-pi (pi_package). cp run as root makes
+# each copy root's; its mode follows the source's under the umask, so group
+# and other writes are taken off after, as harness_packages_root does. Then
+# checked as derm checks; anything wrong stops with its path. A copy already
+# there is replaced whole, so the copy is the commit's. Run by
+# run-suite.sh's setup on every run (the `clean` snapshot has no derm
+# source). The tests pass a folder and the top of the walk above it.
+DERM_PI=/usr/local/lib/derm/derm-pi
+# shellcheck disable=SC2120 # the tests pass the folder and the top; the VM uses $DERM_PI and /
+derm_pi_package() {
+	local src="${1:?derm_pi_package needs the derm source}" dest="${2:-$DERM_PI}" top="${3:-/}" pkg up bad
+	pkg="$src/packages/derm-pi"
+	if [ ! -f "$pkg/package.json" ] || [ -L "$pkg" ]; then
+		echo "provision: no derm Pi package at $pkg" >&2
+		return 1
+	fi
+	rm -rf -- "$dest" || return 1
+	install -d -o root -g root -m 0755 "$dest" && cp -r "$pkg/." "$dest/" || return 1
+	find "$dest" \( ! -user 0 -o ! -group 0 \) -exec chown -h 0:0 {} + || return 1
+	find "$dest" ! -type l -perm /022 -exec chmod go-w {} + || return 1
+	bad="$(find "$dest" \( -type l -o ! \( -type f -o -type d \) -o ! -user 0 -o ! -group 0 -o -perm /022 \) -print -quit)"
+	if [ -n "$bad" ]; then
+		echo "provision: $bad in derm's Pi package is a link, not a file or a folder, or not root's alone; derm takes no Pi package with it" >&2
+		return 1
+	fi
+	top="${top%/}"
+	up="$dest"
+	while :; do
+		up="${up%/*}"
+		[ -n "$up" ] || up=/
+		if [ "$(stat -c %u "$up")" != 0 ] || (( 8#$(stat -c %a "$up") & 022 )) || [ -L "$up" ]; then
+			echo "provision: $up is not root's alone ($(stat -c '%u:%g %a' "$up")); derm takes no Pi package below it" >&2
+			return 1
+		fi
+		[ "$up" = "${top:-/}" ] && break
+		[ "$up" != / ] || break
+	done
+	python3 -I -c 'import json,sys;sys.exit(json.load(open(sys.argv[1])).get("name")!="@aetiusgular/derm-pi")' "$dest/package.json" ||
+		{ echo "provision: $dest/package.json is not derm's Pi package" >&2; return 1; }
+}
 # Sourced by tests/auto/test_provision.py for the functions above only.
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 

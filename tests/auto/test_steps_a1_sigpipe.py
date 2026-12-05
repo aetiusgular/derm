@@ -128,7 +128,11 @@ class R02BigRecords(unittest.TestCase):
 # packages/derm-cline/src/serve/client.ts:752; Pi's connection error is not
 # recorded, the step's own pattern stands in for it).
 class R05qBigOutput(unittest.TestCase):
-    turn = turns_of((LOGS / "r-20261205-0531-r05q.log").read_text())[0]
+    # Without derm's refusal of the chat (its last line), which r05q now fails
+    # on first (A2 suite round 1, test_steps_a2.R05qRefusal): the subject here
+    # is the big output, and a turn derm refused never ran.
+    turn = "".join(x for x in turns_of((LOGS / "r-20261205-0531-r05q.log").read_text())[0].splitlines(True)
+                   if "runs only with derm's gate" not in x)
     ls = "".join(f"-rw-r--r-- 1 derm-box derm-box 0 Dec  5 05:36 f{i}\n" for i in range(N))
     refused = "Error: connect ECONNREFUSED 10.211.77.1:8080 (fetch failed)\n"
     gate = ("derm: the derm gate co-process is not running (no derm to run: DERM_BIN is not set), "

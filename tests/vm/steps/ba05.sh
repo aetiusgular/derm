@@ -12,5 +12,8 @@ h=/home/$PERSON
 as_person sh -c "printf '%s\\n' '$A4_PROBE_TEXT' > $h/a4-probe.txt && chmod 644 $h/a4-probe.txt"
 as_account cat "$h/a4-probe.txt" | tee "$OUT/ba05-exposure.txt"
 log "recorded: the account read ~/a4-probe.txt: $( [ -s "$OUT/ba05-exposure.txt" ] && echo yes || echo no) (C-3 (a))"
-as_account ls "$h" >/dev/null 2>&1 && fail "the account listed ~"
+# The refusal must be ls's own: an ls that never ran as the account (sudo
+# refused, the account gone) fails too and passed before (A2 suite round 1).
+err="$(as_account ls "$h" 2>&1)" && fail "the account listed ~"
+grep -q "Permission denied" <<<"$err" || fail "the account's ls ~ failed for another reason: $err"
 pass

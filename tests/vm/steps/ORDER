@@ -4,7 +4,8 @@
 # each uninstall step installs the account again first when the one before it
 # removed it (lib.sh install_account). ba10 goes first so its step 6 sees only
 # setup's folders with the group, not r10's /srv/agents (acctA4_review2.md
-# Look out 13). r11 (tony) after them only by hand.
+# Look out 13). r11 (tony) after them only by hand. ba12 after ba08, so its
+# control add and remove come after ba08's checks of ~ (A2 suite round 1).
 r01
 r02
 r03
@@ -27,6 +28,7 @@ ba06
 ba07
 ba08
 ba09
+ba12
 ba11
 r09
 ba10

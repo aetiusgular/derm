@@ -14,6 +14,11 @@ need_a4
 h=/home/$PERSON
 uid="$(id -u "$ACCOUNT_USER")"
 out="$(as_person "$DERM" project remove "$h/a4proj" 2>&1)"; printf '%s\n' "$out"
+# The remove must have removed ~/a4proj (derm's "removed <id> (<folder>)",
+# r-20261205-0453 and -1725): with ba03's add missing there is nothing to
+# take back, and no entry left proves nothing (A2 suite round 1).
+removed="$(grep "^removed " <<<"$out")"
+grep -qF " ($h/a4proj)" <<<"$removed" || fail "the remove did not remove $h/a4proj (ba03 first)"
 # The account's entries, one line per entry and file: "<entry>\t<file>"
 # (the file last: getfacl leaves a tab in a name as it is).
 # getfacl's status is not read: a file that goes while it walks ~ makes it 1.

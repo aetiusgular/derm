@@ -1,6 +1,6 @@
 # VM step logs, recorded
 
-Step logs of three suite runs on the test VM, copied verbatim from
+Step logs of four suite runs on the test VM, copied verbatim from
 `aetiusgular/derm-vm-results` `results/<run>/steps/<step>.log` on 5 Dec 2026
 by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
 (r05q's, below). Nothing edited.
@@ -13,6 +13,11 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
 - `r-20261205-0531-r05q.log`: run r-20261205-0531, derm at lane/acct-A4
   `c9197fd`, suite at auto/setup `e7e743f`; copied on 5 Dec 2026 by A1's
   suite round 4 (tests/auto/test_steps_a1_sigpipe.py).
+- `r-20261205-1725-r05q.log` and `r-20261205-1725-r01.log`: run
+  r-20261205-1725, derm at lane/acct-A4 `c9197fd`, suite at auto/setup
+  `2c11108`; copied on 5 Dec 2026 by A2's suite round 1
+  (tests/auto/test_steps_a2.py). r05q's holds derm's refusal of the Pi
+  chat (no root-owned derm-pi), r01's a cargo run that ran 22 tests.
 - `r-20261205-0453-ba00-home.acl`: the `getfacl -p /home/tester` block of
   that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
   of the log as it stands.

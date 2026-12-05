@@ -1,0 +1,16 @@
+info: syncing channel updates for 1.97.0-x86_64-unknown-linux-gnu
+info: latest update on 2026-07-09 for version 1.97.0 (2d8144b78 2026-07-07)
+info: downloading 2 components
+
+running 23 tests
+.i..........stderr: 
+call 1a: {"chatSignals": "1", "harnessReads": "1", "nested": "1", "prefixReads": "0", "prefixRuns": "1", "prefixTwoArgs": "2", "toolReads": "0", "toolSignals": "0", "toolWrites": "1"}
+.stderr: 
+.stderr: /bin/bash: /home/tester/.profile: Permission denied
+
+SBT-4: {"ls": "1", "ownSandbox": "0"}
+.....stderr: 
+inside the layer: {"codexDaemon": "0", "daemonPlaced": "1", "hostPts": "0", "hostTmp": "0", "otherProject": "0", "outsideWrite": "0", "ownRun": "1", "projectsListed": "0", "resolveSocket": "0", "tmpWrite": "1", "uid": "2000"}
+....
+test result: ok. 22 passed; 0 failed; 1 ignored; 0 measured; 1282 filtered out; finished in 1.02s
+[17:28:44] PASS: mount::, p2b_ and review_f1 tests on 7.0.0-44-generic

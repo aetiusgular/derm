@@ -57,6 +57,14 @@ setup() {
 	# shellcheck source=provision.sh
 	(. "$HERE/provision.sh" && harness_packages_root) || return 1
 	"$SRC/packaging/linux/agent-user/install.sh" --account "$ACCOUNT" --subscription "derm VM test" --owner "$PERSON" --yes || return 1
+	# derm's Pi package, root-owned, from the commit under test, with derm's
+	# own install line: without it derm refuses every Pi chat on the account
+	# (A2 suite round 1, r-20261205-1725 r05q). After install.sh, which makes
+	# /usr/local/lib/derm root's 0755. The uninstall steps leave it: the
+	# uninstaller only rmdirs /usr/local/lib/derm, which fails while this is
+	# in it (uninstall-account.sh:294 at c9197fd).
+	# shellcheck source=provision.sh
+	(. "$HERE/provision.sh" && derm_pi_package "$SRC") || return 1
 	install -d -o "$PERSON" -g derm-agents -m 2770 "$PA" "$PB"
 	as_person "$DERM" project add "$PA" && as_person "$DERM" project add "$PB" || return 1
 	local uid
