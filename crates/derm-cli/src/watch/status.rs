@@ -1205,15 +1205,12 @@ mod tests {
     /// running chat in full access names its flags (case 83).
     #[test]
     fn status_shows_unverified_versions_doctor_reports_and_full_access() {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-status-r-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let claude = bin.join("claude");
-        std::fs::write(&claude, "#!/bin/sh\necho '2.1.318 (Claude Code)'\n").unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_exec(&claude, b"#!/bin/sh\necho '2.1.318 (Claude Code)'\n", 0o755);
         let home = dir.join("home");
         std::fs::create_dir_all(&home).unwrap();
         crate::doctor::save(
@@ -1397,14 +1394,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn path_lookup_skips_relative_entries_and_non_executables() {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-path-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let exe = dir.join("bin/pi");
-        std::fs::write(&exe, "#!/bin/sh\necho 'pi 1.4.0'\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_exec(&exe, b"#!/bin/sh\necho 'pi 1.4.0'\n", 0o755);
         std::fs::write(dir.join("bin/claude"), "x").unwrap();
         let path = format!(".:{}:", dir.join("bin").display());
         assert_eq!(find_on_path("pi", &path), Some(exe.clone()));
@@ -1417,14 +1411,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_probe_that_hangs_is_killed() {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-hang-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("slow");
-        std::fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_exec(&exe, b"#!/bin/sh\nexec sleep 30\n", 0o755);
         let t = std::time::Instant::now();
         assert!(probe_version(&exe).starts_with("no answer"));
         assert!(t.elapsed() < PROBE_TIMEOUT + Duration::from_secs(2));
@@ -1437,26 +1428,22 @@ mod tests {
         // Box test w2, BW4: /usr/bin/copilot is VS Code's shim, which says
         // "GitHub Copilot CLI was not found" and exits 127; `derm status` showed
         // it "on PATH" and the probe as "printed nothing".
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-shim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let shim = dir.join("copilot");
-        std::fs::write(
+        crate::test_exec::write_exec(
             &shim,
-            "#!/bin/sh\necho 'GitHub Copilot CLI was not found' >&2\nexit 127\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+            b"#!/bin/sh\necho 'GitHub Copilot CLI was not found' >&2\nexit 127\n",
+            0o755,
+        );
         let v = probe_version(&shim);
         assert_eq!(
             v,
             "exited 127, not a working install: GitHub Copilot CLI was not found"
         );
         let half = dir.join("half");
-        std::fs::write(&half, "#!/bin/sh\necho 'half 2.0'\nexit 1\n").unwrap();
-        std::fs::set_permissions(&half, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_exec(&half, b"#!/bin/sh\necho 'half 2.0'\nexit 1\n", 0o755);
         assert_eq!(
             probe_version(&half),
             "exited 1, not a working install: half 2.0"
@@ -1470,8 +1457,6 @@ mod tests {
         // Fix pass 1's review, FP1-S5: `sleep 1d & exit 1` on PATH kept
         // `derm status --probe` waiting for a day, reading to the end of a pipe
         // the left-behind sleep still held.
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-hold-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1488,8 +1473,7 @@ mod tests {
             ),
         ] {
             let shim = dir.join(name);
-            std::fs::write(&shim, body).unwrap();
-            std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_exec::write_exec(&shim, body.as_bytes(), 0o755);
             let t = std::time::Instant::now();
             assert_eq!(probe_version(&shim), want);
             assert!(
@@ -1504,14 +1488,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_probe_printing_escapes_is_cleaned() {
-        #[cfg(unix)]
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-esc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("loud");
-        std::fs::write(&exe, "#!/bin/sh\nprintf '\\033]0;owned\\007v1\\n'\n").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_exec::write_exec(
+            &exe,
+            b"#!/bin/sh\nprintf '\\033]0;owned\\007v1\\n'\n",
+            0o755,
+        );
         let v = probe_version(&exe);
         assert!(!v.contains('\x1b') && v.ends_with("v1"), "{v:?}");
         let _ = std::fs::remove_dir_all(&dir);

@@ -638,16 +638,21 @@ fn files_refuse_a_link_another_users_folder_and_a_folder_open_to_others() {
 
 #[test]
 fn a_shim_runs_derm_run_with_its_own_folder_off_path() {
+    // `write_shim` writes the shim in this process and the test then runs
+    // it: alone, so no other test forks while the shim is open for write
+    // (ETXTBSY, case 154).
+    if !crate::test_exec::alone("setup::tests::a_shim_runs_derm_run_with_its_own_folder_off_path") {
+        return;
+    }
     let home = scratch("shim");
     let dir = shims::folder(&home);
     // A fake derm that prints its argv and PATH.
     let fake = home.join("fake-derm");
-    std::fs::write(
+    crate::test_exec::write_exec(
         &fake,
-        "#!/bin/sh\nprintf '%s|' \"$@\"\nprintf 'PATH=%s\\n' \"$PATH\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
+        b"#!/bin/sh\nprintf '%s|' \"$@\"\nprintf 'PATH=%s\\n' \"$PATH\"\n",
+        0o700,
+    );
     let text = shims::text("claude", "claude-code", &fake, &dir).unwrap();
     assert!(files::write_shim(&dir.join("claude"), &text, shims::MARKER).unwrap());
     assert_eq!(

@@ -6242,7 +6242,8 @@ mod mw6r5_1 {
         let dir = std::env::temp_dir().join(format!("derm-mw6r51-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("sleep");
-        std::fs::copy("/bin/sleep", &copy).unwrap();
+        // Copied from a child (case 154: ETXTBSY on Linux; kept the same here).
+        crate::test_exec::copy_exec(std::path::Path::new("/bin/sleep"), &copy, 0o755);
         assert!(std::process::Command::new("/usr/bin/codesign")
             .args(["--force", "--sign", "-"])
             .arg(&copy)

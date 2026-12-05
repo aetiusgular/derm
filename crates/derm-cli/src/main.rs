@@ -39,6 +39,11 @@ mod contracts_acctp;
 mod secret;
 #[cfg(unix)]
 mod setup;
+// Executables the unit tests write and run, written from a child (rules
+// case 154); shared with the integration tests.
+#[cfg(all(test, unix))]
+#[path = "../tests/support/exec.rs"]
+mod test_exec;
 // Step S (sign-in modes, plans/toolkit_agent_accounts_plan.md 3.5): `derm
 // signin`, and the mode rules `derm run` and `derm agents` share.
 mod signin;

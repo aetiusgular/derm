@@ -11,15 +11,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Stand-ins written from a child (rules case 154).
+#[path = "support/exec.rs"]
+mod exec;
+
 fn fake_pi(dir: &Path) {
     let p = dir.join("pi");
-    std::fs::write(
+    exec::write_exec(
         &p,
-        "#!/bin/sh\necho \"tty=$(tty)\" >> \"$OUT\"\nprintf 'from the harness\\n'\nexit 3\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        b"#!/bin/sh\necho \"tty=$(tty)\" >> \"$OUT\"\nprintf 'from the harness\\n'\nexit 3\n",
+        0o755,
+    );
 }
 
 /// A pty of the test's own: (master, slave path).

@@ -935,16 +935,18 @@ mod tests {
     fn fake_sbx(dir: &Path, fail_on: &str) -> String {
         let log = dir.join("calls");
         let p = dir.join("sbx");
-        std::fs::write(
+        // Written from a child: an exec of a file this process held open for
+        // write fails with ETXTBSY while another test forks (case 154).
+        crate::test_exec::write_exec(
             &p,
             format!(
                 "#!/bin/sh\necho \"$* | token=${{DERM_CHAT_TOKEN:-none}} telemetry=${{SBX_NO_TELEMETRY:-}}\" >> {}\n\
                  case \"$1\" in {fail_on}) echo 'refused by policy' >&2; exit 1;; esac\nexit 0\n",
                 log.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            )
+            .as_bytes(),
+            0o755,
+        );
         p.to_string_lossy().into_owned()
     }
 
@@ -1117,7 +1119,9 @@ mod tests {
         let log = dir.join("calls");
         let seen = dir.join("kit-seen");
         let p = dir.join("sbx");
-        std::fs::write(
+        // Written from a child: an exec of a file this process held open for
+        // write fails with ETXTBSY while another test forks (case 154).
+        crate::test_exec::write_exec(
             &p,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {log}\n\
@@ -1133,10 +1137,10 @@ mod tests {
                  fi\nexit 0\n",
                 log = log.display(),
                 seen = seen.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            )
+            .as_bytes(),
+            0o755,
+        );
         p.to_string_lossy().into_owned()
     }
 

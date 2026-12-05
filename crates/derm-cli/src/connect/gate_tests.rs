@@ -94,8 +94,7 @@ fn fake_derm_in(home: &Path, sub: &str) -> String {
     fs::create_dir_all(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     let f = dir.join("derm");
-    fs::write(&f, "#!/bin/sh\nexit 2\n").unwrap();
-    fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_exec::write_exec(&f, b"#!/bin/sh\nexit 2\n", 0o755);
     set_self(&f);
     fs::canonicalize(&f).unwrap().display().to_string()
 }
@@ -1542,12 +1541,11 @@ fn echo_derm(dir: &Path) -> String {
     fs::create_dir_all(dir).unwrap();
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
     let f = dir.join("derm");
-    fs::write(
+    crate::test_exec::write_exec(
         &f,
-        "#!/bin/sh\nprintf 'argv:%s\\n' \"$*\"\nprintf 'stdin:'\ncat\nexit 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(&f, fs::Permissions::from_mode(0o755)).unwrap();
+        b"#!/bin/sh\nprintf 'argv:%s\\n' \"$*\"\nprintf 'stdin:'\ncat\nexit 0\n",
+        0o755,
+    );
     f.display().to_string()
 }
 

@@ -163,7 +163,10 @@ impl Exe {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.join("derm-test");
         if std::fs::hard_link(&me, &path).is_err() {
-            std::fs::copy(&me, &path).unwrap();
+            // Copied by `cp` in a child: this process never holds the copy
+            // open for write, which another test's fork would keep until its
+            // exec, and the exec below would fail with ETXTBSY (case 154).
+            crate::test_exec::copy_exec(&me, &path, 0o755);
         }
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         Exe {

@@ -16,6 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+// Stand-ins written from a child (rules case 154).
+#[path = "support/exec.rs"]
+mod exec;
+
 const DERM: &str = env!("CARGO_BIN_EXE_derm");
 
 /// A scratch home with a private `.derm`, a project folder and a `bin` with
@@ -31,8 +35,7 @@ fn scratch(tag: &str) -> PathBuf {
     }
     for h in ["claude", "codex", "pi"] {
         let p = root.join("bin").join(h);
-        std::fs::write(&p, "#!/bin/sh\necho started >> \"$OUT\"\n").unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exec::write_exec(&p, b"#!/bin/sh\necho started >> \"$OUT\"\n", 0o755);
     }
     root
 }

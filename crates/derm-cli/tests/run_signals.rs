@@ -11,15 +11,17 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Stand-ins written from a child (rules case 154).
+#[path = "support/exec.rs"]
+mod exec;
+
 fn fake_pi(dir: &Path) {
     let p = dir.join("pi");
-    std::fs::write(
+    exec::write_exec(
         &p,
-        "#!/bin/sh\ntrap 'echo int >> \"$OUT\"; exit 130' INT\ntrap 'echo term >> \"$OUT\"; exit 143' TERM\necho started >> \"$OUT\"\nwhile :; do sleep 0.05; done\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        b"#!/bin/sh\ntrap 'echo int >> \"$OUT\"; exit 130' INT\ntrap 'echo term >> \"$OUT\"; exit 143' TERM\necho started >> \"$OUT\"\nwhile :; do sleep 0.05; done\n",
+        0o755,
+    );
 }
 
 fn wait_for(path: &Path, word: &str, limit: Duration) -> String {
@@ -112,13 +114,11 @@ fn a_terminal_ctrl_c_reaches_the_harness_once() {
     std::fs::create_dir_all(&dir).unwrap();
     // A harness that survives the first SIGINT and counts each one.
     let p = dir.join("pi");
-    std::fs::write(
+    exec::write_exec(
         &p,
-        "#!/bin/sh\ntrap 'echo int >> \"$OUT\"' INT\necho started >> \"$OUT\"\ni=0; while [ $i -lt 60 ]; do sleep 0.05; i=$((i+1)); done\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        b"#!/bin/sh\ntrap 'echo int >> \"$OUT\"' INT\necho started >> \"$OUT\"\ni=0; while [ $i -lt 60 ]; do sleep 0.05; i=$((i+1)); done\n",
+        0o755,
+    );
     let out = dir.join("seen");
     let path = format!(
         "{}:{}",

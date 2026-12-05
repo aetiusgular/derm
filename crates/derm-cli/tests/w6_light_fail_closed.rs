@@ -21,6 +21,10 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::{json, Value};
 
+// Stand-ins copied from a child (rules case 154).
+#[path = "support/exec.rs"]
+mod exec;
+
 const TOKEN: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const MARK: &str = "derm's light tier fails closed";
 
@@ -164,7 +168,8 @@ fn unrestricted_shell(dir: &Path) -> String {
         return "sh".into();
     }
     let copy = dir.join("bash-copy");
-    std::fs::copy("/bin/bash", &copy).unwrap();
+    // Copied from a child (rules case 154).
+    exec::copy_exec(Path::new("/bin/bash"), &copy, 0o755);
     let signed = Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-"])
         .arg(&copy)

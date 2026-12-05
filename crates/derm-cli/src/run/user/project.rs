@@ -841,7 +841,6 @@ mod tests {
     /// with the fallback's reason.
     #[test]
     fn bt2_4_a_real_deny_says_nothing_of_no_decision() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("derm-bt24-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -866,8 +865,11 @@ mod tests {
         ];
         for (k, (body, code, fallback, said)) in cases.iter().enumerate() {
             let stub = dir.join(format!("derm{k}"));
-            std::fs::write(&stub, format!("#!/bin/sh\ncat >/dev/null\n{body}\n")).unwrap();
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_exec::write_exec(
+                &stub,
+                format!("#!/bin/sh\ncat >/dev/null\n{body}\n").as_bytes(),
+                0o755,
+            );
             let cmd = codex_pre_command(stub.to_str().unwrap());
             for (sh, mode) in shells.iter().flat_map(|s| [(s, "-lc"), (s, "-c")]) {
                 let out = std::process::Command::new(sh)
