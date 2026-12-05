@@ -212,6 +212,7 @@ fn go_with(
         env: &env,
         activity: None,
         record: std::sync::Arc::new(no_daemon),
+        mac_host: None,
         out: &mut out,
         err: &mut err,
     };
@@ -611,6 +612,7 @@ fn installer_writes_the_package_into_a_new_folder() {
         env: &env,
         activity: None,
         record: std::sync::Arc::new(no_daemon),
+        mac_host: None,
         out: &mut out,
         err: &mut err,
     };
@@ -635,6 +637,73 @@ fn installer_writes_the_package_into_a_new_folder() {
         }
     }
     assert!(String::from_utf8(err).unwrap().contains("Linux only"));
+}
+
+/// Integration B3-R1: off Linux, with a macOS host, the five verbs are
+/// lane B3's commands on that host (here the real host on temp folders).
+#[cfg(unix)]
+#[test]
+fn b3r1_off_linux_the_verbs_go_to_the_macos_commands_on_its_host() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("b3r1");
+    let reg = d.0.join("agents.json");
+    std::fs::write(
+        &reg,
+        r#"{"version":1,"group":"derm-agents","gid":601,"accounts":[
+        {"name":"derm-max","uid":601,"subscription":"Claude Max","home":"/private/var/lib/derm/agents/max"}]}"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&reg, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&d.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut host = super::mac_host::MacHost {
+        registry: reg,
+        registry_root: d.0.clone(),
+        registry_owner: me(),
+        settings: d.0.join("settings.json"),
+        lib: d.0.join("lib"),
+        lib_root: d.0.clone(),
+        lib_owner: me(),
+        plans: d.0.join("plans"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut y = Yes(false, 0);
+    let env = |_: &str| None;
+    let mut ctx = Ctx {
+        registry: PathBuf::from("/nonexistent"),
+        registry_root: PathBuf::from("/"),
+        settings: PathBuf::from("/nonexistent"),
+        registry_owner: 0,
+        sudo: PathBuf::from("/nonexistent"),
+        helper: Err("no helper here".into()),
+        login_path_first: None,
+        harness_path: &|_| Err("none here".into()),
+        sh: PathBuf::from("/bin/sh"),
+        path_env: String::new(),
+        check_tools: true,
+        package: PACKAGE,
+        root_tmp: PathBuf::from("/nonexistent"),
+        linux: false,
+        terminal: false,
+        in_chat: None,
+        confirm: &mut y,
+        env: &env,
+        activity: None,
+        record: std::sync::Arc::new(no_daemon),
+        mac_host: Some(&mut host),
+        out: &mut out,
+        err: &mut err,
+    };
+    assert_eq!(run(&mut ctx, &s(&["list"])), 0);
+    drop(ctx);
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert!(!err.contains("Linux only"), "{err}");
+    assert!(
+        out.contains("derm-max") && out.contains("/private/var/lib/derm/agents/max"),
+        "{out}"
+    );
 }
 
 // ---- status ----

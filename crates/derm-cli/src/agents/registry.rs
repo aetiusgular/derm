@@ -55,8 +55,8 @@ pub fn shown(s: &str) -> String {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
-fn ours(a: crate::run::user::accounts::Account) -> Account {
+#[cfg(unix)]
+pub(crate) fn ours(a: crate::run::user::accounts::Account) -> Account {
     Account {
         slug: a.slug().to_string(),
         name: a.name,

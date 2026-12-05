@@ -31,13 +31,19 @@
 //!   vendor, and says whether that revokes the sign-in at the vendor or
 //!   only deletes the file (`harness::SignIn::revoke`).
 //!
-//! Linux only: macOS and Windows accounts wait for sessions M and W (section
-//! 7). Nothing here writes `/etc/derm/agents.json` (section 2).
+//! Linux here; on macOS `run` hands the five verbs to lane B3's
+//! `macos::cli` on [`mac_host::MacHost`] (integration B3-R1, R2); Windows
+//! accounts wait for session W. Nothing here writes the registry (section 2).
 
 pub mod harness;
 // macOS accounts (the B base; lanes B2 and B3). Declared only; its tests
 // are `contracts_acctb`. Declared only, so its fields are not read yet;
 // lane B2 drops the `allow`.
+/// The real host of `derm agents` on macOS (integration B3-R2); built on
+/// every unix so its tests run on Linux too, called on macOS only.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod mac_host;
 #[allow(dead_code)]
 pub(crate) mod macos;
 pub mod registry;
@@ -207,6 +213,9 @@ pub(crate) struct Ctx<'a> {
     /// S box test Look out for 17: posts one record to the daemon (daemon
     /// scope, source `run`), or says why it could not.
     pub record: Record,
+    /// Off Linux: macOS's host for lane B3's commands (integration B3-R1,
+    /// R2); `None` refuses as before.
+    pub mac_host: Option<&'a mut dyn macos::cli::Host>,
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
 }
@@ -220,10 +229,13 @@ pub fn main(args: &[String]) -> u8 {
     let mut err = std::io::stderr();
     let mut tty = Tty;
     let env = |k: &str| std::env::var(k).ok();
+    let settings = Path::new(&home).join(".derm").join("settings.json");
+    #[cfg(target_os = "macos")]
+    let mut mac = mac_host::MacHost::real(&settings, Path::new(&home));
     let mut ctx = Ctx {
         registry: PathBuf::from(registry::PATH),
         registry_root: PathBuf::from("/"),
-        settings: Path::new(&home).join(".derm").join("settings.json"),
+        settings,
         registry_owner: 0,
         sudo: PathBuf::from("/usr/bin/sudo"),
         sh: PathBuf::from("/bin/sh"),
@@ -241,6 +253,10 @@ pub fn main(args: &[String]) -> u8 {
         env: &env,
         activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
         record: std::sync::Arc::new(post_to_daemon),
+        #[cfg(target_os = "macos")]
+        mac_host: Some(&mut mac),
+        #[cfg(not(target_os = "macos"))]
+        mac_host: None,
         out: &mut out,
         err: &mut err,
     };
@@ -285,6 +301,8 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
         env: &env,
         activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
         record: std::sync::Arc::new(post_to_daemon),
+        // `derm init`'s route on macOS is lane B2's request 4 (left).
+        mac_host: None,
         out: &mut out,
         err: &mut err,
     };
@@ -418,6 +436,24 @@ fn inside_a_chat() -> Option<String> {
     None
 }
 
+/// `derm agents` off Linux with a macOS host (integration B3-R1): lane B3's
+/// commands (`macos::cli::run`) on it ([`mac_host::MacHost`] outside tests).
+fn mac_run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
+    let Some(host) = ctx.mac_host.as_deref_mut() else {
+        return 2;
+    };
+    let mut m = macos::cli::Ctx {
+        terminal: ctx.terminal,
+        in_chat: ctx.in_chat.clone(),
+        confirm: &mut *ctx.confirm,
+        env: ctx.env,
+        host,
+        out: &mut *ctx.out,
+        err: &mut *ctx.err,
+    };
+    macos::cli::run(&mut m, args)
+}
+
 pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     let verb = args.first().map(String::as_str);
     if verb == Some("installer") {
@@ -428,6 +464,10 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         return 2;
     }
     if !ctx.linux {
+        // B3-R1: macOS's commands are lane B3's, on the real host (B3-R2).
+        if ctx.mac_host.is_some() {
+            return mac_run(ctx, args);
+        }
         let _ = writeln!(
             ctx.err,
             "derm agents: Linux only for now; macOS and Windows agent accounts are not built (plans/toolkit_agent_accounts_plan.md, steps B and C)"
