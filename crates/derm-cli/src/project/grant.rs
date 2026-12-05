@@ -2536,21 +2536,11 @@ mod tests {
         std::fs::write(deep.join("f"), "x").unwrap();
         let g = grant(&proj, me(), &one(), None, &[]).unwrap();
         assert!(names(&list(&deep.join("f"), ACCESS), ACCT));
-        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
-        let mut was = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: a valid out pointer; this child runs this one test alone.
-        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut was) }, 0);
-        let low = libc::rlimit {
-            rlim_cur: (open + 3) as libc::rlim_t,
-            rlim_max: was.rlim_max,
-        };
-        // SAFETY: a valid pointer; lowering the soft limit only.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+        // Three descriptor numbers left, whatever the parent passed down
+        // (A2 round 6).
+        let was = crate::project::nofile_leaving(3);
         let notes = undo(&g.records, &[], me(), &|_| None);
-        // SAFETY: as above, the limit as it was.
+        // SAFETY: a valid pointer; the limit as it was.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);
         assert!(
             names(&list(&deep.join("f"), ACCESS), ACCT),
@@ -2606,7 +2596,10 @@ mod tests {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
             );
             assert!(top >= 0);
-            let mut fd = libc::dup(top);
+            // CLOEXEC: a child another test starts meanwhile must not get
+            // it (A2 round 6).
+            let mut fd = libc::fcntl(top, libc::F_DUPFD_CLOEXEC, 0);
+            assert!(fd >= 0);
             for _ in 0..depth {
                 assert_eq!(libc::mkdirat(fd, c"a".as_ptr(), 0o755), 0);
                 let next = libc::openat(
@@ -2633,28 +2626,11 @@ mod tests {
         let _ = std::process::Command::new("rm").arg("-rf").arg(d).status();
     }
 
-    fn set_nofile(soft: libc::rlim_t) -> libc::rlimit {
-        let mut was = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: valid pointers; the caller runs alone in a child process.
-        unsafe {
-            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut was), 0);
-            let low = libc::rlimit {
-                rlim_cur: soft.min(was.rlim_max),
-                rlim_max: was.rlim_max,
-            };
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &low), 0);
-        }
-        was
-    }
-
     /// Review D1 (A2 round 4): an account makes a chain of folders 1,500
     /// deep in the project and moves a file of the person's to its bottom.
     /// The undo held a descriptor for every level, so under a soft
-    /// RLIMIT_NOFILE (1,024 on most systems; here the descriptors open now
-    /// and 16 more) it stopped part way and left the account's entry on the
+    /// RLIMIT_NOFILE (1,024 on most systems; here 16 free descriptor
+    /// numbers) it stopped part way and left the account's entry on the
     /// file. It now walks the chain whatever its depth and takes it back.
     #[test]
     fn d1_the_undo_reaches_the_bottom_of_a_deep_chain_with_few_descriptors() {
@@ -2671,8 +2647,9 @@ mod tests {
         assert!(names(&list(&proj.join("f"), ACCESS), ACCT));
         let f = chain_below(&proj, 1_500);
         assert!(names(&list(&f, ACCESS), ACCT));
-        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
-        let was = set_nofile((open + 16) as libc::rlim_t);
+        // 16 descriptor numbers left, not more when the parent passed one
+        // down (A2 round 6).
+        let was = crate::project::nofile_leaving(16);
         let u = undo_all(&g.records, &[], me(), &|_| None);
         // SAFETY: a valid pointer; the limit as it was.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);

@@ -28,6 +28,52 @@ pub mod grant;
 #[cfg(all(test, target_os = "linux"))]
 mod grant_review_tests;
 
+/// For a test that runs out of descriptors on purpose: a soft
+/// RLIMIT_NOFILE that leaves exactly `free` descriptor numbers this process
+/// can still open. The limit bounds the number a new descriptor gets, not
+/// how many are open (the kernel's `alloc_fd` takes the lowest free number
+/// and fails with `EMFILE` when it is not below the limit), so a limit of
+/// "the descriptors open now and `free` more" leaves more than `free` when
+/// a descriptor inherited from the parent sits high with free numbers below
+/// it (A2 round 6: on CI's runner the walk then had room and reached what
+/// the test needs it not to reach). Here the lowest `free` numbers not in
+/// use are found and the limit is set just above the last of them. The
+/// caller runs alone in a child process. Returns the limit as it was.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn nofile_leaving(free: usize) -> libc::rlimit {
+    assert!(free > 0);
+    let mut was = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: a valid out pointer.
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut was) }, 0);
+    let (mut fd, mut found): (libc::c_int, usize) = (0, 0);
+    loop {
+        // SAFETY: F_GETFD only reads; -1 with EBADF means the number is free.
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EBADF)
+            );
+            found += 1;
+            if found == free {
+                break;
+            }
+        }
+        fd += 1;
+    }
+    let soft = (fd + 1) as libc::rlim_t;
+    assert!(soft <= was.rlim_max, "hard limit {} too low", was.rlim_max);
+    let low = libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: was.rlim_max,
+    };
+    // SAFETY: a valid pointer; lowering the soft limit only.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &low) }, 0);
+    was
+}
+
 pub use derm_core::project::ProjectId;
 
 /// The registry's file name inside `~/.derm` (0600 in a 0700 folder).
@@ -1870,20 +1916,9 @@ mod tests {
         assert_eq!(c, 0, "{e}");
         let f = proj.join("sub/f");
         assert_eq!(users_on(&f), vec![54322]);
-        let open = std::fs::read_dir("/proc/self/fd").unwrap().count() - 1;
-        let mut was = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: valid pointers; this child runs this one test alone.
-        unsafe {
-            assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut was), 0);
-            let low = libc::rlimit {
-                rlim_cur: (open + 2) as libc::rlim_t,
-                rlim_max: was.rlim_max,
-            };
-            assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &low), 0);
-        }
+        // Two descriptor numbers left, whatever the parent passed down
+        // (A2 round 6).
+        let was = super::nofile_leaving(2);
         let (c, o, e) = as_acct(&home, &["remove", p]);
         // SAFETY: a valid pointer; the limit as it was.
         assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &was) }, 0);
