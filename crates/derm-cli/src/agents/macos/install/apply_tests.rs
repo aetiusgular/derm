@@ -18,11 +18,11 @@ use super::*;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-struct Stub {
-    stat: BTreeMap<String, Stat>,
-    files: BTreeMap<String, String>,
+pub(crate) struct Stub {
+    pub(crate) stat: BTreeMap<String, Stat>,
+    pub(crate) files: BTreeMap<String, String>,
     /// Every command, as `root: argv` or `<uid>: argv`, with `stdin` noted.
-    calls: Vec<String>,
+    pub(crate) calls: Vec<String>,
     stdins: Vec<String>,
     /// argv joined by spaces → (code, out), for commands other than
     /// `rm` and `test`, whose answers follow the map.
@@ -30,8 +30,8 @@ struct Stub {
     /// The directory's users (name → uid, RealName) and groups, as
     /// `dscl . -read` answers them (part 3; the output's shape is I, see
     /// [`dscl_user`]).
-    users: BTreeMap<String, (u32, String)>,
-    groups: std::collections::BTreeSet<String>,
+    pub(crate) users: BTreeMap<String, (u32, String)>,
+    pub(crate) groups: std::collections::BTreeSet<String>,
 }
 
 /// What `dscl . -read /Users/<name> RealName UniqueID` prints for a user
@@ -46,7 +46,7 @@ fn dscl_user(real: &str, uid: u32) -> String {
 /// exit 56 is I too, and the parser goes by the error's name).
 const DSCL_NOT_FOUND: &str = "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)\n";
 
-fn dir(uid: u32, mode: u32) -> Stat {
+pub(crate) fn dir(uid: u32, mode: u32) -> Stat {
     Stat {
         uid,
         mode,
@@ -54,7 +54,7 @@ fn dir(uid: u32, mode: u32) -> Stat {
         link: false,
     }
 }
-fn file(uid: u32, mode: u32) -> Stat {
+pub(crate) fn file(uid: u32, mode: u32) -> Stat {
     Stat {
         uid,
         mode,
@@ -62,7 +62,7 @@ fn file(uid: u32, mode: u32) -> Stat {
         link: false,
     }
 }
-fn link() -> Stat {
+pub(crate) fn link() -> Stat {
     Stat {
         uid: 0,
         mode: 0o755,
@@ -75,7 +75,7 @@ impl Stub {
     /// `/` and the root folders on the way to every path the tests use,
     /// root's 0755, as on the Mac (`/private/var/lib` root:wheel 0755,
     /// B0-2).
-    fn mac() -> Self {
+    pub(crate) fn mac() -> Self {
         let mut s = Stub::default();
         for d in [
             "/",
@@ -101,10 +101,10 @@ impl Stub {
         }
         s
     }
-    fn put(&mut self, p: &str, st: Stat) {
+    pub(crate) fn put(&mut self, p: &str, st: Stat) {
         self.stat.insert(p.into(), st);
     }
-    fn reply(&mut self, argv: &str, code: i32, out: &str) {
+    pub(crate) fn reply(&mut self, argv: &str, code: i32, out: &str) {
         self.replies.insert(argv.into(), (code, out.into()));
     }
     fn answer(&mut self, argv: &[String]) -> Ran {
@@ -652,7 +652,15 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
     let derm = derm.to_str().unwrap();
     let (code, out, err) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", derm],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
     );
     assert_eq!(code, 0, "{err}");
     let cmds: Vec<&str> = out
@@ -673,10 +681,50 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
     // The account steps run from the root copy, never from --derm.
     assert_eq!(
         cmds.last().unwrap(),
-        &"/usr/local/lib/derm/bin/derm agents macos-install --account max"
+        &"/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Max"
     );
     // Every program by absolute path (rules case 37).
     assert!(cmds.iter().all(|c| c.starts_with('/')), "{cmds:?}");
+}
+
+/// B3-R4: `--subscription <label>` is required (as Linux's
+/// `install-account.sh`) and handed to the root copy, which writes it to
+/// C1's `subscription`.
+#[test]
+fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let (code, out, err) = script(
+        "install.sh",
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Tony's Max",
+            "--derm",
+            derm,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let last = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("   $ "))
+        .next_back()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        last,
+        "/usr/local/lib/derm/bin/derm agents macos-install --account max --subscription Tony's Max"
+    );
+    for bad in [&["--subscription", ""][..], &[][..]] {
+        let mut a = vec!["--dry-run", "--account", "max", "--derm", derm];
+        a.extend_from_slice(bad);
+        let (code, out, err) = script("install.sh", &a);
+        assert_eq!(code, 1, "{bad:?}: {out}");
+        assert!(err.contains("--subscription"), "{err}");
+        assert!(!out.contains("== 1."), "{bad:?}: {out}");
+    }
 }
 
 #[test]
@@ -696,7 +744,15 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     ] {
         let (code, out, _) = script(
             "install.sh",
-            &["--dry-run", "--account", bad, "--derm", derm],
+            &[
+                "--dry-run",
+                "--account",
+                bad,
+                "--subscription",
+                "Max",
+                "--derm",
+                derm,
+            ],
         );
         assert_eq!(code, 1, "{bad:?}");
         assert!(!out.contains("== 1."), "{bad:?}: {out}");
@@ -704,11 +760,22 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     // A relative --derm, and a real run off macOS, change nothing.
     let (code, ..) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", "derm"],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            "derm",
+        ],
     );
     assert_eq!(code, 1);
     if !cfg!(target_os = "macos") {
-        let (code, out, err) = script("install.sh", &["--account", "max", "--derm", derm]);
+        let (code, out, err) = script(
+            "install.sh",
+            &["--account", "max", "--subscription", "Max", "--derm", derm],
+        );
         assert_eq!(code, 1);
         assert!(err.contains("for macOS") && !out.contains("== 1."));
     }
@@ -775,7 +842,7 @@ fn install_spec<'a>(acl: Option<&'a str>) -> InstallSpec<'a> {
     }
 }
 
-fn install_host() -> Stub {
+pub(crate) fn install_host() -> Stub {
     let mut h = keychain_host();
     h.stat.remove(KC);
     // `security -i` makes the keychain file (B0 R4c: 0644, the account's).
@@ -1178,7 +1245,15 @@ fn the_installer_copies_the_root_helper_and_the_undo_checks_it() {
     let derm = derm.to_str().unwrap();
     let (code, out, err) = script(
         "install.sh",
-        &["--dry-run", "--account", "max", "--derm", derm],
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
     );
     assert_eq!(code, 0, "{err}");
     assert!(

@@ -115,6 +115,7 @@ fn run_offering(
             installer: (6, "0".repeat(64)),
             projects: vec![],
             install: &mut install,
+            macos: false,
         })
     } else {
         None
@@ -655,6 +656,7 @@ fn a4_an_account_not_offered_is_named_and_not_asked() {
             installer: (6, "0".repeat(64)),
             projects: vec![],
             install: &mut install,
+            macos: false,
         }),
     };
     run(&mut ctx);
@@ -774,6 +776,7 @@ fn l1_a_failure_wins_over_a_partial_account_step() {
                 installer: (6, "0".repeat(64)),
                 projects: vec![],
                 install: &mut install,
+                macos: false,
             }),
         };
         let c = run(&mut ctx);
@@ -787,4 +790,89 @@ fn l1_a_failure_wins_over_a_partial_account_step() {
     assert_eq!(code(true, 0).0, 1);
     assert_eq!(code(false, 1).0, 1);
     assert_eq!(code(false, 0).0, 0);
+}
+
+/// Integration p3a (lane B2's request 4): on macOS the plan's account step
+/// is the macOS installer's, shown with its dry run, its real line and its
+/// undo; it is asked after the light tier's own question, on its own yes
+/// (as Linux's C5 (a)), and nothing runs for it on a no or a dry run.
+#[test]
+fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
+    for (answers, dry, runs) in [
+        (vec![true, true], false, true),
+        (vec![true, false], false, false),
+        (vec![], true, false),
+    ] {
+        let home = scratch("p3a-mac");
+        let mut io = Script {
+            answers,
+            said: String::new(),
+            asked: Vec::new(),
+        };
+        let mut connect = |_: &[String]| 0u8;
+        let mut installed: Vec<(String, String)> = Vec::new();
+        let mut install = |s: &str, l: &str| {
+            installed.push((s.to_string(), l.to_string()));
+            0u8
+        };
+        let mut ctx = Ctx {
+            home: home.clone(),
+            io: &mut io,
+            agents: vec![],
+            rows: vec![],
+            packages: None,
+            stale: &none,
+            connect: &mut connect,
+            dry_run: dry,
+            account: Some(AccountStep {
+                slug: "work".into(),
+                label: "Tony's Max".into(),
+                not_offered: None,
+                installer: (0, String::new()),
+                projects: vec![],
+                install: &mut install,
+                macos: true,
+            }),
+        };
+        let code = run(&mut ctx);
+        assert_eq!(code, 0, "{}", io.said);
+        let said = &io.said;
+        assert!(said.contains("An agent account (macOS)"), "{said}");
+        assert!(
+            said.contains("sh packaging/macos/agent-user/install.sh --dry-run --account work --subscription 'Tony'\\''s Max'"),
+            "{said}"
+        );
+        assert!(
+            said.contains("sudo packaging/macos/agent-user/install.sh --account work --subscription 'Tony'\\''s Max'"),
+            "{said}"
+        );
+        assert!(
+            said.contains("undo: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account work"),
+            "{said}"
+        );
+        assert!(!said.contains("An agent account (Linux)"), "{said}");
+        assert!(!said.contains("entry in /etc/derm/agents.json"), "{said}");
+        assert!(
+            said.contains("entry in /private/etc/derm/agents.json"),
+            "{said}"
+        );
+        if !dry {
+            // The light tier's question first, then the account's own.
+            assert!(io.asked.len() >= 2, "{:?}", io.asked);
+            assert!(
+                io.asked.last().unwrap().contains("derm-work"),
+                "{:?}",
+                io.asked
+            );
+            assert!(!io.asked[0].contains("derm-work"), "{:?}", io.asked);
+        }
+        assert_eq!(
+            installed,
+            if runs {
+                vec![("work".to_string(), "Tony's Max".to_string())]
+            } else {
+                vec![]
+            }
+        );
+    }
 }
