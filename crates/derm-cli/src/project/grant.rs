@@ -1283,7 +1283,7 @@ pub fn undo(
             let quoted = crate::agents::quote(&r.path);
             for m in missed.iter().take(MISSED_SHOWN) {
                 notes.push(format!(
-                    "not walked: {m}; entries derm gave this project's accounts in it are left. See them with: getfacl -R -P -n {quoted}, and run derm project remove's line again once it can be read"
+                    "not walked: {m}; any entries derm gave this project's accounts in it are left there. See them with: getfacl -R -P -n {quoted}"
                 ));
             }
             if missed.len() > MISSED_SHOWN {
