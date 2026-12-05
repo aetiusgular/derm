@@ -135,4 +135,9 @@ fn b3r2_install_does_not_run_and_names_the_installer_line() {
     let mut h = host(&d);
     let why = h.install("max", "Claude Max").unwrap_err();
     assert!(why.contains("install.sh --account max"), "{why}");
+    // B3-R4: with the label.
+    assert!(
+        why.contains("install.sh --account max --subscription 'Claude Max'"),
+        "{why}"
+    );
 }

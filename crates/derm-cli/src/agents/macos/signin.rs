@@ -67,6 +67,9 @@ pub(crate) const PRESENT_MODE: &str = "--present";
 /// the value as TOML (`utils/cli/src/config_override.rs:69-79`). Not wired:
 /// the account chat's Codex argv is integration's (`run/mod.rs`, R-4), and
 /// whether the dialog shows is M1 step 10's to say.
+// B3-R7: wired only if M1 shows the dialog (integration p3a narrowed
+// `agents/mod.rs`'s `allow` to here).
+#[allow(dead_code)]
 pub(crate) const CODEX_MCP_FILE_STORE: [&str; 2] = ["-c", "mcp_oauth_credentials_store=\"file\""];
 
 /// A path written plainly: absolute, no empty, `.` or `..` part, no trailing
@@ -341,6 +344,9 @@ pub(crate) fn present_argv(a: &Account, rel: &str) -> Result<Vec<String>, String
 /// (contracts C2 (1) and C10): lane B1's `keychain_verdict`, its words
 /// naming the sign-in. `Ok` only when the account's default keychain is the
 /// installer's locked one in a new session.
+// B3-R3: the root helper's `--login` mode calls it (being designed; not
+// wired). Integration p3a narrowed `agents/mod.rs`'s `allow` to here.
+#[allow(dead_code)]
 pub(crate) fn login_keychain_check(p: &KeychainProbe<'_>) -> Result<(), String> {
     crate::run::user::macos::keychain_verdict(p)
         .map_err(|why| why.replacen("derm run:", "derm agents login:", 1))

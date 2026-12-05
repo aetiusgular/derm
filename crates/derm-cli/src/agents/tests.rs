@@ -730,6 +730,27 @@ fn b2_macos_probe_prints_the_line_agents_check_parses() {
     assert!(out.is_empty());
 }
 
+/// Integration p3a: the root copy's macOS steps refuse off macOS, and on
+/// macOS refuse unless root from the root copy (this test binary is
+/// neither the root copy nor, in CI, root), before any system change.
+#[cfg(unix)]
+#[test]
+fn p3a_the_macos_root_steps_refuse_here_before_anything() {
+    for verb in ["macos-install", "macos-uninstall", "check"] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = macos_root(verb, &s(&["--account", "max"]), &mut out, &mut err);
+        let err = String::from_utf8(err).unwrap();
+        if cfg!(target_os = "macos") {
+            assert_ne!(code, 0, "{verb}: {err}");
+            assert!(err.contains("derm agents:"), "{verb}: {err}");
+        } else {
+            assert_eq!(code, 2, "{verb}: {err}");
+            assert!(err.contains("is for macOS"), "{verb}: {err}");
+        }
+        assert!(out.is_empty(), "{verb}");
+    }
+}
+
 // ---- status ----
 
 // Reads the registry, which only Linux reads (one reader, run/user/accounts.rs).

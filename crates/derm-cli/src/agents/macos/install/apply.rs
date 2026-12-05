@@ -66,7 +66,7 @@ pub(crate) struct Undone {
 /// root's that only root can change (contract C1's rule, rules case 37), so
 /// nothing but root can swap the path for a link between the check and
 /// the removal.
-fn parents_root_owned(host: &dyn Host, path: &str) -> Result<(), String> {
+pub(crate) fn parents_root_owned(host: &dyn Host, path: &str) -> Result<(), String> {
     let mut at = String::new();
     let parts: Vec<&str> = path.split('/').skip(1).collect();
     for (i, part) in parts.iter().enumerate() {
@@ -439,12 +439,17 @@ const MKDIR: &str = "/bin/mkdir";
 const CHOWN: &str = "/usr/sbin/chown";
 
 /// C9: the `sshd_config.d` file that keeps the agents' group out of SSH.
+// Not called: `install.sh` step 2 writes C9's file in shell (lane B2,
+// part 2); this Rust render and its test stay for when the root copy takes
+// that step (integration p3a narrowed `agents/mod.rs`'s `allow` to here).
+#[allow(dead_code)]
 pub(crate) const SSHD_DROPIN: &str = "/private/etc/ssh/sshd_config.d/100-derm.conf";
 
 /// C9's file's text, when `sshd_config` (its text) reads the drop-in
 /// folder: an uncommented `Include` naming `/etc/ssh/sshd_config.d/*`
 /// (macOS ships it, V by run on Tony's Mac, B0-15). `Err` names why the
 /// file would not be read, so the installer says so and does not write it.
+#[allow(dead_code)] // as SSHD_DROPIN
 pub(crate) fn sshd_dropin(sshd_config: &str) -> Result<String, String> {
     let includes = sshd_config.lines().any(|l| {
         let mut words = l.split_whitespace();
@@ -841,7 +846,7 @@ fn read_account(host: &mut dyn Host, name: &str, uid: u32) -> Existing {
 /// Reads whether the group is there: `Gone` on "record not found", `Ours`
 /// when the read succeeds (its name is derm's, checked by
 /// `uninstall_steps`), `NotOurs` when the read fails otherwise.
-fn read_group(host: &mut dyn Host, group: &str) -> Existing {
+pub(crate) fn read_group(host: &mut dyn Host, group: &str) -> Existing {
     let r = host.run(
         &[
             DSCL.to_string(),
@@ -960,7 +965,12 @@ pub(crate) fn run_uninstall_account(
 
 /// Writes `path` as root after checking every folder from `/` is root's
 /// alone and the path is not a link or a folder.
-fn write_checked(host: &mut dyn Host, path: &str, text: &str, mode: u32) -> Result<(), String> {
+pub(crate) fn write_checked(
+    host: &mut dyn Host,
+    path: &str,
+    text: &str,
+    mode: u32,
+) -> Result<(), String> {
     parents_root_owned(host, path)?;
     if host.lstat(path).is_some_and(|s| s.link || s.dir) {
         return Err(format!("{path} is a link or a folder: not written"));
@@ -1170,4 +1180,4 @@ impl<S: SessionDrop> Host for SystemHost<S> {
 
 #[cfg(test)]
 #[path = "apply_tests.rs"]
-mod tests;
+pub(super) mod tests;

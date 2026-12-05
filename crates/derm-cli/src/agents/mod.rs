@@ -36,15 +36,13 @@
 //! accounts wait for session W. Nothing here writes the registry (section 2).
 
 pub mod harness;
-// macOS accounts (the B base; lanes B2 and B3). Declared only; its tests
-// are `contracts_acctb`. Declared only, so its fields are not read yet;
-// lane B2 drops the `allow`.
 /// The real host of `derm agents` on macOS (integration B3-R2); built on
 /// every unix so its tests run on Linux too, called on macOS only.
 #[cfg(unix)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod mac_host;
-#[allow(dead_code)]
+/// macOS accounts (the B base; lanes B2 and B3), wired by integration
+/// (B3-R1, B2's request 2).
 pub(crate) mod macos;
 pub mod registry;
 // Step P: the sign-in store and its links (lane PB). `link_project_home`
@@ -280,10 +278,13 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
     let mut err = std::io::stderr();
     let mut asked = Asked;
     let env = |k: &str| std::env::var(k).ok();
+    let settings = Path::new(&home).join(".derm").join("settings.json");
+    #[cfg(target_os = "macos")]
+    let mut mac = mac_host::MacHost::real(&settings, Path::new(&home));
     let mut ctx = Ctx {
         registry: PathBuf::from(registry::PATH),
         registry_root: PathBuf::from("/"),
-        settings: Path::new(&home).join(".derm").join("settings.json"),
+        settings,
         registry_owner: 0,
         sudo: PathBuf::from("/usr/bin/sudo"),
         sh: PathBuf::from("/bin/sh"),
@@ -301,7 +302,11 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
         env: &env,
         activity: derm_daemon::daemon::default_data_dir().map(|d| d.join("activity")),
         record: std::sync::Arc::new(post_to_daemon),
-        // `derm init`'s route on macOS is lane B2's request 4 (left).
+        // `derm init`'s route on macOS (lane B2's request 4): lane B3's
+        // `add` on its host, which prints the installer line to run.
+        #[cfg(target_os = "macos")]
+        mac_host: Some(&mut mac),
+        #[cfg(not(target_os = "macos"))]
         mac_host: None,
         out: &mut out,
         err: &mut err,
@@ -455,6 +460,48 @@ fn macos_probe(
     }
 }
 
+/// `derm agents macos-install`, `macos-uninstall` and (on macOS) `check`:
+/// lane B2's request 2, as root from derm's root copy
+/// (`macos::install::root_cmd`), on the real system. The account-side
+/// steps go through `apply::NoSession` until the root helper's drop
+/// exists, so they fail closed (`root_cmd`'s module doc).
+fn macos_root(verb: &str, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if !cfg!(target_os = "macos") {
+        let _ = writeln!(err, "derm agents: {verb} is for macOS");
+        return 2;
+    }
+    #[cfg(unix)]
+    {
+        use macos::install::{apply, probe, root_cmd};
+        let env = root_cmd::RealEnv;
+        let mut host = apply::SystemHost {
+            session: apply::NoSession,
+        };
+        let said = match verb {
+            "macos-install" => root_cmd::install(&env, &mut host, args),
+            "macos-uninstall" => root_cmd::uninstall(&env, &mut host, args),
+            _ => root_cmd::check(&env, &mut host, args, &|| {
+                probe::run_probes(
+                    &probe::ProbeTargets::public(),
+                    std::time::Duration::from_secs(3),
+                )
+            }),
+        };
+        for l in &said.out {
+            let _ = writeln!(out, "{l}");
+        }
+        for l in &said.err {
+            let _ = writeln!(err, "{l}");
+        }
+        said.code
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (args, out);
+        2
+    }
+}
+
 /// `derm agents` off Linux with a macOS host (integration B3-R1): lane B3's
 /// commands (`macos::cli::run`) on it ([`mac_host::MacHost`] outside tests).
 fn mac_run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
@@ -488,6 +535,11 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             )
         };
         return macos_probe(&args[1..], ctx.out, ctx.err, &probe);
+    }
+    if matches!(verb, Some("macos-install" | "macos-uninstall"))
+        || (verb == Some("check") && !ctx.linux)
+    {
+        return macos_root(verb.unwrap_or_default(), &args[1..], ctx.out, ctx.err);
     }
     if !matches!(verb, Some("add" | "list" | "login" | "status" | "logout")) {
         let _ = writeln!(ctx.err, "{USAGE}");

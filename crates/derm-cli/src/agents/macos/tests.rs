@@ -662,6 +662,13 @@ fn handwritten_add_prints_the_installer_line_and_runs_it_only_on_a_yes() {
     assert!(o.out.contains("uninstall.sh --account work"));
     assert!(o.out.contains(&agent_home(Os::MacOs, "work")));
     assert!(h.installed.is_empty());
+    // B3-R4: the installer line carries the label, quoted for a shell.
+    assert!(
+        o.out
+            .contains("install.sh --account work --subscription 'Tony'\\''s Max'"),
+        "{}",
+        o.out
+    );
     let o = go(
         &mut h,
         true,

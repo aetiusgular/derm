@@ -32,7 +32,7 @@ pub(crate) struct ProbeTargets {
 impl ProbeTargets {
     /// The public targets (I: Cloudflare's resolver 1.1.1.1 and
     /// 2606:4700:4700::1111 on 443 and 53, and time.cloudflare.com's
-    /// 162.159.200.1 on 123; to be named in `docs/privacy.md`, request R-4).
+    /// 162.159.200.1 on 123; named in `docs/privacy.md`).
     pub(crate) fn public() -> Self {
         let a = |s: &str| s.parse().expect("a fixed address");
         ProbeTargets {
