@@ -124,7 +124,7 @@ class FA16PackagesRootsAlone(unittest.TestCase):
         c = code(VM / "run-suite.sh")
         call = c.index('(. "$HERE/provision.sh" && harness_packages_root) || return 1')
         self.assertLess(c.index("setup() {"), call)
-        self.assertLess(call, c.index("install_account || return 1"))
+        self.assertLess(call, c.index("packaging/linux/agent-user/install.sh"))
 
     def test_f_a1_6_all_three_harnesses(self):
         text = PROVISION.read_text()
@@ -236,8 +236,11 @@ class FA18UninstallsLast(unittest.TestCase):
             self.assertLess(c.index("install_account ||"), c.index("getent group derm-agents"), s)
 
     def test_f_a1_8_setup_and_the_steps_install_it_the_same_way(self):
-        self.assertIn("install_account || return 1", code(VM / "run-suite.sh"))
-        self.assertNotIn("agent-user/install.sh", code(VM / "run-suite.sh"))
+        line = re.compile(r'/packaging/linux/agent-user/install\.sh" (--account .*--yes)')
+        setup = line.findall(code(VM / "run-suite.sh"))
+        again = line.findall(code(VM / "lib.sh"))
+        self.assertEqual(len(setup), 1)
+        self.assertEqual(again, setup)
 
     def test_f_a1_8_install_account_runs_the_install_only_when_the_account_is_gone(self):
         with tempfile.TemporaryDirectory() as d:
