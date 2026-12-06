@@ -1,0 +1,23 @@
+# P4A-R1-T probe (plans/parallel/auto_A2B_p5c.md): the process lineage
+# eslogger shows for `sudo -n -- <command>` on GitHub's macos-26 runner.
+# Runs only on pushes to its own wip branch; never merged. Fail-soft: a
+# refused eslogger is printed, not a red job.
+name: probe-p5c
+
+on:
+  push:
+    branches: ["wip/acct-p4-p5c"]
+
+permissions:
+  contents: read
+
+jobs:
+  sudo-lineage:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: sudo lineage under eslogger
+        continue-on-error: true
+        timeout-minutes: 5
+        run: sudo DERM_PROBE=1 /bin/bash scripts/auto/ci/probe-sudo-lineage.sh
