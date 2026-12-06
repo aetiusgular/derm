@@ -22,6 +22,10 @@
 //!   `js_repl_node_module_dirs` (`config/src/config_toml.rs:277, 358-362,
 //!   410, 566, 810`); refused outright, since a check by name misses a link
 //!   into the store (review N1R-4);
+//! - `shell_environment_policy.set` with a loader variable (FR-1,
+//!   [`policy_key`]): Codex sets it on every command's shell, which is
+//!   derm's tool entry, and a dynamically linked derm loads it before its
+//!   tool domain;
 //! - `sqlite_home` and `log_dir` (`config_toml.rs:377, 384`), which Codex
 //!   does not strip from a project layer and which move where it writes.
 //!
@@ -56,6 +60,9 @@ pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
     if let Some(k) = REFUSED_KEYS.iter().find(|k| root.contains_key(k)) {
         return Ok(Some(k.to_string()));
     }
+    if let Some(k) = root.get("shell_environment_policy").and_then(policy_key) {
+        return Ok(Some(k));
+    }
     let server = super::project::SERVER;
     if let Some(s) = root
         .get("mcp_servers")
@@ -82,6 +89,33 @@ pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// FR-1: the key of a project's `shell_environment_policy` that stops the
+/// start: a `set` name the dynamic loader or libc acts on
+/// (`codex_mcp::loader_var`), or one that is not a plain shell name (glibc
+/// ends a name at its first `=`, review RR-1). `TMPDIR` is let through: an
+/// ordinary project sets it, it loads no code, and derm's tool entry makes
+/// no temporary file before its domain. The table's other keys only leave
+/// variables out or keep Codex's own (`protocol/src/shell_environment.rs:
+/// 105-175` at `rust-v0.167.2`), and a login shell starts inside the tool
+/// domain. Codex reads `.env` from its own home alone (`arg0/src/lib.rs:
+/// 276-284`), and starts local hooks with its own environment
+/// (`hooks/src/engine/command_runner.rs:486-495`).
+fn policy_key(policy: &toml_edit::Item) -> Option<String> {
+    use super::landlock::codex_mcp::{loader_var, shell_name};
+    const KEY: &str = "shell_environment_policy";
+    let Some(table) = policy.as_table_like() else {
+        return Some(KEY.into());
+    };
+    let set = table.get("set")?;
+    let Some(set) = set.as_table_like() else {
+        return Some(format!("{KEY}.set"));
+    };
+    set.iter()
+        .map(|(k, _)| k)
+        .find(|k| !shell_name(k) || (loader_var(k) && *k != "TMPDIR"))
+        .map(|k| format!("{KEY}.set.{k}"))
+}
+
 /// The folders whose `.codex/config.toml` Codex reads as project layers for
 /// a chat started in `cwd`: `cwd` and each folder above it up to the nearest
 /// one with a `.git` (a folder with `HEAD`, or anything else of that name),
@@ -102,12 +136,32 @@ pub(crate) fn layer_dirs(cwd: &Path) -> Vec<PathBuf> {
     v
 }
 
-fn is_root(dir: &Path) -> bool {
+pub(crate) fn is_root(dir: &Path) -> bool {
     let git = dir.join(".git");
     match std::fs::metadata(&git) {
         Ok(m) if m.is_dir() => git.join("HEAD").exists(),
         Ok(_) => true,
         Err(_) => false,
+    }
+}
+
+/// [`refusal`]'s check of one project config's text.
+fn allowed(f: &Path, text: &str) -> Result<(), String> {
+    match refused_key(text) {
+        Ok(None) => Ok(()),
+        Ok(Some(k)) => {
+            Err(format!(
+                "{} sets {}, which Codex would act on in this account chat's own domain, where its sign-in store is readable (N-1); remove it there and start the chat again",
+                f.display(),
+                k.escape_debug()
+            ))
+        }
+        Err(why) => {
+            Err(format!(
+                "{} {why}, so derm cannot tell what it sets for this account chat; fix it or move it and start the chat again",
+                f.display()
+            ))
+        }
     }
 }
 
@@ -138,21 +192,7 @@ pub(crate) fn refusal(cwd: &Path) -> Result<(), String> {
         let Some(text) = crate::run::claude_gate::read_chat_file(&f, &folder)? else {
             continue;
         };
-        match refused_key(&text) {
-            Ok(None) => {}
-            Ok(Some(k)) => {
-                return Err(format!(
-                    "{} sets {k}, which Codex would act on in this account chat's own domain, where its sign-in store is readable (N-1); remove it there and start the chat again",
-                    f.display()
-                ))
-            }
-            Err(why) => {
-                return Err(format!(
-                    "{} {why}, so derm cannot tell what it sets for this account chat; fix it or move it and start the chat again",
-                    f.display()
-                ))
-            }
-        }
+        allowed(&f, &text)?;
     }
     Ok(())
 }
@@ -254,6 +294,74 @@ pub(crate) fn config_dirs(
         }
     }
     Ok(out.into_iter().collect())
+}
+
+/// R7-F1: the folders whose `.codex/config.toml` Codex could read as a
+/// project layer at some point of a chat started in `cwd`, nearest first,
+/// whatever Codex trusts now. Codex's walk stops at the nearest `.git`
+/// ([`layer_dirs`]), and a command can remove that one, or make one in a
+/// folder it writes (`covered`, real paths). So the walk here goes up to
+/// the highest folder that has a `.git` or is covered, along `cwd` as
+/// written (Codex keeps the links of a `-C`,
+/// `canonicalize_existing_preserving_symlinks`) and along its real path.
+/// The Codex home is no project layer (`config/src/loader/mod.rs:1878-1883`
+/// at `rust-v0.167.2`). A config the account may not read is left out:
+/// Codex fails to load with such a layer.
+///
+/// Each is read here as [`refusal`] reads the nearest ones, so above the
+/// nearest `.git` too a link, live or dangling, and a refused key stop the
+/// start (FR-2, FR-3). This runs in the helper, as the account, which sees
+/// what Codex sees.
+pub(crate) fn layer_candidates(
+    cwd: &Path,
+    covered: &[String],
+    codex_home: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    let real = std::fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    let home = codex_home.and_then(|h| std::fs::canonicalize(h).ok());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for start in [lexical(cwd), Some(real)].into_iter().flatten() {
+        let chain: Vec<&Path> = start.ancestors().collect();
+        let top = chain
+            .iter()
+            .rposition(|d| {
+                is_root(d)
+                    || std::fs::canonicalize(d)
+                        .is_ok_and(|r| covered.iter().any(|c| Path::new(c) == r))
+            })
+            .unwrap_or(0);
+        for d in &chain[..=top] {
+            let Ok(d) = std::fs::canonicalize(d) else {
+                continue;
+            };
+            let codex = d.join(".codex");
+            if out.contains(&d) || (home.is_some() && std::fs::canonicalize(&codex).ok() == home) {
+                continue;
+            }
+            let f = codex.join("config.toml");
+            let linked =
+                |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+            if !linked(&codex) && !linked(&f) {
+                use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+                use std::os::unix::fs::OpenOptionsExt;
+                // Nonblocking: a FIFO would wait for a writer.
+                let opened = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&f);
+                if opened
+                    .is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory | PermissionDenied))
+                {
+                    continue;
+                }
+            }
+            if let Some(text) = crate::run::claude_gate::read_chat_file(&f, &codex)? {
+                allowed(&f, &text)?;
+                out.push(d);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -466,6 +574,24 @@ mod tests {
                 "js_repl_node_module_dirs",
             ),
             ("sqlite_home = \"/x\"\n", "sqlite_home"),
+            // FR-1.
+            (
+                "[shell_environment_policy.set]\nOK = \"1\"\nLD_PRELOAD = \"/x.so\"\n",
+                "shell_environment_policy.set.LD_PRELOAD",
+            ),
+            (
+                "shell_environment_policy = { set = { \"LD_AUDIT=/x:\" = \"\" } }\n",
+                "shell_environment_policy.set.LD_AUDIT=/x:",
+            ),
+            (
+                "shell_environment_policy.set.GLIBC_TUNABLES = \"x\"\n",
+                "shell_environment_policy.set.GLIBC_TUNABLES",
+            ),
+            (
+                "shell_environment_policy.set = 1\n",
+                "shell_environment_policy.set",
+            ),
+            ("[[shell_environment_policy]]\n", "shell_environment_policy"),
             ("log_dir = \"/x\"\n", "log_dir"),
             (
                 "[agents.researcher]\nconfig_file = \"./r.toml\"\n",
@@ -486,6 +612,8 @@ mod tests {
             // layer (hooks/src/config_rules.rs:15-63).
             "[[hooks.PreToolUse]]\nmatcher = \"*\"\n",
             "[agents.researcher]\ndescription = \"r\"\n",
+            // FR-1: an ordinary policy.
+            "[shell_environment_policy]\ninherit = \"core\"\ninclude_only = [\"PATH\"]\nexperimental_use_profile = true\nset = { CI = \"1\", TMPDIR = \"/tmp\" }\n",
         ] {
             assert_eq!(refused_key(text), Ok(None), "{text}");
         }
@@ -606,6 +734,76 @@ mod tests {
         assert!(config_dirs(&[PathBuf::from("rel/dir")], &writes).is_err());
         // Nothing the commands write: nothing to cover.
         assert_eq!(config_dirs(&[d.join("above")], &writes).unwrap(), vec![]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R7-F1: every project config Codex could come to read is named: past
+    /// the nearest `.git` (a command can remove it) up to the highest folder
+    /// with a `.git` or one the commands write, along a link as written and
+    /// along its real path; not above that, not the Codex home, and not a
+    /// FIFO, which refuses.
+    #[test]
+    fn r7_f1_the_candidates_are_every_config_codex_could_come_to_read() {
+        let d = std::env::temp_dir().join(format!("dpa-r7lc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cwd = d.join("top/w/repo/pkg");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let cwd = d.join("top/w/repo/pkg");
+        let config = |at: &str| {
+            std::fs::create_dir_all(d.join(at).join(".codex")).unwrap();
+            std::fs::write(d.join(at).join(".codex/config.toml"), "").unwrap();
+        };
+        for at in ["top", "top/w", "top/w/repo", "top/w/repo/pkg"] {
+            config(at);
+        }
+        std::fs::write(d.join("top/w/repo/.git"), "gitdir: x\n").unwrap();
+        let covered = vec![d.join("top/w").to_string_lossy().into_owned()];
+        let got = |cwd: &Path, covered: &[String], home: Option<&Path>| {
+            layer_candidates(cwd, covered, home).unwrap()
+        };
+        let (repo, w) = (d.join("top/w/repo"), d.join("top/w"));
+        assert_eq!(got(&cwd, &[], None), [cwd.clone(), repo.clone()]);
+        assert_eq!(
+            got(&cwd, &covered, None),
+            [cwd.clone(), repo.clone(), w.clone()]
+        );
+        assert_eq!(
+            got(&cwd, &covered, Some(&w.join(".codex"))),
+            [cwd.clone(), repo.clone()]
+        );
+        // `-C` through a link: the link's own chain and the real one.
+        std::fs::create_dir_all(d.join("side")).unwrap();
+        config("side");
+        std::fs::write(d.join("side/.git"), "gitdir: x\n").unwrap();
+        std::os::unix::fs::symlink(&cwd, d.join("side/lnk")).unwrap();
+        assert_eq!(
+            got(&d.join("side/lnk"), &[], None),
+            [cwd.clone(), d.join("side"), repo]
+        );
+        // FR-3: a refused key above the nearest `.git`. FR-2: a link there,
+        // live, then dangling; `refusal` stops at the `.git`.
+        let up = w.join(".codex/config.toml");
+        std::fs::write(&up, "model_instructions_file = \"/x\"\n").unwrap();
+        assert_eq!(refusal(&cwd), Ok(()));
+        let e = layer_candidates(&cwd, &covered, None).unwrap_err();
+        assert!(e.contains("model_instructions_file"), "{e}");
+        std::fs::remove_file(&up).unwrap();
+        std::os::unix::fs::symlink(d.join("t.toml"), &up).unwrap();
+        for live in [false, true] {
+            if live {
+                std::fs::write(d.join("t.toml"), "").unwrap();
+            }
+            let e = layer_candidates(&cwd, &covered, None).unwrap_err();
+            assert!(e.contains("is a link"), "{e}");
+        }
+        std::fs::remove_file(cwd.join(".codex/config.toml")).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(cwd.join(".codex/config.toml"))
+            .status()
+            .unwrap()
+            .success());
+        assert!(layer_candidates(&cwd, &[], None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }
