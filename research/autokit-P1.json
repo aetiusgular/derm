@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "task": "autokit-P1",
+  "problem": "Rule 6 (research before a change) is only an instruction, so the gate must refuse the tool call itself, and must refuse when the hook breaks.",
+  "pins": {"claude-code": "2.1.337"},
+  "sources": [
+    {
+      "ref": "anthropics/claude-code@v2.1.337:CHANGELOG.md:4243",
+      "kind": "changelog",
+      "tool": "claude-code",
+      "version": "2.1.337",
+      "about_change": false,
+      "passage": "a hook that can't start, times out, or exits with an unexpected code blocks the action instead of letting it through",
+      "claim": "With onFailure set to block (2.1.295 and later), a hook that cannot run refuses the call, so the gate fails closed.",
+      "mark": "V"
+    },
+    {
+      "ref": "anthropics/claude-plugins-official@669039194fe272fe458c3c112cb6441b6dcc25a2:plugins/hookify/core/rule_engine.py:75",
+      "kind": "source",
+      "tool": "claude-code",
+      "version": null,
+      "about_change": false,
+      "passage": "\"hookEventName\": hook_event,\n\"permissionDecision\": \"deny\"",
+      "claim": "Anthropic's own PreToolUse hook refuses a call with permissionDecision deny inside hookSpecificOutput, not with an exit code.",
+      "mark": "V"
+    },
+    {
+      "ref": "https://code.claude.com/docs/en/hooks",
+      "kind": "official-docs",
+      "tool": "claude-code",
+      "version": null,
+      "about_change": false,
+      "passage": "On most events, when a hook fails or times out, Claude Code still carries out the action.",
+      "claim": "Without onFailure a broken gate lets every call through, so the setting is needed.",
+      "mark": "V"
+    }
+  ],
+  "planned_change": "A Claude Code plugin whose PreToolUse hook denies edits, patches and commits in a repository that carries research/.gate until research/<task>.approved passes, plus a check over commits, a fetch check, an approval writer, an audit and an index.",
+  "failing_test": "tests/auto/test_research_gate.py: an edit with no approval is refused; an approval over a changed record is refused."
+}
