@@ -11,9 +11,11 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -21,7 +23,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/auto/research-gate"
-HOOK = GATE / "plugin/gate/hook.py"
 TRANSCRIPT = "a1b2c3d4e5f60718"
 
 
@@ -74,12 +75,23 @@ def approval(raw, task="T1", **over):
     return app
 
 
+def run_tool(case, *args):
+    p = subprocess.run(
+        [sys.executable, "-B", str(GATE / "rgate.py"), "--repo", str(case.repo), *args],
+        env=case.env,
+        capture_output=True,
+        text=True,
+    )
+    return p.returncode, p.stdout + p.stderr
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
         self.repo = self.tmp / "repo"
+        self.plugin = GATE / "plugin"
         self.r = self.repo / "research"
         self.r.mkdir(parents=True)
         self.r.chmod(0o755)
@@ -109,12 +121,18 @@ class Case(unittest.TestCase):
         p = self.put(f"research/{task}.json", rec or record(task))
         return self.put(f"research/{task}.approved", approval(p.read_bytes(), task, **over))
 
-    def raw(self, data, env=None):
-        return subprocess.run(
-            [sys.executable, "-I", "-B", str(HOOK)], input=data, env=env or self.env, capture_output=True, text=True
-        )
+    def arm_ref(self, rev="HEAD"):
+        """What a fetch of an armed integration branch leaves."""
+        self.git("update-ref", "refs/remotes/origin/integration/x", rev)
 
-    def call(self, tool, inp, cwd=None, **extra):
+    def raw(self, data, env=None, cwd=None):
+        # The command line hooks.json gives, as Claude Code's exec form runs it.
+        h = json.loads((GATE / "plugin/hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]
+        argv = [h["command"], *(a.replace("${CLAUDE_PLUGIN_ROOT}", str(self.plugin)) for a in h["args"])]
+        env = dict({"RESEARCH_GATE": "on"}, **(self.env if env is None else env))
+        return subprocess.run(argv, input=data, env=env, cwd=cwd or self.repo, capture_output=True, text=True)
+
+    def call(self, tool, inp, cwd=None, env=None, **extra):
         d = {
             "session_id": "s",
             "transcript_path": "/t.jsonl",
@@ -126,7 +144,7 @@ class Case(unittest.TestCase):
             "tool_use_id": "toolu_01",
         }
         d.update(extra)
-        return self.raw(json.dumps(d))
+        return self.raw(json.dumps(d), env=env, cwd=cwd)
 
     def edit(self, rel="src/a.c", old="int a;", new="int c;", **kw):
         return self.call("Edit", {"file_path": str(self.repo / rel), "old_string": old, "new_string": new}, **kw)
@@ -242,15 +260,9 @@ class Hook(Case):
             with self.subTest(data=data):
                 self.refused(self.raw(data))
 
-    def test_git_that_cannot_run_is_refused(self):
-        (self.r / ".gate").unlink()
-        d = {
-            "cwd": str(self.repo),
-            "hook_event_name": "PreToolUse",
-            "tool_name": "Edit",
-            "tool_input": {"file_path": str(self.repo / "src/a.c"), "old_string": "a", "new_string": "b"},
-        }
-        self.refused(self.raw(json.dumps(d), env={"PATH": "/nonexistent", "HOME": str(self.tmp)}))
+    def test_git_that_cannot_run_is_refused_in_an_armed_repository(self):
+        self.approve()
+        self.refused(self.edit(env={"PATH": "/nonexistent", "HOME": str(self.tmp)}))
 
     def test_the_gate_holds_when_its_marker_is_deleted_from_the_worktree(self):
         (self.r / ".gate").unlink()
@@ -498,6 +510,37 @@ class Fetch(unittest.TestCase):
         self.assertEqual(self.check(("ok", "<p>the <b>passage</b> of\nsource&nbsp;number 1</p>"), **url)[0], "pass")
         self.assertEqual(self.check(("ok", "<script>the passage of source number 1</script>"), **url)[0], "fail")
 
+    def test_a_comment_is_not_the_page(self):
+        url = {"ref": "https://x.org/a", "kind": "official-docs", "version": None}
+        self.assertEqual(self.check(("ok", "<p>x</p><!-- the passage of source number 1 -->"), **url)[0], "fail")
+
+    def test_a_hostile_page_does_not_hang_it(self):
+        url = {"ref": "https://x.org/a", "kind": "official-docs", "version": None}
+        for part in ("<script ", "<!--", "<a b='", "<![CDATA[", "</", "<script></", "&#"):
+            t = time.monotonic()
+            self.assertNotEqual(self.check(("ok", "<p>" + part * (10**6 // len(part))), **url)[0], "pass")
+            self.assertLess(time.monotonic() - t, 20, part)
+
+    def test_a_drip_and_a_huge_page_are_not_checked(self):
+        for chunk, size in ((b"x", 0.02), (b"x" * 65536, 0)):
+            r = mock.MagicMock()
+            r.__enter__.return_value = r
+            r.headers.get_content_type.return_value = "text/html"
+            r.read1.side_effect = lambda n, c=chunk, s=size: time.sleep(s) or c
+            with mock.patch.object(self.rg, "OPENER") as o, mock.patch.object(self.rg, "DEADLINE", 0.5):
+                o.open.return_value = r
+                self.assertEqual(self.rg.fetch("https://x.org/")[0], "not checked")
+
+    def test_a_branch_is_no_tag_and_odd_versions_are_read(self):
+        s = record()["sources"]
+        self.assertTrue(self.rg.core.record_errors(record(sources=[dict(s[0], ref="acme/tool@main:f:1"), s[1]]), "T1"))
+        for v in ("9.9p1", "26", "1.2.3-rc.1"):
+            rec = record(
+                pins={"tool": v},
+                sources=[dict(s[0], ref="acme/tool@V_9_9_P1:f:1", version=v), dict(s[1], ref="https://x.org/i", version=v)],
+            )
+            self.assertEqual(self.rg.core.record_errors(rec, "T1"), [])
+
     def test_what_cannot_be_fetched_is_not_checked_and_a_dead_link_fails(self):
         self.assertEqual(self.check(("not checked", "403"))[0], "not checked")
         self.assertEqual(self.check(("fail", "404"))[0], "fail")
@@ -543,16 +586,36 @@ class Approve(Case):
             code = self.rg.main(["--repo", str(self.repo), *args])
         return code, out.getvalue()
 
-    def approve_run(self, ratings=("supports", "supports"), transcript=TRANSCRIPT, sha=None):
-        rv = {
+    def review(self, ratings=("supports", "supports"), sha=None, fetched=False):
+        one = {"kind_ok": True, "version_ok": True, "fetched": fetched, "why": ""}
+        return {
             "task": "T1",
             "record_sha256": sha or hashlib.sha256(self.rec.read_bytes()).hexdigest(),
             "missing": "a source at 1.2.3",
-            "sources": [{"n": i + 1, "rating": r, "kind_ok": True, "version_ok": True, "why": ""} for i, r in enumerate(ratings)],
+            "sources": [dict(one, n=i + 1, rating=r) for i, r in enumerate(ratings)],
         }
+
+    def approve_run(self, ratings=("supports", "supports"), transcript=TRANSCRIPT, sha=None, fetched=False):
         p = self.tmp / "review.json"
-        p.write_text(json.dumps(rv))
+        p.write_text(json.dumps(self.review(ratings, sha, fetched)))
         return self.run_gate("approve", "T1", "--review", str(p), "--transcript", transcript)
+
+    def transcript(self, prompt=None, tools=(), review=None):
+        """The shape of SessionMessage (agent SDK 0.3.337, sdk.d.ts:7552) with API message
+        blocks, written by hand: this container keeps no transcript to record."""
+        if prompt is None:
+            prompt = self.run_gate("prompt", "T1")[1]
+        use = [{"type": "tool_use", "id": "t", "name": n, "input": i} for n, i in tools]
+        end = "Done.\n```json\n" + json.dumps(review or self.review()) + "\n```"
+        rows = [
+            {"type": "user", "message": {"role": "user", "content": prompt}},
+            {"type": "assistant", "message": {"role": "assistant", "content": use}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": end}]}},
+        ]
+        log = self.tmp / f"tr/p/s/subagents/agent-{TRANSCRIPT}.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return self.run_gate("audit", "--transcripts", str(self.tmp / "tr"))
 
     def test_a_pass_is_written_and_the_hook_accepts_it(self):
         code, out = self.approve_run()
@@ -583,21 +646,45 @@ class Approve(Case):
         self.assertEqual(self.approve_run(transcript="")[0], 2)
         self.assertFalse((self.r / "T1.approved").exists())
 
-    def test_the_audit_lists_an_approval_with_no_transcript(self):
+    def test_the_audit_reads_the_reviewers_transcript(self):
         self.approve_run()
-        t = self.tmp / "tr"
-        t.mkdir()
-        log = t / f"agent-{TRANSCRIPT}.jsonl"
-        log.write_text(hashlib.sha256(self.rec.read_bytes()).hexdigest())
-        self.assertEqual(self.run_gate("audit", "--transcripts", str(t))[0], 0)
-        log.write_text("another review")
-        self.assertIn("never names this record", self.run_gate("audit", "--transcripts", str(t))[1])
-        log.unlink()
-        self.assertIn("not found", self.run_gate("audit", "--transcripts", str(t))[1])
+        self.assertEqual(self.run_gate("audit", "--transcripts", str(self.tmp))[0], 1)
+        code, out = self.transcript(tools=[("WebFetch", {"url": "https://x.org"}), ("Read", {})])
+        self.assertEqual(code, 0, out)
+        sha = self.review()["record_sha256"]
+        # M3: a worker's own transcript holds the sha too.
+        self.assertIn("reviewer's prompt", self.transcript(prompt=f"Build T1. {sha}")[1])
+        for tool in ("Write", "Bash", "Agent", "mcp__x__y"):
+            self.assertIn(tool, self.transcript(tools=[(tool, {})])[1])
+        self.assertIn("another verdict", self.transcript(review=self.review(("supports", "related")))[1])
+
+    def test_the_audit_lists_an_approval_with_no_transcript(self):
         self.put("research/T1.approved", approval(self.rec.read_bytes(), reviewer_transcript=None))
         code, out = self.run_gate("audit")
         self.assertEqual(code, 1)
         self.assertIn("T1: no reviewer transcript", out)
+
+    def test_the_main_sessions_id_is_no_reviewer(self):
+        self.assertEqual(self.approve_run(transcript="943c341b-aeee-4be7-9d09-a5662fe87177")[0], 2)
+
+    def test_the_reviewers_own_fetch_counts_where_the_script_cannot(self):
+        self.machine[1] = ("not checked", "403")
+        self.assertEqual(self.approve_run(fetched=True)[0], 0)
+        self.allowed(self.edit())
+        self.assertIn("reviewer-fetched", self.run_gate("audit")[1])
+        ref = json.loads(self.rec.read_text())["sources"][1]["ref"]
+        self.assertIn("never opened", self.transcript(review=self.review(fetched=True))[1])
+        url = "https://raw.githubusercontent.com/acme/tool/v1.2.3/src/f2.c"
+        self.assertEqual(ref, "acme/tool@v1.2.3:src/f2.c:2")
+        code, out = self.transcript(tools=[("WebFetch", {"url": url})], review=self.review(fetched=True))
+        self.assertEqual(code, 0, out)
+        self.machine[1] = ("fail", "the passage is not there")
+        self.assertEqual(self.approve_run(fetched=True)[0], 1)
+
+    def test_a_second_wait_goes_to_the_digest(self):
+        self.machine[1] = ("not checked", "403")
+        self.assertNotIn("DIGEST", self.approve_run()[1])
+        self.assertIn("DIGEST", self.approve_run()[1])
 
     def test_the_index_lists_approved_records_only(self):
         self.assertNotIn("T1", self.run_gate("index")[1])
@@ -698,14 +785,293 @@ class Commits(Case):
             self.git("commit", "-q", "--allow-empty", "-m", "x\n\nTask: T2")
 
 
+class Off(Case):
+    """H2: nothing happens unless RESEARCH_GATE=on, and nothing is refused outside an armed repository."""
+
+    def copy_plugin(self):
+        shutil.copytree(GATE / "plugin", self.tmp / "plugin")
+        self.plugin = self.tmp / "plugin"
+
+    def other(self):
+        d = self.tmp / "other"
+        subprocess.run(["git", "init", "-q", str(d)], env=self.env, check=True)
+        return d
+
+    def test_without_the_switch_nothing_happens(self):
+        for v in ("", "off", "ON", "1"):
+            self.allowed(self.edit(env=dict(self.env, RESEARCH_GATE=v)))
+            self.allowed(self.raw("{", env=dict(self.env, RESEARCH_GATE=v)))
+
+    def test_log_mode_writes_the_reason_and_refuses_nothing(self):
+        log = self.tmp / "gate.log"
+        env = dict(self.env, RESEARCH_GATE_MODE="log", RESEARCH_GATE_LOG=str(log))
+        self.allowed(self.edit(env=env))
+        self.assertIn("T1", log.read_text())
+        self.allowed(self.edit(env=dict(env, RESEARCH_GATE_LOG="/nonexistent/x")))
+        self.refused(self.edit(env=dict(env, RESEARCH_GATE_MODE="other")))
+
+    def test_a_missing_plugin_folder_is_no_decision(self):
+        # `sh <missing file>` exits 2 under dash, which Claude Code reads as a refusal.
+        self.plugin = self.tmp / "gone"
+        self.allowed(self.edit())
+
+    def test_a_broken_python_refuses_only_in_an_armed_repository(self):
+        self.copy_plugin()
+        (self.plugin / "gate/hook.py").write_text("import nothing_like_this\n")
+        other = self.other()
+        self.refused(self.edit())
+        self.refused(self.bash("ls"))
+        self.allowed(self.bash("git commit", cwd=other))
+        for f in (other / "x", self.tmp / "x"):
+            self.allowed(self.call("Write", {"file_path": str(f), "content": '"file_path": "/x"'}))
+        self.allowed(self.raw("{", cwd=self.tmp))
+
+    def test_broken_modules_refuse_only_in_an_armed_repository(self):
+        self.copy_plugin()
+        for name in ("core.py", "shell.py"):
+            (self.plugin / "gate" / name).write_text("raise RuntimeError\n")
+            self.refused(self.edit())
+            self.allowed(self.bash("git commit", cwd=self.other()))
+
+    def test_a_broken_git_outside_an_armed_repository_is_no_decision(self):
+        other = self.other()
+        edit = {"file_path": str(other / "a"), "old_string": "a", "new_string": "b"}
+        self.allowed(self.call("Edit", edit, cwd=other, env={"PATH": "/nonexistent", "HOME": str(self.tmp)}))
+        stub = self.tmp / "bin/git"
+        stub.parent.mkdir()
+        stub.write_text("#!/bin/sh\necho 'You have not agreed to the Xcode license agreements' >&2\nexit 69\n")
+        stub.chmod(0o755)
+        self.allowed(self.call("Edit", edit, cwd=other, env=dict(self.env, PATH=f"{stub.parent}:/usr/bin:/bin")))
+        (other / ".git/config").write_text("[broken\n")
+        self.allowed(self.call("Edit", edit, cwd=other))
+        self.allowed(self.bash("git commit; echo 'open", cwd=other))
+
+    def test_bad_input_outside_an_armed_repository_is_no_decision(self):
+        for data in ("", "{", "[]", "{}", json.dumps({"tool_name": "Edit", "tool_input": {}, "cwd": str(self.tmp)})):
+            self.allowed(self.raw(data, cwd=self.tmp))
+
+    def test_a_gate_files_text_is_cut_in_the_reason(self):
+        self.approve(verdict="x" * 5000)
+        self.assertLess(len(self.edit().stdout), 600)
+
+
+class OldBranches(Case):
+    """H1 and M4: a branch from before the marker, or from before a close, opens nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.armed = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--orphan", "pre")
+        self.git("rm", "-rqf", ".")
+        self.put("src/a.c", "int a;\nint b;\n")
+        self.git("add", "src")
+        self.git("commit", "-qm", "before the marker")
+        self.old = self.git("rev-parse", "HEAD")
+        self.put("research/.gate", "on\n")
+        self.put("research/.gitignore", ".task\n")
+        self.git("add", "research")
+        self.git("commit", "-qm", "arm")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def judge(self, rng=None):
+        return run_tool(self, "commits", rng or f"{self.base}..HEAD")
+
+    def test_the_hook_holds_on_a_branch_without_the_marker(self):
+        self.git("checkout", "-q", "-b", "w", self.old)
+        self.allowed(self.edit())
+        self.arm_ref(self.base)
+        self.refused(self.edit())
+        self.refused(self.bash("git commit -m x"))
+
+    def test_work_on_a_branch_from_before_the_marker_fails(self):
+        self.git("checkout", "-q", "-b", "w", self.old)
+        self.put("src/evil.c", "x")
+        self.git("add", "src")
+        self.git("commit", "-qm", "x")
+        self.git("checkout", "-q", "pre")
+        self.git("merge", "-q", "--no-ff", "-m", "m", "w")
+        code, out = self.judge()
+        self.assertEqual(code, 1, out)
+
+    def test_an_orphan_branch_fails(self):
+        self.git("checkout", "-q", "--orphan", "o")
+        self.git("rm", "-rqf", ".")
+        self.put("src/evil.c", "x")
+        self.git("add", "src")
+        self.git("commit", "-qm", "x")
+        self.git("checkout", "-q", "pre")
+        self.git("merge", "-q", "--allow-unrelated-histories", "--no-ff", "-m", "m", "o")
+        self.assertEqual(self.judge()[0], 1)
+
+    def test_a_commit_the_base_waives_passes_and_the_list_is_written_once(self):
+        self.git("checkout", "-q", "-b", "w", self.old)
+        self.put("src/lane.c", "x")
+        self.git("add", "src")
+        self.git("commit", "-qm", "open before the gate")
+        self.git("update-ref", "refs/remotes/origin/lane", "HEAD")
+        self.git("checkout", "-q", "-b", "int", self.old)
+        self.git("update-ref", "refs/remotes/origin/integration/x", "HEAD")
+        code, out = run_tool(self, "arm", "origin/integration/x")
+        self.assertEqual(code, 0, out)
+        self.git("add", "research")
+        self.git("commit", "-qm", "arm")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("merge", "-q", "--no-ff", "-m", "m", "w")
+        code, out = self.judge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("waived", out)
+        self.put("research/pregate.txt", "0" * 40 + "\n")
+        self.git("commit", "-qam", "more waivers")
+        self.assertEqual(self.judge()[0], 1)
+
+    def test_a_range_is_two_dots_from_an_armed_base(self):
+        for rng in (f"{self.base}...HEAD", "HEAD", "..HEAD", f"{self.base}..", "--all..HEAD"):
+            self.assertEqual(self.judge(rng)[0], 2, rng)
+        self.arm_ref(self.base)
+        self.assertEqual(self.judge(f"{self.old}..HEAD")[0], 2)
+
+    def test_a_closed_task_opens_nothing_on_an_older_branch(self):
+        self.put("research/.task", "T1\n")
+        self.approve()
+        self.git("add", "research")
+        self.git("commit", "-qm", "r")
+        self.git("branch", "w")
+        self.assertEqual(run_tool(self, "close", "T1")[0], 0)
+        self.git("add", "-A", "research")
+        self.git("commit", "-qm", "close")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "w")
+        self.allowed(self.edit())
+        self.arm_ref(self.base)
+        self.refused(self.edit(), "closed")
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        self.assertIn("closed", self.judge()[1])
+
+    def test_git_replace_hides_nothing(self):
+        self.put("src/a.c", "evil")
+        self.git("commit", "-qam", "x")
+        evil = self.git("rev-parse", "HEAD")
+        self.git("replace", evil, self.git("commit-tree", "-p", self.base, "-m", "x", f"{self.base}^{{tree}}"))
+        self.assertEqual(self.judge()[0], 1)
+
+
+class Corners(Case):
+    def test_a_merge_that_drops_an_approved_change_fails(self):
+        self.put("research/.gitignore", ".task\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "i")
+        base = self.git("rev-parse", "HEAD")
+        self.git("branch", "w")
+        self.approve()
+        self.put("src/a.c", "fixed")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x\n\nTask: T1")
+        self.git("checkout", "-q", "w")
+        self.git("commit", "-q", "--allow-empty", "-m", "e")
+        self.git("merge", "-q", "-s", "ours", "-m", "m", "main")
+        self.assertEqual(run_tool(self, "commits", f"{base}..HEAD")[0], 1)
+
+    def test_only_the_gates_own_files_pass_with_no_task(self):
+        base = self.git("rev-parse", "HEAD")
+        self.put("research/run.sh", "evil")
+        self.git("add", "research/run.sh")
+        self.git("commit", "-qm", "x")
+        self.assertEqual(run_tool(self, "commits", f"{base}..HEAD")[0], 1)
+
+    def test_a_second_name_for_a_file_is_refused(self):
+        os.link(self.repo / "src/a.c", self.r / "X.json")
+        self.refused(self.bash("echo x > research/X.json"))
+        self.refused(self.call("Write", {"file_path": str(self.r / "X.json"), "content": ""}))
+        self.refused(self.bash("ln src/a.c research/Y.json"))
+
+    def test_a_repository_made_inside_does_not_hide_the_outer_one(self):
+        self.git("init", "-q", "src")
+        self.refused(self.edit())
+        self.git("worktree", "add", "-q", "--detach", str(self.repo / "wt"))
+        self.put("wt/research/.task", "T2\n")
+        rec = self.put("wt/research/T2.json", record("T2"))
+        self.put("wt/research/T2.approved", approval(rec.read_bytes(), "T2"))
+        self.allowed(self.edit("wt/src/a.c"))
+
+    def test_rules_plans_and_instructions_are_never_exempt(self):
+        for p in (
+            "CLAUDE.md",
+            "docs/CLAUDE.md",
+            "docs/AGENTS.md",
+            "docs/x/SKILL.md",
+            "plans/x.md",
+            "docs/rules_of_engagement.md",
+            "plans/parallel/kit_plan.md",
+            "README.md",
+        ):
+            for cls in ("status-doc", "typo"):
+                if (cls, p) == ("typo", "README.md"):
+                    continue
+                self.put("research/T1.exempt.json", {"schema": 1, "task": "T1", "class": cls, "paths": [p], "reason": "r"})
+                with self.subTest(p=p, cls=cls):
+                    self.refused(self.edit(p))
+        self.put(
+            "research/T1.exempt.json",
+            {"schema": 1, "task": "T1", "class": "status-doc", "paths": ["plans/parallel/s.md"], "reason": "r"},
+        )
+        self.allowed(self.edit("plans/parallel/s.md"))
+
+    def test_more_plain_shell_forms(self):
+        for c in (
+            "((x = 1 << 2))\ngit commit",
+            "bash -o pipefail -c 'git commit'",
+            "sudo -u root git commit",
+            "timeout -s KILL 5 git commit",
+            "env -u X git commit",
+            "git stash pop",
+            "git reset --hard",
+            "git checkout HEAD~1 -- src/a.c",
+            "git pull",
+            "git rebase x",
+        ):
+            with self.subTest(c=c):
+                self.refused(self.bash(c))
+        self.refused(self.bash('cd repo; echo x > "$F"', cwd=self.tmp))
+
+    def test_more_that_is_no_write(self):
+        for c in (
+            "[[ a > b ]]",
+            "if [[ a > b && c < d ]]; then ls; fi",
+            "(( 3 > 2 ))",
+            "echo $'it\\'s'",
+            "git commit --dry-run",
+            "git restore --staged x",
+            "git pull --ff-only",
+            "git rebase --abort",
+            "git checkout main",
+            "git stash list",
+            "git reset -q",
+        ):
+            with self.subTest(c=c):
+                self.allowed(self.bash(c))
+
+    def test_many_targets_are_quick(self):
+        self.approve()
+        t = time.monotonic()
+        self.allowed(self.bash("rm " + " ".join(f"src/f{i}" for i in range(3000))))
+        self.assertLess(time.monotonic() - t, 5)
+
+
+class Reviewer(unittest.TestCase):
+    def test_it_is_started_with_reading_tools_only(self):
+        head = (GATE / "plugin/agents/reviewer.md").read_text().split("---")[1]
+        self.assertIn("\ntools: Read, Grep, WebFetch\n", head)
+
+
 class Plugin(unittest.TestCase):
-    def test_the_hook_fails_closed_and_the_plugin_can_be_uploaded(self):
+    def test_the_hooks_command_and_folder(self):
         groups = json.loads((GATE / "plugin/hooks/hooks.json").read_text())["hooks"]["PreToolUse"]
         self.assertEqual({t for g in groups for t in g["matcher"].split("|")}, {"Edit", "Write", "NotebookEdit", "Bash"})
-        for g in groups:
-            for h in g["hooks"]:
-                self.assertEqual((h["type"], h["onFailure"]), ("command", "block"))
-                self.assertEqual(h["args"][-1], "${CLAUDE_PLUGIN_ROOT}/gate/hook.py")
+        hooks = [h for g in groups for h in g["hooks"]]
+        self.assertTrue(all(h == hooks[0] for h in hooks))
+        # H2: no onFailure until a live run has shown what it does.
+        self.assertNotIn("onFailure", hooks[0])
         # claude.com/docs/plugins/platform-support: a top-level bin/ cannot be installed on an account.
         self.assertFalse((GATE / "plugin/bin").exists())
 
