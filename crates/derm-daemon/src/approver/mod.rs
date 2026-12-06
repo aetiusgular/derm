@@ -26,9 +26,10 @@ pub(super) mod project;
 // quiet window.
 pub(crate) mod signin;
 
-/// SBT-7: whether a card is still in its first `signin::ANSWER_DELAY`.
+/// SBT-7: whether a card is still in its first `signin::ANSWER_DELAY`, or
+/// not yet pushed.
 fn too_soon(p: &Pending) -> bool {
-    p.pushed.elapsed() < signin::ANSWER_DELAY
+    p.pushed.is_none_or(|t| t.elapsed() < signin::ANSWER_DELAY)
 }
 
 /// The platform's password checker, found once.
@@ -107,7 +108,7 @@ impl Daemon {
                     chat: request.chat.clone(),
                     signin_start,
                     signin: request.tool == signin::SIGNIN_TOOL,
-                    pushed: Instant::now(),
+                    pushed: None,
                 },
             );
         }
@@ -117,10 +118,11 @@ impl Daemon {
             approvers.retain(|a| a.send_line(line.clone()));
             reached = approvers.len();
         }
-        // SBT-7: the delay counts from the push itself, not from the entry.
+        // SBT-7: the delay counts from the push itself; until then a yes is
+        // too soon.
         if let Ok(mut pending) = self.pending.lock() {
             if let Some(p) = pending.get_mut(&(request.chat.clone(), request.id.clone())) {
-                p.pushed = Instant::now();
+                p.pushed = Some(Instant::now());
             }
         }
         let outcome = if reached == 0 {

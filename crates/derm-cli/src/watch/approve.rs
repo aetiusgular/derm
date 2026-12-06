@@ -212,8 +212,13 @@ pub fn cannot_check(error: &str) -> bool {
 /// Whether the daemon refused a yes on a sign-in card for coming in the
 /// card's first second (SBT-7): the card still waits, so the approver shows
 /// it again and takes the next answer (review C3-2).
+/// The error comes as `check_ok` gives it, "the daemon refused: <error>";
+/// only the daemon's own error starting "too soon:" matches (fix round 1,
+/// R-5).
 pub fn too_soon(error: &str) -> bool {
-    error.contains("too soon")
+    error
+        .strip_prefix("the daemon refused: ")
+        .is_some_and(|e| e.starts_with("too soon:"))
 }
 
 /// The approver's loop: shows one request at a time, sends the answer typed
@@ -1038,6 +1043,23 @@ mod tests {
         assert_eq!(a.len(), 2, "{out}");
         assert_eq!(a[1]["answer"], "yes", "{out}");
         assert!(out.contains("yes sent for signin-1"), "{out}");
+    }
+
+    /// Fix round 1, R-5: only the daemon's own "too soon:" error, as
+    /// `check_ok` passes it on, keeps a card for that reason.
+    #[test]
+    fn sbt_7_too_soon_matches_only_the_daemons_own_error() {
+        assert!(too_soon(
+            "the daemon refused: too soon: a sign-in card takes no yes in its first second; it still waits, answer again"
+        ));
+        for other in [
+            "too soon: not from the daemon",
+            "the daemon refused: no such request, or it was answered or timed out (too soon?)",
+            "the daemon refused: your password is needed because it is too soon",
+            "daemon protocol: a reply without ok: {\"error\":\"too soon:\"}",
+        ] {
+            assert!(!too_soon(other), "{other}");
+        }
     }
 
     #[test]

@@ -602,6 +602,30 @@ mod session_tests {
         assert!(alt_pop < leave && leave < main_pop, "{tail:?}");
     }
 
+    /// Fix round 1, R-2: a harness that exits on its own, even with a mode
+    /// still set, gets no reset (the decided trigger is a signal death; a
+    /// wider one is a separate call).
+    #[test]
+    fn ms_5_a_harness_that_exits_on_its_own_gets_no_reset() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for (script, code) in [
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 0", 0),
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 128", 128),
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 193", 193),
+        ] {
+            let p = Person::new();
+            let (st, _, _) = run(&p, script, None).join().unwrap();
+            assert_eq!(st.code(), Some(code));
+            p.wait_for("OWNEND");
+            std::thread::sleep(Duration::from_millis(200));
+            let tail = after(&p.seen(), "OWNEND");
+            assert!(
+                !tail.contains('\x1b'),
+                "exit {code}: a reset was written: {tail:?}"
+            );
+        }
+    }
+
     /// MS-5 through a wrapper: bubblewrap 0.11.1 reports a child killed by
     /// signal n as exit 128 + n (`bubblewrap.c` `propagate_exit_status`),
     /// as sh does, so derm sees a code, not a signal. The resets are

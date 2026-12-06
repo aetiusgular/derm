@@ -756,3 +756,35 @@ impl Drop for Session {
         self.restore();
     }
 }
+
+#[cfg(test)]
+mod died_by_signal_tests {
+    use super::died_by_signal;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    /// Fix round 1, R-2: the trigger's edges. A wait status of `code << 8`
+    /// is an exit with that code; a status of `n` (1 to 127) is death by
+    /// signal n (wait(2), `WIFSIGNALED`).
+    #[test]
+    fn ms_5_died_by_signal_is_a_signal_or_an_exit_code_of_129_to_192() {
+        for (raw, want) in [
+            (0, false),
+            (1 << 8, false),
+            (128 << 8, false),
+            (129 << 8, true),
+            (137 << 8, true),
+            (192 << 8, true),
+            (193 << 8, false),
+            (255 << 8, false),
+            (9, true),
+            (15, true),
+        ] {
+            assert_eq!(
+                died_by_signal(&ExitStatus::from_raw(raw)),
+                want,
+                "wait status {raw:#x}"
+            );
+        }
+    }
+}

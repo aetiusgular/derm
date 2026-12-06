@@ -507,6 +507,46 @@ fn sbt_7_a_signin_card_takes_no_answer_in_its_first_second() {
     assert_eq!(got.answer, Some(Answer::Yes));
     assert_eq!(got.by, Some(AnsweredBy::Approver));
 
+    // Fix round 1, R-1: an early yes on a card whose yes needs a person
+    // check (`ran_as_you`, `person::needed_before_start`) is refused as too
+    // soon before the check, so no password is checked or spent, and the
+    // password it came with is zeroed.
+    let d2 = d.clone();
+    let t = std::thread::spawn(move || {
+        d2.op_signin_ask(&Who::Daemon, ask("c-sbt7-pw", SigninAt::Start, 30))
+    });
+    let req = pushed(&rx, Duration::from_secs(5)).expect("a card");
+    let at = Instant::now();
+    let id = req["id"].as_str().unwrap().to_string();
+    let mut pw = b"not-the-password".to_vec();
+    let r = d.op_answer_proved_scoped(
+        out.conn,
+        &id,
+        Some("c-sbt7-pw"),
+        Answer::Yes,
+        AnswerScope::Once,
+        Some(&mut pw),
+        true,
+    );
+    assert!(
+        at.elapsed() < DELAY,
+        "the early answer took too long to test"
+    );
+    let e = r.error.clone().unwrap_or_default();
+    assert!(!r.ok, "{r:?}");
+    assert!(e.contains("too soon") && !e.contains("password"), "{e}");
+    assert_eq!(pw.len(), 16);
+    assert!(pw.iter().all(|b| *b == 0), "the password was not zeroed");
+    let n = d.op_answer(
+        out.conn,
+        &id,
+        Some("c-sbt7-pw"),
+        Answer::No,
+        AnswerScope::Once,
+    );
+    assert!(n.ok, "{n:?}");
+    assert_eq!(t.join().unwrap().answer, Some(Answer::No));
+
     // A renewal card: an early yes is refused, an early no is taken at once
     // (C3-1), by each path.
     for proved in [false, true] {

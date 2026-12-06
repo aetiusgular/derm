@@ -699,8 +699,9 @@ struct Pending {
     /// A sign-in card (`approver::signin::SIGNIN_TOOL`): a yes in its first
     /// `approver::signin::ANSWER_DELAY` after `pushed` is refused (SBT-7).
     signin: bool,
-    /// When the card went to the approvers.
-    pushed: std::time::Instant,
+    /// When the card went to the approvers: `None` until the push is
+    /// queued, and a yes is too soon while it is `None` (fix round 1, R-3).
+    pushed: Option<std::time::Instant>,
 }
 
 /// Where the daemon keeps its files.
