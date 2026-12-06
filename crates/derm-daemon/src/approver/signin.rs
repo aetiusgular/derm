@@ -48,6 +48,19 @@ pub const START_MAX_SECONDS: u32 = 120;
 /// (note CF section 4), so derm answers before the harness gives up.
 pub const RENEWAL_MAX_SECONDS: u32 = 30;
 
+/// How long a sign-in card takes no yes after its push (SBT-7; the driver's
+/// call F-3 (a), 6 Dec 2026). A renewal card can follow a start card at
+/// once (the box saw 0.38 s, `acctP2_fix.md`), and a yes typed for the first
+/// must not land on the second. A no is taken at once (review C3-1). Prior
+/// art: Firefox's `security.dialog_enable_delay`, 1000 ms.
+pub const ANSWER_DELAY: Duration = Duration::from_millis(1000);
+
+/// The error an early yes gets; the card keeps waiting, and every approver
+/// keeps it open and takes the next answer (review C3-2). Approvers match
+/// "too soon".
+pub const TOO_SOON: &str =
+    "too soon: a sign-in card takes no yes in its first second; it still waits, answer again";
+
 /// The services a sign-in ask may name (call 22).
 const SERVICES: &[&str] = &["claude-code", "codex", "pi"];
 

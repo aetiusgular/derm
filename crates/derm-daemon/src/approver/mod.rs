@@ -26,6 +26,11 @@ pub(super) mod project;
 // quiet window.
 pub(crate) mod signin;
 
+/// SBT-7: whether a card is still in its first `signin::ANSWER_DELAY`.
+fn too_soon(p: &Pending) -> bool {
+    p.pushed.elapsed() < signin::ANSWER_DELAY
+}
+
 /// The platform's password checker, found once.
 fn person_checker() -> &'static dyn person::Checker {
     static CHECKER: std::sync::OnceLock<Box<dyn person::Checker>> = std::sync::OnceLock::new();
@@ -101,6 +106,8 @@ impl Daemon {
                     answer: tx,
                     chat: request.chat.clone(),
                     signin_start,
+                    signin: request.tool == signin::SIGNIN_TOOL,
+                    pushed: Instant::now(),
                 },
             );
         }
@@ -109,6 +116,12 @@ impl Daemon {
         if let (Some(line), Ok(mut approvers)) = (line, self.approvers.lock()) {
             approvers.retain(|a| a.send_line(line.clone()));
             reached = approvers.len();
+        }
+        // SBT-7: the delay counts from the push itself, not from the entry.
+        if let Ok(mut pending) = self.pending.lock() {
+            if let Some(p) = pending.get_mut(&(request.chat.clone(), request.id.clone())) {
+                p.pushed = Instant::now();
+            }
         }
         let outcome = if reached == 0 {
             (Answer::No, AnswerScope::Once, AnsweredBy::None, Value::Null)
@@ -181,6 +194,12 @@ impl Daemon {
         match (waiting.next(), waiting.next()) {
             // The channel holds one answer: the first wins, the rest fail
             // to send and are told nothing more.
+            // SBT-7: a yes on a sign-in card in its first second is refused
+            // and the card keeps waiting; a no is taken at once (review
+            // C3-1).
+            (Some((_, p)), None) if answer == Answer::Yes && p.signin && too_soon(p) => {
+                error(signin::TOO_SOON)
+            }
             (Some((_, p)), None) => {
                 let _ = p.answer.try_send((answer, scope, who));
                 ok()
@@ -231,6 +250,14 @@ impl Daemon {
         password: Option<&mut Vec<u8>>,
         ran_as_you: bool,
     ) -> Reply {
+        // SBT-7: an early yes on a sign-in card is refused before the person
+        // check, so no password is spent on it (`op_answer` checks again).
+        if answer == Answer::Yes && self.signin_yes_too_soon(conn, id, chat) {
+            if let Some(p) = password {
+                person::wipe(p);
+            }
+            return error(signin::TOO_SOON);
+        }
         if answer == Answer::Yes {
             // The chat the yes is for: named, or the one chat waiting on `id`.
             let target = match chat {
@@ -307,6 +334,29 @@ impl Daemon {
             person::wipe(p);
         }
         self.op_answer(conn, id, chat, answer, scope)
+    }
+
+    /// SBT-7: whether `conn` is an approver and the one request it names is
+    /// a sign-in card still in its first `signin::ANSWER_DELAY`.
+    fn signin_yes_too_soon(&self, conn: u64, id: &str, chat: Option<&str>) -> bool {
+        let is_approver = self
+            .approvers
+            .lock()
+            .ok()
+            .is_some_and(|a| a.iter().any(|o| o.conn == conn));
+        if !is_approver {
+            return false;
+        }
+        let Ok(pending) = self.pending.lock() else {
+            return false;
+        };
+        let mut waiting = pending
+            .iter()
+            .filter(|((c, i), _)| i == id && chat.is_none_or(|want| want == c));
+        match (waiting.next(), waiting.next()) {
+            (Some((_, p)), None) => p.signin && too_soon(p),
+            _ => false,
+        }
     }
 
     /// Records a person check: the chat, the request, why it was needed and

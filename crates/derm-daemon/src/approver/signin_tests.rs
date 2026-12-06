@@ -185,6 +185,8 @@ fn s2_the_approver_answers_a_start_and_the_person_check_reads_it_apart() {
     );
     assert!(summary.contains("gh"), "{summary}");
     let id = req["id"].as_str().unwrap().to_string();
+    // SBT-7: a sign-in card takes no yes in its first second.
+    std::thread::sleep(ANSWER_DELAY);
     let r = d.op_answer_proved_scoped(
         out.conn,
         &id,
@@ -403,6 +405,8 @@ fn sr2_4_a_renewal_yes_goes_through_the_person_check() {
     });
     let req = pushed(&rx, Duration::from_secs(5)).expect("a card");
     let id = req["id"].as_str().unwrap().to_string();
+    // SBT-7: a sign-in card takes no yes in its first second.
+    std::thread::sleep(ANSWER_DELAY);
     let r = d.op_answer_proved_scoped(
         out.conn,
         &id,
@@ -424,5 +428,125 @@ fn sr2_4_a_renewal_yes_goes_through_the_person_check() {
     );
     assert!(n.ok, "{n:?}");
     assert_eq!(t.join().unwrap().answer, Some(Answer::No));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// SBT-7 (F-3 (a), with review C3-1 and C3-2): a sign-in card takes no yes
+/// in its first 1000 ms after its push, by either answer path, so a yes
+/// typed for the start card cannot land on a renewal card shown right after
+/// it. The early yes is refused with "too soon" and the card keeps waiting;
+/// a yes after the delay is taken. A no is taken at once (C3-1).
+#[test]
+fn sbt_7_a_signin_card_takes_no_answer_in_its_first_second() {
+    // The delay, written out here so this test runs against code that has
+    // no name for it.
+    const DELAY: Duration = Duration::from_millis(1000);
+    assert_eq!(ANSWER_DELAY, DELAY);
+    let (d, root) = daemon();
+    let (out, rx) = approver(&d);
+
+    // A start card: an early yes is refused by `op_answer` and by
+    // `op_answer_proved_scoped`, and the card still waits.
+    let d2 = d.clone();
+    let t = std::thread::spawn(move || {
+        d2.op_signin_ask(&Who::Daemon, ask("c-sbt7", SigninAt::Start, 30))
+    });
+    let req = pushed(&rx, Duration::from_secs(5)).expect("a card");
+    let at = Instant::now();
+    let id = req["id"].as_str().unwrap().to_string();
+    let r = d.op_answer(
+        out.conn,
+        &id,
+        Some("c-sbt7"),
+        Answer::Yes,
+        AnswerScope::Once,
+    );
+    assert!(!r.ok, "an early yes by op_answer was taken: {r:?}");
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("too soon"),
+        "{r:?}"
+    );
+    let r = d.op_answer_proved_scoped(
+        out.conn,
+        &id,
+        Some("c-sbt7"),
+        Answer::Yes,
+        AnswerScope::Once,
+        None,
+        false,
+    );
+    assert!(
+        !r.ok,
+        "an early yes by op_answer_proved_scoped was taken: {r:?}"
+    );
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("too soon"),
+        "{r:?}"
+    );
+    assert!(
+        at.elapsed() < DELAY,
+        "the early answers took too long to test"
+    );
+    assert!(
+        !t.is_finished(),
+        "the card stopped waiting after an early yes"
+    );
+    // After the delay, the same yes is taken.
+    std::thread::sleep(DELAY.saturating_sub(at.elapsed()) + Duration::from_millis(50));
+    let r = d.op_answer_proved_scoped(
+        out.conn,
+        &id,
+        Some("c-sbt7"),
+        Answer::Yes,
+        AnswerScope::Once,
+        None,
+        false,
+    );
+    assert!(r.ok, "{r:?}");
+    let got = t.join().unwrap();
+    assert_eq!(got.answer, Some(Answer::Yes));
+    assert_eq!(got.by, Some(AnsweredBy::Approver));
+
+    // A renewal card: an early yes is refused, an early no is taken at once
+    // (C3-1), by each path.
+    for proved in [false, true] {
+        let chat = format!("c-sbt7-renew-{proved}");
+        let d2 = d.clone();
+        let c2 = chat.clone();
+        let t = std::thread::spawn(move || {
+            let mut a = ask(&c2, SigninAt::Renewal, 20);
+            // One sign-in per round, so the first round's no starts no
+            // quiet window for the second.
+            a.account = Some(format!("derm-r{}", u8::from(proved)));
+            d2.op_signin_ask(&Who::Daemon, a)
+        });
+        let req = pushed(&rx, Duration::from_secs(5)).expect("a renewal card");
+        let at = Instant::now();
+        let id = req["id"].as_str().unwrap().to_string();
+        let yes = d.op_answer(out.conn, &id, Some(&chat), Answer::Yes, AnswerScope::Once);
+        assert!(!yes.ok, "{yes:?}");
+        assert!(
+            yes.error.as_deref().unwrap_or("").contains("too soon"),
+            "{yes:?}"
+        );
+        let no = if proved {
+            d.op_answer_proved_scoped(
+                out.conn,
+                &id,
+                Some(&chat),
+                Answer::No,
+                AnswerScope::Once,
+                None,
+                false,
+            )
+        } else {
+            d.op_answer(out.conn, &id, Some(&chat), Answer::No, AnswerScope::Once)
+        };
+        assert!(no.ok, "an early no was refused: {no:?}");
+        assert!(at.elapsed() < DELAY);
+        let got = t.join().unwrap();
+        assert_eq!(got.answer, Some(Answer::No));
+        assert_eq!(got.by, Some(AnsweredBy::Approver));
+    }
     let _ = std::fs::remove_dir_all(root);
 }

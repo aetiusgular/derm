@@ -696,6 +696,11 @@ struct Pending {
     /// `run.start` yet, which the person check reads apart
     /// (`approver::signin`).
     signin_start: bool,
+    /// A sign-in card (`approver::signin::SIGNIN_TOOL`): a yes in its first
+    /// `approver::signin::ANSWER_DELAY` after `pushed` is refused (SBT-7).
+    signin: bool,
+    /// When the card went to the approvers.
+    pushed: std::time::Instant,
 }
 
 /// Where the daemon keeps its files.

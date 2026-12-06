@@ -209,6 +209,13 @@ pub fn cannot_check(error: &str) -> bool {
     error.contains("needs a person check")
 }
 
+/// Whether the daemon refused a yes on a sign-in card for coming in the
+/// card's first second (SBT-7): the card still waits, so the approver shows
+/// it again and takes the next answer (review C3-2).
+pub fn too_soon(error: &str) -> bool {
+    error.contains("too soon")
+}
+
 /// The approver's loop: shows one request at a time, sends the answer typed
 /// for it, and keeps the rest in order. `flush` drops typed-ahead input
 /// when a prompt is shown (the real one calls `tcflush` on the terminal).
@@ -330,7 +337,9 @@ pub fn serve_with(
                     // A wrong password: the card again, so y can be tried
                     // once more after the daemon's back-off. No check can
                     // run: the reason and the card, so Enter can answer no.
-                    (Err(e), Some(w)) if answer.with_proof || cannot_check(&e) => {
+                    // A yes too soon on a sign-in card (SBT-7): the reason
+                    // and the card, so y can be typed again.
+                    (Err(e), Some(w)) if answer.with_proof || cannot_check(&e) || too_soon(&e) => {
                         let _ = writeln!(out, "  not sent for {id}: {e}");
                         flush();
                         prompt(out, &w, queue.len());
@@ -986,6 +995,49 @@ mod tests {
         let a = answers(&wire);
         assert_eq!(a.len(), 2, "{out}");
         assert_eq!(a[1]["answer"], "no", "{out}");
+    }
+
+    /// SBT-7, review C3-2: the daemon refuses a yes on a sign-in card in
+    /// its first second ("too soon") and keeps the card waiting. The
+    /// approver must keep it too: say why, show the card again, and send
+    /// the next answer typed for it. Before, it said "too late" and dropped
+    /// the card, so the request could only time out to no.
+    #[test]
+    fn sbt_7_a_too_soon_yes_keeps_the_card_and_takes_the_next_answer() {
+        let (tx, rx) = mpsc::channel();
+        let wire = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let w = Wire(wire.clone());
+        let h = std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut flush = || {};
+            serve(&rx, w, &mut out, &mut flush);
+            String::from_utf8(out).unwrap()
+        });
+        tx.send(In::Daemon(Incoming::Approve(json!({
+            "id": "signin-1", "chat": "derm-c1", "harness": "codex", "tool": "derm.signin",
+            "summary": "a connection to the codex sign-in host", "timeoutSeconds": 20
+        }))))
+        .unwrap();
+        std::thread::sleep(SETTLE + Duration::from_millis(100));
+        tx.send(In::Typed("y\n".into(), Instant::now())).unwrap();
+        tx.send(In::Daemon(Incoming::Reply(json!({"ok": false, "error":
+            "too soon: a sign-in card takes no yes in its first second; it still waits, answer again"}))))
+            .unwrap();
+        std::thread::sleep(SETTLE + Duration::from_millis(150));
+        tx.send(In::Typed("y\n".into(), Instant::now())).unwrap();
+        tx.send(In::Daemon(Incoming::Reply(json!({"ok": true}))))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        tx.send(In::TtyGone).unwrap();
+        let out = h.join().unwrap();
+        assert!(!out.contains("too late"), "{out}");
+        assert!(out.contains("not sent for signin-1"), "{out}");
+        assert!(out.contains("too soon"), "{out}");
+        assert_eq!(out.matches("Allow this one call?").count(), 2, "{out}");
+        let a = answers(&wire);
+        assert_eq!(a.len(), 2, "{out}");
+        assert_eq!(a[1]["answer"], "yes", "{out}");
+        assert!(out.contains("yes sent for signin-1"), "{out}");
     }
 
     #[test]
