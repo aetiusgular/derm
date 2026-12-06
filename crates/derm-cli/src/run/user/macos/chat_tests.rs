@@ -378,3 +378,94 @@ fn n3_a_write_root_the_helper_refuses_refuses_before_the_lock_and_the_plan() {
     assert!(f.steps.is_empty(), "{:?}", f.steps);
     assert!(f.plans.is_empty());
 }
+
+/// A seam with the real per-account lock (`lock.rs`) in a folder of the
+/// test's, and the daemon's list as given.
+struct LockSeam {
+    dir: std::path::PathBuf,
+    rows: Vec<Value>,
+}
+
+impl Seam for LockSeam {
+    type Lock = super::super::lock::AccountLock;
+    fn lock(&mut self, account: &str) -> Result<Self::Lock, String> {
+        super::super::lock::lock_account(&self.dir, account, Duration::from_millis(300))
+    }
+    fn running(&mut self) -> Result<Vec<Value>, String> {
+        Ok(self.rows.clone())
+    }
+    fn write_plan(&mut self, chat: &str, _text: &str) -> Result<String, String> {
+        Ok(format!("/Users/p/.derm/plans/run-{chat}-1"))
+    }
+    fn remove_plan(&mut self, _path: &str) {}
+    fn say(&mut self, _line: &str) {}
+}
+
+/// p3ab review 2, low 2 (part 4a, red first): contract C2 (5) holds the
+/// account's lock "until `report.running` shows the chat's own row,
+/// alive", and C11 has several chats of one project at once. Until the row
+/// is listed a second start waits and is refused; once
+/// [`confirm_and_release`] reads it alive the lock goes: a second chat of
+/// the same project starts (no sweep), a chat of another project is
+/// refused by the row it reads. A row not listed keeps the lock.
+#[test]
+fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_starts() {
+    let dir = std::env::temp_dir().join(format!("p4a-lockspan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let begin = |chat: &'static str, dir_: &'static str, project: &'static str| ChatStart {
+        spec: LaunchSpec {
+            account: "derm-max",
+            home: HOME,
+            chat,
+            chat_dir: dir_,
+            helper: HELPER,
+            harness: "/usr/local/lib/derm/bin/claude",
+            harness_args: &[],
+            profile: crate::run::user::macos::ProfileArgs::default(),
+        },
+        project,
+        codex: false,
+        store: STORE,
+        plan_env: &[],
+        token: TOKEN,
+    };
+    const C2: &str = "/private/var/lib/derm/agents/max/chats/c2";
+    const C3: &str = "/private/var/lib/derm/agents/max/chats/c3";
+    let mut a = LockSeam {
+        dir: dir.clone(),
+        rows: vec![],
+    };
+    let mut first = prepare(&mut a, &begin("c1", DIR, "web")).unwrap();
+    assert!(first.idle);
+    // Not listed yet: the lock stays, and a second start waits, refused.
+    let listed = vec![row("c1", "derm-max", "web")];
+    let mut b = LockSeam {
+        dir: dir.clone(),
+        rows: listed.clone(),
+    };
+    let e = prepare(&mut b, &begin("c2", C2, "web")).unwrap_err();
+    assert!(e.contains("lock") || e.contains("holds"), "{e}");
+    // The daemon lists no row for c1: refused, and the lock is kept.
+    assert!(confirm_and_release(&mut a, &mut first, "derm-max", "c1").is_err());
+    assert!(first.lock.is_some());
+    assert!(prepare(&mut b, &begin("c2", C2, "web")).is_err());
+    // Listed alive: the lock goes.
+    a.rows = listed.clone();
+    confirm_and_release(&mut a, &mut first, "derm-max", "c1").unwrap();
+    assert!(first.lock.is_none());
+    let mut second = prepare(&mut b, &begin("c2", C2, "web")).unwrap();
+    assert!(!second.idle, "a joining chat never sweeps");
+    b.rows.push(row("c2", "derm-max", "web"));
+    confirm_and_release(&mut b, &mut second, "derm-max", "c2").unwrap();
+    // Another project: refused by the rows, with the lock free.
+    let mut c = LockSeam {
+        dir: dir.clone(),
+        rows: b.rows.clone(),
+    };
+    let e = prepare(&mut c, &begin("c3", C3, "api")).unwrap_err();
+    assert!(e.contains("runs project web"), "{e}");
+    finish(&mut a, first);
+    finish(&mut b, second);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
