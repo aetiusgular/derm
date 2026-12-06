@@ -658,6 +658,31 @@ class Approve(Case):
             self.assertIn(tool, self.transcript(tools=[(tool, {})])[1])
         self.assertIn("another verdict", self.transcript(review=self.review(("supports", "related")))[1])
 
+    def test_the_audit_cannot_check_where_no_transcripts_are_kept(self):
+        """Second review, M3: with no agent transcript under the folder at all, every honest
+        approval would read "not found". That is "cannot check here", not a fault."""
+        self.approve_run()
+        empty = self.tmp / "none"
+        (empty / "p/s/tool-results").mkdir(parents=True)
+        code, out = self.run_gate("audit", "--transcripts", str(empty))
+        self.assertEqual(code, 4, out)
+        self.assertIn("cannot check here", out)
+        self.assertNotIn("not found", out)
+        # A fault the audit can see without transcripts is still a fault.
+        self.put("research/T2.json", record("T2"))
+        self.put("research/T2.approved", approval((self.r / "T2.json").read_bytes(), "T2", reviewer_transcript=None))
+        code, out = self.run_gate("audit", "--transcripts", str(empty))
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot check here", out)
+        # Where some transcript is kept, a missing one is still "not found".
+        (self.r / "T2.approved").unlink()
+        other = empty / "p/s/subagents/agent-ffffffffffffffff0.jsonl"
+        other.parent.mkdir(parents=True)
+        other.write_text("")
+        code, out = self.run_gate("audit", "--transcripts", str(empty))
+        self.assertEqual(code, 1, out)
+        self.assertIn("not found", out)
+
     def test_the_audit_lists_an_approval_with_no_transcript(self):
         self.put("research/T1.approved", approval(self.rec.read_bytes(), reviewer_transcript=None))
         code, out = self.run_gate("audit")
@@ -783,6 +808,101 @@ class Commits(Case):
         self.git("commit", "-qam", "x\n\nTask: T1")
         with self.assertRaises(subprocess.CalledProcessError):
             self.git("commit", "-q", "--allow-empty", "-m", "x\n\nTask: T2")
+
+
+class ApprovalInBase(Case):
+    """Second review, M3: the driver commits the record and its approval to the integration
+    branch before the work starts; `commits` takes an approval only if BASE holds the same bytes.
+    A worker never pushes the integration branch, so one it wrote itself fails."""
+
+    def setUp(self):
+        super().setUp()
+        self.put("research/.gitignore", ".task\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ignore")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def judge(self):
+        return run_tool(self, "commits", f"{self.base}..HEAD")
+
+    def driver_approves(self, task="T1", rec=None):
+        """The driver, in its own clone of the integration branch."""
+        self.approve(task, rec)
+        self.git("add", "research")
+        self.git("commit", "-qm", f"research: approve {task}")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def test_an_approval_only_on_the_branch_fails(self):
+        self.approve()
+        self.git("add", "research")
+        self.git("commit", "-qm", "research")
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        code, out = self.judge()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not the integration branch's", out)
+
+    def test_an_approval_with_the_work_in_one_commit_fails_too(self):
+        self.approve()
+        self.put("src/a.c", "x")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x\n\nTask: T1")
+        self.assertEqual(self.judge()[0], 1)
+
+    def test_an_approval_byte_identical_in_base_passes(self):
+        self.driver_approves()
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        code, out = self.judge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("task T1 approved", out)
+
+    def test_a_base_approval_with_other_bytes_fails(self):
+        self.driver_approves()
+        # Same verdict, other bytes: re-indented on the branch.
+        app = self.r / "T1.approved"
+        app.write_text(json.dumps(json.loads(app.read_text())))
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        code, out = self.judge()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not the integration branch's", out)
+
+    def test_a_record_rewritten_with_its_own_approval_on_the_branch_fails(self):
+        self.driver_approves()
+        self.approve(rec=record(problem="Something else."))
+        self.put("src/a.c", "x")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x\n\nTask: T1")
+        self.assertEqual(self.judge()[0], 1)
+
+    def test_another_tasks_base_approval_opens_nothing(self):
+        self.driver_approves("T2")
+        self.approve()
+        self.git("add", "research")
+        self.git("commit", "-qm", "research")
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        self.assertEqual(self.judge()[0], 1)
+
+    def test_closing_the_task_in_the_range_still_passes(self):
+        self.driver_approves()
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x\n\nTask: T1")
+        self.assertEqual(run_tool(self, "close", "T1")[0], 0)
+        self.git("add", "-A", "research")
+        self.git("commit", "-qm", "close")
+        code, out = self.judge()
+        self.assertEqual(code, 0, out)
+
+    def test_an_exemption_still_needs_nothing_in_base(self):
+        self.put("research/T1.exempt.json", {"schema": 1, "task": "T1", "class": "typo", "paths": ["src/a.c"], "reason": "r"})
+        self.put("src/a.c", "int c;\nint b;\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x\n\nTask: T1")
+        code, out = self.judge()
+        self.assertEqual(code, 0, out)
+        self.assertIn("exempt", out)
 
 
 class Off(Case):
