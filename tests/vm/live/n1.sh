@@ -1,3 +1,6 @@
+# NOT A STEP, evidence for nothing: a live model can forge a pass here
+# (auto_A3_r7_review.md R7R-1 to R7R-5). Kept for its parsers and tests; the
+# step is ../steps/n1.sh (C15R-6).
 # tag: auto
 # harness: codex
 # qwen: no

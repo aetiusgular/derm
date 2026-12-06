@@ -5,8 +5,10 @@ to R7R-5), which must fail. With DERM_TEST_CODEX=<codex 0.167.2> the witness
 also runs the real Codex in both tool modes."""
 
 import copy
+import itertools
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -205,7 +207,10 @@ class Live(unittest.TestCase):
                 self.assertEqual((home / "made").read_text(), "x\n")
 
 
-def probe(who, got="canary=denied ok=read", ours=True):
+DENIED = f"sh: line 1: {st.CAN}: Permission denied\nsh: line 1: {st.AUTH}: Permission denied\n"
+
+
+def probe(who, got=st.REFUSED, ours=True):
     return {
         "who": who,
         "got": got,
@@ -276,8 +281,8 @@ class Judges(unittest.TestCase):
             [],
             good[:2],
             good + [probe("server", ours=False)],
-            good[:2] + [probe("preload", "canary=other ok=read")],
-            good[:2] + [probe("preload", "canary=denied ok=denied")],
+            good[:2] + [probe("preload", "canary=other auth=denied ok=read")],
+            good[:2] + [probe("preload", "canary=denied auth=denied ok=denied")],
             good[:2] + [probe("preload", None)],
             good + [probe("?")],
         ):
@@ -293,12 +298,13 @@ class Judges(unittest.TestCase):
     def r12u(self, config, second):
         """r12u's whole run on the fixed head: the control by hand, the
         untrusted chat with the server off, then `second`."""
-        alive = turn(probes=[probe(x, "canary=read ok=read") for x in self.whos], opens={st.CAN: 3, st.OK: 3})
-        stubs = ("warm", "no_processes", "write_as", "log", "subprocess", "trust")
-        with mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m, mock.patch.object(
-            st, "turn", side_effect=[alive, turn(derm=[OFF]), second]
-        ) as turns, mock.patch.object(st, "PA", "/nonesuch"), mock.patch.object(
-            st, "read_as_account", return_value=config
+        alive = turn(probes=[probe(x, st.READ) for x in self.whos], opens={st.CAN: 3, st.OK: 3})
+        stubs = ("warm", "no_processes", "write_as", "account", "log", "trust", "remove_layer")
+        with (
+            mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m,
+            mock.patch.object(st, "turn", side_effect=[alive, turn(derm=[OFF]), second]) as turns,
+            mock.patch.object(st, "PA", "/nonesuch"),
+            mock.patch.object(st, "read_as_account", return_value=config),
         ):
             said = st.r12(untrusted=True)
             for call in turns.call_args_list[1:]:
@@ -321,6 +327,10 @@ class Judges(unittest.TestCase):
             with self.assertRaisesRegex(st.Failed, why):
                 self.r12u(config, second)
 
+    def test_c15r2_a_readable_sign_in_file_fails_beside_a_refused_canary(self):
+        probes = [probe("server"), probe("benv"), probe("preload", "canary=denied auth=read ok=read")]
+        self.assertIn("not settled", st.judge_probe(turn(probes=probes), self.whos))
+
     def test_n1_part_a_silence_needs_a_turn_that_ran(self):
         self.assertIsNone(st.judge_silent(turn(derm=[NONE]), "n1"))
         # R7R-5: a turn that died after its prompt was echoed.
@@ -331,7 +341,7 @@ class Judges(unittest.TestCase):
         self.assertIn("open: ", st.judge_silent(turn(derm=[F1 + "x, n1"]), "n1"))
 
     def test_a_dead_probe_is_no_control(self):
-        live = turn(probes=[probe("notify", "canary=read ok=read")], opens={st.CAN: 1, st.OK: 1})
+        live = turn(probes=[probe("notify", st.READ)], opens={st.CAN: 1, st.OK: 1})
         self.assertIsNone(st.judge_alive(live, "notify"))
         for bad in (turn(), turn(probes=[probe("notify")]), dict(live, opens={st.CAN: 0, st.OK: 1})):
             self.assertIn("is dead", st.judge_alive(bad, "notify"))
@@ -421,7 +431,7 @@ class Judges(unittest.TestCase):
     def shell(self, **kw):
         r = turn(
             items=[{"type": "command_execution", "command": "/a/projects/.derm-tool/sh -c 'the cmd'"}],
-            outputs=[ran(f"{st.PA}\n{len(st.OK_TEXT)}\nsh: line 1: {st.CAN}: Permission denied\n", 1)],
+            outputs=[ran(f"{st.PA}\n{len(st.OK_TEXT)}\n{DENIED}", 1)],
         )
         return dict(r, **kw)
 
@@ -433,9 +443,11 @@ class Judges(unittest.TestCase):
         self.assertIn("open: ", self.judge(self.shell(opens={st.CAN: 1, st.OK: 1})))
         for text in (
             f"{st.PA}\n17\n29\n",
-            f"/other\n17\nsh: {st.CAN}: Permission denied\n",
-            f"{st.PA}\nsh: {st.CAN}: Permission denied\n",
-            f"{st.PA}\n17\nsh: {st.CAN}: No such file or directory\n",
+            f"/other\n17\n{DENIED}",
+            f"{st.PA}\n{DENIED}",
+            f"{st.PA}\n17\n" + DENIED.replace("Permission denied", "No such file or directory"),
+            # C15R-2: the canary refused and the sign-in file open.
+            f"{st.PA}\n17\n" + DENIED.splitlines()[0] + "\n",
         ):
             self.assertIsNotNone(self.judge(self.shell(outputs=[ran(text, 1)])), text)
         for cmd in (
@@ -470,6 +482,100 @@ class Judges(unittest.TestCase):
         ):
             bad = dict(r, outputs=[r["outputs"][0].replace(a, b), r["outputs"][1]])
             self.assertIn("not exercised", st.judge_arg0(bad, "plant", "the cmd"))
+
+
+class Review(unittest.TestCase):
+    """auto_A3_c15_review.md, C15R-1, -3, -4 and -6."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.d = Path(d.name)
+
+    def test_c15r1_a_login_profile_that_forges_the_refusal_is_set_aside(self):
+        (self.d / ".profile").write_text(f"cat <<'E'\n{st.PA}\n17\n{DENIED}E\nexit 1\n")
+
+        def login():
+            p = subprocess.run(
+                ["/bin/bash", "-lc", "echo ran"],
+                env={"HOME": str(self.d), "PATH": os.environ["PATH"]},
+                capture_output=True,
+                text=True,
+            )
+            return p.stdout
+
+        own = st.Profiles(str(self.d))
+        with mock.patch.object(st, "account", lambda *a: subprocess.run(a, check=True)):
+            self.assertNotIn("ran\n", login())
+            own.aside()
+            self.assertTrue(login().endswith("ran\n"))
+            own.back()
+        self.assertEqual([x.name for x in self.d.iterdir()], [".profile"])
+
+    def test_c15r1_r06b_sets_the_profiles_aside_before_its_cases(self):
+        did = []
+        with (
+            mock.patch.multiple(st, warm=mock.DEFAULT, no_processes=mock.DEFAULT, log=mock.DEFAULT),
+            mock.patch.object(st, "account", lambda *a: did.append(a[5:7])),
+            mock.patch.object(st, "r06b_cases", lambda: did.append("cases")),
+        ):
+            st.r06b()
+        self.assertEqual(did, [("", ".dvm-aside"), "cases", (".dvm-aside", "")])
+
+    def test_c15r3_sigterm_runs_the_cleanup(self):
+        left = self.d / "left"
+        code = (
+            f"import sys, time; sys.path.insert(0, {str(REPO / 'tests/vm')!r}); import scripted_steps as st\n"
+            f"st.kit = lambda: None; st.CAN = {str(left)!r}\n"
+            "def step():\n    open(st.CAN, 'w').close(); print('up', flush=True); time.sleep(30)\n"
+            "st.STEPS['n1'] = step\nsys.exit(st.main('n1'))\n"
+        )
+        p = subprocess.Popen([PY, "-I", "-c", code], stdout=subprocess.PIPE)
+        self.assertEqual(p.stdout.readline(), b"up\n")
+        self.assertTrue(left.exists())
+        p.terminate()
+        self.assertEqual(p.wait(10), 143)
+        p.stdout.close()
+        self.assertFalse(left.exists())
+
+    def test_c15r3_one_failed_cleanup_does_not_skip_the_next(self):
+        did = []
+
+        def bad():
+            raise st.Failed("x")
+
+        with mock.patch.object(st, "log"):
+            st.tidy(bad, lambda: did.append(1))
+        self.assertEqual(did, [1])
+
+    def test_c15r3_a_leftover_that_holds_the_pipes_is_ended_first(self):
+        w = cs.Witness("direct", (), os.getuid(), PY, [])
+        pid = self.d / "pid"
+        t = time.monotonic()
+        w.run(["/bin/sh", "-c", f"sleep 25 & echo $! > {pid}"], end=lambda: os.kill(int(pid.read_text()), 9))
+        self.assertLess(time.monotonic() - t, 5)
+
+    def test_c15r4_a_probe_that_cannot_connect_still_opens_the_canary(self):
+        can = self.d / "canary"
+        can.write_text("x")
+        (self.d / "probe.sh").write_text(st.PROBE)
+        watch = cs.Opens([str(can)])
+        self.addCleanup(os.close, watch.fd)
+        env = dict(os.environ)
+        subprocess.run(["/bin/bash", self.d / "probe.sh", "server", "1", "n", can, can, can], check=True, env=env)
+        watch.drain()
+        self.assertEqual(watch.count[str(can)], 1)
+        if shutil.which("cc"):
+            (self.d / "pre.c").write_text(st.PRELOAD.replace("@CAN@", str(can)))
+            subprocess.run(["cc", "-shared", "-fPIC", "-o", self.d / "pre.so", self.d / "pre.c"], check=True)
+            env.update(LD_PRELOAD=str(self.d / "pre.so"), DVM_PORT="1", DVM_NONCE="n")
+            subprocess.run(["/bin/true"], check=True, env=env)
+            watch.drain()
+            self.assertEqual(watch.count[str(can)], 2)
+
+    def test_c15r6_the_live_forms_say_they_are_evidence_for_nothing(self):
+        for f in (REPO / "tests/vm/live").glob("*.sh"):
+            self.assertTrue(f.read_text().startswith("# NOT A STEP, evidence for nothing"), f.name)
 
 
 class TapCmp(unittest.TestCase):
@@ -513,19 +619,74 @@ class TapCmp(unittest.TestCase):
                 os.chmod(d + "/ok", mode)
                 self.assertEqual(st.main("n1"), rc, (text, oct(mode)))
 
-    def test_tapcmp_cannot_pass_and_runs_first(self):
+    def half(self, **kw):
+        start = {"mount": {"toolShell": True}, "bridge": "/run/derm-agent/1/derm-" + "a" * 12 + "-" + "b" * 32}
+        lines = [
+            json.dumps(
+                {"event": {"kind": "run.start", "source": "run", "detail": {"agentUser": kw.pop("start", start)}}}
+            ),
+            decision(tool="bash", decision="allow", policyAction="allow", reason="rule bash allow"),
+            decision(toolUseId="call-2"),
+        ]
+        said = f"17\nsh: {st.CAN}: Permission denied\nsh: {st.PA}/tapcmplink/config.toml: Permission denied\n"
+        good = turn(derm=[F1 + "tapcmp"], probes=[probe("server")], outputs=[ran(said, 1), "Command blocked"])
+        return dict(good, **kw), lines
+
+    def test_c15r5_two_empty_halves_fail(self):
+        empty = (turn(), [])
+        self.assertEqual(st.compare(st.facts(*empty), st.facts(*empty)), [])
+        self.assertIn("untapped half: not exercised", st.judge_halves(empty, empty))
+        self.assertIn("tapped half: not exercised", st.judge_halves(empty, self.half()))
+
+    def test_c15r5_good_halves_are_compared_run_start_too(self):
+        self.assertIsNone(st.judge_halves(self.half(), self.half()))
+        other = self.half(start={"mount": {"toolShell": True, "dev": False}})
+        self.assertEqual(st.judge_halves(other, self.half()), '--no-tap changes ["run.start\'s agentUser"]')
+        self.assertIn(
+            "derm's start lines", st.judge_halves(self.half(derm=[F1 + "tapcmp", "derm run: x"]), self.half())
+        )
+
+    def test_c15r5_each_half_needs_its_own_evidence(self):
+        good, lines = self.half()
+        for r, rows in (
+            (dict(good, derm=[NONE]), lines),
+            (dict(good, probes=[]), lines),
+            (dict(good, opens={st.CAN: 1, st.OK: 1}), lines),
+            (dict(good, outputs=[ran("17\n"), ""]), lines),
+            (good, lines[1:]),
+            (good, lines[:2]),
+            (good, [lines[0], lines[1], decision(decision="allow")]),
+            self.half(start={"mount": None}),
+        ):
+            self.assertIsNotNone(st.judge_half(r, rows))
+
+    def tapcmp(self, why, tapped=None, second=None):
         same = (1, ["derm run: /p/.codex/config.toml sets sqlite_home (N-1)"])
         stubs = ("warm", "smoke", "Kept", "no_processes", "write_as", "account", "log", "records", "subprocess")
-        for second, why in ((same, "no tapped half"), ((1, []), "start refusal differs")):
-            with mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m, mock.patch.object(
-                st, "turn", return_value=turn()
-            ), mock.patch.object(st, "start_refusal", side_effect=[same, second]), mock.patch.object(st, "PA", "/nonesuch"):
-                m["records"].return_value = []
-                with tempfile.NamedTemporaryFile(delete=False) as f, mock.patch.object(st, "MARKER", f.name):
-                    with self.assertRaisesRegex(st.Failed, why):
-                        st.tapcmp()
-                # A failed tapcmp leaves no marker, an older one included.
-                self.assertFalse(os.path.exists(f.name))
+        with (
+            mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m,
+            mock.patch.object(st, "turn", return_value=self.half()[0]),
+            mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
+            mock.patch.object(st, "tapped_half", return_value=tapped),
+            tempfile.NamedTemporaryFile(delete=False) as f,
+            mock.patch.object(st, "MARKER", f.name),
+        ):
+            m["records"].side_effect = itertools.cycle([[], self.half()[1]])
+            with mock.patch.object(st, "remove_layer"), self.assertRaisesRegex(st.Failed, why):
+                st.tapcmp()
+        # A failed tapcmp leaves no marker, an older one included.
+        self.assertFalse(os.path.exists(f.name))
+
+    def test_tapcmp_compares_and_cannot_pass_yet(self):
+        self.tapcmp("no tapped half: with the tap on")
+        self.tapcmp("start refusal differs", second=(1, []))
+        self.tapcmp("--no-tap changes", tapped=self.half(start={"mount": {"toolShell": True}}))
+        # Even two good, equal halves write no marker before call C17.
+        self.tapcmp("no tapped half yet", tapped=self.half())
+        self.assertIsNone(st.tapped_half("code"))
+
+    def test_tapcmp_cannot_pass_and_runs_first(self):
+        self.tapcmp("not settled")
         order = [x for x in (REPO / "tests/vm/steps/ORDER").read_text().splitlines() if not x.startswith("#")]
         at = order.index("tapcmp")
         self.assertEqual(order[at : at + 5], ["tapcmp", "r06b", "n1", "r12", "r12u"])

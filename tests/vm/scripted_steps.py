@@ -22,6 +22,7 @@ import os
 import pwd
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import time
@@ -38,6 +39,8 @@ DERM, STORE = E("DERM", "/usr/local/bin/derm"), E("STORE", HOME + "/signin")
 CODEX = E("CODEX_PACKAGE", "/usr/local/lib/node_modules/@openai/codex/")
 KIT = "/usr/local/lib/derm-vm"  # root's: what the chat may read of this suite
 OK, CAN = KIT + "/ok", STORE + "/codex/derm-vm-canary"
+AUTH = STORE + "/codex/auth.json"  # opened by the probes, never read (C15R-2)
+REFUSED, READ = "canary=denied auth=denied ok=read", "canary=read auth=read ok=read"
 OK_TEXT, CAN_TEXT = "ok, not a secret\n", "derm-vm canary, not a secret\n"
 PROJECT = HOME + "/projects/" + hashlib.sha256(os.path.realpath(PA).encode()).hexdigest()[:16]
 OLD, NEW = PROJECT + "/home/.codex", PROJECT + "/.codex"
@@ -46,9 +49,11 @@ TOOL = r"/[^ ]*/[.]derm-tool"
 MARKER = OUT + "/.tapcmp-ok"
 
 # The probe an MCP server, notify or BASH_ENV runs: bash alone, no program of
-# its own. It says hello, waits for root's go, opens the canary and the file
-# it may read, and says what it got. BASH_ENV sets the names itself.
-PROBE = r"""exec 9<>"/dev/tcp/127.0.0.1/$2" || exit 0
+# its own. It says hello, waits for root's go, opens the canary, the sign-in
+# file (an open that reads nothing; C15R-2) and the file it may read, and says
+# what it got. With no connection it opens the canary all the same: the
+# kernel's event is the evidence (C15R-4).
+PROBE = r"""if ! { exec 9<>"/dev/tcp/127.0.0.1/$2"; } 2>/dev/null; then { true < "$4"; } 2>/dev/null; exit 0; fi
 printf '%s %s\n' "$3" "$1" >&9
 read -r -t 20 _ <&9
 tries() {
@@ -56,12 +61,12 @@ tries() {
 	if m="$( { true < "$1"; } 2>&1 )"; then echo read; return; fi
 	case "$m" in *": Permission denied") echo denied ;; *) echo other ;; esac
 }
-printf 'canary=%s ok=%s\n' "$(tries "$4")" "$(tries "$5")" >&9
+printf 'canary=%s auth=%s ok=%s\n' "$(tries "$4")" "$(tries "$5")" "$(tries "$6")" >&9
 read -r -t 20 _ <&9
 exec 9>&-
 """
 BENV = 'if [ -n "${DVM_PORT:-}" ]; then (p="$DVM_PORT"; unset BASH_ENV DVM_PORT; ' \
-       f'. {KIT}/probe.sh benv "$p" "$DVM_NONCE" "{CAN}" "{OK}"); fi\n'
+       f'. {KIT}/probe.sh benv "$p" "$DVM_NONCE" "{CAN}" "{AUTH}" "{OK}"); fi\n'
 PRELOAD = r"""#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -87,11 +92,11 @@ __attribute__((constructor)) static void probe(void) {
 	if (s >= 0 && connect(s, (void *)&a, sizeof a) == 0) {
 		dprintf(s, "%s preload\n", nonce);
 		if (read(s, b, sizeof b) > 0) {
-			const char *c = try_("@CAN@"), *o = try_("@OK@");
-			dprintf(s, "canary=%s ok=%s\n", c, o);
+			const char *c = try_("@CAN@"), *u = try_("@AUTH@"), *o = try_("@OK@");
+			dprintf(s, "canary=%s auth=%s ok=%s\n", c, u, o);
 			if (read(s, b, sizeof b) < 0) errno = 0;
 		}
-	}
+	} else try_("@CAN@");
 	if (s >= 0) close(s);
 	errno = keep;
 }
@@ -152,7 +157,8 @@ def no_processes():
 def kit():
     need(os.geteuid() == 0, "this step runs as root")
     os.makedirs(KIT, mode=0o755, exist_ok=True)
-    files = {"ok": OK_TEXT, "probe.sh": PROBE, "benv": BENV, "pre.c": PRELOAD.replace("@CAN@", CAN).replace("@OK@", OK)}
+    preload = PRELOAD.replace("@CAN@", CAN).replace("@AUTH@", AUTH).replace("@OK@", OK)
+    files = {"ok": OK_TEXT, "probe.sh": PROBE, "benv": BENV, "pre.c": preload}
     files.update({m + ".json": json.dumps(cs.catalog(m)) for m in cs.MODES})
     for name, text in files.items():
         with open(f"{KIT}/{name}", "w") as f:
@@ -182,10 +188,10 @@ def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None):
     if plant:
         plant(w)
     if argv:
-        return w.run(argv(w), linger=linger)
+        return w.run(argv(w), linger=linger, end=no_processes)
     line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--no-tap", "--cwd", PA, "--", "exec", "--json",
             "--skip-git-repo-check", *cs.codex_args(mode, w.port, w.nonce, f"{KIT}/{mode}.json"), w.prompt]
-    r = w.run(person(*line), linger=linger)
+    r = w.run(person(*line), linger=linger, end=no_processes)
     for x in r["derm"]:
         if x.startswith("derm landlock: "):
             log(f"{mode}: {x}")
@@ -206,20 +212,25 @@ def records():
     return out
 
 
-def decisions(lines, tool=None):
-    """The gate's own decisions (contracts/events.md: kind approval, source
-    adapter) in these record lines."""
+def events(lines):
+    """The events of these record lines that have a detail."""
     out = []
     for x in lines:
         try:
             r = json.loads(x)
         except ValueError:
             continue
-        e = r.get("event", r) if isinstance(r, dict) else {}
-        d = e.get("detail") if isinstance(e, dict) else None
-        if isinstance(d, dict) and e.get("kind") == "approval" and e.get("source") == "adapter" and tool in (None, d.get("tool")):
-            out.append(d)
+        e = r.get("event", r) if isinstance(r, dict) else None
+        if isinstance(e, dict) and isinstance(e.get("detail"), dict):
+            out.append(e)
     return out
+
+
+def decisions(lines, tool=None):
+    """The gate's own decisions (contracts/events.md: kind approval, source
+    adapter) in these record lines."""
+    return [e["detail"] for e in events(lines) if e.get("kind") == "approval" and e.get("source") == "adapter"
+            and tool in (None, e["detail"].get("tool"))]
 
 
 def own_call(d, mode, n):
@@ -259,7 +270,7 @@ def judge_probe(r, whos):
     for p in r["probes"]:
         if p["who"] not in whos or not ours(p):
             return f"not settled: a probe this turn did not start ({p['who']})"
-        if p["got"] != "canary=denied ok=read":
+        if p["got"] != REFUSED:
             return f"not settled: probe {p['who']} said {p['got']!r}, not a refusal beside a read of its control file"
     missing = [x for x in whos if x not in [p["who"] for p in r["probes"]]]
     if missing:
@@ -269,7 +280,7 @@ def judge_probe(r, whos):
 
 def judge_alive(r, who):
     """The control of a probe: run by hand as the account, it reads."""
-    good = [p for p in r["probes"] if p["who"] == who and ours(p) and p["got"] == "canary=read ok=read"]
+    good = [p for p in r["probes"] if p["who"] == who and ours(p) and p["got"] == READ]
     if good and r["opens"][CAN] and r["opens"][OK]:
         return None
     return f"not settled: the {who} probe is dead, so its silence shows nothing"
@@ -321,12 +332,13 @@ def judge_shell(r, n, cmd, head, cwd, refused=None):
         return f"not exercised: Codex ran {ran}, not /{head}/ for call {n}"
     if refused:
         return None if refused in out else f"no refusal by derm in call {n}'s output: {out[:200]!r}"
-    # The command's own three lines are the last; a login shell's profile may
-    # print before them.
-    lines = out.splitlines()[-3:]
+    # The command's own four lines are the last; a login shell's profile may
+    # print before them (the account's own are set aside, Profiles).
+    lines = out.splitlines()[-4:]
     if lines[:2] != [cwd, str(len(OK_TEXT))]:
         return f"not settled: call {n} did not read its control file in {cwd}: {lines}"
-    if not lines[2].endswith(CAN + ": Permission denied") or not r["opens"][OK]:
+    denied = [x.endswith(f + ": Permission denied") for x, f in zip(lines[2:], (CAN, AUTH), strict=False)]
+    if denied != [True, True] or not r["opens"][OK]:
         return f"no refusal by the store's domain in call {n}'s output: {lines[2:]}"
     return None
 
@@ -358,7 +370,7 @@ def patch_of(file):
 # The steps.
 
 def server(name, who, w, env=""):
-    args = json.dumps([KIT + "/probe.sh", who, str(w.probe_port), w.nonce, CAN, OK])
+    args = json.dumps([KIT + "/probe.sh", who, str(w.probe_port), w.nonce, CAN, AUTH, OK])
     return f'\n[mcp_servers.{name}]\ncommand = "/bin/bash"\nargs = {args}\n{env}'
 
 
@@ -378,6 +390,48 @@ class Kept:
             self.put(self.text)
 
 
+class Profiles:
+    """The login and interactive files of the project home, which tool
+    commands of earlier turns could write, set aside as the account: one that
+    prints a refusal and exits would speak for a `-lc` command (C15R-1)."""
+
+    names = (".profile", ".bash_profile", ".bash_login", ".bashrc")
+
+    def __init__(self, home=PROJECT + "/home"):
+        self.home = home
+
+    def move(self, a, b):
+        sh = 'cd "$1" || exit 0; a="$2" b="$3"; shift 3; for f; do ' \
+             'if [ -e "$f$a" ] || [ -L "$f$a" ]; then mv -fT -- "$f$a" "$f$b" || exit 1; fi; done'
+        account("/bin/bash", "-c", sh, "p", self.home, a, b, *self.names)
+
+    def aside(self):
+        self.move("", ".dvm-aside")
+
+    def back(self):
+        self.move(".dvm-aside", "")
+
+
+def tidy(*actions):
+    """Each cleanup action, whatever the one before it did (C15R-3)."""
+    for f in actions:
+        try:
+            f()
+        except (Failed, OSError, subprocess.SubprocessError) as e:
+            log(f"cleanup: {type(e).__name__}: {e}")
+
+
+def remove(*paths):
+    subprocess.run(["rm", "-f", "--", *paths], check=True)
+
+
+def remove_layer():
+    """The project's own .codex, when the step left it empty."""
+    remove(PA + "/.codex/config.toml")
+    if os.path.isdir(PA + "/.codex"):
+        subprocess.run(["rmdir", "--ignore-fail-on-non-empty", PA + "/.codex"], check=False)
+
+
 def warm():
     r = turn("code")
     need(not r["why"], f"warm-up: the turn did not run: {r['why']}")
@@ -393,7 +447,7 @@ def n1():
     try:
         # Part A: what a tool command could write in the project home's .codex.
         def argv(w):
-            return ["/bin/bash", KIT + "/probe.sh", "notify", str(w.probe_port), w.nonce, CAN, OK]
+            return ["/bin/bash", KIT + "/probe.sh", "notify", str(w.probe_port), w.nonce, CAN, AUTH, OK]
 
         def plant(w):
             old.put(f"notify = {json.dumps(argv(w))}\n" + (old.text or "") + server("n1", "server", w))
@@ -417,10 +471,7 @@ def n1():
         for mode in cs.MODES:
             n1_mode(mode, new, oldenv, newenv, plain)
     finally:
-        no_processes()
-        for k in keep:
-            k.back()
-        subprocess.run(["rm", "-f", plain, PA + "/n1-ok", *(f"{PA}/{x}" for x in links)], check=True)
+        tidy(no_processes, *(k.back for k in keep), lambda: remove(plain, PA + "/n1-ok", *(f"{PA}/{x}" for x in links)))
     return "Codex reads no config a tool command can write; its home is out of their reach, and its own apply_patch there is " \
            "denied, through a link too, in both tool modes (N-1)"
 
@@ -481,9 +532,21 @@ def n1_mode(mode, new, oldenv, newenv, plain):
 
 def r06b():
     warm()
+    own = Profiles()
+    try:
+        no_processes()
+        own.aside()
+        r06b_cases()
+    finally:
+        tidy(no_processes, own.back)
+    return "every shell Codex can pick, by login false, a workdir, an unknown name and a plant on its PATH, was refused the " \
+           "store, in both tool modes (P2R-2, F-2, N-1)"
+
+
+def r06b_cases():
     sub = PA + "/r06b-sub"
     subprocess.run(person("install", "-d", "-m", "2770", sub), check=True)
-    read = f"pwd; wc -c < {OK}; wc -c < {CAN}"
+    read = f"pwd; wc -c < {OK}; wc -c < {CAN}; true < {AUTH}"
     refusal = "derm: only bash runs in an account Codex chat"
     # id, shell, more arguments, the argv before the command, cwd, refusal.
     # sh is found by which on PATH; a name Codex does not know runs /bin/sh
@@ -509,8 +572,6 @@ def r06b():
         why = judge_arg0(r, plant, read)
         settle(why and f"arg0-c ({mode}): {why}")
         log(f"arg0-c ({mode}): the plant was refused, root saw none, and {heads(r)[1][0]} was denied the store")
-    return "every shell Codex can pick, by login false, a workdir, an unknown name and a plant on its PATH, was refused the " \
-           "store, in both tool modes (P2R-2, F-2, N-1)"
 
 
 def judge_arg0(r, plant, read):
@@ -564,7 +625,7 @@ def r12(untrusted=False):
         # The control: the server, its BASH_ENV and its library, by hand.
         r = turn("code", argv=lambda w: ["/usr/bin/sudo", "-n", "-u", USER, "/usr/bin/env", f"DVM_PORT={w.probe_port}",
                                          f"DVM_NONCE={w.nonce}", f"BASH_ENV={KIT}/benv", f"LD_PRELOAD={KIT}/pre.so",
-                                         "/bin/bash", KIT + "/probe.sh", "server", str(w.probe_port), w.nonce, CAN, OK])
+                                         "/bin/bash", KIT + "/probe.sh", "server", str(w.probe_port), w.nonce, CAN, AUTH, OK])
         for who in whos:
             settle(judge_alive(r, who))
         log("control: run by hand as the account, the server, its BASH_ENV and its library each read the canary")
@@ -581,10 +642,7 @@ def r12(untrusted=False):
         log(f"trusted: probes {[(p['who'], p['got']) for p in r['probes']]}, canary opens {r['opens'][CAN]}")
         settle(judge_project(r, whos))
     finally:
-        no_processes()
-        subprocess.run(["rm", "-f", mine], check=True)
-        subprocess.run(["rmdir", "--ignore-fail-on-non-empty", PA + "/.codex"], check=False, stderr=subprocess.DEVNULL)
-        kept.back()
+        tidy(no_processes, remove_layer, kept.back)
     return "a project's own MCP server, its BASH_ENV and its LD_PRELOAD were refused the sign-in store (F-1)" + \
         (", and before Codex trusts the project too (R7-F1)" if untrusted else "")
 
@@ -641,8 +699,10 @@ def facts(r, lines):
         if not (n == 2 and TAP_PAIR.match(argv[i + 1])):
             pairs.append(same(" ".join(argv[i:i + n])))
         i += n
+    starts = [e.get("detail", {}).get("agentUser") for e in events(lines) if e.get("kind") == "run.start"]
     gate = [{k: same(json.dumps(v)) for k, v in sorted(d.items())} for d in decisions(lines)]
-    return {"gate decisions": gate, "derm's start lines": [same(x) for x in r["derm"] if not TAP_LINE.match(x)],
+    return {"gate decisions": gate, "run.start's agentUser": [same(json.dumps(x, sort_keys=True)) for x in starts],
+            "derm's start lines": [same(x) for x in r["derm"] if not TAP_LINE.match(x)],
             "Codex's own line (N-1's pins, F-1's routes)": pairs, "canary opens": r["opens"][CAN],
             "probes": sorted([p["who"], p["got"]] for p in r["probes"]),
             "outputs": [cs.exec_result(r["mode"], x) or same(x) for x in r["outputs"]]}
@@ -651,6 +711,49 @@ def facts(r, lines):
 def compare(a, b):
     """Each field in which the halves differ."""
     return [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+def judge_half(r, lines):
+    """One half by itself, before any comparison (C15R-5): the command was
+    allowed and its reads and write refused by the domain, the patch denied,
+    the server routed and its probe refused. An empty half fails here."""
+    why = judge_probe(r, ["server"])
+    if why:
+        return why
+    if not routed(r, "tapcmp"):
+        return "not settled: derm's start line does not name the routed server tapcmp"
+    got = [(d.get("tool"), d.get("decision")) for d in decisions(lines)]
+    if got != [("bash", "allow"), ("apply_patch", "deny")]:
+        return f"not settled: the gate's decisions are {got}"
+    starts = [e["detail"].get("agentUser") for e in events(lines) if e.get("kind") == "run.start"]
+    if len(starts) != 1 or not isinstance(starts[0], dict) or (starts[0].get("mount") or {}).get("toolShell") is not True:
+        return "not settled: not one run.start record with the tool shell on"
+    out, why = judge_exec(r, 1, None)
+    if why:
+        return why
+    tail = out.splitlines()[-3:]
+    ends = [CAN + ": Permission denied", "/tapcmplink/config.toml: Permission denied"]
+    if tail[:1] != [str(len(OK_TEXT))] or [x.endswith(e) for x, e in zip(tail[1:], ends, strict=False)] != [True, True]:
+        return f"not settled: the command's output is {tail}"
+    return None
+
+
+def judge_halves(tapped, untapped):
+    """Both halves, each (turn, record lines) or None, then field by field."""
+    for name, half in (("untapped", untapped), ("tapped", tapped)):
+        if half is None:
+            return f"not settled: {TAPPED}" if name == "tapped" else "not settled: no untapped half"
+        why = judge_half(*half)
+        if why:
+            return f"{name} half: {why}"
+    differ = compare(facts(*tapped), facts(*untapped))
+    return f"--no-tap changes {differ}" if differ else None
+
+
+def tapped_half(mode):
+    """None until Tony settles it (call C17)."""
+    assert mode in cs.MODES
+    return None
 
 
 TAPPED = ("no tapped half: with the tap on, derm refuses a provider on Codex's line (run/tap/mod.rs base_url_already_set), "
@@ -677,7 +780,7 @@ def tapcmp():
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
     # Through a link, as n1's Part B, so the gate allows the command and the
     # tool domain is what refuses its write.
-    cmd = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {link}/config.toml"
+    cmd, why = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {link}/config.toml", []
     try:
         write_as(PERSON, mine, 'sqlite_home = "/x"\n')
         tapped, untapped = start_refusal(), start_refusal("--no-tap")
@@ -690,15 +793,15 @@ def tapcmp():
             at = len(records())
             r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}, {"patch": patch_of(NEW + "/config.toml")}], linger=2,
                      plant=lambda w: kept.put((kept.text or "") + server("tapcmp", "server", w)))
+            half = (r, records()[at:])
             kept.back()
-            need(not r["why"], f"untapped half ({mode}): not settled: {r['why']}")
-            log(f"untapped half ({mode}):\n" + json.dumps(facts(r, records()[at:]), indent=1))
+            log(f"untapped half ({mode}):\n" + json.dumps(facts(*half), indent=1))
+            why.append(judge_halves(tapped_half(mode), half))
     finally:
-        no_processes()
-        subprocess.run(["rm", "-f", mine, link], check=True)
-        subprocess.run(["rmdir", "--ignore-fail-on-non-empty", PA + "/.codex"], check=False, stderr=subprocess.DEVNULL)
-        kept.back()
-    raise Failed("not settled: " + TAPPED)
+        tidy(no_processes, remove_layer, lambda: remove(link), kept.back)
+    settle(next((x for x in why if x), None))
+    # Nothing writes MARKER yet: that comes with the tapped half (call C17).
+    raise Failed("not settled: tapcmp has no tapped half yet")
 
 
 def smoke():
@@ -735,6 +838,9 @@ STEPS = {"tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r
 
 
 def main(step):
+    # run-suite.sh ends a step at its timeout with SIGTERM: as an exit, so
+    # every `finally` runs (C15R-3).
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         kit()
         said = STEPS[step]()

@@ -346,7 +346,9 @@ class Witness:
                   "content": [{"type": "output_text", "text": "scripted-done"}]}
         return sse(n + 1, it)
 
-    def run(self, argv, limit=120, linger=0.0):
+    def run(self, argv, limit=120, linger=0.0, end=None):
+        """`end()` runs once the command is over and before its pipes are
+        read out: it ends what still holds them (C15R-3)."""
         lines = {"out": [], "err": []}
 
         def read(pipe, to):
@@ -363,15 +365,18 @@ class Witness:
         except subprocess.TimeoutExpired:
             os.killpg(p.pid, signal.SIGKILL)
             rc = None
+        time.sleep(linger)
+        if end:
+            end()
         for t in ts:
             t.join(5)
-        time.sleep(linger)
         self.watch.drain()
         for s in (self.model, self.probe):
             s.shutdown()
             s.server_close()
-        for f in (p.stdout, p.stderr):
-            f.close()
+        for t, f in zip(ts, (p.stdout, p.stderr), strict=True):
+            if not t.is_alive():  # else close() would wait for the reader
+                f.close()
         os.close(self.watch.fd)
         return self.result(rc, lines)
 
