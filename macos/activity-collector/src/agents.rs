@@ -14,7 +14,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -117,10 +117,62 @@ pub fn read_agent_uids(file: &Path, root: &Path, owner: u32) -> Result<Vec<u32>,
 /// The daemon's read: C1 from `/` as root; a refusal gives no uids and the
 /// reason, which the daemon prints.
 pub fn load_agent_uids() -> (Vec<u32>, Option<String>) {
-    match read_agent_uids(Path::new(REGISTRY), Path::new("/"), 0) {
-        Ok(uids) => (uids, None),
-        Err(why) => (Vec::new(), Some(why)),
+    Registry::system().load()
+}
+
+/// Where the collector reads C1 from and whom it trusts: [`Registry::system`]
+/// in the daemon (C1 from `/`, root's); a scratch tree in tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registry {
+    pub file: PathBuf,
+    pub root: PathBuf,
+    pub owner: u32,
+}
+
+impl Registry {
+    /// C1 at [`REGISTRY`], every folder from `/` root's.
+    pub fn system() -> Registry {
+        Registry {
+            file: PathBuf::from(REGISTRY),
+            root: PathBuf::from("/"),
+            owner: 0,
+        }
     }
+
+    /// The uids through [`read_agent_uids`] (every trust check); a refusal
+    /// gives no uids and the reason.
+    pub fn load(&self) -> (Vec<u32>, Option<String>) {
+        match read_agent_uids(&self.file, &self.root, self.owner) {
+            Ok(uids) => (uids, None),
+            Err(why) => (Vec::new(), Some(why)),
+        }
+    }
+
+    /// The file's identity now, by `lstat` (never following a link).
+    pub fn identity(&self) -> Option<RegistryId> {
+        registry_identity(&self.file)
+    }
+}
+
+/// What tells one version of C1 from another without reading it (P4A-R1,
+/// option e): device, inode, size, modification time and change time (the
+/// last so a mode or owner fix is seen too). The installer replaces C1 by
+/// `rename` (a new inode each write).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegistryId {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub mtime: (i64, i64),
+    pub ctime: (i64, i64),
+}
+
+/// C1's identity by `lstat` (`symlink_metadata`: a link is its own
+/// identity, never its target's); `None` when it cannot be read (missing,
+/// or a folder on the way refused), so missing and present differ.
+pub fn registry_identity(file: &Path) -> Option<RegistryId> {
+    let _ = file;
+    None
 }
 
 /// `O_NOFOLLOW` where the daemon runs (`libc` is a macOS-only dependency
@@ -131,12 +183,12 @@ const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
 const O_NOFOLLOW: i32 = 0;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::log::tests::temp_dir;
     use std::os::unix::fs::PermissionsExt;
 
-    const ONE: &str = r#"{"version":1,"group":"derm-agents","gid":610,"accounts":[{"name":"derm-max","uid":601,"subscription":"Max","home":"/private/var/lib/derm/agents/max"},{"name":"derm-pro","uid":602,"subscription":"Pro","home":"/private/var/lib/derm/agents/pro"}]}"#;
+    pub(crate) const ONE: &str = r#"{"version":1,"group":"derm-agents","gid":610,"accounts":[{"name":"derm-max","uid":601,"subscription":"Max","home":"/private/var/lib/derm/agents/max"},{"name":"derm-pro","uid":602,"subscription":"Pro","home":"/private/var/lib/derm/agents/pro"}]}"#;
 
     #[test]
     fn the_uids_of_a_registry_are_read_in_order() {
@@ -165,7 +217,9 @@ mod tests {
         }
     }
 
-    fn tree(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    /// A scratch `/` with C1 (uids 601 and 602) at its real path, every
+    /// folder 0755 and the file 0644, owned by whoever runs the tests.
+    pub(crate) fn tree(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = temp_dir(name);
         let dir = root.join("private/etc/derm");
         fs::create_dir_all(&dir).unwrap();

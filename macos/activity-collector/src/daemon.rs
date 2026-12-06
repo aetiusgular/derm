@@ -46,6 +46,9 @@ pub const MAX_STDERR_CHARS: usize = 300;
 
 /// How often retention runs.
 pub const MAINTENANCE_EVERY: Duration = Duration::from_secs(3600);
+/// C1's identity is checked at most this often (P4A-R1, option e), and
+/// C1 read again when it changed.
+pub const REGISTRY_CHECK_EVERY: Duration = Duration::from_secs(1);
 
 /// Locks a mutex, recovering from poisoning instead of panicking.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -239,11 +242,32 @@ pub struct Shared {
     pub agent_uids: Mutex<Vec<u32>>,
     /// Why C1 was last refused, so the reason prints once per change.
     agent_uids_error: Mutex<Option<String>>,
+    /// Where C1 is read from ([`agents::Registry::system`] in the daemon).
+    registry: agents::Registry,
+    /// C1's identity as last read, and when it was last checked. Held for
+    /// a whole reload, so two reloads never interleave.
+    registry_watch: Mutex<RegistryWatch>,
+}
+
+/// What [`Shared::check_agent_registry`] compares against.
+#[derive(Debug, Default)]
+struct RegistryWatch {
+    /// C1's identity taken just **before** the last read (`None` inside:
+    /// missing); `None`: never read.
+    seen: Option<Option<agents::RegistryId>>,
+    /// When the identity was last checked.
+    checked: Option<Instant>,
 }
 
 impl Shared {
-    /// Opens the log (resuming its chain) with an empty tracker.
+    /// Opens the log (resuming its chain) with an empty tracker; C1 is
+    /// the system's.
     pub fn open(log_dir: &Path) -> io::Result<Shared> {
+        Shared::open_with_registry(log_dir, agents::Registry::system())
+    }
+
+    /// [`Shared::open`] with C1 read from `registry` (tests).
+    pub fn open_with_registry(log_dir: &Path, registry: agents::Registry) -> io::Result<Shared> {
         Ok(Shared {
             tracker: Mutex::new(Tracker::new()),
             writer: Mutex::new(LogWriter::open(log_dir)?),
@@ -259,15 +283,37 @@ impl Shared {
             es_error: Mutex::new(None),
             agent_uids: Mutex::new(Vec::new()),
             agent_uids_error: Mutex::new(None),
+            registry,
+            registry_watch: Mutex::new(RegistryWatch::default()),
         })
     }
 
-    /// Reads C1's agent uids again (at start, each maintenance round and
+    /// Reads C1's agent uids again (at start, each maintenance round,
     /// after each registration: a chat of a new account registers its
-    /// harness first). A refused file keeps no uids and its reason is
-    /// printed once per change.
+    /// harness first; and when [`Shared::check_agent_registry`] sees C1
+    /// changed). A refused file keeps no uids and its reason is printed
+    /// once per change.
     pub fn reload_agent_uids(&self) {
-        let (uids, why) = agents::load_agent_uids();
+        let mut watch = lock(&self.registry_watch);
+        let before = self.registry.identity();
+        self.reload_as(&mut watch, before);
+    }
+
+    /// Checks C1's identity, at most once per [`REGISTRY_CHECK_EVERY`] of
+    /// `now`, and reads C1 again (through every trust check) when it
+    /// differs from the one last read: missing to present and back count.
+    /// True when it read C1.
+    pub fn check_agent_registry(&self, now: Instant) -> bool {
+        let _ = now;
+        false
+    }
+
+    /// The reload, with C1's identity as taken before the read: a swap
+    /// after it (or a read refused as "changed while it was read") leaves
+    /// the stored identity behind the file's, so the next check reads again.
+    fn reload_as(&self, watch: &mut RegistryWatch, before: Option<agents::RegistryId>) {
+        watch.seen = Some(before);
+        let (uids, why) = self.registry.load();
         *lock(&self.agent_uids) = uids;
         let mut last = lock(&self.agent_uids_error);
         if why != *last {
@@ -727,6 +773,188 @@ mod tests {
         assert_eq!(ev.detail["tier"], "account");
         assert!(ev.id.starts_with("es-"), "{}", ev.id);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An exec by a process of `uid` that no tree holds (pid 4100 + uid).
+    fn uid_exec(uid: u32) -> String {
+        let pid = 4100 + uid;
+        format!(
+            r#"{{"time":"2025-10-09T12:00:01.000000000Z","process":{{"audit_token":{{"pid":{pid},"euid":{uid},"ruid":{uid}}},"ppid":1,"executable":{{"path":"/bin/zsh"}}}},"event":{{"exec":{{"target":{{"audit_token":{{"pid":{pid},"euid":{uid},"ruid":{uid}}},"executable":{{"path":"/usr/bin/true"}}}},"args":["true"]}}}}}}"#
+        )
+    }
+
+    /// C1 replaced the installer's way (`apply.rs` `write_registry`): a
+    /// temp file in the same folder, then `rename` (a new inode).
+    fn replace_registry(file: &Path, uids: &[u32], mode: u32) {
+        let accounts: Vec<String> = uids
+            .iter()
+            .map(|u| format!(r#"{{"name":"derm-{u}","uid":{u}}}"#))
+            .collect();
+        let tmp = file.with_extension("derm-tmp");
+        fs::write(
+            &tmp,
+            format!(
+                r#"{{"version":1,"group":"derm-agents","accounts":[{}]}}"#,
+                accounts.join(",")
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).unwrap();
+        fs::rename(&tmp, file).unwrap();
+    }
+
+    /// A collector on a scratch C1 (uids 601, 602) that has done its start
+    /// read, and the scratch root.
+    fn collector_on_registry(name: &str) -> (Shared, PathBuf, PathBuf, PathBuf) {
+        let (root, file) = agents::tests::tree(name);
+        let owner = std::os::unix::fs::MetadataExt::uid(&fs::metadata(&root).unwrap());
+        let logs = temp_dir(&format!("{name}-log"));
+        let registry = agents::Registry {
+            file: file.clone(),
+            root: root.clone(),
+            owner,
+        };
+        let shared = Shared::open_with_registry(&logs, registry).unwrap();
+        shared.reload_agent_uids();
+        (shared, root, file, logs)
+    }
+
+    /// P4A-R1 (option e), the red test of `auto_A2B_p4ar1.md`: a uid added
+    /// to C1 by rename after the collector started is kept for an event
+    /// that arrives after the next check, with no registration in between.
+    #[test]
+    fn r1e_a_uid_added_to_c1_by_rename_is_kept_after_the_next_check_with_no_registration() {
+        let (shared, root, file, logs) = collector_on_registry("r1e-added");
+        let t0 = Instant::now();
+        assert!(shared.ingest(&uid_exec(601)).is_some());
+        assert!(shared.ingest(&uid_exec(603)).is_none());
+        replace_registry(&file, &[601, 602, 603], 0o644);
+        // Not before a check.
+        assert!(shared.ingest(&uid_exec(603)).is_none());
+        assert!(shared.check_agent_registry(t0), "C1 changed: read again");
+        let ev = shared.ingest(&uid_exec(603)).expect("kept for uid 603");
+        assert_eq!(ev.detail["uid"], 603);
+        assert_eq!(ev.detail["tier"], "account");
+        // Unchanged: no read.
+        assert!(!shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY));
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    /// At most one check a second: a change within the second waits for it.
+    #[test]
+    fn r1e_c1_is_checked_at_most_once_a_second() {
+        let (shared, root, file, logs) = collector_on_registry("r1e-gate");
+        let t0 = Instant::now();
+        assert!(!shared.check_agent_registry(t0));
+        replace_registry(&file, &[601, 604], 0o644);
+        assert!(!shared.check_agent_registry(t0 + Duration::from_millis(999)));
+        assert!(shared.ingest(&uid_exec(604)).is_none());
+        assert!(shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY));
+        assert!(shared.ingest(&uid_exec(604)).is_some());
+        // A clock that went back never reads early either.
+        replace_registry(&file, &[601, 605], 0o644);
+        assert!(!shared.check_agent_registry(t0));
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    /// Review condition 1: missing to present (first install, before
+    /// `/private/etc/derm` exists) and present to missing are changes.
+    #[test]
+    fn r1e_c1_appearing_and_disappearing_are_changes() {
+        let (shared, root, file, logs) = collector_on_registry("r1e-missing");
+        let dir = file.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&dir).unwrap();
+        shared.reload_agent_uids();
+        assert!(lock(&shared.agent_uids).is_empty());
+        let t0 = Instant::now();
+        assert!(!shared.check_agent_registry(t0), "still missing");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        replace_registry(&file, &[606], 0o644);
+        assert!(shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY));
+        assert!(shared.ingest(&uid_exec(606)).is_some());
+        fs::remove_file(&file).unwrap();
+        assert!(shared.check_agent_registry(t0 + 2 * REGISTRY_CHECK_EVERY));
+        assert!(lock(&shared.agent_uids).is_empty());
+        assert!(shared.ingest(&uid_exec(606)).is_none());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    /// Review condition 4: a changed but untrusted C1 still gives no uids
+    /// (every reload goes through `read_agent_uids`); a link in C1's place
+    /// is read as a link (lstat), never followed.
+    #[test]
+    fn r1e_a_changed_but_untrusted_c1_gives_no_uids() {
+        let (shared, root, file, logs) = collector_on_registry("r1e-untrusted");
+        let t0 = Instant::now();
+        replace_registry(&file, &[601, 607], 0o664);
+        assert!(shared.check_agent_registry(t0), "changed: read again");
+        assert!(lock(&shared.agent_uids).is_empty(), "group-writable C1");
+        assert!(shared.ingest(&uid_exec(607)).is_none());
+        assert!(shared.ingest(&uid_exec(601)).is_none());
+        assert!(lock(&shared.agent_uids_error)
+            .as_deref()
+            .unwrap()
+            .contains("writable"));
+        // A trusted file elsewhere, linked into C1's place.
+        let elsewhere = root.join("private/etc/other.json");
+        replace_registry(&elsewhere, &[608], 0o644);
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert!(shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY));
+        assert!(lock(&shared.agent_uids).is_empty(), "a link is refused");
+        assert!(shared.ingest(&uid_exec(608)).is_none());
+        // The mode fixed in place (same inode): its change time differs.
+        fs::remove_file(&file).unwrap();
+        replace_registry(&file, &[601, 607], 0o664);
+        assert!(shared.check_agent_registry(t0 + 2 * REGISTRY_CHECK_EVERY));
+        assert!(lock(&shared.agent_uids).is_empty());
+        std::thread::sleep(Duration::from_millis(20));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(shared.check_agent_registry(t0 + 3 * REGISTRY_CHECK_EVERY));
+        assert!(shared.ingest(&uid_exec(607)).is_some());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    /// Review condition 2: the identity stored is the one taken before the
+    /// read, so a rename that lands between it and the read (or a read
+    /// refused as "changed while it was read") is read again at the next
+    /// check.
+    #[test]
+    fn r1e_a_c1_swapped_during_a_reload_is_read_again_at_the_next_check() {
+        let (shared, root, file, logs) = collector_on_registry("r1e-swap");
+        let t0 = Instant::now();
+        let before = agents::registry_identity(&file);
+        assert!(before.is_some());
+        replace_registry(&file, &[601, 609], 0o644);
+        // The reload's read sees the new file; its identity was the old one.
+        shared.reload_as(&mut lock(&shared.registry_watch), before);
+        assert!(
+            shared.check_agent_registry(t0),
+            "the stored identity is the pre-read one"
+        );
+        assert!(shared.ingest(&uid_exec(609)).is_some());
+        assert!(!shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY));
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
+    /// The identity is taken by lstat: a link is not its target, and a
+    /// missing file has none.
+    #[test]
+    fn r1e_the_registry_identity_is_the_link_not_its_target() {
+        let (root, file) = agents::tests::tree("r1e-identity");
+        let id = agents::registry_identity(&file).expect("present");
+        let link = root.join("private/etc/derm/link.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let lid = agents::registry_identity(&link).expect("the link itself");
+        assert_ne!(id.ino, lid.ino);
+        assert_eq!(agents::registry_identity(&root.join("none.json")), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
