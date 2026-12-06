@@ -246,6 +246,18 @@ pub(crate) fn install(env: &dyn RootEnv, host: &mut dyn Host, args: &[String]) -
     if !plain_slug(slug) {
         return said.fail(2, format!("--account {slug:?} is not a plain slug"));
     }
+    // Fix 1a (review 1 L1): the label lane B3's `add` takes, no other.
+    // Exit 1, as C1's own parser's refusal of a label (below) was.
+    if !crate::agents::registry::label_ok(label) {
+        return said.fail(
+            1,
+            format!(
+                "--subscription {:?}: a subscription label is 1 to {} characters with no control or format characters and no space at either end",
+                crate::agents::registry::shown(label),
+                crate::agents::registry::LABEL_MAX
+            ),
+        );
+    }
     if let Err(e) = root_copy_and_root(env, host) {
         return said.fail(1, e);
     }

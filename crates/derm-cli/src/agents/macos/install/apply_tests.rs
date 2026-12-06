@@ -1360,3 +1360,29 @@ mod system_host {
         );
     }
 }
+
+/// Fix 1a (review 1 L1): the installer refuses a label with a space at
+/// either end before anything (derm's root copy refuses the rest of what
+/// `registry::label_ok` refuses, before the account's first change).
+#[test]
+fn fix1a_the_installer_refuses_a_label_with_a_space_at_either_end() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    for label in [" Max", "Max "] {
+        let (code, out, err) = script(
+            "install.sh",
+            &[
+                "--dry-run",
+                "--account",
+                "max",
+                "--subscription",
+                label,
+                "--derm",
+                derm,
+            ],
+        );
+        assert_eq!(code, 1, "{label:?}: {out}");
+        assert!(err.contains("no space at either end"), "{err}");
+        assert!(!out.contains("macos-install"), "{out}");
+    }
+}

@@ -430,3 +430,25 @@ fn p3a_the_registry_text_is_c1s_and_read_back_by_the_one_parser() {
     assert_eq!(r.accounts, vec![a.clone()]);
     assert!(registry_text(&[a], 0).is_err());
 }
+
+/// Fix 1a (review 1 L1): the root step takes only a label lane B3's `add`
+/// takes (`registry::label_ok`): not empty, no space at either end, no
+/// control or format character (U+202E reverses the text after it).
+#[test]
+fn fix1a_a_label_add_would_refuse_is_refused_before_anything() {
+    for label in ["", " a", "a ", "\u{202E}xam", "a\u{200B}b"] {
+        let mut h = mac();
+        let said = install(
+            &Env::good(),
+            &mut h,
+            &args(&["--account", "max", "--subscription", label]),
+        );
+        assert_eq!(said.code, 1, "{label:?}: {said:?}");
+        assert!(
+            said.err.join("\n").contains("subscription label"),
+            "{said:?}"
+        );
+        assert!(h.calls.is_empty(), "{label:?} ran {:?}", h.calls);
+        assert!(h.lstat(REG).is_none());
+    }
+}
