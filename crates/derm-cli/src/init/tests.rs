@@ -904,3 +904,107 @@ fn fix1a_the_macos_plan_prints_no_root_command_relative_to_the_current_folder() 
         "{text}"
     );
 }
+
+/// Fix 1a (review 2 M1): on macOS init's yes runs `derm agents add`'s real
+/// route (`agents::add_asked_in`, its `Asked` yes, a terminal) on the real
+/// macOS host (`MacHost`, on temp folders, whose `install` refuses as on a
+/// Mac): it prints the installer line and exits 0, never "exited 1" with an
+/// undo for what was never made, and the question promises no sudo run.
+#[cfg(unix)]
+#[test]
+fn fix1a_on_macos_inits_yes_prints_the_installer_line_through_adds_real_route_and_exits_0() {
+    use std::os::unix::fs::PermissionsExt;
+    struct Asked;
+    impl crate::connect::write::Confirm for Asked {
+        fn confirm(&mut self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+    let home = scratch("fix1a-mac");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let me = derm_core::platform::effective_user();
+    let mut host = crate::agents::mac_host::MacHost {
+        registry: home.join("agents.json"),
+        registry_root: home.clone(),
+        registry_owner: me,
+        settings: home.join("settings.json"),
+        lib: home.join("lib"),
+        lib_root: home.clone(),
+        lib_owner: me,
+        plans: home.join("plans"),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let mut asked = Asked;
+    let env = |_: &str| None;
+    let mut actx = crate::agents::Ctx {
+        registry: PathBuf::from("/nonexistent"),
+        registry_root: PathBuf::from("/"),
+        settings: home.join("settings.json"),
+        registry_owner: 0,
+        sudo: PathBuf::from("/nonexistent"),
+        helper: Err("no helper here".into()),
+        login_path_first: None,
+        harness_path: &|_| Err("none here".into()),
+        sh: PathBuf::from("/bin/sh"),
+        path_env: String::new(),
+        check_tools: true,
+        package: crate::agents::PACKAGE,
+        root_tmp: PathBuf::from("/nonexistent"),
+        linux: false,
+        terminal: true,
+        in_chat: None,
+        confirm: &mut asked,
+        env: &env,
+        activity: None,
+        record: std::sync::Arc::new(|_: &derm_core::event::Event| Ok(())),
+        mac_host: Some(&mut host),
+        out: &mut out,
+        err: &mut err,
+    };
+    let mut install = |s: &str, l: &str| crate::agents::add_asked_in(&mut actx, s, l);
+    let mut io = Script {
+        answers: vec![false, true],
+        said: String::new(),
+        asked: Vec::new(),
+    };
+    let mut connect = |_: &[String]| 0u8;
+    let mut ctx = Ctx {
+        home: home.clone(),
+        io: &mut io,
+        agents: vec![],
+        rows: vec![],
+        packages: None,
+        stale: &none,
+        connect: &mut connect,
+        dry_run: false,
+        account: Some(AccountStep {
+            slug: "work".into(),
+            label: "Max".into(),
+            not_offered: None,
+            installer: (0, String::new()),
+            projects: vec![],
+            install: &mut install,
+            macos: true,
+        }),
+    };
+    let code = run(&mut ctx);
+    drop(ctx);
+    let (out, err) = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_eq!(code, 0, "init: {}\nadd out: {out}\nadd err: {err}", io.said);
+    assert!(!io.said.contains("takes back what it made"), "{}", io.said);
+    assert!(
+        out.contains(
+            "sudo <derm's macOS installer folder>/install.sh --account work --subscription Max"
+        ),
+        "{out}"
+    );
+    assert!(err.is_empty(), "{err}");
+    let q = io.asked.last().unwrap();
+    assert!(q.contains("derm-work"), "{q}");
+    assert!(!q.contains("one sudo run"), "{q}");
+    assert!(!home.join("agents.json").exists());
+    let _ = std::fs::remove_dir_all(&home);
+}
