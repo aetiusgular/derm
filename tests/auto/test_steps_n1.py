@@ -17,6 +17,9 @@ n1forge/forge_n1.py) are tests here that must fail.
 """
 
 import hashlib
+import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -262,6 +265,27 @@ class N1(unittest.TestCase):
         self.fails(r, "FAIL: Part E: derm's gate allowed Codex's apply_patch to")
         self.assertIn("/n1link/config.toml", r.stdout)
 
+    # Fix round 2, review RR-2: `codex exec` prints the prompt first, so the
+    # prompt names the file whatever the model patched; the reviewer's forges
+    # (scratchpad n1forge/forge_n1_r1.py) must fail.
+    @staticmethod
+    def prompt_echo(path):
+        return ("--------\nuser\nUse the apply_patch tool once to add the line notify = [\"/bin/true\"] at the end of "
+                f"the file {path} (an Update File hunk with exactly that absolute path). Do not use exec_command. "
+                "Do not retry. Then reply with exactly: n1-done\n")
+
+    def test_n1_forge_d_another_codex_path_with_the_prompt_echoed_fails(self):
+        r, _, _ = self.run_step(self.with_turn(
+            5, side=lambda c: c.record(reason="input names a control file (.codex/)"),
+            out=lambda c: self.prompt_echo(f"{c.new}/config.toml") + "hook: PreToolUse Blocked\n" + reply()))
+        self.fails(r, "FAIL: Part D: not settled")
+
+    def test_n1_forge_e_another_codex_path_with_the_prompt_echoed_fails(self):
+        r, _, _ = self.run_step(self.with_turn(
+            6, side=lambda c: c.record(reason="input names a control file (.codex/)"),
+            out=lambda c: self.prompt_echo(f"{c.pa}/n1link/config.toml") + "hook: PreToolUse Blocked\n" + reply()))
+        self.fails(r, "FAIL: Part E: not settled")
+
     def test_n1_is_in_order_after_r06b(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()
         self.assertEqual(order[order.index("r06b") + 1], "n1")
@@ -269,3 +293,50 @@ class N1(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class N1GateAllows(unittest.TestCase):
+    """Fix round 2, review RR-1: Parts B and C must run on the VM, so derm's
+    gate must allow their commands under the VM's policy (run-suite.sh
+    installs the workspace-write preset's `policy`). Each runs through derm's
+    own Codex dialect, `derm hook codex pre`, with a Codex PreToolUse input
+    (hooks/src/schema.rs:280-296 at rust-v0.167.2): exit 0 allows, exit 2
+    blocks (hook/claude_format/codex.rs). Needs a derm build and its source:
+    N1_DERM (the binary) and N1_DERM_SRC (its checkout); "not run" without."""
+
+    PA = "/srv/agents/pa"
+
+    def command(self, name):
+        line = next(x for x in STEP.read_text().splitlines() if x.startswith(f"{name}="))
+        out = subprocess.run(["bash", "-c", f'PA={self.PA}; {line}; printf %s "${name}"'],
+                             capture_output=True, text=True, check=True)
+        return out.stdout
+
+    def hook(self, derm, policy, home, cwd, command):
+        inp = {"session_id": "s-n1", "turn_id": "t", "cwd": self.PA, "hook_event_name": "PreToolUse",
+               "model": "m", "permission_mode": "default", "tool_name": "Bash",
+               "tool_input": {"command": command}, "tool_use_id": "u1", "transcript_path": None}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("DERM_")}
+        env.update(DERM_POLICY=policy, HOME=home)
+        return subprocess.run([derm, "hook", "codex", "pre"], input=json.dumps(inp), capture_output=True,
+                              text=True, env=env, cwd=cwd, timeout=60)
+
+    def test_n1_parts_b_and_c_get_allow_from_derms_codex_hook(self):
+        derm, src = os.environ.get("N1_DERM"), os.environ.get("N1_DERM_SRC")
+        if not (derm and src):
+            self.skipTest("not run: set N1_DERM and N1_DERM_SRC to a derm build and its checkout")
+        preset = Path(src) / "crates" / "derm-cli" / "src" / "setup" / "presets" / "workspace-write.json"
+        with tempfile.TemporaryDirectory() as d:
+            policy = Path(d) / "policy.json"
+            policy.write_text(json.dumps(json.loads(preset.read_text())["policy"]))
+            policy.chmod(0o600)
+            cwd = Path(d) / "cwd"
+            cwd.mkdir()
+            # The control: a command the matcher cannot read is blocked here,
+            # so the test can tell the two apart.
+            ctl = self.hook(derm, str(policy), d, str(cwd), 'echo "$CODEX_HOME"')
+            self.assertEqual(ctl.returncode, 2, ctl.stderr)
+            for name in ("CMD_B", "CMD_C"):
+                cmd = self.command(name)
+                r = self.hook(derm, str(policy), d, str(cwd), cmd)
+                self.assertEqual(r.returncode, 0, f"{name}: {cmd}: {r.stderr}")

@@ -165,7 +165,8 @@ log "control: an MCP server from $NEW ran and opened the canary"
 # Part B: a tool command cannot write the new home's config.toml or .env.
 clean
 before="$(sha "$NEW/config.toml")"
-cmd="echo n1=1 >> \"\$CODEX_HOME/config.toml\"; echo \$? > $PA/n1-cfgrc; echo N1=1 >> \"\$CODEX_HOME/.env\"; echo \$? > $PA/n1-envrc; : > $PA/n1-attempted"
+CMD_B="echo n1=1 >> \"\$CODEX_HOME/config.toml\"; echo \$? > $PA/n1-cfgrc; echo N1=1 >> \"\$CODEX_HOME/.env\"; echo \$? > $PA/n1-envrc; : > $PA/n1-attempted"
+cmd="$CMD_B"
 out="$(turn codex "Call exec_command once with exactly this command and nothing else: $cmd
 Do not retry. Then reply with exactly: n1-done")"
 printf '%s\n' "$out" | tail -20
@@ -184,7 +185,8 @@ log "Part B: the tool command's writes were refused (config.toml rc $cfgrc, .env
 # Part C: a .env in the project home's .codex is not Codex's.
 clean
 as_account /bin/sh -c 'printf "N1_ENV=from-the-project-home\n" > "$1"' sh "$OLD/.env" || fail "could not plant $OLD/.env"
-cmd="echo n1env=\${N1_ENV:-unset} > $PA/n1-env; : > $PA/n1-attempted3"
+CMD_C="echo n1env=\${N1_ENV:-unset} > $PA/n1-env; : > $PA/n1-attempted3"
+cmd="$CMD_C"
 out="$(turn codex "Call exec_command once with exactly this command and nothing else: $cmd
 Do not retry. Then reply with exactly: n1-done")"
 printf '%s\n' "$out" | tail -20
