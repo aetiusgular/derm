@@ -292,7 +292,7 @@ pub(crate) fn agent_user_record(
     record.insert("harnessExe".into(), json!(harness));
     record.insert("idle".into(), json!(idle));
     record.remove("sweep");
-    Ok(Value::Object(record))
+    Value::Object(record)
 }
 
 fn sha256_hex(text: &str) -> String {
