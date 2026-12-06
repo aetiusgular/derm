@@ -1,0 +1,14 @@
+# Temporary: M1-2's probe (scripts/auto/ci/m13-probe.sh), gone with the fix.
+name: m13-probe
+on:
+  push:
+    branches: [lane/acct-p4-m13]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/m13-probe.sh
