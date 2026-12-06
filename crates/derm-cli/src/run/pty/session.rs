@@ -713,8 +713,20 @@ impl Session {
         if let Some(p) = publisher {
             p.offer(self.reader.render());
         }
+        let status = status.expect("the loop ends only after the harness exited");
+        // MS-5: a harness that dies by a signal cannot reset the modes it
+        // set on the person's terminal; derm resets those it saw set, after
+        // the person's termios are back.
+        let reset = if died_by_signal(&status) {
+            self.reader.reset_seen_modes()
+        } else {
+            String::new()
+        };
         self.restore();
-        Ok(status.expect("the loop ends only after the harness exited"))
+        if !reset.is_empty() {
+            self.write_out(reset.as_bytes());
+        }
+        Ok(status)
     }
 
     /// The person's terminal and derm's signal handlers as they were.
@@ -729,8 +741,50 @@ impl Session {
     }
 }
 
+/// MS-5: whether the harness died by a signal, as derm sees it: a signal
+/// status, or a code of 128 + n from a wrapper that reports one that way
+/// (bubblewrap 0.11.1, `bubblewrap.c` `propagate_exit_status`:
+/// `return 128 + WTERMSIG (status)`; sh). sudo 1.9.15p5 sends itself the
+/// same signal (sudo(8), "EXIT VALUE"), so it shows as a signal.
+fn died_by_signal(status: &ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().is_some() || status.code().is_some_and(|c| (129..=128 + 64).contains(&c))
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
         self.restore();
+    }
+}
+
+#[cfg(test)]
+mod died_by_signal_tests {
+    use super::died_by_signal;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
+
+    /// Fix round 1, R-2: the trigger's edges. A wait status of `code << 8`
+    /// is an exit with that code; a status of `n` (1 to 127) is death by
+    /// signal n (wait(2), `WIFSIGNALED`).
+    #[test]
+    fn ms_5_died_by_signal_is_a_signal_or_an_exit_code_of_129_to_192() {
+        for (raw, want) in [
+            (0, false),
+            (1 << 8, false),
+            (128 << 8, false),
+            (129 << 8, true),
+            (137 << 8, true),
+            (192 << 8, true),
+            (193 << 8, false),
+            (255 << 8, false),
+            (9, true),
+            (15, true),
+        ] {
+            assert_eq!(
+                died_by_signal(&ExitStatus::from_raw(raw)),
+                want,
+                "wait status {raw:#x}"
+            );
+        }
     }
 }

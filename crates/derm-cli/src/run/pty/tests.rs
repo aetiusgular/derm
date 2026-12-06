@@ -102,6 +102,63 @@ fn the_reader_answers_no_query_and_keeps_no_clipboard() {
     assert_eq!(lines_of(&mut r, None)[0], "shown");
 }
 
+/// MS-5: what the reader resets, read from the harness's bytes alone.
+#[test]
+fn ms_5_the_reset_covers_each_mode_left_set_and_nothing_else() {
+    // Nothing set, or everything set and cleared again: nothing to write.
+    let mut r = Reader::new(24, 80);
+    assert_eq!(r.reset_seen_modes(), "");
+    r.feed(b"\x1b[?1h\x1b=\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[5 q\x1b[?25l\x1b[?1004h\x1b[>1u");
+    r.feed(b"\x1b[?1l\x1b>\x1b[?2004l\x1b[?1002l\x1b[?1006l\x1b[0 q\x1b[?25h\x1b[?1004l\x1b[<u");
+    assert_eq!(r.reset_seen_modes(), "");
+
+    // Each of vt100's modes, from its own input-mode diff.
+    let mut r = Reader::new(24, 80);
+    r.feed(b"\x1b[?1h\x1b=\x1b[?1003h\x1b[?1006h\x1b[2 q");
+    let out = r.reset_seen_modes();
+    for seq in [
+        "\x1b>",
+        "\x1b[?1l",
+        "\x1b[?1003l",
+        "\x1b[?1006l",
+        "\x1b[0 q",
+    ] {
+        assert!(out.contains(seq), "{seq:?} not in {out:?}");
+    }
+    assert!(
+        !out.contains("\x1b[?1049l") && !out.contains("\x1b[?25h"),
+        "{out:?}"
+    );
+}
+
+/// MS-5's corner cases: a mode set in a list with others, a sequence split
+/// across two reads, more pops than pushes, more pushes than kitty keeps.
+#[test]
+fn ms_5_focus_in_a_list_split_reads_and_kitty_counts_are_read_right() {
+    let mut r = Reader::new(24, 80);
+    r.feed(b"\x1b[?2004;1004h");
+    assert_eq!(r.reset_seen_modes(), "\x1b[?1004l\x1b[?2004l");
+    r.feed(b"\x1b[?10");
+    r.feed(b"04l");
+    assert_eq!(r.reset_seen_modes(), "\x1b[?2004l");
+
+    let mut r = Reader::new(24, 80);
+    r.feed(b"\x1b[>1u\x1b[>1u\x1b[<5u");
+    assert_eq!(r.reset_seen_modes(), "");
+    for _ in 0..12 {
+        r.feed(b"\x1b[>1u");
+    }
+    assert_eq!(r.reset_seen_modes(), "\x1b[<8u");
+    r.feed(b"\x1b[<3u");
+    assert_eq!(r.reset_seen_modes(), "\x1b[<5u");
+
+    // A push left on an alternate screen the harness already left is not
+    // popped (that would mean entering it again); one on the main screen is.
+    let mut r = Reader::new(24, 80);
+    r.feed(b"\x1b[?1049h\x1b[>1u\x1b[?1049l\x1b[>1u");
+    assert_eq!(r.reset_seen_modes(), "\x1b[<1u");
+}
+
 #[test]
 fn the_put_line_is_the_daemons_own_screen_put() {
     let r = Rendered {
@@ -449,6 +506,144 @@ mod session_tests {
         assert_eq!(st.code(), Some(5));
         let (st, _, _) = run(&p, "kill -9 $$", None).join().unwrap();
         assert_eq!(st.signal(), Some(9));
+    }
+
+    /// What the person's terminal got after the harness's last bytes.
+    fn after(seen: &str, last: &str) -> String {
+        let at = seen.rfind(last).expect("the harness's output") + last.len();
+        seen[at..].to_string()
+    }
+
+    /// Waits up to 2 s for `want` after `last` (the reader thread may still
+    /// be copying), and returns what came after `last`.
+    fn tail_with(p: &Person, last: &str, want: &str) -> String {
+        p.wait_for(last);
+        let t = Instant::now();
+        while !after(&p.seen(), last).contains(want) && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        after(&p.seen(), last)
+    }
+
+    /// MS-5 (F-4 (a)): a harness killed by a signal leaves the modes it set
+    /// on the person's terminal. derm writes the resets for what it saw
+    /// set, and only those: kitty's key flags pushed on the alternate screen
+    /// popped there, focus reporting off, vt100's own input-mode diff
+    /// (bracketed paste, mouse), the cursor shown, the alternate screen
+    /// left, in that order.
+    #[test]
+    fn ms_5_a_harness_killed_by_a_signal_leaves_the_terminal_as_it_found_it() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        use std::os::unix::process::ExitStatusExt;
+        let p = Person::new();
+        let (st, _, _) = run(
+            &p,
+            r"printf '\033[?1049h\033[?2004h\033[?1000h\033[>1u\033[?25l\033[?1004hMS5END'; kill -9 $$",
+            None,
+        )
+        .join()
+        .unwrap();
+        assert_eq!(st.signal(), Some(9));
+        let tail = tail_with(&p, "MS5END", "\x1b[?1049l");
+        let order = [
+            "\x1b[<1u",
+            "\x1b[?1004l",
+            "\x1b[?2004l",
+            "\x1b[?1000l",
+            "\x1b[?25h",
+            "\x1b[?1049l",
+        ];
+        let mut from = 0;
+        for seq in order {
+            let at = tail[from..]
+                .find(seq)
+                .unwrap_or_else(|| panic!("{seq:?} not written after the harness died: {tail:?}"));
+            from += at + seq.len();
+        }
+    }
+
+    /// MS-5: modes the harness set and cleared itself get no reset: derm
+    /// writes nothing the terminal did not have. A kitty push on the main
+    /// screen is popped after the alternate screen is left, one on the
+    /// alternate screen before (kitty keeps one stack per screen).
+    #[test]
+    fn ms_5_only_modes_still_set_are_reset_and_each_screens_key_flags_on_that_screen() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = Person::new();
+        let _ = run(
+            &p,
+            r"printf '\033[?2004h\033[?2004l\033[?1004h\033[?1004lCLEANEND'; kill -9 $$",
+            None,
+        )
+        .join()
+        .unwrap();
+        p.wait_for("CLEANEND");
+        std::thread::sleep(Duration::from_millis(200));
+        let tail = after(&p.seen(), "CLEANEND");
+        assert!(
+            !tail.contains('\x1b'),
+            "a reset for a mode not set: {tail:?}"
+        );
+
+        let p = Person::new();
+        let _ = run(
+            &p,
+            r"printf '\033[>1u\033[>3u\033[?1049h\033[>1uMAINEND'; kill -9 $$",
+            None,
+        )
+        .join()
+        .unwrap();
+        let tail = tail_with(&p, "MAINEND", "\x1b[<2u");
+        let alt_pop = tail.find("\x1b[<1u").unwrap_or_else(|| panic!("{tail:?}"));
+        let leave = tail
+            .find("\x1b[?1049l")
+            .unwrap_or_else(|| panic!("{tail:?}"));
+        let main_pop = tail.find("\x1b[<2u").unwrap_or_else(|| panic!("{tail:?}"));
+        assert!(alt_pop < leave && leave < main_pop, "{tail:?}");
+    }
+
+    /// Fix round 1, R-2: a harness that exits on its own, even with a mode
+    /// still set, gets no reset (the decided trigger is a signal death; a
+    /// wider one is a separate call).
+    #[test]
+    fn ms_5_a_harness_that_exits_on_its_own_gets_no_reset() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for (script, code) in [
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 0", 0),
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 128", 128),
+            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 193", 193),
+        ] {
+            let p = Person::new();
+            let (st, _, _) = run(&p, script, None).join().unwrap();
+            assert_eq!(st.code(), Some(code));
+            p.wait_for("OWNEND");
+            std::thread::sleep(Duration::from_millis(200));
+            let tail = after(&p.seen(), "OWNEND");
+            assert!(
+                !tail.contains('\x1b'),
+                "exit {code}: a reset was written: {tail:?}"
+            );
+        }
+    }
+
+    /// MS-5 through a wrapper: bubblewrap 0.11.1 reports a child killed by
+    /// signal n as exit 128 + n (`bubblewrap.c` `propagate_exit_status`),
+    /// as sh does, so derm sees a code, not a signal. The resets are
+    /// written for that too.
+    #[test]
+    fn ms_5_a_wrapper_that_reports_the_signal_as_128_plus_n_gets_the_resets() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let p = Person::new();
+        let (st, _, _) = run(
+            &p,
+            r#"sh -c 'printf "\033[?2004hWRAPEND"; kill -9 $$'; exit $?"#,
+            None,
+        )
+        .join()
+        .unwrap();
+        assert_eq!(st.code(), Some(137));
+        let tail = tail_with(&p, "WRAPEND", "\x1b[?2004l");
+        assert!(tail.contains("\x1b[?2004l"), "{tail:?}");
     }
 
     #[test]

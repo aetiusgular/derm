@@ -48,7 +48,56 @@ pub(crate) const DEFAULT_COLS: u16 = 80;
 
 /// One chat's screen, sized to the person's terminal.
 pub(crate) struct Reader {
-    parser: vt100::Parser,
+    parser: vt100::Parser<Seen>,
+}
+
+/// kitty keeps 8 key-flag entries per screen and evicts the oldest past
+/// that (`kitty/screen.h:189`, `screen.c` `screen_push_key_encoding_flags`,
+/// v0.51.1): more pops than this would only empty the stack.
+const KITTY_STACK: u16 = 8;
+
+/// MS-5: the terminal modes the harness set that vt100 0.18.1 does not
+/// track (focus reporting and kitty's key flags fall to its
+/// `unhandled_csi`; `perform.rs` `csi_dispatch`, `screen.rs` `decset`), seen
+/// in the same bytes, so derm can reset them if the harness dies by a
+/// signal with them set.
+#[derive(Default, Debug)]
+pub(crate) struct Seen {
+    /// `CSI ? 1004 h` last, not `l`.
+    focus: bool,
+    /// kitty pushes (`CSI > flags u`) not yet popped (`CSI < n u`), on the
+    /// main screen `[0]` and the alternate one `[1]`: kitty keeps one stack
+    /// per screen (`docs/keyboard-protocol.rst`, "Terminals must maintain
+    /// separate stacks for the main and alternate screens", v0.51.1).
+    kitty: [u16; 2],
+}
+
+impl vt100::Callbacks for Seen {
+    fn unhandled_csi(
+        &mut self,
+        screen: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
+        if i2.is_some() {
+            return;
+        }
+        // vt100 calls this once per param it does not handle, with all of
+        // them; each arm below is idempotent for that. vte 0.15.0 gives a
+        // missing param as 0 (`action_csi_dispatch`), so a pop of 0 is 1.
+        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        let on = usize::from(screen.alternate_screen());
+        match (i1, c) {
+            (Some(b'?'), 'h' | 'l') if params.iter().any(|p| p.first() == Some(&1004)) => {
+                self.focus = c == 'h';
+            }
+            (Some(b'>'), 'u') => self.kitty[on] = (self.kitty[on] + 1).min(KITTY_STACK),
+            (Some(b'<'), 'u') => self.kitty[on] = self.kitty[on].saturating_sub(first.max(1)),
+            _ => {}
+        }
+    }
 }
 
 /// What a reader hands to `screen.put`: the screen with up to
@@ -71,10 +120,11 @@ fn fit(v: u16, default: u16, max: u16) -> NonZeroU16 {
 impl Reader {
     pub(crate) fn new(rows: u16, cols: u16) -> Reader {
         Reader {
-            parser: vt100::Parser::new(
+            parser: vt100::Parser::new_with_callbacks(
                 fit(rows, DEFAULT_ROWS, MAX_ROWS),
                 fit(cols, DEFAULT_COLS, MAX_COLS),
                 SCROLLBACK_ROWS,
+                Seen::default(),
             ),
         }
     }
@@ -82,6 +132,45 @@ impl Reader {
     /// The harness's output, as it reached the person's terminal.
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
         self.parser.process(bytes);
+    }
+
+    /// MS-5 (the driver's call F-4 (a), 6 Dec 2026): the escape sequences
+    /// that take the person's terminal out of the modes the harness set and
+    /// left set, and only those, in an order that works: kitty's key flags
+    /// pushed on the alternate screen popped while still on it; focus
+    /// reporting off; vt100's own `input_mode_diff` from the harness's
+    /// modes to a fresh terminal's (the keypad, cursor keys, bracketed
+    /// paste, mouse mode and encoding, cursor style; `screen.rs:540-583` at
+    /// 0.18.1); the cursor shown; the alternate screen left; then kitty's
+    /// main-screen pushes popped. Empty when nothing was left set.
+    ///
+    /// Not reset: kitty flags set with `CSI = flags u` without a push (the
+    /// value before is not known), pushes left on an alternate screen the
+    /// harness already left, xterm's modifyOtherKeys (`CSI > 4 ; n m`), and
+    /// an alternate screen entered by `?1047h` (vt100 does not track it).
+    pub(crate) fn reset_seen_modes(&self) -> String {
+        use std::fmt::Write;
+        let screen = self.parser.screen();
+        let seen = self.parser.callbacks();
+        let alt = screen.alternate_screen();
+        let mut out = String::new();
+        if alt && seen.kitty[1] > 0 {
+            let _ = write!(out, "\x1b[<{}u", seen.kitty[1]);
+        }
+        if seen.focus {
+            out.push_str("\x1b[?1004l");
+        }
+        out.push_str(&vt100::Parser::default().screen().input_mode_diff(screen));
+        if screen.hide_cursor() {
+            out.push_str("\x1b[?25h");
+        }
+        if alt {
+            out.push_str("\x1b[?1049l");
+        }
+        if seen.kitty[0] > 0 {
+            let _ = write!(out, "\x1b[<{}u", seen.kitty[0]);
+        }
+        out
     }
 
     /// The person's terminal changed size.
