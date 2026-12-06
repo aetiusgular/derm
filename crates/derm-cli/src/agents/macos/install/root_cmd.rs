@@ -433,6 +433,20 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
         Ok(l) => l,
         Err(e) => return said.fail(1, format!("{e}; nothing changed")),
     };
+    // M1-1: `sysadminctl -addUser` of a name that is there exits 0 and
+    // changes nothing, and the undo removes nothing while a user that is not
+    // derm's has the name: refuse before the first change.
+    if listing
+        .lines()
+        .any(|l| l.split_whitespace().next() == Some(name.as_str()))
+    {
+        return said.fail(
+            1,
+            format!(
+                "a user {name} is on this Mac and not in derm's registry: take another --account, or remove that user first; nothing changed"
+            ),
+        );
+    }
     for a in &accounts {
         listing.push_str(&format!("\n{} {}", a.name, a.uid));
     }

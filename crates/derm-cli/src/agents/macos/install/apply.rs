@@ -113,6 +113,8 @@ pub(crate) fn parents_root_owned(host: &dyn Host, path: &str) -> Result<(), Stri
 ///   uninstall, naming it. Any other step that fails is named too; the
 ///   steps after it still run, so one run removes all it can, and running
 ///   it again finishes.
+/// - After `sysadminctl -deleteUser` the account is read again; while it is
+///   there nothing shared is removed (M1-1, [`run_steps`]).
 /// - The deny files: `deny_file_text(existing, accounts, false)` written
 ///   back, every other line kept; a file not there is left alone.
 pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Undone {
@@ -153,25 +155,67 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
             return done;
         }
     };
-    run_steps(host, &steps, &gone, group_gone, &mut done);
-    let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
-    take_deny_lines(host, &names, &mut done);
+    let uids = spec.accounts.iter().map(|(n, u, _)| (*n, *u)).collect();
+    if run_steps(host, &steps, &uids, &gone, group_gone, &mut done) {
+        let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+        take_deny_lines(host, &names, &mut done);
+    }
     done
 }
 
 /// Runs uninstall steps (see [`run_uninstall`]), skipping the delete of an
-/// account in `gone` and of the group when `group_gone`.
+/// account in `gone` and of the group when `group_gone`. `uids` names each
+/// account's uid. False when an account is still there after its delete,
+/// or derm cannot read that it is gone (M1-1: sysadminctl's exit 0 is not
+/// success, so `dscl` decides): then the steps stop before the group, the
+/// first shared one, so the account stays walled and the registry and the
+/// root copy are there for the undo to run again.
 fn run_steps(
     host: &mut dyn Host,
     steps: &[Vec<String>],
+    uids: &std::collections::BTreeMap<&str, u32>,
     gone: &std::collections::BTreeSet<String>,
     group_gone: bool,
     done: &mut Undone,
-) {
+) -> bool {
+    let mut all_gone = true;
     for step in steps {
         let shown = step.join(" ");
-        if step[0] == super::SYSADMINCTL && step[1] == "-deleteUser" && gone.contains(&step[2]) {
+        if step[0] == super::SYSADMINCTL && step[1] == "-deleteUser" {
+            let name = &step[2];
+            if gone.contains(name) {
+                continue;
+            }
+            let r = host.run(step, None);
+            let why = match uids.get(name.as_str()) {
+                Some(uid) => match read_account(host, name, *uid) {
+                    Existing::Gone => {
+                        if r.code != 0 {
+                            done.notes
+                                .push(format!("{name}: gone, though `{shown}` exited {}", r.code));
+                        }
+                        continue;
+                    }
+                    Existing::Ours => format!("{name} is still there"),
+                    Existing::NotOurs(why) => format!("{name} may still be there: {why}"),
+                },
+                None => format!("{name}: no uid to read it back by"),
+            };
+            all_gone = false;
+            done.failures.push(format!(
+                "{why}, after `{shown}` (exit {}): {}",
+                r.code,
+                r.out.trim()
+            ));
             continue;
+        }
+        if step[0] == super::DSEDITGROUP && step[2] == "delete" && !all_gone {
+            done.notes.push(
+                "kept for the next run: the group, the pf rules, the sudoers rule, the cron and \
+                 at lines and derm's root files"
+                    .into(),
+            );
+            break;
         }
         if step[0] == super::DSEDITGROUP && step[2] == "delete" && group_gone {
             continue;
@@ -224,6 +268,7 @@ fn run_steps(
                 .push(format!("`{shown}` failed ({}): {}", r.code, r.out.trim()));
         }
     }
+    all_gone
 }
 
 /// Takes `names`' lines out of the cron and `at` deny files
@@ -694,31 +739,53 @@ pub(crate) fn run_install(
             None,
         )?;
     }
-    // The empty password answers the "User password:" prompt (B0 typed it;
-    // on stdin I) and `pwpolicy -disableuser` turns sign-in off. A home
-    // outside /Users is NF (M1 step 1).
-    step(
-        host,
-        &[
-            super::SYSADMINCTL,
-            "-addUser",
-            a.name,
-            "-fullName",
-            &mark,
-            "-UID",
-            &uid,
-            "-GID",
-            &gid,
-            "-shell",
-            "/usr/bin/false",
-            "-home",
-            &home,
-            "-password",
-            "-",
-        ],
-        Some("\n"),
-    )?;
+    // M1-1: `-password -` reads one line of stdin when stdin is not a
+    // terminal, also with a controlling terminal there (V by run, macOS
+    // 26.7.2, CI run 47678414012), so a fresh password nobody keeps goes in
+    // there and never on argv. sysadminctl exits 0 when it made nothing
+    // (5402, a name or uid taken; the same run): the record decides.
+    let add = [
+        super::SYSADMINCTL,
+        "-addUser",
+        a.name,
+        "-fullName",
+        &mark,
+        "-UID",
+        &uid,
+        "-GID",
+        &gid,
+        "-shell",
+        ACCOUNT_SHELL,
+        "-home",
+        &home,
+        "-password",
+        "-",
+    ]
+    .map(String::from);
+    let added = {
+        let password = OncePassword::new()?;
+        let mut r = host.run(&add, Some(password.line()));
+        r.out = password.scrub(&r.out);
+        r
+    };
+    if added.code != 0 {
+        return Err(format!(
+            "`{}` failed ({}): {}",
+            add.join(" "),
+            added.code,
+            added.out.trim()
+        ));
+    }
+    account_made(host, a, &home).map_err(|e| {
+        format!(
+            "`{}` exited 0, but {e}; it printed: {}",
+            add.join(" "),
+            added.out.trim()
+        )
+    })?;
+    done.borrow_mut().push(add.join(" "));
     step(host, &[PWPOLICY, "-u", a.name, "-disableuser"], None)?;
+    account_disabled(host, a.name)?;
     // C3, C10: the folders, the keychain.
     make_account_folders(host, a)?;
     done.borrow_mut()
@@ -766,6 +833,148 @@ pub(crate) fn run_install(
 }
 
 const PWPOLICY: &str = "/usr/bin/pwpolicy";
+const DSMEMBERUTIL: &str = "/usr/bin/dsmemberutil";
+/// An agent account's shell (contract C2).
+const ACCOUNT_SHELL: &str = "/usr/bin/false";
+
+/// Overwrites `bytes` with zeros in a way the compiler keeps.
+fn wipe(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: `b` is a valid, exclusive reference to one byte.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The password `sysadminctl -addUser` gets (M1-1): from the OS random
+/// source (`derm_core::token::mint`), used once, kept nowhere, wiped when
+/// dropped. No `Debug`, so no message can print it.
+struct OncePassword(String);
+
+impl OncePassword {
+    /// Its length: about 147 bits; under `getpass`'s 128 characters.
+    const LEN: usize = 40;
+
+    /// Lower case, digit, upper case, symbol, in turn: every class a policy
+    /// may ask for, and never the same or the next character twice in a
+    /// row, which "simple" password rules refuse. Two random bytes choose
+    /// each character (a bias under 0.04%).
+    fn new() -> Result<Self, String> {
+        const CLASSES: [&[u8]; 4] = [
+            b"abcdefghijklmnopqrstuvwxyz",
+            b"0123456789",
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            b"-_.+",
+        ];
+        // Room for all of it: a String that grew would leave a copy behind.
+        let mut line = String::with_capacity(Self::LEN + 1);
+        while line.len() < Self::LEN {
+            let mut hex = derm_core::token::mint()
+                .map_err(|e| format!("the account's password: the OS random source: {e}"))?
+                .into_bytes();
+            for four in hex.chunks_exact(4) {
+                if line.len() == Self::LEN {
+                    break;
+                }
+                let n = four.iter().fold(0usize, |n, c| {
+                    n * 16 + char::from(*c).to_digit(16).unwrap_or(0) as usize
+                });
+                let class = CLASSES[line.len() % CLASSES.len()];
+                line.push(char::from(class[n % class.len()]));
+            }
+            wipe(&mut hex);
+        }
+        line.push('\n');
+        Ok(Self(line))
+    }
+
+    /// The line for stdin, its newline with it.
+    fn line(&self) -> &str {
+        &self.0
+    }
+
+    /// `text` without the password, should a tool ever echo it.
+    fn scrub(&self, text: &str) -> String {
+        text.replace(self.0.trim_end(), "<password>")
+    }
+}
+
+impl Drop for OncePassword {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        wipe(&mut bytes);
+    }
+}
+
+/// Reads the account back after `sysadminctl -addUser` (M1-1): derm's mark
+/// and uid ([`account_existing`]), and the group, home and shell asked for,
+/// each exactly once. A read that fails or cannot be understood is not a
+/// made account.
+fn account_made(host: &mut dyn Host, a: &AccountSpec<'_>, home: &str) -> Result<(), String> {
+    let path = format!("/Users/{}", a.name);
+    let gid = a.gid.to_string();
+    let want = [
+        ("PrimaryGroupID", gid.as_str()),
+        ("NFSHomeDirectory", home),
+        ("UserShell", ACCOUNT_SHELL),
+    ];
+    let argv: Vec<String> = [DSCL, ".", "-read", &path, "RealName", "UniqueID"]
+        .into_iter()
+        .chain(want.iter().map(|(k, _)| *k))
+        .map(String::from)
+        .collect();
+    let r = host.run(&argv, None);
+    match account_existing(r.code, &r.out, a.name, a.uid) {
+        Existing::Ours => {}
+        Existing::Gone => return Err(format!("there is no record of {}", a.name)),
+        Existing::NotOurs(why) => return Err(why),
+    }
+    for (key, v) in want {
+        let got = dscl_values(&r.out, key);
+        if got.len() != 1 || got[0] != v {
+            return Err(format!("{}: {key} is {got:?}, not {v:?}", a.name));
+        }
+    }
+    Ok(())
+}
+
+/// Reads that `pwpolicy -disableuser` holds (M1-1), by the two reads that
+/// changed with it on macOS 26.7.2 (V by run, CI run 47678414012):
+/// `pwpolicy -authentication-allowed` (exit 0 either way; only its own
+/// words are matched, not the system's reason after the colon, which may be
+/// translated) and membership of `com.apple.access_disabled`.
+/// `AuthenticationAuthority` gained no `DisabledUser` there.
+fn account_disabled(host: &mut dyn Host, name: &str) -> Result<(), String> {
+    let mut read = |argv: &[&str]| {
+        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+        host.run(&argv, None)
+    };
+    let auth = read(&[PWPOLICY, "-u", name, "-authentication-allowed"]);
+    let member = read(&[
+        DSMEMBERUTIL,
+        "checkmembership",
+        "-U",
+        name,
+        "-G",
+        "com.apple.access_disabled",
+    ]);
+    let refused = format!("User <{name}> is not allowed to authenticate");
+    if auth.code == 0
+        && auth.out.lines().any(|l| l.starts_with(&refused))
+        && member.code == 0
+        && member.out.trim() == "user is a member of the group"
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} is not disabled after `pwpolicy -disableuser`, as far as derm can read: \
+         `pwpolicy -authentication-allowed` ({}): {}; com.apple.access_disabled ({}): {}",
+        auth.code,
+        auth.out.trim(),
+        member.code,
+        member.out.trim()
+    ))
+}
 const VISUDO: &str = "/usr/sbin/visudo";
 const MV: &str = "/bin/mv";
 
@@ -777,13 +986,12 @@ const MV: &str = "/bin/mv";
 /// (`packaging/linux/agent-user/uninstall.sh:76-78`, V by read). The
 /// uninstaller deletes no account whose `RealName` is not exactly this and
 /// whose `UniqueID` is not the registry's. `-fullName` is
-/// sysadminctl's flag for the RealName (I: from its usage text as
-/// remembered, not read or run here; M1 step (a)).
+/// sysadminctl's flag for the RealName (V by run, CI run 47678414012).
 pub(crate) fn account_mark(slug: &str) -> String {
     format!("derm agent {slug}")
 }
 
-/// `dscl`, by absolute path (rules case 37; the path is I, M1 step (d)).
+/// `dscl`, by absolute path (rules case 37; V by run, CI run 47678414012).
 pub(crate) const DSCL: &str = "/usr/bin/dscl";
 
 /// What a `dscl . -read` of an account or a group found.
@@ -800,7 +1008,7 @@ pub(crate) enum Existing {
 
 /// The values of `key` in `dscl . -read`'s output: `Key: value` on one
 /// line, or `Key:` then one value per following line indented by a space
-/// (dscl's form for values with white space; I, M1 step (e)).
+/// (dscl's form for values with white space; V by run, CI run 47678414012).
 fn dscl_values(out: &str, key: &str) -> Vec<String> {
     let mut vals = Vec::new();
     let mut lines = out.lines().peekable();
@@ -825,8 +1033,8 @@ fn dscl_values(out: &str, key: &str) -> Vec<String> {
 }
 
 /// Reads `dscl . -read /Users/<name> RealName UniqueID`'s exit and output:
-/// `Gone` only on dscl's "record not found" error (`eDSRecordNotFound`;
-/// I, M1 step (c)); `Ours` only with exactly one `RealName` that is
+/// `Gone` only on dscl's "record not found" error (`eDSRecordNotFound`,
+/// exit 56; V by run, CI run 47678414012); `Ours` only with exactly one `RealName` that is
 /// [`account_mark`] and one `UniqueID` that is `uid`; anything else is
 /// `NotOurs`, so a read derm cannot understand deletes nothing.
 pub(crate) fn account_existing(code: i32, out: &str, name: &str, uid: u32) -> Existing {
@@ -962,7 +1170,8 @@ pub(crate) fn run_uninstall_account(
         argv(&[RM, "-rf", home]),
         argv(&[TEST, "!", "-e", home]),
     ];
-    run_steps(host, &steps, &gone, false, &mut done);
+    let uids = std::collections::BTreeMap::from([(name, uid)]);
+    let account_gone = run_steps(host, &steps, &uids, &gone, false, &mut done);
     if done.failures.is_empty() {
         match write_checked(host, super::PF_ANCHOR_FILE, &anchor, 0o644) {
             Ok(()) => {
@@ -992,7 +1201,9 @@ pub(crate) fn run_uninstall_account(
             "the pf anchor still names uid {uid}: the account's removal did not finish"
         ));
     }
-    take_deny_lines(host, &[name], &mut done);
+    if account_gone {
+        take_deny_lines(host, &[name], &mut done);
+    }
     done
 }
 
@@ -1135,9 +1346,11 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         };
         let feeder = match (stdin, child.stdin.take()) {
             (Some(text), Some(mut pipe)) => {
-                let text = text.to_string();
+                // It may hold a password: this copy is wiped once written.
+                let mut text = text.as_bytes().to_vec();
                 Some(std::thread::spawn(move || {
-                    let _ = pipe.write_all(text.as_bytes());
+                    let _ = pipe.write_all(&text);
+                    wipe(&mut text);
                 }))
             }
             _ => None,

@@ -217,6 +217,7 @@ installer_block() {
 	out="$(dsmemberutil checkmembership -U "$I" -G com.apple.access_disabled 2>&1)"
 	[ "$out" = "user is a member of the group" ] && ok "the account is in com.apple.access_disabled" || bad "access_disabled: $out"
 	out="$(dscl . -authonly "$I" "" 2>&1)"
+	id "$I" >/dev/null 2>&1 || out="no account $I"
 	case "$out" in *eDSAuthAccountDisabled*|*eDSAuthFailed*) ok "an empty password does not sign in (${out%%$'\n'*})" ;; *) bad "an empty password: $out" ;; esac
 	installer_undo "after the install"
 	pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1 || note "the runner's policy was not put back"
