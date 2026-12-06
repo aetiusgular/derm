@@ -115,6 +115,11 @@ pub(crate) trait Host {
     /// it a folder of the account's at 0700; refuses anything already at
     /// the last part.
     fn make_folder(&mut self, home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String>;
+    /// P3B-R1, as root after a clean sweep (`--sweep-only`): removes every
+    /// entry of `<home>/chats` (the chat folders, with their token files
+    /// and headers scripts), never `chats` itself; the number of entries
+    /// removed, or why not all went ([`remove_chats_at`]).
+    fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, String>;
     /// Claude Code's `otelHeadersHelper` script (contract C5: "its script
     /// in the chat's own folder"), 0700, written as the account as the
     /// token file is.
@@ -1040,6 +1045,10 @@ impl Host for RealHost {
         make_folder_at(home, rel, uid, gid)
     }
 
+    fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, String> {
+        remove_chats_at(home, uid)
+    }
+
     fn chdir(&mut self, dir: &str) -> Result<(), String> {
         std::env::set_current_dir(dir)
             .map_err(|e| format!("derm-macos-account: refused: chdir {dir:?}: {e}"))
@@ -1197,6 +1206,14 @@ fn make_folder_at_with(
         return refuse(last);
     }
     Ok(())
+}
+
+/// How many folders below `<home>/chats` the removal goes (P3B-R1).
+const CHATS_DEPTH: usize = 32;
+
+/// [`Host::remove_chats`] on the system (P3B-R1). Red stub.
+fn remove_chats_at(_home: &str, _uid: u32) -> Result<usize, String> {
+    Err("not built".into())
 }
 
 /// The token file or the headers script: `path` made (or truncated) with

@@ -281,3 +281,42 @@ fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
     assert_eq!(r["idle"], true);
     assert!(r.get("how").is_some() && r.get("sweep").is_none(), "{r}");
 }
+
+// ---- P3B-R1: the end-of-chat sweep's run (C2 (6), RCHK6-3) ----
+
+fn sh(script: &str) -> Vec<String> {
+    ["/bin/sh", "-c", script].map(String::from).to_vec()
+}
+
+/// The end-of-chat sweep's line runs with no environment and nothing on
+/// stdin, its exit read: 0 is `Ok`, anything else names the exit.
+#[test]
+fn p3b_r1_the_end_sweep_runs_with_no_environment_and_its_exit_decides() {
+    let long = Duration::from_secs(20);
+    assert_eq!(run_bounded(&sh("exit 0"), long), Ok(()));
+    // No variable reaches it (sudo would clear them anyway, C5), and stdin
+    // is at its end. (dash gives an unset PATH a default, so PATH is not
+    // asked; `cargo test` sets CARGO.)
+    assert_eq!(
+        run_bounded(
+            &sh("[ -z \"${HOME+x}${USER+x}${LOGNAME+x}${CARGO+x}\" ] && ! read x"),
+            long
+        ),
+        Ok(())
+    );
+    let e = run_bounded(&sh("exit 3"), long).unwrap_err();
+    assert!(e.contains("exit 3") || e.contains("exited 3"), "{e}");
+    let e = run_bounded(&["/nonexistent/p5b-sudo".to_string()], long).unwrap_err();
+    assert!(e.contains("/nonexistent/p5b-sudo"), "{e}");
+}
+
+/// A sweep that does not end within its bound is sent SIGTERM (sudo
+/// passes it on to the helper, C2 (5)'s sources) and said; `derm run` does
+/// not wait on it for ever.
+#[test]
+fn p3b_r1_a_sweep_past_its_bound_is_stopped_and_said() {
+    let t = std::time::Instant::now();
+    let e = run_bounded(&sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
+    assert!(e.contains("did not finish within"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}

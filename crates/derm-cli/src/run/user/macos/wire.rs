@@ -229,6 +229,7 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
         running: &read,
         wait: chat::LOCK_WAIT,
         dropped: None,
+        sweep: &sweep_on_system,
     };
     let start = ChatStart {
         spec,
@@ -430,6 +431,7 @@ pub(crate) fn confirm_started(sudo_pid: u32) -> Result<(), String> {
         running: &read,
         wait: chat::LOCK_WAIT,
         dropped: Some((h.uid, sudo_pid, DROP_WAIT)),
+        sweep: &sweep_on_system,
     };
     let (account, chat_id) = (h.account.clone(), h.chat.clone());
     let released = chat::confirm_and_release(&mut seam, &mut h.prepared, &account, &chat_id)?;
@@ -453,6 +455,7 @@ pub(crate) fn finish() {
             running: &read,
             wait: chat::LOCK_WAIT,
             dropped: None,
+            sweep: &sweep_on_system,
         };
         chat::finish(&mut seam, h.prepared);
     }
@@ -460,6 +463,20 @@ pub(crate) fn finish() {
 
 extern "C" fn finish_at_exit() {
     finish();
+}
+
+/// How long `derm run` waits for the end-of-chat sweep's helper (P3B-R1).
+pub(crate) const SWEEP_WAIT: Duration = Duration::from_secs(60);
+
+/// [`chat::Seam::sweep_only`] on the system (P3B-R1). Red stub.
+pub(crate) fn sweep_on_system(_account: &str, _home: &str) -> Result<(), String> {
+    Err("not built".into())
+}
+
+/// Runs `argv` with no environment, stdin and stdout on `/dev/null` and
+/// stderr on the terminal, for at most `limit`. Red stub.
+pub(crate) fn run_bounded(_argv: &[String], _limit: Duration) -> Result<(), String> {
+    Err("not built".into())
 }
 
 /// `RealSeam::helper_dropped` on the system: polls the account's processes

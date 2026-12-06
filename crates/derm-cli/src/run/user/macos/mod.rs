@@ -105,6 +105,18 @@ pub(crate) fn helper_argv(
     launch::helper_argv(spec, plan, store, idle)
 }
 
+/// The line `derm run` starts at the end of an account's last chat
+/// (P3B-R1, C2 (6)'s end-of-chat hygiene): `/usr/bin/sudo -n -- <helper>
+/// --sweep-only --account <a> --home <h>`, the helper's existing mode
+/// (contract C5), nothing else on it. Red stub.
+pub(crate) fn sweep_only_argv(
+    _helper: &str,
+    _account: &str,
+    _home: &str,
+) -> Result<Vec<String>, String> {
+    Err("not built".into())
+}
+
 // Declared by the base (contract section 2); only tests call it.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn launch_argv_with_plan(

@@ -17,6 +17,8 @@ struct Fake {
     running: Option<Result<Vec<Value>, String>>,
     plans: Vec<(String, String)>,
     write_fails: bool,
+    /// What `sweep_only` answers when it fails (P3B-R1).
+    sweep_fails: Option<String>,
 }
 
 #[derive(Debug)]
@@ -50,6 +52,13 @@ impl Seam for Fake {
     }
     fn say(&mut self, line: &str) {
         self.steps.push(format!("say {line}"));
+    }
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String> {
+        self.steps.push(format!("sweep_only {account} {home}"));
+        match &self.sweep_fails {
+            Some(why) => Err(why.clone()),
+            None => Ok(()),
+        }
     }
 }
 
@@ -107,10 +116,12 @@ fn i3_an_idle_accounts_start_locks_reads_the_list_writes_the_plan_says_the_line_
         text.contains(TOKEN) && text.contains("DERM_HARNESS"),
         "{text}"
     );
-    // The chat's end: the plan file goes.
+    // The chat's end: the plan file goes, first (P3B-R1's end-of-chat
+    // sweep follows it: `p3b_r1_*` below).
     let plan = p.plan.clone();
+    let end = f.steps.len();
     finish(&mut f, p);
-    assert_eq!(f.steps.last().unwrap(), &format!("remove_plan {plan}"));
+    assert_eq!(f.steps[end], format!("remove_plan {plan}"));
     assert!(f.plans.is_empty());
 }
 
@@ -214,6 +225,11 @@ fn i3_running_is_read_from_the_daemons_report_and_a_reply_without_it_refuses() {
     assert_eq!(running_of(Err("down".into())).unwrap_err(), "down");
 }
 
+/// A [`RealSeam`]'s sweep in tests that end no account: never called.
+fn no_sweep(_account: &str, _home: &str) -> Result<(), String> {
+    Ok(())
+}
+
 struct Dir(PathBuf);
 impl Drop for Dir {
     fn drop(&mut self) {
@@ -234,6 +250,7 @@ fn i3_the_real_seam_keeps_its_lock_and_a_0600_plan_in_the_persons_private_folder
         // A retake after a drop waits out another thread's fork window (lock.rs).
         wait: Duration::from_secs(1),
         dropped: None,
+        sweep: &no_sweep,
     };
     let args: Vec<String> = Vec::new();
     let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();
@@ -322,6 +339,7 @@ fn l3_a_start_prunes_stale_plan_files_of_chats_the_daemon_does_not_list() {
         running: &read,
         wait: Duration::from_secs(1),
         dropped: None,
+        sweep: &no_sweep,
     };
     let args: Vec<String> = Vec::new();
     let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();
@@ -388,6 +406,9 @@ struct LockSeam {
     rows: Vec<Value>,
     /// What `helper_dropped` answers.
     dropped: bool,
+    /// P3B-R1: one entry per end-of-chat sweep, whether the account's lock
+    /// was held while it ran.
+    swept: Vec<bool>,
 }
 
 impl Seam for LockSeam {
@@ -405,6 +426,14 @@ impl Seam for LockSeam {
     fn say(&mut self, _line: &str) {}
     fn helper_dropped(&mut self) -> bool {
         self.dropped
+    }
+    fn sweep_only(&mut self, account: &str, _home: &str) -> Result<(), String> {
+        // P3B-R1: the sweep runs under the account's lock, so another
+        // take of it now must be refused.
+        let held = super::super::lock::lock_account(&self.dir, account, Duration::from_millis(50))
+            .is_err();
+        self.swept.push(held);
+        Ok(())
     }
 }
 
@@ -443,6 +472,7 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
         dir: dir.clone(),
         rows: vec![],
         dropped: false,
+        swept: vec![],
     };
     let mut first = prepare(&mut a, &begin("c1", DIR, "web")).unwrap();
     assert!(first.idle);
@@ -452,6 +482,7 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
         dir: dir.clone(),
         rows: listed.clone(),
         dropped: true,
+        swept: vec![],
     };
     let e = prepare(&mut b, &begin("c2", C2, "web")).unwrap_err();
     assert!(e.contains("lock") || e.contains("holds"), "{e}");
@@ -489,10 +520,164 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
         dir: dir.clone(),
         rows: b.rows.clone(),
         dropped: true,
+        swept: vec![],
     };
     let e = prepare(&mut c, &begin("c3", C3, "api")).unwrap_err();
     assert!(e.contains("runs project web"), "{e}");
     finish(&mut a, first);
     finish(&mut b, second);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- P3B-R1: the end of the account's last chat (C2 (6), RCHK6-3) ----
+
+/// The steps `finish` took, from the plan file's removal on.
+fn ended(f: &Fake, from: usize) -> Vec<String> {
+    f.steps[from..].to_vec()
+}
+
+/// C2 (6), RCHK6-3: at a chat's end, after its plan file, `derm run` reads
+/// `report.running` again under the account's lock (the start's, when it
+/// was kept for the chat's life; else taken again) and, only when no other
+/// chat of the account is listed, starts the helper's `--sweep-only`. The
+/// chat's own row (alive, not alive, or gone) never counts.
+#[test]
+fn p3b_r1_the_last_chats_end_rereads_the_list_under_the_lock_and_sweeps_the_account() {
+    let args: Vec<String> = Vec::new();
+    let sweep = format!("sweep_only derm-max {HOME}");
+    // The start's lock kept for the chat's life: no second take.
+    let mut f = Fake::default();
+    let p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
+    assert!(p.lock.is_some());
+    let plan = format!("remove_plan {}", p.plan);
+    f.running = Some(Ok(vec![row("c1", "derm-max", "web")]));
+    let at = f.steps.len();
+    finish(&mut f, p);
+    assert_eq!(ended(&f, at), [plan.as_str(), "running", sweep.as_str()]);
+    // The lock went once the row was live: taken again before the read.
+    let mut f = Fake::default();
+    let mut p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
+    drop(p.lock.take());
+    let plan = format!("remove_plan {}", p.plan);
+    let mut gone = row("c1", "derm-max", "web");
+    gone["alive"] = json!(false);
+    f.running = Some(Ok(vec![gone, row("x", "derm-ann", "api")]));
+    let at = f.steps.len();
+    finish(&mut f, p);
+    assert_eq!(
+        ended(&f, at),
+        [plan.as_str(), "lock derm-max", "running", sweep.as_str()]
+    );
+}
+
+/// RCHK6-3: another chat of the account still listed (alive or not) keeps
+/// the sweep from running; an unread list, a lock that cannot be taken, or
+/// a sweep that fails is said on the terminal and ends nothing more. The
+/// chat's own exit is never touched (`finish` returns nothing).
+#[test]
+fn p3b_r1_a_listed_sibling_an_unread_list_or_a_held_lock_never_sweeps_and_failures_are_said() {
+    let args: Vec<String> = Vec::new();
+    let begin = |f: &mut Fake| prepare(f, &start(&args, &[], HELPER)).unwrap();
+    // Another chat of the account is listed: nothing more.
+    for sibling_alive in [true, false] {
+        let mut f = Fake::default();
+        let p = begin(&mut f);
+        let mut sib = row("c2", "derm-max", "web");
+        sib["alive"] = json!(sibling_alive);
+        f.running = Some(Ok(vec![row("c1", "derm-max", "web"), sib]));
+        let at = f.steps.len();
+        finish(&mut f, p);
+        assert_eq!(ended(&f, at).len(), 2, "{:?}", ended(&f, at));
+        assert_eq!(ended(&f, at)[1], "running");
+    }
+    // The list cannot be read: no sweep, said.
+    let mut f = Fake::default();
+    let p = begin(&mut f);
+    f.running = Some(Err("the daemon is not running".into()));
+    let at = f.steps.len();
+    finish(&mut f, p);
+    let end = ended(&f, at);
+    assert_eq!(end.len(), 3, "{end:?}");
+    assert!(
+        end[2].starts_with("say derm run: ")
+            && end[2].contains("derm-max")
+            && end[2].contains("end-of-chat sweep did not run")
+            && end[2].contains("the daemon is not running"),
+        "{end:?}"
+    );
+    // The lock cannot be taken again: no read, no sweep, said.
+    let mut f = Fake::default();
+    let mut p = begin(&mut f);
+    drop(p.lock.take());
+    f.locked = Some("derm-max holds its lock".into());
+    let at = f.steps.len();
+    finish(&mut f, p);
+    let end = ended(&f, at);
+    assert_eq!(end.len(), 3, "{end:?}");
+    assert_eq!(end[1], "lock derm-max");
+    assert!(
+        end[2].contains("end-of-chat sweep did not run") && end[2].contains("holds its lock"),
+        "{end:?}"
+    );
+    // The sweep fails: said after it, naming why.
+    let mut f = Fake {
+        sweep_fails: Some("the helper exited 1".into()),
+        ..Fake::default()
+    };
+    let p = begin(&mut f);
+    let at = f.steps.len();
+    finish(&mut f, p);
+    let end = ended(&f, at);
+    assert_eq!(end.len(), 4, "{end:?}");
+    assert!(end[2].starts_with("sweep_only "), "{end:?}");
+    assert!(
+        end[3].contains("end-of-chat sweep")
+            && end[3].contains("did not finish")
+            && end[3].contains("the helper exited 1"),
+        "{end:?}"
+    );
+}
+
+/// `derm run` leaving on an error path (`atexit`) removes the plan file and
+/// lets the lock go, and starts nothing from an exit handler.
+#[test]
+fn p3b_r1_release_at_exit_removes_the_plan_and_never_sweeps() {
+    let args: Vec<String> = Vec::new();
+    let mut f = Fake::default();
+    let p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
+    let plan = format!("remove_plan {}", p.plan);
+    let at = f.steps.len();
+    release(&mut f, p);
+    assert_eq!(ended(&f, at), [plan]);
+}
+
+/// RCHK6-3 with the real per-account lock: the end-of-chat sweep runs
+/// while the account's lock is held, whether the start kept it or the end
+/// took it again; after `finish` the lock is free.
+#[test]
+fn p3b_r1_the_end_sweep_runs_under_the_accounts_real_lock() {
+    let dir = std::env::temp_dir().join(format!("p5b-endlock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let args: Vec<String> = Vec::new();
+    let listed = vec![row("c1", "derm-max", "web")];
+    for keep in [true, false] {
+        let mut s = LockSeam {
+            dir: dir.clone(),
+            rows: vec![],
+            dropped: true,
+            swept: vec![],
+        };
+        let mut p = prepare(&mut s, &start(&args, &[], HELPER)).unwrap();
+        s.rows = listed.clone();
+        if !keep {
+            assert_eq!(confirm_and_release(&mut s, &mut p, "derm-max", "c1"), Ok(true));
+            assert!(p.lock.is_none());
+        }
+        finish(&mut s, p);
+        assert_eq!(s.swept, [true], "keep {keep}: the sweep ran without the lock");
+        // Free again (a retake waits out another thread's fork window).
+        assert!(super::super::lock::lock_account(&dir, "derm-max", Duration::from_secs(1)).is_ok());
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

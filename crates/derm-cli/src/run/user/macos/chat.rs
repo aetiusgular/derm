@@ -80,6 +80,11 @@ pub(crate) trait Seam {
     fn helper_dropped(&mut self) -> bool {
         false
     }
+    /// P3B-R1 (C2 (6)'s end-of-chat hygiene): starts
+    /// [`super::sweep_only_argv`]'s line and waits for it, bounded; `Ok`
+    /// when the helper exited 0, else why (the helper's own lines went to
+    /// the terminal).
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String>;
 }
 
 /// A plan file is read by the helper within seconds of its start; one older
@@ -99,6 +104,11 @@ pub(crate) struct Prepared<L> {
     /// that list shows this chat's own row alive ([`confirm_and_release`],
     /// contract C2 (5)); `None` once let go.
     pub lock: Option<L>,
+    /// The account, its home and the chat, for [`finish`]'s end-of-chat
+    /// sweep (P3B-R1).
+    pub account: String,
+    pub home: String,
+    pub chat: String,
 }
 
 /// I-3's steps up to the start (module text). Any refusal leaves no plan
@@ -152,11 +162,20 @@ pub(crate) fn prepare<S: Seam>(
         plan,
         idle,
         lock: Some(lock),
+        account: account.to_string(),
+        home: s.spec.home.to_string(),
+        chat: s.spec.chat.to_string(),
     })
 }
 
-/// The chat ended: its plan file goes, then its lock.
+/// The chat ended: its plan file goes, then its lock. Red stub for P3B-R1.
 pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
+    release(seam, p);
+}
+
+/// `derm run` exits on an error path (`atexit`): the plan file goes, then
+/// the lock; no sweep is started from an exit handler (P3B-R1).
+pub(crate) fn release<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     seam.remove_plan(&p.plan);
     drop(p.lock);
 }
@@ -236,6 +255,9 @@ pub(crate) struct RealSeam<'a> {
     /// For [`Seam::helper_dropped`]: the account's uid, the pid `derm run`
     /// started (sudo) and how long to look; `None` answers `false`.
     pub dropped: Option<(u32, u32, Duration)>,
+    /// [`Seam::sweep_only`] (P3B-R1): `wire::sweep_on_system` in `derm
+    /// run`; tests pass their own.
+    pub sweep: &'a dyn Fn(&str, &str) -> Result<(), String>,
 }
 
 /// `PLAN_PREFIX<chat>-<uuid>`: the plan files [`RealSeam`] writes and alone
@@ -368,6 +390,10 @@ impl Seam for RealSeam<'_> {
     fn helper_dropped(&mut self) -> bool {
         self.dropped
             .is_some_and(|(uid, pid, wait)| super::wire::wait_dropped(uid, pid, wait))
+    }
+
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String> {
+        (self.sweep)(account, home)
     }
 }
 
