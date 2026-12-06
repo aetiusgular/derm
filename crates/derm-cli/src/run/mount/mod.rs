@@ -837,10 +837,17 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     ];
     // RR3-1: chain folders outside the project, before anything mounts
     // inside them (the covered `projects/` may be).
+    // Review RR4-1: `ConfigDir::dir` is a real path, so it is compared with
+    // the project's real path: under a link on the account's path the
+    // project home's binds went here, and the project's bind undid them.
     let own = layer
         .project
         .as_deref()
-        .filter(|_| layer.projects.is_some());
+        .filter(|_| layer.projects.is_some())
+        .map(|p| {
+            std::fs::canonicalize(p).map_or(p.to_string(), |r| r.to_string_lossy().into_owned())
+        });
+    let own = own.as_deref();
     a.extend(config_args(&layer.config_dirs, own, false));
     if layer.dev {
         a.extend(["--dev".into(), "/dev".into()]);
@@ -853,18 +860,18 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             t.clone(),
         ]);
     }
-    if let (Some(all), Some(own)) = (&layer.projects, &layer.project) {
+    if let (Some(all), Some(project)) = (&layer.projects, &layer.project) {
         a.extend([
             "--perms".into(),
             "0755".into(),
             "--tmpfs".into(),
             all.clone(),
         ]);
-        a.extend(["--bind".into(), own.clone(), own.clone()]);
+        a.extend(["--bind".into(), project.clone(), project.clone()]);
         // RR3-1: chain folders in the project (its home), after it is bound
         // back and before SBT-5's covers and the tool folder, which their
         // binds would otherwise undo.
-        a.extend(config_args(&layer.config_dirs, Some(own), true));
+        a.extend(config_args(&layer.config_dirs, own, true));
         // Second review F3: before the tool shell's folder, so a cover that
         // lands on it fails bubblewrap's `--dir` there.
         for d in &layer.cover_dirs {
