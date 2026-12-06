@@ -10,6 +10,10 @@
 //! (V by run, `acctB0_runs.md:99-102`, R4c, and line 19); `test ! -e`
 //! exits 0 when nothing is there and 1 otherwise (POSIX). Folders and
 //! files are a map, not a disk.
+//!
+//! M1-1: `sysadminctl -addUser` and `-deleteUser`, `dscl . -read`,
+//! `pwpolicy` and `dsmemberutil` answer as they did on macOS 26.7.2 under
+//! the Mac's password policy `.{4,}+` (CI run 47678414012, job `m11-probe`).
 
 use super::super::{
     UninstallSpec, PF_ANCHOR, PF_ANCHOR_FILE, PF_DAEMON_LABEL, PF_DAEMON_PLIST, PF_TOKEN_FILE,
@@ -36,18 +40,28 @@ pub(crate) struct Stub {
     /// and each write with whether one was.
     pub(crate) held: std::rc::Rc<std::cell::Cell<u32>>,
     pub(crate) writes: Vec<(String, bool)>,
+    /// M1-1: the rest of each made user's record (gid, home, shell), and
+    /// the users `pwpolicy -disableuser` turned off.
+    made: BTreeMap<String, (String, String, String)>,
+    disabled: std::collections::BTreeSet<String>,
 }
+
+/// What `sysadminctl -addUser` prints, exit 0 and no record made, when the
+/// policy refuses the password (V by run, CI run 47678414012, step 1).
+const ADD_5402: &str = "2026-12-06 17:19:39.343 sysadminctl[1189:6752] ----------------------------\n\
+2026-12-06 17:19:39.344 sysadminctl[1189:6752] No clear text password or interactive option was specified (adduser, change/reset password will not allow user to use FDE) !\n\
+2026-12-06 17:19:39.344 sysadminctl[1189:6752] ----------------------------\n\
+2026-12-06 17:19:39.347 sysadminctl[1189:6752] New account password error.  (5402)\n";
 
 /// What `dscl . -read /Users/<name> RealName UniqueID` prints for a user
 /// whose RealName has a space: the value on the next line, indented by
-/// one space (dscl's form for a value with white space; from memory, not
-/// read in a source or run here: I, M1 step (e)).
+/// one space (V by run, CI run 47678414012).
 fn dscl_user(real: &str, uid: u32) -> String {
     format!("RealName:\n {real}\nUniqueID: {uid}\n")
 }
 
-/// What `dscl` prints for a record that is not there (I, as above; the
-/// exit 56 is I too, and the parser goes by the error's name).
+/// What `dscl` prints for a record that is not there, exit 56 (V by run,
+/// CI run 47678414012; the parser goes by the error's name).
 const DSCL_NOT_FOUND: &str = "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)\n";
 
 pub(crate) fn dir(uid: u32, mode: u32) -> Stat {
@@ -111,7 +125,7 @@ impl Stub {
     pub(crate) fn reply(&mut self, argv: &str, code: i32, out: &str) {
         self.replies.insert(argv.into(), (code, out.into()));
     }
-    fn answer(&mut self, argv: &[String]) -> Ran {
+    fn answer(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
         let joined = argv.join(" ");
         if argv[0] == "/bin/test" {
             let there = self.stat.contains_key(&argv[3]);
@@ -136,10 +150,22 @@ impl Stub {
         if argv[0] == "/usr/bin/dscl" && argv.len() >= 4 && argv[2] == "-read" {
             if let Some(name) = argv[3].strip_prefix("/Users/") {
                 return match self.users.get(name) {
-                    Some((uid, real)) => Ran {
-                        code: 0,
-                        out: dscl_user(real, *uid),
-                    },
+                    Some((uid, real)) => {
+                        let mut out = String::new();
+                        if let Some((gid, home, shell)) = self.made.get(name) {
+                            for (key, v) in [
+                                ("NFSHomeDirectory", home),
+                                ("PrimaryGroupID", gid),
+                                ("UserShell", shell),
+                            ] {
+                                if argv.iter().any(|a| a == key) {
+                                    out.push_str(&format!("{key}: {v}\n"));
+                                }
+                            }
+                        }
+                        out.push_str(&dscl_user(real, *uid));
+                        Ran { code: 0, out }
+                    }
                     None => Ran {
                         code: 56,
                         out: DSCL_NOT_FOUND.into(),
@@ -162,9 +188,55 @@ impl Stub {
         }
         if argv[0] == "/usr/sbin/sysadminctl" && argv[1] == "-deleteUser" {
             self.users.remove(&argv[2]);
+            self.made.remove(&argv[2]);
+            self.disabled.remove(&argv[2]);
             return Ran::default();
         }
+        if argv[0] == "/usr/bin/pwpolicy" && argv[1] == "-u" {
+            let u = argv[2].clone();
+            if !self.users.contains_key(&u) {
+                return Ran {
+                    code: 1,
+                    out: format!("Error: user <{u}> not found\n"),
+                };
+            }
+            let out = if argv[3] == "-disableuser" {
+                self.disabled.insert(u.clone());
+                format!("Disabling account for user <{u}>\n")
+            } else if self.disabled.contains(&u) {
+                format!("User <{u}> is not allowed to authenticate: Credential verification failed because account is disabled.\n")
+            } else {
+                format!("Policy allows user <{u}> to authenticate\n")
+            };
+            return Ran { code: 0, out };
+        }
+        if argv[0] == "/usr/bin/dsmemberutil" {
+            let not = if self.disabled.contains(&argv[3]) {
+                ""
+            } else {
+                "not "
+            };
+            return Ran {
+                code: 0,
+                out: format!("user is {not}a member of the group\n"),
+            };
+        }
         if argv[0] == "/usr/sbin/sysadminctl" && argv[1] == "-addUser" {
+            // It reads one line of stdin when stdin is not a terminal, and
+            // the Mac's policy wants four characters (M1-1).
+            let pw = stdin.and_then(|i| i.lines().next()).unwrap_or("");
+            if pw.chars().count() < 4 {
+                return Ran {
+                    code: 0,
+                    out: ADD_5402.into(),
+                };
+            }
+            let arg = |k: &str| {
+                let i = argv.iter().position(|a| a == k).unwrap();
+                argv[i + 1].clone()
+            };
+            self.made
+                .insert(argv[2].clone(), (arg("-GID"), arg("-home"), arg("-shell")));
             let real = argv
                 .iter()
                 .position(|a| a == "-fullName")
@@ -214,7 +286,7 @@ impl Host for Stub {
         if let Some(i) = stdin {
             self.stdins.push(i.into());
         }
-        self.answer(argv)
+        self.answer(argv, stdin)
     }
     fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
         self.calls.push(format!("{uid}: {}", argv.join(" ")));
@@ -227,7 +299,7 @@ impl Host for Stub {
             }
             return Ran::default();
         }
-        self.answer(argv)
+        self.answer(argv, stdin)
     }
     fn lstat(&self, path: &str) -> Option<Stat> {
         self.stat.get(path).copied()
@@ -366,14 +438,17 @@ fn a_bootout_of_nothing_loaded_reads_as_already_gone() {
 fn any_other_failed_step_fails_the_uninstall_and_the_rest_still_runs() {
     let accts = [("derm-max", 601, HOME)];
     let mut h = installed();
-    h.reply(
-        "/usr/sbin/sysadminctl -deleteUser derm-max -secure",
-        1,
-        "user not found\n",
+    // M1-1 changed the step that fails here from `-deleteUser` to the ACL's:
+    // an account that is still there now keeps the walls and the undo
+    // (`m11_a_delete_that_exits_0_and_leaves_the_record_keeps_the_undo`).
+    let acl = format!(
+        "/bin/chmod -a {} /Users/tony",
+        "group:derm-agents deny list,search,readattr,readextattr,readsecurity"
     );
+    h.reply(&acl, 1, "No ACL present\n");
     let done = run_uninstall(&mut h, &spec(&accts));
     assert_eq!(done.failures.len(), 1, "{done:?}");
-    assert!(done.failures[0].contains("sysadminctl -deleteUser derm-max"));
+    assert!(done.failures[0].contains(&acl));
     // The steps after it ran.
     assert!(h.lstat(PF_TOKEN_FILE).is_none());
     assert_eq!(h.files[AT_DENY], "");
@@ -1598,4 +1673,238 @@ fn f3b_the_installer_clears_the_root_copies_acls_before_their_sha256s() {
     );
     let sums = out.find("sha256 of /usr/local/lib/derm/bin/derm").unwrap();
     assert!(out.find("/bin/chmod -N").unwrap() < sums, "{out}");
+}
+
+// ---- M1-1: sysadminctl's exit 0 is not success. Written before the fix.
+
+const ADD_MAX: &str = "/usr/sbin/sysadminctl -addUser derm-max -fullName derm agent max -UID 601 \
+                       -GID 601 -shell /usr/bin/false -home /private/var/lib/derm/agents/max -password -";
+
+/// The line the installer gave `sysadminctl` on stdin.
+fn add_password(h: &Stub) -> String {
+    h.stdins[0].strip_suffix('\n').unwrap().to_string()
+}
+
+#[test]
+fn m11_the_account_gets_a_password_a_strict_policy_takes_on_stdin_only() {
+    let mut h = install_host();
+    let done = run_install(&mut h, &install_spec(None)).unwrap();
+    let pw = add_password(&h);
+    assert!(pw.len() >= 32 && pw.len() < 128, "{} long", pw.len());
+    assert!(pw.bytes().any(|b| b.is_ascii_lowercase()));
+    assert!(pw.bytes().any(|b| b.is_ascii_uppercase()));
+    assert!(pw.bytes().any(|b| b.is_ascii_digit()));
+    assert!(pw.bytes().any(|b| b.is_ascii_punctuation()));
+    // No repeat and no run ("aa", "ab", "21"), which stricter policies refuse.
+    assert!(pw.as_bytes().windows(2).all(|w| w[0].abs_diff(w[1]) > 1));
+    assert!(h.calls.contains(&format!("root: {ADD_MAX}")));
+    for text in h.calls.iter().chain(&done).chain(h.files.values()) {
+        assert!(!text.contains(&pw), "the password is in a recorded text");
+    }
+    // Another install, another password.
+    let mut h2 = install_host();
+    run_install(&mut h2, &install_spec(None)).unwrap();
+    assert_ne!(pw, add_password(&h2));
+}
+
+#[test]
+fn m11_an_add_that_exits_0_and_makes_no_record_stops_the_install() {
+    let mut h = install_host();
+    h.reply(ADD_MAX, 0, ADD_5402);
+    let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+    assert!(
+        e.contains("sysadminctl -addUser") && e.contains("no record"),
+        "{e}"
+    );
+    // What sysadminctl said reaches the person.
+    assert!(e.contains("(5402)"), "{e}");
+    for after in ["pwpolicy", "mkdir", "security", "visudo"] {
+        assert!(!h.calls.iter().any(|c| c.contains(after)), "{after} ran");
+    }
+}
+
+#[test]
+fn m11_an_add_whose_tool_echoes_the_password_does_not_put_it_in_the_error() {
+    struct Echo(Stub);
+    impl Host for Echo {
+        fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+            let mut r = self.0.run(argv, stdin);
+            if argv[1] == "-addUser" {
+                r = Ran {
+                    code: 1,
+                    out: format!("refused: {}", stdin.unwrap()),
+                };
+            }
+            r
+        }
+        fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+            self.0.run_as_account(uid, argv, stdin)
+        }
+        fn lstat(&self, path: &str) -> Option<Stat> {
+            self.0.lstat(path)
+        }
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.read(path)
+        }
+        fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+            self.0.write(path, text, mode)
+        }
+        fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+            self.0.lock(path)
+        }
+        fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+            self.0.list_dir(path)
+        }
+    }
+    let mut h = Echo(install_host());
+    let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+    let pw = add_password(&h.0);
+    assert!(pw.len() >= 32);
+    assert!(e.contains("refused: ") && !e.contains(&pw), "leaked");
+}
+
+#[test]
+fn m11_a_record_that_is_not_the_one_asked_for_stops_before_the_disable() {
+    const READ: &str = "/usr/bin/dscl . -read /Users/derm-max RealName UniqueID \
+                        PrimaryGroupID NFSHomeDirectory UserShell";
+    let good = "NFSHomeDirectory: /private/var/lib/derm/agents/max\nPrimaryGroupID: 601\n\
+                RealName:\n derm agent max\nUniqueID: 601\nUserShell: /usr/bin/false\n";
+    let mut h = install_host();
+    h.reply(READ, 0, good);
+    run_install(&mut h, &install_spec(None)).unwrap();
+    for (from, to) in [
+        ("UniqueID: 601", "UniqueID: 502"),
+        ("derm agent max", "Max Smith"),
+        ("PrimaryGroupID: 601", "PrimaryGroupID: 20"),
+        ("/private/var/lib/derm/agents/max", "/Users/derm-max"),
+        ("UserShell: /usr/bin/false", "UserShell: /bin/zsh"),
+        ("UserShell: /usr/bin/false\n", "No such key: UserShell\n"),
+    ] {
+        let mut h = install_host();
+        h.reply(READ, 0, &good.replace(from, to));
+        let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+        assert!(e.contains("derm-max"), "{to}: {e}");
+        assert!(!h.calls.iter().any(|c| c.contains("pwpolicy")), "{to}");
+    }
+    // A read that fails is not a record either.
+    let mut h = install_host();
+    h.reply(READ, 1, "eDSPermissionError\n");
+    assert!(run_install(&mut h, &install_spec(None)).is_err());
+    assert!(!h.calls.iter().any(|c| c.contains("pwpolicy")));
+}
+
+#[test]
+fn m11_a_disable_that_exits_0_and_does_not_hold_stops_the_install() {
+    let mut h = install_host();
+    h.reply("/usr/bin/pwpolicy -u derm-max -disableuser", 0, "");
+    let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+    assert!(e.contains("not disabled"), "{e}");
+    // Each read on its own: both must say it.
+    for (argv, out) in [
+        (
+            "/usr/bin/pwpolicy -u derm-max -authentication-allowed",
+            "Policy allows user <derm-max> to authenticate\n",
+        ),
+        (
+            "/usr/bin/dsmemberutil checkmembership -U derm-max -G com.apple.access_disabled",
+            "user is not a member of the group\n",
+        ),
+    ] {
+        for code in [0, 1] {
+            let mut h = install_host();
+            h.reply(argv, code, if code == 0 { out } else { "" });
+            let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+            assert!(e.contains("not disabled"), "{argv}: {e}");
+            assert!(!h.calls.iter().any(|c| c.contains("mkdir")), "{argv}");
+        }
+    }
+}
+
+#[test]
+fn m11_a_delete_that_exits_0_and_leaves_the_record_keeps_the_undo() {
+    const DEL: &str = "/usr/sbin/sysadminctl -deleteUser derm-max -secure";
+    let accts = [("derm-max", 601, HOME)];
+    // Exit 0 and exit 255: the record decides.
+    for code in [0, 255] {
+        let mut h = installed();
+        h.reply(DEL, code, "");
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert!(
+            done.failures
+                .iter()
+                .any(|f| f.contains("derm-max is still there")),
+            "{done:?}"
+        );
+        // The walls on an account that exists, and what the undo runs from.
+        for p in [
+            PF_DAEMON_PLIST,
+            PF_TOKEN_FILE,
+            "/private/etc/derm",
+            "/usr/local/lib/derm",
+        ] {
+            assert!(h.lstat(p).is_some(), "{p} removed");
+        }
+        assert!(h.files[CRON_DENY].contains("derm-max"));
+        assert!(h.groups.contains("derm-agents"));
+        assert!(!h.calls.iter().any(|c| c.contains("/sbin/pfctl")));
+        // The undo again, with a delete that works, finishes.
+        h.replies.remove(DEL);
+        let done = run_uninstall(&mut h, &spec(&accts));
+        assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+        assert!(h.lstat("/private/etc/derm").is_none());
+        assert_eq!(h.files[AT_DENY], "");
+    }
+    // One of two: its uid stays in the anchor and its deny lines stay.
+    let two = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let mut h = installed_two();
+    h.reply(DEL, 0, "");
+    let done = run_uninstall_account(&mut h, &spec_two(&two), "derm-max", 601);
+    assert!(!done.failures.is_empty());
+    assert!(h.files[PF_ANCHOR_FILE].contains("601"));
+    assert!(h.files[AT_DENY].contains("derm-max"));
+}
+
+#[test]
+fn m11_a_read_after_the_delete_that_cannot_be_understood_is_not_gone() {
+    /// After the delete, dscl answers with an error that is not "not found".
+    struct Blind(Stub, bool);
+    impl Host for Blind {
+        fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+            self.1 |= argv[1] == "-deleteUser";
+            if self.1 && argv[0] == DSCL {
+                return Ran {
+                    code: 1,
+                    out: "Data source (.) is not valid.\n".into(),
+                };
+            }
+            self.0.run(argv, stdin)
+        }
+        fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+            self.0.run_as_account(uid, argv, stdin)
+        }
+        fn lstat(&self, path: &str) -> Option<Stat> {
+            self.0.lstat(path)
+        }
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.read(path)
+        }
+        fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+            self.0.write(path, text, mode)
+        }
+        fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+            self.0.lock(path)
+        }
+        fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+            self.0.list_dir(path)
+        }
+    }
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = Blind(installed(), false);
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert!(
+        done.failures.iter().any(|f| f.contains("is not valid")),
+        "{done:?}"
+    );
+    assert!(h.lstat("/private/etc/derm").is_some());
+    assert!(h.lstat("/usr/local/lib/derm").is_some());
 }
