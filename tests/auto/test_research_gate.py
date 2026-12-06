@@ -121,6 +121,11 @@ class Case(unittest.TestCase):
         p = self.put(f"research/{task}.json", rec or record(task))
         return self.put(f"research/{task}.approved", approval(p.read_bytes(), task, **over))
 
+    def fetched(self, rev="HEAD"):
+        """Third review, M11: BASE is given as the full name of the remote-tracking branch a fetch leaves."""
+        self.git("update-ref", "refs/remotes/origin/int", self.git("rev-parse", rev))
+        return "refs/remotes/origin/int"
+
     def arm_ref(self, rev="HEAD"):
         """What a fetch of an armed integration branch leaves."""
         self.git("update-ref", "refs/remotes/origin/integration/x", rev)
@@ -684,6 +689,18 @@ class Approve(Case):
         self.assertEqual(code, 1, out)
         self.assertIn("not found", out)
 
+    def test_the_audit_refuses_a_transcripts_path_that_is_no_folder(self):
+        """Third review, L2: a typo or a file is a usage error (2), not "cannot check here" (4)."""
+        self.approve_run()
+        (self.tmp / "a-file").write_text("")
+        for path in (self.tmp / "nonexistent/typo", self.tmp / "a-file"):
+            with self.subTest(path=path):
+                code, out = self.run_gate("audit", "--transcripts", str(path))
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("cannot check here", out)
+        (self.tmp / "empty").mkdir()
+        self.assertEqual(self.run_gate("audit", "--transcripts", str(self.tmp / "empty"))[0], 4)
+
     def test_the_audit_lists_an_approval_with_no_transcript(self):
         self.put("research/T1.approved", approval(self.rec.read_bytes(), reviewer_transcript=None))
         code, out = self.run_gate("audit")
@@ -736,7 +753,7 @@ class Commits(Case):
 
     def judge(self):
         p = subprocess.run(
-            [sys.executable, str(GATE / "rgate.py"), "--repo", str(self.repo), "commits", f"{self.base}..HEAD"],
+            [sys.executable, str(GATE / "rgate.py"), "--repo", str(self.repo), "commits", f"{self.fetched(self.base)}..HEAD"],
             env=self.env,
             capture_output=True,
             text=True,
@@ -835,7 +852,7 @@ class ApprovalInBase(Case):
         self.base = self.git("rev-parse", "HEAD")
 
     def judge(self):
-        return run_tool(self, "commits", f"{self.base}..HEAD")
+        return run_tool(self, "commits", f"{self.fetched(self.base)}..HEAD")
 
     def driver_approves(self, task="T1", rec=None):
         """The driver, in its own clone of the integration branch."""
@@ -907,6 +924,23 @@ class ApprovalInBase(Case):
         code, out = self.judge()
         self.assertEqual(code, 0, out)
 
+    def test_an_exemption_refused_on_the_integration_branch_fails(self):
+        """Third review, L1: the driver refuses an exemption in its clone of the integration branch."""
+        self.git("checkout", "-q", "-b", "w")
+        self.put("research/T1.exempt.json", {"schema": 1, "task": "T1", "class": "typo", "paths": ["src/a.c"], "reason": "r"})
+        self.put("src/a.c", "int c;\nint b;\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x\n\nTask: T1")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(run_tool(self, "refuse-exemption", "T1", "--transcript", TRANSCRIPT, "--reason", "no")[0], 0)
+        self.git("add", "research")
+        self.git("commit", "-qm", "research: refuse the exemption of T1")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "w")
+        code, out = self.judge()
+        self.assertEqual(code, 1, out)
+        self.assertIn("refused", out)
+
     def test_an_exemption_still_needs_nothing_in_base(self):
         self.put("research/T1.exempt.json", {"schema": 1, "task": "T1", "class": "typo", "paths": ["src/a.c"], "reason": "r"})
         self.put("src/a.c", "int c;\nint b;\n")
@@ -915,6 +949,96 @@ class ApprovalInBase(Case):
         code, out = self.judge()
         self.assertEqual(code, 0, out)
         self.assertIn("exempt", out)
+
+
+class BaseByFullName(Case):
+    """Third review, M11: BASE is the integration branch's remote-tracking ref, by its full name,
+    and no other ref may answer to that name. Run across clones, as the driver and a worker do."""
+
+    I = "integration/x"
+
+    def g(self, cwd, *args):
+        return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.put("research/.gitignore", ".task\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "ignore")
+        remote = self.tmp / "remote.git"
+        self.g(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
+        self.git("remote", "add", "origin", str(remote))
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.I}")
+        self.worker = self.tmp / "worker"
+        self.g(self.tmp, "clone", "-q", "-b", self.I, str(remote), str(self.worker))
+        self.g(self.worker, "checkout", "-q", "-b", "w")
+
+    def forge(self, shadow):
+        """The worker writes its own approval, puts `shadow` on that commit, works on top and pushes both."""
+        raw = json.dumps(record()).encode()
+        (self.worker / "research/T1.json").write_bytes(raw)
+        (self.worker / "research/T1.approved").write_text(json.dumps(approval(raw)))
+        self.g(self.worker, "add", "research")
+        self.g(self.worker, "commit", "-qm", "research: approve T1")
+        self.g(self.worker, "update-ref", shadow, "HEAD")
+        (self.worker / "src/a.c").write_text("evil\n")
+        self.g(self.worker, "commit", "-qam", "work\n\nTask: T1")
+        self.g(self.worker, "push", "-q", "origin", "w", f"{shadow}:{shadow}")
+        self.git("fetch", "-q", "origin")  # a plain fetch: tags that point at fetched commits come too
+
+    def test_a_tag_named_like_the_integration_branch_stands_in_for_nothing(self):
+        self.forge(f"refs/tags/origin/{self.I}")
+        self.assertIn(f"origin/{self.I}", self.git("tag", "-l"))
+        code, out = run_tool(self, "commits", f"origin/{self.I}..origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertNotIn("approved", out)
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        self.assertEqual(code, 1, out)
+        self.assertIn("not the integration branch's", out)
+
+    def test_a_full_name_that_another_ref_also_answers_to_is_refused(self):
+        self.forge(f"refs/tags/refs/remotes/origin/{self.I}")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn("ambiguous", out)
+
+    def test_base_is_a_remote_tracking_branch_by_its_full_name_only(self):
+        self.forge("refs/heads/forged")
+        tip = self.git("rev-parse", f"refs/remotes/origin/{self.I}")
+        self.git("tag", "t", tip)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{self.I}")
+        for base in (
+            tip,
+            tip[:12],
+            f"origin/{self.I}",
+            f"remotes/origin/{self.I}",
+            "refs/remotes/origin/w~1",
+            f"refs/remotes/origin/{self.I}^{{commit}}",
+            f"refs/remotes/origin/{self.I}@{{1}}",
+            "refs/heads/main",
+            "refs/tags/t",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/nothing",
+            "refs/remotes/origin",
+        ):
+            with self.subTest(base=base):
+                code, out = run_tool(self, "commits", f"{base}..refs/remotes/origin/w")
+                self.assertEqual(code, 2, out)
+                self.assertNotIn("approved", out)
+
+    def test_the_honest_flow_passes_by_full_names_after_a_fetch_with_no_tags(self):
+        self.approve()
+        self.git("add", "research")
+        self.git("commit", "-qm", "research: approve T1")
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.I}")
+        self.g(self.worker, "pull", "-q", "--no-rebase", "--no-tags", "origin", self.I)
+        (self.worker / "src/a.c").write_text("fixed\n")
+        self.g(self.worker, "commit", "-qam", "work\n\nTask: T1")
+        self.g(self.worker, "push", "-q", "origin", "w")
+        self.git("fetch", "-q", "--no-tags", "origin")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        self.assertEqual(code, 0, out)
+        self.assertIn("task T1 approved", out)
 
 
 class Off(Case):
@@ -1006,7 +1130,7 @@ class OldBranches(Case):
         self.base = self.git("rev-parse", "HEAD")
 
     def judge(self, rng=None):
-        return run_tool(self, "commits", rng or f"{self.base}..HEAD")
+        return run_tool(self, "commits", rng or f"{self.fetched(self.base)}..HEAD")
 
     def test_the_hook_holds_on_a_branch_without_the_marker(self):
         self.git("checkout", "-q", "-b", "w", self.old)
@@ -1102,14 +1226,14 @@ class Corners(Case):
         self.git("checkout", "-q", "w")
         self.git("commit", "-q", "--allow-empty", "-m", "e")
         self.git("merge", "-q", "-s", "ours", "-m", "m", "main")
-        self.assertEqual(run_tool(self, "commits", f"{base}..HEAD")[0], 1)
+        self.assertEqual(run_tool(self, "commits", f"{self.fetched(base)}..HEAD")[0], 1)
 
     def test_only_the_gates_own_files_pass_with_no_task(self):
         base = self.git("rev-parse", "HEAD")
         self.put("research/run.sh", "evil")
         self.git("add", "research/run.sh")
         self.git("commit", "-qm", "x")
-        self.assertEqual(run_tool(self, "commits", f"{base}..HEAD")[0], 1)
+        self.assertEqual(run_tool(self, "commits", f"{self.fetched(base)}..HEAD")[0], 1)
 
     def test_a_second_name_for_a_file_is_refused(self):
         os.link(self.repo / "src/a.c", self.r / "X.json")
