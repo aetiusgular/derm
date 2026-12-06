@@ -157,16 +157,25 @@ def main():
     with open(sys.argv[2]) as f:
         for line in f:
             parts = line.split()
-            if len(parts) == 2 and parts[1].isdigit():
-                cases.append((parts[0], int(parts[1])))
+            if len(parts) >= 2 and parts[1].isdigit():
+                start_t = float(parts[2]) if len(parts) >= 3 else None
+                cases.append((parts[0], int(parts[1]), start_t))
     summary = []
-    for name, parent in cases:
+    for name, parent, start_t in cases:
         start = next((i for i, e in enumerate(events) if e["pid"] == parent), None)
         print("\n-- case %s, parent shell pid %d" % (name, parent))
+        anchor = parent
         if start is None:
-            print("   no event from the parent pid")
-            continue
-        live = {parent}
+            # The parent is not in the capture: start from the first exec
+            # of sudo after the case started.
+            start = next((i for i, e in enumerate(events) if start_t is not None and e["t"] >= start_t
+                          and e["kind"] == "exec" and e.get("target") == SUDO), None)
+            if start is None:
+                print("   no event from the parent pid, and no exec of sudo after the case's start")
+                continue
+            anchor = events[start]["pid"]
+            print("   no event from the parent pid; starting from sudo's exec (pid %s)" % anchor)
+        live = {anchor}
         seen = []
         forked_by = {}
         for e in events[start:]:

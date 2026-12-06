@@ -53,7 +53,11 @@ echo "-- sudo -V (as root), pty lines:"
 sudo -V 2>&1 | grep -i -E "pty|pseudo" | head -10
 echo "-- use_pty in /etc/sudoers and sudoers.d:"
 grep -h -n -i "use_pty" /private/etc/sudoers /private/etc/sudoers.d/* 2>/dev/null || echo "  (none)"
-echo "-- runner user: $RU uid $(id -u "$RU")"
+echo "-- runner user: $RU uid $(id -u "$RU"); this shell's session: $(ps -o sess= -p $$ 2>/dev/null)"
+echo "-- man eslogger (lines on muting, sessions, Full Disk Access, drops):"
+man eslogger 2>/dev/null | col -b | grep -n -i -E "mute|session|full disk|tcc|drop|seq_num|own|itself|suppress" | head -40 | sed 's/^/  /'
+echo "-- man eslogger, whole page:"
+man eslogger 2>/dev/null | col -b | sed 's/^/  | /' | head -200
 
 install -d -o root -g wheel -m 0755 "$W"
 sysadminctl -addUser "$P" -UID "$PU" -password "$(openssl rand -hex 16)" -home "/Users/$P" -shell /usr/bin/false >/dev/null 2>&1
@@ -62,15 +66,23 @@ id "$P" >/dev/null 2>&1 && echo "-- account $P uid $(id -u "$P")" || echo "-- ac
 echo "== eslogger fork exec exit (as root), each line stamped when read"
 # perl reads eslogger and stamps each line with the wall time it was read,
 # so the delay between an event's own time and its delivery shows.
-/usr/bin/perl -MTime::HiRes=time -e '
+# Runs 2 and 3 (f545e42, 06ffac8) saw no event from any process in the
+# job's own session (the no-pty cases, their parent shells) while the pty
+# cases, which `script` puts in a new session, showed; global_seq_num had
+# gaps just there. So eslogger starts here in a session of its own (perl
+# forks, the child calls setsid and execs eslogger), as the collector's
+# eslogger runs under launchd, outside any person's session. The man page
+# is printed below, for what it says.
+/usr/bin/perl -MTime::HiRes=time -MPOSIX=setsid -e '
 	$| = 1;
-	open(my $es, "-|", "/usr/bin/eslogger", "fork", "exec", "exit") or die "open: $!\n";
+	my $pid = open(my $es, "-|") // die "fork: $!\n";
+	if ($pid == 0) { setsid() or die "setsid: $!\n"; exec("/usr/bin/eslogger", "fork", "exec", "exit") or die "exec: $!\n"; }
 	while (<$es>) { printf "%.6f %s", time, $_ }
 	close $es; print STDERR "eslogger ended: $?\n";
 ' >"$W/es.ts" 2>"$W/es.err" &
 ESPID=$!
-# A second client straight into a file, no pipe, as a cross-check of how
-# many events eslogger gives at all.
+# A second client straight into a file, in the job's session as runs 2
+# and 3 had it, as the cross-check of the session reading.
 /usr/bin/eslogger fork exec exit >"$W/es.raw" 2>"$W/es2.err" &
 ES2=$!
 sleep 3
@@ -90,13 +102,14 @@ fi
 run_case() {
 	local name="$1"
 	shift
-	local out
-	echo "  [$name] start $(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time')"
+	local out start
+	start="$(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time')"
+	echo "  [$name] start $start"
 	out="$(sudo -n -u "$RU" /usr/bin/perl -e 'alarm 20; exec @ARGV' /bin/bash -c 'echo "PARENT $$"; "$@" </dev/null >/dev/null 2>&1; echo "RC $?"' bash "$@" 2>&1)"
 	echo "  [$name] $(echo "$out" | tr '\n' ' ')"
 	local parent
 	parent="$(echo "$out" | sed -n 's/^PARENT \([0-9][0-9]*\)$/\1/p' | head -1)"
-	[ -n "$parent" ] && echo "$name $parent" >>"$W/cases"
+	[ -n "$parent" ] && echo "$name $parent $start" >>"$W/cases"
 	sleep 0.5
 }
 
