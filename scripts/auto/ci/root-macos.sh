@@ -259,7 +259,7 @@ installer_block() {
 # whether the helper lets it run.
 starts_block() {
 	local P="$1" pkg="$2" h="/private/var/lib/derm/agents/$ISLUG" helper="$LIB/bin/derm-macos-account"
-	local label=system/io.github.aetiusgular.derm.agents-pf t0
+	local label=system/io.github.aetiusgular.derm.agents-pf t0 out code
 	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
 	printf 'TERM=xterm\n' >"$T/lplan" && printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/cplan"
 	chown "$P" "$T/lplan" "$T/cplan" && chmod 0600 "$T/lplan" "$T/cplan"
@@ -302,6 +302,7 @@ starts_block() {
 	starts "another shell" refuse "UserShell"
 	dscl . -create "/Users/$I" UserShell /usr/bin/false
 	starts "all put back" run
+	earlier_anchors
 	# A second account's install with pf off starts the daemon again.
 	pfctl -d >/dev/null 2>&1
 	sh "$pkg/install.sh" --account "${ISLUG}b" --subscription CI --derm "$DERM_CI_DERM" --yes >"$S/second.out" 2>&1 && ok "a second account's install with pf off: exit 0" || { bad "a second account's install with pf off"; tail -4 "$S/second.out" | sed 's/^/    /'; }
@@ -310,6 +311,42 @@ starts_block() {
 	starts "the first account after it" run
 	"$LIB/agent-user/uninstall.sh" --account "${ISLUG}b" --yes >"$S/second.out" 2>&1 && ok "the second account's undo: exit 0" || { bad "the second account's undo"; tail -4 "$S/second.out" | sed 's/^/    /'; }
 	starts "the first account after that undo" run
+	# An upgrade: install.sh again on an account that is set up.
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	case "$code:$out" in
+	1:*"undo with"*|1:*"uninstall.sh --account"*) bad "an upgrade names the undo" ;;
+	1:*"in the registry already"*"root copies are updated"*"no undo is needed"*) ok "an upgrade: refused as before, the account kept, no undo named" ;;
+	*) bad "an upgrade: exit $code" ;;
+	esac
+	printf '%s\n' "$out" | tail -2 | sed 's/^/    /'
+	starts "after the upgrade" run
+}
+# M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
+# com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
+# the stock one put back.
+earlier_anchors() {
+	local V=cisco.anyconnect.vpn
+	main() { printf 'scrub-anchor "com.apple/*"\n%s\nanchor "com.apple/*"\n' "$1" | pfctl -f - >/dev/null 2>&1 || bad "the test's main ruleset did not load: $1"; }
+	inside() { printf '%s\n' "$1" | pfctl -a "$V" -f - >/dev/null 2>&1 || bad "the test's anchor did not load: $1"; }
+	main "anchor \"$V\""
+	note "an empty earlier anchor reads: $(pfctl -a "$V" -s rules 2>&1 | tr '\n' ';')"
+	starts "an empty anchor first" run
+	inside 'block in quick proto tcp from any to any port 9
+pass out all'
+	starts "an anchor with no pass quick first" run
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && bad "$I reached the network behind a harmless anchor" || ok "$I does not reach the network behind a harmless anchor"
+	inside 'pass out quick all'
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: with 'pass out quick all' in an earlier anchor $I reaches the network" || note "with 'pass out quick all' in an earlier anchor $I does not reach the network"
+	starts "an anchor with pass out quick first" refuse "$V"
+	inside 'anchor "sub"'
+	starts "an anchor in an anchor first" refuse "$V"
+	pfctl -a "$V" -F rules >/dev/null 2>&1
+	main 'anchor "vpn/*"'
+	starts "a wildcard anchor first" refuse 'vpn/*'
+	main 'pass out quick proto tcp from any to any port 443'
+	starts "pass quick in the main ruleset" refuse "VPN"
+	pfctl -f /etc/pf.conf >/dev/null 2>&1
+	starts "the stock ruleset again" run
 }
 installer_undo() {
 	local out code left="" x

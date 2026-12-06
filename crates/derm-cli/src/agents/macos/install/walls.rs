@@ -276,6 +276,9 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// Tony's Mac, macOS 26.5.1, 6 Dec 2026, 10:38 PST (`sudo pfctl -s rules
+    /// | grep -n anchor`; the VPN's state not stated); the runner's is the
+    /// same. [`ALTQ`] is what that run printed on stderr.
     const MAIN: &str =
         "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n";
     const REFS: &str = "TOKENS:\nPID      Process Name                 TOKEN                    \
@@ -292,7 +295,7 @@ mod tests {
             "Status: Enabled for 0 days 00:00:01           Debug: Urgent\n",
         );
         put("/sbin/pfctl -s References", REFS);
-        put("/sbin/pfctl -s rules", MAIN);
+        put("/sbin/pfctl -s rules", &format!("{MAIN}{ALTQ}"));
         put(
             "/sbin/pfctl -a com.apple/derm-agents -s rules",
             &format!(
@@ -391,6 +394,94 @@ mod tests {
             let mut m = up();
             m.insert(key.into(), (0, out.into()));
             assert!(both(&m, Some(TOKEN)).is_err(), "{key}: {out}");
+        }
+    }
+
+    const CISCO: &str = "/sbin/pfctl -a cisco.anyconnect.vpn -s rules";
+    /// pfctl's stderr, which follows what it prints (CI run 47683178483).
+    const ALTQ: &str = "No ALTQ support in kernel\nALTQ related functions disabled\n";
+
+    /// The main ruleset `first` then the stock line, and Cisco's anchor
+    /// holding `inside`.
+    fn behind(first: &str, inside: (i32, &str)) -> Result<(), String> {
+        let mut m = up();
+        m.insert(
+            "/sbin/pfctl -s rules".into(),
+            (0, format!("{first}\n{MAIN}{ALTQ}")),
+        );
+        m.insert(CISCO.into(), (inside.0, format!("{}{ALTQ}", inside.1)));
+        both(&m, Some(TOKEN))
+    }
+
+    /// M12-1: a `pass ... quick` in an anchor before `com.apple/*` ends the
+    /// evaluation, so derm's anchor is loaded, unused and was read as up.
+    /// The first two rulesets are the reviewer's.
+    #[test]
+    fn m12_1_an_earlier_anchor_that_may_pass_first_refuses_and_is_named() {
+        let cisco = "anchor \"cisco.anyconnect.vpn\" all";
+        for (first, inside) in [
+            (cisco, (0, "pass out quick all flags S/SA keep state\n")),
+            ("anchor quick \"vpn/*\" all", (0, "")),
+            ("anchor \"vpn/*\" all", (0, "")),
+            ("anchor quick \"cisco.anyconnect.vpn\" all", (0, "")),
+            ("anchor all {", (0, "")),
+            (cisco, (0, "block drop all\nanchor \"sub\" all\n")),
+            (cisco, (0, "pfctl: DIOCGETRULES: Invalid argument\n")),
+            (cisco, (1, "")),
+            ("match out all", (0, "")),
+            ("pass out quick all", (0, "")),
+        ] {
+            let e = behind(first, inside).unwrap_err();
+            assert!(e.contains("VPN"), "{first}: {e}");
+            assert!(e.contains(first), "{first}: {e}");
+            // The advice never removes the other program's rules.
+            assert!(!e.contains("/etc/pf.conf"), "{first}: {e}");
+        }
+    }
+
+    #[test]
+    fn m12_1_a_harmless_earlier_anchor_or_rule_still_starts() {
+        let cisco = "anchor \"cisco.anyconnect.vpn\" all";
+        for (first, inside) in [
+            (cisco, ""),
+            (
+                cisco,
+                "block drop in quick all\npass out all flags S/SA keep state\n",
+            ),
+            (
+                "anchor \"cisco.anyconnect.vpn\" on utun4 all",
+                "block drop all\n",
+            ),
+            ("block drop in quick proto tcp from any to any port = 9", ""),
+            ("pass out all flags S/SA keep state", ""),
+        ] {
+            behind(first, (0, inside)).unwrap_or_else(|e| panic!("{first}: {e}"));
+        }
+    }
+
+    /// M12-2 to M12-4: what each refusal tells the person to do.
+    #[test]
+    fn m12_2_the_repairs_warn_and_take_no_reference_they_need_not() {
+        let with = |key: &str, out: &str| {
+            let mut m = up();
+            m.insert(key.into(), (0, out.into()));
+            both(&m, Some(TOKEN)).unwrap_err()
+        };
+        let flushed = with("/sbin/pfctl -s rules", "");
+        assert!(flushed.contains("VPN") && flushed.contains("removes other programs' rules"));
+        assert!(flushed.find("quit").unwrap() < flushed.find("pfctl -f /etc/pf.conf").unwrap());
+        let anchor = with("/sbin/pfctl -a com.apple/derm-agents -s rules", "");
+        assert!(
+            anchor.contains("sudo pfctl -a com.apple/derm-agents -f /private/etc/derm/pf.anchor")
+        );
+        assert!(!anchor.contains("kickstart"), "{anchor}");
+        let off = with("/sbin/pfctl -s info", "Status: Disabled\n");
+        for words in [
+            "20 s",
+            "Login Items",
+            "launchctl bootstrap system /Library/",
+        ] {
+            assert!(off.contains(words), "{words}: {off}");
         }
     }
 

@@ -811,3 +811,56 @@ fn refuses_a_taken_name(there: &str) {
         .iter()
         .any(|c| c.contains("sysadminctl") || c.contains("pwpolicy") || c.contains("pfctl")));
 }
+
+/// An upgrade: `install.sh` again on an account that is set up. It refuses
+/// as before and changes nothing, but names no undo, and its own exit code
+/// lets `install.sh` say so too. An account whose install stopped, or one
+/// that changed since, still gets the undo.
+#[test]
+fn m12_an_install_again_of_a_whole_account_names_no_undo() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let before = (h.files.clone(), h.users.clone());
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, ALREADY_SET_UP, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("in the registry already") && err.contains("no undo is needed"),
+        "{err}"
+    );
+    assert!(!err.contains("uninstall.sh"), "{err}");
+    assert_eq!((h.files.clone(), h.users.clone()), before);
+
+    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm.keychain-db";
+    let breaks: [&dyn Fn(&mut Stub); 5] = [
+        &|h| {
+            h.users.clear();
+        },
+        &|h| {
+            h.stat.remove(kc);
+        },
+        &|h| {
+            h.files.remove("/private/etc/sudoers.d/derm-tony");
+            h.stat.remove("/private/etc/sudoers.d/derm-tony");
+        },
+        &|h| {
+            h.files
+                .insert("/usr/lib/cron/at.deny".into(), String::new());
+        },
+        &|h| {
+            h.reply(
+                "/usr/bin/pwpolicy -u derm-max -authentication-allowed",
+                0,
+                "Policy allows user <derm-max> to authenticate\n",
+            );
+        },
+    ];
+    for (i, b) in breaks.iter().enumerate() {
+        let mut h = mac();
+        assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+        b(&mut h);
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "case {i}: {said:?}");
+        assert!(said.err.join("\n").contains("undo it first"), "case {i}");
+    }
+}

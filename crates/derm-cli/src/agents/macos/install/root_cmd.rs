@@ -258,6 +258,10 @@ fn flag<'a>(got: &'a [(String, String)], f: &str) -> Option<&'a str> {
     got.iter().find(|(k, _)| k == f).map(|(_, v)| v.as_str())
 }
 
+/// `macos-install`'s exit for an account that is set up already and whole:
+/// refused, nothing changed and nothing to undo. `install.sh` reads it.
+pub(crate) const ALREADY_SET_UP: u8 = 3;
+
 /// What a root step printed and its exit.
 #[derive(Debug, Default)]
 pub(crate) struct Said {

@@ -364,6 +364,16 @@ impl Stub {
             self.stat.insert(argv[3].clone(), dir(0, mode));
             return Ran::default();
         }
+        if argv[0] == "/bin/mv" {
+            let (from, to) = (&argv[2], argv[3].clone());
+            if let Some(f) = self.files.remove(from) {
+                self.files.insert(to.clone(), f);
+            }
+            if let Some(st) = self.stat.remove(from) {
+                self.stat.insert(to, st);
+            }
+            return Ran::default();
+        }
         if argv[0] == "/usr/sbin/chown" {
             let uid: u32 = argv[2].split(':').next().unwrap().parse().unwrap();
             if let Some(s) = self.stat.get_mut(&argv[3]) {
@@ -2143,4 +2153,24 @@ fn m12_the_undo_finishes_when_someone_turned_pf_off() {
     let done = run_uninstall(&mut h, &spec(&accts));
     assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
     assert!(h.lstat("/private/etc/derm").is_none());
+}
+
+/// M12-3: an install that starts the daemon again while pf holds its old
+/// reference releases that one, so the undo's release of the last token
+/// lets pf go off.
+#[test]
+fn m12_3_a_restarted_daemon_leaves_one_reference() {
+    let mut h = install_host();
+    h.files.insert(PF_TOKEN_FILE.into(), "Token : 77\n".into());
+    h.put(PF_TOKEN_FILE, file(0, 0o600));
+    h.pf_refs = vec!["78".into()];
+    let mut spec = install_spec(None);
+    spec.group_exists = true;
+    run_install(&mut h, &spec).unwrap();
+    let pos = |n: &str| h.calls.iter().position(|c| c.contains(n)).expect(n);
+    assert!(pos("launchctl bootstrap") < pos("/sbin/pfctl -X 77"));
+    // A first install has no old one, and the new one is never released.
+    let mut h = install_host();
+    run_install(&mut h, &install_spec(None)).unwrap();
+    assert!(!h.calls.iter().any(|c| c.contains("pfctl -X")));
 }
