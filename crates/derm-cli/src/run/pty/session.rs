@@ -713,8 +713,20 @@ impl Session {
         if let Some(p) = publisher {
             p.offer(self.reader.render());
         }
+        let status = status.expect("the loop ends only after the harness exited");
+        // MS-5: a harness that dies by a signal cannot reset the modes it
+        // set on the person's terminal; derm resets those it saw set, after
+        // the person's termios are back.
+        let reset = if died_by_signal(&status) {
+            self.reader.reset_seen_modes()
+        } else {
+            String::new()
+        };
         self.restore();
-        Ok(status.expect("the loop ends only after the harness exited"))
+        if !reset.is_empty() {
+            self.write_out(reset.as_bytes());
+        }
+        Ok(status)
     }
 
     /// The person's terminal and derm's signal handlers as they were.
@@ -727,6 +739,16 @@ impl Session {
         self.cooked();
         restore_handlers(&self.handlers);
     }
+}
+
+/// MS-5: whether the harness died by a signal, as derm sees it: a signal
+/// status, or a code of 128 + n from a wrapper that reports one that way
+/// (bubblewrap 0.11.1, `bubblewrap.c` `propagate_exit_status`:
+/// `return 128 + WTERMSIG (status)`; sh). sudo 1.9.15p5 sends itself the
+/// same signal (sudo(8), "EXIT VALUE"), so it shows as a signal.
+fn died_by_signal(status: &ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    status.signal().is_some() || status.code().is_some_and(|c| (129..=128 + 64).contains(&c))
 }
 
 impl Drop for Session {
