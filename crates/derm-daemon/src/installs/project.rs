@@ -76,8 +76,13 @@ pub const MAC_AGENTS_ROOT: &str = "/private/var/lib/derm/agents";
 /// How long a record the collector kept for an account's uid alone waits
 /// for a chat of that account (daemon time; B3-R6 (d)).
 pub const HOLD_MS: i64 = 10_000;
-/// At most this many such records wait.
+/// At most this many such records wait per uid; past that the oldest is
+/// dropped and counted (P4B-1, L1).
 pub const MAX_HELD: usize = 64;
+/// At most this many uids have records waiting; past that the uid whose
+/// newest record is oldest is let go. Only agent accounts' uids reach here
+/// (the collector keeps a record for its uid alone only for those).
+pub const MAX_HELD_UIDS: usize = 64;
 
 /// An account's home: C3's real path for a macOS chat, else the Linux one.
 pub(crate) fn account_home(slug: &str, mac: bool) -> String {
@@ -340,6 +345,43 @@ struct Chat {
     /// The harness `run.start` names, for the collector's records, which
     /// carry none.
     harness_id: String,
+    /// When its `run.start` was posted (the daemon's host clock, as the OS
+    /// feeds' times are).
+    started_at: Option<i64>,
+}
+
+/// The records one uid has waiting for its account's next `run.start`.
+#[derive(Default)]
+struct Held {
+    /// Oldest first.
+    records: VecDeque<Event>,
+    /// Records dropped past [`MAX_HELD`] since the newest drop still in
+    /// `HOLD_MS` (a drop older than that would not have been read anyway).
+    dropped: u64,
+    /// The daemon time of the newest dropped record.
+    dropped_at: i64,
+}
+
+/// Whether a record kept for an account's uid alone could give one of the
+/// step P flags for some chat of that account: a Unix connect, or a file
+/// record that names a path in an account home (each flag's path lies in
+/// the account's store or a project home, both under the agents' root;
+/// `on_disk`'s `/var` reading included). Only these are held (P4B-1).
+fn may_flag(e: &Event) -> bool {
+    match e.kind.as_str() {
+        k if k == UNIX_CONNECT => true,
+        "open" | "create" | "write" | "truncate" | "rename" | "link" | "copyfile" | "clone" => {
+            ["path", "dest"].iter().any(|k| {
+                str_at(&e.detail, k).is_some_and(|p| {
+                    let private = format!("/private{p}");
+                    inside(p, AGENTS_ROOT)
+                        || inside(p, MAC_AGENTS_ROOT)
+                        || (p.starts_with("/var/") && inside(&private, MAC_AGENTS_ROOT))
+                })
+            })
+        }
+        _ => false,
+    }
 }
 
 /// The step P flags (`project.control`, `signin.read`, `net.unix`).
@@ -349,8 +391,9 @@ pub struct ProjectFlags {
     order: VecDeque<String>,
     os_seen: i64,
     /// Records the collector kept for an account's uid alone that no chat
-    /// of that account took yet, oldest first (B3-R6 (d)).
-    held: VecDeque<Event>,
+    /// of that account took yet, by uid (B3-R6 (d); P4B-1: per uid, so one
+    /// account's records never push out another's).
+    held: HashMap<u64, Held>,
 }
 
 fn str_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -431,9 +474,11 @@ impl ProjectFlags {
     /// account (`run.start`'s `agentUser.uid`) that ran when it happened:
     /// running, or stopped after its OS time (the pump reads the collector
     /// a little late). Under C2 (5) those chats are one project's. With no
-    /// such chat it is held (`HOLD_MS`, `MAX_HELD`) for the account's next
-    /// `run.start` (d). Nothing else with no chat is read (the Linux feed
-    /// places every record it posts).
+    /// such chat it is held for the account's next `run.start` (d), when it
+    /// could give a flag (`may_flag`), per uid (`HOLD_MS`, `MAX_HELD`, a
+    /// drop counted as `notRecorded`; P4B-1, L1). One that happened before
+    /// the chat's start is marked `"before": "start"` (P4B-2). Nothing else
+    /// with no chat is read (the Linux feed places every record it posts).
     fn account_record(&mut self, e: &Event) -> Vec<Event> {
         if e.source != Source::Eslogger || str_at(&e.detail, "tier") != Some("account") {
             return Vec::new();
@@ -459,10 +504,8 @@ impl ProjectFlags {
             .cloned()
             .collect();
         if chats.is_empty() {
-            self.held.retain(|h| e.at - h.at <= HOLD_MS);
-            self.held.push_back(e.clone());
-            while self.held.len() > MAX_HELD {
-                self.held.pop_front();
+            if may_flag(e) {
+                self.hold(uid, e);
             }
             return Vec::new();
         }
@@ -474,8 +517,41 @@ impl ProjectFlags {
         out
     }
 
+    /// Holds `e` for `uid`'s next chat: what is past `HOLD_MS` goes first,
+    /// then at most [`MAX_HELD`] wait for the uid (the oldest dropped and
+    /// counted) and at most [`MAX_HELD_UIDS`] uids wait.
+    fn hold(&mut self, uid: u64, e: &Event) {
+        let now = e.at;
+        self.held.retain(|_, h| {
+            h.records.retain(|r| now - r.at <= HOLD_MS);
+            if now - h.dropped_at > HOLD_MS {
+                h.dropped = 0;
+            }
+            !h.records.is_empty()
+        });
+        if !self.held.contains_key(&uid) && self.held.len() >= MAX_HELD_UIDS {
+            let stale = self
+                .held
+                .iter()
+                .min_by_key(|(_, h)| h.records.back().map_or(i64::MIN, |r| r.at))
+                .map(|(u, _)| *u);
+            if let Some(u) = stale {
+                self.held.remove(&u);
+            }
+        }
+        let h = self.held.entry(uid).or_default();
+        h.records.push_back(e.clone());
+        while h.records.len() > MAX_HELD {
+            if let Some(old) = h.records.pop_front() {
+                h.dropped += 1;
+                h.dropped_at = h.dropped_at.max(old.at);
+            }
+        }
+    }
+
     /// The records one OS record gives for `chat_id`; their ids count from
-    /// `first` (so one record read for two chats gives distinct ids).
+    /// `first` (ids need only be distinct within a chat: the store keys on
+    /// `(chat_id, id)`, `activity/store.rs`).
     fn flag(&mut self, chat_id: &str, e: &Event, first: usize) -> Vec<Event> {
         let Some(chat) = self.chats.get(chat_id) else {
             return Vec::new();
@@ -625,6 +701,16 @@ impl ProjectFlags {
             if e.detail.get("denied") == Some(&Value::Bool(true)) {
                 d.insert("denied".into(), json!(true));
             }
+            // P4B-2: a record kept for the uid alone that happened before
+            // this chat's `run.start` (a process left from an earlier chat,
+            // or the chat's own first command before its start was read).
+            if e.chat_id.is_empty()
+                && chat
+                    .started_at
+                    .is_some_and(|s| crate::join::os_feed_time(e).unwrap_or(e.at) < s)
+            {
+                d.insert("before".into(), json!("start"));
+            }
             if not_recorded > 0 {
                 d.insert("notRecorded".into(), json!(not_recorded));
             }
@@ -753,6 +839,7 @@ impl ProjectFlags {
                 scoped,
                 mac,
                 harness_id: e.harness.clone(),
+                started_at: Some(e.at),
                 ..Chat::default()
             },
         );
@@ -762,11 +849,21 @@ impl ProjectFlags {
             return Vec::new();
         };
         let now = e.at;
-        let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.held)
+        let Some(held) = self.held.remove(&uid) else {
+            return Vec::new();
+        };
+        // L1: what was dropped past the cap is said on the chat's next
+        // record (`notRecorded`, as the per-minute cap says it).
+        if now - held.dropped_at <= HOLD_MS && held.dropped > 0 {
+            if let Some(c) = self.chats.get_mut(&e.chat_id) {
+                c.minute.2 += held.dropped;
+            }
+        }
+        let mine: Vec<Event> = held
+            .records
             .into_iter()
             .filter(|h| now - h.at <= HOLD_MS)
-            .partition(|h| h.detail.get("uid").and_then(Value::as_u64) == Some(uid));
-        self.held = rest.into();
+            .collect();
         let mut out = Vec::new();
         for h in mine {
             let made = self.flag(&e.chat_id, &h, 0);
