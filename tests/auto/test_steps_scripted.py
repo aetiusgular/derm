@@ -615,35 +615,199 @@ class TapCmp(unittest.TestCase):
 
     cell = property(lambda self: hashlib.sha256(st.the_cell().encode()).hexdigest())
 
-    def records(self, tap=False, agent=None, sha=None, calls=1, status=200, chat="a" * 12, result="r", extra=()):
+    def records(self, tap=False, agent=None, sha=None, calls=1, status=200, chat="a" * 12, result=None, extra=()):
+        """One chat's records, with the times of a real turn (derm ff625db)."""
         agent = agent or {"mount": {"toolShell": True}, "bridge": f"/run/derm-agent/1/derm-{chat}-{'b' * 32}"}
         run = {"agentUser": agent, "argv": ["x" * len(chat)], "tap": {"on": tap}, "harnessAt": chat}
-        out = [event("run.start", "run", **run)]
+        # Each half has its own ids, which the comparison leaves out.
+        one, two = "exec-" + "1" * 8 + "-" + "2" * 27, "exec-" + "3" * 8 + "-" + "4" * 27
+        if tap:
+            one, two = "exec-0c1a841b-3c4a-4d32-9e42-077e94d6b6ca", "exec-5d9c841b-3c4a-4d32-9e42-077e94d6b6cb"
+        text = st.refused_text()
+        ask = {
+            "request": f"apply_patch: {json.dumps({'command': st.patch_of(st.NEW + '/config.toml')}, separators=(',', ':'))}"
+        }
+        ask = {"tool": "apply_patch", "request": ask["request"][:150] + "\u2026", "requestId": "ap-codex-" + two}
+        out = [(100000, event("run.start", "run", **run))]
         if tap:
             call = {"callId": "c", "tool": "exec", "argsSha256": sha or self.cell, "incomplete": False}
-            out += [event("tap.call", "tap", **dict(call, callId=f"c{n}")) for n in range(calls)] * 2
-            out += [event("tap.request", "tap", status=status, incomplete=False, toolCalls=calls, model="m")]
+            out += [(100200, event("tap.call", "tap", **dict(call, callId=f"c{n}"))) for n in range(calls)] * 2
+            out += [
+                (100200, event("tap.request", "tap", status=status, incomplete=False, toolCalls=calls, model="m"))
+            ]
         out += [
-            decision(tool="bash", decision="allow", policyAction="allow", reason="rule bash allow"),
-            event("tool.call", "adapter", tool="bash", resultSha256=result),
-            event("approval", "approval", answer="no", by="none"),
-            decision(
-                toolUseId="exec-0c1a841b-3c4a-4d32-9e42-077e94d6b6ca" if tap else "exec-" + "1" * 8 + "-" + "2" * 27
+            (
+                100248,
+                decision(
+                    tool="bash", decision="allow", policyAction="allow", reason="rule bash allow", toolUseId=one
+                ),
             ),
-            *extra,
-            event("run.stop", "run", exitCode=0, durationMs=len(out), **run),
+            (
+                100307,
+                event(
+                    "tool.call",
+                    "adapter",
+                    tool="bash",
+                    toolUseId=one,
+                    resultBytes=len(text),
+                    resultSha256=result or hashlib.sha256(text.encode()).hexdigest(),
+                ),
+            ),
+            (100319, event("approval", "approval", **ask)),
+            (100319, event("approval", "approval", answer="no", by="none", **ask)),
+            (
+                100321,
+                decision(
+                    toolUseId=two,
+                    reason="files that run later, input names a control file (.codex/config.toml); ask needs an approver",
+                ),
+            ),
+            *((100330, x) for x in extra),
+            (100456, event("run.stop", "run", exitCode=0, durationMs=len(out), **run)),
         ]
-        return out
+        return [json.dumps({"event": dict(json.loads(x)["event"], at=at)}) + "\n" for at, x in out]
 
     def execs(self, argv=None, probe_=True, command=True):
-        out = [{"exe": st.CODEX + "x/bin/codex", "argv": ["codex", "-c", "notify=[]", "mcp", "list", "--json"]}]
-        out += [{"exe": st.CODEX + "x/bin/codex", "argv": argv or line()}]
-        out += [{"exe": "/usr/bin/bash", "argv": ["/bin/bash", st.KIT + "/probe.sh", "server", "1"]}] * probe_
-        out += [{"exe": "/usr/bin/bash", "argv": ["bash", "-c", st.the_command()]}] * command
-        return [dict(x, whole=True) for x in out]
+        """What the account started, as audit has it on a real turn."""
+        tool = f"--derm-tool-entry=shell:{st.HOME}/projects/.derm-tool"
+        shell = st.HOME + "/projects/.derm-tool/bash"
+
+        def entry(at, cmd):
+            return [(at, st.DERM, [st.DERM, tool, shell, "-c", cmd]), (at, "/usr/bin/bash", ["/bin/bash", "-c", cmd])]
+
+        def hook(at, what):
+            return [*entry(at, f"'{st.DERM}' hook codex {what}"), (at, st.DERM, [st.DERM, "hook", "codex", what])]
+
+        codex = st.CODEX + "x/bin/codex"
+        out = [
+            (100.01, codex, ["codex", "-c", "notify=[]", "mcp", "list", "--json"]),
+            (100.05, codex, argv or line()),
+            (100.1, st.DERM, [st.DERM, tool.replace("=shell:", "=sh:"), "/bin/sh", "/usr/bin/lsb_release", "-a"]),
+            *entry(100.12, "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"),
+            *[(100.15, "/usr/bin/bash", ["/bin/bash", st.KIT + "/probe.sh", "server", "1"])] * probe_,
+            *entry(100.2, f'set -e; . "{st.NEW}/shell_snapshots/x"'),
+            *hook(100.24, "pre"),
+            *(entry(100.26, st.the_command()) if command else []),
+            *hook(100.3, "post"),
+            *hook(100.315, "pre"),
+        ]
+        return [{"at": at, "exe": exe, "argv": a, "whole": True} for at, exe, a in out]
 
     def result(self, **kw):
         return turn(**dict({"opens": {st.CAN: 0, st.OK: 1, st.OK2: 1}, "execs": self.execs(), "out": []}, **kw))
+
+    def forged(self, **changes):
+        """The records with the n-th adapter or approval record's detail changed."""
+        out, n = [], 0
+        for x in self.records(tap=True):
+            e = json.loads(x)["event"]
+            if e["source"] in ("adapter", "approval"):
+                e["detail"].update(changes.get(f"r{n}", {}))
+                e["at"] += changes.get(f"t{n}", 0)
+                n += 1
+            out.append(json.dumps({"event": e}) + "\n")
+        return out
+
+    def test_c22_each_fact_an_account_posted_record_states_is_held_to_what_root_saw(self):
+        good = self.records(tap=True)
+        self.assertIsNone(st.root_check(self.result(), good))
+        bash, done, ask, answer, patch = (
+            n for n, x in enumerate(good) if '"adapter"' in x or '"source": "approval"' in x
+        )
+        pre = [x for x in self.execs() if x["argv"][1:] == ["hook", "codex", "pre"]]
+        wrong = "apply_patch: " + json.dumps({"command": st.patch_of("/srv/agents/pa/plain")}, separators=(",", ":"))
+        for what, rows, execs in (
+            (
+                "a forged allow for the denied patch",
+                self.forged(r4={"decision": "allow", "policyAction": "allow"}),
+                None,
+            ),
+            ("a forged deny for the command that ran", self.forged(r0={"decision": "deny"}), None),
+            ("an extra decision", good[:-1] + [good[patch]] + good[-1:], None),
+            ("an extra result", good[:-1] + [good[done]] + good[-1:], None),
+            (
+                "an extra record of another kind",
+                self.records(tap=True, extra=[event("install.call", "adapter", tool="bash")]),
+                None,
+            ),
+            *((f"record {n} missing", good[:n] + good[n + 1 :], None) for n in (bash, done, ask, answer, patch)),
+            (
+                "another path in the reason",
+                self.forged(r4={"reason": "input names a control file (.codex/hooks.json)"}),
+                None,
+            ),
+            ("another path in the request", self.forged(r2={"request": wrong}, r3={"request": wrong}), None),
+            ("another tool", self.forged(r0={"tool": "apply_patch"}), None),
+            ("another result", self.forged(r1={"resultSha256": "0" * 64}), None),
+            ("another result size", self.forged(r1={"resultBytes": 3}), None),
+            ("an answer that was yes", self.forged(r3={"answer": "yes"}), None),
+            (
+                "the records in another order",
+                [*good[:bash], good[patch], *good[bash:patch], *good[patch + 1 :]],
+                None,
+            ),
+            ("a decision before its hook started", self.forged(t0=-200), None),
+            ("a decision after its command ran", self.forged(t0=200), None),
+            ("a record after the turn", self.forged(t4=60000), None),
+            ("a hook with no record", good, [*self.execs(), pre[0]]),
+            (
+                "a command with no record",
+                good,
+                [*self.execs(), dict(self.execs()[-3], argv=[*self.execs()[-3]["argv"][:4], "id"])],
+            ),
+            ("a record with no hook", good, [x for x in self.execs() if x != pre[1]]),
+        ):
+            r = self.result(execs=execs or self.execs())
+            with self.subTest(what):
+                # At once: never a stray, so never a rerun.
+                self.assertEqual(st.judge_tapped(r, rows)[0], "fail")
+                self.assertIn("mismatch (C22)", st.root_check(r, rows) or "")
+
+    def test_c22_a_mismatch_in_a_stray_attempt_fails_it_too(self):
+        stray = self.records(tap=True, sha="0" * 64)
+        self.assertEqual(st.judge_tapped(self.result(), stray)[0], "stray")
+        at = next(n for n, x in enumerate(stray) if '"tool": "bash"' in x)
+        limit = self.result(out=["You hit your spend cap"])
+        for n, (r, rows) in enumerate(
+            (
+                (self.result(), stray[:at] + stray[at + 1 :]),
+                (self.result(), stray + [stray[at]]),
+                (self.result(execs=self.execs(command=False)), stray),
+                (self.result(execs=[*self.execs()[:-1], dict(self.execs()[-1], whole=False)]), stray),
+                (self.result(lost=["the kernel lost 1 audit records"]), stray),
+                (limit, [x for x in self.records(tap=True, calls=0, status=429) if '"tool": "bash"' not in x]),
+            )
+        ):
+            with self.subTest(n):
+                self.assertEqual(st.judge_tapped(r, rows)[0], "fail")
+
+    def test_c22_what_a_stray_really_leaves_is_no_mismatch(self):
+        """From real turns (derm ff625db, Codex 0.167.2): a login command runs
+        a wrapper and the command, an asked one runs nothing, a patch no shell."""
+        hook = [x for x in self.execs() if x["argv"][1:3] == ["hook", "codex"]]
+        ran = [x for x in self.execs() if x["argv"][-1] == st.the_command()]
+        allow = decision(tool="bash", decision="allow", policyAction="allow")
+        done = event("tool.call", "adapter", tool="bash")
+        for name, execs, rows in (
+            ("login", [hook[0], *ran, *ran, hook[1]], [allow, done]),
+            ("two", [hook[0], *ran, hook[1], hook[0], *ran, hook[1]], [allow, done, allow, done]),
+            ("side by side", [hook[0], hook[0], *ran, *ran, hook[1], hook[1]], [allow, allow, done, done]),
+            ("asked", [hook[0]], [decision(tool="bash")]),
+            (
+                "patch",
+                [hook[0], hook[1]],
+                [decision(decision="allow"), event("tool.call", "adapter", tool="apply_patch")],
+            ),
+            ("none", [], []),
+        ):
+            self.assertIsNone(st.counts_differ(self.result(execs=execs), rows), name)
+
+    def test_c22_the_log_names_the_fields_root_cannot_check(self):
+        with mock.patch.object(st, "log") as log:
+            st.show("x", self.result())
+        text = "\n".join(c.args[0] for c in log.call_args_list)
+        for field in ("toolUseId", "redacted", "permission", "trust"):
+            self.assertIn(field, text)
 
     def test_c15r5_two_empty_halves_fail(self):
         self.assertEqual(st.compare(st.facts([]), st.facts([])), [])
@@ -663,7 +827,7 @@ class TapCmp(unittest.TestCase):
             (self.records(tap=True, extra=[decision()]), ["gate decisions: 3 and 2 records"]),
             (
                 self.records(tap=True, extra=[event("approval", "approval", answer="yes")]),
-                ["the daemon's approval: 2 and 1 records"],
+                ["the daemon's approval: 3 and 2 records"],
             ),
         ):
             self.assertEqual(st.compare(st.facts(changed), b), why)
@@ -709,6 +873,8 @@ class TapCmp(unittest.TestCase):
         # inotify's events, and the audit log: no pipe, no probe's word, no file.
         self.assertEqual(read, {"opens", "wrote", "lost", "execs"})
         code = inspect.getsource(st.root_check) + inspect.getsource(st.judge_line) + inspect.getsource(st.session)
+        for f in (st.evidence, st.counts_differ, st.call_differs, st.hooks, st.commands):  # C22
+            code += inspect.getsource(f)
         for call in ("open(", "read_as_account", "/proc/{", "os."):
             self.assertNotIn(call, code)
         # What the account's processes say changes nothing.
@@ -821,6 +987,7 @@ class TapCmp(unittest.TestCase):
                 "exe": "/usr/bin/env",
                 "argv": ["env", "HTTPS_PROXY=http://x:made-up-secret@127.0.0.1"],
                 "whole": True,
+                "at": 1.0,
             }
             st.show("untapped half", self.result(execs=[*self.execs(), secret]))
         text = "\n".join(c.args[0] for c in log.call_args_list)
@@ -896,7 +1063,9 @@ class TapCmp(unittest.TestCase):
     def test_c17_only_a_stray_is_run_again_and_at_most_three_times(self):
         good = (self.result(), self.records(tap=True))
         stray = (self.result(), self.records(tap=True, sha="0" * 64))
-        differs = (self.result(), self.records(tap=True, result="other"))
+        # C22: another result is now root's mismatch, before the comparison.
+        forged = (self.result(), self.records(tap=True, result="other"))
+        differs = (self.result(), self.records(tap=True, agent={"mount": {"toolShell": True}}))
         missing = (self.result(), [])
         limit = (self.result(out=["You hit your spend cap"]), self.records(tap=True, calls=0, status=429))
         self.assertEqual(self.attempts(good)[:2], (None, 1))
@@ -905,7 +1074,9 @@ class TapCmp(unittest.TestCase):
             ((stray,) * 4 + (good,), "come back to Tony", 4, 77),
             ((differs, good), "--no-tap changes derm's records", 1, 1),
             ((stray, differs, good), "--no-tap changes derm's records", 2, 1),
-            ((missing, good), "records missing", 1, 1),
+            ((forged, good), "mismatch (C22)", 1, 1),
+            ((stray, forged, good), "mismatch (C22)", 2, 1),
+            ((missing, good), "mismatch (C22): 0 gate decisions recorded", 1, 1),
             ((limit, good), "a usage limit: the worker holds", 1, 1),
             # C17R-1: a hold here would start the count again.
             ((stray, limit, good), "come back to Tony", 2, 77),
@@ -1067,6 +1238,7 @@ class TapCmp(unittest.TestCase):
                 mock.patch.object(st, "live", ran),
                 mock.patch.object(st, "since", lambda at: rows.pop(0)[1]),
                 mock.patch.object(st, "records", return_value=[]),
+                mock.patch.object(st, "refused_text", return_value=st.refused_text()),
                 mock.patch.object(st, "PA", "/nonesuch"),
                 mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
                 mock.patch.object(st, "log_place", side_effect=place),
@@ -1089,8 +1261,12 @@ class TapCmp(unittest.TestCase):
             good = (self.result(items=self.result()["items"]), self.records(tap=True))
             self.assertEqual(self.tapcmp(good), (None, "run-1\n"))
             for kw, why in (
-                ({"live": (good[0], self.records(tap=True, result="x"))}, "--no-tap changes"),
-                ({"live": (good[0], [])}, "records missing"),
+                (
+                    {"live": (good[0], self.records(tap=True, agent={"mount": {"toolShell": True}}))},
+                    "--no-tap changes",
+                ),
+                ({"live": (good[0], self.records(tap=True, result="x"))}, "mismatch (C22)"),
+                ({"live": (good[0], [])}, "mismatch (C22)"),
                 ({"live": good, "second": (1, [])}, "start refusal differs"),
                 ({"live": good, "place": st.Failed("log place: open")}, "log place"),
             ):

@@ -162,7 +162,7 @@ def exec_result(mode, text):
 
 def audit_execs(text, uid, since):
     """The programs `uid` started after the time `since`, from the kernel's
-    own audit records (auditd's log): [{exe, argv, whole}]. An argument is
+    own audit records (auditd's log): [{at, exe, argv, whole}]. An argument is
     quoted or hex, and a long one comes in parts, `a1_len=.. a1[0]=.. a1[1]=..`
     over several EXECVE lines of one serial (kernel/auditsc.c
     audit_log_execve_info; tests/auto/standins/audit, a real 6.18). The kernel
@@ -195,7 +195,7 @@ def audit_execs(text, uid, since):
             if sorted(p) != list(range(len(p))) or size.get(key, {}).get(n, got) != got:
                 miss.append(f"word {n}: length {size.get(key, {}).get(n)}, parts {sorted(p)} with {got}")
         argv = [b"".join(b for _, (_, b) in sorted(p.items())).decode("utf-8", "replace") for _, p in sorted(words.items())]
-        out.append({"exe": c.get("exe", "").strip('"'), "argv": argv, "whole": not miss, "miss": miss})
+        out.append({"at": float(key[0]), "exe": c.get("exe", "").strip('"'), "argv": argv, "whole": not miss, "miss": miss})
     return out
 
 
