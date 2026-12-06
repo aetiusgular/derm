@@ -17,7 +17,7 @@ def show(tag, out):
 
 
 def sh(argv, quiet=False):
-    r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=60)
     if not quiet:
         print("  $", " ".join("<PASSWORD>" if a in SEC else a for a in argv), "-> exit", r.returncode)
         show("out", r.stdout)
@@ -27,6 +27,14 @@ def sh(argv, quiet=False):
 
 def pw():
     p = "Aa1-" + secrets.token_hex(16)
+    SEC.append(p)
+    return p
+
+
+def strong():
+    """The shape the fix makes: 40 characters, class by class."""
+    c = ["abcdefghijklmnopqrstuvwxyz", "0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "-_.+"]
+    p = "".join(secrets.choice(c[i % 4]) for i in range(40))
     SEC.append(p)
     return p
 
@@ -92,10 +100,14 @@ def run(argv, feed, ctty, stdin, answer=None, limit=30):
             break
         err_out += d
     while select.select([m], [], [], 0.2)[0]:
+        # macOS: end of file here once the session leader is gone.
         try:
-            tty_out += os.read(m, 4096)
+            d = os.read(m, 4096)
         except OSError:
             break
+        if not d:
+            break
+        tty_out += d
     os.close(m); os.close(s); os.close(er)
     print(f"    exit {code} after {time.time() - t0:.1f}s, answers typed {sent}")
     show("tty", tty_out.decode(errors="replace"))
@@ -123,10 +135,22 @@ def gone(name):
 
 os.makedirs("/private/var/lib/m11", exist_ok=True)
 sh(["/usr/bin/sw_vers"])
-sh(["/usr/bin/pwpolicy", "-getaccountpolicies"])
-print("== sysadminctl's own words")
-r = subprocess.run("nm -u /usr/sbin/sysadminctl | grep -iE 'pass|tty|read|getline|fget|stdin|isatty'; strings - /usr/sbin/sysadminctl | grep -iE 'password|tty|stdin' | head -60", shell=True, capture_output=True, text=True)
-show("bin", r.stdout + r.stderr)
+
+
+def policy(rx):
+    """The runner's global password policy, one rule: Tony's Mac has
+    `.{4,}+` (com.apple.defaultpasswordpolicy.fde), the runner `^$|.{4,}+`."""
+    import plistlib
+    d = {"policyCategoryPasswordContent": [{"policyContent": f"policyAttributePassword matches '{rx}'",
+         "policyIdentifier": "com.apple.defaultpasswordpolicy.fde"}]}
+    with open("/private/var/lib/m11/policy.plist", "wb") as f:
+        plistlib.dump(d, f)
+    sh(["/usr/bin/pwpolicy", "-setaccountpolicies", "/private/var/lib/m11/policy.plist"])
+    r = sh(["/usr/bin/pwpolicy", "-getaccountpolicies"], quiet=True)
+    show("policy", "\n".join(l for l in r.stdout.splitlines() if "matches" in l))
+
+
+policy(".{4,}+")
 
 print("== 1. red: the installer's argv, newline on a stdin pipe, no terminal")
 run(add_argv("derm-pa", 651), "\n", False, "pipe"); record("derm-pa"); gone("derm-pa")
@@ -147,16 +171,27 @@ p = pw(); run(add_argv("derm-pe", 655), "", True, "tty", answer=p)
 if record("derm-pe"):
     auth("derm-pe", p, "the typed password"); auth("derm-pe", "wrong-one", "a wrong one")
     print("== 4. disable, and what reads it")
+    MB = ["/usr/bin/dsmemberutil", "checkmembership", "-U", "derm-pe", "-G", "com.apple.access_disabled"]
     AA = ["/usr/bin/pwpolicy", "-u", "derm-pe", "-authentication-allowed"]
     GP = ["/usr/bin/pwpolicy", "-u", "derm-pe", "-getaccountpolicies"]
     DA = ["/usr/bin/dscl", ".", "-read", "/Users/derm-pe", "AuthenticationAuthority"]
-    for argv in (AA, GP, DA):
+    for argv in (AA, GP, DA, MB):
         sh(argv)
     sh(["/usr/bin/pwpolicy", "-u", "derm-pe", "-disableuser"])
-    for argv in (AA, GP, DA):
+    for argv in (AA, GP, DA, MB):
         sh(argv)
     auth("derm-pe", p, "the typed password, disabled")
 gone("derm-pe")
+print("== 4b. a strict policy (15+, all four classes) and the fix's password on a pipe, no terminal")
+policy("(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])(?=.*[^a-zA-Z0-9]).{15,}")
+p = strong(); run(add_argv("derm-pg", 657), p + "\n", False, "pipe")
+if record("derm-pg"):
+    auth("derm-pg", p, "the piped password")
+    print("== 4c. a name that is there already, and a uid that is")
+    run(add_argv("derm-pg", 658), strong() + "\n", False, "pipe"); record("derm-pg")
+    run(add_argv("derm-ph", 657), strong() + "\n", False, "pipe"); record("derm-ph")
+gone("derm-ph"); gone("derm-pg")
+policy(".{4,}+")
 print("== 5. no -password at all; and dscl's own passwd on stdin")
 run(add_argv("derm-pf", 656)[:-2], "", False, "pipe")
 if record("derm-pf"):
@@ -172,5 +207,4 @@ sh(["/usr/bin/dscl", ".", "-read", "/Users/derm-none", *KEYS])
 sh(["/usr/bin/pwpolicy", "-u", "derm-none", "-disableuser"])
 sh(["/usr/bin/pwpolicy", "-u", "derm-none", "-authentication-allowed"])
 sh(["/bin/ls", "-la", "/private/var/lib/m11", "/Users"])
-sh(["/usr/bin/dscl", ".", "-list", "/Users", "UniqueID"])
 subprocess.run(["/bin/rm", "-rf", "/private/var/lib/m11"])
