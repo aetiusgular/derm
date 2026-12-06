@@ -310,6 +310,7 @@ fn sha256_hex(text: &str) -> String {
 pub(crate) fn dropped_in(
     procs: &[derm_core::kinfo::Owned],
     parent_of: &dyn Fn(u32) -> Option<u32>,
+    _is_sudo: &dyn Fn(u32) -> bool,
     sudo_pid: u32,
     uid: u32,
 ) -> bool {
@@ -320,6 +321,27 @@ pub(crate) fn dropped_in(
             && p.svuid == uid
             && (p.pid == sudo_pid || parent_of(p.pid) == Some(sudo_pid))
     })
+}
+
+/// RED STUB (fix 3a): the image a pid runs.
+pub(crate) fn image_of(_pid: u32) -> Option<String> {
+    None
+}
+
+fn image_is_sudo(pid: u32) -> bool {
+    image_of(pid).as_deref() == Some(SUDO)
+}
+
+/// sudo's image, the program `derm run` starts (`launch::sudo_argv`).
+pub(crate) const SUDO: &str = "/usr/bin/sudo";
+
+/// RED STUB (fix 3a): what `derm run` says after RCHK4-2 refused.
+pub(crate) fn stop_refused(
+    _pid: u32,
+    why: &str,
+    _kill: &dyn Fn(u32) -> std::io::Result<()>,
+) -> Vec<String> {
+    vec![why.to_string()]
 }
 
 fn parent_on_system(pid: u32) -> Option<u32> {
@@ -386,7 +408,7 @@ pub(crate) fn wait_dropped(uid: u32, sudo_pid: u32, wait: Duration) -> bool {
     let until = std::time::Instant::now() + wait;
     loop {
         if let Ok(procs) = derm_core::kinfo::processes_of(uid) {
-            if dropped_in(&procs, &parent_on_system, sudo_pid, uid) {
+            if dropped_in(&procs, &parent_on_system, &image_is_sudo, sudo_pid, uid) {
                 return true;
             }
         }

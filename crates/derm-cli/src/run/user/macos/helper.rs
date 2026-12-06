@@ -1102,6 +1102,19 @@ fn own_private_dir(st: &libc::stat, uid: u32) -> bool {
 /// (`fchown`, `fchmod 0700` on the descriptor) and read back. Root never
 /// follows a path the account could swap: every step goes by descriptor.
 fn make_folder_at(home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String> {
+    make_folder_at_with(home, rel, uid, gid, &mut || {})
+}
+
+/// [`make_folder_at`] with `between` run after `mkdirat` and before the
+/// new entry is opened: the window an account process could swap it in
+/// (tests only pass one that does).
+fn make_folder_at_with(
+    home: &str,
+    rel: &str,
+    uid: u32,
+    gid: u32,
+    between: &mut dyn FnMut(),
+) -> Result<(), String> {
     struct Fd(libc::c_int);
     impl Drop for Fd {
         fn drop(&mut self) {
@@ -1148,6 +1161,7 @@ fn make_folder_at(home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), Strin
             std::io::Error::last_os_error()
         ));
     }
+    between();
     let Some((fd, _)) = open_dir_at(at.0, last)? else {
         return refuse(last);
     };

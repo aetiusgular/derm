@@ -110,23 +110,151 @@ fn lock_span_the_helper_is_past_its_sweep_only_when_sudos_child_is_the_account()
         902 => Some(901),
         _ => None,
     };
-    assert!(dropped_in(&[own(901, U)], &parent, SUDO, U));
+    // Fix 3a: sudo_pid's image says the shape. Here sudo forked the
+    // helper, so SUDO runs sudo's image; in the in-place shape it does not.
+    let sudo = |p: u32| p == SUDO;
+    let in_place = |_: u32| false;
+    assert!(dropped_in(&[own(901, U)], &parent, &sudo, SUDO, U));
     assert!(
-        dropped_in(&[own(SUDO, U)], &parent, SUDO, U),
+        dropped_in(&[own(SUDO, U)], &parent, &in_place, SUDO, U),
         "sudo exec'd it"
     );
     assert!(
-        !dropped_in(&[own(902, U)], &parent, SUDO, U),
+        !dropped_in(&[own(902, U)], &parent, &sudo, SUDO, U),
         "a sweep child"
     );
     let mut half = own(901, U);
     half.svuid = 0;
-    assert!(!dropped_in(&[half], &parent, SUDO, U));
+    assert!(!dropped_in(&[half], &parent, &sudo, SUDO, U));
     let mut z = own(901, U);
     z.zombie = true;
-    assert!(!dropped_in(&[z], &parent, SUDO, U));
-    assert!(!dropped_in(&[own(901, U + 1)], &parent, SUDO, U));
-    assert!(!dropped_in(&[], &parent, SUDO, U));
+    assert!(!dropped_in(&[z], &parent, &sudo, SUDO, U));
+    assert!(!dropped_in(&[own(901, U + 1)], &parent, &sudo, SUDO, U));
+    assert!(!dropped_in(&[], &parent, &sudo, SUDO, U));
+}
+
+/// Fix 3a, review 1 L1: sudo exec'd the helper in place (sudo_pid's image
+/// is no longer sudo). Each sweep round forks a child of the helper, so of
+/// sudo_pid, and that child drops to the account before `kill(-1)`: it
+/// must not count. Only sudo_pid itself at the account's uids does.
+#[test]
+fn f3a_l1_in_place_a_sweep_child_of_sudo_pid_never_lets_the_lock_go() {
+    const U: u32 = 47_611;
+    const SUDO: u32 = 900;
+    // 950: a sweep round's child, forked by the helper at SUDO.
+    let parent = |p: u32| match p {
+        950 => Some(SUDO),
+        _ => None,
+    };
+    let in_place = |_: u32| false;
+    assert!(
+        !dropped_in(&[own(950, U)], &parent, &in_place, SUDO, U),
+        "a sweep child of the in-place helper"
+    );
+    let mut root_helper = own(SUDO, U);
+    root_helper.ruid = 0;
+    root_helper.euid = 0;
+    root_helper.svuid = 0;
+    assert!(
+        !dropped_in(&[root_helper, own(950, U)], &parent, &in_place, SUDO, U),
+        "mid-sweep: the helper still root, its child the account"
+    );
+    assert!(dropped_in(&[own(SUDO, U)], &parent, &in_place, SUDO, U));
+}
+
+/// Fix 3a, review 1 L2: sudo's default pty shape (use_pty, on by default
+/// since 1.9.14): sudo forks a monitor (sudo's image, root), the monitor
+/// forks the helper. The helper (the monitor's child) at the account's
+/// uids counts; its own sweep children never do, nor an account process
+/// whose parent is a child of sudo that does not run sudo's image (the
+/// helper in the fork shape), nor one whose "monitor" is not sudo's child.
+#[test]
+fn f3a_l2_pty_shape_the_monitors_child_counts_and_the_helpers_children_never() {
+    const U: u32 = 47_611;
+    const SUDO: u32 = 900;
+    // pty: 905 the monitor, 906 the helper, 907 a sweep child.
+    // fork shape: 901 the helper, 902 a sweep child, 903 its child.
+    // 960 runs sudo's image but is not sudo_pid's child; 961 its child.
+    let parent = |p: u32| match p {
+        905 | 901 => Some(SUDO),
+        906 => Some(905),
+        907 => Some(906),
+        902 => Some(901),
+        903 => Some(902),
+        961 => Some(960),
+        960 => Some(1),
+        _ => None,
+    };
+    let images = |p: u32| matches!(p, SUDO | 905 | 960);
+    assert!(
+        dropped_in(&[own(906, U)], &parent, &images, SUDO, U),
+        "the helper under sudo's monitor"
+    );
+    assert!(!dropped_in(&[own(907, U)], &parent, &images, SUDO, U));
+    assert!(
+        !dropped_in(&[own(902, U)], &parent, &images, SUDO, U),
+        "fork shape: the helper's child is told from a monitor's by image"
+    );
+    assert!(!dropped_in(&[own(903, U)], &parent, &images, SUDO, U));
+    assert!(!dropped_in(&[own(961, U)], &parent, &images, SUDO, U));
+    // The monitor's image is read: a child of sudo that is not sudo's image
+    // is never a monitor.
+    let no_monitor = |p: u32| p == SUDO;
+    assert!(!dropped_in(&[own(906, U)], &parent, &no_monitor, SUDO, U));
+    // In the in-place shape (sudo_pid not sudo's image) no grandchild counts.
+    let in_place = |p: u32| p == 905;
+    assert!(!dropped_in(&[own(906, U)], &parent, &in_place, SUDO, U));
+}
+
+/// Fix 3a, review 2 L1: after RCHK4-2 refused, `derm run` sends SIGTERM
+/// to sudo; when that fails it says so (the chat runs on to its end and the
+/// account stays held), and never claims the chat was stopped.
+#[test]
+fn f3a_r2l1_a_failed_sigterm_is_said_and_the_lock_stays() {
+    let sent = std::cell::Cell::new(0u32);
+    let ok = |p: u32| {
+        sent.set(p);
+        Ok(())
+    };
+    let lines = stop_refused(4242, "derm run: RCHK4-2 why", &ok);
+    assert_eq!(sent.get(), 4242);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("RCHK4-2 why"));
+    let eperm = |_: u32| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+    let lines = stop_refused(4242, "derm run: RCHK4-2 why", &eperm);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("RCHK4-2 why"));
+    let said = &lines[1];
+    assert!(
+        said.contains("could not be stopped") && said.contains("4242"),
+        "{said}"
+    );
+    assert!(said.contains("held"), "the lock stays: {said}");
+}
+
+/// Fix 3a: the image read (`proc_pidpath`, PROC_PIDPATHINFO, which XNU
+/// lets any user read: `bsd/kern/proc_info.c` NO_CHECK_SAME_USER) names a
+/// child's program and root's launchd; macOS only.
+#[cfg(target_os = "macos")]
+#[test]
+fn f3a_the_image_read_names_a_child_and_roots_launchd() {
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .unwrap();
+    let mut seen = None;
+    for _ in 0..50 {
+        seen = image_of(child.id());
+        if seen.as_deref() == Some("/bin/sleep") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(seen.as_deref(), Some("/bin/sleep"));
+    assert_eq!(image_of(1).as_deref(), Some("/sbin/launchd"));
+    assert_eq!(image_of(0x7fff_fff0), None);
 }
 
 /// p4b's request (B3-R6): the daemon's join routes a macOS account chat by

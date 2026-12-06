@@ -1227,3 +1227,51 @@ fn p3b_r2_the_real_make_folder_goes_by_descriptor_and_refuses_a_link_or_an_entry
     assert!(host.make_folder(home, "chats//z", uid, gid).is_err());
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// Fix 3a (review 1 I1, review 2 L2): between `mkdirat` and the open, a
+/// process of the account swaps another folder into the new entry's name.
+/// Root must refuse it (not the folder it made: another owner, or not
+/// empty) and never `fchown` or `fchmod` it.
+#[test]
+fn f3a_make_folder_refuses_an_entry_swapped_in_after_mkdirat_and_never_chowns_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let base = std::env::temp_dir().join(format!("f3a-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = std::fs::canonicalize(&base).unwrap();
+    let home = home.to_str().unwrap().to_string();
+    // SAFETY: getuid, getgid and geteuid cannot fail.
+    let (uid, gid, euid) = unsafe { (libc::getuid(), libc::getgid(), libc::geteuid()) };
+    // The swapped-in folder: not empty (a folder inside), mode 0755, and,
+    // where the test runs as root, another owner.
+    let other = 4242u32;
+    let fake = format!("{home}/fake");
+    let swap = |name: &str| {
+        let made = format!("{home}/{name}");
+        std::fs::rename(&made, format!("{home}/away-{name}")).unwrap();
+        std::fs::rename(&fake, &made).unwrap();
+    };
+    for (name, chown_other) in [("full", false), ("theirs", true)] {
+        if chown_other && euid != 0 {
+            continue;
+        }
+        std::fs::create_dir(&fake).unwrap();
+        std::fs::create_dir(format!("{fake}/inner")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if chown_other {
+            std::fs::remove_dir(format!("{fake}/inner")).unwrap();
+            std::os::unix::fs::chown(&fake, Some(other), Some(other)).unwrap();
+        }
+        let before = std::fs::symlink_metadata(&fake).unwrap();
+        let r = make_folder_at_with(&home, name, uid, gid, &mut || swap(name));
+        assert!(r.is_err(), "{name}: a swapped-in folder was taken: {r:?}");
+        let after = std::fs::symlink_metadata(format!("{home}/{name}")).unwrap();
+        assert_eq!(after.uid(), before.uid(), "{name}: owner changed");
+        assert_eq!(after.gid(), before.gid(), "{name}: group changed");
+        assert_eq!(after.mode(), before.mode(), "{name}: mode changed");
+    }
+    // The folder it made itself still passes.
+    make_folder_at_with(&home, "mine", uid, gid, &mut || {}).unwrap();
+    std::fs::remove_dir_all(&base).unwrap();
+}
