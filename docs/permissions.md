@@ -30,7 +30,7 @@ Destructive commands (`rm -rf ~`, `dd` to a disk, `kill -9 -1`) ask in every set
 |---|---|---|
 | Project folder | the default preset, `crates/derm-cli/src/setup/presets/workspace-write.json` | write roots, `crates/derm-cli/src/run/plan.rs` |
 | Other folders | the preset's `read` rule; shell text step 7b in `crates/derm-core/src/policy.rs` (`allow_steps`) | `denyRead` and `allowWrite`, `run/plan.rs` |
-| Secrets | `SECRET_PATHS`, step 7d, `crates/derm-core/src/policy.rs`; an agent account's sign-in store, by the path a file tool names and where its links lead, `crates/derm-cli/src/gate/account_store.rs` | `denyRead`, `run/plan.rs` |
+| Secrets | `SECRET_PATHS`, step 7d, `crates/derm-core/src/policy.rs`; an agent account's sign-in store, by the path a file tool names, the other spellings it opens when that path is missing, and where its links lead (also in `derm acp`), `crates/derm-cli/src/gate/account_store.rs` | `denyRead`, `run/plan.rs` |
 | Files that run later | `RUNS_LATER_PATHS` and `CONTROL_PATHS`, steps 7a and 7d; an agent account's Pi chat folders, `gate/account_store.rs` | srt's own read-only list |
 | Network | `METADATA_ADDRESSES`, step 7d | `network.allowedDomains`, `run/plan.rs` |
 | Running downloaded code | `command::stdin_program` (step 7d); package installs, `crates/derm-core/src/installs/` | the same allow list |

@@ -674,7 +674,7 @@ pub(crate) fn store_hidden_from_tools(harness: &str, tool_shell: bool) -> bool {
 /// place, said at the start and in `run.start`.
 pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     let mut v = vec![
-        "the harness's own file tools, which run inside it (a read by the harness is not flagged; derm's gate asks for each call that names the store, by the path and where its links lead, and does not refuse it; a hard link to a store file or a link swapped between the check and the read is not caught, M-6)",
+        "the harness's own file tools, which run inside it (a read by the harness is not flagged; derm's gate asks for each call that names the store, by the path, the other spellings the harness opens when it is missing, and where its links lead, and does not refuse it; a hard link to a store file or a link swapped between the check and the read is not caught, M-6)",
     ];
     if harness == "codex" {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");

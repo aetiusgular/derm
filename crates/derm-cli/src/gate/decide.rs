@@ -1,6 +1,8 @@
-//! What `derm acp` decides, with no I/O: the policy against an ACP tool
-//! call, and against the client-side requests an agent sends (toolkit plan
-//! T2.9; note AQ section 7; corner cases 71, 73, 83).
+//! What `derm acp` decides: the policy against an ACP tool call, and against
+//! the client-side requests an agent sends (toolkit plan T2.9; note AQ
+//! section 7; corner cases 71, 73, 83). The only I/O is M-6's account-store
+//! check (`super::account_store`, added by fix pass 1 for separate review
+//! 1's RV1-4), which resolves a named path through links.
 //!
 //! ACP v1 (schema 1.29.1, `agentclientprotocol/agent-client-protocol` at
 //! `0e486bc`, read 3 Nov 2026):
@@ -178,6 +180,14 @@ pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
         action = Action::Ask;
         reason = format!("unnamed ACP call ({}), {reason}: ask", d.normalized_tool);
     }
+    // M-6 (RV1-4): a call whose input reaches an agent account's sign-in
+    // store or Pi chat folder asks, as `gate::core` does for the hooks.
+    if action == Action::Allow {
+        if let Some(why) = store_reason(&d.normalized_tool, info.raw_input.as_ref()) {
+            action = Action::Ask;
+            reason = why;
+        }
+    }
     // Case 83: in full access nobody is asked.
     if ctx.full_access && action == Action::Ask {
         action = Action::Deny;
@@ -235,6 +245,9 @@ pub fn answer(verdict: &Verdict, options: &[Value]) -> Answer {
 /// which writes or not.
 pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+    if let Some(why) = client_store(params) {
+        return (Some(why.clone()), why);
+    }
     let content = params.get("content").and_then(Value::as_str).unwrap_or("");
     client_request(ctx, "write", format!("{path}\n{content}"))
 }
@@ -243,7 +256,31 @@ pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
 /// review L2: a read the agent could not make itself is still one).
 pub fn client_read(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+    if let Some(why) = client_store(params) {
+        return (Some(why.clone()), why);
+    }
     client_request(ctx, "read", path.to_string())
+}
+
+/// M-6's reason when `input` reaches an agent account's sign-in store or Pi
+/// chat folder (`super::account_store::check`, from `derm acp`'s own folder
+/// and `$HOME`): `<permission>, <why>`, as the hooks name it.
+fn store_reason(tool: &str, input: Option<&Value>) -> Option<String> {
+    let home = std::env::var("HOME").ok();
+    let (step, why) = super::account_store::check(tool, input?, None, home.as_deref())?;
+    Some(match derm_core::policy::permission_of(step) {
+        Some(p) => p.reason(&why),
+        None => why,
+    })
+}
+
+/// An `fs/*` request whose `path` reaches an agent account's store: refused.
+/// The client runs it with its own rights and derm has no ask to offer for
+/// it, so the safe side of M-6's ask is a refusal.
+fn client_store(params: &Value) -> Option<String> {
+    let path = params.get("path").and_then(Value::as_str)?;
+    store_reason("read", Some(&serde_json::json!({ "path": path })))
+        .map(|why| format!("{why}; derm refuses a client request into it"))
 }
 
 /// The text a `terminal/create` runs: `NAME=value` for each variable, the

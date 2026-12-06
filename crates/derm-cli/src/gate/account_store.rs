@@ -3,6 +3,9 @@
 //! (`<agents root>/<slug>/signin/...`) or its Pi chat folders
 //! (`<agents root>/<slug>/pi-chats/...`) is asked about, whatever the policy
 //! allows. A deny stays a deny ([`super::core`] runs this on an allow only).
+//! `derm hook` and `derm gate serve` reach it through `gate::core`;
+//! `derm acp`, which decides in `gate::decide` and never calls
+//! `gate::core`, runs it there too (fix pass 1, separate review 1's RV1-4).
 //!
 //! Why the gate: the harness's own file tools (Claude Code's Read, Write,
 //! Edit, NotebookEdit, Grep and Glob; Pi's read, write, edit, grep, find
@@ -22,7 +25,11 @@
 //!   2.1.322's `file_path` and `notebook_path` and Grep's and Glob's `path`;
 //!   Pi 1.6.0's `path`; a Codex function tool's raw arguments (`view_image`'s
 //!   `path`). The rest of [`PATH_KEYS`] are other agents' names for a path,
-//!   read too because an extra ask is the side that fails safe;
+//!   read too because an extra ask is the side that fails safe. Only
+//!   top-level string fields are read: an MCP tool that takes a list of
+//!   paths, a `source`/`destination` pair or a nested object is not seen
+//!   (best effort; an MCP server opens its files in its own process,
+//!   outside the gate's view, case 333);
 //! - a path glob's `pattern` (Claude Code's Glob, Pi's find): its part
 //!   before the first wildcard, from the search's folder;
 //! - a patch's `*** Add/Update/Delete File:` and `*** Move to:` headers
@@ -30,23 +37,32 @@
 //! - a walk with no `path` (Grep, Glob, find, ls, grep): the call's folder.
 //!
 //! How a path is read: as written, trimmed (Claude Code's `expandPath`), and
-//! as Pi 1.6.0 reads it (`utils/paths.js:100-128`: Unicode spaces as spaces,
-//! a leading `@` dropped, `~` and `~/` as `$HOME`, a `file://` URL decoded);
-//! each joined to the call's folder lexically (`..` drops a part, as
-//! Node's `path.resolve` and Codex do) and also as the kernel walks it, and
-//! each followed through every link on the way (`patch_paths`). Any of those
-//! inside a store, or a walk's folder above one (`/`, `/var`, ...,
-//! `<agents root>/<slug>`), asks; so does a path that cannot be resolved (a
-//! link loop, a bad `file://` URL, `~` with no `$HOME`, a relative path with
-//! no folder). Names are compared in ASCII lower case, as macOS's default
-//! file system compares them.
+//! as Pi 1.6.0's `resolveToCwd` reads it (`utils/paths.js:100-128`: Unicode
+//! spaces as spaces, a leading `@` dropped, `~` and `~/` as `$HOME`, a
+//! `file://` URL decoded); each joined to the call's folder lexically (`..`
+//! drops a part, as Node's `path.resolve` and Codex do) and also as the
+//! kernel walks it. Each of those is also read in the other spellings the
+//! harnesses open when it is missing ([`fallbacks`]): Pi's `read` resolves
+//! with `resolveReadPathAsync` (`dist/core/tools/read.js:197`), which wraps
+//! `resolveToCwd` and then tries `" AM."`/`" PM."` with U+202F, the NFD
+//! form, `'` as U+2019, and NFD with U+2019 (`path-utils.js:72-98`); Claude
+//! Code 2.1.322's Read swaps the space before `AM.png`/`PM.png` (`_ct`). Pi's
+//! write, edit, grep, find and ls use `resolveToCwd` alone. derm has no
+//! Unicode table for NFD, so for a `read` a missing path with a character
+//! outside ASCII in Pi's reading asks. Each is followed through every link
+//! on the way (`patch_paths`). Any of those inside a store, or a walk's
+//! folder above one (`/`, `/var`, ..., `<agents root>/<slug>`), asks; so
+//! does a path that cannot be resolved (a link loop, a bad `file://` URL,
+//! `~` with no `$HOME`, a relative path with no folder). Names are compared
+//! in ASCII lower case, as macOS's default file system compares them.
 //!
 //! Not covered (named in the status doc): a hard link to a store file made
 //! elsewhere (the tool domain's Landlock refuses a link out of a hierarchy
 //! it does not grant, case 381; a harness's own file tools make no links);
 //! a link swapped between this check and the harness's open (as
 //! `patch_paths`); a bind mount of a store elsewhere; Unicode normalization
-//! of a name (macOS, where accounts are off, G2).
+//! of a name by the file system itself (macOS, where accounts are off, G2;
+//! Pi's own NFD try is the fail-safe above).
 
 use std::path::{Path, PathBuf};
 
@@ -144,7 +160,7 @@ pub fn check(
     let mut unresolved = false;
     let mut found: Option<Reach> = None;
     for s in &named {
-        match reach_of(s, base.as_deref(), home) {
+        match reach_of(s, base.as_deref(), home, normalized == "read") {
             Ok(Some(r)) => {
                 found = Some(match (found, r) {
                     (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
@@ -179,12 +195,22 @@ pub fn check(
 }
 
 /// What one named path reaches, in any of its readings; `Err` when one of
-/// them cannot be resolved and none reaches a store.
-fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<Option<Reach>, ()> {
-    let mut spellings = vec![s.to_string(), s.trim().to_string()];
+/// them cannot be resolved and none reaches a store. `read` is a `read`
+/// tool's call (Pi's `read`, Claude Code's `Read`): Pi's `read` also opens
+/// the NFD form of a missing path, which derm cannot compute, so a missing
+/// path with any character outside ASCII in Pi's reading of it is taken as
+/// unresolved (asks).
+fn reach_of(
+    s: &str,
+    base: Option<&Path>,
+    home: Option<&str>,
+    read: bool,
+) -> Result<Option<Reach>, ()> {
+    // (spelling, is it Pi's reading)
+    let mut spellings = vec![(s.to_string(), false), (s.trim().to_string(), false)];
     let mut unresolved = false;
     match pi_spelling(s, home) {
-        Ok(p) => spellings.push(p),
+        Ok(p) => spellings.push((p, true)),
         Err(()) => unresolved = true,
     }
     spellings.dedup();
@@ -196,7 +222,7 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<Option<R
             }
         }
     };
-    for sp in spellings.iter().filter(|s| !s.is_empty()) {
+    for (sp, pi) in spellings.iter().filter(|(s, _)| !s.is_empty()) {
         let (lexical, raw) = if sp.starts_with('/') {
             (
                 super::patch_paths::lexical(Path::new("/"), sp),
@@ -209,7 +235,21 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<Option<R
             continue;
         };
         note(reach(&lexical));
+        // Pi's NFD try (`path-utils.js:83-86`, and NFD with U+2019 at
+        // 93-96): fail safe, with no Unicode table in derm.
+        if read && *pi && !lexical.as_os_str().is_ascii() && !lexical.exists() {
+            unresolved = true;
+        }
+        let mut paths = vec![lexical.clone(), raw.clone()];
         for p in [&lexical, &raw] {
+            for v in fallbacks(&p.to_string_lossy()) {
+                let v = PathBuf::from(v);
+                if !paths.contains(&v) {
+                    paths.push(v);
+                }
+            }
+        }
+        for p in &paths {
             match super::patch_paths::resolve_past_unsearchable(p) {
                 Ok(real) => note(reach(&real)),
                 Err(_) => unresolved = true,
@@ -221,6 +261,76 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<Option<R
         None if unresolved => Err(()),
         None => Ok(None),
     }
+}
+
+/// The other spellings of an absolute path that a harness's own file tool
+/// opens when that path is missing (separate review 1, RV1-1 and RV1-3),
+/// each checked whether or not the path exists (an extra check only adds
+/// asks):
+/// - Pi 1.6.0's `read` (`resolveReadPathAsync`, `dist/core/tools/
+///   path-utils.js:72-98`): `/ (AM|PM)\./gi` with U+202F for the space, and
+///   every `'` as U+2019 (its NFD tries are `reach_of`'s fail-safe);
+/// - Claude Code 2.1.322's Read on ENOENT (`_ct` in the `claude` binary): a
+///   last part `<x>[ |U+202F](AM|PM).png` with that space swapped for the
+///   other, at its first place in the path.
+fn fallbacks(abs: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let am_pm = pi_am_pm(abs);
+    if am_pm != abs {
+        out.push(am_pm);
+    }
+    if abs.contains('\'') {
+        out.push(abs.replace('\'', "\u{2019}"));
+    }
+    if let Some(cc) = claude_am_pm_png(abs) {
+        out.push(cc);
+    }
+    out
+}
+
+/// Pi's `tryMacOSScreenshotPath`: `filePath.replace(/ (AM|PM)\./gi,
+/// "\u202F$1.")`. Without the `u` flag, `i` folds ASCII letters only.
+fn pi_am_pm(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut last = 0;
+    for i in 0..b.len() {
+        if b[i] == b' '
+            && i + 3 < b.len()
+            && matches!(b[i + 1], b'A' | b'a' | b'P' | b'p')
+            && matches!(b[i + 2], b'M' | b'm')
+            && b[i + 3] == b'.'
+        {
+            out.push_str(&s[last..i]);
+            out.push('\u{202F}');
+            last = i + 1;
+        }
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// Claude Code's `_ct`: the basename (trailing `/` dropped, as Node's
+/// `path.basename`) matched against `/^(.+)([ \u202F])(AM|PM)(\.png)$/`,
+/// and `e.replace(h + AMPM + ".png", other + AMPM + ".png")`, which
+/// replaces the first place in the whole path.
+fn claude_am_pm_png(abs: &str) -> Option<String> {
+    let base = abs.trim_end_matches('/').rsplit('/').next()?;
+    for suffix in ["AM.png", "PM.png"] {
+        let Some(stem) = base.strip_suffix(suffix) else {
+            continue;
+        };
+        let (h, y, rest) = if let Some(r) = stem.strip_suffix(' ') {
+            (' ', '\u{202F}', r)
+        } else {
+            ('\u{202F}', ' ', stem.strip_suffix('\u{202F}')?)
+        };
+        if rest.is_empty() {
+            return None;
+        }
+        return Some(abs.replacen(&format!("{h}{suffix}"), &format!("{y}{suffix}"), 1));
+    }
+    None
 }
 
 /// `p`'s place against the agents' roots, by parts, in ASCII lower case.
@@ -281,7 +391,9 @@ fn pi_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
         let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
         return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
     }
-    if p.len() >= 7 && p[..7].eq_ignore_ascii_case("file://") {
+    if p.get(..7)
+        .is_some_and(|h| h.eq_ignore_ascii_case("file://"))
+    {
         return file_url_path(&p[7..]);
     }
     Ok(p)
@@ -299,7 +411,10 @@ fn file_url_path(rest: &str) -> Result<String, ()> {
         .collect();
     let path = if rest.starts_with('/') {
         rest.as_str()
-    } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+    } else if rest
+        .get(..10)
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost/"))
+    {
         &rest[9..]
     } else {
         return Err(());
@@ -430,6 +545,35 @@ mod tests {
         );
         assert_eq!(pi_spelling("file://localhost\u{e9}/x", h), Err(()));
         assert_eq!(pi_spelling("file://\u{e9}", h), Err(()));
+    }
+
+    /// RV1-1 and RV1-3: the other spellings are Pi's and Claude Code's own.
+    #[test]
+    fn m6_rv1_the_fallback_spellings_are_pis_and_claude_codes_own() {
+        assert_eq!(
+            pi_am_pm("/a/Shot 1 AM.png x pm.txt"),
+            "/a/Shot 1\u{202F}AM.png x\u{202F}pm.txt"
+        );
+        assert_eq!(pi_am_pm("/a/ AMx / P."), "/a/ AMx / P.");
+        assert_eq!(
+            claude_am_pm_png("/a/s AM.png"),
+            Some("/a/s\u{202F}AM.png".into())
+        );
+        assert_eq!(
+            claude_am_pm_png("/a/s\u{202F}PM.png/"),
+            Some("/a/s PM.png/".into())
+        );
+        // `(.+)` needs a character; `AM|PM` and `.png` are case-sensitive.
+        assert_eq!(claude_am_pm_png("/a/ AM.png"), None);
+        assert_eq!(claude_am_pm_png("/a/s am.png"), None);
+        assert_eq!(claude_am_pm_png("/a/s AM.PNG"), None);
+        // JavaScript's string `replace`: the first place in the path.
+        assert_eq!(
+            claude_am_pm_png("/x AM.png/s AM.png"),
+            Some("/x\u{202F}AM.png/s AM.png".into())
+        );
+        assert_eq!(fallbacks("/a/b"), Vec::<String>::new());
+        assert_eq!(fallbacks("/a/it's"), vec!["/a/it\u{2019}s".to_string()]);
     }
 
     #[test]
