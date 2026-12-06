@@ -88,7 +88,21 @@ if [ "$(wc -c <"$S/tok" | tr -d ' ')" = 64 ]; then
 else
 	bad "no chat token was seen: the chat did not start"
 fi
-note "state: $(find "$RUN" "$PH/.derm" -type f 2>/dev/null | tr '\n' ' ' | cut -c1-1500)"
+has() { grep -q "^S $1" "$S/log/chat" && ok "$2" || bad "$2: $(grep "^S ${1%%=*}=" "$S/log/chat")"; }
+has "user=$A cwd=$H/projects/[0-9a-f]*/home$" "the harness runs as $A in the project's home"
+has "token-in-env=0$" "the token is in no variable of the chat"
+has "headers-script=1$" "Claude Code's headers script gives the token"
+has "write-cwd=yes$" "the chat writes its project's home"
+has "write-tmp=yes$" "the chat writes its TMPDIR"
+has "tap=[1-5][0-9][0-9]" "the chat reaches the model tap"
+has "otlp=[1-5][0-9][0-9]" "the chat reaches the daemon's OTLP port"
+has "net=curl: " "the chat does not reach the network"
+has "store=ls: .*not permitted" "the sign-in store is closed to another program"
+[ "$(cat "$S/code")" = 0 ] && ok "derm run: exit 0" || bad "derm run: exit $(cat "$S/code")"
+# The gate without a daemon must deny (fail closed). It has no daemon here:
+# the person's socket is closed to the account. That is open (M1-5): a chat
+# starts, and every tool call in it is denied. A fix changes this check.
+has 'hook=.*"permissionDecision":"deny".*light-tier log' "derm's gate, with no route to the daemon (OPEN, M1-5), denies the call"
 echo
 echo "root-macos-chat: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
