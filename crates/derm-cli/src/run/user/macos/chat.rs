@@ -167,8 +167,7 @@ pub(crate) fn confirm_and_release<S: Seam>(
     chat: &str,
 ) -> Result<(), String> {
     confirm_live_row(seam, account, chat)?;
-    // RED STUB: the lock is kept.
-    let _ = &p.lock;
+    drop(p.lock.take());
     Ok(())
 }
 
