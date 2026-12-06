@@ -13,7 +13,9 @@
 #      binary again as /usr/local/lib/derm/bin/derm-macos-account, the root
 #      helper C5's sudoers rule names (derm starts as the helper when run by
 #      that name: request R-4, main.rs). The undo, uninstall.sh, is copied
-#      the same way to /usr/local/lib/derm/agent-user/. The three sha256s,
+#      the same way to /usr/local/lib/derm/agent-user/. Each is installed
+#      from root's own copy, made by a redirect in a 0700 folder of root's
+#      (so no ACL of the source reaches a root copy). The three sha256s,
 #      read back from the copies, go in /private/etc/derm/install.sha256;
 #      the undo checks them before it runs.
 #   2. C9: /private/etc/ssh/sshd_config.d/100-derm.conf with
@@ -67,7 +69,7 @@ while [ $# -gt 0 ]; do
 		--derm) DERM="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,34p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -143,13 +145,43 @@ say "1. derm's root copy (contract C6)"
 if [ "$DRY" = 0 ]; then root_folders /usr/local/lib; fi
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB" "$ROOT_LIB/bin" "$ETC_DERM"
 if [ "$DRY" = 0 ]; then root_folders "$ROOT_LIB/bin"; root_folders "$ETC_DERM"; fi
-run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_DERM"
-run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_HELPER"
+# Fix 4 (review 3 L1): install(1) gives the copy it makes its source's ACL
+# (file_cmds-479 install/xinstall.c:1203) before chmod -N below clears it,
+# so a --derm of the person's with an ACL that lets them write could hand
+# one of their processes a descriptor on the root helper in between. So
+# root first copies --derm and the undo by a redirect (a file the shell
+# makes carries no ACL or extended attribute) into a folder of its own
+# (0700, in $ROOT_LIB, which only root can change: checked above) and
+# installs every root copy from there.
+SRC="$ROOT_LIB/.install.$$"
+src_out() {
+	if [ "$DRY" = 0 ] && [ -d "$SRC" ] && [ ! -L "$SRC" ]; then
+		/bin/rm -f "$SRC/derm" "$SRC/uninstall.sh"
+		/bin/rmdir "$SRC" || true
+	fi
+}
+# dash runs no EXIT trap on a signal, so a signal exits, which runs it.
+trap src_out EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+run /bin/mkdir -m 0700 "$SRC"
+echo "   by redirect (no ACL rides along): $DERM to $SRC/derm, $HERE/uninstall.sh to $SRC/uninstall.sh"
+if [ "$DRY" = 0 ]; then
+	/bin/cat <"$DERM" >"$SRC/derm"
+	/bin/cat <"$HERE/uninstall.sh" >"$SRC/uninstall.sh"
+fi
+run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_DERM"
+run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_HELPER"
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
-run /usr/bin/install -o root -g wheel -m 0755 "$HERE/uninstall.sh" "$ROOT_UNDO"
+run /usr/bin/install -o root -g wheel -m 0755 "$SRC/uninstall.sh" "$ROOT_UNDO"
 # install(1) copies its source's ACL and extended attributes (file_cmds-479
-# install/xinstall.c:1124, :1203): no ACL stays on a root copy.
+# install/xinstall.c:1124, :1203): no ACL stays on a root copy, whatever
+# the copy in $SRC carries.
 run /bin/chmod -N "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO"
+run /bin/rm -f "$SRC/derm" "$SRC/uninstall.sh"
+run /bin/rmdir "$SRC"
+trap - EXIT
 echo "   sha256 of $ROOT_DERM, $ROOT_HELPER and $ROOT_UNDO, read back from the copies, into $SUMS (root's, 0644)"
 if [ "$DRY" = 0 ]; then
 	[ ! -L "$ROOT_DERM" ] && [ ! -L "$ROOT_HELPER" ] && [ ! -L "$ROOT_UNDO" ] || die "a root copy is a link"

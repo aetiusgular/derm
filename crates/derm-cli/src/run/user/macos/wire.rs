@@ -396,7 +396,9 @@ pub(crate) fn stop_refused(
     let mut lines = vec![why.to_string()];
     if let Err(e) = kill(pid) {
         lines.push(format!(
-            "derm run: the chat could not be stopped (SIGTERM to sudo, pid {pid}: {e}); it runs              on until it ends, the account stays held by it (no other chat of the account              starts), and derm run refuses at its end"
+            "derm run: the chat could not be stopped (SIGTERM to sudo, pid {pid}: {e}); it runs \
+             on until it ends, the account stays held by it (no other chat of the account \
+             starts), and derm run refuses at its end"
         ));
     }
     lines

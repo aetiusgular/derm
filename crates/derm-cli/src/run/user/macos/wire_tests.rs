@@ -230,6 +230,15 @@ fn f3a_r2l1_a_failed_sigterm_is_said_and_the_lock_stays() {
         "{said}"
     );
     assert!(said.contains("held"), "the lock stays: {said}");
+    // Fix 4 (review 3 I4): one sentence, no runs of spaces.
+    assert_eq!(
+        said,
+        &format!(
+            "derm run: the chat could not be stopped (SIGTERM to sudo, pid 4242: {}); it runs on until it ends, the account stays held by it (no other chat of the account starts), and derm run refuses at its end",
+            std::io::Error::from_raw_os_error(libc::EPERM)
+        )
+    );
+    assert!(!said.contains("  "), "{said}");
 }
 
 /// Fix 3a: the image read (`proc_pidpath`, PROC_PIDPATHINFO, which XNU

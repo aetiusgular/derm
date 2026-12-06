@@ -103,7 +103,8 @@ pub(crate) const DERM_FILE: &str = "derm";
 /// check each file's sha256 there against the list derm read (`$3`) with
 /// `shasum -a 256` (`sha256sum` is not on macOS, B3-R2), run `install.sh`
 /// with the interpreter its first line names (`$4`) and `--derm` the
-/// checked copy, remove the copy, on a signal too (review 1 P4C-3). Fixed
+/// checked copy, remove the copy, on a signal too (review 1 P4C-3; the
+/// traps are set before the folder is made, review 3 I2). Fixed
 /// text, every program by its absolute path (case 37); every value an
 /// argument (`$1` the person's folder). A list line is `<hash>  <name>
 /// <size>` ([`super::root_list`]): a name one plain word, a hash 64 of
@@ -114,11 +115,12 @@ pub(crate) const DERM_FILE: &str = "derm";
 /// attribute or ACL rides along, `cp/utils.c:467`, `:491`).
 pub(crate) const ROOT_STEP: &str = r#"set -u
 src=$1; parent=$2; sums=$3; i=$4; shift 4
-d=$(/usr/bin/mktemp -d "$parent/derm-agents-install.XXXXXX") || exit 96
-out() { /bin/rm -rf -- "$d"; exit "$1"; }
+d=''
+out() { [ -z "$d" ] || /bin/rm -rf -- "$d"; exit "$1"; }
 trap 'out 130' INT
 trap 'out 143' TERM
 trap 'out 129' HUP
+d=$(/usr/bin/mktemp -d "$parent/derm-agents-install.XXXXXX") || out 96
 changed() { echo "derm agents: the installer changed after derm read it; nothing ran" >&2; out 97; }
 printf '%s' "$sums" > "$d/SHA256SUMS" || out 96
 while read -r h n s; do

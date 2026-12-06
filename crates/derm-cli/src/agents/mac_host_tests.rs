@@ -449,7 +449,7 @@ fn p4c_the_real_installer_is_b2s_package_by_absolute_paths_all_checked() {
 /// Runs [`ROOT_STEP`] as `/bin/sh` would under sudo: the person's folder
 /// `src`, root's folder, the list, `/bin/sh` for the installer.
 fn root_step(src: &Path, root: &Path, list: &str) -> std::process::ExitStatus {
-    std::process::Command::new("/bin/sh")
+    signals_at_default(&mut std::process::Command::new("/bin/sh"))
         .args(["-c", ROOT_STEP, "derm-agents-install"])
         .arg(src)
         .arg(root)
@@ -458,6 +458,26 @@ fn root_step(src: &Path, root: &Path, list: &str) -> std::process::ExitStatus {
         .args(["--account", "work", "--subscription", "Max"])
         .status()
         .unwrap()
+}
+
+/// Fix 4 (review 3 L2): the child starts with INT, TERM and HUP at their
+/// defaults, whatever this test process inherited: a shell that starts
+/// with a signal ignored cannot trap it (POSIX `trap`: "Signals that were
+/// ignored on entry to a non-interactive shell cannot be trapped or
+/// reset"), so under `nohup` the HUP case would test nothing.
+fn signals_at_default(c: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only signal(2), async-signal-safe (POSIX), between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                if libc::signal(s, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 /// The person's folder with `install.sh` (the stand-in) and `derm`; the
@@ -533,12 +553,7 @@ fn f3b_roots_copy_reads_at_most_each_size_and_carries_no_attributes() {
     let clear = install
         .find(r#"run /bin/chmod -N "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO""#)
         .expect("install.sh clears the root copies' ACLs");
-    assert!(
-        clear
-            > install
-                .find(r#""$HERE/uninstall.sh" "$ROOT_UNDO""#)
-                .unwrap()
-    );
+    assert!(clear > install.find(r#""$SRC/uninstall.sh" "$ROOT_UNDO""#).unwrap());
     assert!(clear < install.find("/usr/bin/shasum -a 256").unwrap());
 }
 
@@ -555,6 +570,23 @@ fn f3b_a_signal_to_the_root_step_leaves_no_root_copy() {
         assert_eq!(st.code(), Some(128 + n), "{sig}: {st:?}");
         assert_eq!(left_in(&r.root), Vec::<String>::new(), "{sig}");
     }
+}
+
+/// Fix 4 (review 3 I2): the traps are set before `mktemp` makes root's
+/// folder, so no signal between the two leaves it; `out` removes nothing
+/// while `d` is still empty.
+#[test]
+fn f4_the_root_steps_traps_come_before_its_folder() {
+    let mk = ROOT_STEP.find("/usr/bin/mktemp").unwrap();
+    assert!(ROOT_STEP.find("d=''\n").unwrap() < ROOT_STEP.find("out()").unwrap());
+    for t in [
+        "trap 'out 130' INT",
+        "trap 'out 143' TERM",
+        "trap 'out 129' HUP",
+    ] {
+        assert!(ROOT_STEP.find(t).unwrap() < mk, "{t}");
+    }
+    assert!(ROOT_STEP.contains(r#"out() { [ -z "$d" ] || /bin/rm -rf -- "$d"; exit "$1"; }"#));
 }
 
 /// P4C-4: this derm's file is read and hashed before the person's yes

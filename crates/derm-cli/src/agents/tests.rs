@@ -2348,7 +2348,7 @@ fn linux_root_step(
     edit(&src);
     let root = d.join("root");
     std::fs::create_dir(&root).unwrap();
-    let st = Command::new("/bin/sh")
+    let st = signals_at_default(&mut Command::new("/bin/sh"))
         .args(["-c", ROOT_STEP, "derm-agents-install"])
         .arg(&src)
         .arg(&root)
@@ -2358,6 +2358,27 @@ fn linux_root_step(
         .status()
         .unwrap();
     (st, root)
+}
+
+/// Fix 4 (review 3 L2): the child starts with INT, TERM and HUP at their
+/// defaults, whatever this test process inherited: a shell that starts
+/// with a signal ignored cannot trap it (POSIX `trap`: "Signals that were
+/// ignored on entry to a non-interactive shell cannot be trapped or
+/// reset"), so under `nohup` the HUP case would test nothing.
+#[cfg(target_os = "linux")]
+fn signals_at_default(c: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only signal(2), async-signal-safe (POSIX), between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                if libc::signal(s, libc::SIG_DFL) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -2412,6 +2433,22 @@ fn f3b_linux_a_signal_to_the_root_step_leaves_no_root_copy() {
         assert_eq!(st.code(), Some(128 + n), "{sig}: {st:?}");
         assert_eq!(left(&root), Vec::<String>::new(), "{sig}");
     }
+}
+
+/// Fix 4 (review 3 I2): Linux's root step sets its traps before `mktemp`
+/// makes root's folder; `out` removes nothing while `d` is still empty.
+#[test]
+fn f4_linux_root_steps_traps_come_before_its_folder() {
+    let mk = ROOT_STEP.find("mktemp").unwrap();
+    assert!(ROOT_STEP.find("d=''\n").unwrap() < ROOT_STEP.find("out()").unwrap());
+    for t in [
+        "trap 'out 130' INT",
+        "trap 'out 143' TERM",
+        "trap 'out 129' HUP",
+    ] {
+        assert!(ROOT_STEP.find(t).unwrap() < mk, "{t}");
+    }
+    assert!(ROOT_STEP.contains(r#"out() { [ -z "$d" ] || rm -rf -- "$d"; exit "$1"; }"#));
 }
 
 /// The step reads each file at most its listed size plus one byte, refuses

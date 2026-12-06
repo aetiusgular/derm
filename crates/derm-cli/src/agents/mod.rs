@@ -105,7 +105,8 @@ pub const PACKAGE: &[(&str, &str)] = &[
 /// The script `add` runs as root: copy the package into a fresh root-owned
 /// folder under `$2`, check every file's sha256 there against the list derm
 /// read (`$3`), run `install.sh` with the interpreter its first line names
-/// (`$4`), remove the copy, on a signal too (review 1 P4C-3). Fixed text;
+/// (`$4`), remove the copy, on a signal too (review 1 P4C-3; the traps
+/// are set before the folder is made, review 3 I2). Fixed text;
 /// every value is an argument (`$1` the person's copy, the rest the
 /// installer's own arguments). A list line is `<hash>  <name>  <size>`
 /// ([`root_list`]): a name one plain word (no `/`, no leading `.`), a hash
@@ -114,11 +115,12 @@ pub const PACKAGE: &[(&str, &str)] = &[
 /// GNU `cp` without `-R` follows a link and reads a device or FIFO).
 const ROOT_STEP: &str = r#"set -u
 src=$1; parent=$2; list=$3; i=$4; shift 4
-d=$(mktemp -d "$parent/derm-agents-install.XXXXXX") || exit 96
-out() { rm -rf -- "$d"; exit "$1"; }
+d=''
+out() { [ -z "$d" ] || rm -rf -- "$d"; exit "$1"; }
 trap 'out 130' INT
 trap 'out 143' TERM
 trap 'out 129' HUP
+d=$(mktemp -d "$parent/derm-agents-install.XXXXXX") || out 96
 changed() { echo "derm agents: the installer changed after derm read it; nothing ran" >&2; out 97; }
 printf '%s' "$list" > "$d/LIST" || out 96
 : > "$d/SHA256SUMS" || out 96

@@ -726,13 +726,22 @@ fn the_installer_dry_run_names_each_root_copy_and_hands_the_account_to_it() {
         .lines()
         .filter_map(|l| l.strip_prefix("   $ "))
         .collect();
+    // Fix 4 (review 3 L1): root's copy of --derm (in a folder of root's,
+    // made by a redirect) is what the root copy is installed from, never
+    // --derm itself (`f4_the_installer_installs_no_root_copy_...`).
+    let src = format!("/usr/local/lib/derm/.install.{}", {
+        let mk = cmds[1].strip_prefix("/bin/mkdir -m 0700 ").unwrap();
+        mk.strip_prefix("/usr/local/lib/derm/.install.").unwrap()
+    });
     assert_eq!(
-        cmds[..2],
+        cmds[..3],
         [
             "/usr/bin/install -d -o root -g wheel -m 0755 /usr/local/lib/derm /usr/local/lib/derm/bin /private/etc/derm",
-            &*format!("/usr/bin/install -o root -g wheel -m 0755 {derm} /usr/local/lib/derm/bin/derm"),
+            &*format!("/bin/mkdir -m 0700 {src}"),
+            &*format!("/usr/bin/install -o root -g wheel -m 0755 {src}/derm /usr/local/lib/derm/bin/derm"),
         ]
     );
+    assert!(out.contains(&format!("{derm} to {src}/derm")), "{out}");
     assert!(cmds
         .iter()
         .any(|c| c.ends_with(" /usr/local/lib/derm/agent-user/uninstall.sh")));
@@ -1315,9 +1324,16 @@ fn the_installer_copies_the_root_helper_and_the_undo_checks_it() {
         ],
     );
     assert_eq!(code, 0, "{err}");
+    // From root's own copy of --derm (fix 4, review 3 L1).
+    let src = out
+        .split(&format!("{derm} to "))
+        .nth(1)
+        .and_then(|r| r.split("/derm, ").next())
+        .unwrap();
+    assert!(src.starts_with("/usr/local/lib/derm/.install."), "{src}");
     assert!(
         out.contains(&format!(
-            "$ /usr/bin/install -o root -g wheel -m 0755 {derm} {HELPER}"
+            "$ /usr/bin/install -o root -g wheel -m 0755 {src}/derm {HELPER}"
         )),
         "{out}"
     );
@@ -1465,6 +1481,86 @@ fn fix1a_the_real_lock_refuses_a_folder_that_is_not_roots_alone() {
     assert!(e.contains("root"), "{e}");
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Fix 4 (review 3 L1): `/usr/bin/install` gives the copy it makes its
+/// source's ACL (file_cmds-479 `install/xinstall.c:1203`) before the next
+/// line's `chmod -N` clears it, so a `--derm` of the person's with an ACL
+/// that lets them write could hand one of their processes a descriptor on
+/// the root helper. Root first copies `--derm` and the undo by a redirect
+/// (a file the shell makes carries no ACL) into a folder only root can
+/// open, installs every root copy from there, and removes it after.
+#[test]
+fn f4_the_installer_installs_no_root_copy_from_the_persons_file() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let (code, out, err) = script(
+        "install.sh",
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let cmds: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("   $ "))
+        .collect();
+    let mk = cmds
+        .iter()
+        .position(|c| c.starts_with("/bin/mkdir -m 0700 /usr/local/lib/derm/.install."))
+        .unwrap_or_else(|| panic!("no root-only folder: {out}"));
+    let src = cmds[mk].rsplit(' ').next().unwrap();
+    let tail = src.strip_prefix("/usr/local/lib/derm/.install.").unwrap();
+    assert!(
+        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()),
+        "{src}"
+    );
+    assert!(
+        out.contains(&format!(
+            "   by redirect (no ACL rides along): {derm} to {src}/derm, "
+        )),
+        "{out}"
+    );
+    let files: Vec<(usize, &str)> = cmds
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.starts_with("/usr/bin/install ") && !c.contains(" -d "))
+        .map(|(i, c)| (i, *c))
+        .collect();
+    assert_eq!(files.len(), 3, "{files:?}");
+    for (to, (i, c)) in [
+        "/usr/local/lib/derm/bin/derm",
+        "/usr/local/lib/derm/bin/derm-macos-account",
+        "/usr/local/lib/derm/agent-user/uninstall.sh",
+    ]
+    .iter()
+    .zip(&files)
+    {
+        let from = if to.ends_with("uninstall.sh") {
+            "uninstall.sh"
+        } else {
+            "derm"
+        };
+        assert_eq!(
+            *c,
+            format!("/usr/bin/install -o root -g wheel -m 0755 {src}/{from} {to}"),
+            "the root copy is installed from root's own copy"
+        );
+        assert!(mk < *i);
+        assert!(!c.contains(derm), "{c}");
+    }
+    let rm = cmds
+        .iter()
+        .position(|c| *c == format!("/bin/rm -f {src}/derm {src}/uninstall.sh"))
+        .unwrap_or_else(|| panic!("root's copies stay: {out}"));
+    assert_eq!(cmds[rm + 1], format!("/bin/rmdir {src}"));
+    assert!(files[2].0 < rm);
 }
 
 /// Fix 3b (review 1 P4C-2): `/usr/bin/install` copies a source's ACL and
