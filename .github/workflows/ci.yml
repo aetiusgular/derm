@@ -65,6 +65,71 @@ jobs:
               && grep -Eq '^test result: ok\. 1 passed; 0 failed; ' "$log" \
               || { echo "::error::contracts_acctb::$t did not run as exactly one passing test"; exit 1; }
           done
+  # The release's musl targets (finding M-6, wave A3 run 5): release.yml runs
+  # only on a tag or a release/ branch, so a call libc does not give musl
+  # (`statx`, in lane A4) stayed unseen on every other branch. This runs
+  # release.yml's own musl commands, the build and then the tests, for its
+  # two targets on its two runners; keep the packages the same as there.
+  musl:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+            gcc: x86_64-linux-musl-gcc
+            build: -p derm-cli -p derm-daemon -p derm-audit-linux
+            bins: derm derm-daemon derm-audit-feed
+            test: --workspace
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            gcc: aarch64-linux-musl-gcc
+            build: -p derm-cli
+            bins: derm
+            test: -p derm-core -p derm-cli
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      MUSL_GCC: ${{ matrix.gcc }}
+      BINS: ${{ matrix.bins }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add "$TARGET"
+      - name: musl-gcc for ring
+        shell: bash
+        run: |
+          command -v "$MUSL_GCC" >/dev/null || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends musl-tools
+          }
+          "$MUSL_GCC" --version >/dev/null
+      - name: cargo build (release.yml's)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build --release --locked --target "$TARGET" ${{ matrix.build }} 2>&1 | tee build.log || {
+            grep -E -A4 "^error" build.log | head -60 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: each binary runs and is static
+        shell: bash
+        run: |
+          for b in $BINS; do
+            f="target/$TARGET/release/$b"
+            got=$("$f" --version)
+            echo "$got"
+            case "$got" in "$b "[0-9]*) ;; *) echo "::error::$b --version printed '$got'"; exit 1;; esac
+            dyn=$(readelf -d "$f")
+            if grep -q NEEDED <<<"$dyn"; then echo "::error::$b links a shared library"; echo "$dyn"; exit 1; fi
+          done
+      - name: cargo test on musl (release.yml's)
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --target "$TARGET" ${{ matrix.test }} 2>&1 | tee test.log || {
+            grep -E -A4 "^error|^test .* FAILED|panicked at" test.log | head -60 | sed 's/^/::error::/'
+            exit 1
+          }
   # The daemon's macOS-only code (activity/collector.rs `sm`, the collector
   # paths) compiles nowhere else: the cloud cannot install the Apple target.
   # Added by integration w1's fix pass after the Mac test found the build
