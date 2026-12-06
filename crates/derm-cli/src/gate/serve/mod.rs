@@ -367,6 +367,7 @@ fn call_of(ctx: &Ctx, r: &Value) -> Result<GateCall, String> {
         chat,
         tool_use_id,
         full_access,
+        cwd: None,
     })
 }
 

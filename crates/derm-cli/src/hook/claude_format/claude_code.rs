@@ -69,6 +69,7 @@ pub fn handle_pre(input: &Map<String, Value>, deps: &Deps) -> Reply {
             .and_then(Value::as_str)
             .map(str::to_string),
         full_access: None,
+        cwd: None,
     };
     let answer = decide_call(&deps.policy(), &call, &deps.env);
     let (decision, reason) = match answer.action {

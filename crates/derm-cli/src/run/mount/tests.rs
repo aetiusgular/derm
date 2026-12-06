@@ -649,6 +649,8 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
     let alias = format!("{ch}/tmp/arg0-linux/codex-arg0n1");
     std::fs::create_dir_all(&alias).unwrap();
     std::os::unix::fs::symlink("/bin/true", format!("{alias}/apply_patch")).unwrap();
+    // Review R-1: a link into the home in a folder tool commands write.
+    std::os::unix::fs::symlink(&ch, format!("{home}/n1-lnk")).unwrap();
     t.own();
     let mut spec = project::project_chat_spec(&pc);
     spec.check_network = false;
@@ -693,6 +695,13 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
     script += &tool("toolSnapRead", &format!("cat {ch}/shell_snapshots/s.sh"));
     script += &tool("toolSkillsRead", &format!("ls {ch}/skills"));
     script += &tool("toolWrites", &format!("touch {home}/x"));
+    // N-1 fix round 1, review R-1: derm's hook runs here, in the tool
+    // domain, and resolves a patch's paths by lstat and readlink, which
+    // Landlock does not govern; the hidden home is still not readable.
+    script += &format!(
+        "echo toolResolve=$({dir}/bash -c 'readlink -f {home}/n1-lnk/config.toml'); \
+         echo toolStat=$({dir}/bash -c 'stat -c %F {home}/n1-lnk/'); "
+    );
     // Last: on the old layout it moves the folder away.
     script += &tool("toolRename", &format!("mv {ch} {ch}.moved"));
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
@@ -713,9 +722,15 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
         ("toolSnapRead", "1"),
         ("toolSkillsRead", "1"),
         ("toolWrites", "1"),
+        ("toolStat", "directory"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
     }
+    assert_eq!(
+        got.get("toolResolve").map(String::as_str),
+        Some(format!("{ch}/config.toml").as_str()),
+        "{out}"
+    );
 }
 
 /// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2

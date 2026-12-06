@@ -120,6 +120,7 @@ fn pre(input: &Input, io: &dyn Io) -> Result<Reply, String> {
         chat: chat.clone(),
         tool_use_id: id.clone(),
         full_access: None,
+        cwd: None,
     };
     let mut answer = decide_call(&io.load_policy(), &call, io.env());
     // Hermes's control files are derm-core's (`CONTROL_PATHS`, integration

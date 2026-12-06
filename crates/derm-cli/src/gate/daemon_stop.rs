@@ -394,6 +394,7 @@ mod tests {
             chat: Some("c-1".into()),
             tool_use_id: Some("toolu_1".into()),
             full_access: None,
+            cwd: None,
         };
         let r = adjust(answer(Action::Allow), &call("pkill derm-daemon"));
         assert_eq!(r.action, Action::Ask, "{}", r.reason);

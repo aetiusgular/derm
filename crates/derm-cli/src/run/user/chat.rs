@@ -1828,6 +1828,9 @@ mod tests {
             has("apply_patch") && has("CODEX_HOME") && has("asks"),
             "{v:?}"
         );
+        // N-1 fix round 1, review R-1 fixes 6 and 7: the ask follows links,
+        // and a link swapped after the check is named.
+        assert!(has("where its links lead") && has("swapped"), "{v:?}");
         assert!(has("AGENTS.md") && has("link"), "{v:?}");
         assert!(has("hook") && has("trusted"), "{v:?}");
         assert!(has("PG-F2") && has("P2R-2"), "{v:?}");

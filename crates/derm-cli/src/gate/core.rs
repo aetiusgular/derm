@@ -47,6 +47,11 @@ pub struct GateCall {
     /// The chat runs in full access; `None`: `DERM_FULL_ACCESS=1` in the
     /// environment says so.
     pub full_access: Option<bool>,
+    /// The folder the harness resolves the call's relative paths against,
+    /// when its dialect gives one (Codex's hook input `cwd`; N-1 fix round
+    /// 1, review R-1): a patch's paths are then resolved through links
+    /// before step 7a (`patch_paths`).
+    pub cwd: Option<std::path::PathBuf>,
 }
 
 /// The gate's answer (`GateAnswer`).

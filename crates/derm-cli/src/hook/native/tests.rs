@@ -792,6 +792,7 @@ fn the_native_agents_and_hermess_control_files_ask_through_the_core() {
                 chat: None,
                 tool_use_id: None,
                 full_access: Some(false),
+                cwd: None,
             };
             let a = crate::gate::core::decide_call(&allow, &call, &env);
             assert_eq!(a.action, Action::Ask, "{harness} {entry}: {}", a.reason);
@@ -817,6 +818,7 @@ fn the_native_agents_and_hermess_control_files_ask_through_the_core() {
             chat: None,
             tool_use_id: None,
             full_access: Some(false),
+            cwd: None,
         };
         assert_eq!(
             crate::gate::core::decide_call(&allow, &call, &env).action,

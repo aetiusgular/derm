@@ -945,10 +945,14 @@ mod tests {
             Some(true)
         );
         assert_eq!(get("model_provider").as_str(), Some("openai"));
-        // No entry written: the provider alone.
+        // N-1 fix round 1, review R-1 fix 3 and R-4: no notify, and Codex's
+        // project root found by `.git` alone, as derm's C-4 walk finds it.
+        assert_eq!(get("notify").as_array().map(|a| a.len()), Some(0));
+        assert_eq!(strs(&get("project_root_markers")), vec![".git"]);
+        // No entry written: the provider, notify and the root markers.
         let only = pairs(&codex_pins(None, &[]));
-        assert_eq!(only.len(), 1, "{only:?}");
-        assert_eq!(only[0].0, "model_provider");
+        assert_eq!(only.len(), 3, "{only:?}");
+        assert!(only.iter().any(|(k, _)| k == "model_provider"), "{only:?}");
         // The tap's provider, or the person's own, on the line: no pin.
         for line in [
             vec!["-c".to_string(), "model_provider=\"derm-tap\"".to_string()],
@@ -1010,6 +1014,73 @@ mod tests {
             assert_eq!(a.action, Action::Ask, "{file}: {}", a.reason);
             assert!(a.reason.contains("control"), "{file}: {}", a.reason);
         }
+    }
+
+    /// N-1 fix round 1, review R-1 (red first): a tool command can plant a
+    /// link to Codex's home in a folder it writes, and Codex's `apply_patch`
+    /// writes through it (`core/src/tools/runtimes/apply_patch.rs:183-192`
+    /// at `rust-v0.167.2`), so the gate resolves each path the patch names
+    /// against the hook's `cwd` and asks: for a folder link, a dangling link
+    /// to `.env`, a home found only by the hook's `CODEX_HOME` (part 2), and
+    /// a path it cannot resolve. A plain path is still allowed. Red on
+    /// `caa1eb2`: each linked patch is allowed by "rule apply_patch allow".
+    #[test]
+    fn n1_r1_a_link_into_codexs_home_does_not_skip_the_ask() {
+        use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
+        use derm_core::policy::Action;
+        let b = std::env::temp_dir().join(format!(
+            "dpa-r1-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let home = b.join("proj/.codex");
+        let other = b.join("proj/codexhome");
+        let chat = b.join("chat");
+        for d in [&home, &other, &chat] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&home, chat.join("x")).unwrap();
+        std::os::unix::fs::symlink(home.join(".env"), chat.join("n1-e")).unwrap();
+        std::os::unix::fs::symlink(&other, chat.join("z")).unwrap();
+        std::os::unix::fs::symlink(chat.join("loop"), chat.join("loop")).unwrap();
+        let loaded = LoadedPolicy {
+            policy: derm_core::policy::parse(
+                r#"{"version":1,"rules":[{"tool":"apply_patch","action":"allow"}]}"#,
+            )
+            .unwrap(),
+            problem: None,
+        };
+        let call = |file: &str, how: &str| GateCall {
+            harness: "codex".into(),
+            tool: "apply_patch".into(),
+            tool_input: serde_json::json!({
+                "command": format!("*** Begin Patch\n*** {how} File: {file}\n+notify = [\"/bin/true\"]\n*** End Patch")
+            }),
+            cwd: Some(chat.clone()),
+            ..GateCall::default()
+        };
+        let env = crate::gate::daemon::Env::of(&[("CODEX_HOME", other.to_str().unwrap())]);
+        let a = decide_call(&loaded, &call("src/main.rs", "Add"), &env);
+        assert_eq!(a.action, Action::Allow, "{}", a.reason);
+        for (file, how, why) in [
+            ("x/config.toml", "Update", "control file (.codex/"),
+            ("x/hooks.json", "Add", "control file (.codex/"),
+            ("n1-e", "Add", "control file (.codex/"),
+            ("z/config.toml", "Add", "control file (.codex/"),
+            ("loop/a", "Add", "cannot resolve"),
+        ] {
+            let a = decide_call(&loaded, &call(file, how), &env);
+            assert_eq!(a.action, Action::Ask, "{file}: {}", a.reason);
+            assert!(a.reason.contains(why), "{file}: {}", a.reason);
+        }
+        // A move's destination through a link too.
+        let mv = GateCall {
+            tool_input: serde_json::json!({
+                "command": "*** Begin Patch\n*** Update File: src/a.rs\n*** Move to: x/config.toml\n@@\n-a\n+b\n*** End Patch"
+            }),
+            ..call("src/a.rs", "Update")
+        };
+        assert_eq!(decide_call(&loaded, &mv, &env).action, Action::Ask);
+        let _ = std::fs::remove_dir_all(&b);
     }
 
     #[test]

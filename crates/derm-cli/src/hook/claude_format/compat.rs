@@ -577,6 +577,7 @@ pub fn decide(d: &Dialect, call: &ReadCall, deps: &Deps) -> Outcome {
         chat,
         tool_use_id: call.call_id.clone(),
         full_access: None,
+        cwd: None,
     };
     let mut answer = decide_call(&deps.policy(), &gate_call, &deps.env);
     // Narrowing only, in this order; each turns an allow into an ask.

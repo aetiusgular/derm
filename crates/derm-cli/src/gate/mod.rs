@@ -26,6 +26,7 @@ pub mod daemon;
 pub mod daemon_stop;
 pub mod decide;
 pub mod locallog;
+pub mod patch_paths;
 pub mod policy;
 pub mod serve;
 pub mod taint;

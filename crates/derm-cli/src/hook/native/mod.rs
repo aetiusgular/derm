@@ -288,6 +288,7 @@ fn gate_call(d: &Dialect, read: &ReadCall, with_chat: bool) -> GateCall {
         chat: if with_chat { read.chat.clone() } else { None },
         tool_use_id: read.call_id.clone(),
         full_access: None,
+        cwd: None,
     }
 }
 
