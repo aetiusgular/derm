@@ -3047,6 +3047,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         e.stop();
     }
     // The agents' user's bridge (lane V) ends with the harness.
+    // LOG-1: read before the bridge goes.
+    let bridge_refused = user::bridge_refused();
     user::finish();
     // The sandbox goes before `run.stop`, so no VM writes into the project
     // after its chat has stopped (SB3).
@@ -3104,6 +3106,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         // srt's, not the harness's.
         if a.boundary.name() == "srt" {
             detail["exitOf"] = json!("srt");
+        }
+        // LOG-1: hooks the chat's bridge turned away, whose records are not
+        // in this log.
+        if bridge_refused > 0 {
+            detail["bridgeRefused"] = json!(bridge_refused);
+            eprintln!("derm run: this chat's bridge turned away {bridge_refused} connections (too many at once), so some of its gate records may be missing from the log");
         }
         detail["durationMs"] = json!(started.elapsed().as_millis() as u64);
         if let Some(removed) = sandbox_removed {

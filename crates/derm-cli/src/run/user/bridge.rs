@@ -34,7 +34,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// Where the bridges of all owners sit, made by root at install.
@@ -50,6 +50,12 @@ const MAX_CONNECTIONS: usize = 64;
 /// (I-2; the shape of case 167's fix in the daemon).
 const MAX_UNPLACED: usize = 8;
 const UNPLACED_DEADLINE: Duration = Duration::from_secs(2);
+/// LOG-1: connections of one chat passed on to the daemon at once. The
+/// daemon serves 64 for everyone (`derm_daemon::socket::MAX_CONNECTIONS`),
+/// so one chat may not hold them all. A hook past it waits its turn this
+/// long, inside its own 2 s for the hello (`gate::daemon::HELLO_TIMEOUT`).
+const MAX_TO_DAEMON: usize = 8;
+const TURN_WAIT: Duration = Duration::from_millis(1500);
 /// The policy copy is read only up to this size (the gate's own limit is
 /// smaller; this one only stops a runaway file).
 const MAX_POLICY_BYTES: u64 = 4 * 1024 * 1024;
@@ -61,6 +67,7 @@ pub struct Bridge {
     policy: PathBuf,
     token_file: PathBuf,
     stop: Arc<AtomicBool>,
+    refused: Arc<AtomicUsize>,
 }
 
 impl Bridge {
@@ -76,6 +83,12 @@ impl Bridge {
     }
     pub fn token_file(&self) -> &Path {
         &self.token_file
+    }
+    /// LOG-1: connections closed unserved because a cap was full. The hook
+    /// behind one could not ask, or could not leave its record, so `run.stop`
+    /// carries the count, where the chat cannot write it.
+    pub fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
     }
 }
 
@@ -122,6 +135,7 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
         token_file: dir.join("chat.token"),
         dir,
         stop: Arc::new(AtomicBool::new(false)),
+        refused: Arc::new(AtomicUsize::new(0)),
     };
     // Files first, then the folder opens to others, then the socket.
     if let Some(src) = spec.policy {
@@ -145,8 +159,10 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
         daemon_socket: spec.daemon_socket.to_path_buf(),
         token: spec.token.to_string(),
         stop: bridge.stop.clone(),
+        refused: bridge.refused.clone(),
         open: Arc::new(AtomicUsize::new(0)),
         unplaced: Arc::new(AtomicUsize::new(0)),
+        turns: Turns::default(),
         root: std::process::id(),
         place,
     };
@@ -269,14 +285,51 @@ fn euid() -> u32 {
     derm_core::platform::effective_user()
 }
 
+/// The chat's [`MAX_TO_DAEMON`] places at the daemon.
+#[derive(Default)]
+struct Turns {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+/// One place, given back when dropped.
+struct Turn<'a>(&'a Turns);
+
+impl Turns {
+    /// A place, waited for up to [`TURN_WAIT`].
+    fn take(&self) -> Option<Turn<'_>> {
+        let taken = self.taken.lock().ok()?;
+        let (mut taken, _) = self
+            .freed
+            .wait_timeout_while(taken, TURN_WAIT, |n| *n >= MAX_TO_DAEMON)
+            .ok()?;
+        if *taken >= MAX_TO_DAEMON {
+            return None;
+        }
+        *taken += 1;
+        Some(Turn(self))
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut n) = self.0.taken.lock() {
+            *n -= 1;
+        }
+        self.0.freed.notify_one();
+    }
+}
+
 struct Relay {
     agent_uid: u32,
     daemon_socket: PathBuf,
     token: String,
     stop: Arc<AtomicBool>,
+    refused: Arc<AtomicUsize>,
     open: Arc<AtomicUsize>,
     /// Open connections whose peer could not be placed.
     unplaced: Arc<AtomicUsize>,
+    turns: Turns,
     /// This `derm run`'s pid: every process of the chat is below it.
     root: u32,
     place: fn(&UnixStream, u32) -> Place,
@@ -331,6 +384,7 @@ impl Relay {
             let Ok(stream) = stream else { continue };
             if me.open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 me.open.fetch_sub(1, Ordering::SeqCst);
+                me.refused.fetch_add(1, Ordering::SeqCst);
                 continue;
             }
             let relay = me.clone();
@@ -342,6 +396,7 @@ impl Relay {
                 });
             if spawned.is_err() {
                 me.open.fetch_sub(1, Ordering::SeqCst);
+                me.refused.fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -360,6 +415,7 @@ impl Relay {
             Place::Unplaced => {
                 if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
                     self.unplaced.fetch_sub(1, Ordering::SeqCst);
+                    self.refused.fetch_add(1, Ordering::SeqCst);
                     return Ok(());
                 }
                 let r = self.serve_one(client, UNPLACED_DEADLINE);
@@ -382,6 +438,10 @@ impl Relay {
         if !hello_for(&line, &self.token) {
             return Ok(());
         }
+        let Some(_turn) = self.turns.take() else {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            return Ok(());
+        };
         client.set_read_timeout(None)?;
         let mut daemon = UnixStream::connect(&self.daemon_socket)?;
         daemon.write_all(&line)?;
@@ -627,6 +687,7 @@ mod tests {
             t0.elapsed() < Duration::from_millis(900),
             "the ninth is not held"
         );
+        assert_eq!(b.refused(), 1, "and it is counted (LOG-1)");
         // The eight end at their 2 s deadline, not 5 s.
         let t0 = std::time::Instant::now();
         held[0]
@@ -672,6 +733,80 @@ mod tests {
         };
         let took: f64 = took.trim().parse().unwrap();
         assert!(took < 1.0, "a process outside the tree waited {took}s");
+    }
+
+    /// LOG-1, with the real rule and two users, as in an account chat: the
+    /// relay runs as the person (4321), the hooks as the account (4322). A
+    /// chat's hooks are its own, so twelve at once all reach the daemon. Red
+    /// on `ff625dbc`: eight did, since signal 0 to another user's process
+    /// (EPERM) read as "gone". Root only: a thread takes the person's uid.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn log_1_twelve_hooks_of_the_accounts_at_once_all_reach_the_daemon() {
+        use std::os::unix::process::CommandExt;
+        if euid() != 0 {
+            eprintln!("not run: needs root for a second user");
+            return;
+        }
+        let (t, base, sock, policy, _rx) = setup();
+        for p in [&t.0, &base, &sock, &policy] {
+            std::os::unix::fs::chown(p, Some(4321), Some(4321)).unwrap();
+        }
+        let b = std::thread::scope(|s| {
+            s.spawn(|| {
+                // SAFETY: three integers; this thread, and the relay's
+                // threads it starts, run as 4321.
+                let r = unsafe { libc::syscall(libc::SYS_setresuid, 4321, 4321, 4321) };
+                assert_eq!(r, 0);
+                open(&spec(&base, &sock, &policy, 4322)).unwrap()
+            })
+            .join()
+            .unwrap()
+        });
+        let script = "import socket,sys\nc=[]\nfor i in range(12):\n  s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(sys.argv[1]); c.append(s)\nn=0\nfor s in c:\n  try:\n    s.sendall(sys.argv[2].encode()+b'\\n'); n+=s.recv(4)==b'echo'; s.close()\n  except OSError: pass\nprint(n)";
+        let out = std::process::Command::new("python3")
+            .args(["-I", "-c", script])
+            .arg(b.socket())
+            .arg(hello(TOKEN))
+            .uid(4322)
+            .gid(4322)
+            .output();
+        let Ok(out) = out else {
+            eprintln!("python3 is not here; not run");
+            return;
+        };
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12", "{err}");
+        assert_eq!(b.refused(), 0);
+    }
+
+    /// LOG-1: one chat holds at most eight of the daemon's connections. The
+    /// ninth waits; it is served when a place frees, and else refused and
+    /// counted.
+    #[test]
+    fn log_1_a_chat_holds_eight_places_at_the_daemon_and_the_ninth_waits() {
+        let (_t, base, sock, policy, rx) = setup();
+        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let start = || {
+            let s = UnixStream::connect(b.socket()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            writeln!(&s, "{}", hello(TOKEN)).unwrap();
+            s
+        };
+        let mut held: Vec<_> = (0..MAX_TO_DAEMON).map(|_| start()).collect();
+        for _ in 0..MAX_TO_DAEMON {
+            rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        let mut buf = [0u8; 4];
+        let ninth = start();
+        assert_eq!((&ninth).read(&mut buf).unwrap_or(0), 0, "no place freed");
+        assert_eq!(b.refused(), 1);
+        assert!(rx.try_recv().is_err(), "it never reached the daemon");
+        let tenth = start();
+        std::thread::sleep(Duration::from_millis(200));
+        held.pop();
+        assert_eq!((&tenth).read(&mut buf).unwrap(), 4);
+        assert_eq!(b.refused(), 1);
     }
 
     #[test]

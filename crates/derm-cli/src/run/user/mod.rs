@@ -141,6 +141,15 @@ const RUN_AS_VAR: &str = "DERM_RUN_AS";
 #[cfg(unix)]
 pub(super) static BRIDGE: Mutex<Option<bridge::Bridge>> = Mutex::new(None);
 
+/// LOG-1: [`bridge::Bridge::refused`] of the open bridge, 0 with none.
+pub fn bridge_refused() -> usize {
+    #[cfg(unix)]
+    if let Ok(slot) = BRIDGE.lock() {
+        return slot.as_ref().map_or(0, bridge::Bridge::refused);
+    }
+    0
+}
+
 /// The agent account a chat will run as, decided once before the broker
 /// and the launch (lane L4's request R4: the broker needs it, and the
 /// trust files must be where the account can read them): `--account`, else

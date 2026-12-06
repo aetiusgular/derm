@@ -47,7 +47,8 @@ pub fn pidfd_of(stream: &UnixStream) -> Option<std::os::fd::OwnedFd> {
 /// `SO_PEERCRED` names that process only while it runs; once it has exited
 /// and been waited on, `pidfd_send_signal` fails with `ESRCH`
 /// (pidfd_send_signal(2), ERRORS and NOTES), and the pid may belong to
-/// another process. Signal 0 sends nothing (tested here by a run).
+/// another process. Signal 0 sends nothing (tested here by a run). `EPERM`
+/// is a process that exists and is another user's (LOG-1).
 pub fn pidfd_alive(fd: &std::os::fd::OwnedFd) -> bool {
     os::pidfd_alive(fd.as_raw_fd())
 }
@@ -229,7 +230,7 @@ mod os {
                 0,
             )
         };
-        r == 0
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 }
 
@@ -729,6 +730,31 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(!pidfd_alive(&fd), "a reaped child gives ESRCH");
+    }
+
+    /// LOG-1: a live process of another user is alive. Signal 0 to it gives
+    /// EPERM, which read as "gone" put every hook of an account chat on the
+    /// bridge's share for peers it cannot place. As a user who may not
+    /// signal pid 1 (as root, on a thread that gives its rights up).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn log_1_a_live_process_of_another_user_is_alive() {
+        use std::os::fd::FromRawFd;
+        std::thread::spawn(|| {
+            if me() == 0 {
+                // SAFETY: three integers; the raw call changes this thread only.
+                let r = unsafe { libc::syscall(libc::SYS_setresuid, 4321, 4321, 4321) };
+                assert_eq!(r, 0);
+            }
+            // SAFETY: a pid and no flags; a new descriptor on success.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, 1, 0) };
+            assert!(fd >= 0);
+            // SAFETY: the descriptor just opened, owned here alone.
+            let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+            assert!(pidfd_alive(&fd));
+        })
+        .join()
+        .unwrap();
     }
 
     #[cfg(target_os = "linux")]
