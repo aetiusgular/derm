@@ -2,9 +2,9 @@
 
 A false failure of tapcmp costs a live turn. Here the same turns run with a
 made-up model, so each must come out as what it is: the fixed call `ok`, any
-other a `stray`. It prints how many of each of Codex's records came and how
-far apart the times are that the judge holds in order, so that
-record_fields.py's numbers and slacks can be set from them.
+other a `stray`. It prints how many of each of Codex's otel records came,
+which decide nothing (C24 (a)), and how far apart the times are that the judge
+holds in order, so that its slacks (st.TICK, st.CUT) can be set from them.
 
 Nothing real is used and nothing leaves the VM:
 - the account's sign-in store is covered by a folder with a made-up sign-in
@@ -253,30 +253,22 @@ def load(on):
 
 def gaps(seen, lines):
     """How far apart the times are that the judge holds in order, in ms, for
-    a turn of one command: each must be at least minus its slack."""
+    a turn of one command: each must be at least minus its slack. Codex's own
+    times are not among them (C24 (a))."""
     cmd, post, pre = st.commands(seen["execs"]), st.hooks(seen["execs"], "post"), st.hooks(seen["execs"], "pre")
-    spans, asked = st.spans(lines, "tool_result"), st.spans(lines, "api_request")
-    asked = [x for x in asked if x[2]["endpoint"] != "/models"]
-    ran, cell = ([x for x in spans if x[2]["tool_name"] == t] for t in ("exec_command", "exec"))
-    if not (len(cmd) == len(post) == len(ran) == len(cell) == 1 and len(asked) == 2):
+    rows = [(e["at"], e["kind"]) for e in st.events(lines) if e["source"] == "adapter"]
+    gate, done = ([at for at, kind in rows if kind == k] for k in ("approval", "tool.call"))
+    if not len(cmd) == len(post) == len(done) == 1 or len(pre) != len(gate) or len(gate) != 2:
         return {}
-    gate = [e["at"] for e in st.events(lines) if (e["source"], e["kind"]) == ("adapter", "approval")]
-    over = seen["exits"].get(cmd[0]["pid"], (0, 0))[0]
-    out = {"hook start, decision": gate[0] - pre[0] * 1000, "decision, result's start": ran[0][0] - gate[0],
-           "result's start, command": cmd[0]["at"] * 1000 - ran[0][0], "command's exit, result's end": ran[0][1] - over,
-           "result's end, result hook": post[0] * 1000 - ran[0][1], "first answer, cell": cell[0][0] - asked[0][1],
-           "cell, next request": asked[1][0] - cell[0][1], "command's result takes": ran[0][1] - ran[0][0],
-           "cell takes": cell[0][1] - cell[0][0], "request takes": max(b - a for a, b, _ in asked)}
-    tap = sorted(d["harnessAt"] - d["durationMs"] for d in st.detail(lines, "tap.request", "tap"))
-    served = tap or sorted(x[0] for x in seen["served"])
-    if len(served) == 2:
-        out["request's start, its arrival"] = min(t - a for t, (a, _, _) in zip(served, asked, strict=True))
-        out["arrival, request's end"] = min(b - t for t, (_, b, _) in zip(served, asked, strict=True))
-    return out
+    ends = [seen["exits"][pid][0] for pid, p in st.children(seen["execs"])[0].items()
+            if pid in seen["exits"] and " hook codex pre" in p[0]["argv"][-1]]
+    return {"hook start, decision": min(g - p * 1000 for g, p in zip(gate, sorted(pre), strict=True)),
+            "decision, hook end": min(e - g for g, e in zip(gate, sorted(ends), strict=True)),
+            "hook end, command": cmd[0]["at"] * 1000 - min(ends), "result hook, result": done[0] - post[0] * 1000}
 
 
 def counts(lines):
-    return collections.Counter(st.number_of(e) for e in st.events(lines) if e.get("source") == "otel")
+    return collections.Counter(st.telemetry(lines))
 
 
 def phase(stage, name, words, busy, one, gating=True):
@@ -300,7 +292,7 @@ def phase(stage, name, words, busy, one, gating=True):
             wrong += [] if good else [f"{word}: {verdict}: {why}"]
             if not good:
                 st.show(f"{name}: {word}", r)
-            for k in {*counts(lines), *st.rf.NUMBERS} if word == "exact" else ():
+            for k in counts(lines) if word == "exact" else ():
                 seen[k].append(counts(lines)[k])
             for k, v in (gaps(r, lines) if word == "exact" else {}).items():
                 times[k].append(v)

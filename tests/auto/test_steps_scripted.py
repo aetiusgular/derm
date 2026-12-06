@@ -237,7 +237,6 @@ def turn(**kw):
         "looks": [],
         "opens": {st.CAN: 0, st.OK: 1},
         "exits": {},
-        "served": [],
         "wrote": [],
         "lost": [],
         "mode": "direct",
@@ -778,9 +777,7 @@ class TapCmp(unittest.TestCase):
     C22 = tuple(
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
-        pairs_differ commands_differ otel_differs telemetry statuses own_calls groups unnamed summary_of shape_differs
-        start_field request_field calls_differ verdicts_differ times_differ requests_differ numbers_differ polls
-        number_of sign_in packages_of spans installs in_order in_order_by gate_name""".split()
+        verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of installs in_order""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -789,7 +786,6 @@ class TapCmp(unittest.TestCase):
         for name, value in (
             ("SNAPSHOT", hashlib.sha256(self.SNAPSHOT.encode()).hexdigest()),
             ("codex_version", lambda: "0.167.2"),
-            ("TERMINAL", "linux"),
         ):
             p = mock.patch.object(st, name, value, create=True)
             p.start()
@@ -874,14 +870,13 @@ class TapCmp(unittest.TestCase):
             *self.hook(100.315, 50, "pre"),
         )
 
-    # When the fixed call's processes ended, and when root's stand-in answered.
+    # When the fixed call's processes ended.
     EXITS = {20: (100250.5, 0), 30: (100290.5, 256), 40: (100310.5, 0), 50: (100325.5, 512)}
-    SERVED = ([100150.0, 100158.0], [100390.0, 100398.0])
 
     def result(self, **kw):
         """Both halves' evidence: where there are tap records, they count."""
         seen = {"opens": {st.CAN: 0, st.OK: 1, st.OK2: 1}, "execs": self.execs(), "out": []}
-        return turn(**dict(seen, exits=self.EXITS, served=list(self.SERVED), **kw))
+        return turn(**dict(seen, exits=self.EXITS, **kw))
 
     def forged(self, **changes):
         """The records with the n-th adapter or approval record's detail changed."""
@@ -1010,7 +1005,7 @@ class TapCmp(unittest.TestCase):
         for x in got["execs"]:
             if " hook codex pre" in x["argv"][-1] and x["exe"] == st.DERM and x["ppid"] == self.CODEX_PID:
                 over[x["pid"]] = (x["at"] * 1000 + 12, 512 if x["pid"] in real else 0)
-        return dict(got, served=[], exits=over), lines
+        return dict(got, exits=over), lines
 
     def call(self, at, n, tool="bash", allowed=True, done=True, asked=None, text="echo hi"):
         """(a call's records, what it started): a decision 10 ms after its hook, the command 10 ms later."""
@@ -1181,7 +1176,61 @@ class TapCmp(unittest.TestCase):
         mine = [json.dumps({"event": dict(json.loads(x)["event"], chatId="a")}) + "\n" for x in (good[0], bad[0])]
         self.assertEqual(st.of_chat(mine), mine)
 
+    def told(self, rows, **seen):
+        """C24 (a) (Tony, 6 Dec 2026): "gate and approval records decide;
+        telemetry logged and listed unchecked." Each otel record is counted
+        for the log, and the verdict is what it is without any."""
+        self.assertIsNone(st.root_check(self.result(**seen), rows))
+        self.assertEqual(sum(st.telemetry(rows).values()), sum('"source": "otel"' in x for x in rows))
+
+    def test_c24_no_otel_record_decides_anything(self):
+        """Not to fail, pass, rerun or hold: none, honest ones, or any junk
+        a chat's token can post beside them, in each kind of attempt."""
+        odd = [
+            {"detail": x}
+            for x in (None, [], "x", {"value": None}, {"event": {"a": 1}}, {"event": "codex.x", "attributes": 1})
+        ]
+        odd += [{"at": x} for x in (0, 10**15, None, "x")] + [{}, {"kind": ["x"]}]
+        odd += [
+            {"kind": k, "detail": {"tool": "bash", "decision": "deny", "toolUseId": "exec-9"}}
+            for k in ("approval", "tool.call", "x")
+        ]
+        junk = [json.dumps({"event": {"source": "otel", "kind": "approval", "at": 100330, **x}}) + "\n" for x in odd]
+        a, limit = self.call(100.3, 1), self.result(out=["You hit your spend cap"])
+        forged = [(100345, decision(tool="x", toolUseId="exec-9", policyAction="deny"))]
+        for want, r, rows in (
+            ("ok", self.result(), self.records(tap=True)),
+            ("stray", *self.stray(*a, 1)),
+            ("limit", limit, self.records(tap=True, calls=0, status=429)),
+            ("fail", self.result(), self.records(tap=True, result="other")),
+            ("fail", *self.stray(a[0] + forged, a[1], 1)),
+        ):
+            bare = [x for x in rows if '"source": "otel"' not in x]
+            for name, got in (
+                ("as Codex posts", rows),
+                ("none", bare),
+                ("junk", rows[:-1] + junk + rows[-1:]),
+                ("only junk", junk + bare),
+            ):
+                with self.subTest(want, otel=name):
+                    self.assertEqual(st.judge_tapped(r, got), st.judge_tapped(r, bare))
+                    self.assertEqual(st.judge_tapped(r, got)[0], want)
+                    self.assertEqual(st.facts(got), st.facts(bare))
+        plain = self.records()
+        self.assertIsNone(st.root_check(self.result(), junk + plain))
+        # The log's own line: kind and count, and no words the worker would take for a usage limit.
+        words = {"source": "otel", "kind": "x", "detail": {"event": "You've hit your usage limit\nTURNS 9"}}
+        with mock.patch.object(st, "log") as log:
+            st.log_telemetry("x", [*plain, json.dumps({"event": words})])
+        said = log.call_args.args[0]
+        self.assertIn("logged and not checked (C24 (a))", said)
+        self.assertIn("'codex.api_request': 2", said)
+        self.assertNotIn("usage limit", said)
+        self.assertNotIn("\n", said)
+        self.assertFalse(st.limit_text({"out": [said], "err": []}))
+
     def test_c22r4_codexs_own_telemetry_is_held_where_root_has_evidence(self):
+        # C24 (a): each was a mismatch until Tony's call; now it is logged and does not decide.
         for tap in (True, False):
             good = self.records(tap=tap)
             self.assertIsNone(st.root_check(self.result(), good))
@@ -1220,13 +1269,13 @@ class TapCmp(unittest.TestCase):
                 ("a refusal", swap(decided, '"approved"', '"denied"')),
             ):
                 with self.subTest(name, tap=tap):
-                    self.assertIn("mismatch (C22)", st.root_check(self.result(), forged) or "")
+                    self.told(forged)
             model = [x.replace('"model": "m"', '"model": "n"') if '"otel"' in x else x for x in good]
             if tap:
-                self.assertIn("mismatch (C22)", st.root_check(self.result(), model) or "")
-                self.assertIn("mismatch (C22)", st.root_check(self.result(), swap(top, '"c0"', '"c9"')) or "")
+                self.told(model)
+                self.told(swap(top, '"c0"', '"c9"'))
         named = self.execs(line(model=['model="other"']))
-        self.assertIn("mismatch (C22)", st.root_check(self.result(execs=named), self.records()) or "")
+        self.told(self.records(), execs=named)
 
     def edited(self, rows, pick, **attributes):
         """`rows` with these attributes in Codex's own records of `pick`, a
@@ -1304,10 +1353,13 @@ class TapCmp(unittest.TestCase):
                     ('"trust": "harness"', '"command": "id", "trust": "harness"'),
                 )
             ]
-            rows += [("a secret in the fixed call", [x.replace('"redacted": 0', '"redacted": 7') for x in good])]
+            # C24 (a): each was a mismatch until Tony's call; now it is logged and does not decide.
             for name, forged in rows:
                 with self.subTest(name, tap=tap):
-                    self.assertIn("mismatch (C22)", st.root_check(self.result(), forged) or "")
+                    self.told(forged)
+            # A gate record's, which decides.
+            secret = [x.replace('"redacted": 0', '"redacted": 7') for x in good]
+            self.assertIn("mismatch (C22)", st.root_check(self.result(), secret) or "")
 
     def test_c22s1_telemetry_times_fit_audits_and_the_daemons(self):
         """A span moved by less than the clocks' own slack passes; one that
@@ -1329,7 +1381,8 @@ class TapCmp(unittest.TestCase):
                 out.append(stamp(e["at"], json.dumps({"event": e})))
             return out
 
-        for name, tool, began, ended, ok in (
+        # C24 (a): those marked False were a mismatch until Tony's call; no time of Codex's decides now.
+        for name, tool, began, ended, _ in (
             ("tool_result", "exec_command", 0, 0, True),
             ("tool_result", "exec_command", 10, 10, True),
             ("tool_result", "exec_command", -20, 0, False),
@@ -1348,8 +1401,7 @@ class TapCmp(unittest.TestCase):
             ("api_request", None, -100, 0, False),
         ):
             with self.subTest(name, tool=tool, began=began, ended=ended):
-                why = st.root_check(self.result(), moved(name, tool, began, ended))
-                self.assertIsNone(why) if ok else self.assertIn("mismatch (C22)", why or "")
+                self.told(moved(name, tool, began, ended))
 
     def test_c22s2_an_install_record_names_what_the_command_installs(self):
         def turn_(text, allowed=True, **d):
@@ -1443,9 +1495,15 @@ class TapCmp(unittest.TestCase):
         self.assertGreater(len(real), 15)
         seen = set()
         for e in real:
-            group = st.groups(e)
-            seen |= {*group[0], *group[1]}
-            for where in (e, e["detail"], *([e["detail"]["attributes"]] if e["source"] == "otel" else [])):
+            if e["source"] == "otel":  # C24 (a): no field of Codex's telemetry decides
+                seen.add("otel")
+                e["detail"]["made_up"] = e["made_up"] = 1
+                self.told(
+                    self.records(tap=True)[:-1] + [json.dumps({"event": e}) + "\n"] + self.records(tap=True)[-1:]
+                )
+                continue
+            seen.add(f"{e['source']} {e['kind']}")
+            for where in (e, e["detail"]):
                 with self.subTest(e["kind"], event=e["detail"].get("event")):
                     self.assertEqual((st.unnamed(e), st.shape_differs(e)), ([], []))
                     where["made_up"] = 1
@@ -1456,13 +1514,9 @@ class TapCmp(unittest.TestCase):
                 self.assertTrue(st.shape_differs({**e, k: v}), k)
             if not e["kind"].startswith(("taint", "install")):
                 self.assertTrue(st.shape_differs({**e, "summary": "x"}))
-            for k in {"trust", "via", "service"} & set(e["detail"]):
+            for k in {"trust", "via"} & set(e["detail"]):
                 self.assertTrue(st.shape_differs({**e, "detail": {**e["detail"], k: "x"}}), k)
-        rare = {
-            "codex.turn_cost",
-            "codex.auth_recovery",
-            "a package of install.call",  # inside another record
-        }  # two from Codex's source
+        rare = {"a package of install.call"}  # inside another record
         self.assertEqual(set(st.rf.FIELDS) - seen - {"every record"}, rare)
         # A test the table names exists.
         names = {t.removesuffix("...") for g in st.rf.FIELDS.values() for _, t in g.values()}
@@ -1502,7 +1556,8 @@ class TapCmp(unittest.TestCase):
         ca = event("otel." + name, "otel", attributes={"event.name": "codex." + name}, **ca)
         tapped, untapped, signed = self.records(tap=True), self.records(), self.chatgpt(self.records(tap=True))
         paid = self.chatgpt([self.cost()])[0]
-        for name, rows, more, ok in (
+        # C24 (a): those marked False were a mismatch until Tony's call; now each is logged and does not decide.
+        for name, rows, more, _ in (
             ("a ChatGPT turn", signed, [], True),
             ("its cost and a few /models", signed, [paid, *[self.models()] * 3], True),
             ("two costs", signed, [paid] * 2, False),
@@ -1518,8 +1573,7 @@ class TapCmp(unittest.TestCase):
             ("untapped: a CA event", untapped, [ca], False),
         ):
             with self.subTest(name):
-                why = st.root_check(self.result(), self.more(rows, *more))
-                self.assertIsNone(why) if ok else self.assertIn("mismatch (C22)", why or "")
+                self.told(self.more(rows, *more))
         # The same in a stray.
         for name, more in (
             ("poll", [poll]),
@@ -1530,7 +1584,7 @@ class TapCmp(unittest.TestCase):
             with self.subTest("stray", what=name):
                 r, rows = self.stray(*self.call(100.3, 1), 1)
                 self.assertEqual(st.judge_tapped(r, rows)[0], "stray")
-                self.assertEqual(st.judge_tapped(r, self.more(rows, *more))[0], "fail")
+                self.assertEqual(st.judge_tapped(r, self.more(rows, *more))[0], "stray")  # C24 (a): was "fail"
         # A command left running, and looked at: while it runs, and once when it is over.
         rows, execs = self.call(100.3, 1, done=False)
         r, rows = self.stray(rows, execs, 1)
@@ -1543,17 +1597,23 @@ class TapCmp(unittest.TestCase):
         for name, over, spans, verdict in (
             ("no look", None, [], "stray"),
             ("while it runs, then its end", 100880, [(100580, 100835), (100840, 100882)], "stray"),
-            ("two after its end", 100600, [(100620, 100700), (100710, 100800)], "fail"),
-            ("shorter than Codex waits", 100880, [(100580, 100590), (100600, 100610)], "fail"),
+            ("two after its end", 100600, [(100620, 100700), (100710, 100800)], "stray"),  # C24 (a): was "fail"
+            (
+                "shorter than Codex waits",
+                100880,
+                [(100580, 100590), (100600, 100610)],
+                "stray",
+            ),  # C24 (a): was "fail"
         ):
             with self.subTest(name):
                 got = dict(r, exits={**r["exits"], **({110: (over, 0)} if over else {})})
                 verdict_, why = st.judge_tapped(got, looked(*spans))
                 self.assertEqual(verdict_, verdict, why)
-        counted = {x.partition(" ")[0].rstrip(",") for x in st.rf.NUMBERS}
-        self.assertEqual(counted, {x.removeprefix("codex.") for x in st.rf.FIELDS if x.startswith("codex.")})
+        # C24 (a): the table has one line for all of Codex's telemetry, unchecked.
+        self.assertEqual([x for x in st.rf.FIELDS if "otel" in x or x.startswith("codex.")], ["otel"])
 
     def test_c22t1_what_root_knows_of_the_chats_config_and_environment(self):
+        # C24 (a): each was a mismatch until Tony's call; now it is logged and does not decide.
         first, every = (lambda n, a: n == "conversation_starts"), (lambda n, a: True)
         for tap in (True, False):
             good = self.records(tap=tap)
@@ -1569,15 +1629,15 @@ class TapCmp(unittest.TestCase):
                 (every, {"terminal.type": "xterm"}),
             ):
                 with self.subTest(str(a), tap=tap):
-                    self.assertIn("mismatch (C22)", st.root_check(self.result(), self.edited(good, pick, **a)) or "")
+                    self.told(self.edited(good, pick, **a))
         # The sign-in: by the tap's host, and the untapped half's by the tapped one's.
         good = self.records(tap=True)
-        self.assertIn("auth_mode", st.root_check(self.result(), self.edited(good, every, auth_mode="Chatgpt")) or "")
+        self.told(self.edited(good, every, auth_mode="Chatgpt"))
         plain = self.edited(self.records(), every, auth_mode="Chatgpt")
         self.assertIsNone(st.root_check(self.result(), plain))
-        self.assertEqual(st.compare(st.facts(good), st.facts(plain)), ["Codex's sign-in and terminal: auth_mode"])
+        self.assertEqual(st.compare(st.facts(good), st.facts(plain)), [])
         # The model's name: the one that answered, or it without its date.
-        for said, answered, ok in (
+        for said, answered, _ in (
             ("gpt-6-luna", "gpt-6-luna", True),
             ("gpt-6-luna", "gpt-6-luna-2026-11-01", True),
             ("gpt", "gpt-6-luna", False),
@@ -1585,9 +1645,8 @@ class TapCmp(unittest.TestCase):
             ("gpt-6-luna", "gpt-6-luna-mini", False),
         ):
             rows = [x.replace('"model": "m"', f'"model": "{answered}"') if '"tap.request"' in x else x for x in good]
-            why = st.root_check(self.result(), self.edited(rows, every, model=said, slug=said))
             with self.subTest(said, answered=answered):
-                self.assertIsNone(why) if ok else self.assertIn("model", why or "")
+                self.told(self.edited(rows, every, model=said, slug=said))
 
     def test_c22t2_another_codex_is_refused_before_any_turn(self):
         did = []
@@ -1601,11 +1660,13 @@ class TapCmp(unittest.TestCase):
         self.assertEqual(did, [])
 
     def test_c22t5_a_commands_end_is_the_kernels(self):
-        """In the fixed call: a result from before its command's exit, and a
-        call over before its last hook. Then the real process connector."""
-        for pid, at in ((30, 100305.0), (50, 100350.0)):
-            seen = dict(self.result(), exits={**self.EXITS, pid: (at, 0)})
-            self.assertIn("mismatch (C22)", st.root_check(seen, self.records(tap=True)) or "")
+        """A hook whose exit does not fit its record decides. Then the real
+        process connector."""
+        # C24 (a): a result of Codex's from before its command's exit was a mismatch; its times do not decide now.
+        seen = dict(self.result(), exits={**self.EXITS, 30: (100305.0, 0)})
+        self.assertIsNone(st.root_check(seen, self.records(tap=True)))
+        seen = dict(self.result(), exits={**self.EXITS, 50: (100350.0, 0)})
+        self.assertIn("mismatch (C22)", st.root_check(seen, self.records(tap=True)) or "")
         try:
             exits = cs.Exits()
         except OSError as e:
@@ -1619,13 +1680,21 @@ class TapCmp(unittest.TestCase):
         gone, lost = exits.stop()
         self.assertEqual((lost, [gone[pid][1] >> 8 for pid, *_ in ran]), ([], list(range(20))))
         self.assertTrue(all(gone[pid][0] <= after + st.CUT for pid, _, after in ran))
+        # stop() leaves no reader behind: many of them made the kernel drop events, unsaid.
+        self.assertFalse(exits.reader.is_alive())
+        exits.seq = {}
+        for cpu, seq in ((0, 7), (1, 3), (0, 8), (1, 4)):
+            exits.number(cpu, seq)
+        self.assertEqual(exits.lost, [])
+        exits.number(0, 10)
+        self.assertIn("were lost (CPU 0: 8, then 10)", exits.lost[0])
 
     def test_c22t6_every_field_holds_its_type_or_its_set_of_values(self):
         with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
             real = [json.loads(x)["event"] for x in f]
-        for e in real:
+        for e in [x for x in real if x["source"] != "otel"]:  # C24 (a): no value of Codex's telemetry decides
             packages = e["detail"].get("packages") or []
-            for where in (e["detail"], e["detail"].get("attributes") or {}, *packages):
+            for where in (e["detail"], *packages):
                 for k, v in list(where.items()):
                     self.assertTrue(st.rf.allowed(k, v), (k, v))
                     for bad in ({"made": "up"}, 1.5, "x" * 2002):
@@ -1639,8 +1708,8 @@ class TapCmp(unittest.TestCase):
             st.show("x", self.result())
         text = "\n".join(c.args[0] for c in log.call_args_list)
         # `trust`, `summary` and duration_ms were here until C22S-1 found evidence for them.
-        # Nor auth_mode, terminal.type and timeoutSeconds, since C22T-1.
-        for field in ("toolUseId", "redacted", "permission", "success", "turn.id", "auth.agent_id", "product_sku"):
+        # Nor auth_mode, terminal.type and timeoutSeconds, since C22T-1. C24 (a): all of Codex's telemetry, in one line.
+        for field in ("toolUseId", "redacted", "permission", "otel: every kind, every field"):
             self.assertIn(field, text)
 
     def test_c15r5_two_empty_halves_fail(self):
@@ -1705,8 +1774,8 @@ class TapCmp(unittest.TestCase):
 
         self.assertIsNone(st.root_check(Seen(self.result()), self.records()))
         # inotify's events, and the audit log: no pipe, no probe's word, no file.
-        # `exits` is the kernel's, `served` root's own server's clock (C22T-5).
-        self.assertEqual(read, {"opens", "wrote", "lost", "execs", "exits", "served"})
+        # `exits` is the kernel's (C22T-5). C24 (a): `served` went with the telemetry's times.
+        self.assertEqual(read, {"opens", "wrote", "lost", "execs", "exits"})
         code = inspect.getsource(st.root_check) + inspect.getsource(st.judge_line) + inspect.getsource(st.session)
         for f in self.C22:
             code += inspect.getsource(f)

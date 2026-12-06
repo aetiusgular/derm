@@ -146,9 +146,8 @@ class Honest(unittest.TestCase):
 
         wrong, said = phase(["exact", "two", "exact"], plain, good, stray, good)
         self.assertEqual(wrong, [])
-        self.assertIn("MEASURED x: fixed call: tool_result exec_command: 1 to 1 in 2 turns", said)
-        self.assertIn("MEASURED x: fixed call: tool_result write_stdin: 0 to 0 in 2 turns", said)
-        self.assertIn("command's exit, result's end: 7.5 to 7.5 ms in 2 turns", said)
+        self.assertIn("MEASURED x: fixed call: codex.tool_result: 2 to 2 in 2 turns", said)
+        self.assertIn("decision, hook end: 2.5 to 2.5 ms in 2 turns", said)
         self.assertIn("3 of 3 as they should be", said)
         for words, turns in (
             (["exact"], [plain, stray]),

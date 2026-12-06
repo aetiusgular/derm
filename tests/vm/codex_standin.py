@@ -322,15 +322,18 @@ class Exits:
     """When each process on the machine ended, and how, from the kernel's
     process connector (drivers/connector/cn_proc.c). It only listens: no audit
     rule, no line in a log, nothing a chat can see. The kernel stamps with its
-    monotonic clock. A full buffer is a loss, which fails the turn (C22T-5)."""
+    monotonic clock and numbers the events of each CPU: a full buffer or a
+    number left out is a loss, which fails the turn (C22T-5)."""
 
     def __init__(self):
         self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 11)  # NETLINK_CONNECTOR
         self.sock.setsockopt(socket.SOL_SOCKET, 33, 8 << 20)  # SO_RCVBUFFORCE
         self.sock.bind((0, 1))  # CN_IDX_PROC
-        self.gone, self.lost, self.heard, self.over = {}, [], threading.Event(), False
+        self.sock.settimeout(0.1)  # so that stop() can end the reader before it closes the socket
+        self.gone, self.lost, self.heard, self.over, self.seq = {}, [], threading.Event(), False, {}
         self.offset = time.time() - time.monotonic()
-        threading.Thread(target=self.read, daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
         self.tell(1)  # PROC_CN_MCAST_LISTEN
         if not self.heard.wait(5):
             raise OSError("the kernel's process connector does not answer")
@@ -343,13 +346,15 @@ class Exits:
         while not self.over:
             try:
                 d = self.sock.recv(4096)
+            except TimeoutError:
+                continue
             except OSError as e:
-                if not self.over:
-                    self.lost.append(f"the kernel's process events were lost ({e.strerror})")
+                self.lost.append(f"the kernel's process events were lost ({e.strerror})")
                 if e.errno != 105:  # ENOBUFS: some were dropped, more come
                     return
                 continue
-            what, _, ns = struct.unpack_from("=IIQ", d, 36)
+            (seq,), (what, cpu, ns) = struct.unpack_from("=I", d, 24), struct.unpack_from("=IIQ", d, 36)
+            self.number(cpu, seq)  # every event, the answer to tell() too
             if what == 0:  # the answer to tell()
                 self.heard.set()
             elif what == 0x80000000:
@@ -357,8 +362,14 @@ class Exits:
                 if pid == tgid:
                     self.gone[tgid] = ((ns / 1e9 + self.offset) * 1000, code)
 
+    def number(self, cpu, seq):
+        if cpu in self.seq and seq != (self.seq[cpu] + 1) % 2 ** 32 and not self.lost:
+            self.lost.append(f"the kernel's process events were lost (CPU {cpu}: {self.seq[cpu]}, then {seq})")
+        self.seq[cpu] = seq
+
     def stop(self):
         self.over = True
+        self.reader.join(5)
         self.tell(2)  # PROC_CN_MCAST_IGNORE
         self.sock.close()
         return dict(self.gone), list(self.lost)
@@ -380,7 +391,6 @@ class Witness:
         self.sent, self.outputs, self.bad, self.probes, self.seen = [], [], [], [], []
         self.argv, self.done, self.started = None, False, None
         self.watch = Opens(opens)
-        self.served = []  # [when a model request came, when its answer left], ms
         w = self
 
         class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -405,15 +415,12 @@ class Witness:
                 self.answer(404, b"{}")
 
             def do_POST(self):
-                came = time.time() * 1000
                 try:
                     body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
                 except ValueError:
                     body = None
                 with w.lock:
                     data = w.request(self.path, list(self.headers), body, peer(self.connection, os.getpid()))
-                    if data:
-                        w.served.append([came, time.time() * 1000])
                 self.answer(*((200, data, "text/event-stream") if data else (400, b"{}")))
 
         class Probe(socketserver.StreamRequestHandler):
@@ -541,4 +548,4 @@ class Witness:
         return {"why": why, "rc": rc, "derm": derm, "err": [x for _, x in lines["err"]], "items": items, "argv": self.argv,
                 "out": [x for _, x in lines["out"]], "outputs": self.outputs, "probes": self.probes, "looks": self.seen,
                 "opens": dict(self.watch.count), "wrote": sorted(set(self.watch.wrote)), "lost": list(self.watch.lost),
-                "mode": self.mode, "exits": self.gone, "served": self.served}
+                "mode": self.mode, "exits": self.gone}
