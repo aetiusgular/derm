@@ -384,6 +384,8 @@ fn n3_a_write_root_the_helper_refuses_refuses_before_the_lock_and_the_plan() {
 struct LockSeam {
     dir: std::path::PathBuf,
     rows: Vec<Value>,
+    /// What `helper_dropped` answers.
+    dropped: bool,
 }
 
 impl Seam for LockSeam {
@@ -399,6 +401,9 @@ impl Seam for LockSeam {
     }
     fn remove_plan(&mut self, _path: &str) {}
     fn say(&mut self, _line: &str) {}
+    fn helper_dropped(&mut self) -> bool {
+        self.dropped
+    }
 }
 
 /// p3ab review 2, low 2 (part 4a, red first): contract C2 (5) holds the
@@ -435,6 +440,7 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
     let mut a = LockSeam {
         dir: dir.clone(),
         rows: vec![],
+        dropped: false,
     };
     let mut first = prepare(&mut a, &begin("c1", DIR, "web")).unwrap();
     assert!(first.idle);
@@ -443,6 +449,7 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
     let mut b = LockSeam {
         dir: dir.clone(),
         rows: listed.clone(),
+        dropped: true,
     };
     let e = prepare(&mut b, &begin("c2", C2, "web")).unwrap_err();
     assert!(e.contains("lock") || e.contains("holds"), "{e}");
@@ -450,18 +457,36 @@ fn lock_span_the_lock_goes_once_the_row_is_live_so_the_projects_second_chat_star
     assert!(confirm_and_release(&mut a, &mut first, "derm-max", "c1").is_err());
     assert!(first.lock.is_some());
     assert!(prepare(&mut b, &begin("c2", C2, "web")).is_err());
-    // Listed alive: the lock goes.
+    // Listed alive, but this idle start's helper has not shown it is past
+    // its sweep (C2 (6) runs under the lock): the lock is kept.
     a.rows = listed.clone();
-    confirm_and_release(&mut a, &mut first, "derm-max", "c1").unwrap();
+    assert_eq!(
+        confirm_and_release(&mut a, &mut first, "derm-max", "c1"),
+        Ok(false)
+    );
+    assert!(first.lock.is_some());
+    assert!(prepare(&mut b, &begin("c2", C2, "web")).is_err());
+    // Listed alive and the helper past its sweep: the lock goes.
+    a.dropped = true;
+    assert_eq!(
+        confirm_and_release(&mut a, &mut first, "derm-max", "c1"),
+        Ok(true)
+    );
     assert!(first.lock.is_none());
     let mut second = prepare(&mut b, &begin("c2", C2, "web")).unwrap();
     assert!(!second.idle, "a joining chat never sweeps");
     b.rows.push(row("c2", "derm-max", "web"));
-    confirm_and_release(&mut b, &mut second, "derm-max", "c2").unwrap();
+    // A joining start swept nothing: its row alone lets the lock go.
+    b.dropped = false;
+    assert_eq!(
+        confirm_and_release(&mut b, &mut second, "derm-max", "c2"),
+        Ok(true)
+    );
     // Another project: refused by the rows, with the lock free.
     let mut c = LockSeam {
         dir: dir.clone(),
         rows: b.rows.clone(),
+        dropped: true,
     };
     let e = prepare(&mut c, &begin("c3", C3, "api")).unwrap_err();
     assert!(e.contains("runs project web"), "{e}");

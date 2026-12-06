@@ -71,6 +71,15 @@ pub(crate) trait Seam {
     /// with no files of its own does nothing.
     fn prune_plans(&mut self, _live: &[&str]) {}
     fn say(&mut self, line: &str);
+    /// Whether this start's helper has dropped to the account, waiting a
+    /// short bound for it: the helper drops (step 9) only after its sweep
+    /// (step 8), so from then on no sweep of this start can end a joining
+    /// chat's processes, and no leftover the sweep ends can read a joining
+    /// chat's environment (C2 (6)'s sweep runs under (5)'s lock). `false`
+    /// when it cannot be seen (fail safe: the lock is kept).
+    fn helper_dropped(&mut self) -> bool {
+        false
+    }
 }
 
 /// A plan file is read by the helper within seconds of its start; one older
@@ -160,15 +169,25 @@ pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
 /// [`super::account_project_verdict`], which reads this chat's row. `Err`
 /// keeps the lock: the caller stops the chat and refuses, and [`finish`]
 /// lets it go.
+///
+/// An idle start's helper sweeps the account (C2 (6)) after `run.start`,
+/// and that sweep runs under (5)'s lock: the lock goes only once
+/// [`Seam::helper_dropped`] shows the helper past it. Otherwise it is kept
+/// for the chat's life (`Ok(false)`, fail safe, I-3's first span): a chat
+/// joining before the sweep would have its processes ended, or start
+/// beside a leftover of another project the sweep had not ended yet.
 pub(crate) fn confirm_and_release<S: Seam>(
     seam: &mut S,
     p: &mut Prepared<S::Lock>,
     account: &str,
     chat: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     confirm_live_row(seam, account, chat)?;
+    if p.idle && !seam.helper_dropped() {
+        return Ok(false);
+    }
     drop(p.lock.take());
-    Ok(())
+    Ok(true)
 }
 
 /// RCHK4-2 (contract C2 (5); p3ab review 2, low 1): after `derm run`'s
