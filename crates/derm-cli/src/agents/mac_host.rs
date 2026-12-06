@@ -1,6 +1,12 @@
 //! The real [`macos::cli::Host`](super::macos::cli::Host) of `derm agents`
 //! on macOS (integration B3-R2). Built on every unix so its tests run on
 //! Linux too; only macOS calls it (`super::run`).
+//!
+//! [`MacHost`] reads, plans and runs; on its own it runs no installer.
+//! [`Installing`] is the host `derm agents add` gets outside tests: the
+//! same, plus lane B2's installer run on the person's yes through a
+//! root-owned copy whose sha256s root checks first ([`ROOT_STEP`]; request
+//! P3A-R2, as Linux's `add` runs lane L2's package, `super::ROOT_STEP`).
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -69,6 +75,148 @@ impl MacHost {
         }
         Ok(d)
     }
+}
+
+/// Lane B2's installer as derm carries it (`packaging/macos/agent-user/`):
+/// `install.sh` and the undo it copies to root's folder from beside itself
+/// (`install.sh` `HERE`, step 1); nothing else is read from its folder.
+/// derm's own program goes with it as the file `derm` (`--derm`), so the
+/// root copy C6 names is the derm the person said yes in.
+pub(crate) const PACKAGE: &[(&str, &str)] = &[
+    (
+        "install.sh",
+        include_str!("../../../../packaging/macos/agent-user/install.sh"),
+    ),
+    (
+        "uninstall.sh",
+        include_str!("../../../../packaging/macos/agent-user/uninstall.sh"),
+    ),
+];
+
+/// The name derm's own program has in the root copy (`--derm`).
+pub(crate) const DERM_FILE: &str = "derm";
+
+/// The script `add` runs as root on macOS (P3A-R2): copy the package and
+/// derm into a fresh root-owned folder under `$2` (`mktemp -d`, 0700),
+/// check each file's sha256 there against the list derm read (`$3`) with
+/// `shasum -a 256` (`sha256sum` is not on macOS, B3-R2), run `install.sh`
+/// with the interpreter its first line names (`$4`) and `--derm` the
+/// checked copy, remove the copy. Fixed text, every program by its
+/// absolute path (case 37); every value an argument (`$1` the person's
+/// folder). A name in the list is one plain word, a hash 64 of `0-9a-f`.
+pub(crate) const ROOT_STEP: &str = r#"set -u
+src=$1; parent=$2; sums=$3; i=$4; shift 4
+d=$(/usr/bin/mktemp -d "$parent/derm-agents-install.XXXXXX") || exit 96
+out() { /bin/rm -rf -- "$d"; exit "$1"; }
+printf '%s' "$sums" > "$d/SHA256SUMS" || out 96
+while read -r h n; do
+  case "$n" in ''|*/*|.*|SHA256SUMS) out 96 ;; esac
+  case "$h" in *[!0-9a-f]*) out 96 ;; esac
+  [ "${#h}" -eq 64 ] || out 96
+  /bin/cp -- "$src/$n" "$d/$n" || out 96
+  got=$(/usr/bin/shasum -a 256 "$d/$n") || out 97
+  if [ "${got%% *}" != "$h" ]; then
+    echo "derm agents: the installer changed after derm read it; nothing ran" >&2
+    out 97
+  fi
+done < "$d/SHA256SUMS"
+[ -f "$d/install.sh" ] && [ -f "$d/derm" ] || out 96
+"$i" "$d/install.sh" "$@" --derm "$d/derm"
+out $?"#;
+
+/// What [`Installing`] needs to run the installer as root.
+pub(crate) struct Installer<'a> {
+    pub sudo: PathBuf,
+    pub sh: PathBuf,
+    /// The root-owned folder root's copy goes in (`/private/var/lib`, root's
+    /// 0755 on stock macOS: contract C3, B0-2).
+    pub root_tmp: PathBuf,
+    /// The `PATH` derm hands `sudo`.
+    pub path_env: String,
+    /// Whether `sudo`, `sh` and `root_tmp` must be root's alone (always,
+    /// outside tests).
+    pub check_tools: bool,
+    pub package: &'a [(&'a str, &'a str)],
+    /// This derm's program file, read once and carried as [`DERM_FILE`].
+    pub derm: Result<PathBuf, String>,
+}
+
+impl Installer<'static> {
+    /// The paths outside tests.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn real() -> Installer<'static> {
+        Installer {
+            sudo: PathBuf::from("/usr/bin/sudo"),
+            sh: PathBuf::from("/bin/sh"),
+            root_tmp: PathBuf::from("/private/var/lib"),
+            path_env: "/usr/bin:/bin".into(),
+            check_tools: true,
+            package: PACKAGE,
+            derm: std::env::current_exe().map_err(|e| format!("this derm's program: {e}")),
+        }
+    }
+}
+
+/// [`MacHost`] with lane B2's installer: what `derm agents` runs on macOS.
+pub(crate) struct Installing<'a> {
+    pub host: MacHost,
+    pub installer: Installer<'a>,
+}
+
+impl Installing<'static> {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn real(settings: &Path, home: &Path) -> Installing<'static> {
+        Installing {
+            host: MacHost::real(settings, home),
+            installer: Installer::real(),
+        }
+    }
+}
+
+impl Host for Installing<'_> {
+    fn accounts(&mut self) -> Result<Vec<Account>, String> {
+        self.host.accounts()
+    }
+    fn default_slug(&mut self) -> Option<String> {
+        self.host.default_slug()
+    }
+    fn harness_path(&self, program: &str) -> Result<String, String> {
+        self.host.harness_path(program)
+    }
+    fn write_plan(&mut self, env: &[(String, String)]) -> Result<String, String> {
+        self.host.write_plan(env)
+    }
+    fn remove_plan(&mut self, path: &str) {
+        self.host.remove_plan(path)
+    }
+    fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String> {
+        self.host.run(argv, interactive)
+    }
+    fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
+        run_installer(&self.installer, slug, label).map_err(|why| {
+            format!(
+                "{why}; run it yourself: {}",
+                super::macos::install::installer_line(&install_args(slug, label), false)
+            )
+        })
+    }
+}
+
+/// The installer's own words for `slug` and `label`, quoted to paste.
+fn install_args(slug: &str, label: &str) -> String {
+    format!(
+        "--account {} --subscription {}",
+        crate::agents::quote(slug),
+        crate::agents::quote(label)
+    )
+}
+
+/// Runs the installer as root through [`ROOT_STEP`]: the exit code of
+/// `sudo` (the installer's, or 96/97 when root's copy failed or did not
+/// match), or why it did not start.
+pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Result<i32, String> {
+    let _ = (i, slug, label);
+    Err("not built: P3A-R2".into())
 }
 
 /// A program's file name: `[A-Za-z0-9._-]`, not starting with a dot.
@@ -174,19 +322,10 @@ impl Host for MacHost {
     }
 
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
-        // Lane B2's installer is a root step the person runs (its account
-        // steps wait on `derm agents macos-install`, B2's request 2):
-        // derm does not run it from here yet.
+        // A bare host (tests, `derm init`'s own test) runs nothing as root.
         Err(format!(
-            "derm does not run the installer on macOS yet; run it yourself: {}",
-            super::macos::install::installer_line(
-                &format!(
-                    "--account {} --subscription {}",
-                    crate::agents::quote(slug),
-                    crate::agents::quote(label)
-                ),
-                false
-            )
+            "this host runs no installer; run it yourself: {}",
+            super::macos::install::installer_line(&install_args(slug, label), false)
         ))
     }
 }

@@ -229,7 +229,7 @@ pub fn main(args: &[String]) -> u8 {
     let env = |k: &str| std::env::var(k).ok();
     let settings = Path::new(&home).join(".derm").join("settings.json");
     #[cfg(target_os = "macos")]
-    let mut mac = mac_host::MacHost::real(&settings, Path::new(&home));
+    let mut mac = mac_host::Installing::real(&settings, Path::new(&home));
     let mut ctx = Ctx {
         registry: PathBuf::from(registry::PATH),
         registry_root: PathBuf::from("/"),
@@ -280,7 +280,7 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
     let env = |k: &str| std::env::var(k).ok();
     let settings = Path::new(&home).join(".derm").join("settings.json");
     #[cfg(target_os = "macos")]
-    let mut mac = mac_host::MacHost::real(&settings, Path::new(&home));
+    let mut mac = mac_host::Installing::real(&settings, Path::new(&home));
     let mut ctx = Ctx {
         registry: PathBuf::from(registry::PATH),
         registry_root: PathBuf::from("/"),
