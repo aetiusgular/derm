@@ -138,6 +138,21 @@ def main():
         events[0]["t"], events[-1]["t"], events[0]["recv"], events[-1]["recv"]))
     sudo_execs = [e for e in events if e["kind"] == "exec" and e.get("target") == SUDO]
     print("exec of %s seen: %d; pids: %s" % (SUDO, len(sudo_execs), " ".join(str(e["pid"]) for e in sudo_execs[:40])))
+    seqs = [e["seq"] for e in events if isinstance(e["seq"], int)]
+    gaps = sum(b - a - 1 for a, b in zip(seqs, seqs[1:]) if b > a + 1)
+    print("global_seq_num: first %s last %s, missing between them (kernel drops or other event types): %d"
+          % (seqs[0] if seqs else None, seqs[-1] if seqs else None, gaps))
+    kinds = {}
+    for e in events:
+        kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
+    print("by kind: %s" % kinds)
+    if len(events) <= 2000:
+        print("-- every event (paths only):")
+        for e in events:
+            print("   EV %s %.3f +%s seq %s %s pid %s ppid %s euid %s exe %s %s" % (
+                e["n"], e["t"], ms(e["recv"] - e["t"]), e["seq"], e["kind"], e["pid"], e["ppid"], e["euid"],
+                e["exe"], ("child %s" % e.get("child")) if e["kind"] == "fork"
+                else ("-> %s" % e.get("target")) if e["kind"] == "exec" else ""))
     cases = []
     with open(sys.argv[2]) as f:
         for line in f:

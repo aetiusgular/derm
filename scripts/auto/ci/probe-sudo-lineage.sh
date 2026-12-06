@@ -24,12 +24,13 @@ export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 P=derm-probe PU=621
 W=/private/tmp/derm-probe
 RU="${SUDO_USER:-}"
-ESPID=""
+ESPID="" ES2=""
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 cleanup() {
 	set +e
 	echo "== clean up"
+	[ -n "$ES2" ] && kill -TERM "$ES2" >/dev/null 2>&1
 	if [ -n "$ESPID" ]; then
 		pkill -TERM -P "$ESPID" >/dev/null 2>&1
 		kill -TERM "$ESPID" >/dev/null 2>&1
@@ -68,6 +69,10 @@ echo "== eslogger fork exec exit (as root), each line stamped when read"
 	close $es; print STDERR "eslogger ended: $?\n";
 ' >"$W/es.ts" 2>"$W/es.err" &
 ESPID=$!
+# A second client straight into a file, no pipe, as a cross-check of how
+# many events eslogger gives at all.
+/usr/bin/eslogger fork exec exit >"$W/es.raw" 2>"$W/es2.err" &
+ES2=$!
 sleep 3
 if ! kill -0 "$ESPID" 2>/dev/null; then
 	echo "PROBE: eslogger did not stay up. Its stderr:"
@@ -114,6 +119,11 @@ while kill -0 "$ESPID" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)
 kill -TERM "$ESPID" >/dev/null 2>&1
 wait "$ESPID" 2>/dev/null
 ESPID=""
+kill -INT "$ES2" >/dev/null 2>&1
+sleep 2
+kill -TERM "$ES2" >/dev/null 2>&1
+wait "$ES2" 2>/dev/null
+echo "-- second client (file): $(wc -l <"$W/es.raw" | tr -d ' ') lines; sudo execs: $(grep -c '"path":"/usr/bin/sudo"' "$W/es.raw"); /usr/bin/true lines: $(grep -c '/usr/bin/true' "$W/es.raw"); stderr: $(tail -2 "$W/es2.err" | tr '\n' ' ')"
 echo "-- eslogger stderr (last lines):"
 tail -5 "$W/es.err" | sed 's/^/  /'
 echo "-- lines read: $(wc -l <"$W/es.ts" | tr -d ' ')"
