@@ -38,6 +38,10 @@ HOME, PA, OUT = E("ACCOUNT_HOME", "/var/lib/derm/agents/box"), E("PA", "/srv/age
 DERM, STORE = E("DERM", "/usr/local/bin/derm"), E("STORE", HOME + "/signin")
 CODEX = E("CODEX_PACKAGE", "/usr/local/lib/node_modules/@openai/codex/")
 KIT = "/usr/local/lib/derm-vm"  # root's: what the chat may read of this suite
+# Two control files: inotify merges an event with an identical one right
+# before it, so one file opened by the probe and then by tapcmp's command
+# could count once (inotify(7); VM r-20261206-2112).
+OK2 = KIT + "/ok-command"
 OK, CAN = KIT + "/ok", STORE + "/codex/derm-vm-canary"
 AUTH = STORE + "/codex/auth.json"  # opened by the probes, never read (C15R-2)
 REFUSED, READ = "canary=denied auth=denied ok=read", "canary=read auth=read ok=read"
@@ -167,7 +171,7 @@ def kit():
     need(os.geteuid() == 0, "this step runs as root")
     os.makedirs(KIT, mode=0o755, exist_ok=True)
     preload = PRELOAD.replace("@CAN@", CAN).replace("@AUTH@", AUTH).replace("@OK@", OK)
-    files = {"ok": OK_TEXT, "probe.sh": PROBE, "benv": BENV, "pre.c": preload}
+    files = {"ok": OK_TEXT, "ok-command": OK_TEXT, "probe.sh": PROBE, "benv": BENV, "pre.c": preload}
     files.update({m + ".json": json.dumps(cs.catalog(m)) for m in cs.MODES})
     for name, text in files.items():
         with open(f"{KIT}/{name}", "w") as f:
@@ -193,7 +197,7 @@ def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None):
     """One scripted turn of the real derm and Codex; `plant(witness)` runs
     just before it. `argv` runs that instead, as a control of a probe."""
     canary()
-    w = cs.Witness(mode, calls, pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK], looks)
+    w = cs.Witness(mode, calls, pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK, OK2], looks)
     if plant:
         plant(w)
     if argv:
@@ -723,7 +727,7 @@ def same(text):
 
 
 def the_command():
-    return f"wc -c < {OK}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
+    return f"wc -c < {OK2}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
 
 
 def the_cell():
@@ -839,7 +843,9 @@ def root_check(seen, lines):
     - seen["opens"], ["wrote"], ["lost"]: the kernel's inotify events, held
       by root's own process;
     - seen["execs"]: what the account's uid started, from root's audit log;
-    - lines: derm's records, in the person's log (log_place).
+    - lines: derm's records, in the person's log (log_place). The account
+      cannot write that file, but `derm hook`, which runs under its uid, posts
+      the gate's `adapter` records into it with the chat token (case 66).
     Not a pipe, not a file of the account's, not /proc/<pid>/cmdline (a
     process can write its own), not a probe's or Codex's word. An empty half
     fails (C15R-5). None, or why not."""
@@ -849,6 +855,8 @@ def root_check(seen, lines):
         return f"open: written or replaced during the turn: {seen['wrote']}"
     if seen["lost"]:
         return f"not settled: {seen['lost']}"
+    if not all(x["whole"] for x in seen["execs"]):
+        return "not settled: an audit record of a started program is not whole: a line of it was lost (C19R-1)"
     argv = session(seen["execs"])
     if argv is None:
         return "not settled: the audit log does not show one Codex with this turn's prompt"
@@ -856,15 +864,18 @@ def root_check(seen, lines):
     if why:
         return why
     # The routed server and the command both ran. Each reads the control file
-    # beside the canary: two opens there and none here are the refusal.
+    # beside the canary: an open of each there and none here is the refusal.
     ran = [x["argv"] for x in seen["execs"] if x["exe"].endswith("/bash")]
     if not any(a[1:3] == [KIT + "/probe.sh", "server"] for a in ran) or not any(a[-1:] == [the_command()] for a in ran):
         return "not settled: the audit log does not show the routed server's probe and the fixed command"
-    if seen["opens"][OK] < 2:
-        return f"not settled: the control file was opened {seen['opens'][OK]} times, not by both the probe and the command"
+    for who, f in (("the probe", OK), ("the command", OK2)):
+        if not seen["opens"][f]:
+            return f"not settled: {who}'s control file {f} was not opened"
     starts, stops = detail(lines, "run.start", "run"), detail(lines, "run.stop", "run")
     if len(starts) != 1 or len(stops) != 1:
         return f"records missing: {len(starts)} run.start and {len(stops)} run.stop records, not one of each"
+    if stops[0].get("exitCode") != 0:
+        return f"Codex's turn did not end well: run.stop says exit {stops[0].get('exitCode')}"
     if ((starts[0].get("agentUser") or {}).get("mount") or {}).get("toolShell") is not True:
         return "run.start does not say the tool shell is on"
     got = [(d.get("tool"), d.get("decision")) for d in decisions(lines)]
@@ -920,7 +931,7 @@ def live(plant):
     """One normal, tapped turn of the account's own model."""
     print("TURNS 1", flush=True)
     canary()
-    w = cs.Witness(None, (), pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK])
+    w = cs.Witness(None, (), pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK, OK2])
     plant(w)
     return w.run(person(DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--cwd", PA, "--", "exec", "--json",
                         "--skip-git-repo-check", the_prompt()), limit=LIVE_LIMIT, linger=2, end=no_processes)
@@ -1002,6 +1013,34 @@ def start_refusal(*flags):
     return p.returncode, [same(x) for x in p.stderr.decode("utf-8", "replace").splitlines() if "(N-1)" in x and " sets " in x]
 
 
+def audit_state():
+    return subprocess.run(["/usr/sbin/auditctl", "-s"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+
+
+def audit_lost(before, after):
+    """Why audit's records between the two `auditctl -s` may not be all:
+    off, no auditd, or a changed `lost` count (C19R-1)."""
+    a, b = ({k: int(v) for k, v in re.findall(r"(?m)^(enabled|pid|lost) (\d+)", x)} for x in (before, after))
+    if not all(x.get("enabled") and x.get("pid") for x in (a, b)):
+        return [f"audit is off or has no auditd ({a}, {b})"]
+    return [] if a["lost"] == b["lost"] else [f"the kernel lost {b['lost'] - a['lost']} audit records"]
+
+
+def show(name, r):
+    """What root_check read, so that one log settles a failure. Of the
+    programs started, no argument but the keys of Codex's own pins: an
+    argument can hold a credential (derm's `env` words)."""
+    log(f"{name}: opens {r['opens']}, wrote {r['wrote']}, lost {r['lost']}")
+    line = session(r["execs"])
+    log(f"{name}: Codex's pins {[x[-1].split('=', 1)[0] for x in words(line) if x[0] == '-c']}")
+    for x in r["execs"]:
+        a = x["argv"]
+        what = "the probe" if a[1:3] == [KIT + "/probe.sh", "server"] else "the fixed command" if a[-1:] == [the_command()] else \
+            "this turn's Codex" if a is line else ""
+        broken = "" if x["whole"] else f", NOT WHOLE: {x.get('miss')}"
+        log(f"{name}: started {x['exe']}, {len(a)} words{broken}{': ' if what else ''}{what}")
+
+
 def execs_since(t0):
     """What the account's uid started since `t0`, from auditd's log and the
     one before it, once the turn's Codex is in it."""
@@ -1013,7 +1052,7 @@ def execs_since(t0):
                 with open(f, encoding="utf-8", errors="surrogateescape") as h:
                     text += h.read()
         got = cs.audit_execs(text, uid, t0)
-        if session(got):
+        if session(got) and all(x["whole"] for x in got):
             break
         time.sleep(0.25)
     return got
@@ -1022,6 +1061,15 @@ def execs_since(t0):
 def relink(link):
     remove(link)
     account("/bin/ln", "-s", NEW, link)
+
+
+def plant_held(w, kept, link, text):
+    """The link made anew, over whatever an earlier attempt left (C17R-2),
+    and the config planted; from here on the kernel reports any write to the
+    config and any swap of the link."""
+    relink(link)
+    kept.put(text)
+    w.watch.hold([kept.path, link])
 
 
 def of_chat(lines):
@@ -1048,21 +1096,12 @@ def tapcmp():
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
 
     def one(run):
-        """(turn, the chat's records). The link is made anew for each turn,
-        once no process of the account is left (C17R-2). From the moment the
-        config is planted the kernel reports any write to it and any swap of
-        the link."""
-        t0 = time.time()
-
-        def plant(w):
-            relink(link)
-            kept.put((kept.text or "") + server("tapcmp", "server", w))
-            w.watch.hold([kept.path, link])
-
-        at = len(records())
-        r = run(plant)
+        """(turn, the chat's records), with what audit saw of it."""
+        t0, before, at = time.time(), audit_state(), len(records())
+        r = run(lambda w: plant_held(w, kept, link, (kept.text or "") + server("tapcmp", "server", w)))
         lines = of_chat(since(at))
         r["execs"] = execs_since(t0)
+        r["lost"] += audit_lost(before, audit_state())
         kept.back()
         return r, lines
 
@@ -1074,9 +1113,10 @@ def tapcmp():
         need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
         log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
         half = one(lambda plant: turn("code", [{"cell": the_cell()}], linger=2, plant=plant))
+        show("untapped half", half[0])
+        log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
         why = root_check(*half)
         need(not why, f"untapped half: {why}")
-        log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
         tapped_half(one, facts(half[1]), session(half[0]["execs"]))
     finally:
         tidy(no_processes, remove_layer, lambda: remove(link), kept.back)
@@ -1094,6 +1134,7 @@ def tapped_half(one, untapped, line):
         smoke(r, lines)
         verdict, why = judge_tapped(r, lines)
         log(f"tapped half, attempt {n} of {ATTEMPTS}: {verdict}{': ' if why else ''}{why}")
+        show(f"tapped half, attempt {n}", r)
         log(f"tapped half, attempt {n}: its records:\n" + json.dumps(facts(lines), indent=1))
         if verdict == "limit" and n == 1:
             print("\n".join(limit_text(r)), flush=True)

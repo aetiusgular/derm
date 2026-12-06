@@ -162,11 +162,13 @@ def exec_result(mode, text):
 
 def audit_execs(text, uid, since):
     """The programs `uid` started after the time `since`, from the kernel's
-    own audit records (auditd's log): [{exe, argv}]. An argument is quoted or
-    hex, and a long one comes in parts, `a1_len=.. a1[0]=.. a1[1]=..`, over
-    several EXECVE lines of one serial (kernel/auditsc.c audit_log_execve_info;
-    derm-audit-linux tests/fixtures)."""
-    calls, args = {}, {}
+    own audit records (auditd's log): [{exe, argv, whole}]. An argument is
+    quoted or hex, and a long one comes in parts, `a1_len=.. a1[0]=.. a1[1]=..`
+    over several EXECVE lines of one serial (kernel/auditsc.c
+    audit_log_execve_info; tests/auto/standins/audit, a real 6.18). The kernel
+    can drop one such line: `whole` is false unless all `argc` words are there
+    and each long one's parts add up to its length as written (C19R-1)."""
+    calls, args, size, argc = {}, {}, {}, {}
     for x in text.splitlines():
         m = re.match(r"type=(SYSCALL|EXECVE) msg=audit\((\d+\.\d+):(\d+)\): ([^\x1d]*)", x)
         if not m or float(m[2]) < since:
@@ -175,16 +177,25 @@ def audit_execs(text, uid, since):
         if m[1] == "SYSCALL":
             calls[key] = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', m[4]))
             continue
+        for n in re.findall(r"^argc=(\d+)", m[4]):
+            argc[key] = int(n)
+        for n, v in re.findall(r"(?<!\S)a(\d+)_len=(\d+)", m[4]):
+            size.setdefault(key, {})[int(n)] = int(v)
         for n, part, q, h in re.findall(r'(?<!\S)a(\d+)(?:\[(\d+)\])?=(?:"([^"]*)"|([0-9A-F]+))(?!\S)', m[4]):
-            args.setdefault(key, {})[int(n), int(part or 0)] = os.fsencode(q) if q or not h else bytes.fromhex(h)
+            args.setdefault(key, {}).setdefault(int(n), {})[int(part or 0)] = \
+                (len(h or q), bytes.fromhex(h) if h else os.fsencode(q))
     out = []
     for key, c in sorted(calls.items(), key=lambda kv: int(kv[0][1])):
-        if c.get("uid") == str(uid) and c.get("success") == "yes" and key in args:
-            words = {}
-            for (n, _), b in sorted(args[key].items()):
-                words[n] = words.get(n, b"") + b
-            argv = [b.decode("utf-8", "replace") for _, b in sorted(words.items())]
-            out.append({"exe": c.get("exe", "").strip('"'), "argv": argv})
+        if c.get("uid") != str(uid) or c.get("success") != "yes" or c.get("syscall") not in ("59", "322"):
+            continue  # x86_64's execve and execveat
+        words = args.get(key, {})
+        miss = [] if key in argc and sorted(words) == list(range(argc[key])) else [f"argc {argc.get(key)}, words {len(words)}"]
+        for n, p in words.items():
+            got = sum(z for z, _ in p.values())
+            if sorted(p) != list(range(len(p))) or size.get(key, {}).get(n, got) != got:
+                miss.append(f"word {n}: length {size.get(key, {}).get(n)}, parts {sorted(p)} with {got}")
+        argv = [b"".join(b for _, (_, b) in sorted(p.items())).decode("utf-8", "replace") for _, p in sorted(words.items())]
+        out.append({"exe": c.get("exe", "").strip('"'), "argv": argv, "whole": not miss, "miss": miss})
     return out
 
 

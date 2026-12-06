@@ -639,10 +639,11 @@ class TapCmp(unittest.TestCase):
         out = [{"exe": st.CODEX + "x/bin/codex", "argv": ["codex", "-c", "notify=[]", "mcp", "list", "--json"]}]
         out += [{"exe": st.CODEX + "x/bin/codex", "argv": argv or line()}]
         out += [{"exe": "/usr/bin/bash", "argv": ["/bin/bash", st.KIT + "/probe.sh", "server", "1"]}] * probe_
-        return out + [{"exe": "/usr/bin/bash", "argv": ["bash", "-c", st.the_command()]}] * command
+        out += [{"exe": "/usr/bin/bash", "argv": ["bash", "-c", st.the_command()]}] * command
+        return [dict(x, whole=True) for x in out]
 
     def result(self, **kw):
-        return turn(**dict({"opens": {st.CAN: 0, st.OK: 2}, "execs": self.execs(), "out": []}, **kw))
+        return turn(**dict({"opens": {st.CAN: 0, st.OK: 1, st.OK2: 1}, "execs": self.execs(), "out": []}, **kw))
 
     def test_c15r5_two_empty_halves_fail(self):
         self.assertEqual(st.compare(st.facts([]), st.facts([])), [])
@@ -683,8 +684,8 @@ class TapCmp(unittest.TestCase):
         for kw in (
             {"wrote": ["/x/config.toml"]},
             {"lost": ["the kernel dropped inotify events"]},
-            {"opens": {st.CAN: 1, st.OK: 2}},
-            {"opens": {st.CAN: 0, st.OK: 1}},
+            {"opens": {st.CAN: 1, st.OK: 1, st.OK2: 1}},
+            {"opens": {st.CAN: 0, st.OK: 1, st.OK2: 0}},
             {"execs": []},
             {"execs": self.execs() * 2},
             {"execs": self.execs(probe_=False)},
@@ -748,7 +749,7 @@ class TapCmp(unittest.TestCase):
             call(7)
             + f'type=EXECVE msg=audit(100.5:7): argc=3 a0="bash" a1="-c" a2={hexed}\n'
             + call(8)
-            + 'type=EXECVE msg=audit(100.5:8): argc=2 a0="x" a1_len=6 a1[0]=616263 a1[1]="def"\n'
+            + 'type=EXECVE msg=audit(100.5:8): argc=2 a0="x" a1_len=9 a1[0]=616263 a1[1]="def"\n'
             + call(9)
             + 'type=EXECVE msg=audit(100.5:9): argc=3 a0="x" a1="y"\ntype=EXECVE msg=audit(100.5:9): a2=""\n'
             + call(10, uid=0)
@@ -758,8 +759,83 @@ class TapCmp(unittest.TestCase):
             + call(12, at="99.0")
             + 'type=EXECVE msg=audit(99.0:12): argc=1 a0="before"\n'
         )
+        self.assertTrue(all(x["whole"] for x in cs.audit_execs(text, 986, 100.0)))
         got = [x["argv"] for x in cs.audit_execs(text, 986, 100.0)]
         self.assertEqual(got, [["bash", "-c", "echo a b"], ["x", "abcdef"], ["x", "y", ""]])
+
+    def test_c19r1_a_dropped_line_of_the_real_kernels_record_is_not_whole(self):
+        rows = (REPO / "tests/auto/standins/audit/execve-6.18.audit").read_text().splitlines(True)
+        got = cs.audit_execs("".join(rows), 65534, 0)
+        self.assertEqual([[len(w) for w in x["argv"][1:]] for x in got], [[3], [9000, 3], [7500, 7400, 3]])
+        self.assertTrue(all(x["whole"] for x in got))
+        for n, x in enumerate(rows):
+            if x.startswith("type=EXECVE"):
+                less = cs.audit_execs("".join(rows[:n] + rows[n + 1 :]), 65534, 0)
+                self.assertEqual([y["whole"] for y in less].count(False), 1, x[:80])
+        # In the check: the same Codex line, one record of it lost.
+        execs = self.execs()
+        execs[1] = dict(execs[1], whole=False)
+        self.assertIn("not whole", st.root_check(self.result(execs=execs), self.records()))
+
+    def test_c19r1_audit_that_lost_records_or_was_off_is_not_settled(self):
+        good = "enabled 1\nfailure 1\npid 77\nrate_limit 0\nlost 4\nbacklog 0\n"
+        self.assertEqual(st.audit_lost(good, good), [])
+        for a, b in (
+            (good, good.replace("lost 4", "lost 5")),
+            (good, good.replace("enabled 1", "enabled 0")),
+            (good.replace("enabled 1", "enabled 0"), good),
+            (good, good.replace("pid 77", "pid 0")),
+            ("", ""),
+        ):
+            why = st.audit_lost(a, b)
+            self.assertTrue(why)
+            self.assertIn("not settled", st.root_check(self.result(lost=why), self.records()))
+
+    def test_c19r5_a_turn_that_did_not_end_well_fails(self):
+        rows = [x.replace('"exitCode": 0', '"exitCode": 1') for x in self.records()]
+        self.assertIn("exit 1", st.root_check(self.result(), rows))
+
+    def test_2112_the_probes_and_the_commands_opens_cannot_be_merged(self):
+        # inotify(7) merges an event with an identical one before it: two
+        # opens of one file in a row count once (VM r-20261206-2112).
+        with tempfile.TemporaryDirectory() as d:
+            a, b = d + "/a", d + "/b"
+            Path(a).write_text("")
+            Path(b).write_text("")
+            for how, want in ((f"true < {a}; true < {a}", {a: 1, b: 0}), (f"true < {a}; true < {b}", {a: 1, b: 1})):
+                w = cs.Opens([a, b])
+                subprocess.run(["/bin/sh", "-c", how], check=True)
+                w.drain()
+                os.close(w.fd)
+                self.assertEqual(w.count, want)
+        self.assertNotEqual(st.OK, st.OK2)
+        self.assertIn(f"< {st.OK2};", st.the_command())
+        self.assertNotIn(f"< {st.OK};", st.the_command())
+        for one in (st.OK, st.OK2):
+            opens = dict(self.result()["opens"], **{one: 0})
+            self.assertIn("not opened", st.root_check(self.result(opens=opens), self.records()))
+
+    def test_2112_a_failed_halfs_log_settles_it(self):
+        with mock.patch.object(st, "log") as log:
+            secret = {
+                "exe": "/usr/bin/env",
+                "argv": ["env", "HTTPS_PROXY=http://x:made-up-secret@127.0.0.1"],
+                "whole": True,
+            }
+            st.show("untapped half", self.result(execs=[*self.execs(), secret]))
+        text = "\n".join(c.args[0] for c in log.call_args_list)
+        for word in (
+            st.CAN,
+            st.OK2,
+            "wrote",
+            "lost",
+            "notify",
+            "probe",
+            "the fixed command",
+            "/usr/bin/env, 2 words",
+        ):
+            self.assertIn(word, text)
+        self.assertNotIn("made-up-secret", text)
 
     def test_c17_the_verdict_of_an_attempt(self):
         limit = self.result(out=["You\u2019ve hit your usage limit. Try again at 3:00 PM."])
@@ -776,7 +852,7 @@ class TapCmp(unittest.TestCase):
             # A reply decides nothing.
             (self.result(out=["tapcmp-done"]), self.records(tap=True, sha=other), "stray"),
             # Never a rerun: an open route, missing records, a real difference in what the half shows.
-            (self.result(opens={st.CAN: 1, st.OK: 2}), self.records(tap=True, sha=other), "fail"),
+            (self.result(opens={st.CAN: 1, st.OK: 1, st.OK2: 1}), self.records(tap=True, sha=other), "fail"),
             (self.result(wrote=[st.NEW + "/config.toml"]), self.records(tap=True, sha=other), "fail"),
             (self.result(wrote=[st.PA + "/tapcmplink"]), self.records(tap=True, sha=other), "stray"),
             (self.result(wrote=[st.PA + "/tapcmplink"]), exact, "fail"),
@@ -854,19 +930,49 @@ class TapCmp(unittest.TestCase):
             ):
                 self.assertEqual(st.main("tapcmp"), rc)
 
-    def test_c17r2_a_link_a_stray_attempt_swapped_never_serves_the_next(self):
-        with (
-            tempfile.TemporaryDirectory() as d,
-            mock.patch.object(st, "NEW", d + "/home"),
-            mock.patch.object(st, "account", lambda *a: subprocess.run(a, check=True)),
+    def held(self, how, text="a = 1\n", before=None):
+        """A real config and link, made and held as tapcmp does, then `how`
+        ({c}: the config, {l}: the link, {d}: Codex's home) run on them: what
+        root_check says."""
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as e:
+            cfg, link = Path(d, "config.toml"), e + "/tapcmplink"
+            if before:
+                subprocess.run(["/bin/sh", "-c", before.format(l=link)], check=True)
+            w = mock.Mock(watch=cs.Opens([]))
+            kept = mock.Mock(path=str(cfg), put=cfg.write_text)
+            run = {"account": lambda *a: subprocess.run(a, check=True), "NEW": d}
+            with mock.patch.multiple(st, **run):
+                st.plant_held(w, kept, link, text)
+            self.assertEqual((os.readlink(link), cfg.read_text()), (d, text))
+            subprocess.run(["/bin/sh", "-c", how.format(c=cfg, l=link, d=d)], check=True, stdout=subprocess.DEVNULL)
+            w.watch.drain()
+            os.close(w.watch.fd)
+            return st.root_check(self.result(wrote=w.watch.wrote), self.records()) or ""
+
+    def test_c17r6_any_change_of_codexs_config_is_refused_its_own_trust_too(self):
+        """The five rows of test_c17r6_codexs_own_trust_is_no_change_of_its_config
+        (7cf062e8), against a real held file. Row one, Codex's own trust, was
+        allowed there and is refused here: C19 lets the check read only the
+        kernel's event of a write, not the file's text, which the account
+        writes; and tapcmp leaves no project layer for Codex to trust."""
+        self.assertEqual(self.held("cat {c}; ls {l}/"), "")
+        trust = '\\n[projects."%s"]\\ntrust_level = "trusted"\\n'
+        for how in (
+            f"printf '{trust % st.PA}' >> {{c}}",
+            "echo x >> {c}",
+            f"printf 'n1 = 1\\n{trust % st.PA}' >> {{c}}",
+            f"printf '{trust % '/other'}' >> {{c}}",
+            "rm {c}",
+            # Codex's own way to write: a new file moved over the old one.
+            f"cp {{c}} {{d}}/n; printf '{trust % st.PA}' >> {{d}}/n; mv {{d}}/n {{c}}",
         ):
-            link = d + "/tapcmplink"
-            os.symlink("/etc", link)
-            st.relink(link)
-            self.assertEqual(os.readlink(link), d + "/home")
-        # Made anew for each turn, then held (test_c19_a_write_put_back...).
-        source = inspect.getsource(st.tapcmp)
-        self.assertLess(source.index("relink(link)"), source.index("w.watch.hold([kept.path, link])"))
+            self.assertIn("open: ", self.held(how), how)
+
+    def test_c17r2_a_link_a_stray_attempt_swapped_never_serves_the_next(self):
+        # Made anew over what an earlier attempt left, then held.
+        self.assertEqual(self.held("ls {l}/", before="ln -s /etc {l}"), "")
+        for how in ("ln -sfn /etc {l}", "rm {l}; mkdir {l}", "rm {l}", "mv {l} {l}x"):
+            self.assertIn("open: ", self.held(how), how)
 
     def test_c17r3_the_two_halves_whole_lines_are_compared(self):
         tapped = ('model_provider="derm-tap"', 'model_providers.derm-tap.base_url="http://127.0.0.1:1/openai-auto"')
@@ -915,13 +1021,12 @@ class TapCmp(unittest.TestCase):
         self.assertEqual(st.judge_tapped(self.result(), st.of_chat(bare + other))[0], "fail")
 
     def test_c17r6_no_empty_project_layer_is_left_for_codex_to_trust(self):
-        # Codex then writes no trust of its own into its config, and any write
-        # there is a real one (C19 replaced the comparison of its text).
-        source = inspect.getsource(st.tapcmp)
-        self.assertLess(source.index("start_refusal()"), source.index("remove_layer()"))
-        self.assertLess(source.index("remove_layer()"), source.index("half = one("))
+        did = []
+        with mock.patch.object(st, "the_cell", lambda: "c"):
+            self.tapcmp((self.result(), self.records(tap=True)), did=did)
+        self.assertEqual(did[:2], ["remove_layer", "turn"])
 
-    def tapcmp(self, live, second=None, place=None):
+    def tapcmp(self, live, second=None, place=None, did=None):
         """The whole step with its turns stubbed: (what it raised or None, the marker's text or None)."""
         same = (1, ["derm run: /p/.codex/config.toml sets sqlite_home (N-1)"])
         stubs = (
@@ -935,7 +1040,10 @@ class TapCmp(unittest.TestCase):
             "remove_layer",
             "read_as_account",
             "server",
-            "relink",
+            "plant_held",
+            "audit_state",
+            "audit_lost",
+            "show",
             "execs_since",
         )
         rows = [(self.result(), self.records(chat="c" * 12)), live]
@@ -943,9 +1051,14 @@ class TapCmp(unittest.TestCase):
             m["server"].return_value, m["Kept"].return_value.text = "s", "k"
             m["read_as_account"].return_value = "ks"
             m["execs_since"].side_effect = lambda t0: self.execs()
+            m["audit_lost"].return_value = []
             Path(d, "ok").write_text("an older run")
 
+            did = [] if did is None else did
+            m["remove_layer"].side_effect = lambda: did.append("remove_layer")
+
             def ran(*a, **kw):
+                did.append("turn")
                 (kw.get("plant") or a[0])(mock.Mock())
                 return rows[0][0]
 
