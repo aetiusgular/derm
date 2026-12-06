@@ -49,6 +49,9 @@ pub(crate) trait Host {
     /// folder of root's alone, waiting a while for another holder; held
     /// while the guard lives (fix 1a, review 1 L2).
     fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String>;
+    /// The names in the folder `path` (never followed through a link):
+    /// `Ok(None)` when nothing is there, `Err` when it cannot be read.
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String>;
 }
 
 /// The cron and `at` deny files (contract C2 (2); V by run, B0 steps 15 and
@@ -1199,6 +1202,19 @@ impl<S: SessionDrop> Host for SystemHost<S> {
             return Err(format!("{path}: {e}"));
         }
         Ok(())
+    }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        match self.lstat(path) {
+            None => return Ok(None),
+            Some(s) if s.link || !s.dir => return Err(format!("{path} is not a folder")),
+            Some(_) => {}
+        }
+        let mut names = Vec::new();
+        for e in std::fs::read_dir(path).map_err(|e| format!("{path}: {e}"))? {
+            let e = e.map_err(|e| format!("{path}: {e}"))?;
+            names.push(e.file_name().to_string_lossy().into_owned());
+        }
+        Ok(Some(names))
     }
     fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
         use std::os::fd::AsRawFd;

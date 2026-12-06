@@ -92,6 +92,9 @@ impl Host for NoDrop {
     fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
         self.0.lock(path)
     }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        self.0.list_dir(path)
+    }
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -474,6 +477,9 @@ fn fix1a_a_registry_gid_another_group_took_meanwhile_is_refused() {
     let text = registry_text(&[max], 601).unwrap();
     h.files.insert(REG.into(), text.clone());
     h.put(REG, file(0, 0o644));
+    // The person the stopped install recorded (fix 1a, review 1 M2).
+    h.files.insert(PERSON_RECORD.into(), "tony\n".into());
+    h.put(PERSON_RECORD, file(0, 0o600));
     assert!(!h.groups.contains("derm-agents"));
     h.reply(
         "/usr/bin/dscl . -list /Groups PrimaryGroupID",
@@ -579,4 +585,106 @@ fn fix1a_the_registry_is_read_and_written_under_the_lock() {
     assert!(h.writes.iter().any(|(p, _)| p == REG), "{:?}", h.writes);
     assert!(h.writes.iter().all(|(_, l)| *l), "{:?}", h.writes);
     assert_eq!(h.held.get(), 0);
+}
+
+fn bob() -> Env {
+    Env {
+        sudo_user: Some("bob".into()),
+        auid: 502,
+        ..Env::good()
+    }
+}
+
+/// Fix 1a (review 1 M2, RCHK6-5): C2 (5) and (6) hold only while one
+/// person's `sudoers.d` rule names the helper. The first install records
+/// its person (root's, beside C1); an install by anyone else refuses
+/// before anything changes.
+#[test]
+fn fix1a_a_second_persons_install_is_refused() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let before = (h.calls.len(), h.files.clone());
+    let said = install(
+        &bob(),
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("\"tony\""), "{said:?}");
+    assert!(
+        !h.calls[before.0..]
+            .iter()
+            .any(|c| c.contains("sysadminctl") || c.contains("visudo") || c.contains("pfctl")),
+        "{:?}",
+        &h.calls[before.0..]
+    );
+    assert_eq!(h.files, before.1);
+}
+
+/// Fix 1a (review 1 M2): a `derm-*` rule in `sudoers.d` that is not the
+/// installing person's refuses the install, naming it.
+#[test]
+fn fix1a_a_stray_derm_rule_refuses_the_install() {
+    let mut h = mac();
+    h.put("/private/etc/sudoers.d/derm-bob", file(0, 0o440));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err
+            .join("\n")
+            .contains("/private/etc/sudoers.d/derm-bob"),
+        "{said:?}"
+    );
+    assert!(h.lstat(REG).is_none());
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
+/// Fix 1a (review 1 M2, scenario B): the undo of the last account removes
+/// the recorded person's rule, whoever runs it, and never leaves it naming
+/// a helper a later install would bring back.
+#[test]
+fn fix1a_the_undo_removes_the_recorded_persons_rule_whoever_runs_it() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    // The stand-in does not model `mv`: the rule as the install leaves it.
+    h.put("/private/etc/sudoers.d/derm-tony", file(0, 0o440));
+    let said = uninstall(&bob(), &mut h, &args(&["--account", "max"]));
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h.lstat("/private/etc/sudoers.d/derm-tony").is_none());
+    assert!(
+        !h.calls.iter().any(|c| c.contains("derm-bob")),
+        "{:?}",
+        h.calls
+    );
+}
+
+/// Fix 1a (review 1 M2): the record is written before C1, root's 0600, and
+/// a registry with no record (an install from before it) or a record that
+/// is not root's refuses the install.
+#[test]
+fn fix1a_the_person_is_recorded_before_the_registry_and_an_untrusted_record_refuses() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let at = |p: &str| h.writes.iter().position(|(w, _)| w == p).unwrap();
+    assert!(at(PERSON_RECORD) < at(REG));
+    assert_eq!(h.files[PERSON_RECORD], "tony\n");
+    assert_eq!(h.lstat(PERSON_RECORD).unwrap().mode, 0o600);
+    assert_eq!(read_person(&h), Ok(Some("tony".into())));
+    let mut no_record = mac();
+    no_record.files.insert(REG.into(), h.files[REG].clone());
+    no_record.put(REG, file(0, 0o644));
+    let said = install_max(&Env::good(), &mut no_record);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains(PERSON_RECORD), "{said:?}");
+    h.put(PERSON_RECORD, file(501, 0o600));
+    let said = install(
+        &Env::good(),
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err.join("\n").contains("not a file of root's"),
+        "{said:?}"
+    );
 }

@@ -49,6 +49,52 @@ pub(crate) fn undo_line(slug: &str) -> String {
 /// its write and every step between, by install and uninstall alike.
 pub(crate) const REGISTRY_LOCK: &str = "/private/etc/derm/agents.lock";
 
+/// The person whose accounts these are (fix 1a, review 1 M2; RCHK6-5: C2
+/// (5) and (6) hold only while one person's `sudoers.d` rule names the
+/// helper): one line, their login name, root's 0600, beside C1. The first
+/// install writes it before C1; an install by anyone else refuses; the
+/// undo removes this person's rule, whoever runs it; it goes with
+/// `/private/etc/derm` when the last account does.
+pub(crate) const PERSON_RECORD: &str = "/private/etc/derm/person";
+
+/// Where the sudoers rules are (contract C5).
+const SUDOERS_D: &str = "/private/etc/sudoers.d";
+
+/// The recorded person: `None` when no record is there; `Err` when it is
+/// not a file of root's only root can change, a link, or not one plain
+/// login name.
+pub(crate) fn read_person(host: &dyn Host) -> Result<Option<String>, String> {
+    match host.lstat(PERSON_RECORD) {
+        None => return Ok(None),
+        Some(s) if s.link || s.dir || s.uid != 0 || s.mode & 0o022 != 0 => {
+            return Err(format!(
+                "{PERSON_RECORD} is not a file of root's only root can change"
+            ))
+        }
+        Some(_) => {}
+    }
+    apply::parents_root_owned(host, PERSON_RECORD)?;
+    let text = host
+        .read(PERSON_RECORD)
+        .ok_or_else(|| format!("{PERSON_RECORD}: could not be read"))?;
+    let name = text.strip_suffix('\n').unwrap_or(&text);
+    apply::sudoers_rule(name).map_err(|e| format!("{PERSON_RECORD}: {e}"))?;
+    Ok(Some(name.to_string()))
+}
+
+/// The `derm-*` files in `sudoers.d` that are not `person`'s rule (or its
+/// `.derm-new` the install checks before it moves it in place).
+fn other_rules(host: &dyn Host, person: &str) -> Result<Vec<String>, String> {
+    let own = format!("derm-{person}");
+    let own_new = format!("{own}.derm-new");
+    let names = host.list_dir(SUDOERS_D)?.unwrap_or_default();
+    Ok(names
+        .into_iter()
+        .filter(|n| n.starts_with("derm-") && *n != own && *n != own_new)
+        .map(|n| format!("{SUDOERS_D}/{n}"))
+        .collect())
+}
+
 /// The harnesses whose `signin/<harness>/` folders an account gets (C10;
 /// Linux's layout makes the same three, `packaging/linux/agent-user/
 /// install-account.sh` step 5).
@@ -284,6 +330,44 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
         Ok(r) => r,
         Err(e) => return said.fail(1, format!("{e}; nothing changed")),
     };
+    // Fix 1a (review 1 M2): one person's accounts, one person's rule.
+    let recorded = match read_person(host) {
+        Ok(r) => r,
+        Err(e) => return said.fail(1, format!("{e}; nothing changed")),
+    };
+    match (&recorded, &registry) {
+        (Some(p), _) if p != person => {
+            return said.fail(
+                1,
+                format!(
+                    "derm's agent accounts on this Mac are {p:?}'s ({PERSON_RECORD}): only one person's sudoers rule may name derm's helper (contract C1, C2 (5)); {p} adds accounts, and the undo of the last one clears the record; nothing changed"
+                ),
+            )
+        }
+        (None, Some(_)) => {
+            return said.fail(
+                1,
+                format!(
+                    "the registry is there but {PERSON_RECORD} is not: undo derm's accounts first ({}); nothing changed",
+                    undo_line("<slug>")
+                ),
+            )
+        }
+        _ => {}
+    }
+    match other_rules(host, person) {
+        Ok(o) if o.is_empty() => {}
+        Ok(o) => {
+            return said.fail(
+                1,
+                format!(
+                    "{} is not {person}'s rule and names derm's helper's prefix: only one person's rule may (contract C2 (5)); read it and remove it, or undo its accounts first; nothing changed",
+                    o.join(", ")
+                ),
+            )
+        }
+        Err(e) => return said.fail(1, format!("{e}; nothing changed")),
+    }
     let group = apply::read_group(host, GROUP);
     let (mut accounts, gid, group_exists) = match (&registry, &group) {
         (_, apply::Existing::NotOurs(why)) => {
@@ -362,6 +446,12 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
         subscription: label.to_string(),
         home: agent_home(Os::MacOs, slug),
     });
+    // The person, then C1, before the first system change (module doc).
+    if recorded.is_none() {
+        if let Err(e) = apply::write_checked(host, PERSON_RECORD, &format!("{person}\n"), 0o600) {
+            return said.fail(1, format!("{PERSON_RECORD}: {e}; nothing changed"));
+        }
+    }
     // C1 first: the undo reads the account from here (module doc).
     if let Err(e) = write_registry(host, &accounts, gid) {
         return said.fail(1, format!("the registry: {e}; nothing changed"));
@@ -453,7 +543,27 @@ fn uninstall_checked(host: &mut dyn Host, slug: &str, person: &str) -> Said {
     if !registry.accounts.iter().any(|a| a.name == name) {
         return said.fail(1, format!("{name} is not in the registry; nothing removed"));
     }
-    let (sudoers_file, _) = match apply::sudoers_rule(person) {
+    // Fix 1a (review 1 M2): the recorded person's rule, whoever runs the
+    // undo. With no record (an install from before it), the caller's, and
+    // only while no other person's `derm-*` rule is there.
+    let owner = match read_person(host) {
+        Ok(Some(p)) => p,
+        Ok(None) => match other_rules(host, person) {
+            Ok(o) if o.is_empty() => person.to_string(),
+            Ok(o) => {
+                return said.fail(
+                    1,
+                    format!(
+                        "{PERSON_RECORD} is not there and {} is not {person}'s rule: run the undo as that person; nothing removed",
+                        o.join(", ")
+                    ),
+                )
+            }
+            Err(e) => return said.fail(1, format!("{e}; nothing removed")),
+        },
+        Err(e) => return said.fail(1, format!("{e}; nothing removed")),
+    };
+    let (sudoers_file, _) = match apply::sudoers_rule(&owner) {
         Ok(r) => r,
         Err(e) => return said.fail(1, e),
     };
@@ -461,7 +571,7 @@ fn uninstall_checked(host: &mut dyn Host, slug: &str, person: &str) -> Said {
     // recorded; a record that is not two lines refuses.
     let record = host.read(apply::HOME_ACL_RECORD);
     let (acl_home, acl) = match record.as_deref().map(|t| t.lines().collect::<Vec<_>>()) {
-        None => (format!("/Users/{person}"), None),
+        None => (format!("/Users/{owner}"), None),
         Some(l) if l.len() == 2 => (l[0].to_string(), Some(l[1].to_string())),
         Some(_) => {
             return said.fail(

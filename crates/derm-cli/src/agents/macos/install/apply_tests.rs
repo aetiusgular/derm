@@ -235,6 +235,23 @@ impl Host for Stub {
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
     }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        if !self.stat.get(path).is_some_and(|s| s.dir) {
+            return Ok(None);
+        }
+        let under = format!("{path}/");
+        let mut names: Vec<String> = self
+            .stat
+            .keys()
+            .chain(self.files.keys())
+            .filter_map(|k| k.strip_prefix(&under))
+            .filter(|n| !n.contains('/'))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(Some(names))
+    }
     fn lock(&mut self, _path: &str) -> Result<Box<dyn std::any::Any>, String> {
         struct Held(std::rc::Rc<std::cell::Cell<u32>>);
         impl Drop for Held {
