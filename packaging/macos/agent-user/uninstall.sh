@@ -14,7 +14,10 @@
 #      account that is there and not derm's removes nothing. Then
 #      launchctl bootout user/<uid> (a failure there is read as "not loaded,
 #      already gone"), sysadminctl -deleteUser <name> -secure (skipped when
-#      the account is already gone), the home (lstat first: a link, or a
+#      the account is already gone), then the account read again by dscl:
+#      while it is there, or the read fails, nothing shared goes and this
+#      copy and the registry stay, so running this again finishes (M1-1);
+#      the home (lstat first: a link, or a
 #      parent that is not root's alone, is never removed), the account's
 #      cron and at lines; with other accounts left, the pf anchor is
 #      rewritten without its uid and loaded again, and nothing shared goes.
@@ -56,7 +59,7 @@ while [ $# -gt 0 ]; do
 		--account) SLUG="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,35p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
