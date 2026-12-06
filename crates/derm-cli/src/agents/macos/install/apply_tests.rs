@@ -602,6 +602,33 @@ fn the_account_folders_are_made_0700_and_the_accounts() {
     assert!(!h.calls.iter().any(|c| c.contains("createhomedir")));
 }
 
+/// `security default-keychain -d user -s` writes the user domain's default
+/// to `$HOME/Library/Preferences/com.apple.security.plist` by a plain
+/// `open(O_CREAT)` that makes no folder and ignores its error
+/// (Security-61901.120.67 `OSX/libsecurity_keychain/lib/DLDBListCFPref.cpp:28,
+/// 164, 316-336`), so without this folder the recipe's default is lost and
+/// the read back finds none (root-macos at `cb57c45`). The installer makes
+/// it, the account's at 0700, before the keychain session.
+#[test]
+fn the_account_folders_include_library_preferences_where_security_keeps_the_default() {
+    let spec = AccountSpec {
+        name: "derm-max",
+        uid: 601,
+        gid: 601,
+        harnesses: &["codex"],
+    };
+    let folders = account_folders(&spec).unwrap();
+    let prefs = format!("{HOME}/Library/Preferences");
+    let at = |f: &str| folders.iter().position(|x| x == f);
+    assert!(
+        at(&prefs).is_some_and(|p| at(&format!("{HOME}/Library")).is_some_and(|l| l < p)),
+        "{folders:?}"
+    );
+    let mut h = Stub::mac();
+    make_account_folders(&mut h, &spec).unwrap();
+    assert_eq!(h.lstat(&prefs), Some(dir(601, 0o700)));
+}
+
 #[test]
 fn an_account_folder_that_is_a_link_or_a_file_refuses_the_install() {
     let spec = AccountSpec {

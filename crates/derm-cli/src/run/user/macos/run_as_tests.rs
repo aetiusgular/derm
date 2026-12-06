@@ -317,13 +317,32 @@ fn fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other()
 /// `keychain_recipe` on stdin) through FreshDrop: the account's default
 /// keychain is the new one, its file the account's at 0600, and
 /// `show-keychain-info` exits 36 (locked, no interaction) in a new session.
+/// The account's folders come first from the installer's own
+/// `make_account_folders`, as `run_install` does (C3, C10), so the folders
+/// the keychain session needs are the product's, not the script's list.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "root-macos only: root, derm's root copy and a throwaway account"]
 fn keychain_recipe_through_fresh_drop_reads_36() {
     use crate::agents::macos::install::apply;
     let (uid, home) = ci_account();
+    let reg = super::super::helper::load_macos_registry().unwrap();
+    let name = reg
+        .accounts
+        .iter()
+        .find(|a| a.uid == uid)
+        .unwrap()
+        .name
+        .clone();
+    let spec = apply::AccountSpec {
+        name: &name,
+        uid,
+        gid: reg.gid.expect("the registry's group"),
+        harnesses: &["codex"],
+    };
+    assert_eq!(apply::account_folders(&spec).unwrap()[0], home);
     let kc = apply::keychain_path(&home);
     let mut host = apply::SystemHost { session: FreshDrop };
+    apply::make_account_folders(&mut host, &spec).unwrap();
     apply::make_keychain(&mut host, uid, &kc).unwrap();
 }
