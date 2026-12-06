@@ -279,6 +279,7 @@ starts_block() {
 		done
 	}
 	starts "pf up" run
+	login_folder
 	t0="$(perl -MTime::HiRes=time -e 'print time')"; login >/dev/null; note "one sign-in start, every check with it: $(perl -MTime::HiRes=time -e 'printf "%.0f ms", (time - $ARGV[0]) * 1000' "$t0")"
 	pfctl -d >/dev/null 2>&1
 	starts "pf turned off" refuse "pf is not up"
@@ -320,6 +321,31 @@ starts_block() {
 	esac
 	printf '%s\n' "$out" | tail -2 | sed 's/^/    /'
 	starts "after the upgrade" run
+}
+# M1-3: where a sign-in's harness runs when the person runs derm in a folder
+# of their own: 0700, and one open to all below it, which an inherited
+# working folder would hand the account past the 0700. The harness is a
+# script that says where it is, what it reads there and whether a
+# descriptor of the caller's is open in it.
+login_folder() {
+	local D="$T/persons" d out
+	install -d -o "$P" -m 0700 "$D" && install -d -o "$P" -m 0755 "$D/open"
+	echo persons-file | tee "$D/f" >"$D/open/f"
+	chown "$P" "$D/f" "$D/open/f" && chmod 0644 "$D/f" "$D/open/f"
+	cat >"$S/where" <<'EOF'
+#!/bin/sh
+echo "cwd=$(/bin/pwd -P 2>&1) list=$(/bin/ls . 2>&1 | tr '\n' ',') file=$(/bin/cat ./f 2>&1) write=$( (: >./w) 2>/dev/null && echo yes || echo no) fd9=$( (: <&9) 2>/dev/null && echo open || echo closed)"
+EOF
+	install -o root -g wheel -m 0755 "$S/where" "$LIB/bin/codex"
+	for d in "$D" "$D/open"; do
+		out="$(as "$P" /bin/sh -c 'cd "$1" && shift && exec 9<. && exec "$@"' sh "$d" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1)"
+		case "$out" in
+		"cwd=/private/var/empty list= file="*"No such file"*" write=no fd9=closed") ok "a sign-in run from ${d#"$T/"}: $out" ;;
+		*) bad "a sign-in run from ${d#"$T/"}: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)" ;;
+		esac
+	done
+	note "$(ls -ldeO /private/var/empty | tr '\n' ';')"
+	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
 }
 # M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
 # com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with

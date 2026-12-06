@@ -22,6 +22,8 @@ pub(crate) trait Host {
     fn account_by_uid(&mut self, uid: u32) -> Result<Account, String>;
     fn session_create(&mut self) -> Result<bool, String>;
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String>;
+    /// [`super::stage::leave_folder`], as the account, right after the drop.
+    fn leave_folder(&mut self) -> Result<(), String>;
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String;
 }
 
@@ -122,6 +124,7 @@ fn steps(host: &mut dyn Host, args: &[String]) -> Result<Never, String> {
         return refuse("SessionCreate did not give a new security session".into());
     }
     host.drop_to(acct.uid, acct.gid)?;
+    host.leave_folder()?;
     let env = vec![
         ("HOME".to_string(), acct.home.clone()),
         ("PATH".to_string(), PATH.to_string()),
@@ -173,6 +176,9 @@ impl Host for RealHost {
     }
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String> {
         super::stage::drop_to(uid, gid)
+    }
+    fn leave_folder(&mut self) -> Result<(), String> {
+        super::stage::leave_folder()
     }
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         super::stage::exec_clean(argv, env)
