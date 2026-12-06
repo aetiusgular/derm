@@ -653,7 +653,7 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
-        v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it and does not refuse it (N-1, gate ask only)");
+        v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
         v.push("a project AGENTS.md that is a link into the store, which Codex reads itself into the model's context (N-1, open)");
         v.push("a hook the person trusted in a project's .codex whose command runs a script a command can rewrite: it keeps its trust, and runs as /bin/bash in this chat's domain when the turn has no shell (N-1, open)");
     }

@@ -384,9 +384,21 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
 /// `command`, `args`, `env_vars` and `enabled` can be pinned and `env` and
 /// `cwd` cannot (a trusted project layer's are refused at the start,
 /// `codex_project::refusal`). With the Codex home out of the tool domain's
-/// reach these are a second layer, against Codex's own `apply_patch`
-/// writing its home (which the gate asks, review C-1). Values are written
-/// as TOML by `toml_edit`; `None` daemon gets the provider pin alone.
+/// reach these are a second layer for the gateway entry and the provider
+/// only (review R-5): a user-layer `openai_base_url` still redirects the
+/// built-in provider (`core/src/config/mod.rs:4037-4043`), and hooks and
+/// `.env` are not pinned; against Codex's own `apply_patch` writing its
+/// home the gate asks, by the path and where its links lead (review C-1,
+/// R-1). N-1 fix round 1: `notify=[]` (an array is replaced, and an empty
+/// one is skipped, `hooks/src/registry.rs:180-181`), so even a patch the
+/// person approves adds no `notify` (review R-1 fix 3); and
+/// `project_root_markers=[".git"]` (read from the merged config with the
+/// `-c` layer before the root is found, `config/src/loader/mod.rs:
+/// 345-367`), so Codex's project layers are the ones derm's start refusal
+/// reads (`codex_project::layer_dirs`; review R-4). Their costs: the
+/// person's own `notify` program, and root markers set in the account's
+/// Codex config, are overridden. Values are written as TOML by `toml_edit`;
+/// `None` daemon gets no gateway pins.
 pub(crate) fn codex_pins(daemon: Option<&str>, line: &[String]) -> Vec<String> {
     let mut pins: Vec<(String, toml_edit::Value)> = Vec::new();
     if let Some(entry) = daemon.and_then(|d| gateway_entry("codex", d).map(|_| d)) {
@@ -406,6 +418,16 @@ pub(crate) fn codex_pins(daemon: Option<&str>, line: &[String]) -> Vec<String> {
     if !names_provider(line) {
         pins.push(("model_provider".into(), "openai".into()));
     }
+    pins.push((
+        "notify".into(),
+        toml_edit::Value::Array(toml_edit::Array::new()),
+    ));
+    let mut markers = toml_edit::Array::new();
+    markers.push(".git");
+    pins.push((
+        "project_root_markers".into(),
+        toml_edit::Value::Array(markers),
+    ));
     pins.into_iter()
         .flat_map(|(k, v)| ["-c".to_string(), format!("{k}={}", v.to_string().trim())])
         .collect()

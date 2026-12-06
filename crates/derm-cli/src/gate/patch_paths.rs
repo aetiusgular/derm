@@ -41,8 +41,14 @@ const MAX_LINKS: usize = 40;
 
 /// The paths `text`'s header lines name, as written.
 pub fn named(text: &str) -> Vec<String> {
-    let _ = text;
-    Vec::new()
+    text.lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            MARKERS.iter().find_map(|m| t.strip_prefix(m))
+        })
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// `p` joined to `cwd` as Codex joins it: an absolute `p` stands alone,
@@ -76,8 +82,105 @@ fn push(parts: &mut Vec<String>, c: &str) {
 /// and what follows it kept as written; a dangling last link resolved to its
 /// target. `Err` when a part cannot be looked at, or after 40 links.
 pub fn resolve(path: &Path) -> Result<PathBuf, String> {
-    let _ = (path, MAX_LINKS);
-    Err("not built".into())
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    let parts = |p: &Path| -> Vec<OsString> {
+        p.iter()
+            .filter(|c| *c != "/")
+            .map(|c| c.to_os_string())
+            .collect()
+    };
+    let mut todo: VecDeque<OsString> = parts(path).into();
+    let mut done = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(c) = todo.pop_front() {
+        if c == ".." {
+            done.pop();
+            continue;
+        }
+        if c == "." || c.is_empty() {
+            continue;
+        }
+        let next = done.join(&c);
+        match std::fs::symlink_metadata(&next) {
+            Ok(m) if m.file_type().is_symlink() => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(format!("{}: more than {MAX_LINKS} links", path.display()));
+                }
+                let target =
+                    std::fs::read_link(&next).map_err(|e| format!("{}: {e}", next.display()))?;
+                if target.is_absolute() {
+                    done = PathBuf::from("/");
+                }
+                for t in parts(&target).into_iter().rev() {
+                    todo.push_front(t);
+                }
+            }
+            Ok(_) => done = next,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(libc::ENOTDIR) =>
+            {
+                // Missing: what follows is made as written (`..` still
+                // drops a part, as the kernel would once it exists).
+                done = next;
+                while let Some(c) = todo.pop_front() {
+                    if c == ".." {
+                        done.pop();
+                    } else if c != "." && !c.is_empty() {
+                        done.push(c);
+                    }
+                }
+            }
+            Err(e) => return Err(format!("{}: {e}", next.display())),
+        }
+    }
+    Ok(done)
+}
+
+/// What a write tool's input names, resolved (N-1 fix round 1, review
+/// R-1): `Ok(None)` when there is nothing to resolve (no `cwd` from the
+/// dialect, or not a patch tool), `Ok(Some(paths))` with each named path
+/// as Codex joins it and where it lands, `Err` naming a path that cannot be
+/// resolved.
+pub fn of_call(
+    normalized_tool: &str,
+    input: &serde_json::Value,
+    cwd: Option<&Path>,
+) -> Result<Option<Vec<PathBuf>>, String> {
+    let Some(cwd) = cwd.filter(|c| c.is_absolute()) else {
+        return Ok(None);
+    };
+    if !matches!(normalized_tool, "apply_patch" | "patch") {
+        return Ok(None);
+    }
+    let mut texts = Vec::new();
+    strings(input, &mut texts, 0);
+    let mut out = Vec::new();
+    for t in texts {
+        for p in named(t) {
+            let lex = lexical(cwd, &p);
+            let real = resolve(&lex).map_err(|why| {
+                format!("cannot resolve the path {p:?} the patch names ({why}), so derm cannot tell where it writes")
+            })?;
+            out.push(lex);
+            out.push(real);
+        }
+    }
+    Ok(Some(out))
+}
+
+fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match v {
+        serde_json::Value::String(s) => out.push(s),
+        serde_json::Value::Array(a) => a.iter().for_each(|x| strings(x, out, depth + 1)),
+        serde_json::Value::Object(o) => o.values().for_each(|x| strings(x, out, depth + 1)),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

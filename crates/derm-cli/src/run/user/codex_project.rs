@@ -87,8 +87,9 @@ pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
 /// one with a `.git` (a folder with `HEAD`, or anything else of that name),
 /// Codex's default root marker (`config/src/project_root_markers.rs`,
 /// `loader/mod.rs:1687-1722`); `cwd` alone when there is none, as Codex
-/// does. A person's own `project_root_markers` in the account's Codex
-/// config can widen Codex's walk past this one (open, low).
+/// does. derm pins `project_root_markers=[".git"]` on Codex's line
+/// (`project::codex_pins`; N-1 fix round 1, review R-4), so a person's own
+/// markers in the account's Codex config do not move Codex's walk.
 pub(crate) fn layer_dirs(cwd: &Path) -> Vec<PathBuf> {
     let root = cwd.ancestors().find(|d| is_root(d));
     let mut v = Vec::new();

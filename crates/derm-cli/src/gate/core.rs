@@ -264,7 +264,7 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon
     // asks, before taint reads the answer.
-    let answer = super::daemon_stop::adjust(decide_call_inner(loaded, call), call);
+    let answer = super::daemon_stop::adjust(decide_call_inner(loaded, call, env), call);
     let answer = super::taint::adjust(answer, call, env);
     // P1: whatever an adjuster put first, the permission's name leads.
     deny_ask_in_full_access(answer.named_first(), call, env)
@@ -284,11 +284,40 @@ pub fn deny_ask_in_full_access(mut answer: GateAnswer, call: &GateCall, env: &En
     answer
 }
 
-fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall) -> GateAnswer {
+fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAnswer {
     let p = &loaded.policy;
     let normalized_tool = policy::normalize_tool_name_for(&call.tool, &p.servers, &call.harness);
     let ask_timeout_seconds = p.ask_timeout_seconds.min(HOOK_ASK_CAP_SECONDS);
-    let input_text = match input_text_for(&normalized_tool, &call.tool_input) {
+    // N-1 fix round 1, review R-1: a patch's paths, resolved through links
+    // against the harness's cwd, are read by step 7a and the secret-path
+    // check beside the text (they only add matches); one that cannot be
+    // resolved asks.
+    let resolved = match super::patch_paths::of_call(
+        &normalized_tool,
+        &call.tool_input,
+        call.cwd.as_deref(),
+    ) {
+        Ok(r) => r,
+        Err(why) => {
+            return GateAnswer {
+                action: Action::Ask,
+                normalized_tool,
+                reason: reason_of(policy::Step::ControlPath(".codex/"), &why),
+                updated_input: None,
+                redacted: 0,
+                ask_timeout_seconds,
+                permission: policy::permission_of(policy::Step::ControlPath(".codex/")),
+            };
+        }
+    };
+    let input_text = match input_text_for(&normalized_tool, &call.tool_input).map(|t| {
+        let mut t = t;
+        for r in resolved.iter().flatten() {
+            t.push('\n');
+            t.push_str(&r.to_string_lossy());
+        }
+        t
+    }) {
         Ok(t) => t,
         Err(why) => {
             return GateAnswer {
@@ -331,6 +360,28 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall) -> GateAnswer {
     };
     if answer.action == Action::Deny {
         return answer;
+    }
+    // N-1 fix round 1, review R-1 fix 2: a write that lands in the chat's
+    // own Codex home (the hook's `CODEX_HOME`, when Codex passes it on) asks,
+    // whatever the folder is named.
+    if answer.action == Action::Allow {
+        if let Some(home) = env
+            .get("CODEX_HOME")
+            .map(std::path::Path::new)
+            .filter(|h| h.is_absolute() && h.parent().is_some())
+        {
+            if resolved.iter().flatten().any(|r| r.starts_with(home)) {
+                answer.action = Action::Ask;
+                answer.name_reason(
+                    policy::permission_of(policy::Step::ControlPath(".codex/")),
+                    format!(
+                        "input names a control file (.codex/: Codex's own home, {})",
+                        home.display()
+                    ),
+                );
+                return answer;
+            }
+        }
     }
     let (value, count) = redact_value(&call.tool_input);
     if count == 0 {
