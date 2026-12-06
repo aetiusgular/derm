@@ -346,23 +346,11 @@ pub(crate) fn wrap(
         }
     };
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
-    // Request PG-4 (P2 integration): a Pi chat's own settings name the tool
-    // shell as its `shellPath` (`landlock::setup::pi_agent_dir`).
-    if harness == "pi" {
-        if let (Some(dir), Some(s)) = (&tool_dir, spec.setup.as_mut()) {
-            s.pi_shell = Some(format!("{dir}/bash"));
-        }
-    }
-    spec.mount = layer.clone();
-    // Call F-5 (a′; P2R-4's rest): a Pi chat's own agent folder, which Pi
-    // reads again on /reload, /new, /resume or /fork, is a new
-    // `<account home>/pi-chats/<name>`: in the chat's write rights by its
-    // exact path, made by the helper before the domain, and, with the tool
-    // shell, out of the tool domain, so a command Pi runs cannot rewrite it.
-    if harness == "pi" {
-        let dir = project::new_pi_chat_dir(&acct.home);
-        project::grant_pi_chat(&mut spec, &dir);
-    }
+    // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
+    // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
+    // own agent folder, a new `<account home>/pi-chats/<name>` in the chat's
+    // write rights and, with the tool shell, out of the tool domain.
+    project::with_layer(&mut spec, layer.clone(), &harness, &acct.home);
     let bwrap_version = layer
         .as_ref()
         .and_then(|l| landlock::mount::version(&l.bwrap));

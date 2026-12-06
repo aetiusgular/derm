@@ -162,6 +162,21 @@ pub(crate) fn new_pi_chat_dir(account_home: &str) -> String {
     layout::pi_chat_dir(account_home, &uuid::Uuid::new_v4().simple().to_string())
 }
 
+/// Fix round 1, R-3: the chat's mount layer goes into its spec, and for a
+/// Pi chat, in the same place and in this order, its settings' `shellPath`
+/// (the tool shell, request PG-4) and its own agent folder (call F-5 (a′),
+/// [`grant_pi_chat`]), which must come after the layer so the tool domain
+/// loses it. `wrap` calls this; nothing else sets `spec.mount` for a chat.
+pub(crate) fn with_layer(
+    spec: &mut Spec,
+    layer: Option<crate::run::mount::Layer>,
+    _harness: &str,
+    _account_home: &str,
+) {
+    // Red stub (fix round 1): the layer only.
+    spec.mount = layer;
+}
+
 /// Call F-5 (a′): `dir`, a Pi chat's own agent folder, goes into the chat's
 /// write rights by its exact path, into the helper's setup (which makes it
 /// before the domain and removes it at the chat's end), and, where the
@@ -647,6 +662,71 @@ mod tests {
             bridge: Some("/run/derm-agent/1000/c-x"),
             require_scopes: true,
         }
+    }
+
+    /// Fix round 1, R-3 (red first): `wrap`'s Pi step goes through
+    /// `with_layer`, which sets the layer, the Pi settings' `shellPath` (the
+    /// tool shell) and the chat's own agent folder together, the folder after
+    /// the layer, so the tool domain loses it. Before, `wrap` did this inline
+    /// and removing or reordering its lines left every test green (the
+    /// review ran it). Without a layer a Pi chat still gets its folder; any
+    /// other harness gets none.
+    #[test]
+    fn r3_a_pi_chats_layer_shell_and_agent_folder_are_set_in_one_place() {
+        use crate::run::mount::{project_layer, stages, ProjectLayer};
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let layer_for = |h: &str| {
+            project_layer(
+                "/usr/bin/bwrap",
+                &ProjectLayer {
+                    account_home: ACCOUNT,
+                    project_dir: &layout::project_dir(ACCOUNT, &id),
+                    tool_hides: vec![layout::signin_dir(ACCOUNT, h)],
+                },
+            )
+        };
+        let pc = chat(&id, &f, "pi");
+        let layer = layer_for("pi");
+        let tool_dir = layer.tool_dir().expect("a tool shell");
+        let mut spec = project_chat_spec(&pc);
+        spec.setup = Some(project_setup(&pc, None));
+        with_layer(&mut spec, Some(layer), "pi", ACCOUNT);
+        let s = spec.setup.clone().unwrap();
+        assert_eq!(s.pi_shell, Some(format!("{tool_dir}/bash")));
+        let dir = s.pi_dir.expect("a Pi chat's own agent folder");
+        assert!(dir.starts_with(&format!("{ACCOUNT}/pi-chats/")), "{dir}");
+        assert!(spec.write.contains(&dir), "{:?}", spec.write);
+        let l = spec.mount.clone().expect("the layer");
+        assert!(l.tool_hides.contains(&dir), "{:?}", l.tool_hides);
+        let tool = stages(&spec, &l).unwrap().tool.expect("a tool stage");
+        for v in [&tool.read, &tool.exec, &tool.write, &tool.unix] {
+            assert!(
+                !v.iter()
+                    .any(|p| p.starts_with(&dir) || dir.starts_with(&format!("{p}/"))),
+                "{v:?}"
+            );
+        }
+        // No layer: the folder, no shell.
+        let mut bare = project_chat_spec(&pc);
+        bare.setup = Some(project_setup(&pc, None));
+        with_layer(&mut bare, None, "pi", ACCOUNT);
+        let s = bare.setup.clone().unwrap();
+        assert!(bare.mount.is_none() && s.pi_shell.is_none());
+        assert!(bare.write.contains(s.pi_dir.as_ref().expect("a folder")));
+        // Another harness: the layer only.
+        let cc = chat(&id, &f, "claude-code");
+        let mut other = project_chat_spec(&cc);
+        other.setup = Some(project_setup(&cc, None));
+        with_layer(
+            &mut other,
+            Some(layer_for("claude-code")),
+            "claude-code",
+            ACCOUNT,
+        );
+        let s = other.setup.clone().unwrap();
+        assert!(s.pi_dir.is_none() && s.pi_shell.is_none());
+        assert!(other.mount.is_some());
     }
 
     /// Call F-5 (a′) (red first; P2R-4's rest): a Pi chat's own agent

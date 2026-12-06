@@ -1338,6 +1338,49 @@ mod tests {
             .contains("0700"));
     }
 
+    /// Fix round 1, R-1 (a) (red first): when the setup made the chat's
+    /// folder and then failed (here the store's `auth.json` is a folder, so
+    /// the link is refused), the folder goes with the failed start.
+    #[test]
+    fn r1_a_a_pi_chats_folder_goes_when_its_setup_fails_after_making_it() {
+        let a = account();
+        pi_store(&a);
+        std::fs::create_dir(a.0.join("signin/pi/auth.json")).unwrap();
+        let s = setup(&a.0, "pi", Vec::new());
+        let e = make(&s).unwrap_err();
+        assert!(e.contains("auth.json"), "{e}");
+        let dir = s.pi_dir.unwrap();
+        assert!(std::fs::symlink_metadata(&dir).is_err(), "{dir} was left");
+        assert!(a.0.join("pi-chats").is_dir());
+    }
+
+    /// Fix round 1, R-1 (b) (red first): when the network watchdog does not
+    /// start after the setup, the chat does not start and its folder goes;
+    /// when it starts, the folder stays for the chat.
+    #[test]
+    fn r1_b_a_pi_chats_folder_goes_when_the_watchdog_does_not_start() {
+        let a = account();
+        pi_store(&a);
+        let s = setup(&a.0, "pi", Vec::new());
+        make(&s).unwrap();
+        let spec = super::super::Spec {
+            setup: Some(s.clone()),
+            ..Default::default()
+        };
+        let e = super::super::start_watchdog(&spec, || Err("no watchdog".into())).unwrap_err();
+        assert_eq!(e, "no watchdog");
+        let dir = s.pi_dir.unwrap();
+        assert!(std::fs::symlink_metadata(&dir).is_err(), "{dir} was left");
+        let s2 = setup(&a.0, "pi", Vec::new());
+        make(&s2).unwrap();
+        let spec2 = super::super::Spec {
+            setup: Some(s2.clone()),
+            ..Default::default()
+        };
+        assert_eq!(super::super::start_watchdog(&spec2, || Ok(())), Ok(()));
+        assert!(Path::new(s2.pi_dir.as_deref().unwrap()).is_dir());
+    }
+
     /// Call F-5 (a′) (red first): at the chat's end the helper removes the
     /// chat's own Pi agent folder, as the account, following no link: a
     /// link inside it goes as a link (its target stays), and `pi-chats`

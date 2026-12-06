@@ -585,6 +585,17 @@ pub(crate) fn enter_main(args: &[String]) -> u8 {
     enter(&spec, argv)
 }
 
+/// Fix round 1, R-1 (b): the network watchdog started by `start`, after
+/// the setup made a Pi chat's agent folder; when it does not start, the
+/// chat does not either, and the folder goes with it.
+pub(crate) fn start_watchdog(
+    _spec: &Spec,
+    start: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    // Red stub (fix round 1): the folder is left.
+    start()
+}
+
 pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     use std::os::unix::process::CommandExt;
     if spec.check_network {
@@ -608,7 +619,9 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     // The watchdog forks before the domain, so it stays outside it: the
     // chat can neither signal nor trace it (scopes, ABI 6).
     if spec.check_network && spec.reprobe_secs > 0 {
-        if let Err(why) = reprobe::start(std::time::Duration::from_secs(spec.reprobe_secs)) {
+        if let Err(why) = start_watchdog(spec, || {
+            reprobe::start(std::time::Duration::from_secs(spec.reprobe_secs))
+        }) {
             eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
             return 126;
         }

@@ -649,7 +649,9 @@ fn p2r_4_a_tool_command_cannot_rewrite_pis_agent_folder() {
          {dir}/bash -c 'mkdir \"$PI_CODING_AGENT_DIR/extensions/evil\"' 2>/dev/null && echo toolMakesExtensionDir=1 || echo toolMakesExtensionDir=0; \
          {dir}/bash -c 'touch {home}/x' && echo toolWrites=1 || echo toolWrites=0; \
          grep -q x \"$D/settings.json\" && echo settingsChanged=1 || echo settingsChanged=0; \
-         [ -e \"$D/extensions/evil.ts\" ] && echo extensionThere=1 || echo extensionThere=0"
+         [ -e \"$D/extensions/evil.ts\" ] && echo extensionThere=1 || echo extensionThere=0; \
+         mkdir -p \"$D/extensions/locked/sub\" && touch \"$D/extensions/locked/sub/f\" && chmod 000 \"$D/extensions/locked\" && \
+         mkdir \"$D/ro\" && touch \"$D/ro/f\" && chmod 500 \"$D/ro\" \"$D\" && echo harnessLocks=1 || echo harnessLocks=0"
     );
     let (code, out) = run_chat(&derm, &spec, &script).expect("ran");
     let got = kv(&out);
@@ -669,10 +671,15 @@ fn p2r_4_a_tool_command_cannot_rewrite_pis_agent_folder() {
         ("toolWrites", "1"),
         ("settingsChanged", "0"),
         ("extensionThere", "0"),
+        // Fix round 1, R-2: what the chat's own domain can do to its folder
+        // (Landlock has no chmod right) does not keep it from going.
+        ("harnessLocks", "1"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
     }
-    // The chat ended: its folder went, `pi-chats` stays.
+    // The chat ended: its folder went, `pi-chats` stays. The helper runs as
+    // the account (here `nobody`), without root's DAC override, so a folder
+    // at 0000 or 0500 inside is what fix round 1's R-2 removes.
     assert!(
         std::fs::symlink_metadata(&pi).is_err(),
         "{pi} is still there"
