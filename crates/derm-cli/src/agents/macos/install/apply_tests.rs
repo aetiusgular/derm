@@ -187,6 +187,7 @@ impl Stub {
                 "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n"
                     .into()
             }
+            "-s nat" => "nat-anchor \"com.apple/*\" all\nrdr-anchor \"com.apple/*\" all\n".into(),
             "-a com.apple/derm-agents -s rules" => self.pf_rules.clone(),
             "-a com.apple/derm-agents -f /private/etc/derm/pf.anchor" => {
                 let text = &self.files[PF_ANCHOR_FILE];

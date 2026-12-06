@@ -340,12 +340,31 @@ pass out all'
 	starts "an anchor with pass out quick first" refuse "$V"
 	inside 'anchor "sub"'
 	starts "an anchor in an anchor first" refuse "$V"
+	# M12-1b: a quick anchor with a plain pass inside.
+	main "anchor \"$V\" quick"
+	inside 'pass out all'
+	note "pfctl prints a quick anchor as: $(pfctl -s rules 2>/dev/null | grep "$V")"
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: behind a quick anchor with 'pass out all' $I reaches the network" || note "behind a quick anchor with 'pass out all' $I does not reach the network"
+	starts "a quick anchor with a plain pass first" refuse "$V"
+	main "anchor \"$V\" out quick on en0"
+	note "and one with a direction and an interface as: $(pfctl -s rules 2>/dev/null | grep "$V")"
+	starts "a quick anchor on en0 first" refuse "$V"
 	pfctl -a "$V" -F rules >/dev/null 2>&1
+	# M12-6: a translation rule with "pass" skips every filter rule.
+	note "pfctl -s nat with a main ruleset of no nat anchor: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	main 'nat pass on en0 inet from any to any -> (en0)'
+	note "pfctl prints it as: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: with 'nat pass on en0' $I reaches the network" || note "with 'nat pass on en0' $I does not reach the network"
+	starts "nat pass on en0" refuse "nat pass"
+	main 'rdr pass on lo0 inet proto tcp from any to any port 80 -> 127.0.0.1 port 8080'
+	note "pfctl prints it as: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	starts "rdr pass on lo0, as in web development" run
 	main 'anchor "vpn/*"'
 	starts "a wildcard anchor first" refuse 'vpn/*'
 	main 'pass out quick proto tcp from any to any port 443'
 	starts "pass quick in the main ruleset" refuse "VPN"
 	pfctl -f /etc/pf.conf >/dev/null 2>&1
+	note "the stock pfctl -s nat: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
 	starts "the stock ruleset again" run
 }
 installer_undo() {

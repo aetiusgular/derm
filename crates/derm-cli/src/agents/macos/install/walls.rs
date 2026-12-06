@@ -352,6 +352,8 @@ mod tests {
     /// same. [`ALTQ`] is what that run printed on stderr.
     const MAIN: &str =
         "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n";
+    /// `pfctl -s nat` with the stock `/etc/pf.conf`.
+    const NAT: &str = "nat-anchor \"com.apple/*\" all\nrdr-anchor \"com.apple/*\" all\n";
     const REFS: &str = "TOKENS:\nPID      Process Name                 TOKEN                    \
                         TIMESTAMP\n1236     pfctl                        9941715821290441041      \
                         0 days 00:00:01\n";
@@ -367,6 +369,7 @@ mod tests {
         );
         put("/sbin/pfctl -s References", REFS);
         put("/sbin/pfctl -s rules", &format!("{MAIN}{ALTQ}"));
+        put("/sbin/pfctl -s nat", &format!("{NAT}{ALTQ}"));
         put(
             "/sbin/pfctl -a com.apple/derm-agents -s rules",
             &format!(
@@ -494,7 +497,25 @@ mod tests {
             (cisco, (0, "pass out quick all flags S/SA keep state\n")),
             ("anchor quick \"vpn/*\" all", (0, "")),
             ("anchor \"vpn/*\" all", (0, "")),
-            ("anchor quick \"cisco.anyconnect.vpn\" all", (0, "")),
+            // M12-1b: pfctl prints `quick` after the name, and XNU stops at a
+            // `quick` anchor that matched, so a plain pass inside it wins.
+            (
+                "anchor \"cisco.anyconnect.vpn\" quick all",
+                (0, "pass out all flags S/SA keep state\n"),
+            ),
+            (
+                "anchor \"cisco.anyconnect.vpn\" out quick on en0 all",
+                (0, "pass out all flags S/SA keep state\n"),
+            ),
+            ("anchor \"cisco.anyconnect.vpn\" all fastroute", (0, "")),
+            ("anchor \"../x\" all", (0, "")),
+            ("anchor \"/x\" all", (0, "")),
+            ("pass out all newword", (0, "")),
+            ("pass out route-to (en0 10.0.0.1) all", (0, "")),
+            ("block drop all newword", (0, "")),
+            ("scrub-anchor \"x\" all newword", (0, "")),
+            (cisco, (0, "pass out all flags S/SA keep state newword\n")),
+            (cisco, (0, "pass\n")),
             ("anchor all {", (0, "")),
             (cisco, (0, "block drop all\nanchor \"sub\" all\n")),
             (cisco, (0, "pfctl: DIOCGETRULES: Invalid argument\n")),
@@ -523,10 +544,49 @@ mod tests {
                 "anchor \"cisco.anyconnect.vpn\" on utun4 all",
                 "block drop all\n",
             ),
+            (
+                cisco,
+                "block drop in log (all) quick on en0 inet proto udp from 10.0.0.0/8 port = 53 to any\n\
+                 pass out on utun4 inet6 proto tcp from any to fe80::/10 port 1:99 user = 501 flags S/SA keep state\n\
+                 pass out proto icmp all no state\n",
+            ),
             ("block drop in quick proto tcp from any to any port = 9", ""),
             ("pass out all flags S/SA keep state", ""),
+            ("scrub in all fragment reassemble", ""),
+            ("scrub-anchor \"cisco.anyconnect.vpn\" all fragment reassemble", ""),
         ] {
             behind(first, (0, inside)).unwrap_or_else(|e| panic!("{first}: {e}"));
+        }
+    }
+
+    /// M12-6: a translation rule with `pass` skips every filter rule.
+    #[test]
+    fn m12_6_a_nat_rule_that_passes_refuses_and_one_on_loopback_does_not() {
+        let with = |rule: &str| {
+            let mut m = up();
+            m.insert(
+                "/sbin/pfctl -s nat".into(),
+                (0, format!("{rule}\n{NAT}{ALTQ}")),
+            );
+            both(&m, Some(TOKEN))
+        };
+        for rule in [
+            "nat pass on en0 inet all -> (en0) round-robin",
+            "rdr pass on en0 inet proto tcp from any to any port = 80 -> 127.0.0.1 port 8080",
+            "rdr pass inet proto tcp from any to any port = 80 -> 127.0.0.1 port 8080",
+            "binat pass on lo01 inet from 10.0.0.1 to any -> 10.0.0.2",
+        ] {
+            let e = with(rule).unwrap_err();
+            assert!(
+                e.contains(rule) && e.contains("VPN") && !e.contains("pf.conf"),
+                "{e}"
+            );
+        }
+        for rule in [
+            "rdr pass on lo0 inet proto tcp from any to any port = 80 -> 127.0.0.1 port 8080",
+            "nat on en0 inet all -> (en0) round-robin",
+        ] {
+            with(rule).unwrap();
         }
     }
 
