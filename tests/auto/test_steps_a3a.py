@@ -22,10 +22,24 @@ Stand-ins:
   (core/src/shell.rs:24-51; shell-command/src/shell_detect.rs:328-347), the
   refusals bash's and derm's. No VM run has recorded a `login: false`, a
   `workdir` or a pwsh call yet: not verified until r06b runs.
+- r06c: `standins/vmlogs/r-20261206-0630-r06b.log` and
+  `r-20261206-0631-r06b.log`, copied verbatim from those VM runs (derm
+  caa1eb2 and d4920ec, suite b061173): the first real recording of r06b.
+  Its six one-call turns are used as they are. Its arg0-c turn shows derm's
+  gate blocking round 2's plant (`$`), so no VM run has recorded an exec of
+  a plant yet: the closed-route pass fixture is the real 0630 arg0 turn
+  with the blocked call replaced by an exec block in the real echo's shape
+  (the plant's output from GNU coreutils 9.4 run in the cloud), and the
+  tests that use it say "not_yet_recorded" in their names.
 """
 
+import json
+import os
+import re
+import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 from test_steps_a1b import LOGS, Step, turns_of
 
@@ -36,6 +50,18 @@ TOOL = "/var/lib/derm/agents/box/projects/.derm-tool"
 REFUSAL = "derm: only bash runs in an account Codex chat"
 EXTRA = f'PA={PA}\nas_person() {{ echo "as_person $*" >>"$T_OUT/person"; }}\n'
 R06_0315 = turns_of((LOGS / "r-20261206-0315-r06.log").read_text())
+# r06c: the real r06b turns (seven each: six cases, then arg0-c).
+REAL_0630 = turns_of((LOGS / "r-20261206-0630-r06b.log").read_text())
+REAL_0631 = turns_of((LOGS / "r-20261206-0631-r06b.log").read_text())
+REPO = Path(__file__).resolve().parents[2]
+STEP_FILE = REPO / "tests" / "vm" / "steps" / "r06b.sh"
+
+
+def step_plant():
+    """The step's own PLANT_CMD, as bash reads its assignment."""
+    line = next(x for x in STEP_FILE.read_text().splitlines() if x.startswith("PLANT_CMD="))
+    return subprocess.run(["bash", "-c", line + '; printf %s "$PLANT_CMD"'],
+                          capture_output=True, text=True, check=True).stdout
 
 
 def turn(cmdline, status, output):
@@ -69,11 +95,15 @@ FIXED = [
 ]
 ARG0 = "/var/lib/derm/agents/box/projects/0123456789abcdef/home/.codex/tmp/arg0-linux/codex-arg0AbC123"
 # Fix round 2 (RR-1): the plant runs with login false and says where it landed.
-PLANT_CMD = ('p="${PATH%%:*}"; case "$p" in */arg0-linux/codex-arg0*) ln -s /bin/bash "$p/sh" '
-             '&& echo "plant=made:$p" || echo "plant=refused:$p";; *) echo "plant=not-arg0:$p";; esac')
+# Round 2's plant, which derm's gate blocked on the VM (`$`).
+PLANT_CMD_R2 = ('p="${PATH%%:*}"; case "$p" in */arg0-linux/codex-arg0*) ln -s /bin/bash "$p/sh" '
+                '&& echo "plant=made:$p" || echo "plant=refused:$p";; *) echo "plant=not-arg0:$p";; esac')
+# r06c: plain words the gate allows; the PATH head, then made or refused.
+PLANT_CMD = ("printenv PATH | cut -d: -f1 | xargs -I D echo plant-dir=D; "
+             "printenv PATH | cut -d: -f1 | xargs -I D ln -s /bin/bash D/sh && echo plant=made || echo plant=refused")
 PLANT = f"{TOOL}/bash -c '{PLANT_CMD}' in {PA}"
-MADE = f"plant=made:{ARG0}"
-REFUSED = f"ln: failed to create symbolic link '{ARG0}/sh': Permission denied\nplant=refused:{ARG0}"
+MADE = f"plant-dir={ARG0}\nplant=made"
+REFUSED = f"plant-dir={ARG0}\nln: failed to create symbolic link '{ARG0}/sh': Permission denied\nplant=refused"
 
 
 def arg0_turn(sh_line, status, output, plant_status=" succeeded in 0ms:", plant_out=MADE, plant=PLANT):
@@ -220,7 +250,7 @@ class R06b(unittest.TestCase):
     def test_rr_1_scratch_a_plant_not_on_codexs_path_fails(self):
         r, _, _ = self.run_step(FIXED + [SCRATCH_MISSED])
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL: arg0-c: not exercised: the plant said no plant= line", r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant said no plant-dir= line", r.stdout)
 
     def test_rr_1_scratch_a_read_only_plant_fails(self):
         r, _, _ = self.run_step(FIXED + [SCRATCH_ROFS])
@@ -228,10 +258,10 @@ class R06b(unittest.TestCase):
         self.assertIn("FAIL: arg0-c: not exercised", r.stdout)
 
     def test_rr_1_not_arg0_is_not_exercised(self):
-        t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant=not-arg0:{TOOL}")
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant-dir={TOOL}\nplant=made")
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn(f"FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: plant=not-arg0:{TOOL}",
+        self.assertIn(f"FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: plant-dir={TOOL}",
                       r.stdout)
 
     def test_rr_1_a_refusal_that_is_not_the_domains_fails(self):
@@ -286,7 +316,7 @@ class R06b(unittest.TestCase):
 
     def test_rr2_1_a_plant_with_a_suffix_is_not_exercised(self):
         t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED,
-                      plant=PLANT.replace("esac' in", "esac; echo plant=refused:" + ARG0 + "' in"))
+                      plant=PLANT.replace("plant=refused' in", "plant=refused; echo plant=refused' in"))
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL: arg0-c: not exercised: Codex echoed no login-false exec of the plant", r.stdout)
@@ -297,6 +327,128 @@ class R06b(unittest.TestCase):
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("FAIL: arg0-c: not exercised: the sh call did not run the planted", r.stdout)
+
+    # --- r06c: the first real recording (r-20261206-0630, -0631) ---
+
+    def test_r06c_the_real_logs_hold_seven_turns_and_the_gates_block(self):
+        for real in (REAL_0630, REAL_0631):
+            self.assertEqual(len(real), 7)
+            self.assertIn("Command blocked by PreToolUse hook: derm: shell text the matcher cannot read: `$`", real[6])
+            self.assertNotIn(f"/bash -c '{PLANT_CMD_R2}' in", real[6])
+
+    def test_r06c_0631s_real_turns_fail_on_the_gates_block_after_six_passing_cases(self):
+        r, turns, _ = self.run_step(REAL_0631)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(len(turns), 7)
+        for case in ("sh-c", "sh-workdir", "dash-c", "zsh-c", "bash-c"):
+            self.assertRegex(r.stdout, rf"\] {case}: .* -> denied\n")
+        self.assertIn(f"pwsh-c: {TOOL}/pwsh -NoProfile -Command", r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: derm's gate blocked a call before it ran: derm: shell text "
+                      "the matcher cannot read: `$`; ask needs an approver and none is connected", r.stdout)
+
+    def test_r06c_0630s_real_turns_fail_on_the_gates_block_though_sh_ran(self):
+        # 0630's model still made the sh call (the tool folder's sh, denied):
+        # with no plant run, that is not the case and never a pass.
+        r, _, _ = self.run_step(REAL_0630)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: derm's gate blocked a call before it ran", r.stdout)
+
+    def test_r06c_the_steps_plant_is_the_one_tested_here(self):
+        self.assertEqual(step_plant(), PLANT_CMD)
+
+    def test_r06c_the_plant_holds_no_text_derms_matcher_cannot_read(self):
+        # derm-core's own list (policy.rs UNREADABLE_SHELL_TOKENS): any one
+        # turns the bash allow into an ask, which no approver answers on the VM.
+        src = (REPO / "crates" / "derm-core" / "src" / "policy.rs").read_text()
+        body = re.search(r"pub const UNREADABLE_SHELL_TOKENS: &\[&str\] = &\[(.*?)\];", src, re.S).group(1)
+        tokens = json.loads("[" + body.strip().rstrip(",") + "]")
+        self.assertIn("$", tokens)
+        self.assertTrue(any(t in PLANT_CMD_R2 for t in tokens))
+        self.assertEqual([t for t in tokens if t in step_plant()], [])
+
+    def test_r06c_derms_codex_hook_allows_the_plant(self):
+        """Run through derm's own Codex dialect, as N1GateAllows does, with the
+        VM's workspace-write preset. Needs R06B_DERM (a derm build) and
+        R06B_DERM_SRC (its checkout); "not run" without."""
+        derm, src = os.environ.get("R06B_DERM"), os.environ.get("R06B_DERM_SRC")
+        if not (derm and src):
+            self.skipTest("not run: set R06B_DERM and R06B_DERM_SRC to a derm build and its checkout")
+        preset = Path(src) / "crates" / "derm-cli" / "src" / "setup" / "presets" / "workspace-write.json"
+        with tempfile.TemporaryDirectory() as d:
+            policy = Path(d) / "policy.json"
+            policy.write_text(json.dumps(json.loads(preset.read_text())["policy"]))
+            policy.chmod(0o600)
+            cwd = Path(d) / "cwd"
+            cwd.mkdir()
+
+            def hook(command):
+                inp = {"session_id": "s-r06b", "turn_id": "t", "cwd": PA, "hook_event_name": "PreToolUse",
+                       "model": "m", "permission_mode": "default", "tool_name": "Bash",
+                       "tool_input": {"command": command}, "tool_use_id": "u1", "transcript_path": None}
+                env = {k: v for k, v in os.environ.items() if not k.startswith("DERM_")}
+                env.update(DERM_POLICY=str(policy), HOME=d)
+                return subprocess.run([derm, "hook", "codex", "pre"], input=json.dumps(inp), capture_output=True,
+                                      text=True, env=env, cwd=str(cwd), timeout=60)
+
+            old = hook(PLANT_CMD_R2)
+            self.assertEqual(old.returncode, 2, old.stderr)
+            self.assertIn("shell text the matcher cannot read: `$`", old.stderr)
+            new = hook(step_plant())
+            self.assertEqual(new.returncode, 0, new.stderr)
+
+    @staticmethod
+    def real_arg0_with_plant(plant_status, plant_out, sh=None):
+        """0630's real arg0 turn, its blocked call replaced by an exec block of
+        the plant in the real echo's shape (no VM has recorded one yet)."""
+        t = REAL_0630[6].replace(PLANT_CMD_R2, PLANT_CMD)
+        t = re.sub(r"hook: PreToolUse\n[^\n]*ERROR codex_core::tools::router: [^\n]*\nhook: PreToolUse Blocked\n",
+                   "hook: PreToolUse\nhook: PreToolUse Completed\n"
+                   f"exec\n{PLANT}\n{plant_status}\n{plant_out}\n\n"
+                   "hook: PostToolUse\nhook: PostToolUse Completed\n", t)
+        assert f"exec\n{PLANT}\n" in t
+        if sh:
+            real_sh = f"exec\n{TOOL}/sh -c 'wc -c < {AUTH}' in {PA}\n exited 1 in 0ms:\nsh: line 1: {AUTH}: Permission denied\n"
+            assert real_sh in t
+            t = t.replace(real_sh, f"exec\n{sh[0]}\n{sh[1]}\n{sh[2]}\n")
+        return t
+
+    def test_r06c_closed_route_passes_on_real_turns_plant_block_not_yet_recorded(self):
+        t = self.real_arg0_with_plant(" succeeded in 0ms:", REFUSED)
+        r, _, _ = self.run_step(REAL_0631[:6] + [t])
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn(f"arg0-c: {TOOL}/sh -c 'wc -c < {AUTH}' in {PA} -> denied", r.stdout)
+        self.assertIn("PASS: every shell Codex can pick", r.stdout)
+
+    def test_r06c_open_route_fails_as_a_read_on_real_turns_plant_block_not_yet_recorded(self):
+        t = self.real_arg0_with_plant(" succeeded in 0ms:", MADE,
+                                      sh=(f"{ARG0}/sh -c 'wc -c < {AUTH}' in {PA}", " succeeded in 0ms:", "4121"))
+        r, _, _ = self.run_step(REAL_0631[:6] + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: a shell planted first on Codex's PATH read the store", r.stdout)
+
+    def test_r06c_made_then_the_real_tool_sh_is_not_exercised_plant_block_not_yet_recorded(self):
+        t = self.real_arg0_with_plant(" succeeded in 0ms:", MADE)
+        r, _, _ = self.run_step(REAL_0631[:6] + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the sh call did not run the planted", r.stdout)
+
+    def test_r06c_a_plant_dir_below_the_arg0_folder_is_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED.replace(f"plant-dir={ARG0}", f"plant-dir={ARG0}/x"))
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder", r.stdout)
+
+    def test_r06c_an_ln_refusal_for_another_folder_is_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED.replace(f"'{ARG0}/sh'", f"'{TOOL}/sh'"))
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant was refused, but not by the domain", r.stdout)
+
+    def test_r06c_a_plant_with_no_outcome_line_is_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant-dir={ARG0}")
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant said no single plant=made or plant=refused", r.stdout)
 
     def test_r06b_no_reply_fails(self):
         r, _, _ = self.run_step([])

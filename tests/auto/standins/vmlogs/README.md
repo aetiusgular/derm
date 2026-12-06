@@ -40,6 +40,17 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   2026 by wave A3's F-2 lane (tests/auto/test_steps_a3a.py). Both turns
   hold Codex's echo `/usr/bin/sh -lc '...' in /srv/agents/pa`: a login
   call, the route r06b counts as not exercised.
+- `r-20261206-0630-r06b.log` and `r-20261206-0631-r06b.log`: runs
+  r-20261206-0630 (derm wip/acct-p4-a3d `caa1eb2`) and r-20261206-0631
+  (derm integration/acct-p4 `d4920ec`), both with the suite at
+  wip/auto-setup-n1 `b061173`; copied from derm-vm-results `f94c07a` and
+  `7e2ae75` (`results/<run>/steps/r06b.log`) on 6 Dec 2026 by wave A3's
+  r06c fix (tests/auto/test_steps_a3a.py). The first real recording of
+  r06b's turns: the six one-call cases with `login: false`, a `workdir`
+  and pwsh as Codex 0.167.2 echoes them, each refused; and arg0-c, whose
+  plant derm's gate blocked before it ran ("shell text the matcher cannot
+  read: `$`; ask needs an approver and none is connected"), so Codex
+  echoed no exec of it.
 
 One file is not from the VM:
 
