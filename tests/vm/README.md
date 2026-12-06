@@ -19,6 +19,7 @@ One file in `steps/`, `<id>.sh`, run by `bash`, with a header:
     # timeout: <seconds>
     # needs: <feature>            (optional)
     # kernel: yes | no             (optional; yes when absent)
+    # setup: none                  (optional: no build, account or sign-in store, when every step of the request says so)
     # after: <step>                (optional: runs after that step in an auto-tony run)
     # ends-signin: yes             (optional: logs out the stored sign-ins; auto-tony asks for a typed yes)
     # approver: yes                (optional: needs Tony at derm's approver; auto-tony says how)
@@ -29,7 +30,7 @@ kernel. The VM is built on the rig's running kernel and keeps it through a
 kernel update; while the two differ, the worker holds every request with a
 `kernel: yes` step and the watcher alerts once with the rebuild line (`sudo
 bash scripts/auto/rig-setup.sh --rebuild-vm`). Every step today runs through
-derm's sandbox layer, so none says `no`.
+derm's sandbox layer but gate and gate-suite, which say `no`.
 
 It passes or fails on exit codes, derm's own records and exact strings, never
 on a model's judgment (rules 9.12). Each harness turn is one short prompt with
@@ -101,12 +102,32 @@ exit 77 ("come back to Tony"), which the worker never reruns, so the count of
 reruns is kept; a limit at the first attempt is held by the worker (3.10).
 **Queue tapcmp and its four steps in a request with no other live step**: a
 limit in another step holds the whole request, and its next run would start
-the count again. Root also compares the two halves' own Codex lines. Only a pass writes the marker in `$OUT` that the
+the count again. By call C19 one
+function, `root_check`, judges both halves, from inotify events, root's audit
+log and the person's records alone; the two halves' own Codex lines, from the
+audit log, must be equal too.
+
+When tapcmp's result is `tony` (exit 77), the driver asks Tony itself, quoting
+the step's `TONY:` line, and starts nothing before his answer: the ntfy line
+does not say why it waits (C17R-8). A run cut off by a crash is redone from
+its start, so the driver reads what log there is and counts its strays first
+(C17R-9). Only a pass writes the marker in `$OUT` that the
 other four need to count, so a request that names one names tapcmp first.
 
 `live/` holds the live-model forms of n1, r06b, r12 and r12u, with
 `codex_record.py`, which reads Codex's session record. The worker runs none
 of them. Their parsers and tests stay.
+
+## The Linux gate
+
+`gate` runs ci.yml's `rust` and `node` jobs and `gate-suite` its `auto` job, in
+the VM (D8: repository code never runs on the rig's host). Both are by name
+only, use no harness turn, and are queued with no other kind of step. They
+test the request's `commit`. Everything runs as the user `gate`, with no sudo,
+no agent account and no sign-in store. The toolchain is root's, copied from
+the snapshot; crates, npm packages, ruff's wheel (pinned by hash) and
+shellcheck are fetched in the run. `gate.py` fails when ci.yml has a command
+it does not know.
 
 ## The harnesses' packages
 

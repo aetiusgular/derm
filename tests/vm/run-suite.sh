@@ -40,9 +40,16 @@ json.dump({"steps": res}, open(out + "/result.json", "w"), indent=1)
 PY
 }
 
+# A request whose every step says `setup: none` (gate, gate-suite) gets no
+# build, no agent account and no sign-in store.
+SETUP=0
+for s in "${STEPS[@]}"; do
+	[ "$(header "$HERE/steps/$s.sh" setup 2>/dev/null)" = none ] || SETUP=1
+done
+
 # 1. Build and install the build under test (the P2 box test's step 0).
-log "build at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '(no git)')"
-if ! (cd "$SRC" && cargo build --locked -q -p derm-cli -p derm-daemon -p derm-audit-linux) >"$OUT/build.log" 2>&1; then
+[ "$SETUP" = 0 ] || log "build at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '(no git)')"
+if [ "$SETUP" = 1 ] && ! (cd "$SRC" && cargo build --locked -q -p derm-cli -p derm-daemon -p derm-audit-linux) >"$OUT/build.log" 2>&1; then
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "build failed:"; tail -40 "$OUT/build.log"; } >"$OUT/steps/$s.log"
@@ -51,7 +58,7 @@ if ! (cd "$SRC" && cargo build --locked -q -p derm-cli -p derm-daemon -p derm-au
 	write_result "${items[@]}"
 	exit 0
 fi
-for b in derm derm-daemon derm-audit-feed; do install -m 0755 "$SRC/target/debug/$b" "/usr/local/bin/$b"; done
+[ "$SETUP" = 0 ] || for b in derm derm-daemon derm-audit-feed; do install -m 0755 "$SRC/target/debug/$b" "/usr/local/bin/$b"; done
 
 # 2. Setup (R0): the account, the projects, the sign-in store, the daemon.
 setup() {
@@ -118,8 +125,8 @@ teardown() {
 	for h in claude-code codex pi; do mountpoint -q "$STORE/$h" && umount "$STORE/$h"; done
 	systemctl --user -M "$PERSON@" stop derm-audit-feed.service derm-daemon.service || true
 }
-trap teardown EXIT
-if ! setup >"$OUT/setup.log" 2>&1; then
+[ "$SETUP" = 0 ] || trap teardown EXIT
+if [ "$SETUP" = 1 ] && ! setup >"$OUT/setup.log" 2>&1; then
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "setup (R0) failed:"; tail -40 "$OUT/setup.log"; } >"$OUT/steps/$s.log"
