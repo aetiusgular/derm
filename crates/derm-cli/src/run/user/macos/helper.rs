@@ -145,6 +145,8 @@ pub(crate) trait Host {
     /// and holds the account (C4), and the account is closed as the
     /// installer left it (C2). `Err` says what is not and what mends it.
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
+    /// [`super::stage::leave_folder`], as the account, right after the drop.
+    fn leave_folder(&mut self) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -658,8 +660,9 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     }
     // 8b. As root, as late as it can be: pf (C4) and the account (C2).
     host.walls(&a.account, &acct)?;
-    // 9.
+    // 9. And out of the person's folder (M1-3).
     host.drop_to(acct.uid, acct.gid)?;
+    host.leave_folder()?;
     // 10. As the account, in the new session.
     let expected = expected_keychain(&a.home);
     let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
@@ -830,6 +833,9 @@ fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // As a chat's 8b: a sign-in has no profile, so pf alone holds it.
     host.walls(&a.account, &acct)?;
     host.drop_to(acct.uid, acct.gid)?;
+    // M1-3: the harness signs in there (`stage::EMPTY_FOLDER` says why not
+    // in the account's home or store).
+    host.leave_folder()?;
     let expected = expected_keychain(&a.home);
     let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
     super::keychain_verdict(&KeychainProbe {
@@ -857,6 +863,7 @@ fn run_present(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
         let (_, acct) = caller_and_account(host, &account, &home)?;
         same_real_path(host, "home", &home)?;
         host.drop_to(acct.uid, acct.gid)?;
+        host.leave_folder()?;
         // p3d review 1, R6: `signin` and `signin/<h>` are the account's own
         // 0700 folders, not links, before the file's `lstat` (which follows
         // the folders on the way). A folder not there: no file (3).
@@ -1157,6 +1164,10 @@ impl Host for RealHost {
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String> {
         crate::agents::macos::install::walls::both_up(account, acct.uid, acct.gid)
             .map_err(|e| format!("derm-macos-account: refused: {e}"))
+    }
+
+    fn leave_folder(&mut self) -> Result<(), String> {
+        super::stage::leave_folder()
     }
 }
 

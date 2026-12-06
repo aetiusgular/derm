@@ -30,6 +30,7 @@ enum Fail {
     Keychain,
     Token,
     Walls,
+    Leave,
 }
 
 struct Fake {
@@ -239,6 +240,9 @@ impl Host for Fake {
         assert_eq!((account, acct.uid, acct.gid), ("derm-max", UID, UID));
         self.step("walls", Fail::Walls)
     }
+    fn leave_folder(&mut self) -> Result<(), String> {
+        self.step("leave_folder", Fail::Leave)
+    }
 }
 
 /// The project home the examples' chats may write (inside the home).
@@ -288,6 +292,7 @@ fn all() -> Vec<&'static str> {
         "sweep",
         "walls",
         "drop_to",
+        "leave_folder",
         "keychain",
         "write_token",
         "write_script",
@@ -372,6 +377,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
         (Fail::Sweep, "sweep"),
         (Fail::Walls, "walls"),
         (Fail::Drop, "drop_to"),
+        (Fail::Leave, "leave_folder"),
         (Fail::Keychain, "keychain"),
         (Fail::Token, "write_token"),
     ] {
@@ -721,6 +727,7 @@ fn login_mode_checks_like_a_start_and_execs_the_plan_env_without_a_sweep_or_prof
             "session_create",
             "walls",
             "drop_to",
+            "leave_folder",
             "keychain",
             "exec"
         ]
@@ -839,6 +846,7 @@ fn present_mode_lstat_as_the_account_exit_0_3_1_never_opens() {
                 "account",
                 "real_path",
                 "drop_to",
+                "leave_folder",
                 "lstat",
                 "lstat",
                 "lstat"
@@ -1154,7 +1162,14 @@ fn r6_present_checks_the_sign_in_folders_are_the_accounts_own_before_the_file() 
         }
         v
     };
-    let head = ["clear_env", "audit_uid", "account", "real_path", "drop_to"];
+    let head = [
+        "clear_env",
+        "audit_uid",
+        "account",
+        "real_path",
+        "drop_to",
+        "leave_folder",
+    ];
     for (stats, code, lstats) in [
         (good.clone(), 0u8, 3usize),
         (set(&file, None), 3, 3),
@@ -1873,4 +1888,36 @@ fn m12_a_wall_that_is_down_refuses_a_chat_and_a_sign_in_before_the_drop() {
     h.fail = Fail::Walls;
     assert_eq!(run_mode(&mut h, &sweep_args()).0, 0);
     assert!(!h.calls.iter().any(|c| c == "walls"));
+}
+
+/// M1-3: whatever runs as the account has left the folder the person ran
+/// derm in, and one it cannot leave refuses. A sign-in's environment names
+/// no folder of the person's either.
+#[test]
+fn m14_a_sign_in_leaves_the_persons_folder_or_refuses() {
+    for args in [
+        login_args(),
+        argv(true),
+        present_args("signin/codex/auth.json"),
+    ] {
+        let mut h = Fake::new();
+        if args[0] == LOGIN {
+            h.plan_text = login_plan();
+        }
+        h.fail = Fail::Leave;
+        let (code, why) = run_mode(&mut h, &args);
+        assert_eq!((code, why.as_str()), (1, "leave_folder failed"));
+        assert_eq!(h.calls.last().unwrap(), "leave_folder");
+    }
+    let mut h = Fake::new();
+    h.plan_text = launch::encode_plan(&[
+        ("PWD".into(), "/Users/p/x".into()),
+        ("OLDPWD".into(), "/Users/p".into()),
+    ])
+    .unwrap();
+    run_mode(&mut h, &login_args());
+    let (_, env) = h.exec.unwrap();
+    assert!(env.iter().all(|(k, _)| k != "PWD" && k != "OLDPWD"));
+    // Nothing moves a sign-in after that: no folder the account can write.
+    assert!(h.cwd.is_none());
 }

@@ -17,6 +17,7 @@ enum Fail {
     Session,
     NotNew,
     Drop,
+    Leave,
 }
 
 struct Fake {
@@ -77,6 +78,9 @@ impl Host for Fake {
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String> {
         assert_eq!((uid, gid), (UID, 601));
         self.step("drop_to", Fail::Drop)
+    }
+    fn leave_folder(&mut self) -> Result<(), String> {
+        self.step("leave_folder", Fail::Leave)
     }
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         self.calls.push("exec".into());
@@ -207,6 +211,7 @@ fn run_as_order_is_session_then_drop_then_exec_with_home_and_path_only() {
             "account",
             "session_create",
             "drop_to",
+            "leave_folder",
             "exec"
         ]
     );
@@ -228,6 +233,7 @@ fn run_as_order_is_session_then_drop_then_exec_with_home_and_path_only() {
         (Fail::Session, "session_create"),
         (Fail::NotNew, "session_create"),
         (Fail::Drop, "drop_to"),
+        (Fail::Leave, "leave_folder"),
     ] {
         let mut h = Fake::new();
         h.fail = fail;

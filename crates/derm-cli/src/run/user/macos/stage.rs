@@ -130,6 +130,41 @@ pub(crate) fn drop_to(uid: u32, gid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Where everything derm runs as the account starts (M1-3): macOS's own
+/// empty folder, root's, by its real path.
+///
+/// Not the account's home or store. A harness reads project files from its
+/// working folder and the ones above it: Codex 0.167.2's `login` loads its
+/// whole config (`codex-rs/cli/src/login.rs:673-683` at `rust-v0.167.2`),
+/// whose layers are `${PWD}/config.toml` and every `.codex/config.toml` up to
+/// the root (`codex-rs/config/src/loader/mod.rs:133-135`). A sign-in has no
+/// Seatbelt profile and its store in reach, so it must not start where
+/// anything a chat ran could have left such a file. Only root writes here
+/// and in every folder above.
+pub(crate) const EMPTY_FOLDER: &str = "/private/var/empty";
+
+/// As the account, after the drop: into [`EMPTY_FOLDER`], out of the folder
+/// the person ran derm in. That one the account may not be able to read,
+/// and where it can, an inherited working folder gives it what a 0700
+/// folder above keeps from it. Refuses unless the folder and each above it
+/// are root's, no link, and only root can change them.
+pub(crate) fn leave_folder() -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let refuse = |why: String| format!("derm-macos-account: refused: {why}");
+    for dir in std::path::Path::new(EMPTY_FOLDER).ancestors() {
+        let m = std::fs::symlink_metadata(dir)
+            .map_err(|e| refuse(format!("{}: {e}", dir.display())))?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(refuse(format!(
+                "{} is not a folder only root can change",
+                dir.display()
+            )));
+        }
+    }
+    std::env::set_current_dir(EMPTY_FOLDER)
+        .map_err(|e| refuse(format!("chdir {EMPTY_FOLDER}: {e}")))
+}
+
 /// X: `execve(argv[0], argv, env)` with exactly `env`; returns only on
 /// failure, with why.
 pub(crate) fn exec_clean(argv: &[String], env: &[(String, String)]) -> String {
