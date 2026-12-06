@@ -2328,3 +2328,99 @@ fn p2b_7_a_card_was_shown_for_a_no_a_timeout_and_a_late_yes_only() {
     assert!(!crate::run::renewal_card_shown(&a(false, "none", false)));
     assert!(!crate::run::renewal_card_shown(&Err("socket".into())));
 }
+
+// ---- fix 3b: review 1 P4C-1 and P4C-3 on Linux's ROOT_STEP ----
+
+/// Runs Linux's [`ROOT_STEP`] as sudo would: the person's folder `src`
+/// with `install.sh` and `derm-extra` (each regular, 0600), root's folder,
+/// the list derm sends, `/bin/sh` for the installer.
+#[cfg(target_os = "linux")]
+fn linux_root_step(
+    d: &Path,
+    install: &str,
+    edit: impl Fn(&Path),
+) -> (std::process::ExitStatus, PathBuf) {
+    let src = d.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("install.sh"), install).unwrap();
+    std::fs::write(src.join("extra"), b"extra\n").unwrap();
+    let list = root_list(&[("install.sh", install.as_bytes()), ("extra", b"extra\n")]);
+    edit(&src);
+    let root = d.join("root");
+    std::fs::create_dir(&root).unwrap();
+    let st = Command::new("/bin/sh")
+        .args(["-c", ROOT_STEP, "derm-agents-install"])
+        .arg(&src)
+        .arg(&root)
+        .arg(&list)
+        .arg("/bin/sh")
+        .args(["--account", "work"])
+        .status()
+        .unwrap();
+    (st, root)
+}
+
+#[cfg(target_os = "linux")]
+fn left(p: &Path) -> Vec<String> {
+    std::fs::read_dir(p)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// P4C-1 on Linux: root copies only a regular file of the person's folder,
+/// never through a link (even to a file holding the listed bytes) and never
+/// a folder; a file grown past its listed size is not run either.
+#[cfg(target_os = "linux")]
+#[test]
+fn f3b_linux_root_copies_no_link_or_non_regular_file_and_no_file_past_its_size() {
+    for case in ["link", "folder", "grown"] {
+        let d = dir("f3b-link");
+        let ran = d.0.join("ran");
+        let install = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        let elsewhere = d.0.join("elsewhere");
+        std::fs::write(&elsewhere, b"extra\n").unwrap();
+        let (st, root) = linux_root_step(&d.0, &install, |src| {
+            let x = src.join("extra");
+            std::fs::remove_file(&x).unwrap();
+            match case {
+                "link" => std::os::unix::fs::symlink(&elsewhere, &x).unwrap(),
+                "folder" => std::fs::create_dir(&x).unwrap(),
+                _ => {
+                    let mut big = b"extra\n".to_vec();
+                    big.resize(1 << 20, b'x');
+                    std::fs::write(&x, big).unwrap();
+                }
+            }
+        });
+        assert_eq!(st.code(), Some(97), "{case}");
+        assert!(!ran.exists(), "{case}: the installer ran");
+        assert_eq!(left(&root), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// P4C-3 on Linux: a signal to the root step (Ctrl-C at the installer's own
+/// question reaches both) still removes root's copy.
+#[cfg(target_os = "linux")]
+#[test]
+fn f3b_linux_a_signal_to_the_root_step_leaves_no_root_copy() {
+    for (sig, n) in [("INT", 2), ("TERM", 15), ("HUP", 1)] {
+        let d = dir("f3b-sig");
+        let install = format!("#!/bin/sh\nkill -s {sig} $PPID\nkill -s {sig} $$\nexit 0\n");
+        let (st, root) = linux_root_step(&d.0, &install, |_| {});
+        assert_eq!(st.code(), Some(128 + n), "{sig}: {st:?}");
+        assert_eq!(left(&root), Vec::<String>::new(), "{sig}");
+    }
+}
+
+/// The step reads each file at most its listed size plus one byte, refuses
+/// a link or a non-regular file before it reads, and its list carries each
+/// size.
+#[test]
+fn f3b_linux_root_step_reads_at_most_each_size() {
+    assert!(ROOT_STEP.contains(r#"head -c "$((s + 1))" < "$src/$n" > "$d/$n""#));
+    assert!(ROOT_STEP.contains(r#"[ -f "$src/$n" ] && [ ! -L "$src/$n" ]"#));
+    assert!(!ROOT_STEP.contains("cp "), "{ROOT_STEP}");
+    assert!(ROOT_STEP.contains("trap 'out 130' INT"));
+}

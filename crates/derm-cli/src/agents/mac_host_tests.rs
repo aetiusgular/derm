@@ -392,6 +392,7 @@ fn p4c_install_refuses_before_sudo_and_names_the_absolute_installer_line() {
         let mut h = Installing {
             host: host(&r.d),
             installer: i,
+            derm: None,
         };
         let why = h.install("work", "Max").unwrap_err();
         assert!(
@@ -441,4 +442,158 @@ fn p4c_the_real_installer_is_b2s_package_by_absolute_paths_all_checked() {
         assert!(!ROOT_STEP.contains(&format!(" {w} ")), "{w}");
         assert!(!ROOT_STEP.contains(&format!("({w} ")), "{w}");
     }
+}
+
+// ---- fix 3b: review 1 P4C-1 to P4C-4 ----
+
+/// Runs [`ROOT_STEP`] as `/bin/sh` would under sudo: the person's folder
+/// `src`, root's folder, the list, `/bin/sh` for the installer.
+fn root_step(src: &Path, root: &Path, list: &str) -> std::process::ExitStatus {
+    std::process::Command::new("/bin/sh")
+        .args(["-c", ROOT_STEP, "derm-agents-install"])
+        .arg(src)
+        .arg(root)
+        .arg(list)
+        .arg("/bin/sh")
+        .args(["--account", "work", "--subscription", "Max"])
+        .status()
+        .unwrap()
+}
+
+/// The person's folder with `install.sh` (the stand-in) and `derm`; the
+/// list derm would send for them.
+fn person(r: &Rig, install: &str, derm: &[u8]) -> (PathBuf, String) {
+    let src = r.d.0.join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("install.sh"), install).unwrap();
+    std::fs::write(src.join("derm"), derm).unwrap();
+    let list = crate::agents::root_list(&[("install.sh", install.as_bytes()), ("derm", derm)]);
+    (src, list)
+}
+
+/// P4C-1: root copies only a regular file of the person's folder, never
+/// one through a link (which could name a device, a FIFO or a file of
+/// root's), even when what the link names holds the listed bytes; and a
+/// file that grew past its listed size is not run.
+#[test]
+fn f3b_root_copies_no_link_or_non_regular_file_and_no_file_past_its_size() {
+    for case in ["link", "folder", "grown"] {
+        let r = rig();
+        let install = stand_in_install(&r.got);
+        let (src, list) = person(&r, &install, b"the person's derm\n");
+        let derm = src.join("derm");
+        match case {
+            "link" => {
+                let real = r.d.0.join("elsewhere");
+                std::fs::write(&real, b"the person's derm\n").unwrap();
+                std::fs::remove_file(&derm).unwrap();
+                std::os::unix::fs::symlink(&real, &derm).unwrap();
+            }
+            "folder" => {
+                std::fs::remove_file(&derm).unwrap();
+                std::fs::create_dir(&derm).unwrap();
+            }
+            _ => {
+                let mut big = b"the person's derm\n".to_vec();
+                big.resize(1 << 20, b'x');
+                std::fs::write(&derm, big).unwrap();
+            }
+        }
+        let st = root_step(&src, &r.root, &list);
+        assert_eq!(st.code(), Some(97), "{case}");
+        assert!(!r.got.exists(), "{case}: the installer ran");
+        assert_eq!(left_in(&r.root), Vec::<String>::new(), "{case}");
+    }
+}
+
+/// P4C-1 and P4C-2: root reads at most each file's listed size plus one
+/// byte into a file the shell makes (no `cp`, so no link followed without
+/// bound and no extended attribute or ACL carried; no `-p`, no `ditto`);
+/// the list carries each size; the installer clears any ACL on the root
+/// copies it makes before it reads their sha256s (`/usr/bin/install`
+/// copies a source's ACL and extended attributes: file_cmds-479
+/// `install/xinstall.c:1124`, `:1203`).
+#[test]
+fn f3b_roots_copy_reads_at_most_each_size_and_carries_no_attributes() {
+    assert!(ROOT_STEP.contains(r#"/usr/bin/head -c "$((s + 1))" < "$src/$n" > "$d/$n""#));
+    assert!(ROOT_STEP.contains(r#"[ -f "$src/$n" ] && [ ! -L "$src/$n" ]"#));
+    for w in ["/bin/cp", "cp ", " -p", "ditto", "-R"] {
+        assert!(!ROOT_STEP.contains(w), "{w}");
+    }
+    let list = crate::agents::root_list(&[("install.sh", b"abc"), ("derm", b"")]);
+    assert_eq!(
+        list,
+        format!(
+            "{}  install.sh  3\n{}  derm  0\n",
+            crate::agents::sha256_hex(b"abc"),
+            crate::agents::sha256_hex(b"")
+        )
+    );
+    let install = PACKAGE[0].1;
+    let clear = install
+        .find(r#"run /bin/chmod -N "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO""#)
+        .expect("install.sh clears the root copies' ACLs");
+    assert!(
+        clear
+            > install
+                .find(r#""$HERE/uninstall.sh" "$ROOT_UNDO""#)
+                .unwrap()
+    );
+    assert!(clear < install.find("/usr/bin/shasum -a 256").unwrap());
+}
+
+/// P4C-3: a signal (Ctrl-C at the installer's own question, a hang-up, a
+/// kill) still removes root's copy: the installer stand-in signals the
+/// root step and then itself, as a terminal's Ctrl-C reaches both.
+#[test]
+fn f3b_a_signal_to_the_root_step_leaves_no_root_copy() {
+    for (sig, n) in [("INT", 2), ("TERM", 15), ("HUP", 1)] {
+        let r = rig();
+        let install = format!("#!/bin/sh\nkill -s {sig} $PPID\nkill -s {sig} $$\nexit 0\n");
+        let (src, list) = person(&r, &install, b"derm\n");
+        let st = root_step(&src, &r.root, &list);
+        assert_eq!(st.code(), Some(128 + n), "{sig}: {st:?}");
+        assert_eq!(left_in(&r.root), Vec::<String>::new(), "{sig}");
+    }
+}
+
+/// P4C-4: this derm's file is read and hashed before the person's yes
+/// (`prepare_install`, which `add` calls before it asks), and root gets
+/// those bytes: a file swapped at that path while the question waits is
+/// not what root installs.
+#[test]
+fn f3b_root_gets_the_derm_read_before_the_yes_not_the_file_after() {
+    let r = rig();
+    let install = stand_in_install(&r.got);
+    let pkg = [
+        ("install.sh", install.as_str()),
+        ("uninstall.sh", "the undo\n"),
+    ];
+    let mut h = Installing {
+        host: host(&r.d),
+        installer: installer(&r, fake_sudo(&r.d.0, ""), &pkg),
+        derm: None,
+    };
+    let shown = h.prepare_install().unwrap().expect("a line to show");
+    assert!(
+        shown.contains(&crate::agents::sha256_hex(b"the person's derm\n")),
+        "{shown}"
+    );
+    assert!(shown.contains(&r.derm.display().to_string()), "{shown}");
+    std::fs::write(&r.derm, "a swapped derm\n").unwrap();
+    assert_eq!(h.install("work", "Max"), Ok(5));
+    let got = std::fs::read_to_string(&r.got).unwrap();
+    assert!(got.contains("derm=the person's derm|"), "{got}");
+    // What does not hold is said before the yes too.
+    let mut bad = Installing {
+        host: host(&r.d),
+        installer: {
+            let mut i = installer(&r, fake_sudo(&r.d.0, ""), &pkg);
+            i.derm = Err("this derm's program: gone".into());
+            i
+        },
+        derm: None,
+    };
+    let why = bad.prepare_install().unwrap_err();
+    assert!(why.contains("gone"), "{why}");
 }

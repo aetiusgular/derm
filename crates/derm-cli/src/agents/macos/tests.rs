@@ -369,6 +369,10 @@ struct Rec {
     removed: Vec<String>,
     installed: Vec<(String, String)>,
     install_adds: bool,
+    /// `prepare_install` calls, what it shows, or why it refuses.
+    prepared: usize,
+    prepare_shows: Option<String>,
+    prepare_err: Option<String>,
 }
 
 impl Host for Rec {
@@ -398,6 +402,13 @@ impl Host for Rec {
             Some(signin::PRESENT_MODE) => self.present_exit,
             _ => Some(99),
         })
+    }
+    fn prepare_install(&mut self) -> Result<Option<String>, String> {
+        self.prepared += 1;
+        match &self.prepare_err {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.prepare_shows.clone()),
+        }
     }
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
         self.installed.push((slug.into(), label.into()));
@@ -790,4 +801,55 @@ fn fix1a_add_prints_no_root_command_relative_to_the_current_folder() {
         "{}",
         o.out
     );
+}
+
+/// P4C-4: `add` reads this derm (and runs every check root's run needs)
+/// before it asks, and shows what it read: a "no" still found it read; a
+/// refusal there asks nothing and runs nothing; `--print` reads nothing.
+#[test]
+fn handwritten_add_reads_this_derm_before_the_yes_and_shows_it() {
+    let mut h = Rec {
+        prepare_shows: Some("this derm: /opt/derm (sha256 0123abcd)".into()),
+        ..Default::default()
+    };
+    let o = go(
+        &mut h,
+        true,
+        None,
+        false,
+        &["add", "work", "--subscription", "Max"],
+    );
+    assert_eq!((o.code, h.prepared), (1, 1), "{}{}", o.out, o.err);
+    let shown = o
+        .out
+        .find("this derm: /opt/derm (sha256 0123abcd)")
+        .expect(&o.out);
+    assert!(shown < o.out.find("not run").unwrap(), "{}", o.out);
+    assert!(h.installed.is_empty());
+    let o = go(
+        &mut h,
+        true,
+        None,
+        true,
+        &["add", "work", "--subscription", "Max", "--print"],
+    );
+    assert_eq!((o.code, h.prepared), (0, 1));
+    let mut h = Rec {
+        prepare_err: Some("this derm's program: gone".into()),
+        ..Default::default()
+    };
+    let o = go(
+        &mut h,
+        true,
+        None,
+        true,
+        &["add", "work", "--subscription", "Max"],
+    );
+    assert_eq!(o.code, 1);
+    assert!(
+        o.err.contains("this derm's program: gone; not run"),
+        "{}",
+        o.err
+    );
+    assert!(h.installed.is_empty());
 }

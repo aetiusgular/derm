@@ -60,6 +60,9 @@ pub(crate) trait Host {
     /// Runs `argv` (the root step's line) with the terminal's stdio when
     /// `interactive`, else none; its exit code (`None`: killed).
     fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String>;
+    /// Before the person's yes: reads this derm's program and runs every
+    /// check root's run needs; what to show the person, or why not.
+    fn prepare_install(&mut self) -> Result<Option<String>, String>;
     /// Runs lane B2's installer as root for `slug` (on the person's yes);
     /// its exit code, or why it did not run.
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String>;

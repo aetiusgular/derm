@@ -893,6 +893,15 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     code
 }
 
+/// The list a root step reads: one line per file (red stub: the old
+/// `<hash>  <name>` lines).
+pub(crate) fn root_list(files: &[(&str, &[u8])]) -> String {
+    files
+        .iter()
+        .map(|(n, b)| format!("{}  {n}\n", sha256_hex(b)))
+        .collect()
+}
+
 /// The package's interpreter and its `sha256sum` list (`<hash>  <name>`, one
 /// line each). Refuses a package with no `install.sh` or a name that is not
 /// one plain word.

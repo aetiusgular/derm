@@ -161,6 +161,8 @@ impl Installer<'static> {
 pub(crate) struct Installing<'a> {
     pub host: MacHost,
     pub installer: Installer<'a>,
+    /// This derm's program, read before the yes.
+    pub derm: Option<Vec<u8>>,
 }
 
 impl Installing<'static> {
@@ -169,6 +171,7 @@ impl Installing<'static> {
         Installing {
             host: MacHost::real(settings, home),
             installer: Installer::real(),
+            derm: None,
         }
     }
 }
@@ -191,6 +194,9 @@ impl Host for Installing<'_> {
     }
     fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String> {
         self.host.run(argv, interactive)
+    }
+    fn prepare_install(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
     }
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
         run_installer(&self.installer, slug, label).map_err(|why| {
@@ -367,6 +373,10 @@ impl Host for MacHost {
             .status()
             .map(|s| s.code())
             .map_err(|e| format!("{prog}: {e}"))
+    }
+
+    fn prepare_install(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
