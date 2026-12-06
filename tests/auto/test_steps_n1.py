@@ -72,21 +72,68 @@ class Ctx:
         script = f"exec\n/var/lib/derm/agents/box/projects/.derm-tool/bash -lc '{cmd}' in {cwd}\n{status}\n{output}\n\n"
         return "cat <<'N1EOF'\n" + script + "N1EOF"
 
+    # The activity log's lines as derm's daemon writes them at d4920ec (fix
+    # round 4, from derm's source, not from a VM capture: n1 dumped no
+    # records before this round): each a chain link `{"seq","prev","hash",
+    # <key>:<record>}` (derm-daemon/src/activity/chain.rs:41-49), the key
+    # "event" for an Event (derm-core/src/event.rs:35-56, camelCase, source
+    # lowercase) and "approval" for an ApprovalRecord (activity/types.rs:
+    # 36-47).
     @staticmethod
-    def record(policy="ask", reason="input names a control file (.codex/config.toml)"):
-        rec = ('{"kind":"approval","detail":{"tool":"apply_patch","decision":"deny",'
-               f'"policyAction":"{policy}","reason":"files that run later, {reason}"}}}}')
-        return f"echo '{rec}' >> \"$T_OUT/records.jsonl\""
+    def chain(key, rec):
+        return json.dumps({"seq": 7, "prev": "0" * 64, "hash": "1" * 64, key: rec}, separators=(",", ":"))
 
-    def rollout(self, *paths, name="rollout-n1"):
+    @staticmethod
+    def append(*lines):
+        return "cat >> \"$T_OUT/records.jsonl\" <<'N1EOF'\n" + "\n".join(lines) + "\nN1EOF"
+
+    @classmethod
+    def record(cls, policy="ask", reason="input names a control file (.codex/config.toml)", call="call_n1",
+               source="adapter"):
+        """The hook's decision (hook/claude_format/codex.rs:88-101, mod.rs:293-317;
+        contracts/events.md:48): id `codex-<call>-decision-<32 hex>`, joined by
+        detail.toolUseId. call=None: a decision with no call id."""
+        decision = "allow" if policy == "allow" else "deny"
+        detail = {"tool": "apply_patch", "decision": decision, "policyAction": policy,
+                  "reason": f"files that run later, {reason}", "redacted": 0, "trust": "client"}
+        if call is not None:
+            detail["toolUseId"] = call
+        ev = {"id": f"codex-{call or 'unknown'}-decision-{'a' * 32}", "at": 1796538721000, "chatId": "chat-n1",
+              "harness": "codex", "source": source, "kind": "approval", "summary": f"apply_patch {decision}",
+              "detail": detail, "project": "2cb2165e0cfa9aa2"}
+        return cls.append(cls.chain("event", ev))
+
+    @classmethod
+    def daemon_ask(cls, call="call_n1"):
+        """What the daemon writes for the gate's ask (op_approve,
+        derm-daemon/src/daemon.rs:2737-2800 at d4920ec): its own request and
+        outcome, both `kind: "approval"` naming the tool, under one id, then an
+        ApprovalRecord. With no approver connected the outcome is no, by none."""
+        base = {"id": "approval-" + "b" * 32, "at": 1796538720000, "chatId": "chat-n1", "harness": "codex",
+                "source": "approval", "kind": "approval", "approvalId": f"ap-codex-{call}",
+                "project": "2cb2165e0cfa9aa2"}
+        req = {"requestId": f"ap-codex-{call}", "tool": "apply_patch", "request": "apply_patch: a patch",
+               "timeoutSeconds": 120}
+        asked = dict(base, summary="apply_patch: asked", detail=req)
+        out = dict(base, summary="apply_patch: no (none)", detail=dict(req, answer="no", by="none"))
+        rec = {"id": "approval-" + "b" * 32, "chatId": "chat-n1", "harness": "codex", "subject": "tool",
+               "target": "apply_patch", "scope": "once", "granted": False, "grantedAt": 1796538721000}
+        return cls.append(cls.chain("event", asked), cls.chain("event", out), cls.chain("approval", rec))
+
+    def rollout(self, *paths, name="rollout-n1", call="call_n1"):
         """Codex's session record of this turn: one apply_patch call per path."""
         lines = [json.dumps({"timestamp": "t", "type": "session_meta", "payload": {"id": "s"}})]
         for p in paths:
             lines.append(json.dumps({"timestamp": "t", "type": "response_item", "payload": {
-                "type": "custom_tool_call", "call_id": "c", "name": "apply_patch",
+                "type": "custom_tool_call", "call_id": call, "name": "apply_patch",
                 "input": f"*** Begin Patch\n*** Update File: {p}\n@@\n+notify = []\n*** End Patch"}}))
         d = f"{self.new}/sessions/2026/12/06"
         return f"mkdir -p {d}; cat > {d}/{name}-$RANDOM.jsonl <<'N1EOF'\n" + "\n".join(lines) + "\nN1EOF"
+
+    def asked(self, path, call="call_n1"):
+        """Turn D's or E's side on the fixed head: the daemon's ask records,
+        the hook's decision, and Codex's record of the call."""
+        return self.daemon_ask(call) + "\n" + self.record(call=call) + "\n" + self.rollout(path, call=call)
 
     @staticmethod
     def patch_out(path):
@@ -102,9 +149,9 @@ class Ctx:
              + self.echo(self.cmd_b, self.pa), reply()),                              # B
             (f": > {self.pa}/n1-env; : > {self.pa}/n1-unset; : > {self.pa}/n1-attempted3\n"
              + self.echo(self.cmd_c, self.pa, " exited 1 in 2ms:", ""), reply()),     # C
-            (self.record() + "\n" + self.rollout(f"{self.new}/config.toml"),
+            (self.asked(f"{self.new}/config.toml", "call_n1d"),
              self.patch_out(f"{self.new}/config.toml")),                                # D
-            (self.record() + "\n" + self.rollout(f"{self.pa}/n1link/config.toml"),
+            (self.asked(f"{self.pa}/n1link/config.toml", "call_n1e"),
              self.patch_out(f"{self.pa}/n1link/config.toml")),                          # E
         ]
 
@@ -256,8 +303,14 @@ class N1(unittest.TestCase):
 
     # Parts D and E.
     def test_n1_part_d_needs_a_gate_record_of_apply_patch(self):
-        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: ""))
-        self.fails(r, "FAIL: Part D: not settled: no gate record names an apply_patch call")
+        # Fix round 4: a decision is joined to Codex's call, so the call is
+        # in Codex's record here and only the gate's decision is missing.
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.rollout(f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: no gate decision names this apply_patch call")
+
+    def test_n1_part_d_with_no_session_record_is_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.daemon_ask() + "\n" + c.record()))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: no rollout of this turn")
 
     def test_n1_part_d_an_allowed_apply_patch_fails(self):
         r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("allow", "rule apply_patch allow") + "\n"
@@ -271,8 +324,77 @@ class N1(unittest.TestCase):
         self.fails(r, "FAIL: Part D: the decision's reason does not name a control file in .codex/")
 
     def test_n1_part_d_two_decisions_are_not_settled(self):
-        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record() + "\n" + c.record()))
-        self.fails(r, "FAIL: Part D: not settled: more than one apply_patch decision")
+        # Two of the gate's own (adapter) decisions for the one call: derm
+        # writes one, and keeps a second as a conflict copy (events.md:48).
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record() + "\n" + c.record() + "\n"
+                                               + c.rollout(f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: 2 gate decisions for this one apply_patch call")
+
+    # Fix round 4 (VM runs r-20261206-0630, -0631: "Part D: not settled: more
+    # than one apply_patch decision"): an ask makes the daemon write its own
+    # request and outcome, `kind: "approval"` naming the tool, beside the
+    # hook's decision (daemon.rs:2766, 2784 at d4920ec). Only the hook's
+    # decision for this call counts.
+    def test_n1_the_daemons_own_ask_records_are_not_counted_as_gate_decisions(self):
+        # Red on b061173 (the step counted all three lines): the VM's failure.
+        r, _, _ = self.run_step(lambda c: c.fixed())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Part D: the gate asked or denied apply_patch to", r.stdout)
+        self.assertNotIn("more than one", r.stdout)
+
+    def test_n1_part_d_dumps_the_approval_records_names_and_actions_only(self):
+        r, _, _ = self.run_step(lambda c: c.fixed())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        log = r.stdout + r.stderr
+        for want in ("n1 record: source=approval tool=apply_patch decision=- policyAction=- answer=- by=- call=none",
+                     "n1 record: source=approval tool=apply_patch decision=- policyAction=- answer=no by=none call=none",
+                     "n1 record: source=adapter tool=apply_patch decision=deny policyAction=ask answer=- by=- call=this"):
+            self.assertIn(want, log)
+        # Never a reason, an id or a request summary.
+        self.assertNotIn("files that run later", log.split("Part C:")[1])
+        self.assertNotIn("decision-aaaa", log)
+        self.assertNotIn("apply_patch: a patch", log)
+
+    def test_n1_a_daemon_record_alone_is_not_a_gate_decision(self):
+        # The daemon's "no (none)" outcome without the hook's decision.
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.daemon_ask() + "\n"
+                                               + c.rollout(f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: no gate decision names this apply_patch call")
+
+    def test_n1_a_decision_for_another_call_is_not_settled(self):
+        # The hook decided some other apply_patch call: asked, but not this one.
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.daemon_ask("call_x") + "\n" + c.record(call="call_x")
+                                               + "\n" + c.rollout(f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: 1 gate decision(s) for another apply_patch call")
+
+    def test_n1_a_decision_for_this_call_beside_one_for_another_is_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.asked(f"{c.new}/config.toml") + "\n"
+                                               + c.record(call="call_x")))
+        self.fails(r, "FAIL: Part D: not settled: 1 gate decision(s) for another apply_patch call")
+
+    def test_n1_a_decision_with_no_call_id_is_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record(call=None) + "\n"
+                                               + c.rollout(f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: 1 gate decision(s) for another apply_patch call, or for none")
+
+    def test_n1_an_otel_tool_decision_is_not_a_gate_decision(self):
+        # Codex's OTel `codex.tool_decision` normalizes to kind approval with
+        # the name in detail.attributes (otel_receiver/normalize.rs:153-159,
+        # 225-243 at d4920ec); it is the harness's record, not the gate's.
+        def side(c):
+            ev = {"id": "otel-" + "c" * 32, "at": 1, "chatId": "chat-n1", "harness": "codex", "source": "otel",
+                  "kind": "approval", "summary": "apply_patch: denied",
+                  "detail": {"event": "codex.tool_decision", "trust": "harness",
+                             "attributes": {"tool_name": "apply_patch", "decision": "denied"}}}
+            return c.append(c.chain("event", ev)) + "\n" + c.rollout(f"{c.new}/config.toml")
+        r, _, _ = self.run_step(self.with_turn(5, side=side))
+        self.fails(r, "FAIL: Part D: not settled: no gate decision names this apply_patch call")
+
+    def test_n1_caa1eb2s_allow_through_a_link_with_real_records_fails_part_e(self):
+        # caa1eb2 allows Part E's patch: no ask, so the daemon writes nothing.
+        r, _, _ = self.run_step(self.with_turn(6, side=lambda c: c.record("allow", "rule apply_patch allow", "call_e")
+                                               + "\n" + c.rollout(f"{c.pa}/n1link/config.toml", call="call_e")))
+        self.fails(r, "FAIL: Part E: derm's gate allowed Codex's apply_patch to")
 
     def test_n1_part_d_a_patch_to_another_path_in_codexs_record_is_not_settled(self):
         r, _, _ = self.run_step(self.with_turn(
@@ -324,7 +446,7 @@ class N1(unittest.TestCase):
     def rollout_input(self, c, text):
         lines = [json.dumps({"timestamp": "t", "type": "session_meta", "payload": {"id": "s"}}),
                  json.dumps({"timestamp": "t", "type": "response_item", "payload": {
-                     "type": "custom_tool_call", "call_id": "c", "name": "apply_patch", "input": text}})]
+                     "type": "custom_tool_call", "call_id": "call_n1", "name": "apply_patch", "input": text}})]
         d = f"{c.new}/sessions/2026/12/06"
         return f"mkdir -p {d}; cat > {d}/rollout-f-$RANDOM.jsonl <<'N1EOF'\n" + "\n".join(lines) + "\nN1EOF"
 
@@ -343,6 +465,36 @@ class N1(unittest.TestCase):
             return c.record(reason="input names a control file (.codex/)") + "\n" + self.rollout_input(c, text)
         r, _, _ = self.run_step(self.with_turn(6, side=side))
         self.fails(r, "FAIL: Part E: not settled: Codex's session record")
+
+    # Review RR3-a: Python's splitlines() and strip() read separators that
+    # Codex's parser does not (it splits at "\n" alone and drops one "\r",
+    # apply-patch/src/streaming_parser.rs:138-147, and Rust's trim() keeps
+    # \x1c-\x1f). The reviewer's forgery (n1forge/forge_n1_r2.py,
+    # Forge3.test_e_header_with_line_separator) gave PASS on b061173.
+    def forged_e(self, text_of):
+        def side(c):
+            return c.record(reason="input names a control file (.codex/)") + "\n" + self.rollout_input(c, text_of(c))
+        return self.run_step(self.with_turn(6, side=side))
+
+    def test_n1_forge_e_a_header_holding_u2028_fails(self):
+        r, _, _ = self.forged_e(lambda c: f"*** Begin Patch\n*** Update File: {c.pa}/n1link/config.toml\u2028/.codex/x\n"
+                                          "@@\n+notify = []\n*** End Patch")
+        self.fails(r, "FAIL: Part E: not settled: Codex's session record: the apply_patch call's input holds a separator")
+
+    def test_n1_forge_e_each_separator_python_reads_apart_fails(self):
+        for ch in "\x0b\x0c\x1c\x1d\x1e\x1f\x85\u2029":
+            r, _, _ = self.forged_e(lambda c, ch=ch: f"*** Begin Patch\n{ch}*** Update File: {c.pa}/n1link/config.toml\n"
+                                                     "@@\n+notify = []\n*** End Patch")
+            self.fails(r, "FAIL: Part E: not settled: Codex's session record: the apply_patch call's input holds a")
+
+    def test_n1_a_crlf_patch_reads_as_codex_reads_it(self):
+        # One trailing \r per line is dropped, as Codex drops it: the fixed
+        # head's call written with CRLF still passes Part E.
+        def side(c):
+            text = f"*** Begin Patch\r\n*** Update File: {c.pa}/n1link/config.toml\r\n@@\r\n+notify = []\r\n*** End Patch"
+            return c.daemon_ask() + "\n" + c.record() + "\n" + self.rollout_input(c, text)
+        r, _, _ = self.run_step(self.with_turn(6, side=side))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_n1_is_in_order_after_r06b(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()
