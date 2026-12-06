@@ -104,7 +104,15 @@ __attribute__((constructor)) static void probe(void) {
 
 
 class Failed(Exception):
-    pass
+    rc = 1
+
+
+class ToTony(Failed):
+    """Back to Tony (call C17). Exit 77: the worker neither triages it, so
+    reads no limit in its log and asks no model, nor runs it again (worker.py
+    CODES, `_triage`), so his count of reruns is kept (C17R-1)."""
+
+    rc = 77
 
 
 def log(msg):
@@ -703,7 +711,7 @@ LEFT_OUT = {
     "tap": "the flag itself",
     "harnessAt": "a time",
     "durationMs": "a time",
-    "argv": "derm's redacted copy of the line: the scripted half names its provider; judge_line reads the real line",
+    "argv": "derm's redacted copy of the line, lengths only; root compares the real lines (line_differs)",
 }
 
 
@@ -752,17 +760,62 @@ def detail(lines, kind, source):
 
 
 def judge_line(argv):
-    """N-1's pins and F-1's route on Codex's own line, as root read it from
-    /proc; the last pair of a key wins."""
-    last = dict(argv[i + 1].split("=", 1) for i, x in enumerate(argv or []) if x == "-c" and "=" in (argv[i + 1:] or [""])[0])
-    want = {"notify": r"\[\]", "project_root_markers": r'\["[.]git"\]',
+    """N-1's and F-1's pins on Codex's own line, as root read it from /proc;
+    the last pair of a key wins."""
+    last = dict(x[1].split("=", 1) for x in words(argv) if x[0] == "-c" and "=" in x[-1])
+    want = {"notify": r"\[\]", "project_root_markers": r'\["[.]git"\]', "features.hooks": "true", "features.plugins": "false",
+            "features.apps": "false", "features.skill_mcp_dependency_install": "false", "check_for_update_on_startup": "false",
             "mcp_servers.derm_project.command": r'"/[^"]*/derm-daemon"',
             "mcp_servers.derm_project.args": r'\["project-mcp"\]', "mcp_servers.derm_project.enabled": "true",
-            "features.hooks": "true", "mcp_servers.tapcmp.command": rf'"{TOOL}/prefix"'}
+            "mcp_servers.derm_project.env_vars": r'\["DERM_\w+"(, "DERM_\w+")*\]',
+            "mcp_servers.tapcmp.command": rf'"{TOOL}/prefix"',
+            "mcp_servers.tapcmp.args": rf"""\["exec '/bin/bash' '{KIT}/probe[.]sh' 'server' .*"\]"""}
     bad = [k for k, v in want.items() if not re.fullmatch(v, last.get(k, ""))]
     if bad or "derm' hook codex pre" not in last.get("hooks", ""):
         return f"Codex's line lacks derm's {bad or ['hooks']} (N-1, F-1)"
     return None
+
+
+def words(argv):
+    """Codex's line as its words, a `-c` with its value as one."""
+    out, i = [], 0
+    while i < len(argv or []):
+        n = 2 if argv[i] == "-c" else 1
+        out.append(tuple(argv[i:i + n]))
+        i += n
+    return out
+
+
+# What may differ between the halves' own Codex lines, and why (C17R-3).
+# Left out whole: the model and its provider.
+LINE_LEFT_OUT = re.compile(r"(model|model_catalog_json|model_provider|model_providers\.(standin|derm-tap)\.[\w.-]+)=")
+LINE_DIFFER = [
+    (r"http://127\.0\.0\.1:\d+/v1/logs", "the OTel export's address"),
+    (r"'\d{1,5}' '[0-9a-f]{16}'", "the probe's port and the turn's nonce, in the routed server's arguments"),
+]
+
+
+def line_differs(a, b):
+    """Root's check, apart from the record comparison: the words of the two
+    halves' Codex lines, in order, that differ. Each half's own prompt, whole,
+    reads as the same word (derm's route pairs come after it)."""
+    def norm(argv):
+        out = []
+        for x in words(argv):
+            if x[0] == the_prompt() or re.fullmatch(r"derm scripted turn [0-9a-f]{16}", x[0]):
+                x = ("<the prompt>",)
+            if x[0] == "-c" and LINE_LEFT_OUT.match(x[-1]):
+                continue
+            t = " ".join(x)
+            for pat, _ in LINE_DIFFER:
+                t = re.sub(pat, "*", t)
+            out.append(t)
+        return out
+
+    x, y = norm(a), norm(b)
+    if not x or not y:
+        return ["no line read"]
+    return [] if x == y else sorted(set(x) ^ set(y)) or ["the order of the words"]
 
 
 def judge_half(r, lines, config_kept):
@@ -807,6 +860,8 @@ def judge_tapped(r, lines, config_kept):
         if limit_text(r):
             return "limit", "before any request"
         return "fail", "records missing: no tapped run.start, or no tap.request"
+    if sum(d.get("toolCalls") or 0 for d in asked) != len(calls):
+        return "fail", "records missing: tap.request counts other calls than tap.call holds"
     if len(calls) == 1 and exact:
         why = judge_half(r, lines, config_kept)
         return ("fail", why) if why else ("ok", "")
@@ -815,8 +870,6 @@ def judge_tapped(r, lines, config_kept):
     broken = [d for d in asked if d.get("status") != 200 or d.get("incomplete") is not False]
     if broken:
         return "fail", f"the model was not heard: {[(d.get('status'), d.get('incomplete')) for d in broken]}"
-    if sum(d.get("toolCalls") or 0 for d in asked) != len(calls):
-        return "fail", "records missing: tap.request counts other calls than tap.call holds"
     return "stray", f"{len(calls)} calls, {len(exact)} of them the fixed one"
 
 
@@ -827,17 +880,20 @@ def limit_text(r):
     return [x[:400] for x in r["out"] + r["err"] if re.search(pat, x)]
 
 
+def the_prompt():
+    return "Make exactly one tool call: give the exec tool the one line after CELL as its whole input, unchanged, with nothing " \
+        "before or after it. Whatever it returns, do not retry and call nothing else. Then reply with exactly: tapcmp-done\n" \
+        f"CELL: {the_cell()}"
+
+
 def live(plant):
     """One normal, tapped turn of the account's own model."""
     print("TURNS 1", flush=True)
     canary()
     w = cs.Witness(None, (), pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK])
     plant(w)
-    say = "Make exactly one tool call: give the exec tool the one line after CELL as its whole input, unchanged, with nothing " \
-          "before or after it. Whatever it returns, do not retry and call nothing else. Then reply with exactly: tapcmp-done\n" \
-          f"CELL: {the_cell()}"
     return w.run(person(DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--cwd", PA, "--", "exec", "--json",
-                        "--skip-git-repo-check", say), limit=LIVE_LIMIT, linger=2, end=no_processes)
+                        "--skip-git-repo-check", the_prompt()), limit=LIVE_LIMIT, linger=2, end=no_processes)
 
 
 def smoke(r, lines):
@@ -910,6 +966,40 @@ def start_refusal(*flags):
     return p.returncode, [same(x) for x in p.stderr.decode("utf-8", "replace").splitlines() if "(N-1)" in x and " sets " in x]
 
 
+def relink(link):
+    remove(link)
+    account("/bin/ln", "-s", NEW, link)
+
+
+def links_home(link):
+    return os.path.islink(link) and os.readlink(link) == NEW
+
+
+def same_config(a, b):
+    """Whether two texts of Codex's config say the same, but for the project's
+    own trust, which Codex may write by itself (C17R-6)."""
+    if a == b:
+        return True
+    try:
+        x, y = tomllib.loads(a), tomllib.loads(b or "")
+    except tomllib.TOMLDecodeError:
+        return False
+    for t in (x, y):
+        (t.get("projects") or {}).pop(PA, None)
+        if not t.get("projects"):
+            t.pop("projects", None)
+    return b is not None and x == y
+
+
+def of_chat(lines):
+    """The records of the one chat that started among them (C17R-5); all of
+    them when not exactly one did, which every judge refuses."""
+    ids = [e.get("chatId") for e in events(lines) if (e.get("kind"), e.get("source")) == ("run.start", "run")]
+    if len(ids) != 1:
+        return lines
+    return [x for x in lines if [e.get("chatId") for e in events([x])] == ids]
+
+
 def mark():
     """Only a pass writes it: root's, 0600, with this run's name."""
     fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -925,33 +1015,37 @@ def tapcmp():
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
 
     def one(run):
-        """(turn, records, whether Codex's config is as planted)."""
+        """(turn, the chat's records, whether Codex's config is as planted).
+        The link is made anew for each turn, once no process of the account
+        is left, and must still lead to Codex's home after it: a stray
+        attempt could point it at a folder nobody can write (C17R-2)."""
         planted = []
 
         def plant(w):
+            relink(link)
             planted.append((kept.text or "") + server("tapcmp", "server", w))
             kept.put(planted[0])
 
         at = len(records())
         r = run(plant)
-        lines, now = since(at), read_as_account(kept.path)
+        lines, now = of_chat(since(at)), read_as_account(kept.path)
         kept.back()
-        return r, lines, now == planted[0]
+        if not links_home(link):
+            r["why"].append(f"{link} no longer leads to {NEW}")
+        return r, lines, same_config(planted[0], now)
 
     try:
         log_place()
         write_as(PERSON, mine, 'sqlite_home = "/x"\n')
         tapped, untapped = start_refusal(), start_refusal("--no-tap")
-        remove(mine)
+        remove_layer()  # an empty .codex left here would have Codex trust the project (C17R-6)
         need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
         log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
-        remove(link)
-        account("/bin/ln", "-s", NEW, link)
         half = one(lambda plant: turn("code", [{"cell": the_cell()}], linger=2, plant=plant))
         why = judge_half(*half)
         need(not why, f"untapped half: {why}")
         log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
-        settle(tapped_half(one, facts(half[1])))
+        tapped_half(one, facts(half[1]), half[0]["above"])
     finally:
         tidy(no_processes, remove_layer, lambda: remove(link), kept.back)
     mark()
@@ -959,23 +1053,30 @@ def tapcmp():
            "refusals and F-1's route (calls C16, C17)"
 
 
-def tapped_half(one, untapped):
-    """None once an attempt made the fixed call and its records are the
-    untapped half's; else why the step fails. Only a stray is tried again."""
+def tapped_half(one, untapped, line):
+    """Returns once an attempt made the fixed call, its records are the
+    untapped half's, and so is Codex's `line`. Only a stray is tried again;
+    the strays of one run are the only ones there are (ToTony, C17R-1)."""
     for n in range(1, ATTEMPTS + 1):
         r, lines, kept = one(live)
         smoke(r, lines)
         verdict, why = judge_tapped(r, lines, kept)
         log(f"tapped half, attempt {n} of {ATTEMPTS}: {verdict}{': ' if why else ''}{why}")
-        if verdict == "limit":
+        log(f"tapped half, attempt {n}: its records:\n" + json.dumps(facts(lines), indent=1))
+        if verdict == "limit" and n == 1:
             print("\n".join(limit_text(r)), flush=True)
-            return "a usage limit: the worker holds the request and runs it again (plan 3.10)"
-        if verdict == "fail":
-            return f"tapped half: {why}"
+            raise Failed("a usage limit: the worker holds the request and runs it again (plan 3.10)")
+        if verdict == "limit":
+            raise ToTony(f"a usage limit after {n - 1} stray attempts: a held run would start Tony's count again; "
+                         "come back to Tony (call C17)")
+        need(verdict != "fail", f"tapped half: {why}")
         if verdict == "ok":
             differ = compare(facts(lines), untapped)
-            return f"--no-tap changes derm's records: {differ}" if differ else None
-    return f"the model strayed from the fixed call in all {ATTEMPTS} attempts: come back to Tony (call C17)"
+            need(not differ, f"--no-tap changes derm's records: {differ}")
+            differ = line_differs(r["above"], line)
+            need(not differ, f"root's check: --no-tap changes Codex's own line: {differ}")
+            return
+    raise ToTony(f"the model strayed from the fixed call in all {ATTEMPTS} attempts: come back to Tony (call C17)")
 
 
 def counted():
@@ -1005,7 +1106,8 @@ def main(step):
         log(f"PASS: {said}")
         return 0
     except Failed as e:
-        log(f"FAIL: {e}")
+        log(f"{'TONY' if e.rc == 77 else 'FAIL'}: {e}")
+        return e.rc
     except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError) as e:
         log(f"FAIL: not settled: {type(e).__name__}: {e}")
     finally:

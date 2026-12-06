@@ -587,6 +587,12 @@ def event(kind, source, **kw):
 PINS = [
     "hooks={ PreToolUse = \"'/usr/local/bin/derm' hook codex pre\" }",
     "features.hooks=true",
+    "check_for_update_on_startup=false",
+    "features.plugins=false",
+    "features.apps=false",
+    "features.skill_mcp_dependency_install=false",
+    'mcp_servers.derm_project.env_vars=["DERM_CHAT_TOKEN", "DERM_DAEMON_SOCKET"]',
+    f"mcp_servers.tapcmp.args=[\"exec '/bin/bash' '{st.KIT}/probe.sh' 'server' '41000' '{'a' * 16}' 'x'\"]",
     'mcp_servers.derm_project.command="/usr/local/bin/derm-daemon"',
     'mcp_servers.derm_project.args=["project-mcp"]',
     "mcp_servers.derm_project.enabled=true",
@@ -596,8 +602,10 @@ PINS = [
 ]
 
 
-def line(pins=PINS):
-    return ["codex", "exec", *[x for p in pins for x in ("-c", p)]]
+def line(pins=PINS, model=(), prompt="derm scripted turn " + "a" * 16):
+    """As derm 9751020 starts Codex: the routed server's pairs after the prompt."""
+    pairs = [x for p in (*model, *pins) for x in ("-c", p)]
+    return ["codex", "exec", *pairs[:-2], "--json", prompt, *pairs[-2:]]
 
 
 class TapCmp(unittest.TestCase):
@@ -732,10 +740,15 @@ class TapCmp(unittest.TestCase):
             self.assertIsNotNone(limits.detect("codex", text, datetime.now(timezone.utc)))
 
     def attempts(self, *rows):
-        """tapped_half over these attempts: (why, live turns used)."""
-        with mock.patch.object(st, "log"), mock.patch("builtins.print"):
+        """tapped_half over these attempts: (what it raised or None, live turns used, what it printed)."""
+        with mock.patch.object(st, "log"), mock.patch("builtins.print") as said:
             one = mock.Mock(side_effect=rows)
-            return st.tapped_half(one, st.facts(self.records(chat="c" * 12))), one.call_count
+            try:
+                st.tapped_half(one, st.facts(self.records(chat="c" * 12)), line())
+                raised = None
+            except st.Failed as e:
+                raised = e
+            return raised, one.call_count, str(said.call_args_list)
 
     def test_c17_only_a_stray_is_run_again_and_at_most_three_times(self):
         good = (self.result(), self.records(tap=True), True)
@@ -743,18 +756,108 @@ class TapCmp(unittest.TestCase):
         differs = (self.result(), self.records(tap=True, result="other"), True)
         missing = (self.result(), [], True)
         limit = (self.result(out=["You hit your spend cap"]), self.records(tap=True, calls=0, status=429), True)
-        self.assertEqual(self.attempts(good), (None, 1))
-        self.assertEqual(self.attempts(stray, stray, stray, good), (None, 4))
-        for rows, want, used in (
-            ((stray,) * 4 + (good,), "come back to Tony", 4),
-            ((differs, good), "--no-tap changes derm's records", 1),
-            ((stray, differs, good), "--no-tap changes derm's records", 2),
-            ((missing, good), "records missing", 1),
-            ((limit, good), "a usage limit", 1),
+        self.assertEqual(self.attempts(good)[:2], (None, 1))
+        self.assertEqual(self.attempts(stray, stray, stray, good)[:2], (None, 4))
+        for rows, want, used, rc in (
+            ((stray,) * 4 + (good,), "come back to Tony", 4, 77),
+            ((differs, good), "--no-tap changes derm's records", 1, 1),
+            ((stray, differs, good), "--no-tap changes derm's records", 2, 1),
+            ((missing, good), "records missing", 1, 1),
+            ((limit, good), "a usage limit: the worker holds", 1, 1),
+            # C17R-1: a hold here would start the count again.
+            ((stray, limit, good), "come back to Tony", 2, 77),
+            ((stray, stray, stray, limit), "come back to Tony", 4, 77),
         ):
-            why, n = self.attempts(*rows)
-            self.assertIn(want, why)
-            self.assertEqual(n, used)
+            e, n, said = self.attempts(*rows)
+            self.assertIn(want, str(e))
+            self.assertEqual((n, e.rc), (used, rc))
+            # Codex's limit words, which make the worker hold, only at the first attempt.
+            self.assertEqual("spend cap" in said, rows[0] is limit)
+
+    def test_c17r1_come_back_to_tony_exits_77_which_the_worker_never_reruns(self):
+        sys.path.insert(0, str(REPO / "scripts/auto/lib"))
+        from autolib import worker
+
+        self.assertIn(77, worker.CODES)  # a code in CODES is not triaged
+        for e, rc in ((st.ToTony("x"), 77), (st.Failed("x"), 1)):
+            with (
+                mock.patch.object(st, "kit"),
+                mock.patch.object(st, "log"),
+                mock.patch.dict(st.STEPS, tapcmp=mock.Mock(side_effect=e)),
+            ):
+                self.assertEqual(st.main("tapcmp"), rc)
+
+    def test_c17r2_a_link_a_stray_attempt_swapped_never_serves_the_next(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(st, "NEW", d + "/home"),
+            mock.patch.object(st, "account", lambda *a: subprocess.run(a, check=True)),
+        ):
+            link = d + "/tapcmplink"
+            os.symlink("/etc", link)
+            self.assertFalse(st.links_home(link))
+            st.relink(link)
+            self.assertTrue(st.links_home(link))
+            os.unlink(link)
+            os.mkdir(link)
+            self.assertFalse(st.links_home(link))
+
+    def test_c17r3_the_two_halves_whole_lines_are_compared(self):
+        tapped = ('model_provider="derm-tap"', 'model_providers.derm-tap.base_url="http://127.0.0.1:1/openai-auto"')
+        untapped = (
+            'model="derm-standin"',
+            'model_catalog_json="/x"',
+            'model_provider="standin"',
+            'model_providers.standin.name="s"',
+        )
+        a = line(model=tapped, prompt=st.the_prompt())
+        b = line([p.replace("41000", "42").replace("a" * 16, "b" * 16) for p in PINS], untapped)
+        self.assertEqual(st.line_differs(a, b), [])
+        for pin in PINS:
+            less = [p for p in PINS if p != pin]
+            self.assertTrue(st.line_differs(a, line(less, untapped)), pin)
+            self.assertIsNotNone(st.judge_line(line(less)), pin)
+        for other in (
+            line([*PINS, "x=1"]),
+            line([*PINS[1:], PINS[0]]),
+            None,
+            [*line(), "--yolo"],
+            line(prompt=st.the_prompt() + " "),
+        ):
+            self.assertTrue(st.line_differs(a, other))
+        e, _, _ = self.attempts((self.result(above=line([*PINS, "x=1"])), self.records(tap=True), True))
+        self.assertIn("root's check: --no-tap changes Codex's own line: ['-c x=1']", str(e))
+
+    def test_c17r4_a_call_the_tap_counted_and_does_not_hold_is_missing(self):
+        rows = [x.replace('"toolCalls": 1', '"toolCalls": 2') for x in self.records(tap=True)]
+        self.assertEqual(st.judge_tapped(self.result(), rows, True)[0], "fail")
+
+    def test_c17r4_every_attempts_records_are_logged(self):
+        stray = (self.result(), self.records(tap=True, sha="0" * 64), True)
+        with mock.patch.object(st, "log") as log, mock.patch("builtins.print"), self.assertRaises(st.ToTony):
+            st.tapped_half(mock.Mock(side_effect=[stray] * 4), {}, line())
+        self.assertEqual(sum("its records:" in c.args[0] for c in log.call_args_list), 4)
+
+    def test_c17r5_another_chats_records_do_not_stand_in(self):
+        def of(chat, rows):
+            return [json.dumps({"event": dict(json.loads(x)["event"], chatId=chat)}) + "\n" for x in rows]
+
+        mine = of("a", self.records(tap=True))
+        other = of("b", [decision(), decision(tool="bash", decision="allow")])
+        self.assertEqual(st.of_chat(other + mine), mine)
+        bare = [x for x in mine if '"adapter"' not in x]
+        self.assertEqual(st.judge_tapped(self.result(), st.of_chat(bare + other), True)[0], "fail")
+
+    def test_c17r6_codexs_own_trust_is_no_change_of_its_config(self):
+        trust = f'\n[projects."{st.PA}"]\ntrust_level = "trusted"\n'
+        for a, b, want in (
+            ("a = 1\n", "a = 1\n" + trust, True),
+            ("a = 1\n", "a = 1\nx\n", False),
+            ("a = 1\n", "a = 1\nn1 = 1\n" + trust, False),
+            ("a = 1\n", 'a = 1\n[projects."/other"]\ntrust_level = "trusted"\n', False),
+            ("", None, False),
+        ):
+            self.assertIs(st.same_config(a, b), want, b)
 
     def tapcmp(self, live, second=None, place=None):
         """The whole step with its turns stubbed: (what it raised or None, the marker's text or None)."""
@@ -770,6 +873,8 @@ class TapCmp(unittest.TestCase):
             "remove_layer",
             "read_as_account",
             "server",
+            "relink",
+            "links_home",
         )
         rows = [(self.result(), self.records(chat="c" * 12)), live]
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m:

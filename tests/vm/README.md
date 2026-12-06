@@ -96,8 +96,12 @@ tapcmp shows that `--no-tap` changes none of derm's records for one fixed call
 steps: at most 4 a run, the first and 3 reruns when the model strayed from the
 call by the tap's own record. The comparison reads only the daemon's activity
 log, which the account cannot write (checked on each run). A difference or a
-missing record fails at once; four strays go back to Tony; a usage limit is
-held by the worker (3.10). Only a pass writes the marker in `$OUT` that the
+missing record fails at once. Four strays, or a usage limit after a stray,
+exit 77 ("come back to Tony"), which the worker never reruns, so the count of
+reruns is kept; a limit at the first attempt is held by the worker (3.10).
+**Queue tapcmp and its four steps in a request with no other live step**: a
+limit in another step holds the whole request, and its next run would start
+the count again. Root also compares the two halves' own Codex lines. Only a pass writes the marker in `$OUT` that the
 other four need to count, so a request that names one names tapcmp first.
 
 `live/` holds the live-model forms of n1, r06b, r12 and r12u, with
