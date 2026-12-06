@@ -1014,6 +1014,27 @@ mod tests {
         fs::remove_dir_all(&logs).unwrap();
     }
 
+    /// Review r1e L2: a registration releases the tracker before it reads
+    /// C1 again, so ingest (which takes the tracker) never waits on that
+    /// read. The seam looks at the tracker from inside the reload's read.
+    #[test]
+    fn p5a_a_registration_reads_c1_with_the_tracker_released() {
+        let (shared, root, _file, logs) = collector_on_registry("p5a-reg");
+        let shared = Arc::new(shared);
+        let free = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (s, f) = (shared.clone(), free.clone());
+        agents::tests::before_next_load(move || f.set(Some(s.tracker.try_lock().is_ok())));
+        let out = register_session(
+            &shared,
+            "{\"v\":1,\"op\":\"register\",\"pid\":7,\"chatId\":\"c\",\"kind\":\"harness\",\"at\":1}\n",
+        );
+        assert_eq!(out, "{\"ok\":true}\n");
+        assert_eq!(free.get(), Some(true), "C1 read with the tracker free");
+        assert_eq!(lock(&shared.tracker).root_count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
     /// The identity is taken by lstat: a link is not its target, and a
     /// missing file has none.
     #[test]
