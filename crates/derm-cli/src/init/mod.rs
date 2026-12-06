@@ -384,11 +384,15 @@ fn account_plan_macos(a: &AccountStep) -> Vec<String> {
         crate::agents::macos::install::agent_home(crate::agents::macos::install::Os::MacOs, &a.slug),
         crate::agents::macos::install::agents_path(crate::agents::macos::install::Os::MacOs),
     ));
+    let line = crate::agents::macos::install::installer_line;
     p.push(format!(
-        "    see it first (changes nothing): sh packaging/macos/agent-user/install.sh --dry-run {args}"
+        "    see it first (changes nothing): {}",
+        line(&args, true)
     ));
+    p.push(format!("    then: {}", line(&args, false)));
     p.push(format!(
-        "    then: sudo packaging/macos/agent-user/install.sh {args}"
+        "    ({} is packaging/macos/agent-user/ in derm's own release or checkout; never a copy from another folder)",
+        crate::agents::macos::install::INSTALLER_DIR
     ));
     p.push(format!(
         "    undo: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account {}",

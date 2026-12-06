@@ -178,8 +178,15 @@ impl Host for MacHost {
         // steps wait on `derm agents macos-install`, B2's request 2):
         // derm does not run it from here yet.
         Err(format!(
-            "derm does not run the installer on macOS yet; run it yourself: sudo packaging/macos/agent-user/install.sh --account {slug} --subscription {}",
-            crate::agents::quote(label)
+            "derm does not run the installer on macOS yet; run it yourself: {}",
+            super::macos::install::installer_line(
+                &format!(
+                    "--account {} --subscription {}",
+                    crate::agents::quote(slug),
+                    crate::agents::quote(label)
+                ),
+                false
+            )
         ))
     }
 }

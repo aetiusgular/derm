@@ -839,11 +839,11 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
         let said = &io.said;
         assert!(said.contains("An agent account (macOS)"), "{said}");
         assert!(
-            said.contains("sh packaging/macos/agent-user/install.sh --dry-run --account work --subscription 'Tony'\\''s Max'"),
+            said.contains("sh <derm's macOS installer folder>/install.sh --dry-run --account work --subscription 'Tony'\\''s Max'"),
             "{said}"
         );
         assert!(
-            said.contains("sudo packaging/macos/agent-user/install.sh --account work --subscription 'Tony'\\''s Max'"),
+            said.contains("sudo <derm's macOS installer folder>/install.sh --account work --subscription 'Tony'\\''s Max'"),
             "{said}"
         );
         assert!(
@@ -875,4 +875,32 @@ fn p3a_the_macos_account_step_is_its_own_question_after_the_light_tier() {
             }
         );
     }
+}
+
+/// Fix 1a (review 1 M1, review 2 low 9): no root command the macOS plan
+/// prints names its script relative to the current folder (a stranger's
+/// checkout there would supply it); the installer is named by lane B3's
+/// one wording for derm's own installer folder.
+#[test]
+fn fix1a_the_macos_plan_prints_no_root_command_relative_to_the_current_folder() {
+    let mut install = |_: &str, _: &str| 0u8;
+    let a = AccountStep {
+        slug: "work".into(),
+        label: "Tony's Max".into(),
+        not_offered: None,
+        installer: (0, String::new()),
+        projects: vec![],
+        install: &mut install,
+        macos: true,
+    };
+    let text = account_plan_macos(&a).join("\n");
+    assert_eq!(
+        crate::agents::macos::install::relative_root_commands(&text),
+        Vec::<String>::new(),
+        "{text}"
+    );
+    assert!(
+        text.contains("sudo <derm's macOS installer folder>/install.sh --account work"),
+        "{text}"
+    );
 }

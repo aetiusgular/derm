@@ -770,3 +770,24 @@ fn handwritten_list_names_each_account_and_a_home_that_is_not_c3s() {
     assert!(o.out.contains("no agent accounts"));
     assert_eq!(go(&mut h, false, None, false, &["nope"]).code, 2);
 }
+
+/// Fix 1a (review 1 M1): every root command `add` prints names its program
+/// by an absolute path or by derm's own installer folder.
+#[test]
+fn fix1a_add_prints_no_root_command_relative_to_the_current_folder() {
+    let mut h = Rec::default();
+    let o = go(
+        &mut h,
+        true,
+        None,
+        false,
+        &["add", "work", "--subscription", "Max", "--print"],
+    );
+    assert_eq!(o.code, 0);
+    assert_eq!(
+        crate::agents::macos::install::relative_root_commands(&o.out),
+        Vec::<String>::new(),
+        "{}",
+        o.out
+    );
+}
