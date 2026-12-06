@@ -1694,6 +1694,18 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // Help and argument errors before any probe (Mac test w5, MW5-1: `derm
     // run --help` ran `sbx version` and `sbx ls`, which can start sbx's
     // daemon, and then said no boundary was available).
+    // C18 (b): before anything else but help, whatever else the words say.
+    #[cfg(target_os = "macos")]
+    {
+        use crate::agents::macos::off;
+        let help = argv
+            .iter()
+            .take_while(|a| *a != "--")
+            .any(|a| a == "--help" || a == "-h");
+        if !off::TEST_BUILD && !help && off::named(argv) {
+            return Err((1, format!("{}; not starting the harness", off::NOT_READY)));
+        }
+    }
     if let Some(early) = before_the_probes(argv) {
         return early;
     }

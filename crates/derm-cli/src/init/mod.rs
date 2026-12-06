@@ -319,7 +319,9 @@ fn account_step<'a>(
     // SAFETY: geteuid takes no arguments and cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
     let path = agents_path(Os::MacOs);
-    let not_offered = if root {
+    let not_offered = if !crate::agents::macos::off::TEST_BUILD {
+        Some(crate::agents::macos::off::NOT_READY.into())
+    } else if root {
         Some(
             "derm init runs as root: the installer needs the person it is for; run it as yourself"
                 .into(),

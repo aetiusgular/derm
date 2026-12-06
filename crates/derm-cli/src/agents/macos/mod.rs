@@ -7,6 +7,8 @@
 
 pub(crate) mod cli;
 pub(crate) mod install;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod off;
 pub(crate) mod signin;
 
 #[cfg(all(test, unix))]

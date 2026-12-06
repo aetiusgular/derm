@@ -45,6 +45,8 @@ The plist is `crates/derm-daemon/units/io.github.aetiusgular.derm.daemon.plist` 
 
 ## Not in this release
 
+Agent accounts. macOS agent accounts are not ready (goal G2); Linux is. `derm run --account`, an `agents.default` in `~/.derm/settings.json` with `--boundary none`, `derm agents add` and `login`, and `packaging/macos/agent-user/install.sh` refuse and change nothing, and derm does not run such a chat as you instead. An account made by an earlier build is removed with `sudo /usr/local/lib/derm/agent-user/uninstall.sh --account <slug>`.
+
 The activity collector (an Endpoint Security daemon that runs as root) and the computer-use helper app are built from `macos/` but not shipped: the helper waits for the open approver finding S2, the collector for a test of its signed bundle. `derm cu status` prints `helper: missing` until a helper is installed.
 
 ## From a clone

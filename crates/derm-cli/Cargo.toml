@@ -35,6 +35,12 @@ w5b-red = []
 # always build; the feature is kept, empty, so the lanes' recorded commands
 # still run.
 w6-red = []
+# Tests only, never a release (Tony's C18 (b), 6 Dec 2026: macOS agent
+# accounts are off until goal G2). CI's root-macos job builds derm with it to
+# test the macOS installer and the account chat's code. `src/agents/macos/
+# off.rs` refuses to compile it without debug assertions, and
+# `packaging/macos-accounts-off.test.ts` keeps it out of every release line.
+macos-accounts-test = []
 # [lane-C]
 # [lane-D]
 # [lane-J]

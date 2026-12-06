@@ -182,9 +182,10 @@ fn dispatch(args: &[String]) -> u8 {
             // ` (<commit>)` on any build but the release's own tag
             // (`build.rs`; BW6-9, MW6-1, WW6-10).
             println!(
-                "derm {}{}",
+                "derm {}{}{}",
                 env!("CARGO_PKG_VERSION"),
-                env!("DERM_BUILD_SUFFIX")
+                env!("DERM_BUILD_SUFFIX"),
+                agents::macos::off::VERSION_SUFFIX
             );
             0
         }

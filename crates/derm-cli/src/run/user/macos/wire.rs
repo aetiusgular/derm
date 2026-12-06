@@ -43,6 +43,22 @@ pub(crate) fn chat_account(
     }
     use crate::agents::macos::install::{agents_path, Os};
     let file = Path::new(agents_path(Os::MacOs));
+    if !crate::agents::macos::off::TEST_BUILD {
+        let accounts = match std::fs::symlink_metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)
+                .map(|r| r.accounts.len()),
+        };
+        let (default, unread) =
+            accounts::default_from(&Path::new(home).join(".derm").join("settings.json"));
+        return crate::agents::macos::off::chat(
+            flag.or(default.as_deref()),
+            unread.as_deref(),
+            accounts.as_ref().map(|n| *n).map_err(|e| e.as_str()),
+        )
+        .map(|()| None)
+        .map_err(|e| (1, e));
+    }
     let found = match std::fs::symlink_metadata(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)
@@ -133,6 +149,37 @@ fn harness_of(launch: &Plan) -> Result<(&'static str, &'static str), String> {
         })
 }
 
+/// The harnesses derm's gate runs for in a macOS account chat: Claude Code,
+/// by derm's `--settings` block. An allowlist, so a harness added to
+/// [`launch::HARNESSES`] refuses until it has a gate here.
+const GATED: [&str; 1] = ["claude-code"];
+
+/// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
+/// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
+/// proxy in the plan; the broker does not know a macOS account, so its
+/// derm-egress would admit every host past pf.
+fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
+    if !GATED.contains(&id) {
+        return Err(format!(
+            "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
+             yet, so its tool calls would run unchecked. They are ready on Linux; on macOS only \
+             claude-code starts as an account"
+        ));
+    }
+    let proxy = plan_env.iter().find(|(n, _)| {
+        let n = n.to_ascii_lowercase();
+        n.ends_with("_proxy") && n != "no_proxy"
+    });
+    if let Some((n, _)) = proxy {
+        return Err(format!(
+            "derm run: macOS account chats are not ready for derm's secrets proxy ({n}): it would \
+             let the account reach every host. They are ready on Linux; here, start the chat \
+             with --tier whole, which takes no secrets"
+        ));
+    }
+    Ok(())
+}
+
 /// What `derm run` keeps of a started account chat until its end.
 struct Held {
     prepared: Prepared<AccountLock>,
@@ -183,6 +230,8 @@ pub(crate) struct Wrap<'a> {
 /// C2 (5)), with no project, and for a harness with no root-owned install.
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
+    let (harness, store_id) = harness_of(launch).map_err(fail)?;
+    ready(store_id, &launch.env_set).map_err(fail)?;
     let (Some(socket), Some(daemon_token), Some(token)) =
         (w.daemon_socket, w.daemon_token, w.chat_token)
     else {
@@ -199,7 +248,6 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
                 .to_string(),
         )
     })?;
-    let (harness, store_id) = harness_of(launch).map_err(fail)?;
     let home = w.account.home.as_str();
     let dir = chat_dir(home, w.chat);
     let project_home = format!("{home}/projects/{project}/home");

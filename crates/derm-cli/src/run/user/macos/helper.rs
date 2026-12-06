@@ -135,6 +135,11 @@ pub(crate) trait Host {
     /// in the chat's own folder"), 0700, written as the account as the
     /// token file is.
     fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String>;
+    /// M15R-3, as the account before the token is written: refuses Claude
+    /// Code's settings files that turn derm's gate off or around, in
+    /// `start`, the folder it starts in, which the account's chats write
+    /// ([`claude_settings_at`]).
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String>;
     /// `chdir`, as the account, to the folder the harness starts in.
     fn chdir(&mut self, dir: &str) -> Result<(), String>;
     /// One line to the person's terminal (stderr).
@@ -683,6 +688,10 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         token: &token,
         plan_env: &plan_env,
     })?;
+    let claude = launch::harness_entry(&a.harness)?.0 == "claude-code";
+    if claude {
+        host.claude_settings(&a.home, start_folder(&a))?;
+    }
     // 11.
     let token_path = format!("{}/{}", a.chat_dir, launch::TOKEN_FILE);
     host.write_token(&token_path, &token, acct.uid)?;
@@ -692,7 +701,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // token file and under the same wall (every other chat's profile
     // denies the folder). `derm run` names it in the export's `--settings`
     // (`run::wire_export_in`).
-    if launch::harness_entry(&a.harness)?.0 == "claude-code" {
+    if claude {
         let script = format!("{}/{}", a.chat_dir, launch::OTEL_HELPER_FILE);
         host.write_script(
             &script,
@@ -783,6 +792,64 @@ fn make_chat_folders(host: &mut dyn Host, a: &Args, acct: &Account) -> Result<()
         }
     }
     Ok(())
+}
+
+/// What a settings file in the chats' own folder may hold. Anything else
+/// (`disableAllHooks`, `hooks`, `env`, which could point derm's hook
+/// elsewhere) was written by an earlier chat of the project, not by the
+/// person, who cannot write there.
+const CLAUDE_KEYS: [&str; 2] = ["$schema", "permissions"];
+/// The largest settings file [`claude_settings_at`] reads.
+const CLAUDE_SETTINGS_MAX: u64 = 1024 * 1024;
+
+/// M15R-3: `derm run`'s own check reads the person's folder, but the harness
+/// starts in `start`. Each of `start`'s two Claude Code settings files must
+/// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
+/// be read refuses. Then derm's own check on `home` and `start`. A file
+/// written after this, during the chat, is not seen (as on Linux).
+pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // As the account, never as root: `.claude` may be a link a chat made.
+    let slug = home.rsplit('/').next().unwrap_or_default();
+    for name in ["settings.json", "settings.local.json"] {
+        let path = format!("{start}/.claude/{name}");
+        let refuse = |why: String| {
+            Err(format!(
+                "derm-macos-account: refused: {path} {why}, and a chat wrote it: Claude Code \
+                 would read it at its start, and it could turn derm's gate off. macOS account \
+                 chats are not ready for settings there (they are on Linux); remove it as the \
+                 account: sudo -u derm-{slug} rm {path}"
+            ))
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&path);
+        let file = match file {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return refuse(format!("cannot be read ({e})")),
+        };
+        match file.metadata() {
+            Ok(m) if m.is_file() && m.len() <= CLAUDE_SETTINGS_MAX => {}
+            _ => return refuse("is not a plain file of at most 1 MiB".into()),
+        }
+        let mut text = String::new();
+        if let Err(e) = file.take(CLAUDE_SETTINGS_MAX + 1).read_to_string(&mut text) {
+            return refuse(format!("cannot be read ({e})"));
+        }
+        match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(serde_json::Value::Object(o)) => {
+                if let Some(k) = o.keys().find(|k| !CLAUDE_KEYS.contains(&k.as_str())) {
+                    return refuse(format!("sets {:?}", super::sweep_log::clean(k, 60)));
+                }
+            }
+            _ => return refuse("is not a JSON object".into()),
+        }
+    }
+    crate::run::claude_gate::check_settings_files(home.as_ref(), None, start.as_ref())
+        .map_err(|e| format!("derm-macos-account: refused: {e}"))
 }
 
 /// The folder the harness starts in: the project's home write root, else
@@ -978,12 +1045,37 @@ pub(crate) fn load_macos_registry() -> Result<crate::run::user::accounts::Regist
 /// program's name. Exit 1 with one line on stderr on any refusal;
 /// `--present` and `--sweep-only` exit as their docs say.
 pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
+    use crate::agents::macos::off;
+    if !off::TEST_BUILD && !stays_on(args) {
+        eprintln!("derm-macos-account: refused: {}", off::NOT_READY);
+        return std::process::ExitCode::from(1);
+    }
     let mut host = RealHost;
     let (code, why) = run_mode(&mut host, args);
     if !why.is_empty() {
         eprintln!("{why}");
     }
     std::process::ExitCode::from(code)
+}
+
+/// What the helper still does while macOS accounts are off (C18 (b)): the
+/// two modes that start no harness, and a sign-out. A chat start, a sign-in
+/// and a line that does not parse are refused.
+pub(crate) fn stays_on(args: &[String]) -> bool {
+    match args.first().map(String::as_str) {
+        Some(PRESENT | SWEEP_ONLY) => true,
+        // `parse_login` takes only lane B3's lines, word for word.
+        Some(LOGIN) => parse_login(&args[1..]).is_ok_and(|a| {
+            crate::agents::harness::ALL.iter().any(|h| {
+                h.id == a.store_id && !h.logout.is_empty() && ends_with(&a.words, h.logout)
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn ends_with(words: &[String], tail: &[&str]) -> bool {
+    words.len() >= tail.len() && words[words.len() - tail.len()..].iter().eq(tail.iter())
 }
 
 /// `S_ISREG` (`mode_t` is a `u16` on macOS, a `u32` on Linux).
@@ -1146,6 +1238,10 @@ impl Host for RealHost {
 
     fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, ChatsErr> {
         remove_chats_at(home, uid)
+    }
+
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
+        claude_settings_at(home, start)
     }
 
     fn chdir(&mut self, dir: &str) -> Result<(), String> {

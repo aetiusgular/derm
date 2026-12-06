@@ -19,6 +19,7 @@ type Exec = (Vec<String>, Vec<(String, String)>);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fail {
     None,
+    Settings,
     Audit,
     Account,
     RealPath,
@@ -226,6 +227,10 @@ impl Host for Fake {
         self.script = Some((path.into(), text.into()));
         Ok(())
     }
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
+        assert_eq!((home, start), (HOME, PROJECT));
+        self.step("claude_settings", Fail::Settings)
+    }
     fn chdir(&mut self, dir: &str) -> Result<(), String> {
         self.calls.push("chdir".into());
         self.cwd = Some(dir.into());
@@ -294,6 +299,7 @@ fn all() -> Vec<&'static str> {
         "drop_to",
         "leave_folder",
         "keychain",
+        "claude_settings",
         "write_token",
         "write_script",
         "chdir",
@@ -1920,4 +1926,102 @@ fn m14_a_sign_in_leaves_the_persons_folder_or_refuses() {
     assert!(env.iter().all(|(k, _)| k != "PWD" && k != "OLDPWD"));
     // Nothing moves a sign-in after that: no folder the account can write.
     assert!(h.cwd.is_none());
+}
+
+/// M15R-3: the harness starts in the project's home, which the account's
+/// chats write, so the helper reads Claude Code's settings there, as the
+/// account and before the token is on disk. Only a plain file with nothing
+/// but permissions passes.
+#[test]
+fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
+    let mut h = Fake::new();
+    h.fail = Fail::Settings;
+    refused_after(
+        &mut h,
+        &argv(true),
+        "claude_settings",
+        "claude_settings failed",
+    );
+    assert!(h.token_written.is_none() && h.exec.is_none());
+
+    let top = std::env::temp_dir().join(format!("derm-m15r3-{}", uuid::Uuid::new_v4().simple()));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let dir = start.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let check = || claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap());
+    assert_eq!(check(), Ok(()), "no file");
+    for name in ["settings.json", "settings.local.json"] {
+        let f = dir.join(name);
+        std::fs::write(&f, r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
+        assert_eq!(check(), Ok(()), "{name}: permissions alone");
+        for bad in [
+            &br#"{"disableAllHooks":true}"#[..],
+            br#"{"permissions":{},"env":{"DERM_DAEMON_SOCKET":"/x"}}"#,
+            br#"{"hooks":{}}"#,
+            b"[]",
+            b"not json",
+            b"",
+            b"{\"permissions\":\"\xff\"}",
+        ] {
+            std::fs::write(&f, bad).unwrap();
+            let e = check().unwrap_err();
+            assert!(e.contains(name) && e.contains("not ready"), "{e}");
+        }
+        // A link, a FIFO (never waited on) and a folder.
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &f).unwrap();
+        assert!(check().is_err(), "{name}: a link");
+        std::fs::remove_file(&f).unwrap();
+        let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(check().is_err(), "{name}: a FIFO");
+        std::fs::remove_file(&f).unwrap();
+        std::fs::create_dir(&f).unwrap();
+        assert!(check().is_err(), "{name}: a folder");
+        std::fs::remove_dir(&f).unwrap();
+    }
+    // `.claude` itself not a folder: refused, not read as missing.
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, "x").unwrap();
+    assert!(check().is_err());
+    let _ = std::fs::remove_dir_all(&top);
+}
+
+/// C18 (b): while macOS accounts are off the helper starts no chat and no
+/// sign-in; a sign-out, `--present` and `--sweep-only` stay, so an account
+/// can be removed.
+#[test]
+fn c18_with_accounts_off_the_helper_only_signs_out_reads_and_sweeps() {
+    use crate::agents::macos::signin;
+    assert!(!stays_on(&argv(true)) && !stays_on(&argv(false)) && !stays_on(&[]));
+    assert!(stays_on(&sweep_args()) && stays_on(&["--present".to_string()]));
+    let a = crate::agents::registry::Account {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: UID,
+        subscription: "Max".into(),
+        home: HOME.into(),
+    };
+    for (id, program) in [
+        ("claude-code", HARNESS),
+        ("codex", "/usr/local/lib/derm/bin/codex"),
+    ] {
+        let h = crate::agents::harness::ALL
+            .iter()
+            .find(|h| h.id == id)
+            .unwrap();
+        let sign_in: Vec<&str> = h.argv.iter().skip(1).copied().collect();
+        for (words, stays) in [(sign_in.as_slice(), false), (h.logout, true)] {
+            let line = signin::login_argv(&signin::LoginSpec {
+                account: &a,
+                harness: h,
+                program,
+                words,
+                plan: PLAN,
+            })
+            .unwrap();
+            assert_eq!(stays_on(&line[4..]), stays, "{id} {words:?}");
+        }
+    }
 }

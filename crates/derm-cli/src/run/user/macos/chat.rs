@@ -180,7 +180,17 @@ pub(crate) fn prepare<S: Seam>(
         })
         .unwrap_or_default();
     seam.prune_plans(&live);
-    let text = super::launch::encode_plan_with_token(s.plan_env, s.token)?;
+    // M1-4: `derm run`'s plan names the chat token for a harness that runs
+    // as the person. Here it goes to the helper as `s.token` alone, on the
+    // plan file's own line, and never into the chat's environment (C5). A
+    // line with any other token is left in, and refuses below.
+    let plan_env: Vec<(String, String)> = s
+        .plan_env
+        .iter()
+        .filter(|(n, v)| n != super::launch::PLAN_TOKEN || v != s.token)
+        .cloned()
+        .collect();
+    let text = super::launch::encode_plan_with_token(&plan_env, s.token)?;
     let plan = seam.write_plan(s.spec.chat, &text)?;
     let argv = match super::helper_argv(&s.spec, &plan, s.store, idle) {
         Ok(a) => a,
