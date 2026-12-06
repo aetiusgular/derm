@@ -223,8 +223,22 @@ derm_blocks() {
 	[ "$code" = 0 ] && ok "--present: the store file, exit 0" || bad "--present with the file: exit $code: $out"
 	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- /etc/master.passwd 2>&1)"; code=$?
 	case "$code:$out" in 1:*"not a sign-in store file"*) ok "--present refuses a path outside the table" ;; *) bad "--present /etc/master.passwd: exit $code: $out" ;; esac
+	# P3B-R1: the ended chats' folders, as the helper makes them (the
+	# account's, 0700), with a token file and two links out of the home.
+	for d in "$CH/chats" "$CH/chats/c1" "$CH/chats/c1/tmp" "$CH/chats/c2"; do
+		install -d -o "$C" -g "$DG" -m 0700 "$d"
+	done
+	printf keep >"$S/keep"
+	printf x >"$CH/chats/c1/token" && chown "$C:$DG" "$CH/chats/c1/token" && chmod 0600 "$CH/chats/c1/token"
+	ln -s "$S/keep" "$CH/chats/c1/filelink"
+	ln -s "$S" "$CH/chats/dirlink"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
+	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
+		ok "--sweep-only emptied $CH/chats and followed no link (P3B-R1)"
+	else
+		bad "--sweep-only and the chat folders: $(ls -lA "$CH/chats" 2>&1 | tr '\n' ';') keep: $(cat "$S/keep" 2>&1)"
+	fi
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
 	rm -f "$HSUDOERS"

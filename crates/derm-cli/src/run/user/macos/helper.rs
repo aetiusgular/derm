@@ -839,6 +839,15 @@ fn run_present(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
 /// sweep's line on stderr; exit 0, or 1 with the refusal. The caller holds
 /// the per-account lock (`lock.rs`) and read the daemon's list again under
 /// it; where `derm run` records the result is Tony's (I-6).
+///
+/// P3B-R1 (C7's open chat folders; p4a review 2 L5): after a clean sweep,
+/// and only then, every entry of `<home>/chats` goes
+/// ([`Host::remove_chats`]): the chat folders with their token files and
+/// `otel-headers.sh`. The sweep's check has just read no process of the
+/// account left (C2 (6) step 3), so none is reading them; the mode takes no
+/// new argument (the account is idle, so every chat folder is an ended
+/// chat's). A removal that does not finish exits 1, naming it, after the
+/// sweep's lines (the sweep ran).
 fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
     let mut go = || -> Result<(), String> {
         let (account, home) = parse_sweep(argv)?;
@@ -857,7 +866,19 @@ fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
         if let Some(l) = super::start::sweep_line(&account, acct.uid, Some(&swept)) {
             host.say(&l);
         }
-        Ok(())
+        match host.remove_chats(&home, acct.uid) {
+            Ok(n) => {
+                host.say(&format!(
+                    "derm-macos-account: {account}: removed {n} chat folder(s) of ended chats \
+                     from {home}/chats (their token files and headers scripts with them)"
+                ));
+                Ok(())
+            }
+            Err(why) => Err(format!(
+                "derm-macos-account: {account} is swept, but its ended chats' folders were not \
+                 all removed from {home}/chats: {why}"
+            )),
+        }
     };
     match go() {
         Ok(()) => (0, String::new()),
@@ -1211,9 +1232,204 @@ fn make_folder_at_with(
 /// How many folders below `<home>/chats` the removal goes (P3B-R1).
 const CHATS_DEPTH: usize = 32;
 
-/// [`Host::remove_chats`] on the system (P3B-R1). Red stub.
-fn remove_chats_at(_home: &str, _uid: u32) -> Result<usize, String> {
-    Err("not built".into())
+/// A descriptor this module opened, closed on drop.
+struct OwnedDirFd(libc::c_int);
+impl Drop for OwnedDirFd {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is ours and open.
+        unsafe { libc::close(self.0) };
+    }
+}
+
+/// Whether an `fstat` is a folder.
+fn is_dir_stat(st: &libc::stat) -> bool {
+    mode_bits(st.st_mode) & mode_bits(libc::S_IFMT) == mode_bits(libc::S_IFDIR)
+}
+
+/// The names in the open folder `fd` (not `.` and `..`), read through a
+/// `dup` of it (`fdopendir` takes the descriptor it is given).
+fn names_in(fd: libc::c_int) -> Result<Vec<std::ffi::CString>, String> {
+    // SAFETY: fd is an open folder; the dup is handed to fdopendir, which
+    // owns it from then on (closedir closes it).
+    let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return Err(format!("dup: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: dup is an open folder descriptor of ours.
+    let dir = unsafe { libc::fdopendir(dup) };
+    if dir.is_null() {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed, so dup is still ours.
+        unsafe { libc::close(dup) };
+        return Err(format!("fdopendir: {e}"));
+    }
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: dir is an open DIR*; readdir's entry is read before the
+        // next call.
+        let ent = unsafe { libc::readdir(dir) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: d_name is NUL-terminated inside the entry.
+        let name = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let b = name.to_bytes();
+        if b != b"." && b != b".." {
+            out.push(name.to_owned());
+        }
+    }
+    // SAFETY: dir is open; closedir closes dup with it.
+    unsafe { libc::closedir(dir) };
+    Ok(out)
+}
+
+/// Removes the entry `name` of the open folder `at` (P3B-R1): anything but
+/// a folder is unlinked as itself (`unlinkat(.., 0)` removes the link named,
+/// never what it points to: XNU `unlink.2`); a folder is opened from `at`
+/// with `O_NOFOLLOW | O_DIRECTORY`, must be `uid`'s on the same device and
+/// no deeper than `depth`, is emptied the same way and then removed
+/// (`AT_REMOVEDIR`). Every refusal or failure is pushed to `errs` with its
+/// path and the walk goes on with the next entry. `Ok(true)` when `name`
+/// went.
+fn remove_entry(
+    at: libc::c_int,
+    name: &std::ffi::CStr,
+    path: &str,
+    uid: u32,
+    dev: libc::dev_t,
+    depth: usize,
+    errs: &mut Vec<String>,
+) -> bool {
+    let shown = format!("{path}/{}", name.to_string_lossy());
+    // SAFETY: an all-zero stat is a valid out-parameter; at is open.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(at, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return true;
+        }
+        errs.push(format!("{shown}: {e}"));
+        return false;
+    }
+    if !is_dir_stat(&st) {
+        // SAFETY: at is open; name is NUL-terminated.
+        if unsafe { libc::unlinkat(at, name.as_ptr(), 0) } != 0 {
+            errs.push(format!("{shown}: {}", std::io::Error::last_os_error()));
+            return false;
+        }
+        return true;
+    }
+    if depth == 0 {
+        errs.push(format!(
+            "{shown}: deeper than {CHATS_DEPTH} folders below chats, left"
+        ));
+        return false;
+    }
+    // SAFETY: at is open; name is NUL-terminated. O_NONBLOCK: an entry
+    // swapped for a FIFO since the fstatat never blocks the open.
+    let fd = unsafe {
+        libc::openat(
+            at,
+            name.as_ptr(),
+            libc::O_RDONLY
+                | libc::O_DIRECTORY
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        errs.push(format!(
+            "{shown}: not a folder reached without a link: {}",
+            std::io::Error::last_os_error()
+        ));
+        return false;
+    }
+    let dir = OwnedDirFd(fd);
+    // SAFETY: an all-zero stat is a valid out-parameter; dir is open.
+    let mut opened: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(dir.0, &mut opened) } != 0 {
+        errs.push(format!(
+            "{shown}: fstat: {}",
+            std::io::Error::last_os_error()
+        ));
+        return false;
+    }
+    if !is_dir_stat(&opened) || opened.st_uid != uid || opened.st_dev != dev {
+        errs.push(format!(
+            "{shown}: not a folder of the account's on the home's device, left"
+        ));
+        return false;
+    }
+    let names = match names_in(dir.0) {
+        Ok(n) => n,
+        Err(e) => {
+            errs.push(format!("{shown}: {e}"));
+            return false;
+        }
+    };
+    let mut all = true;
+    for n in &names {
+        all &= remove_entry(dir.0, n, &shown, uid, dev, depth - 1, errs);
+    }
+    drop(dir);
+    if !all {
+        return false;
+    }
+    // SAFETY: at is open; name is NUL-terminated.
+    if unsafe { libc::unlinkat(at, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        errs.push(format!("{shown}: {}", std::io::Error::last_os_error()));
+        return false;
+    }
+    true
+}
+
+/// [`Host::remove_chats`] on the system (P3B-R1), as root after a clean
+/// sweep: `home` opened with no link followed and checked the account's
+/// (as [`make_folder_at`] does), `chats` opened from it the same way and
+/// checked a folder of the account's, then every entry in it removed by
+/// [`remove_entry`], going only by descriptor: root follows no link, enters
+/// only folders of the account's on the home's device, and removes only
+/// names inside them (what the account could remove itself). `chats`
+/// itself stays (the next start's `make_chat_folders` takes it as it is).
+/// `Ok(0)` when there is no `chats`; `Err` naming every entry left.
+fn remove_chats_at(home: &str, uid: u32) -> Result<usize, String> {
+    let Some((top, top_st)) = open_dir_at(libc::AT_FDCWD, home)? else {
+        return Err(format!("the home {home} is not there"));
+    };
+    let top = OwnedDirFd(top);
+    if top_st.st_uid != uid {
+        return Err(format!("the home {home} is not the account's"));
+    }
+    let Some((chats, chats_st)) = open_dir_at(top.0, "chats")? else {
+        return Ok(0);
+    };
+    let chats = OwnedDirFd(chats);
+    let path = format!("{home}/chats");
+    if !is_dir_stat(&chats_st) || chats_st.st_uid != uid || chats_st.st_dev != top_st.st_dev {
+        return Err(format!("{path} is not a folder of the account's"));
+    }
+    let names = names_in(chats.0).map_err(|e| format!("{path}: {e}"))?;
+    let mut errs = Vec::new();
+    let mut removed = 0;
+    for n in &names {
+        if remove_entry(
+            chats.0,
+            n,
+            &path,
+            uid,
+            top_st.st_dev,
+            CHATS_DEPTH,
+            &mut errs,
+        ) {
+            removed += 1;
+        }
+    }
+    if errs.is_empty() {
+        Ok(removed)
+    } else {
+        Err(format!("{removed} removed; left: {}", errs.join("; ")))
+    }
 }
 
 /// The token file or the headers script: `path` made (or truncated) with

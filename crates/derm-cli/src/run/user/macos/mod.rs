@@ -108,13 +108,44 @@ pub(crate) fn helper_argv(
 /// The line `derm run` starts at the end of an account's last chat
 /// (P3B-R1, C2 (6)'s end-of-chat hygiene): `/usr/bin/sudo -n -- <helper>
 /// --sweep-only --account <a> --home <h>`, the helper's existing mode
-/// (contract C5), nothing else on it. Red stub.
+/// (contract C5), nothing else on it: the helper C6's root copy by a
+/// plain path, the account `derm-<slug>`, the home plain and absolute
+/// (the helper checks both against C1 again); anything else refuses.
 pub(crate) fn sweep_only_argv(
-    _helper: &str,
-    _account: &str,
-    _home: &str,
+    helper: &str,
+    account: &str,
+    home: &str,
 ) -> Result<Vec<String>, String> {
-    Err("not built".into())
+    if !launch::plain_abs(helper) || !helper.starts_with("/usr/local/lib/derm/") {
+        return Err(format!(
+            "derm run: the end-of-chat sweep is refused: the helper {helper:?} is not under \
+             /usr/local/lib/derm/"
+        ));
+    }
+    if !launch::account_name_ok(account) {
+        return Err(format!(
+            "derm run: the end-of-chat sweep is refused: {account:?} is not an agent account"
+        ));
+    }
+    if !launch::plain_abs(home) {
+        return Err(format!(
+            "derm run: the end-of-chat sweep is refused: the home {home:?} is not a plain \
+             absolute path"
+        ));
+    }
+    Ok([
+        "/usr/bin/sudo",
+        "-n",
+        "--",
+        helper,
+        helper::SWEEP_ONLY,
+        "--account",
+        account,
+        "--home",
+        home,
+    ]
+    .map(String::from)
+    .to_vec())
 }
 
 // Declared by the base (contract section 2); only tests call it.

@@ -3,8 +3,9 @@
 //! account from C1 before the export and the gate; [`wrap`] builds the
 //! I-3 start ([`super::chat::prepare`]) and rewrites the launch to the
 //! helper's line; [`confirm_started`] runs RCHK4-2 after `run.start` and
-//! lets the account's lock go (C2 (5)); [`finish`] removes the plan file
-//! and lets the lock go at the chat's end.
+//! lets the account's lock go (C2 (5)); [`finish`] removes the plan file,
+//! runs C2 (6)'s end-of-chat sweep when the account is idle (P3B-R1) and
+//! lets the lock go at the chat's end.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -445,11 +446,15 @@ pub(crate) fn confirm_started(sudo_pid: u32) -> Result<(), String> {
     Ok(())
 }
 
-/// The chat ended (or `derm run` exits): the plan file goes, then the lock.
+/// The chat ended (`run_io`, after the harness): the plan file goes, then
+/// C2 (6)'s end-of-chat hygiene (P3B-R1, [`chat::finish`]: the daemon's
+/// list read again under the account's lock, `--sweep-only` when no other
+/// chat of the account is listed), then the lock.
 pub(crate) fn finish() {
     let held = HELD.lock().ok().and_then(|mut s| s.take());
     if let Some(h) = held {
-        let read = || Err("not read at the end".to_string());
+        let (socket, token) = (h.socket.clone(), h.daemon_token.clone());
+        let read = || read_running(&socket, &token);
         let mut seam = RealSeam {
             state: h.state,
             running: &read,
@@ -461,22 +466,92 @@ pub(crate) fn finish() {
     }
 }
 
+/// `derm run` exits on an error path before its chat's end: the plan file
+/// goes, then the lock ([`chat::release`]); no sweep is started from an
+/// exit handler (the account's next idle start sweeps, C2 (6)).
 extern "C" fn finish_at_exit() {
-    finish();
+    let held = HELD.lock().ok().and_then(|mut s| s.take());
+    if let Some(h) = held {
+        let read = || Err("not read at exit".to_string());
+        let mut seam = RealSeam {
+            state: h.state,
+            running: &read,
+            wait: chat::LOCK_WAIT,
+            dropped: None,
+            sweep: &|_, _| Err("no sweep at exit".to_string()),
+        };
+        chat::release(&mut seam, h.prepared);
+    }
 }
 
-/// How long `derm run` waits for the end-of-chat sweep's helper (P3B-R1).
+/// How long `derm run` waits for the end-of-chat sweep's helper (P3B-R1):
+/// the sweep's own bounds are 2 s of rounds and 1 s of list reads
+/// (`sweep.rs`), plus `launchctl bootout` and the folders' removal.
 pub(crate) const SWEEP_WAIT: Duration = Duration::from_secs(60);
 
-/// [`chat::Seam::sweep_only`] on the system (P3B-R1). Red stub.
-pub(crate) fn sweep_on_system(_account: &str, _home: &str) -> Result<(), String> {
-    Err("not built".into())
+/// [`chat::Seam::sweep_only`] on the system (P3B-R1): `/usr/bin/sudo -n --
+/// <helper> --sweep-only --account <a> --home <h>` ([`super::sweep_only_argv`],
+/// the helper's existing mode under C5's rule, unchanged), bounded by
+/// [`SWEEP_WAIT`].
+pub(crate) fn sweep_on_system(account: &str, home: &str) -> Result<(), String> {
+    let argv = super::sweep_only_argv(HELPER, account, home)?;
+    run_bounded(&argv, SWEEP_WAIT)
 }
 
-/// Runs `argv` with no environment, stdin and stdout on `/dev/null` and
-/// stderr on the terminal, for at most `limit`. Red stub.
-pub(crate) fn run_bounded(_argv: &[String], _limit: Duration) -> Result<(), String> {
-    Err("not built".into())
+/// Runs `argv` (an argument list, never a shell) with no environment,
+/// stdin and stdout on `/dev/null` (the helper's `Swept` line is not
+/// recorded: I-6) and stderr on the person's terminal (the sweep's line,
+/// as at the start), for at most `limit`; past it, SIGTERM (sudo passes a
+/// signal from its caller on to the command, C2 (5)'s sources) and a short
+/// wait. `Ok` on exit 0, else why.
+pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let (program, args) = argv
+        .split_first()
+        .ok_or_else(|| "nothing to run".to_string())?;
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("{program}: {e}"))?;
+    let until = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => {
+                return Err(match status.code() {
+                    Some(c) => format!("{program} exited {c}"),
+                    None => format!("{program} ended by a signal ({status})"),
+                })
+            }
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => break,
+            Err(e) => return Err(format!("{program}: {e}")),
+        }
+    }
+    // SAFETY: kill(2) on the child this function started and has not reaped.
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    // No SIGKILL: sudo cannot pass it on, and the helper would run on
+    // without it; one still running after the grace is left to end alone.
+    let grace = std::time::Instant::now() + Duration::from_secs(2);
+    while std::time::Instant::now() < grace {
+        if let Ok(Some(_)) = child.try_wait() {
+            return Err(format!(
+                "{program} did not finish within {} s and was stopped",
+                limit.as_secs_f32()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!(
+        "{program} did not finish within {} s; it was sent SIGTERM and is left to end",
+        limit.as_secs_f32()
+    ))
 }
 
 /// `RealSeam::helper_dropped` on the system: polls the account's processes

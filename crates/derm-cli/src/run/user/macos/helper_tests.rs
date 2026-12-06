@@ -1316,7 +1316,11 @@ fn p3b_r1_sweep_only_removes_the_chat_folders_only_after_a_clean_sweep() {
     h.fail = Fail::Sweep;
     let (code, _) = run_mode(&mut h, &sweep_args());
     assert_eq!(code, 1);
-    assert!(!h.calls.iter().any(|c| c == "remove_chats"), "{:?}", h.calls);
+    assert!(
+        !h.calls.iter().any(|c| c == "remove_chats"),
+        "{:?}",
+        h.calls
+    );
     // A removal that fails: exit 1, named; the Swept line is still out.
     let mut h = Fake::new();
     h.chats = Err("chats/c1: Operation not permitted".into());
@@ -1437,7 +1441,10 @@ fn p3b_r1_the_real_removal_empties_chats_by_descriptor_and_never_follows_a_link(
     let left: Vec<_> = std::fs::read_dir(&chats).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
     assert!(std::fs::symlink_metadata(&chats).unwrap().is_dir());
-    assert_eq!(std::fs::read_to_string(format!("{outside}/keep.txt")).unwrap(), "keep");
+    assert_eq!(
+        std::fs::read_to_string(format!("{outside}/keep.txt")).unwrap(),
+        "keep"
+    );
     assert_eq!(
         std::fs::read_to_string(format!("{outside}/keepdir/inner.txt")).unwrap(),
         "keep"

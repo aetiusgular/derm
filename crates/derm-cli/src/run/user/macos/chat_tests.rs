@@ -557,7 +557,7 @@ fn p3b_r1_the_last_chats_end_rereads_the_list_under_the_lock_and_sweeps_the_acco
     // The lock went once the row was live: taken again before the read.
     let mut f = Fake::default();
     let mut p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
-    drop(p.lock.take());
+    p.lock = None;
     let plan = format!("remove_plan {}", p.plan);
     let mut gone = row("c1", "derm-max", "web");
     gone["alive"] = json!(false);
@@ -608,7 +608,7 @@ fn p3b_r1_a_listed_sibling_an_unread_list_or_a_held_lock_never_sweeps_and_failur
     // The lock cannot be taken again: no read, no sweep, said.
     let mut f = Fake::default();
     let mut p = begin(&mut f);
-    drop(p.lock.take());
+    p.lock = None;
     f.locked = Some("derm-max holds its lock".into());
     let at = f.steps.len();
     finish(&mut f, p);
@@ -671,11 +671,18 @@ fn p3b_r1_the_end_sweep_runs_under_the_accounts_real_lock() {
         let mut p = prepare(&mut s, &start(&args, &[], HELPER)).unwrap();
         s.rows = listed.clone();
         if !keep {
-            assert_eq!(confirm_and_release(&mut s, &mut p, "derm-max", "c1"), Ok(true));
+            assert_eq!(
+                confirm_and_release(&mut s, &mut p, "derm-max", "c1"),
+                Ok(true)
+            );
             assert!(p.lock.is_none());
         }
         finish(&mut s, p);
-        assert_eq!(s.swept, [true], "keep {keep}: the sweep ran without the lock");
+        assert_eq!(
+            s.swept,
+            [true],
+            "keep {keep}: the sweep ran without the lock"
+        );
         // Free again (a retake waits out another thread's fork window).
         assert!(super::super::lock::lock_account(&dir, "derm-max", Duration::from_secs(1)).is_ok());
     }
