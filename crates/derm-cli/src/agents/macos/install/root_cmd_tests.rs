@@ -688,3 +688,52 @@ fn fix1a_the_person_is_recorded_before_the_registry_and_an_untrusted_record_refu
         "{said:?}"
     );
 }
+
+/// Re-review N4: when C1's write fails after the person record was just
+/// written, the install takes the record out again, so no lone record
+/// refuses the next person's install with no undo to clear it.
+#[test]
+fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
+    struct NoReg(Stub);
+    impl Host for NoReg {
+        fn run(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
+            self.0.run(argv, stdin)
+        }
+        fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran {
+            self.0.run_as_account(uid, argv, stdin)
+        }
+        fn lstat(&self, path: &str) -> Option<Stat> {
+            self.0.lstat(path)
+        }
+        fn read(&self, path: &str) -> Option<String> {
+            self.0.read(path)
+        }
+        fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+            if path == REG {
+                return Err("disk full".into());
+            }
+            self.0.write(path, text, mode)
+        }
+        fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+            self.0.lock(path)
+        }
+        fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+            self.0.list_dir(path)
+        }
+    }
+    let mut h = NoReg(mac());
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("disk full"), "{said:?}");
+    assert!(h.0.lstat(PERSON_RECORD).is_none(), "{:?}", h.0.calls);
+    assert_eq!(read_person(&h.0), Ok(None));
+    // A record that was there before the install stays.
+    let mut h = NoReg(mac());
+    h.0.files.insert(PERSON_RECORD.into(), "tony\n".into());
+    h.0.put(PERSON_RECORD, file(0, 0o600));
+    h.0.files.insert(REG.into(), "{\"version\":1,\"group\":\"derm-agents\",\"gid\":601,\"accounts\":[]}\n".into());
+    h.0.put(REG, file(0, 0o644));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert_eq!(read_person(&h.0), Ok(Some("tony".into())));
+}

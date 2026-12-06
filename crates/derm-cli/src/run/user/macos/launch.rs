@@ -782,6 +782,46 @@ mod tests {
         assert!(super::super::launch_argv_with_plan(&launch(&a, h, DIR), "plans/c1").is_err());
     }
 
+    /// Re-review N3: the person-side line applies the helper's own chat
+    /// folder and write-root rule (p3d review 1, R2), so `prepare` refuses
+    /// before the lock and the plan file, not the helper after them.
+    #[test]
+    fn n3_the_launch_line_refuses_what_the_helpers_profile_refuses() {
+        let a = vec!["-p".to_string()];
+        let h = "/usr/local/lib/derm/bin/derm-macos-account";
+        let pid = "0123456789abcdef";
+        let ok = vec![format!("{HOME}/projects/{pid}/home")];
+        let mut s = launch(&a, h, DIR);
+        s.profile.write_roots = &ok;
+        assert!(launch_argv(&s, None).is_ok());
+        // The chat folder must be `<home>/chats/<chat>`, this chat's own.
+        for dir in [format!("{HOME}/chats/c2"), format!("{HOME}/c1")] {
+            let e = launch_argv(&launch(&a, h, &dir), None).unwrap_err();
+            assert!(e.contains("this chat's own"), "{dir}: {e}");
+        }
+        for bad in [
+            format!("{HOME}/chats/c2"),
+            format!("{HOME}/signin/codex"),
+            format!("{HOME}/.ssh"),
+            format!("{HOME}/projects/web/home"),
+            format!("{HOME}/projects/{pid}"),
+        ] {
+            let roots = vec![bad.clone()];
+            let mut s = launch(&a, h, DIR);
+            s.profile.write_roots = &roots;
+            let e = launch_argv(&s, None).unwrap_err();
+            assert!(e.contains("not this chat's folder or a project's home"), "{bad}: {e}");
+        }
+        let two = vec![
+            format!("{HOME}/projects/{pid}/home"),
+            format!("{HOME}/projects/fedcba9876543210/home"),
+        ];
+        let mut s = launch(&a, h, DIR);
+        s.profile.write_roots = &two;
+        let e = launch_argv(&s, None).unwrap_err();
+        assert!(e.contains("second project"), "{e}");
+    }
+
     fn spec<'a>(plan: &'a [(String, String)], store: &'a str) -> super::super::ChatEnvSpec<'a> {
         super::super::ChatEnvSpec {
             account: "derm-max",
