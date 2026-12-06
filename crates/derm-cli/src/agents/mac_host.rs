@@ -277,7 +277,9 @@ pub(crate) fn prepare(i: &Installer<'_>) -> Result<(PathBuf, Vec<u8>), String> {
 
 /// Runs the installer as root through [`ROOT_STEP`], reading this derm now
 /// ([`prepare`]): the exit code of `sudo` (the installer's, or 96/97 when
-/// root's copy failed or did not match), or why it did not start.
+/// root's copy failed or did not match), or why it did not start. Tests
+/// only: `add` goes through [`Installing`], which reads before the yes.
+#[cfg(test)]
 pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Result<i32, String> {
     let (_, derm) = prepare(i)?;
     run_prepared(i, &derm, slug, label)
