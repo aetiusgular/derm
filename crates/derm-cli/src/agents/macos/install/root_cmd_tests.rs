@@ -731,7 +731,10 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
     let mut h = NoReg(mac());
     h.0.files.insert(PERSON_RECORD.into(), "tony\n".into());
     h.0.put(PERSON_RECORD, file(0, 0o600));
-    h.0.files.insert(REG.into(), "{\"version\":1,\"group\":\"derm-agents\",\"gid\":601,\"accounts\":[]}\n".into());
+    h.0.files.insert(
+        REG.into(),
+        "{\"version\":1,\"group\":\"derm-agents\",\"gid\":601,\"accounts\":[]}\n".into(),
+    );
     h.0.put(REG, file(0, 0o644));
     let said = install_max(&Env::good(), &mut h);
     assert_eq!(said.code, 1, "{said:?}");

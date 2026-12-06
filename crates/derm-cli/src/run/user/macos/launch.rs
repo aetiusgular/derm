@@ -183,6 +183,70 @@ pub(crate) fn harness_entry(harness: &str) -> Result<(&'static str, &'static str
 /// At most this many of each repeated profile part.
 const MAX_PARTS: usize = 64;
 
+/// The chat's folder and write roots (p3d review 1, R2; review 2,
+/// finding 3), shared by the helper's [`helper_profile`] and the person's
+/// launch line (re-review N3), so `prepare` refuses before the lock and the
+/// plan file: the folder is `<home>/chats/<chat>`, and the write roots are
+/// only it and one project's home `<home>/projects/<id>/home`. `Err` names
+/// why, without the caller's prefix.
+pub(crate) fn chat_folder_and_write_roots(
+    chat: &str,
+    chat_dir: &str,
+    home: &str,
+    write_roots: &[String],
+) -> Result<(), String> {
+    if !plain_abs(chat_dir) || !inside(chat_dir, home) {
+        return Err(format!("the chat folder {chat_dir:?} is not inside {home}"));
+    }
+    // p3d review 1, R2: the chat's folder is `<home>/chats/<chat>`, the
+    // chat id checked, never another chat's, the chats' parent or any
+    // other folder of the home.
+    let chats = format!("{home}/chats");
+    if !chat_id_ok(chat) || chat_dir != format!("{chats}/{chat}") {
+        return Err(format!(
+            "the chat folder {chat_dir:?} is not {chats}/{chat}, this chat's own"
+        ));
+    }
+    if write_roots.len() > MAX_PARTS {
+        return Err(format!("more than {MAX_PARTS} profile parts of one kind"));
+    }
+    let projects = format!("{home}/projects");
+    let mut project_home: Option<&str> = None;
+    for w in write_roots {
+        if !plain_abs(w) || !inside(w, home) {
+            return Err(format!("the write root {w:?} is not inside {home}"));
+        }
+        // p3d review 1, R2 (review 2, finding 3): besides the chat's own
+        // folder, one project's home `<home>/projects/<id>/home` and
+        // nothing else: never under `chats` (another chat's), `signin`
+        // (other stores), the home's dotfiles, a project's other folders,
+        // or a second project.
+        if w == chat_dir {
+            continue;
+        }
+        let is_project_home = w
+            .strip_prefix(&format!("{projects}/"))
+            .and_then(|r| r.strip_suffix("/home"))
+            .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some());
+        if !is_project_home {
+            return Err(format!(
+                "the write root {w:?} is not this chat's folder or a project's home \
+                 ({projects}/<id>/home)"
+            ));
+        }
+        match project_home {
+            Some(h) if h != w => {
+                return Err(format!(
+                    "the write root {w:?} is a second project's home besides {h}; a chat \
+                     writes one project's"
+                ))
+            }
+            _ => project_home = Some(w),
+        }
+    }
+    Ok(())
+}
+
 /// The chat's profile text (contract C7), built by the helper itself from
 /// its checked arguments (finding F1): [`crate::run::seatbelt::chat_profile`]
 /// with the chat's own folder `<home>/chats/<chat>` always the first write
@@ -207,55 +271,14 @@ pub(crate) fn helper_profile(
     if store != format!("{home}/signin/{id}") {
         return refuse(format!("the store {store:?} is not {id}'s store in {home}"));
     }
-    if !plain_abs(chat_dir) || !inside(chat_dir, home) {
-        return refuse(format!("the chat folder {chat_dir:?} is not inside {home}"));
+    if let Err(why) = chat_folder_and_write_roots(chat, chat_dir, home, p.write_roots) {
+        return refuse(why);
     }
-    // p3d review 1, R2: the chat's folder is `<home>/chats/<chat>`, the
-    // chat id checked, never another chat's, the chats' parent or any
-    // other folder of the home.
     let chats = format!("{home}/chats");
-    if !chat_id_ok(chat) || chat_dir != format!("{chats}/{chat}") {
-        return refuse(format!(
-            "the chat folder {chat_dir:?} is not {chats}/{chat}, this chat's own"
-        ));
-    }
+    let projects = format!("{home}/projects");
     if p.write_roots.len() > MAX_PARTS || p.deny_read.len() > MAX_PARTS || p.ports.len() > MAX_PARTS
     {
         return refuse(format!("more than {MAX_PARTS} profile parts of one kind"));
-    }
-    let projects = format!("{home}/projects");
-    let mut project_home: Option<&str> = None;
-    for w in p.write_roots {
-        if !plain_abs(w) || !inside(w, home) {
-            return refuse(format!("the write root {w:?} is not inside {home}"));
-        }
-        // p3d review 1, R2 (review 2, finding 3): besides the chat's own
-        // folder, one project's home `<home>/projects/<id>/home` and
-        // nothing else: never under `chats` (another chat's), `signin`
-        // (other stores), the home's dotfiles, a project's other folders,
-        // or a second project.
-        if w == chat_dir {
-            continue;
-        }
-        let is_project_home = w
-            .strip_prefix(&format!("{projects}/"))
-            .and_then(|r| r.strip_suffix("/home"))
-            .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some());
-        if !is_project_home {
-            return refuse(format!(
-                "the write root {w:?} is not this chat's folder or a project's home \
-                 ({projects}/<id>/home)"
-            ));
-        }
-        match project_home {
-            Some(h) if h != w => {
-                return refuse(format!(
-                    "the write root {w:?} is a second project's home besides {h}; a chat \
-                     writes one project's"
-                ))
-            }
-            _ => project_home = Some(w),
-        }
     }
     for d in p.deny_read {
         if !plain_abs(d) {
@@ -456,6 +479,15 @@ fn launch_argv_inner(
     }
     if !inside(spec.chat_dir, spec.home) {
         return bad("chat folder (not inside the account's home)", spec.chat_dir);
+    }
+    // Re-review N3: the helper's own rule, before the lock and the plan.
+    if let Err(why) = chat_folder_and_write_roots(
+        spec.chat,
+        spec.chat_dir,
+        spec.home,
+        spec.profile.write_roots,
+    ) {
+        return Err(format!("derm run: the launch is refused: {why}"));
     }
     // Contract C6: the root-owned copies only.
     for (what, p) in [("helper", spec.helper), ("harness", spec.harness)] {
@@ -810,7 +842,10 @@ mod tests {
             let mut s = launch(&a, h, DIR);
             s.profile.write_roots = &roots;
             let e = launch_argv(&s, None).unwrap_err();
-            assert!(e.contains("not this chat's folder or a project's home"), "{bad}: {e}");
+            assert!(
+                e.contains("not this chat's folder or a project's home"),
+                "{bad}: {e}"
+            );
         }
         let two = vec![
             format!("{HOME}/projects/{pid}/home"),

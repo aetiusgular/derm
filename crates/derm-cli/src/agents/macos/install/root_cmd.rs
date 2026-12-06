@@ -454,6 +454,25 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
     }
     // C1 first: the undo reads the account from here (module doc).
     if let Err(e) = write_registry(host, &accounts, gid) {
+        // Re-review N4: the record just written goes again, so no lone
+        // record refuses the next install with no C1 for an undo to read.
+        if recorded.is_none() {
+            let rm = [
+                super::RM.to_string(),
+                "-f".into(),
+                PERSON_RECORD.to_string(),
+            ];
+            let r = host.run(&rm, None);
+            if r.code != 0 || host.lstat(PERSON_RECORD).is_some() {
+                return said.fail(
+                    1,
+                    format!(
+                        "the registry: {e}; and {PERSON_RECORD} could not be taken out ({}): remove it as root (`sudo rm {PERSON_RECORD}`); nothing else changed",
+                        r.out.trim()
+                    ),
+                );
+            }
+        }
         return said.fail(1, format!("the registry: {e}; nothing changed"));
     }
     said.out.push(format!(

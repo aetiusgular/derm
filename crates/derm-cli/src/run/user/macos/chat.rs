@@ -94,6 +94,9 @@ pub(crate) fn prepare<S: Seam>(
     s: &ChatStart<'_>,
 ) -> Result<Prepared<S::Lock>, String> {
     let account = s.spec.account;
+    // Re-review N3: the line's own checks (the helper's chat folder and
+    // write-root rule among them) before the lock and the plan file.
+    super::launch_argv(&s.spec)?;
     let lock = seam.lock(account)?;
     let running = seam.running();
     let rows = running.as_deref().map_err(String::as_str);

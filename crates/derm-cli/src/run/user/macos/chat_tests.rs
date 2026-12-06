@@ -171,11 +171,21 @@ fn i3_an_unread_list_a_held_lock_or_a_bad_plan_refuses_and_leaves_no_plan_file()
     };
     assert!(prepare(&mut f, &start(&args, &[], HELPER)).is_err());
     assert!(!f.steps.iter().any(|s| s.starts_with("say")));
-    // The line refuses (a helper outside derm's root copies) after the plan
-    // was written: the plan file is removed.
+    // The line refuses (a helper outside derm's root copies): since
+    // re-review N3 before the lock, so no plan file is ever written.
     let mut f = Fake::default();
     let e = prepare(&mut f, &start(&args, &[], "/opt/homebrew/bin/derm")).unwrap_err();
     assert!(e.contains("helper"), "{e}");
+    assert!(f.plans.is_empty(), "{:?}", f.steps);
+    assert!(f.steps.is_empty(), "{:?}", f.steps);
+    // The line refuses only after the plan was written (a store that is
+    // not `<home>/signin/<harness>`, which only the helper's line names):
+    // the plan file is removed.
+    let mut f = Fake::default();
+    let mut s = start(&args, &[], HELPER);
+    s.store = "/private/var/lib/derm/agents/max/elsewhere";
+    let e = prepare(&mut f, &s).unwrap_err();
+    assert!(e.contains("store"), "{e}");
     assert!(f.plans.is_empty(), "{:?}", f.steps);
     assert!(f.steps.iter().any(|s| s.starts_with("remove_plan")));
 }
@@ -347,4 +357,24 @@ fn rchk4_2_the_chat_runs_on_only_once_its_own_row_is_listed_alive() {
         let e = confirm_live_row(&mut f, "derm-max", "c1").unwrap_err();
         assert!(e.contains("RCHK4-2") && e.contains("c1"), "{why}: {e}");
     }
+}
+
+/// Re-review N3: a chat folder or write root the helper's profile would
+/// refuse refuses in `prepare`, before the lock is taken or a plan file
+/// written (it used to pass here and fail only at the helper).
+#[test]
+fn n3_a_write_root_the_helper_refuses_refuses_before_the_lock_and_the_plan() {
+    let args: Vec<String> = Vec::new();
+    let env: Vec<(String, String)> = Vec::new();
+    let roots = vec![format!("{HOME}/projects/web/home")];
+    let mut s = start(&args, &env, HELPER);
+    s.spec.profile.write_roots = &roots;
+    let mut f = Fake::default();
+    let e = prepare(&mut f, &s).unwrap_err();
+    assert!(
+        e.contains("not this chat's folder or a project's home"),
+        "{e}"
+    );
+    assert!(f.steps.is_empty(), "{:?}", f.steps);
+    assert!(f.plans.is_empty());
 }

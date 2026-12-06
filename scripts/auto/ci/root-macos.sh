@@ -19,7 +19,7 @@ export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 G=derm-ci GID=4911 A=derm-cia AU=611 B=derm-cib BU=612
 S=/private/tmp/derm-ci          # root's: what root runs or trusts
 T=/private/tmp/derm-ci-t        # files the accounts may read
-SUDOERS=/private/etc/sudoers.d/derm-ci
+SUDOERS=/private/etc/sudoers.d/ci-derm
 ANCHOR=com.apple/derm-ci
 CRONDENY=/usr/lib/cron/cron.deny
 PASSED=0 FAILED=0 TOKEN=""
@@ -29,7 +29,7 @@ PASSED=0 FAILED=0 TOKEN=""
 DG=derm-agents DGID=4912 C=derm-cic CU=613 CSLUG=cic
 CH=/private/var/lib/derm/agents/$CSLUG
 LIB=/usr/local/lib/derm REGDIR=/private/etc/derm
-HSUDOERS=/private/etc/sudoers.d/derm-ci-helper
+HSUDOERS=/private/etc/sudoers.d/ci-derm-helper
 
 for x in "$A" "$B" "$C"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
 for g in "$G" "$DG"; do dscl . -read "/Groups/$g" >/dev/null 2>&1 && { echo "$g exists" >&2; exit 2; }; done
