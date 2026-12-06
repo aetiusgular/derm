@@ -48,8 +48,14 @@
 //! form, `'` as U+2019, and NFD with U+2019 (`path-utils.js:72-98`); Claude
 //! Code 2.1.322's Read swaps the space before `AM.png`/`PM.png` (`_ct`). Pi's
 //! write, edit, grep, find and ls use `resolveToCwd` alone. derm has no
-//! Unicode table for NFD, so for a `read` a missing path with a character
-//! outside ASCII in Pi's reading asks. Each is followed through every link
+//! Unicode table for NFD, so for a `read` of the Pi family's
+//! ([`NFD_READERS`]: Pi and oh-my-pi, whose `read` makes the same try) a
+//! missing path with a character outside ASCII in Pi's reading asks;
+//! Claude Code's Read and `derm acp`'s requests make no NFD try and get no
+//! such ask (separate review 2, RV2-1). A path through `/proc/self`,
+//! `/proc/thread-self`, `/proc/<pid>` or `/dev/fd` names the process that
+//! opens it, so it cannot be resolved here and asks (RV2-2,
+//! `patch_paths`). Each is followed through every link
 //! on the way (`patch_paths`). Any of those inside a store, or a walk's
 //! folder above one (`/`, `/var`, ..., `<agents root>/<slug>`), asks; so
 //! does a path that cannot be resolved (a link loop, a bad `file://` URL,
@@ -106,13 +112,46 @@ pub enum Reach {
     Above,
 }
 
+/// The harnesses whose `read` also opens the NFD form of a missing path:
+/// Pi 1.6.0 (`dist/core/tools/path-utils.js:83-86, 93-96`) and oh-my-pi
+/// 18.16.0 (`src/tools/path-utils.ts:1267-1271`), both through
+/// `derm gate serve --agent <id>` (there is no `derm hook pi`). Claude Code
+/// 2.1.322's Read makes no NFD try, and `derm acp`'s client requests are
+/// opened by the client as written (separate review 2, RV2-1; design call
+/// (a) as the driver decided it).
+pub const NFD_READERS: [&str; 2] = ["pi", "oh-my-pi"];
+
+/// [`check`] for a call of `harness`'s: the NFD fail-safe applies to a
+/// `read` of [`NFD_READERS`]'s only.
+pub fn check_for(
+    harness: &str,
+    normalized: &str,
+    input: &Value,
+    cwd: Option<&Path>,
+    home: Option<&str>,
+) -> Option<(Step<'static>, String)> {
+    let nfd = normalized == "read" && NFD_READERS.contains(&harness);
+    check_with(normalized, input, cwd, home, nfd)
+}
+
 /// The step and the reason when `normalized`'s input reaches a store; never
-/// the input's text.
+/// the input's text. With no NFD fail-safe: [`check_for`] adds it for the
+/// harnesses that need it.
 pub fn check(
     normalized: &str,
     input: &Value,
     cwd: Option<&Path>,
     home: Option<&str>,
+) -> Option<(Step<'static>, String)> {
+    check_with(normalized, input, cwd, home, false)
+}
+
+fn check_with(
+    normalized: &str,
+    input: &Value,
+    cwd: Option<&Path>,
+    home: Option<&str>,
+    nfd: bool,
 ) -> Option<(Step<'static>, String)> {
     if cfg!(not(unix)) || SHELL_TOOLS.contains(&normalized) {
         return None;
@@ -160,7 +199,7 @@ pub fn check(
     let mut unresolved = false;
     let mut found: Option<Reach> = None;
     for s in &named {
-        match reach_of(s, base.as_deref(), home, normalized == "read") {
+        match reach_of(s, base.as_deref(), home, nfd) {
             Ok(Some(r)) => {
                 found = Some(match (found, r) {
                     (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
@@ -195,16 +234,15 @@ pub fn check(
 }
 
 /// What one named path reaches, in any of its readings; `Err` when one of
-/// them cannot be resolved and none reaches a store. `read` is a `read`
-/// tool's call (Pi's `read`, Claude Code's `Read`): Pi's `read` also opens
-/// the NFD form of a missing path, which derm cannot compute, so a missing
-/// path with any character outside ASCII in Pi's reading of it is taken as
-/// unresolved (asks).
+/// them cannot be resolved and none reaches a store. `nfd` is a `read` of
+/// [`NFD_READERS`]'s: their `read` also opens the NFD form of a missing
+/// path, which derm cannot compute, so a missing path with any character
+/// outside ASCII in Pi's reading of it is taken as unresolved (asks).
 fn reach_of(
     s: &str,
     base: Option<&Path>,
     home: Option<&str>,
-    read: bool,
+    nfd: bool,
 ) -> Result<Option<Reach>, ()> {
     // (spelling, is it Pi's reading)
     let mut spellings = vec![(s.to_string(), false), (s.trim().to_string(), false)];
@@ -237,7 +275,7 @@ fn reach_of(
         note(reach(&lexical));
         // Pi's NFD try (`path-utils.js:83-86`, and NFD with U+2019 at
         // 93-96): fail safe, with no Unicode table in derm.
-        if read && *pi && !lexical.as_os_str().is_ascii() && !lexical.exists() {
+        if nfd && *pi && !lexical.as_os_str().is_ascii() && !lexical.exists() {
             unresolved = true;
         }
         let mut paths = vec![lexical.clone(), raw.clone()];

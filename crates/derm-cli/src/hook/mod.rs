@@ -182,6 +182,17 @@ pub fn main(args: &[String]) -> u8 {
             return r.exit;
         }
     }
+    if guards_panics(agent, event) {
+        // A panic's own message can quote the tool input; the reply's
+        // reason says what happened, so the hook prints only where.
+        std::panic::set_hook(Box::new(|info| {
+            let at = info
+                .location()
+                .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            let _ = writeln!(std::io::stderr(), "derm: panicked{at}");
+        }));
+    }
     let reply = answer(agent, event, &mut std::io::stdin().lock());
     let _ = std::io::stdout().write_all(reply.stdout.as_bytes());
     let _ = std::io::stderr().write_all(reply.stderr.as_bytes());
@@ -216,14 +227,38 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
             ),
         );
     }
-    #[cfg(test)]
-    if PANIC_FOR_TEST.with(std::cell::Cell::get) {
-        panic!("a panic forced by a test");
+    let family = *family;
+    let mut run = || {
+        #[cfg(test)]
+        if PANIC_FOR_TEST.with(std::cell::Cell::get) {
+            panic!("a panic forced by a test");
+        }
+        match family {
+            Family::ClaudeFormat => claude_format::answer(agent, event, stdin),
+            Family::Native => native::answer(agent, event, stdin),
+        }
+    };
+    if !guards_panics(agent, event) {
+        return run();
     }
-    match family {
-        Family::ClaudeFormat => claude_format::answer(agent, event, stdin),
-        Family::Native => native::answer(agent, event, stdin),
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(reply) => reply,
+        Err(_) => fail_closed(agent, PANICKED),
     }
+}
+
+/// The reason a call is blocked when derm's gate panicked on it.
+pub const PANICKED: &str =
+    "derm's gate panicked on this call (a bug in derm), so it blocks the call";
+
+/// Where a panic is caught and answered with the agent's own deny
+/// ([`fail_closed`]) instead of exit 101 (separate review 2, RV2-3): Codex
+/// 0.167.2's `PreToolUse` blocks only on exit 0 with a block or exit 2 with
+/// a reason on stderr, and runs the call on any other exit
+/// (`codex-rs/hooks/src/events/pre_tool_use.rs:266-291` at `ce21072`).
+/// The release profile unwinds (no `panic = "abort"` in `Cargo.toml`).
+fn guards_panics(agent: &str, event: &str) -> bool {
+    agent == "codex" && event == "pre"
 }
 
 #[cfg(test)]

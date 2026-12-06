@@ -245,7 +245,7 @@ pub fn answer(verdict: &Verdict, options: &[Value]) -> Answer {
 /// which writes or not.
 pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-    if let Some(why) = client_store(params) {
+    if let Some(why) = client_store("write", params) {
         return (Some(why.clone()), why);
     }
     let content = params.get("content").and_then(Value::as_str).unwrap_or("");
@@ -256,7 +256,7 @@ pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
 /// review L2: a read the agent could not make itself is still one).
 pub fn client_read(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-    if let Some(why) = client_store(params) {
+    if let Some(why) = client_store("read", params) {
         return (Some(why.clone()), why);
     }
     client_request(ctx, "read", path.to_string())
@@ -276,10 +276,13 @@ fn store_reason(tool: &str, input: Option<&Value>) -> Option<String> {
 
 /// An `fs/*` request whose `path` reaches an agent account's store: refused.
 /// The client runs it with its own rights and derm has no ask to offer for
-/// it, so the safe side of M-6's ask is a refusal.
-fn client_store(params: &Value) -> Option<String> {
+/// it, so the safe side of M-6's ask is a refusal. `tool` is the request's
+/// own (`read` or `write`); `account_store::check` gives no request Pi's NFD
+/// fail-safe, since the client opens the path as written (separate review
+/// 2, RV2-1).
+fn client_store(tool: &str, params: &Value) -> Option<String> {
     let path = params.get("path").and_then(Value::as_str)?;
-    store_reason("read", Some(&serde_json::json!({ "path": path })))
+    store_reason(tool, Some(&serde_json::json!({ "path": path })))
         .map(|why| format!("{why}; derm refuses a client request into it"))
 }
 
