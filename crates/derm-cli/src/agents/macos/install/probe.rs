@@ -13,7 +13,7 @@
 //!   `ip6_output_list` hands pf's `EJUSTRETURN` (-2, "don't modify regs") up
 //!   to `connect(2)`, which then returns its own first argument, the
 //!   descriptor, and no error; IPv4's `ip_output_list` drops that code (XNU
-//!   12377.121.6 `pf_ioctl.c:4797`, `ip6_output.c:1539`, `ip_output.c:1131`,
+//!   12377.121.6 `pf_ioctl.c:4797`, `ip6_output.c:1540`, `ip_output.c:1131`,
 //!   `arm/systemcalls.c:504`; V by run on macOS 26.7.2, CI run 47684932419).
 //!   `connect_timeout` (Rust 1.97.0 and 1.98.0 alike) returns `Ok` there
 //!   before it polls.
