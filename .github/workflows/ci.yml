@@ -71,6 +71,7 @@ jobs:
   # release.yml's own musl commands, the build and then the tests, for its
   # two targets on its two runners; keep the packages the same as there.
   musl:
+    name: musl (${{ matrix.target }})
     strategy:
       fail-fast: false
       matrix:
