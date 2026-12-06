@@ -123,8 +123,5 @@ fn p5d_r2_events_ingested_before_the_registration_stay_dropped_the_gap_only_c_or
     // what comes after.
     let logged = ingest(&mut t, &after);
     assert_eq!(logged.iter().filter(|e| e.is_some()).count(), 3);
-    assert!(logged
-        .iter()
-        .flatten()
-        .all(|(_, kind, _)| kind == "exit"));
+    assert!(logged.iter().flatten().all(|(_, kind, _)| kind == "exit"));
 }

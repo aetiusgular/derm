@@ -22,13 +22,12 @@
 //!
 //! Prior art: psutil 7.1.3 `Process.children(recursive=True)` builds the
 //! same walk on macOS from a pid to ppid map of the live table
-//! (`psutil/__init__.py:950-1022, 243-259`) and skips a pid that is gone or
+//! (`psutil/__init__.py:950-1022, 245-260`) and skips a pid that is gone or
 //! a zombie (`except (NoSuchProcess, ZombieProcess)`).
 
-#[cfg(test)]
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
-use crate::tree::{ProcessKind, TrackError, Tracker};
+use crate::tree::{Adopt, ProcessKind, TrackError, Tracker};
 
 /// Levels below the root the walk descends.
 pub const MAX_DEPTH: usize = 8;
@@ -36,7 +35,7 @@ pub const MAX_DEPTH: usize = 8;
 /// listing holds.
 pub const MAX_PIDS: usize = 256;
 /// Listings per registration: each one scans the kernel's whole process
-/// list (xnu `bsd/kern/proc_info.c:401-473`), so they are budgeted.
+/// list (xnu `bsd/kern/proc_info.c:407-473`), so they are budgeted.
 pub const MAX_LIST_CALLS: usize = MAX_PIDS;
 
 /// What `proc_pidinfo(PROC_PIDTBSDINFO)` says about a pid.
@@ -124,9 +123,74 @@ pub fn register_walking(
     peer_uid: Option<u32>,
 ) -> Result<Walk, TrackError> {
     tracker.register(pid, chat_id, kind, at)?;
-    // Red: the walk is not built yet (P4A-R1-T, option g).
-    let _ = (lister, peer_uid);
-    Ok(Walk::default())
+    let mut walk = Walk::default();
+    let Some(peer_uid) = peer_uid else {
+        return Ok(walk);
+    };
+    if pid <= 1 {
+        return Ok(walk);
+    }
+    walk.status_calls += 1;
+    match lister.status(pid) {
+        Some(s) if !s.zombie && s.ruid == peer_uid => {}
+        _ => return Ok(walk),
+    }
+    walk.walked = true;
+    let mut seen: HashSet<u32> = HashSet::from([pid]);
+    let mut queue: VecDeque<(u32, usize)> = VecDeque::from([(pid, 0)]);
+    let mut buf = vec![0u32; MAX_PIDS];
+    let mut examined = 0usize;
+    'walk: while let Some((parent, depth)) = queue.pop_front() {
+        if depth >= MAX_DEPTH {
+            walk.bounded = true;
+            continue;
+        }
+        if walk.list_calls >= MAX_LIST_CALLS {
+            walk.bounded = true;
+            break;
+        }
+        walk.list_calls += 1;
+        let n = lister.list_children(parent, &mut buf);
+        // The wrapper answers 0 on error (xnu `libproc.c:46-58, 88-97`); ≤ 0 is
+        // read as none, which fails toward fewer records (review P5CR-3).
+        let Ok(n) = usize::try_from(n) else {
+            continue;
+        };
+        let n = n.min(buf.len());
+        if n == buf.len() {
+            walk.truncated = true;
+        }
+        for &child in &buf[..n] {
+            if child <= 1 || !seen.insert(child) {
+                continue;
+            }
+            if examined >= MAX_PIDS {
+                walk.bounded = true;
+                break 'walk;
+            }
+            examined += 1;
+            walk.status_calls += 1;
+            // The kernel lists zombies too (`proc_info.c:470-473`); one
+            // adopted after its exit was ingested would stay tracked and
+            // pass the chat to whatever reuses its pid (review P5CR-2).
+            match lister.status(child) {
+                Some(s) if !s.zombie => {}
+                _ => {
+                    walk.skipped += 1;
+                    continue;
+                }
+            }
+            match tracker.adopt(child, chat_id) {
+                Adopt::New => {
+                    walk.adopted.push(child);
+                    queue.push_back((child, depth + 1));
+                }
+                Adopt::Same => queue.push_back((child, depth + 1)),
+                Adopt::OtherChat => walk.other_chat += 1,
+            }
+        }
+    }
+    Ok(walk)
 }
 
 #[cfg(target_os = "macos")]
@@ -151,7 +215,7 @@ pub mod kernel {
                 return 0;
             };
             // SAFETY: the kernel writes at most `bytes` bytes of pids into
-            // `buf` (xnu `proc_info.c:388-394, 476`); u32 and pid_t share a
+            // `buf` (xnu `proc_info.c:388-394, 478`); u32 and pid_t share a
             // size, and pids are positive.
             unsafe { libc::proc_listchildpids(ppid, buf.as_mut_ptr().cast::<c_void>(), bytes) }
         }
@@ -315,8 +379,16 @@ mod tests {
             }
         }
         let mut t = Tracker::new();
-        let w = register_walking(&mut t, &Gone, 100, "c1", ProcessKind::Harness, 0, Some(PERSON))
-            .unwrap();
+        let w = register_walking(
+            &mut t,
+            &Gone,
+            100,
+            "c1",
+            ProcessKind::Harness,
+            0,
+            Some(PERSON),
+        )
+        .unwrap();
         assert!(w.walked);
         assert_eq!((w.adopted.len(), w.skipped), (0, 1));
         assert_eq!(chat_of(&mut t, 101), None);
@@ -360,7 +432,10 @@ mod tests {
         let table = Table::with(&edges);
         let mut t = Tracker::new();
         let w = walk(&mut t, &table, 100, "c1", Some(PERSON));
-        assert_eq!(w.adopted, (101..=100 + MAX_DEPTH as u32).collect::<Vec<_>>());
+        assert_eq!(
+            w.adopted,
+            (101..=100 + MAX_DEPTH as u32).collect::<Vec<_>>()
+        );
         assert!(w.bounded);
         assert_eq!(chat_of(&mut t, 100 + MAX_DEPTH as u32 + 1), None);
     }
@@ -506,18 +581,13 @@ mod tests {
             .spawn()
             .unwrap();
         let exited_pid = exited.id();
-        // SAFETY: siginfo_t is plain data; waitid with WNOWAIT leaves the
-        // child unreaped.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let r = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                exited_pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        assert_eq!(r, 0);
+        // Nothing reaps it until `wait` below: wait for its exit by its
+        // status (gone from the live table, or a zombie).
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while k.status(exited_pid).is_some_and(|s| !s.zombie) {
+            assert!(Instant::now() < deadline, "true never exited");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(listed(me).contains(&exited_pid), "the zombie is listed");
         assert!(k.status(exited_pid).is_none_or(|s| s.zombie));
 

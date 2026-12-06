@@ -3,7 +3,8 @@
 //! A registered pid (a root) and every descendant, through `fork` and
 //! `exec`, until it exits. During an open grant, any process whose
 //! executable sits under `<appPath>/Contents/`, and its descendants, are
-//! attributed to the grant's chat. Everything else is untracked. All maps
+//! attributed to the grant's chat. A registration also adopts the root's
+//! live descendants (`walk.rs`). Everything else is untracked. All maps
 //! are bounded.
 
 use std::collections::{BTreeMap, HashMap};
@@ -29,6 +30,17 @@ pub enum ProcessKind {
 pub enum TrackError {
     /// The roots or grants table is full.
     Full,
+}
+
+/// What [`Tracker::adopt`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adopt {
+    /// Newly tracked for the chat.
+    New,
+    /// Already tracked for the same chat; left as it was.
+    Same,
+    /// Tracked for another chat; left there.
+    OtherChat,
 }
 
 /// Who an event belongs to.
@@ -145,6 +157,25 @@ impl Tracker {
         };
         self.insert(pid, attribution, true);
         Ok(())
+    }
+
+    /// Tracks `pid` as a descendant of `chat_id` (a registration's walk of
+    /// the live table, `walk.rs`), unless it is tracked already: a pid of
+    /// another chat is never moved (review P5CR-6).
+    pub fn adopt(&mut self, pid: u32, chat_id: &str) -> Adopt {
+        match self.tracked.get(&pid) {
+            Some(e) if e.attribution.chat_id == chat_id => Adopt::Same,
+            Some(_) => Adopt::OtherChat,
+            None => {
+                let attribution = Attribution {
+                    chat_id: chat_id.to_owned(),
+                    grant: None,
+                    root: false,
+                };
+                self.insert(pid, attribution, false);
+                Adopt::New
+            }
+        }
     }
 
     /// Opens (or replaces) the grant of `bundle_id` to `chat_id`.

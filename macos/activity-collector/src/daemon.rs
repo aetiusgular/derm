@@ -478,12 +478,8 @@ pub fn handle_register<R: BufRead, W: Write>(
                 // read again (ingest takes the tracker; review r1e L2).
                 // The root and its live descendants go in under this one
                 // hold (P4A-R1-T, review P5CR-5).
-                let applied = apply_register(
-                    &mut lock(&shared.tracker),
-                    &req,
-                    &*shared.lister,
-                    peer_uid,
-                );
+                let applied =
+                    apply_register(&mut lock(&shared.tracker), &req, &*shared.lister, peer_uid);
                 match applied {
                     Ok(walked) => {
                         if walked.is_some_and(|w| w.cut()) {
@@ -1192,7 +1188,12 @@ mod tests {
 
     fn register_session(shared: &Shared, input: &str) -> String {
         let mut out = Vec::new();
-        handle_register(shared, Cursor::new(input.as_bytes().to_vec()), &mut out, None);
+        handle_register(
+            shared,
+            Cursor::new(input.as_bytes().to_vec()),
+            &mut out,
+            None,
+        );
         String::from_utf8(out).unwrap()
     }
 
