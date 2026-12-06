@@ -241,8 +241,6 @@ derm_blocks() {
 	chflags uchg "$CH/chats/c1/locked" && chflags uappnd "$CH/chats/c2" || bad "chflags uchg/uappnd as root"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
-	# I-6, beside the sweep's entry: a control written as root by logger.
-	/usr/bin/logger -t derm-ci-control "derm control $$"
 	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
 		ok "--sweep-only emptied $CH/chats (a uchg file and a uappnd folder too) and followed no link (P3B-R1, p5e)"
 	else
@@ -274,22 +272,33 @@ derm_blocks() {
 	rm -f "$HSUDOERS"
 }
 
-# I-6: reads the system log back until the control and both sweeps' entries
-# show, for up to 30 s; what `log show` said is kept (review R1).
+# I-6: each sweep's entry in the system log, read by the contract's command
+# (C2 (6), "The sweep's record") for up to 30 s: root's, and its text in
+# clear. Not by program path: macOS 26 gives the helper's entries the path of
+# its identical copy bin/derm (CI run 47681287894). A control written as root
+# tells a log that gives nothing back (a note) from a missing entry (a fail).
 i6_log() {
-	local q="processImagePath == \"$LIB/bin/derm-macos-account\" OR eventMessage CONTAINS \"derm control\" OR eventMessage CONTAINS \"derm sweep\""
-	local code n=0 until=$(($(date +%s) + 30))
+	local m code n=0 until=$(($(date +%s) + 30))
+	/usr/bin/logger "derm sweep control $$"
 	while :; do
 		n=$((n + 1))
-		/usr/bin/log show --last 5m --info --style ndjson --predicate "$q" >"$S/log.out" 2>"$S/log.err"; code=$?
-		grep -q "derm control $$" "$S/log.out" && grep -q 'mode=.*sweep-only' "$S/log.out" && grep -q 'mode=.*start ci-i6' "$S/log.out" && break
+		/usr/bin/log show --last 5m --style ndjson --predicate 'eventMessage BEGINSWITH "derm sweep"' >"$S/log.out" 2>"$S/log.err"; code=$?
+		grep '"formatString":"derm sweep ' "$S/log.out" | grep '"userID":0,' >"$S/log.ours"
+		grep -q "derm sweep control $$" "$S/log.out" && grep -Fq 'mode=\"sweep-only\" account=\"'"$C" "$S/log.ours" && grep -Fq 'mode=\"start ci-i6\" account=\"'"$C" "$S/log.ours" && break
 		[ "$(date +%s)" -ge "$until" ] && break
 		sleep 3
 	done
-	note "log show: exit $code after $n read(s), $(wc -l <"$S/log.out" | tr -d ' ') line(s)"
-	sed 's/^/    err: /' "$S/log.err" | head -5
-	cut -c1-1800 "$S/log.out" | head -14 | sed 's/^/    /'
-	/usr/bin/log show --last 5m --info --style compact --predicate 'process == "sudo" OR process == "logger" OR process BEGINSWITH "derm"' 2>&1 | cut -c1-300 | tail -25 | sed 's/^/    any: /'
+	note "log show: exit $code, $n read(s), $(wc -l <"$S/log.ours" | tr -d ' ') of the helper's entries"
+	for m in sweep-only "start ci-i6"; do
+		if grep -Fq 'mode=\"'"$m"'\" account=\"'"$C"'\" refused=\"no\" bootout=\"' "$S/log.ours"; then
+			ok "the system log holds the sweep of \"$m\", uid 0, its text in clear"
+		elif grep -q "derm sweep control $$" "$S/log.out"; then
+			bad "the system log gave the control back and no readable entry of \"$m\""
+		else
+			note "NOT CHECKED: the system log gave not even the control back (\"$m\")"
+		fi
+	done
+	[ "$(grep -c 'mode=' "$S/log.ours")" -ge 2 ] || { head -5 "$S/log.err"; cut -c1-1200 "$S/log.out" | head -8; } | sed 's/^/    /'
 }
 derm_blocks
 

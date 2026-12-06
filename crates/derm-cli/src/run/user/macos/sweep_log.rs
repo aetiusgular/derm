@@ -2,17 +2,18 @@
 //! contract C2 (6), C11). `run.start` is posted before the helper's sweep
 //! is known to have ended, so the result's lasting record is here: one
 //! entry per sweep, written by the root helper itself, so macOS stamps it
-//! with the helper's program path and uid 0, which an account cannot give
-//! its own entries.
+//! with uid 0, which an account cannot give its own entries. The program
+//! path it stamps is no proof: macOS 26 named the helper's identical copy
+//! `bin/derm` (CI run 47681287894).
 //!
 //! By `syslog(3)`: libc 0.2.189 binds `syslog$DARWIN_EXTSN`
 //! (`unix/mod.rs:2103`), which hands the message to the unified log
 //! (Apple syslog-406 `libsystem_asl.tproj/src/syslog.c` `_vsyslog`).
 //! `LOG_NOTICE` becomes the Default type there, the lowest one macOS keeps
 //! on disk, until its store is full. macOS 26 hides `NSLog`'s strings
-//! (release notes, 137129180), not `syslog`'s (I until a Mac shows it); the
-//! uid, the rounds and `bootout`'s state are integers in a fixed format,
-//! which the log never hides by default.
+//! (release notes, 137129180) and shows `syslog`'s in clear (that CI run;
+//! root-macos checks it on every push); the uid, the rounds and `bootout`'s
+//! state are integers in a fixed format, which it never hides by default.
 
 use super::sweep::Refused;
 use super::Swept;
@@ -72,7 +73,7 @@ pub(crate) fn entry(
         Ok(s) => (
             s.rounds,
             Some(s.bootout.as_deref().map_or(Ok(()), Err)),
-            s.jobs.as_deref(),
+            s.jobs.as_deref().unwrap_or("not needed"),
             None,
         ),
         Err(r) => (
@@ -80,7 +81,7 @@ pub(crate) fn entry(
             r.bootout
                 .as_ref()
                 .map(|b| b.as_ref().map(|_| ()).map_err(String::as_str)),
-            None,
+            "not passed",
             Some(r.why.as_str()),
         ),
     };
@@ -102,7 +103,7 @@ pub(crate) fn entry(
             clean(account, 69),
             clean(refused.unwrap_or("no"), 350),
             clean(said, 240),
-            clean(jobs.unwrap_or("no job check passed"), 100),
+            clean(jobs, 100),
         ),
     }
 }
