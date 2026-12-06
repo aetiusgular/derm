@@ -223,6 +223,11 @@ class Served:
         return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
 
     def close(self):
+        # shutdown wakes the thread blocked in accept; close alone does not,
+        # and a restarted accept then took the connection of whatever socket
+        # had the descriptor's number next (test_watch's FireServer, A3 run 5).
+        self.srv.shutdown(socket.SHUT_RDWR)
+        self.t.join(5)
         self.srv.close()
 
 
