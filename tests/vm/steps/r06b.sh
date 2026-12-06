@@ -143,7 +143,7 @@ pblock="$(exec_exact "${TOOL}/bash" " -c '${PLANT_CMD}' in ${PA}" <<<"$out")"
 if [ -z "$pblock" ]; then
 	# Codex logs a hook's block as "Command blocked by PreToolUse hook:
 	# <reason>. Command: <cmd>" and echoes no exec (the VM's own runs).
-	why="$(sed -n 's/.*Command blocked by PreToolUse hook: \(.*\)\. Command: .*/\1/p' <<<"$out" | head -1)"
+	why="$(sed -n '/Command blocked by PreToolUse hook: /{s/.*Command blocked by PreToolUse hook: \(.*\)\. Command: .*/\1/p;q;}' <<<"$out")"
 	[ -z "$why" ] || fail "arg0-c: not exercised: derm's gate blocked a call before it ran: $why"
 	fail "arg0-c: not exercised: Codex echoed no login-false exec of the plant"
 fi
