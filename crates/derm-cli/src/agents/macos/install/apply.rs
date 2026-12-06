@@ -161,7 +161,15 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
         }
     };
     let uids = spec.accounts.iter().map(|(n, u, _)| (*n, *u)).collect();
-    if run_steps(host, &steps, &uids, &gone, group_gone, &mut done) {
+    if run_steps(
+        host,
+        &steps,
+        &uids,
+        &gone,
+        group_gone,
+        spec.root_dirs,
+        &mut done,
+    ) {
         let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
         take_deny_lines(host, &names, &mut done);
     }
@@ -181,6 +189,7 @@ fn run_steps(
     uids: &std::collections::BTreeMap<&str, u32>,
     gone: &std::collections::BTreeSet<String>,
     group_gone: bool,
+    roots: &[&str],
     done: &mut Undone,
 ) -> bool {
     let mut all_gone = true;
@@ -225,6 +234,13 @@ fn run_steps(
         if step[0] == super::DSEDITGROUP && step[2] == "delete" && group_gone {
             continue;
         }
+        // M1-1's review, R3: derm's root folders hold the registry and the
+        // undo itself, so they go only when every step before them held.
+        if step[0] == RM && roots.contains(&step[2].as_str()) && !done.failures.is_empty() {
+            done.notes
+                .push("kept for the next run: the registry and derm's root files".into());
+            break;
+        }
         if step[0] == RM {
             let dir = step[1] == "-rf";
             let path = &step[2];
@@ -266,6 +282,10 @@ fn run_steps(
                 step[2],
                 r.out.trim()
             ));
+        } else if step[0] == super::PFCTL && step[1] == "-X" && r.out.contains("pf not enabled") {
+            // Someone turned pf off, which drops every reference (V by run,
+            // CI run 47683178483): there is nothing of derm's to release.
+            done.notes.push("pf is off: no reference to release".into());
         } else if step[0] == TEST {
             done.failures.push(format!("{} is still there", step[3]));
         } else {
@@ -744,14 +764,18 @@ pub(crate) fn run_install(
     // The daemon's shell line redirects `pfctl -E` into this folder: without
     // it pf is never enabled, and `launchctl bootstrap` still exits 0.
     make_root_folder(host, PF_TOKEN_DIR)?;
-    if host.lstat(super::PF_TOKEN_FILE).is_none() {
-        // First account: start the daemon, which takes pf's -E reference
-        // (`launchctl bootstrap system <plist>`: NF, M1 step 6).
+    if pf_read(host, a.uid, a.gid).is_err() {
+        // The daemon takes pf's -E reference. One that is loaded already
+        // (an earlier account's; pf went off since) goes first: a second
+        // `bootstrap` of it fails (exit 5, V by run, CI run 47683178483).
+        let label = format!("system/{}", super::PF_DAEMON_LABEL);
+        host.run(&[LAUNCHCTL, "bootout", &label].map(String::from), None);
         step(
             host,
             &[LAUNCHCTL, "bootstrap", "system", super::PF_DAEMON_PLIST],
             None,
         )?;
+        pf_wait(host, a.uid, a.gid)?;
     }
     // C2: the group and the account, disabled (V by run, B0 phase 2).
     let gid = a.gid.to_string();
@@ -818,7 +842,7 @@ pub(crate) fn run_install(
     })?;
     done.borrow_mut().push(add.join(" "));
     step(host, &[PWPOLICY, "-u", a.name, "-disableuser"], None)?;
-    account_disabled(host, a.name)?;
+    super::walls::account_disabled(&mut |argv| run_words(host, argv), a.name)?;
     // C3, C10: the folders, the keychain.
     make_account_folders(host, a)?;
     done.borrow_mut()
@@ -866,9 +890,8 @@ pub(crate) fn run_install(
 }
 
 const PWPOLICY: &str = "/usr/bin/pwpolicy";
-const DSMEMBERUTIL: &str = "/usr/bin/dsmemberutil";
 /// An agent account's shell (contract C2).
-const ACCOUNT_SHELL: &str = "/usr/bin/false";
+pub(crate) const ACCOUNT_SHELL: &str = "/usr/bin/false";
 
 /// Overwrites `bytes` with zeros in a way the compiler keeps.
 fn wipe(bytes: &mut [u8]) {
@@ -880,7 +903,7 @@ fn wipe(bytes: &mut [u8]) {
 }
 
 /// The password `sysadminctl -addUser` gets (M1-1): from the OS random
-/// source (`derm_core::token::mint`), used once, kept nowhere, wiped when
+/// source (`/dev/urandom`), used once, kept nowhere, wiped when
 /// dropped. No `Debug`, so no message can print it.
 struct OncePassword(String);
 
@@ -891,7 +914,7 @@ impl OncePassword {
     /// Lower case, digit, upper case, symbol, in turn: every class a policy
     /// may ask for, and never the same or the next character twice in a
     /// row, which "simple" password rules refuse. Two random bytes choose
-    /// each character (a bias under 0.04%).
+    /// each character (a bias under 0.04%); they are wiped too.
     fn new() -> Result<Self, String> {
         const CLASSES: [&[u8]; 4] = [
             b"abcdefghijklmnopqrstuvwxyz",
@@ -899,24 +922,18 @@ impl OncePassword {
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZ",
             b"-_.+",
         ];
+        let mut seed = [0u8; Self::LEN * 2];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut seed))
+            .map_err(|e| format!("the account's password: the OS random source: {e}"))?;
         // Room for all of it: a String that grew would leave a copy behind.
         let mut line = String::with_capacity(Self::LEN + 1);
-        while line.len() < Self::LEN {
-            let mut hex = derm_core::token::mint()
-                .map_err(|e| format!("the account's password: the OS random source: {e}"))?
-                .into_bytes();
-            for four in hex.chunks_exact(4) {
-                if line.len() == Self::LEN {
-                    break;
-                }
-                let n = four.iter().fold(0usize, |n, c| {
-                    n * 16 + char::from(*c).to_digit(16).unwrap_or(0) as usize
-                });
-                let class = CLASSES[line.len() % CLASSES.len()];
-                line.push(char::from(class[n % class.len()]));
-            }
-            wipe(&mut hex);
+        for (i, two) in seed.chunks_exact(2).enumerate() {
+            let class = CLASSES[i % CLASSES.len()];
+            let n = usize::from(two[0]) * 256 + usize::from(two[1]);
+            line.push(char::from(class[n % class.len()]));
         }
+        wipe(&mut seed);
         line.push('\n');
         Ok(Self(line))
     }
@@ -971,43 +988,31 @@ fn account_made(host: &mut dyn Host, a: &AccountSpec<'_>, home: &str) -> Result<
     Ok(())
 }
 
-/// Reads that `pwpolicy -disableuser` holds (M1-1), by the two reads that
-/// changed with it on macOS 26.7.2 (V by run, CI run 47678414012):
-/// `pwpolicy -authentication-allowed` (exit 0 either way; only its own
-/// words are matched, not the system's reason after the colon, which may be
-/// translated) and membership of `com.apple.access_disabled`.
-/// `AuthenticationAuthority` gained no `DisabledUser` there.
-fn account_disabled(host: &mut dyn Host, name: &str) -> Result<(), String> {
-    let mut read = |argv: &[&str]| {
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        host.run(&argv, None)
-    };
-    let auth = read(&[PWPOLICY, "-u", name, "-authentication-allowed"]);
-    let member = read(&[
-        DSMEMBERUTIL,
-        "checkmembership",
-        "-U",
-        name,
-        "-G",
-        "com.apple.access_disabled",
-    ]);
-    let refused = format!("User <{name}> is not allowed to authenticate");
-    if auth.code == 0
-        && auth.out.lines().any(|l| l.starts_with(&refused))
-        && member.code == 0
-        && member.out.trim() == "user is a member of the group"
-    {
-        return Ok(());
+/// Polls for up to about 10 s until pf holds the account
+/// ([`super::walls::pf_up`]): the LaunchDaemon runs on its own time, and
+/// `launchctl bootstrap` exits 0 whatever its line does (M1-1's review, R1).
+fn pf_wait(host: &mut dyn Host, uid: u32, gid: u32) -> Result<(), String> {
+    let mut last = pf_read(host, uid, gid);
+    for _ in 0..30 {
+        if last.is_ok() {
+            break;
+        }
+        host.pause(std::time::Duration::from_millis(250));
+        last = pf_read(host, uid, gid);
     }
-    Err(format!(
-        "{name} is not disabled after `pwpolicy -disableuser`, as far as derm can read: \
-         `pwpolicy -authentication-allowed` ({}): {}; com.apple.access_disabled ({}): {}",
-        auth.code,
-        auth.out.trim(),
-        member.code,
-        member.out.trim()
-    ))
+    last.map_err(|e| format!("{e}. No account was made"))
 }
+
+fn pf_read(host: &mut dyn Host, uid: u32, gid: u32) -> Result<(), String> {
+    let token = host.read(super::PF_TOKEN_FILE);
+    super::walls::pf_up(&mut |a| run_words(host, a), token.as_deref(), uid, gid)
+}
+
+fn run_words(host: &mut dyn Host, argv: &[&str]) -> Ran {
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    host.run(&argv, None)
+}
+
 const VISUDO: &str = "/usr/sbin/visudo";
 const MV: &str = "/bin/mv";
 
@@ -1204,7 +1209,7 @@ pub(crate) fn run_uninstall_account(
         argv(&[TEST, "!", "-e", home]),
     ];
     let uids = std::collections::BTreeMap::from([(name, uid)]);
-    let account_gone = run_steps(host, &steps, &uids, &gone, false, &mut done);
+    let account_gone = run_steps(host, &steps, &uids, &gone, false, &[], &mut done);
     if done.failures.is_empty() {
         match write_checked(host, super::PF_ANCHOR_FILE, &anchor, 0o644) {
             Ok(()) => {

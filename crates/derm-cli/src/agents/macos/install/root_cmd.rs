@@ -438,7 +438,8 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
     // derm's has the name: refuse before the first change.
     if listing
         .lines()
-        .any(|l| l.split_whitespace().next() == Some(name.as_str()))
+        .filter_map(|l| l.split_whitespace().next())
+        .any(|n| n.eq_ignore_ascii_case(&name))
     {
         return said.fail(
             1,

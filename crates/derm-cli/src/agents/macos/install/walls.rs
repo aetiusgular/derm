@@ -1,0 +1,409 @@
+//! The walls around an agent account, read from the system and never
+//! assumed (M1-1's review, R1 and R2): pf (contract C4) and the account
+//! itself (C2). The installer reads pf before it makes an account; the root
+//! helper reads both, as root, right before its drop, for every chat and
+//! every sign-in. Each tool's words here are V by run on macOS 26.7.2 (CI
+//! runs 47683178483 and 47678414012). Anything else printed, a tool that
+//! fails or one that does not answer in time is a wall that is down.
+
+use super::apply::{Ran, ACCOUNT_SHELL, DSCL};
+use super::{PFCTL, PF_ANCHOR, PF_DAEMON_LABEL};
+
+/// Runs a system tool by absolute path, as root.
+pub(crate) type Run<'a> = &'a mut dyn FnMut(&[&str]) -> Ran;
+
+const PWPOLICY: &str = "/usr/bin/pwpolicy";
+const DSMEMBERUTIL: &str = "/usr/bin/dsmemberutil";
+const ACCESS: &str = "com.apple.access_";
+const DISABLED: &str = "com.apple.access_disabled";
+
+fn read(run: &mut dyn FnMut(&[&str]) -> Ran, argv: &[&str]) -> Result<String, String> {
+    let r = run(argv);
+    if r.code != 0 {
+        return Err(format!(
+            "`{}` failed ({}): {}",
+            argv.join(" "),
+            r.code,
+            r.out.trim()
+        ));
+    }
+    Ok(r.out)
+}
+
+/// pf holds the account `uid` of the group `gid`: pf is enabled; the kernel
+/// holds the `-E` reference whose token is in `token_file` (the LaunchDaemon's
+/// file, its whole text: one of before a reboot or a `pfctl -d`, or a file a
+/// failed pfctl left, is not held), so nobody else's release turns pf off;
+/// the main ruleset reaches `com.apple/*` with no `pass ... quick` before it
+/// (a flush of the main ruleset leaves derm's anchor loaded and unused);
+/// and derm's anchor blocks the uid and the gid and passes loopback alone.
+/// Not read: a `set skip` on an interface, and another `com.apple/*` anchor
+/// that passes first; both take root to set.
+pub(crate) fn pf_up(
+    run: Run<'_>,
+    token_file: Option<&str>,
+    uid: u32,
+    gid: u32,
+) -> Result<(), String> {
+    let again =
+        format!("start it again with: sudo launchctl kickstart -k system/{PF_DAEMON_LABEL}");
+    let down = |why: &str, mend: &str| Err(format!("pf is not up for uid {uid}: {why}; {mend}"));
+    let Some(token) = token_file.and_then(super::pf_token) else {
+        return down("derm's LaunchDaemon has left no token", &again);
+    };
+    let mut get = |argv: &[&str]| {
+        read(run, argv)
+            .map_err(|e| format!("pf is not up for uid {uid}, as far as derm can read: {e}"))
+    };
+    if !get(&[PFCTL, "-s", "info"])?
+        .lines()
+        .any(|l| l.starts_with("Status: Enabled"))
+    {
+        return down("it is disabled", &again);
+    }
+    if !get(&[PFCTL, "-s", "References"])?
+        .lines()
+        .any(|l| l.split_whitespace().nth(2) == Some(token.as_str()))
+    {
+        return down("it does not hold derm's reference", &again);
+    }
+    let main = get(&[PFCTL, "-s", "rules"])?;
+    let reached = main
+        .lines()
+        .take_while(|l| !(l.starts_with("pass") && l.contains(" quick")))
+        .any(|l| l.trim_end() == "anchor \"com.apple/*\" all");
+    if !reached {
+        return down(
+            "the main ruleset does not reach com.apple/* first, so derm's rules are not used",
+            "load the system's again with: sudo pfctl -f /etc/pf.conf",
+        );
+    }
+    let rules = get(&[PFCTL, "-a", PF_ANCHOR, "-s", "rules"])?;
+    if !anchor_holds(&rules, uid, gid) {
+        return down("derm's anchor does not hold its rules", &again);
+    }
+    Ok(())
+}
+
+/// derm's anchor as `pfctl -s rules` prints it: every rule passes loopback
+/// or blocks, and the uid and the gid are blocked on TCP and UDP. pfctl's
+/// stderr is in `shown` too, so only lines that start as a rule are read,
+/// and anything else there that could be one refuses.
+fn anchor_holds(shown: &str, uid: u32, gid: u32) -> bool {
+    let rules: Vec<&str> = shown
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("ALTQ"))
+        .collect();
+    let known = |l: &str| {
+        l.starts_with("block return out quick proto ")
+            || ["tcp", "udp"].iter().any(|p| {
+                l.starts_with(&format!(
+                    "pass out quick inet proto {p} from any to 127.0.0.0/8 "
+                )) || l.starts_with(&format!("pass out quick inet6 proto {p} from any to ::1 "))
+            })
+    };
+    rules.iter().all(|l| known(l))
+        && ["tcp", "udp"].iter().all(|p| {
+            [format!("user = {uid}"), format!("group = {gid}")]
+                .iter()
+                .all(|who| {
+                    let want = format!("block return out quick proto {p} all {who}");
+                    rules.iter().any(|l| **l == want)
+                })
+        })
+}
+
+/// `pwpolicy -disableuser` holds for `name`, by the two reads that change
+/// with it: `pwpolicy -authentication-allowed` (exit 0 either way; only its
+/// own words are matched, not the system's reason after the colon, which may
+/// be translated) and membership of `com.apple.access_disabled`.
+/// `AuthenticationAuthority` gains no `DisabledUser`.
+pub(crate) fn account_disabled(run: Run<'_>, name: &str) -> Result<(), String> {
+    let auth = run(&[PWPOLICY, "-u", name, "-authentication-allowed"]);
+    let member = run(&[DSMEMBERUTIL, "checkmembership", "-U", name, "-G", DISABLED]);
+    let refused = format!("User <{name}> is not allowed to authenticate");
+    if auth.code == 0
+        && auth.out.lines().any(|l| l.starts_with(&refused))
+        && member.code == 0
+        && member.out.trim() == "user is a member of the group"
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} is not disabled, as far as derm can read: \
+         `pwpolicy -authentication-allowed` ({}): {}; {DISABLED} ({}): {}; \
+         disable it with: sudo pwpolicy -u {name} -disableuser",
+        auth.code,
+        auth.out.trim(),
+        member.code,
+        member.out.trim()
+    ))
+}
+
+/// C2's start check: the account is disabled, its shell is `/usr/bin/false`,
+/// and it is in no `com.apple.access_*` group but `access_disabled` (each
+/// asked of `dsmemberutil`, which reads nested groups, B0 R4).
+pub(crate) fn account_closed(run: Run<'_>, name: &str) -> Result<(), String> {
+    account_disabled(run, name)?;
+    let shell = read(
+        run,
+        &[DSCL, ".", "-read", &format!("/Users/{name}"), "UserShell"],
+    )?;
+    if shell.trim() != format!("UserShell: {ACCOUNT_SHELL}") {
+        return Err(format!(
+            "{name}'s UserShell is not {ACCOUNT_SHELL}: {}; put it back with: \
+             sudo dscl . -create /Users/{name} UserShell {ACCOUNT_SHELL}",
+            shell.trim()
+        ));
+    }
+    let groups = read(run, &[DSCL, ".", "-list", "/Groups"])?;
+    let access: Vec<&str> = groups
+        .lines()
+        .map(str::trim)
+        .filter(|g| g.starts_with(ACCESS))
+        .collect();
+    if !access.contains(&DISABLED) {
+        return Err(format!("`dscl . -list /Groups` does not name {DISABLED}"));
+    }
+    for g in access.into_iter().filter(|g| *g != DISABLED) {
+        let r = run(&[DSMEMBERUTIL, "checkmembership", "-U", name, "-G", g]);
+        if r.code != 0 || r.out.trim() != "user is not a member of the group" {
+            return Err(format!(
+                "{name} is in {g}, which lets an account in, or derm cannot read that it is not \
+                 ({}): {}; take it out with: sudo dseditgroup -o edit -d {name} -t user {g}",
+                r.code,
+                r.out.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// How long one start waits for all of the reads together. They take about
+/// 0.3 s (13 tools, 10 to 40 ms each, CI run 47683178483).
+#[cfg(unix)]
+const READS_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Both walls, for the root helper, read from the real system within
+/// [`READS_LIMIT`].
+#[cfg(unix)]
+pub(crate) fn both_up(name: &str, uid: u32, gid: u32) -> Result<(), String> {
+    let until = std::time::Instant::now() + READS_LIMIT;
+    let mut run = |argv: &[&str]| run_until(argv, until);
+    let token = read_root_file(super::PF_TOKEN_FILE);
+    pf_up(&mut run, token.as_deref(), uid, gid)?;
+    account_closed(&mut run, name)
+}
+
+/// A small file of root's, never through a link.
+#[cfg(unix)]
+fn read_root_file(path: &str) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.uid() != 0 {
+        return None;
+    }
+    let mut s = String::new();
+    f.take(64 * 1024).read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+/// Runs `argv` with no environment but `PATH` and no stdin; one still
+/// running at `until` is killed and answers -1. Two threads empty its
+/// output, so a long answer cannot hold it, and both end with it.
+#[cfg(unix)]
+fn run_until(argv: &[&str], until: std::time::Instant) -> Ran {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let failed = |why: String| Ran { code: -1, out: why };
+    let child = Command::new(argv[0])
+        .args(&argv[1..])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return failed(format!("{}: {e}", argv[0])),
+    };
+    fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut b);
+            }
+            b
+        })
+    }
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Ok(s.code().unwrap_or(-1)),
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!("{} did not answer in time", argv[0]));
+            }
+            Err(e) => break Err(format!("{}: {e}", argv[0])),
+        }
+    };
+    let mut text = out.join().unwrap_or_default();
+    text.extend(err.join().unwrap_or_default());
+    match code {
+        Ok(code) => Ran {
+            code,
+            out: String::from_utf8_lossy(&text).into_owned(),
+        },
+        Err(why) => failed(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::apply::tests::pf_rules_shown;
+    use super::*;
+    use std::collections::BTreeMap;
+
+    const MAIN: &str =
+        "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n";
+    const REFS: &str = "TOKENS:\nPID      Process Name                 TOKEN                    \
+                        TIMESTAMP\n1236     pfctl                        9941715821290441041      \
+                        0 days 00:00:01\n";
+    const TOKEN: &str = "No ALTQ support in kernel\npf enabled\nToken : 9941715821290441041\n";
+
+    /// The runner's answers with both walls up (CI run 47683178483).
+    fn up() -> BTreeMap<String, (i32, String)> {
+        let mut m = BTreeMap::new();
+        let mut put = |k: &str, v: &str| m.insert(k.to_string(), (0, v.to_string()));
+        put(
+            "/sbin/pfctl -s info",
+            "Status: Enabled for 0 days 00:00:01           Debug: Urgent\n",
+        );
+        put("/sbin/pfctl -s References", REFS);
+        put("/sbin/pfctl -s rules", MAIN);
+        put(
+            "/sbin/pfctl -a com.apple/derm-agents -s rules",
+            &format!(
+                "{}No ALTQ support in kernel\nALTQ related functions disabled\n",
+                pf_rules_shown(&[601, 602], 601)
+            ),
+        );
+        put("/usr/bin/pwpolicy -u derm-max -authentication-allowed", "User <derm-max> is not allowed to authenticate: Credential verification failed because account is disabled.\n");
+        put(
+            "/usr/bin/dscl . -read /Users/derm-max UserShell",
+            "UserShell: /usr/bin/false\n",
+        );
+        put("/usr/bin/dscl . -list /Groups", "admin\ncom.apple.access_disabled\ncom.apple.access_screensharing\ncom.apple.access_ssh\nwheel\n");
+        for (g, not) in [("disabled", ""), ("screensharing", "not "), ("ssh", "not ")] {
+            put(
+                &format!(
+                    "/usr/bin/dsmemberutil checkmembership -U derm-max -G com.apple.access_{g}"
+                ),
+                &format!("user is {not}a member of the group\n"),
+            );
+        }
+        m
+    }
+
+    fn both(m: &BTreeMap<String, (i32, String)>, token: Option<&str>) -> Result<(), String> {
+        let mut run = |argv: &[&str]| {
+            let (code, out) = m[&argv.join(" ")].clone();
+            Ran { code, out }
+        };
+        pf_up(&mut run, token, 601, 601)?;
+        account_closed(&mut run, "derm-max")
+    }
+
+    #[test]
+    fn m12_both_walls_up_as_the_runner_printed_them() {
+        both(&up(), Some(TOKEN)).unwrap();
+    }
+
+    #[test]
+    fn m12_no_token_is_a_wall_down() {
+        for t in [
+            None,
+            Some(""),
+            Some("pfctl: /dev/pf: busy\n"),
+            Some("Token : \n"),
+        ] {
+            assert!(both(&up(), t).unwrap_err().contains("kickstart"), "{t:?}");
+        }
+        // Of before a reboot; a part of the one held.
+        for t in ["Token : 1\n", "Token : 994171582129044104\n"] {
+            assert!(both(&up(), Some(t)).unwrap_err().contains("reference"));
+        }
+    }
+
+    /// Every read, failing, empty or saying the other thing, refuses.
+    #[test]
+    fn m12_each_read_alone_refuses() {
+        for key in up().keys() {
+            for (code, out) in [(1, up()[key].1.clone()), (0, String::new())] {
+                let mut m = up();
+                m.insert(key.clone(), (code, out));
+                assert!(both(&m, Some(TOKEN)).is_err(), "{key} ({code})");
+            }
+        }
+        let rules = pf_rules_shown(&[601, 602], 601);
+        let other = pf_rules_shown(&[602], 601);
+        let anchor = "/sbin/pfctl -a com.apple/derm-agents -s rules";
+        let quick = format!("pass out quick all flags S/SA keep state\n{MAIN}");
+        let open = format!("pass out quick all flags S/SA keep state\n{rules}");
+        let wide = rules.replacen("127.0.0.0/8", "any", 1);
+        for (key, out) in [
+            ("/sbin/pfctl -s info", "Status: Disabled for 0 days\n"),
+            (
+                "/sbin/pfctl -s References",
+                "No pf starter references held\n",
+            ),
+            ("/sbin/pfctl -s rules", "anchor \"com.example/*\" all\n"),
+            ("/sbin/pfctl -s rules", &quick),
+            (anchor, &other),
+            (anchor, &open),
+            (anchor, &wide),
+            (
+                "/usr/bin/pwpolicy -u derm-max -authentication-allowed",
+                "Policy allows user <derm-max> to authenticate\n",
+            ),
+            (
+                "/usr/bin/dscl . -read /Users/derm-max UserShell",
+                "UserShell: /bin/zsh\n",
+            ),
+            (
+                "/usr/bin/dsmemberutil checkmembership -U derm-max -G com.apple.access_ssh",
+                "user is a member of the group\n",
+            ),
+            ("/usr/bin/dscl . -list /Groups", "admin\nwheel\n"),
+        ] {
+            let mut m = up();
+            m.insert(key.into(), (0, out.into()));
+            assert!(both(&m, Some(TOKEN)).is_err(), "{key}: {out}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m12_a_tool_that_hangs_is_killed_and_a_long_answer_is_read_whole() {
+        let soon = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let t0 = std::time::Instant::now();
+        let r = run_until(&["/bin/sleep", "30"], soon);
+        assert!(r.code == -1 && r.out.contains("in time"), "{r:?}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(10));
+        let late = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let r = run_until(&["/bin/dd", "if=/dev/zero", "bs=1024", "count=512"], late);
+        assert!(r.code == 0 && r.out.len() >= 512 * 1024, "{}", r.code);
+    }
+}
