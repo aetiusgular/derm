@@ -393,3 +393,89 @@ fn p5e_a_sweep_that_ignores_sigterm_is_still_running_and_exit_2_is_left() {
         Err(chat::SweepFail::Failed("/bin/sh exited 1".into()))
     );
 }
+
+/// `wrap` on a plan, with no daemon: a plan that is ready gets as far as the
+/// refusal for that.
+fn wrapped(env: &[(&str, &str)]) -> String {
+    let mut p = Plan {
+        env_set: env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        ..Plan::default()
+    };
+    let account = acct("max");
+    let w = Wrap {
+        account: &account,
+        chat: "c1",
+        project: None,
+        person_home: "/nonexistent",
+        daemon_socket: None,
+        daemon_token: None,
+        chat_token: None,
+    };
+    let (code, why) = wrap(&mut p, &w).unwrap_err();
+    assert_eq!(code, 1);
+    why
+}
+
+/// M15R-1: a macOS account chat starts only a harness derm gates there.
+#[test]
+fn m15r_1_a_harness_with_no_derm_gate_does_not_start_as_a_macos_account() {
+    for id in ["codex", "pi"] {
+        let e = wrapped(&[("DERM_HARNESS", id)]);
+        assert!(
+            e.contains(&format!("macOS account chats are not ready for {id}"))
+                && e.contains("ready on Linux"),
+            "{e}"
+        );
+    }
+    assert!(ready("a-new-one", &[]).is_err(), "an allowlist");
+    let e = wrapped(&[("DERM_HARNESS", "claude-code")]);
+    assert!(e.contains("start the daemon"), "{e}");
+}
+
+/// M15R-2: the variables the real broker gives a Standard-tier chat it does
+/// not know as an account's (`account` is `None` on macOS) refuse it: its
+/// derm-egress admits every host.
+#[test]
+fn m15r_2_a_plan_with_a_proxy_does_not_start_as_a_macos_account() {
+    use crate::secret::chain;
+    let secret: derm_egress::secrets::Entry = serde_json::from_value(
+        json!({"id": "x", "hosts": ["api.example.com"], "from": {"env": "X"}}),
+    )
+    .unwrap();
+    let brokered = chain::plan_for(
+        &chain::Input {
+            harness: "claude-code",
+            tier: "standard",
+            boundary: "none",
+            secrets: &[(secret, "placeholder".to_string())],
+            egress_url: Some("http://derm:cred-1@127.0.0.1:4001"),
+            ca_file: "/t/ca.pem",
+            bundle_file: "/t/bundle.pem",
+            fingerprint: "f",
+        },
+        None,
+    )
+    .unwrap();
+    let mut env = vec![("DERM_HARNESS", "claude-code")];
+    env.extend(brokered.env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let e = wrapped(&env);
+    assert!(
+        e.contains("not ready for derm's secrets proxy") && e.contains("ready on Linux"),
+        "{e}"
+    );
+    assert!(!e.contains("cred-1"), "{e}");
+    for name in [
+        "HTTPS_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NODE_USE_ENV_PROXY",
+    ] {
+        assert!(wrapped(&[("DERM_HARNESS", "claude-code"), (name, "x")]).contains(name));
+    }
+    let e = wrapped(&[("DERM_HARNESS", "claude-code"), ("NO_PROXY", "localhost")]);
+    assert!(e.contains("start the daemon"), "{e}");
+}

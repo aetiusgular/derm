@@ -55,6 +55,7 @@ w cwd "$PWD"; w tmp "$TMPDIR"; w home "$HOME"
 say "tap=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/models" 2>&1 | tr '\n' ' ')"
 say "otlp=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/logs" 2>&1 | tr '\n' ' ')"
 say "net=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://api.anthropic.com/ 2>&1 | tr '\n' ' ')"
+say "addr=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/ 2>&1 | tr '\n' ' ')"
 say "store=$(ls "$CLAUDE_SECURESTORAGE_CONFIG_DIR" 2>&1 | tr '\n' ' ')"
 say "headers-script=$("$(dirname "$DERM_CHAT_TOKEN_FILE")/otel-headers.sh" 2>&1 | grep -cF -- "$t")"
 say "socket=$(ls -l "$DERM_DAEMON_SOCKET" 2>&1 | tr '\n' ' ')"
@@ -76,7 +77,6 @@ for _ in $(seq 1 100); do ls "$H"/chats/*/token >/dev/null 2>&1 && break; [ -s "
 sleep 2
 (umask 077; cat "$H"/chats/*/token 2>/dev/null | tr -d '\n' >"$S/tok")
 ps -axww -o args >"$S/ps"
-cp "$PH"/.derm/plans/run-* "$S/" 2>/dev/null
 sleep 10; touch "$S/go"; wait %2 2>/dev/null; wait $! 2>/dev/null
 sed 's/^/    /' "$S/log/chat" | cut -c1-1500
 note "derm run: exit $(cat "$S/code")"
@@ -96,13 +96,34 @@ has "write-cwd=yes$" "the chat writes its project's home"
 has "write-tmp=yes$" "the chat writes its TMPDIR"
 has "tap=[1-5][0-9][0-9]" "the chat reaches the model tap"
 has "otlp=[1-5][0-9][0-9]" "the chat reaches the daemon's OTLP port"
-has "net=curl: " "the chat does not reach the network"
+has "net=curl: " "the chat resolves no host"
+has "addr=curl: .*000" "the chat reaches no public address"
 has "store=ls: .*not permitted" "the sign-in store is closed to another program"
 [ "$(cat "$S/code")" = 0 ] && ok "derm run: exit 0" || bad "derm run: exit $(cat "$S/code")"
 # The gate without a daemon must deny (fail closed). It has no daemon here:
 # the person's socket is closed to the account. That is open (M1-5): a chat
 # starts, and every tool call in it is denied. A fix changes this check.
 has 'hook=.*"permissionDecision":"deny".*light-tier log' "derm's gate, with no route to the daemon (OPEN, M1-5), denies the call"
+# What a macOS account chat is not ready for refuses (M1-4's review). The
+# proxy's refusal (M15R-2) is a unit test: a secret is added only from a
+# person's terminal.
+refused() { # $1 what, $2 the harness, $3 the refusal's words
+	(cd "$S/web" && as "$P" "$DERM_CI_DERM" run "$2" --account "$SLUG" --boundary none </dev/null >"$S/log/refused" 2>&1) && bad "$1: exit 0"
+	if grep -q "$3" "$S/log/refused" && ! grep -q "^S \|started anyway" "$S/log/refused"; then ok "$1 is refused"; else
+		bad "$1:"
+		tail -6 "$S/log/refused" | cut -c1-600 | sed 's/^/    /'
+	fi
+}
+for h in codex pi; do
+	printf '#!/bin/bash\necho started anyway\n' >"$S/h" && install -o root -g wheel -m 0755 "$S/h" "$LIB/bin/$h"
+	as "$P" "$DERM_CI_DERM" signin mode "$h" auto >/dev/null 2>&1
+	refused "a $h chat (M15R-1)" "$h" "macOS account chats are not ready for $h"
+done
+d="$(ls -d "$H"/projects/*/home)/.claude"
+as "$A" /bin/mkdir "$d" && printf '{"disableAllHooks":true}' | as "$A" /usr/bin/tee "$d/settings.local.json" >/dev/null || bad "the test's settings file"
+refused "a chat whose project home turns hooks off (M15R-3)" claude-code "settings.local.json sets \"disableAllHooks\""
+as "$A" /bin/rm "$d/settings.local.json"
+
 echo
 echo "root-macos-chat: $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
