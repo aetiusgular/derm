@@ -255,7 +255,8 @@ impl Stub {
             return Ran::default();
         }
         if argv[0] == "/bin/mkdir" {
-            self.stat.insert(argv[3].clone(), dir(0, 0o700));
+            let mode = u32::from_str_radix(&argv[2], 8).unwrap();
+            self.stat.insert(argv[3].clone(), dir(0, mode));
             return Ran::default();
         }
         if argv[0] == "/usr/sbin/chown" {
@@ -1907,4 +1908,34 @@ fn m11_a_read_after_the_delete_that_cannot_be_understood_is_not_gone() {
     );
     assert!(h.lstat("/private/etc/derm").is_some());
     assert!(h.lstat("/usr/local/lib/derm").is_some());
+}
+
+/// M1-1's next stop, found by root-macos's run of the whole installer (CI
+/// run 47679421864: "/private/var/lib/derm is not there"): on a Mac where
+/// derm was never installed nothing had made the homes' parents, which the
+/// stand-in always had.
+#[test]
+fn m11b_the_first_install_makes_the_homes_parents_as_roots() {
+    let mut h = install_host();
+    h.stat.remove("/private/var/lib/derm");
+    h.stat.remove("/private/var/lib/derm/agents");
+    run_install(&mut h, &install_spec(None)).unwrap();
+    for d in ["/private/var/lib/derm", "/private/var/lib/derm/agents"] {
+        assert_eq!(h.lstat(d), Some(dir(0, 0o755)), "{d}");
+    }
+    assert_eq!(h.lstat(HOME), Some(dir(601, 0o700)));
+    // Never below a folder that is not root's alone, and never through a link.
+    for st in [dir(0, 0o777), dir(501, 0o755), link()] {
+        let mut h = install_host();
+        h.stat.remove("/private/var/lib/derm");
+        h.stat.remove("/private/var/lib/derm/agents");
+        h.put("/private/var/lib", st);
+        assert!(run_install(&mut h, &install_spec(None)).is_err());
+        assert!(!h.calls.iter().any(|c| c.contains("/bin/mkdir")), "{st:?}");
+    }
+    let mut h = install_host();
+    h.stat.remove("/private/var/lib/derm/agents");
+    h.put("/private/var/lib/derm", link());
+    assert!(run_install(&mut h, &install_spec(None)).is_err());
+    assert!(!h.calls.iter().any(|c| c.contains("/bin/mkdir")));
 }

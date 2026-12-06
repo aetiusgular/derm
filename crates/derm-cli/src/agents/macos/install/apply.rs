@@ -452,6 +452,18 @@ pub(crate) fn make_account_folders(
     spec: &AccountSpec<'_>,
 ) -> Result<(), String> {
     let folders = account_folders(spec)?;
+    // The homes' own parents, root's at 0755: the first install on a Mac
+    // makes them (found by root-macos, CI run 47679421864), each only under
+    // folders that are root's alone.
+    for parent in HOME_PARENTS {
+        if host.lstat(parent).is_none() {
+            parents_root_owned(host, parent)?;
+            let r = host.run(&[MKDIR, "-m", "0755", parent].map(String::from), None);
+            if r.code != 0 {
+                return Err(format!("mkdir {parent}: {}", r.out.trim()));
+            }
+        }
+    }
     parents_root_owned(host, &folders[0])?;
     for f in &folders {
         match host.lstat(f) {
@@ -495,6 +507,9 @@ pub(crate) fn make_account_folders(
     Ok(())
 }
 
+/// The folders above every account's home (contract C3, `agent_home`); the
+/// undo of the last account removes them.
+const HOME_PARENTS: [&str; 2] = ["/private/var/lib/derm", "/private/var/lib/derm/agents"];
 const MKDIR: &str = "/bin/mkdir";
 const CHOWN: &str = "/usr/sbin/chown";
 
