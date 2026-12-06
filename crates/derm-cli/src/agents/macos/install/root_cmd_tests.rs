@@ -763,17 +763,40 @@ fn m11_an_install_that_made_no_account_is_undone_by_the_one_undo() {
     assert!(!h.calls.iter().any(|c| c.contains("-deleteUser")));
 }
 
+/// M1-1's review, R1: pf down after the daemon's start is never "is set up".
+#[test]
+fn m12_an_install_with_pf_down_names_the_undo_and_not_set_up() {
+    let mut h = mac();
+    h.reply("/sbin/pfctl -s info", 0, "Status: Disabled\n");
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("pf is not up") && err.contains("uninstall.sh --account max"),
+        "{err}"
+    );
+    assert!(!said.out.iter().any(|l| l.contains("is set up")));
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
 /// M1-1: `sysadminctl -addUser` of a name that is there exits 0 too ("User
 /// named '...' already exists.", V by run, CI run 47678414012). A user of
 /// that name refuses the install before anything changes, so derm never
 /// disables it and the undo is not left facing an account not derm's.
 #[test]
 fn m11_a_user_of_that_name_refuses_the_install_with_nothing_changed() {
+    // N3: whatever the case, as dscl may not tell them apart.
+    for there in ["derm-max", "Derm-Max"] {
+        refuses_a_taken_name(there);
+    }
+}
+
+fn refuses_a_taken_name(there: &str) {
     let mut h = mac();
     h.reply(
         "/usr/bin/dscl . -list /Users UniqueID",
         0,
-        "root 0\ntony 501\nderm-max             777\n",
+        &format!("root 0\ntony 501\n{there}             777\n"),
     );
     let files = h.files.clone();
     let said = install_max(&Env::good(), &mut h);
@@ -787,4 +810,57 @@ fn m11_a_user_of_that_name_refuses_the_install_with_nothing_changed() {
         .calls
         .iter()
         .any(|c| c.contains("sysadminctl") || c.contains("pwpolicy") || c.contains("pfctl")));
+}
+
+/// An upgrade: `install.sh` again on an account that is set up. It refuses
+/// as before and changes nothing, but names no undo, and its own exit code
+/// lets `install.sh` say so too. An account whose install stopped, or one
+/// that changed since, still gets the undo.
+#[test]
+fn m12_an_install_again_of_a_whole_account_names_no_undo() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let before = (h.files.clone(), h.users.clone());
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, ALREADY_SET_UP, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("in the registry already") && err.contains("no undo is needed"),
+        "{err}"
+    );
+    assert!(!err.contains("uninstall.sh"), "{err}");
+    assert_eq!((h.files.clone(), h.users.clone()), before);
+
+    let kc = "/private/var/lib/derm/agents/max/Library/Keychains/derm.keychain-db";
+    let breaks: [&dyn Fn(&mut Stub); 5] = [
+        &|h| {
+            h.users.clear();
+        },
+        &|h| {
+            h.stat.remove(kc);
+        },
+        &|h| {
+            h.files.remove("/private/etc/sudoers.d/derm-tony");
+            h.stat.remove("/private/etc/sudoers.d/derm-tony");
+        },
+        &|h| {
+            h.files
+                .insert("/usr/lib/cron/at.deny".into(), String::new());
+        },
+        &|h| {
+            h.reply(
+                "/usr/bin/pwpolicy -u derm-max -authentication-allowed",
+                0,
+                "Policy allows user <derm-max> to authenticate\n",
+            );
+        },
+    ];
+    for (i, b) in breaks.iter().enumerate() {
+        let mut h = mac();
+        assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+        b(&mut h);
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "case {i}: {said:?}");
+        assert!(said.err.join("\n").contains("undo it first"), "case {i}");
+    }
 }

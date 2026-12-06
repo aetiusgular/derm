@@ -34,7 +34,7 @@ HSUDOERS=/private/etc/sudoers.d/ci-derm-helper
 ISLUG=cim I=derm-cim
 IPLIST=/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist
 
-for x in "$A" "$B" "$C" "$I"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
+for x in "$A" "$B" "$C" "$I" "${I}b"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
 for g in "$G" "$DG"; do dscl . -read "/Groups/$g" >/dev/null 2>&1 && { echo "$g exists" >&2; exit 2; }; done
 for d in "$LIB" "$REGDIR" /private/var/lib/derm; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 
@@ -52,7 +52,11 @@ cleanup() {
 	id "$C" >/dev/null 2>&1 && sysadminctl -deleteUser "$C" >/dev/null 2>&1
 	# M1-1: only what a failed installer block left.
 	[ -f "$S/policy.before" ] && pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1
-	id "$I" >/dev/null 2>&1 && sysadminctl -deleteUser "$I" >/dev/null 2>&1
+	if [ -f "$S/policy.before" ]; then
+		pwpolicy -getaccountpolicies 2>/dev/null | sed '1d' | cmp -s - "$S/policy.before" || echo "  LEFT: the test's password policy"
+	fi
+	chflags nouchg /private/var/db/derm/pf.token >/dev/null 2>&1
+	for x in "$I" "${I}b"; do id "$x" >/dev/null 2>&1 && sysadminctl -deleteUser "$x" >/dev/null 2>&1; done
 	if [ -e "$IPLIST" ]; then
 		launchctl bootout system/io.github.aetiusgular.derm.agents-pf >/dev/null 2>&1
 		pfctl -a com.apple/derm-agents -F all >/dev/null 2>&1
@@ -231,8 +235,137 @@ installer_block() {
 	else
 		note "root could not reach the network (runner's own network)"
 	fi
+	starts_block "$P" "$pkg"
 	installer_undo "after the install"
+	# R1: the token cannot be written (a locked file with no token in it, as
+	# a failed pfctl -E leaves one): the install stops and makes no account.
+	install -d -o root -g wheel -m 0755 /private/var/db/derm
+	: >/private/var/db/derm/pf.token && chflags uchg /private/var/db/derm/pf.token
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	case "$code:$out" in
+	*"is set up"*) bad "the install says \"is set up\" with no pf token" ;;
+	1:*"pf is not up"*"uninstall.sh --account $ISLUG"*) ok "no pf token: the install stops and names the undo" ;;
+	*) bad "the install with no pf token: exit $code" ;;
+	esac
+	printf '%s\n' "$out" | tail -3 | sed 's/^/    /'
+	id "$I" >/dev/null 2>&1 && bad "the install made $I with no pf token" || ok "no pf token: no account made"
+	chflags nouchg /private/var/db/derm/pf.token
+	installer_undo "after the install with no pf token"
 	pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1 || note "the runner's policy was not put back"
+}
+# R1, R2 (M1-1's review): the helper, through the rule derm installed, starts
+# a sign-in and a chat only with pf up and the account closed. The harness is
+# a root-owned copy of /bin/echo under codex's name: what is checked is
+# whether the helper lets it run.
+starts_block() {
+	local P="$1" pkg="$2" h="/private/var/lib/derm/agents/$ISLUG" helper="$LIB/bin/derm-macos-account"
+	local label=system/io.github.aetiusgular.derm.agents-pf t0 out code
+	install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
+	printf 'TERM=xterm\n' >"$T/lplan" && printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/cplan"
+	chown "$P" "$T/lplan" "$T/cplan" && chmod 0600 "$T/lplan" "$T/cplan"
+	login() { as "$P" /usr/bin/sudo -n -- "$helper" --login --account "$I" --home "$h" --store "$h/signin/codex" --plan "$T/lplan" -- "$LIB/bin/codex" login --device-auth 2>&1; }
+	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	starts() { # $1 what, $2 run|refuse, $3 the refusal's words
+		local out code m want
+		for m in login chat; do
+			[ "$m" = login ] && want="login --device-auth" || want="chat-started"
+			out="$($m)"; code=$?
+			case "$2:$code:$out" in
+			run:0:"$want") ok "$1: a $m starts" ;;
+			refuse:0:*) bad "$1: a $m started" ;;
+			refuse:1:*"derm-macos-account: refused: "*"$3"*) ok "$1: a $m is refused ($3)" ;;
+			*) bad "$1: a $m: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
+			esac
+		done
+	}
+	starts "pf up" run
+	t0="$(perl -MTime::HiRes=time -e 'print time')"; login >/dev/null; note "one sign-in start, every check with it: $(perl -MTime::HiRes=time -e 'printf "%.0f ms", (time - $ARGV[0]) * 1000' "$t0")"
+	pfctl -d >/dev/null 2>&1
+	starts "pf turned off" refuse "pf is not up"
+	pfctl -e >/dev/null 2>&1
+	starts "pf on again, derm's reference gone" refuse "pf is not up"
+	launchctl kickstart -k "$label" >/dev/null 2>&1; sleep 1
+	starts "after the line the refusal names" run
+	pfctl -F rules >/dev/null 2>&1
+	starts "the main ruleset flushed" refuse "pfctl -f /etc/pf.conf"
+	pfctl -f /etc/pf.conf >/dev/null 2>&1
+	pfctl -a com.apple/derm-agents -F rules >/dev/null 2>&1
+	starts "derm's anchor flushed" refuse "pf is not up"
+	pfctl -a com.apple/derm-agents -f "$REGDIR/pf.anchor" >/dev/null 2>&1
+	pwpolicy -u "$I" -enableuser >/dev/null 2>&1
+	starts "the account enabled" refuse "not disabled"
+	pwpolicy -u "$I" -disableuser >/dev/null 2>&1
+	dseditgroup -o edit -a "$I" -t user com.apple.access_ssh
+	starts "the account in com.apple.access_ssh" refuse "com.apple.access_ssh"
+	dseditgroup -o edit -d "$I" -t user com.apple.access_ssh
+	dscl . -create "/Users/$I" UserShell /bin/zsh
+	starts "another shell" refuse "UserShell"
+	dscl . -create "/Users/$I" UserShell /usr/bin/false
+	starts "all put back" run
+	earlier_anchors
+	# A second account's install with pf off starts the daemon again.
+	pfctl -d >/dev/null 2>&1
+	sh "$pkg/install.sh" --account "${ISLUG}b" --subscription CI --derm "$DERM_CI_DERM" --yes >"$S/second.out" 2>&1 && ok "a second account's install with pf off: exit 0" || { bad "a second account's install with pf off"; tail -4 "$S/second.out" | sed 's/^/    /'; }
+	pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' && ok "and pf is on after it" || bad "pf is off after the second install"
+	# install.sh put derm's copies in again; the stand-in harness stays.
+	starts "the first account after it" run
+	"$LIB/agent-user/uninstall.sh" --account "${ISLUG}b" --yes >"$S/second.out" 2>&1 && ok "the second account's undo: exit 0" || { bad "the second account's undo"; tail -4 "$S/second.out" | sed 's/^/    /'; }
+	starts "the first account after that undo" run
+	# An upgrade: install.sh again on an account that is set up.
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	case "$code:$out" in
+	1:*"undo with"*|1:*"uninstall.sh --account"*) bad "an upgrade names the undo" ;;
+	1:*"in the registry already"*"root copies are updated"*"no undo is needed"*) ok "an upgrade: refused as before, the account kept, no undo named" ;;
+	*) bad "an upgrade: exit $code" ;;
+	esac
+	printf '%s\n' "$out" | tail -2 | sed 's/^/    /'
+	starts "after the upgrade" run
+}
+# M12-1: pf ends at a "quick" rule in an anchor the main ruleset names before
+# com.apple/*, as Cisco's VPN is reported to write one. Real rulesets, with
+# the stock one put back.
+earlier_anchors() {
+	local V=cisco.anyconnect.vpn
+	main() { printf 'scrub-anchor "com.apple/*"\n%s\nanchor "com.apple/*"\n' "$1" | pfctl -f - >/dev/null 2>&1 || bad "the test's main ruleset did not load: $1"; }
+	inside() { printf '%s\n' "$1" | pfctl -a "$V" -f - >/dev/null 2>&1 || bad "the test's anchor did not load: $1"; }
+	main "anchor \"$V\""
+	note "an empty earlier anchor reads: $(pfctl -a "$V" -s rules 2>&1 | tr '\n' ';')"
+	starts "an empty anchor first" run
+	inside 'block in quick proto tcp from any to any port 9
+pass out all'
+	starts "an anchor with no pass quick first" run
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && bad "$I reached the network behind a harmless anchor" || ok "$I does not reach the network behind a harmless anchor"
+	inside 'pass out quick all'
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: with 'pass out quick all' in an earlier anchor $I reaches the network" || note "with 'pass out quick all' in an earlier anchor $I does not reach the network"
+	starts "an anchor with pass out quick first" refuse "$V"
+	inside 'anchor "sub"'
+	starts "an anchor in an anchor first" refuse "$V"
+	# M12-1b: a quick anchor with a plain pass inside.
+	main "anchor \"$V\" quick"
+	inside 'pass out all'
+	note "pfctl prints a quick anchor as: $(pfctl -s rules 2>/dev/null | grep "$V")"
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: behind a quick anchor with 'pass out all' $I reaches the network" || note "behind a quick anchor with 'pass out all' $I does not reach the network"
+	starts "a quick anchor with a plain pass first" refuse "$V"
+	main "anchor \"$V\" out quick on en0"
+	note "and one with a direction and an interface as: $(pfctl -s rules 2>/dev/null | grep "$V")"
+	starts "a quick anchor on en0 first" refuse "$V"
+	pfctl -a "$V" -F rules >/dev/null 2>&1
+	# M12-6: a translation rule with "pass" skips every filter rule.
+	note "pfctl -s nat with a main ruleset of no nat anchor: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	main 'nat pass on en0 inet from any to any -> (en0)'
+	note "pfctl prints it as: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && note "V: with 'nat pass on en0' $I reaches the network" || note "with 'nat pass on en0' $I does not reach the network"
+	starts "nat pass on en0" refuse "nat pass"
+	main 'rdr pass on lo0 inet proto tcp from any to any port 80 -> 127.0.0.1 port 8080'
+	note "pfctl prints it as: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	starts "rdr pass on lo0, as in web development" run
+	main 'anchor "vpn/*"'
+	starts "a wildcard anchor first" refuse 'vpn/*'
+	main 'pass out quick proto tcp from any to any port 443'
+	starts "pass quick in the main ruleset" refuse "VPN"
+	pfctl -f /etc/pf.conf >/dev/null 2>&1
+	note "the stock pfctl -s nat: $(pfctl -s nat 2>/dev/null | tr '\n' ';')"
+	starts "the stock ruleset again" run
 }
 installer_undo() {
 	local out code left="" x

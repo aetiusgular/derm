@@ -214,7 +214,13 @@ else
 fi
 
 say "4. the account $ACCOUNT, by derm's root copy"
-run "$ROOT_DERM" agents macos-install --account "$SLUG" --subscription "$LABEL" ||
-	die "the root copy's 'agents macos-install' stopped (above); undo with: sudo $ROOT_UNDO --account $SLUG"
+code=0
+run "$ROOT_DERM" agents macos-install --account "$SLUG" --subscription "$LABEL" || code=$?
+case "$code" in
+	0) ;;
+	# root_cmd.rs ALREADY_SET_UP: an upgrade of an account that is whole.
+	3) die "derm's root copies are updated (step 1); $ACCOUNT was set up before and is kept as it was; no undo is needed" ;;
+	*) die "the root copy's 'agents macos-install' stopped (above); undo with: sudo $ROOT_UNDO --account $SLUG" ;;
+esac
 say "done"
 echo "Undo: sudo $ROOT_UNDO --account $SLUG"

@@ -44,7 +44,45 @@ pub(crate) struct Stub {
     /// the users `pwpolicy -disableuser` turned off.
     made: BTreeMap<String, (String, String, String)>,
     disabled: std::collections::BTreeSet<String>,
+    /// M1-1's review, R1: pf as the kernel has it (the references held, on
+    /// while there is one; derm's anchor as last loaded), what the daemon's
+    /// line leaves in the token file when it fails, and the waits asked for.
+    pub(crate) pf_refs: Vec<String>,
+    pf_rules: String,
+    pf_daemon_prints: Option<String>,
+    pauses: u32,
 }
+
+/// The token the stand-in's LaunchDaemon gets.
+const PF_TOKEN: &str = "9941715821290441041";
+
+/// What `pfctl -a com.apple/derm-agents -s rules` prints for `uids` and
+/// `gid` (V by run, macOS 26.7.2, CI run 47683178483, uids 601 and 602).
+pub(crate) fn pf_rules_shown(uids: &[u32], gid: u32) -> String {
+    let users = || uids.iter().map(|u| format!("user = {u}"));
+    let group = || std::iter::once(format!("group = {gid}"));
+    let mut out = String::new();
+    for who in [users().collect::<Vec<_>>(), group().collect()] {
+        for (proto, tail) in [("tcp", " flags S/SA keep state"), ("udp", " keep state")] {
+            for (af, to) in [("inet", "127.0.0.0/8"), ("inet6", "::1")] {
+                for w in &who {
+                    out.push_str(&format!(
+                        "pass out quick {af} proto {proto} from any to {to} {w}{tail}\n"
+                    ));
+                }
+            }
+        }
+    }
+    for proto in ["tcp", "udp"] {
+        for w in users().chain(group()) {
+            out.push_str(&format!("block return out quick proto {proto} all {w}\n"));
+        }
+    }
+    out
+}
+
+/// pfctl's two lines on stderr, before anything else, on every read (same run).
+const ALTQ: &str = "No ALTQ support in kernel\nALTQ related functions disabled\n";
 
 /// What `sysadminctl -addUser` prints, exit 0 and no record made, when the
 /// policy refuses the password (V by run, CI run 47678414012, step 1).
@@ -125,6 +163,64 @@ impl Stub {
     pub(crate) fn reply(&mut self, argv: &str, code: i32, out: &str) {
         self.replies.insert(argv.into(), (code, out.into()));
     }
+    /// pfctl's words (V by run, CI run 47683178483).
+    fn pfctl(&mut self, argv: &[String]) -> String {
+        let line = argv[1..].join(" ");
+        let shown = match line.as_str() {
+            "-s info" if self.pf_refs.is_empty() => {
+                "Status: Disabled                              Debug: Urgent\n".into()
+            }
+            "-s info" => "Status: Enabled for 0 days 00:00:01           Debug: Urgent\n".into(),
+            "-s References" if self.pf_refs.is_empty() => "No pf starter references held\n".into(),
+            "-s References" => {
+                let mut t =
+                    "TOKENS:\nPID      Process Name                 TOKEN                    TIMESTAMP\n"
+                        .to_string();
+                for r in &self.pf_refs {
+                    t.push_str(&format!(
+                        "1236     pfctl                        {r}      0 days 00:00:01\n"
+                    ));
+                }
+                t
+            }
+            "-s rules" => {
+                "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n"
+                    .into()
+            }
+            "-s nat" => "nat-anchor \"com.apple/*\" all\nrdr-anchor \"com.apple/*\" all\n".into(),
+            "-a com.apple/derm-agents -s rules" => self.pf_rules.clone(),
+            "-a com.apple/derm-agents -f /private/etc/derm/pf.anchor" => {
+                let text = &self.files[PF_ANCHOR_FILE];
+                let ids = |after: &str| -> Vec<u32> {
+                    let l = text
+                        .lines()
+                        .find(|l| l.starts_with("block") && l.contains(after));
+                    l.and_then(|l| l.split(after).nth(1))
+                        .unwrap()
+                        .split(|c: char| !c.is_ascii_digit())
+                        .filter_map(|n| n.parse().ok())
+                        .collect()
+                };
+                self.pf_rules = pf_rules_shown(&ids(" user "), ids(" group ")[0]);
+                String::new()
+            }
+            _ => String::new(),
+        };
+        format!("{shown}{ALTQ}")
+    }
+    /// The LaunchDaemon's line: the shell opens the token file first, and
+    /// what it prints is in it whether or not pf was turned on.
+    fn pf_daemon(&mut self) {
+        if !self.stat.get("/private/var/db/derm").is_some_and(|s| s.dir) {
+            return;
+        }
+        let text = self.pf_daemon_prints.clone().unwrap_or_else(|| {
+            self.pf_refs.push(PF_TOKEN.into());
+            format!("{ALTQ}pf enabled\nToken : {PF_TOKEN}\n")
+        });
+        self.files.insert(PF_TOKEN_FILE.into(), text);
+        self.stat.insert(PF_TOKEN_FILE.into(), file(0, 0o600));
+    }
     fn answer(&mut self, argv: &[String], stdin: Option<&str>) -> Ran {
         let joined = argv.join(" ");
         if argv[0] == "/bin/test" {
@@ -146,6 +242,16 @@ impl Stub {
                 code: r.0,
                 out: r.1.clone(),
             };
+        }
+        if argv[0] == "/sbin/pfctl" {
+            return Ran {
+                code: 0,
+                out: self.pfctl(argv),
+            };
+        }
+        if argv[0] == "/bin/launchctl" && argv[1] == "bootstrap" {
+            self.pf_daemon();
+            return Ran::default();
         }
         if argv[0] == "/usr/bin/dscl" && argv.len() >= 4 && argv[2] == "-read" {
             if let Some(name) = argv[3].strip_prefix("/Users/") {
@@ -259,6 +365,16 @@ impl Stub {
             self.stat.insert(argv[3].clone(), dir(0, mode));
             return Ran::default();
         }
+        if argv[0] == "/bin/mv" {
+            let (from, to) = (&argv[2], argv[3].clone());
+            if let Some(f) = self.files.remove(from) {
+                self.files.insert(to.clone(), f);
+            }
+            if let Some(st) = self.stat.remove(from) {
+                self.stat.insert(to, st);
+            }
+            return Ran::default();
+        }
         if argv[0] == "/usr/sbin/chown" {
             let uid: u32 = argv[2].split(':').next().unwrap().parse().unwrap();
             if let Some(s) = self.stat.get_mut(&argv[3]) {
@@ -324,6 +440,9 @@ impl Host for Stub {
         names.sort();
         names.dedup();
         Ok(Some(names))
+    }
+    fn pause(&mut self, _d: std::time::Duration) {
+        self.pauses += 1;
     }
     fn lock(&mut self, _path: &str) -> Result<Box<dyn std::any::Any>, String> {
         struct Held(std::rc::Rc<std::cell::Cell<u32>>);
@@ -453,6 +572,17 @@ fn any_other_failed_step_fails_the_uninstall_and_the_rest_still_runs() {
     // The steps after it ran.
     assert!(h.lstat(PF_TOKEN_FILE).is_none());
     assert_eq!(h.files[AT_DENY], "");
+    // M1-1's review, R3: the registry and the undo itself stay, so the
+    // undo it asks for can run; that run finishes.
+    for d in ROOTS {
+        assert!(h.lstat(d).is_some(), "{d} removed after a failed step");
+    }
+    h.replies.remove(&acl);
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    for d in ROOTS {
+        assert!(h.lstat(d).is_none(), "{d} left");
+    }
 }
 
 #[test]
@@ -1063,7 +1193,7 @@ fn a_failed_install_step_stops_before_the_account_can_be_started() {
 #[test]
 fn a_second_account_reuses_the_group_and_the_running_daemon() {
     let mut h = install_host();
-    h.put(PF_TOKEN_FILE, file(0, 0o600));
+    h.pf_daemon();
     let mut spec = install_spec(None);
     spec.group_exists = true;
     spec.all_uids = &[601, 602];
@@ -1959,4 +2089,89 @@ fn m11c_the_first_install_makes_the_pf_tokens_folder_before_its_daemon_starts() 
         assert!(run_install(&mut h, &install_spec(None)).is_err(), "{st:?}");
         assert!(!h.calls.iter().any(|c| c.contains("bootstrap")), "{st:?}");
     }
+}
+
+// ---- M1-1's review (R1, R3): pf is read, never assumed.
+
+#[test]
+fn m12_an_install_whose_pf_did_not_come_up_stops_before_the_account() {
+    // The daemon's line failed: nothing, or pfctl's own error, in the file
+    // the shell made anyway.
+    for prints in ["", "pfctl: /dev/pf: Operation not permitted\n"] {
+        let mut h = install_host();
+        h.pf_daemon_prints = Some(prints.into());
+        let e = run_install(&mut h, &install_spec(None)).unwrap_err();
+        assert!(e.contains("pf is not up"), "{e}");
+        assert!(h.pauses > 10 && h.pauses < 60, "{} waits", h.pauses);
+        for after in ["dseditgroup", "sysadminctl", "visudo"] {
+            assert!(!h.calls.iter().any(|c| c.contains(after)), "{after} ran");
+        }
+    }
+    // Up at once: no wait.
+    let mut h = install_host();
+    run_install(&mut h, &install_spec(None)).unwrap();
+    assert_eq!(h.pauses, 0);
+}
+
+#[test]
+fn m12_a_second_install_starts_the_daemon_again_unless_pf_is_really_up() {
+    let second = |h: &mut Stub| {
+        let mut spec = install_spec(None);
+        spec.group_exists = true;
+        run_install(h, &spec).unwrap();
+        h.calls.iter().any(|c| c.contains("launchctl bootstrap"))
+    };
+    let mut h = install_host();
+    h.pf_daemon();
+    assert!(!second(&mut h), "pf was up");
+    // A file with no token; a token of before a reboot or a `pfctl -d`.
+    for (text, refs) in [
+        ("", vec![]),
+        ("", vec!["77".to_string()]),
+        ("Token : 12345\n", vec![]),
+        ("Token : 12345\n", vec!["123456".to_string()]),
+    ] {
+        let mut h = install_host();
+        h.files.insert(PF_TOKEN_FILE.into(), text.into());
+        h.put(PF_TOKEN_FILE, file(0, 0o600));
+        h.pf_refs = refs;
+        assert!(second(&mut h), "{text:?}");
+    }
+}
+
+/// `pfctl -X` of a token whose pf someone turned off (V by run, CI run
+/// 47683178483: exit 1, "pfctl: pf not enabled"): nothing is held, so the
+/// undo goes on and finishes.
+#[test]
+fn m12_the_undo_finishes_when_someone_turned_pf_off() {
+    let accts = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    h.reply(
+        "/sbin/pfctl -X 8313395401379684833",
+        1,
+        &format!("{ALTQ}pfctl: pf not enabled\n"),
+    );
+    let done = run_uninstall(&mut h, &spec(&accts));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat("/private/etc/derm").is_none());
+}
+
+/// M12-3: an install that starts the daemon again while pf holds its old
+/// reference releases that one, so the undo's release of the last token
+/// lets pf go off.
+#[test]
+fn m12_3_a_restarted_daemon_leaves_one_reference() {
+    let mut h = install_host();
+    h.files.insert(PF_TOKEN_FILE.into(), "Token : 77\n".into());
+    h.put(PF_TOKEN_FILE, file(0, 0o600));
+    h.pf_refs = vec!["78".into()];
+    let mut spec = install_spec(None);
+    spec.group_exists = true;
+    run_install(&mut h, &spec).unwrap();
+    let pos = |n: &str| h.calls.iter().position(|c| c.contains(n)).expect(n);
+    assert!(pos("launchctl bootstrap") < pos("/sbin/pfctl -X 77"));
+    // A first install has no old one, and the new one is never released.
+    let mut h = install_host();
+    run_install(&mut h, &install_spec(None)).unwrap();
+    assert!(!h.calls.iter().any(|c| c.contains("pfctl -X")));
 }

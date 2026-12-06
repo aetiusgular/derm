@@ -258,6 +258,10 @@ fn flag<'a>(got: &'a [(String, String)], f: &str) -> Option<&'a str> {
     got.iter().find(|(k, _)| k == f).map(|(_, v)| v.as_str())
 }
 
+/// `macos-install`'s exit for an account that is set up already and whole:
+/// refused, nothing changed and nothing to undo. `install.sh` reads it.
+pub(crate) const ALREADY_SET_UP: u8 = 3;
+
 /// What a root step printed and its exit.
 #[derive(Debug, Default)]
 pub(crate) struct Said {
@@ -420,7 +424,21 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
             }
         }
     };
-    if accounts.iter().any(|a| a.name == name) {
+    if let Some(there) = accounts.iter().find(|a| a.name == name) {
+        let spec = apply::AccountSpec {
+            name: &name,
+            uid: there.uid,
+            gid,
+            harnesses: HARNESSES,
+        };
+        if apply::account_whole(host, &spec, person) {
+            return said.fail(
+                ALREADY_SET_UP,
+                format!(
+                    "{name} is in the registry already and is set up: it is kept as it was, its subscription label too; nothing changed and no undo is needed"
+                ),
+            );
+        }
         return said.fail(
             1,
             format!(
@@ -438,7 +456,8 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
     // derm's has the name: refuse before the first change.
     if listing
         .lines()
-        .any(|l| l.split_whitespace().next() == Some(name.as_str()))
+        .filter_map(|l| l.split_whitespace().next())
+        .any(|n| n.eq_ignore_ascii_case(&name))
     {
         return said.fail(
             1,

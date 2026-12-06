@@ -24,6 +24,11 @@
 //!    and the sweep's line (C11). It runs here, as root and before the drop: its
 //!    rounds fork children that drop to the account, which the helper
 //!    cannot do once it is the account;
+//!
+//!    8b. still as root, right before the drop, and for a sign-in too: pf
+//!    is up and holds the account, and the account is closed
+//!    (`agents::macos::install::walls`; C4, C2's start check). Here and not
+//!    in step 4, so a wall that is down never keeps the sweep from running;
 //! 9. drop to the account for good (groups, gid, uid; ids read back;
 //!    `setuid(0)` must fail);
 //! 10. C2 (1): the locked default keychain in the new session, as the
@@ -136,6 +141,10 @@ pub(crate) trait Host {
     fn say(&mut self, line: &str);
     /// `execve`; returns only on failure, with why.
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String;
+    /// As root, right before the drop, for a chat and a sign-in: pf is up
+    /// and holds the account (C4), and the account is closed as the
+    /// installer left it (C2). `Err` says what is not and what mends it.
+    fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -647,6 +656,8 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
             host.say(&line);
         }
     }
+    // 8b. As root, as late as it can be: pf (C4) and the account (C2).
+    host.walls(&a.account, &acct)?;
     // 9.
     host.drop_to(acct.uid, acct.gid)?;
     // 10. As the account, in the new session.
@@ -816,6 +827,8 @@ fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
             "derm-macos-account: refused: SessionCreate did not give a new security session".into(),
         );
     }
+    // As a chat's 8b: a sign-in has no profile, so pf alone holds it.
+    host.walls(&a.account, &acct)?;
     host.drop_to(acct.uid, acct.gid)?;
     let expected = expected_keychain(&a.home);
     let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
@@ -1139,6 +1152,11 @@ impl Host for RealHost {
 
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         super::stage::exec_clean(argv, env)
+    }
+
+    fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String> {
+        crate::agents::macos::install::walls::both_up(account, acct.uid, acct.gid)
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
     }
 }
 

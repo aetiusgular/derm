@@ -543,6 +543,7 @@ pub(crate) fn installer_line(args: &str, dry_run: bool) -> String {
 pub(crate) mod apply;
 pub(crate) mod probe;
 pub(crate) mod root_cmd;
+pub(crate) mod walls;
 
 #[cfg(test)]
 mod tests;

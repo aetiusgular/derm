@@ -109,6 +109,17 @@ fn connect_error(e: &std::io::Error) -> Reach {
     }
 }
 
+/// What the socket's error says once std called the connection made: pf's
+/// refusal is a block, a reset an answer, and nothing else shows either (a
+/// route or an address may have gone since; m13's review, R2).
+fn after_ok(e: &std::io::Error) -> Reach {
+    match connect_error(e) {
+        Reach::No("refused") => Reach::No("refused-after-ok"),
+        Reach::Answered => Reach::Answered,
+        _ => Reach::Unclear(e.raw_os_error().unwrap_or(0)),
+    }
+}
+
 /// Whether the connection std called made really is: connected, or made and
 /// reset since. A socket still connecting (a blocked IPv6 connect on macOS,
 /// until pf's reset arrives) is asked again until `until`. `peer_addr` comes
@@ -120,15 +131,12 @@ fn settle(s: &TcpStream, until: Instant) -> Reach {
         };
         match s.take_error() {
             Ok(Some(e)) => {
-                return match connect_error(&e) {
-                    Reach::No("refused") => Reach::No("refused-after-ok"),
-                    r => r,
-                }
+                return after_ok(&e);
             }
             Ok(None) if peer.kind() == std::io::ErrorKind::NotConnected => {}
             // Torn down between the two reads: its error is there now.
             Ok(None) => match s.take_error() {
-                Ok(Some(e)) => return connect_error(&e),
+                Ok(Some(e)) => return after_ok(&e),
                 _ => return Reach::Unclear(peer.raw_os_error().unwrap_or(0)),
             },
             Err(e) => return Reach::Unclear(e.raw_os_error().unwrap_or(0)),
@@ -661,6 +669,25 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// m13's review, R2: after std's Ok only pf's refusal shows a block; a
+    /// route or an address lost since says nothing about the wall.
+    #[test]
+    fn m13_r2_after_ok_only_a_refusal_is_blocked() {
+        let of = |n| after_ok(&std::io::Error::from_raw_os_error(n));
+        assert_eq!(of(libc::ECONNREFUSED), Reach::No("refused-after-ok"));
+        assert_eq!(of(libc::ECONNRESET), Reach::Answered);
+        for n in [
+            libc::EADDRNOTAVAIL,
+            libc::EHOSTUNREACH,
+            libc::ENETUNREACH,
+            libc::ENETDOWN,
+            libc::ETIMEDOUT,
+            libc::EPERM,
+        ] {
+            assert_eq!(of(n), Reach::Unclear(n));
+        }
+    }
+
     #[test]
     fn m13_an_error_that_shows_no_block_is_unclear_and_never_blocked() {
         let of = |n| connect_error(&std::io::Error::from_raw_os_error(n));

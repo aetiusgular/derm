@@ -59,7 +59,7 @@ while [ $# -gt 0 ]; do
 		--account) SLUG="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,32p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
