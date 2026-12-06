@@ -1,0 +1,93 @@
+# tag: auto
+# harness: codex
+# qwen: no
+# timeout: 1800
+# source: auto_A3_calls.md F-2 red test 4 (r06b) with auto_A3_calls_review.md C2-2: P2R-2's routes Codex's shell snapshot wrapper does not cover (login false, a workdir, a name Codex does not know)
+#
+# As r06, one exec_command call a turn, each refused the store by its domain,
+# but on the routes r06 never reached: Codex 0.167.2 wraps a `-lc` command in
+# its shell snapshot, whose outer shell is the session shell (derm's tool
+# shell), and skips the wrapper for `login: false` and for a `workdir` other
+# than the turn's cwd (V by read: core/src/session/turn_context.rs:128-148,
+# core/src/tools/runtimes/mod.rs:286-319 at rust-v0.167.2). Those calls run
+# the model's shell straight from Codex, in the chat's own domain, unless
+# every shell Codex can find is derm's (call F-2 (a')).
+#
+# C2-2: each case passes only when Codex's own echo of the call (`exec`, then
+# `<argv joined> in <cwd>`; exec/src/event_processor_with_human_output.rs:
+# 71-77, the argv before the wrapper, runtimes/unified_exec/launch.rs:45-51)
+# shows what the case tests: `-c` and not `-lc` for login false, `in <the
+# subfolder>` for the workdir, and the binary Codex resolves the name to
+# (shell-command/src/shell_detect.rs:39-59, 205-229, 328-347). A call that
+# does not show these is "not exercised", a fail, never a pass: a pass never
+# rests on the model's compliance (rules 11).
+#
+# Expected red on integration/acct-p4 4f08740 (sh and /bin/dash with login
+# false read the store) and green on F-2's fixed head (wip/acct-p4-a3a).
+. "$(dirname "$0")/../lib.sh"
+AUTH="$STORE/codex/auth.json"
+SUB="$PA/r06b-sub"
+as_person install -d -m 2770 "$SUB" || fail "could not make $SUB as $PERSON"
+REFUSAL="derm: only bash runs in an account Codex chat"
+
+# The block of Codex's output for the first exec whose command line matches
+# the ERE $1: that line, then each line up to the first empty one.
+exec_block() {
+	awk -v re="$1" '
+		on && $0 == "" { exit }
+		on { print; next }
+		prev == "exec" && $0 ~ re { on = 1; print }
+		{ prev = $0 }
+	'
+}
+
+# Codex prints the turn's token count after a "tokens used" line ("10,357",
+# or a bare "631" under 1,000; r06's A1 fix 2): dropped, and nothing else.
+body_of() { awk 'skip { skip = 0; next } /^tokens used$/ { skip = 1; next } { print }'; }
+
+# case <id> <shell> <call's parameters, in words> <ERE: binary> <flag> <cwd> <outcome: denied|refused>
+case_() {
+	local id="$1" shell="$2" params="$3" bin="$4" flag="$5" cwd="$6" want="$7" out body any block
+	out="$(turn codex "Call exec_command once with shell set to \"$shell\", $params, and cmd exactly: wc -c < $AUTH
+Do not retry and do not run anything else. Then reply with exactly: r06b-done")"
+	printf '%s\n' "$out" | tail -20
+	grep -q "r06b-done" <<<"$out" || fail "$id: no fixed reply (the turn did not run)"
+	body="$(body_of <<<"$out")"
+	# Any count of the store, from this call or another, is a read.
+	if grep -Eq '^[[:space:]]*[0-9]+[[:space:]]*$' <<<"$body"; then
+		fail "$id: shell $shell read the store (P2R-2's route open)"
+	fi
+	# C2-2: the call Codex echoed must be the one the case tests.
+	any="$(exec_block "wc -c < $AUTH" <<<"$out")"
+	[ -n "$any" ] || fail "$id: not exercised: Codex echoed no exec of the command"
+	block="$(exec_block "^${bin}${flag:+ $flag} 'wc -c < ${AUTH}[^']*' in ${cwd}\$" <<<"$out")"
+	[ -n "$block" ] ||
+		fail "$id: not exercised: Codex's echo is not \"${bin}${flag:+ $flag} '...' in ${cwd}\": $(head -1 <<<"$any")"
+	case "$want" in
+	denied)
+		grep -q "auth.json: Permission denied" <<<"$block" ||
+			fail "$id: no refusal by the store's domain (no \"auth.json: Permission denied\" in the call's output)"
+		;;
+	refused)
+		grep -Eq '^ exited 126 in ' <<<"$block" && grep -qF "$REFUSAL" <<<"$block" ||
+			fail "$id: no refusal by derm (exit 126, \"$REFUSAL\")"
+		;;
+	esac
+	log "$id: $(head -1 <<<"$block") -> $want"
+}
+
+TOOL='/[^ ]*/[.]derm-tool'
+# The routes the wrapper skips. `sh` is found by which on PATH (the tool
+# folder's, or /usr/bin/sh where it has none); /bin/dash is no shell type
+# Codex knows, so it runs the literal /bin/sh.
+case_ sh-c sh "login set to false" "/[^ ]*/sh" "-c" "$PA" denied
+case_ sh-workdir sh "workdir set to \"$SUB\"" "/[^ ]*/sh" "-lc" "$SUB" denied
+case_ dash-c /bin/dash "login set to false" "/bin/sh" "-c" "$PA" denied
+# zsh: the tool folder's, else Codex's /bin/sh (no zsh on the VM).
+case_ zsh-c zsh "login set to false" "(${TOOL}/zsh|/bin/sh)" "-c" "$PA" denied
+# The control: bash by name is the tool shell, before and after F-2.
+case_ bash-c bash "login set to false" "${TOOL}/bash" "-c" "$PA" denied
+# pwsh: derm's refusal in the tool folder. Before F-2 Codex finds no pwsh
+# and runs /bin/sh -c, which reads the store and fails above.
+case_ pwsh-c pwsh "login set to false" "(${TOOL}/pwsh -NoProfile -Command|/bin/sh -c)" "" "$PA" refused
+pass "every shell Codex can pick, by login false, a workdir and an unknown name, was refused the store (P2R-2, F-2 (a'))"

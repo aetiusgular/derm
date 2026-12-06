@@ -34,6 +34,13 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   that run's ba00 log (what ba00 tees into `$OUT/ba00-home.acl`), cut out
   of the log as it stands.
 
+- `r-20261206-0315-r06.log`: run r-20261206-0315, derm at
+  integration/acct-p4 `4f08740`, suite at auto/setup `fa73ccc`; copied
+  from derm-vm-results `results/r-20261206-0315/steps/r06.log` on 6 Dec
+  2026 by wave A3's F-2 lane (tests/auto/test_steps_a3a.py). Both turns
+  hold Codex's echo `/usr/bin/sh -lc '...' in /srv/agents/pa`: a login
+  call, the route r06b counts as not exercised.
+
 One file is not from the VM:
 
 - `getfacl-2.3.2-ba08-tree.txt`: `getfacl -R -n -p ~/a4proj ~` (ba08's
