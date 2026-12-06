@@ -525,7 +525,7 @@ mod session_tests {
         after(&p.seen(), last)
     }
 
-    /// MS-5 (F-4 (a)): a harness killed by a signal leaves the modes it set
+    /// MS-5 (F-4 (a), kept by (b)): a harness killed by a signal leaves the modes it set
     /// on the person's terminal. derm writes the resets for what it saw
     /// set, and only those: kitty's key flags pushed on the alternate screen
     /// popped there, focus reporting off, vt100's own input-mode diff
@@ -602,27 +602,89 @@ mod session_tests {
         assert!(alt_pop < leave && leave < main_pop, "{tail:?}");
     }
 
-    /// Fix round 1, R-2: a harness that exits on its own, even with a mode
-    /// still set, gets no reset (the decided trigger is a signal death; a
-    /// wider one is a separate call).
+    /// MS-5, F-4 (b) (review condition C-1): a harness that cleaned up the
+    /// modes it set and then exited gets nothing, at a clean exit and at a
+    /// non-zero one: the reset on every exit writes nothing the terminal
+    /// did not have. Replaces fix round 1's (R-2)
+    /// `ms_5_a_harness_that_exits_on_its_own_gets_no_reset`, whose 128 and
+    /// 193 now get the reset (`ms_5_any_exit_that_leaves_a_mode_set_*`).
     #[test]
-    fn ms_5_a_harness_that_exits_on_its_own_gets_no_reset() {
+    fn ms_5_an_exit_that_cleaned_up_gets_nothing() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        for (script, code) in [
-            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 0", 0),
-            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 128", 128),
-            (r"printf '\033[?2004h\033[?1049hOWNEND'; exit 193", 193),
-        ] {
+        for code in [0, 1] {
             let p = Person::new();
-            let (st, _, _) = run(&p, script, None).join().unwrap();
+            let script = format!(
+                r"printf '\033[?2004h\033[?2004l\033[?1049h\033[?1049l\033[?1004h\033[?1004l\033[>1u\033[<u\033[?25l\033[?25hOWNEND'; exit {code}"
+            );
+            let (st, _, _) = run(&p, &script, None).join().unwrap();
             assert_eq!(st.code(), Some(code));
             p.wait_for("OWNEND");
             std::thread::sleep(Duration::from_millis(200));
             let tail = after(&p.seen(), "OWNEND");
             assert!(
                 !tail.contains('\x1b'),
-                "exit {code}: a reset was written: {tail:?}"
+                "exit {code}: a reset for a mode not left set: {tail:?}"
             );
+        }
+    }
+
+    /// MS-5, the driver's call F-4 (b), 6 Dec 2026: a harness that leaves a
+    /// mode set gets the reset on any exit, not only a signal death. The
+    /// codes span both sides of the old 129 to 192 range (0, 1, a Rust
+    /// panic's 101, 128, 193, 255).
+    #[test]
+    fn ms_5_any_exit_that_leaves_a_mode_set_gets_the_reset() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        for code in [0, 1, 101, 128, 193, 255] {
+            let p = Person::new();
+            let script = format!(r"printf '\033[?2004h\033[?1049hOWNEND'; exit {code}");
+            let (st, _, _) = run(&p, &script, None).join().unwrap();
+            assert_eq!(st.code(), Some(code));
+            let tail = tail_with(&p, "OWNEND", "\x1b[?1049l");
+            let paste = tail
+                .find("\x1b[?2004l")
+                .unwrap_or_else(|| panic!("exit {code}: no ?2004l: {tail:?}"));
+            let leave = tail
+                .find("\x1b[?1049l")
+                .unwrap_or_else(|| panic!("exit {code}: no ?1049l: {tail:?}"));
+            assert!(paste < leave, "exit {code}: {tail:?}");
+        }
+    }
+
+    /// MS-5 under srt (case 354): a stand-in for srt 0.0.81's exit mapping,
+    /// copied from its source, not the real srt (rules 9.12; the real srt on
+    /// the Mac is Not verified in `auto_A3_f4b.md`). npm
+    /// `@anthropic-ai/sandbox-runtime@0.0.81`, `dist/cli.js:493-500`: a
+    /// child killed by SIGINT or SIGTERM makes srt `process.exit(0)`; any
+    /// other signal, SIGKILL included, prints "Process killed by signal"
+    /// and `process.exit(1)`; a plain code passes through (`:502`). Here the
+    /// inner sh is the harness and the outer script maps its 128 + n the
+    /// same way, so derm sees 0 or 1 for a signal death.
+    #[test]
+    fn ms_5_srt_s_exit_for_a_signal_death_gets_the_reset() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        const SRT: &str = r#"s=$?; if [ $s -eq 130 ] || [ $s -eq 143 ]; then exit 0; elif [ $s -gt 128 ]; then exit 1; else exit $s; fi"#;
+        for (harness, code, resets) in [
+            (
+                r#"sh -c 'printf "\033[?2004h\033[?1000hSRTEND"; kill -TERM $$'"#,
+                0,
+                &["\x1b[?2004l", "\x1b[?1000l"][..],
+            ),
+            (
+                r#"sh -c 'printf "\033[?2004hSRTEND"; kill -9 $$'"#,
+                1,
+                &["\x1b[?2004l"][..],
+            ),
+        ] {
+            let p = Person::new();
+            let script = format!("{harness}; {SRT}");
+            let (st, _, _) = run(&p, &script, None).join().unwrap();
+            assert_eq!(st.code(), Some(code));
+            let last = resets[resets.len() - 1];
+            let tail = tail_with(&p, "SRTEND", last);
+            for seq in resets {
+                assert!(tail.contains(seq), "srt exit {code}: no {seq:?}: {tail:?}");
+            }
         }
     }
 

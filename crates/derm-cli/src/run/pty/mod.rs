@@ -59,8 +59,8 @@ const KITTY_STACK: u16 = 8;
 /// MS-5: the terminal modes the harness set that vt100 0.18.1 does not
 /// track (focus reporting and kitty's key flags fall to its
 /// `unhandled_csi`; `perform.rs` `csi_dispatch`, `screen.rs` `decset`), seen
-/// in the same bytes, so derm can reset them if the harness dies by a
-/// signal with them set.
+/// in the same bytes, so derm can reset them if the harness exits, by a
+/// signal or otherwise, with them set.
 #[derive(Default, Debug)]
 pub(crate) struct Seen {
     /// `CSI ? 1004 h` last, not `l`.
@@ -134,10 +134,11 @@ impl Reader {
         self.parser.process(bytes);
     }
 
-    /// MS-5 (the driver's call F-4 (a), 6 Dec 2026): the escape sequences
-    /// that take the person's terminal out of the modes the harness set and
-    /// left set, and only those, in an order that works: kitty's key flags
-    /// pushed on the alternate screen popped while still on it; focus
+    /// MS-5 (the driver's calls F-4 (a) and (b), 6 Dec 2026): the escape
+    /// sequences, written after every harness exit, that take the person's
+    /// terminal out of the modes the harness set and left set, and only
+    /// those, in an order that works: kitty's key flags pushed on the
+    /// alternate screen popped while still on it; focus
     /// reporting off; vt100's own `input_mode_diff` from the harness's
     /// modes to a fresh terminal's (the keypad, cursor keys, bracketed
     /// paste, mouse mode and encoding, cursor style; `screen.rs:540-583` at
