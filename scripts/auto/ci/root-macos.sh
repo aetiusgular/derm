@@ -241,10 +241,8 @@ derm_blocks() {
 	chflags uchg "$CH/chats/c1/locked" && chflags uappnd "$CH/chats/c2" || bad "chflags uchg/uappnd as root"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
-	# I-6: the helper's own entry in the system log, read back. Recorded, not
-	# judged: whether `log show` gives a new entry back in time on a runner
-	# is not established. "<private>" here would mean macOS hid the text.
-	note "system log: $(/usr/bin/perl -e 'alarm 60; exec @ARGV' /usr/bin/log show --last 5m --style json --predicate 'process == "derm-macos-account" AND eventMessage BEGINSWITH "derm sweep"' 2>&1 | grep -E '"(eventMessage|userID|processImagePath|messageType)"' | tr -s ' \t\n' ' ' | cut -c1-1500)"
+	# I-6, beside the sweep's entry: a control written as root by logger.
+	/usr/bin/logger -t derm-ci-control "derm control $$"
 	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
 		ok "--sweep-only emptied $CH/chats (a uchg file and a uappnd folder too) and followed no link (P3B-R1, p5e)"
 	else
@@ -267,7 +265,31 @@ derm_blocks() {
 	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
+	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse
+	# (there is no codex here); only its log entry is read below.
+	printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/plan" && chown "$P" "$T/plan" && chmod 0600 "$T/plan"
+	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
+	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
+	i6_log
 	rm -f "$HSUDOERS"
+}
+
+# I-6: reads the system log back until the control and both sweeps' entries
+# show, for up to 30 s; what `log show` said is kept (review R1).
+i6_log() {
+	local q="processImagePath == \"$LIB/bin/derm-macos-account\" OR eventMessage CONTAINS \"derm control\" OR eventMessage CONTAINS \"derm sweep\""
+	local code n=0 until=$(($(date +%s) + 30))
+	while :; do
+		n=$((n + 1))
+		/usr/bin/log show --last 5m --info --style ndjson --predicate "$q" >"$S/log.out" 2>"$S/log.err"; code=$?
+		grep -q "derm control $$" "$S/log.out" && grep -q 'mode=.*sweep-only' "$S/log.out" && grep -q 'mode=.*start ci-i6' "$S/log.out" && break
+		[ "$(date +%s)" -ge "$until" ] && break
+		sleep 3
+	done
+	note "log show: exit $code after $n read(s), $(wc -l <"$S/log.out" | tr -d ' ') line(s)"
+	sed 's/^/    err: /' "$S/log.err" | head -5
+	cut -c1-1800 "$S/log.out" | head -14 | sed 's/^/    /'
+	/usr/bin/log show --last 5m --info --style compact --predicate 'process == "sudo" OR process == "logger" OR process BEGINSWITH "derm"' 2>&1 | cut -c1-300 | tail -25 | sed 's/^/    any: /'
 }
 derm_blocks
 

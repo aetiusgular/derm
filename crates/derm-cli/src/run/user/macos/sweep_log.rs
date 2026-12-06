@@ -96,9 +96,11 @@ pub(crate) fn entry(
         bootout: state,
         text: format!(
             "mode=\"{}\" account=\"{}\" refused=\"{}\" bootout=\"{}\" jobs=\"{}\"",
-            clean(what, 80),
-            clean(account, 64),
-            clean(refused.unwrap_or("no"), 400),
+            // Whole at the longest the helper takes: "start " and a chat id
+            // of 128, "derm-" and a slug of 64.
+            clean(what, 134),
+            clean(account, 69),
+            clean(refused.unwrap_or("no"), 350),
             clean(said, 240),
             clean(jobs.unwrap_or("no job check passed"), 100),
         ),
@@ -221,6 +223,18 @@ mod tests {
         );
         assert_eq!(r.matches('"').count(), 10, "five quoted fields: {r}");
         assert!(r.contains("%s%n%99999d"), "read as text: {r}");
+        assert!(l.text.len() <= 960, "{}", l.text.len());
+        // The longest chat id and account are whole, and still in bounds.
+        let (chat, account) = ("c".repeat(128), format!("derm-{}", "a".repeat(64)));
+        let worst = Err(Refused {
+            why: evil.repeat(50),
+            rounds: 1,
+            bootout: Some(Err(evil.repeat(50))),
+        });
+        let l = entry(&format!("start {chat}"), &account, 47_611, &worst);
+        assert!(l
+            .text
+            .contains(&format!("\"start {chat}\" account=\"{account}\"")));
         assert!(l.text.len() <= 960, "{}", l.text.len());
         assert_eq!(clean("abcdef", 6), "abcdef");
         assert_eq!(clean("abcdefg", 6), "abc...");
