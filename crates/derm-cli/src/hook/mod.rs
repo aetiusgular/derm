@@ -257,8 +257,16 @@ pub const PANICKED: &str =
 /// a reason on stderr, and runs the call on any other exit
 /// (`codex-rs/hooks/src/events/pre_tool_use.rs:266-291` at `ce21072`).
 /// The release profile unwinds (no `panic = "abort"` in `Cargo.toml`).
+/// Separate review 3, RV3-3: also `claude-code pre` and `gemini before`,
+/// where a panic exited 101 with its own message, which can quote the tool
+/// input, on stderr; [`fail_closed`] is each one's deny there (exit 2 with
+/// the reason on stderr, Gemini's `decision: "deny"` on stdout), the reply
+/// derm already gives both for a bad call.
 fn guards_panics(agent: &str, event: &str) -> bool {
-    agent == "codex" && event == "pre"
+    matches!(
+        (agent, event),
+        ("codex", "pre") | ("claude-code", "pre") | ("gemini", "before")
+    )
 }
 
 #[cfg(test)]

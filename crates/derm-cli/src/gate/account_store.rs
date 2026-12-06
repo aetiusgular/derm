@@ -46,13 +46,18 @@
 //! with `resolveReadPathAsync` (`dist/core/tools/read.js:197`), which wraps
 //! `resolveToCwd` and then tries `" AM."`/`" PM."` with U+202F, the NFD
 //! form, `'` as U+2019, and NFD with U+2019 (`path-utils.js:72-98`); Claude
-//! Code 2.1.322's Read swaps the space before `AM.png`/`PM.png` (`_ct`). Pi's
-//! write, edit, grep, find and ls use `resolveToCwd` alone. derm has no
-//! Unicode table for NFD, so for a `read` of the Pi family's
-//! ([`NFD_READERS`]: Pi and oh-my-pi, whose `read` makes the same try) a
-//! missing path with a character outside ASCII in Pi's reading asks;
-//! Claude Code's Read and `derm acp`'s requests make no NFD try and get no
-//! such ask (separate review 2, RV2-1). A path through `/proc/self`,
+//! Code 2.1.322's Read swaps the space before `AM.png`/`PM.png` (`_ct`);
+//! OpenClaw 2026.10.8's `read` rewrites the last part (Unicode spaces,
+//! `AM`/`PM` at a word boundary, both quote swaps, NFC and NFD); oh-my-pi
+//! 18.16.0's `read` also opens the shell-unescaped spelling. Pi's write,
+//! edit, grep, find and ls use `resolveToCwd` alone. derm has no Unicode
+//! table for NFC or NFD, so a read-like tool's ([`READ_TOOLS`]) missing path
+//! with a character outside ASCII asks for every harness but those checked
+//! by source to make no such try ([`CHECKED_READERS`]: Claude Code and
+//! Codex), and those others' paths are also read shell-unescaped (separate
+//! review 3, RV3-1 and RV3-2, the list turned around as the driver
+//! decided). `derm acp`'s requests get neither ([`check`]; RV2-1). A path
+//! through `/proc/self`,
 //! `/proc/thread-self`, `/proc/<pid>` or `/dev/fd` names the process that
 //! opens it, so it cannot be resolved here and asks (RV2-2,
 //! `patch_paths`). Each is followed through every link
@@ -112,17 +117,49 @@ pub enum Reach {
     Above,
 }
 
-/// The harnesses whose `read` also opens the NFD form of a missing path:
-/// Pi 1.6.0 (`dist/core/tools/path-utils.js:83-86, 93-96`) and oh-my-pi
-/// 18.16.0 (`src/tools/path-utils.ts:1267-1271`), both through
-/// `derm gate serve --agent <id>` (there is no `derm hook pi`). Claude Code
-/// 2.1.322's Read makes no NFD try, and `derm acp`'s client requests are
-/// opened by the client as written (separate review 2, RV2-1; design call
-/// (a) as the driver decided it).
-pub const NFD_READERS: [&str; 2] = ["pi", "oh-my-pi"];
+/// The harnesses checked by source to open a missing path in no spelling
+/// derm cannot compute (separate review 3, RV3-1: the fail-safe is turned
+/// around, on for every other harness, as the driver decided):
+/// - Claude Code 2.1.322: its Read trims, expands `~` and resolves, and on
+///   ENOENT tries only `_ct`, the `AM.png`/`PM.png` space swap, which
+///   [`fallbacks`] models (`claude` binary, sha256 `bfb3703a...`);
+/// - Codex 0.167.2: `view_image` joins the path to the cwd lexically
+///   (`PathUri::join`) and fails on a miss (`core/src/tools/handlers/
+///   view_image.rs:144-175` at `ce21072`); it has no other read tool.
+///
+/// `derm acp`'s requests are opened by the client as written and use
+/// [`check`] (separate review 2, RV2-1).
+pub const CHECKED_READERS: [&str; 2] = ["claude-code", "codex"];
 
-/// [`check`] for a call of `harness`'s: the NFD fail-safe applies to a
-/// `read` of [`NFD_READERS`]'s only.
+/// Read-like tools (normalized names): every harness's name for a tool
+/// that opens one file to read it. A name here only adds asks.
+pub const READ_TOOLS: [&str; 10] = [
+    "read",
+    "read_file",
+    "read_many_files",
+    "readfile",
+    "read_text_file",
+    "view",
+    "view_file",
+    "view_image",
+    "notebookread",
+    "open",
+];
+
+/// What a harness's tool also opens that derm cannot always compute.
+#[derive(Clone, Copy, Default)]
+struct Tries {
+    /// A read-like tool of a harness outside [`CHECKED_READERS`]: a missing
+    /// path with a character outside ASCII asks (its NFC or NFD form, as
+    /// Pi's, oh-my-pi's and OpenClaw's `read` open it, is not computed).
+    unicode: bool,
+    /// A harness outside [`CHECKED_READERS`]: the path is also read
+    /// shell-unescaped, as oh-my-pi's `read` opens it.
+    unescape: bool,
+}
+
+/// [`check`] for a call of `harness`'s: with the fail-safe and the
+/// unescaped spelling unless `harness` is one of [`CHECKED_READERS`].
 pub fn check_for(
     harness: &str,
     normalized: &str,
@@ -130,20 +167,24 @@ pub fn check_for(
     cwd: Option<&Path>,
     home: Option<&str>,
 ) -> Option<(Step<'static>, String)> {
-    let nfd = normalized == "read" && NFD_READERS.contains(&harness);
-    check_with(normalized, input, cwd, home, nfd)
+    let unchecked = !CHECKED_READERS.contains(&harness);
+    let tries = Tries {
+        unicode: unchecked && READ_TOOLS.contains(&normalized),
+        unescape: unchecked,
+    };
+    check_with(normalized, input, cwd, home, tries)
 }
 
 /// The step and the reason when `normalized`'s input reaches a store; never
-/// the input's text. With no NFD fail-safe: [`check_for`] adds it for the
-/// harnesses that need it.
+/// the input's text. With no fail-safe and no unescaped spelling:
+/// [`check_for`] adds them for the harnesses that need them.
 pub fn check(
     normalized: &str,
     input: &Value,
     cwd: Option<&Path>,
     home: Option<&str>,
 ) -> Option<(Step<'static>, String)> {
-    check_with(normalized, input, cwd, home, false)
+    check_with(normalized, input, cwd, home, Tries::default())
 }
 
 fn check_with(
@@ -151,7 +192,7 @@ fn check_with(
     input: &Value,
     cwd: Option<&Path>,
     home: Option<&str>,
-    nfd: bool,
+    tries: Tries,
 ) -> Option<(Step<'static>, String)> {
     if cfg!(not(unix)) || SHELL_TOOLS.contains(&normalized) {
         return None;
@@ -199,7 +240,7 @@ fn check_with(
     let mut unresolved = false;
     let mut found: Option<Reach> = None;
     for s in &named {
-        match reach_of(s, base.as_deref(), home, nfd) {
+        match reach_of(s, base.as_deref(), home, tries) {
             Ok(Some(r)) => {
                 found = Some(match (found, r) {
                     (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
@@ -234,21 +275,20 @@ fn check_with(
 }
 
 /// What one named path reaches, in any of its readings; `Err` when one of
-/// them cannot be resolved and none reaches a store. `nfd` is a `read` of
-/// [`NFD_READERS`]'s: their `read` also opens the NFD form of a missing
-/// path, which derm cannot compute, so a missing path with any character
-/// outside ASCII in Pi's reading of it is taken as unresolved (asks).
+/// them cannot be resolved and none reaches a store. With `tries.unicode`,
+/// a missing path with any character outside ASCII in any reading is taken
+/// as unresolved (asks): its NFC and NFD forms are not computed. With
+/// `tries.unescape`, each reading is also read shell-unescaped.
 fn reach_of(
     s: &str,
     base: Option<&Path>,
     home: Option<&str>,
-    nfd: bool,
+    tries: Tries,
 ) -> Result<Option<Reach>, ()> {
-    // (spelling, is it Pi's reading)
-    let mut spellings = vec![(s.to_string(), false), (s.trim().to_string(), false)];
+    let mut spellings = vec![s.to_string(), s.trim().to_string()];
     let mut unresolved = false;
     match pi_spelling(s, home) {
-        Ok(p) => spellings.push((p, true)),
+        Ok(p) => spellings.push(p),
         Err(()) => unresolved = true,
     }
     spellings.dedup();
@@ -260,7 +300,7 @@ fn reach_of(
             }
         }
     };
-    for (sp, pi) in spellings.iter().filter(|(s, _)| !s.is_empty()) {
+    for sp in spellings.iter().filter(|s| !s.is_empty()) {
         let (lexical, raw) = if sp.starts_with('/') {
             (
                 super::patch_paths::lexical(Path::new("/"), sp),
@@ -273,14 +313,25 @@ fn reach_of(
             continue;
         };
         note(reach(&lexical));
-        // Pi's NFD try (`path-utils.js:83-86`, and NFD with U+2019 at
-        // 93-96): fail safe, with no Unicode table in derm.
-        if nfd && *pi && !lexical.as_os_str().is_ascii() && !lexical.exists() {
+        // The NFC and NFD tries (Pi `path-utils.js:83-86, 93-96`; oh-my-pi
+        // `path-utils.ts:1267-1271`; OpenClaw `path-utils-S10YpSZj.mjs:
+        // 57-58`): fail safe, with no Unicode table in derm.
+        if tries.unicode && !lexical.as_os_str().is_ascii() && !lexical.exists() {
             unresolved = true;
         }
-        let mut paths = vec![lexical.clone(), raw.clone()];
-        for p in [&lexical, &raw] {
-            for v in fallbacks(&p.to_string_lossy()) {
+        let mut bases = vec![lexical.to_string_lossy().into_owned()];
+        bases.push(raw.to_string_lossy().into_owned());
+        if tries.unescape {
+            for i in 0..2 {
+                let u = shell_unescaped(&bases[i]);
+                if u != bases[i] {
+                    bases.push(u);
+                }
+            }
+        }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for b in &bases {
+            for v in std::iter::once(b.clone()).chain(fallbacks(b)) {
                 let v = PathBuf::from(v);
                 if !paths.contains(&v) {
                     paths.push(v);
@@ -310,20 +361,119 @@ fn reach_of(
 ///   every `'` as U+2019 (its NFD tries are `reach_of`'s fail-safe);
 /// - Claude Code 2.1.322's Read on ENOENT (`_ct` in the `claude` binary): a
 ///   last part `<x>[ |U+202F](AM|PM).png` with that space swapped for the
-///   other, at its first place in the path.
+///   other, at its first place in the path;
+/// - OpenClaw 2026.10.8's `read` on ENOENT or ENOTDIR ([`openclaw_variants`]),
+///   but for the NFC and NFD forms of a name outside ASCII, which
+///   `reach_of`'s fail-safe covers (separate review 3, RV3-1).
 fn fallbacks(abs: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let am_pm = pi_am_pm(abs);
-    if am_pm != abs {
-        out.push(am_pm);
-    }
+    let mut out = openclaw_variants(abs);
+    let mut add = |v: String| {
+        if v != abs && !out.contains(&v) {
+            out.push(v);
+        }
+    };
+    add(pi_am_pm(abs));
     if abs.contains('\'') {
-        out.push(abs.replace('\'', "\u{2019}"));
+        add(abs.replace('\'', "\u{2019}"));
     }
     if let Some(cc) = claude_am_pm_png(abs) {
-        out.push(cc);
+        add(cc);
     }
     out
+}
+
+/// OpenClaw 2026.10.8's `collectReadPathVariants` (`dist/path-utils-
+/// S10YpSZj.mjs:48-63`), which `resolveReadToolPathFromAbsolute`
+/// (`dist/tools-i9GF7Q5n.mjs:1396-1418`) probes when the path is missing.
+/// Only the last part changes (Node's `basename`, trailing `/` dropped, and
+/// the path before it as `slice(0, length - name.length)`): Unicode spaces
+/// as spaces; as that and with [`openclaw_am_pm`]; each with `‘`/`’` as `'`
+/// and with `'`/`‘` as `’`. NFC and NFD are left to the fail-safe: for a
+/// name in ASCII with those quotes and U+202F both are the name itself.
+fn openclaw_variants(abs: &str) -> Vec<String> {
+    let name = abs.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let Some(parent) = abs.get(..abs.len() - name.len()) else {
+        return Vec::new();
+    };
+    let spaced: String = name.chars().map(unicode_space_as_space).collect();
+    let mut out = Vec::new();
+    for s in [spaced.clone(), openclaw_am_pm(&spaced)] {
+        let straight = s.replace(['\u{2018}', '\u{2019}'], "'");
+        let curly = s.replace(['\'', '\u{2018}'], "\u{2019}");
+        for q in [straight, curly] {
+            let v = format!("{parent}{q}");
+            if v != abs && !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
+/// OpenClaw's `tryMacOSScreenshotPath`: `filePath.replace(/ (?=(?:AM|PM)
+/// (?:\b|\.))/gi, "\u202F")`. Without the `u` flag `i` folds ASCII letters
+/// only, and `\b` after `M` holds at the end or before any character that
+/// is not `[A-Za-z0-9_]`.
+fn openclaw_am_pm(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut last = 0;
+    for i in 0..b.len() {
+        if b[i] == b' '
+            && i + 2 < b.len()
+            && matches!(b[i + 1], b'A' | b'a' | b'P' | b'p')
+            && matches!(b[i + 2], b'M' | b'm')
+            && b.get(i + 3)
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || *c == b'_'))
+        {
+            out.push_str(&s[last..i]);
+            out.push('\u{202F}');
+            last = i + 1;
+        }
+    }
+    out.push_str(&s[last..]);
+    out
+}
+
+/// oh-my-pi 18.16.0's `tryShellEscapedPath` (`src/tools/path-utils.ts:
+/// 52-55`), which `resolveReadPath` and `resolveReadPathAsync` try second
+/// on the resolved path (`:1249-1290`): when it holds a `\` and a `/`,
+/// `replace(/\\([ \t"'(){}[\]])/g, "$1")`, left to right.
+fn shell_unescaped(s: &str) -> String {
+    if !s.contains('\\') || !s.contains('/') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(&n) = chars.peek() {
+                if matches!(
+                    n,
+                    ' ' | '\t' | '"' | '\'' | '(' | ')' | '{' | '}' | '[' | ']'
+                ) {
+                    out.push(n);
+                    chars.next();
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Pi's and OpenClaw's `normalizeUnicodeSpaces`:
+/// `/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g` as a space.
+fn unicode_space_as_space(c: char) -> char {
+    if matches!(
+        c,
+        '\u{A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+    ) {
+        ' '
+    } else {
+        c
+    }
 }
 
 /// Pi's `tryMacOSScreenshotPath`: `filePath.replace(/ (AM|PM)\./gi,
@@ -409,19 +559,7 @@ pub fn reach(p: &Path) -> Option<Reach> {
 /// through `fileURLToPath`). `Err` where Pi would expand what derm cannot:
 /// `~` with no `$HOME`, or a URL `fileURLToPath` refuses.
 fn pi_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
-    let mut p: String = s
-        .chars()
-        .map(|c| {
-            if matches!(
-                c,
-                '\u{A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
-            ) {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
+    let mut p: String = s.chars().map(unicode_space_as_space).collect();
     if let Some(rest) = p.strip_prefix('@') {
         p = rest.to_string();
     }
@@ -612,6 +750,39 @@ mod tests {
         );
         assert_eq!(fallbacks("/a/b"), Vec::<String>::new());
         assert_eq!(fallbacks("/a/it's"), vec!["/a/it\u{2019}s".to_string()]);
+    }
+
+    /// Separate review 3, RV3-1 and RV3-2: OpenClaw's last-part variants
+    /// and oh-my-pi's shell unescape, as their JavaScript gives them.
+    #[test]
+    fn m6_rv3_openclaws_variants_and_oh_my_pis_unescape() {
+        assert_eq!(openclaw_am_pm("oc AM"), "oc\u{202F}AM");
+        assert_eq!(
+            openclaw_am_pm("a pm.txt b Am-c"),
+            "a\u{202F}pm.txt b\u{202F}Am-c"
+        );
+        assert_eq!(openclaw_am_pm("a AMx a PM_ a am1"), "a AMx a PM_ a am1");
+        assert_eq!(openclaw_am_pm("a am\u{e9}"), "a\u{202F}am\u{e9}");
+        assert_eq!(
+            openclaw_variants("/d x AM/k' AM"),
+            vec![
+                "/d x AM/k\u{2019} AM".to_string(),
+                "/d x AM/k'\u{202F}AM".to_string(),
+                "/d x AM/k\u{2019}\u{202F}AM".to_string(),
+            ]
+        );
+        assert_eq!(
+            openclaw_variants("/d/k\u{2018}s\u{a0}x"),
+            vec!["/d/k's x".to_string(), "/d/k\u{2019}s x".to_string()]
+        );
+        assert_eq!(openclaw_variants("/d/plain"), Vec::<String>::new());
+        assert_eq!(shell_unescaped("/w/a\\ b/p\\(1\\)"), "/w/a b/p(1)");
+        assert_eq!(
+            shell_unescaped("/w/\\t\\\t\\\"\\'\\{\\}\\[\\]"),
+            "/w/\\t\t\"'{}[]"
+        );
+        assert_eq!(shell_unescaped("/w/a\\\\(b"), "/w/a\\(b");
+        assert_eq!(shell_unescaped("a\\ b"), "a\\ b");
     }
 
     #[test]
