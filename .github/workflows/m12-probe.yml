@@ -1,0 +1,14 @@
+# Temporary: gone with the fix.
+name: m12-probe
+on:
+  push:
+    branches: [lane/acct-p4-m12]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo DERM_ROOT_MACOS_TEST=1 bash scripts/auto/ci/m12-probe.sh
