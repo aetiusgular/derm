@@ -12,6 +12,12 @@
 //! collector_reply.jsonl` is lane B3's collector's own reply to the pump's
 //! request, made by running its code (that file's first line says how); the
 //! Linux shapes below (`tests.rs:255-387`) use the fields that reply holds.
+//!
+//! Not verified (review L2, rules 9.12): the collector's INPUT,
+//! `fixtures/eslogger_account_input.jsonl`, is hand-written in eslogger's
+//! shape, not a capture; every test here that reads `collector_reply.jsonl`
+//! rests on it. It is to be replaced with M1's eslogger capture when C8's
+//! fixture is recorded.
 
 use super::*;
 
@@ -426,6 +432,125 @@ fn b3r6_an_account_record_before_its_run_start_is_kept_for_that_chat() {
         f.observe(&e);
     }
     assert_eq!(f.observe(&mac_start(CHAT, 2_100)).len(), MAX_HELD);
+}
+
+/// P4B-1 and L1 (p4b/p4c reviews): records are held per uid, and only
+/// those that can give a flag, so another account's records, or this
+/// account's `.env` opens, cannot push this account's held store read out.
+#[test]
+fn p4b1_another_accounts_records_cannot_push_out_a_held_store_read() {
+    let mut f = ProjectFlags::new();
+    assert!(f.observe(&rec("es-2026-12-06-5", 2_000)).is_empty());
+    // Account Y (uid 602): 65 `.env` opens and 65 reads of its own store.
+    for i in 0..(MAX_HELD + 1) {
+        let mut e = like(
+            "es-2026-12-06-8",
+            &format!("es-y-env-{i}"),
+            "open",
+            2_100,
+            "/Users/dev/proj/.env",
+            "/bin/cat",
+        );
+        e.detail["uid"] = json!(602);
+        assert!(f.observe(&e).is_empty());
+        let mut e = rec("es-2026-12-06-9", 2_100);
+        e.id = format!("es-y-store-{i}");
+        e.detail["exe"] = json!(format!("/bin/cat{i}"));
+        assert!(f.observe(&e).is_empty());
+    }
+    // Account X's own `.env` opens (they cannot give a flag).
+    for i in 0..(MAX_HELD + 1) {
+        let e = like(
+            "es-2026-12-06-8",
+            &format!("es-x-env-{i}"),
+            "open",
+            2_200,
+            "/Users/dev/proj/.env",
+            "/bin/cat",
+        );
+        assert!(f.observe(&e).is_empty());
+    }
+    let out = f.observe(&mac_start(CHAT, 2_500));
+    assert_eq!(kinds_of(&out), vec![kinds::SIGNIN_READ], "{out:?}");
+    assert_eq!(out[0].detail["effect"], "es-2026-12-06-5");
+    assert!(
+        out[0].detail.get("notRecorded").is_none(),
+        "nothing of X's that could flag was dropped: {out:?}"
+    );
+}
+
+/// L1: a held record dropped past the per-uid cap is counted, and the first
+/// record the chat's start gives says how many (`notRecorded`, as the
+/// per-minute cap does).
+#[test]
+fn p4b1_a_dropped_held_record_is_counted_on_the_chats_first_record() {
+    let mut f = ProjectFlags::new();
+    for i in 0..(MAX_HELD + 10) {
+        let mut e = rec("es-2026-12-06-5", 2_000);
+        e.id = format!("es-h-{i}");
+        e.detail["exe"] = json!(format!("/bin/cat{i}"));
+        f.observe(&e);
+    }
+    let out = f.observe(&mac_start(CHAT, 2_100));
+    assert_eq!(out.len(), MAX_HELD);
+    assert_eq!(out[0].detail["notRecorded"], 10, "{:?}", out[0]);
+    assert!(out[1..]
+        .iter()
+        .all(|e| e.detail.get("notRecorded").is_none()));
+    // Drops older than HOLD_MS are not counted for a later chat.
+    let mut f = ProjectFlags::new();
+    for i in 0..(MAX_HELD + 10) {
+        let mut e = rec("es-2026-12-06-5", 2_000);
+        e.id = format!("es-o-{i}");
+        e.detail["exe"] = json!(format!("/bin/cat{i}"));
+        f.observe(&e);
+    }
+    let late = 2_000 + HOLD_MS + 1;
+    f.observe(&rec("es-2026-12-06-7", late));
+    let out = f.observe(&mac_start(CHAT, late + 1));
+    assert_eq!(kinds_of(&out), vec![kinds::CONTROL], "{out:?}");
+    assert!(out[0].detail.get("notRecorded").is_none(), "{out:?}");
+}
+
+/// P4B-2: an account record that happened (by the collector's time) before
+/// the chat's `run.start` says so (`"before": "start"`), so a reader can
+/// tell a leftover process's act from the chat's own; one after it does not.
+#[test]
+fn p4b2_an_account_record_from_before_the_chat_started_is_marked() {
+    let r = rec("es-2026-12-06-5", 0);
+    let os_at = r.detail["osAt"].as_i64().unwrap();
+    let mut f = ProjectFlags::new();
+    f.observe(&mac_start(CHAT, os_at + 1));
+    let out = f.observe(&rec("es-2026-12-06-5", os_at + 2_000));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(out[0].detail["before"], "start");
+    let mut f = ProjectFlags::new();
+    f.observe(&mac_start(CHAT, os_at - 1));
+    let out = f.observe(&rec("es-2026-12-06-5", os_at + 2_000));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].detail.get("before").is_none(), "{out:?}");
+    // Held, then read at a later start: marked.
+    let mut f = ProjectFlags::new();
+    f.observe(&rec("es-2026-12-06-5", os_at + 100));
+    let out = f.observe(&mac_start(CHAT, os_at + 200));
+    assert_eq!(out[0].detail["before"], "start", "{out:?}");
+}
+
+/// Item 4 of fix 3c: the daemon's macOS home root is the contract's
+/// (`contracts/macos-accounts.md`, C-2 (b) and C3), read without derm-cli
+/// (which holds `agent_home`; derm-daemon does not depend on it).
+#[test]
+fn the_macos_agents_root_is_the_contracts() {
+    let contract = include_str!("../../../../../contracts/macos-accounts.md");
+    assert!(
+        contract.contains(&format!("the home at `{MAC_AGENTS_ROOT}/<slug>`")),
+        "C-2 (b)"
+    );
+    assert!(
+        contract.contains(&format!("macOS `{MAC_AGENTS_ROOT}/<slug>`")),
+        "C3's rule per OS"
+    );
+    assert!(contract.contains(&format!("Linux `{AGENTS_ROOT}/<slug>`")));
 }
 
 /// Linux is unchanged: a `run.start` that does not name `os: "macos"` keeps
