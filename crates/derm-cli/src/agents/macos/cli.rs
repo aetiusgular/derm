@@ -60,6 +60,9 @@ pub(crate) trait Host {
     /// Runs `argv` (the root step's line) with the terminal's stdio when
     /// `interactive`, else none; its exit code (`None`: killed).
     fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String>;
+    /// Before the person's yes: reads this derm's program and runs every
+    /// check root's run needs; what to show the person, or why not.
+    fn prepare_install(&mut self) -> Result<Option<String>, String>;
     /// Runs lane B2's installer as root for `slug` (on the person's yes);
     /// its exit code, or why it did not run.
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String>;
@@ -221,6 +224,14 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if !ctx.terminal {
         let _ = writeln!(ctx.out, "no terminal: not run; run the line above yourself");
         return 0;
+    }
+    // Review 1 P4C-4: this derm read and every check run before the yes.
+    match ctx.host.prepare_install() {
+        Ok(Some(shown)) => {
+            let _ = writeln!(ctx.out, "  {shown}");
+        }
+        Ok(None) => {}
+        Err(e) => return fail(ctx, 1, &format!("{e}; not run")),
     }
     // P3A-R2: how the yes runs it (`agents::mac_host::ROOT_STEP`).
     let _ = writeln!(

@@ -80,8 +80,10 @@ impl MacHost {
 /// Lane B2's installer as derm carries it (`packaging/macos/agent-user/`):
 /// `install.sh` and the undo it copies to root's folder from beside itself
 /// (`install.sh` `HERE`, step 1); nothing else is read from its folder.
-/// derm's own program goes with it as the file `derm` (`--derm`), so the
-/// root copy C6 names is the derm the person said yes in.
+/// derm's own program goes with it as the file `derm` (`--derm`): the bytes
+/// of this derm's program file as `add` read them before the person's yes
+/// (the file at `current_exe()` then, which is not proven to be the
+/// running image), hash-checked as root.
 pub(crate) const PACKAGE: &[(&str, &str)] = &[
     (
         "install.sh",
@@ -101,24 +103,33 @@ pub(crate) const DERM_FILE: &str = "derm";
 /// check each file's sha256 there against the list derm read (`$3`) with
 /// `shasum -a 256` (`sha256sum` is not on macOS, B3-R2), run `install.sh`
 /// with the interpreter its first line names (`$4`) and `--derm` the
-/// checked copy, remove the copy. Fixed text, every program by its
-/// absolute path (case 37); every value an argument (`$1` the person's
-/// folder). A name in the list is one plain word, a hash 64 of `0-9a-f`.
+/// checked copy, remove the copy, on a signal too (review 1 P4C-3). Fixed
+/// text, every program by its absolute path (case 37); every value an
+/// argument (`$1` the person's folder). A list line is `<hash>  <name>
+/// <size>` ([`super::root_list`]): a name one plain word, a hash 64 of
+/// `0-9a-f`, a size decimal digits. Root reads only a regular file there,
+/// never through a link, and at most its size plus one byte, into a file
+/// the shell makes (P4C-1: `cp` follows a link and reads a device or FIFO
+/// without bound, file_cmds-479 `cp/cp.c:224`; P4C-2: so no extended
+/// attribute or ACL rides along, `cp/utils.c:467`, `:491`).
 pub(crate) const ROOT_STEP: &str = r#"set -u
 src=$1; parent=$2; sums=$3; i=$4; shift 4
 d=$(/usr/bin/mktemp -d "$parent/derm-agents-install.XXXXXX") || exit 96
 out() { /bin/rm -rf -- "$d"; exit "$1"; }
+trap 'out 130' INT
+trap 'out 143' TERM
+trap 'out 129' HUP
+changed() { echo "derm agents: the installer changed after derm read it; nothing ran" >&2; out 97; }
 printf '%s' "$sums" > "$d/SHA256SUMS" || out 96
-while read -r h n; do
+while read -r h n s; do
   case "$n" in ''|*/*|.*|SHA256SUMS) out 96 ;; esac
   case "$h" in *[!0-9a-f]*) out 96 ;; esac
   [ "${#h}" -eq 64 ] || out 96
-  /bin/cp -- "$src/$n" "$d/$n" || out 96
+  case "$s" in ''|*[!0-9]*|0?*) out 96 ;; esac
+  [ -f "$src/$n" ] && [ ! -L "$src/$n" ] || changed
+  /usr/bin/head -c "$((s + 1))" < "$src/$n" > "$d/$n" || out 96
   got=$(/usr/bin/shasum -a 256 "$d/$n") || out 97
-  if [ "${got%% *}" != "$h" ]; then
-    echo "derm agents: the installer changed after derm read it; nothing ran" >&2
-    out 97
-  fi
+  [ "${got%% *}" = "$h" ] || changed
 done < "$d/SHA256SUMS"
 [ -f "$d/install.sh" ] && [ -f "$d/derm" ] || out 96
 "$i" "$d/install.sh" "$@" --derm "$d/derm"
@@ -137,7 +148,8 @@ pub(crate) struct Installer<'a> {
     /// outside tests).
     pub check_tools: bool,
     pub package: &'a [(&'a str, &'a str)],
-    /// This derm's program file, read once and carried as [`DERM_FILE`].
+    /// This derm's program file, read once before the yes ([`prepare`]) and
+    /// carried as [`DERM_FILE`].
     pub derm: Result<PathBuf, String>,
 }
 
@@ -161,6 +173,8 @@ impl Installer<'static> {
 pub(crate) struct Installing<'a> {
     pub host: MacHost,
     pub installer: Installer<'a>,
+    /// This derm's program, read before the yes.
+    pub derm: Option<Vec<u8>>,
 }
 
 impl Installing<'static> {
@@ -169,6 +183,7 @@ impl Installing<'static> {
         Installing {
             host: MacHost::real(settings, home),
             installer: Installer::real(),
+            derm: None,
         }
     }
 }
@@ -192,13 +207,29 @@ impl Host for Installing<'_> {
     fn run(&mut self, argv: &[String], interactive: bool) -> Result<Option<i32>, String> {
         self.host.run(argv, interactive)
     }
+    fn prepare_install(&mut self) -> Result<Option<String>, String> {
+        let (path, bytes) = prepare(&self.installer)?;
+        let shown = format!(
+            "this derm, read now: {} (sha256 {}); root installs these bytes, not what is at that path after your yes",
+            path.display(),
+            super::sha256_hex(&bytes)
+        );
+        self.derm = Some(bytes);
+        Ok(Some(shown))
+    }
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {
-        run_installer(&self.installer, slug, label).map_err(|why| {
-            format!(
-                "{why}; run it yourself: {}",
-                super::macos::install::installer_line(&install_args(slug, label), false)
-            )
-        })
+        // `add` read it before the yes; any other caller reads it now.
+        let derm = match self.derm.take() {
+            Some(d) => Ok(d),
+            None => prepare(&self.installer).map(|(_, d)| d),
+        };
+        derm.and_then(|d| run_prepared(&self.installer, &d, slug, label))
+            .map_err(|why| {
+                format!(
+                    "{why}; run it yourself: {}",
+                    super::macos::install::installer_line(&install_args(slug, label), false)
+                )
+            })
     }
 }
 
@@ -211,11 +242,11 @@ fn install_args(slug: &str, label: &str) -> String {
     )
 }
 
-/// Runs the installer as root through [`ROOT_STEP`]: the exit code of
-/// `sudo` (the installer's, or 96/97 when root's copy failed or did not
-/// match), or why it did not start.
-pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Result<i32, String> {
-    let (interp, mut sums) = super::package_check(i.package)?;
+/// Every check root's run needs, before sudo: the package derm would run,
+/// root's folder by its absolute path, and (outside tests) `sudo`, `sh` and
+/// that folder root's alone. The installer's interpreter.
+fn checks(i: &Installer<'_>) -> Result<&'static str, String> {
+    let (interp, _) = super::package_check(i.package)?;
     if i.package.iter().any(|(n, _)| *n == DERM_FILE) {
         return Err(format!("the installer package names a file {DERM_FILE:?}"));
     }
@@ -231,15 +262,43 @@ pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Resul
         crate::run::user::anchor::trusted_path(&i.root_tmp, Path::new("/"), 0)
             .map_err(|why| format!("{why}: root's copy goes only in a folder of root's alone"))?;
     }
-    let derm_path = i.derm.as_ref().map_err(|e| e.clone())?;
-    let derm = std::fs::read(derm_path).map_err(|e| format!("{}: {e}", derm_path.display()))?;
-    sums.push_str(&format!("{}  {DERM_FILE}\n", super::sha256_hex(&derm)));
-    let dir = super::private_dir()?;
-    let wrote = i
+    Ok(interp)
+}
+
+/// [`checks`], then this derm's program file read once (review 1 P4C-4:
+/// `add` calls this before the person's yes, so root gets the bytes read
+/// then, not whatever is at that path after): its path and bytes.
+pub(crate) fn prepare(i: &Installer<'_>) -> Result<(PathBuf, Vec<u8>), String> {
+    checks(i)?;
+    let path = i.derm.as_ref().map_err(|e| e.clone())?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((path.clone(), bytes))
+}
+
+/// Runs the installer as root through [`ROOT_STEP`], reading this derm now
+/// ([`prepare`]): the exit code of `sudo` (the installer's, or 96/97 when
+/// root's copy failed or did not match), or why it did not start. Tests
+/// only: `add` goes through [`Installing`], which reads before the yes.
+#[cfg(test)]
+pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Result<i32, String> {
+    let (_, derm) = prepare(i)?;
+    run_prepared(i, &derm, slug, label)
+}
+
+/// Runs the installer as root through [`ROOT_STEP`] with `derm`, the bytes
+/// [`prepare`] read; the checks run again first.
+fn run_prepared(i: &Installer<'_>, derm: &[u8], slug: &str, label: &str) -> Result<i32, String> {
+    let interp = checks(i)?;
+    let files: Vec<(&str, &[u8])> = i
         .package
         .iter()
         .map(|(n, t)| (*n, t.as_bytes()))
-        .chain([(DERM_FILE, derm.as_slice())])
+        .chain([(DERM_FILE, derm)])
+        .collect();
+    let list = super::root_list(&files);
+    let dir = super::private_dir()?;
+    let wrote = files
+        .iter()
         .try_for_each(|(n, b)| super::write_new(&dir.join(n), b));
     let ran = wrote.and_then(|()| {
         let mut c = Command::new(&i.sudo);
@@ -256,7 +315,7 @@ pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Resul
             .arg("derm-agents-install")
             .arg(&dir)
             .arg(&i.root_tmp)
-            .arg(&sums)
+            .arg(&list)
             .arg(interp)
             .args(["--account", slug, "--subscription", label])
             .status()
@@ -367,6 +426,10 @@ impl Host for MacHost {
             .status()
             .map(|s| s.code())
             .map_err(|e| format!("{prog}: {e}"))
+    }
+
+    fn prepare_install(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     fn install(&mut self, slug: &str, label: &str) -> Result<i32, String> {

@@ -1466,3 +1466,40 @@ fn fix1a_the_real_lock_refuses_a_folder_that_is_not_roots_alone() {
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Fix 3b (review 1 P4C-2): `/usr/bin/install` copies a source's ACL and
+/// extended attributes (file_cmds-479 `install/xinstall.c:1124`, `:1203`),
+/// so the installer clears any ACL on the three root copies right after it
+/// makes them and before it reads their sha256s.
+#[test]
+fn f3b_the_installer_clears_the_root_copies_acls_before_their_sha256s() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let (code, out, err) = script(
+        "install.sh",
+        &[
+            "--dry-run",
+            "--account",
+            "max",
+            "--subscription",
+            "Max",
+            "--derm",
+            derm,
+        ],
+    );
+    assert_eq!(code, 0, "{err}");
+    let cmds: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("   $ "))
+        .collect();
+    let undo = cmds
+        .iter()
+        .position(|c| c.ends_with(" /usr/local/lib/derm/agent-user/uninstall.sh"))
+        .unwrap();
+    assert_eq!(
+        cmds[undo + 1],
+        "/bin/chmod -N /usr/local/lib/derm/bin/derm /usr/local/lib/derm/bin/derm-macos-account /usr/local/lib/derm/agent-user/uninstall.sh"
+    );
+    let sums = out.find("sha256 of /usr/local/lib/derm/bin/derm").unwrap();
+    assert!(out.find("/bin/chmod -N").unwrap() < sums, "{out}");
+}
