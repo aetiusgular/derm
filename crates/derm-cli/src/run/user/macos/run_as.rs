@@ -124,6 +124,7 @@ fn steps(host: &mut dyn Host, args: &[String]) -> Result<Never, String> {
         return refuse("SessionCreate did not give a new security session".into());
     }
     host.drop_to(acct.uid, acct.gid)?;
+    host.leave_folder()?;
     let env = vec![
         ("HOME".to_string(), acct.home.clone()),
         ("PATH".to_string(), PATH.to_string()),
