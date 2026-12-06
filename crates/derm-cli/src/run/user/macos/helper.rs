@@ -576,8 +576,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // account's 0700 home, and the real-path checks need them there); then
     // the rest.
     same_real_path(host, "home", &a.home)?;
-    // RED STUB
-    let _ = (make_chat_folders, &acct);
+    make_chat_folders(host, &a, &acct)?;
     for (what, p) in [("chat folder", &a.chat_dir), ("store", &a.store)] {
         same_real_path(host, what, p)?;
     }
@@ -634,7 +633,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // token file and under the same wall (every other chat's profile
     // denies the folder). `derm run` names it in the export's `--settings`
     // (`run::wire_export_in`).
-    if false && launch::harness_entry(&a.harness)?.0 == "claude-code" {
+    if launch::harness_entry(&a.harness)?.0 == "claude-code" {
         let script = format!("{}/{}", a.chat_dir, launch::OTEL_HELPER_FILE);
         host.write_script(
             &script,
@@ -644,7 +643,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     }
     // The harness starts in the project's home (else its own folder): the
     // person's folder `derm run` ran in is not the account's to read.
-    let _ = start_folder(&a);
+    host.chdir(start_folder(&a))?;
     // 13. The helper's own profile (F1).
     let mut argv = vec![
         SANDBOX_EXEC.to_string(),

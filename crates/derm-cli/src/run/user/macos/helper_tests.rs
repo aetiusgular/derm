@@ -1136,7 +1136,10 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
     assert!(pos("real_path") < pos("make_folder"), "{:?}", h.calls);
     let (script, text) = h.script.clone().expect("the headers script");
     assert_eq!(script, format!("{DIR}/{}", launch::OTEL_HELPER_FILE));
-    assert!(text.contains(TOKEN) && text.contains("x-derm-token"), "{text}");
+    assert!(
+        text.contains(TOKEN) && text.contains("x-derm-token"),
+        "{text}"
+    );
     assert_eq!(h.cwd.as_deref(), Some(PROJECT));
     assert!(pos("write_script") > pos("drop_to"));
 }
@@ -1154,17 +1157,21 @@ fn p3b_r2_an_existing_path_that_is_not_the_accounts_own_folder_refuses() {
     };
     // Already there, the account's: nothing made for it.
     let mut h = Fake::new();
-    h.stats.push((format!("{HOME}/chats"), st(true, UID, 0o040700)));
+    h.stats
+        .push((format!("{HOME}/chats"), st(true, UID, 0o040700)));
     h.stats.push((DIR.to_string(), st(true, UID, 0o040700)));
     let why = run(&mut h, &argv(false));
     assert!(why.contains("exec stub"), "{why}");
-    assert!(h.made.iter().all(|(p, _, _)| p != DIR && p != &format!("{HOME}/chats")));
+    assert!(h
+        .made
+        .iter()
+        .all(|(p, _, _)| p != DIR && p != &format!("{HOME}/chats")));
     for (path, bad) in [
         (format!("{HOME}/chats"), st(false, UID, 0o120777)), // a link
-        (DIR.to_string(), st(false, UID, 0o100600)),          // a file
-        (DIR.to_string(), st(true, PERSON, 0o040700)),        // another owner
-        (format!("{DIR}/tmp"), st(true, UID, 0o040755)),      // a wider mode
-        (PROJECT.to_string(), st(true, 0, 0o040700)),         // root's
+        (DIR.to_string(), st(false, UID, 0o100600)),         // a file
+        (DIR.to_string(), st(true, PERSON, 0o040700)),       // another owner
+        (format!("{DIR}/tmp"), st(true, UID, 0o040755)),     // a wider mode
+        (PROJECT.to_string(), st(true, 0, 0o040700)),        // root's
     ] {
         let mut h = Fake::new();
         h.stats.push((path.clone(), bad));
@@ -1208,8 +1215,11 @@ fn p3b_r2_the_real_make_folder_goes_by_descriptor_and_refuses_a_link_or_an_entry
     assert!(!std::path::Path::new(&format!("/tmp/{never}")).exists());
     // A part before the last that is not 0700 refuses.
     std::fs::create_dir(format!("{home}/wide")).unwrap();
-    std::fs::set_permissions(format!("{home}/wide"), std::fs::Permissions::from_mode(0o755))
-        .unwrap();
+    std::fs::set_permissions(
+        format!("{home}/wide"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     assert!(host.make_folder(home, "wide/y", uid, gid).is_err());
     assert!(!std::path::Path::new(&format!("{home}/wide/y")).exists());
     // `..` or an empty part never reaches the system.
