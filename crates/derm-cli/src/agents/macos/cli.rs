@@ -222,6 +222,11 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         let _ = writeln!(ctx.out, "no terminal: not run; run the line above yourself");
         return 0;
     }
+    // P3A-R2: how the yes runs it (`agents::mac_host::ROOT_STEP`).
+    let _ = writeln!(
+        ctx.out,
+        "  derm runs it as root from a root-owned copy of the installer and of this derm, each file checked by its sha256 there first; the installer asks once more before it changes anything"
+    );
     match ctx.confirm.confirm("Run it now with sudo?") {
         Ok(true) => {}
         Ok(false) => {

@@ -215,8 +215,56 @@ fn install_args(slug: &str, label: &str) -> String {
 /// `sudo` (the installer's, or 96/97 when root's copy failed or did not
 /// match), or why it did not start.
 pub(crate) fn run_installer(i: &Installer<'_>, slug: &str, label: &str) -> Result<i32, String> {
-    let _ = (i, slug, label);
-    Err("not built: P3A-R2".into())
+    let (interp, mut sums) = super::package_check(i.package)?;
+    if i.package.iter().any(|(n, _)| *n == DERM_FILE) {
+        return Err(format!("the installer package names a file {DERM_FILE:?}"));
+    }
+    if !i.root_tmp.is_absolute() {
+        return Err(format!(
+            "{} is not an absolute folder",
+            i.root_tmp.display()
+        ));
+    }
+    if i.check_tools {
+        super::trusted(&i.sudo)?;
+        super::trusted(&i.sh)?;
+        crate::run::user::anchor::trusted_path(&i.root_tmp, Path::new("/"), 0)
+            .map_err(|why| format!("{why}: root's copy goes only in a folder of root's alone"))?;
+    }
+    let derm_path = i.derm.as_ref().map_err(|e| e.clone())?;
+    let derm = std::fs::read(derm_path).map_err(|e| format!("{}: {e}", derm_path.display()))?;
+    sums.push_str(&format!("{}  {DERM_FILE}\n", super::sha256_hex(&derm)));
+    let dir = super::private_dir()?;
+    let wrote = i
+        .package
+        .iter()
+        .map(|(n, t)| (*n, t.as_bytes()))
+        .chain([(DERM_FILE, derm.as_slice())])
+        .try_for_each(|(n, b)| super::write_new(&dir.join(n), b));
+    let ran = wrote.and_then(|()| {
+        let mut c = Command::new(&i.sudo);
+        c.env_clear().env("PATH", &i.path_env);
+        for k in ["TERM", "COLORTERM", "LANG", "LC_ALL"] {
+            if let Some(v) = std::env::var_os(k) {
+                c.env(k, v);
+            }
+        }
+        c.arg("--")
+            .arg(&i.sh)
+            .arg("-c")
+            .arg(ROOT_STEP)
+            .arg("derm-agents-install")
+            .arg(&dir)
+            .arg(&i.root_tmp)
+            .arg(&sums)
+            .arg(interp)
+            .args(["--account", slug, "--subscription", label])
+            .status()
+            .map_err(|e| format!("{}: {e}", i.sudo.display()))
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    // Killed by a signal: no code, so not 0.
+    ran.map(|s| s.code().unwrap_or(128))
 }
 
 /// A program's file name: `[A-Za-z0-9._-]`, not starting with a dot.
