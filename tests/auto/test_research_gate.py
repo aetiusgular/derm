@@ -955,7 +955,7 @@ class BaseByFullName(Case):
     """Third review, M11: BASE is the integration branch's remote-tracking ref, by its full name,
     and no other ref may answer to that name. Run across clones, as the driver and a worker do."""
 
-    I = "integration/x"
+    INT = "integration/x"
 
     def g(self, cwd, *args):
         return subprocess.run(["git", *args], cwd=cwd, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
@@ -968,9 +968,9 @@ class BaseByFullName(Case):
         remote = self.tmp / "remote.git"
         self.g(self.tmp, "init", "-q", "--bare", "-b", "main", str(remote))
         self.git("remote", "add", "origin", str(remote))
-        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.I}")
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.INT}")
         self.worker = self.tmp / "worker"
-        self.g(self.tmp, "clone", "-q", "-b", self.I, str(remote), str(self.worker))
+        self.g(self.tmp, "clone", "-q", "-b", self.INT, str(remote), str(self.worker))
         self.g(self.worker, "checkout", "-q", "-b", "w")
 
     def forge(self, shadow):
@@ -987,34 +987,34 @@ class BaseByFullName(Case):
         self.git("fetch", "-q", "origin")  # a plain fetch: tags that point at fetched commits come too
 
     def test_a_tag_named_like_the_integration_branch_stands_in_for_nothing(self):
-        self.forge(f"refs/tags/origin/{self.I}")
-        self.assertIn(f"origin/{self.I}", self.git("tag", "-l"))
-        code, out = run_tool(self, "commits", f"origin/{self.I}..origin/w")
+        self.forge(f"refs/tags/origin/{self.INT}")
+        self.assertIn(f"origin/{self.INT}", self.git("tag", "-l"))
+        code, out = run_tool(self, "commits", f"origin/{self.INT}..origin/w")
         self.assertEqual(code, 2, out)
         self.assertNotIn("approved", out)
-        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/w")
         self.assertEqual(code, 1, out)
         self.assertIn("not the integration branch's", out)
 
     def test_a_full_name_that_another_ref_also_answers_to_is_refused(self):
-        self.forge(f"refs/tags/refs/remotes/origin/{self.I}")
-        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        self.forge(f"refs/tags/refs/remotes/origin/{self.INT}")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/w")
         self.assertEqual(code, 2, out)
         self.assertIn("ambiguous", out)
 
     def test_base_is_a_remote_tracking_branch_by_its_full_name_only(self):
         self.forge("refs/heads/forged")
-        tip = self.git("rev-parse", f"refs/remotes/origin/{self.I}")
+        tip = self.git("rev-parse", f"refs/remotes/origin/{self.INT}")
         self.git("tag", "t", tip)
-        self.git("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{self.I}")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{self.INT}")
         for base in (
             tip,
             tip[:12],
-            f"origin/{self.I}",
-            f"remotes/origin/{self.I}",
+            f"origin/{self.INT}",
+            f"remotes/origin/{self.INT}",
             "refs/remotes/origin/w~1",
-            f"refs/remotes/origin/{self.I}^{{commit}}",
-            f"refs/remotes/origin/{self.I}@{{1}}",
+            f"refs/remotes/origin/{self.INT}^{{commit}}",
+            f"refs/remotes/origin/{self.INT}@{{1}}",
             "refs/heads/main",
             "refs/tags/t",
             "refs/remotes/origin/HEAD",
@@ -1030,13 +1030,13 @@ class BaseByFullName(Case):
         self.approve()
         self.git("add", "research")
         self.git("commit", "-qm", "research: approve T1")
-        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.I}")
-        self.g(self.worker, "pull", "-q", "--no-rebase", "--no-tags", "origin", self.I)
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.INT}")
+        self.g(self.worker, "pull", "-q", "--no-rebase", "--no-tags", "origin", self.INT)
         (self.worker / "src/a.c").write_text("fixed\n")
         self.g(self.worker, "commit", "-qam", "work\n\nTask: T1")
         self.g(self.worker, "push", "-q", "origin", "w")
         self.git("fetch", "-q", "--no-tags", "origin")
-        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.I}..refs/remotes/origin/w")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/w")
         self.assertEqual(code, 0, out)
         self.assertIn("task T1 approved", out)
 

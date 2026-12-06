@@ -317,6 +317,9 @@ def transcript_faults(path, want, sha, app, rec):
 
 
 def cmd_audit(root, a):
+    if a.transcripts is not None and not (a.transcripts and Path(a.transcripts).is_dir()):
+        # Third review, L2: a typo or a file is a usage error, not "cannot check here".
+        raise Refused(f"--transcripts {a.transcripts!r} is not a folder")
     bad, notes, seen = [], [], {}
     # Second review, M3: where no agent transcript is kept at all (Claude Code 2.1.337 writes them as
     # <project>/<session>/subagents/agent-<id>.jsonl), every honest approval would read "not found".
@@ -416,7 +419,8 @@ def judge_commit(root, tree, parent, base, tip, files, tasks):
         if ex is None:
             return False, str(no)
         try:
-            if any(blob(root, t, f"research/{task}.exempt-refused") is not None for t in (tree, tip)):
+            # Third review, L1: the driver refuses an exemption on the integration branch (BASE).
+            if any(blob(root, t, f"research/{task}.exempt-refused") is not None for t in (tree, tip, base)):
                 raise Refused("the exemption was refused by the reviewer")
             ex = core.exemption(task, ex)
             for f in files:
@@ -449,13 +453,42 @@ def cmd_arm(root, a):
     print(f"wrote {core.MARKER} and {PREGATE} ({len(old.split())} commits waived); commit both on the integration branch")
 
 
+# gitrevisions(7), "<refname>", and refs.c's ref_rev_parse_rules at git v2.43.0: a name means the
+# first of these that exists, so a tag "origin/<int>" (rule 3) wins over refs/remotes/origin/<int> (rule 5).
+RULES = ("{}", "refs/{}", "refs/tags/{}", "refs/heads/{}", "refs/remotes/{}", "refs/remotes/{}/HEAD")
+
+
+def one_ref(root, name, what):
+    """Third review, M11: the commit `name` names, where name is a full refname that no other ref
+    answers to. BASE must be a remote-tracking branch; the tip may also be HEAD or another full ref."""
+    if what == "BASE":
+        if not (name.startswith("refs/remotes/") and len(name.split("/")) >= 4):
+            raise Refused(f"BASE {name!r}: give the integration branch's full name, refs/remotes/<remote>/<branch>")
+    elif not (name == "HEAD" or name.startswith("refs/")):
+        raise Refused(f"the tip {name!r}: give HEAD or a full name, refs/remotes/<remote>/<branch>")
+    out = core.git(root, "for-each-ref", "--format=%(refname) %(symref)").stdout.decode("utf-8", "surrogateescape")
+    refs = dict((line + " ").split(" ")[:2] for line in out.splitlines())
+    hits = ["HEAD"] * (name == "HEAD") + [r.format(name) for r in RULES if r.format(name) in refs]
+    if len(hits) > 1:
+        raise Refused(f"{name!r} is ambiguous: {', '.join(hits)} all answer to it")
+    if hits != [name]:
+        raise Refused(f"{name!r} is not a ref here: fetch first")
+    if refs.get(name):
+        raise Refused(f"{name!r} is a symbolic ref to {refs[name]}: give that name")
+    p = core.git(root, "rev-parse", "-q", "--verify", f"{name}^{{commit}}", ok=(0, 1, 128))
+    if p.returncode:
+        raise Refused(f"{name!r} names no commit")
+    return p.stdout.decode().strip()
+
+
 def cmd_commits(root, a):
-    base, dots, tip = a.range.partition("..")
-    if not (base and dots and tip) or base.startswith("-") or tip.startswith(("-", ".")):
-        raise Refused("give BASE..HEAD, where BASE is the integration branch as just fetched")
+    base_name, dots, tip_name = a.range.partition("..")
+    if not (base_name and dots and tip_name) or base_name.startswith("-") or tip_name.startswith(("-", ".")):
+        raise Refused("give BASE..TIP, where BASE is refs/remotes/<remote>/<integration branch> as just fetched")
+    base, tip = one_ref(root, base_name, "BASE"), one_ref(root, tip_name, "tip")
     armed, bad = blob(root, base, core.MARKER) is not None, 0
     if not armed and core.armed_refs(root):
-        raise Refused(f"{base} is older than the gate; BASE is the integration branch as just fetched")
+        raise Refused(f"{base_name} is older than the gate; BASE is the integration branch as just fetched")
     waived = set((blob(root, base, PREGATE) or b"").decode().split())
     for line in core.git(root, "rev-list", "--reverse", "--parents", f"{base}..{tip}").stdout.decode().splitlines():
         rev, *parents = line.split()
