@@ -20,7 +20,7 @@ It needs a terminal: a script, a scheduled run or an agent's tool gets "needs a 
 | What `derm run` does when no boundary is available and no one can answer | leave it (it stops) | `boundary.preAnswer` |
 | The model tap | on | `tap.on` |
 | Content capture: prompts, arguments, results and the model's text, kept on this machine | off; or 1 to 7 days | `content` |
-| A model server of your own for the tap (your box's llama-swap) | no | `tap.upstreams` |
+| A model server of your own for the tap (your box's llama-swap). **Saved and checked, but not used yet:** the tap forwards only to its four built-in hosts (`docs/privacy.md`), so a local model needs a chat with the tap off | no | `tap.upstreams` |
 | Computer use | off; a daemon restart applies a change | `computerUse.on` |
 | The pre-install check: package names to the registry and api.osv.dev | off | `installs.check` |
 | derm's gate in each agent whose gate is built and not registered | no | through `derm connect <agent> --gate --write`, which shows the change and asks again |
