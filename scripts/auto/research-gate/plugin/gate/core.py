@@ -3,6 +3,7 @@ the approval over its sha256, and the declared exemption. Read by the hook and
 by rgate.py. Standard library only; Python 3.9 and later (macOS)."""
 
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -12,14 +13,22 @@ import subprocess
 from pathlib import Path
 
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
-TRANSCRIPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,127}\Z")
+# A subagent's id. The main session's is a UUID, and it is never the reviewer.
+TRANSCRIPT = re.compile(r"(?![0-9a-fA-F]{8}-[0-9a-fA-F]{4}-)[A-Za-z0-9][A-Za-z0-9_-]{7,127}\Z")
 REPO_REF = re.compile(r"([\w.-]+/[\w.-]+)@([\w./+-]+):([^:\s]+):([1-9]\d{0,6})\Z")
 URL_REF = re.compile(r"https://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z][A-Za-z0-9-]+)(/[^\s]*)?\Z")
-VERSION = re.compile(r"\d+(?:\.\d+)+\Z")
+SUFFIX = r"(?:[-+.]?[A-Za-z][\w.+-]*)?\Z"  # 1.2.3-rc.1, 9.9p1
+VERSION = re.compile(r"\d+(?:\.\d+)*" + SUFFIX)
+TAG_VERSION = re.compile(r"(?:^|[^\w.]|[vV])(\d+(?:\.\d+)+" + SUFFIX[:-2] + r")\Z")
 KINDS = ("official-docs", "source", "changelog", "issue", "vendor-forum", "paper")
 MARKER = "research/.gate"
 MAX = 64 * 1024
-# A test and the gate itself are never a typo.
+# What rgate.py and a worker write under research/. Nothing else there is free.
+FILES = re.compile(
+    r"research/(done/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(json|approved|rounds\.jsonl|exempt\.json|exempt-refused)\Z"
+)
+# A test, the gate, a rule, a plan and an agent's instructions are never a typo.
+RULES = re.compile(r"(^|/)(CLAUDE|AGENTS|GEMINI|SKILL)(\.local)?\.md\Z|(rules|plan)[^/]*\.md\Z|^plans/(?!parallel/)", re.I)
 NEVER_EXEMPT = re.compile(r"(^|/)(tests?|\.git|\.claude|research|research-gate)(/|$)|(^|[/_.])tests?[_.]", re.I)
 
 
@@ -57,13 +66,13 @@ def squash(s):
 def source_version(src):
     """The version a source is about: its tag's, else the stated one, else None."""
     m = REPO_REF.match(src["ref"])
-    tag = re.search(r"(?:^|[^\d.])(\d+(?:\.\d+)+)\Z", m.group(2)) if m else None
+    tag = TAG_VERSION.search(m.group(2)) if m else None
     return tag.group(1) if tag else src["version"]
 
 
 def line_of(version):
     """What must match the pin: the major version, and for 0.x the minor too."""
-    p = version.split(".")
+    p = re.findall(r"\d+", version)
     return p[:2] if p[0] == "0" else p[:1]
 
 
@@ -105,6 +114,8 @@ def record_errors(rec, task):
         m = REPO_REF.match(ref)
         if m and ".." not in ref and not m.group(3).startswith("/"):
             key = m.group(1, 2, 3)
+            if not re.search(r"\d", m.group(2)):
+                bad.append("ref names a branch, not a tag or a commit")
         elif URL_REF.match(ref) and len(ref) <= 2000:
             key = ref.split("#")[0]
         else:
@@ -144,13 +155,8 @@ def shortfall(rec, judged):
     for n, (src, j) in enumerate(zip(rec["sources"], judged), 1):  # noqa: B905
         if not isinstance(j, dict) or j.get("n") != n:
             return "the judged sources are not the record's"
-        if (j.get("machine"), j.get("rating"), j.get("kind_ok"), j.get("version_ok"), src["mark"]) == (
-            "pass",
-            "supports",
-            True,
-            True,
-            "V",
-        ):
+        rated = (j.get("rating"), j.get("kind_ok"), j.get("version_ok"), src["mark"])
+        if rated == ("supports", True, True, "V") and j.get("machine") in ("pass", "reviewer-fetched"):
             good.append(src)
     if len(good) < 2:
         return f"{len(good)} of the sources support their claim, 2 must"
@@ -176,9 +182,9 @@ def verify(task, rec_raw, app_raw):
     if app.get("schema") != 1:
         raise Refused(f"{name}: schema is not 1")
     if app.get("task") != task:
-        raise Refused(f"{name} is for task {app.get('task')!r}, not {task}")
+        raise Refused(f"{name} is for task {str(app.get('task'))[:64]!r}, not {task}")
     if app.get("verdict") != "PASS":
-        raise Refused(f"{name}: the verdict is {app.get('verdict')!r}, not PASS")
+        raise Refused(f"{name}: the verdict is {str(app.get('verdict'))[:20]!r}, not PASS")
     if app.get("record_sha256") != hashlib.sha256(rec_raw).hexdigest():
         raise Refused(f"research/{task}.json changed after it was approved; it needs a new review")
     if not (isinstance(app.get("reviewer_transcript"), str) and TRANSCRIPT.match(app["reviewer_transcript"])):
@@ -211,10 +217,10 @@ def exemption(task, raw):
     ):
         raise Refused(f"{name}: needs schema 1, this task, a class (typo, formatting, status-doc), 1 to 5 paths and a reason")
     for p in paths:
-        if not text(p, 300) or p != os.path.normpath(p) or p.startswith(("/", "..")) or NEVER_EXEMPT.search(p):
-            raise Refused(f"{name}: {p!r} cannot be exempt (tests and the gate never are)")
-        if ex["class"] == "status-doc" and not p.endswith(".md"):
-            raise Refused(f"{name}: {p!r} is not a .md status doc")
+        if not text(p, 300) or p != os.path.normpath(p) or p.startswith(("/", "..")) or NEVER_EXEMPT.search(p) or RULES.search(p):
+            raise Refused(f"{name}: {p!r} cannot be exempt (tests, rules, plans, agent instructions and the gate never are)")
+        if ex["class"] == "status-doc" and not re.match(r"(docs|plans/parallel)/.+\.md\Z", p):
+            raise Refused(f"{name}: {p!r} is not a status doc (.md, under docs/ or plans/parallel/)")
     return ex
 
 
@@ -271,10 +277,12 @@ def current_task(root):
     return t
 
 
+@functools.lru_cache(None)
 def check_worktree(root):
     """The worktree's task if its approval passes, else Refused."""
     task = current_task(root)
-    if os.path.lexists(Path(root, f"research/done/{task}.json")):
+    done = f"research/done/{task}.json"
+    if os.path.lexists(Path(root, done)) or any(has(root, r, done) for r in armed_refs(root)):
         raise Refused(f"task {task} is closed (research/done); a new change is a new task")
     try:
         verify(task, read(root, f"research/{task}.json"), read(root, f"research/{task}.approved"))
@@ -287,36 +295,55 @@ def check_worktree(root):
 
 
 def git(root, *args, ok=(0,)):
-    """Plumbing only: no hook, filter, pager or lazy fetch runs."""
-    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")
-    p = subprocess.run(
-        ["git", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", str(root), *args],
-        env=env,
-        capture_output=True,
-        timeout=20,
-        stdin=subprocess.DEVNULL,
-    )
+    """Plumbing only: no hook, filter, pager or lazy fetch runs, and no replace ref or graft hides a commit."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", LC_ALL="C", GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="/dev/null")
+    argv = ["git", "-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-C", str(root), *args]
+    p = subprocess.run(argv, env=env, capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
     if p.returncode not in ok:
         raise Refused(f"git {args[0]} failed: {p.stderr.decode(errors='replace').strip()[:200]}")
     return p
 
 
-def repo_of(path):
-    p = Path(path)
-    for d in (p, *p.parents):
-        if os.path.lexists(d / ".git"):
-            return str(d)
-    return None
+def has(root, rev, rel):
+    return git(root, "cat-file", "-e", f"{rev}:{rel}", ok=(0, 1, 128)).returncode == 0
 
 
+@functools.lru_cache(None)
+def armed_refs(root):
+    """The fetched main and integration branches that carry the marker."""
+    out = git(root, "for-each-ref", "--format=%(refname)", "refs/remotes/*/main", "refs/remotes/*/integration/**").stdout
+    return [r for r in out.decode(errors="replace").split() if has(root, r, MARKER)]
+
+
+@functools.lru_cache(None)
 def gated(root):
+    """Armed in the working tree, in HEAD, or in a fetched main or integration branch. Git that cannot say is no."""
     if os.path.lexists(Path(root, MARKER)):
         return True
-    # Deleted from the working tree is not disarmed.
-    p = git(root, "cat-file", "-e", f"HEAD:{MARKER}", ok=(0, 1, 128))
-    err = p.stderr.decode(errors="replace").lower()
-    if p.returncode and not re.search(
-        r"does not exist|not a valid object name|invalid object name|exists on disk, but not in|not a git repository", err
-    ):
-        raise Refused(f"git cannot say whether this repository is gated: {err.strip()[:200]}")
-    return p.returncode == 0
+    try:
+        return has(root, "HEAD", MARKER) or bool(armed_refs(root))
+    except (Refused, OSError, subprocess.SubprocessError):
+        return False
+
+
+def belongs(inner, outer):
+    """inner is a registered worktree or a submodule of outer, so outer's files do not include it."""
+    try:
+        line = Path(inner, ".git").read_text()
+        store = os.path.realpath(os.path.join(inner, line.split("gitdir:", 1)[1].strip()))
+        top = os.path.realpath(Path(outer, ".git"))
+        if store.startswith(top + "/worktrees/"):
+            return os.path.realpath(Path(store, "gitdir").read_text().strip()) == os.path.realpath(Path(inner, ".git"))
+        return store.startswith(top + "/modules/") and os.path.exists(Path(store, "HEAD"))
+    except (OSError, ValueError, IndexError):
+        return False
+
+
+def repos_of(path):
+    """Every repository a path is in, the nearest first."""
+    out = []
+    for d in (Path(path), *Path(path).parents):
+        if os.path.lexists(d / ".git") and not (out and belongs(out[-1], str(d))):
+            out.append(str(d))
+    return out

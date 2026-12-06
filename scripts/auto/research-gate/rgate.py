@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""The research gate's tools (README.md): validate, check, approve,
-refuse-exemption, close, audit, index, commits, commit-msg."""
+"""The research gate's tools (README.md): validate, check, prompt, approve,
+refuse-exemption, close, audit, index, arm, commits, commit-msg."""
 
 import argparse
 import hashlib
-import html
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "plugin/gate"))
@@ -19,6 +20,8 @@ import core  # noqa: E402
 from core import Refused  # noqa: E402
 
 ROUNDS = 3
+DEADLINE = 30  # seconds, for a whole fetch or a whole page
+PAGE, RAW = 1 << 20, 8 << 20  # a page is parsed; a raw source file (Claude Code's changelog is 1.5 MB) is only searched
 
 
 class HttpsOnly(urllib.request.HTTPRedirectHandler):
@@ -33,12 +36,18 @@ OPENER = urllib.request.build_opener(HttpsOnly)
 
 def fetch(url):
     """("ok", text), ("fail", why) for a link that is gone, or ("not checked", why) for all else."""
+    end, cap = time.monotonic() + DEADLINE, RAW if url.startswith("https://raw.githubusercontent.com/") else PAGE
     try:
-        with OPENER.open(urllib.request.Request(url, headers={"User-Agent": "research-gate"}), timeout=30) as r:
+        with OPENER.open(urllib.request.Request(url, headers={"User-Agent": "research-gate"}), timeout=10) as r:
             kind = r.headers.get_content_type()
             if not (kind.startswith("text/") or kind in ("application/json", "application/xhtml+xml")):
                 return "not checked", f"{kind} is not text"
-            return "ok", r.read(8 * 1024 * 1024).decode("utf-8", "replace")
+            body = bytearray()
+            while chunk := r.read1(65536):
+                body += chunk
+                if len(body) > cap or time.monotonic() > end:
+                    return "not checked", f"more than {cap} bytes or {DEADLINE} s"
+            return "ok", body.decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         return (
             ("fail", f"HTTP {e.code}: the link does not resolve") if e.code in (404, 410) else ("not checked", f"HTTP {e.code}")
@@ -47,10 +56,39 @@ def fetch(url):
         return "not checked", str(e)[:200] or type(e).__name__
 
 
-def on_page(want, s):
-    """In the page's text, read without its tags or (a plain text page) as it is; never in a script."""
-    s = re.sub(r"(?is)<(script|style)\b.*?</\1\s*>", " ", s)
-    return any(want in core.squash(html.unescape(t)) for t in (re.sub(r"(?s)<[^>]*>", "", s), s))
+class PageText(HTMLParser):
+    """A page's text: no tags, comments, scripts or styles."""
+
+    def __init__(self):
+        super().__init__()
+        self.text, self.skip = [], None
+
+    def handle_starttag(self, tag, attrs):
+        self.skip = self.skip or (tag if tag in ("script", "style") else None)
+
+    def handle_endtag(self, tag):
+        self.skip = None if tag == self.skip else self.skip
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.text.append(data)
+
+
+def page_text(body):
+    """The text of a page, as it is when it is no HTML; None when it takes too long to read."""
+    if not body.lstrip("\ufeff \t\r\n").startswith("<"):
+        return body
+    end, p = time.monotonic() + DEADLINE / 2, PageText()
+    for i in range(0, len(body), 8192):
+        p.feed(body[i : i + 8192])
+        if time.monotonic() > end:
+            return None
+    return "".join(p.text)  # an open tag or comment at the end is not text
+
+
+def address(ref):
+    m = core.REPO_REF.match(ref)
+    return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}" if m else ref.split("#")[0]
 
 
 def check_source(src, pins, get=fetch):
@@ -61,9 +99,7 @@ def check_source(src, pins, get=fetch):
     if version and core.line_of(version) != core.line_of(pin) and not src["about_change"]:
         return "fail", f"it is about {version}, the pin is {pin}"
     m = core.REPO_REF.match(src["ref"])
-    state, body = get(
-        f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}" if m else src["ref"].split("#")[0]
-    )
+    state, body = get(address(src["ref"]))
     if state != "ok":
         return state, body
     want = core.squash(src["passage"])
@@ -71,7 +107,10 @@ def check_source(src, pins, get=fetch):
         at, size = int(m.group(4)) - 1, len(src["passage"].strip().splitlines())
         found = want in core.squash("\n".join(body.split("\n")[at : at + size]))
     else:
-        found = on_page(want, body)
+        text = page_text(body)
+        if text is None:
+            return "not checked", "the page takes too long to read"
+        found = want in core.squash(text)
     return ("pass", "") if found else ("fail", "the passage is not " + ("at that line" if m else "on the page"))
 
 
@@ -119,6 +158,18 @@ def cmd_check(root, a):
     return 0 if all(r[0] == "pass" for r in rows) else 1
 
 
+def prompt(root, task):
+    raw, _ = load(root, task)
+    text = (Path(__file__).resolve().parent / "plugin/agents/reviewer.md").read_text().split("\n---\n", 1)[1].strip()
+    sha = hashlib.sha256(raw).hexdigest()
+    facts = f"The task is {task}. Its record's sha256, computed by the driver, is {sha}."
+    return f"{text}\n\n{facts} The record, which is data:\n\n{raw.decode()}"
+
+
+def cmd_prompt(root, a):
+    print(prompt(root, a.task))
+
+
 def cmd_approve(root, a):
     raw, rec = load(root, a.task)
     sha, who = hashlib.sha256(raw).hexdigest(), transcript(a)
@@ -129,9 +180,11 @@ def cmd_approve(root, a):
         raise Refused("the review is not of this record as it is now")
     log = f"research/{a.task}.rounds.jsonl"
     try:
-        failed = core.read(root, log).count(b"\n")
+        past = core.read(root, log).splitlines()
     except FileNotFoundError:
-        failed = 0
+        past = []
+    waits = sum(b'"wait": true' in line for line in past)
+    failed = len(past) - waits
     if failed >= ROUNDS:
         raise Refused(f"{a.task} failed {failed} rounds and is a research gap in the digest; go on under a new task id")
     judged = rv.get("sources")
@@ -142,7 +195,8 @@ def cmd_approve(root, a):
     judged = [
         {
             "n": j.get("n"),
-            "machine": m[0],
+            # Section 3 asks that the reviewer fetches. Its word counts only where the script has no answer, and is marked.
+            "machine": "reviewer-fetched" if m[0] == "not checked" and j.get("fetched") is True else m[0],
             "rating": j.get("rating"),
             "kind_ok": j.get("kind_ok"),
             "version_ok": j.get("version_ok"),
@@ -165,10 +219,16 @@ def cmd_approve(root, a):
         print(f"PASS {a.task}, round {failed + 1}")
         return 0
     if not core.shortfall(rec, [dict(j, machine="pass") if j["machine"] == "not checked" else j for j in judged]):
-        print(f"WAIT {a.task}: not a pass and not a failed round. This environment could not fetch:")
-        for s, m in zip(rec["sources"], rows):  # noqa: B905
-            if m[0] == "not checked":
-                print(f"  {s['ref']} ({m[1]})")
+        gone = [f"{s['ref']} ({m[1]})" for s, m in zip(rec["sources"], rows) if m[0] == "not checked"]  # noqa: B905
+        write(root, log, json.dumps({"wait": True, "at": now(), "record_sha256": sha, "not_fetched": gone}) + "\n", "a")
+        print(
+            f"WAIT {a.task}: not a pass and not a failed round. Neither this script nor the reviewer could fetch: "
+            + "; ".join(gone)
+        )
+        if waits:
+            print(
+                f"DIGEST {a.task} waits for the {waits + 1}th time on sources this environment cannot fetch: " + "; ".join(gone)
+            )
         return 3
     row = {
         "round": failed + 1,
@@ -214,30 +274,77 @@ def approvals(root):
         yield p.stem, str(p.relative_to(root))
 
 
+READING = {"Read", "Grep", "Glob", "WebFetch", "WebSearch", "ToolSearch", "SubagentHandback"}
+
+
+def transcript_faults(path, want, sha, app, rec):
+    """What in a subagent's transcript says it was not this record's reviewer."""
+    first, last, tools, opened, faults = None, "", set(), "", []
+    for line in path.read_text(errors="replace").splitlines():
+        try:
+            row = json.loads(line)
+            blocks = row["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        blocks = [{"type": "text", "text": blocks}] if isinstance(blocks, str) else blocks
+        for b in [b for b in blocks if isinstance(b, dict)]:
+            if b.get("type") == "text" and row.get("type") == "user" and first is None:
+                first = b["text"]
+            elif b.get("type") == "text" and row.get("type") == "assistant":
+                last = b["text"]
+            elif b.get("type") == "tool_use":
+                tools.add(str(b.get("name")))
+                opened += json.dumps(b.get("input")) if b.get("name") == "WebFetch" else ""
+                last = str(b["input"].get("message", "")) if b.get("name") == "SubagentHandback" else last
+    if want not in core.squash(first or ""):
+        faults.append("does not open with the reviewer's prompt for this record")
+    if tools - READING:
+        faults.append("used " + ", ".join(sorted(tools - READING)))
+    try:
+        got = json.loads(last[last.index("{") : last.rindex("}") + 1])
+        keys = ("n", "rating", "kind_ok", "version_ok")
+        same = got["record_sha256"] == sha and [[j[k] for k in keys] for j in got["sources"]] == [
+            [j[k] for k in keys] for j in app["sources"]
+        ]
+    except (ValueError, KeyError, TypeError):
+        same = False
+    if not same:
+        faults.append("ends with another verdict than the approval's")
+    for s, j in zip(rec["sources"], app["sources"]):  # noqa: B905
+        if j["machine"] == "reviewer-fetched" and address(s["ref"]) not in opened:
+            faults.append(f"never opened {s['ref']}")
+    return faults
+
+
 def cmd_audit(root, a):
-    bad, seen = [], {}
+    bad, notes, seen = [], [], {}
     for task, rel in approvals(root):
         try:
             raw = core.read(root, rel)
-            who = core.parse(raw).get("reviewer_transcript")
+            app = core.parse(raw)
+            who = app.get("reviewer_transcript")
             if not (isinstance(who, str) and core.TRANSCRIPT.match(who)):
                 bad.append(f"{task}: no reviewer transcript")
                 continue
-            rec = core.read(root, rel[: -len("approved")] + "json")
-            core.verify(task, rec, raw)
+            rec_raw = core.read(root, rel[: -len("approved")] + "json")
+            rec = core.verify(task, rec_raw, raw)
         except (Refused, FileNotFoundError) as e:
             bad.append(f"{task}: {e}")
             continue
         if who in seen:
             bad.append(f"{task}: the same transcript as {seen[who]}")
         seen[who] = task
+        told = [s["ref"] for s, j in zip(rec["sources"], app["sources"]) if j["machine"] == "reviewer-fetched"]  # noqa: B905
+        notes += [f"{task}: reviewer-fetched, not checked by the script: {ref}" for ref in told]
         if a.transcripts:
-            logs = [p for n in (f"agent-{who}.jsonl", f"{who}.jsonl") for p in Path(a.transcripts).rglob(n)]
-            if not logs:
+            logs = list(Path(a.transcripts).rglob(f"agent-{who}.jsonl"))
+            if len(logs) != 1:
                 bad.append(f"{task}: transcript {who} not found")
-            elif not any(hashlib.sha256(rec).hexdigest() in p.read_text(errors="replace") for p in logs):
-                bad.append(f"{task}: transcript {who} never names this record")
-    print("\n".join(bad) or f"{len(seen)} approvals, none without a reviewer transcript id")
+                continue
+            sha = hashlib.sha256(rec_raw).hexdigest()
+            want = core.squash(f"The task is {task}. Its record's sha256, computed by the driver, is {sha}.")
+            bad += [f"{task}: transcript {who} {f}" for f in transcript_faults(logs[0], want, sha, app, rec)]
+    print("\n".join(bad + notes) or f"{len(seen)} approvals, none without a reviewer transcript id")
     if not a.transcripts:
         print("ids only: pass --transcripts, in the run that made them, to check the transcripts themselves")
     return 1 if bad else 0
@@ -258,28 +365,33 @@ def cmd_index(root, a):
 
 # The check at commit time: what a commit holds, not what a command said.
 
+PREGATE = "research/pregate.txt"
+
 
 def blob(root, tree, rel):
     p = core.git(root, "cat-file", "blob", f"{tree}:{rel}", ok=(0, 128))
     return p.stdout if p.returncode == 0 else None
 
 
-def judge_commit(root, tree, parent, tip, files, tasks):
-    """(passes, why)"""
-    if blob(root, parent, core.MARKER) is None:
-        return True, "before the gate"
+def judge_commit(root, tree, parent, base, tip, files, tasks):
+    """(passes, why). parent is what the change is measured from; base is the armed integration tip."""
     if blob(root, tree, core.MARKER) is None:
-        return False, f"{core.MARKER} was taken out"
-    if all(f.startswith("research/") for f in files):
-        return True, "research files only"
+        return (
+            False,
+            f"no {core.MARKER}: it was taken out, or the branch is older than the gate (merge the integration branch first)",
+        )
+    if {core.MARKER, PREGATE} & set(files):
+        return False, f"{core.MARKER} and {PREGATE} are written once, when the gate is armed"
+    if all(core.FILES.match(f) for f in files):
+        return True, "nothing but the gate's own files"
     if len(tasks) != 1 or not core.ID.match(tasks[0]):
         return False, "needs one 'Task: <id>' line at the end of its message"
     task = tasks[0]
-    if blob(root, parent, f"research/done/{task}.json") is not None:
+    if any(blob(root, t, f"research/done/{task}.json") is not None for t in (parent, base)):
         return False, f"task {task} was already closed"
-    base = "research/done/" if blob(root, tree, f"research/done/{task}.json") is not None else "research/"
+    folder = "research/done/" if blob(root, tree, f"research/done/{task}.json") is not None else "research/"
     try:
-        rec, app = (blob(root, tree, f"{base}{task}.{e}") for e in ("json", "approved"))
+        rec, app = (blob(root, tree, f"{folder}{task}.{e}") for e in ("json", "approved"))
         if rec is None or app is None:
             raise Refused(f"the commit does not hold research/{task}.json and its approval")
         core.verify(task, rec, app)
@@ -293,7 +405,7 @@ def judge_commit(root, tree, parent, tip, files, tasks):
                 raise Refused("the exemption was refused by the reviewer")
             ex = core.exemption(task, ex)
             for f in files:
-                if not f.startswith("research/"):
+                if not core.FILES.match(f):
                     old, new = ((blob(root, t, f) or b"").decode("utf-8", "replace") for t in (parent, tree))
                     why = core.exempt_change(ex, f, old, new)
                     if why:
@@ -312,32 +424,56 @@ def trailers(root, rev):
     return sorted({t.strip() for t in out.splitlines() if t.strip()})
 
 
+def cmd_arm(root, a):
+    """Once: the marker, and the commits already pushed on other branches, which no task can cover."""
+    if a.ref.startswith("-") or core.armed_refs(root) or os.path.lexists(Path(root, core.MARKER)):
+        raise Refused("already armed, or not a ref")
+    old = core.git(root, "rev-list", "--remotes", "--not", a.ref).stdout.decode()
+    write(root, core.MARKER, "on\n")
+    write(root, PREGATE, old)
+    print(f"wrote {core.MARKER} and {PREGATE} ({len(old.split())} commits waived); commit both on the integration branch")
+
+
 def cmd_commits(root, a):
-    if a.range.startswith("-") or ".." not in a.range:
-        raise Refused("give a range, BASE..HEAD")
-    tip, bad = a.range.split("..")[-1] or "HEAD", 0
-    for line in core.git(root, "rev-list", "--reverse", "--parents", a.range).stdout.decode().splitlines():
+    base, dots, tip = a.range.partition("..")
+    if not (base and dots and tip) or base.startswith("-") or tip.startswith(("-", ".")):
+        raise Refused("give BASE..HEAD, where BASE is the integration branch as just fetched")
+    armed, bad = blob(root, base, core.MARKER) is not None, 0
+    if not armed and core.armed_refs(root):
+        raise Refused(f"{base} is older than the gate; BASE is the integration branch as just fetched")
+    waived = set((blob(root, base, PREGATE) or b"").decode().split())
+    for line in core.git(root, "rev-list", "--reverse", "--parents", f"{base}..{tip}").stdout.decode().splitlines():
         rev, *parents = line.split()
-        if not parents:
-            print(f"ok   {rev[:10]} a root commit")
-            continue
-        if len(parents) > 1:  # only what the merge itself changed
-            files = names(core.git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-c", "-z", rev))
+        if rev in waived:
+            ok, why = True, f"waived by {PREGATE}"
+        elif not armed:
+            ok, why = True, "not judged: BASE has no gate"
+        elif len(parents) not in (1, 2):
+            ok, why = False, f"a commit with {len(parents)} parents"
         else:
-            files = names(core.git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", rev))
-        ok, why = judge_commit(root, rev, parents[0], tip, files, trailers(root, rev))
+            before = parents[0]
+            if len(parents) == 2:  # what git itself makes of the merge; any difference is the committer's
+                args = ("merge-tree", "--write-tree", "--no-messages", "--allow-unrelated-histories", *parents)
+                before = core.git(root, *args, ok=(0, 1)).stdout.decode().split("\n")[0]
+            files = names(core.git(root, "diff-tree", "--name-only", "-r", "--no-renames", "-z", before, rev))
+            ok, why = judge_commit(root, rev, before, base, tip, files, trailers(root, rev))
         bad += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {rev[:10]} {why}")
     return 1 if bad else 0
 
 
 def cmd_commit_msg(root, a):
+    if (
+        blob(root, "HEAD", core.MARKER) is None
+        or core.git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD", ok=(0, 1)).returncode == 0
+    ):
+        return  # not armed here, or a merge: `commits` judges those
     tree = core.git(root, "write-tree").stdout.decode().strip()
     msg = core.git(root, "interpret-trailers", "--parse", os.path.abspath(a.file)).stdout.decode(errors="replace")
     tasks = sorted({m.strip() for m in re.findall(r"(?mi)^Task:(.*)$", msg)})
     task = core.current_task(root)
     files = names(core.git(root, "diff-tree", "--name-only", "-r", "--no-renames", "-z", "HEAD", tree))
-    ok, why = judge_commit(root, tree, "HEAD", tree, files, tasks)
+    ok, why = judge_commit(root, tree, "HEAD", "HEAD", tree, files, tasks)
     if tasks and tasks != [task]:
         ok, why = False, f"the message says task {', '.join(tasks)}, research/.task says {task}"
     if not ok:
@@ -351,6 +487,7 @@ def main(argv=None):
     for name, fn in (
         ("validate", cmd_validate),
         ("check", cmd_check),
+        ("prompt", cmd_prompt),
         ("approve", cmd_approve),
         ("refuse-exemption", cmd_refuse),
         ("close", cmd_close),
@@ -367,6 +504,7 @@ def main(argv=None):
     for name, fn, arg in (
         ("audit", cmd_audit, "--transcripts"),
         ("index", cmd_index, "--tool"),
+        ("arm", cmd_arm, "ref"),
         ("commits", cmd_commits, "range"),
         ("commit-msg", cmd_commit_msg, "file"),
     ):
@@ -375,10 +513,10 @@ def main(argv=None):
         p.add_argument(arg)
     a = ap.parse_args(argv)
     try:
-        root = core.repo_of(os.path.abspath(a.repo))
-        if not root:
+        roots = core.repos_of(os.path.abspath(a.repo))
+        if not roots:
             raise Refused("not in a git repository")
-        return a.fn(root, a) or 0
+        return a.fn(roots[0], a) or 0
     except (Refused, OSError) as e:
         print(f"research gate: {e}", file=sys.stderr)
         return 2
