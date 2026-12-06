@@ -72,7 +72,7 @@ const PLAN_NAMES: [&str; 28] = [
 ];
 
 /// Names whose presence in the plan refuses the chat (case 286).
-const REFUSED_NAMES: [&str; 1] = ["CLAUDE_CODE_OAUTH_TOKEN"];
+pub(super) const REFUSED_NAMES: [&str; 1] = ["CLAUDE_CODE_OAUTH_TOKEN"];
 
 /// `derm-` and a slug of lower-case letters, digits and `-`.
 pub(super) fn account_name_ok(account: &str) -> bool {
@@ -185,12 +185,15 @@ const MAX_PARTS: usize = 64;
 
 /// The chat's profile text (contract C7), built by the helper itself from
 /// its checked arguments (finding F1): [`crate::run::seatbelt::chat_profile`]
-/// with the chat's own folder always the first write root, every other
-/// write root inside the account's home (and, by `chat_profile`, never the
-/// home itself or its `Library`), the store `<home>/signin/<id>` of the
-/// harness's own id, and the store reader from [`HARNESSES`]. The caller
-/// chooses only folders inside the home to write, folders to deny and
-/// loopback ports; never the rules. Refuses, naming it.
+/// with the chat's own folder `<home>/chats/<chat>` always the first write
+/// root, at most one other: a project's home `<home>/projects/<id>/home`
+/// (p3d review 1, R2), the store `<home>/signin/<id>` of the harness's own
+/// id, and the store reader from [`HARNESSES`]; then the read denies of the
+/// account's other chats and projects, the read and write deny of its other
+/// sign-in stores (R3) and those three parents' own metadata (review 2,
+/// finding 1). The caller chooses only which project home, folders to deny
+/// and loopback ports (the ports are the caller's: C7, p3d review 1, R4);
+/// never the rules. Refuses, naming it.
 pub(crate) fn helper_profile(
     chat: &str,
     chat_dir: &str,
@@ -207,13 +210,51 @@ pub(crate) fn helper_profile(
     if !plain_abs(chat_dir) || !inside(chat_dir, home) {
         return refuse(format!("the chat folder {chat_dir:?} is not inside {home}"));
     }
+    // p3d review 1, R2: the chat's folder is `<home>/chats/<chat>`, the
+    // chat id checked, never another chat's, the chats' parent or any
+    // other folder of the home.
+    let chats = format!("{home}/chats");
+    if !chat_id_ok(chat) || chat_dir != format!("{chats}/{chat}") {
+        return refuse(format!(
+            "the chat folder {chat_dir:?} is not {chats}/{chat}, this chat's own"
+        ));
+    }
     if p.write_roots.len() > MAX_PARTS || p.deny_read.len() > MAX_PARTS || p.ports.len() > MAX_PARTS
     {
         return refuse(format!("more than {MAX_PARTS} profile parts of one kind"));
     }
+    let projects = format!("{home}/projects");
+    let mut project_home: Option<&str> = None;
     for w in p.write_roots {
         if !plain_abs(w) || !inside(w, home) {
             return refuse(format!("the write root {w:?} is not inside {home}"));
+        }
+        // p3d review 1, R2 (review 2, finding 3): besides the chat's own
+        // folder, one project's home `<home>/projects/<id>/home` and
+        // nothing else: never under `chats` (another chat's), `signin`
+        // (other stores), the home's dotfiles, a project's other folders,
+        // or a second project.
+        if w == chat_dir {
+            continue;
+        }
+        let is_project_home = w
+            .strip_prefix(&format!("{projects}/"))
+            .and_then(|r| r.strip_suffix("/home"))
+            .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some());
+        if !is_project_home {
+            return refuse(format!(
+                "the write root {w:?} is not this chat's folder or a project's home \
+                 ({projects}/<id>/home)"
+            ));
+        }
+        match project_home {
+            Some(h) if h != w => {
+                return refuse(format!(
+                    "the write root {w:?} is a second project's home besides {h}; a chat \
+                     writes one project's"
+                ))
+            }
+            _ => project_home = Some(w),
         }
     }
     for d in p.deny_read {
@@ -246,8 +287,6 @@ pub(crate) fn helper_profile(
     // the home's write deny (`require-all` with `require-not`). That
     // Seatbelt applies it to reads as written is I until the macOS profile
     // test runs it (M1).
-    let chats = format!("{home}/chats");
-    let projects = format!("{home}/projects");
     let mut own: Vec<String> = Vec::new();
     for w in &roots {
         if let Some(rest) = w.strip_prefix(&format!("{projects}/")) {
@@ -268,14 +307,32 @@ pub(crate) fn helper_profile(
             format!("(deny file-read* (require-all (subpath \"{under}\"){carve}))\n")
         }
     };
-    let own_chat: Vec<String> = if inside(chat_dir, &chats) {
-        vec![chat_dir.to_string()]
-    } else {
-        Vec::new()
-    };
+    let own_chat: Vec<String> = vec![chat_dir.to_string()];
     text.push_str("; Reads of the account's other chats and projects (P3B-R3)\n");
     text.push_str(&rule(&chats, &own_chat));
     text.push_str(&rule(&projects, &own));
+    // p3d review 1, R3: every other harness's sign-in store is closed to
+    // the chat's reads and writes (`chat_profile` gates only this
+    // harness's, and allows every read); its own keeps that gate.
+    let signin = format!("{home}/signin");
+    text.push_str("; Reads and writes of the account's other sign-in stores (p3d review 1, R3)\n");
+    text.push_str(&format!(
+        "(deny file-read* file-write* (require-all (subpath \"{signin}\") (require-not (subpath \"{store}\"))))\n"
+    ));
+    // p3d review 2, finding 1: `subpath` holds the folder itself, so the
+    // denies above take the metadata of `chats`, `projects` and `signin`,
+    // the parents of the chat's own folder, its project home and its
+    // store, and realpath() lstats every part of a path. srt 0.0.81 allows
+    // directory metadata after its read denies for this reason
+    // (`dist/sandbox/macos-sandbox-utils.js:660-667`, V by read); here only
+    // those three folders' own metadata, no listing (readdir is
+    // `file-read-data`). Seatbelt's reading of it: I until the macOS test.
+    text.push_str(
+        "; The metadata of those three folders alone, so realpath() passes them (srt 0.0.81)\n",
+    );
+    text.push_str(&format!(
+        "(allow file-read-metadata (literal \"{chats}\") (literal \"{projects}\") (literal \"{signin}\"))\n"
+    ));
     Ok(text)
 }
 

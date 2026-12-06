@@ -386,6 +386,12 @@ fn parse_login(argv: &[String]) -> Result<LoginArgs, String> {
     if words.iter().any(|w| w.contains('\0')) {
         return bad("a sign-in word holds a NUL".into());
     }
+    if !b3_login_line(&account, &home, &harness, &plan, store_id, argv) {
+        return bad(format!(
+            "the line is not lane B3's sign-in line for {store_id} (its sign-in or sign-out, word \
+             for word): the helper runs no other words as {account} without a profile"
+        ));
+    }
     Ok(LoginArgs {
         account,
         home,
@@ -394,6 +400,53 @@ fn parse_login(argv: &[String]) -> Result<LoginArgs, String> {
         plan,
         harness,
         words,
+    })
+}
+
+/// p3d review 1, R1: whether `argv` (after `--login`) is word for word one
+/// of lane B3's own lines for this harness ([`crate::agents::macos::signin::
+/// login_argv`], built here again from the same table: the sign-in words
+/// of `agents::harness::ALL` or its logout, and for Claude Code its whole
+/// `--settings` block). The registry's uid is not on that line, so the
+/// account is given a placeholder uid (not 0) to build it; the real one
+/// is checked against C1 after the parse.
+fn b3_login_line(
+    account: &str,
+    home: &str,
+    harness: &str,
+    plan: &str,
+    store_id: &str,
+    argv: &[String],
+) -> bool {
+    use crate::agents::macos::signin;
+    let Some(slug) = account.strip_prefix("derm-") else {
+        return false;
+    };
+    let Some(h) = crate::agents::harness::ALL
+        .iter()
+        .find(|h| h.id == store_id)
+    else {
+        return false;
+    };
+    let a = crate::agents::registry::Account {
+        slug: slug.to_string(),
+        name: account.to_string(),
+        uid: u32::MAX,
+        subscription: String::new(),
+        home: home.to_string(),
+    };
+    let sign_in: Vec<&str> = h.argv.iter().skip(1).copied().collect();
+    [sign_in.as_slice(), h.logout].iter().any(|words| {
+        signin::login_argv(&signin::LoginSpec {
+            account: &a,
+            harness: h,
+            program: harness,
+            words,
+            plan,
+        })
+        .is_ok_and(|line| {
+            line.get(4).map(String::as_str) == Some(LOGIN) && line.get(5..) == Some(argv)
+        })
     })
 }
 
@@ -640,6 +693,18 @@ fn run_present(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
         let (_, acct) = caller_and_account(host, &account, &home)?;
         same_real_path(host, "home", &home)?;
         host.drop_to(acct.uid, acct.gid)?;
+        // p3d review 1, R6: `signin` and `signin/<h>` are the account's own
+        // 0700 folders, not links, before the file's `lstat` (which follows
+        // the folders on the way). A folder not there: no file (3).
+        let mut folder = home.clone();
+        for part in rel.split('/').take(2) {
+            folder = format!("{folder}/{part}");
+            match host.lstat(&folder)? {
+                None => return Ok(3),
+                Some(st) if st.dir && st.owner == acct.uid && st.mode & 0o7777 == 0o700 => {}
+                Some(_) => return Ok(1),
+            }
+        }
         Ok(match host.lstat(&format!("{home}/{rel}"))? {
             Some(st) if st.regular => 0,
             None => 3,

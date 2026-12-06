@@ -743,7 +743,23 @@ fn present_mode_lstat_as_the_account_exit_0_3_1_never_opens() {
         ),
     ] {
         let mut h = Fake::new();
-        h.stats = st.map(|s| (file.clone(), s)).into_iter().collect();
+        // The sign-in folders as the installer makes them (R6 checks them
+        // first: `r6_present_checks_the_sign_in_folders_...`).
+        h.stats = ["signin", "signin/codex"]
+            .map(|f| {
+                (
+                    format!("{HOME}/{f}"),
+                    FileStat {
+                        regular: false,
+                        dir: true,
+                        owner: UID,
+                        mode: 0o040700,
+                    },
+                )
+            })
+            .into_iter()
+            .chain(st.map(|s| (file.clone(), s)))
+            .collect();
         let (code, why) = run_mode(&mut h, &present_args(&rel));
         assert_eq!(code, want, "{st:?}: {why}");
         assert_eq!(
@@ -754,6 +770,8 @@ fn present_mode_lstat_as_the_account_exit_0_3_1_never_opens() {
                 "account",
                 "real_path",
                 "drop_to",
+                "lstat",
+                "lstat",
                 "lstat"
             ]
         );
