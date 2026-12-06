@@ -39,13 +39,23 @@
 //! such a config can cause either turns the server off on Codex's line
 //! (`-c mcp_servers.<name>.enabled=false`, for a bare name: its words
 //! cannot be passed, or an `env` name derm cannot check, [`routes`]) or
-//! refuses the start (an enabled server whose name is not a bare TOML key,
-//! which a `-c` pair can neither route nor turn off; a listing that failed,
-//! timed out or is not Codex's list, [`route`]). Only what the person's
-//! own line or the machine decides still leaves every server on Codex's
-//! own start, named at the start ("PG-F2"): Landlock below ABI 4, a line
-//! the listing cannot follow ([`scan_line`]). A quoted dotted key stops
-//! every Codex start (R4 H), so derm never writes one.
+//! refuses the start (an enabled server whose name holds a `.`, which a
+//! `-c` pair can neither route nor turn off, fix round 3, RR2-2; a listing
+//! that failed, timed out or is not Codex's list, [`route`]). A name Codex
+//! never starts is only named. Only what the person's own line or the
+//! machine decides still leaves every server on Codex's own start, named at
+//! the start ("PG-F2"): Landlock below ABI 4, a line the listing cannot
+//! follow ([`scan_line`]). A quoted dotted key stops every Codex start (R4
+//! H), so derm never writes one.
+//!
+//! This holds for the config Codex has at the chat's start, which is when
+//! derm lists. Codex reads its config files again for a new thread, a `/cd`
+//! and an MCP reload in the same process, keeping only the `-c` pairs
+//! (review RR2-1, V by read and run); a server added or changed after the
+//! listing is neither routed nor checked. Fix round 3 keeps the tool
+//! commands from making that change: the Codex home is out of their reach
+//! (N-1 (d)), and the project `.codex` on Codex's folder chain is
+//! read-only in the layer for the chat's life (`mount::config_args`).
 
 use std::time::Duration;
 
@@ -92,9 +102,14 @@ pub(crate) struct Routes {
     /// now (review R1-6).
     pub off: Vec<String>,
     /// The stdio servers left on Codex's own start, with why: since fix
-    /// round 2 only disabled ones whose name is not a bare TOML key (they
-    /// do not start; an enabled one refuses the start, [`routes`]).
+    /// round 2 only disabled ones no `-c` pair can name, since round 3
+    /// (RR2-2) those whose name holds a `.` (they do not start; an enabled
+    /// one refuses the start, [`routes`]).
     pub left: Vec<(String, &'static str)>,
+    /// Fix round 3, review RR2-2: the stdio servers whose name Codex itself
+    /// never starts ([`codex_starts`]): nothing to route, turn off or
+    /// refuse; named at the start.
+    pub never: Vec<String>,
     /// The stdio servers turned off on Codex's line
     /// (`-c mcp_servers.<name>.enabled=false`), with why: what the config
     /// gives derm cannot be passed or checked (fix round 2, RR-1, RR-2).
@@ -184,16 +199,29 @@ pub(crate) fn shell_name(name: &str) -> bool {
         && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
-/// Whether `name` is a bare TOML key (`A-Za-z0-9_-`, toml.io v1.0.0 "Keys"):
-/// Codex splits a `-c` key on every `.` and reads no quotes
-/// (`config/src/overrides.rs:18-22`), and a quoted dotted key stops every
-/// Codex start (research R4 H). No `.` and no `=` either, so the key is the
-/// one Codex reads.
-pub(crate) fn bare_key(name: &str) -> bool {
+/// The server names Codex 0.167.2 starts: `^[a-zA-Z0-9_:@/.-]+$`, checked
+/// before every start of a server from its config, and a name that does
+/// not match fails ("Invalid MCP server name", `validate_mcp_server_name`,
+/// `codex-mcp/src/rmcp_client.rs:347-349, 1106-1115` at `rust-v0.167.2`;
+/// V by run in review RR2-2: `"x y"` and `"é"` never started).
+pub(crate) fn codex_starts(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            .all(|b| b.is_ascii_alphanumeric() || b"_:@/.-".contains(&b))
+}
+
+/// Fix round 3, review RR2-2: whether a `-c` pair can name the server
+/// `name`, among the names Codex starts ([`codex_starts`]). Codex splits a
+/// `-c` word at its first `=` and trims the key
+/// (`utils/cli/src/config_override.rs:51-66`), then splits the key on
+/// every `.` and reads no quotes (`config/src/overrides.rs:18-22`), and a
+/// quoted dotted key stops every Codex start (research R4 H). Of the
+/// characters Codex allows, only `.` breaks that: `:`, `@` and `/` are
+/// taken as they are (V by run in RR2-2: `-c mcp_servers.a:b.enabled=false`
+/// and `mcp_servers.u@h/p.enabled=false` stopped those servers).
+pub(crate) fn pair_key(name: &str) -> bool {
+    codex_starts(name) && !name.contains('.')
 }
 
 /// `word` as one single-quoted POSIX shell word (`'` as `'\''`).
@@ -312,13 +340,15 @@ fn env_check(t: Option<&serde_json::Value>) -> Result<LoaderEnv, &'static str> {
 /// which are emptied too (review R1-1: derm pins no `env` for
 /// `derm_project`).
 ///
-/// What a config chooses cannot opt a server out (fix round 2, RR-1,
+/// The config at the start cannot opt a server out (fix round 2, RR-1,
 /// RR-2): a server whose words cannot be passed or whose `env` names derm
 /// cannot check is turned off (`-c mcp_servers.<name>.enabled=false`, which
 /// the real Codex 0.167.2 honours over the config's own `enabled = true`,
-/// V by run); an enabled server whose name is not a bare TOML key can be
-/// neither routed nor turned off, so `Err` refuses the start, naming it.
-/// `Err` too for a text that is not Codex's list.
+/// V by run); an enabled server whose name holds a `.` can be neither
+/// routed nor turned off ([`pair_key`]), so `Err` refuses the start, naming
+/// it. A name with `:`, `@` or `/` is routed like any other, and a name
+/// Codex never starts ([`codex_starts`]) is only named (fix round 3,
+/// RR2-2). `Err` too for a text that is not Codex's list.
 pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Routes, String> {
     let v: serde_json::Value = serde_json::from_str(list_json)
         .map_err(|e| format!("Codex's server list is not JSON ({e})"))?;
@@ -355,14 +385,21 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             continue;
         }
         let enabled = e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false);
-        if !bare_key(name) {
-            // No `-c` pair can name it: neither a route nor `enabled=false`.
+        if !codex_starts(name) {
+            // Fix round 3, RR2-2: Codex never starts it, so there is
+            // nothing to route, turn off or refuse.
+            r.never.push(name.to_string());
+            continue;
+        }
+        if !pair_key(name) {
+            // A `.`: no `-c` pair can name it, neither a route nor
+            // `enabled=false`.
             if enabled {
                 refuse.push(format!("{name:?}"));
             } else {
                 r.left.push((
                     name.to_string(),
-                    "disabled, and its name is not a bare TOML key, which a -c pair cannot name",
+                    "disabled, and its name holds a '.', which no -c pair can name",
                 ));
             }
             continue;
@@ -425,7 +462,7 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
     }
     if !refuse.is_empty() {
         return Err(format!(
-            "Codex's config names the enabled stdio MCP server {}, whose name is not a bare TOML key (letters, digits, _ and -), so derm can neither start it through its tool shell nor turn it off on Codex's line, and it would start in this chat's domain with the sign-in store in reach; rename it to a bare key, or set enabled = false for it, in the Codex config that names it (codex mcp list shows it)",
+            "Codex's config names the enabled stdio MCP server {}, whose name holds a '.', which Codex reads in a -c key as a step into a table (it splits a -c key on every '.' and reads no quotes), so derm can neither start it through its tool shell nor turn it off on Codex's line, and it would start in this chat's domain with the sign-in store in reach; rename it without the '.' (letters, digits, _, -, :, @ and / are fine), or set enabled = false for it, in the Codex config that names it (codex mcp list shows it)",
             refuse.join(", ")
         ));
     }
@@ -833,6 +870,13 @@ pub(crate) fn line(r: &Routes) -> String {
         s.push_str(&format!(
             "; left on Codex's own start, so in this chat's domain with the store in reach if Codex starts it during the chat (PG-F2): {}",
             left.join(", ")
+        ));
+    }
+    if !r.never.is_empty() {
+        let never: Vec<String> = r.never.iter().map(|n| format!("{n:?}")).collect();
+        s.push_str(&format!(
+            "; Codex starts no server of these names (they must match ^[a-zA-Z0-9_:@/.-]+$), so derm routes none: {}",
+            never.join(", ")
         ));
     }
     s

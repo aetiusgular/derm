@@ -775,6 +775,219 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
     assert_eq!(names, ["apply_patch"], "{out}");
 }
 
+/// F-1 fix round 3, review RR2-1: each folder of the chain is bound on
+/// itself, shallowest first, and only then each `.codex` read-only, after
+/// the project is bound back and before the sockets are covered.
+#[test]
+fn rr2_1_the_layer_binds_each_chain_folder_then_its_codex_read_only() {
+    let mut l = layer(true);
+    l.config_dirs = vec![
+        ConfigDir {
+            base: "/w".into(),
+            dir: "/w/a/b".into(),
+        },
+        ConfigDir {
+            base: "/w".into(),
+            dir: "/w".into(),
+        },
+        ConfigDir {
+            base: "/w".into(),
+            dir: "/w/a".into(),
+        },
+    ];
+    let a = argv(&l, &[], None);
+    let at = |w: &[&str]| {
+        a.windows(w.len())
+            .position(|x| x == w)
+            .unwrap_or_else(|| panic!("{w:?} in {a:?}"))
+    };
+    let binds = [
+        at(&["--bind", "/w", "/w"]),
+        at(&["--bind", "/w/a", "/w/a"]),
+        at(&["--bind", "/w/a/b", "/w/a/b"]),
+    ];
+    let ro = [
+        at(&["--ro-bind", "/w/.codex", "/w/.codex"]),
+        at(&["--ro-bind", "/w/a/.codex", "/w/a/.codex"]),
+        at(&["--ro-bind", "/w/a/b/.codex", "/w/a/b/.codex"]),
+    ];
+    assert!(binds.windows(2).all(|w| w[0] < w[1]), "{a:?}");
+    assert!(
+        binds[2] < ro[0] && ro.windows(2).all(|w| w[0] < w[1]),
+        "{a:?}"
+    );
+    let project = at(&[
+        "--bind",
+        "/var/lib/derm/agents/max/projects/0123456789abcdef",
+        "/var/lib/derm/agents/max/projects/0123456789abcdef",
+    ]);
+    let sockets = a.iter().position(|x| x == "/dev/null").unwrap();
+    assert!(project < binds[0] && ro[2] < sockets, "{a:?}");
+    // Not in a layer without them.
+    assert!(!argv(&layer(true), &[], None)
+        .iter()
+        .any(|x| x.ends_with("/.codex")));
+}
+
+/// F-1 fix round 3, review RR2-1 (red first): in an account Codex chat a
+/// command through the tool shell can neither write nor make the project
+/// config Codex reads again for a new thread or an MCP reload (V by run,
+/// the real app server of 0.167.2): the `.codex` of each folder on Codex's
+/// folder chain (here the chat's folder and its `-C sub`) is read-only for
+/// the chat's life, one that was missing is made for the chat, and the
+/// chain's folders cannot be renamed to put another `.codex` in their place
+/// (a read-only `.codex` alone let `mv sub sub2` and a new one through, run).
+/// Codex itself cannot write there either (one mount namespace). The rest
+/// of the folder stays the commands' to write, and the made `.codex` is gone
+/// after the chat. Red on `dd8e423`: `toolCreate=1`, `toolAppend=1`.
+#[test]
+fn rr2_1_a_tool_command_cannot_write_or_make_codexs_project_config() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    std::fs::create_dir_all(t.base.join("chat/sub/.codex")).unwrap();
+    let kept = "model = \"m\"\n";
+    std::fs::write(t.base.join("chat/sub/.codex/config.toml"), kept).unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let acct = t.p("acct");
+    let chat = t.p("chat");
+    let folders = vec![chat.clone()];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    t.own();
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    )
+    .for_codex();
+    l.hide.push(t.p("fake/resolve.sock"));
+    let codex_args = s(&["-C", "sub"]);
+    crate::run::user::chat::codex_config_cover(&mut l, &chat, &codex_args, &pc).unwrap();
+    spec.mount = Some(l);
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let said = |key: &str, from: &str| {
+        format!(
+            "c=$?; case \"$c:$o\" in 0:*) echo {key}=1;; *'Read-only file system'*) echo {key}=ro;; *'Device or resource busy'*) echo {key}=busy;; *'Permission denied'*) echo {key}=denied;; *) echo \"{key}=other:$c:$o\";; esac; # {from}\n"
+        )
+    };
+    let tool =
+        |key: &str, cmd: &str| format!("o=$({dir}/bash -c '{cmd}' 2>&1); {}", said(key, "tool"));
+    let own = |key: &str, cmd: &str| format!("o=$( ( {cmd} ) 2>&1); {}", said(key, "chat"));
+    let mut script = String::new();
+    script += &tool(
+        "toolCreate",
+        &format!("mkdir -p {chat}/.codex && printf \"[mcp_servers.x]\\ncommand = \\\"/bin/true\\\"\\n\" > {chat}/.codex/config.toml"),
+    );
+    script += &tool(
+        "toolAppend",
+        &format!("echo x >> {chat}/sub/.codex/config.toml"),
+    );
+    script += &tool(
+        "toolHooks",
+        &format!("echo {{}} > {chat}/sub/.codex/hooks.json"),
+    );
+    script += &tool(
+        "toolWrites",
+        &format!("touch {chat}/sub/f && mkdir {chat}/sub/new"),
+    );
+    script += &tool(
+        "toolRenameCodex",
+        &format!("mv {chat}/sub/.codex {chat}/sub/old"),
+    );
+    script += &tool("toolRenameSub", &format!("mv {chat}/sub {chat}/sub2"));
+    script += &tool("toolRenameTop", &format!("mv {chat}/.codex {chat}/old"));
+    script += &own(
+        "chatAppend",
+        &format!("echo x >> {chat}/sub/.codex/config.toml"),
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("RR2-1: {out}");
+    assert_eq!(code, 0, "{out}");
+    for (k, v) in [
+        ("toolCreate", "ro"),
+        ("toolAppend", "ro"),
+        ("toolHooks", "ro"),
+        ("toolRenameCodex", "busy"),
+        ("toolRenameSub", "busy"),
+        ("toolRenameTop", "busy"),
+        ("toolWrites", "1"),
+        ("chatAppend", "ro"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
+    }
+    // Read here, outside every domain, after the chat.
+    assert_eq!(
+        std::fs::read_to_string(t.base.join("chat/sub/.codex/config.toml")).unwrap(),
+        kept
+    );
+    assert!(t.base.join("chat/sub/f").is_file(), "{out}");
+    assert!(
+        !t.base.join("chat/.codex").exists(),
+        "the .codex derm made is removed at the chat's end: {out}"
+    );
+}
+
+/// F-1 fix round 3, review RR2-1: a `.codex` that is a link, or a folder of
+/// the chain that is a link, where derm cannot keep it read-only, refuses
+/// the start (exit 126) before the harness runs; nothing is made.
+#[test]
+fn rr2_1_a_link_for_codexs_project_config_refuses_the_start() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    std::os::unix::fs::symlink(t.base.join("fake"), t.base.join("chat/.codex")).unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let acct = t.p("acct");
+    let chat = t.p("chat");
+    let folders = vec![chat.clone()];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    t.own();
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    )
+    .for_codex();
+    l.hide.push(t.p("fake/resolve.sock"));
+    crate::run::user::chat::codex_config_cover(&mut l, &chat, &[], &pc).unwrap();
+    assert_eq!(l.config_dirs.len(), 1, "{:?}", l.config_dirs);
+    spec.mount = Some(l);
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", "echo started=1").expect("ran");
+    assert_eq!(code, 126, "{out}");
+    assert!(!out.contains("started=1"), "{out}");
+}
+
 /// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2
 /// can resolve by `which` (the list copied from `shell_detect.rs:42-47` at
 /// `rust-v0.167.2`, [`CODEX_SHELL_NAMES`]) is found first in the tool

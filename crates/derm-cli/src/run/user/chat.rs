@@ -346,6 +346,19 @@ pub(crate) fn wrap(
             None
         }
     };
+    // F-1 fix round 3, review RR2-1: Codex's project config folders on its
+    // folder chain, read-only in the layer for the chat's life.
+    let layer = match layer {
+        Some(mut l) if harness == "codex" => {
+            let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+            codex_config_cover(&mut l, ctx.cwd, &launch.args[at..], &pc).map_err(|e| (1, e))?;
+            if let Some(line) = codex_config_line(&l) {
+                eprintln!("{line}");
+            }
+            Some(l)
+        }
+        other => other,
+    };
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
@@ -661,9 +674,11 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
         // F-1 (PG-F2, wave A3): each stdio server Codex's listing names
         // starts through the tool shell's prefix; the helper names at the
-        // start any it leaves out. Fix round 2 (review RR-2): only for
-        // reasons a config cannot choose.
-        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out, for a reason the machine or your own line gives, never one a config chooses: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name is not a bare TOML key, if Codex starts it during the chat. What a config chooses stops the start (an enabled stdio server whose name is not a bare TOML key, a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2)");
+        // start any it leaves out. Fix round 2 (review RR-2): what the
+        // config at the start gives stops the start or the server. Fix round
+        // 3 (review RR2-1): the listing is once, at the start, so what holds
+        // after it is said as it is.
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1) and the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -1101,6 +1116,54 @@ pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
         i += 1;
     }
     cd
+}
+
+/// F-1 fix round 3, review RR2-1: in a Codex chat with the tool shell, the
+/// `.codex` of every folder on Codex's folder chain that the chat's tool
+/// commands could write in (the chat's folder and Codex's `-C`,
+/// `codex_project::config_dirs`) goes into the layer, read-only for the
+/// chat's life (`mount::config_args`): Codex reads those project configs
+/// again for a new thread, a `/cd` and an MCP reload, after derm's one
+/// listing at the start, so a server a command added there would start
+/// unrouted. The folders the tool domain writes are the chat's own folders
+/// and the project's home, temp and runtime folders, not the sign-in store
+/// or the Codex home it loses (`project::tool_cover`). A layer with no tool
+/// shell gets nothing: every command there reaches the store anyway, and
+/// the start says so.
+pub(crate) fn codex_config_cover(
+    layer: &mut landlock::mount::Layer,
+    cwd: &str,
+    codex_args: &[String],
+    pc: &project::ProjectChat<'_>,
+) -> Result<(), String> {
+    if layer.tool_dir().is_none() {
+        return Ok(());
+    }
+    let cwds: Vec<PathBuf> = std::iter::once(PathBuf::from(cwd))
+        .chain(codex_cd(codex_args).map(|d| Path::new(cwd).join(d)))
+        .collect();
+    let hides = project::tool_cover(pc).hides;
+    let mut writes: Vec<String> = pc.folders.to_vec();
+    writes.extend(project::project_writable(pc));
+    writes.retain(|w| !hides.contains(w));
+    layer.config_dirs = super::codex_project::config_dirs(&cwds, &writes)?;
+    Ok(())
+}
+
+/// RR2-1: the start's line for [`codex_config_cover`].
+pub(crate) fn codex_config_line(layer: &landlock::mount::Layer) -> Option<String> {
+    if layer.config_dirs.is_empty() {
+        return None;
+    }
+    let dirs: Vec<String> = layer
+        .config_dirs
+        .iter()
+        .map(|c| format!("{}/.codex", c.dir.trim_end_matches('/')))
+        .collect();
+    Some(format!(
+        "derm run: Codex's project config on its folder chain is read-only to this chat and its commands until the chat ends, so a command cannot add or change an MCP server that Codex reads again for a new thread or an MCP reload (F-1, RR2-1): {}; a missing one is made empty for the chat and removed at its end. Codex reads another folder's chain after /cd, or /resume, /fork or /worktree into another folder; that chain is not kept read-only, and a command of another chat running in the same folder can still write these (open, low)",
+        dirs.join(", ")
+    ))
 }
 
 /// `derm-daemon` beside the helper, when it is a root-owned copy.
@@ -1916,18 +1979,32 @@ mod tests {
         let l = v.iter().find(|l| l.contains("PG-F2")).expect("PG-F2 named");
         for what in [
             "left out",
-            "bare TOML key",
+            // Fix round 3, review RR2-2: the refusal is for a '.' only
+            // ("holds a '.'" below), not for every name that is not a bare
+            // TOML key.
             "timed out",
             "--ignore-user-config, --worktree or --remote",
             "ABI 4",
             "names each",
             // Fix round 2, review RR-2.
-            "never one a config chooses",
             "stops the start",
             "turns the server off",
+            // Fix round 3, review RR2-1: what holds after the start.
+            "holds a '.'",
+            "derm lists once, at the start",
+            "neither routed nor checked",
+            "/new, /resume, /fork",
+            "MCP reload",
+            "read-only for the chat's life",
+            "/cd",
+            "/worktree",
+            "codex exec runs one thread",
+            "another chat running in the same folder",
         ] {
             assert!(l.contains(what), "{what}: {l}");
         }
+        // Review RR2-1: the round 2 text claimed more than the code does.
+        assert!(!l.contains("never one a config chooses"), "{l}");
     }
 
     /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the

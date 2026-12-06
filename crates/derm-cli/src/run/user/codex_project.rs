@@ -145,6 +145,98 @@ pub(crate) fn refusal(cwd: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `p` as Codex reads a folder it is given: absolute, `.` dropped and `..`
+/// taken lexically, links kept (Codex 0.167.2's `AbsolutePathBuf` is made
+/// by `absolutize`, `utils/absolute-path/src/lib.rs:46-62`, and its cwd by
+/// `canonicalize_existing_preserving_symlinks`, `exec/src/lib.rs:371`).
+fn lexical(p: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !p.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from("/");
+    for c in p.components() {
+        match c {
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(n) => out.push(n),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// F-1 fix round 3, review RR2-1: the folders whose `.codex` the chat's
+/// layer keeps read-only for the chat's life ([`crate::run::mount::
+/// ConfigDir`]), for Codex started in each of `cwds` (the chat's folder,
+/// and Codex's `-C`).
+///
+/// Codex reads a project layer from `.codex` in its folder and in each
+/// folder above it, up to the repository's root ([`layer_dirs`]), and reads
+/// them again for every new thread (`/new`, `/resume`, `/fork`), a `/cd`
+/// and an MCP reload in the same process (V by run, the real app server of
+/// 0.167.2: a project `.codex/config.toml` made after the first thread
+/// started its server in the second). A tool command can move that root:
+/// remove a `.git` and the walk goes higher, add one and it stops lower. So
+/// every folder of the whole chain, up to `/`, that is at or under a folder
+/// in `writes` (the folders the chat's tool commands write) is named, with
+/// that folder as its `base`; a folder above those cannot be written by a
+/// command, so neither can its `.codex`. Each is named by its real path,
+/// since Codex follows the links in its folder each time it reads.
+///
+/// `Err` when a folder of the chain is a link that sits in a folder a
+/// command writes: the command could point it elsewhere after the start,
+/// to a folder whose `.codex` is not covered.
+pub(crate) fn config_dirs(
+    cwds: &[PathBuf],
+    writes: &[String],
+) -> Result<Vec<crate::run::mount::ConfigDir>, String> {
+    let bases: Vec<PathBuf> = writes
+        .iter()
+        .filter_map(|w| std::fs::canonicalize(w).ok())
+        .collect();
+    let under = |p: &Path| -> Option<&PathBuf> {
+        bases
+            .iter()
+            .filter(|b| p.starts_with(b))
+            .max_by_key(|b| b.as_os_str().len())
+    };
+    let mut out = std::collections::BTreeSet::new();
+    for c in cwds {
+        let Some(c) = lexical(c) else {
+            return Err(format!(
+                "{}: not an absolute folder, so derm cannot tell which project config Codex reads there",
+                c.display()
+            ));
+        };
+        for d in c.ancestors() {
+            let is_link = std::fs::symlink_metadata(d).is_ok_and(|m| m.file_type().is_symlink());
+            if is_link {
+                if let Some(parent) = d.parent().and_then(|p| std::fs::canonicalize(p).ok()) {
+                    if under(&parent).is_some() {
+                        return Err(format!(
+                            "{} is a link in a folder this chat's commands write, and Codex reads its project config (.codex) through it, so a command could point it at a config derm does not keep read-only; start the chat from the folder it leads to",
+                            d.display()
+                        ));
+                    }
+                }
+            }
+            let Ok(real) = std::fs::canonicalize(d) else {
+                continue;
+            };
+            if let Some(b) = under(&real) {
+                out.insert(crate::run::mount::ConfigDir {
+                    base: b.to_string_lossy().into_owned(),
+                    dir: real.to_string_lossy().into_owned(),
+                });
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +355,70 @@ mod tests {
         )
         .unwrap();
         assert!(refusal(&sub).unwrap_err().contains("link"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// F-1 fix round 3, review RR2-1 (red first): the folders whose `.codex`
+    /// the layer keeps read-only are every folder of Codex's chain, up to
+    /// `/`, that is at or under a folder the commands write, whatever the
+    /// repository's root (a command can remove or add a `.git`); each by its
+    /// real path, with the deepest such folder as its base; none above
+    /// them. A link on the chain in a folder the commands write refuses the
+    /// start; one above them is followed. A relative folder is refused.
+    #[test]
+    fn rr2_1_the_covered_folders_are_codexs_whole_chain_inside_the_commands_folders() {
+        use crate::run::mount::ConfigDir;
+        let d = std::env::temp_dir().join(format!("dpa-rr21-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("above/w/repo/pkg/deep")).unwrap();
+        std::fs::create_dir_all(d.join("above/w/repo/.git")).unwrap();
+        std::fs::write(d.join("above/w/repo/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(d.join("other")).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let w = d.join("above/w").to_string_lossy().into_owned();
+        let inner = d.join("above/w/repo/pkg").to_string_lossy().into_owned();
+        let cd = |base: &str, dir: &str| ConfigDir {
+            base: base.to_string(),
+            dir: d.join(dir).to_string_lossy().into_owned(),
+        };
+        let writes = vec![
+            w.clone(),
+            inner.clone(),
+            d.join("other").to_string_lossy().into_owned(),
+        ];
+        let got = config_dirs(&[d.join("above/w/repo/pkg/deep")], &writes).unwrap();
+        let mut want = vec![
+            cd(&w, "above/w"),
+            cd(&w, "above/w/repo"),
+            cd(&inner, "above/w/repo/pkg"),
+            cd(&inner, "above/w/repo/pkg/deep"),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+        // Not `above`: no command writes it. The root's `.git` does not stop
+        // the walk (a command could remove it).
+        assert!(got.iter().all(|c| !c.dir.ends_with("/above")));
+        // Two folders (the chat's and `-C`), `..` and `.` taken as Codex does.
+        let got = config_dirs(
+            &[d.join("other"), d.join("above/w/repo/pkg/deep/../.")],
+            &writes,
+        )
+        .unwrap();
+        assert!(got.contains(&cd(&d.join("other").to_string_lossy(), "other")));
+        assert!(got.contains(&cd(&inner, "above/w/repo/pkg")));
+        assert!(!got.iter().any(|c| c.dir.ends_with("/deep")), "{got:?}");
+        // A link on the chain inside the commands' folders refuses.
+        std::os::unix::fs::symlink(d.join("above/w/repo/pkg"), d.join("above/w/lnk")).unwrap();
+        let e = config_dirs(&[d.join("above/w/lnk/deep")], &writes).unwrap_err();
+        assert!(e.contains("is a link") && e.contains("lnk"), "{e}");
+        // One above them is followed: the folders it leads to are named.
+        std::os::unix::fs::symlink(d.join("above/w/repo"), d.join("up")).unwrap();
+        let got = config_dirs(&[d.join("up/pkg")], &writes).unwrap();
+        assert!(got.contains(&cd(&inner, "above/w/repo/pkg")), "{got:?}");
+        assert!(got.contains(&cd(&w, "above/w/repo")), "{got:?}");
+        assert!(config_dirs(&[PathBuf::from("rel/dir")], &writes).is_err());
+        // Nothing the commands write: nothing to cover.
+        assert_eq!(config_dirs(&[d.join("above")], &writes).unwrap(), vec![]);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

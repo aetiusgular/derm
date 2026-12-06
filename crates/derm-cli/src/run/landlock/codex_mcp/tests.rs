@@ -145,18 +145,34 @@ fn pg_f2_the_args_value_round_trips_through_codexs_override_rule() {
 }
 
 /// Research R4 H: a quoted dotted key (`mcp_servers."a.b".command`) stops
-/// every Codex start, so a name that is not a bare TOML key gets no pair.
-/// Since fix round 2 (review RR-2) such a server, when enabled, refuses the
+/// every Codex start, so a name no `-c` pair can name gets no pair. Since
+/// fix round 2 (review RR-2) such a server, when enabled, refuses the
 /// start, naming each (a `-c` pair can neither route nor turn it off); a
 /// disabled one is left, named. One whose words cannot be passed (a NUL, a
-/// number) is turned off on the line (it was left on Codex's own start
-/// before). No pair ever holds a quote in its key.
+/// number) is turned off on the line. No pair ever holds a quote in its
+/// key. Fix round 3 (review RR2-2): only a `.` is a name no pair can name
+/// among those Codex starts (`^[a-zA-Z0-9_:@/.-]+$`), so `a:b` and `u@h/p`
+/// are routed (each pair's key read back through Codex's own `-c` rule as
+/// three parts, the name whole), and a name Codex never starts (a space,
+/// non-ASCII, a quote, a `=`, empty) refuses nothing and is named apart.
 #[test]
-fn pg_f2_a_name_that_is_not_a_bare_key_stays_on_codexs_own_start() {
-    let names = ["a.b", "x y", "é", "\"q\"", "k=v", "", "ok_name-1"];
-    let entries = |enabled: bool| -> String {
+fn pg_f2_a_name_with_a_dot_is_refused_and_one_codex_never_starts_is_named() {
+    let never = ["x y", "é", "\"q\"", "k=v", ""];
+    let names = [
+        "a.b",
+        "x y",
+        "é",
+        "\"q\"",
+        "k=v",
+        "",
+        "ok_name-1",
+        "a:b",
+        "u@h/p",
+    ];
+    let entries = |enabled: bool, with_dot: bool| -> String {
         let v: Vec<serde_json::Value> = names
             .iter()
+            .filter(|n| with_dot || **n != "a.b")
             .map(|n| {
                 serde_json::json!({"name": n, "enabled": enabled || *n == "ok_name-1",
                     "transport": {"type": "stdio", "command": "cat", "args": ["/x"], "env": null, "env_vars": [], "cwd": null}})
@@ -168,20 +184,47 @@ fn pg_f2_a_name_that_is_not_a_bare_key_stays_on_codexs_own_start() {
             .collect();
         serde_json::Value::Array(v).to_string()
     };
-    let why = routes(&entries(true), PREFIX, &[]).expect_err("enabled names no pair can name");
-    for n in ["a.b", "x y", "é", "\"q\"", "k=v", ""] {
-        assert!(why.contains(&format!("{n:?}")), "{n}: {why}");
-    }
+    // Enabled: the dotted name alone refuses the start.
+    let why = routes(&entries(true, true), PREFIX, &[]).expect_err("an enabled a.b");
     assert!(
-        !why.contains("ok_name-1") && !why.contains("\"nul\""),
+        why.contains("\"a.b\"") && why.contains("holds a '.'"),
         "{why}"
     );
-    let r = routes(&entries(false), PREFIX, &[]).unwrap();
-    assert_eq!(r.routed, ["ok_name-1"]);
-    let left: Vec<&str> = r.left.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(left, ["a.b", "x y", "é", "\"q\"", "k=v", ""]);
+    for n in never.iter().chain(&["ok_name-1", "a:b", "u@h/p", "nul"]) {
+        assert!(!why.contains(&format!("{n:?}")), "{n}: {why}");
+    }
+    // Enabled, no dotted name: the rest start through the prefix or are named.
+    let r = routes(&entries(true, false), PREFIX, &[]).unwrap();
+    assert_eq!(r.routed, ["ok_name-1", "a:b", "u@h/p"]);
+    assert!(r.off.is_empty() && r.left.is_empty(), "{r:?}");
+    assert_eq!(r.never, never);
     let stopped: Vec<&str> = r.stopped.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(stopped, ["nul", "num"]);
+    for n in ["a:b", "u@h/p"] {
+        let pair = format!("mcp_servers.{n}.command=");
+        let p = r.pairs.iter().find(|p| p.starts_with(&pair)).expect(n);
+        let (key, value, ok) = codex_reads(p);
+        assert_eq!(key, ["mcp_servers", n, "command"], "{p}");
+        assert!(ok && value.as_str() == Some(PREFIX), "{p}");
+    }
+    let l = line(&r);
+    assert!(
+        l.contains("without the sign-in store: ok_name-1, a:b, u@h/p")
+            && l.contains("Codex starts no server of these names")
+            && l.contains("\"x y\"")
+            && l.contains("\"\\\"q\\\"\"")
+            && l.contains(
+                "not started: nul (its command or arguments cannot be passed as words), num"
+            ),
+        "{l}"
+    );
+    // Disabled: the dotted name is left and named; the others as above.
+    let r = routes(&entries(false, true), PREFIX, &[]).unwrap();
+    assert_eq!(r.routed, ["ok_name-1", "a:b", "u@h/p"]);
+    assert_eq!(r.off, ["a:b", "u@h/p"]);
+    let left: Vec<&str> = r.left.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(left, ["a.b"]);
+    assert_eq!(r.never, never);
     for p in r.pairs.iter().filter(|p| *p != "-c") {
         let key = p.split_once('=').unwrap().0;
         assert!(!key.contains('"') && !key.contains('\''), "{p}");
@@ -189,19 +232,20 @@ fn pg_f2_a_name_that_is_not_a_bare_key_stays_on_codexs_own_start() {
     }
     let l = line(&r);
     assert!(
-        l.contains("PG-F2")
-            && l.contains("\"a.b\"")
-            && l.contains("ok_name-1")
-            && l.contains(
-                "not started: nul (its command or arguments cannot be passed as words), num"
-            ),
+        l.contains("PG-F2") && l.contains("\"a.b\"") && l.contains("holds a '.'"),
         "{l}"
     );
-    for n in ["Δ", "a b", "a.b", "a\"b"] {
-        assert!(!bare_key(n), "{n}");
+    for n in ["Δ", "a b", "a.b", "a\"b", "k=v", "", " a", "a.", "é"] {
+        assert!(!pair_key(n), "{n}");
     }
-    for n in ["a", "A-9_z", "derm_project"] {
-        assert!(bare_key(n), "{n}");
+    for n in ["a", "A-9_z", "derm_project", "a:b", "u@h/p", "-x", "/"] {
+        assert!(pair_key(n), "{n}");
+    }
+    for n in ["a.b", "x.y", "."] {
+        assert!(codex_starts(n), "{n}");
+    }
+    for n in never {
+        assert!(!codex_starts(n), "{n}");
     }
 }
 
@@ -1113,11 +1157,11 @@ fn rr2_an_enabled_server_derm_can_neither_route_nor_turn_off_stops_the_start() {
     let listed =
         serde_json::json!([entry("x.y", true), entry("ok", true), entry("a b", true)]).to_string();
     let why = routes(&listed, PREFIX, &[]).expect_err("an enabled dotted name starts");
-    assert!(
-        why.contains("\"x.y\"") && why.contains("\"a b\"") && why.contains("rename"),
-        "{why}"
-    );
+    assert!(why.contains("\"x.y\"") && why.contains("rename"), "{why}");
     assert!(why.contains("enabled = false"), "{why}");
+    // Fix round 3, review RR2-2: Codex never starts "a b", so it no longer
+    // refuses the start; it is named apart (`pg_f2_a_name_with_a_dot_…`).
+    assert!(!why.contains("\"a b\""), "{why}");
     let listed = serde_json::json!([entry("x.y", false), entry("ok", true)]).to_string();
     let r = routes(&listed, PREFIX, &[]).unwrap();
     assert_eq!(r.routed, ["ok"]);
@@ -1260,4 +1304,80 @@ fn rr2_the_real_codex_config_cannot_opt_a_server_out() {
     assert_eq!(ok_routed["transport"]["command"], m.prefix.as_str());
     let why = dotted.expect_err("an enabled x.y");
     assert!(why.contains("\"x.y\""), "{why}");
+}
+
+/// Fix round 3, review RR2-2, against the real Codex 0.167.2 (rules 9.12,
+/// 9.13): a server named `a:b` or `u@h/p` is routed, and the real Codex
+/// reads [`route`]'s pairs back as the prefix for each (`mcp get --json`);
+/// one named `x y` or `é`, which Codex never starts, does not refuse the
+/// start and is named apart; an enabled `x.y` still refuses it. Run with
+/// `DERM_CODEX_BIN`, as the tests above; it reads nothing of the person's.
+#[test]
+#[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+fn rr2_2_the_real_codex_takes_routes_for_colon_at_and_slash_names() {
+    let Some(codex) = std::env::var_os("DERM_CODEX_BIN") else {
+        panic!("not run: no DERM_CODEX_BIN");
+    };
+    if let Some(why) = not_listed_at(sys::abi()) {
+        panic!("not run: {why}");
+    }
+    let codex = codex.to_string_lossy().into_owned();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("f1fix3-{}", uuid::Uuid::new_v4().simple()));
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let line = vec![
+        "/usr/bin/env".to_string(),
+        format!("CODEX_HOME={}", home.display()),
+        format!("HOME={}", root.display()),
+        codex.clone(),
+    ];
+    let m = CodexMcp {
+        prefix: "/acct/projects/.derm-tool/prefix".into(),
+        program: 3,
+        at: 4,
+        own: Vec::new(),
+        limit_secs: LIMIT_SECS,
+    };
+    let config = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
+    config(
+        "[mcp_servers.\"a:b\"]\ncommand = \"cat\"\n\n[mcp_servers.\"u@h/p\"]\ncommand = \"cat\"\nargs = [\"/etc/hostname\"]\n\n[mcp_servers.\"x y\"]\ncommand = \"cat\"\n\n[mcp_servers.\"é\"]\ncommand = \"cat\"\n",
+    );
+    let got = route(&m, &line, sys::abi());
+    let get = |argv: &[String], name: &str| -> serde_json::Value {
+        let mut argv = argv.to_vec();
+        argv.extend(["mcp", "get", "--json", name].map(String::from));
+        let o = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let routed = match &got {
+        Ok((out, _)) => [get(out, "a:b"), get(out, "u@h/p")],
+        Err(why) => panic!("refused: {why}"),
+    };
+    config(
+        "[mcp_servers.\"x.y\"]\ncommand = \"cat\"\n\n[mcp_servers.\"a:b\"]\ncommand = \"cat\"\n",
+    );
+    let dotted = route(&m, &line, sys::abi());
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("{got:?}\n{routed:#?}\n{dotted:?}");
+    for r in &routed {
+        assert_eq!(r["transport"]["command"], m.prefix.as_str(), "{r:#}");
+        assert_eq!(r["enabled"], true, "{r:#}");
+    }
+    let (_, said) = got.unwrap();
+    assert!(
+        said.contains("without the sign-in store: a:b, u@h/p")
+            && said.contains("Codex starts no server of these names")
+            && said.contains("\"x y\"")
+            && said.contains("\"é\""),
+        "{said}"
+    );
+    let why = dotted.expect_err("an enabled x.y");
+    assert!(why.contains("\"x.y\"") && !why.contains("a:b"), "{why}");
 }
