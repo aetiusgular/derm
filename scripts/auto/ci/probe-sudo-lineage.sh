@@ -86,6 +86,7 @@ run_case() {
 	local name="$1"
 	shift
 	local out
+	echo "  [$name] start $(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time')"
 	out="$(sudo -n -u "$RU" /usr/bin/perl -e 'alarm 20; exec @ARGV' /bin/bash -c 'echo "PARENT $$"; "$@" </dev/null >/dev/null 2>&1; echo "RC $?"' bash "$@" 2>&1)"
 	echo "  [$name] $(echo "$out" | tr '\n' ' ')"
 	local parent
@@ -101,9 +102,15 @@ for i in 1 2 3; do
 	run_case "pty-root-$i" /usr/bin/script -q /dev/null /usr/bin/sudo -n -- /bin/sleep 0.3
 	run_case "pty-account-$i" /usr/bin/script -q /dev/null /usr/bin/sudo -n -u "$P" -- /bin/sleep 0.3
 done
+echo "-- cases ended at $(/usr/bin/perl -MTime::HiRes=time -e 'printf "%.3f", time')"
+# Run 1 (74a425c) read 387 lines and none of the cases': eslogger's stdout
+# into a pipe may be held in a buffer that SIGTERM throws away. So: some
+# filler activity to push it, then SIGINT, then wait up to 10 s.
+for i in $(seq 1 400); do /usr/bin/true; done
 sleep 3
-pkill -TERM -P "$ESPID" >/dev/null 2>&1
-sleep 1
+pkill -INT -P "$ESPID" >/dev/null 2>&1
+n=0
+while kill -0 "$ESPID" 2>/dev/null && [ "$n" -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
 kill -TERM "$ESPID" >/dev/null 2>&1
 wait "$ESPID" 2>/dev/null
 ESPID=""

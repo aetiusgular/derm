@@ -134,6 +134,10 @@ def main():
     p90 = lat_sorted[int(0.9 * (len(lat_sorted) - 1))]
     print("delivery delay (read time - event time), all events: median %s ms, p90 %s ms, max %s ms, min %s ms"
           % (ms(statistics.median(lat)), ms(p90), ms(max(lat)), ms(min(lat))))
+    print("capture: event times %.3f .. %.3f, read times %.3f .. %.3f" % (
+        events[0]["t"], events[-1]["t"], events[0]["recv"], events[-1]["recv"]))
+    sudo_execs = [e for e in events if e["kind"] == "exec" and e.get("target") == SUDO]
+    print("exec of %s seen: %d; pids: %s" % (SUDO, len(sudo_execs), " ".join(str(e["pid"]) for e in sudo_execs[:40])))
     cases = []
     with open(sys.argv[2]) as f:
         for line in f:
