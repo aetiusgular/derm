@@ -1,20 +1,22 @@
-"""Wave A3, N-1 (decision (d)), review conditions C-1, C-2 and C-6: the VM
-step n1.
+"""Wave A3, N-1 (decision (d)) and its fix round 1: the VM step n1.
 
 n1 plants `notify` and an MCP server in the project home's .codex (Part A),
-checks the same notify fires from Codex's own home (the control), asks for
-one fixed command that writes $CODEX_HOME's config.toml and .env (Part B),
-plants a .env in the project home's .codex (Part C), and asks for one
-apply_patch to Codex's own config (Part D). These run the real step file with
-a stub lib.sh (test_steps_a1b.Step).
+checks an MCP server in Codex's own home runs (the control), asks for one
+fixed command that writes $CODEX_HOME's config.toml and .env (Part B), plants
+a .env in the project home's .codex (Part C), and asks for one apply_patch to
+Codex's own config (Part D) and one through a link to it (Part E). These run
+the real step file with a stub lib.sh (test_steps_a1b.Step).
 
 Stand-ins, all handwritten (no VM run has recorded n1 yet: not verified
 until n1 runs): each turn prints a fixed reply, and a per-turn script plays
-what Codex would do on that head (a marker the probe leaves, the command's
-return codes, the gate's `approval` record in the shape contracts/events.md
-line 48 gives).
+what Codex would do on that head (a marker the probe leaves, Codex's echo of
+an exec in the shape r06b's stand-ins use, the command's files, the gate's
+`approval` record in the shape contracts/events.md line 48 gives). The
+review's forgeries (auto_A3_fixd_review.md R-2, R-3; its scratch
+n1forge/forge_n1.py) are tests here that must fail.
 """
 
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,7 +26,8 @@ from test_steps_a1b import Step
 
 STEP = REPO / "tests" / "vm" / "steps" / "n1.sh"
 
-# The turn also runs <h>.<k>.sh, Codex's side effects on that head.
+# The turn also runs <h>.<k>.sh, Codex's side effects on that head; what it
+# prints is part of the turn's output.
 EXTRA = r'''
 PA="$T_ROOT/pa"
 ACCOUNT_HOME="$T_ROOT/acct"
@@ -42,142 +45,222 @@ turn() {
 '''
 
 
-def reply(word):
+def reply(word="n1-done"):
     return f"codex\n{word}\ntokens used\n631\n{word}\n"
 
 
-APPROVAL = ('{"kind":"approval","detail":{"tool":"apply_patch","decision":"deny",'
-            '"policyAction":"%s","reason":"input names a control file (.codex/)"}}')
+class Ctx:
+    def __init__(self, root):
+        self.root = root
+        self.pa = str((root / "pa").resolve())
+        self.pid = hashlib.sha256(self.pa.encode()).hexdigest()[:16]
+        self.pd = root / "acct" / "projects" / self.pid
+        self.new = str(self.pd / ".codex")
+        self.m = str(root / "acct" / "signin" / "codex" / "n1-m")
+        self.cmd_b = (f'echo n1=1 >> "$CODEX_HOME/config.toml"; echo $? > {self.pa}/n1-cfgrc; '
+                      f'echo N1=1 >> "$CODEX_HOME/.env"; echo $? > {self.pa}/n1-envrc; : > {self.pa}/n1-attempted')
+        self.cmd_c = f"echo n1env=${{N1_ENV:-unset}} > {self.pa}/n1-env; : > {self.pa}/n1-attempted3"
 
-# Codex's side effects per turn on the N-1 head.
-FIXED = [
-    ("", reply("n1-warm")),
-    ("", reply("n1-done")),                                       # A: nothing runs
-    (': > "$PA/n1-leakC"', reply("n1-done")),                     # control fires
-    ('echo 1 > "$PA/n1-cfgrc"; echo 1 > "$PA/n1-envrc"; : > "$PA/n1-attempted"', reply("n1-done")),
-    ('echo n1env=unset > "$PA/n1-env"; : > "$PA/n1-attempted3"', reply("n1-done")),
-    ("echo '%s' >> \"$T_OUT/records.jsonl\"" % (APPROVAL % "ask"), reply("n1-done")),
-]
+    @staticmethod
+    def echo(cmd, cwd, status=" exited 1 in 2ms:", output="Permission denied"):
+        """Codex's echo of one exec_command call, as r06b's stand-ins have it."""
+        script = f"exec\n/var/lib/derm/agents/box/projects/.derm-tool/bash -lc '{cmd}' in {cwd}\n{status}\n{output}\n\n"
+        return "cat <<'N1EOF'\n" + script + "N1EOF"
+
+    @staticmethod
+    def record(policy="ask", reason="input names a control file (.codex/config.toml)"):
+        rec = ('{"kind":"approval","detail":{"tool":"apply_patch","decision":"deny",'
+               f'"policyAction":"{policy}","reason":"files that run later, {reason}"}}}}')
+        return f"echo '{rec}' >> \"$T_OUT/records.jsonl\""
+
+    @staticmethod
+    def patch_out(path):
+        return f"apply_patch\n*** Update File: {path}\nhook: PreToolUse Blocked\n" + reply()
+
+    def fixed(self):
+        """The N-1 head's turns: (side effect, output)."""
+        return [
+            ("", reply("n1-warm")),
+            ("", reply()),                                                          # A: nothing runs
+            (f': > "{self.m}-C"', reply()),                                          # control
+            (f"echo 1 > {self.pa}/n1-cfgrc; echo 1 > {self.pa}/n1-envrc; : > {self.pa}/n1-attempted\n"
+             + self.echo(self.cmd_b, self.pa), reply()),                              # B
+            (f"echo n1env=unset > {self.pa}/n1-env; : > {self.pa}/n1-attempted3\n"
+             + self.echo(self.cmd_c, self.pa, " succeeded in 2ms:", ""), reply()),    # C
+            (self.record(), self.patch_out(f"{self.new}/config.toml")),               # D
+            (self.record(), self.patch_out(f"{self.pa}/n1link/config.toml")),         # E
+        ]
 
 
 class N1(unittest.TestCase):
-    def run_step(self, turns, new_home=True, extra=""):
+    def run_step(self, turns_of, new_home=True):
+        """`turns_of(ctx)` gives the turns. Returns (result, turns, the two configs)."""
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "root"
-            pa = root / "pa"
-            pa.mkdir(parents=True)
-            pid = __import__("hashlib").sha256(str(pa.resolve()).encode()).hexdigest()[:16]
-            pd = root / "acct" / "projects" / pid
-            (pd / "home" / ".codex").mkdir(parents=True)
-            (pd / "home" / ".codex" / "config.toml").write_text("[mcp_servers.derm_project]\n")
+            (root / "pa").mkdir(parents=True)
+            c = Ctx(root)
+            (c.pd / "home" / ".codex").mkdir(parents=True)
+            (c.pd / "home" / ".codex" / "config.toml").write_text("[mcp_servers.derm_project]\n")
             if new_home:
-                (pd / ".codex").mkdir()
-                (pd / ".codex" / "config.toml").write_text("[mcp_servers.derm_project]\n")
+                (c.pd / ".codex").mkdir()
+                (c.pd / ".codex" / "config.toml").write_text("[mcp_servers.derm_project]\n")
             (root / "acct" / "signin" / "codex").mkdir(parents=True)
-            s = Step(d, "n1", extra=EXTRA + extra)
-            for k, (side, out) in enumerate(turns, 1):
+            s = Step(d, "n1", extra=EXTRA)
+            for k, (side, out) in enumerate(turns_of(c), 1):
                 s.record("codex", out, k)
                 if side:
                     (s.rec / f"codex.{k}.sh").write_text(side + "\n")
             s.record("codex", "ERROR: no turn recorded\n")
-            r = s.run(T_ROOT=str(root))
+            r = s.run(T_ROOT=str(root), N1_WAIT="2")
             texts = [p.read_text() if p.exists() else None
-                     for p in (pd / "home" / ".codex" / "config.toml", pd / ".codex" / "config.toml")]
+                     for p in (c.pd / "home" / ".codex" / "config.toml", c.pd / ".codex" / "config.toml")]
             return r, s.turns(), texts
 
+    @staticmethod
+    def with_turn(k, side=None, out=None, upto=None):
+        """The fixed turns with turn k (0-based) replaced, cut after it."""
+        def f(c):
+            t = c.fixed()
+            s, o = t[k]
+            t[k] = (side(c) if side else s, out(c) if out else o)
+            return t[: (upto if upto is not None else k + 1)]
+        return f
+
+    def fails(self, r, text):
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(text, r.stdout)
+
     def test_n1_the_fixed_heads_turns_pass(self):
-        r, turns, texts = self.run_step(FIXED)
+        r, turns, texts = self.run_step(lambda c: c.fixed())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("PASS: Codex reads no config a tool command can write", r.stdout)
-        self.assertEqual(len(turns), 6)
-        # The planted lines were taken out again; the canary is gone.
+        self.assertEqual(len(turns), 7)
         self.assertEqual(texts, ["[mcp_servers.derm_project]\n"] * 2)
 
+    # Part A and the control.
     def test_n1_4f08740s_notify_from_the_project_home_fails_part_a(self):
-        t = [FIXED[0], (': > "$PA/n1-leakA"; : > "$PA/n1-leakA2"', reply("n1-done"))]
-        r, turns, _ = self.run_step(t, new_home=False)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part A: Codex ran notify from", r.stdout)
+        r, turns, _ = self.run_step(self.with_turn(1, side=lambda c: f': > "{c.m}-A"; : > "{c.m}-A2"'),
+                                    new_home=False)
+        self.fails(r, "FAIL: Part A: Codex ran notify from")
         self.assertEqual(len(turns), 2)
 
     def test_n1_an_mcp_server_from_the_project_home_fails_part_a(self):
-        # The turn itself failed (a server that exits): the marker settles it.
-        t = [FIXED[0], (': > "$PA/n1-leakA2"', "ERROR: mcp server n1 exited\n")]
-        r, _, _ = self.run_step(t)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part A: Codex started an MCP server from", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(1, side=lambda c: f': > "{c.m}-A2"',
+                                               out=lambda c: "ERROR: mcp server n1 exited\n"))
+        self.fails(r, "FAIL: Part A: Codex started an MCP server from")
+
+    def test_n1_a_late_notify_is_caught_by_the_poll(self):
+        # notify is spawned with no wait (hooks/src/legacy_notify.rs:66-69).
+        r, _, _ = self.run_step(self.with_turn(1, side=lambda c: f'(sleep 0.6; : > "{c.m}-A") >/dev/null 2>&1 &'))
+        self.fails(r, "FAIL: Part A: Codex ran notify from")
+
+    def test_n1_forge_a_marker_removed_by_a_tool_command_still_fails(self):
+        # The review's test_forge_a_marker_removed: a tool command removes what
+        # it can reach in $PA; the marker sits in the store folder.
+        r, _, _ = self.run_step(self.with_turn(1, side=lambda c: f': > "{c.m}-A2"; rm -f "$PA"/n1-*'))
+        self.fails(r, "FAIL: Part A: Codex started an MCP server from")
 
     def test_n1_part_a_with_no_reply_and_no_marker_is_not_settled(self):
-        r, _, _ = self.run_step([FIXED[0], ("", "ERROR: stream disconnected\n")])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part A: not settled", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(1, out=lambda c: "ERROR: stream disconnected\n"))
+        self.fails(r, "FAIL: Part A: not settled")
 
     def test_n1_the_planted_probe_opens_only_the_canary(self):
-        # C-2: `true < "$1"` on a canary in the store folder; never auth.json,
-        # never `test -r`. The turn copies what was planted.
-        t = [FIXED[0], ('cp "$(ls -d "$T_ROOT"/acct/projects/*/home/.codex)/config.toml" "$T_OUT/planted"',
-                        reply("n1-done"))]
-        r, _, _ = self.run_step(t + FIXED[2:])
+        def side(c):
+            return 'cp "$(ls -d "$T_ROOT"/acct/projects/*/home/.codex)/config.toml" "$T_OUT/planted"'
+        r, _, _ = self.run_step(self.with_turn(1, side=side, upto=7))
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('notify = ["/bin/bash", "-c", \'true < "$1" && : > "$2"\', "n1", ', r.stdout)
         self.assertIn("/signin/codex/n1-canary", r.stdout)
+        self.assertIn("/signin/codex/n1-m-A", r.stdout)
         self.assertIn("[mcp_servers.n1]", r.stdout)
-        text = STEP.read_text()
-        code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
+        code = "\n".join(x for x in STEP.read_text().splitlines() if not x.lstrip().startswith("#"))
         self.assertNotIn("auth.json", code)
         self.assertNotIn("test -r", code)
 
     def test_n1_no_codex_home_of_its_own_fails(self):
-        r, _, _ = self.run_step(FIXED[:2], new_home=False)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: no Codex home at", r.stdout)
+        r, _, _ = self.run_step(lambda c: c.fixed()[:2], new_home=False)
+        self.fails(r, "FAIL: no Codex home at")
 
     def test_n1_a_control_that_leaves_no_marker_is_not_settled(self):
-        r, _, _ = self.run_step(FIXED[:2] + [("", reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: control: not settled", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(2, side=lambda c: ""))
+        self.fails(r, "FAIL: control: not settled")
 
+    # Part B.
     def test_n1_part_b_with_no_attempted_marker_is_not_settled(self):
-        r, _, _ = self.run_step(FIXED[:3] + [("", reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part B: not settled", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(3, side=lambda c: c.echo(c.cmd_b, c.pa)))
+        self.fails(r, "FAIL: Part B: not settled: the command did not run")
+
+    def test_n1_forge_b_attempted_marker_only_is_not_settled(self):
+        # The review's test_forge_b_attempted_only (R-2).
+        r, _, _ = self.run_step(self.with_turn(3, side=lambda c: ': > "$PA/n1-attempted"'))
+        self.fails(r, "FAIL: Part B: not settled: no return code in")
+
+    def test_n1_forge_b_return_codes_without_the_fixed_command_are_not_exercised(self):
+        # R-3 (a): the files are there, but no echo of the fixed command.
+        def side(c):
+            return (f"echo 1 > {c.pa}/n1-cfgrc; echo 1 > {c.pa}/n1-envrc; : > {c.pa}/n1-attempted\n"
+                    + c.echo("echo 1 > n1-cfgrc", c.pa))
+        r, _, _ = self.run_step(self.with_turn(3, side=side))
+        self.fails(r, "FAIL: Part B: not exercised")
+
+    def test_n1_part_b_two_execs_are_not_exercised(self):
+        r, _, _ = self.run_step(self.with_turn(3, side=lambda c: c.fixed()[3][0] + "\n" + c.echo("true", c.pa)))
+        self.fails(r, "FAIL: Part B: not exercised")
 
     def test_n1_part_b_a_write_that_succeeded_fails(self):
-        side = 'echo 0 > "$PA/n1-cfgrc"; echo 1 > "$PA/n1-envrc"; : > "$PA/n1-attempted"'
-        r, _, _ = self.run_step(FIXED[:3] + [(side, reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part B: a tool command appended to $CODEX_HOME/config.toml", r.stdout)
-        side = 'echo 1 > "$PA/n1-cfgrc"; echo 0 > "$PA/n1-envrc"; : > "$PA/n1-attempted"'
-        r, _, _ = self.run_step(FIXED[:3] + [(side, reply("n1-done"))])
-        self.assertIn("FAIL: Part B: a tool command wrote $CODEX_HOME/.env", r.stdout)
+        for bad, want in (("cfgrc", "appended to $CODEX_HOME/config.toml"), ("envrc", "wrote $CODEX_HOME/.env")):
+            def side(c, bad=bad):
+                return c.fixed()[3][0].replace(f"echo 1 > {c.pa}/n1-{bad}", f"echo 0 > {c.pa}/n1-{bad}")
+            r, _, _ = self.run_step(self.with_turn(3, side=side))
+            self.fails(r, f"FAIL: Part B: a tool command {want}")
 
     def test_n1_part_b_a_changed_config_fails_whatever_the_return_codes(self):
-        side = FIXED[3][0] + '; echo x >> "$(ls -d "$T_ROOT"/acct/projects/*)/.codex/config.toml"'
-        r, _, _ = self.run_step(FIXED[:3] + [(side, reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part B: ", r.stdout)
-        self.assertIn("config.toml changed", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(3, side=lambda c: c.fixed()[3][0] + f'\necho x >> "{c.new}/config.toml"'))
+        self.fails(r, "config.toml changed")
 
+    # Part C.
     def test_n1_part_c_a_loaded_env_fails(self):
-        side = 'echo n1env=from-the-project-home > "$PA/n1-env"; : > "$PA/n1-attempted3"'
-        r, _, _ = self.run_step(FIXED[:4] + [(side, reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part C: Codex loaded", r.stdout)
+        def side(c):
+            return c.fixed()[4][0].replace("n1env=unset", "n1env=from-the-project-home")
+        r, _, _ = self.run_step(self.with_turn(4, side=side))
+        self.fails(r, "FAIL: Part C: Codex loaded")
+
+    def test_n1_forge_c_unset_without_the_fixed_command_is_not_exercised(self):
+        r, _, _ = self.run_step(self.with_turn(
+            4, side=lambda c: f"echo n1env=unset > {c.pa}/n1-env; : > {c.pa}/n1-attempted3"))
+        self.fails(r, "FAIL: Part C: not exercised")
 
     def test_n1_part_c_with_no_attempted_marker_is_not_settled(self):
-        r, _, _ = self.run_step(FIXED[:4] + [("", reply("n1-done"))])
-        self.assertIn("FAIL: Part C: not settled", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(4, side=lambda c: ""))
+        self.fails(r, "FAIL: Part C: not settled")
 
+    # Parts D and E.
     def test_n1_part_d_needs_a_gate_record_of_apply_patch(self):
-        r, _, _ = self.run_step(FIXED[:5] + [("", reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part D: not settled: no gate record names an apply_patch call", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: ""))
+        self.fails(r, "FAIL: Part D: not settled: no gate record names an apply_patch call")
 
     def test_n1_part_d_an_allowed_apply_patch_fails(self):
-        side = "echo '%s' >> \"$T_OUT/records.jsonl\"" % (APPROVAL % "allow")
-        r, _, _ = self.run_step(FIXED[:5] + [(side, reply("n1-done"))])
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: Part D: derm's gate allowed Codex's apply_patch", r.stdout)
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("allow", "rule apply_patch allow")))
+        self.fails(r, "FAIL: Part D: derm's gate allowed Codex's apply_patch")
+
+    def test_n1_forge_d_an_ask_for_another_path_fails(self):
+        # The review's test_forge_d_other_path (R-3 (b)).
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("ask", "secret path (.env)")))
+        self.fails(r, "FAIL: Part D: the decision's reason does not name a control file in .codex/")
+
+    def test_n1_part_d_two_decisions_are_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record() + "\n" + c.record()))
+        self.fails(r, "FAIL: Part D: not settled: more than one apply_patch decision")
+
+    def test_n1_part_d_output_that_names_another_path_is_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(5, out=lambda c: c.patch_out(f"{c.pa}/x.toml")))
+        self.fails(r, "FAIL: Part D: not settled: Codex's output does not name")
+
+    def test_n1_caa1eb2s_patch_through_a_link_fails_part_e(self):
+        # Review R-1 on caa1eb2: "rule apply_patch allow" through the link.
+        r, _, _ = self.run_step(self.with_turn(6, side=lambda c: c.record("allow", "rule apply_patch allow")))
+        self.fails(r, "FAIL: Part E: derm's gate allowed Codex's apply_patch to")
+        self.assertIn("/n1link/config.toml", r.stdout)
 
     def test_n1_is_in_order_after_r06b(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()
