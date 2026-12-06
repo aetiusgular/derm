@@ -72,7 +72,7 @@ pub fn main(args: &Args) -> u8 {
 }
 
 /// What the modes do not protect against (case 89, review SR-5).
-pub const SIGNIN_AS_YOU: &str = "derm signin mode refuses inside a chat and the presets deny it, but sign-in modes do not hold against a program running as you: it can change what derm reads, and reach your sign-ins without derm; a chat under --boundary none runs as you; the default is a convenience, not a boundary (review SR-5)";
+pub const SIGNIN_AS_YOU: &str = "derm signin mode refuses inside a chat and the presets deny it, but sign-in modes do not hold against a program running as you: it can change what derm reads, and reach your sign-ins without derm; with no agent account, a chat under --boundary none runs as you; the default is a convenience, not a boundary (review SR-5)";
 
 /// Step S6: each sign-in's mode as set (or call 25's default), and each
 /// agent account's last renewal from derm's own `signin.connect` records.
