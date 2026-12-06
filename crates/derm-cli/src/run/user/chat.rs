@@ -409,6 +409,23 @@ pub(crate) fn wrap(
         false
     };
     let mut gate = project::harness_gate(&harness, &helper, pi_pkg.as_deref());
+    if harness == "codex" {
+        // N-1 (d), review C-4: a project layer Codex would read that acts in
+        // this chat's own domain stops the start (`codex_project`). Codex's
+        // `-C`/`--cd` moves where it looks, so that folder is read too.
+        let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        for dir in std::iter::once(PathBuf::from(ctx.cwd))
+            .chain(codex_cd(&launch.args[at..]).map(|d| Path::new(ctx.cwd).join(d)))
+        {
+            super::codex_project::refusal(&dir).map_err(|e| (1, e))?;
+        }
+        // N-1 (d): derm's gateway entry and the provider pinned on Codex's
+        // own line, beside derm's hooks; the whole line is read for a
+        // provider already named (the tap's pairs go before the harness's
+        // own words, `tap::environment`).
+        let daemon = entry_rel.as_ref().and(daemon.as_deref());
+        gate.args.extend(project::codex_pins(daemon, &launch.args));
+    }
     if harness == "pi" {
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
         if let Some(flag) =
@@ -634,6 +651,11 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     if harness == "codex" {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
         v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
+        // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
+        // Codex home's move to `<project>/.codex` leaves open.
+        v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it and does not refuse it (N-1, gate ask only)");
+        v.push("a project AGENTS.md that is a link into the store, which Codex reads itself into the model's context (N-1, open)");
+        v.push("a hook the person trusted in a project's .codex whose command runs a script a command can rewrite: it keeps its trust, and runs as /bin/bash in this chat's domain when the turn has no shell (N-1, open)");
     }
     if harness == "pi" {
         v.push("Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open)");
@@ -1002,6 +1024,20 @@ pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
         "{} is not a plain file inside Codex's package: without it Codex's launcher looks for its native binary outside the package derm checked (a sibling package, or the project home's .node_modules, which the chat writes); reinstall Codex as root with its optional packages (`sudo npm install -g @openai/codex`), then run the chown line derm names, and start the chat again",
         manifest.display()
     ))
+}
+
+/// N-1 (d), review C-4: the folder Codex's `-C`/`--cd` names on the chat's
+/// line, if any (Codex 0.167.2 `utils/cli/src/shared_options.rs:67`, `--cd`,
+/// short `-C`), as
+/// written: relative to the chat's folder when not absolute.
+pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
+    args.iter().enumerate().find_map(|(i, a)| match a.as_str() {
+        "-C" | "--cd" => args.get(i + 1).cloned(),
+        _ => a
+            .strip_prefix("--cd=")
+            .or_else(|| a.strip_prefix("-C").filter(|r| !r.is_empty()))
+            .map(str::to_string),
+    })
 }
 
 /// `derm-daemon` beside the helper, when it is a root-owned copy.

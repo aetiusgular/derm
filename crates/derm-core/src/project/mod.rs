@@ -107,7 +107,7 @@ pub mod layout {
     /// `hooks.json` Codex reads at its next start. Named `.codex` (review
     /// condition C-1) so the gate's control list (`policy::CONTROL_PATHS`,
     /// step 7a) still names it.
-    pub const CODEX_HOME: &str = "codex";
+    pub const CODEX_HOME: &str = ".codex";
 
     /// `<account home>/projects/<id>`.
     pub fn project_dir(account_home: &str, id: &super::ProjectId) -> String {

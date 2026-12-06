@@ -49,7 +49,36 @@ pub(crate) const REFUSED_KEYS: &[&str] = &[
 /// start, named as a dotted path; `Ok(None)` when none does; `Err` when it
 /// is not TOML derm can read.
 pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
-    let _ = text;
+    let doc: toml_edit::DocumentMut = text
+        .parse()
+        .map_err(|_| "is not TOML derm can read".to_string())?;
+    let root = doc.as_table();
+    if let Some(k) = REFUSED_KEYS.iter().find(|k| root.contains_key(k)) {
+        return Ok(Some(k.to_string()));
+    }
+    let server = super::project::SERVER;
+    if let Some(s) = root
+        .get("mcp_servers")
+        .and_then(|i| i.as_table_like())
+        .and_then(|t| t.get(server))
+    {
+        let first = s
+            .as_table_like()
+            .and_then(|t| t.iter().next().map(|(k, _)| k.to_string()));
+        return Ok(Some(match first {
+            Some(k) => format!("mcp_servers.{server}.{k}"),
+            None => format!("mcp_servers.{server}"),
+        }));
+    }
+    if let Some(agents) = root.get("agents").and_then(|i| i.as_table_like()) {
+        for (role, v) in agents.iter() {
+            if v.as_table_like()
+                .is_some_and(|t| t.contains_key("config_file"))
+            {
+                return Ok(Some(format!("agents.{role}.config_file")));
+            }
+        }
+    }
     Ok(None)
 }
 
@@ -85,7 +114,33 @@ fn is_root(dir: &Path) -> bool {
 /// `cwd` sets a key of [`refused_key`]. A `.codex` that is a link, a file
 /// that is a link or over 1 MiB, or text that is not TOML stops it too.
 pub(crate) fn refusal(cwd: &Path) -> Result<(), String> {
-    let _ = cwd;
+    for dir in layer_dirs(cwd) {
+        let folder = dir.join(".codex");
+        // A `.codex` that is a plain file is no layer (Codex reads only a
+        // folder, `loader/mod.rs:1866-1873`).
+        if std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let f = folder.join("config.toml");
+        let Some(text) = crate::run::claude_gate::read_chat_file(&f, &folder)? else {
+            continue;
+        };
+        match refused_key(&text) {
+            Ok(None) => {}
+            Ok(Some(k)) => {
+                return Err(format!(
+                    "{} sets {k}, which Codex would act on in this account chat's own domain, where its sign-in store is readable (N-1); remove it there and start the chat again",
+                    f.display()
+                ))
+            }
+            Err(why) => {
+                return Err(format!(
+                    "{} {why}, so derm cannot tell what it sets for this account chat; fix it or move it and start the chat again",
+                    f.display()
+                ))
+            }
+        }
+    }
     Ok(())
 }
 

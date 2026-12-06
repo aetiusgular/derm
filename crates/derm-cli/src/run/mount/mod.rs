@@ -62,8 +62,9 @@ pub(crate) const HIDDEN_SOCKETS: &[&str] = &[
 ];
 /// SBT-5 (S box test): Codex 0.167.2's app-server control socket, under the
 /// Codex home (`app_server_control_socket_path`, `app-server-transport/src/
-/// transport/mod.rs:56-73`), which in an account chat is the project home's
-/// `.codex` (`CODEX_HOME` unset, `HOME` the project home). Codex's TUI run
+/// transport/mod.rs:56-73`), which in an account chat was the project
+/// home's `.codex` (`CODEX_HOME` unset, `HOME` the project home), and since
+/// N-1 (d) is the project's own `.codex`; both are covered. Codex's TUI run
 /// as the account outside derm starts a detached daemon that listens there
 /// (`tui/src/startup_orchestration.rs:570-645`, `daemon_auto_start` on by
 /// default, `features/src/lib.rs:1103-1108`); derm's own chats never use it,
@@ -238,11 +239,21 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         project: Some(p.project_dir.to_string()),
         tool_hides: p.tool_hides.clone(),
         // Every chat, whatever its harness: a Codex daemon in the project
-        // home is in reach of any of the project's chats.
-        cover_dirs: vec![format!(
-            "{}/home/{CODEX_APP_SERVER_DIR}",
-            p.project_dir.trim_end_matches('/')
-        )],
+        // home is in reach of any of the project's chats. N-1 (d): and in
+        // the project's own Codex home, which an account Codex chat's
+        // `CODEX_HOME` names (`layout::codex_home`); the socket's folder is
+        // relative to the Codex home (`app-server-transport/src/transport/
+        // mod.rs:56-73`), so it is `.codex/app-server-control` there too.
+        cover_dirs: vec![
+            format!(
+                "{}/home/{CODEX_APP_SERVER_DIR}",
+                p.project_dir.trim_end_matches('/')
+            ),
+            format!(
+                "{}/{CODEX_APP_SERVER_DIR}",
+                p.project_dir.trim_end_matches('/')
+            ),
+        ],
         codex_shells: false,
         shell_over: Vec::new(),
         tool_reads: p.tool_reads.clone(),
@@ -311,6 +322,11 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             for (n, _) in layer.entry_names() {
                 t.exec.push(format!("{dir}/{n}"));
             }
+            // N-1 (d): a read, and no more, of what the tool shell needs
+            // under a hidden folder (a Codex chat's shell snapshot).
+            t.read.extend(resolve(&layer.tool_reads)?);
+            t.read.sort();
+            t.read.dedup();
             Some(t)
         }
     };

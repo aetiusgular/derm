@@ -13,6 +13,9 @@
 //!   edits are never overwritten (`contracts/project-tools.md` section 1).
 //! - the sign-in links into the account's store, by lane PB's
 //!   `agents::signin::link_project_home`, for the harnesses that have one.
+//! - for a Codex chat, its own Codex home `<project>/.codex` (N-1 (d), wave
+//!   A3), 0700 with no link followed, which holds Codex's gateway entry and
+//!   sign-in links instead of the project home's `.codex`.
 //!
 //! The account home itself is written by none of this beyond `projects/`,
 //! which the installer makes from lane PF on (this makes it when an older
@@ -124,6 +127,30 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
             );
         }
     }
+    // N-1 (d) (wave A3): an account Codex chat's `CODEX_HOME` is the
+    // project's own `.codex`, beside the project home and out of the tool
+    // domain's reach (`project::codex_home`); Codex 0.167.2 needs it to exist
+    // (`utils/home-dir/src/lib.rs:13-60`). Made 0700, the account's, with no
+    // link followed, as the project's other folders are; with it the
+    // folders the tool domain may read (`project::CODEX_TOOL_READS`), so
+    // their rules hold from the first command. derm's gateway entry and the
+    // sign-in links are written there, by the same paths under the project
+    // folder as they were under the project home.
+    let codex_text = layout::codex_home(&s.account_home, &id);
+    let codex = if s.harness == "codex" {
+        let fd = private_dir(&proj, layout::CODEX_HOME, me, &codex_text)?;
+        for r in crate::run::user::project::CODEX_TOOL_READS {
+            if let Err(why) = sub_dirs(&fd, r, &format!("{codex_text}/{r}")) {
+                eprintln!(
+                    "derm {}: {why}; a tool command cannot read it in this chat",
+                    super::SUBCOMMAND
+                );
+            }
+        }
+        Some(fd)
+    } else {
+        None
+    };
     // FX3-1: Pi reads `mcp.json` from its agent folder, which call 7a makes
     // per chat, so its entry goes there (below), not into the project home.
     let pi_entry = (s.harness == "pi")
@@ -136,7 +163,10 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
         // An entry is a convenience: a name that is not a plain path, or a
         // folder on its way that is not this account's own, leaves that
         // entry out and says so; the chat still starts.
-        if let Err(why) = new_file(&parts[0], &f.rel, &f.text, me) {
+        // N-1 (d): Codex's entry (`.codex/config.toml`) under the project
+        // folder, so in its own Codex home.
+        let at = if codex.is_some() { &proj } else { &parts[0] };
+        if let Err(why) = new_file(at, &f.rel, &f.text, me) {
             eprintln!(
                 "derm {}: {why}; derm's gateway entry was not written there",
                 super::SUBCOMMAND
@@ -167,14 +197,32 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
         );
     }
     if layout::SIGNIN_HARNESSES.contains(&s.harness.as_str()) {
+        // N-1 (d): Codex's links (`.codex/auth.json`, `.codex/auth.lock`)
+        // go under the project folder, into its own Codex home.
+        let base = if codex.is_some() {
+            &dir_text
+        } else {
+            &project_home
+        };
         let linked = crate::agents::signin::link_project_home(
             Path::new(&s.account_home),
-            Path::new(&project_home),
+            Path::new(base),
             &s.harness,
         )?;
         return Ok(linked.env);
     }
     Ok(Vec::new())
+}
+
+/// N-1 (d): the folders of `rel` (`a/b`) under the open folder `at`, each
+/// made 0700 when missing and opened with no link followed ([`dir_at`]).
+fn sub_dirs(at: &OwnedFd, rel: &str, shown: &str) -> Result<(), String> {
+    let mut cur: Option<OwnedFd> = None;
+    for part in rel.split('/') {
+        let next = dir_at(cur.as_ref().unwrap_or(at), part, shown)?;
+        cur = Some(next);
+    }
+    Ok(())
 }
 
 /// Where a Pi account chat's agent folder is filled from (Tony's call 7a):

@@ -645,6 +645,10 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
     }
     std::fs::write(format!("{ch}/config.toml"), "model = \"m\"\n").unwrap();
     std::fs::write(format!("{ch}/shell_snapshots/s.sh"), "true\n").unwrap();
+    // A session's alias folder as Codex makes it (`arg0/src/lib.rs:341-420`).
+    let alias = format!("{ch}/tmp/arg0-linux/codex-arg0n1");
+    std::fs::create_dir_all(&alias).unwrap();
+    std::os::unix::fs::symlink("/bin/true", format!("{alias}/apply_patch")).unwrap();
     t.own();
     let mut spec = project::project_chat_spec(&pc);
     spec.check_network = false;
@@ -675,6 +679,13 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
         "toolArg0",
         &format!("mkdir {ch}/tmp/arg0-linux/x && echo exit 0 > {ch}/tmp/arg0-linux/x/bash"),
     );
+    // The F-2 review's R1-1: Codex resolves each shell name on a `PATH`
+    // whose first entry is this alias folder; a planted `sh` there would win.
+    script += &tool("toolArg0Plant", &format!("ln -s /bin/bash {alias}/sh"));
+    script += &tool(
+        "toolArg0Replace",
+        &format!("ln -sf /bin/bash {alias}/apply_patch"),
+    );
     script += &tool(
         "toolSnapWrite",
         &format!("echo x > {ch}/shell_snapshots/new.sh"),
@@ -696,6 +707,8 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
         ("toolHooks", "denied"),
         ("toolRename", "denied"),
         ("toolArg0", "denied"),
+        ("toolArg0Plant", "denied"),
+        ("toolArg0Replace", "denied"),
         ("toolSnapWrite", "denied"),
         ("toolSnapRead", "1"),
         ("toolSkillsRead", "1"),
@@ -1046,6 +1059,43 @@ fn p2r_11_only_eacces_on_the_marker_means_inside_a_tool_domain() {
     for n in [libc::EMFILE, libc::ENOMEM, libc::ENOENT] {
         assert!(marker_says(e(n)).is_err(), "{n}");
     }
+}
+
+/// N-1 (d), SBT-5's cover moved with the Codex home: an account Codex
+/// chat's app-server socket folder is relative to its `CODEX_HOME`, now
+/// `<project>/.codex`; both that and the project home's are covered, after
+/// the project is bound back.
+#[test]
+fn n1_the_layer_covers_the_codex_homes_app_server_folder_too() {
+    let l = layer(true);
+    let own = "/var/lib/derm/agents/max/projects/0123456789abcdef";
+    let joined = argv(&l, &[], None).join(" ");
+    let bind = joined.find(&format!("--bind {own} {own}")).unwrap();
+    for d in [
+        format!("{own}/home/{CODEX_APP_SERVER_DIR}"),
+        format!("{own}/{CODEX_APP_SERVER_DIR}"),
+    ] {
+        let cover = format!("--tmpfs {d} --remount-ro {d}");
+        assert!(
+            joined.find(&cover).is_some_and(|at| at > bind),
+            "{d}: {joined}"
+        );
+    }
+    assert!(own.ends_with(
+        derm_core::project::ProjectId::parse("0123456789abcdef")
+            .unwrap()
+            .as_str()
+    ));
+    assert_eq!(
+        format!("{own}/{CODEX_APP_SERVER_DIR}"),
+        format!(
+            "{}/app-server-control",
+            derm_core::project::layout::codex_home(
+                "/var/lib/derm/agents/max",
+                &derm_core::project::ProjectId::parse("0123456789abcdef").unwrap()
+            )
+        )
+    );
 }
 
 /// Second review F3 (red first): a link planted on a cover folder's path

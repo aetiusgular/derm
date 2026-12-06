@@ -8,6 +8,8 @@
 //! read again (`plans/parallel/acctP_PB.md`, Research):
 //!
 //! - Codex 0.167.2: `<home>/.codex/auth.json` and `<home>/.codex/auth.lock`
+//!   (for an account Codex chat `<home>` is the project folder, so the links
+//!   are in its own `CODEX_HOME`, `<project>/.codex`; N-1 (d), wave A3)
 //!   are links to the store's. Codex resolves every link in the path to the
 //!   target, writes `.auth-*` in the target's folder and renames it onto the
 //!   target, so the link survives (`login/src/auth/storage_file.rs:10-62`,

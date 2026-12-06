@@ -120,8 +120,7 @@ pub(crate) fn project_env(c: &ProjectChat<'_>) -> Vec<(String, String)> {
 /// write rights and out of the tool domain's ([`tool_cover`]). `None` for
 /// any other harness.
 pub(crate) fn codex_home(c: &ProjectChat<'_>) -> Option<String> {
-    let _ = c;
-    None
+    (c.harness == "codex").then(|| layout::codex_home(c.account_home, c.project))
 }
 
 /// N-1 (d), review conditions C-6: the folders under Codex's home that the
@@ -155,6 +154,13 @@ pub(crate) fn tool_cover(c: &ProjectChat<'_>) -> ToolCover {
     }
     t.hides
         .push(crate::agents::signin::store_dir(c.account_home, c.harness));
+    if let Some(h) = codex_home(c) {
+        t.reads = CODEX_TOOL_READS
+            .iter()
+            .map(|r| format!("{h}/{r}"))
+            .collect();
+        t.hides.push(h);
+    }
     t
 }
 
@@ -169,8 +175,8 @@ fn posix_shell() -> &'static str {
 }
 
 /// The folders a chat of this project writes besides its own: its project's
-/// home, temp and runtime folders, and its harness's sign-in store folder
-/// when it has one (section 2.2).
+/// home, temp and runtime folders, its harness's sign-in store folder when
+/// it has one (section 2.2), and a Codex chat's own Codex home (N-1 (d)).
 pub(crate) fn project_writable(c: &ProjectChat<'_>) -> Vec<String> {
     let mut w = vec![
         c.part(layout::HOME),
@@ -180,6 +186,7 @@ pub(crate) fn project_writable(c: &ProjectChat<'_>) -> Vec<String> {
     if layout::SIGNIN_HARNESSES.contains(&c.harness) {
         w.push(layout::signin_dir(c.account_home, c.harness));
     }
+    w.extend(codex_home(c));
     w
 }
 
@@ -329,7 +336,8 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
         // Box research BR-4's Codex half: Codex 0.167.2 checks for a new
         // release at start and writes `$CODEX_HOME/version.json`, the
         // project home's (`tui/src/updates.rs:27-48`,
-        // `updates_cache.rs:20-22`), then offers to run the update; off by
+        // `updates_cache.rs:20-22`; the chat's own Codex home since N-1 (d)),
+        // then offers to run the update; off by
         // its own key on its command line, beside derm's hooks, so the
         // project home's `config.toml` cannot turn it on
         // (`config_toml.rs:533`, `core/src/config/mod.rs:4316`).
@@ -380,8 +388,44 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
 /// writing its home (which the gate asks, review C-1). Values are written
 /// as TOML by `toml_edit`; `None` daemon gets the provider pin alone.
 pub(crate) fn codex_pins(daemon: Option<&str>, line: &[String]) -> Vec<String> {
-    let _ = (daemon, line);
-    Vec::new()
+    let mut pins: Vec<(String, toml_edit::Value)> = Vec::new();
+    if let Some(entry) = daemon.and_then(|d| gateway_entry("codex", d).map(|_| d)) {
+        let strings = |v: &[&str]| {
+            let mut a = toml_edit::Array::new();
+            for s in v {
+                a.push(*s);
+            }
+            toml_edit::Value::Array(a)
+        };
+        let key = |k: &str| format!("mcp_servers.{SERVER}.{k}");
+        pins.push((key("command"), entry.into()));
+        pins.push((key("args"), strings(&["project-mcp"])));
+        pins.push((key("env_vars"), strings(SERVER_VARS)));
+        pins.push((key("enabled"), true.into()));
+    }
+    if !names_provider(line) {
+        pins.push(("model_provider".into(), "openai".into()));
+    }
+    pins.into_iter()
+        .flat_map(|(k, v)| ["-c".to_string(), format!("{k}={}", v.to_string().trim())])
+        .collect()
+}
+
+/// Whether Codex's line already sets `model_provider` by `-c` or `--config`
+/// (the tap's provider, or the person's own choice; clap takes `-cX` and
+/// `--config=X` too, `utils/cli/src/config_override.rs`).
+fn names_provider(line: &[String]) -> bool {
+    let is = |v: &str| v.trim_start().starts_with("model_provider=");
+    line.iter().enumerate().any(|(i, a)| {
+        let next = || line.get(i + 1).is_some_and(|v| is(v));
+        match a.as_str() {
+            "-c" | "--config" => next(),
+            _ => a
+                .strip_prefix("--config=")
+                .or_else(|| a.strip_prefix("-c"))
+                .is_some_and(is),
+        }
+    })
 }
 
 fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gate {
