@@ -424,6 +424,24 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
         g.line.push_str(
             "; Codex loads no plugins or apps in this chat (features.plugins and features.apps off, unless a workspace pins them on): its tools are derm's and the project's, not the ChatGPT account's",
         );
+        // F-1 fix round 4, review RR3-3: `skill_mcp_dependency_install`
+        // (stable, on by default, `features/src/lib.rs:1980-1985` at
+        // `rust-v0.167.2`) has Codex, for a skill the person mentions, write
+        // the MCP servers the skill's `agents/openai.yaml` declares into
+        // `$CODEX_HOME/config.toml` itself and start them at once
+        // (`core/src/mcp_skill_dependencies.rs:40-243`): not an
+        // `apply_patch`, so derm's gate never sees it, and not routed. A
+        // project skill sits in `.agents/skills` between the root and the
+        // folder (`ext/skills/src/host_roots.rs:216-240`), which commands
+        // write. The pin is the key Codex's own `features list` reads (V by
+        // run, `rr3_3_the_real_codex_…`); a workspace pin wins, as above.
+        g.args.extend([
+            "-c".to_string(),
+            "features.skill_mcp_dependency_install=false".to_string(),
+        ]);
+        g.line.push_str(
+            "; Codex installs no MCP server a skill declares (features.skill_mcp_dependency_install off, unless a workspace pins it on)",
+        );
     }
     g
 }
@@ -1026,6 +1044,98 @@ mod tests {
         }
     }
 
+    /// F-1 fix round 4, review RR3-3 (red first): an account's Codex chat
+    /// installs no MCP server a skill declares. Codex 0.167.2's
+    /// `skill_mcp_dependency_install` is stable and on by default
+    /// (`features/src/lib.rs:1980-1985`); for a skill the person mentions it
+    /// writes the skill's `dependencies.tools` servers into `$CODEX_HOME`'s
+    /// `config.toml` itself (not an `apply_patch`, so derm's gate never sees
+    /// it) and starts them at once, unrouted, asking first only when the
+    /// approval policy asks (`core/src/mcp_skill_dependencies.rs:40-243`);
+    /// a project skill sits in `.agents/skills`, which commands write. Red
+    /// on `8bc9708`: no such pair.
+    #[test]
+    fn rr3_3_an_account_codex_chat_installs_no_skill_mcp_dependency() {
+        for derm in ["/usr/local/bin/derm", "/bad path/derm"] {
+            let g = harness_gate("codex", derm, None);
+            assert!(
+                g.args
+                    .windows(2)
+                    .any(|w| w[0] == "-c" && w[1] == "features.skill_mcp_dependency_install=false"),
+                "{derm}: {:?}",
+                g.args
+            );
+            assert!(
+                g.line.contains("installs no MCP server a skill declares"),
+                "{derm}: {}",
+                g.line
+            );
+        }
+        for h in ["pi", "claude-code"] {
+            assert!(
+                !harness_gate(h, "/usr/local/bin/derm", None)
+                    .args
+                    .iter()
+                    .any(|a| a.contains("skill_mcp")),
+                "{h}"
+            );
+        }
+    }
+
+    /// RR3-3 against the real Codex 0.167.2 (`DERM_CODEX_BIN`): with derm's
+    /// whole Codex gate line, `codex features list` reads
+    /// `skill_mcp_dependency_install`, `plugins` and `apps` as off. Codex
+    /// only warns on a feature key it does not know (`features/src/lib.rs:
+    /// 796`), so the row, not the exit, shows the key is Codex's own. A
+    /// scratch `CODEX_HOME`, no sign-in.
+    #[test]
+    #[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+    fn rr3_3_the_real_codex_reads_the_skill_dependency_pin_as_off() {
+        let Some(codex) = std::env::var_os("DERM_CODEX_BIN") else {
+            panic!("not run: no DERM_CODEX_BIN");
+        };
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target")
+            .join(format!("rr3-3-{}", uuid::Uuid::new_v4().simple()));
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let list = |args: &[String]| -> std::collections::BTreeMap<String, String> {
+            let out = std::process::Command::new(&codex)
+                .args(args)
+                .args(["features", "list"])
+                .env("CODEX_HOME", &home)
+                .env("HOME", &root)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .filter_map(|l| {
+                    let w: Vec<&str> = l.split_whitespace().collect();
+                    (w.len() == 3).then(|| (w[0].to_string(), w[2].to_string()))
+                })
+                .collect()
+        };
+        let before = list(&[]);
+        let after = list(&harness_gate("codex", "/usr/local/bin/derm", None).args);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            before
+                .get("skill_mcp_dependency_install")
+                .map(String::as_str),
+            Some("true"),
+            "{before:?}"
+        );
+        for k in ["skill_mcp_dependency_install", "plugins", "apps"] {
+            assert_eq!(
+                after.get(k).map(String::as_str),
+                Some("false"),
+                "{k}: {after:?}"
+            );
+        }
+    }
+
     fn var(env: &[(String, String)], k: &str) -> Option<String> {
         env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
     }
@@ -1507,8 +1617,9 @@ mod tests {
         let c = harness_gate("codex", d, None);
         assert_eq!((c.expected, c.how), (false, "session-flags"));
         // The hooks' two `-c` pairs, BR-4's update check off, BT2-3's
-        // plugins and apps off, and Codex's own sandbox off (lane PG, SBT-4).
-        assert_eq!(c.args.len(), 12);
+        // plugins and apps off, RR3-3's skill MCP-dependency install off
+        // (F-1 fix round 4), and Codex's own sandbox off (lane PG, SBT-4).
+        assert_eq!(c.args.len(), 14);
         let p = harness_gate("pi", d, Some(PI_PACKAGE));
         assert_eq!((p.expected, p.how), (true, "cli-package"));
         assert_eq!(p.args, vec!["-e".to_string(), PI_PACKAGE.to_string()]);

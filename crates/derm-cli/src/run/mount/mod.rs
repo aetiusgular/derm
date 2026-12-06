@@ -39,7 +39,13 @@
 //!   Codex chat `sh`, `zsh`, `pwsh`, `powershell` and `cmd`, each a script
 //!   whose interpreter is derm, F-2), its spec, and a marker, each a
 //!   read-only bind of data the helper wrote (`--ro-bind-data`); in a Codex
-//!   chat the tool `sh` also covers `/bin/sh`'s real file.
+//!   chat the tool `sh` also covers `/bin/sh`'s real file;
+//! - in a Codex chat with the tool shell, the `.codex` of each folder on
+//!   Codex's folder chain that its commands could write in, read-only for
+//!   the chat's life, each such folder bound on itself so it cannot be
+//!   renamed away (F-1 fix round 3, review RR2-1, [`config_args`]), bound
+//!   before every mount inside them (fix round 4, RR3-1); a file there with
+//!   another name refuses the start (RR3-2, [`ready_config_dir`]).
 //!
 //! Linux only, as `run/landlock`.
 
@@ -129,7 +135,31 @@ pub(crate) struct Layer {
     /// `tmp/arg0-linux`, `project::CODEX_TOOL_READS`), and nothing else.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_reads: Vec<String>,
+    /// F-1 fix round 3, review RR2-1: in a Codex chat, each folder on
+    /// Codex's folder chain that a tool command could write in, whose
+    /// `.codex` (Codex's project config layer) is read-only in the layer for
+    /// the chat's life ([`config_args`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_dirs: Vec<ConfigDir>,
 }
+
+/// F-1 fix round 3, review RR2-1: one folder Codex 0.167.2 reads a project
+/// config layer from (`<dir>/.codex/config.toml`, and that folder's
+/// `hooks.json` and `rules`; `discover_project_layers`, `config/src/loader/
+/// mod.rs:1835-1945` at `rust-v0.167.2`), again for every new thread, a
+/// `/cd` and an MCP reload, not only at its start (V by run: a project
+/// config created after the first thread started its server in the
+/// second). `dir` is at or under `base`, a folder the chat's tool commands
+/// write, so they could write `dir/.codex` too.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ConfigDir {
+    pub base: String,
+    pub dir: String,
+}
+
+/// The name of Codex's project config folder in each folder of its chain.
+pub(crate) const CODEX_CONFIG_DIR: &str = ".codex";
 
 impl Layer {
     /// The tool shell's folder inside the layer.
@@ -258,6 +288,7 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         codex_shells: false,
         shell_over: Vec::new(),
         tool_reads: p.tool_reads.clone(),
+        config_dirs: Vec::new(),
     }
 }
 
@@ -315,6 +346,8 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
         Some(dir) => {
             let hides: Vec<String> = resolve(&layer.tool_hides)?;
             let mut t = inner.clone();
+            // F-1: the listing is the chat's, never a tool command's.
+            t.codex_mcp = None;
             let keep = |v: &mut Vec<String>| v.retain(|p| !hides.contains(p) && *p != dir);
             keep(&mut t.read);
             keep(&mut t.exec);
@@ -523,6 +556,274 @@ pub(crate) fn ensure_cover_dir(base: &str, full: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// F-1 fix round 3, review RR2-1: readies one [`ConfigDir`] before the
+/// layer, as the account. It walks from `base` to `dir` one part at a time
+/// with no link followed, making nothing (a link, a missing part or a part
+/// that is not a folder refuses the start: bubblewrap follows links on a
+/// destination, and Codex keeps the links in its folder,
+/// `canonicalize_existing_preserving_symlinks`). Then `dir/.codex`, with no
+/// link followed: a folder or a file is bound read-only as it is; a missing
+/// one is made (0755, empty) so it can be, which `Ok(true)` says (fail
+/// safe: a tool command could otherwise make it during the chat, and Codex
+/// reads a project layer from a folder made after its start, V by run);
+/// anything else, such as a link, refuses the start, and so does a folder
+/// holding a hard-linked file ([`no_hard_links`], RR3-2). Codex's own sandbox
+/// does the same for its commands: `<root>/.codex` read-only, made as an
+/// empty read-only folder when missing (`default_read_only_subpaths_for_
+/// writable_root`, `protocol/src/permissions.rs:2360-2401`;
+/// `append_missing_read_only_subpath_args`, `linux-sandbox/src/bwrap.rs:
+/// 1299-1306` at `rust-v0.167.2`).
+pub(crate) fn ready_config_dir(c: &ConfigDir) -> Result<bool, String> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let base = c.base.trim_end_matches('/');
+    let rel = if c.dir == base {
+        ""
+    } else {
+        c.dir
+            .strip_prefix(base)
+            .and_then(|r| r.strip_prefix('/'))
+            .ok_or_else(|| format!("{} is not under {base}", c.dir))?
+    };
+    let open = |at: i32, name: &CString| -> std::io::Result<OwnedFd> {
+        // SAFETY: `name` is a C string that lives across the call.
+        let fd = unsafe {
+            libc::openat(
+                at,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a descriptor we just opened and own.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let cs = |s: &str| CString::new(s).map_err(|_| format!("{}: a NUL in the path", c.dir));
+    let mut cur = open(libc::AT_FDCWD, &cs(base)?)
+        .map_err(|e| format!("{base} is a link or not a folder ({e})"))?;
+    let mut shown = base.to_string();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        if part == "." || part == ".." {
+            return Err(format!("{}: not a plain path", c.dir));
+        }
+        shown = format!("{shown}/{part}");
+        cur = open(cur.as_raw_fd(), &cs(part)?).map_err(|e| {
+            format!("{shown} is a link or not a folder ({e}); Codex reads its project config there, so derm cannot keep it from this chat's commands; remove the link and start the chat again")
+        })?;
+    }
+    let name = cs(CODEX_CONFIG_DIR)?;
+    // SAFETY: a zeroed stat filled by fstatat on an open folder.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::fstatat(
+            cur.as_raw_fd(),
+            name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    let at = format!("{shown}/{CODEX_CONFIG_DIR}");
+    if r != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::ENOENT) {
+            return Err(format!("{at}: {e}"));
+        }
+        // SAFETY: as above; `cur` is an open folder.
+        if unsafe { libc::mkdirat(cur.as_raw_fd(), name.as_ptr(), 0o755) } != 0 {
+            return Err(format!("{at}: {}", std::io::Error::last_os_error()));
+        }
+        return Ok(true);
+    }
+    match st.st_mode & libc::S_IFMT {
+        libc::S_IFDIR => {
+            let codex = open(cur.as_raw_fd(), &name).map_err(|e| format!("{at}: {e}"))?;
+            let mut seen = 0usize;
+            no_hard_links(&codex, &at, 0, &mut seen)?;
+            Ok(false)
+        }
+        libc::S_IFREG => Ok(false),
+        _ => Err(format!(
+            "{at} is a link or not a folder or file; Codex reads its project config there, so derm cannot keep it from this chat's commands; remove it and start the chat again"
+        )),
+    }
+}
+
+/// The most entries, and the deepest folder, [`no_hard_links`] reads in one
+/// `.codex` before it refuses the start rather than leave a file unread.
+const CONFIG_DIR_ENTRIES: usize = 4096;
+const CONFIG_DIR_DEPTH: usize = 16;
+
+/// F-1 fix round 4, review RR3-2: a read-only bind keeps out writes
+/// through its own names only, so a regular file in a covered `.codex`
+/// that has another name (a hard link made before the chat, from a folder
+/// a command writes) could be written through that name mid-chat (V by run:
+/// the re-review's `hardlinkBypass=1`). Every regular file in `dir` (an
+/// open `.codex`, read with no link followed), at any depth, with
+/// `st_nlink > 1` refuses the start, as a link at `.codex` does. A folder
+/// over [`CONFIG_DIR_ENTRIES`] entries or [`CONFIG_DIR_DEPTH`] deep refuses
+/// it too (fail closed). Links inside are left as they are: Codex refuses
+/// none, and `config.toml` as a link already refuses the start
+/// (`codex_project::refusal`).
+fn no_hard_links(
+    dir: &std::os::fd::OwnedFd,
+    shown: &str,
+    depth: usize,
+    seen: &mut usize,
+) -> Result<(), String> {
+    use std::ffi::CStr;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    if depth > CONFIG_DIR_DEPTH {
+        return Err(format!(
+            "{shown} is more than {CONFIG_DIR_DEPTH} folders deep inside .codex, so derm cannot check it is not linked elsewhere; Codex reads its project config there; flatten it and start the chat again"
+        ));
+    }
+    // SAFETY: dup of a descriptor we own; fdopendir takes the copy and
+    // closedir closes it.
+    let copy = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(format!("{shown}: {}", std::io::Error::last_os_error()));
+    }
+    let d = unsafe { libc::fdopendir(copy) };
+    if d.is_null() {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed, so the copy is still ours.
+        unsafe { libc::close(copy) };
+        return Err(format!("{shown}: {e}"));
+    }
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    loop {
+        // SAFETY: `d` is an open DIR stream, read on this thread only.
+        let ent = unsafe { libc::readdir(d) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: d_name is a NUL-terminated name in the entry just read.
+        let n = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if n.to_bytes() == b"." || n.to_bytes() == b".." {
+            continue;
+        }
+        *seen += 1;
+        if *seen > CONFIG_DIR_ENTRIES {
+            // SAFETY: closes the stream and the copy.
+            unsafe { libc::closedir(d) };
+            return Err(format!(
+                "{shown} holds more than {CONFIG_DIR_ENTRIES} entries, so derm cannot check none is linked elsewhere; Codex reads its project config there; trim it and start the chat again"
+            ));
+        }
+        names.push(n.to_owned());
+    }
+    // SAFETY: closes the stream and the copy.
+    unsafe { libc::closedir(d) };
+    for n in names {
+        let at = format!("{shown}/{}", n.to_string_lossy());
+        // SAFETY: a zeroed stat filled by fstatat on an open folder.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                n.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return Err(format!("{at}: {}", std::io::Error::last_os_error()));
+        }
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFREG if st.st_nlink > 1 => {
+                return Err(format!(
+                    "{at} has {} names (a hard link): a command could change it through another one while the chat runs, though derm keeps .codex read-only; Codex reads its project config there; replace it with a copy (cp, then mv over it) and start the chat again",
+                    st.st_nlink
+                ))
+            }
+            libc::S_IFDIR => {
+                // SAFETY: as in `ready_config_dir`'s `open`.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        n.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err(format!("{at}: {}", std::io::Error::last_os_error()));
+                }
+                // SAFETY: a descriptor we just opened and own.
+                let sub = unsafe { OwnedFd::from_raw_fd(fd) };
+                no_hard_links(&sub, &at, depth + 1, seen)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// RR2-1: the `.codex` folders [`ready_config_dir`] made, removed when the
+/// chat ends if still empty (`rmdir` removes only an empty folder); one
+/// line when one cannot be, and it stays (an empty folder Codex reads as
+/// an empty layer).
+fn remove_made(made: &[String]) {
+    for m in made {
+        if let Err(e) = std::fs::remove_dir(m) {
+            eprintln!(
+                "derm {}: {m}, which derm made for this chat, stays ({e})",
+                landlock::SUBCOMMAND
+            );
+        }
+    }
+}
+
+/// RR2-1: bubblewrap's words for [`Layer::config_dirs`]: each folder bound
+/// on itself (shallowest first), so a command can neither rename nor
+/// remove it and put another `.codex` in its place (V by run: a read-only
+/// `.codex` alone let `mv <dir> <dir>2` and a new `<dir>/.codex` through),
+/// then each `.codex` bound read-only on itself, for the chat and its
+/// commands alike (one mount namespace; Landlock cannot take a path out of
+/// a folder a domain writes, `auto_A3_n1.md` Look out for 4).
+///
+/// F-1 fix round 4, review RR3-1: bubblewrap binds from the old root, so a
+/// later bind of a folder puts the host's tree back over every earlier
+/// mount inside it (V by run, 0.9.0: a self-bind of the project home after
+/// SBT-5's cover showed the host's socket again). So [`argv`] emits these
+/// in two places, each before every mount that may sit inside them:
+/// `in_project` true takes the folders at or under `project` (the project
+/// bound back), emitted right after that bind and before the covers and
+/// the tool folder; false takes the rest, emitted right after `/` is bound
+/// and before `/dev`, the private temp folders and the covered
+/// `projects/`. SBT-5's cover inside a covered `.codex` still mounts: the
+/// helper made its folder before the layer ([`ensure_cover_dir`]), and
+/// bubblewrap mounts on a folder there without writing (V by run).
+pub(crate) fn config_args(
+    dirs: &[ConfigDir],
+    project: Option<&str>,
+    in_project: bool,
+) -> Vec<String> {
+    let inside = |p: &str| {
+        project.is_some_and(|own| {
+            let own = own.trim_end_matches('/');
+            p == own || p.strip_prefix(own).is_some_and(|r| r.starts_with('/'))
+        })
+    };
+    let mut d: Vec<&str> = dirs
+        .iter()
+        .map(|c| c.dir.as_str())
+        .filter(|p| inside(p) == in_project)
+        .collect();
+    d.sort_by_key(|p| (p.matches('/').count(), *p));
+    d.dedup();
+    let mut a = Vec::new();
+    for p in &d {
+        a.extend(["--bind".to_string(), p.to_string(), p.to_string()]);
+    }
+    for p in &d {
+        let c = format!("{}/{CODEX_CONFIG_DIR}", p.trim_end_matches('/'));
+        a.extend(["--ro-bind".to_string(), c.clone(), c]);
+    }
+    a
+}
+
 /// bubblewrap's arguments, before `--`. `data` names, per tool file, the
 /// descriptor its bytes are read from (`--ro-bind-data FD DEST`), and `info`
 /// the descriptor bubblewrap writes the child's pid to.
@@ -534,6 +835,13 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
         "/".into(),
         "/".into(),
     ];
+    // RR3-1: chain folders outside the project, before anything mounts
+    // inside them (the covered `projects/` may be).
+    let own = layer
+        .project
+        .as_deref()
+        .filter(|_| layer.projects.is_some());
+    a.extend(config_args(&layer.config_dirs, own, false));
     if layer.dev {
         a.extend(["--dev".into(), "/dev".into()]);
     }
@@ -553,6 +861,10 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             all.clone(),
         ]);
         a.extend(["--bind".into(), own.clone(), own.clone()]);
+        // RR3-1: chain folders in the project (its home), after it is bound
+        // back and before SBT-5's covers and the tool folder, which their
+        // binds would otherwise undo.
+        a.extend(config_args(&layer.config_dirs, Some(own), true));
         // Second review F3: before the tool shell's folder, so a cover that
         // lands on it fails bubblewrap's `--dir` there.
         for d in &layer.cover_dirs {
@@ -743,11 +1055,14 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let name = argv.first().cloned().unwrap_or_default();
+    // RR2-1: the `.codex` folders made for this chat, removed at its end.
+    let made: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
     let fail = |why: String| {
         eprintln!(
             "derm {}: the mount layer: {why}; not starting {name}",
             landlock::SUBCOMMAND
         );
+        remove_made(&made.borrow());
         chat_end(spec);
         126u8
     };
@@ -769,6 +1084,16 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         };
         if let Err(why) = ensure_cover_dir(base, d) {
             return fail(why);
+        }
+    }
+    for c in &layer.config_dirs {
+        match ready_config_dir(c) {
+            Ok(true) => made.borrow_mut().push(format!(
+                "{}/{CODEX_CONFIG_DIR}",
+                c.dir.trim_end_matches('/')
+            )),
+            Ok(false) => {}
+            Err(why) => return fail(why),
         }
     }
     let stages = match stages(spec, &layer) {
@@ -911,6 +1236,7 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         return fail(format!("{} did not start ({status})", layer.bwrap));
     }
     // Before `exit_as`, which may raise the harness's signal on this process.
+    remove_made(&made.borrow());
     chat_end(spec);
     exit_as(status)
 }

@@ -28,6 +28,17 @@ pub(crate) const RESOLVE_UNIX_ABI: i64 = 9;
 pub(super) const FS_FILE: u64 =
     FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV | FS_RESOLVE_UNIX;
 
+/// F-1 (PG-F2, wave A3): the network rights, from ABI 4 (Linux 6.7):
+/// `LANDLOCK_ACCESS_NET_BIND_TCP` and `LANDLOCK_ACCESS_NET_CONNECT_TCP`
+/// (`include/uapi/linux/landlock.h:247-248`, Ubuntu's `linux-libc-dev`
+/// 6.8.0-149). A ruleset that handles both and holds no net rule refuses
+/// every TCP bind and connect.
+pub(super) const NET_BIND_TCP: u64 = 1 << 0;
+pub(super) const NET_CONNECT_TCP: u64 = 1 << 1;
+/// The first ABI with the network rights ("supported since the Landlock ABI
+/// version 4", the same header, `:238`).
+pub(crate) const NET_ABI: i64 = 4;
+
 pub(super) const SCOPE_ABSTRACT_UNIX_SOCKET: u64 = 1 << 0; // ABI 6
 pub(super) const SCOPE_SIGNAL: u64 = 1 << 1; // ABI 6
 

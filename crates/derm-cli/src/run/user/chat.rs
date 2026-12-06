@@ -346,6 +346,19 @@ pub(crate) fn wrap(
             None
         }
     };
+    // F-1 fix round 3, review RR2-1: Codex's project config folders on its
+    // folder chain, read-only in the layer for the chat's life.
+    let layer = match layer {
+        Some(mut l) if harness == "codex" => {
+            let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+            codex_config_cover(&mut l, ctx.cwd, &launch.args[at..], &pc).map_err(|e| (1, e))?;
+            if let Some(line) = codex_config_line(&l) {
+                eprintln!("{line}");
+            }
+            Some(l)
+        }
+        other => other,
+    };
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
@@ -431,11 +444,23 @@ pub(crate) fn wrap(
             gate.args.push(flag.to_string());
         }
     }
-    place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
+    let after_gate = place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
     let mut assign = project::project_env(&pc);
     assign.extend(gate.env.iter().cloned());
     if let Some(dir) = &tool_dir {
         project::tool_shell_env(&harness, dir, &mut assign);
+    }
+    // F-1 (PG-F2): with the tool shell, the helper lists Codex's MCP servers
+    // in the chat's domain (no TCP) and starts each stdio one through the
+    // prefix; the spec already in `set` is written again with it.
+    if let (true, Some(dir)) = (harness == "codex", &tool_dir) {
+        spec.codex_mcp = Some(codex_mcp_for(dir, assign.len(), after_gate));
+        let json = serde_json::to_string(&spec).map_err(|e| (1, e.to_string()))?;
+        for (k, v) in set.iter_mut() {
+            if k == landlock::SPEC_VAR {
+                *v = json.clone();
+            }
+        }
     }
     if !gate.line.is_empty() {
         eprintln!("{}", gate.line);
@@ -647,7 +672,13 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     ];
     if harness == "codex" {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
-        v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
+        // F-1 (PG-F2, wave A3): each stdio server Codex's listing names
+        // starts through the tool shell's prefix; the helper names at the
+        // start any it leaves out. Fix round 2 (review RR-2): what the
+        // config at the start gives stops the start or the server. Fix round
+        // 3 (review RR2-1): the listing is once, at the start, so what holds
+        // after it is said as it is.
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1), the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1) and a file there with another name (a hard link, through which a command could still write it) refuses the start (RR3-2), and Codex installs no MCP server a skill declares (features.skill_mcp_dependency_install off, RR3-3), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -849,16 +880,19 @@ pub(crate) fn sign_in_route_lines(
 /// Puts derm's gate words before the harness's own (request PA-2): for
 /// Codex past a session subcommand, beside the tap's and the export's `-c`
 /// pairs, so every `-c` derm adds is on one side of it (case 184).
+///
+/// Returns where the words after derm's start (F-1 puts its route pairs
+/// there).
 pub(crate) fn place_gate_args(
     args: &mut Vec<String>,
     words_at: Option<usize>,
     harness: &str,
     gate: &[String],
-) {
-    if gate.is_empty() {
-        return;
-    }
+) -> usize {
     let mut at = words_at.unwrap_or(0).min(args.len());
+    if gate.is_empty() {
+        return at;
+    }
     if harness == "codex"
         && args
             .get(at)
@@ -867,6 +901,26 @@ pub(crate) fn place_gate_args(
         at += 1;
     }
     args.splice(at..at, gate.iter().cloned());
+    at + gate.len()
+}
+
+/// F-1 (PG-F2): what the helper's inner stage needs to start a Codex
+/// chat's stdio MCP servers through the tool shell's prefix. The helper's
+/// argv is `<env> <assign>… <program> <args>…` (`rewrite`), so Codex is at
+/// `1 + assign`, and derm's pairs end `after_gate` words past it.
+pub(crate) fn codex_mcp_for(
+    tool_dir: &str,
+    assign: usize,
+    after_gate: usize,
+) -> landlock::codex_mcp::CodexMcp {
+    let program = 1 + assign;
+    landlock::codex_mcp::CodexMcp {
+        prefix: format!("{tool_dir}/{}", landlock::mount::PREFIX),
+        program,
+        at: program + 1 + after_gate,
+        own: vec![project::SERVER.to_string()],
+        limit_secs: landlock::codex_mcp::LIMIT_SECS,
+    }
 }
 
 fn layout_home(account_home: &str, id: &crate::project::ProjectId) -> String {
@@ -1029,16 +1083,87 @@ pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
 
 /// N-1 (d), review C-4: the folder Codex's `-C`/`--cd` names on the chat's
 /// line, if any (Codex 0.167.2 `utils/cli/src/shared_options.rs:67`, `--cd`,
-/// short `-C`), as
-/// written: relative to the chat's folder when not absolute.
+/// short `-C`), as written: relative to the chat's folder when not
+/// absolute. The one Codex uses (fix round 2, review RR-3): the last before
+/// `--`, since a subcommand's `-C` wins over the root's
+/// (`apply_subcommand_overrides`, `shared_options.rs:205-207`) and one level
+/// takes one ("cannot be used multiple times"; V by run); clap reads
+/// `-C=DIR` as `DIR` (run). The values of `-c`, `-p` and the feature flags
+/// are skipped, as [`crate::run::user::landlock::codex_mcp::scan_line`]
+/// reads them.
 pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
-    args.iter().enumerate().find_map(|(i, a)| match a.as_str() {
-        "-C" | "--cd" => args.get(i + 1).cloned(),
-        _ => a
-            .strip_prefix("--cd=")
-            .or_else(|| a.strip_prefix("-C").filter(|r| !r.is_empty()))
-            .map(str::to_string),
-    })
+    let mut cd = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--" => break,
+            "-C" | "--cd" => {
+                cd = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "-c" | "--config" | "-p" | "--profile" | "--enable" | "--disable" => i += 1,
+            _ => {
+                if let Some(v) = a.strip_prefix("--cd=").or_else(|| {
+                    a.strip_prefix("-C")
+                        .filter(|r| !r.is_empty())
+                        .map(|r| r.strip_prefix('=').unwrap_or(r))
+                }) {
+                    cd = Some(v.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    cd
+}
+
+/// F-1 fix round 3, review RR2-1: in a Codex chat with the tool shell, the
+/// `.codex` of every folder on Codex's folder chain that the chat's tool
+/// commands could write in (the chat's folder and Codex's `-C`,
+/// `codex_project::config_dirs`) goes into the layer, read-only for the
+/// chat's life (`mount::config_args`): Codex reads those project configs
+/// again for a new thread, a `/cd` and an MCP reload, after derm's one
+/// listing at the start, so a server a command added there would start
+/// unrouted. The folders the tool domain writes are the chat's own folders
+/// and the project's home, temp and runtime folders, not the sign-in store
+/// or the Codex home it loses (`project::tool_cover`). A layer with no tool
+/// shell gets nothing: every command there reaches the store anyway, and
+/// the start says so.
+pub(crate) fn codex_config_cover(
+    layer: &mut landlock::mount::Layer,
+    cwd: &str,
+    codex_args: &[String],
+    pc: &project::ProjectChat<'_>,
+) -> Result<(), String> {
+    if layer.tool_dir().is_none() {
+        return Ok(());
+    }
+    let cwds: Vec<PathBuf> = std::iter::once(PathBuf::from(cwd))
+        .chain(codex_cd(codex_args).map(|d| Path::new(cwd).join(d)))
+        .collect();
+    let hides = project::tool_cover(pc).hides;
+    let mut writes: Vec<String> = pc.folders.to_vec();
+    writes.extend(project::project_writable(pc));
+    writes.retain(|w| !hides.contains(w));
+    layer.config_dirs = super::codex_project::config_dirs(&cwds, &writes)?;
+    Ok(())
+}
+
+/// RR2-1: the start's line for [`codex_config_cover`].
+pub(crate) fn codex_config_line(layer: &landlock::mount::Layer) -> Option<String> {
+    if layer.config_dirs.is_empty() {
+        return None;
+    }
+    let dirs: Vec<String> = layer
+        .config_dirs
+        .iter()
+        .map(|c| format!("{}/.codex", c.dir.trim_end_matches('/')))
+        .collect();
+    Some(format!(
+        "derm run: Codex's project config on its folder chain is read-only to this chat and its commands until the chat ends, so a command cannot add or change an MCP server that Codex reads again for a new thread or an MCP reload (F-1, RR2-1): {}; a missing one is made empty for the chat and removed at its end, and a file in one with another name (a hard link, through which a command could still write it) refuses the start (RR3-2). Codex reads another folder's chain after /cd, or /resume, /fork or /worktree into another folder; that chain is not kept read-only, and a command of another chat running in the same folder can still write these (open, low)",
+        dirs.join(", ")
+    ))
 }
 
 /// `derm-daemon` beside the helper, when it is a root-owned copy.
@@ -1846,6 +1971,81 @@ mod tests {
         assert!(!store_hidden_from_tools("codex", true));
     }
 
+    /// F-1 (PG-F2), red first: the start keeps naming PG-F2, now only for
+    /// the stdio servers derm's listing leaves out, and says why one is.
+    #[test]
+    fn f1_the_start_names_pg_f2_only_for_servers_the_listing_left_out() {
+        let v = store_not_hidden_from("codex");
+        let l = v.iter().find(|l| l.contains("PG-F2")).expect("PG-F2 named");
+        for what in [
+            "left out",
+            // Fix round 3, review RR2-2: the refusal is for a '.' only
+            // ("holds a '.'" below), not for every name that is not a bare
+            // TOML key.
+            "timed out",
+            "--ignore-user-config, --worktree or --remote",
+            "ABI 4",
+            "names each",
+            // Fix round 2, review RR-2.
+            "stops the start",
+            "turns the server off",
+            // Fix round 3, review RR2-1: what holds after the start.
+            "holds a '.'",
+            "derm lists once, at the start",
+            "neither routed nor checked",
+            "/new, /resume, /fork",
+            "MCP reload",
+            "read-only for the chat's life",
+            "/cd",
+            "/worktree",
+            "codex exec runs one thread",
+            "another chat running in the same folder",
+            // Fix round 4, reviews RR3-2 and RR3-3: the two routes the
+            // round 3 text left out, now closed, and how.
+            "hard link",
+            "refuses the start",
+            "skill",
+            "features.skill_mcp_dependency_install",
+        ] {
+            assert!(l.contains(what), "{what}: {l}");
+        }
+        // Review RR2-1: the round 2 text claimed more than the code does.
+        assert!(!l.contains("never one a config chooses"), "{l}");
+    }
+
+    /// F-1 fix round 4, review RR3-2 (red first): the start's line for the
+    /// covered `.codex` folders names each, says a hard-linked file in one
+    /// refuses the start, and names what is not covered; none when there is
+    /// nothing covered.
+    #[test]
+    fn rr3_2_the_codex_config_line_names_the_hard_link_refusal() {
+        let mut l = landlock::mount::project_layer(
+            "/usr/bin/bwrap",
+            &landlock::mount::ProjectLayer {
+                account_home: "/a",
+                project_dir: "/a/projects/0123456789abcdef",
+                tool_hides: Vec::new(),
+                tool_reads: Vec::new(),
+            },
+        );
+        assert_eq!(codex_config_line(&l), None);
+        l.config_dirs = vec![landlock::mount::ConfigDir {
+            base: "/w".into(),
+            dir: "/w/c".into(),
+        }];
+        let line = codex_config_line(&l).expect("a line");
+        for what in [
+            "/w/c/.codex",
+            "read-only",
+            "hard link",
+            "refuses the start",
+            "/cd",
+            "another chat running in the same folder",
+        ] {
+            assert!(line.contains(what), "{what}: {line}");
+        }
+    }
+
     /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the
     /// tool domain, so the start no longer says a command can rewrite it.
     /// What still can is Pi's own write and edit tools, which run inside Pi
@@ -2050,6 +2250,63 @@ mod tests {
             companion: None,
             scratch_dir: None,
         }
+    }
+
+    /// F-1 (PG-F2), red first: the helper's `codexMcp` names Codex on the
+    /// argv `rewrite` gives the helper, and the place right after derm's own
+    /// `-c` pairs, past Codex's session subcommand and before the person's
+    /// own words; and the tool spec never carries it.
+    #[test]
+    fn f1_the_helpers_codex_listing_points_past_derms_pairs_on_its_argv() {
+        let mut p = plan();
+        p.program = "/usr/local/bin/codex".into();
+        p.args = vec!["exec".into(), "fix it".into()];
+        let gate: Vec<String> = ["-c", "notify=[]", "-c", "hooks=1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let after = place_gate_args(&mut p.args, Some(0), "codex", &gate);
+        assert_eq!(after, 5);
+        let assign = vec![
+            ("HOME".to_string(), "/h".to_string()),
+            ("CODEX_HOME".to_string(), "/p/.codex".to_string()),
+            ("PATH".to_string(), "/t:/usr/bin".to_string()),
+        ];
+        rewrite(
+            &mut p,
+            &Route {
+                sudo: "/usr/bin/sudo",
+                env_tool: "/usr/bin/env",
+                helper: "/usr/local/bin/derm",
+                user: "derm-max",
+                assign: &assign,
+                program: "/usr/local/bin/codex",
+            },
+            &[],
+        );
+        let i = p
+            .args
+            .iter()
+            .position(|a| a == landlock::SUBCOMMAND)
+            .unwrap();
+        assert_eq!(p.args[i + 1], "--");
+        let argv = &p.args[i + 2..];
+        let m = codex_mcp_for("/acct/projects/.derm-tool", assign.len(), after);
+        assert_eq!(argv[m.program], "/usr/local/bin/codex");
+        assert_eq!(argv[m.program + 1], "exec");
+        assert_eq!(argv[m.at - 1], "hooks=1");
+        assert_eq!(argv[m.at], "fix it");
+        assert_eq!(m.prefix, "/acct/projects/.derm-tool/prefix");
+        assert_eq!(m.own, [project::SERVER]);
+        assert_eq!(m.limit_secs, 10);
+        // The listing sees derm's pairs, not the session's words.
+        assert_eq!(
+            landlock::codex_mcp::listing_argv(argv, &m).unwrap()[m.program + 1..],
+            ["-c", "notify=[]", "-c", "hooks=1", "mcp", "list", "--json"]
+        );
+        // Without derm's words the place is where the harness's start.
+        let mut bare = vec!["resume".to_string()];
+        assert_eq!(place_gate_args(&mut bare, Some(0), "codex", &[]), 0);
     }
 
     #[test]
