@@ -452,3 +452,77 @@ fn fix1a_a_label_add_would_refuse_is_refused_before_anything() {
         assert!(h.lstat(REG).is_none());
     }
 }
+
+/// Fix 1a (review 2 low 6): with the registry there and the group gone (an
+/// install that stopped after C1 and the anchor), the registry's gid is
+/// re-read against `dscl . -list /Groups PrimaryGroupID`; when another
+/// group holds it now, nothing changes (a new group would share it, and the
+/// anchor's `group = <gid>` would cut that group's network).
+#[test]
+fn fix1a_a_registry_gid_another_group_took_meanwhile_is_refused() {
+    let env = Env::good();
+    let mut h = mac();
+    let max = Account {
+        name: "derm-max".into(),
+        uid: 601,
+        subscription: "Max".into(),
+        home: "/private/var/lib/derm/agents/max".into(),
+    };
+    let text = registry_text(&[max], 601).unwrap();
+    h.files.insert(REG.into(), text.clone());
+    h.put(REG, file(0, 0o644));
+    assert!(!h.groups.contains("derm-agents"));
+    h.reply(
+        "/usr/bin/dscl . -list /Groups PrimaryGroupID",
+        0,
+        "admin 80\nstaff 20\nwheel 0\nsomeone 601\n",
+    );
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("gid 601"), "{said:?}");
+    assert!(
+        !h.calls
+            .iter()
+            .any(|c| c.contains("dseditgroup") || c.contains("sysadminctl") || c.contains("pfctl")),
+        "{:?}",
+        h.calls
+    );
+    assert_eq!(h.files[REG], text);
+    // The gid still free: the install goes on and makes the group with it.
+    h.reply(
+        "/usr/bin/dscl . -list /Groups PrimaryGroupID",
+        0,
+        "admin 80\nstaff 20\nwheel 0\n",
+    );
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\n",
+    );
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h
+        .calls
+        .iter()
+        .any(|c| c.contains("dseditgroup -o create -i 601 derm-agents")));
+}

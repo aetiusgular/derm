@@ -515,6 +515,24 @@ pub(crate) fn free_id(listing: &str) -> Result<u32, String> {
         .ok_or_else(|| "no free id".to_string())
 }
 
+/// Who holds `id` in a `dscl . -list` listing (the shape [`free_id`]
+/// reads, I): the first name on a line ending in `id`, `None` when no line
+/// does; a line that does not end in a number refuses, as in `free_id`.
+pub(crate) fn id_holder(listing: &str, id: u32) -> Result<Option<String>, String> {
+    let mut holder = None;
+    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
+        let mut words = line.split_whitespace();
+        let last = words.next_back();
+        let n = last
+            .and_then(|w| w.parse::<i64>().ok())
+            .ok_or_else(|| format!("dscl listing line {line:?}: no id"))?;
+        if n == i64::from(id) && holder.is_none() {
+            holder = Some(words.collect::<Vec<_>>().join(" "));
+        }
+    }
+    Ok(holder)
+}
+
 /// The sudoers rule (contract C5): the person may run derm's root helper,
 /// and only it, as root, with no `SETENV` (V by run, B0 step 14: a `SETENV`
 /// root rule hands the caller's environment to root).

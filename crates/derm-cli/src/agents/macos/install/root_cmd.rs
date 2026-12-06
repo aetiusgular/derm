@@ -284,6 +284,28 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
             let Some(gid) = r.gid else {
                 return said.fail(1, "the registry names no gid; nothing changed");
             };
+            if *g == apply::Existing::Gone {
+                // Fix 1a (review 2 low 6): C1 is written before the group
+                // is made, so "registry, no group" is reachable; the group
+                // is made again with C1's gid only while no other group
+                // holds it.
+                let listing = match dscl_list(host, "/Groups", "PrimaryGroupID") {
+                    Ok(l) => l,
+                    Err(e) => return said.fail(1, format!("{e}; nothing changed")),
+                };
+                match apply::id_holder(&listing, gid) {
+                    Ok(None) => {}
+                    Ok(Some(other)) => {
+                        return said.fail(
+                            1,
+                            format!(
+                                "the registry's gid {gid} is {other:?}'s now, and the group {GROUP} is not there: undo derm's accounts first; nothing changed"
+                            ),
+                        )
+                    }
+                    Err(e) => return said.fail(1, format!("{e}; nothing changed")),
+                }
+            }
             (r.accounts.clone(), gid, *g == apply::Existing::Ours)
         }
         (None, apply::Existing::Ours) => {
