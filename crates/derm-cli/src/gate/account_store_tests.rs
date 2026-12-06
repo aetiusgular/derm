@@ -557,10 +557,16 @@ fn m6_rv1_1_ordinary_fallback_spellings_stay_allowed() {
         "it's.md",
         "shot AM.png",
         "y'/a.rs",
-        "missing.md",
     ] {
         allowed(call("pi", "read", json!({"path": p}), Some(cwd)));
     }
+    // Was allowed until separate review 4: Pi is outside `CHECKED_READERS`,
+    // so its read of a missing path now asks (RV4-1; the driver's decision,
+    // review 4's fix (b), for every harness outside that list). A design
+    // change toward the stricter answer, not a weakening.
+    let c = call("pi", "read", json!({"path": "missing.md"}), Some(cwd));
+    let a = decide_call(&preset("workspace-write"), &c, &env());
+    assert_eq!(a.action, Action::Ask, "{} for missing.md", a.reason);
     for p in ["caf\u{e9}.md", "shot AM.png", "missing.md"] {
         let abs = cwd.join(p).to_string_lossy().into_owned();
         allowed(call(
@@ -844,11 +850,23 @@ fn m6_rv3_ordinary_spellings_stay_allowed_for_openclaw_and_oh_my_pi() {
     std::fs::write(cwd.join("a b/n.md"), "x").unwrap();
     let p = preset("workspace-write");
     for agent in ["openclaw", "oh-my-pi"] {
-        for path in ["caf\u{e9}.md", "oc AM", "k'", "a\\ b/n.md", "missing.md"] {
+        for path in ["caf\u{e9}.md", "oc AM", "k'", "a\\ b/n.md"] {
             let c = call(agent, "read", json!({ "path": path }), Some(cwd));
             let a = decide_call(&p, &c, &env());
             assert_eq!(a.action, Action::Allow, "{agent}: {} for {path}", a.reason);
         }
+        // Was allowed until separate review 4: a missing ASCII path now asks
+        // for every harness outside `CHECKED_READERS` (RV4-1, oh-my-pi's
+        // `**/<path>` suffix search; the driver's decision, review 4's fix
+        // (b)). A design change toward the stricter answer, not a weakening.
+        let c = call(agent, "read", json!({ "path": "missing.md" }), Some(cwd));
+        let a = decide_call(&p, &c, &env());
+        assert_eq!(
+            a.action,
+            Action::Ask,
+            "{agent}: {} for missing.md",
+            a.reason
+        );
         let c = call(
             agent,
             "write",
@@ -857,5 +875,304 @@ fn m6_rv3_ordinary_spellings_stay_allowed_for_openclaw_and_oh_my_pi() {
         );
         let a = decide_call(&p, &c, &env());
         assert_eq!(a.action, Action::Allow, "{agent}: {}", a.reason);
+    }
+}
+
+/// A policy that allows every tool these tests name, so an ask can only
+/// come from M-6.
+fn tools_allowed() -> LoadedPolicy {
+    let rules: Vec<String> = [
+        "read",
+        "read_file",
+        "view_image",
+        "grep",
+        "generate_image",
+        "eval",
+        "write",
+    ]
+    .iter()
+    .map(|t| format!(r#"{{"tool":"{t}","action":"allow"}}"#))
+    .collect();
+    LoadedPolicy {
+        policy: derm_core::policy::parse(&format!(
+            r#"{{"version":1,"rules":[{}]}}"#,
+            rules.join(",")
+        ))
+        .unwrap(),
+        problem: None,
+    }
+}
+
+fn asks_with(p: &LoadedPolicy, c: &GateCall) {
+    let a = decide_call(p, c, &env());
+    assert_eq!(
+        a.action,
+        Action::Ask,
+        "{} {}: {} for {:?}",
+        c.harness,
+        c.tool,
+        a.reason,
+        c.tool_input
+    );
+}
+
+fn allowed_with(p: &LoadedPolicy, c: &GateCall) {
+    let a = decide_call(p, c, &env());
+    assert_eq!(
+        a.action,
+        Action::Allow,
+        "{} {}: {} for {:?}",
+        c.harness,
+        c.tool,
+        a.reason,
+        c.tool_input
+    );
+}
+
+/// Separate review 4, RV4-1: oh-my-pi 18.16.0's `read` takes a path
+/// language, not a path. `splitPathAndSelPreferringLiteral`
+/// (`src/tools/read.ts:2040`, `path-utils.ts:255-276`) cuts a `:<range>`,
+/// `:raw`, `:conflicts` or `:img` selector off a missing literal
+/// (`@oh-my-pi/pi-tui@18.16.0` `src/tools/read.ts:147-185`) and opens the
+/// rest (`read.ts:2125-2134`); a missing path holding `;` is read part by
+/// part (`read.ts:2149-2151, 2193-2195`, `#tryReadDelimitedPaths`,
+/// `path-utils.ts:707-764`: `;`, then `,`, then whitespace, each part
+/// trimmed and stripped of outer double quotes). A link `lnk` into the store
+/// read through each of those asks, for oh-my-pi and, as the driver decided
+/// (split every unchecked harness's path field, as oh-my-pi's own approval
+/// targets do, `search-approval-targets.ts:22-33`), for every harness
+/// outside `CHECKED_READERS`, on every tool that names a path.
+#[test]
+fn m6_rv4_1_oh_my_pis_selectors_and_lists_into_the_store_ask() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(format!("{ACCT}/signin/codex/auth.json"), cwd.join("lnk")).unwrap();
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    let p = tools_allowed();
+    for agent in ["oh-my-pi", "pi", "openclaw", "opencode"] {
+        for path in [
+            "lnk:1-40",
+            "lnk:raw",
+            "lnk:1-40:raw",
+            "lnk:-20",
+            "notes.md;lnk",
+            "notes.md lnk",
+            "notes.md,lnk",
+            "notes.md; \"lnk\"",
+        ] {
+            let c = call(agent, "read", json!({ "path": path }), Some(cwd));
+            asks_with(&p, &c);
+            asks_everywhere(&c, &env());
+        }
+        // Every tool that names a path, not only `read`.
+        asks_with(
+            &p,
+            &call(
+                agent,
+                "write",
+                json!({"path": "notes.md;lnk", "content": "x"}),
+                Some(cwd),
+            ),
+        );
+        asks_with(
+            &p,
+            &call(
+                agent,
+                "grep",
+                json!({"path": "lnk:1-40", "pattern": "x"}),
+                Some(cwd),
+            ),
+        );
+    }
+    // Absolute, from another folder.
+    let abs = format!(
+        "{};{}",
+        cwd.join("notes.md").display(),
+        cwd.join("lnk").display()
+    );
+    asks_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "read",
+            json!({ "path": abs }),
+            Some(Path::new("/srv/w")),
+        ),
+    );
+}
+
+/// RV4-1's suffix search, as the driver decided it (fail-safe, structural):
+/// oh-my-pi's `read` of a missing path opens the one `**/<path>` match in
+/// the workspace (`read.ts:2161`, `path-utils.ts:1335-1368`), and its
+/// archive, SQLite and JSON readers do the same for their own candidates
+/// (`read-archive.ts:132`, `read-sqlite.ts:69`, `read-json.ts:433`). derm
+/// does not walk the workspace, so a read-like tool's path that exists in
+/// none of derm's computed spellings asks, for every harness outside
+/// `CHECKED_READERS`.
+#[test]
+fn m6_rv4_1_an_unchecked_harnesss_read_of_a_missing_path_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir_all(cwd.join("deep/sub")).unwrap();
+    std::os::unix::fs::symlink(
+        format!("{ACCT}/signin/codex/auth.json"),
+        cwd.join("deep/sub/auth.json"),
+    )
+    .unwrap();
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    let p = tools_allowed();
+    for (agent, tool, key) in [
+        ("oh-my-pi", "read", "path"),
+        ("pi", "read", "path"),
+        ("openclaw", "read", "path"),
+        ("opencode", "read", "filePath"),
+        ("gemini", "read_file", "absolute_path"),
+        ("some-new-agent", "read", "path"),
+    ] {
+        for path in [
+            "sub/auth.json",
+            "missing.md",
+            "missing.md:1-40",
+            "notes.md;missing.md",
+            "archive.zip:inner.txt",
+        ] {
+            asks_with(&p, &call(agent, tool, json!({ key: path }), Some(cwd)));
+        }
+    }
+}
+
+/// RV4-1, the same resolver outside `read`: oh-my-pi's `grep`
+/// (`grep.ts:764`), `generate_image`'s input images (`image-gen.ts:92`,
+/// `input[].path`) and eval's `%load <path>` cell (`eval/input.ts:36-76`,
+/// arguments by `parseCommandArgs`) open a path through `resolveReadPath`,
+/// with its NFD try; a missing path with a character outside ASCII there
+/// asks, and a link into the store named there asks.
+#[test]
+fn m6_rv4_1_oh_my_pis_grep_image_and_eval_paths_get_the_fail_safe() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(format!("{ACCT}/signin/codex/auth.json"), cwd.join("lnk")).unwrap();
+    let p = tools_allowed();
+    asks_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "grep",
+            json!({"path": "caf\u{e9}-missing", "pattern": "x"}),
+            Some(cwd),
+        ),
+    );
+    for path in ["caf\u{e9}-missing.png", "lnk"] {
+        asks_with(
+            &p,
+            &call(
+                "oh-my-pi",
+                "generate_image",
+                json!({"subject": "a cat", "input": [{ "path": path }]}),
+                Some(cwd),
+            ),
+        );
+    }
+    for code in [
+        "%load caf\u{e9}-missing.py",
+        "%load lnk",
+        "%load \"my lnk\" ",
+        "%load 'lnk'",
+    ] {
+        if code.contains("my lnk") {
+            let _ = std::os::unix::fs::symlink(
+                format!("{ACCT}/signin/codex/auth.json"),
+                cwd.join("my lnk"),
+            );
+        }
+        asks_with(
+            &p,
+            &call(
+                "oh-my-pi",
+                "eval",
+                json!({"language": "py", "code": code}),
+                Some(cwd),
+            ),
+        );
+    }
+}
+
+/// The controls for RV4-1: ordinary reads of files that exist stay allowed
+/// for oh-my-pi, with a selector or as a `;` list of existing files too; a
+/// web URL is fetched, not opened (`read.ts:1880-1897`, pi-tui
+/// `isReadableUrlPath`); a missing ASCII grep path is not asked about
+/// (grep has no suffix search); and Claude Code's and Codex's reads of a
+/// missing file get no answer from M-6.
+#[test]
+fn m6_rv4_ordinary_reads_stay_allowed_and_checked_readers_are_unchanged() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    std::fs::write(cwd.join("b.md"), "x").unwrap();
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    let p = tools_allowed();
+    for path in [
+        "notes.md",
+        "notes.md:1-40",
+        "notes.md:raw",
+        "notes.md:1-40:raw",
+        "caf\u{e9}.md:5",
+        "notes.md;b.md",
+        "src",
+        "https://example.com/a b",
+    ] {
+        allowed_with(
+            &p,
+            &call("oh-my-pi", "read", json!({ "path": path }), Some(cwd)),
+        );
+    }
+    let abs = cwd.join("notes.md").to_string_lossy().into_owned();
+    allowed_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "read",
+            json!({ "path": abs }),
+            Some(Path::new("/srv/w")),
+        ),
+    );
+    allowed_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "grep",
+            json!({"path": "missing-dir", "pattern": "x"}),
+            Some(cwd),
+        ),
+    );
+    allowed_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "write",
+            json!({"path": "new notes.md", "content": "x"}),
+            Some(cwd),
+        ),
+    );
+    for (agent, tool, key) in [
+        ("claude-code", "read", "file_path"),
+        ("codex", "view_image", "path"),
+    ] {
+        for name in [
+            "missing.md",
+            "sub/auth.json",
+            "lnk:1-40",
+            "caf\u{e9}-missing.md",
+        ] {
+            let got = super::account_store::check_for(
+                agent,
+                tool,
+                &json!({ key: name }),
+                Some(cwd),
+                None,
+            );
+            assert_eq!(got, None, "{agent} {tool}: {name}");
+        }
     }
 }

@@ -645,8 +645,15 @@ mod tests {
             assert!(refuse.is_none(), "{path}: {why}");
             let (refuse, why) = client_read(&c, &json!({"sessionId": "s", "path": path}));
             assert!(refuse.is_none(), "{path}: {why}");
+            // Separate review 4, open item 1 (agreed there; the driver's
+            // decision): the `permission` route judges the agent's own tool,
+            // so it gets `check_for(ctx.harness)`, and gemini's `read_file`
+            // of a missing path asks. It was allow; the ask is forwarded to
+            // the client's own prompt (`answer`: `Ask => Forward`), which is
+            // not the no-ask refusal RV2-1 fixed. The client `fs/*` requests
+            // above stay on `check` and are not refused.
             let v = permission(&c, &info(Some("read_file"), "read", json!({"path": path})));
-            assert_eq!(v.decision, "allow", "{path}: {v:?}");
+            assert_eq!(v.decision, "ask", "{path}: {v:?}");
         }
         let (refuse, why) = client_write(
             &c,
