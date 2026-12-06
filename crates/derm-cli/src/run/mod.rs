@@ -1470,7 +1470,10 @@ fn export_helper_dir(none: bool, on_account: bool, dir: &Path) -> Option<&Path> 
 /// variable the export sets is named to sbx (`-e`), which copies it into
 /// the VM from its own environment: no value is an argument. Returns what
 /// was done, for the run record.
+/// Tests call it; `run_io` calls [`wire_export_in`], which takes the macOS
+/// account chat's headers script too (P3B-R4).
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn wire_export(
     p: &mut plan::Plan,
     rest: &[String],
@@ -1575,7 +1578,7 @@ pub(crate) fn wire_export_in(
     // helper folder put the token in the header variable; it goes, and the
     // last `--settings` names the chat folder's script instead.
     let mut mac_claude = false;
-    if let (Some(script), Applied::Claude { .. }, true) = (mac_account, &applied, false) {
+    if let (Some(script), Applied::Claude { .. }) = (mac_account, &applied) {
         let Some(settings) =
             derm_daemon::otel_receiver::harness_env::settings_with_helper(rest, script)
         else {
@@ -2898,6 +2901,25 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             );
         }
     }
+    // RCHK4-2 (contract C2 (5), request P3B-R4): a macOS account chat runs
+    // on only once the daemon lists its own row alive; else it is stopped
+    // (SIGTERM to sudo, which passes it to the helper's harness) and
+    // refused after its `run.stop`. The account's lock goes here once the
+    // row is listed (and an idle start's helper is past its sweep).
+    #[cfg(target_os = "macos")]
+    let refused_after_start: Option<String> = match user::macos::wire::confirm_started(pid) {
+        Ok(()) => None,
+        Err(why) => {
+            // SAFETY: kill(2) on the pid this run started and still waits on.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+            say(holding, &why);
+            Some(why)
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let refused_after_start: Option<String> = None;
 
     let filter_threads = match (filter, pipes.0, pipes.1) {
         (Some(f), Some(stdin), Some(stdout)) => f(Pipes {
@@ -3083,6 +3105,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         }
     }
     drop(cleanup);
+    if let Some(why) = refused_after_start {
+        return Err((1, why));
+    }
     Ok(code)
 }
 
@@ -3350,15 +3375,25 @@ mod tests {
             json!("claude-code, token through otelHeadersHelper in the chat's own folder")
         );
         assert!(
-            c.env_set.iter().all(|(k, v)| !k.contains("HEADERS") && !v.contains(&token)),
+            c.env_set
+                .iter()
+                .all(|(k, v)| !k.contains("HEADERS") && !v.contains(&token)),
             "{:?}",
             c.env_set
         );
         assert!(c.args.iter().all(|a| !a.contains(&token)), "{:?}", c.args);
-        let at = c.args.iter().rposition(|a| a == "--settings").unwrap();
-        let last: serde_json::Value = serde_json::from_str(&c.args[at + 1]).unwrap();
-        assert_eq!(last["otelHeadersHelper"], MAC_SCRIPT);
-        assert_eq!(last["model"], "x", "the user's own block is kept");
+        // The export's block, a copy of the user's with the helper added
+        // (`settings_with_helper`, as for a chat as the person).
+        let ours: Vec<serde_json::Value> = c
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--settings")
+            .filter_map(|w| serde_json::from_str::<serde_json::Value>(&w[1]).ok())
+            .filter(|v| v.get("otelHeadersHelper").is_some())
+            .collect();
+        assert_eq!(ours.len(), 1, "{:?}", c.args);
+        assert_eq!(ours[0]["otelHeadersHelper"], MAC_SCRIPT);
+        assert_eq!(ours[0]["model"], "x", "the user's own block is kept");
         // A last `--settings` that is a file path: the export stands down
         // rather than put the token in the environment.
         let mut f = plan::Plan {

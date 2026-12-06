@@ -26,11 +26,13 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(crate) struct AccountLock {
     _fd: OwnedFd,
+    #[cfg_attr(not(test), allow(dead_code))]
     account: String,
 }
 
 impl AccountLock {
-    /// The account this lock holds.
+    /// The account this lock holds (tests read it).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn account(&self) -> &str {
         &self.account
     }

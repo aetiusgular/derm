@@ -496,6 +496,8 @@ fn parse_sweep(argv: &[String]) -> Result<(String, String), String> {
 }
 
 /// The chat start (module doc), as before; the line to print.
+// The chat start alone, for tests; `main` calls `run_mode`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run(host: &mut dyn Host, argv: &[String]) -> String {
     run_mode(host, argv).1
 }

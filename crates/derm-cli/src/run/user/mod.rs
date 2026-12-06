@@ -60,10 +60,10 @@ pub(crate) mod chat;
 #[cfg(target_os = "linux")]
 #[path = "../landlock/mod.rs"]
 pub(crate) mod landlock;
-/// The launch of a macOS account chat (the B base, contract C5; lane B1's).
-/// Declared only, so its fields are not read yet; lane B1 drops the
-/// `allow`. Its tests are `contracts_acctb`.
-#[allow(dead_code)]
+/// The launch of a macOS account chat (the B base, contract C5; lane B1's),
+/// wired into `derm run` on macOS (`macos::wire`, part 4a). Off macOS only
+/// its tests call it, so the `allow` is for the other systems alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod macos;
 /// Step P (lane PA): a chat inside its project (`contracts/projects.md`
 /// section 2), the chat route's folders, variables and gateway entry.

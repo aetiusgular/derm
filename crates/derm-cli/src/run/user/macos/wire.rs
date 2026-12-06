@@ -219,8 +219,8 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
             ports: &ports,
         },
     };
-    let profile = launch::helper_profile(w.chat, &dir, home, &store, harness, &spec.profile)
-        .map_err(fail)?;
+    let profile =
+        launch::helper_profile(w.chat, &dir, home, &store, harness, &spec.profile).map_err(fail)?;
     let state = PathBuf::from(w.person_home).join(".derm");
     let socket = PathBuf::from(socket);
     let read = || read_running(&socket, daemon_token);

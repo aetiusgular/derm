@@ -20,7 +20,10 @@ fn acct(slug: &str) -> Account {
 fn p3b_r4_the_account_is_the_flag_else_the_default_else_none() {
     let found = vec![acct("max"), acct("pro")];
     assert_eq!(
-        decide(&found, Some("pro"), Some("max")).unwrap().unwrap().name,
+        decide(&found, Some("pro"), Some("max"))
+            .unwrap()
+            .unwrap()
+            .name,
         "derm-pro"
     );
     assert_eq!(
@@ -28,7 +31,10 @@ fn p3b_r4_the_account_is_the_flag_else_the_default_else_none() {
         "derm-max"
     );
     assert!(decide(&[], None, None).unwrap().is_none());
-    assert!(decide(&found, None, None).is_err(), "accounts and no choice");
+    assert!(
+        decide(&found, None, None).is_err(),
+        "accounts and no choice"
+    );
     assert!(decide(&found, Some("nope"), None).is_err());
     assert!(decide(&[], Some("max"), None).is_err());
     // A boundary or DERM_RUN_AS=you: no account, nothing read.
@@ -45,11 +51,26 @@ fn p3b_r4_the_account_is_the_flag_else_the_default_else_none() {
 #[test]
 fn p3b_r4_the_profiles_ports_are_the_loopback_ports_the_plan_names() {
     let env = vec![
-        ("HTTPS_PROXY".to_string(), "http://u:p@127.0.0.1:41011".to_string()),
-        ("ANTHROPIC_BASE_URL".to_string(), "http://127.0.0.1:41012/x".to_string()),
-        ("DERM_OTLP_ENDPOINT".to_string(), "http://localhost:41013".to_string()),
-        ("OTHER".to_string(), "http://[::1]:41011 and 10.0.0.1:99".to_string()),
-        ("NO".to_string(), "https://api.anthropic.com:443".to_string()),
+        (
+            "HTTPS_PROXY".to_string(),
+            "http://u:p@127.0.0.1:41011".to_string(),
+        ),
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://127.0.0.1:41012/x".to_string(),
+        ),
+        (
+            "DERM_OTLP_ENDPOINT".to_string(),
+            "http://localhost:41013".to_string(),
+        ),
+        (
+            "OTHER".to_string(),
+            "http://[::1]:41011 and 10.0.0.1:99".to_string(),
+        ),
+        (
+            "NO".to_string(),
+            "https://api.anthropic.com:443".to_string(),
+        ),
     ];
     assert_eq!(loopback_ports(&env), vec![41011, 41012, 41013]);
     assert!(loopback_ports(&[("X".into(), "127.0.0.1:0".into())]).is_empty());
@@ -59,7 +80,10 @@ fn p3b_r4_the_profiles_ports_are_the_loopback_ports_the_plan_names() {
 fn p3b_r4_the_chat_folder_and_the_headers_script_are_in_the_accounts_chats() {
     let h = "/private/var/lib/derm/agents/max";
     assert_eq!(chat_dir(h, "c1"), format!("{h}/chats/c1"));
-    assert_eq!(otel_helper(h, "c1"), format!("{h}/chats/c1/otel-headers.sh"));
+    assert_eq!(
+        otel_helper(h, "c1"),
+        format!("{h}/chats/c1/otel-headers.sh")
+    );
 }
 
 fn own(pid: u32, uid: u32) -> Owned {
@@ -87,8 +111,14 @@ fn lock_span_the_helper_is_past_its_sweep_only_when_sudos_child_is_the_account()
         _ => None,
     };
     assert!(dropped_in(&[own(901, U)], &parent, SUDO, U));
-    assert!(dropped_in(&[own(SUDO, U)], &parent, SUDO, U), "sudo exec'd it");
-    assert!(!dropped_in(&[own(902, U)], &parent, SUDO, U), "a sweep child");
+    assert!(
+        dropped_in(&[own(SUDO, U)], &parent, SUDO, U),
+        "sudo exec'd it"
+    );
+    assert!(
+        !dropped_in(&[own(902, U)], &parent, SUDO, U),
+        "a sweep child"
+    );
     let mut half = own(901, U);
     half.svuid = 0;
     assert!(!dropped_in(&[half], &parent, SUDO, U));
