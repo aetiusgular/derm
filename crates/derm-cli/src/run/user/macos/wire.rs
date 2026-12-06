@@ -266,12 +266,12 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     record.insert("uid".into(), json!(w.account.uid));
     record.insert("how".into(), json!("sudo root helper"));
     record.insert("harnessExe".into(), json!(harness));
+    // `idle`: derm run asked the helper to sweep (`--idle`). Where the
+    // sweep's own result is recorded is I-6, Tony's call: until then
+    // `agentUser` carries no `sweep` (absent, not `null`, which would say
+    // the account was not idle); the sweep's line is on the terminal.
     record.insert("idle".into(), json!(idle));
-    // I-6 (where the sweep's result is recorded) is Tony's: the sweep's
-    // line is on the terminal; `sweep` here says only whether one ran.
-    if idle {
-        record.insert("sweep".into(), json!("ran in the helper"));
-    }
+    record.remove("sweep");
     Ok(Value::Object(record))
 }
 
