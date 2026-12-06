@@ -424,7 +424,42 @@ derm_blocks() {
 	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
+	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse
+	# (there is no codex here); only its log entry is read below.
+	printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/plan" && chown "$P" "$T/plan" && chmod 0600 "$T/plan"
+	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
+	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
+	i6_log
 	rm -f "$HSUDOERS"
+}
+
+# I-6: each sweep's entry in the system log, read by the contract's command
+# (C2 (6), "The sweep's record") for up to 30 s: root's, and its text in
+# clear. Not by program path: macOS 26 gives the helper's entries the path of
+# its identical copy bin/derm (CI run 47681287894). A control written as root
+# tells a log that gives nothing back (a note) from a missing entry (a fail).
+i6_log() {
+	local m code n=0 until=$(($(date +%s) + 30))
+	/usr/bin/logger "derm sweep control $$"
+	while :; do
+		n=$((n + 1))
+		/usr/bin/log show --last 5m --style ndjson --predicate 'eventMessage BEGINSWITH "derm sweep"' >"$S/log.out" 2>"$S/log.err"; code=$?
+		grep '"formatString":"derm sweep ' "$S/log.out" | grep '"userID":0,' >"$S/log.ours"
+		grep -q "derm sweep control $$" "$S/log.out" && grep -Fq 'mode=\"sweep-only\" account=\"'"$C" "$S/log.ours" && grep -Fq 'mode=\"start ci-i6\" account=\"'"$C" "$S/log.ours" && break
+		[ "$(date +%s)" -ge "$until" ] && break
+		sleep 3
+	done
+	note "log show: exit $code, $n read(s), $(wc -l <"$S/log.ours" | tr -d ' ') of the helper's entries"
+	for m in sweep-only "start ci-i6"; do
+		if grep -Fq 'mode=\"'"$m"'\" account=\"'"$C"'\" refused=\"no\" bootout=\"' "$S/log.ours"; then
+			ok "the system log holds the sweep of \"$m\", uid 0, its text in clear"
+		elif grep -q "derm sweep control $$" "$S/log.out"; then
+			bad "the system log gave the control back and no readable entry of \"$m\""
+		else
+			note "NOT CHECKED: the system log gave not even the control back (\"$m\")"
+		fi
+	done
+	[ "$(grep -c 'mode=' "$S/log.ours")" -ge 2 ] || { head -5 "$S/log.err"; cut -c1-1200 "$S/log.out" | head -8; } | sed 's/^/    /'
 }
 derm_blocks
 

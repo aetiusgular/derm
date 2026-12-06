@@ -76,11 +76,22 @@ pub(crate) fn sweep_line(account: &str, uid: u32, swept: Option<&Swept>) -> Opti
     Some(line)
 }
 
+/// `agentUser.sweep` for an idle start (I-6, Tony's call (b) of 6 Dec
+/// 2026): `derm run` posts `run.start` without knowing whether the helper's
+/// sweep has ended, so this says what was asked and the helper's rule, not
+/// a result. The result is on the terminal ([`sweep_line`], or the refusal)
+/// and in the system log ([`super::sweep_log`]).
+pub(crate) const SWEEP_ASKED: &str =
+    "asked: the root helper sweeps the account before the harness starts, or refuses the start";
+/// `agentUser.sweep` when the account was not idle: no sweep was asked for.
+pub(crate) const SWEEP_NOT_ASKED: &str =
+    "not asked: the daemon's list of running chats held a chat of the account";
+
 /// The macOS fields of `run.start`'s `agentUser` (C11): `os`, the
 /// profile's hash (C7), `projectLock`, `sharedInProject`, `notCovered` and
-/// `sweep` (`null` when the account was not idle). Integration's
-/// `run/mod.rs` merges these with C4's probe notes (R-4).
-pub(crate) fn agent_user_fields(profile_sha256: &str, swept: Option<&Swept>) -> Map<String, Value> {
+/// `sweep` ([`SWEEP_ASKED`] when `idle`, else [`SWEEP_NOT_ASKED`]).
+/// Integration's `run/mod.rs` merges these with C4's probe notes (R-4).
+pub(crate) fn agent_user_fields(profile_sha256: &str, idle: bool) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("os".into(), json!("macos"));
     m.insert("profileSha256".into(), json!(profile_sha256));
@@ -89,14 +100,7 @@ pub(crate) fn agent_user_fields(profile_sha256: &str, swept: Option<&Swept>) -> 
     m.insert("notCovered".into(), json!(NOT_COVERED));
     m.insert(
         "sweep".into(),
-        match swept {
-            None => Value::Null,
-            Some(s) => json!({
-                "rounds": s.rounds,
-                "bootout": s.bootout,
-                "jobs": s.jobs,
-            }),
-        },
+        json!(if idle { SWEEP_ASKED } else { SWEEP_NOT_ASKED }),
     );
     m
 }
@@ -131,7 +135,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sweep_is_on_the_line_and_in_run_start_with_bootouts_failure_and_the_job_check() {
+    fn the_sweeps_line_has_bootouts_failure_and_the_job_check_and_run_start_only_the_ask() {
         assert!(sweep_line("derm-max", 47_611, None).is_none());
         let clean = Swept {
             bootout: None,
@@ -152,12 +156,12 @@ mod tests {
             l.contains("Input/output error") && l.contains("no job listed"),
             "{l}"
         );
-        let m = agent_user_fields("ab12", Some(&failed));
+        let m = agent_user_fields("ab12", true);
         assert_eq!(m["os"], "macos");
         assert_eq!(m["projectLock"], "account");
         assert_eq!(m["sharedInProject"][4], "tapRoute");
-        assert_eq!(m["sweep"]["rounds"], 2);
-        assert!(m["sweep"]["bootout"].as_str().unwrap().contains("47611"));
-        assert!(agent_user_fields("ab12", None)["sweep"].is_null());
+        // I-6 (b): the result is no longer in the record.
+        assert_eq!(m["sweep"], SWEEP_ASKED);
+        assert_eq!(agent_user_fields("ab12", false)["sweep"], SWEEP_NOT_ASKED);
     }
 }

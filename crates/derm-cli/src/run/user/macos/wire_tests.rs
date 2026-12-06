@@ -268,7 +268,7 @@ fn f3a_the_image_read_names_a_child_and_roots_launchd() {
 
 /// p4b's request (B3-R6): the daemon's join routes a macOS account chat by
 /// `agentUser.os == "macos"`, `account` (the slug) and `uid`; the record
-/// keeps Linux's keys and adds C11's, with no `sweep` until I-6.
+/// keeps Linux's keys and adds C11's.
 #[test]
 fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
     let r = agent_user_record(&acct("max"), "/usr/local/lib/derm/bin/claude", "ab12", true);
@@ -279,7 +279,28 @@ fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
     assert_eq!(r["profileSha256"], "ab12");
     assert_eq!(r["projectLock"], "account");
     assert_eq!(r["idle"], true);
-    assert!(r.get("how").is_some() && r.get("sweep").is_none(), "{r}");
+    assert!(r.get("how").is_some(), "{r}");
+}
+
+/// I-6, Tony's call (b) of 6 Dec 2026: `run.start` is posted before the
+/// helper's sweep is known to have ended, so `sweep` says what derm run
+/// asked for and never what came of it.
+#[test]
+fn i6_run_start_says_what_was_asked_and_never_a_result() {
+    let rec =
+        |idle| agent_user_record(&acct("max"), "/usr/local/lib/derm/bin/claude", "ab12", idle);
+    let asked = rec(true)["sweep"].as_str().unwrap_or_default().to_string();
+    assert!(
+        asked.starts_with("asked:") && asked.contains("or refuses the start"),
+        "{asked}"
+    );
+    let none = rec(false)["sweep"].as_str().unwrap_or_default().to_string();
+    assert!(none.starts_with("not asked:"), "{none}");
+    for said in [asked, none] {
+        for claim in ["passed", "clean", "swept", "was ended", "ran "] {
+            assert!(!said.contains(claim), "{claim:?} in {said:?}");
+        }
+    }
 }
 
 // ---- P3B-R1: the end-of-chat sweep's run (C2 (6), RCHK6-3) ----
