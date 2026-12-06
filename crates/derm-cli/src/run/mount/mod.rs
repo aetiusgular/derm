@@ -748,6 +748,7 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
             "derm {}: the mount layer: {why}; not starting {name}",
             landlock::SUBCOMMAND
         );
+        chat_end(spec);
         126u8
     };
     if !plain(&layer.bwrap) {
@@ -881,7 +882,12 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
-            Err(e) => return fail(format!("waiting for bubblewrap: {e}")),
+            Err(e) => {
+                // Fix round 1, R-4: the harness ends before its folder goes.
+                let _ = child.kill();
+                let _ = child.wait();
+                return fail(format!("waiting for bubblewrap: {e}"));
+            }
         }
         let sig = PENDING.swap(0, Ordering::SeqCst);
         let forward = sig == libc::SIGTERM
@@ -904,7 +910,21 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
     if harness.is_none() {
         return fail(format!("{} did not start ({status})", layer.bwrap));
     }
+    // Before `exit_as`, which may raise the harness's signal on this process.
+    chat_end(spec);
     exit_as(status)
+}
+
+/// Call F-5 (a′): when the chat ends, its own Pi agent folder goes, here,
+/// as the account and outside the chat's domain (`setup::end`); one line
+/// when it cannot, and the folder stays.
+fn chat_end(spec: &Spec) {
+    if let Err(why) = landlock::setup::end(spec.setup.as_ref()) {
+        eprintln!(
+            "derm {}: {why}; this Pi chat's agent folder stays until it is removed",
+            landlock::SUBCOMMAND
+        );
+    }
 }
 
 /// P2B-5 (P2 box test): a harness that stopped itself (a TUI's Ctrl-Z) is

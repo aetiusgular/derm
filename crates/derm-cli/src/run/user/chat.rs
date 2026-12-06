@@ -347,14 +347,11 @@ pub(crate) fn wrap(
         }
     };
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
-    // Request PG-4 (P2 integration): a Pi chat's own settings name the tool
-    // shell as its `shellPath` (`landlock::setup::pi_agent_dir`).
-    if harness == "pi" {
-        if let (Some(dir), Some(s)) = (&tool_dir, spec.setup.as_mut()) {
-            s.pi_shell = Some(format!("{dir}/bash"));
-        }
-    }
-    spec.mount = layer.clone();
+    // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
+    // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
+    // own agent folder, a new `<account home>/pi-chats/<name>` in the chat's
+    // write rights and, with the tool shell, out of the tool domain.
+    project::with_layer(&mut spec, layer.clone(), &harness, &acct.home);
     let bwrap_version = layer
         .as_ref()
         .and_then(|l| landlock::mount::version(&l.bwrap));
@@ -658,7 +655,11 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         v.push("a hook the person trusted in a project's .codex whose command runs a script a command can rewrite: it keeps its trust, and runs as /bin/bash in this chat's domain when the turn has no shell (N-1, open)");
     }
     if harness == "pi" {
-        v.push("Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open)");
+        // Call F-5 (a′): commands through the tool shell cannot write the
+        // folder (P2R-4's rest); Pi's own write and edit tools take any
+        // absolute path (Pi 1.6.0 `core/tools/write.js:31`,
+        // `core/tools/path-utils.js:38-44`) and run inside Pi, so they can.
+        v.push("Pi itself after its own write and edit tools rewrite its per-chat agent folder (pi-chats/<chat>: settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork; commands through the tool shell cannot write that folder (F-5)");
     }
     v
 }
@@ -1843,6 +1844,27 @@ mod tests {
             );
         }
         assert!(!store_hidden_from_tools("codex", true));
+    }
+
+    /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the
+    /// tool domain, so the start no longer says a command can rewrite it.
+    /// What still can is Pi's own write and edit tools, which run inside Pi
+    /// and take any absolute path (Pi 1.6.0 `core/tools/write.js:31`,
+    /// `resolveToCwd`, "Handles ~ expansion and absolute paths",
+    /// `core/tools/path-utils.js:38-44`), so the line names them instead.
+    #[test]
+    fn f5_the_start_names_pis_own_file_tools_not_its_commands_for_its_agent_folder() {
+        let v = store_not_hidden_from("pi");
+        let l = v
+            .iter()
+            .find(|l| l.contains("agent folder"))
+            .expect("the agent folder's line");
+        assert!(!l.contains("after a command rewrites"), "{l}");
+        assert!(
+            l.contains("write and edit tools") && l.contains("pi-chats") && l.contains("/reload"),
+            "{l}"
+        );
+        assert!(l.contains("tool shell cannot"), "{l}");
     }
 
     /// Lane PG, P-C8 and BT-18: the start's socket line follows the layer

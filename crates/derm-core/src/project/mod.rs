@@ -109,6 +109,18 @@ pub mod layout {
     /// step 7a) still names it.
     pub const CODEX_HOME: &str = ".codex";
 
+    /// `<account home>/pi-chats/<name>`: each Pi chat's own agent folder
+    /// (Tony's call 7a, moved here by call F-5 (a′)), a sibling of
+    /// `projects/` and `signin/`, so a project chat's spec grants it by its
+    /// exact path and the tool domain can lose it. Made by the helper, as
+    /// the account, before the chat's domain.
+    pub const PI_CHATS: &str = "pi-chats";
+
+    /// `<account home>/pi-chats/<name>`.
+    pub fn pi_chat_dir(account_home: &str, name: &str) -> String {
+        format!("{}/{PI_CHATS}/{name}", account_home.trim_end_matches('/'))
+    }
+
     /// `<account home>/projects/<id>`.
     pub fn project_dir(account_home: &str, id: &super::ProjectId) -> String {
         format!(
