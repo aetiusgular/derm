@@ -426,6 +426,41 @@ mod tests {
     }
 
     #[test]
+    fn p5f_r4_a_root_peer_registers_the_root_alone() {
+        // Review L1: a peer whose uid is 0 never starts a walk, even of a
+        // root whose real uid is also 0.
+        let mut table = Table::with(&[(100, &[101])]);
+        table.ruid.insert(100, 0);
+        table.ruid.insert(101, 0);
+        let mut t = Tracker::new();
+        let w = walk(&mut t, &table, 100, "c1", Some(0));
+        assert!(!w.walked);
+        assert_eq!((w.list_calls, w.status_calls), (0, 0));
+        assert_eq!(table.lists.load(Ordering::Relaxed), 0);
+        assert_eq!(chat_of(&mut t, 101), None);
+        assert_eq!(chat_of(&mut t, 100), Some("c1".into()));
+    }
+
+    #[test]
+    fn p5f_i2_a_chain_that_ends_at_the_depth_bound_is_not_marked_bounded() {
+        // Review I2: the last level the walk reaches has no children, so
+        // nothing was missed and the walk is not counted as cut.
+        let chain: Vec<(u32, Vec<u32>)> = (100..100 + MAX_DEPTH as u32)
+            .map(|p| (p, vec![p + 1]))
+            .collect();
+        let edges: Vec<(u32, &[u32])> = chain.iter().map(|(p, k)| (*p, k.as_slice())).collect();
+        let table = Table::with(&edges);
+        let mut t = Tracker::new();
+        let w = walk(&mut t, &table, 100, "c1", Some(PERSON));
+        assert_eq!(
+            w.adopted,
+            (101..=100 + MAX_DEPTH as u32).collect::<Vec<_>>()
+        );
+        assert!(!w.bounded);
+        assert!(!w.cut());
+    }
+
+    #[test]
     fn p5d_r5_a_deep_chain_stops_at_the_depth_bound() {
         let chain: Vec<(u32, Vec<u32>)> = (100..130).map(|p| (p, vec![p + 1])).collect();
         let edges: Vec<(u32, &[u32])> = chain.iter().map(|(p, k)| (*p, k.as_slice())).collect();
@@ -581,13 +616,31 @@ mod tests {
             .spawn()
             .unwrap();
         let exited_pid = exited.id();
-        // Nothing reaps it until `wait` below: wait for its exit by its
-        // status (gone from the live table, or a zombie).
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while k.status(exited_pid).is_some_and(|s| !s.zombie) {
-            assert!(Instant::now() < deadline, "true never exited");
-            std::thread::sleep(Duration::from_millis(20));
+        // Wait until it is a zombie, and leave it unreaped: xnu's waitid
+        // returns for WEXITED only once `p_stat == SZOMB`, and with WNOWAIT
+        // does not reap it (`bsd/kern/kern_exit.c:3373-3410` at
+        // xnu-12377.121.6). So what is listed below is a true zombie
+        // (review P5CR-2), not a process still on its way out.
+        // SAFETY: siginfo_t is plain data; all zeros is valid.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            // SAFETY: `info` is valid for the call; WNOWAIT leaves the
+            // child unreaped, so `exited.wait()` below still reaps it.
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    exited_pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if r == 0 {
+                break;
+            }
+            let e = std::io::Error::last_os_error();
+            assert_eq!(e.kind(), std::io::ErrorKind::Interrupted, "waitid: {e}");
         }
+        assert_eq!(info.si_pid, exited_pid as libc::pid_t);
         assert!(listed(me).contains(&exited_pid), "the zombie is listed");
         assert!(k.status(exited_pid).is_none_or(|s| s.zombie));
 
