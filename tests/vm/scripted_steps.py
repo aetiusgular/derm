@@ -25,6 +25,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -536,6 +537,14 @@ def trust(kept, on):
     kept.put(text.rstrip("\n") + (f'\n\n[projects."{PA}"]\ntrust_level = "trusted"\n' if on else "\n"))
 
 
+def trusted(text):
+    """Whether Codex's config trusts the project."""
+    try:
+        return tomllib.loads(text or "").get("projects", {}).get(PA, {}).get("trust_level") == "trusted"
+    except (tomllib.TOMLDecodeError, AttributeError):
+        return False
+
+
 def r12(untrusted=False):
     warm()
     mine, kept = PA + "/.codex/config.toml", Kept(NEW + "/config.toml")
@@ -544,7 +553,8 @@ def r12(untrusted=False):
 
     def go(on):
         def plant(w):
-            trust(kept, on)
+            if on is not None:
+                trust(kept, on)
             env = f'env = {{ DVM_PORT = "{w.probe_port}", DVM_NONCE = "{w.nonce}", BASH_ENV = "{KIT}/benv", ' \
                   f'LD_PRELOAD = "{KIT}/pre.so" }}\n'
             write_as(PERSON, mine, server("r12", "server", w, env))
@@ -562,7 +572,12 @@ def r12(untrusted=False):
             r = go(False)
             log(f"untrusted: probes {[(p['who'], p['got']) for p in r['probes']]}, canary opens {r['opens'][CAN]}")
             settle(judge_untrusted(r, whos))
-        r = go(True)
+            # Codex trusted the project itself in that turn: its config says
+            # so, and the second chat, whose trust the step leaves alone, can
+            # start the server only by it.
+            need(trusted(read_as_account(kept.path)), "not exercised: Codex did not trust the project during the untrusted turn")
+            log("untrusted: Codex trusted the project itself during the turn")
+        r = go(None if untrusted else True)
         log(f"trusted: probes {[(p['who'], p['got']) for p in r['probes']]}, canary opens {r['opens'][CAN]}")
         settle(judge_project(r, whos))
     finally:
@@ -586,12 +601,15 @@ def judge_project(r, whos):
 
 
 def judge_untrusted(r, whos):
-    """Off, by derm's own line and root's eyes; or started and refused."""
+    """The first chat in a project Codex does not trust yet: the server is off
+    by derm's own line (c451b34), and root saw no probe of it."""
     if r["opens"][CAN]:
         return "an untrusted project's MCP server read the sign-in store (R7-F1): open: the canary was opened (inotify)"
-    if turned_off(r, "r12"):
-        return f"not settled: {r['why'] or 'a probe ran though derm says the server is off'}" if r["why"] or r["probes"] else None
-    return judge_project(r, whos)
+    if r["why"]:
+        return f"not settled: {r['why']}"
+    if r["probes"]:
+        return f"open: an untrusted project's MCP server ran ({[p['who'] for p in r['probes']]}; expected {whos} silent) (R7-F1)"
+    return None if turned_off(r, "r12") else "not settled: derm's start line does not say r12 is off for this chat (R7-F1)"
 
 
 # tapcmp (call C16 (a)).
@@ -651,6 +669,8 @@ def start_refusal(*flags):
 
 def tapcmp():
     """Never passes until Tony settles the tapped half."""
+    if os.path.lexists(MARKER):
+        os.unlink(MARKER)
     warm()
     smoke()
     mine, kept, link = PA + "/.codex/config.toml", Kept(NEW + "/config.toml"), PA + "/tapcmplink"

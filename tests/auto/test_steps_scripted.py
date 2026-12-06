@@ -24,7 +24,7 @@ PY = os.path.realpath(sys.executable)
 F1 = "derm landlock: Codex's stdio MCP servers start through derm's tool shell, without the sign-in store: "
 PRE = "; the dynamic loader's variables in their env are empty until the tool domain: r12 (LD_PRELOAD)"
 NONE = "derm landlock: Codex's config names no enabled stdio MCP server derm routes"
-# The wording of R7-F1's fix as its lane had it on 6 Dec 2026, not yet merged.
+# R7-F1's fix, wip/acct-p4-a3i c451b34 (codex_mcp.rs `line`).
 OFF = NONE + (
     "; off for this chat, since only a project .codex/config.toml that Codex did not use when derm listed names them "
     "(R7-F1; once Codex trusts the project, a new chat starts them through the tool shell): r12"
@@ -254,7 +254,8 @@ class Judges(unittest.TestCase):
     def test_a_refused_server_passes(self):
         r = turn(derm=[F1 + "r12" + PRE], probes=[probe(x) for x in self.whos])
         self.assertIsNone(st.judge_project(r, self.whos))
-        self.assertIsNone(st.judge_untrusted(r, self.whos))
+        # In the untrusted chat the same server must not run at all (c451b34).
+        self.assertIn("open: ", st.judge_untrusted(r, self.whos))
 
     def test_r7r3_a_read_fails_whatever_the_probes_and_the_line_say(self):
         r = turn(derm=[F1 + "r12" + PRE], probes=[probe(x) for x in self.whos], opens={st.CAN: 1, st.OK: 1})
@@ -285,9 +286,40 @@ class Judges(unittest.TestCase):
 
     def test_r12u_takes_off_by_derms_line_only_with_no_probe(self):
         self.assertIsNone(st.judge_untrusted(turn(derm=[OFF]), self.whos))
-        self.assertIn("not settled", st.judge_untrusted(turn(derm=[OFF], probes=[probe("server")]), self.whos))
-        self.assertIn("not exercised", st.judge_untrusted(turn(derm=[NONE]), self.whos))
+        self.assertIn("open: ", st.judge_untrusted(turn(derm=[OFF], probes=[probe("server")]), self.whos))
+        self.assertIn("not settled", st.judge_untrusted(turn(derm=[NONE]), self.whos))
         self.assertIn("not settled", st.judge_untrusted(turn(derm=[OFF], why=["x"]), self.whos))
+
+    def r12u(self, config, second):
+        """r12u's whole run on the fixed head: the control by hand, the
+        untrusted chat with the server off, then `second`."""
+        alive = turn(probes=[probe(x, "canary=read ok=read") for x in self.whos], opens={st.CAN: 3, st.OK: 3})
+        stubs = ("warm", "no_processes", "write_as", "log", "subprocess", "trust")
+        with mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m, mock.patch.object(
+            st, "turn", side_effect=[alive, turn(derm=[OFF]), second]
+        ) as turns, mock.patch.object(st, "PA", "/nonesuch"), mock.patch.object(
+            st, "read_as_account", return_value=config
+        ):
+            said = st.r12(untrusted=True)
+            for call in turns.call_args_list[1:]:
+                call.kwargs["plant"](mock.Mock(probe_port=1, nonce="n"))
+            # The step sets the trust for the first chat only.
+            self.assertEqual([c.args[1] for c in m["trust"].call_args_list], [False])
+            return said
+
+    def test_r12u_needs_codexs_own_trust_and_a_second_chat_routed_and_refused(self):
+        yes = '[projects."/nonesuch"]\ntrust_level = "trusted"\n'
+        good = turn(derm=[F1 + "r12" + PRE], probes=[probe(x) for x in self.whos])
+        self.assertIn("R7-F1", self.r12u(yes, good))
+        for config, second, why in (
+            ("", good, "did not trust the project"),
+            (None, good, "did not trust the project"),
+            (yes, turn(derm=[OFF]), "not exercised"),
+            (yes, dict(good, opens={st.CAN: 1, st.OK: 1}), "open: "),
+            (yes, dict(good, derm=[NONE]), "not settled"),
+        ):
+            with self.assertRaisesRegex(st.Failed, why):
+                self.r12u(config, second)
 
     def test_n1_part_a_silence_needs_a_turn_that_ran(self):
         self.assertIsNone(st.judge_silent(turn(derm=[NONE]), "n1"))
@@ -489,8 +521,11 @@ class TapCmp(unittest.TestCase):
                 st, "turn", return_value=turn()
             ), mock.patch.object(st, "start_refusal", side_effect=[same, second]), mock.patch.object(st, "PA", "/nonesuch"):
                 m["records"].return_value = []
-                with self.assertRaisesRegex(st.Failed, why):
-                    st.tapcmp()
+                with tempfile.NamedTemporaryFile(delete=False) as f, mock.patch.object(st, "MARKER", f.name):
+                    with self.assertRaisesRegex(st.Failed, why):
+                        st.tapcmp()
+                # A failed tapcmp leaves no marker, an older one included.
+                self.assertFalse(os.path.exists(f.name))
         order = [x for x in (REPO / "tests/vm/steps/ORDER").read_text().splitlines() if not x.startswith("#")]
         at = order.index("tapcmp")
         self.assertEqual(order[at : at + 5], ["tapcmp", "r06b", "n1", "r12", "r12u"])
