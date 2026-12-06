@@ -311,11 +311,22 @@ pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
         out: &mut out,
         err: &mut err,
     };
-    let args: Vec<String> = ["add", slug, "--subscription", label]
+    add_asked_in(&mut ctx, slug, label)
+}
+
+/// [`add_asked`]'s route on a context: `derm agents add <slug>
+/// --subscription <label>` with init's yes standing for add's own. Off
+/// Linux it is `add ... --print` (fix 1a, review 2 M1): derm does not run
+/// the macOS installer, so init's yes shows its line and exits 0.
+pub(crate) fn add_asked_in(ctx: &mut Ctx<'_>, slug: &str, label: &str) -> u8 {
+    let mut args: Vec<String> = ["add", slug, "--subscription", label]
         .iter()
         .map(|s| s.to_string())
         .collect();
-    run(&mut ctx, &args)
+    if !ctx.linux {
+        args.push("--print".into());
+    }
+    run(ctx, &args)
 }
 
 /// The installer's file count and the sha256 of its list, as `derm agents

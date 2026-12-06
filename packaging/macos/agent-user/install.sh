@@ -83,6 +83,13 @@ ACCOUNT="derm-$SLUG"
 # B3-R4: the label goes to C1's `subscription` (as Linux's installer);
 # derm's root copy checks it with the registry's own parser.
 [ -n "$LABEL" ] || die "--subscription <label> is needed (the subscription this account signs in to)"
+# Fix 1a (review 1 L1): no space at either end, as derm's own check
+# (registry::label_ok), which the root copy runs in step 4 before the
+# account's first change and which also refuses control and format
+# characters (U+202E and the like) that sh cannot tell apart portably.
+case "$LABEL" in
+	' '*|*' ') die "--subscription must have no space at either end" ;;
+esac
 
 if [ "$DRY" = 0 ]; then
 	[ "$(uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"

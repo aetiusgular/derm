@@ -45,6 +45,13 @@ pub(crate) trait Host {
     fn read(&self, path: &str) -> Option<String>;
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String>;
+    /// Takes the exclusive lock on `path`, a 0600 file of root's in a
+    /// folder of root's alone, waiting a while for another holder; held
+    /// while the guard lives (fix 1a, review 1 L2).
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String>;
+    /// The names in the folder `path` (never followed through a link):
+    /// `Ok(None)` when nothing is there, `Err` when it cannot be read.
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String>;
 }
 
 /// The cron and `at` deny files (contract C2 (2); V by run, B0 steps 15 and
@@ -513,6 +520,24 @@ pub(crate) fn free_id(listing: &str) -> Result<u32, String> {
         .find(|i| !used.contains(i))
         .and_then(|i| u32::try_from(i).ok())
         .ok_or_else(|| "no free id".to_string())
+}
+
+/// Who holds `id` in a `dscl . -list` listing (the shape [`free_id`]
+/// reads, I): the first name on a line ending in `id`, `None` when no line
+/// does; a line that does not end in a number refuses, as in `free_id`.
+pub(crate) fn id_holder(listing: &str, id: u32) -> Result<Option<String>, String> {
+    let mut holder = None;
+    for line in listing.lines().filter(|l| !l.trim().is_empty()) {
+        let mut words = line.split_whitespace();
+        let last = words.next_back();
+        let n = last
+            .and_then(|w| w.parse::<i64>().ok())
+            .ok_or_else(|| format!("dscl listing line {line:?}: no id"))?;
+        if n == i64::from(id) && holder.is_none() {
+            holder = Some(words.collect::<Vec<_>>().join(" "));
+        }
+    }
+    Ok(holder)
 }
 
 /// The sudoers rule (contract C5): the person may run derm's root helper,
@@ -1178,7 +1203,64 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         }
         Ok(())
     }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        match self.lstat(path) {
+            None => return Ok(None),
+            Some(s) if s.link || !s.dir => return Err(format!("{path} is not a folder")),
+            Some(_) => {}
+        }
+        let mut names = Vec::new();
+        for e in std::fs::read_dir(path).map_err(|e| format!("{path}: {e}"))? {
+            let e = e.map_err(|e| format!("{path}: {e}"))?;
+            names.push(e.file_name().to_string_lossy().into_owned());
+        }
+        Ok(Some(names))
+    }
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // The folder from `/` root's alone, the file not a link (open
+        // refuses one: O_NOFOLLOW), a regular 0600 file of root's; then
+        // `flock(LOCK_EX)`, as `run::user::macos::lock` takes the
+        // person's lock (it belongs to the open file and goes with it).
+        parents_root_owned(self, path)?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| format!("the lock {path}: {e}"))?;
+        let m = f.metadata().map_err(|e| format!("the lock {path}: {e}"))?;
+        if !m.file_type().is_file() || m.uid() != 0 || m.mode() & 0o077 != 0 {
+            return Err(format!("the lock {path} is not a 0600 file of root's"));
+        }
+        let until = std::time::Instant::now() + REGISTRY_LOCK_WAIT;
+        loop {
+            // SAFETY: an integer call on the open descriptor f holds.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Box::new(f));
+            }
+            let e = std::io::Error::last_os_error();
+            if !matches!(e.raw_os_error(), Some(libc::EWOULDBLOCK | libc::EINTR)) {
+                return Err(format!("the lock {path}: {e}"));
+            }
+            if std::time::Instant::now() >= until {
+                return Err(format!(
+                    "another install or uninstall holds {path} after {} s; nothing changed, try again once it is done",
+                    REGISTRY_LOCK_WAIT.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 }
+
+/// How long the root steps wait for the registry's lock.
+#[cfg(unix)]
+const REGISTRY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(test)]
 #[path = "apply_tests.rs"]

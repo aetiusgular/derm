@@ -384,11 +384,15 @@ fn account_plan_macos(a: &AccountStep) -> Vec<String> {
         crate::agents::macos::install::agent_home(crate::agents::macos::install::Os::MacOs, &a.slug),
         crate::agents::macos::install::agents_path(crate::agents::macos::install::Os::MacOs),
     ));
+    let line = crate::agents::macos::install::installer_line;
     p.push(format!(
-        "    see it first (changes nothing): sh packaging/macos/agent-user/install.sh --dry-run {args}"
+        "    see it first (changes nothing): {}",
+        line(&args, true)
     ));
+    p.push(format!("    then: {}", line(&args, false)));
     p.push(format!(
-        "    then: sudo packaging/macos/agent-user/install.sh {args}"
+        "    ({} is packaging/macos/agent-user/ in derm's own release or checkout; never a copy from another folder)",
+        crate::agents::macos::install::INSTALLER_DIR
     ));
     p.push(format!(
         "    undo: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account {}",
@@ -770,17 +774,34 @@ fn account_run(ctx: &mut Ctx) -> u8 {
     if a.not_offered.is_some() {
         return 0;
     }
-    let q = format!(
-        "\nSet up the agent account derm-{} now (one sudo run, then your projects by access list)?",
-        a.slug
-    );
+    // Fix 1a (review 2 M1): on macOS derm does not run the installer, so
+    // the yes shows its line (`add --print`) and promises no sudo run.
+    let q = if a.macos {
+        format!(
+            "\nShow the installer line for the agent account derm-{} (derm init does not run it on macOS; you run it with sudo)?",
+            a.slug
+        )
+    } else {
+        format!(
+            "\nSet up the agent account derm-{} now (one sudo run, then your projects by access list)?",
+            a.slug
+        )
+    };
     if !ctx.io.yes(&q) {
         ctx.io.say("No agent account was set up.");
         return 0;
     }
     let (slug, label) = (a.slug.clone(), a.label.clone());
     let code = (a.install)(&slug, &label);
-    if code == crate::project::PARTIAL {
+    if a.macos {
+        if code == 0 {
+            ctx.io.say("derm init did not run the installer: the line above is yours to run, from derm's own installer folder.");
+        } else {
+            ctx.io.say(&format!(
+                "The agent account step exited {code}; nothing was set up."
+            ));
+        }
+    } else if code == crate::project::PARTIAL {
         ctx.io.say("The agent account is set up, but a project was given to it only in part (named above): derm project remove and derm project add give it again.");
     } else if code != 0 {
         ctx.io.say(&format!(

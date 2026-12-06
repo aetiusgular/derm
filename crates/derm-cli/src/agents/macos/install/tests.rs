@@ -266,3 +266,25 @@ fn the_paths_per_system() {
     );
     assert_eq!(agent_home(Os::Linux, "ann"), "/var/lib/derm/agents/ann");
 }
+
+/// Fix 1a (review 1 M1): the helper that finds a root command whose
+/// program is relative to the current folder.
+#[test]
+fn fix1a_a_root_command_relative_to_the_current_folder_is_found() {
+    use super::relative_root_commands as bad;
+    assert_eq!(
+        bad("then: sudo packaging/macos/agent-user/install.sh --account x").len(),
+        1
+    );
+    assert_eq!(
+        bad("  sh packaging/macos/agent-user/install.sh --dry-run").len(),
+        1
+    );
+    assert_eq!(bad("sudo install.sh --account x").len(), 1);
+    assert!(bad("undo: sudo /usr/local/lib/derm/agent-user/uninstall.sh --account x").is_empty());
+    assert!(bad("  sudo <derm's macOS installer folder>/install.sh --account x").is_empty());
+    assert!(bad("  sh <derm's macOS installer folder>/install.sh --dry-run").is_empty());
+    assert!(bad("as root (sudo asks your password), makes").is_empty());
+    assert!(bad("(one sudo run, then your projects)").is_empty());
+    assert!(bad("`sudo /usr/local/lib/derm/bin/derm agents check`").is_empty());
+}

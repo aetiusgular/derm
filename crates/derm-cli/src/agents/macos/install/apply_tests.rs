@@ -32,6 +32,10 @@ pub(crate) struct Stub {
     /// [`dscl_user`]).
     pub(crate) users: BTreeMap<String, (u32, String)>,
     pub(crate) groups: std::collections::BTreeSet<String>,
+    /// Fix 1a (review 1 L2): how many of [`Host::lock`]'s guards are alive,
+    /// and each write with whether one was.
+    pub(crate) held: std::rc::Rc<std::cell::Cell<u32>>,
+    pub(crate) writes: Vec<(String, bool)>,
 }
 
 /// What `dscl . -read /Users/<name> RealName UniqueID` prints for a user
@@ -231,7 +235,35 @@ impl Host for Stub {
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
     }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        if !self.stat.get(path).is_some_and(|s| s.dir) {
+            return Ok(None);
+        }
+        let under = format!("{path}/");
+        let mut names: Vec<String> = self
+            .stat
+            .keys()
+            .chain(self.files.keys())
+            .filter_map(|k| k.strip_prefix(&under))
+            .filter(|n| !n.contains('/'))
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names.dedup();
+        Ok(Some(names))
+    }
+    fn lock(&mut self, _path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        struct Held(std::rc::Rc<std::cell::Cell<u32>>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+            }
+        }
+        self.held.set(self.held.get() + 1);
+        Ok(Box::new(Held(self.held.clone())))
+    }
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
+        self.writes.push((path.into(), self.held.get() > 0));
         self.files.insert(path.into(), text.into());
         self.stat.insert(path.into(), file(0, mode));
         Ok(())
@@ -1359,4 +1391,46 @@ mod system_host {
             "{r:?}"
         );
     }
+}
+
+/// Fix 1a (review 1 L1): the installer refuses a label with a space at
+/// either end before anything (derm's root copy refuses the rest of what
+/// `registry::label_ok` refuses, before the account's first change).
+#[test]
+fn fix1a_the_installer_refuses_a_label_with_a_space_at_either_end() {
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    for label in [" Max", "Max "] {
+        let (code, out, err) = script(
+            "install.sh",
+            &[
+                "--dry-run",
+                "--account",
+                "max",
+                "--subscription",
+                label,
+                "--derm",
+                derm,
+            ],
+        );
+        assert_eq!(code, 1, "{label:?}: {out}");
+        assert!(err.contains("no space at either end"), "{err}");
+        assert!(!out.contains("macos-install"), "{out}");
+    }
+}
+
+/// Fix 1a (review 1 L2): the real host's lock refuses a folder that is not
+/// root's alone (here a temp folder: world-writable `/tmp` on Linux, the
+/// caller's own on macOS) and leaves no file there.
+#[cfg(unix)]
+#[test]
+fn fix1a_the_real_lock_refuses_a_folder_that_is_not_roots_alone() {
+    let d = std::env::temp_dir().join(format!("derm-fix1a-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let path = d.join("agents.lock");
+    let mut host = SystemHost { session: NoSession };
+    let e = host.lock(path.to_str().unwrap()).unwrap_err();
+    assert!(e.contains("root"), "{e}");
+    assert!(!path.exists());
+    let _ = std::fs::remove_dir_all(&d);
 }

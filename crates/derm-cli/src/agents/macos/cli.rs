@@ -204,9 +204,11 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     );
     let _ = writeln!(
         ctx.out,
-        "  sudo <derm's macOS installer folder>/install.sh --account {} --subscription {}",
-        quote(slug),
-        quote(&label)
+        "  {}",
+        crate::agents::macos::install::installer_line(
+            &format!("--account {} --subscription {}", quote(slug), quote(&label)),
+            false
+        )
     );
     let _ = writeln!(
         ctx.out,

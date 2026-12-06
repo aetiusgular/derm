@@ -141,3 +141,21 @@ fn b3r2_install_does_not_run_and_names_the_installer_line() {
         "{why}"
     );
 }
+
+/// Fix 1a (review 1 M1): the line `install` names is never relative to the
+/// current folder.
+#[test]
+fn fix1a_the_install_line_names_no_script_relative_to_the_current_folder() {
+    let d = dir();
+    let mut h = host(&d);
+    let why = h.install("work", "Max").unwrap_err();
+    assert_eq!(
+        crate::agents::macos::install::relative_root_commands(&why),
+        Vec::<String>::new(),
+        "{why}"
+    );
+    assert!(
+        why.contains("sudo <derm's macOS installer folder>/install.sh --account work"),
+        "{why}"
+    );
+}

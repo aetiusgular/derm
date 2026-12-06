@@ -89,6 +89,12 @@ impl Host for NoDrop {
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
         self.0.write(path, text, mode)
     }
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        self.0.lock(path)
+    }
+    fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        self.0.list_dir(path)
+    }
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -429,4 +435,256 @@ fn p3a_the_registry_text_is_c1s_and_read_back_by_the_one_parser() {
     let r = parse_os(&t, Os::MacOs).unwrap();
     assert_eq!(r.accounts, vec![a.clone()]);
     assert!(registry_text(&[a], 0).is_err());
+}
+
+/// Fix 1a (review 1 L1): the root step takes only a label lane B3's `add`
+/// takes (`registry::label_ok`): not empty, no space at either end, no
+/// control or format character (U+202E reverses the text after it).
+#[test]
+fn fix1a_a_label_add_would_refuse_is_refused_before_anything() {
+    for label in ["", " a", "a ", "\u{202E}xam", "a\u{200B}b"] {
+        let mut h = mac();
+        let said = install(
+            &Env::good(),
+            &mut h,
+            &args(&["--account", "max", "--subscription", label]),
+        );
+        assert_eq!(said.code, 1, "{label:?}: {said:?}");
+        assert!(
+            said.err.join("\n").contains("subscription label"),
+            "{said:?}"
+        );
+        assert!(h.calls.is_empty(), "{label:?} ran {:?}", h.calls);
+        assert!(h.lstat(REG).is_none());
+    }
+}
+
+/// Fix 1a (review 2 low 6): with the registry there and the group gone (an
+/// install that stopped after C1 and the anchor), the registry's gid is
+/// re-read against `dscl . -list /Groups PrimaryGroupID`; when another
+/// group holds it now, nothing changes (a new group would share it, and the
+/// anchor's `group = <gid>` would cut that group's network).
+#[test]
+fn fix1a_a_registry_gid_another_group_took_meanwhile_is_refused() {
+    let env = Env::good();
+    let mut h = mac();
+    let max = Account {
+        name: "derm-max".into(),
+        uid: 601,
+        subscription: "Max".into(),
+        home: "/private/var/lib/derm/agents/max".into(),
+    };
+    let text = registry_text(&[max], 601).unwrap();
+    h.files.insert(REG.into(), text.clone());
+    h.put(REG, file(0, 0o644));
+    // The person the stopped install recorded (fix 1a, review 1 M2).
+    h.files.insert(PERSON_RECORD.into(), "tony\n".into());
+    h.put(PERSON_RECORD, file(0, 0o600));
+    assert!(!h.groups.contains("derm-agents"));
+    h.reply(
+        "/usr/bin/dscl . -list /Groups PrimaryGroupID",
+        0,
+        "admin 80\nstaff 20\nwheel 0\nsomeone 601\n",
+    );
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("gid 601"), "{said:?}");
+    assert!(
+        !h.calls
+            .iter()
+            .any(|c| c.contains("dseditgroup") || c.contains("sysadminctl") || c.contains("pfctl")),
+        "{:?}",
+        h.calls
+    );
+    assert_eq!(h.files[REG], text);
+    // The gid still free: the install goes on and makes the group with it.
+    h.reply(
+        "/usr/bin/dscl . -list /Groups PrimaryGroupID",
+        0,
+        "admin 80\nstaff 20\nwheel 0\n",
+    );
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\n",
+    );
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let said = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h
+        .calls
+        .iter()
+        .any(|c| c.contains("dseditgroup -o create -i 601 derm-agents")));
+}
+
+/// Fix 1a (review 1 L2): the registry's read, change and write (and every
+/// step between) run under one lock, so two installs at once cannot pick
+/// the same free uid and drop each other's entry.
+#[test]
+fn fix1a_the_registry_is_read_and_written_under_the_lock() {
+    let env = Env::good();
+    let mut h = mac();
+    assert_eq!(install_max(&env, &mut h).code, 0);
+    let reg: Vec<bool> = h
+        .writes
+        .iter()
+        .filter(|(p, _)| p == REG)
+        .map(|(_, l)| *l)
+        .collect();
+    assert_eq!(reg, vec![true], "{:?}", h.writes);
+    assert!(h.writes.iter().all(|(_, l)| *l), "{:?}", h.writes);
+    assert_eq!(h.held.get(), 0, "released at the end");
+    // Uninstall of one of two rewrites the registry under it too.
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\nderm-max 601\n",
+    );
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let pro = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(pro.code, 0, "{pro:?}");
+    h.writes.clear();
+    assert_eq!(
+        uninstall(&env, &mut h, &args(&["--account", "max"])).code,
+        0
+    );
+    assert!(h.writes.iter().any(|(p, _)| p == REG), "{:?}", h.writes);
+    assert!(h.writes.iter().all(|(_, l)| *l), "{:?}", h.writes);
+    assert_eq!(h.held.get(), 0);
+}
+
+fn bob() -> Env {
+    Env {
+        sudo_user: Some("bob".into()),
+        auid: 502,
+        ..Env::good()
+    }
+}
+
+/// Fix 1a (review 1 M2, RCHK6-5): C2 (5) and (6) hold only while one
+/// person's `sudoers.d` rule names the helper. The first install records
+/// its person (root's, beside C1); an install by anyone else refuses
+/// before anything changes.
+#[test]
+fn fix1a_a_second_persons_install_is_refused() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let before = (h.calls.len(), h.files.clone());
+    let said = install(
+        &bob(),
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("\"tony\""), "{said:?}");
+    assert!(
+        !h.calls[before.0..]
+            .iter()
+            .any(|c| c.contains("sysadminctl") || c.contains("visudo") || c.contains("pfctl")),
+        "{:?}",
+        &h.calls[before.0..]
+    );
+    assert_eq!(h.files, before.1);
+}
+
+/// Fix 1a (review 1 M2): a `derm-*` rule in `sudoers.d` that is not the
+/// installing person's refuses the install, naming it.
+#[test]
+fn fix1a_a_stray_derm_rule_refuses_the_install() {
+    let mut h = mac();
+    h.put("/private/etc/sudoers.d/derm-bob", file(0, 0o440));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err
+            .join("\n")
+            .contains("/private/etc/sudoers.d/derm-bob"),
+        "{said:?}"
+    );
+    assert!(h.lstat(REG).is_none());
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
+/// Fix 1a (review 1 M2, scenario B): the undo of the last account removes
+/// the recorded person's rule, whoever runs it, and never leaves it naming
+/// a helper a later install would bring back.
+#[test]
+fn fix1a_the_undo_removes_the_recorded_persons_rule_whoever_runs_it() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    // The stand-in does not model `mv`: the rule as the install leaves it.
+    h.put("/private/etc/sudoers.d/derm-tony", file(0, 0o440));
+    let said = uninstall(&bob(), &mut h, &args(&["--account", "max"]));
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h.lstat("/private/etc/sudoers.d/derm-tony").is_none());
+    assert!(
+        !h.calls.iter().any(|c| c.contains("derm-bob")),
+        "{:?}",
+        h.calls
+    );
+}
+
+/// Fix 1a (review 1 M2): the record is written before C1, root's 0600, and
+/// a registry with no record (an install from before it) or a record that
+/// is not root's refuses the install.
+#[test]
+fn fix1a_the_person_is_recorded_before_the_registry_and_an_untrusted_record_refuses() {
+    let mut h = mac();
+    assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+    let at = |p: &str| h.writes.iter().position(|(w, _)| w == p).unwrap();
+    assert!(at(PERSON_RECORD) < at(REG));
+    assert_eq!(h.files[PERSON_RECORD], "tony\n");
+    assert_eq!(h.lstat(PERSON_RECORD).unwrap().mode, 0o600);
+    assert_eq!(read_person(&h), Ok(Some("tony".into())));
+    let mut no_record = mac();
+    no_record.files.insert(REG.into(), h.files[REG].clone());
+    no_record.put(REG, file(0, 0o644));
+    let said = install_max(&Env::good(), &mut no_record);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains(PERSON_RECORD), "{said:?}");
+    h.put(PERSON_RECORD, file(501, 0o600));
+    let said = install(
+        &Env::good(),
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err.join("\n").contains("not a file of root's"),
+        "{said:?}"
+    );
 }

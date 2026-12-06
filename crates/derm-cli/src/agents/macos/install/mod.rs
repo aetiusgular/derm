@@ -522,9 +522,64 @@ pub(crate) fn pf_token(printed: &str) -> Option<String> {
     })
 }
 
+/// derm's own macOS installer folder as derm names it to the person: lane
+/// B3's wording, never a path relative to the current folder (fix 1a,
+/// review 1 M1: a stranger's checkout there would supply the script sudo
+/// runs). It is `packaging/macos/agent-user/` of derm's own release or
+/// checkout; once derm carries the package itself (request P3A-R2) this
+/// becomes its absolute, root-owned path.
+pub(crate) const INSTALLER_DIR: &str = "<derm's macOS installer folder>";
+
+/// The installer's line for `args` (already quoted for a shell): `sudo`,
+/// or with `dry_run` the `sh ... --dry-run` that changes nothing.
+pub(crate) fn installer_line(args: &str, dry_run: bool) -> String {
+    if dry_run {
+        format!("sh {INSTALLER_DIR}/install.sh --dry-run {args}")
+    } else {
+        format!("sudo {INSTALLER_DIR}/install.sh {args}")
+    }
+}
+
 pub(crate) mod apply;
 pub(crate) mod probe;
 pub(crate) mod root_cmd;
 
 #[cfg(test)]
 mod tests;
+
+/// Test help (fix 1a, review 1 M1): each root command in `text` (`sudo `,
+/// or `sh ` of a `.sh`, followed by a program word) whose program is
+/// neither an absolute path nor under lane B3's placeholder for derm's own
+/// installer folder. A path relative to the current folder would let a
+/// stranger's checkout supply the script sudo runs.
+#[cfg(test)]
+pub(crate) fn relative_root_commands(text: &str) -> Vec<String> {
+    const PLACEHOLDER: &str = "<derm's macOS installer folder>/";
+    let mut bad = Vec::new();
+    for line in text.lines() {
+        let words: Vec<(usize, &str)> = line
+            .split(' ')
+            .scan(0usize, |at, w| {
+                let start = *at;
+                *at += w.len() + 1;
+                Some((start, w))
+            })
+            .filter(|(_, w)| !w.is_empty())
+            .collect();
+        for (k, (_, w)) in words.iter().enumerate() {
+            let w = w.trim_start_matches(['`', '(', '\'']);
+            let Some(&(at, next)) = words.get(k + 1) else {
+                continue;
+            };
+            let program = match w {
+                "sudo" => next.contains('/') || next.ends_with(".sh") || next.starts_with('<'),
+                "sh" => next.ends_with(".sh") || next.starts_with('<'),
+                _ => false,
+            };
+            if program && !next.starts_with('/') && !line[at..].starts_with(PLACEHOLDER) {
+                bad.push(line.trim().to_string());
+            }
+        }
+    }
+    bad
+}
