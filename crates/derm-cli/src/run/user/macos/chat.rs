@@ -233,6 +233,9 @@ pub(crate) struct RealSeam<'a> {
     /// Reads `report.running` with the daemon's token (`run::Daemon`).
     pub running: &'a dyn Fn() -> Result<Vec<Value>, String>,
     pub wait: Duration,
+    /// For [`Seam::helper_dropped`]: the account's uid, the pid `derm run`
+    /// started (sudo) and how long to look; `None` answers `false`.
+    pub dropped: Option<(u32, u32, Duration)>,
 }
 
 /// `PLAN_PREFIX<chat>-<uuid>`: the plan files [`RealSeam`] writes and alone
@@ -360,6 +363,11 @@ impl Seam for RealSeam<'_> {
 
     fn say(&mut self, line: &str) {
         eprintln!("{line}");
+    }
+
+    fn helper_dropped(&mut self) -> bool {
+        self.dropped
+            .is_some_and(|(uid, pid, wait)| super::wire::wait_dropped(uid, pid, wait))
     }
 }
 

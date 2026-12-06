@@ -45,6 +45,9 @@ pub(crate) mod run_as;
 pub(crate) mod stage;
 pub(crate) mod start;
 mod sweep;
+/// `derm run`'s macOS arm (P3B-R4): the account, the I-3 start, RCHK4-2
+/// and the lock span after `run.start`.
+pub(crate) mod wire;
 
 pub(crate) use launch::ProfileArgs;
 

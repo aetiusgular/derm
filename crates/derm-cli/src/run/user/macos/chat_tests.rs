@@ -233,6 +233,7 @@ fn i3_the_real_seam_keeps_its_lock_and_a_0600_plan_in_the_persons_private_folder
         running: &read,
         // A retake after a drop waits out another thread's fork window (lock.rs).
         wait: Duration::from_secs(1),
+        dropped: None,
     };
     let args: Vec<String> = Vec::new();
     let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();
@@ -320,6 +321,7 @@ fn l3_a_start_prunes_stale_plan_files_of_chats_the_daemon_does_not_list() {
         state: d.0.clone(),
         running: &read,
         wait: Duration::from_secs(1),
+        dropped: None,
     };
     let args: Vec<String> = Vec::new();
     let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();

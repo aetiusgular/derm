@@ -1490,7 +1490,7 @@ pub(crate) fn wire_export(
         helper_dir,
         log_prompts,
         sbx,
-        false,
+        None,
     )
 }
 
@@ -1501,13 +1501,22 @@ pub(crate) fn wire_export(
 /// steps 6, 8, 8b), so the helper's `chat_env` drops that variable and an
 /// export without it is refused by the receiver. The start line says so
 /// (`run::user::macos::start::start_line`).
+/// Why Claude Code's export stands down in a macOS account chat whose own
+/// last `--settings` is a file path: the headers script cannot be added to
+/// it, and the header variable never reaches the chat (C5).
+pub(crate) const MAC_CLAUDE_SETTINGS: &str =
+    "Claude Code's last --settings is not JSON, so the chat folder's headers script cannot be named, and a macOS account chat never takes the token in its environment";
+
 pub(crate) const CODEX_ON_MAC_ACCOUNT: &str =
     "Codex's export would carry the chat token in the environment, which a macOS agent account's other chats can read";
 
 /// [`wire_export`] for a chat that runs as a macOS agent account when
-/// `mac_account` (I-4): Codex's export stands down through `Applied::StoodDown`,
-/// so `run.start` records it as every other stand-down; Claude Code's is
-/// wired as for any other chat.
+/// `mac_account` names the chat's headers script (I-4; P3B-R4): Codex's
+/// export stands down through `Applied::StoodDown`, so `run.start` records
+/// it as every other stand-down; Claude Code's takes the token by
+/// `otelHeadersHelper` naming that script, which the root helper writes in
+/// the chat's own folder as the account (contract C5), never by
+/// `OTEL_EXPORTER_OTLP_HEADERS`, which the helper's `chat_env` drops.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wire_export_in(
     p: &mut plan::Plan,
@@ -1518,7 +1527,7 @@ pub(crate) fn wire_export_in(
     helper_dir: Option<&Path>,
     log_prompts: bool,
     sbx: bool,
-    mac_account: bool,
+    mac_account: Option<&str>,
 ) -> (serde_json::Value, Option<std::ops::Range<usize>>) {
     use derm_daemon::otel_receiver::{apply_export, Applied, Export};
     let (Some(endpoint), Some(token)) = (otlp, token) else {
@@ -1538,7 +1547,7 @@ pub(crate) fn wire_export_in(
     for (k, v) in &p.env_set {
         cmd.env(k, v);
     }
-    let applied = if mac_account && harness == "codex" {
+    let applied = if mac_account.is_some() && harness == "codex" {
         Applied::StoodDown(CODEX_ON_MAC_ACCOUNT)
     } else {
         apply_export(
@@ -1547,7 +1556,12 @@ pub(crate) fn wire_export_in(
                 endpoint: &endpoint,
                 token,
                 log_prompts,
-                helper_dir,
+                // An account chat's helper is never in the person's folder.
+                helper_dir: if mac_account.is_some() {
+                    None
+                } else {
+                    helper_dir
+                },
                 sbx,
             },
             rest,
@@ -1556,6 +1570,20 @@ pub(crate) fn wire_export_in(
     };
     if let Applied::StoodDown(why) = applied {
         return (json!(format!("stood down: {why}")), None);
+    }
+    // P3B-R4: Claude Code in a macOS account chat. `apply_export` with no
+    // helper folder put the token in the header variable; it goes, and the
+    // last `--settings` names the chat folder's script instead.
+    let mut mac_claude = false;
+    if let (Some(script), Applied::Claude { .. }, true) = (mac_account, &applied, false) {
+        let Some(settings) =
+            derm_daemon::otel_receiver::harness_env::settings_with_helper(rest, script)
+        else {
+            return (json!(format!("stood down: {MAC_CLAUDE_SETTINGS}")), None);
+        };
+        cmd.env_remove("OTEL_EXPORTER_OTLP_HEADERS");
+        cmd.args(["--settings", &settings]);
+        mac_claude = true;
     }
     let added: Vec<String> = cmd
         .get_args()
@@ -1615,6 +1643,9 @@ pub(crate) fn wire_export_in(
         }
     }
     let what = json!(match applied {
+        Applied::Claude { .. } if mac_claude => {
+            "claude-code, token through otelHeadersHelper in the chat's own folder"
+        }
         Applied::Claude { helper: Some(_) } => "claude-code, token through otelHeadersHelper",
         Applied::Claude { helper: None } => "claude-code, token in OTEL_EXPORTER_OTLP_HEADERS",
         Applied::Codex => "codex",
@@ -1682,6 +1713,15 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // account chat (box research BR-2).
     #[cfg(target_os = "linux")]
     let account = user::chat_account(a.boundary.name(), a.account.as_deref(), &home)?;
+    // P3B-R4: on macOS the account comes from C1 the same way, before the
+    // gate and the export, which both change for an account chat.
+    #[cfg(target_os = "macos")]
+    let mac_account = user::macos::wire::chat_account(
+        a.boundary.name(),
+        a.account.as_deref(),
+        &home,
+        user::run_as_you(),
+    )?;
     // Fix pass 6 (note BE section 1.5, option (e)): Claude Code's gate is
     // derm's own `--settings` registration, by the path of this derm. Both
     // are checked before anything starts.
@@ -1695,13 +1735,18 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         .map_err(|e| (2, e))?;
         #[cfg(target_os = "linux")]
         let on_account = account.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let on_account = mac_account.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let on_account = false;
         Some(
             claude_gate_derm(on_account, gate_exe, || {
                 #[cfg(target_os = "linux")]
                 return user::chat::helper_binary();
-                #[cfg(not(target_os = "linux"))]
+                // C6: the account runs derm's root copy, never the person's.
+                #[cfg(target_os = "macos")]
+                return Ok(user::macos::wire::ROOT_DERM.to_string());
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 return Err("no agent accounts here".to_string());
             })
             .map_err(|e| (1, e))?,
@@ -2021,12 +2066,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // runtime folder.
     #[cfg(target_os = "linux")]
     let export_on_account = account.is_some();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let export_on_account = mac_account.is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let export_on_account = false;
+    // I-4 and the headers script (P3B-R4): in a macOS account chat Codex's
+    // export stands down and Claude Code's helper is the helper-written
+    // script in the chat's own folder.
+    #[cfg(target_os = "macos")]
+    let mac_helper = mac_account
+        .as_ref()
+        .map(|m| user::macos::wire::otel_helper(&m.home, &chat));
+    #[cfg(not(target_os = "macos"))]
+    let mac_helper: Option<String> = None;
     let (export, export_at) = if a.dry_run {
         (json!("dry run"), None)
     } else {
-        wire_export(
+        wire_export_in(
             &mut p,
             &a.rest,
             a.harness.id,
@@ -2035,6 +2091,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             export_helper_dir(a.boundary == Boundary::None, export_on_account, &helper_dir),
             content_days.is_some(),
             a.boundary == Boundary::Sbx,
+            mac_helper.as_deref(),
         )
     };
     // Claude Code's gate, as the last `--settings`: after the Standard
@@ -2046,7 +2103,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         let held = token.is_some() || (a.dry_run && !a.no_daemon);
         #[cfg(target_os = "linux")]
         let on_account = account.is_some();
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        let on_account = mac_account.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let on_account = false;
         claude_gate::register(&mut p, derm, held.then_some(chat.as_str()), on_account)
             .map_err(|e| (1, e))?;
@@ -2549,6 +2608,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             account: account_slug.as_deref(),
             harness_args_at,
             ungated: a.ungated,
+            #[cfg(target_os = "macos")]
+            mac_account: mac_account.as_ref(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            mac_account: None,
+            project: chat_project.as_ref().map(|(id, _)| id.as_str()),
+            daemon_token: daemon.as_ref().map(|d| d.token.as_str()),
             renewal: renewal_gate.clone(),
             sign_in_sink: daemon.as_ref().map(|d| {
                 let d = RunPoster::new(d);
@@ -3221,7 +3286,7 @@ mod tests {
             None,
             false,
             false,
-            true,
+            Some(MAC_SCRIPT),
         );
         assert_eq!(what, json!(format!("stood down: {CODEX_ON_MAC_ACCOUNT}")));
         assert!(range.is_none());
@@ -3242,12 +3307,79 @@ mod tests {
             None,
             false,
             false,
-            true,
+            Some(MAC_SCRIPT),
         );
         assert!(
             !what.as_str().unwrap_or("").starts_with("stood down"),
             "{what}"
         );
+    }
+
+    const MAC_SCRIPT: &str = "/private/var/lib/derm/agents/max/chats/c1/otel-headers.sh";
+
+    /// P3B-R4 (part 4a, red first; p3b Look out 4): Claude Code's export in
+    /// a macOS account chat put the chat token in
+    /// `OTEL_EXPORTER_OTLP_HEADERS`, which the helper's `chat_env` drops
+    /// (C5), so the receiver refused the export. Contract C5: "Claude
+    /// Code's export takes it by `otelHeadersHelper`, its script in the
+    /// chat's own folder". The plan names that script in the last
+    /// `--settings` (with the user's own block kept), and carries the token
+    /// nowhere: not in the header variable, not on argv.
+    #[test]
+    fn p3b_r4_claude_codes_export_in_a_macos_account_chat_names_the_chat_folders_script() {
+        let token = "cd".repeat(32);
+        let mut c = plan::Plan {
+            program: "claude".into(),
+            args: vec!["--settings".into(), r#"{"model":"x"}"#.into(), "-p".into()],
+            ..Default::default()
+        };
+        let rest = c.args.clone();
+        let (what, _) = wire_export_in(
+            &mut c,
+            &rest,
+            "claude-code",
+            Some("http://127.0.0.1:4318"),
+            Some(&token),
+            None,
+            false,
+            false,
+            Some(MAC_SCRIPT),
+        );
+        assert_eq!(
+            what,
+            json!("claude-code, token through otelHeadersHelper in the chat's own folder")
+        );
+        assert!(
+            c.env_set.iter().all(|(k, v)| !k.contains("HEADERS") && !v.contains(&token)),
+            "{:?}",
+            c.env_set
+        );
+        assert!(c.args.iter().all(|a| !a.contains(&token)), "{:?}", c.args);
+        let at = c.args.iter().rposition(|a| a == "--settings").unwrap();
+        let last: serde_json::Value = serde_json::from_str(&c.args[at + 1]).unwrap();
+        assert_eq!(last["otelHeadersHelper"], MAC_SCRIPT);
+        assert_eq!(last["model"], "x", "the user's own block is kept");
+        // A last `--settings` that is a file path: the export stands down
+        // rather than put the token in the environment.
+        let mut f = plan::Plan {
+            program: "claude".into(),
+            args: vec!["--settings".into(), "/x/s.json".into()],
+            ..Default::default()
+        };
+        let frest = f.args.clone();
+        let (what, _) = wire_export_in(
+            &mut f,
+            &frest,
+            "claude-code",
+            Some("http://127.0.0.1:4318"),
+            Some(&token),
+            None,
+            false,
+            false,
+            Some(MAC_SCRIPT),
+        );
+        assert_eq!(what, json!(format!("stood down: {MAC_CLAUDE_SETTINGS}")));
+        assert!(f.env_set.iter().all(|(_, v)| !v.contains(&token)));
     }
 
     /// Review F6R-1: the daemon's `noGateRecord` check finds an account
