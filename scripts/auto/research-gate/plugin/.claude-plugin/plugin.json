@@ -1,0 +1,6 @@
+{
+  "name": "research-gate",
+  "version": "0.1.0",
+  "description": "Refuses edits, patches and commits in a repository that carries research/.gate until the task's research record has passed review. Does nothing in any other folder.",
+  "author": {"name": "Aetius Gular"}
+}

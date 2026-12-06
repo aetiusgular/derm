@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          {"type": "command", "command": "/usr/bin/python3", "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/gate/hook.py"], "timeout": 30, "onFailure": "block"}
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {"type": "command", "command": "/usr/bin/python3", "args": ["-I", "-B", "${CLAUDE_PLUGIN_ROOT}/gate/hook.py"], "timeout": 30, "onFailure": "block"}
+        ]
+      }
+    ]
+  }
+}
