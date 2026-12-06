@@ -1939,3 +1939,24 @@ fn m11b_the_first_install_makes_the_homes_parents_as_roots() {
     assert!(run_install(&mut h, &install_spec(None)).is_err());
     assert!(!h.calls.iter().any(|c| c.contains("/bin/mkdir")));
 }
+
+/// The LaunchDaemon's line writes `pfctl -E`'s token into
+/// `/private/var/db/derm`, which nothing had made: the shell's redirect
+/// fails and pf is never enabled, with `launchctl bootstrap` exiting 0
+/// (root-macos's pf check after the install, red before this).
+#[test]
+fn m11c_the_first_install_makes_the_pf_tokens_folder_before_its_daemon_starts() {
+    let mut h = install_host();
+    h.stat.remove("/private/var/db/derm");
+    run_install(&mut h, &install_spec(None)).unwrap();
+    assert_eq!(h.lstat("/private/var/db/derm"), Some(dir(0, 0o755)));
+    let pos = |needle: &str| h.calls.iter().position(|c| c.contains(needle)).unwrap();
+    assert!(pos("/bin/mkdir -m 0755 /private/var/db/derm") < pos("launchctl bootstrap system"));
+    // A link, or a folder others can change, there already: nothing starts.
+    for st in [link(), dir(501, 0o755), dir(0, 0o777)] {
+        let mut h = install_host();
+        h.put("/private/var/db/derm", st);
+        assert!(run_install(&mut h, &install_spec(None)).is_err(), "{st:?}");
+        assert!(!h.calls.iter().any(|c| c.contains("bootstrap")), "{st:?}");
+    }
+}

@@ -456,13 +456,7 @@ pub(crate) fn make_account_folders(
     // makes them (found by root-macos, CI run 47679421864), each only under
     // folders that are root's alone.
     for parent in HOME_PARENTS {
-        if host.lstat(parent).is_none() {
-            parents_root_owned(host, parent)?;
-            let r = host.run(&[MKDIR, "-m", "0755", parent].map(String::from), None);
-            if r.code != 0 {
-                return Err(format!("mkdir {parent}: {}", r.out.trim()));
-            }
-        }
+        make_root_folder(host, parent)?;
     }
     parents_root_owned(host, &folders[0])?;
     for f in &folders {
@@ -507,9 +501,25 @@ pub(crate) fn make_account_folders(
     Ok(())
 }
 
+/// Makes `path` root's folder at 0755 when nothing is there, and checks
+/// that it and every folder from `/` are root's alone and no link.
+fn make_root_folder(host: &mut dyn Host, path: &str) -> Result<(), String> {
+    parents_root_owned(host, path)?;
+    if host.lstat(path).is_none() {
+        let r = host.run(&[MKDIR, "-m", "0755", path].map(String::from), None);
+        if r.code != 0 {
+            return Err(format!("mkdir {path}: {}", r.out.trim()));
+        }
+    }
+    // The folder itself, as the parent of anything in it.
+    parents_root_owned(host, &format!("{path}/x"))
+}
+
 /// The folders above every account's home (contract C3, `agent_home`); the
 /// undo of the last account removes them.
 const HOME_PARENTS: [&str; 2] = ["/private/var/lib/derm", "/private/var/lib/derm/agents"];
+/// The folder of `super::PF_TOKEN_FILE` (contract C4).
+const PF_TOKEN_DIR: &str = "/private/var/db/derm";
 const MKDIR: &str = "/bin/mkdir";
 const CHOWN: &str = "/usr/sbin/chown";
 
@@ -726,6 +736,9 @@ pub(crate) fn run_install(
         super::PF_TOKEN_FILE,
     )?;
     write(host, super::PF_DAEMON_PLIST, &plist, 0o644)?;
+    // The daemon's shell line redirects `pfctl -E` into this folder: without
+    // it pf is never enabled, and `launchctl bootstrap` still exits 0.
+    make_root_folder(host, PF_TOKEN_DIR)?;
     if host.lstat(super::PF_TOKEN_FILE).is_none() {
         // First account: start the daemon, which takes pf's -E reference
         // (`launchctl bootstrap system <plist>`: NF, M1 step 6).

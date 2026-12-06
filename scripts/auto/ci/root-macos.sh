@@ -219,11 +219,18 @@ installer_block() {
 	out="$(dscl . -authonly "$I" "" 2>&1)"
 	id "$I" >/dev/null 2>&1 || out="no account $I"
 	case "$out" in *eDSAuthAccountDisabled*|*eDSAuthFailed*) ok "an empty password does not sign in (${out%%$'\n'*})" ;; *) bad "an empty password: $out" ;; esac
-	# The wall the install leaves: the anchor's four rules, and the
-	# LaunchDaemon's -E token (it runs on its own, so up to 10 s).
+	# The wall the install leaves: the anchor's block rules, the LaunchDaemon's
+	# -E token (it runs on its own, so up to 10 s), and the account's refusal.
 	for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^Token' /private/var/db/derm/pf.token 2>/dev/null && break; sleep 1; done
-	out="$(pfctl -a com.apple/derm-agents -s rules 2>/dev/null | grep -c .)"
-	[ "$out" = 4 ] && grep -q '^Token' /private/var/db/derm/pf.token 2>/dev/null && ok "the pf anchor holds its rules and the daemon took its -E token" || bad "pf after the install: $out rules; $(ls -l /private/var/db/derm 2>&1 | tr '\n' ' ')"
+	grep -q '^Token' /private/var/db/derm/pf.token 2>/dev/null && ok "derm's LaunchDaemon took its pf -E token" || bad "no pf token: $(ls -ld /private/var/db /private/var/db/derm 2>&1 | tr '\n' ' ')"
+	out="$(pfctl -a com.apple/derm-agents -s rules 2>/dev/null | grep -c '^block return out')"
+	[ "$out" -ge 2 ] && ok "the anchor holds its block rules ($out)" || bad "the anchor's block rules: $out"
+	if /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ 2>/dev/null; then
+		as "$I" /usr/bin/true || bad "$I runs nothing through sudo, so the next check shows nothing"
+		as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && bad "$I reached the network after derm's install" || ok "$I does not reach the network, root does"
+	else
+		note "root could not reach the network (runner's own network)"
+	fi
 	installer_undo "after the install"
 	pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1 || note "the runner's policy was not put back"
 }
