@@ -130,6 +130,11 @@ pub(crate) fn drop_to(uid: u32, gid: u32) -> Result<(), String> {
     Ok(())
 }
 
+/// Leaves the folder the caller ran derm in (M1-3).
+pub(crate) fn leave_folder() -> Result<(), String> {
+    Ok(())
+}
+
 /// X: `execve(argv[0], argv, env)` with exactly `env`; returns only on
 /// failure, with why.
 pub(crate) fn exec_clean(argv: &[String], env: &[(String, String)]) -> String {

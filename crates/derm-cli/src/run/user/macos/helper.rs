@@ -145,6 +145,8 @@ pub(crate) trait Host {
     /// and holds the account (C4), and the account is closed as the
     /// installer left it (C2). `Err` says what is not and what mends it.
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
+    /// [`super::stage::leave_folder`], as the account, right after the drop.
+    fn leave_folder(&mut self) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -1157,6 +1159,10 @@ impl Host for RealHost {
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String> {
         crate::agents::macos::install::walls::both_up(account, acct.uid, acct.gid)
             .map_err(|e| format!("derm-macos-account: refused: {e}"))
+    }
+
+    fn leave_folder(&mut self) -> Result<(), String> {
+        super::stage::leave_folder()
     }
 }
 
