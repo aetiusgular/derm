@@ -717,7 +717,9 @@ fn plain_folder_pair(
         };
         let doc: toml_edit::DocumentMut = text.parse().ok()?;
         if let Some(p) = doc.get("projects") {
-            if p.as_table_like()?.contains_key(key) {
+            // FR-4: under a link's spelling of the folder too.
+            let here = |k: &str| k == key || std::fs::canonicalize(k).is_ok_and(|r| r == cwd);
+            if p.as_table_like()?.iter().any(|(k, _)| here(k)) {
                 return None;
             }
         }
@@ -1048,6 +1050,22 @@ pub(crate) fn route(
             ),
         ))
     };
+    // R7-F1: what Codex reads if it trusts the project after this. First,
+    // since a link or a refused key there stops the start (FR-1 to FR-3)
+    // also where nothing is listed.
+    let words = argv.get(m.program + 1..).unwrap_or_default();
+    let cwd = crate::run::user::chat::codex_cd(words).map(std::path::PathBuf::from);
+    let here = std::env::current_dir()
+        .map_err(|e| format!("the chat's folder: {e}"))?
+        .join(cwd.clone().unwrap_or_default());
+    let home = argv
+        .iter()
+        .take(m.program)
+        .find_map(|w| w.strip_prefix("CODEX_HOME="))
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into));
+    let layers =
+        crate::run::user::codex_project::layer_candidates(&here, &m.covered, home.as_deref())?;
     if let Some(why) = not_listed_at(abi) {
         return unchanged(why);
     }
@@ -1058,8 +1076,6 @@ pub(crate) fn route(
         Ok(a) => a,
         Err(why) => return unchanged(why),
     };
-    let cwd =
-        crate::run::user::chat::codex_cd(&argv[m.program + 1..]).map(std::path::PathBuf::from);
     let at = match route_at(argv, m) {
         Ok(at) => at,
         Err(why) => return unchanged(why),
@@ -1069,17 +1085,6 @@ pub(crate) fn route(
             "codex mcp list: {why}; without Codex's server list derm cannot start its stdio MCP servers through its tool shell, and a Codex config can make the listing fail; check that codex mcp list --json lists your servers, then start the chat again"
         )
     })?;
-    // R7-F1: what Codex reads if it trusts the project after this.
-    let here = std::env::current_dir()
-        .map_err(|e| format!("the chat's folder: {e}"))?
-        .join(cwd.unwrap_or_default());
-    let home = argv[1..m.program]
-        .iter()
-        .find_map(|w| w.strip_prefix("CODEX_HOME="))
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into));
-    let layers =
-        crate::run::user::codex_project::layer_candidates(&here, &m.covered, home.as_deref())?;
     let trusted = trusted_listings(&layers, &largv, Duration::from_secs(m.limit_secs))?;
     let r = routes_with(&text, &trusted, &m.prefix, &m.own)?;
     let mut pairs = r.pairs.clone();

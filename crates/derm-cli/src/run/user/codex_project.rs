@@ -22,6 +22,10 @@
 //!   `js_repl_node_module_dirs` (`config/src/config_toml.rs:277, 358-362,
 //!   410, 566, 810`); refused outright, since a check by name misses a link
 //!   into the store (review N1R-4);
+//! - `shell_environment_policy.set` with a loader variable (FR-1,
+//!   [`policy_key`]): Codex sets it on every command's shell, which is
+//!   derm's tool entry, and a dynamically linked derm loads it before its
+//!   tool domain;
 //! - `sqlite_home` and `log_dir` (`config_toml.rs:377, 384`), which Codex
 //!   does not strip from a project layer and which move where it writes.
 //!
@@ -56,6 +60,9 @@ pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
     if let Some(k) = REFUSED_KEYS.iter().find(|k| root.contains_key(k)) {
         return Ok(Some(k.to_string()));
     }
+    if let Some(k) = root.get("shell_environment_policy").and_then(policy_key) {
+        return Ok(Some(k));
+    }
     let server = super::project::SERVER;
     if let Some(s) = root
         .get("mcp_servers")
@@ -80,6 +87,33 @@ pub(crate) fn refused_key(text: &str) -> Result<Option<String>, String> {
         }
     }
     Ok(None)
+}
+
+/// FR-1: the key of a project's `shell_environment_policy` that stops the
+/// start: a `set` name the dynamic loader or libc acts on
+/// (`codex_mcp::loader_var`), or one that is not a plain shell name (glibc
+/// ends a name at its first `=`, review RR-1). `TMPDIR` is let through: an
+/// ordinary project sets it, it loads no code, and derm's tool entry makes
+/// no temporary file before its domain. The table's other keys only leave
+/// variables out or keep Codex's own (`protocol/src/shell_environment.rs:
+/// 105-175` at `rust-v0.167.2`), and a login shell starts inside the tool
+/// domain. Codex reads `.env` from its own home alone (`arg0/src/lib.rs:
+/// 276-284`), and starts local hooks with its own environment
+/// (`hooks/src/engine/command_runner.rs:486-495`).
+fn policy_key(policy: &toml_edit::Item) -> Option<String> {
+    use super::landlock::codex_mcp::{loader_var, shell_name};
+    const KEY: &str = "shell_environment_policy";
+    let Some(table) = policy.as_table_like() else {
+        return Some(KEY.into());
+    };
+    let set = table.get("set")?;
+    let Some(set) = set.as_table_like() else {
+        return Some(format!("{KEY}.set"));
+    };
+    set.iter()
+        .map(|(k, _)| k)
+        .find(|k| !shell_name(k) || (loader_var(k) && *k != "TMPDIR"))
+        .map(|k| format!("{KEY}.set.{k}"))
 }
 
 /// The folders whose `.codex/config.toml` Codex reads as project layers for
@@ -111,6 +145,26 @@ pub(crate) fn is_root(dir: &Path) -> bool {
     }
 }
 
+/// [`refusal`]'s check of one project config's text.
+fn allowed(f: &Path, text: &str) -> Result<(), String> {
+    match refused_key(text) {
+        Ok(None) => Ok(()),
+        Ok(Some(k)) => {
+            Err(format!(
+                "{} sets {}, which Codex would act on in this account chat's own domain, where its sign-in store is readable (N-1); remove it there and start the chat again",
+                f.display(),
+                k.escape_debug()
+            ))
+        }
+        Err(why) => {
+            Err(format!(
+                "{} {why}, so derm cannot tell what it sets for this account chat; fix it or move it and start the chat again",
+                f.display()
+            ))
+        }
+    }
+}
+
 /// Stops the start when a project layer Codex would read for a chat in
 /// `cwd` sets a key of [`refused_key`]. A `.codex` that is a link, a file
 /// that is a link or over 1 MiB, or text that is not TOML stops it too, and
@@ -138,21 +192,7 @@ pub(crate) fn refusal(cwd: &Path) -> Result<(), String> {
         let Some(text) = crate::run::claude_gate::read_chat_file(&f, &folder)? else {
             continue;
         };
-        match refused_key(&text) {
-            Ok(None) => {}
-            Ok(Some(k)) => {
-                return Err(format!(
-                    "{} sets {k}, which Codex would act on in this account chat's own domain, where its sign-in store is readable (N-1); remove it there and start the chat again",
-                    f.display()
-                ))
-            }
-            Err(why) => {
-                return Err(format!(
-                    "{} {why}, so derm cannot tell what it sets for this account chat; fix it or move it and start the chat again",
-                    f.display()
-                ))
-            }
-        }
+        allowed(&f, &text)?;
     }
     Ok(())
 }
@@ -267,6 +307,11 @@ pub(crate) fn config_dirs(
 /// The Codex home is no project layer (`config/src/loader/mod.rs:1878-1883`
 /// at `rust-v0.167.2`). A config the account may not read is left out:
 /// Codex fails to load with such a layer.
+///
+/// Each is read here as [`refusal`] reads the nearest ones, so above the
+/// nearest `.git` too a link, live or dangling, and a refused key stop the
+/// start (FR-2, FR-3). This runs in the helper, as the account, which sees
+/// what Codex sees.
 pub(crate) fn layer_candidates(
     cwd: &Path,
     covered: &[String],
@@ -293,19 +338,26 @@ pub(crate) fn layer_candidates(
             if out.contains(&d) || (home.is_some() && std::fs::canonicalize(&codex).ok() == home) {
                 continue;
             }
-            use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
             let f = codex.join("config.toml");
-            // Looked at before it is opened: opening a FIFO would wait.
-            match std::fs::metadata(&f).and_then(|m| {
-                if m.is_file() && m.len() <= 1024 * 1024 {
-                    std::fs::File::open(&f).map(drop)
-                } else {
-                    Err(std::io::Error::other("not a plain file of at most 1 MiB"))
+            let linked =
+                |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+            if !linked(&codex) && !linked(&f) {
+                use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+                use std::os::unix::fs::OpenOptionsExt;
+                // Nonblocking: a FIFO would wait for a writer.
+                let opened = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(&f);
+                if opened
+                    .is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory | PermissionDenied))
+                {
+                    continue;
                 }
-            }) {
-                Ok(()) => out.push(d),
-                Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => {}
-                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+            if let Some(text) = crate::run::claude_gate::read_chat_file(&f, &codex)? {
+                allowed(&f, &text)?;
+                out.push(d);
             }
         }
     }
@@ -522,6 +574,24 @@ mod tests {
                 "js_repl_node_module_dirs",
             ),
             ("sqlite_home = \"/x\"\n", "sqlite_home"),
+            // FR-1.
+            (
+                "[shell_environment_policy.set]\nOK = \"1\"\nLD_PRELOAD = \"/x.so\"\n",
+                "shell_environment_policy.set.LD_PRELOAD",
+            ),
+            (
+                "shell_environment_policy = { set = { \"LD_AUDIT=/x:\" = \"\" } }\n",
+                "shell_environment_policy.set.LD_AUDIT=/x:",
+            ),
+            (
+                "shell_environment_policy.set.GLIBC_TUNABLES = \"x\"\n",
+                "shell_environment_policy.set.GLIBC_TUNABLES",
+            ),
+            (
+                "shell_environment_policy.set = 1\n",
+                "shell_environment_policy.set",
+            ),
+            ("[[shell_environment_policy]]\n", "shell_environment_policy"),
             ("log_dir = \"/x\"\n", "log_dir"),
             (
                 "[agents.researcher]\nconfig_file = \"./r.toml\"\n",
@@ -542,6 +612,8 @@ mod tests {
             // layer (hooks/src/config_rules.rs:15-63).
             "[[hooks.PreToolUse]]\nmatcher = \"*\"\n",
             "[agents.researcher]\ndescription = \"r\"\n",
+            // FR-1: an ordinary policy.
+            "[shell_environment_policy]\ninherit = \"core\"\ninclude_only = [\"PATH\"]\nexperimental_use_profile = true\nset = { CI = \"1\", TMPDIR = \"/tmp\" }\n",
         ] {
             assert_eq!(refused_key(text), Ok(None), "{text}");
         }
@@ -709,6 +781,22 @@ mod tests {
             got(&d.join("side/lnk"), &[], None),
             [cwd.clone(), d.join("side"), repo]
         );
+        // FR-3: a refused key above the nearest `.git`. FR-2: a link there,
+        // live, then dangling; `refusal` stops at the `.git`.
+        let up = w.join(".codex/config.toml");
+        std::fs::write(&up, "model_instructions_file = \"/x\"\n").unwrap();
+        assert_eq!(refusal(&cwd), Ok(()));
+        let e = layer_candidates(&cwd, &covered, None).unwrap_err();
+        assert!(e.contains("model_instructions_file"), "{e}");
+        std::fs::remove_file(&up).unwrap();
+        std::os::unix::fs::symlink(d.join("t.toml"), &up).unwrap();
+        for live in [false, true] {
+            if live {
+                std::fs::write(d.join("t.toml"), "").unwrap();
+            }
+            let e = layer_candidates(&cwd, &covered, None).unwrap_err();
+            assert!(e.contains("is a link"), "{e}");
+        }
         std::fs::remove_file(cwd.join(".codex/config.toml")).unwrap();
         assert!(std::process::Command::new("mkfifo")
             .arg(cwd.join(".codex/config.toml"))

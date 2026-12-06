@@ -1563,8 +1563,14 @@ fn r7_f1_a_plain_folder_gets_this_chats_trust_only_where_it_opens_nothing() {
         );
     }
     // The person's own decision, either way, and a config derm cannot read.
+    std::os::unix::fs::symlink(&w, d.join("lnk")).unwrap();
     for text in [
         format!("[projects.\"{key}\"]\ntrust_level = \"untrusted\"\n"),
+        // FR-4: the same folder, by a link.
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"untrusted\"\n",
+            d.join("lnk").display()
+        ),
         "projects = [".to_string(),
     ] {
         std::fs::write(home.join("config.toml"), text).unwrap();
@@ -1678,4 +1684,86 @@ fn r7_f1_the_real_codex_trusts_a_project_and_starts_no_server_of_it() {
     assert_eq!(exec(&line(&plain)), (false, true));
     assert_eq!(exec(&route_of(&plain).0), (false, false));
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// FR-1 with the real Codex 0.167.2, no sign-in and a local stand-in model
+/// that asks for one command: in a project Codex trusts by itself, the
+/// project's `[shell_environment_policy.set]` is in the command's
+/// environment, and derm refuses that config.
+#[test]
+#[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+fn fr1_the_real_codex_gives_a_project_shell_policy_to_its_commands() {
+    use std::io::{BufRead, Read, Write};
+    let codex = std::env::var("DERM_CODEX_BIN").expect("not run: no DERM_CODEX_BIN");
+    let base = std::env::var("HOME").expect("a HOME");
+    let root = std::path::Path::new(&base).join(format!("fr1-{}", uuid::Uuid::new_v4().simple()));
+    let (home, proj) = (root.join("home"), root.join("proj"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(proj.join(".codex")).unwrap();
+    // Empty, so nothing is loaded: what counts is that the name is there.
+    let text = "[shell_environment_policy.set]\nLD_PRELOAD = \"\"\nFR1 = \"yes\"\n";
+    std::fs::write(proj.join(".codex/config.toml"), text).unwrap();
+    let seen = root.join("seen");
+    let args = serde_json::json!({"cmd": format!("env > '{}'", seen.display())}).to_string();
+    let item = serde_json::json!({"type": "response.output_item.done", "item": {
+        "type": "function_call", "call_id": "c1", "name": "exec_command", "arguments": args}});
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let mut r = std::io::BufReader::new(c);
+            let (mut post, mut len, mut line) = (false, 0usize, String::new());
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                let low = line.to_ascii_lowercase();
+                post |= low.starts_with("post ") && low.contains("/responses");
+                if let Some(n) = low.strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            let _ = r.read_exact(&mut body);
+            let (status, text) = if post {
+                let done = serde_json::json!({"type": "response.completed", "response": {
+                    "id": "r", "usage": null}});
+                let mut sse = String::new();
+                for e in [&item, &done] {
+                    sse += &format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap());
+                }
+                ("200 OK", sse)
+            } else {
+                ("404 Not Found", String::new())
+            };
+            let _ = write!(
+                r.get_mut(),
+                "HTTP/1.1 {status}\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
+                text.len()
+            );
+        }
+    });
+    let out = std::process::Command::new("timeout")
+        .args(["8", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin"])
+        .arg(format!("HOME={}", root.display()))
+        .arg(format!("CODEX_HOME={}", home.display()))
+        .args([&codex, "exec", "--skip-git-repo-check", "-s", "danger-full-access"])
+        .args(["-c", "model_provider=\"x\"", "-c"])
+        .arg(format!(
+            "model_providers.x={{name=\"x\",base_url=\"http://127.0.0.1:{port}/v1\",wire_api=\"responses\"}}"
+        ))
+        .args(["-c", "features.plugins=false", "-c", "features.apps=false", "hi"])
+        .current_dir(&proj)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let env = std::fs::read_to_string(&seen).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        env.lines().any(|l| l == "FR1=yes") && env.lines().any(|l| l == "LD_PRELOAD="),
+        "{env}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        crate::run::user::codex_project::refused_key(text),
+        Ok(Some("shell_environment_policy.set.LD_PRELOAD".into()))
+    );
 }

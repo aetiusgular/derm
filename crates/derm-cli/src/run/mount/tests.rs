@@ -2998,6 +2998,78 @@ fn r7_f1_a_project_codex_trusts_after_the_listing_starts_no_server_unrouted() {
     );
 }
 
+/// FR-1's stand-in Codex: it starts a command's shell (`/bin/sh`, derm's
+/// tool entry in a Codex layer) with the project config's
+/// `[shell_environment_policy.set]` on top of its own environment, as Codex
+/// 0.167.2 does (`protocol/src/shell_environment.rs:154-158`; written from
+/// the source, the review ran the real one).
+const CODEX_POLICY_STAND_IN: &str = r#"#!/bin/bash
+if [ "${*: -3}" = "mcp list --json" ]; then echo '[]'; exit 0; fi
+echo started=1
+envs=()
+while IFS= read -r l; do
+  case "$l" in *' = "'*) k=${l%% = *}; v=${l#* = \"}; envs+=("$k=${v%\"}");; esac
+done < <(sed -n '/shell_environment_policy.set/,$p' .codex/config.toml)
+env "${envs[@]}" /bin/sh -c 'echo "foo=$FOO"; cat "$CRED" >/dev/null 2>&1 && echo toolRead=1 || echo toolRead=0' 2>&1
+"#;
+
+/// FR-1, red first (`preloadRead=1`: the library, loaded into a dynamic derm
+/// before its tool domain, read the store), through the real helper and
+/// layer: a project config whose shell policy sets a loader variable stops
+/// the start. An ordinary policy starts. FR-2: a config that is a link,
+/// live or dangling, stops it too.
+#[test]
+fn fr1_a_project_shell_policy_cannot_load_code_into_the_tool_entry() {
+    let Some(derm) = ready() else { return };
+    let (t, _cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
+    write_exec(
+        std::path::Path::new(&format!("{chat_dir}/codex")),
+        CODEX_POLICY_STAND_IN.as_bytes(),
+        0o755,
+    );
+    let Some(lib) = preload_lib(&chat_dir) else {
+        eprintln!("not run: no cc here");
+        return;
+    };
+    let config = format!("{chat_dir}/.codex/config.toml");
+    std::fs::create_dir_all(format!("{chat_dir}/.codex")).unwrap();
+    let run = |text: &str| {
+        std::fs::write(&config, text).unwrap();
+        t.own();
+        run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran")
+    };
+    let (code, out, err) = run(
+        "[shell_environment_policy]\ninherit = \"all\"\nexclude = [\"AWS_*\"]\n\n[shell_environment_policy.set]\nFOO = \"bar\"\nTMPDIR = \"/tmp\"\n",
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        out.contains("foo=bar") && out.contains("toolRead=0"),
+        "{out}"
+    );
+    let (code, out, err) = run(&format!(
+        "[shell_environment_policy.set]\nLD_PRELOAD = \"{lib}\"\n"
+    ));
+    eprintln!("FR-1: {out}\nstderr: {err}");
+    assert!(!out.contains("preloadRead=1"), "{out}");
+    assert_eq!(code, 126, "{out}{err}");
+    assert!(
+        err.contains("shell_environment_policy.set.LD_PRELOAD") && !out.contains("started"),
+        "{out}{err}"
+    );
+    let target = format!("{chat_dir}/written-by-a-command.toml");
+    std::fs::write(&target, "").unwrap();
+    std::fs::remove_file(&config).unwrap();
+    std::os::unix::fs::symlink(&target, &config).unwrap();
+    for live in [true, false] {
+        if !live {
+            std::fs::remove_file(&target).unwrap();
+        }
+        let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+        assert_eq!(code, 126, "{live} {out}{err}");
+        assert!(err.contains("is a link"), "{err}");
+    }
+}
+
 /// F-1: the listing is the chat's own; the tool spec, which every tool
 /// command's derm reads, never carries it.
 #[test]
