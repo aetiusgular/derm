@@ -228,13 +228,16 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build -p derm-cli
+          cargo build -p derm-cli -p derm-daemon
           cargo test -p derm-cli --bin derm --no-run 2>&1 | tee build.log
           t="$(sed -n 's/^ *Executable unittests src\/main.rs (\(.*\))$/\1/p' build.log | tail -1)"
           case "$t" in /*) ;; *) t="$PWD/$t" ;; esac
           [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
           echo "tests=$t" >>"$GITHUB_OUTPUT"
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos.sh
+      # M1-4: a real `derm run --account` chat with a real daemon.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" scripts/auto/ci/root-macos-chat.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
   node:
     runs-on: ubuntu-24.04
     steps:

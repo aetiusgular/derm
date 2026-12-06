@@ -786,3 +786,139 @@ fn p5e_a_sweep_still_running_past_its_bound_keeps_the_accounts_lock() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// What `derm run` itself builds for a macOS account chat with a daemon: its
+/// plan (`plan::build`), the tap's, the export's and Claude Code's gate's
+/// parts, in `run_io`'s order. No value is written by hand.
+fn real_plan(harness: &str, token: &str) -> crate::run::plan::Plan {
+    use crate::run::{args, claude_gate, plan, tap, wire_export_in};
+    let dir = std::env::temp_dir().join(format!("derm-m15-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tap.endpoint"), "http://127.0.0.1:53004\n").unwrap();
+    let words = [
+        harness,
+        "--boundary",
+        "none",
+        "--account",
+        "max",
+        "--",
+        "hi",
+    ];
+    let a = args::parse(&words.map(String::from)).unwrap();
+    let otlp = Some("http://127.0.0.1:4318".to_string());
+    let mut p = plan::build(&plan::Inputs {
+        args: &a,
+        chat: "c1".into(),
+        cwd: "/Users/p/web".into(),
+        home: "/Users/p".into(),
+        token: Some(token.into()),
+        otlp: otlp.clone(),
+        gateway: None,
+        daemon_dir: dir.to_str().map(String::from),
+        daemon_socket: Some("/Users/p/Library/Application Support/derm/daemon.sock".into()),
+        settings_path: "/Users/p/Library/Application Support/derm/srt/c1.json".into(),
+        token_file: "/Users/p/Library/Application Support/derm/chats/c1.token".into(),
+        policy: "/Users/p/.derm/policy.json".into(),
+        policy_regular: true,
+        policy_asks: true,
+        goose_mode: None,
+        cline_dir: "/Users/p/.cline/derm-approval/c1".into(),
+        cline_responder: None,
+        gate_paths: Vec::new(),
+        derm_exe: None,
+        git_controls: Vec::new(),
+        sbx_readonly: Vec::new(),
+        sbx_unheld: Vec::new(),
+        cu_endpoint: None,
+        macos: true,
+        terminal: true,
+        codex_store: plan::CodexStoreFiles::default(),
+        srt_route: None,
+    })
+    .unwrap();
+    let tapped = tap::environment_with(
+        harness,
+        &mut p,
+        &tap::Inputs {
+            daemon_dir: Some(dir.clone()),
+            home: None,
+            cwd: None,
+            inherited: Vec::new(),
+            claude_managed: dir.join("none"),
+            preview: false,
+        },
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(tapped.unwrap().unwrap()["on"], true, "{harness} is tapped");
+    let script = crate::run::user::macos::wire::otel_helper(HOME, "c1");
+    wire_export_in(
+        &mut p,
+        &a.rest,
+        harness,
+        otlp.as_deref(),
+        Some(token),
+        None,
+        false,
+        false,
+        Some(&script),
+    );
+    if harness == "claude-code" {
+        let derm = crate::run::user::macos::wire::ROOT_DERM;
+        claude_gate::register(&mut p, derm, Some("c1"), true).unwrap();
+    }
+    p
+}
+
+/// M1-4: the plan `derm run` builds with a daemon holds `DERM_CHAT_TOKEN`,
+/// and every macOS account chat was refused on it. The token goes to the
+/// helper once, on the plan file's own line; the chat's environment names
+/// the token file in the chat's folder and holds the token nowhere; nor do
+/// the argv, what is said or the profile.
+#[test]
+fn m1_4_the_plan_derm_run_builds_with_a_daemon_starts_and_keeps_the_token_out_of_the_chat() {
+    use crate::run::user::macos::{chat_env, launch, wire, ChatEnvSpec};
+    let token = "c0ffee00".repeat(8);
+    for (harness, program) in [("claude-code", "claude"), ("codex", "codex")] {
+        let p = real_plan(harness, &token);
+        let named = p
+            .env_set
+            .iter()
+            .any(|(k, v)| k == "DERM_CHAT_TOKEN" && *v == token);
+        assert!(named, "the real plan names the token: the case under test");
+        let ports = wire::loopback_ports(&p.env_set);
+        let program = format!("/usr/local/lib/derm/bin/{program}");
+        let store = format!("{HOME}/signin/{harness}");
+        let mut s = start(&p.args, &p.env_set, HELPER);
+        s.spec.harness = &program;
+        s.spec.profile.ports = &ports;
+        s.store = &store;
+        s.token = &token;
+        s.codex = harness == "codex";
+        let mut f = Fake::default();
+        let got = prepare(&mut f, &s).unwrap_or_else(|e| panic!("{harness}: {e}"));
+        let (_, text) = &f.plans[0];
+        assert_eq!(text.matches(&token).count(), 1, "{harness}");
+        let (tok, rest) = launch::split_token(launch::decode_plan(text).unwrap()).unwrap();
+        assert_eq!(tok, token);
+        let env = chat_env(&ChatEnvSpec {
+            account: "derm-max",
+            home: HOME,
+            chat: "c1",
+            chat_dir: DIR,
+            store: &store,
+            token: &tok,
+            plan_env: &rest,
+        })
+        .unwrap();
+        let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(
+            var("DERM_CHAT_TOKEN_FILE"),
+            Some(format!("{DIR}/token").as_str())
+        );
+        assert_eq!(var("DERM_CHAT_TOKEN"), None);
+        let profile =
+            launch::helper_profile("c1", DIR, HOME, &store, &program, &s.spec.profile).unwrap();
+        let seen = format!("{env:?} {:?} {:?} {profile}", got.argv, f.steps);
+        assert!(!seen.contains(&token), "{harness}: the token is in {seen}");
+    }
+}
