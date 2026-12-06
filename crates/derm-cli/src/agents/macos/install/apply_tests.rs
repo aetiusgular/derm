@@ -605,7 +605,7 @@ fn the_account_folders_are_made_0700_and_the_accounts() {
 /// `security default-keychain -d user -s` writes the user domain's default
 /// to `$HOME/Library/Preferences/com.apple.security.plist` by a plain
 /// `open(O_CREAT)` that makes no folder and ignores its error
-/// (Security-61901.120.67 `OSX/libsecurity_keychain/lib/DLDBListCFPref.cpp:28,
+/// (Security-61901.120.67 `OSX/libsecurity_keychain/lib/DLDBListCFPref.cpp:67,
 /// 164, 316-336`), so without this folder the recipe's default is lost and
 /// the read back finds none (root-macos at `cb57c45`). The installer makes
 /// it, the account's at 0700, before the keychain session.

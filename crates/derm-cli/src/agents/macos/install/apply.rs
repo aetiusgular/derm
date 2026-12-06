@@ -380,7 +380,7 @@ pub(crate) fn account_folders(spec: &AccountSpec<'_>) -> Result<Vec<String>, Str
         // `$HOME/Library/Preferences/com.apple.security.plist`, written by a
         // plain `open(O_CREAT)` that makes no folder and ignores its error
         // (Security-61901.120.67 `OSX/libsecurity_keychain/lib/
-        // DLDBListCFPref.cpp:28, 164, 316-336`): without this folder the
+        // DLDBListCFPref.cpp:67, 164, 316-336`): without this folder the
         // recipe's default is lost (root-macos at `cb57c45`).
         format!("{home}/Library/Preferences"),
         format!("{home}/Library/Keychains"),
