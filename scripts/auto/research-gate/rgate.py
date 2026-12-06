@@ -318,6 +318,9 @@ def transcript_faults(path, want, sha, app, rec):
 
 def cmd_audit(root, a):
     bad, notes, seen = [], [], {}
+    # Second review, M3: where no agent transcript is kept at all (Claude Code 2.1.337 writes them as
+    # <project>/<session>/subagents/agent-<id>.jsonl), every honest approval would read "not found".
+    blind = bool(a.transcripts) and next(Path(a.transcripts).rglob("agent-*.jsonl"), None) is None
     for task, rel in approvals(root):
         try:
             raw = core.read(root, rel)
@@ -336,7 +339,7 @@ def cmd_audit(root, a):
         seen[who] = task
         told = [s["ref"] for s, j in zip(rec["sources"], app["sources"]) if j["machine"] == "reviewer-fetched"]  # noqa: B905
         notes += [f"{task}: reviewer-fetched, not checked by the script: {ref}" for ref in told]
-        if a.transcripts:
+        if a.transcripts and not blind:
             logs = list(Path(a.transcripts).rglob(f"agent-{who}.jsonl"))
             if len(logs) != 1:
                 bad.append(f"{task}: transcript {who} not found")
@@ -347,7 +350,12 @@ def cmd_audit(root, a):
     print("\n".join(bad + notes) or f"{len(seen)} approvals, none without a reviewer transcript id")
     if not a.transcripts:
         print("ids only: pass --transcripts, in the run that made them, to check the transcripts themselves")
-    return 1 if bad else 0
+    if blind:
+        print(
+            f"cannot check here: no agent transcript under {a.transcripts}, so no reviewer transcript was read."
+            " Not a fault. The approvals in BASE, which only the driver commits, are the check"
+        )
+    return 1 if bad else 4 if blind else 0
 
 
 def cmd_index(root, a):
@@ -395,6 +403,13 @@ def judge_commit(root, tree, parent, base, tip, files, tasks):
         if rec is None or app is None:
             raise Refused(f"the commit does not hold research/{task}.json and its approval")
         core.verify(task, rec, app)
+        # Second review, M3: the driver commits both files to the integration branch before the
+        # work starts, and workers never push it. An approval BASE does not hold, byte for byte,
+        # was written somewhere else.
+        if (rec, app) != tuple(blob(root, base, f"research/{task}.{e}") for e in ("json", "approved")):
+            raise Refused(
+                f"research/{task}.json and its approval are not the integration branch's: the driver commits both there first"
+            )
         return True, f"task {task} approved"
     except Refused as no:
         ex = blob(root, tree, f"research/{task}.exempt.json")

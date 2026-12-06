@@ -60,6 +60,10 @@ DRIVER_ONLY = {"approve", "refuse-exemption", "close", "arm"}
 OPEN_FILES = re.compile(r"research/(\.task|[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\.exempt)?\.json)\Z")
 
 
+# Two words in a row, as in `((git commit -m x))`, are no arithmetic: bash 5.2 refuses it, dash runs it.
+COMMAND_LIKE = re.compile(r"\s*[A-Za-z_./][\w./-]*[ \t]+(?:[\w'\"$/.]|-\w)")
+
+
 def lex(cmd):
     """(kind, text, dynamic) for each word and operator. Raises Refused on an open quote."""
     out, i, n, pending = [], 0, len(cmd), []
@@ -72,7 +76,8 @@ def lex(cmd):
         elif c == "#":
             while i < n and cmd[i] != "\n":
                 i += 1
-        elif cmd.startswith("((", i) and cmd.find("))", i) > 0:  # arithmetic: its << and > are not the shell's
+        elif cmd.startswith("((", i) and cmd.find("))", i) > 0 and not COMMAND_LIKE.match(cmd, i + 2):
+            # arithmetic: its << and > are not the shell's. `((git commit))` is two subshells to dash.
             i = cmd.find("))", i) + 2
             out.append(("word", "((", True))
         elif any(cmd.startswith(o, i) for o in OPS):
@@ -155,7 +160,11 @@ def git_changes(verb, rest):
     if verb == "reset":
         return bool(has(("--hard", "--merge", "--keep")))
     if verb == "checkout":
-        return bool(has(("--", "-p", "--patch")))
+        if has(("--", "-p", "--patch")) or any(w.startswith("--pathspec-from-file") for w in rest):
+            return True
+        # `git checkout <rev> <path>` writes the path; `-b x <rev>` only switches.
+        words = [w for i, w in enumerate(rest) if not (i and rest[i - 1] in ("-b", "-B", "--orphan"))]
+        return len([w for w in words if not w.startswith("-")]) > 1
     if verb == "pull":
         return not has(("--ff-only",))
     if verb == "rebase":
@@ -258,8 +267,9 @@ def writes(cmd, cwd, seen, depth=0):
                 found.extend(("redirect", p) for p in resolve(t, dyn, dirs))
             redirect = None
         else:
+            # `[[` opens a test only where a command starts: `echo [[ ; git commit` is two commands.
+            test = t == "[[" and all(w in KEYWORDS for w, _ in seg)
             seg.append((t, dyn))
-            test = t == "[["
     flush()
     return found
 

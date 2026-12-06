@@ -648,7 +648,8 @@ class Approve(Case):
 
     def test_the_audit_reads_the_reviewers_transcript(self):
         self.approve_run()
-        self.assertEqual(self.run_gate("audit", "--transcripts", str(self.tmp))[0], 1)
+        # Second review, M3: a folder with no agent transcript at all cannot check; that is no pass either.
+        self.assertEqual(self.run_gate("audit", "--transcripts", str(self.tmp))[0], 4)
         code, out = self.transcript(tools=[("WebFetch", {"url": "https://x.org"}), ("Read", {})])
         self.assertEqual(code, 0, out)
         sha = self.review()["record_sha256"]
@@ -742,8 +743,15 @@ class Commits(Case):
         )
         return p.returncode, p.stdout + p.stderr
 
+    def driver_approves(self, task="T1"):
+        """Second review, M3: the driver commits the record and its approval to the integration branch first."""
+        self.approve(task)
+        self.git("add", "research")
+        self.git("commit", "-qm", f"research: approve {task}")
+        self.base = self.git("rev-parse", "HEAD")
+
     def test_a_commit_with_an_approval_passes(self):
-        self.approve()
+        self.driver_approves()
         self.put("src/a.c", "x")
         self.commit()
         self.assertEqual(self.judge()[0], 0, self.judge())
@@ -768,11 +776,11 @@ class Commits(Case):
         self.assertIn(".gate", self.judge()[1])
 
     def test_a_merge_passes_and_one_with_its_own_changes_does_not(self):
-        self.approve()
+        self.driver_approves("T1")
+        self.driver_approves("T2")
         self.put("src/b.c", "b")
         self.commit()
         self.git("checkout", "-q", "-b", "other", self.base)
-        self.approve("T2")
         self.put("src/c.c", "c")
         self.commit("y\n\nTask: T2")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "main")
@@ -803,6 +811,10 @@ class Commits(Case):
         with self.assertRaises(subprocess.CalledProcessError):
             self.git("commit", "-qam", "x\n\nTask: T1")
         self.approve()
+        # Second review, M3: the approval and the work in one commit; HEAD does not hold the approval.
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.commit()
+        self.git("commit", "-qm", "research: approve T1", "--", "research")
         self.commit()
         self.put("src/a.c", "y")
         self.git("commit", "-qam", "x\n\nTask: T1")
@@ -861,7 +873,7 @@ class ApprovalInBase(Case):
         self.driver_approves()
         # Same verdict, other bytes: re-indented on the branch.
         app = self.r / "T1.approved"
-        app.write_text(json.dumps(json.loads(app.read_text())))
+        app.write_text(json.dumps(json.loads(app.read_text()), indent=1))
         self.put("src/a.c", "x")
         self.git("commit", "-qam", "x\n\nTask: T1")
         code, out = self.judge()
@@ -1149,6 +1161,13 @@ class Corners(Case):
             "git checkout HEAD~1 -- src/a.c",
             "git pull",
             "git rebase x",
+            # The second review's small M6 misses. bash 5.2 refuses `((git commit))` as bad arithmetic;
+            # dash (/bin/sh here) runs it as two subshells (both run).
+            "git checkout HEAD~1 src/a.c",
+            "git checkout -b x HEAD~1 src/a.c",
+            "((git commit -m x))",
+            "sh -c '((git commit -m x))'",
+            "echo [[ ; git commit",
         ):
             with self.subTest(c=c):
                 self.refused(self.bash(c))
@@ -1165,6 +1184,11 @@ class Corners(Case):
             "git pull --ff-only",
             "git rebase --abort",
             "git checkout main",
+            "git checkout -b x main",
+            "((n++))",
+            "(( a < b ))",
+            "((x = y << 2))",
+            "! [[ a > b ]]",
             "git stash list",
             "git reset -q",
         ):
