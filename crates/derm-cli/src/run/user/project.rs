@@ -170,11 +170,20 @@ pub(crate) fn new_pi_chat_dir(account_home: &str) -> String {
 pub(crate) fn with_layer(
     spec: &mut Spec,
     layer: Option<crate::run::mount::Layer>,
-    _harness: &str,
-    _account_home: &str,
+    harness: &str,
+    account_home: &str,
 ) {
-    // Red stub (fix round 1): the layer only.
+    if harness == "pi" {
+        let tool_dir = layer.as_ref().and_then(crate::run::mount::Layer::tool_dir);
+        if let (Some(dir), Some(s)) = (tool_dir, spec.setup.as_mut()) {
+            s.pi_shell = Some(format!("{dir}/bash"));
+        }
+    }
     spec.mount = layer;
+    if harness == "pi" {
+        let dir = new_pi_chat_dir(account_home);
+        grant_pi_chat(spec, &dir);
+    }
 }
 
 /// Call F-5 (a′): `dir`, a Pi chat's own agent folder, goes into the chat's

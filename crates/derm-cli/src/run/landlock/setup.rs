@@ -298,15 +298,27 @@ pub(crate) fn pi_agent_dir(
             std::io::Error::last_os_error()
         ));
     }
-    let dir = private_dir(chats_fd, name, me, &shown)?;
-    new_file(&dir, "settings.json", &settings, me)?;
-    if let Some(m) = models {
-        new_file(&dir, "models.json", &m, me)?;
+    // Fix round 1, R-1 (a): from here a failure takes the new folder with it.
+    let fill = || -> Result<(), String> {
+        let dir = private_dir(chats_fd, name, me, &shown)?;
+        new_file(&dir, "settings.json", &settings, me)?;
+        if let Some(m) = &models {
+            new_file(&dir, "models.json", m, me)?;
+        }
+        if let Some(m) = mcp {
+            new_file(&dir, "mcp.json", m, me)?;
+        }
+        crate::agents::signin::link_pi_agent_dir(Path::new(account_home), Path::new(&shown))?;
+        Ok(())
+    };
+    if let Err(why) = fill() {
+        return Err(
+            match remove_at(chats_fd.as_raw_fd(), &c, &shown, PI_CHAT_DEPTH) {
+                Ok(()) => why,
+                Err(left) => format!("{why} (and the folder stays: {left})"),
+            },
+        );
     }
-    if let Some(m) = mcp {
-        new_file(&dir, "mcp.json", m, me)?;
-    }
-    crate::agents::signin::link_pi_agent_dir(Path::new(account_home), Path::new(&shown))?;
     Ok(vec![
         ("PI_CODING_AGENT_DIR".to_string(), shown),
         (
@@ -413,7 +425,7 @@ fn remove_at(at: RawFd, name: &std::ffi::CStr, shown: &str, depth: usize) -> Res
     }
     // SAFETY: as above. O_NONBLOCK: an entry swapped for a FIFO since the
     // fstatat never blocks the open.
-    let fd = unsafe {
+    let open = || unsafe {
         libc::openat(
             at,
             name.as_ptr(),
@@ -424,6 +436,28 @@ fn remove_at(at: RawFd, name: &std::ffi::CStr, shown: &str, depth: usize) -> Res
                 | libc::O_CLOEXEC,
         )
     };
+    let mut fd = open();
+    // Fix round 1, R-2: the helper runs as the account, not root, so a
+    // folder the chat's own domain set to 0000 (Landlock has no chmod
+    // right) refuses the open. Once: the folder, reached by `O_PATH` with no
+    // link followed and checked the account's own, is given 0700 through
+    // its own descriptor, and opened again, which must be the same folder.
+    if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EACCES) {
+        let held = owner_rwx_by_path(at, name).map_err(|e| format!("{shown}: {e}"))?;
+        fd = open();
+        if fd >= 0 {
+            // SAFETY: an all-zero stat is a valid out-buffer; `fd` is open.
+            let mut now: libc::stat = unsafe { std::mem::zeroed() };
+            let same = unsafe { libc::fstat(fd, &mut now) } == 0
+                && now.st_dev == held.st_dev
+                && now.st_ino == held.st_ino;
+            if !same {
+                // SAFETY: `fd` is ours.
+                unsafe { libc::close(fd) };
+                return Err(format!("{shown}: changed while it was opened, left"));
+            }
+        }
+    }
     if fd < 0 {
         let e = std::io::Error::last_os_error();
         return if gone(&e) {
@@ -434,6 +468,16 @@ fn remove_at(at: RawFd, name: &std::ffi::CStr, shown: &str, depth: usize) -> Res
     }
     // SAFETY: a new descriptor that nothing else owns.
     let dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    // Fix round 1, R-2: a folder left without the owner's write or search
+    // right (0500, say) is opened, but its entries cannot be removed; one of
+    // the account's own gets 0700 by its descriptor first.
+    let m = fstat(dir.as_raw_fd()).map_err(|e| format!("{shown}: {e}"))?;
+    if m.st_uid == euid() && m.st_mode & 0o700 != 0o700 {
+        // SAFETY: `dir` is open; fchmod on a folder this process owns.
+        if unsafe { libc::fchmod(dir.as_raw_fd(), 0o700) } != 0 {
+            return Err(format!("{shown}: {}", std::io::Error::last_os_error()));
+        }
+    }
     for n in names_in(dir.as_raw_fd()).map_err(|e| format!("{shown}: {e}"))? {
         remove_at(
             dir.as_raw_fd(),
@@ -451,6 +495,41 @@ fn remove_at(at: RawFd, name: &std::ffi::CStr, shown: &str, depth: usize) -> Res
         }
     }
     Ok(())
+}
+
+/// Fix round 1, R-2: `name` in the open folder `at`, opened `O_PATH |
+/// O_DIRECTORY | O_NOFOLLOW` (which needs no read right on it and follows
+/// no link), required to be a folder of this process's user, and given
+/// 0700 through `/proc/self/fd/<n>`, which names that open folder itself,
+/// not a path walked again (`fchmod` refuses an `O_PATH` descriptor with
+/// EBADF, open(2)). Returns its stat, to check the next open against.
+fn owner_rwx_by_path(at: RawFd, name: &std::ffi::CStr) -> Result<libc::stat, String> {
+    // SAFETY: `at` is open; `name` is NUL-terminated.
+    let fd = unsafe {
+        libc::openat(
+            at,
+            name.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "not a folder reached without a link: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: a new descriptor that nothing else owns.
+    let held = unsafe { OwnedFd::from_raw_fd(fd) };
+    let st = fstat(held.as_raw_fd())?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFDIR || st.st_uid != euid() {
+        return Err("not a folder of this account's, left".into());
+    }
+    let p = cname(&format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    // SAFETY: `p` names the open descriptor `held`, which lives across it.
+    if unsafe { libc::chmod(p.as_ptr(), 0o700) } != 0 {
+        return Err(format!("chmod: {}", std::io::Error::last_os_error()));
+    }
+    Ok(st)
 }
 
 /// The names in the open folder `fd` (not `.` and `..`), read through a

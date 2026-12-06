@@ -660,7 +660,12 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) => {}
-            Err(e) => return fail(format!("waiting for bubblewrap: {e}")),
+            Err(e) => {
+                // Fix round 1, R-4: the harness ends before its folder goes.
+                let _ = child.kill();
+                let _ = child.wait();
+                return fail(format!("waiting for bubblewrap: {e}"));
+            }
         }
         let sig = PENDING.swap(0, Ordering::SeqCst);
         let forward = sig == libc::SIGTERM

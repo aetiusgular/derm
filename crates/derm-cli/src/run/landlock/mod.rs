@@ -589,11 +589,16 @@ pub(crate) fn enter_main(args: &[String]) -> u8 {
 /// the setup made a Pi chat's agent folder; when it does not start, the
 /// chat does not either, and the folder goes with it.
 pub(crate) fn start_watchdog(
-    _spec: &Spec,
+    spec: &Spec,
     start: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    // Red stub (fix round 1): the folder is left.
-    start()
+    start().inspect_err(|_| {
+        if let Err(why) = setup::end(spec.setup.as_ref()) {
+            eprintln!(
+                "derm {SUBCOMMAND}: {why}; this Pi chat's agent folder stays until it is removed"
+            );
+        }
+    })
 }
 
 pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
