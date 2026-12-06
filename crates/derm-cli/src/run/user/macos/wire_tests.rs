@@ -304,9 +304,11 @@ fn p3b_r1_the_end_sweep_runs_with_no_environment_and_its_exit_decides() {
         ),
         Ok(())
     );
-    let e = run_bounded(&sh("exit 3"), long).unwrap_err();
+    let e = run_bounded(&sh("exit 3"), long).unwrap_err().to_string();
     assert!(e.contains("exit 3") || e.contains("exited 3"), "{e}");
-    let e = run_bounded(&["/nonexistent/p5b-sudo".to_string()], long).unwrap_err();
+    let e = run_bounded(&["/nonexistent/p5b-sudo".to_string()], long)
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("/nonexistent/p5b-sudo"), "{e}");
 }
 
@@ -316,7 +318,57 @@ fn p3b_r1_the_end_sweep_runs_with_no_environment_and_its_exit_decides() {
 #[test]
 fn p3b_r1_a_sweep_past_its_bound_is_stopped_and_said() {
     let t = std::time::Instant::now();
-    let e = run_bounded(&sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
+    let e = run_bounded(&sh("sleep 30"), Duration::from_millis(300))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("did not finish within"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
+// ---- p5e: review 1 L4 / review 2 L1 and L2 ----
+
+/// Review 2 L1: `kill`'s result is read and said: a pid that is not there
+/// gives "could not be sent" with the reason, a child of ours "was sent".
+#[test]
+fn p5e_sigterms_result_is_checked_and_said() {
+    // Above every pid_max, so no process can have it.
+    let e = sigterm(0x7fff_fff0);
+    assert!(
+        e.starts_with("SIGTERM could not be sent to it: ") && e.contains("No such process"),
+        "{e}"
+    );
+    let mut c = std::process::Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .unwrap();
+    assert_eq!(sigterm(c.id()), "it was sent SIGTERM");
+    let _ = c.wait();
+}
+
+/// Review 1 L4 / review 2 L1: a helper that ignores SIGTERM past the bound
+/// is reported still running (the caller then keeps the account's lock),
+/// with the signal's result; the helper's "swept, entries left" exit is
+/// its own kind.
+#[test]
+fn p5e_a_sweep_that_ignores_sigterm_is_still_running_and_exit_2_is_left() {
+    let t = std::time::Instant::now();
+    let r = run_bounded(&sh("trap '' TERM; sleep 4"), Duration::from_millis(300));
+    let Err(chat::SweepFail::Running(why)) = &r else {
+        panic!("{r:?}");
+    };
+    assert!(
+        why.contains("did not finish within")
+            && why.contains("it was sent SIGTERM")
+            && why.contains("still running"),
+        "{why}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert_eq!(
+        run_bounded(&sh("exit 2"), Duration::from_secs(20)),
+        Err(chat::SweepFail::Left("/bin/sh exited 2".into()))
+    );
+    assert_eq!(
+        run_bounded(&sh("exit 1"), Duration::from_secs(20)),
+        Err(chat::SweepFail::Failed("/bin/sh exited 1".into()))
+    );
 }

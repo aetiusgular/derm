@@ -53,7 +53,7 @@ struct Fake {
     script: Option<(String, String)>,
     cwd: Option<String>,
     /// P3B-R1: what `remove_chats` answers.
-    chats: Result<usize, String>,
+    chats: Result<usize, ChatsErr>,
 }
 
 impl Fake {
@@ -202,7 +202,7 @@ impl Host for Fake {
         ));
         Ok(())
     }
-    fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, String> {
+    fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, ChatsErr> {
         assert_eq!((home, uid), (HOME, UID));
         self.calls.push("remove_chats".into());
         self.chats.clone()
@@ -1307,7 +1307,7 @@ fn p3b_r1_sweep_only_removes_the_chat_folders_only_after_a_clean_sweep() {
     assert_eq!(code, 0, "{why}");
     assert_eq!(h.calls.last().unwrap(), "remove_chats");
     assert!(
-        h.said[1].contains("derm-max") && h.said[1].contains("2 chat folder"),
+        h.said[1].contains("derm-max") && h.said[1].contains("removed 2 entries of ended chats"),
         "{:?}",
         h.said
     );
@@ -1323,7 +1323,9 @@ fn p3b_r1_sweep_only_removes_the_chat_folders_only_after_a_clean_sweep() {
     );
     // A removal that fails: exit 1, named; the Swept line is still out.
     let mut h = Fake::new();
-    h.chats = Err("chats/c1: Operation not permitted".into());
+    h.chats = Err(ChatsErr::Refused(
+        "chats/c1: Operation not permitted".into(),
+    ));
     let (code, why) = run_mode(&mut h, &sweep_args());
     assert_eq!(code, 1);
     assert!(
@@ -1458,7 +1460,9 @@ fn p3b_r1_the_real_removal_empties_chats_by_descriptor_and_never_follows_a_link(
     // A home that is not the account's: refused, nothing removed.
     dir700(&chats);
     dir700(&format!("{chats}/c3"));
-    let e = remove_chats_at(&home, uid.wrapping_add(1)).unwrap_err();
+    let e = remove_chats_at(&home, uid.wrapping_add(1))
+        .unwrap_err()
+        .to_string();
     assert!(e.contains("home"), "{e}");
     assert!(std::path::Path::new(&format!("{chats}/c3")).exists());
 }
@@ -1486,7 +1490,7 @@ fn p3b_r1_the_real_removal_leaves_and_names_what_it_will_not_enter_and_removes_t
         std::fs::write(format!("{theirs}/f"), "x").unwrap();
         std::os::unix::fs::chown(&theirs, Some(4242), Some(4242)).unwrap();
     }
-    let e = remove_chats_at(&home, uid).unwrap_err();
+    let e = remove_chats_at(&home, uid).unwrap_err().to_string();
     assert!(e.contains("deep"), "{e}");
     assert!(!std::path::Path::new(&format!("{chats}/c4")).exists());
     if euid == 0 {
@@ -1495,4 +1499,300 @@ fn p3b_r1_the_real_removal_leaves_and_names_what_it_will_not_enter_and_removes_t
         assert!(std::path::Path::new(&f).exists());
         assert_eq!(std::fs::symlink_metadata(&f).unwrap().uid(), 0);
     }
+}
+
+// ---- p5e: review 1 L1, L2 and review 2 L2 on the real removal ----
+
+/// `errno` set, as a failing `readdir` leaves it (a test's stand-in).
+fn set_errno(e: libc::c_int) {
+    // SAFETY: errno is this thread's own int.
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        *libc::__error() = e
+    };
+    // SAFETY: errno is this thread's own int.
+    #[cfg(not(target_vendor = "apple"))]
+    unsafe {
+        *libc::__errno_location() = e
+    };
+}
+
+/// Review 1 L1 (M4, M2): each refusal of the home and of `chats` says its
+/// own words, and nothing under it goes. A home that is not the account's
+/// is refused as the home (not by a later check); as root, a `chats` of
+/// another owner is refused as `chats`, its entries (the account's) kept.
+#[test]
+fn p5e_l1_the_home_and_chats_owner_refusals_say_their_own_words_and_remove_nothing() {
+    let (_h, home) = scratch("p5e-rm-own");
+    // SAFETY: getuid and geteuid cannot fail.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    std::fs::write(format!("{chats}/c1/token"), "x").unwrap();
+    // The home is not the account's (every folder under it is the test's
+    // user, so only the home's own check can refuse with these words).
+    assert_eq!(
+        remove_chats_at(&home, uid.wrapping_add(1)),
+        Err(ChatsErr::Refused(format!(
+            "the home {home} is not the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    if euid != 0 {
+        eprintln!("p5e: not root: the chowned cases need root (the cloud runs them as root)");
+        return;
+    }
+    // As root: `chats` another owner's, its entry the account's.
+    std::os::unix::fs::chown(&chats, Some(4242), Some(4242)).unwrap();
+    assert_eq!(
+        remove_chats_at(&home, uid),
+        Err(ChatsErr::Refused(format!(
+            "{chats} is not a folder of the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    std::os::unix::fs::chown(&chats, Some(uid), Some(uid)).unwrap();
+    // As root: the home another owner's, `chats` and its entry the
+    // account's.
+    std::os::unix::fs::chown(&home, Some(4242), Some(4242)).unwrap();
+    assert_eq!(
+        remove_chats_at(&home, uid),
+        Err(ChatsErr::Refused(format!(
+            "the home {home} is not the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    std::os::unix::fs::chown(&home, Some(uid), Some(uid)).unwrap();
+}
+
+/// Review 1 L1 (M3): an account process swaps a chat folder for a link
+/// out of the home after the walk's `fstatat` and before its open. The
+/// open must refuse the link (`O_NOFOLLOW`: ELOOP), name it and leave
+/// what the link points to.
+#[test]
+fn p5e_l1_a_folder_swapped_for_a_link_mid_walk_is_refused_and_its_target_stays() {
+    let (_h, home) = scratch("p5e-rm-swap");
+    let (_o, outside) = scratch("p5e-rm-swap-out");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    dir700(&format!("{outside}/keepdir"));
+    std::fs::write(format!("{outside}/keepdir/keep.txt"), "keep").unwrap();
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    std::fs::write(format!("{chats}/c1/token"), "x").unwrap();
+    let target = format!("{chats}/c1");
+    let mut swapped = 0;
+    let mut swap = |shown: &str| {
+        if shown == target {
+            std::fs::rename(&target, format!("{chats}/away")).unwrap();
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            swapped += 1;
+        }
+    };
+    // SAFETY: readdir on the DIR* names_in opened.
+    let r = remove_chats_at_with(&home, uid, &mut swap, &mut |d| unsafe { libc::readdir(d) });
+    assert_eq!(swapped, 1);
+    let Err(ChatsErr::Left { left, .. }) = &r else {
+        panic!("a swapped-in link was not refused: {r:?}");
+    };
+    assert!(
+        left.iter()
+            .any(|e| e.starts_with(&format!("{target}: not a folder reached without a link"))),
+        "{left:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{outside}/keepdir/keep.txt")).unwrap(),
+        "keep"
+    );
+    assert!(std::fs::symlink_metadata(&target)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+/// A tmpfs mounted for one test, unmounted on drop (also on a panic).
+#[cfg(target_os = "linux")]
+struct Mounted(std::ffi::CString);
+#[cfg(target_os = "linux")]
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        // SAFETY: a NUL-terminated path this test mounted.
+        unsafe { libc::umount2(self.0.as_ptr(), libc::MNT_DETACH) };
+    }
+}
+
+/// Review 1 L1 (M1): a folder of the account's that is another file
+/// system's (a mount inside a chat folder) is never entered: named "on
+/// another device", left with what is in it. Linux, as root (a tmpfs
+/// mount); the account's uid is the test's.
+#[cfg(target_os = "linux")]
+#[test]
+fn p5e_l1_a_mount_inside_a_chat_folder_is_not_entered() {
+    let (_h, home) = scratch("p5e-rm-mount");
+    // SAFETY: getuid and geteuid cannot fail.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if euid != 0 {
+        eprintln!("p5e: not root: mounting a tmpfs needs root (the cloud runs this as root)");
+        return;
+    }
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    let mnt = format!("{chats}/c1/mnt");
+    dir700(&mnt);
+    let c = std::ffi::CString::new(mnt.clone()).unwrap();
+    // SAFETY: NUL-terminated strings; a fresh tmpfs on a folder of ours.
+    let rc = unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            c.as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            c"size=1m,mode=0700".as_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        eprintln!(
+            "p5e: tmpfs mount refused here ({}); the device check is not pinned in this run",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    // Dropped before `_h` (declared after it), so the scratch folder is
+    // removed only once nothing is mounted in it.
+    let _m = Mounted(c);
+    std::fs::write(format!("{mnt}/keep.txt"), "keep").unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(&mnt).unwrap().uid(), uid);
+    let r = remove_chats_at(&home, uid);
+    let Err(ChatsErr::Left { left, .. }) = &r else {
+        panic!("a mount was entered: {r:?}");
+    };
+    assert_eq!(
+        left,
+        &[format!("{mnt}: on another device than the home, left")]
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{mnt}/keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+/// Review 1 L2 / review 2 I2: a `readdir` error in `chats` is an error,
+/// never the folder's end: the removal refuses, names it, and removes
+/// nothing it listed before the error.
+#[test]
+fn p5e_l2_a_readdir_error_is_an_error_never_the_folders_end() {
+    let (_h, home) = scratch("p5e-rm-readdir");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    for c in ["c1", "c2"] {
+        dir700(&format!("{chats}/{c}"));
+        std::fs::write(format!("{chats}/{c}/token"), "x").unwrap();
+    }
+    // The real readdir until one chat's name came back, then EIO.
+    let mut named = 0;
+    let mut flaky = |d: *mut libc::DIR| {
+        if named == 1 {
+            set_errno(libc::EIO);
+            return std::ptr::null_mut();
+        }
+        // SAFETY: readdir on the DIR* names_in opened.
+        let ent = unsafe { libc::readdir(d) };
+        if !ent.is_null() {
+            // SAFETY: a non-NULL entry; d_name is NUL-terminated in it.
+            let n = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if n.to_bytes() != b"." && n.to_bytes() != b".." {
+                named += 1;
+            }
+        }
+        ent
+    };
+    let r = remove_chats_at_with(&home, uid, &mut |_| {}, &mut flaky);
+    let eio = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        r,
+        Err(ChatsErr::Refused(format!("{chats}: readdir: {eio}")))
+    );
+    for c in ["c1", "c2"] {
+        assert!(std::path::Path::new(&format!("{chats}/{c}/token")).exists());
+    }
+}
+
+/// Review 2 L2: a removal that left entries (a folder past the bound,
+/// another owner's, a link it will not follow) exits [`SWEPT_LEFT`] with
+/// "swept; N entries left: ...", after the `Swept` line: the sweep did
+/// finish, so it is not said as a refusal. A refusal before the walk is
+/// still exit 1.
+#[test]
+fn p5e_r2l2_entries_left_exit_swept_left_naming_them() {
+    let deep = format!("{HOME}/chats/deep/d: deeper than {CHATS_DEPTH} folders below chats, left");
+    let mut h = Fake::new();
+    h.chats = Err(ChatsErr::Left {
+        removed: 3,
+        left: vec![deep.clone()],
+    });
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, SWEPT_LEFT);
+    assert_eq!(
+        why,
+        format!("derm-macos-account: derm-max: swept; 1 entries left in {HOME}/chats (3 removed): {deep}")
+    );
+    assert_eq!(h.out.len(), 1);
+    assert_eq!(SWEPT_LEFT, 2);
+    // The real walk: a tree past the bound is Left, the rest removed.
+    let (_s, home) = scratch("p5e-rm-left");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    let mut d = format!("{chats}/deep");
+    for _ in 0..(CHATS_DEPTH + 2) {
+        std::fs::create_dir_all(&d).unwrap();
+        d.push_str("/d");
+    }
+    dir700(&format!("{chats}/c1"));
+    let r = remove_chats_at(&home, uid);
+    let Err(ChatsErr::Left { removed, left }) = &r else {
+        panic!("{r:?}");
+    };
+    assert_eq!(*removed, 1);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(&format!(
+        ": deeper than {CHATS_DEPTH} folders below chats, left"
+    )));
+}
+
+/// Review 2 L2 (macOS): a chat's own `uchg` file and `uappnd` folder (the
+/// account may set both, XNU `chflags.2:89-95`) would stop even root's
+/// `unlinkat` (`vfs_subr.c:9033-9061`); the removal clears them by
+/// descriptor on the account's entries and removes them.
+#[cfg(target_os = "macos")]
+#[test]
+fn p5e_r2l2_the_accounts_uchg_and_uappnd_entries_are_cleared_and_removed() {
+    let (_s, home) = scratch("p5e-rm-flags");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    let locked = format!("{chats}/c1/locked");
+    std::fs::write(&locked, "x").unwrap();
+    dir700(&format!("{chats}/c2"));
+    std::fs::write(format!("{chats}/c2/f"), "x").unwrap();
+    for (p, flag) in [
+        (locked.clone(), libc::UF_IMMUTABLE),
+        (format!("{chats}/c2"), libc::UF_APPEND),
+    ] {
+        let c = std::ffi::CString::new(p.clone()).unwrap();
+        // SAFETY: a NUL-terminated path of the test's own.
+        assert_eq!(unsafe { libc::chflags(c.as_ptr(), flag) }, 0, "{p}");
+    }
+    assert!(std::fs::remove_file(&locked).is_err(), "uchg did not hold");
+    assert_eq!(remove_chats_at(&home, uid), Ok(2));
+    assert!(std::fs::read_dir(&chats).unwrap().next().is_none());
 }

@@ -84,9 +84,40 @@ pub(crate) trait Seam {
     }
     /// P3B-R1 (C2 (6)'s end-of-chat hygiene): starts
     /// [`super::sweep_only_argv`]'s line and waits for it, bounded; `Ok`
-    /// when the helper exited 0, else why (the helper's own lines went to
-    /// the terminal).
-    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String>;
+    /// when the helper exited 0, else how it ended (the helper's own lines
+    /// went to the terminal).
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), SweepFail>;
+    /// The end-of-chat sweep may still be running past its bound (p5e,
+    /// review 1 L4 / review 2 L1): the account's lock is held until this
+    /// `derm run` exits (its descriptor is closed by the kernel then), so
+    /// no chat of the account starts while the helper may still sweep.
+    fn keep_until_exit(&mut self, lock: Self::Lock) {
+        std::mem::forget(lock);
+    }
+}
+
+/// How an end-of-chat sweep did not end clean (P3B-R1; p5e).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SweepFail {
+    /// The helper swept the account but left entries of its ended chats
+    /// in `<home>/chats`, each named on the terminal (exit
+    /// [`super::helper::SWEPT_LEFT`]).
+    Left(String),
+    /// It did not finish: why.
+    Failed(String),
+    /// Past its bound and still running after SIGTERM (or SIGTERM could
+    /// not be sent): why.
+    Running(String),
+}
+
+impl std::fmt::Display for SweepFail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SweepFail::Left(why) | SweepFail::Failed(why) | SweepFail::Running(why) => {
+                f.write_str(why)
+            }
+        }
+    }
 }
 
 /// A plan file is read by the helper within seconds of its start; one older
@@ -181,7 +212,11 @@ pub(crate) fn prepare<S: Seam>(
 /// that does not finish is said on the terminal and nothing more is done:
 /// the chat's own exit is not touched, and the account's next idle start
 /// sweeps it (C2 (6)). Where the sweep's result is recorded is I-6
-/// (Tony's): the helper's lines go to the terminal, as at the start.
+/// (Tony's): the helper's lines go to the terminal, as at the start. A
+/// sweep the helper finished but that left entries in `<home>/chats` is
+/// said as such ([`SweepFail::Left`]), not as one that did not finish; a
+/// sweep still running past its bound ([`SweepFail::Running`]) keeps the
+/// account's lock until `derm run` exits ([`Seam::keep_until_exit`]; p5e).
 pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     seam.remove_plan(&p.plan);
     let Prepared {
@@ -211,15 +246,14 @@ pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     let running = seam.running();
     let rows = running.as_deref().map_err(String::as_str);
     match super::account_idle(rows, &account, Some(&chat)) {
-        Ok(true) => {
-            if let Err(why) = seam.sweep_only(&account, &home) {
-                seam.say(&format!(
-                    "derm run: {account}'s end-of-chat sweep did not finish ({why}); what chat \
-                     {chat} left running as {account} is ended at the account's next idle \
-                     start, and its chat folders stay until a later chat's end sweeps them"
-                ));
-            }
-        }
+        Ok(true) => match seam.sweep_only(&account, &home) {
+            Ok(()) => {}
+            Err(why) => seam.say(&format!(
+                "derm run: {account}'s end-of-chat sweep did not finish ({why}); what chat \
+                 {chat} left running as {account} is ended at the account's next idle \
+                 start, and its chat folders stay until a later chat's end sweeps them"
+            )),
+        },
         // Another chat of the account runs: its end sweeps.
         Ok(false) => {}
         Err(why) => seam.say(&not_run(&why)),
@@ -311,7 +345,7 @@ pub(crate) struct RealSeam<'a> {
     pub dropped: Option<(u32, u32, Duration)>,
     /// [`Seam::sweep_only`] (P3B-R1): `wire::sweep_on_system` in `derm
     /// run`; tests pass their own.
-    pub sweep: &'a dyn Fn(&str, &str) -> Result<(), String>,
+    pub sweep: &'a dyn Fn(&str, &str) -> Result<(), SweepFail>,
 }
 
 /// `PLAN_PREFIX<chat>-<uuid>`: the plan files [`RealSeam`] writes and alone
@@ -446,7 +480,7 @@ impl Seam for RealSeam<'_> {
             .is_some_and(|(uid, pid, wait)| super::wire::wait_dropped(uid, pid, wait))
     }
 
-    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String> {
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), SweepFail> {
         (self.sweep)(account, home)
     }
 }

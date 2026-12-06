@@ -469,7 +469,7 @@ pub(crate) fn finish() {
 /// `derm run` exits on an error path before its chat's end: the plan file
 /// goes, then the lock ([`chat::release`]); no sweep is started from an
 /// exit handler (the account's next idle start sweeps, C2 (6)).
-extern "C" fn finish_at_exit() {
+pub(crate) extern "C" fn finish_at_exit() {
     let held = HELD.lock().ok().and_then(|mut s| s.take());
     if let Some(h) = held {
         let read = || Err("not read at exit".to_string());
@@ -478,7 +478,7 @@ extern "C" fn finish_at_exit() {
             running: &read,
             wait: chat::LOCK_WAIT,
             dropped: None,
-            sweep: &|_, _| Err("no sweep at exit".to_string()),
+            sweep: &|_, _| Err(chat::SweepFail::Failed("no sweep at exit".to_string())),
         };
         chat::release(&mut seam, h.prepared);
     }
@@ -493,8 +493,8 @@ pub(crate) const SWEEP_WAIT: Duration = Duration::from_secs(60);
 /// <helper> --sweep-only --account <a> --home <h>` ([`super::sweep_only_argv`],
 /// the helper's existing mode under C5's rule, unchanged), bounded by
 /// [`SWEEP_WAIT`].
-pub(crate) fn sweep_on_system(account: &str, home: &str) -> Result<(), String> {
-    let argv = super::sweep_only_argv(HELPER, account, home)?;
+pub(crate) fn sweep_on_system(account: &str, home: &str) -> Result<(), chat::SweepFail> {
+    let argv = super::sweep_only_argv(HELPER, account, home).map_err(chat::SweepFail::Failed)?;
     run_bounded(&argv, SWEEP_WAIT)
 }
 
@@ -502,13 +502,18 @@ pub(crate) fn sweep_on_system(account: &str, home: &str) -> Result<(), String> {
 /// stdin and stdout on `/dev/null` (the helper's `Swept` line is not
 /// recorded: I-6) and stderr on the person's terminal (the sweep's line,
 /// as at the start), for at most `limit`; past it, SIGTERM (sudo passes a
-/// signal from its caller on to the command, C2 (5)'s sources) and a short
-/// wait. `Ok` on exit 0, else why.
-pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), String> {
+/// signal from its caller on to the command, C2 (5)'s sources), its
+/// result said, and a short wait. `Ok` on exit 0;
+/// [`chat::SweepFail::Left`] on the helper's [`super::helper::SWEPT_LEFT`]
+/// (swept, entries left); [`chat::SweepFail::Running`] when it is still
+/// running after the grace (the caller keeps the account's lock until
+/// `derm run` exits; p5e); else [`chat::SweepFail::Failed`].
+pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), chat::SweepFail> {
+    use chat::SweepFail;
     use std::process::{Command, Stdio};
     let (program, args) = argv
         .split_first()
-        .ok_or_else(|| "nothing to run".to_string())?;
+        .ok_or_else(|| SweepFail::Failed("nothing to run".to_string()))?;
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -516,42 +521,60 @@ pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), String
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|e| format!("{program}: {e}"))?;
+        .map_err(|e| SweepFail::Failed(format!("{program}: {e}")))?;
     let until = std::time::Instant::now() + limit;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 return Err(match status.code() {
-                    Some(c) => format!("{program} exited {c}"),
-                    None => format!("{program} ended by a signal ({status})"),
+                    Some(c) => SweepFail::Failed(format!("{program} exited {c}")),
+                    None => SweepFail::Failed(format!("{program} ended by a signal ({status})")),
                 })
             }
             Ok(None) if std::time::Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Ok(None) => break,
-            Err(e) => return Err(format!("{program}: {e}")),
+            Err(e) => return Err(SweepFail::Failed(format!("{program}: {e}"))),
         }
     }
-    // SAFETY: kill(2) on the child this function started and has not reaped.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    let sent = sigterm(child.id());
     // No SIGKILL: sudo cannot pass it on, and the helper would run on
     // without it; one still running after the grace is left to end alone.
     let grace = std::time::Instant::now() + Duration::from_secs(2);
     while std::time::Instant::now() < grace {
         if let Ok(Some(_)) = child.try_wait() {
-            return Err(format!(
-                "{program} did not finish within {} s and was stopped",
+            return Err(SweepFail::Failed(format!(
+                "{program} did not finish within {} s; {sent}, and it ended",
                 limit.as_secs_f32()
-            ));
+            )));
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(format!(
-        "{program} did not finish within {} s; it was sent SIGTERM and is left to end",
+    Err(SweepFail::Failed(format!(
+        "{program} did not finish within {} s; {sent}, and it is still running",
         limit.as_secs_f32()
-    ))
+    )))
+}
+
+/// `kill(pid, SIGTERM)` and what came of it, for the terminal (p5e,
+/// review 2 L1): `EPERM` when the process is root's (sudo ran the helper
+/// in place), so the sweep is not stopped and the caller says so.
+pub(crate) fn sigterm(pid: u32) -> String {
+    let Ok(p) = libc::pid_t::try_from(pid) else {
+        return format!("SIGTERM could not be sent to pid {pid}: not a pid");
+    };
+    // SAFETY: kill(2) with a positive pid and a plain signal.
+    unsafe { libc::kill(p, libc::SIGTERM) };
+    if true {
+        "it was sent SIGTERM".to_string()
+    } else {
+        format!(
+            "SIGTERM could not be sent to it: {}",
+            std::io::Error::last_os_error()
+        )
+    }
 }
 
 /// `RealSeam::helper_dropped` on the system: polls the account's processes

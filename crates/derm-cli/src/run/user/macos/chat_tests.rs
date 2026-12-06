@@ -18,7 +18,7 @@ struct Fake {
     plans: Vec<(String, String)>,
     write_fails: bool,
     /// What `sweep_only` answers when it fails (P3B-R1).
-    sweep_fails: Option<String>,
+    sweep_fails: Option<SweepFail>,
 }
 
 #[derive(Debug)]
@@ -53,7 +53,7 @@ impl Seam for Fake {
     fn say(&mut self, line: &str) {
         self.steps.push(format!("say {line}"));
     }
-    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), String> {
+    fn sweep_only(&mut self, account: &str, home: &str) -> Result<(), SweepFail> {
         self.steps.push(format!("sweep_only {account} {home}"));
         match &self.sweep_fails {
             Some(why) => Err(why.clone()),
@@ -226,7 +226,7 @@ fn i3_running_is_read_from_the_daemons_report_and_a_reply_without_it_refuses() {
 }
 
 /// A [`RealSeam`]'s sweep in tests that end no account: never called.
-fn no_sweep(_account: &str, _home: &str) -> Result<(), String> {
+fn no_sweep(_account: &str, _home: &str) -> Result<(), SweepFail> {
     Ok(())
 }
 
@@ -427,7 +427,7 @@ impl Seam for LockSeam {
     fn helper_dropped(&mut self) -> bool {
         self.dropped
     }
-    fn sweep_only(&mut self, account: &str, _home: &str) -> Result<(), String> {
+    fn sweep_only(&mut self, account: &str, _home: &str) -> Result<(), SweepFail> {
         // P3B-R1: the sweep runs under the account's lock, so another
         // take of it now must be refused.
         let held = super::super::lock::lock_account(&self.dir, account, Duration::from_millis(50))
@@ -621,7 +621,7 @@ fn p3b_r1_a_listed_sibling_an_unread_list_or_a_held_lock_never_sweeps_and_failur
     );
     // The sweep fails: said after it, naming why.
     let mut f = Fake {
-        sweep_fails: Some("the helper exited 1".into()),
+        sweep_fails: Some(SweepFail::Failed("the helper exited 1".into())),
         ..Fake::default()
     };
     let p = begin(&mut f);
@@ -687,4 +687,102 @@ fn p3b_r1_the_end_sweep_runs_under_the_accounts_real_lock() {
         assert!(super::super::lock::lock_account(&dir, "derm-max", Duration::from_secs(1)).is_ok());
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+// ---- p5e: review 2 L2 (the wording) and review 1 L4 / review 2 L1 ----
+
+/// Review 2 L2: a sweep the helper finished but that left entries in
+/// `<home>/chats` (its exit [`super::super::helper::SWEPT_LEFT`]) is said
+/// as swept, never as a sweep that "did not finish"; the lock then goes.
+#[test]
+fn p5e_a_sweep_that_left_entries_is_said_as_swept_not_as_unfinished() {
+    let args: Vec<String> = Vec::new();
+    let mut f = Fake {
+        sweep_fails: Some(SweepFail::Left("the helper exited 2".into())),
+        ..Fake::default()
+    };
+    let p = prepare(&mut f, &start(&args, &[], HELPER)).unwrap();
+    let at = f.steps.len();
+    finish(&mut f, p);
+    let end = ended(&f, at);
+    assert_eq!(end.len(), 4, "{end:?}");
+    assert!(
+        end[3].starts_with("say derm run: derm-max is swept; entries of its ended chats were left")
+            && end[3].contains("the helper exited 2")
+            && !end[3].contains("did not finish"),
+        "{end:?}"
+    );
+}
+
+/// The real per-account lock and a sweep reported by its seam.
+struct KeptSeam {
+    dir: std::path::PathBuf,
+    end: SweepFail,
+    said: Vec<String>,
+}
+
+impl Seam for KeptSeam {
+    type Lock = super::super::lock::AccountLock;
+    fn lock(&mut self, account: &str) -> Result<Self::Lock, String> {
+        super::super::lock::lock_account(&self.dir, account, Duration::from_millis(300))
+    }
+    fn running(&mut self) -> Result<Vec<Value>, String> {
+        Ok(vec![row("c1", "derm-max", "web")])
+    }
+    fn write_plan(&mut self, chat: &str, _text: &str) -> Result<String, String> {
+        Ok(format!("/Users/p/.derm/plans/run-{chat}-1"))
+    }
+    fn remove_plan(&mut self, _path: &str) {}
+    fn say(&mut self, line: &str) {
+        self.said.push(line.to_string());
+    }
+    fn sweep_only(&mut self, _account: &str, _home: &str) -> Result<(), SweepFail> {
+        Err(self.end.clone())
+    }
+}
+
+/// Review 1 L4 / review 2 L1: a sweep still running past its bound (its
+/// helper ignored SIGTERM, or could not be sent it) keeps the account's
+/// real lock after `finish` returns, until `derm run` exits, and says so;
+/// a sweep that ended (failed or not) lets it go.
+#[test]
+fn p5e_a_sweep_still_running_past_its_bound_keeps_the_accounts_lock() {
+    let args: Vec<String> = Vec::new();
+    for (i, (end, kept)) in [
+        (
+            SweepFail::Running("sudo did not finish within 60 s".into()),
+            true,
+        ),
+        (SweepFail::Failed("sudo exited 1".into()), false),
+        (SweepFail::Left("sudo exited 2".into()), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = std::env::temp_dir().join(format!("p5e-kept-{}-{i}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let mut s = KeptSeam {
+            dir: dir.clone(),
+            end: end.clone(),
+            said: vec![],
+        };
+        let p = prepare(&mut s, &start(&args, &[], HELPER)).unwrap();
+        assert!(p.lock.is_some());
+        finish(&mut s, p);
+        let free = super::super::lock::lock_account(&dir, "derm-max", Duration::from_millis(300));
+        assert_eq!(free.is_err(), kept, "{end:?}: {:?}", s.said);
+        if kept {
+            assert!(
+                s.said
+                    .iter()
+                    .any(|l| l.contains("did not finish within 60 s")
+                        && l.contains("lock is kept until this derm run exits")),
+                "{:?}",
+                s.said
+            );
+        }
+        drop(free);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
