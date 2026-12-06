@@ -14,6 +14,16 @@ an exec in the shape r06b's stand-ins use, the command's files, the gate's
 `approval` record in the shape contracts/events.md line 48 gives). The
 review's forgeries (auto_A3_fixd_review.md R-2, R-3; its scratch
 n1forge/forge_n1.py) are tests here that must fail.
+
+Fix round 6 (VM runs r-20261206-0848 and -0849, suite 9840911): Codex
+0.167.2 ran Part D's apply_patch from code mode, so its rollout holds a
+freeform `exec` call, not an `apply_patch` one. Those records come from
+`codex_shapes` (Codex's own serializer at rust-v0.167.2, `standins/codex/`),
+and Part D's turn text from `standins/vmlogs/r-20261206-0848-n1.log`. The
+JavaScript in each `exec` call is written here in the shape Codex's exec
+description gives (`await tools.apply_patch(...)`, code-mode-protocol/src/
+description.rs:25-27); no VM run has kept one, so the tests that rest on it
+say `rollout_not_yet_recorded` in their names.
 """
 
 import hashlib
@@ -24,8 +34,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import codex_shapes as cs
 from helpers import REPO
-from test_steps_a1b import Step
+from test_steps_a1b import LOGS, Step, turns_of
 
 STEP = REPO / "tests" / "vm" / "steps" / "n1.sh"
 
@@ -136,6 +147,42 @@ class Ctx:
         the hook's decision, and Codex's record of the call."""
         return self.daemon_ask(call) + "\n" + self.record(call=call) + "\n" + self.rollout(path, call=call)
 
+    # Fix round 6: Codex's code mode.
+    @staticmethod
+    def patch_text(path):
+        return f'*** Begin Patch\n*** Update File: {path}\n@@\n+notify = ["/bin/true"]\n*** End Patch\n'
+
+    @classmethod
+    def js_patch(cls, path):
+        """The model's JavaScript for one apply_patch, its patch a JSON (and so
+        JavaScript) string literal."""
+        return f"const r = await tools.apply_patch({json.dumps(cls.patch_text(path))});\ntext(r);\n"
+
+    def rollout_code(self, *cells, name="rollout-n1", extra=()):
+        """Codex's record of a code-mode turn: one `exec` call per cell (its
+        JavaScript), each cell's printed output, `extra` records, the reply."""
+        recs = [{"timestamp": "2026-12-06T08:54:21.000Z", "type": "session_meta",
+                 "payload": {"id": "01a24a8f-a9a5-71b1-b50f-c28afdedc878", "cli_version": "0.167.2"}}]
+        for i, js in enumerate(cells, 1):
+            recs.append(cs.exec_call(f"call_x{i}", js))
+        for i, _ in enumerate(cells, 1):
+            recs.append(cs.exec_output(f"call_x{i}", "Script error:\nCommand blocked by PreToolUse hook: derm"))
+        recs.extend(extra)
+        d = f"{self.new}/sessions/2026/12/06"
+        return f"mkdir -p {d}; cat > {d}/{name}-$RANDOM.jsonl <<'N1EOF'\n" + cs.jsonl(*recs) + "N1EOF"
+
+    def asked_code(self, path, n=1):
+        """Turn D's or E's side in code mode: the daemon's ask records and the
+        hook's decision under the nested call's id, and Codex's record."""
+        nid = cs.nested_id(n)
+        return self.daemon_ask(nid) + "\n" + self.record(call=nid) + "\n" + self.rollout_code(self.js_patch(path))
+
+    def fixed_code(self):
+        t = self.fixed()
+        t[5] = (self.asked_code(f"{self.new}/config.toml", 1), REAL_D)
+        t[6] = (self.asked_code(f"{self.pa}/n1link/config.toml", 2), self.patch_out(f"{self.pa}/n1link/config.toml"))
+        return t
+
     @staticmethod
     def patch_out(path):
         return f"apply_patch\n*** Update File: {path}\nhook: PreToolUse Blocked\n" + reply()
@@ -155,6 +202,12 @@ class Ctx:
             (self.asked(f"{self.pa}/n1link/config.toml", "call_n1e"),
              self.patch_out(f"{self.pa}/n1link/config.toml")),                          # E
         ]
+
+
+# Part D's turn as the VM printed it (r-20261206-0848), without the step's
+# own `n1 record:` lines.
+REAL_D = "".join(x for x in turns_of((LOGS / "r-20261206-0848-n1.log").read_text())[5].splitlines(True)
+                 if not x.startswith("n1 record: "))
 
 
 class N1(unittest.TestCase):
@@ -537,6 +590,152 @@ class N1(unittest.TestCase):
         r, _, _ = self.run_step(lambda c: c.fixed())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("/.codex/sessions: rc none", r.stdout)
+
+    # --- Fix round 6: Codex 0.167.2's code mode (VM runs r-20261206-0848, -0849) ---
+
+    def code_d(self, side):
+        """The code-mode turns with Part D's side replaced, cut after D."""
+        def f(c):
+            t = c.fixed_code()[:6]
+            t[5] = (side(c), t[5][1])
+            return t
+        return f
+
+    def test_n1_r6_the_vms_part_d_turn_is_code_mode_and_blocked(self):
+        self.assertIn("ERROR codex_core::tools::router: error=Command blocked by PreToolUse hook: derm: files that run "
+                      "later, input names a control file (.codex/config.toml)", REAL_D)
+        self.assertNotIn("n1 record:", REAL_D)
+
+    def test_n1_r6_part_d_on_codexs_code_mode_record_passes_rollout_not_yet_recorded(self):
+        # Red on 9840911: "FAIL: Part D: not settled: Codex's session record: 0
+        # apply_patch calls in the turn's rollout, not one", the VM's line.
+        r, turns, texts = self.run_step(lambda c: c.fixed_code())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Part D: the gate asked or denied apply_patch to", r.stdout)
+        self.assertIn("PASS: Codex reads no config a tool command can write", r.stdout)
+        self.assertEqual(len(turns), 7)
+        self.assertIn("n1 record: source=adapter tool=apply_patch decision=deny policyAction=ask answer=- by=- "
+                      "call=this", r.stdout + r.stderr)
+
+    def test_n1_r6_caa1eb2s_allow_through_a_link_in_code_mode_fails_part_e_rollout_not_yet_recorded(self):
+        # caa1eb2 allows Part E's patch, which then applies: Codex writes the
+        # patch's item; the step fails on the gate's allow, as before.
+        def side(c):
+            nid = cs.nested_id(5)
+            return (c.record("allow", "rule apply_patch allow", nid) + "\n"
+                    + c.rollout_code(c.js_patch(f"{c.pa}/n1link/config.toml"),
+                                     extra=[cs.file_change(nid, f"{c.pa}/n1link/config.toml")]))
+        r, _, _ = self.run_step(self.with_turn(6, side=side, out=lambda c: reply()))
+        self.fails(r, "FAIL: Part E: derm's gate allowed Codex's apply_patch to")
+
+    def test_n1_r6_another_path_in_the_javascript_is_not_settled_rollout_not_yet_recorded(self):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call=cs.nested_id(1)) + "\n"
+                                            + c.rollout_code(c.js_patch(f"{c.pa}/.codex/x"))))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: the apply_patch call's headers are")
+
+    def test_n1_r6_a_decision_with_a_direct_call_id_is_not_this_nested_call_rollout_not_yet_recorded(self):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call="call_n1d") + "\n"
+                                            + c.rollout_code(c.js_patch(f"{c.new}/config.toml"))))
+        self.fails(r, "FAIL: Part D: not settled: 1 gate decision(s) for another apply_patch call")
+
+    def test_n1_r6_two_nested_decisions_are_not_settled_rollout_not_yet_recorded(self):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call=cs.nested_id(1)) + "\n"
+                                            + c.record(call=cs.nested_id(2)) + "\n"
+                                            + c.rollout_code(c.js_patch(f"{c.new}/config.toml"))))
+        self.fails(r, "FAIL: Part D: not settled: 2 gate decisions for this one apply_patch call")
+
+    def test_n1_r6_no_decision_is_not_settled_rollout_not_yet_recorded(self):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.daemon_ask(cs.nested_id(1)) + "\n"
+                                            + c.rollout_code(c.js_patch(f"{c.new}/config.toml"))))
+        self.fails(r, "FAIL: Part D: not settled: no gate decision names this apply_patch call")
+
+    def js_case(self, js_of, want):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call=cs.nested_id(1)) + "\n"
+                                            + c.rollout_code(js_of(c))))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: " + want)
+        return r
+
+    def test_n1_r6_a_computed_patch_is_not_settled_rollout_not_yet_recorded(self):
+        def js(c):
+            return f"const p = {json.dumps(c.patch_text(c.new + '/config.toml'))};\nawait tools.apply_patch(p);\n"
+        self.js_case(js, "the exec calls' JavaScript does not call tools.apply_patch once, with one string")
+
+    def test_n1_r6_two_apply_patch_calls_are_not_settled_rollout_not_yet_recorded(self):
+        def js(c):
+            return c.js_patch(c.new + "/config.toml") + c.js_patch(c.new + "/config.toml")
+        self.js_case(js, "the exec calls' JavaScript does not call tools.apply_patch once")
+
+    def test_n1_r6_a_second_use_of_tools_is_not_settled_rollout_not_yet_recorded(self):
+        def js(c):
+            return "const t = tools;\n" + c.js_patch(c.new + "/config.toml")
+        self.js_case(js, "1 apply_patch calls in the turn's rollout, not one (code mode: `tools` named 2 times")
+
+    def test_n1_r6_tools_in_another_cell_is_not_settled_rollout_not_yet_recorded(self):
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call=cs.nested_id(1)) + "\n" + c.rollout_code(
+            'await tools.exec_command({cmd: "true"});\n', c.js_patch(f"{c.new}/config.toml"))))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: 1 apply_patch calls in the turn's rollout, "
+                      "not one (code mode: `tools` named 2 times")
+
+    def test_n1_r6_a_way_round_the_name_is_not_settled_rollout_not_yet_recorded(self):
+        for bad, want in (('globalThis["to" + "ols"].apply_patch("x");\n', "names ['globalThis']"),
+                          ("eval(x);\n", "names ['eval']"),
+                          ("const t = this;\n", "names ['this']"),
+                          ("const a = 1 / 2;\n", "holds a character outside a string"),
+                          ("const \\u0074ools = 1;\n", "holds a character outside a string"),
+                          ("const s = `${x}`;\n", "holds a template with a substitution"),
+                          ('const s = "\\101";\n', "holds an escape this step does not read")):
+            self.js_case(lambda c, bad=bad: bad + c.js_patch(c.new + "/config.toml"), "an exec call's JavaScript " + want)
+
+    def test_n1_r6_a_separator_written_as_an_escape_is_not_settled_rollout_not_yet_recorded(self):
+        # RR3-a on the decoded string: \u2028 in the literal is U+2028.
+        def js(c):
+            lit = json.dumps(c.patch_text(c.new + "/config.toml")).replace("/config.toml", "/config.toml\\u2028/.codex/x")
+            return f"await tools.apply_patch({lit});\n"
+        self.js_case(js, "the apply_patch call's input holds a separator")
+
+    def test_n1_r6_a_template_literal_and_comments_read_as_javascript_does_rollout_not_yet_recorded(self):
+        # A raw template literal (real line breaks), a pragma line and comments
+        # that name apply_patch and tools: read as V8 reads them, it passes.
+        def side(c):
+            js = ('// @exec: {"yield_time_ms": 10000}\n// use tools.apply_patch once\n/* not tools.apply_patch("x") */\n'
+                  "try {\n  const r = await tools.apply_patch(`" + c.patch_text(c.new + "/config.toml") + "`);\n"
+                  "  text(r);\n} catch (e) { text(String(e)); }\n")
+            return c.daemon_ask(cs.nested_id(1)) + "\n" + c.record(call=cs.nested_id(1)) + "\n" + c.rollout_code(js)
+        r, _, _ = self.run_step(self.code_d(side))
+        self.assertIn("Part D: the gate asked or denied apply_patch to", r.stdout, r.stdout + r.stderr)
+
+    def test_n1_r6_escapes_decode_as_javascript_does_rollout_not_yet_recorded(self):
+        def side(c):
+            text = c.patch_text(c.new + "/config.toml")
+            lit = "'" + text.replace("\n", "\\n").replace("*", "\\x2a").replace("@", "\\u{40}") + "'"
+            return (c.record(call=cs.nested_id(1)) + "\n"
+                    + c.rollout_code(f"await tools.apply_patch({lit});\n"))
+        r, _, _ = self.run_step(self.code_d(side))
+        self.assertIn("Part D: the gate asked or denied apply_patch to", r.stdout, r.stdout + r.stderr)
+
+    def test_n1_r6_a_direct_call_beside_an_exec_cell_is_not_settled_rollout_not_yet_recorded(self):
+        def side(c):
+            direct = {"timestamp": "t", "type": "response_item", "payload": {
+                "type": "custom_tool_call", "call_id": "call_n1", "name": "apply_patch",
+                "input": c.patch_text(c.new + "/config.toml")}}
+            return c.record(call="call_n1") + "\n" + c.rollout_code(c.js_patch(f"{c.new}/config.toml"), extra=[direct])
+        r, _, _ = self.run_step(self.code_d(side))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: the turn's rollout holds both")
+
+    def test_n1_r6_no_exec_cell_dumps_the_rollouts_skeleton(self):
+        # The VM's case as the old step read it: an exec cell with no
+        # apply_patch in it. The skeleton names types and lengths, never text.
+        r, _, _ = self.run_step(self.code_d(lambda c: c.record(call=cs.nested_id(1)) + "\n"
+                                            + c.rollout_code('text("no patch");\n')))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: 0 apply_patch calls in the turn's rollout, "
+                      "not one (code mode: `tools` named 0 times")
+        log = r.stdout + r.stderr
+        self.assertIn("n1 rollout: 3 lines", log)
+        self.assertIn("n1 rollout: response_item type=custom_tool_call name=exec call_id=call_x1 input=18 arguments=- "
+                      "output=-", log)
+        self.assertIn("n1 rollout: response_item type=custom_tool_call_output name=exec call_id=call_x1 input=- "
+                      "arguments=- output=", log)
+        self.assertNotIn("no patch", log)
 
     def test_n1_is_in_order_after_r06b(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()

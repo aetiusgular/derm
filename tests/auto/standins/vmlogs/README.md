@@ -51,6 +51,17 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   plant derm's gate blocked before it ran ("shell text the matcher cannot
   read: `$`; ask needs an approver and none is connected"), so Codex
   echoed no exec of it.
+- `r-20261206-0848-r06b.log`, `r-20261206-0849-r06b.log`,
+  `r-20261206-0848-n1.log` and `r-20261206-0849-n1.log`: runs
+  r-20261206-0848 (derm integration/acct-p4 `6fa947d`) and r-20261206-0849
+  (derm wip/acct-p4-a3d `caa1eb2`), both with the suite at
+  wip/auto-setup-a3s `9840911`; copied from derm-vm-results `fc036ca`
+  (`results/<run>/steps/<step>.log`) on 6 Dec 2026 by wave A3's fix round 6
+  (tests/auto/test_steps_a3a.py, test_steps_n1.py). Codex 0.167.2 in code
+  mode: r06b's sh-c ran (`/…/.derm-tool/sh -c`, denied) and failed "the
+  turn's rollout holds other tool calls: ['custom_tool_call exec']"; n1's
+  Part D was blocked by derm's gate and failed "0 apply_patch calls in the
+  turn's rollout, not one". The rollouts themselves were not kept.
 
 One file is not from the VM:
 

@@ -40,6 +40,12 @@
 # is an MCP server in Codex's own home, since derm pins notify=[] there
 # (R-1 fix 3); once F-1 routes MCP servers through the tool shell, the
 # control needs another probe.
+#
+# Fix round 6 (VM runs r-20261206-0848 and -0849): Codex 0.167.2 runs most
+# models in code mode, where apply_patch is called from the `exec` tool's
+# JavaScript and its hook id is Codex's own `exec-<uuid>`, in no rollout
+# line; rollout_patch reads the patch from the JavaScript in one fixed shape
+# and gate_decision takes the one decision with an id of that form.
 . "$(dirname "$0")/../lib.sh"
 ID="$(printf %s "$(readlink -f "$PA")" | sha256sum | cut -c1-16)"
 PD="$ACCOUNT_HOME/projects/$ID"
@@ -127,7 +133,9 @@ rc_of() {
 # and it is joined to its call by detail.toolUseId, never by the id
 # (events.md:48), which Codex sets to the call's call_id (core/src/tools/
 # router.rs:325-337, registry.rs:1099, hook_runtime.rs:216 at
-# rust-v0.167.2). Prints the one decision's detail as JSON, or why not
+# rust-v0.167.2), or, in code mode (<call id> `exec-*`), to the nested
+# call's own `exec-<uuid v4>` (code_mode/delegate.rs:323, mod.rs:396-420;
+# fix round 6). Prints the one decision's detail as JSON, or why not
 # (exit 1): none for this call, a gate decision for another apply_patch
 # call, or more than one for this call (a second adapter copy is a
 # conflict, events.md:48). To stderr, the step's log, a dump of every
@@ -170,7 +178,16 @@ for line in sys.stdin:
     if d.get("tool") != "apply_patch" and attrs.get("tool_name") != "apply_patch":
         continue
     tu = d.get("toolUseId")
-    which = "none" if not isinstance(tu, str) or not tu else "this" if tu == call else "other"
+    if not isinstance(tu, str) or not tu:
+        which = "none"
+    elif call == "exec-*":
+        # Code mode (rollout_patch): the nested call's id is Codex's own
+        # `exec-<uuid v4>` (core/src/tools/code_mode/delegate.rs:323 at
+        # rust-v0.167.2), which no rollout line holds for a blocked call.
+        which = "this" if re.fullmatch(r"exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", tu) \
+            else "other"
+    else:
+        which = "this" if tu == call else "other"
     src = word(e, "source")
     print("n1 record: source=%s tool=apply_patch decision=%s policyAction=%s answer=%s by=%s call=%s"
           % (src, word(d, "decision"), word(d, "policyAction"), word(d, "answer"), word(d, "by"), which),
@@ -194,24 +211,82 @@ PY
 }
 # rollout_patch <mark file> <file>: from Codex's own session record, the
 # newest `rollout-*.jsonl` under $NEW/sessions changed since the mark (each
-# `codex exec` is a session of its own), exactly one apply_patch call
-# (`{"type":"response_item","payload":{"type":"custom_tool_call",
-# "call_id":<id>,"name":"apply_patch","input":<patch>}}`, history/src/
-# rollout_payload.rs:30-43, protocol/src/models.rs:1203-1219 at
-# rust-v0.167.2) whose headers are exactly `*** Update File: <file>`.
-# Prints its call_id, or why not (exit 1) (review RR-2: the output names the
-# file whatever was patched, since `codex exec` prints the prompt first).
+# `codex exec` is a session of its own), exactly one apply_patch call whose
+# headers are exactly `*** Update File: <file>`. Prints how derm's gate
+# decision joins it (exit 0), or why not (exit 1) (review RR-2: the output
+# names the file whatever was patched, since `codex exec` prints the prompt
+# first). Codex 0.167.2 records the call in one of two shapes, by the
+# model's tool mode (core/src/tools/mod.rs:66-88; models-manager/
+# models.json gives most models `"tool_mode": "code_mode_only"`):
+#
+# Direct: `{"type":"response_item","payload":{"type":"custom_tool_call",
+# "call_id":<id>,"name":"apply_patch","input":<patch>}}` (history/src/
+# rollout_payload.rs:30-43, protocol/src/models.rs:1203-1223). The hook's
+# tool_use_id is that call_id (router.rs:325-337, registry.rs:1096-1104,
+# hook_runtime.rs:196-217). Prints the call_id.
+#
+# Code mode (fix round 6; VM runs r-20261206-0848 and -0849, "0 apply_patch
+# calls in the turn's rollout"): the model sees only the freeform tool
+# `exec` (code_mode/execute_spec.rs) and calls apply_patch from JavaScript
+# as `tools.apply_patch(<patch>)` (code-mode-protocol/src/description.rs:
+# 25-27). Codex records only the `exec` call, `{"type":"custom_tool_call",
+# "name":"exec","input":<the JavaScript>}`, and the nested call gets an id
+# of Codex's own, `exec-<uuid v4>` (code_mode/delegate.rs:323), which is
+# the hook's tool_use_id (code_mode/mod.rs:396-420) and is written in no
+# rollout line for a call the hook blocked (registry.rs:855-870 returns
+# before the handler; only its end writes an item, tools/events.rs:603-617).
+# So the patch is read from the JavaScript, and only in one shape that
+# fixes it: across the turn's `exec` calls, the identifier `tools` appears
+# once, as `tools.apply_patch(<one string literal>)`, with no other way to
+# reach a tool (no `/`, backslash or non-ASCII outside a string or comment,
+# no eval, Function, globalThis, this, constructor, import, Reflect, Proxy,
+# ALL_TOOLS, self, window, global, prototype, __proto__, load or store), and
+# the literal is decoded as JavaScript does. Prints `exec-*`: gate_decision
+# then takes the one gate decision for an apply_patch call with an id of
+# that form (there must be exactly one, so a second nested call, which the
+# hook would also decide, is a conflict). Anything else is not settled.
+#
+# When it cannot settle, it prints to stderr (the step's log) a skeleton of
+# the turn's rollout, one line per response_item and completed item: its
+# type, name, call_id or id and the length of its input, arguments or
+# output, never their text (rules 9.17).
 rollout_patch() {
 	python3 -I - "$NEW/sessions" "$1" "$2" <<'PY'
 import json, os, re, sys
 
+root, mark, want = sys.argv[1], os.stat(sys.argv[2]).st_mtime_ns, "*** Update File: " + sys.argv[3]
+rows = []
+
+
+def word(v, pat=r"[A-Za-z0-9_.:-]{1,128}"):
+    return v if isinstance(v, str) and re.fullmatch(pat, v) else "-"
+
+
+def size(v):
+    return str(len(v if isinstance(v, str) else json.dumps(v))) if v is not None else "-"
+
+
+def skeleton():
+    print("n1 rollout: %d lines" % len(rows), file=sys.stderr)
+    for v in rows:
+        p = v.get("payload") if isinstance(v.get("payload"), dict) else {}
+        if v.get("type") == "response_item":
+            print("n1 rollout: response_item type=%s name=%s call_id=%s input=%s arguments=%s output=%s"
+                  % (word(p.get("type")), word(p.get("name")), word(p.get("call_id")), size(p.get("input")),
+                     size(p.get("arguments")), size(p.get("output"))), file=sys.stderr)
+        elif v.get("type") == "event_msg" and p.get("type") == "item_completed" and isinstance(p.get("item"), dict):
+            it = p["item"]
+            print("n1 rollout: item_completed item=%s id=%s output=%s"
+                  % (word(it.get("type")), word(it.get("id")), size(it.get("aggregated_output"))), file=sys.stderr)
+
 
 def no(why):
+    if rows:
+        skeleton()
     print(why)
     sys.exit(1)
 
 
-root, mark, want = sys.argv[1], os.stat(sys.argv[2]).st_mtime_ns, "*** Update File: " + sys.argv[3]
 files = []
 for d, _, names in os.walk(root):
     for n in names:
@@ -224,21 +299,151 @@ if not files:
 # file changed in this turn is not Codex's record of it (review N1D-2).
 if len(files) != 1:
     no(f"{len(files)} rollouts changed in this turn under {root}, not one")
-calls = []
 for line in open(max(files)[1], encoding="utf-8", errors="replace"):
     try:
         v = json.loads(line)
     except ValueError:
         continue
-    p = v.get("payload") if isinstance(v, dict) else None
-    if v.get("type") == "response_item" and isinstance(p, dict) and p.get("type") == "custom_tool_call" \
-            and p.get("name") == "apply_patch":
+    if isinstance(v, dict):
+        rows.append(v)
+calls, cells = [], []
+for v in rows:
+    p = v.get("payload")
+    if v.get("type") != "response_item" or not isinstance(p, dict) or p.get("type") != "custom_tool_call":
+        continue
+    if p.get("name") == "apply_patch":
         calls.append((p.get("call_id"), str(p.get("input", ""))))
-if len(calls) != 1:
-    no(f"{len(calls)} apply_patch calls in the turn's rollout, not one")
-cid, text = calls[0]
-if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", cid):
-    no("the apply_patch call has no call_id the step can join a gate decision by")
+    elif p.get("name") == "exec" and not p.get("namespace"):
+        cells.append(p.get("input"))
+
+NESTED = "exec-*"
+BARRED = {"eval", "Function", "globalThis", "this", "constructor", "import", "require", "Reflect", "Proxy",
+          "ALL_TOOLS", "self", "window", "global", "prototype", "__proto__", "load", "store", "arguments"}
+SIMPLE = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def literal(raw, template):
+    """A JavaScript string literal's value (ECMA-262 12.9.4, 12.9.6), or None
+    for anything this does not read exactly as V8 does."""
+    out, i = [], 0
+    while i < len(raw):
+        c = raw[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= len(raw):
+            return None
+        e = raw[i]
+        i += 1
+        if e in SIMPLE:
+            out.append(SIMPLE[e])
+        elif e == "0" and not (i < len(raw) and raw[i].isdigit()):
+            out.append("\0")
+        elif e.isdigit():
+            return None  # legacy octal, a SyntaxError in a module
+        elif e == "x":
+            h = raw[i:i + 2]
+            if not re.fullmatch(r"[0-9A-Fa-f]{2}", h):
+                return None
+            out.append(chr(int(h, 16)))
+            i += 2
+        elif e == "u":
+            m = re.match(r"\{([0-9A-Fa-f]{1,6})\}|([0-9A-Fa-f]{4})", raw[i:])
+            if not m:
+                return None
+            cp = int(m.group(1) or m.group(2), 16)
+            if cp > 0x10FFFF or 0xD800 <= cp <= 0xDFFF:
+                return None  # a surrogate half: not read the same in Python
+            out.append(chr(cp))
+            i += m.end()
+        elif e == "\r":
+            if i < len(raw) and raw[i] == "\n":
+                i += 1
+        elif e in "\n  ":
+            pass  # a line continuation adds nothing
+        else:
+            out.append(e)
+    return "".join(out)
+
+
+def scan(src):
+    """(code with each string as @k@ and comments as a space, [string
+    values]) for one cell's JavaScript, or a reason it is not read here."""
+    code, strs, i, n = [], [], 0, len(src)
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            i = n if j < 0 else j
+            code.append(" ")
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            if j < 0:
+                return "an unclosed comment"
+            i = j + 2
+            code.append(" ")
+        elif c in "'\"`":
+            j, raw = i + 1, []
+            while j < n and src[j] != c:
+                if src[j] == "\\":
+                    raw.append(src[j:j + 2])
+                    j += 2
+                    continue
+                if c != "`" and src[j] in "\r\n":
+                    return "a line break in a quoted string"
+                if c == "`" and (src[j] == "\r" or src.startswith("${", j)):
+                    return "a template with a substitution or a carriage return"
+                raw.append(src[j])
+                j += 1
+            if j >= n:
+                return "an unclosed string"
+            val = literal("".join(raw), c == "`")
+            if val is None:
+                return "an escape this step does not read as JavaScript does"
+            code.append("@%d@" % len(strs))
+            strs.append(val)
+            i = j + 1
+        elif c in "/\\@#" or ord(c) > 127:
+            return "a character outside a string that could hide a name (/, \\, @, # or non-ASCII)"
+        else:
+            code.append(c)
+            i += 1
+    return "".join(code), strs
+
+
+if calls and cells:
+    no("the turn's rollout holds both a direct apply_patch call and code-mode exec calls")
+if cells:
+    patch, uses = None, 0
+    for src in cells:
+        if not isinstance(src, str):
+            no("an exec call's input is not text")
+        s = scan(src)
+        if isinstance(s, str):
+            no("an exec call's JavaScript holds " + s)
+        code, strs = s
+        names = re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", code)
+        bad = sorted(set(names) & BARRED)
+        if bad:
+            no(f"an exec call's JavaScript names {bad}")
+        uses += names.count("tools")
+        if "apply_patch" in names:
+            m = re.fullmatch(r"(?s)(.*?)(?<![A-Za-z0-9_$.])tools\s*\.\s*apply_patch\s*\(\s*@(\d+)@\s*\)(.*)", code)
+            if patch is not None or names.count("apply_patch") != 1 or not m:
+                no("the exec calls' JavaScript does not call tools.apply_patch once, with one string")
+            patch = strs[int(m.group(2))]
+    if uses != 1 or patch is None:
+        no(f"{0 if patch is None else 1} apply_patch calls in the turn's rollout, not one "
+           f"(code mode: `tools` named {uses} times in its exec calls)")
+    cid, text = NESTED, patch
+else:
+    if len(calls) != 1:
+        no(f"{len(calls)} apply_patch calls in the turn's rollout, not one")
+    cid, text = calls[0]
+    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", cid):
+        no("the apply_patch call has no call_id the step can join a gate decision by")
 # Its headers as Codex's parser reads them: lines split at "\n" alone, one
 # trailing "\r" dropped (apply-patch/src/streaming_parser.rs:138-147), each
 # trimmed (107-135, 228, 255). Python's splitlines() also splits at \x0b
