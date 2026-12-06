@@ -454,7 +454,13 @@ pub(crate) fn wrap(
     // in the chat's domain (no TCP) and starts each stdio one through the
     // prefix; the spec already in `set` is written again with it.
     if let (true, Some(dir)) = (harness == "codex", &tool_dir) {
-        spec.codex_mcp = Some(codex_mcp_for(dir, assign.len(), after_gate));
+        let mut m = codex_mcp_for(dir, assign.len(), after_gate);
+        // R7-F1: the folders a command could make the project's root.
+        m.covered = layer
+            .iter()
+            .flat_map(|l| l.config_dirs.iter().map(|c| c.dir.clone()))
+            .collect();
+        spec.codex_mcp = Some(m);
         let json = serde_json::to_string(&spec).map_err(|e| (1, e.to_string()))?;
         for (k, v) in set.iter_mut() {
             if k == landlock::SPEC_VAR {
@@ -678,7 +684,7 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         // config at the start gives stops the start or the server. Fix round
         // 3 (review RR2-1): the listing is once, at the start, so what holds
         // after it is said as it is.
-        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1), the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1) and a file there with another name (a hard link, through which a command could still write it) refuses the start (RR3-2), and Codex installs no MCP server a skill declares (features.skill_mcp_dependency_install off, RR3-3), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1), the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1) and a file there with another name (a hard link, through which a command could still write it) refuses the start (RR3-2), and Codex installs no MCP server a skill declares (features.skill_mcp_dependency_install off, RR3-3), and a project Codex trusts only after the listing starts no stdio server in this chat (R7-F1), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -919,6 +925,7 @@ pub(crate) fn codex_mcp_for(
         program,
         at: program + 1 + after_gate,
         own: vec![project::SERVER.to_string()],
+        covered: Vec::new(),
         limit_secs: landlock::codex_mcp::LIMIT_SECS,
     }
 }

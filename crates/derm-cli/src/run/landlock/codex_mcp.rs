@@ -56,6 +56,20 @@
 //! commands from making that change: the Codex home is out of their reach
 //! (N-1 (d)), and the project `.codex` on Codex's folder chain is
 //! read-only in the layer for the chat's life (`mount::config_args`).
+//!
+//! Codex's trust in a project can change after the listing (finding R7-F1,
+//! high): the listing leaves out an untrusted project's servers, and
+//! `thread/start`, so `codex exec` and a TUI's `/new`, then trusts the
+//! folder by itself, reads the config again and starts them
+//! (`app-server/src/request_processors/thread_processor.rs:1478-1533`; a
+//! TUI's trust prompt does the same on the person's yes). So derm does not
+//! guess Codex's trust: it lists once more from each folder whose
+//! `.codex/config.toml` could become a project layer
+//! (`codex_project::layer_candidates`), with that folder's whole chain
+//! trusted for that listing alone ([`trusted_pair`]). A server only such a
+//! listing names is defined on Codex's line and off for the chat
+//! ([`routes_with`]): a route alone would define it, and so start it, in a
+//! project the person never trusted.
 
 use std::time::Duration;
 
@@ -86,6 +100,11 @@ pub(crate) struct CodexMcp {
     /// left as derm pins them.
     #[serde(default)]
     pub own: Vec<String>,
+    /// R7-F1: the folders of Codex's chain this chat's commands write in,
+    /// by real path (`Layer::config_dirs`): a command can make any of them
+    /// the project's root, with a `.git`.
+    #[serde(default)]
+    pub covered: Vec<String>,
     /// The listing's limit, in seconds.
     pub limit_secs: u64,
 }
@@ -117,6 +136,9 @@ pub(crate) struct Routes {
     /// Per server, the dynamic loader's variables in its `env` that derm
     /// empties until the tool domain ([`loader_var`], review R1-1).
     pub emptied: Vec<(String, Vec<String>)>,
+    /// R7-F1: the stdio servers only a project config Codex does not use
+    /// now names: defined on Codex's line and off for this chat.
+    pub waiting: Vec<String>,
 }
 
 /// glibc's own list of the variables its loader and libc read that it
@@ -331,6 +353,36 @@ fn env_check(t: Option<&serde_json::Value>) -> Result<LoaderEnv, &'static str> {
     Ok((empty, restore))
 }
 
+/// The entries of `codex mcp list --json`'s text.
+fn entries_of(list_json: &str) -> Result<Vec<serde_json::Value>, String> {
+    let v: serde_json::Value = serde_json::from_str(list_json)
+        .map_err(|e| format!("Codex's server list is not JSON ({e})"))?;
+    match v {
+        serde_json::Value::Array(a) => Ok(a),
+        _ => Err("Codex's server list is not a JSON array".into()),
+    }
+}
+
+fn name_of(e: &serde_json::Value) -> Result<&str, String> {
+    e.get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "an entry in Codex's server list has no name".to_string())
+}
+
+fn kind_of(e: &serde_json::Value) -> Option<&str> {
+    e.get("transport")?.get("type")?.as_str()
+}
+
+fn is_on(e: &serde_json::Value) -> bool {
+    e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false)
+}
+
+/// [`routes_with`] for a chat with no project config.
+#[cfg(test)]
+pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Routes, String> {
+    routes_with(list_json, &[], prefix, own)
+}
+
 /// The pure part: from `codex mcp list --json`'s text, the `-c` pairs that
 /// start every stdio server through `prefix`, and the servers left out or
 /// turned off. HTTP servers start no process and are skipped; disabled
@@ -349,12 +401,27 @@ fn env_check(t: Option<&serde_json::Value>) -> Result<LoaderEnv, &'static str> {
 /// it. A name with `:`, `@` or `/` is routed like any other, and a name
 /// Codex never starts ([`codex_starts`]) is only named (fix round 3,
 /// RR2-2). `Err` too for a text that is not Codex's list.
-pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Routes, String> {
-    let v: serde_json::Value = serde_json::from_str(list_json)
-        .map_err(|e| format!("Codex's server list is not JSON ({e})"))?;
-    let entries = v
-        .as_array()
-        .ok_or("Codex's server list is not a JSON array")?;
+///
+/// `trusted` are the listings with the project trusted (R7-F1). A server
+/// in `list_json` keeps that listing's command, since the project may stay
+/// untrusted, and the loader variables any of them adds are emptied too:
+/// Codex merges a server's `env` key by key, so a project trusted later
+/// would add its `LD_PRELOAD` to the person's own routed server. A stdio
+/// server only `trusted` names is defined and off ([`Routes::waiting`]),
+/// with nothing of its config on the line.
+pub(crate) fn routes_with(
+    list_json: &str,
+    trusted: &[String],
+    prefix: &str,
+    own: &[String],
+) -> Result<Routes, String> {
+    let entries = &entries_of(list_json)?;
+    let mut later: std::collections::BTreeMap<String, Vec<serde_json::Value>> = Default::default();
+    for t in trusted {
+        for e in entries_of(t)? {
+            later.entry(name_of(&e)?.to_string()).or_default().push(e);
+        }
+    }
     let mut r = Routes::default();
     let mut refuse: Vec<String> = Vec::new();
     let empty_pairs = |name: &str, names: &[String], pairs: &mut Vec<String>| {
@@ -373,18 +440,14 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         r.stopped.push((name.to_string(), why));
     };
     for e in entries {
-        let name = e
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("an entry in Codex's server list has no name")?;
+        let name = name_of(e)?;
         let t = e.get("transport");
-        let kind = t
-            .and_then(|t| t.get("type"))
-            .and_then(serde_json::Value::as_str);
-        if kind != Some("stdio") {
+        let others = later.remove(name).unwrap_or_default();
+        one_kind(name, std::iter::once(e).chain(&others))?;
+        if kind_of(e) != Some("stdio") {
             continue;
         }
-        let enabled = e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false);
+        let enabled = is_on(e);
         if !codex_starts(name) {
             // Fix round 3, RR2-2: Codex never starts it, so there is
             // nothing to route, turn off or refuse.
@@ -394,7 +457,7 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         if !pair_key(name) {
             // A `.`: no `-c` pair can name it, neither a route nor
             // `enabled=false`.
-            if enabled {
+            if enabled || others.iter().any(is_on) {
                 refuse.push(format!("{name:?}"));
             } else {
                 r.left.push((
@@ -404,24 +467,36 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             }
             continue;
         }
-        let env = match env_check(t) {
+        let env = env_check(t).and_then(|(empty, restore)| {
+            // R7-F1: the loader variables a project config adds when it is
+            // trusted later.
+            let mut added: Vec<String> = Vec::new();
+            for o in &others {
+                for k in env_check(o.get("transport"))?.0 {
+                    if !empty.contains(&k) && !added.contains(&k) {
+                        added.push(k);
+                    }
+                }
+            }
+            Ok((empty, restore, added))
+        });
+        let (mut empty, restore, added) = match env {
             Ok(env) => env,
             Err(why) => {
                 stop(name, why, &mut r);
                 continue;
             }
         };
+        empty.extend(added.iter().cloned());
         if own.iter().any(|o| o == name) {
             // derm's own server starts directly (it reads no store), so
             // nothing is set again for it.
-            let (empty, _) = env;
             if !empty.is_empty() {
                 empty_pairs(name, &empty, &mut r.pairs);
                 r.emptied.push((name.to_string(), empty));
             }
             continue;
         }
-        let (empty, restore) = env;
         let command = t
             .and_then(|t| t.get("command"))
             .and_then(serde_json::Value::as_str);
@@ -445,6 +520,10 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             );
             continue;
         };
+        // Not in the server's own env: gone again before it starts.
+        let line = added
+            .iter()
+            .fold(line, |line, k| format!("unset {k}; {line}"));
         r.pairs.extend([
             "-c".to_string(),
             format!("mcp_servers.{name}.command={}", toml_string(prefix)),
@@ -460,13 +539,190 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             r.off.push(name.to_string());
         }
     }
+    // R7-F1: what only a project config Codex does not use now names.
+    for (name, es) in &later {
+        one_kind(name, es.iter())?;
+        if !es.iter().any(|e| kind_of(e) == Some("stdio")) {
+            continue;
+        }
+        if !codex_starts(name) {
+            r.never.push(name.clone());
+        } else if pair_key(name) {
+            r.pairs.extend([
+                "-c".to_string(),
+                format!("mcp_servers.{name}.command={}", toml_string(prefix)),
+                "-c".to_string(),
+                format!(
+                    "mcp_servers.{name}.args={}",
+                    toml_strings(&["exit 1".to_string()])
+                ),
+                "-c".to_string(),
+                format!("mcp_servers.{name}.enabled=false"),
+            ]);
+            r.waiting.push(name.clone());
+        } else if es.iter().any(is_on) {
+            refuse.push(format!("{name:?}"));
+        } else {
+            r.left.push((
+                name.clone(),
+                "disabled, and its name holds a '.', which no -c pair can name",
+            ));
+        }
+    }
     if !refuse.is_empty() {
         return Err(format!(
-            "Codex's config names the enabled stdio MCP server {}, whose name holds a '.', which Codex reads in a -c key as a step into a table (it splits a -c key on every '.' and reads no quotes), so derm can neither start it through its tool shell nor turn it off on Codex's line, and it would start in this chat's domain with the sign-in store in reach; rename it without the '.' (letters, digits, _, -, :, @ and / are fine), or set enabled = false for it, in the Codex config that names it (codex mcp list shows it)",
+            "Codex's config, or a project's .codex/config.toml that Codex would read once it trusts the project, names the enabled stdio MCP server {}, whose name holds a '.', which Codex reads in a -c key as a step into a table (it splits a -c key on every '.' and reads no quotes), so derm can neither start it through its tool shell nor turn it off on Codex's line, and it would start in this chat's domain with the sign-in store in reach; rename it without the '.' (letters, digits, _, -, :, @ and / are fine), or set enabled = false for it, in the Codex config that names it (codex mcp list shows it)",
             refuse.join(", ")
         ));
     }
     Ok(r)
+}
+
+/// R7-F1: `Err` when the listings of one server disagree on its kind: a
+/// `command` on derm's line beside a `url` is a config Codex cannot load.
+fn one_kind<'a>(
+    name: &str,
+    mut es: impl Iterator<Item = &'a serde_json::Value>,
+) -> Result<(), String> {
+    let first = es.next().and_then(kind_of);
+    if es.all(|e| kind_of(e) == first) {
+        return Ok(());
+    }
+    Err(format!(
+        "the MCP server {name:?} starts a command in one Codex config and is a URL in another, so derm cannot route it; rename one of them"
+    ))
+}
+
+/// R7-F1: the `-c` value that gives each of `dirs` the trust level
+/// "trusted" for one Codex process. The paths are keys of the TOML value,
+/// not of the dotted `-c` key, so any path can be named, dots and quotes
+/// too. Codex builds the same value itself when it cannot write its config
+/// (`thread_processor.rs:1500-1518` at `rust-v0.167.2`). It replaces an
+/// earlier `projects` pair on the line (`config/src/overrides.rs:57`) and
+/// wins over the config files' entries for these folders.
+pub(crate) fn trusted_pair<'a>(
+    dirs: impl Iterator<Item = &'a std::path::Path>,
+) -> Result<String, String> {
+    let mut projects = toml_edit::InlineTable::new();
+    for d in dirs {
+        let key = d
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", d.display()))?;
+        let mut level = toml_edit::InlineTable::new();
+        level.insert("trust_level", "trusted".into());
+        projects.insert(key, level.into());
+    }
+    Ok(format!(
+        "projects={}",
+        toml_edit::Value::InlineTable(projects).to_string().trim()
+    ))
+}
+
+/// R7-F1: the most folders with a project config listed for one chat.
+const MAX_LAYERS: usize = 16;
+
+/// R7-F1: one listing from each folder in `layers`, its whole chain
+/// trusted ([`trusted_pair`]). `Err` refuses the start: a listing that
+/// fails, or one that leaves out a server the folder's own config names,
+/// so a Codex whose trust works another way stops the chat instead of
+/// starting that server unrouted.
+fn trusted_listings(
+    layers: &[std::path::PathBuf],
+    largv: &[String],
+    limit: Duration,
+) -> Result<Vec<String>, String> {
+    if layers.len() > MAX_LAYERS {
+        return Err(format!(
+            "{} folders above this chat's have a .codex/config.toml, more than the {MAX_LAYERS} derm lists; start the chat nearer the top",
+            layers.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for dir in layers {
+        let file = dir.join(".codex/config.toml");
+        let at = |why: String| {
+            format!(
+                "{}: {why}; Codex reads this project config once it trusts the project, which codex exec does by itself, so derm must know its MCP servers first; fix or move it, then start the chat again",
+                file.display()
+            )
+        };
+        let text = std::fs::read_to_string(&file).map_err(|e| at(e.to_string()))?;
+        let doc: toml_edit::DocumentMut = text
+            .parse()
+            .map_err(|_| at("it is not TOML derm can read".into()))?;
+        // `mcp list --json` are the last three words; the pair goes before.
+        let mut argv = largv.to_vec();
+        let end = argv.len() - 3;
+        let pair = trusted_pair(dir.ancestors()).map_err(at)?;
+        argv.splice(end..end, ["-c".to_string(), pair]);
+        let listed = list(&argv, Some(dir), limit)
+            .map_err(|e| at(format!("codex mcp list with the project trusted: {e}")))?;
+        let entries = entries_of(&listed).map_err(at)?;
+        let names = doc
+            .get("mcp_servers")
+            .and_then(|i| i.as_table_like())
+            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        if let Some(n) = names
+            .iter()
+            .find(|n| !entries.iter().any(|e| name_of(e) == Ok(n.as_str())))
+        {
+            return Err(at(format!(
+                "it names the MCP server {n:?}, which codex mcp list leaves out with the project trusted"
+            )));
+        }
+        out.push(listed);
+    }
+    Ok(out)
+}
+
+/// R7-F1: F-1's empty `.codex` (`mount::ready_config_dir`) makes a plain
+/// folder a project to Codex (`is_projectless`, `config/src/loader/mod.rs:
+/// 407-409`), so Codex wrote lasting trust for it at the first `codex
+/// exec`, and the TUI asked about it. This gives `cwd` (a real path) the
+/// same trust on the line, for this chat alone, so neither happens. Only
+/// where it opens nothing: no repository on the chain, and a `.codex` that
+/// is empty and read-only for the chat's commands. `None` as well when the
+/// line or a config file may already decide this folder's trust.
+fn plain_folder_pair(
+    cwd: &std::path::Path,
+    covered: &[String],
+    line: &LineScan,
+    codex_home: Option<&std::path::Path>,
+) -> Option<String> {
+    let key = cwd.to_str()?;
+    let empty = std::fs::read_dir(cwd.join(".codex")).is_ok_and(|mut d| d.next().is_none());
+    let on_line = line.pairs.iter().skip(1).step_by(2).any(|p| {
+        let k = p.split_once('=').map_or(p.as_str(), |(k, _)| k).trim();
+        k == "projects" || k.starts_with("projects.")
+    });
+    if !covered.iter().any(|c| c == key)
+        || !empty
+        || on_line
+        || !line.profile.is_empty()
+        || cwd
+            .ancestors()
+            .any(crate::run::user::codex_project::is_root)
+    {
+        return None;
+    }
+    for f in [
+        codex_home?.join("config.toml"),
+        "/etc/codex/config.toml".into(),
+    ] {
+        let text = match std::fs::read_to_string(&f) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let doc: toml_edit::DocumentMut = text.parse().ok()?;
+        if let Some(p) = doc.get("projects") {
+            if p.as_table_like()?.contains_key(key) {
+                return None;
+            }
+        }
+    }
+    trusted_pair(std::iter::once(cwd)).ok()
 }
 
 /// What the listing takes from Codex's line (the words after Codex), read
@@ -813,9 +1069,28 @@ pub(crate) fn route(
             "codex mcp list: {why}; without Codex's server list derm cannot start its stdio MCP servers through its tool shell, and a Codex config can make the listing fail; check that codex mcp list --json lists your servers, then start the chat again"
         )
     })?;
-    let r = routes(&text, &m.prefix, &m.own)?;
+    // R7-F1: what Codex reads if it trusts the project after this.
+    let here = std::env::current_dir()
+        .map_err(|e| format!("the chat's folder: {e}"))?
+        .join(cwd.unwrap_or_default());
+    let home = argv[1..m.program]
+        .iter()
+        .find_map(|w| w.strip_prefix("CODEX_HOME="))
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("CODEX_HOME").map(Into::into));
+    let layers =
+        crate::run::user::codex_project::layer_candidates(&here, &m.covered, home.as_deref())?;
+    let trusted = trusted_listings(&layers, &largv, Duration::from_secs(m.limit_secs))?;
+    let r = routes_with(&text, &trusted, &m.prefix, &m.own)?;
+    let mut pairs = r.pairs.clone();
+    if let (true, Ok(real)) = (layers.is_empty(), std::fs::canonicalize(&here)) {
+        let scan = scan_line(&argv[m.program + 1..])?;
+        if let Some(p) = plain_folder_pair(&real, &m.covered, &scan, home.as_deref()) {
+            pairs.extend(["-c".to_string(), p]);
+        }
+    }
     let mut out = argv.to_vec();
-    out.splice(at..at, r.pairs.iter().cloned());
+    out.splice(at..at, pairs);
     Ok((out, line(&r)))
 }
 
@@ -860,6 +1135,12 @@ pub(crate) fn line(r: &Routes) -> String {
             .map(|(n, why)| format!("{n} ({why})"))
             .collect();
         s.push_str(&format!("; not started: {}", stopped.join(", ")));
+    }
+    if !r.waiting.is_empty() {
+        s.push_str(&format!(
+            "; off for this chat, since only a project .codex/config.toml that Codex did not use when derm listed names them (R7-F1; once Codex trusts the project, a new chat starts them through the tool shell): {}",
+            r.waiting.join(", ")
+        ));
     }
     if !r.left.is_empty() {
         let left: Vec<String> = r

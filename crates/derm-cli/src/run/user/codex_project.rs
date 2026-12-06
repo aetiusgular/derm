@@ -102,7 +102,7 @@ pub(crate) fn layer_dirs(cwd: &Path) -> Vec<PathBuf> {
     v
 }
 
-fn is_root(dir: &Path) -> bool {
+pub(crate) fn is_root(dir: &Path) -> bool {
     let git = dir.join(".git");
     match std::fs::metadata(&git) {
         Ok(m) if m.is_dir() => git.join("HEAD").exists(),
@@ -235,6 +235,62 @@ pub(crate) fn config_dirs(
         }
     }
     Ok(out.into_iter().collect())
+}
+
+/// R7-F1: the folders whose `.codex/config.toml` Codex could read as a
+/// project layer at some point of a chat started in `cwd`, nearest first,
+/// whatever Codex trusts now. Codex's walk stops at the nearest `.git`
+/// ([`layer_dirs`]), and a command can remove that one, or make one in a
+/// folder it writes (`covered`, real paths). So the walk here goes up to
+/// the highest folder that has a `.git` or is covered, along `cwd` as
+/// written (Codex keeps the links of a `-C`,
+/// `canonicalize_existing_preserving_symlinks`) and along its real path.
+/// The Codex home is no project layer (`config/src/loader/mod.rs:1878-1883`
+/// at `rust-v0.167.2`). A config the account may not read is left out:
+/// Codex fails to load with such a layer.
+pub(crate) fn layer_candidates(
+    cwd: &Path,
+    covered: &[String],
+    codex_home: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
+    let real = std::fs::canonicalize(cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    let home = codex_home.and_then(|h| std::fs::canonicalize(h).ok());
+    let mut out: Vec<PathBuf> = Vec::new();
+    for start in [lexical(cwd), Some(real)].into_iter().flatten() {
+        let chain: Vec<&Path> = start.ancestors().collect();
+        let top = chain
+            .iter()
+            .rposition(|d| {
+                is_root(d)
+                    || std::fs::canonicalize(d)
+                        .is_ok_and(|r| covered.iter().any(|c| Path::new(c) == r))
+            })
+            .unwrap_or(0);
+        for d in &chain[..=top] {
+            let Ok(d) = std::fs::canonicalize(d) else {
+                continue;
+            };
+            let codex = d.join(".codex");
+            if out.contains(&d) || (home.is_some() && std::fs::canonicalize(&codex).ok() == home) {
+                continue;
+            }
+            use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+            let f = codex.join("config.toml");
+            // Looked at before it is opened: opening a FIFO would wait.
+            match std::fs::metadata(&f).and_then(|m| {
+                if m.is_file() && m.len() <= 1024 * 1024 {
+                    std::fs::File::open(&f).map(drop)
+                } else {
+                    Err(std::io::Error::other("not a plain file of at most 1 MiB"))
+                }
+            }) {
+                Ok(()) => out.push(d),
+                Err(e) if matches!(e.kind(), NotFound | NotADirectory | PermissionDenied) => {}
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -419,6 +475,60 @@ mod tests {
         assert!(config_dirs(&[PathBuf::from("rel/dir")], &writes).is_err());
         // Nothing the commands write: nothing to cover.
         assert_eq!(config_dirs(&[d.join("above")], &writes).unwrap(), vec![]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// R7-F1: every project config Codex could come to read is named: past
+    /// the nearest `.git` (a command can remove it) up to the highest folder
+    /// with a `.git` or one the commands write, along a link as written and
+    /// along its real path; not above that, not the Codex home, and not a
+    /// FIFO, which refuses.
+    #[test]
+    fn r7_f1_the_candidates_are_every_config_codex_could_come_to_read() {
+        let d = std::env::temp_dir().join(format!("dpa-r7lc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cwd = d.join("top/w/repo/pkg");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let cwd = d.join("top/w/repo/pkg");
+        let config = |at: &str| {
+            std::fs::create_dir_all(d.join(at).join(".codex")).unwrap();
+            std::fs::write(d.join(at).join(".codex/config.toml"), "").unwrap();
+        };
+        for at in ["top", "top/w", "top/w/repo", "top/w/repo/pkg"] {
+            config(at);
+        }
+        std::fs::write(d.join("top/w/repo/.git"), "gitdir: x\n").unwrap();
+        let covered = vec![d.join("top/w").to_string_lossy().into_owned()];
+        let got = |cwd: &Path, covered: &[String], home: Option<&Path>| {
+            layer_candidates(cwd, covered, home).unwrap()
+        };
+        let (repo, w) = (d.join("top/w/repo"), d.join("top/w"));
+        assert_eq!(got(&cwd, &[], None), [cwd.clone(), repo.clone()]);
+        assert_eq!(
+            got(&cwd, &covered, None),
+            [cwd.clone(), repo.clone(), w.clone()]
+        );
+        assert_eq!(
+            got(&cwd, &covered, Some(&w.join(".codex"))),
+            [cwd.clone(), repo.clone()]
+        );
+        // `-C` through a link: the link's own chain and the real one.
+        std::fs::create_dir_all(d.join("side")).unwrap();
+        config("side");
+        std::fs::write(d.join("side/.git"), "gitdir: x\n").unwrap();
+        std::os::unix::fs::symlink(&cwd, d.join("side/lnk")).unwrap();
+        assert_eq!(
+            got(&d.join("side/lnk"), &[], None),
+            [cwd.clone(), d.join("side"), repo]
+        );
+        std::fs::remove_file(cwd.join(".codex/config.toml")).unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(cwd.join(".codex/config.toml"))
+            .status()
+            .unwrap()
+            .success());
+        assert!(layer_candidates(&cwd, &[], None).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

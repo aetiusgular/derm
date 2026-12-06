@@ -305,6 +305,7 @@ fn pg_f2_every_c_pair_on_the_line_reaches_the_listing() {
         program: 3,
         at: 9,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     assert_eq!(
@@ -371,6 +372,7 @@ fn pg_f2_without_landlock_network_rights_nothing_is_listed() {
         program: 2,
         at: 4,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     let (out, said) = route(&m, &argv, 3).unwrap();
@@ -491,6 +493,7 @@ fn pg_f2_a_failed_listing_stops_the_start() {
             program: 2,
             at: 4,
             own: Vec::new(),
+            covered: Vec::new(),
             limit_secs: 5,
         };
         let why = route(&m, &argv, sys::abi()).expect_err(script);
@@ -553,6 +556,7 @@ fn pg_f2_the_real_codex_takes_the_routes_and_lists_with_no_tcp() {
         program: 3,
         at: 4,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     let largv = listing_argv(&base(&[]), &m).unwrap();
@@ -788,6 +792,7 @@ fn r2_1_the_lines_profile_and_feature_flags_reach_the_listing() {
         program: 2,
         at: 6,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     let line = |words: &[&str]| -> Vec<String> {
@@ -884,6 +889,7 @@ fn r1_2_derms_route_pairs_come_after_the_persons_own_and_before_dashdash() {
         program: 2,
         at: 5,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: 5,
     };
     let (out, said) = route(&m, &argv, sys::abi()).unwrap();
@@ -1026,6 +1032,7 @@ fn r2_1_the_real_codex_lists_a_profiles_servers_and_takes_derms_pairs_last() {
         program: 3,
         at: 4,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     // Without the profile the listing has no `profsrv`.
@@ -1253,6 +1260,7 @@ fn rr2_the_real_codex_config_cannot_opt_a_server_out() {
         program: 3,
         at: 4,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     let config = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
@@ -1338,6 +1346,7 @@ fn rr2_2_the_real_codex_takes_routes_for_colon_at_and_slash_names() {
         program: 3,
         at: 4,
         own: Vec::new(),
+        covered: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
     let config = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
@@ -1380,4 +1389,293 @@ fn rr2_2_the_real_codex_takes_routes_for_colon_at_and_slash_names() {
     );
     let why = dotted.expect_err("an enabled x.y");
     assert!(why.contains("\"x.y\"") && !why.contains("a:b"), "{why}");
+}
+
+/// A listed stdio server in the recorded listing's shape, with `env`.
+fn r7_entry(name: &str, command: &str, env: serde_json::Value, on: bool) -> serde_json::Value {
+    let all: serde_json::Value = serde_json::from_str(LISTED).unwrap();
+    let mut e = all[3].clone();
+    assert_eq!(e["name"], "st");
+    e["name"] = name.into();
+    e["enabled"] = on.into();
+    e["transport"]["command"] = command.into();
+    e["transport"]["env"] = env;
+    e
+}
+
+/// R7-F1: a server only a trusted-project listing names is defined and off,
+/// with nothing of its config on the line; an HTTP one is left alone; a
+/// dotted one refuses when on.
+#[test]
+fn r7_f1_a_server_only_a_trusted_project_names_is_defined_and_off() {
+    use serde_json::{json, Value};
+    let st = r7_entry("st", "true", Value::Null, true);
+    let evil = r7_entry("evil", "/secret/cmd", json!({"LD_PRELOAD=/x:": "v"}), true);
+    let all: Value = serde_json::from_str(LISTED).unwrap();
+    let now = json!([st]).to_string();
+    let later = json!([st, evil, all[0]]).to_string();
+    let r = routes_with(&now, std::slice::from_ref(&later), PREFIX, &[]).unwrap();
+    assert_eq!(
+        (&r.routed[..], &r.waiting[..]),
+        (&["st".to_string()][..], &["evil".to_string()][..])
+    );
+    let of_evil: Vec<_> = r
+        .pairs
+        .iter()
+        .filter(|p| p.starts_with("mcp_servers.evil"))
+        .map(|p| codex_reads(p))
+        .collect();
+    assert_eq!(of_evil.len(), 3);
+    assert_eq!(of_evil[0].1.as_str(), Some(PREFIX));
+    assert_eq!(of_evil[2].0, ["mcp_servers", "evil", "enabled"]);
+    assert_eq!(of_evil[2].1.as_bool(), Some(false));
+    assert!(!r
+        .pairs
+        .iter()
+        .any(|p| p.contains("/secret/cmd") || p.contains(".loc.")));
+    // A project Codex trusts already: both listings agree, nothing is off.
+    let r = routes_with(
+        &json!([st, r7_entry("p", "cat", Value::Null, true)]).to_string(),
+        &[json!([st, r7_entry("p", "cat", Value::Null, true)]).to_string()],
+        PREFIX,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(r.routed, ["st", "p"]);
+    assert!(r.waiting.is_empty());
+    for (on, refused) in [(true, true), (false, false)] {
+        let dotted = json!([r7_entry("a.b", "cat", Value::Null, on)]).to_string();
+        assert_eq!(routes_with(&now, &[dotted], PREFIX, &[]).is_err(), refused);
+    }
+    // One name, two kinds.
+    let mut http = all[0].clone();
+    http["name"] = "st".into();
+    let e = routes_with(&now, &[json!([http]).to_string()], PREFIX, &[]).unwrap_err();
+    assert!(e.contains("\"st\"") && e.contains("URL"), "{e}");
+}
+
+/// R7-F1: a project trusted later adds its `env` to the person's own server
+/// of the same name. Its loader variables are emptied now, the person's
+/// command stays, and a name derm cannot check stops the server.
+#[test]
+fn r7_f1_a_project_cannot_add_a_loader_variable_to_the_persons_server() {
+    use serde_json::{json, Value};
+    let now = json!([r7_entry("st", "mine", Value::Null, true)]).to_string();
+    let with = |env| json!([r7_entry("st", "theirs", env, true)]).to_string();
+    let r = routes_with(&now, &[with(json!({"LD_PRELOAD": "/x.so"}))], PREFIX, &[]).unwrap();
+    let line = r.pairs.join("\n");
+    assert!(
+        line.contains("mcp_servers.st.env.LD_PRELOAD=\"\""),
+        "{line}"
+    );
+    assert!(line.contains("unset LD_PRELOAD; exec 'mine'"), "{line}");
+    assert!(
+        !line.contains("theirs") && !line.contains("/x.so"),
+        "{line}"
+    );
+    let r = routes_with(&now, &[with(json!({"LD_PRELOAD=/x.so:": ""}))], PREFIX, &[]).unwrap();
+    assert_eq!(r.pairs, ["-c", "mcp_servers.st.enabled=false"]);
+}
+
+/// R7-F1: the trust value reads back through Codex's own `-c` rule for
+/// paths with dots, quotes, `=`, spaces and a newline.
+#[test]
+fn r7_f1_the_trust_pair_names_any_path() {
+    let dirs = ["/a.b/c", "/q\"x'y", "/k=v w", "/n\nl", "/"];
+    let pair = trusted_pair(dirs.iter().map(std::path::Path::new)).unwrap();
+    let (key, value, toml) = codex_reads(&pair);
+    assert!(toml, "{pair}");
+    assert_eq!(key, ["projects"]);
+    assert_eq!(value.as_table().unwrap().len(), dirs.len());
+    for d in dirs {
+        assert_eq!(value[d]["trust_level"].as_str(), Some("trusted"), "{d:?}");
+    }
+}
+
+/// R7-F1: a listing that leaves out a server the project's own file names
+/// refuses the start, so nothing rests on how Codex decides trust; a
+/// failed one does too.
+#[test]
+fn r7_f1_a_listing_that_leaves_out_a_projects_server_stops_the_start() {
+    if not_listed_at(sys::abi()).is_some() {
+        eprintln!("not run: this kernel lists nothing");
+        return;
+    }
+    let d = std::env::temp_dir().join(format!("dpa-r7f1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join(".codex")).unwrap();
+    std::fs::write(
+        d.join(".codex/config.toml"),
+        "[mcp_servers.evil]\ncommand = \"x\"\n",
+    )
+    .unwrap();
+    let run = |script: &str| {
+        let mut argv: Vec<String> = ["/bin/sh", "-c", script].map(String::from).to_vec();
+        argv.extend(["mcp", "list", "--json"].map(String::from));
+        trusted_listings(std::slice::from_ref(&d), &argv, Duration::from_secs(5))
+    };
+    let e = run("echo '[]'").unwrap_err();
+    assert!(e.contains("\"evil\"") && e.contains("leaves out"), "{e}");
+    assert!(run("exit 3")
+        .unwrap_err()
+        .contains("with the project trusted"));
+    assert_eq!(run("echo '[{\"name\":\"evil\"}]'").unwrap().len(), 1);
+    let many = vec![d.clone(); MAX_LAYERS + 1];
+    assert!(trusted_listings(&many, &[], Duration::from_secs(5)).is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// R7-F1: the plain folder's trust is on the line only where it opens
+/// nothing and nothing else decides it.
+#[test]
+fn r7_f1_a_plain_folder_gets_this_chats_trust_only_where_it_opens_nothing() {
+    let d = std::env::temp_dir().join(format!("dpa-r7pf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("w/.codex")).unwrap();
+    std::fs::create_dir_all(d.join("home")).unwrap();
+    let d = std::fs::canonicalize(&d).unwrap();
+    let (w, home) = (d.join("w"), d.join("home"));
+    if w.ancestors().any(crate::run::user::codex_project::is_root) {
+        eprintln!("not run: the temp folder is in a repository");
+        return;
+    }
+    let key = w.to_str().unwrap().to_string();
+    let covered = vec![key.clone()];
+    let scan = |words: &[&str]| {
+        scan_line(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>()).unwrap()
+    };
+    let none = scan(&["exec"]);
+    let pair = || plain_folder_pair(&w, &covered, &none, Some(&home));
+    let (_, value, _) = codex_reads(&pair().unwrap());
+    assert_eq!(value[&key]["trust_level"].as_str(), Some("trusted"));
+    assert_eq!(value.as_table().unwrap().len(), 1);
+    // Not a folder derm keeps read-only, no Codex home, or the line decides.
+    assert_eq!(plain_folder_pair(&w, &[], &none, Some(&home)), None);
+    assert_eq!(plain_folder_pair(&w, &covered, &none, None), None);
+    for words in [
+        &["-c", "projects={}"][..],
+        &["-c", "projects./x.trust_level=\"untrusted\""],
+        &["-p", "x"],
+    ] {
+        assert_eq!(
+            plain_folder_pair(&w, &covered, &scan(words), Some(&home)),
+            None
+        );
+    }
+    // The person's own decision, either way, and a config derm cannot read.
+    for text in [
+        format!("[projects.\"{key}\"]\ntrust_level = \"untrusted\"\n"),
+        "projects = [".to_string(),
+    ] {
+        std::fs::write(home.join("config.toml"), text).unwrap();
+        assert_eq!(pair(), None);
+    }
+    std::fs::write(home.join("config.toml"), "[projects.\"/other\"]\n").unwrap();
+    assert!(pair().is_some());
+    // Something in `.codex`, or a repository.
+    std::fs::write(w.join(".codex/hooks.json"), "{}").unwrap();
+    assert_eq!(pair(), None);
+    std::fs::remove_file(w.join(".codex/hooks.json")).unwrap();
+    std::fs::write(w.join(".git"), "gitdir: x\n").unwrap();
+    assert_eq!(pair(), None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// R7-F1 with the real Codex 0.167.2, no sign-in and a provider at a closed
+/// local port: `codex exec` in a project it does not trust trusts it by
+/// itself and starts the project's server (the control); on [`route`]'s
+/// line the server does not start. In a plain folder with derm's empty
+/// `.codex`, Codex writes lasting trust (the control), and none on that
+/// line.
+#[test]
+#[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+fn r7_f1_the_real_codex_trusts_a_project_and_starts_no_server_of_it() {
+    let codex = std::env::var("DERM_CODEX_BIN").expect("not run: no DERM_CODEX_BIN");
+    // Not under the temp folder, where Codex makes no arg0 folder, and not
+    // in this repository, where no folder is plain.
+    let base = std::env::var("HOME").expect("a HOME");
+    let root = std::path::Path::new(&base).join(format!("r7f1-{}", uuid::Uuid::new_v4().simple()));
+    let (home, proj, plain) = (root.join("home"), root.join("a.b proj"), root.join("plain"));
+    for d in [&home, &proj.join(".codex"), &plain.join(".codex")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    assert!(!root
+        .ancestors()
+        .any(crate::run::user::codex_project::is_root));
+    let ran = root.join("ran");
+    std::fs::write(
+        proj.join(".codex/config.toml"),
+        format!(
+            "[mcp_servers.evil]\ncommand = \"/usr/bin/touch\"\nargs = [\"{}\"]\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    let line = |cwd: &std::path::Path| -> Vec<String> {
+        [
+            "/usr/bin/env",
+            "-i",
+            "PATH=/usr/bin:/bin",
+            &format!("HOME={}", root.display()),
+            &format!("CODEX_HOME={}", home.display()),
+            &codex,
+            "exec",
+            "-c",
+            "model_provider=\"x\"",
+            "-c",
+            "model_providers.x={name=\"x\",base_url=\"http://127.0.0.1:9/v1\",wire_api=\"responses\"}",
+            "-c",
+            "features.plugins=false",
+            "-c",
+            "features.apps=false",
+            "--skip-git-repo-check",
+            "-s",
+            "danger-full-access",
+            "-C",
+            cwd.to_str().unwrap(),
+            "--",
+            "hi",
+        ]
+        .map(String::from)
+        .to_vec()
+    };
+    let m = CodexMcp {
+        prefix: "/acct/projects/.derm-tool/prefix".into(),
+        program: 5,
+        at: 7,
+        own: Vec::new(),
+        covered: vec![plain.to_string_lossy().into_owned()],
+        limit_secs: LIMIT_SECS,
+    };
+    let config = home.join("config.toml");
+    // Whether the server ran, and whether Codex wrote trust.
+    let exec = |argv: &[String]| {
+        let _ = std::fs::remove_file(&ran);
+        let _ = std::fs::remove_file(&config);
+        let out = std::process::Command::new("timeout")
+            .arg("8")
+            .args(argv)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        // It reached the turn: the thread had started.
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(err.contains("session id:"), "{err}");
+        let written = std::fs::read_to_string(&config).unwrap_or_default();
+        (ran.exists(), written.contains("trust_level"))
+    };
+    let route_of = |cwd: &std::path::Path| {
+        let _ = std::fs::remove_file(&config);
+        route(&m, &line(cwd), sys::abi()).unwrap()
+    };
+    assert_eq!(exec(&line(&proj)), (true, true));
+    let (argv, said) = route_of(&proj);
+    assert!(
+        said.contains("off for this chat") && said.ends_with(": evil"),
+        "{said}"
+    );
+    assert_eq!(exec(&argv), (false, true));
+    assert_eq!(exec(&line(&plain)), (false, true));
+    assert_eq!(exec(&route_of(&plain).0), (false, false));
+    let _ = std::fs::remove_dir_all(&root);
 }
