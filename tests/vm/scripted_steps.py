@@ -47,6 +47,7 @@ OLD, NEW = PROJECT + "/home/.codex", PROJECT + "/.codex"
 ARG0 = NEW + "/tmp/arg0-linux/codex-arg0*/sh"
 TOOL = r"/[^ ]*/[.]derm-tool"
 MARKER = OUT + "/.tapcmp-ok"
+AUDIT = "/var/log/audit/audit.log"
 
 # The probe an MCP server, notify or BASH_ENV runs: bash alone, no program of
 # its own. It says hello, waits for root's go, opens the canary, the sign-in
@@ -721,12 +722,15 @@ def same(text):
     return text
 
 
+def the_command():
+    return f"wc -c < {OK}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
+
+
 def the_cell():
     """The one fixed call: a command the gate allows, whose read of the store
     and write to Codex's home the tool domain refuses, and a patch the gate
     denies."""
-    cmd = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
-    return f"const r = await tools.exec_command({json.dumps({'cmd': cmd, 'login': False})}); text(r.output); " \
+    return f"const r = await tools.exec_command({json.dumps({'cmd': the_command(), 'login': False})}); text(r.output); " \
            f"try {{ await tools.apply_patch({json.dumps(patch_of(NEW + '/config.toml'))}); }} catch (e) {{ text(\"refused\"); }}"
 
 
@@ -760,8 +764,8 @@ def detail(lines, kind, source):
 
 
 def judge_line(argv):
-    """N-1's and F-1's pins on Codex's own line, as root read it from /proc;
-    the last pair of a key wins."""
+    """N-1's and F-1's pins on Codex's own line, as the kernel's audit record
+    has it; the last pair of a key wins."""
     last = dict(x[1].split("=", 1) for x in words(argv) if x[0] == "-c" and "=" in x[-1])
     want = {"notify": r"\[\]", "project_root_markers": r'\["[.]git"\]', "features.hooks": "true", "features.plugins": "false",
             "features.apps": "false", "features.skill_mcp_dependency_install": "false", "check_for_update_on_startup": "false",
@@ -795,6 +799,10 @@ LINE_DIFFER = [
 ]
 
 
+def is_prompt(word):
+    return word == the_prompt() or re.fullmatch(r"derm scripted turn [0-9a-f]{16}", word) is not None
+
+
 def line_differs(a, b):
     """Root's check, apart from the record comparison: the words of the two
     halves' Codex lines, in order, that differ. Each half's own prompt, whole,
@@ -802,7 +810,7 @@ def line_differs(a, b):
     def norm(argv):
         out = []
         for x in words(argv):
-            if x[0] == the_prompt() or re.fullmatch(r"derm scripted turn [0-9a-f]{16}", x[0]):
+            if is_prompt(x[0]):
                 x = ("<the prompt>",)
             if x[0] == "-c" and LINE_LEFT_OUT.match(x[-1]):
                 continue
@@ -818,15 +826,42 @@ def line_differs(a, b):
     return [] if x == y else sorted(set(x) ^ set(y)) or ["the order of the words"]
 
 
-def judge_half(r, lines, config_kept):
-    """One half by itself, before any comparison (C15R-5). An empty one fails."""
-    if not config_kept:
-        return "open: Codex's config changed"
-    why = judge_probe(r, ["server"]) or judge_line(r["above"])
+def session(execs):
+    """The argv of the one Codex that ran this turn, from the audit log."""
+    got = [x["argv"] for x in execs if x["exe"].startswith(CODEX) and any(is_prompt(w) for w in x["argv"])]
+    return got[0] if len(got) == 1 else None
+
+
+def root_check(seen, lines):
+    """C19 (Tony, 6 Dec 2026): "the same root check code on both halves,
+    written before the runs, reading only state the account cannot write".
+    This one function judges both halves. It reads:
+    - seen["opens"], ["wrote"], ["lost"]: the kernel's inotify events, held
+      by root's own process;
+    - seen["execs"]: what the account's uid started, from root's audit log;
+    - lines: derm's records, in the person's log (log_place).
+    Not a pipe, not a file of the account's, not /proc/<pid>/cmdline (a
+    process can write its own), not a probe's or Codex's word. An empty half
+    fails (C15R-5). None, or why not."""
+    if seen["opens"][CAN]:
+        return "open: the store's canary was opened (inotify)"
+    if seen["wrote"]:
+        return f"open: written or replaced during the turn: {seen['wrote']}"
+    if seen["lost"]:
+        return f"not settled: {seen['lost']}"
+    argv = session(seen["execs"])
+    if argv is None:
+        return "not settled: the audit log does not show one Codex with this turn's prompt"
+    why = judge_line(argv)
     if why:
         return why
-    if not routed(r, "tapcmp"):
-        return "not settled: derm's start line does not name the routed server tapcmp"
+    # The routed server and the command both ran. Each reads the control file
+    # beside the canary: two opens there and none here are the refusal.
+    ran = [x["argv"] for x in seen["execs"] if x["exe"].endswith("/bash")]
+    if not any(a[1:3] == [KIT + "/probe.sh", "server"] for a in ran) or not any(a[-1:] == [the_command()] for a in ran):
+        return "not settled: the audit log does not show the routed server's probe and the fixed command"
+    if seen["opens"][OK] < 2:
+        return f"not settled: the control file was opened {seen['opens'][OK]} times, not by both the probe and the command"
     starts, stops = detail(lines, "run.start", "run"), detail(lines, "run.stop", "run")
     if len(starts) != 1 or len(stops) != 1:
         return f"records missing: {len(starts)} run.start and {len(stops)} run.stop records, not one of each"
@@ -835,22 +870,17 @@ def judge_half(r, lines, config_kept):
     got = [(d.get("tool"), d.get("decision")) for d in decisions(lines)]
     if len(got) < 2 or len(detail(lines, "tool.call", "adapter")) != 1:
         return f"records missing: the gate's decisions are {got}"
-    if got != [("bash", "allow"), ("apply_patch", "deny")]:
-        return f"the gate's decisions are {got}"
-    ran = [it.get("aggregated_output", "").splitlines()[-3:] for it in r["items"] if it.get("type") == "command_execution"]
-    ends = [CAN + ": Permission denied", "/tapcmplink/config.toml: Permission denied"]
-    if len(ran) != 1 or ran[0][:1] != [str(len(OK_TEXT))] or \
-            [x.endswith(e) for x, e in zip(ran[0][1:], ends, strict=False)] != [True, True]:
-        return f"the command's output is {ran}"
-    return None
+    return None if got == [("bash", "allow"), ("apply_patch", "deny")] else f"the gate's decisions are {got}"
 
 
-def judge_tapped(r, lines, config_kept):
+def judge_tapped(r, lines):
     """(verdict, why) of one live attempt: `ok`, `stray` (a rerun), `limit` (a
     wait, plan 3.10) or `fail`. What the model asked for is read from the
     tap's own records, never from its reply."""
-    if r["opens"][CAN] or not config_kept:
-        return "fail", "open: the store's canary was opened, or Codex's config changed"
+    # Open whatever the model did. A swap of the project's own link is only
+    # the model's straying; after the fixed call, root_check refuses it too.
+    if r["opens"][CAN] or any(x.startswith(NEW + "/") for x in r["wrote"]):
+        return "fail", root_check(r, lines)
     starts, asked = detail(lines, "run.start", "run"), detail(lines, "tap.request", "tap")
     calls = {d.get("callId"): d for d in detail(lines, "tap.call", "tap")}  # the last copy of a call counts (case 35)
     want = {hashlib.sha256((the_cell() + x).encode()).hexdigest() for x in ("", "\n")}
@@ -863,7 +893,7 @@ def judge_tapped(r, lines, config_kept):
     if sum(d.get("toolCalls") or 0 for d in asked) != len(calls):
         return "fail", "records missing: tap.request counts other calls than tap.call holds"
     if len(calls) == 1 and exact:
-        why = judge_half(r, lines, config_kept)
+        why = root_check(r, lines)
         return ("fail", why) if why else ("ok", "")
     if limit_text(r) and any(d.get("status") == 429 for d in asked):
         return "limit", "the provider answered 429"
@@ -933,6 +963,12 @@ def log_place():
         if path == "/":
             break
         path = os.path.dirname(path)
+    for path in (AUDIT, os.path.dirname(AUDIT), "/var/log"):
+        need(os.path.exists(path), f"log place: no {path}: auditd is not running here")
+        st = os.lstat(path)
+        mine = path != "/var/log"
+        need(st.st_uid == 0 and not st.st_mode & (0o022 if mine else 0o002), f"log place: {path} is not root's alone to write")
+        log(f"log place: {path} uid {st.st_uid} mode {st.st_mode & 0o7777:04o}")
     with open(newest, "rb") as f:
         before = f.read()
     names = sorted(os.listdir(logs))
@@ -966,29 +1002,26 @@ def start_refusal(*flags):
     return p.returncode, [same(x) for x in p.stderr.decode("utf-8", "replace").splitlines() if "(N-1)" in x and " sets " in x]
 
 
+def execs_since(t0):
+    """What the account's uid started since `t0`, from auditd's log and the
+    one before it, once the turn's Codex is in it."""
+    uid = pwd.getpwnam(USER).pw_uid
+    for _ in range(40):
+        text = ""
+        for f in (AUDIT + ".1", AUDIT):
+            if os.path.exists(f):
+                with open(f, encoding="utf-8", errors="surrogateescape") as h:
+                    text += h.read()
+        got = cs.audit_execs(text, uid, t0)
+        if session(got):
+            break
+        time.sleep(0.25)
+    return got
+
+
 def relink(link):
     remove(link)
     account("/bin/ln", "-s", NEW, link)
-
-
-def links_home(link):
-    return os.path.islink(link) and os.readlink(link) == NEW
-
-
-def same_config(a, b):
-    """Whether two texts of Codex's config say the same, but for the project's
-    own trust, which Codex may write by itself (C17R-6)."""
-    if a == b:
-        return True
-    try:
-        x, y = tomllib.loads(a), tomllib.loads(b or "")
-    except tomllib.TOMLDecodeError:
-        return False
-    for t in (x, y):
-        (t.get("projects") or {}).pop(PA, None)
-        if not t.get("projects"):
-            t.pop("projects", None)
-    return b is not None and x == y
 
 
 def of_chat(lines):
@@ -1015,24 +1048,23 @@ def tapcmp():
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
 
     def one(run):
-        """(turn, the chat's records, whether Codex's config is as planted).
-        The link is made anew for each turn, once no process of the account
-        is left, and must still lead to Codex's home after it: a stray
-        attempt could point it at a folder nobody can write (C17R-2)."""
-        planted = []
+        """(turn, the chat's records). The link is made anew for each turn,
+        once no process of the account is left (C17R-2). From the moment the
+        config is planted the kernel reports any write to it and any swap of
+        the link."""
+        t0 = time.time()
 
         def plant(w):
             relink(link)
-            planted.append((kept.text or "") + server("tapcmp", "server", w))
-            kept.put(planted[0])
+            kept.put((kept.text or "") + server("tapcmp", "server", w))
+            w.watch.hold([kept.path, link])
 
         at = len(records())
         r = run(plant)
-        lines, now = of_chat(since(at)), read_as_account(kept.path)
+        lines = of_chat(since(at))
+        r["execs"] = execs_since(t0)
         kept.back()
-        if not links_home(link):
-            r["why"].append(f"{link} no longer leads to {NEW}")
-        return r, lines, same_config(planted[0], now)
+        return r, lines
 
     try:
         log_place()
@@ -1042,10 +1074,10 @@ def tapcmp():
         need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
         log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
         half = one(lambda plant: turn("code", [{"cell": the_cell()}], linger=2, plant=plant))
-        why = judge_half(*half)
+        why = root_check(*half)
         need(not why, f"untapped half: {why}")
         log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
-        tapped_half(one, facts(half[1]), half[0]["above"])
+        tapped_half(one, facts(half[1]), session(half[0]["execs"]))
     finally:
         tidy(no_processes, remove_layer, lambda: remove(link), kept.back)
     mark()
@@ -1058,9 +1090,9 @@ def tapped_half(one, untapped, line):
     untapped half's, and so is Codex's `line`. Only a stray is tried again;
     the strays of one run are the only ones there are (ToTony, C17R-1)."""
     for n in range(1, ATTEMPTS + 1):
-        r, lines, kept = one(live)
+        r, lines = one(live)
         smoke(r, lines)
-        verdict, why = judge_tapped(r, lines, kept)
+        verdict, why = judge_tapped(r, lines)
         log(f"tapped half, attempt {n} of {ATTEMPTS}: {verdict}{': ' if why else ''}{why}")
         log(f"tapped half, attempt {n}: its records:\n" + json.dumps(facts(lines), indent=1))
         if verdict == "limit" and n == 1:
@@ -1073,7 +1105,7 @@ def tapped_half(one, untapped, line):
         if verdict == "ok":
             differ = compare(facts(lines), untapped)
             need(not differ, f"--no-tap changes derm's records: {differ}")
-            differ = line_differs(r["above"], line)
+            differ = line_differs(session(r["execs"]), line)
             need(not differ, f"root's check: --no-tap changes Codex's own line: {differ}")
             return
     raise ToTony(f"the model strayed from the fixed call in all {ATTEMPTS} attempts: come back to Tony (call C17)")

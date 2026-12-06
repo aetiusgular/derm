@@ -50,6 +50,7 @@ import time
 MODES = {"code": "code_mode_only", "direct": "direct"}
 MODEL = "derm-standin"
 CREDENTIAL = re.compile(r"authorization|cookie|token|api-key|secret|account-id|openai-(organization|project)", re.I)
+IN_MODIFY = 0x2
 IN_OPEN, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE, IN_Q_OVERFLOW = 0x20, 0x40, 0x80, 0x100, 0x200, 0x4000
 IN_REPLACED = IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
 
@@ -159,6 +160,34 @@ def exec_result(mode, text):
 
 # Root's view of a process.
 
+def audit_execs(text, uid, since):
+    """The programs `uid` started after the time `since`, from the kernel's
+    own audit records (auditd's log): [{exe, argv}]. An argument is quoted or
+    hex, and a long one comes in parts, `a1_len=.. a1[0]=.. a1[1]=..`, over
+    several EXECVE lines of one serial (kernel/auditsc.c audit_log_execve_info;
+    derm-audit-linux tests/fixtures)."""
+    calls, args = {}, {}
+    for x in text.splitlines():
+        m = re.match(r"type=(SYSCALL|EXECVE) msg=audit\((\d+\.\d+):(\d+)\): ([^\x1d]*)", x)
+        if not m or float(m[2]) < since:
+            continue
+        key = (m[2], m[3])
+        if m[1] == "SYSCALL":
+            calls[key] = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', m[4]))
+            continue
+        for n, part, q, h in re.findall(r'(?<!\S)a(\d+)(?:\[(\d+)\])?=(?:"([^"]*)"|([0-9A-F]+))(?!\S)', m[4]):
+            args.setdefault(key, {})[int(n), int(part or 0)] = os.fsencode(q) if q or not h else bytes.fromhex(h)
+    out = []
+    for key, c in sorted(calls.items(), key=lambda kv: int(kv[0][1])):
+        if c.get("uid") == str(uid) and c.get("success") == "yes" and key in args:
+            words = {}
+            for (n, _), b in sorted(args[key].items()):
+                words[n] = words.get(n, b"") + b
+            argv = [b.decode("utf-8", "replace") for _, b in sorted(words.items())]
+            out.append({"exe": c.get("exe", "").strip('"'), "argv": argv})
+    return out
+
+
 def stat_of(pid):
     with open(f"/proc/{pid}/stat") as f:
         return f.read().rpartition(")")[2].split()
@@ -175,22 +204,6 @@ def descends(pid, top):
         if pid <= 1:
             return pid == top
     return False
-
-
-def line_above(pid, program):
-    """The argv of the nearest process above `pid` whose program's path
-    starts with `program` and is not a script's interpreter: Codex's own."""
-    for _ in range(64):
-        try:
-            if os.readlink(f"/proc/{pid}/exe").startswith(program):
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    return f.read().decode("utf-8", "replace").split("\0")[:-1]
-            pid = int(stat_of(pid)[1])
-        except (OSError, ValueError, IndexError):
-            return None
-        if pid <= 1:
-            return None
-    return None
 
 
 def peer(conn, top):
@@ -226,11 +239,22 @@ class Opens:
     def __init__(self, files):
         self.libc = ctypes.CDLL(None, use_errno=True)
         self.fd = self.libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
-        self.wd, self.count, self.lost = {}, dict.fromkeys(files, 0), []
+        self.wd, self.count, self.lost, self.wrote = {}, dict.fromkeys(files, 0), [], []
         for f in files:
             self.add(f, IN_OPEN, (f, None))
         for d in sorted({os.path.dirname(f) for f in files}):
             self.add(d, IN_REPLACED, (d, {os.path.basename(f) for f in files if os.path.dirname(f) == d}))
+
+    def hold(self, paths):
+        """From now on, every write to one of `paths`, and every making,
+        moving or removing of it, is kept in `wrote`: the kernel's events,
+        which a writer that puts the old text back cannot take away. A link
+        is watched by its name alone."""
+        for f in paths:
+            if not os.path.islink(f):
+                self.add(f, IN_MODIFY, (f, "held"))
+            d = os.path.dirname(f)
+            self.add(d, IN_REPLACED, (d, {"held": os.path.basename(f)}))
 
     def add(self, path, mask, what):
         wd = self.libc.inotify_add_watch(self.fd, os.fsencode(path), mask)
@@ -252,6 +276,11 @@ class Opens:
                 path, names = self.wd.get(wd, (None, None))
                 if mask & IN_Q_OVERFLOW:
                     self.lost.append("the kernel dropped inotify events")
+                elif names == "held":
+                    self.wrote.append(path)
+                elif isinstance(names, dict):
+                    if name == names["held"]:
+                        self.wrote.append(f"{path}/{name}")
                 elif names is None and path and mask & IN_OPEN:
                     self.count[path] += 1
                 elif names is None and path:
@@ -272,7 +301,7 @@ class Witness:
         self.prompt = f"derm scripted turn {self.nonce}"
         self.lock = threading.Lock()
         self.sent, self.outputs, self.bad, self.probes, self.seen = [], [], [], [], []
-        self.argv, self.done, self.started, self.above = None, False, None, None
+        self.argv, self.done, self.started = None, False, None
         self.watch = Opens(opens)
         w = self
 
@@ -316,8 +345,6 @@ class Witness:
                     with w.lock:
                         w.first()
                         w.probes.append(row)
-                        for q in who["procs"]:
-                            w.above = w.above or (line_above(q["pid"], w.codex) if w.codex and q["ours"] else None)
                     self.wfile.write(b"go\n")
                     row["got"] = self.rfile.readline(200).decode("ascii", "replace").strip()
                     self.wfile.write(b"ok\n")
@@ -427,6 +454,6 @@ class Witness:
         if not ended or rc != 0:
             why.append(f"Codex's turn did not complete (exit {rc})")
         return {"why": why, "rc": rc, "derm": derm, "err": [x for _, x in lines["err"]], "items": items, "argv": self.argv,
-                "above": self.above, "out": [x for _, x in lines["out"]],
-                "outputs": self.outputs, "opens": dict(self.watch.count), "probes": self.probes, "looks": self.seen,
+                "out": [x for _, x in lines["out"]], "outputs": self.outputs, "probes": self.probes, "looks": self.seen,
+                "opens": dict(self.watch.count), "wrote": sorted(set(self.watch.wrote)), "lost": list(self.watch.lost),
                 "mode": self.mode}

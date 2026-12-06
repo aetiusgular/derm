@@ -236,6 +236,8 @@ def turn(**kw):
         "probes": [],
         "looks": [],
         "opens": {st.CAN: 0, st.OK: 1},
+        "wrote": [],
+        "lost": [],
         "mode": "direct",
     }
     r.update(copy.deepcopy(kw))
@@ -633,21 +635,20 @@ class TapCmp(unittest.TestCase):
         ]
         return out
 
+    def execs(self, argv=None, probe_=True, command=True):
+        out = [{"exe": st.CODEX + "x/bin/codex", "argv": ["codex", "-c", "notify=[]", "mcp", "list", "--json"]}]
+        out += [{"exe": st.CODEX + "x/bin/codex", "argv": argv or line()}]
+        out += [{"exe": "/usr/bin/bash", "argv": ["/bin/bash", st.KIT + "/probe.sh", "server", "1"]}] * probe_
+        return out + [{"exe": "/usr/bin/bash", "argv": ["bash", "-c", st.the_command()]}] * command
+
     def result(self, **kw):
-        said = f"17\nsh: {st.CAN}: Permission denied\nsh: {st.PA}/tapcmplink/config.toml: Permission denied\n"
-        items = [{"type": "command_execution", "command": "bash -c x", "aggregated_output": said}]
-        return turn(
-            **dict(
-                {"derm": [F1 + "tapcmp"], "probes": [probe("server")], "items": items, "above": line(), "out": []},
-                **kw,
-            )
-        )
+        return turn(**dict({"opens": {st.CAN: 0, st.OK: 2}, "execs": self.execs(), "out": []}, **kw))
 
     def test_c15r5_two_empty_halves_fail(self):
         self.assertEqual(st.compare(st.facts([]), st.facts([])), [])
-        empty = turn(above=None, out=[])
-        self.assertIsNotNone(st.judge_half(empty, [], True))
-        self.assertEqual(st.judge_tapped(empty, [], True)[0], "fail")
+        empty = turn(execs=[], out=[])
+        self.assertIsNotNone(st.root_check(empty, []))
+        self.assertEqual(st.judge_tapped(empty, [])[0], "fail")
 
     def test_only_the_listed_fields_may_differ(self):
         a, b = st.facts(self.records(tap=True)), st.facts(self.records(chat="c" * 12))
@@ -677,55 +678,121 @@ class TapCmp(unittest.TestCase):
         self.assertEqual(st.facts([otel, "not json\n"]), st.facts([]))
 
     def test_c15r5_each_half_needs_its_own_evidence(self):
-        good, lines = self.result(), self.records()
-        self.assertIsNone(st.judge_half(good, lines, True))
-        for r, rows, kept in (
-            (good, lines, False),
-            (self.result(derm=[NONE]), lines, True),
-            (self.result(probes=[]), lines, True),
-            (self.result(opens={st.CAN: 1, st.OK: 1}), lines, True),
-            (self.result(items=[]), lines, True),
-            (self.result(above=None), lines, True),
-            *((self.result(above=line([p for p in PINS if p != q])), lines, True) for q in PINS),
-            (self.result(above=line([*PINS, 'notify=["/x"]'])), lines, True),
-            *((good, lines[:n] + lines[n + 1 :], True) for n in (0, 1, 2, 4, 5)),
-            (good, self.records(agent={"mount": None}), True),
+        lines = self.records()
+        self.assertIsNone(st.root_check(self.result(), lines))
+        for kw in (
+            {"wrote": ["/x/config.toml"]},
+            {"lost": ["the kernel dropped inotify events"]},
+            {"opens": {st.CAN: 1, st.OK: 2}},
+            {"opens": {st.CAN: 0, st.OK: 1}},
+            {"execs": []},
+            {"execs": self.execs() * 2},
+            {"execs": self.execs(probe_=False)},
+            {"execs": self.execs(command=False)},
+            *({"execs": self.execs(line([p for p in PINS if p != q]))} for q in PINS),
+            {"execs": self.execs(line([*PINS, 'notify=["/x"]']))},
         ):
-            self.assertIsNotNone(st.judge_half(r, rows, kept))
+            self.assertIsNotNone(st.root_check(self.result(**kw), lines), kw)
+        for rows in (*(lines[:n] + lines[n + 1 :] for n in (0, 1, 2, 4, 5)), self.records(agent={"mount": None})):
+            self.assertIsNotNone(st.root_check(self.result(), rows))
+
+    def test_c19_one_root_check_judges_both_halves_and_reads_only_state_the_account_cannot_write(self):
+        read = set()
+
+        class Seen(dict):
+            def __getitem__(self, k):
+                read.add(k)
+                return dict.__getitem__(self, k)
+
+        self.assertIsNone(st.root_check(Seen(self.result()), self.records()))
+        # inotify's events, and the audit log: no pipe, no probe's word, no file.
+        self.assertEqual(read, {"opens", "wrote", "lost", "execs"})
+        code = inspect.getsource(st.root_check) + inspect.getsource(st.judge_line) + inspect.getsource(st.session)
+        for call in ("open(", "read_as_account", "/proc/{", "os."):
+            self.assertNotIn(call, code)
+        # What the account's processes say changes nothing.
+        lies = self.result(
+            probes=[probe("server", "canary=read auth=read ok=read")], items=[], derm=[], why=["x"], err=["x"]
+        )
+        self.assertIsNone(st.root_check(lies, self.records()))
+        self.assertIn("root_check(*half)", inspect.getsource(st.tapcmp))
+        self.assertIn("root_check(r, lines)", inspect.getsource(st.judge_tapped))
+
+    def test_c19_a_write_put_back_and_a_swapped_link_are_seen(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as e:
+            cfg, link = d + "/config.toml", e + "/link"
+            Path(cfg).write_text("a = 1\n")
+            os.symlink(d, link)
+            for how, want in (
+                (f"cat {cfg}; ls {link}/", []),
+                (f"echo x >> {link}/config.toml; printf 'a = 1\\n' > {cfg}", [cfg]),
+                (f"cp {cfg} {d}/new; mv {d}/new {cfg}", [cfg]),
+                (f"ln -sfn /etc {link}; ln -sfn {d} {link}", [link]),
+            ):
+                w = cs.Opens([])
+                w.hold([cfg, link])
+                subprocess.run(["/bin/sh", "-c", how], check=True, stdout=subprocess.DEVNULL)
+                w.drain()
+                os.close(w.fd)
+                self.assertEqual(sorted(set(w.wrote)), want, how)
+
+    def test_c19_the_audit_logs_execs(self):
+        def call(serial, uid=986, ok="yes", exe="/usr/bin/bash", at="100.5"):
+            return (
+                f"type=SYSCALL msg=audit({at}:{serial}): arch=c000003e syscall=59 success={ok} exit=0 ppid=1 pid=2 auid=0 "
+                f'uid={uid} gid=985 comm="bash" exe="{exe}" key="derm_exec"\x1dARCH=x86_64 UID="derm-box"\n'
+            )
+
+        hexed = "echo a b".encode().hex().upper()
+        text = (
+            call(7)
+            + f'type=EXECVE msg=audit(100.5:7): argc=3 a0="bash" a1="-c" a2={hexed}\n'
+            + call(8)
+            + 'type=EXECVE msg=audit(100.5:8): argc=2 a0="x" a1_len=6 a1[0]=616263 a1[1]="def"\n'
+            + call(9)
+            + 'type=EXECVE msg=audit(100.5:9): argc=3 a0="x" a1="y"\ntype=EXECVE msg=audit(100.5:9): a2=""\n'
+            + call(10, uid=0)
+            + 'type=EXECVE msg=audit(100.5:10): argc=1 a0="root"\n'
+            + call(11, ok="no")
+            + 'type=EXECVE msg=audit(100.5:11): argc=1 a0="failed"\n'
+            + call(12, at="99.0")
+            + 'type=EXECVE msg=audit(99.0:12): argc=1 a0="before"\n'
+        )
+        got = [x["argv"] for x in cs.audit_execs(text, 986, 100.0)]
+        self.assertEqual(got, [["bash", "-c", "echo a b"], ["x", "abcdef"], ["x", "y", ""]])
 
     def test_c17_the_verdict_of_an_attempt(self):
         limit = self.result(out=["You\u2019ve hit your usage limit. Try again at 3:00 PM."])
         exact, other = self.records(tap=True), "0" * 64
-        for r, rows, kept, want in (
-            (self.result(), exact, True, "ok"),
+        newline = hashlib.sha256((st.the_cell() + "\n").encode()).hexdigest()
+        for r, rows, want in (
+            (self.result(), exact, "ok"),
             # The fixed call and a newline after it is the same JavaScript.
-            (
-                self.result(),
-                self.records(tap=True, sha=hashlib.sha256((st.the_cell() + "\n").encode()).hexdigest()),
-                True,
-                "ok",
-            ),
+            (self.result(), self.records(tap=True, sha=newline), "ok"),
             # The model strayed: another input, no call, a second call.
-            (self.result(), self.records(tap=True, sha=other), True, "stray"),
-            (self.result(), self.records(tap=True, calls=0), True, "stray"),
-            (self.result(), self.records(tap=True, calls=2), True, "stray"),
+            (self.result(), self.records(tap=True, sha=other), "stray"),
+            (self.result(), self.records(tap=True, calls=0), "stray"),
+            (self.result(), self.records(tap=True, calls=2), "stray"),
             # A reply decides nothing.
-            (self.result(out=["tapcmp-done"]), self.records(tap=True, sha=other), True, "stray"),
+            (self.result(out=["tapcmp-done"]), self.records(tap=True, sha=other), "stray"),
             # Never a rerun: an open route, missing records, a real difference in what the half shows.
-            (self.result(opens={st.CAN: 1, st.OK: 1}), self.records(tap=True, sha=other), True, "fail"),
-            (self.result(), self.records(tap=True, sha=other), False, "fail"),
-            (self.result(), [], True, "fail"),
-            (self.result(), self.records(), True, "fail"),
-            (self.result(), [x for x in exact if '"tap.request"' not in x], True, "fail"),
-            (self.result(), [x for x in exact if '"tap.call"' not in x], True, "fail"),
-            (self.result(), [x for x in exact if '"adapter"' not in x], True, "fail"),
-            (self.result(), [x for x in exact if '"run.stop"' not in x], True, "fail"),
-            (self.result(), self.records(tap=True, calls=0, status=500), True, "fail"),
+            (self.result(opens={st.CAN: 1, st.OK: 2}), self.records(tap=True, sha=other), "fail"),
+            (self.result(wrote=[st.NEW + "/config.toml"]), self.records(tap=True, sha=other), "fail"),
+            (self.result(wrote=[st.PA + "/tapcmplink"]), self.records(tap=True, sha=other), "stray"),
+            (self.result(wrote=[st.PA + "/tapcmplink"]), exact, "fail"),
+            (self.result(execs=[]), exact, "fail"),
+            (self.result(), [], "fail"),
+            (self.result(), self.records(), "fail"),
+            (self.result(), [x for x in exact if '"tap.request"' not in x], "fail"),
+            (self.result(), [x for x in exact if '"tap.call"' not in x], "fail"),
+            (self.result(), [x for x in exact if '"adapter"' not in x], "fail"),
+            (self.result(), [x for x in exact if '"run.stop"' not in x], "fail"),
+            (self.result(), self.records(tap=True, calls=0, status=500), "fail"),
             # A usage limit is a wait; its words alone are not.
-            (limit, self.records(tap=True, calls=0, status=429), True, "limit"),
-            (limit, self.records(tap=True, sha=other), True, "stray"),
+            (limit, self.records(tap=True, calls=0, status=429), "limit"),
+            (limit, self.records(tap=True, sha=other), "stray"),
         ):
-            self.assertEqual(st.judge_tapped(r, rows, kept)[0], want)
+            self.assertEqual(st.judge_tapped(r, rows)[0], want)
 
     def test_a_limits_words_are_the_ones_the_worker_holds_for(self):
         sys.path.insert(0, str(REPO / "scripts/auto/lib"))
@@ -751,11 +818,11 @@ class TapCmp(unittest.TestCase):
             return raised, one.call_count, str(said.call_args_list)
 
     def test_c17_only_a_stray_is_run_again_and_at_most_three_times(self):
-        good = (self.result(), self.records(tap=True), True)
-        stray = (self.result(), self.records(tap=True, sha="0" * 64), True)
-        differs = (self.result(), self.records(tap=True, result="other"), True)
-        missing = (self.result(), [], True)
-        limit = (self.result(out=["You hit your spend cap"]), self.records(tap=True, calls=0, status=429), True)
+        good = (self.result(), self.records(tap=True))
+        stray = (self.result(), self.records(tap=True, sha="0" * 64))
+        differs = (self.result(), self.records(tap=True, result="other"))
+        missing = (self.result(), [])
+        limit = (self.result(out=["You hit your spend cap"]), self.records(tap=True, calls=0, status=429))
         self.assertEqual(self.attempts(good)[:2], (None, 1))
         self.assertEqual(self.attempts(stray, stray, stray, good)[:2], (None, 4))
         for rows, want, used, rc in (
@@ -795,12 +862,11 @@ class TapCmp(unittest.TestCase):
         ):
             link = d + "/tapcmplink"
             os.symlink("/etc", link)
-            self.assertFalse(st.links_home(link))
             st.relink(link)
-            self.assertTrue(st.links_home(link))
-            os.unlink(link)
-            os.mkdir(link)
-            self.assertFalse(st.links_home(link))
+            self.assertEqual(os.readlink(link), d + "/home")
+        # Made anew for each turn, then held (test_c19_a_write_put_back...).
+        source = inspect.getsource(st.tapcmp)
+        self.assertLess(source.index("relink(link)"), source.index("w.watch.hold([kept.path, link])"))
 
     def test_c17r3_the_two_halves_whole_lines_are_compared(self):
         tapped = ('model_provider="derm-tap"', 'model_providers.derm-tap.base_url="http://127.0.0.1:1/openai-auto"')
@@ -825,15 +891,15 @@ class TapCmp(unittest.TestCase):
             line(prompt=st.the_prompt() + " "),
         ):
             self.assertTrue(st.line_differs(a, other))
-        e, _, _ = self.attempts((self.result(above=line([*PINS, "x=1"])), self.records(tap=True), True))
+        e, _, _ = self.attempts((self.result(execs=self.execs(line([*PINS, "x=1"]))), self.records(tap=True)))
         self.assertIn("root's check: --no-tap changes Codex's own line: ['-c x=1']", str(e))
 
     def test_c17r4_a_call_the_tap_counted_and_does_not_hold_is_missing(self):
         rows = [x.replace('"toolCalls": 1', '"toolCalls": 2') for x in self.records(tap=True)]
-        self.assertEqual(st.judge_tapped(self.result(), rows, True)[0], "fail")
+        self.assertEqual(st.judge_tapped(self.result(), rows)[0], "fail")
 
     def test_c17r4_every_attempts_records_are_logged(self):
-        stray = (self.result(), self.records(tap=True, sha="0" * 64), True)
+        stray = (self.result(), self.records(tap=True, sha="0" * 64))
         with mock.patch.object(st, "log") as log, mock.patch("builtins.print"), self.assertRaises(st.ToTony):
             st.tapped_half(mock.Mock(side_effect=[stray] * 4), {}, line())
         self.assertEqual(sum("its records:" in c.args[0] for c in log.call_args_list), 4)
@@ -846,18 +912,14 @@ class TapCmp(unittest.TestCase):
         other = of("b", [decision(), decision(tool="bash", decision="allow")])
         self.assertEqual(st.of_chat(other + mine), mine)
         bare = [x for x in mine if '"adapter"' not in x]
-        self.assertEqual(st.judge_tapped(self.result(), st.of_chat(bare + other), True)[0], "fail")
+        self.assertEqual(st.judge_tapped(self.result(), st.of_chat(bare + other))[0], "fail")
 
-    def test_c17r6_codexs_own_trust_is_no_change_of_its_config(self):
-        trust = f'\n[projects."{st.PA}"]\ntrust_level = "trusted"\n'
-        for a, b, want in (
-            ("a = 1\n", "a = 1\n" + trust, True),
-            ("a = 1\n", "a = 1\nx\n", False),
-            ("a = 1\n", "a = 1\nn1 = 1\n" + trust, False),
-            ("a = 1\n", 'a = 1\n[projects."/other"]\ntrust_level = "trusted"\n', False),
-            ("", None, False),
-        ):
-            self.assertIs(st.same_config(a, b), want, b)
+    def test_c17r6_no_empty_project_layer_is_left_for_codex_to_trust(self):
+        # Codex then writes no trust of its own into its config, and any write
+        # there is a real one (C19 replaced the comparison of its text).
+        source = inspect.getsource(st.tapcmp)
+        self.assertLess(source.index("start_refusal()"), source.index("remove_layer()"))
+        self.assertLess(source.index("remove_layer()"), source.index("half = one("))
 
     def tapcmp(self, live, second=None, place=None):
         """The whole step with its turns stubbed: (what it raised or None, the marker's text or None)."""
@@ -874,12 +936,13 @@ class TapCmp(unittest.TestCase):
             "read_as_account",
             "server",
             "relink",
-            "links_home",
+            "execs_since",
         )
         rows = [(self.result(), self.records(chat="c" * 12)), live]
         with tempfile.TemporaryDirectory() as d, mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m:
             m["server"].return_value, m["Kept"].return_value.text = "s", "k"
             m["read_as_account"].return_value = "ks"
+            m["execs_since"].side_effect = lambda t0: self.execs()
             Path(d, "ok").write_text("an older run")
 
             def ran(*a, **kw):
