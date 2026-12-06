@@ -474,7 +474,13 @@ pub const ACCOUNT_SETTINGS_REFUSED: &[&str] = &[
 /// running beside it can still write them after this read (open, low).
 #[cfg(target_os = "linux")]
 pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String> {
-    let repo = cwd.ancestors().any(|d| d.join(".git").exists());
+    let mut repo = false;
+    for d in cwd.ancestors() {
+        if git_there(&d.join(".git"))? {
+            repo = true;
+            break;
+        }
+    }
     for dir in cwd.ancestors() {
         for name in ["settings.json", "settings.local.json"] {
             let f = dir.join(".claude").join(name);
@@ -519,11 +525,32 @@ pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String>
     Ok(())
 }
 
+/// Whether a `.git` (or its `HEAD`), which decides how far up the harness
+/// reads project config, is there. Review M6R-2: derm looks as the person
+/// and the harness as the account, so only "not found" means no. Any other
+/// error refuses the start: "permission denied" (the account may see it),
+/// and ENOTDIR, ELOOP and the rest, which do not say what the harness does.
+#[cfg(target_os = "linux")]
+pub(crate) fn git_there(p: &std::path::Path) -> Result<bool, String> {
+    match std::fs::metadata(p) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "{}: {e}; derm cannot look there as you, so it cannot tell which folders' project config this account chat reads; make it readable to you, or start the chat from a folder you can open",
+            p.display()
+        )),
+    }
+}
+
 /// A chat-folder file Claude Code reads, read as the person (F4R-10): the
 /// folder it sits in not a link, the file opened with `O_NOFOLLOW`, checked
 /// as a plain file under 1 MiB by its own descriptor, and read no further
-/// than that. `None` when it is not there. A folder above swapped for a
-/// link between the look and the open is not caught (low).
+/// than that. `None` when it is not there, which only "not found" says
+/// (review M6R-2): a folder the person cannot look in refuses, since the
+/// harness reads it as the account, and so does ENOTDIR (a folder of the
+/// chain that is a file: no chat can start in it, or it was swapped). A
+/// folder above swapped for a link between the look and the open is not
+/// caught (low).
 #[cfg(target_os = "linux")]
 pub(crate) fn read_chat_file(
     f: &std::path::Path,
@@ -535,13 +562,19 @@ pub(crate) fn read_chat_file(
     let shown = f.display();
     let refused = || {
         format!(
-            "{shown} is a link, or not a plain file under 1 MiB, so derm cannot tell what it sets for this account chat; move it and start the chat again"
+            "{shown} is a link, cannot be read by you, or is not a plain file under 1 MiB, so derm cannot tell what it sets for this account chat; move it and start the chat again"
         )
     };
     match std::fs::symlink_metadata(folder) {
         Ok(m) if m.file_type().is_symlink() => return Err(refused()),
         Ok(_) => {}
-        Err(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "{}: {e}; derm cannot look there as you, so it cannot tell what {shown} sets for this account chat; make the folder readable to you, or start the chat from a folder you can open",
+                folder.display()
+            ))
+        }
     }
     let h = match std::fs::OpenOptions::new()
         .read(true)
