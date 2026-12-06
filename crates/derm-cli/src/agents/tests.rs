@@ -733,16 +733,29 @@ fn b2_macos_probe_prints_the_line_agents_check_parses() {
 /// Integration p3a: the root copy's macOS steps refuse off macOS, and on
 /// macOS refuse unless root from the root copy (this test binary is
 /// neither the root copy nor, in CI, root), before any system change.
+/// Fix 1a (review 2, low 4): each verb gets the arguments it takes, so on
+/// macOS the refusal is the root or root-copy check's (exit 1), never the
+/// usage line's (exit 2).
 #[cfg(unix)]
 #[test]
 fn p3a_the_macos_root_steps_refuse_here_before_anything() {
-    for verb in ["macos-install", "macos-uninstall", "check"] {
+    for (verb, a) in [
+        (
+            "macos-install",
+            &["--account", "max", "--subscription", "Max"][..],
+        ),
+        ("macos-uninstall", &["--account", "max"][..]),
+        ("check", &[][..]),
+    ] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = macos_root(verb, &s(&["--account", "max"]), &mut out, &mut err);
+        let code = macos_root(verb, &s(a), &mut out, &mut err);
         let err = String::from_utf8(err).unwrap();
         if cfg!(target_os = "macos") {
-            assert_ne!(code, 0, "{verb}: {err}");
-            assert!(err.contains("derm agents:"), "{verb}: {err}");
+            assert_eq!(code, 1, "{verb}: {err}");
+            assert!(
+                err.contains("run as root") || err.contains("not derm's root copy"),
+                "{verb}: {err}"
+            );
         } else {
             assert_eq!(code, 2, "{verb}: {err}");
             assert!(err.contains("is for macOS"), "{verb}: {err}");
