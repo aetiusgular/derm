@@ -45,6 +45,9 @@ pub(crate) mod run_as;
 pub(crate) mod stage;
 pub(crate) mod start;
 mod sweep;
+/// `derm run`'s macOS arm (P3B-R4): the account, the I-3 start, RCHK4-2
+/// and the lock span after `run.start`.
+pub(crate) mod wire;
 
 pub(crate) use launch::ProfileArgs;
 
@@ -102,6 +105,8 @@ pub(crate) fn helper_argv(
     launch::helper_argv(spec, plan, store, idle)
 }
 
+// Declared by the base (contract section 2); only tests call it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn launch_argv_with_plan(
     spec: &LaunchSpec<'_>,
     plan: &str,
@@ -292,6 +297,9 @@ pub(crate) fn leftover_verdict(
 /// uid 0 and for the caller's own real uid (never as root, never the
 /// person; derm's Linux `run/landlock/reprobe.rs` `sweep_allowed`), and
 /// when the drop or the list fails.
+// Declared by the base (contract section 2); the sweep calls
+// `sweep::end_rounds` itself, tests call this.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn end_processes_of(uid: u32, gid: u32) -> Result<(), String> {
     sweep::end_rounds(uid, gid).map(|_| ())
 }
@@ -359,6 +367,9 @@ pub(crate) struct Swept {
 /// a failed `print` refuses, naming the account, the uid and up to five
 /// labels. Whether a failed `bootout` can leave a job listed, and the
 /// shape of `print`'s reply, are I (M1 step 8 (c)).
+// Declared by the base (RCHK7-2); the sweep calls `sweep::loaded_jobs_verdict`
+// itself, so nothing calls this wrapper.
+#[allow(dead_code)]
 pub(crate) fn loaded_jobs_verdict(
     printed: Result<&str, &str>,
     account: &str,

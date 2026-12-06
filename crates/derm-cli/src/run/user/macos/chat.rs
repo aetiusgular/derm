@@ -16,11 +16,13 @@
 //! `run.start`, [`confirm_live_row`] (RCHK4-2) must pass, or the wiring
 //! stops the chat and refuses.
 //!
-//! The lock is held for the chat's life (I-3's words). Contract C2 (5)
-//! needs it only until the daemon lists the chat's own row alive
-//! (RCHK4-2); holding it longer is stricter: a second chat of the same
-//! account and project waits for the first to end, then is refused after
-//! [`LOCK_WAIT`] (fail safe; the A2 p3b status doc names it).
+//! The lock is held from the read of the daemon's list until the daemon
+//! lists the chat's own row alive ([`confirm_and_release`]; contract C2
+//! (5)'s words, part 4a): from then on that row holds the account for the
+//! project, so another chat of the same project starts beside it and a
+//! chat of another project is refused (C11). I-3 first held it for the
+//! chat's life, which kept a second chat of the project out (p3ab review
+//! 2, low 2).
 //!
 //! Not here: the end-of-last-chat hygiene sweep (C2 (6), RCHK6-3) needs a
 //! root helper mode that does not exist yet (request P3B-R1, a
@@ -69,6 +71,15 @@ pub(crate) trait Seam {
     /// with no files of its own does nothing.
     fn prune_plans(&mut self, _live: &[&str]) {}
     fn say(&mut self, line: &str);
+    /// Whether this start's helper has dropped to the account, waiting a
+    /// short bound for it: the helper drops (step 9) only after its sweep
+    /// (step 8), so from then on no sweep of this start can end a joining
+    /// chat's processes, and no leftover the sweep ends can read a joining
+    /// chat's environment (C2 (6)'s sweep runs under (5)'s lock). `false`
+    /// when it cannot be seen (fail safe: the lock is kept).
+    fn helper_dropped(&mut self) -> bool {
+        false
+    }
 }
 
 /// A plan file is read by the helper within seconds of its start; one older
@@ -84,7 +95,10 @@ pub(crate) struct Prepared<L> {
     pub plan: String,
     /// The account ran no chat: the helper sweeps it (`--idle`).
     pub idle: bool,
-    pub lock: L,
+    /// The account's lock, held from the read of the daemon's list until
+    /// that list shows this chat's own row alive ([`confirm_and_release`],
+    /// contract C2 (5)); `None` once let go.
+    pub lock: Option<L>,
 }
 
 /// I-3's steps up to the start (module text). Any refusal leaves no plan
@@ -137,7 +151,7 @@ pub(crate) fn prepare<S: Seam>(
         argv,
         plan,
         idle,
-        lock,
+        lock: Some(lock),
     })
 }
 
@@ -145,6 +159,35 @@ pub(crate) fn prepare<S: Seam>(
 pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     seam.remove_plan(&p.plan);
     drop(p.lock);
+}
+
+/// Contract C2 (5)'s lock span (p3ab review 2, low 2): after `run.start`,
+/// [`confirm_live_row`]; when the daemon lists the chat's own row alive the
+/// account's lock goes, so another chat of the same project can start
+/// while this one runs (C2 (5), C11: "Its other chats of <project> ..."),
+/// and a chat of another project is still refused by
+/// [`super::account_project_verdict`], which reads this chat's row. `Err`
+/// keeps the lock: the caller stops the chat and refuses, and [`finish`]
+/// lets it go.
+///
+/// An idle start's helper sweeps the account (C2 (6)) after `run.start`,
+/// and that sweep runs under (5)'s lock: the lock goes only once
+/// [`Seam::helper_dropped`] shows the helper past it. Otherwise it is kept
+/// for the chat's life (`Ok(false)`, fail safe, I-3's first span): a chat
+/// joining before the sweep would have its processes ended, or start
+/// beside a leftover of another project the sweep had not ended yet.
+pub(crate) fn confirm_and_release<S: Seam>(
+    seam: &mut S,
+    p: &mut Prepared<S::Lock>,
+    account: &str,
+    chat: &str,
+) -> Result<bool, String> {
+    confirm_live_row(seam, account, chat)?;
+    if p.idle && !seam.helper_dropped() {
+        return Ok(false);
+    }
+    drop(p.lock.take());
+    Ok(true)
 }
 
 /// RCHK4-2 (contract C2 (5); p3ab review 2, low 1): after `derm run`'s
@@ -190,6 +233,9 @@ pub(crate) struct RealSeam<'a> {
     /// Reads `report.running` with the daemon's token (`run::Daemon`).
     pub running: &'a dyn Fn() -> Result<Vec<Value>, String>,
     pub wait: Duration,
+    /// For [`Seam::helper_dropped`]: the account's uid, the pid `derm run`
+    /// started (sudo) and how long to look; `None` answers `false`.
+    pub dropped: Option<(u32, u32, Duration)>,
 }
 
 /// `PLAN_PREFIX<chat>-<uuid>`: the plan files [`RealSeam`] writes and alone
@@ -317,6 +363,11 @@ impl Seam for RealSeam<'_> {
 
     fn say(&mut self, line: &str) {
         eprintln!("{line}");
+    }
+
+    fn helper_dropped(&mut self) -> bool {
+        self.dropped
+            .is_some_and(|(uid, pid, wait)| super::wire::wait_dropped(uid, pid, wait))
     }
 }
 

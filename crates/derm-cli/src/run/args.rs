@@ -457,9 +457,11 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
     if out.ungated && out.boundary != Boundary::None {
         return Err("--ungated is for an agent account's chat; it needs --boundary none".into());
     }
-    if out.account.is_some() && !cfg!(target_os = "linux") {
+    // P3B-R4: macOS agent accounts start through the root helper (contract
+    // C5); Windows has none.
+    if out.account.is_some() && !cfg!(any(target_os = "linux", target_os = "macos")) {
         return Err(
-            "--account: agent accounts are Linux only for now (plans/toolkit_agent_accounts_plan.md, steps B and C)"
+            "--account: agent accounts are Linux and macOS only (plans/toolkit_agent_accounts_plan.md, steps B and C)"
                 .into(),
         );
     }
@@ -720,10 +722,11 @@ mod tests {
             "--account",
             "max",
         ]));
-        if cfg!(target_os = "linux") {
+        // P3B-R4: macOS takes it too (contract C5's root helper).
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
             assert_eq!(r.unwrap().account.as_deref(), Some("max"));
         } else {
-            assert!(r.unwrap_err().contains("Linux only"));
+            assert!(r.unwrap_err().contains("Linux and macOS only"));
         }
         assert_eq!(
             parse(&s(&["claude-code", "--boundary", "none"]))

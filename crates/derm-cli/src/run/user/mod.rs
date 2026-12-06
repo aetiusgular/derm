@@ -60,10 +60,10 @@ pub(crate) mod chat;
 #[cfg(target_os = "linux")]
 #[path = "../landlock/mod.rs"]
 pub(crate) mod landlock;
-/// The launch of a macOS account chat (the B base, contract C5; lane B1's).
-/// Declared only, so its fields are not read yet; lane B1 drops the
-/// `allow`. Its tests are `contracts_acctb`.
-#[allow(dead_code)]
+/// The launch of a macOS account chat (the B base, contract C5; lane B1's),
+/// wired into `derm run` on macOS (`macos::wire`, part 4a). Off macOS only
+/// its tests call it, so the `allow` is for the other systems alone.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod macos;
 /// Step P (lane PA): a chat inside its project (`contracts/projects.md`
 /// section 2), the chat route's folders, variables and gateway entry.
@@ -108,6 +108,17 @@ pub(crate) struct Context<'a> {
     /// package runs anyway, with no derm gate (Tony's call 6a).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub ungated: bool,
+    /// P3B-R4: the macOS agent account `run_io` decided
+    /// (`macos::wire::chat_account`); `None` elsewhere.
+    #[cfg(unix)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub mac_account: Option<&'a accounts::Account>,
+    /// The chat's project id (C2 (5)), for a macOS account chat.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub project: Option<&'a str>,
+    /// The daemon's own token, for `report` (C2 (5)).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub daemon_token: Option<&'a str>,
 }
 
 /// Where `sudo` and `env` must be: root's, never found on `PATH` (case 37).
@@ -180,6 +191,24 @@ pub(crate) fn decide_account(
 /// Starts the harness as the agents' user when one is set up (module text).
 #[cfg(unix)]
 pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value>, (u8, String)> {
+    // P3B-R4: a macOS agent account's chat starts through the root helper
+    // (contract C5), by I-3's steps (`macos::chat::prepare`).
+    #[cfg(target_os = "macos")]
+    if let (Some(account), "none") = (ctx.mac_account, ctx.boundary) {
+        return macos::wire::wrap(
+            launch,
+            &macos::wire::Wrap {
+                account,
+                chat: ctx.chat,
+                project: ctx.project,
+                person_home: ctx.home,
+                daemon_socket: ctx.daemon_socket,
+                daemon_token: ctx.daemon_token,
+                chat_token: ctx.token,
+            },
+        )
+        .map(Some);
+    }
     if !cfg!(target_os = "linux") || ctx.boundary != "none" {
         // A boundary keeps the agent from the daemon's token already (srt
         // hides the folder; sbx runs a VM: tk_sbx_smoke.md, step 5).
@@ -347,6 +376,8 @@ pub(crate) fn finish() {
     }
     #[cfg(target_os = "linux")]
     chat::finish_sign_in_route();
+    #[cfg(target_os = "macos")]
+    macos::wire::finish();
 }
 
 #[cfg(unix)]
@@ -355,7 +386,7 @@ pub(super) extern "C" fn finish_at_exit() {
 }
 
 #[cfg(unix)]
-fn run_as_you() -> bool {
+pub(crate) fn run_as_you() -> bool {
     std::env::var(RUN_AS_VAR).is_ok_and(|v| v == "you")
 }
 
@@ -1049,6 +1080,9 @@ mod tests {
                 sign_in_sink: None,
                 renewal: None,
                 ungated: false,
+                mac_account: None,
+                project: None,
+                daemon_token: None,
             };
             assert_eq!(wrap_with(&mut p, &ctx), Ok(None));
         }

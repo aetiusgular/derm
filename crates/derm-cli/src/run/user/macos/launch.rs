@@ -35,6 +35,10 @@ const LANG: &str = "en_US.UTF-8";
 const TERM: &str = "xterm-256color";
 /// The chat token's file in the chat's own folder (B-C4 (ii)).
 pub(super) const TOKEN_FILE: &str = "token";
+/// Claude Code's `otelHeadersHelper` script in the chat's own folder
+/// (contract C5), written by the helper as the account; `derm run` names it
+/// in the export's `--settings`.
+pub(crate) const OTEL_HELPER_FILE: &str = "otel-headers.sh";
 /// The largest plan file the helper reads.
 pub(super) const PLAN_MAX: u64 = 64 * 1024;
 

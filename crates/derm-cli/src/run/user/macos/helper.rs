@@ -109,6 +109,18 @@ pub(crate) trait Host {
     /// show-keychain-info <expected>`'s exit, as the account.
     fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String>;
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String>;
+    /// P3B-R2, as root before the drop: makes `<home>/<rel>`'s last part
+    /// a folder of the account's (`uid`, `gid`), 0700, reaching it from
+    /// `home` one part at a time with no link followed, each part before
+    /// it a folder of the account's at 0700; refuses anything already at
+    /// the last part.
+    fn make_folder(&mut self, home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String>;
+    /// Claude Code's `otelHeadersHelper` script (contract C5: "its script
+    /// in the chat's own folder"), 0700, written as the account as the
+    /// token file is.
+    fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String>;
+    /// `chdir`, as the account, to the folder the harness starts in.
+    fn chdir(&mut self, dir: &str) -> Result<(), String>;
     /// One line to the person's terminal (stderr).
     fn say(&mut self, line: &str);
     /// `execve`; returns only on failure, with why.
@@ -484,6 +496,8 @@ fn parse_sweep(argv: &[String]) -> Result<(String, String), String> {
 }
 
 /// The chat start (module doc), as before; the line to print.
+// The chat start alone, for tests; `main` calls `run_mode`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run(host: &mut dyn Host, argv: &[String]) -> String {
     run_mode(host, argv).1
 }
@@ -559,12 +573,13 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let a = parse_args(argv)?;
     // 3, 4. Before SessionCreate.
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
-    // 5. Real paths, as named.
-    for (what, p) in [
-        ("home", &a.home),
-        ("chat folder", &a.chat_dir),
-        ("store", &a.store),
-    ] {
+    // 5. Real paths, as named: the home first; then P3B-R2's folders, made
+    // the account's as root before the drop (the person cannot write the
+    // account's 0700 home, and the real-path checks need them there); then
+    // the rest.
+    same_real_path(host, "home", &a.home)?;
+    make_chat_folders(host, &a, &acct)?;
+    for (what, p) in [("chat folder", &a.chat_dir), ("store", &a.store)] {
         same_real_path(host, what, p)?;
     }
     for w in &a.write_roots {
@@ -614,6 +629,23 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // 11.
     let token_path = format!("{}/{}", a.chat_dir, launch::TOKEN_FILE);
     host.write_token(&token_path, &token, acct.uid)?;
+    // Claude Code's export takes the chat token by `otelHeadersHelper`, a
+    // script in the chat's own folder (contract C5), which the person
+    // cannot write: the helper writes it here, as the account, beside the
+    // token file and under the same wall (every other chat's profile
+    // denies the folder). `derm run` names it in the export's `--settings`
+    // (`run::wire_export_in`).
+    if launch::harness_entry(&a.harness)?.0 == "claude-code" {
+        let script = format!("{}/{}", a.chat_dir, launch::OTEL_HELPER_FILE);
+        host.write_script(
+            &script,
+            &derm_daemon::otel_receiver::harness_env::headers_helper_script(&token),
+            acct.uid,
+        )?;
+    }
+    // The harness starts in the project's home (else its own folder): the
+    // person's folder `derm run` ran in is not the account's to read.
+    host.chdir(start_folder(&a))?;
     // 13. The helper's own profile (F1).
     let mut argv = vec![
         SANDBOX_EXEC.to_string(),
@@ -627,6 +659,82 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         a.harness,
         host.exec(&argv, &env)
     ))
+}
+
+/// P3B-R2: the folders a chat start needs inside the account's home, by
+/// their parts under it, parents first: `chats`, `chats/<chat>`, its `tmp`
+/// (the chat's `TMPDIR`, `launch::chat_env`), and for a project's home
+/// write root `projects`, `projects/<id>`, `projects/<id>/home`. The
+/// parse already held the chat folder and write roots to these shapes
+/// ([`launch::chat_folder_and_write_roots`]).
+pub(crate) fn chat_folder_parts(a: &Args) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |rel: &str| {
+        let mut acc = String::new();
+        for part in rel.split('/') {
+            if !acc.is_empty() {
+                acc.push('/');
+            }
+            acc.push_str(part);
+            if !out.contains(&acc) {
+                out.push(acc.clone());
+            }
+        }
+    };
+    let under = |p: &str| p.strip_prefix(&format!("{}/", a.home)).map(str::to_string);
+    if let Some(r) = under(&a.chat_dir) {
+        add(&format!("{r}/tmp"));
+    }
+    for w in a.write_roots.iter().filter(|w| **w != a.chat_dir) {
+        if let Some(r) = under(w) {
+            add(&r);
+        }
+    }
+    out
+}
+
+/// P3B-R2 (step 5, as root before the drop): each of
+/// [`chat_folder_parts`] is a folder of the account's at 0700, read with
+/// `lstat` (no link followed); one not there is made so
+/// ([`Host::make_folder`]) and read again. Anything else there (a link, a
+/// file, another owner, another mode) refuses, naming it.
+fn make_chat_folders(host: &mut dyn Host, a: &Args, acct: &Account) -> Result<(), String> {
+    let own = |st: &FileStat| st.dir && st.owner == acct.uid && st.mode & 0o7777 == 0o700;
+    for rel in chat_folder_parts(a) {
+        let path = format!("{}/{rel}", a.home);
+        match host.lstat(&path)? {
+            Some(st) if own(&st) => continue,
+            Some(st) => {
+                return Err(format!(
+                    "derm-macos-account: refused: {path} is there and is not a folder of {}'s at \
+                     0700 ({st:?})",
+                    a.account
+                ))
+            }
+            None => {}
+        }
+        host.make_folder(&a.home, &rel, acct.uid, acct.gid)?;
+        match host.lstat(&path)? {
+            Some(st) if own(&st) => {}
+            other => {
+                return Err(format!(
+                    "derm-macos-account: refused: {path} is not a folder of {}'s at 0700 after \
+                     it was made ({other:?})",
+                    a.account
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The folder the harness starts in: the project's home write root, else
+/// the chat's own folder.
+fn start_folder(a: &Args) -> &str {
+    a.write_roots
+        .iter()
+        .find(|w| **w != a.chat_dir)
+        .map_or(a.chat_dir.as_str(), String::as_str)
 }
 
 /// `--login` (B3-R3; review C2): every check a chat start makes that a
@@ -921,6 +1029,150 @@ impl Host for RealHost {
     }
 
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String> {
+        write_own(path, token, uid, 0o600)
+    }
+
+    fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String> {
+        write_own(path, text, uid, 0o700)
+    }
+
+    fn make_folder(&mut self, home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String> {
+        make_folder_at(home, rel, uid, gid)
+    }
+
+    fn chdir(&mut self, dir: &str) -> Result<(), String> {
+        std::env::set_current_dir(dir)
+            .map_err(|e| format!("derm-macos-account: refused: chdir {dir:?}: {e}"))
+    }
+
+    fn say(&mut self, line: &str) {
+        eprintln!("{line}");
+    }
+
+    fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
+        super::stage::exec_clean(argv, env)
+    }
+}
+
+/// `open(at, name, O_DIRECTORY | O_NOFOLLOW)` and its `fstat`: `Ok(None)`
+/// when nothing is there.
+fn open_dir_at(at: libc::c_int, name: &str) -> Result<Option<(libc::c_int, libc::stat)>, String> {
+    let c = std::ffi::CString::new(name)
+        .map_err(|_| "derm-macos-account: refused: a folder name holds a NUL".to_string())?;
+    // SAFETY: a NUL-terminated name; `at` is an open folder or AT_FDCWD.
+    let fd = unsafe {
+        libc::openat(
+            at,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+        return Err(format!(
+            "derm-macos-account: refused: {name:?} is not a folder reached without a link: {e}"
+        ));
+    }
+    // SAFETY: an all-zero stat is a valid out-parameter; fd is open.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: fd is ours.
+        unsafe { libc::close(fd) };
+        return Err(format!("derm-macos-account: refused: fstat {name:?}: {e}"));
+    }
+    Ok(Some((fd, st)))
+}
+
+/// Whether an `fstat` is a folder of `uid`'s at exactly 0700.
+fn own_private_dir(st: &libc::stat, uid: u32) -> bool {
+    mode_bits(st.st_mode) & mode_bits(libc::S_IFMT) == mode_bits(libc::S_IFDIR)
+        && st.st_uid == uid
+        && mode_bits(st.st_mode) & 0o7777 == 0o700
+}
+
+/// [`Host::make_folder`] on the system (P3B-R2): `home` opened with no
+/// link followed and checked the account's; each part of `rel` before the
+/// last opened from its parent's descriptor (`openat`, `O_NOFOLLOW`) and
+/// checked the account's at 0700; the last made with `mkdirat` (an entry
+/// already there refuses), opened the same way, given to the account
+/// (`fchown`, `fchmod 0700` on the descriptor) and read back. Root never
+/// follows a path the account could swap: every step goes by descriptor.
+fn make_folder_at(home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String> {
+    struct Fd(libc::c_int);
+    impl Drop for Fd {
+        fn drop(&mut self) {
+            // SAFETY: the descriptor is ours and open.
+            unsafe { libc::close(self.0) };
+        }
+    }
+    let refuse = |what: &str| {
+        Err(format!(
+            "derm-macos-account: refused: {home}/{rel}: {what} is not a folder of the account's \
+             at 0700"
+        ))
+    };
+    let parts: Vec<&str> = rel.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains('\0'))
+    {
+        return refuse("a part of the path");
+    }
+    let Some((top, top_st)) = open_dir_at(libc::AT_FDCWD, home)? else {
+        return refuse("the home");
+    };
+    let mut at = Fd(top);
+    if top_st.st_uid != uid {
+        return refuse("the home");
+    }
+    let (last, before) = parts.split_last().expect("one part at least");
+    for p in before {
+        let Some((fd, st)) = open_dir_at(at.0, p)? else {
+            return refuse(p);
+        };
+        at = Fd(fd);
+        if !own_private_dir(&st, uid) {
+            return refuse(p);
+        }
+    }
+    let c = std::ffi::CString::new(*last)
+        .map_err(|_| "derm-macos-account: refused: a folder name holds a NUL".to_string())?;
+    // SAFETY: a NUL-terminated name; `at` is an open folder.
+    if unsafe { libc::mkdirat(at.0, c.as_ptr(), 0o700) } != 0 {
+        return Err(format!(
+            "derm-macos-account: refused: mkdir {home}/{rel}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let Some((fd, _)) = open_dir_at(at.0, last)? else {
+        return refuse(last);
+    };
+    let made = Fd(fd);
+    // SAFETY: `made` is an open folder of ours (root's, just made).
+    if unsafe { libc::fchown(made.0, uid, gid) } != 0 || unsafe { libc::fchmod(made.0, 0o700) } != 0
+    {
+        return Err(format!(
+            "derm-macos-account: refused: {home}/{rel}: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: an all-zero stat is a valid out-parameter; `made` is open.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(made.0, &mut st) } != 0 || !own_private_dir(&st, uid) {
+        return refuse(last);
+    }
+    Ok(())
+}
+
+/// The token file or the headers script: `path` made (or truncated) with
+/// no link followed, given `mode`, checked the account's regular file,
+/// then written; as the account, after the drop.
+fn write_own(path: &str, token: &str, uid: u32, mode: u32) -> Result<(), String> {
+    {
         use std::io::Write as _;
         use std::os::fd::FromRawFd as _;
         let c = std::ffi::CString::new(path)
@@ -931,7 +1183,7 @@ impl Host for RealHost {
             libc::open(
                 c.as_ptr(),
                 libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o600 as libc::c_uint,
+                mode as libc::c_uint,
             )
         };
         if fd < 0 {
@@ -944,7 +1196,9 @@ impl Host for RealHost {
         let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
         // SAFETY: an all-zero stat is a valid out-parameter; fd is open.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fchmod(fd, 0o600) } != 0 || unsafe { libc::fstat(fd, &mut st) } != 0 {
+        if unsafe { libc::fchmod(fd, mode as libc::mode_t) } != 0
+            || unsafe { libc::fstat(fd, &mut st) } != 0
+        {
             return Err(format!(
                 "derm-macos-account: refused: the token file {path}: {}",
                 std::io::Error::last_os_error()
@@ -958,14 +1212,6 @@ impl Host for RealHost {
         }
         f.write_all(token.as_bytes())
             .map_err(|e| format!("derm-macos-account: refused: the token file {path}: {e}"))
-    }
-
-    fn say(&mut self, line: &str) {
-        eprintln!("{line}");
-    }
-
-    fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
-        super::stage::exec_clean(argv, env)
     }
 }
 
