@@ -201,6 +201,11 @@ fn row_account(row: &serde_json::Value) -> Option<&str> {
     }
 }
 
+/// [`row_account`] for `chat.rs` (RCHK4-2).
+pub(super) fn row_account_of(row: &serde_json::Value) -> Option<&str> {
+    row_account(row)
+}
+
 fn row_str<'a>(row: &'a serde_json::Value, key: &str) -> Option<&'a str> {
     row.get(key)?.as_str()
 }

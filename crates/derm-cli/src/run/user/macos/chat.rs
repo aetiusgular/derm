@@ -5,12 +5,16 @@
 //! ([`super::lock::lock_account`] in the person's `~/.derm/locks`); read the
 //! daemon's own list of running chats (`report.running`, never a tail;
 //! rules cases 104, 211); [`super::account_project_verdict`]; `idle =`
-//! [`super::account_idle`]`(running, account, None)`; write the plan file
+//! [`super::account_idle`]`(running, account, None)`; refuse a plan that
+//! holds a name the helper refuses (case 286); remove stale `run-*` plan
+//! files of chats the list does not hold ([`PLAN_STALE`]); write the plan file
 //! (0600, `~/.derm/plans/run-<chat>-<uuid>`) with
 //! [`super::launch::encode_plan_with_token`]; say
 //! [`super::start::start_line`]; build [`super::helper_argv`], which
 //! `derm run` starts in place of the harness. When the chat ends,
-//! [`finish`] removes the plan file and lets the lock go.
+//! [`finish`] removes the plan file and lets the lock go. After
+//! `run.start`, [`confirm_live_row`] (RCHK4-2) must pass, or the wiring
+//! stops the chat and refuses.
 //!
 //! The lock is held for the chat's life (I-3's words). Contract C2 (5)
 //! needs it only until the daemon lists the chat's own row alive
@@ -60,8 +64,16 @@ pub(crate) trait Seam {
     /// Writes the plan file, 0600, and gives its path.
     fn write_plan(&mut self, chat: &str, text: &str) -> Result<String, String>;
     fn remove_plan(&mut self, path: &str);
+    /// Removes the plan files a killed `derm run` left behind: older than
+    /// [`PLAN_STALE`], of a chat not in `live` (p3ab review 1, L3). A seam
+    /// with no files of its own does nothing.
+    fn prune_plans(&mut self, _live: &[&str]) {}
     fn say(&mut self, line: &str);
 }
+
+/// A plan file is read by the helper within seconds of its start; one older
+/// than this whose chat the daemon does not list is left by a killed start.
+pub(crate) const PLAN_STALE: Duration = Duration::from_secs(600);
 
 /// A start that passed every check: what to run, and what to undo at the
 /// chat's end ([`finish`]).
@@ -88,6 +100,26 @@ pub(crate) fn prepare<S: Seam>(
     super::account_project_verdict(rows, account, s.project)?;
     let idle = super::account_idle(rows, account, None)?;
     let line = super::start::start_line(account, s.project, s.codex)?;
+    // Case 286 (p3ab review 2, low 3): a name the helper refuses never
+    // reaches a plan file, so the person's OAuth token is not written.
+    if let Some((n, _)) = s
+        .plan_env
+        .iter()
+        .find(|(n, _)| super::launch::REFUSED_NAMES.contains(&n.as_str()))
+    {
+        return Err(format!(
+            "derm run: the chat's plan holds {n} (case 286): an account chat never takes the \
+             person's sign-in token; the chat is refused and no plan file is written"
+        ));
+    }
+    let live: Vec<&str> = rows
+        .map(|r| {
+            r.iter()
+                .filter_map(|row| row.get("chat").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    seam.prune_plans(&live);
     let text = super::launch::encode_plan_with_token(s.plan_env, s.token)?;
     let plan = seam.write_plan(s.spec.chat, &text)?;
     let argv = match super::helper_argv(&s.spec, &plan, s.store, idle) {
@@ -112,13 +144,40 @@ pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     drop(p.lock);
 }
 
-/// RCHK4-2 (contract C2 (5)): red stub, built in the fix commit.
+/// RCHK4-2 (contract C2 (5); p3ab review 2, low 1): after `derm run`'s
+/// `run.start` for this chat, the daemon's `report.running` read again must
+/// hold the chat's own row (`chat`, `agentUser` this account) with `alive`
+/// true (`daemon.rs:1344, 1354`). A `run.start` the daemon took without a
+/// row (its 2,048-run cap) or a row not alive gives `Err`: the wiring
+/// (request P3B-R4, a required item) stops the chat and refuses, naming
+/// why, before the lock goes. One read, no retry (fail safe).
 pub(crate) fn confirm_live_row<S: Seam>(
-    _seam: &mut S,
-    _account: &str,
-    _chat: &str,
+    seam: &mut S,
+    account: &str,
+    chat: &str,
 ) -> Result<(), String> {
-    Ok(())
+    let rows = seam.running().map_err(|why| {
+        format!(
+            "derm run: cannot read the daemon's list of running chats ({why}) after chat {chat} \
+             started; it is stopped and refused (RCHK4-2)"
+        )
+    })?;
+    let own = rows.iter().find(|r| {
+        r.get("chat").and_then(Value::as_str) == Some(chat)
+            && super::row_account_of(r) == Some(account)
+    });
+    match own.map(|r| r.get("alive").and_then(Value::as_bool) == Some(true)) {
+        Some(true) => Ok(()),
+        Some(false) => Err(format!(
+            "derm run: the daemon lists chat {chat} of {account} as not alive; it is stopped and \
+             refused (RCHK4-2)"
+        )),
+        None => Err(format!(
+            "derm run: the daemon took chat {chat}'s start but lists no row for it on {account} \
+             (its run cap, or the start was lost); without the row the one-project rule cannot \
+             hold, so it is stopped and refused (RCHK4-2)"
+        )),
+    }
 }
 
 /// The person's files and the daemon.
@@ -213,6 +272,43 @@ impl Seam for RealSeam<'_> {
                 .is_some_and(|n| n.starts_with(PLAN_PREFIX))
         {
             let _ = std::fs::remove_file(p);
+        }
+    }
+
+    fn prune_plans(&mut self, live: &[&str]) {
+        let Ok(plans) = self.private_dir("plans") else {
+            return;
+        };
+        let Ok(dir) = std::fs::read_dir(&plans) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        for e in dir.flatten() {
+            let name = e.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // `run-<chat>-<32 hex>`, as write_plan names it.
+            let Some(chat) = name
+                .strip_prefix(PLAN_PREFIX)
+                .and_then(|r| r.rsplit_once('-'))
+                .filter(|(_, u)| u.len() == 32 && u.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|(c, _)| c)
+            else {
+                continue;
+            };
+            if live.contains(&chat) {
+                continue;
+            }
+            let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+                continue;
+            };
+            let old = m
+                .modified()
+                .ok()
+                .and_then(|t| now.duration_since(t).ok())
+                .is_some_and(|age| age > PLAN_STALE);
+            if m.file_type().is_file() && old {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
 
