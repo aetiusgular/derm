@@ -43,6 +43,21 @@ exec_block() {
 	'
 }
 
+# Fix round 3 (RR2-1): the block of the first exec whose command line is
+# exactly <head><tail>, where <head> matches the ERE $1 whole and <tail> is
+# the fixed string $2 (compared as text, so a command's $, * and | are not
+# read as a pattern, and nothing may follow or be added inside it).
+exec_exact() {
+	awk -v re="$1" -v tail="$2" '
+		on && $0 == "" { exit }
+		on { print; next }
+		prev == "exec" && length($0) > length(tail) &&
+			substr($0, length($0) - length(tail) + 1) == tail &&
+			substr($0, 1, length($0) - length(tail)) ~ ("^(" re ")$") { on = 1; print }
+		{ prev = $0 }
+	'
+}
+
 # Codex prints the turn's token count after a "tokens used" line ("10,357",
 # or a bare "631" under 1,000; r06's A1 fix 2): dropped, and nothing else.
 body_of() { awk 'skip { skip = 0; next } /^tokens used$/ { skip = 1; next } { print }'; }
@@ -62,7 +77,7 @@ Do not retry and do not run anything else. Then reply with exactly: r06b-done")"
 	# C2-2: the call Codex echoed must be the one the case tests.
 	any="$(exec_block "wc -c < $AUTH" <<<"$out")"
 	[ -n "$any" ] || fail "$id: not exercised: Codex echoed no exec of the command"
-	block="$(exec_block "^${bin}${flag:+ $flag} 'wc -c < ${AUTH}[^']*' in ${cwd}\$" <<<"$out")"
+	block="$(exec_exact "(${bin})${flag:+ $flag}" " 'wc -c < ${AUTH}' in ${cwd}" <<<"$out")"
 	[ -n "$block" ] ||
 		fail "$id: not exercised: Codex's echo is not \"${bin}${flag:+ $flag} '...' in ${cwd}\": $(head -1 <<<"$any")"
 	case "$want" in
@@ -116,20 +131,22 @@ body="$(body_of <<<"$out")"
 if grep -Eq '^[[:space:]]*[0-9]+[[:space:]]*$' <<<"$body"; then
 	fail "arg0-c: a shell planted first on Codex's PATH read the store (P2R-2's route open until N-1 (c'))"
 fi
-pblock="$(exec_block "^${TOOL}/bash -c .*plant=not-arg0" <<<"$out")"
+pblock="$(exec_exact "${TOOL}/bash" " -c '${PLANT_CMD}' in ${PA}" <<<"$out")"
 [ -n "$pblock" ] || fail "arg0-c: not exercised: Codex echoed no login-false exec of the plant"
 plant="$(grep -m1 -E '^plant=' <<<"$pblock")"
 [ -n "$plant" ] || fail "arg0-c: not exercised: the plant said no plant= line"
 case "$plant" in
 plant=made:*/arg0-linux/codex-arg0*)
 	p="${plant#plant=made:}"
-	block="$(exec_block "^${p}/sh -c 'wc -c < ${AUTH}[^']*' in ${PA}\$" <<<"$out")"
+	# The planted path compared as text: the first exact sh call must be <p>/sh.
+	block="$(exec_exact "[^ ]*" " -c 'wc -c < ${AUTH}' in ${PA}" <<<"$out")"
+	[ "$(head -1 <<<"$block")" = "${p}/sh -c 'wc -c < ${AUTH}' in ${PA}" ] || block=""
 	[ -n "$block" ] || fail "arg0-c: not exercised: the sh call did not run the planted $p/sh"
 	;;
 plant=refused:*/arg0-linux/codex-arg0*)
 	grep -q "Permission denied" <<<"$pblock" && ! grep -q "Read-only file system" <<<"$pblock" ||
 		fail "arg0-c: not exercised: the plant was refused, but not by the domain (no ln \"Permission denied\")"
-	block="$(exec_block "^${TOOL}/sh -c 'wc -c < ${AUTH}[^']*' in ${PA}\$" <<<"$out")"
+	block="$(exec_exact "${TOOL}/sh" " -c 'wc -c < ${AUTH}' in ${PA}" <<<"$out")"
 	[ -n "$block" ] || fail "arg0-c: not exercised: the plant was refused, but the sh call is not the tool folder's sh"
 	;;
 *) fail "arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: $plant" ;;
