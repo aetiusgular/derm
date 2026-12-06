@@ -779,7 +779,8 @@ class TapCmp(unittest.TestCase):
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
         pairs_differ commands_differ otel_differs telemetry statuses own_calls groups unnamed summary_of shape_differs
-        start_field request_field calls_differ times_differ spans installs in_order in_order_by gate_name""".split()
+        start_field request_field calls_differ verdicts_differ times_differ requests_differ numbers_differ polls
+        number_of sign_in packages_of spans installs in_order in_order_by gate_name""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -967,7 +968,7 @@ class TapCmp(unittest.TestCase):
             with self.subTest(n):
                 self.assertEqual(st.judge_tapped(r, rows)[0], "fail")
 
-    def stray(self, rows, execs, commands=0, code=0, statuses=(200, 200)):
+    def stray(self, rows, execs, commands=0, code=0, statuses=(200, 200), refuse=None):
         """One stray turn: its records between a start and a stop, and the
         telemetry Codex posts for the calls that were allowed."""
         tap = [event("tap.call", "tap", callId="c0", tool="exec", argsSha256="0" * 64, incomplete=False)]
@@ -998,10 +999,17 @@ class TapCmp(unittest.TestCase):
         out += [*((100940, x) for x in own), (100950, event("run.stop", "run", exitCode=code))]
         lines = [stamp(at, x) for at, x in out]
         got = self.result(execs=self.head() + self.started(*execs))
-        # A command whose result hook started had ended just before it.
+        # A command whose result hook started had ended just before it. A
+        # gate hook ends 12 ms after it began, 0 for allow and 2 for deny, by
+        # what it really did: this fixture's `refuse` names those that denied.
         setup = [x for x in got["execs"] if "--codex-run-as-process-setup" in x["argv"]]
         post = sorted(x["at"] for x in got["execs"] if x["argv"][1:] == ["hook", "codex", "post"])
         over = {x["pid"]: (t * 1000 - 15, 0) for x, t in zip(setup, post, strict=False)}
+        denied = [e["detail"].get("toolUseId") for _, e in gate if e["detail"].get("decision") == "deny"]
+        real = {100 * int(x[5:]) for x in (denied if refuse is None else refuse) if x and x[5:].isdigit()}
+        for x in got["execs"]:
+            if " hook codex pre" in x["argv"][-1] and x["exe"] == st.DERM and x["ppid"] == self.CODEX_PID:
+                over[x["pid"]] = (x["at"] * 1000 + 12, 512 if x["pid"] in real else 0)
         return dict(got, served=[], exits=over), lines
 
     def call(self, at, n, tool="bash", allowed=True, done=True, asked=None, text="echo hi"):
@@ -1105,9 +1113,36 @@ class TapCmp(unittest.TestCase):
             ),
         ):
             with self.subTest(name):
-                verdict, why = st.judge_tapped(*self.stray(rows, execs, commands))
+                # What the kernel saw in the swap: the first hook denied.
+                truth = ["exec-1"] if name == "two swapped" else None
+                verdict, why = st.judge_tapped(*self.stray(rows, execs, commands, refuse=truth))
                 self.assertEqual(verdict, "fail")
                 self.assertIn("mismatch (C22)", why)
+
+    def test_c22u1_a_command_that_starts_late_is_no_mismatch(self):
+        """LOG-1's: eight calls at once under load. The first is allowed, its
+        command starts late, and a call refused meanwhile is not its."""
+        (rows, execs), no = self.call(100.3, 1, done=False), self.call(100.35, 2, allowed=False, text="id")
+        late = [(100.4, *x[1:]) if x[1] == 110 else x for x in execs]
+        r, lines = self.stray(rows + no[0], late[:3] + no[1] + late[3:], 1)
+        self.assertEqual(st.judge_tapped(r, lines), ("stray", "1 calls, 0 of them the fixed one"))
+
+    def test_c22u1_the_hooks_own_exit_says_what_the_gate_decided(self):
+        a, no = self.call(100.3, 1, done=False), self.call(100.4, 2, allowed=False)
+        for name, rows, execs, refuse, want in (
+            ("as recorded", a[0] + no[0], a[1] + no[1], None, "stray"),
+            ("recorded the other way round", a[0] + no[0], a[1] + no[1], ["exec-1"], "fail"),
+            ("both denied", a[0] + no[0], a[1] + no[1], ["exec-1", "exec-2"], "fail"),
+            ("both allowed", a[0] + no[0], a[1] + no[1], [], "fail"),
+        ):
+            with self.subTest(name):
+                verdict, why = st.judge_tapped(*self.stray(rows, execs, 1, refuse=refuse))
+                self.assertEqual(verdict, want, why)
+        r, rows = self.stray(*a, 1)
+        self.assertIn("not settled", st.judge_tapped(dict(r, exits={}), rows)[1])  # a hook whose end was not seen
+        # A command that started before its hook was over.
+        early = dict(r, exits={**r["exits"], 100: (100340.0, 0)})
+        self.assertIn("mismatch (C22)", st.judge_tapped(early, rows)[1])
 
     def test_c22r1_c22r3_every_adapter_record_and_approval_is_held(self):
         good, off = self.records(tap=True), self.records(tap=True, sha="0" * 64)
@@ -1512,7 +1547,7 @@ class TapCmp(unittest.TestCase):
             ("shorter than Codex waits", 100880, [(100580, 100590), (100600, 100610)], "fail"),
         ):
             with self.subTest(name):
-                got = dict(r, exits={110: (over, 0)} if over else {})
+                got = dict(r, exits={**r["exits"], **({110: (over, 0)} if over else {})})
                 verdict_, why = st.judge_tapped(got, looked(*spans))
                 self.assertEqual(verdict_, verdict, why)
         counted = {x.partition(" ")[0].rstrip(",") for x in st.rf.NUMBERS}

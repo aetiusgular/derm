@@ -936,7 +936,7 @@ def counts_differ(seen, lines):
     odd = [x for e in events(lines) if e.get("source") in ("adapter", "approval", "otel") for x in shape_differs(e)]
     if odd:
         return f"mismatch (C22): {odd[0]}"
-    return gate_differs(seen["execs"], events(lines)) or otel_differs(seen, lines)
+    return gate_differs(seen["execs"], events(lines)) or verdicts_differ(seen, lines) or otel_differs(seen, lines)
 
 
 def groups(e):
@@ -1051,6 +1051,36 @@ def gate_differs(execs, rows):
     return pairs_differ(rows, calls) or commands_differ(execs, of, pre, rows)
 
 
+def verdicts_differ(seen, lines):
+    """What each gate hook really answered, by the kernel: Codex runs derm's
+    hook line, which ends 0 for allow and 2 for deny, and starts a command
+    only after its own hook ended 0. So each recorded decision needs a hook
+    of its own that ended that way, with the record between its start and its
+    end. This takes the place of a guess from the order of things, which
+    failed honest turns of eight calls at once (LOG-1, 6 Dec 2026)."""
+    kids = {pid: p for pid, p in children(seen["execs"])[0].items() if not is_command(p)}
+    pre = [pid for pid, p in kids.items() if any(
+        x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", "pre"] and pid in (x["pid"], x["maker"]) for x in seen["execs"])]
+    if any(pid not in seen["exits"] for pid in pre):
+        return "not settled: the kernel's process connector has no end of one of derm's hooks"
+    ends = {pid: (seen["exits"][pid][0], seen["exits"][pid][1]) for pid in pre}
+    for word, code in (("allow", 0), ("deny", 2 << 8)):
+        rows = sorted(e["at"] for e in events(lines) if (e["source"], e["kind"]) == ("adapter", "approval")
+                      and e["detail"].get("decision") == word)
+        open_ = sorted((ends[pid][0], kids[pid][0]["at"] * 1000) for pid in pre if ends[pid][1] == code)
+        if len(rows) != len(open_):
+            return f"mismatch (C22): {len(rows)} decisions recorded as {word}, {len(open_)} of derm's hooks ended that way"
+        for at in rows:  # in time order, each to the open hook that ends first
+            own = next((x for x in open_ if x[1] <= at + TICK * 1000 and at <= x[0] + CUT), None)
+            if own is None:
+                return f"mismatch (C22): a decision recorded as {word} at {at}, and no hook that ended that way was running"
+            open_.remove(own)
+    allowed = [end for end, code in ends.values() if code == 0]
+    if not in_order(allowed, [x["at"] * 1000 for x in commands(seen["execs"])], TICK * 1000):
+        return "mismatch (C22): a command started before the hook that allowed it was over"
+    return None
+
+
 def pairs_differ(rows, calls):
     """Each `ask` has its one request and one answer that fits, and no other
     decision has any."""
@@ -1095,8 +1125,6 @@ def commands_differ(execs, of, pre, rows):
     for x, e in zip(ran, allowed, strict=True):
         if x["at"] < e["at"] / 1000 - TICK:
             return f"mismatch (C22): a command started at {x['at']}, the decision that allows it is of {e['at']}"
-        if any(e["at"] / 1000 + TICK < began and d["at"] / 1000 <= x["at"] + TICK for d, began in refused):
-            return "mismatch (C22): a command started after a later call that the records say was refused"
     asked = {e["detail"].get("requestId"): e["detail"].get("request") for e in rows if e["source"] == "approval"}
     below = {x["pid"]: x["pid"] for x in ran}
     texts = []
