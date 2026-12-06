@@ -442,13 +442,18 @@ pub fn handle_register<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut
             Ok(Line::Cut) => Err("no newline"),
         };
         let (reply, close) = match req {
-            Ok(req) => match apply_register(&mut lock(&shared.tracker), &req) {
-                Ok(()) => {
-                    shared.reload_agent_uids();
-                    (protocol::reply_ok(), false)
+            Ok(req) => {
+                // Bound first, so the tracker is released before C1 is
+                // read again (ingest takes the tracker; review r1e L2).
+                let applied = apply_register(&mut lock(&shared.tracker), &req);
+                match applied {
+                    Ok(()) => {
+                        shared.reload_agent_uids();
+                        (protocol::reply_ok(), false)
+                    }
+                    Err(e) => (protocol::reply_error(e), false),
                 }
-                Err(e) => (protocol::reply_error(e), false),
-            },
+            }
             Err(e) => (protocol::reply_error(e), true),
         };
         if writer.write_all(reply.as_bytes()).is_err() || close {
