@@ -142,6 +142,8 @@ impl Registry {
     /// The uids through [`read_agent_uids`] (every trust check); a refusal
     /// gives no uids and the reason.
     pub fn load(&self) -> (Vec<u32>, Option<String>) {
+        #[cfg(test)]
+        tests::run_before_load();
         match read_agent_uids(&self.file, &self.root, self.owner) {
             Ok(uids) => (uids, None),
             Err(why) => (Vec::new(), Some(why)),
@@ -193,6 +195,26 @@ pub(crate) mod tests {
     use super::*;
     use crate::log::tests::temp_dir;
     use std::os::unix::fs::PermissionsExt;
+
+    thread_local! {
+        /// Runs once, just before this thread's next [`Registry::load`]
+        /// reads C1: a swap that lands during a real reload.
+        static BEFORE_LOAD: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Sets the closure the next [`Registry::load`] on this thread runs
+    /// just before its read (after the caller took C1's identity).
+    pub(crate) fn before_next_load(f: impl FnOnce() + 'static) {
+        BEFORE_LOAD.with(|h| *h.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn run_before_load() {
+        let hook = BEFORE_LOAD.with(|h| h.borrow_mut().take());
+        if let Some(f) = hook {
+            f();
+        }
+    }
 
     pub(crate) const ONE: &str = r#"{"version":1,"group":"derm-agents","gid":610,"accounts":[{"name":"derm-max","uid":601,"subscription":"Max","home":"/private/var/lib/derm/agents/max"},{"name":"derm-pro","uid":602,"subscription":"Pro","home":"/private/var/lib/derm/agents/pro"}]}"#;
 

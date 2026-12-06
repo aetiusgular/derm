@@ -966,6 +966,54 @@ mod tests {
         fs::remove_dir_all(&logs).unwrap();
     }
 
+    /// Review r1e L1 (condition 2 through the real callers): C1 renamed
+    /// inside a real `check_agent_registry` and inside a real
+    /// `reload_agent_uids`, after each took C1's identity and before its
+    /// read (the `before_next_load` seam). Each stores the pre-read
+    /// identity, so the next check reads again; one taken after the read
+    /// would match the new file and the next check would not.
+    #[test]
+    fn p5a_a_c1_renamed_inside_a_real_check_or_reload_is_read_again_at_the_next_check() {
+        let (shared, root, file, logs) = collector_on_registry("p5a-swap");
+        let t0 = Instant::now();
+        let ran = std::rc::Rc::new(std::cell::Cell::new(0u32));
+
+        // Inside a real check: C1 changed (610), then renamed again (611)
+        // between the check's identity and its read.
+        replace_registry(&file, &[601, 610], 0o644);
+        let (f, r) = (file.clone(), ran.clone());
+        agents::tests::before_next_load(move || {
+            replace_registry(&f, &[601, 611], 0o644);
+            r.set(r.get() + 1);
+        });
+        assert!(shared.check_agent_registry(t0), "C1 changed: read");
+        assert_eq!(ran.get(), 1, "the rename ran inside the check's read");
+        assert!(shared.ingest(&uid_exec(611)).is_some(), "the read saw 611");
+        assert!(
+            shared.check_agent_registry(t0 + REGISTRY_CHECK_EVERY),
+            "renamed during the check's read: read again at the next check"
+        );
+        assert!(!shared.check_agent_registry(t0 + 2 * REGISTRY_CHECK_EVERY));
+
+        // Inside a real reload (the start, maintenance and registration
+        // path): C1 renamed (612) between its identity and its read.
+        let (f, r) = (file.clone(), ran.clone());
+        agents::tests::before_next_load(move || {
+            replace_registry(&f, &[601, 612], 0o644);
+            r.set(r.get() + 1);
+        });
+        shared.reload_agent_uids();
+        assert_eq!(ran.get(), 2, "the rename ran inside the reload's read");
+        assert!(shared.ingest(&uid_exec(612)).is_some(), "the read saw 612");
+        assert!(
+            shared.check_agent_registry(t0 + 3 * REGISTRY_CHECK_EVERY),
+            "renamed during the reload's read: read again at the next check"
+        );
+        assert!(!shared.check_agent_registry(t0 + 4 * REGISTRY_CHECK_EVERY));
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&logs).unwrap();
+    }
+
     /// The identity is taken by lstat: a link is not its target, and a
     /// missing file has none.
     #[test]
