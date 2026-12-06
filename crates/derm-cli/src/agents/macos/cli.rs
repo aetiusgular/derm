@@ -225,6 +225,14 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         let _ = writeln!(ctx.out, "no terminal: not run; run the line above yourself");
         return 0;
     }
+    // Review 1 P4C-4: this derm read and every check run before the yes.
+    match ctx.host.prepare_install() {
+        Ok(Some(shown)) => {
+            let _ = writeln!(ctx.out, "  {shown}");
+        }
+        Ok(None) => {}
+        Err(e) => return fail(ctx, 1, &format!("{e}; not run")),
+    }
     // P3A-R2: how the yes runs it (`agents::mac_host::ROOT_STEP`).
     let _ = writeln!(
         ctx.out,

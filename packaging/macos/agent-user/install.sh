@@ -147,6 +147,9 @@ run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_DERM"
 run /usr/bin/install -o root -g wheel -m 0755 "$DERM" "$ROOT_HELPER"
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
 run /usr/bin/install -o root -g wheel -m 0755 "$HERE/uninstall.sh" "$ROOT_UNDO"
+# install(1) copies its source's ACL and extended attributes (file_cmds-479
+# install/xinstall.c:1124, :1203): no ACL stays on a root copy.
+run /bin/chmod -N "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO"
 echo "   sha256 of $ROOT_DERM, $ROOT_HELPER and $ROOT_UNDO, read back from the copies, into $SUMS (root's, 0644)"
 if [ "$DRY" = 0 ]; then
 	[ ! -L "$ROOT_DERM" ] && [ ! -L "$ROOT_HELPER" ] && [ ! -L "$ROOT_UNDO" ] || die "a root copy is a link"

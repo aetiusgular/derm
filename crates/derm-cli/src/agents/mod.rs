@@ -105,21 +105,35 @@ pub const PACKAGE: &[(&str, &str)] = &[
 /// The script `add` runs as root: copy the package into a fresh root-owned
 /// folder under `$2`, check every file's sha256 there against the list derm
 /// read (`$3`), run `install.sh` with the interpreter its first line names
-/// (`$4`), remove the copy. Fixed text; every value is an argument (`$1` the
-/// person's copy, the rest the installer's own arguments). A file name in the
-/// list is one plain word (no `/`, no leading `.`).
+/// (`$4`), remove the copy, on a signal too (review 1 P4C-3). Fixed text;
+/// every value is an argument (`$1` the person's copy, the rest the
+/// installer's own arguments). A list line is `<hash>  <name>  <size>`
+/// ([`root_list`]): a name one plain word (no `/`, no leading `.`), a hash
+/// 64 of `0-9a-f`, a size decimal digits. Root reads only a regular file
+/// there, never through a link, and at most its size plus one byte (P4C-1:
+/// GNU `cp` without `-R` follows a link and reads a device or FIFO).
 const ROOT_STEP: &str = r#"set -u
-src=$1; parent=$2; sums=$3; i=$4; shift 4
+src=$1; parent=$2; list=$3; i=$4; shift 4
 d=$(mktemp -d "$parent/derm-agents-install.XXXXXX") || exit 96
 out() { rm -rf -- "$d"; exit "$1"; }
-printf '%s' "$sums" > "$d/SHA256SUMS" || out 96
-while read -r h n; do
-  case "$n" in ''|*/*|.*) out 96 ;; esac
-  cp -- "$src/$n" "$d/$n" || out 96
-done < "$d/SHA256SUMS"
+trap 'out 130' INT
+trap 'out 143' TERM
+trap 'out 129' HUP
+changed() { echo "derm agents: the installer changed after derm read it; nothing ran" >&2; out 97; }
+printf '%s' "$list" > "$d/LIST" || out 96
+: > "$d/SHA256SUMS" || out 96
+while read -r h n s; do
+  case "$n" in ''|*/*|.*|LIST|SHA256SUMS) out 96 ;; esac
+  case "$h" in *[!0-9a-f]*) out 96 ;; esac
+  [ "${#h}" -eq 64 ] || out 96
+  case "$s" in ''|*[!0-9]*|0?*) out 96 ;; esac
+  [ -f "$src/$n" ] && [ ! -L "$src/$n" ] || changed
+  head -c "$((s + 1))" < "$src/$n" > "$d/$n" || out 96
+  printf '%s  %s\n' "$h" "$n" >> "$d/SHA256SUMS" || out 96
+done < "$d/LIST"
+rm -f -- "$d/LIST" || out 96
 if ! (cd "$d" && sha256sum -c --strict --quiet SHA256SUMS); then
-  echo "derm agents: the installer changed after derm read it; nothing ran" >&2
-  out 97
+  changed
 fi
 chmod 0700 "$d"/*.sh || out 96
 "$i" "$d/install.sh" "$@"
@@ -752,6 +766,8 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         Ok(x) => x,
         Err(e) => return fail(ctx, 1, &e),
     };
+    let pkg = ctx.package;
+    let files: Vec<(&str, &[u8])> = pkg.iter().map(|(n, t)| (*n, t.as_bytes())).collect();
     let hash = sha256_hex(sums.as_bytes());
     let _ = writeln!(
         ctx.out,
@@ -835,7 +851,7 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
                 .arg("derm-agents-install")
                 .arg(&dir)
                 .arg(&ctx.root_tmp)
-                .arg(&sums)
+                .arg(root_list(&files))
                 .arg(interp)
                 .args(["--account", slug, "--subscription", &label])
                 .status();
@@ -893,12 +909,13 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     code
 }
 
-/// The list a root step reads: one line per file (red stub: the old
-/// `<hash>  <name>` lines).
+/// The list a root step reads ([`ROOT_STEP`], `mac_host::ROOT_STEP`):
+/// `<hash>  <name>  <size>`, one line a file, so root reads at most each
+/// file's size (review 1 P4C-1).
 pub(crate) fn root_list(files: &[(&str, &[u8])]) -> String {
     files
         .iter()
-        .map(|(n, b)| format!("{}  {n}\n", sha256_hex(b)))
+        .map(|(n, b)| format!("{}  {n}  {}\n", sha256_hex(b), b.len()))
         .collect()
 }
 
