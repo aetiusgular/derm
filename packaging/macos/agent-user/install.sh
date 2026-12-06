@@ -1,5 +1,6 @@
 #!/bin/sh
 # Sets up derm's agent accounts on macOS (lane B2; contracts/macos-accounts.md).
+# OFF: macOS agent accounts are not ready (goal G2); a default build refuses.
 # Run as root, on the person's yes. It changes the system: read what it
 # prints first, or run it with --dry-run (which changes nothing and runs
 # anywhere). uninstall.sh undoes every step.
@@ -69,7 +70,7 @@ while [ $# -gt 0 ]; do
 		--derm) DERM="${2:-}"; shift 2 ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,34p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,35p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -104,6 +105,22 @@ case "$DERM" in
 	*) die "--derm must be an absolute path (got '$DERM')" ;;
 esac
 [ -f "$DERM" ] && [ ! -L "$DERM" ] || die "$DERM is not a regular file"
+
+# macOS agent accounts are off (Tony's C18 (b), 6 Dec 2026; goal G2): only a
+# test build of derm installs one. The build answers, not a flag: a copy of
+# it that only root can change is asked, before anything else changes.
+OFF="macOS agent accounts are not ready (goal G2); Linux is"
+if [ "$DRY" = 0 ]; then
+	ask="$(/usr/bin/mktemp -d /private/var/root/.derm-ask.XXXXXX)" || die "$OFF (and this derm could not be asked)"
+	/bin/cat <"$DERM" >"$ask/derm"
+	/bin/chmod 0700 "$ask/derm"
+	said="$(/usr/bin/env -i "$ask/derm" agents macos-accounts-test 2>/dev/null </dev/null)" || said=""
+	/bin/rm -f "$ask/derm"
+	/bin/rmdir "$ask"
+	[ "$said" = macos-accounts-test ] || die "$OFF. Nothing changed"
+else
+	echo "$OFF: a real run stops here unless $DERM is a test build"
+fi
 
 # Every folder from / to $1 is a real folder of root's that only root can
 # change (contract C1's rule, rules case 37). macOS stat: -f '%u %Lp'.

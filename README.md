@@ -37,6 +37,8 @@ Status: released on GitHub ([releases](https://github.com/aetiusgular/derm/relea
 
 ## Agent accounts (Linux)
 
+macOS agent accounts are not ready: on a Mac `derm run --account`, `derm agents add` and `login`, and the macOS installer refuse (goal G2). Use `--boundary srt` or `sbx` there.
+
 An agent account is a separate Linux user your agents run as, one per subscription (`derm-<slug>`), so a chat cannot read your files, your sign-ins or derm's own token. Each chat on it runs in its own Landlock domain and mount layer, and the account's firewall table lets it reach loopback only ([packaging/linux/agent-user/README.md](packaging/linux/agent-user/README.md)).
 
 - **Setting one up.** `derm init` offers one on Linux as a second question, after the light tier's own; the account's root step (`install.sh --account`, through sudo) runs only on a yes to that second question ([quick start](docs/install/quick.md)). `derm agents add <slug> --subscription <label>` does the same on its own.

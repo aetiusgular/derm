@@ -43,6 +43,22 @@ pub(crate) fn chat_account(
     }
     use crate::agents::macos::install::{agents_path, Os};
     let file = Path::new(agents_path(Os::MacOs));
+    if !crate::agents::macos::off::TEST_BUILD {
+        let accounts = match std::fs::symlink_metadata(file) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)
+                .map(|r| r.accounts.len()),
+        };
+        let (default, unread) =
+            accounts::default_from(&Path::new(home).join(".derm").join("settings.json"));
+        return crate::agents::macos::off::chat(
+            flag.or(default.as_deref()),
+            unread.as_deref(),
+            accounts.as_ref().map(|n| *n).map_err(|e| e.as_str()),
+        )
+        .map(|()| None)
+        .map_err(|e| (1, e));
+    }
     let found = match std::fs::symlink_metadata(file) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         _ => accounts::load_registry(file, Path::new("/"), 0, Os::MacOs)

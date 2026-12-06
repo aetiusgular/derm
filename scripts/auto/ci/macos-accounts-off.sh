@@ -40,7 +40,8 @@ trap cleanup EXIT
 # The person's harnesses: each says that it ran, and as whom.
 for h in claude codex pi other; do printf '#!/bin/bash\nid -un >>%s/log/ran\n' "$S" >"$S/bin/$h" && chmod 0755 "$S/bin/$h"; done
 derm() { (cd "$S/web" && sudo -n -H -u "$P" /usr/bin/env PATH="$S/bin:$PATH" "$@" </dev/null 2>&1); }
-settings() { printf '%s' "$1" >"$S/set" && install -d -o "$P" -m 0700 "$PH/.derm" && install -o "$P" -m 0600 "$S/set" "$SET"; }
+# The sign-ins in auto mode, so that nothing but the refusal stops a chat.
+settings() { printf '{"version":1,"signin":{"claude-code":"auto","codex":"auto"}%s}' "$1" >"$S/set" && install -d -o "$P" -m 0700 "$PH/.derm" && install -o "$P" -m 0600 "$S/set" "$SET"; }
 system_now() {
 	dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID
 	ls -lR "$LIB" "$REG" /private/var/lib/derm /private/var/db/derm 2>&1
@@ -72,16 +73,16 @@ runs() { # the spellings of an account chat, $1 where
 	off "$1: --account, --no-daemon" derm "$D" run claude-code --account "$SLUG" --boundary none --no-daemon
 	off "$1: --account, --dry-run" derm "$D" run claude-code --account "$SLUG" --boundary none --dry-run
 	off "$1: --account, DERM_RUN_AS=you" derm DERM_RUN_AS=you "$D" run claude-code --account "$SLUG" --boundary none --no-daemon
-	settings "{\"agents\":{\"default\":\"$SLUG\"}}"
+	settings ",\"agents\":{\"default\":\"$SLUG\"}"
 	off "$1: agents.default" derm "$D" run claude-code --boundary none --no-daemon
 	off "$1: agents.default, --dry-run" derm "$D" run codex --boundary none --no-daemon --dry-run
-	settings '{"agents":{"default":7}}'
+	settings ',"agents":{"default":7}'
 	off "$1: an agents.default derm cannot read" derm "$D" run claude-code --boundary none --no-daemon
-	rm -f "$SET"
+	settings ""
 }
 
 echo "== macOS agent accounts are off (G1 line 5)"
-rm -f "$SET" "$S/log/ran"
+rm -f "$S/log/ran"; settings ""
 derm "$D" run claude-code --boundary none --no-daemon >"$S/control"
 [ "$(cat "$S/log/ran" 2>/dev/null)" = "$P" ] && ok "control: a chat with no account still runs as the person" || { bad "control: no chat ran"; tail -4 "$S/control" | cut -c1-400; }
 runs "no account here"
@@ -110,7 +111,7 @@ out="$(helper --login --account "$A" --home "$H" --store "$H/signin/codex" --pla
 out="$(helper --sweep-only --account "$A" --home "$H")" && ok "--sweep-only: exit 0" || bad "--sweep-only: $out"
 out="$(derm "$D" agents list)" && case "$out" in *"$A"*) true ;; *) false ;; esac && ok "derm agents list names the account" || bad "agents list: $out"
 out="$(derm /usr/bin/sudo -n "$LIB/bin/derm" agents check 2>&1; "$LIB/bin/derm" agents check 2>&1)"
-case "$out" in *"$OFF"*) bad "agents check: $out" ;; *"$A: blocked"*) ok "derm agents check still checks" ;; *) bad "agents check: $out" ;; esac
+case "$out" in *"$OFF"*) bad "agents check: $out" ;; *"$A: blocked"* | *"$A: REFUSED: inconclusive"*) ok "derm agents check still checks (the runner has no IPv6)" ;; *) bad "agents check: $out" ;; esac
 out="$(undo)" && ! dscl . -read "/Users/$A" >/dev/null 2>&1 && [ ! -e "$LIB" ] && [ ! -e "$REG" ] && ok "the undo, run by a default build, leaves nothing" || bad "the undo: $(printf '%s' "$out" | tail -5)"
 
 echo

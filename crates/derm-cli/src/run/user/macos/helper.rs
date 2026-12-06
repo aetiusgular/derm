@@ -1045,12 +1045,37 @@ pub(crate) fn load_macos_registry() -> Result<crate::run::user::accounts::Regist
 /// program's name. Exit 1 with one line on stderr on any refusal;
 /// `--present` and `--sweep-only` exit as their docs say.
 pub(crate) fn main(args: &[String]) -> std::process::ExitCode {
+    use crate::agents::macos::off;
+    if !off::TEST_BUILD && !stays_on(args) {
+        eprintln!("derm-macos-account: refused: {}", off::NOT_READY);
+        return std::process::ExitCode::from(1);
+    }
     let mut host = RealHost;
     let (code, why) = run_mode(&mut host, args);
     if !why.is_empty() {
         eprintln!("{why}");
     }
     std::process::ExitCode::from(code)
+}
+
+/// What the helper still does while macOS accounts are off (C18 (b)): the
+/// two modes that start no harness, and a sign-out. A chat start, a sign-in
+/// and a line that does not parse are refused.
+pub(crate) fn stays_on(args: &[String]) -> bool {
+    match args.first().map(String::as_str) {
+        Some(PRESENT | SWEEP_ONLY) => true,
+        // `parse_login` takes only lane B3's lines, word for word.
+        Some(LOGIN) => parse_login(&args[1..]).is_ok_and(|a| {
+            crate::agents::harness::ALL.iter().any(|h| {
+                h.id == a.store_id && !h.logout.is_empty() && ends_with(&a.words, h.logout)
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn ends_with(words: &[String], tail: &[&str]) -> bool {
+    words.len() >= tail.len() && words[words.len() - tail.len()..].iter().eq(tail.iter())
 }
 
 /// `S_ISREG` (`mode_t` is a `u16` on macOS, a `u32` on Linux).

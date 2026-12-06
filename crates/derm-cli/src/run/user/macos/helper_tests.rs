@@ -1987,3 +1987,41 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     assert!(check().is_err());
     let _ = std::fs::remove_dir_all(&top);
 }
+
+/// C18 (b): while macOS accounts are off the helper starts no chat and no
+/// sign-in; a sign-out, `--present` and `--sweep-only` stay, so an account
+/// can be removed.
+#[test]
+fn c18_with_accounts_off_the_helper_only_signs_out_reads_and_sweeps() {
+    use crate::agents::macos::signin;
+    assert!(!stays_on(&argv(true)) && !stays_on(&argv(false)) && !stays_on(&[]));
+    assert!(stays_on(&sweep_args()) && stays_on(&["--present".to_string()]));
+    let a = crate::agents::registry::Account {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: UID,
+        subscription: "Max".into(),
+        home: HOME.into(),
+    };
+    for (id, program) in [
+        ("claude-code", HARNESS),
+        ("codex", "/usr/local/lib/derm/bin/codex"),
+    ] {
+        let h = crate::agents::harness::ALL
+            .iter()
+            .find(|h| h.id == id)
+            .unwrap();
+        let sign_in: Vec<&str> = h.argv.iter().skip(1).copied().collect();
+        for (words, stays) in [(sign_in.as_slice(), false), (h.logout, true)] {
+            let line = signin::login_argv(&signin::LoginSpec {
+                account: &a,
+                harness: h,
+                program,
+                words,
+                plan: PLAN,
+            })
+            .unwrap();
+            assert_eq!(stays_on(&line[4..]), stays, "{id} {words:?}");
+        }
+    }
+}

@@ -238,6 +238,16 @@ pub(crate) struct Ctx<'a> {
 pub type Record = std::sync::Arc<dyn Fn(&derm_core::event::Event) -> Result<(), String>>;
 
 pub fn main(args: &[String]) -> u8 {
+    let verb = args.first().map(String::as_str);
+    if verb == Some(macos::off::ASK) && args.len() == 1 && macos::off::TEST_BUILD {
+        println!("{}", macos::off::ASK);
+        return 0;
+    }
+    #[cfg(target_os = "macos")]
+    if !macos::off::TEST_BUILD && macos::off::verb(verb) {
+        eprintln!("derm agents: {}", macos::off::NOT_READY);
+        return 1;
+    }
     let home = std::env::var("HOME").unwrap_or_default();
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
@@ -283,6 +293,11 @@ pub fn main(args: &[String]) -> u8 {
 /// add's own question (so the person is asked once; sudo asks for the
 /// password itself).
 pub(crate) fn add_asked(slug: &str, label: &str) -> u8 {
+    #[cfg(target_os = "macos")]
+    if !macos::off::TEST_BUILD {
+        eprintln!("derm agents: {}", macos::off::NOT_READY);
+        return 1;
+    }
     struct Asked;
     impl Confirm for Asked {
         fn confirm(&mut self, _: &str) -> Result<bool, String> {
