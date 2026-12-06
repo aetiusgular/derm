@@ -8,14 +8,17 @@
 //! the chat's own domain, with the sign-in store in reach. Here the helper's
 //! inner stage (after the chat's domain, before the harness) asks Codex for
 //! its merged server list (`codex mcp list --json`, `cli/src/mcp_cmd.rs:
-//! 690-778`) and puts two `-c` pairs per stdio server on Codex's line, after
-//! derm's own: `mcp_servers.<name>.command=<tool dir>/prefix` and
+//! 690-778`) and puts two `-c` pairs per stdio server on Codex's line, last
+//! ([`route_at`]): `mcp_servers.<name>.command=<tool dir>/prefix` and
 //! `mcp_servers.<name>.args=["exec '<command>' '<arg>'…"]`. The prefix is a
 //! tool entry whose interpreter is derm (F-2, condition C2-1), so derm makes
 //! the tool domain before any shell starts, and only then runs
 //! `/bin/bash -c` with that one string; the server's `env` and `cwd` are
 //! Codex's to set on the prefix's process, and a `BASH_ENV` there is read
-//! only inside the tool domain (review condition C1-1).
+//! only inside the tool domain (review condition C1-1). The dynamic
+//! loader's variables in that `env` would reach a dynamically linked derm
+//! before its domain, so they are set empty on the line and set again in
+//! the one string ([`loader_var`], fix round 1, review R1-1).
 //!
 //! The listing (research `auto_A3_f1r.md`, run 4, V by running 0.167.2):
 //! - runs as the chat, in its domain and layer, with the harness's own
@@ -75,8 +78,86 @@ pub(crate) struct Routes {
     pub pairs: Vec<String>,
     /// The servers routed through the prefix.
     pub routed: Vec<String>,
+    /// Of those, the ones Codex lists as disabled: routed the same, so one
+    /// enabled later still starts through the prefix, but they do not start
+    /// now (review R1-6).
+    pub off: Vec<String>,
     /// The stdio servers left on Codex's own start, with why.
     pub left: Vec<(String, &'static str)>,
+    /// Per server, the dynamic loader's variables in its `env` that derm
+    /// empties until the tool domain ([`loader_var`], review R1-1).
+    pub emptied: Vec<(String, Vec<String>)>,
+}
+
+/// glibc's own list of the variables its loader and libc read that it
+/// removes for a set-user-ID program (`UNSECURE_ENVVARS`,
+/// `sysdeps/generic/unsecvars.h` at glibc-2.39): the variables that must
+/// not reach a program running with rights its caller should not lend,
+/// which is derm as the prefix's interpreter before it makes the tool
+/// domain (review R1-1). Every `LD_` name is treated the same
+/// ([`loader_var`]).
+pub(crate) const LOADER_VARS: &[&str] = &[
+    "GCONV_PATH",
+    "GETCONF_DIR",
+    "GLIBC_TUNABLES",
+    "HOSTALIASES",
+    "LD_AUDIT",
+    "LD_BIND_NOT",
+    "LD_BIND_NOW",
+    "LD_DEBUG",
+    "LD_DEBUG_OUTPUT",
+    "LD_DYNAMIC_WEAK",
+    "LD_HWCAP_MASK",
+    "LD_LIBRARY_PATH",
+    "LD_ORIGIN_PATH",
+    "LD_PRELOAD",
+    "LD_PROFILE",
+    "LD_SHOW_AUXV",
+    "LD_VERBOSE",
+    "LD_WARN",
+    "LOCALDOMAIN",
+    "LOCPATH",
+    "MALLOC_ARENA_MAX",
+    "MALLOC_ARENA_TEST",
+    "MALLOC_MMAP_MAX_",
+    "MALLOC_MMAP_THRESHOLD_",
+    "MALLOC_PERTURB_",
+    "MALLOC_TOP_PAD_",
+    "MALLOC_TRACE",
+    "MALLOC_TRIM_THRESHOLD_",
+    "NIS_PATH",
+    "NLSPATH",
+    "RESOLV_HOST_CONF",
+    "RES_OPTIONS",
+    "TMPDIR",
+    "TZDIR",
+];
+
+/// Whether a server's `env` variable `name` is one the dynamic loader or
+/// libc may act on in derm before its domain: glibc's list above, or any
+/// `LD_` name. Codex sets a server's `env` on the prefix's process, whose
+/// interpreter is derm, so for a dynamically linked derm `ld.so` reads
+/// these first (`LD_PRELOAD`, `LD_AUDIT` and `LD_LIBRARY_PATH` load code;
+/// `elf/rtld.c` `process_envvars_default` at glibc-2.39; V, run:
+/// `preloadRead=1` from derm before the fix). derm sets each one found to
+/// the empty string on Codex's line (`-c mcp_servers.<n>.env.<NAME>=""`):
+/// glibc loads nothing for an empty `LD_PRELOAD` (`handle_preload_list`,
+/// `while (*p != '\0')`), `LD_AUDIT` (`audit_list_add_string`, "Empty
+/// strings do not load anything") or `LD_LIBRARY_PATH` (`_dl_init_paths`,
+/// `*llp != '\0'`); and sets it again inside the tool domain, for the
+/// server alone ([`command_line`]).
+/// A name `export` does not take (an `LD_` name with a `-` or a `.`) is
+/// none of glibc's, which matches its names byte for byte, so it is left.
+pub(crate) fn loader_var(name: &str) -> bool {
+    shell_name(name) && (name.starts_with("LD_") || LOADER_VARS.contains(&name))
+}
+
+/// A name `export` takes as it is (`[A-Za-z_][A-Za-z0-9_]*`).
+fn shell_name(name: &str) -> bool {
+    let mut b = name.bytes();
+    b.next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
+        && b.all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }
 
 /// Whether `name` is a bare TOML key (`A-Za-z0-9_-`, toml.io v1.0.0 "Keys"):
@@ -96,13 +177,27 @@ pub(crate) fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The prefix's one command string for a server: `exec '<command>'
-/// '<arg>'…`, or `None` when a word holds a NUL (it cannot be an argument).
-pub(crate) fn command_line(command: &str, args: &[String]) -> Option<String> {
+/// The prefix's one command string for a server: `export <NAME>='<value>';`
+/// for each loader variable derm emptied on Codex's line (set again here,
+/// inside the tool domain, for the server alone), then `exec '<command>'
+/// '<arg>'…`; `None` when a word or a value holds a NUL (it cannot be an
+/// argument or a variable) or a name is not one `export` takes.
+pub(crate) fn command_line(
+    command: &str,
+    args: &[String],
+    restore: &[(String, String)],
+) -> Option<String> {
     if command.is_empty() || command.contains('\0') || args.iter().any(|a| a.contains('\0')) {
         return None;
     }
-    let mut line = format!("exec {}", quote(command));
+    let mut line = String::new();
+    for (k, v) in restore {
+        if !shell_name(k) || v.contains('\0') {
+            return None;
+        }
+        line.push_str(&format!("export {k}={}; ", quote(v)));
+    }
+    line.push_str(&format!("exec {}", quote(command)));
     for a in args {
         line.push(' ');
         line.push_str(&quote(a));
@@ -125,11 +220,57 @@ fn toml_strings(v: &[String]) -> String {
     toml_edit::Value::Array(a).to_string().trim().to_string()
 }
 
+/// The loader variables ([`loader_var`]) a listed stdio server's `env`
+/// and `env_vars` name: the names to empty on Codex's line, and the `env`
+/// ones with their values, to set again inside the tool domain (an
+/// `env_vars` one takes its value from Codex's own environment, which derm
+/// does not read here, so the server gets it empty). `None` when `env` or
+/// `env_vars` is not the shape Codex lists (`env`: an object of strings or
+/// null; `env_vars`: names, or objects with a `name`).
+#[allow(clippy::type_complexity)]
+fn loader_env(t: Option<&serde_json::Value>) -> Option<(Vec<String>, Vec<(String, String)>)> {
+    use serde_json::Value;
+    let mut empty: Vec<String> = Vec::new();
+    let mut restore = Vec::new();
+    match t.and_then(|t| t.get("env")) {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(m)) => {
+            for (k, v) in m {
+                let v = v.as_str()?;
+                if loader_var(k) {
+                    empty.push(k.clone());
+                    restore.push((k.clone(), v.to_string()));
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    match t.and_then(|t| t.get("env_vars")) {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(a)) => {
+            for x in a {
+                let n = match x {
+                    Value::String(n) => n.as_str(),
+                    Value::Object(o) => o.get("name")?.as_str()?,
+                    _ => return None,
+                };
+                if loader_var(n) && !empty.iter().any(|e| e == n) {
+                    empty.push(n.to_string());
+                }
+            }
+        }
+        Some(_) => return None,
+    }
+    Some((empty, restore))
+}
+
 /// The pure part: from `codex mcp list --json`'s text, the `-c` pairs that
 /// start every stdio server through `prefix`, and the servers left out.
 /// HTTP servers start no process and are skipped; disabled stdio servers are
 /// routed too (a pair sets no `enabled`), so one enabled later still starts
-/// through the prefix. `own` are derm's own servers, left as derm pins them.
+/// through the prefix. `own` are derm's own servers, left as derm pins them
+/// but for the loader variables in their `env`, which are emptied too
+/// (review R1-1: derm pins no `env` for `derm_project`).
 pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Routes, String> {
     let v: serde_json::Value = serde_json::from_str(list_json)
         .map_err(|e| format!("Codex's server list is not JSON ({e})"))?;
@@ -137,6 +278,14 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         .as_array()
         .ok_or("Codex's server list is not a JSON array")?;
     let mut r = Routes::default();
+    let empty_pairs = |name: &str, names: &[String], pairs: &mut Vec<String>| {
+        for k in names {
+            pairs.extend([
+                "-c".to_string(),
+                format!("mcp_servers.{name}.env.{k}={}", toml_string("")),
+            ]);
+        }
+    };
     for e in entries {
         let name = e
             .get("name")
@@ -146,7 +295,18 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         let kind = t
             .and_then(|t| t.get("type"))
             .and_then(serde_json::Value::as_str);
-        if kind != Some("stdio") || own.iter().any(|o| o == name) {
+        if kind != Some("stdio") {
+            continue;
+        }
+        if own.iter().any(|o| o == name) {
+            // derm's own server starts directly (it reads no store), so
+            // nothing is set again for it; a name derm pins is a bare key.
+            if let Some((empty, _)) = loader_env(t).filter(|_| bare_key(name)) {
+                if !empty.is_empty() {
+                    empty_pairs(name, &empty, &mut r.pairs);
+                    r.emptied.push((name.to_string(), empty));
+                }
+            }
             continue;
         }
         if !bare_key(name) {
@@ -168,7 +328,17 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             }
             Some(_) => None,
         };
-        let Some(line) = command.zip(args).and_then(|(c, a)| command_line(c, &a)) else {
+        let Some((empty, restore)) = loader_env(t) else {
+            r.left.push((
+                name.to_string(),
+                "its env or env_vars is not the shape Codex lists",
+            ));
+            continue;
+        };
+        let Some(line) = command
+            .zip(args)
+            .and_then(|(c, a)| command_line(c, &a, &restore))
+        else {
             r.left.push((
                 name.to_string(),
                 "its command or arguments cannot be passed as words",
@@ -181,43 +351,124 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             "-c".to_string(),
             format!("mcp_servers.{name}.args={}", toml_strings(&[line])),
         ]);
+        empty_pairs(name, &empty, &mut r.pairs);
+        if !empty.is_empty() {
+            r.emptied.push((name.to_string(), empty));
+        }
         r.routed.push(name.to_string());
+        if e.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+            r.off.push(name.to_string());
+        }
     }
     Ok(r)
 }
 
-/// Every `-c` pair on Codex's line, in order, as `-c`, `<value>`: clap takes
-/// `-c V`, `--config V`, `--config=V` and `-cV` (`config_override.rs:28-35`,
-/// a global argument); nothing after `--`.
-pub(crate) fn config_pairs(args: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+/// What the listing takes from Codex's line (the words after Codex), read
+/// as clap reads Codex 0.167.2's (`cli/src/main.rs`, `utils/cli/src/
+/// shared_options.rs`, `exec/src/cli.rs` at `rust-v0.167.2`), up to `--`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LineScan {
+    /// Every `-c` pair, in order, as `-c`, `<value>`.
+    pub pairs: Vec<String>,
+    /// `--enable`/`--disable` words as written (global; "Equivalent to
+    /// `-c features.<name>=true`", `FeatureToggles`, `main.rs:957-966`).
+    pub toggles: Vec<String>,
+    /// The last `-p`/`--profile` words as written: the v2 profile, "Layer
+    /// $CODEX_HOME/<name>.config.toml on top of the base user config"
+    /// (`shared_options.rs:34-36`; a subcommand's wins over the root's,
+    /// `apply_subcommand_overrides`), which can add and change
+    /// `mcp_servers` (review R2-1, V by run).
+    pub profile: Vec<String>,
+    /// Where Codex's options end: the index of the first `--` that is not a
+    /// `-c` value, or the line's length.
+    pub end: usize,
+}
+
+/// Reads `args` (Codex's words) for [`LineScan`]. `Err` names a word that
+/// changes Codex's servers in a way `codex mcp list` cannot be told, so
+/// nothing is listed and every server stays on Codex's own start, named:
+/// `--ignore-user-config` (exec only; `mcp` takes no such flag, review
+/// R2-6), `--worktree` (Codex moves the session into a new worktree, whose
+/// project config the listing does not read), `--remote` (the servers start
+/// in another app server), and `--enable`/`--disable` beside a `-c
+/// features…` pair (Codex orders the toggles after the root's `-c` pairs
+/// and before a subcommand's, `main.rs:1070-1072`, which the listing's one
+/// level cannot keep).
+pub(crate) fn scan_line(args: &[String]) -> Result<LineScan, String> {
+    let mut s = LineScan {
+        end: args.len(),
+        ..LineScan::default()
+    };
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if a == "--" {
-            break;
-        }
-        let value = match a {
+        match a {
+            "--" => {
+                s.end = i;
+                break;
+            }
+            // clap takes `-c V`, `--config V`, `--config=V` and `-cV`
+            // (`config_override.rs:28-35`, a global argument).
             "-c" | "--config" => {
                 i += 1;
-                args.get(i).cloned()
+                if let Some(v) = args.get(i) {
+                    s.pairs.extend(["-c".to_string(), v.clone()]);
+                }
             }
-            _ => a
-                .strip_prefix("--config=")
-                .or_else(|| a.strip_prefix("-c").filter(|r| !r.is_empty()))
-                .map(str::to_string),
-        };
-        if let Some(v) = value {
-            out.extend(["-c".to_string(), v]);
+            "--enable" | "--disable" | "-p" | "--profile" => {
+                let v = args
+                    .get(i + 1)
+                    .ok_or_else(|| format!("{a} has no value on Codex's line"))?;
+                let words = vec![a.to_string(), v.clone()];
+                if a.starts_with("--") && a != "--profile" {
+                    s.toggles.extend(words);
+                } else {
+                    s.profile = words;
+                }
+                i += 1;
+            }
+            _ => {
+                let flag = a.split_once('=').map_or(a, |(f, _)| f);
+                if matches!(
+                    flag,
+                    "--ignore-user-config" | "--worktree" | "--remote" | "--remote-auth-token-env"
+                ) {
+                    return Err(format!(
+                        "{flag} is on Codex's line, which codex mcp list does not take"
+                    ));
+                }
+                if let Some(v) = a
+                    .strip_prefix("--config=")
+                    .or_else(|| a.strip_prefix("-c").filter(|r| !r.is_empty()))
+                {
+                    s.pairs.extend(["-c".to_string(), v.to_string()]);
+                } else if a.starts_with("--enable=") || a.starts_with("--disable=") {
+                    s.toggles.push(a.to_string());
+                } else if a.starts_with("--profile=") || (a.starts_with("-p") && a.len() > 2) {
+                    s.profile = vec![a.to_string()];
+                }
+            }
         }
         i += 1;
     }
-    out
+    let features = s.pairs.iter().skip(1).step_by(2).any(|p| {
+        let k = p.split_once('=').map_or(p.as_str(), |(k, _)| k).trim();
+        k == "features" || k.starts_with("features.")
+    });
+    if !s.toggles.is_empty() && features {
+        return Err(
+            "--enable or --disable is on Codex's line beside a -c features pair, whose order the listing cannot keep"
+                .to_string(),
+        );
+    }
+    Ok(s)
 }
 
 /// The listing's argv, from the helper's (`env K=V… <codex> <words>`):
-/// the same `env` words and program, every `-c` pair on the line, then
-/// `mcp list --json`.
+/// the same `env` words and program, every `-c` pair on the line, its
+/// `--enable`/`--disable` words and its profile (all before `mcp`: `codex
+/// mcp -p` is refused, "unexpected argument '-p'", V by run), then `mcp
+/// list --json`. `Err` when the line cannot be listed ([`scan_line`]).
 pub(crate) fn listing_argv(argv: &[String], m: &CodexMcp) -> Result<Vec<String>, String> {
     if m.program >= argv.len() || m.at <= m.program || m.at > argv.len() {
         return Err(format!(
@@ -227,10 +478,33 @@ pub(crate) fn listing_argv(argv: &[String], m: &CodexMcp) -> Result<Vec<String>,
             m.at
         ));
     }
+    let s = scan_line(&argv[m.program + 1..])?;
     let mut out: Vec<String> = argv[..=m.program].to_vec();
-    out.extend(config_pairs(&argv[m.program + 1..]));
+    out.extend(s.pairs);
+    out.extend(s.toggles);
+    out.extend(s.profile);
     out.extend(["mcp".into(), "list".into(), "--json".into()]);
     Ok(out)
+}
+
+/// Where the route pairs go on the helper's argv: where Codex's options
+/// end (before `--`, after every word of the person's). Codex applies the
+/// `-c` pairs of each level in order, root first and a subcommand's after
+/// (`collect_config_overrides`, `utils/cli/src/config_override.rs:108-121`;
+/// `prepend_root_overrides`, `:41-45`), and the later pair wins (V by run:
+/// `codex -c …command="/derm" mcp get … -c …command="/person"` gives
+/// `/person`, the other order `/derm`). So derm's pairs, last on the
+/// deepest level, win over a person's own `-c mcp_servers.<n>.…` (reviews
+/// R1-2, R2-3). After `--` a `-c` is not an option ("unexpected argument
+/// '-c'", V by run).
+pub(crate) fn route_at(argv: &[String], m: &CodexMcp) -> Result<usize, String> {
+    let end = m.program + 1 + scan_line(&argv[m.program + 1..])?.end;
+    if end < m.at {
+        return Err(format!(
+            "the line ends Codex's options at {end}, before derm's pairs"
+        ));
+    }
+    Ok(end)
 }
 
 /// Why the listing does not run on a kernel at `abi`, or `None`.
@@ -312,10 +586,21 @@ pub(crate) fn list(
     if let Some(d) = cwd {
         cmd.current_dir(d);
     }
-    // SAFETY: `deny_tcp` makes raw syscalls only, as a child between fork
-    // and exec may.
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: raw syscalls only, as a child between fork and exec may. The
+    // listing is in its own process group, so a Ctrl-C at the terminal
+    // does not reach it: it dies with the helper instead (review R1-7; the
+    // same as the layer's launcher, `mount::run`), and not at all if the
+    // helper is already gone.
     unsafe {
-        cmd.pre_exec(deny_tcp);
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0
+                || libc::getppid() != parent
+            {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            deny_tcp()
+        });
     }
     let mut child = cmd
         .spawn()
@@ -374,7 +659,8 @@ pub(crate) fn list(
 }
 
 /// What the helper's inner stage runs: the listing, then the helper's argv
-/// with the route pairs at `m.at`, and the line it says. On any failure the
+/// with the route pairs where Codex's options end ([`route_at`]), and the
+/// line it says. On any failure the
 /// argv is unchanged and the line says every server starts directly.
 pub(crate) fn route(m: &CodexMcp, argv: &[String], abi: i64) -> (Vec<String>, String) {
     let unchanged = |why: String| {
@@ -406,20 +692,47 @@ pub(crate) fn route(m: &CodexMcp, argv: &[String], abi: i64) -> (Vec<String>, St
         Ok(r) => r,
         Err(why) => return unchanged(why),
     };
+    let at = match route_at(argv, m) {
+        Ok(at) => at,
+        Err(why) => return unchanged(why),
+    };
     let mut out = argv.to_vec();
-    out.splice(m.at..m.at, r.pairs.iter().cloned());
+    out.splice(at..at, r.pairs.iter().cloned());
     (out, line(&r))
 }
 
 /// The start's line for what [`routes`] found.
 pub(crate) fn line(r: &Routes) -> String {
     let mut s = format!("derm {}: ", super::SUBCOMMAND);
-    if r.routed.is_empty() {
-        s.push_str("Codex's config names no stdio MCP server derm routes");
+    let on: Vec<&str> = r
+        .routed
+        .iter()
+        .filter(|n| !r.off.contains(n))
+        .map(String::as_str)
+        .collect();
+    if on.is_empty() {
+        s.push_str("Codex's config names no enabled stdio MCP server derm routes");
     } else {
         s.push_str(&format!(
             "Codex's stdio MCP servers start through derm's tool shell, without the sign-in store: {}",
-            r.routed.join(", ")
+            on.join(", ")
+        ));
+    }
+    if !r.off.is_empty() {
+        s.push_str(&format!(
+            "; disabled, and routed the same if enabled: {}",
+            r.off.join(", ")
+        ));
+    }
+    if !r.emptied.is_empty() {
+        let e: Vec<String> = r
+            .emptied
+            .iter()
+            .map(|(n, v)| format!("{n} ({})", v.join(", ")))
+            .collect();
+        s.push_str(&format!(
+            "; the dynamic loader's variables in their env are empty until the tool domain: {}",
+            e.join(", ")
         ));
     }
     if !r.left.is_empty() {

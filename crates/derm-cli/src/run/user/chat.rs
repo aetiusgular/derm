@@ -662,7 +662,7 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         // F-1 (PG-F2, wave A3): each stdio server Codex's listing names
         // starts through the tool shell's prefix; the helper names at the
         // start any it leaves out.
-        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out: a name that is not a bare TOML key, a listing that failed or timed out, or a kernel without Landlock's network rights (ABI 4); the helper names each at the start (PG-F2)");
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out: a name that is not a bare TOML key, a listing that failed or timed out, a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); the helper names each at the start (PG-F2)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -1894,6 +1894,7 @@ mod tests {
             "left out",
             "bare TOML key",
             "timed out",
+            "--ignore-user-config, --worktree or --remote",
             "ABI 4",
             "names each",
         ] {

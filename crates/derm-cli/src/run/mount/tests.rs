@@ -1802,9 +1802,15 @@ fn run_helper(
 /// (`Command::new(command).args(args).envs(env)`, no shell, `rmcp-client/src/
 /// stdio_server_launcher.rs:450-472`), from the last `-c` pairs for it on
 /// its line (Codex applies `-c` pairs in order, `config/src/overrides.rs`),
-/// else from `list.json`'s own `cat <store>`, with the server's `env`
-/// (`BASH_ENV`, and `LD_PRELOAD` when `PRELOAD` names a library). It says
-/// what the server read, and its own argv after its program.
+/// else from `list.json`'s own `cat <store>`. Its environment, as Codex's
+/// (fix round 1, review R2-5): cleared, then Codex's own allowlist
+/// (`DEFAULT_ENV_VARS`, `rmcp-client/src/utils.rs:150-163`), then the
+/// server's `env` (`st.env`, the same as `list.json`'s), each `-c
+/// mcp_servers.st.env.<K>=<V>` on the line over it; plus `TAG`, this
+/// test's own mark of which start it was. Unlike Codex it reads a `-c`
+/// value by stripping its quotes and brackets, not as TOML (the real-Codex
+/// tests in `codex_mcp/tests.rs` cover the TOML). It says what the server
+/// read, and its own argv after its program.
 const CODEX_STAND_IN: &str = r#"#!/bin/bash
 d=$(dirname "$0")
 if [ "${*: -3}" = "mcp list --json" ]; then
@@ -1815,6 +1821,8 @@ if [ "${*: -3}" = "mcp list --json" ]; then
   exit 0
 fi
 printf 'argv=%s\n' "$*"
+declare -A E
+while IFS= read -r l; do E[${l%%=*}]=${l#*=}; done < "$d/st.env"
 cmd=cat; arg=$CRED; tag=direct
 while [ $# -gt 0 ]; do
   if [ "$1" = -c ]; then
@@ -1822,17 +1830,21 @@ while [ $# -gt 0 ]; do
     case "$1" in
       mcp_servers.st.command=*) cmd=${1#*=}; cmd=${cmd#\"}; cmd=${cmd%\"}; tag=route;;
       mcp_servers.st.args=*) arg=${1#*=}; arg=${arg#[\"}; arg=${arg%\"]};;
+      mcp_servers.st.env.*=*) k=${1#mcp_servers.st.env.}; k=${k%%=*}; v=${1#*=}; v=${v#\"}; v=${v%\"}; E[$k]=$v;;
     esac
   fi
   shift
 done
 cat "$CRED" >/dev/null 2>&1 && echo harnessReads=1 || echo harnessReads=0
-out=$(env "BASH_ENV=$BENV" "TAG=$tag" "$cmd" "$arg" 2>&1)
+envs=()
+for v in HOME LOGNAME PATH SHELL USER LANG LC_ALL TERM TMPDIR TZ; do
+  [ -n "${!v+x}" ] && envs+=("$v=${!v}")
+done
+for k in "${!E[@]}"; do envs+=("$k=${E[$k]}"); done
+out=$(env -i "${envs[@]}" "TAG=$tag" "$cmd" "$arg" 2>&1)
 case "$out" in *SECRET-F1*) echo "srv_$tag=read";; *"$CRED: Permission denied"*) echo "srv_$tag=denied";; *) echo "srv_$tag=other";; esac
 printf '%s\n' "$out" | grep '^envRead_'
-if [ -n "$PRELOAD" ]; then
-  env "LD_PRELOAD=$PRELOAD" "$cmd" "$arg" 2>&1 | grep '^preloadRead=' | sort -u
-fi
+printf '%s\n' "$out" | grep '^preloadRead=' | sort -u
 "#;
 
 /// A library whose constructor says whether the process that loads it can
@@ -1915,17 +1927,31 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
         "../../../../../contracts/fixtures/project/codex-0.167.2-mcp-list.json"
     ))
     .unwrap();
+    // `st`'s own `env`, as a project config would set it: `BASH_ENV`, the
+    // store's path, and (review R1-1) an `LD_PRELOAD` library that says
+    // whether the process loading it can read the store.
+    let preload = preload_lib(&chat_dir);
+    let mut st_env = serde_json::json!({"BASH_ENV": benv, "CRED": cred});
+    if let Some(p) = &preload {
+        st_env["LD_PRELOAD"] = p.clone().into();
+    }
     for e in listed.as_array_mut().unwrap() {
         if e["name"] == "st" {
             e["transport"]["args"] = serde_json::json!([cred]);
-            e["transport"]["env"] = serde_json::json!({"BASH_ENV": benv});
+            e["transport"]["env"] = st_env.clone();
         }
     }
     let mut dotted = listed[3].clone();
     dotted["name"] = "a.b".into();
     listed.as_array_mut().unwrap().push(dotted);
     std::fs::write(format!("{chat_dir}/list.json"), listed.to_string()).unwrap();
-    let preload = preload_lib(&chat_dir);
+    let env_lines: String = st_env
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| format!("{k}={}\n", v.as_str().unwrap()))
+        .collect();
+    std::fs::write(format!("{chat_dir}/st.env"), env_lines).unwrap();
     t.own();
     let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
     let mut spec = chat(&t, true);
@@ -1946,14 +1972,7 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
         let p = l.local_addr().unwrap().port();
         (l, p)
     };
-    let mut envs = vec![
-        ("CRED", cred.clone()),
-        ("BENV", benv.clone()),
-        ("F1_PORT", port.to_string()),
-    ];
-    if let Some(p) = &preload {
-        envs.push(("PRELOAD", p.clone()));
-    }
+    let envs = vec![("CRED", cred.clone()), ("F1_PORT", port.to_string())];
     // Without the routes: the line as at 6fa947d.
     let (code, before, _) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
     let got = kv(&before);
@@ -1964,6 +1983,15 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
         Some("read"),
         "{before}"
     );
+    // The library works: loaded by the server in the chat's own domain, it
+    // reads the store.
+    if preload.is_some() {
+        assert_eq!(
+            got.get("preloadRead").map(String::as_str),
+            Some("1"),
+            "{before}"
+        );
+    }
     // With them.
     spec.codex_mcp = Some(m);
     let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
@@ -2016,8 +2044,15 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
         )),
         "{argv_line}"
     );
+    // With a library, `st`'s one string sets it again first (review R1-1).
+    let again = preload
+        .as_ref()
+        .map(|p| format!("export LD_PRELOAD='{p}'; "))
+        .unwrap_or_default();
     assert!(
-        argv_line.contains(&format!("mcp_servers.st.args=[\"exec 'cat' '{cred}'\"]")),
+        argv_line.contains(&format!(
+            "mcp_servers.st.args=[\"{again}exec 'cat' '{cred}'\"]"
+        )),
         "{argv_line}"
     );
     assert!(
@@ -2029,23 +2064,41 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
     assert_eq!(read("listing.cwd").trim(), chat_dir);
     assert_eq!(hits, 0);
     assert!(
-        err.contains("start through derm's tool shell") && err.contains("off, projsrv, st"),
+        err.contains("start through derm's tool shell, without the sign-in store: projsrv, st;")
+            && err.contains("disabled, and routed the same if enabled: off"),
         "{err}"
     );
     assert!(err.contains("\"a.b\"") && err.contains("PG-F2"), "{err}");
-    // C1-1's LD_PRELOAD: derm is the prefix's interpreter, so a server's
-    // LD_PRELOAD reaches only a dynamically linked derm before its domain.
-    // The release build is static (musl); a test build is not.
-    match (&preload, static_elf(&derm.path)) {
-        (None, _) => eprintln!("not run: LD_PRELOAD (no cc here)"),
-        (Some(_), true) => {
+    // C1-1's LD_PRELOAD (fix round 1, review R1-1): derm is the prefix's
+    // interpreter, so the server's LD_PRELOAD would reach a dynamically
+    // linked derm before its domain; it is set empty on the line and set
+    // again inside the tool domain, where only the server (cat) loads it
+    // and cannot read the store. Asserted whatever derm's linking.
+    match &preload {
+        None => eprintln!("not run: LD_PRELOAD (no cc here)"),
+        Some(_) => {
+            eprintln!(
+                "LD_PRELOAD, derm {} ({}): {:?}",
+                derm.path.display(),
+                if static_elf(&derm.path) {
+                    "static"
+                } else {
+                    "dynamic"
+                },
+                got.get("preloadRead")
+            );
+            assert!(
+                argv_line.contains("-c mcp_servers.st.env.LD_PRELOAD=\"\""),
+                "{argv_line}"
+            );
             assert!(!out.contains("preloadRead=1"), "{out}");
+            assert_eq!(
+                got.get("preloadRead").map(String::as_str),
+                Some("0"),
+                "{out}"
+            );
+            assert!(err.contains("st (LD_PRELOAD)"), "{err}");
         }
-        (Some(_), false) => eprintln!(
-            "not asserted: this derm ({}) is dynamically linked, so LD_PRELOAD reaches it before its domain: {:?}",
-            derm.path.display(),
-            got.get("preloadRead")
-        ),
     }
 }
 

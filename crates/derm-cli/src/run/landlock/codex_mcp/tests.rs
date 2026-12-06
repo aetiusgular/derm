@@ -519,3 +519,472 @@ fn pg_f2_the_real_codex_takes_the_routes_and_lists_with_no_tcp() {
     );
     assert_eq!(t["env"]["FOO"], "bar");
 }
+
+/// Fix round 1, review R1-1, red first: a routed server's `env` reaches
+/// the prefix, whose interpreter is derm, before derm makes the tool
+/// domain; so every dynamic loader variable in it (any `LD_` name, and
+/// glibc's own list for set-user-ID programs) is set empty by a pair, read
+/// by Codex's own rule as the empty string under `env`, while the server's
+/// other variables are left alone; the prefix's one string sets each `env`
+/// one again for the server alone, as bash runs it. An `env_vars` name is
+/// emptied too (its value is Codex's, not listed). derm's own
+/// `derm_project`, started directly, gets the empties and no route.
+#[test]
+fn r1_1_a_servers_loader_variables_are_empty_until_the_tool_domain() {
+    let listed = serde_json::json!([
+        {"name": "st", "enabled": true, "transport": {"type": "stdio",
+            "command": "/usr/bin/printenv", "args": ["LD_PRELOAD", "LD_AUDIT", "FOO"],
+            "env": {"LD_PRELOAD": "/x/it's.so", "LD_AUDIT": "/a.so", "FOO": "bar", "GLIBC_TUNABLES": "t=1", "LD_A-B": "inert"},
+            "env_vars": ["LD_LIBRARY_PATH", "PATHX", {"name": "GCONV_PATH", "source": "local"}],
+            "cwd": null}},
+        {"name": "plain", "enabled": true, "transport": {"type": "stdio",
+            "command": "cat", "args": [], "env": {"FOO": "bar"}, "env_vars": [], "cwd": null}},
+        {"name": "derm_project", "enabled": true, "transport": {"type": "stdio",
+            "command": "/usr/local/bin/derm-daemon", "args": ["project-mcp"],
+            "env": {"LD_PRELOAD": "/y.so"}, "env_vars": [], "cwd": null}}
+    ])
+    .to_string();
+    let r = routes(&listed, PREFIX, &["derm_project".to_string()]).unwrap();
+    assert_eq!(r.routed, ["st", "plain"]);
+    assert!(r.left.is_empty(), "{:?}", r.left);
+    let mut emptied: Vec<(Vec<String>, toml::Value)> = Vec::new();
+    for p in r.pairs.iter().skip(1).step_by(2) {
+        let (key, value, ok) = codex_reads(p);
+        assert!(ok, "{p}");
+        if key.get(2).map(String::as_str) == Some("env") {
+            emptied.push((key, value));
+        }
+    }
+    let want = |srv: &str, names: &[&str]| -> Vec<(Vec<String>, toml::Value)> {
+        names
+            .iter()
+            .map(|n| {
+                (
+                    ["mcp_servers", srv, "env", n]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    toml::Value::String(String::new()),
+                )
+            })
+            .collect()
+    };
+    let mut all = want(
+        "st",
+        &[
+            "GLIBC_TUNABLES",
+            "LD_AUDIT",
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "GCONV_PATH",
+        ],
+    );
+    all.extend(want("derm_project", &["LD_PRELOAD"]));
+    let mut got = emptied.clone();
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(got, all);
+    // No route for derm's own server, and nothing for `plain`'s env.
+    assert!(!r
+        .pairs
+        .iter()
+        .any(|p| p.starts_with("mcp_servers.derm_project.command")
+            || p.starts_with("mcp_servers.derm_project.args")));
+    for (key, _) in &emptied {
+        assert!(
+            !["FOO", "PATHX", "LD_A-B"].contains(&key[3].as_str()),
+            "{key:?}"
+        );
+    }
+    assert!(!r
+        .pairs
+        .iter()
+        .any(|p| p.starts_with("mcp_servers.plain.env")));
+    // The one string sets the `env` ones again, then runs the server: as
+    // bash runs it with them empty, the server sees its own values.
+    let (_, args, _) = codex_reads(&r.pairs[3]);
+    let line = args.as_array().unwrap()[0].as_str().unwrap().to_string();
+    assert!(
+        line.contains("export LD_PRELOAD='/x/it'\\''s.so';"),
+        "{line}"
+    );
+    let out = std::process::Command::new("/usr/bin/env")
+        .args([
+            "-i",
+            "LD_PRELOAD=",
+            "LD_AUDIT=",
+            "FOO=bar",
+            "/bin/bash",
+            "-c",
+            &line,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "/x/it's.so\n/a.so\nbar\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let l = line_of(&r);
+    assert!(
+        l.contains("empty until the tool domain")
+            && l.contains("st (GLIBC_TUNABLES, LD_AUDIT, LD_PRELOAD, LD_LIBRARY_PATH, GCONV_PATH)")
+            && l.contains("derm_project (LD_PRELOAD)"),
+        "{l}"
+    );
+    for n in [
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "LD_LIBRARY_PATH",
+        "LD_ANYTHING",
+        "GLIBC_TUNABLES",
+        "TMPDIR",
+    ] {
+        assert!(loader_var(n), "{n}");
+    }
+    for n in [
+        "PATH",
+        "HOME",
+        "BASH_ENV",
+        "LD_A-B",
+        "LD_A.B",
+        "ld_preload",
+        "XLD_PRELOAD",
+    ] {
+        assert!(!loader_var(n), "{n}");
+    }
+    // A shape Codex does not list leaves the server out, named.
+    let odd = serde_json::json!([{"name": "o", "enabled": true, "transport": {"type": "stdio",
+        "command": "cat", "env": {"LD_PRELOAD": 1}}}])
+    .to_string();
+    let r = routes(&odd, PREFIX, &[]).unwrap();
+    assert!(r.routed.is_empty() && r.left.len() == 1, "{r:?}");
+}
+
+/// `line` under another name, so the tests can keep a `line` variable.
+fn line_of(r: &Routes) -> String {
+    line(r)
+}
+
+/// Review R1-6: the start names the enabled servers as starting through
+/// the tool shell, and the disabled ones apart (routed the same, not
+/// started).
+#[test]
+fn r1_6_disabled_servers_are_named_apart_from_those_that_start() {
+    let r = routes(LISTED, PREFIX, &["derm_project".to_string()]).unwrap();
+    assert_eq!(r.off, ["off"]);
+    let l = line_of(&r);
+    assert!(
+        l.contains("without the sign-in store: projsrv, st;")
+            && l.contains("disabled, and routed the same if enabled: off"),
+        "{l}"
+    );
+}
+
+/// Reviews R2-1 and R1-3, red first: the listing gets the line's profile
+/// (`-p`, `--profile`, `-pX`, `--profile=X`, the last one Codex keeps) and
+/// its `--enable`/`--disable` words, all before `mcp` (`codex mcp -p` is
+/// refused); a line whose servers the listing cannot be told
+/// (`--ignore-user-config`, `--worktree`, `--remote`, a toggle beside a `-c
+/// features` pair, a flag with no value) is not listed, and every server
+/// stays on Codex's own start, named.
+#[test]
+fn r2_1_the_lines_profile_and_feature_flags_reach_the_listing() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let head = ["/usr/bin/env", "HOME=/h", "/usr/local/bin/codex"];
+    let m = CodexMcp {
+        prefix: PREFIX.into(),
+        program: 2,
+        at: 6,
+        own: Vec::new(),
+        limit_secs: LIMIT_SECS,
+    };
+    let line = |words: &[&str]| -> Vec<String> {
+        let mut v = s(&head);
+        v.extend(s(&["-pbase", "exec", "-c", "notify=[]"]));
+        v.extend(s(words));
+        v
+    };
+    let tail = |v: &[&str]| {
+        let mut w = s(&head);
+        w.extend(s(v));
+        w
+    };
+    for (words, want) in [
+        (
+            &["-p", "work", "fix it"][..],
+            tail(&["-c", "notify=[]", "-p", "work", "mcp", "list", "--json"]),
+        ),
+        (
+            &["--profile=work", "--enable", "apps", "--disable=x"][..],
+            tail(&[
+                "-c",
+                "notify=[]",
+                "--enable",
+                "apps",
+                "--disable=x",
+                "--profile=work",
+                "mcp",
+                "list",
+                "--json",
+            ]),
+        ),
+        (
+            &["--", "-p", "after"][..],
+            tail(&["-c", "notify=[]", "-pbase", "mcp", "list", "--json"]),
+        ),
+    ] {
+        assert_eq!(listing_argv(&line(words), &m).unwrap(), want, "{words:?}");
+    }
+    for words in [
+        &["--ignore-user-config"][..],
+        &["--worktree"],
+        &["--remote", "ws://x"],
+        &["--remote=unix://"],
+        &["--enable", "apps", "-c", "features.apps=false"],
+        &["-c", "features={apps=false}", "--disable=apps"],
+        &["-p"],
+        &["--enable"],
+    ] {
+        let argv = line(words);
+        assert!(listing_argv(&argv, &m).is_err(), "{words:?}");
+        let (out, said) = route(&m, &argv, sys::abi());
+        assert_eq!(out, argv, "{words:?}");
+        assert!(
+            said.contains("not listed") && said.contains("PG-F2"),
+            "{said}"
+        );
+    }
+}
+
+/// Reviews R1-2 and R2-3 (mutation M5), red first: the route pairs go
+/// where Codex's options end, after the person's own words (a later `-c`
+/// wins in Codex) and before `--` (after it a `-c` is not an option): so a
+/// person's own `-c mcp_servers.st.command=…` on the line does not undo
+/// derm's route, and nothing past `--` changes.
+#[test]
+fn r1_2_derms_route_pairs_come_after_the_persons_own_and_before_dashdash() {
+    if let Some(why) = not_listed_at(sys::abi()) {
+        eprintln!("not run: {why}");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("f1-at-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("list.json");
+    std::fs::write(&list, LISTED).unwrap();
+    // "Codex" is `/bin/sh -c 'cat <list>'` (program 2): it prints the
+    // recorded listing whatever follows it.
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut argv = s(&["/bin/sh", "-c"]);
+    argv.push(format!("cat '{}'", list.display()));
+    argv.extend(s(&[
+        "-c",
+        "notify=[]",
+        "-c",
+        "mcp_servers.st.command=\"/person/own\"",
+        "--config=mcp_servers.st.args=[\"x\"]",
+        "fix it",
+        "--",
+        "-c",
+        "after=1",
+    ]));
+    let m = CodexMcp {
+        prefix: PREFIX.into(),
+        program: 2,
+        at: 5,
+        own: Vec::new(),
+        limit_secs: 5,
+    };
+    let (out, said) = route(&m, &argv, sys::abi());
+    let _ = std::fs::remove_dir_all(&dir);
+    let r = routes(LISTED, PREFIX, &[]).unwrap();
+    let dash = argv.iter().position(|a| a == "--").unwrap();
+    assert_eq!(out[..dash], argv[..dash], "{said}");
+    assert_eq!(out[dash..dash + r.pairs.len()], r.pairs[..]);
+    assert_eq!(out[dash + r.pairs.len()..], argv[dash..]);
+    // What Codex keeps for `st`: the last pair before `--` for each key.
+    let pairs = scan_line(&out[m.program + 1..]).unwrap().pairs;
+    let last = |k: &str| {
+        pairs
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .rev()
+            .find_map(|p| p.strip_prefix(&format!("mcp_servers.st.{k}=")))
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(last("command"), format!("\"{PREFIX}\""));
+    assert!(
+        last("args").starts_with("[\"exec 'cat'"),
+        "{}",
+        last("args")
+    );
+    assert_eq!(route_at(&argv, &m), Ok(dash));
+    // Nothing past `--` and no `--`: the end of the line.
+    let short: Vec<String> = argv[..dash].to_vec();
+    assert_eq!(route_at(&short, &m), Ok(dash));
+}
+
+/// Review R1-7, red first: the listing runs in its own process group, so a
+/// Ctrl-C at the terminal does not reach it; when the helper dies the
+/// listing dies with it. Run with the test binary as the "helper" (itself,
+/// with `DERM_F1_PDEATH` naming a folder), killed while its listing waits.
+#[test]
+fn r1_7_the_listing_dies_with_the_helper() {
+    if let Some(why) = not_listed_at(sys::abi()) {
+        eprintln!("not run: {why}");
+        return;
+    }
+    if let Some(dir) = std::env::var_os("DERM_F1_PDEATH") {
+        let dir = std::path::PathBuf::from(dir);
+        let argv: Vec<String> = vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            format!("echo $$ > '{}/pid'; exec sleep 60", dir.display()),
+        ];
+        let _ = list(&argv, None, Duration::from_secs(60));
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("f1-pd-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = format!(
+        "{}::r1_7_the_listing_dies_with_the_helper",
+        module_path!().split_once("::").unwrap().1
+    );
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+        .env("DERM_F1_PDEATH", &dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pidfile = dir.join("pid");
+    let t0 = std::time::Instant::now();
+    let pid: i32 = loop {
+        if let Some(p) = std::fs::read_to_string(&pidfile)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            break p;
+        }
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "the listing did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    helper.kill().unwrap();
+    helper.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let state = std::fs::read(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| crate::run::mount::state_of(&s));
+    if !matches!(state, None | Some('Z')) {
+        // SAFETY: the listing this test started.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(state, None | Some('Z')), "{pid}: {state:?}");
+}
+
+/// Fix round 1 against the real Codex (reviews R2-1, R1-3, R1-2, R1-1; rules
+/// 9.12, 9.13): a line with `-p work` and `--enable apps` lists the
+/// profile's own server and the profile's command for `st`; the routes,
+/// spliced by [`route`] where the line's options end, after the person's
+/// own `-c mcp_servers.st.command=…`, win in the real Codex (`mcp get
+/// --json`: the prefix as the command, the person's command inside the one
+/// string), and `st`'s `LD_PRELOAD` reads back empty with its `FOO` kept.
+/// Run with `DERM_CODEX_BIN`, as the test above; it reads nothing of the
+/// person's.
+#[test]
+#[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+fn r2_1_the_real_codex_lists_a_profiles_servers_and_takes_derms_pairs_last() {
+    let Some(codex) = std::env::var_os("DERM_CODEX_BIN") else {
+        panic!("not run: no DERM_CODEX_BIN");
+    };
+    if let Some(why) = not_listed_at(sys::abi()) {
+        panic!("not run: {why}");
+    }
+    let codex = codex.to_string_lossy().into_owned();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("f1fix-{}", uuid::Uuid::new_v4().simple()));
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[mcp_servers.st]\ncommand = \"cat\"\nargs = [\"/etc/hostname\"]\nenv = { FOO = \"bar\", LD_PRELOAD = \"/x/evil.so\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("work.config.toml"),
+        "[mcp_servers.profsrv]\ncommand = \"/bin/true\"\n\n[mcp_servers.st]\ncommand = \"/profile/cmd\"\n",
+    )
+    .unwrap();
+    let mut line = vec![
+        "/usr/bin/env".to_string(),
+        format!("CODEX_HOME={}", home.display()),
+        format!("HOME={}", root.display()),
+        codex.clone(),
+    ];
+    let m = CodexMcp {
+        prefix: "/acct/projects/.derm-tool/prefix".into(),
+        program: 3,
+        at: 4,
+        own: Vec::new(),
+        limit_secs: LIMIT_SECS,
+    };
+    // Without the profile the listing has no `profsrv`.
+    let (_, plain) = route(&m, &line, sys::abi());
+    line.extend(
+        [
+            "-p",
+            "work",
+            "--enable",
+            "apps",
+            "-c",
+            "mcp_servers.st.command=\"/person/own\"",
+        ]
+        .map(String::from),
+    );
+    let (out, said) = route(&m, &line, sys::abi());
+    eprintln!("{plain}\n{said}\n{out:?}");
+    assert!(!plain.contains("profsrv"), "{plain}");
+    assert!(
+        said.contains("without the sign-in store: profsrv, st") && said.contains("st (LD_PRELOAD)"),
+        "{said}"
+    );
+    assert_eq!(out[..line.len()], line[..]);
+    let get = |name: &str| -> serde_json::Value {
+        let mut argv = out.clone();
+        argv.extend(["mcp", "get", "--json", name].map(String::from));
+        let o = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let st = get("st");
+    let prof = get("profsrv");
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("{st:#}\n{prof:#}");
+    let t = &st["transport"];
+    assert_eq!(t["command"], m.prefix.as_str());
+    assert_eq!(
+        t["args"],
+        serde_json::json!(["export LD_PRELOAD='/x/evil.so'; exec '/person/own' '/etc/hostname'"])
+    );
+    assert_eq!(t["env"]["LD_PRELOAD"], "");
+    assert_eq!(t["env"]["FOO"], "bar");
+    assert_eq!(prof["transport"]["command"], m.prefix.as_str());
+    assert_eq!(
+        prof["transport"]["args"],
+        serde_json::json!(["exec '/bin/true'"])
+    );
+}
