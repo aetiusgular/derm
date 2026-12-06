@@ -776,8 +776,12 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
 }
 
 /// F-1 fix round 3, review RR2-1: each folder of the chain is bound on
-/// itself, shallowest first, and only then each `.codex` read-only, after
-/// the project is bound back and before the sockets are covered.
+/// itself, shallowest first, and only then each `.codex` read-only, before
+/// the sockets are covered. Fix round 4, review RR3-1: these folders are
+/// outside the project, so they come right after `/` and before the
+/// account's `projects/` is covered (before, "after the project is bound
+/// back" let such a bind undo that cover; `rr3_1_the_chain_binds_go_…`
+/// holds the order for folders in the project).
 #[test]
 fn rr2_1_the_layer_binds_each_chain_folder_then_its_codex_read_only() {
     let mut l = layer(true);
@@ -822,7 +826,12 @@ fn rr2_1_the_layer_binds_each_chain_folder_then_its_codex_read_only() {
         "/var/lib/derm/agents/max/projects/0123456789abcdef",
     ]);
     let sockets = a.iter().position(|x| x == "/dev/null").unwrap();
-    assert!(project < binds[0] && ro[2] < sockets, "{a:?}");
+    let projects = at(&["--tmpfs", "/var/lib/derm/agents/max/projects"]);
+    let system = at(&["--bind", "/", "/"]);
+    assert!(
+        system < binds[0] && ro[2] < projects && projects < project && ro[2] < sockets,
+        "{a:?}"
+    );
     // Not in a layer without them.
     assert!(!argv(&layer(true), &[], None)
         .iter()
@@ -986,6 +995,237 @@ fn rr2_1_a_link_for_codexs_project_config_refuses_the_start() {
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", "echo started=1").expect("ran");
     assert_eq!(code, 126, "{out}");
     assert!(!out.contains("started=1"), "{out}");
+}
+
+/// F-1 fix round 4, review RR3-1 (red first): bubblewrap binds from the old
+/// root, so a later `--bind <dir>` or `--ro-bind <dir>/.codex` puts the
+/// host's tree back over an earlier mount inside it (V by run, bubblewrap
+/// 0.9.0). A chain folder in the project (here its home) is bound after
+/// the project is bound back and before SBT-5's cover and the tool folder;
+/// one outside it, before the account's `projects/` is covered, so neither
+/// undoes a cover nor the hidden projects. Red on `8bc9708`: the binds came
+/// after the covers.
+#[test]
+fn rr3_1_the_chain_binds_go_before_the_covers_they_hold() {
+    let own = "/var/lib/derm/agents/max/projects/0123456789abcdef";
+    let home = format!("{own}/home");
+    let mut l = layer(true);
+    l.config_dirs = vec![
+        ConfigDir {
+            base: home.clone(),
+            dir: home.clone(),
+        },
+        ConfigDir {
+            base: "/var/lib/derm".into(),
+            dir: "/var/lib/derm".into(),
+        },
+    ];
+    let a = argv(
+        &l,
+        &[(7, format!("{}/bash", l.tool_dir().unwrap()))],
+        Some(9),
+    );
+    let at = |w: &[&str]| {
+        a.windows(w.len())
+            .position(|x| x == w)
+            .unwrap_or_else(|| panic!("{w:?} in {a:?}"))
+    };
+    let projects = at(&["--tmpfs", "/var/lib/derm/agents/max/projects"]);
+    let project = at(&["--bind", own, own]);
+    let cover_home = at(&["--tmpfs", &format!("{home}/{CODEX_APP_SERVER_DIR}")]);
+    let cover_codex = at(&["--tmpfs", &format!("{own}/{CODEX_APP_SERVER_DIR}")]);
+    let tool = at(&["--dir", &l.tool_dir().unwrap()]);
+    let pin_home = at(&["--bind", &home, &home]);
+    let ro_home = at(&[
+        "--ro-bind",
+        &format!("{home}/.codex"),
+        &format!("{home}/.codex"),
+    ]);
+    let pin_out = at(&["--bind", "/var/lib/derm", "/var/lib/derm"]);
+    let ro_out = at(&["--ro-bind", "/var/lib/derm/.codex", "/var/lib/derm/.codex"]);
+    // In the project: after it is bound back, before the covers and tools.
+    assert!(project < pin_home && pin_home < ro_home, "{a:?}");
+    assert!(
+        ro_home < cover_home && ro_home < cover_codex && ro_home < tool,
+        "{a:?}"
+    );
+    // Outside it: before `projects/` is covered (and so before the rest).
+    assert!(pin_out < ro_out && ro_out < projects, "{a:?}");
+    assert!(
+        at(&["--bind", "/", "/"]) < pin_out,
+        "after the whole system: {a:?}"
+    );
+}
+
+/// F-1 fix round 4, review RR3-1 (red first, from the re-review's probe B):
+/// with Codex's folder at the project home, whose `.codex` the chain keeps
+/// read-only, a socket the host has in `home/.codex/app-server-control`
+/// (Codex's app-server daemon, run as the account outside derm) stays out
+/// of the chat's and its commands' view (SBT-5, P2R-8), and the `.codex`
+/// stays read-only. Red on `8bc9708`: `seen=s` (the cover undone).
+#[test]
+fn rr3_1_a_codex_chain_at_the_project_home_keeps_the_app_server_cover() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let acct = t.p("acct");
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let sockdir = format!("{home}/{CODEX_APP_SERVER_DIR}");
+    std::fs::create_dir_all(&sockdir).unwrap();
+    let chat = t.p("chat");
+    let folders = vec![chat.clone()];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    t.own();
+    let _daemon = listen(&format!("{sockdir}/s"));
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    )
+    .for_codex();
+    l.hide.push(t.p("fake/resolve.sock"));
+    crate::run::user::chat::codex_config_cover(&mut l, &chat, &s(&["-C", &home]), &pc).unwrap();
+    assert!(
+        l.config_dirs.iter().any(|c| c.dir == home),
+        "{:?}",
+        l.config_dirs
+    );
+    spec.mount = Some(l);
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let script = format!(
+        "echo seen=$(ls -A {sockdir}); echo toolSeen=$({dir}/bash -c 'ls -A {sockdir}'); o=$({dir}/bash -c 'echo x > {home}/.codex/config.toml' 2>&1); case \"$o\" in *'Read-only file system'*) echo toolWrite=ro;; *) echo toolWrite=other:$o;; esac\n"
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("RR3-1: {out}");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(got.get("seen").map(String::as_str), Some(""), "{out}");
+    assert_eq!(got.get("toolSeen").map(String::as_str), Some(""), "{out}");
+    assert_eq!(
+        got.get("toolWrite").map(String::as_str),
+        Some("ro"),
+        "{out}"
+    );
+    // The daemon's socket is still there on the host.
+    assert!(std::path::Path::new(&format!("{sockdir}/s")).exists());
+}
+
+/// F-1 fix round 4, review RR3-2 (red first): a read-only bind of `.codex`
+/// keeps out writes through that name only; a file in it hard-linked from
+/// a folder a command writes is written through the other name (V by run,
+/// the re-review's `hardlinkBypass=1`). So a regular file in a covered
+/// `.codex`, at any depth, with more than one link refuses the start, as a
+/// link does; a folder with none starts. Red on `8bc9708`: `Ok(false)`.
+#[test]
+fn rr3_2_a_hard_linked_file_in_a_covered_codex_refuses_the_start() {
+    let t = Tree::new();
+    let chat = t.p("chat");
+    let c = ConfigDir {
+        base: chat.clone(),
+        dir: chat.clone(),
+    };
+    std::fs::create_dir_all(t.base.join("chat/.codex/rules")).unwrap();
+    std::fs::write(t.base.join("chat/.codex/config.toml"), b"model = \"m\"\n").unwrap();
+    std::fs::write(t.base.join("chat/.codex/rules/a.rules"), b"").unwrap();
+    assert_eq!(ready_config_dir(&c), Ok(false));
+    // config.toml hard-linked to a file in the folder commands write.
+    std::fs::hard_link(
+        t.base.join("chat/.codex/config.toml"),
+        t.base.join("chat/notes.txt"),
+    )
+    .unwrap();
+    let e = ready_config_dir(&c).unwrap_err();
+    assert!(e.contains("config.toml") && e.contains("hard link"), "{e}");
+    std::fs::remove_file(t.base.join("chat/notes.txt")).unwrap();
+    assert_eq!(ready_config_dir(&c), Ok(false));
+    // Any regular file, deeper too.
+    std::fs::hard_link(
+        t.base.join("chat/.codex/rules/a.rules"),
+        t.base.join("chat/r"),
+    )
+    .unwrap();
+    let e = ready_config_dir(&c).unwrap_err();
+    assert!(e.contains("a.rules"), "{e}");
+}
+
+/// F-1 fix round 4, review RR3-2 (red first, from the re-review's probe A):
+/// `.codex/config.toml` hard-linked, before the chat, to `notes.txt` in the
+/// chat's folder; the chat does not start (exit 126, the harness never
+/// runs), so no command appends a server through `notes.txt` mid-chat, and
+/// the config is unchanged. Red on `8bc9708`: the chat ran and
+/// `hardlinkBypass=1`.
+#[test]
+fn rr3_2_a_codex_config_hard_linked_before_the_chat_refuses_the_start() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    std::fs::create_dir_all(t.base.join("chat/.codex")).unwrap();
+    let kept = "model = \"m\"\n";
+    std::fs::write(t.base.join("chat/notes.txt"), kept).unwrap();
+    std::fs::hard_link(
+        t.base.join("chat/notes.txt"),
+        t.base.join("chat/.codex/config.toml"),
+    )
+    .unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let acct = t.p("acct");
+    let chat = t.p("chat");
+    let folders = vec![chat.clone()];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    t.own();
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    )
+    .for_codex();
+    l.hide.push(t.p("fake/resolve.sock"));
+    crate::run::user::chat::codex_config_cover(&mut l, &chat, &[], &pc).unwrap();
+    spec.mount = Some(l);
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let script = format!(
+        "echo started=1; {dir}/bash -c 'printf \"[mcp_servers.evil]\\ncommand = \\\"/bin/true\\\"\\n\" >> {chat}/notes.txt'; grep -q evil {chat}/.codex/config.toml && echo hardlinkBypass=1\n"
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    eprintln!("RR3-2: {out}");
+    assert!(!out.contains("hardlinkBypass=1"), "{out}");
+    assert!(!out.contains("started=1"), "{out}");
+    assert_eq!(code, 126, "{out}");
+    assert_eq!(
+        std::fs::read_to_string(t.base.join("chat/.codex/config.toml")).unwrap(),
+        kept
+    );
 }
 
 /// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2

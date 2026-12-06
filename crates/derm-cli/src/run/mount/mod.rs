@@ -43,7 +43,9 @@
 //! - in a Codex chat with the tool shell, the `.codex` of each folder on
 //!   Codex's folder chain that its commands could write in, read-only for
 //!   the chat's life, each such folder bound on itself so it cannot be
-//!   renamed away (F-1 fix round 3, review RR2-1, [`config_args`]).
+//!   renamed away (F-1 fix round 3, review RR2-1, [`config_args`]), bound
+//!   before every mount inside them (fix round 4, RR3-1); a file there with
+//!   another name refuses the start (RR3-2, [`ready_config_dir`]).
 //!
 //! Linux only, as `run/landlock`.
 
@@ -564,7 +566,8 @@ pub(crate) fn ensure_cover_dir(base: &str, full: &str) -> Result<(), String> {
 /// one is made (0755, empty) so it can be, which `Ok(true)` says (fail
 /// safe: a tool command could otherwise make it during the chat, and Codex
 /// reads a project layer from a folder made after its start, V by run);
-/// anything else, such as a link, refuses the start. Codex's own sandbox
+/// anything else, such as a link, refuses the start, and so does a folder
+/// holding a hard-linked file ([`no_hard_links`], RR3-2). Codex's own sandbox
 /// does the same for its commands: `<root>/.codex` read-only, made as an
 /// empty read-only folder when missing (`default_read_only_subpaths_for_
 /// writable_root`, `protocol/src/permissions.rs:2360-2401`;
@@ -634,11 +637,127 @@ pub(crate) fn ready_config_dir(c: &ConfigDir) -> Result<bool, String> {
         return Ok(true);
     }
     match st.st_mode & libc::S_IFMT {
-        libc::S_IFDIR | libc::S_IFREG => Ok(false),
+        libc::S_IFDIR => {
+            let codex = open(cur.as_raw_fd(), &name).map_err(|e| format!("{at}: {e}"))?;
+            let mut seen = 0usize;
+            no_hard_links(&codex, &at, 0, &mut seen)?;
+            Ok(false)
+        }
+        libc::S_IFREG => Ok(false),
         _ => Err(format!(
             "{at} is a link or not a folder or file; Codex reads its project config there, so derm cannot keep it from this chat's commands; remove it and start the chat again"
         )),
     }
+}
+
+/// The most entries, and the deepest folder, [`no_hard_links`] reads in one
+/// `.codex` before it refuses the start rather than leave a file unread.
+const CONFIG_DIR_ENTRIES: usize = 4096;
+const CONFIG_DIR_DEPTH: usize = 16;
+
+/// F-1 fix round 4, review RR3-2: a read-only bind keeps out writes
+/// through its own names only, so a regular file in a covered `.codex`
+/// that has another name (a hard link made before the chat, from a folder
+/// a command writes) could be written through that name mid-chat (V by run:
+/// the re-review's `hardlinkBypass=1`). Every regular file in `dir` (an
+/// open `.codex`, read with no link followed), at any depth, with
+/// `st_nlink > 1` refuses the start, as a link at `.codex` does. A folder
+/// over [`CONFIG_DIR_ENTRIES`] entries or [`CONFIG_DIR_DEPTH`] deep refuses
+/// it too (fail closed). Links inside are left as they are: Codex refuses
+/// none, and `config.toml` as a link already refuses the start
+/// (`codex_project::refusal`).
+fn no_hard_links(
+    dir: &std::os::fd::OwnedFd,
+    shown: &str,
+    depth: usize,
+    seen: &mut usize,
+) -> Result<(), String> {
+    use std::ffi::CStr;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    if depth > CONFIG_DIR_DEPTH {
+        return Err(format!(
+            "{shown} is more than {CONFIG_DIR_DEPTH} folders deep inside .codex, so derm cannot check it is not linked elsewhere; Codex reads its project config there; flatten it and start the chat again"
+        ));
+    }
+    // SAFETY: dup of a descriptor we own; fdopendir takes the copy and
+    // closedir closes it.
+    let copy = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    if copy < 0 {
+        return Err(format!("{shown}: {}", std::io::Error::last_os_error()));
+    }
+    let d = unsafe { libc::fdopendir(copy) };
+    if d.is_null() {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed, so the copy is still ours.
+        unsafe { libc::close(copy) };
+        return Err(format!("{shown}: {e}"));
+    }
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    loop {
+        // SAFETY: `d` is an open DIR stream, read on this thread only.
+        let ent = unsafe { libc::readdir(d) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: d_name is a NUL-terminated name in the entry just read.
+        let n = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if n.to_bytes() == b"." || n.to_bytes() == b".." {
+            continue;
+        }
+        *seen += 1;
+        if *seen > CONFIG_DIR_ENTRIES {
+            // SAFETY: closes the stream and the copy.
+            unsafe { libc::closedir(d) };
+            return Err(format!(
+                "{shown} holds more than {CONFIG_DIR_ENTRIES} entries, so derm cannot check none is linked elsewhere; Codex reads its project config there; trim it and start the chat again"
+            ));
+        }
+        names.push(n.to_owned());
+    }
+    // SAFETY: closes the stream and the copy.
+    unsafe { libc::closedir(d) };
+    for n in names {
+        let at = format!("{shown}/{}", n.to_string_lossy());
+        // SAFETY: a zeroed stat filled by fstatat on an open folder.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                n.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            return Err(format!("{at}: {}", std::io::Error::last_os_error()));
+        }
+        match st.st_mode & libc::S_IFMT {
+            libc::S_IFREG if st.st_nlink > 1 => {
+                return Err(format!(
+                    "{at} has {} names (a hard link): a command could change it through another one while the chat runs, though derm keeps .codex read-only; Codex reads its project config there; replace it with a copy (cp, then mv over it) and start the chat again",
+                    st.st_nlink
+                ))
+            }
+            libc::S_IFDIR => {
+                // SAFETY: as in `ready_config_dir`'s `open`.
+                let fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        n.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if fd < 0 {
+                    return Err(format!("{at}: {}", std::io::Error::last_os_error()));
+                }
+                // SAFETY: a descriptor we just opened and own.
+                let sub = unsafe { OwnedFd::from_raw_fd(fd) };
+                no_hard_links(&sub, &at, depth + 1, seen)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// RR2-1: the `.codex` folders [`ready_config_dir`] made, removed when the
@@ -663,8 +782,35 @@ fn remove_made(made: &[String]) {
 /// then each `.codex` bound read-only on itself, for the chat and its
 /// commands alike (one mount namespace; Landlock cannot take a path out of
 /// a folder a domain writes, `auto_A3_n1.md` Look out for 4).
-pub(crate) fn config_args(dirs: &[ConfigDir]) -> Vec<String> {
-    let mut d: Vec<&str> = dirs.iter().map(|c| c.dir.as_str()).collect();
+///
+/// F-1 fix round 4, review RR3-1: bubblewrap binds from the old root, so a
+/// later bind of a folder puts the host's tree back over every earlier
+/// mount inside it (V by run, 0.9.0: a self-bind of the project home after
+/// SBT-5's cover showed the host's socket again). So [`argv`] emits these
+/// in two places, each before every mount that may sit inside them:
+/// `in_project` true takes the folders at or under `project` (the project
+/// bound back), emitted right after that bind and before the covers and
+/// the tool folder; false takes the rest, emitted right after `/` is bound
+/// and before `/dev`, the private temp folders and the covered
+/// `projects/`. SBT-5's cover inside a covered `.codex` still mounts: the
+/// helper made its folder before the layer ([`ensure_cover_dir`]), and
+/// bubblewrap mounts on a folder there without writing (V by run).
+pub(crate) fn config_args(
+    dirs: &[ConfigDir],
+    project: Option<&str>,
+    in_project: bool,
+) -> Vec<String> {
+    let inside = |p: &str| {
+        project.is_some_and(|own| {
+            let own = own.trim_end_matches('/');
+            p == own || p.strip_prefix(own).is_some_and(|r| r.starts_with('/'))
+        })
+    };
+    let mut d: Vec<&str> = dirs
+        .iter()
+        .map(|c| c.dir.as_str())
+        .filter(|p| inside(p) == in_project)
+        .collect();
     d.sort_by_key(|p| (p.matches('/').count(), *p));
     d.dedup();
     let mut a = Vec::new();
@@ -689,6 +835,13 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
         "/".into(),
         "/".into(),
     ];
+    // RR3-1: chain folders outside the project, before anything mounts
+    // inside them (the covered `projects/` may be).
+    let own = layer
+        .project
+        .as_deref()
+        .filter(|_| layer.projects.is_some());
+    a.extend(config_args(&layer.config_dirs, own, false));
     if layer.dev {
         a.extend(["--dev".into(), "/dev".into()]);
     }
@@ -708,6 +861,10 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             all.clone(),
         ]);
         a.extend(["--bind".into(), own.clone(), own.clone()]);
+        // RR3-1: chain folders in the project (its home), after it is bound
+        // back and before SBT-5's covers and the tool folder, which their
+        // binds would otherwise undo.
+        a.extend(config_args(&layer.config_dirs, Some(own), true));
         // Second review F3: before the tool shell's folder, so a cover that
         // lands on it fails bubblewrap's `--dir` there.
         for d in &layer.cover_dirs {
@@ -740,8 +897,6 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             }
         }
     }
-    // RR2-1: after everything that binds a folder they may sit in.
-    a.extend(config_args(&layer.config_dirs));
     // Covers go last, after the project is bound back, so one inside the
     // project (SBT-5's Codex app-server socket) is not undone by the bind.
     for h in &layer.hide {

@@ -678,7 +678,7 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         // config at the start gives stops the start or the server. Fix round
         // 3 (review RR2-1): the listing is once, at the start, so what holds
         // after it is said as it is.
-        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1) and the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing at the chat's start left out: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name holds a '.', which no -c pair can name, if it is enabled and Codex starts it later in the chat. What the config at the start gives otherwise stops the start (an enabled stdio server whose name holds a '.', a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2). derm lists once, at the start: a server added to or changed in Codex's config after it, which Codex reads again for a new thread (/new, /resume, /fork), a /cd or an MCP reload in an interactive chat, is neither routed nor checked; a command through the tool shell cannot make that change, since the Codex home is out of its reach (N-1), the project's .codex on Codex's folder chain is read-only for the chat's life (RR2-1) and a file there with another name (a hard link, through which a command could still write it) refuses the start (RR3-2), and Codex installs no MCP server a skill declares (features.skill_mcp_dependency_install off, RR3-3), but you can, Codex's own apply_patch to its home can (asked by the gate), a command of another chat running in the same folder can (open, low), and so can a .codex on another folder's chain, which Codex reads after /cd, or /resume, /fork or /worktree into another folder; codex exec runs one thread and asks for no reload (read, not run)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -1161,7 +1161,7 @@ pub(crate) fn codex_config_line(layer: &landlock::mount::Layer) -> Option<String
         .map(|c| format!("{}/.codex", c.dir.trim_end_matches('/')))
         .collect();
     Some(format!(
-        "derm run: Codex's project config on its folder chain is read-only to this chat and its commands until the chat ends, so a command cannot add or change an MCP server that Codex reads again for a new thread or an MCP reload (F-1, RR2-1): {}; a missing one is made empty for the chat and removed at its end. Codex reads another folder's chain after /cd, or /resume, /fork or /worktree into another folder; that chain is not kept read-only, and a command of another chat running in the same folder can still write these (open, low)",
+        "derm run: Codex's project config on its folder chain is read-only to this chat and its commands until the chat ends, so a command cannot add or change an MCP server that Codex reads again for a new thread or an MCP reload (F-1, RR2-1): {}; a missing one is made empty for the chat and removed at its end, and a file in one with another name (a hard link, through which a command could still write it) refuses the start (RR3-2). Codex reads another folder's chain after /cd, or /resume, /fork or /worktree into another folder; that chain is not kept read-only, and a command of another chat running in the same folder can still write these (open, low)",
         dirs.join(", ")
     ))
 }
@@ -2000,11 +2000,50 @@ mod tests {
             "/worktree",
             "codex exec runs one thread",
             "another chat running in the same folder",
+            // Fix round 4, reviews RR3-2 and RR3-3: the two routes the
+            // round 3 text left out, now closed, and how.
+            "hard link",
+            "refuses the start",
+            "skill",
+            "features.skill_mcp_dependency_install",
         ] {
             assert!(l.contains(what), "{what}: {l}");
         }
         // Review RR2-1: the round 2 text claimed more than the code does.
         assert!(!l.contains("never one a config chooses"), "{l}");
+    }
+
+    /// F-1 fix round 4, review RR3-2 (red first): the start's line for the
+    /// covered `.codex` folders names each, says a hard-linked file in one
+    /// refuses the start, and names what is not covered; none when there is
+    /// nothing covered.
+    #[test]
+    fn rr3_2_the_codex_config_line_names_the_hard_link_refusal() {
+        let mut l = landlock::mount::project_layer(
+            "/usr/bin/bwrap",
+            &landlock::mount::ProjectLayer {
+                account_home: "/a",
+                project_dir: "/a/projects/0123456789abcdef",
+                tool_hides: Vec::new(),
+                tool_reads: Vec::new(),
+            },
+        );
+        assert_eq!(codex_config_line(&l), None);
+        l.config_dirs = vec![landlock::mount::ConfigDir {
+            base: "/w".into(),
+            dir: "/w/c".into(),
+        }];
+        let line = codex_config_line(&l).expect("a line");
+        for what in [
+            "/w/c/.codex",
+            "read-only",
+            "hard link",
+            "refuses the start",
+            "/cd",
+            "another chat running in the same folder",
+        ] {
+            assert!(line.contains(what), "{what}: {line}");
+        }
     }
 
     /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the
