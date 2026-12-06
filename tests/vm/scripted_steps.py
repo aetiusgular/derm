@@ -15,6 +15,7 @@ The judges (`judge_*`) are pure: a turn's result in, a reason to fail out, or
 None. tests/auto/test_steps_scripted.py gives them forged turns.
 """
 
+import functools
 import glob
 import hashlib
 import json
@@ -225,8 +226,8 @@ def records():
     return out
 
 
-def events(lines):
-    """The events of these record lines that have a detail."""
+def all_events(lines):
+    """The events of these record lines, whatever their shape (C22R-1)."""
     out = []
     for x in lines:
         try:
@@ -234,9 +235,14 @@ def events(lines):
         except ValueError:
             continue
         e = r.get("event", r) if isinstance(r, dict) else None
-        if isinstance(e, dict) and isinstance(e.get("detail"), dict):
+        if isinstance(e, dict):
             out.append(e)
     return out
+
+
+def events(lines):
+    """The events of these record lines that have a detail."""
+    return [e for e in all_events(lines) if isinstance(e.get("detail"), dict)]
 
 
 def decisions(lines, tool=None):
@@ -840,55 +846,273 @@ def session(execs):
 # root's direct checks fails the comparison". The fields for which root has
 # nothing of its own to hold them to: named in every log, not checked.
 UNCHECKED = [
-    "toolUseId's value (only that the decision, its result and the approval's requestId agree)",
-    "redacted, permission, trust, timeoutSeconds",
-    "the reason's words, but for the file a denied patch names",
-    "in a stray attempt: which command or patch a record is about, and what another tool returned",
+    "the gate's records: toolUseId's value (only that the records of one call agree); redacted, permission, trust, "
+    "timeoutSeconds; the reason's words, but for the file the fixed patch names; each record's id and summary line",
+    "in a stray attempt: the text of an allowed command (no record holds it) and of a refused call that never ran; the "
+    "file an allowed patch wrote (no record names it); a result's size and hash; what a taint or install record says "
+    "beyond its call",
+    "Codex's otel records: conversation.id, auth_mode, every auth.* and terminal field, agent_name, event.timestamp, "
+    "duration_ms, attempt, error.message, output_truncated, tool_result_seq, source, tool_namespace, mcp_server of a "
+    "result, reasoning_summary, success but for a patch's, the call_id of a nested call, and of the events in OTHER_OTEL "
+    "all but their time, model and version",
 ]
 TICK = 0.02  # audit stamps with the kernel's coarse clock, up to a tick (10 ms) behind
+# How Codex 0.167.2 starts each command of a tool, and nothing else: itself
+# again, then the command in the same process (utils/pty/src/spawn_helper.rs;
+# seen in VM run 2130 and for every kind of call tried, C22R-2).
+SETUP = "--codex-run-as-process-setup"
+# The sha256 of the whole script Codex 0.167.2 takes its shell snapshot with.
+# Another Codex may have another: the untapped half then fails, before any
+# live turn, and the message has the new one.
+SNAPSHOT = "6414b5f0a9e24341a4f2215ad77a0ae9b1871bcfa1dfff48260df5e29f4f8638"
 
 
-def hooks(execs, what):
-    """When each of Codex's calls of derm's hook started."""
-    return [x["at"] for x in execs if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", what]]
+def children(execs):
+    """{pid: its programs, in order} of each process this turn's Codex itself
+    started, by the kernel's ppid; and all the programs since Codex began."""
+    line = session(execs)
+    at = next((n for n, x in enumerate(execs) if x["argv"] is line), len(execs))
+    out = {}
+    for x in execs[at + 1:]:
+        if x["ppid"] == execs[at]["pid"]:
+            out.setdefault(x["pid"], []).append(x)
+    return out, execs[at + 1:]
+
+
+def is_command(programs):
+    return programs[0]["exe"].startswith(CODEX) and programs[0]["argv"][1:2] == [SETUP]
 
 
 def commands(execs):
-    """The commands the tool shell started, without what Codex runs through it
-    by itself: its snapshot, derm's hooks, lsb_release, the routed server."""
-    own = re.compile(rf"'{DERM}' hook codex (pre|post)(;|$)" r"""|if \[ -z "\$\{BASH_ENV-\}" \].*\necho '# Snapshot file'\n"""
-                     rf'|set -e; \. "{NEW}/shell_snapshots/', re.S)
-    return [x for x in execs if x["exe"] == DERM and re.match("--derm-tool-entry=(sh|shell):", (x["argv"] + ["", ""])[1])
-            and x["argv"][2:] != ["/bin/sh", "/usr/bin/lsb_release", "-a"] and not own.match(x["argv"][-1])]
+    """The first program of each command a tool call started."""
+    return [p[0] for p in children(execs)[0].values() if is_command(p)]
+
+
+def hooks(execs, what):
+    """When each of Codex's own calls of derm's hook started: in a process of
+    Codex's that is no tool's command, or in that process's child."""
+    kids, since_ = children(execs)
+    own = {pid for pid, p in kids.items() if not is_command(p)}
+    return [x["at"] for x in since_
+            if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", what] and {x["pid"], x["ppid"]} & own]
+
+
+def strangers(execs):
+    """What Codex sent to derm's tool shell that is neither a tool's command
+    nor, by its whole text, Codex's own: derm's hooks as Codex's line has
+    them, the snapshot and its test, lsb_release."""
+    line = [x[1] for x in words(session(execs)) if x[-1].startswith("hooks=")]
+    out = []
+    for p in children(execs)[0].values():
+        for a in [] if is_command(p) else [x["argv"] for x in p if x["exe"] == DERM]:
+            if not re.match("--derm-tool-entry=(sh|shell):", (a + ["", ""])[1]):
+                continue
+            digest = hashlib.sha256(a[-1].encode("utf-8", "surrogateescape")).hexdigest()
+            hook = re.fullmatch(rf"'{DERM}' hook codex (pre|post)(;.*)?", a[-1], re.S) and line and a[-1] in line[-1]
+            if not (hook or digest == SNAPSHOT or a[3:] == ["/usr/bin/lsb_release", "-a"]
+                    or re.fullmatch(rf'set -e; \. "{NEW}/shell_snapshots/[0-9a-f-]+\.tmp-\d+"', a[-1])):
+                out.append(digest)
+    return out
 
 
 def counts_differ(seen, lines):
-    """C22, for every attempt, whatever the model did: each decision and each
-    result the account posted has its own start of derm's hook in the audit
-    log, and the other way round; a command ran only where one was allowed.
-    The daemon stamps a record's time itself. None, or the mismatch."""
-    execs, pre, post = seen["execs"], hooks(seen["execs"], "pre"), hooks(seen["execs"], "post")
-    rows = [(e.get("kind"), e.get("at"), e["detail"]) for e in events(lines) if e.get("source") == "adapter"]
-    asked, done = ([x for x in rows if x[0] == k] for k in ("approval", "tool.call"))
-    for what, recs, runs in (("decisions", asked, pre), ("results", done, post)):
+    """C22, for every attempt, whatever the model did: every account-posted
+    record is held to what the kernel saw, and the other way round. The
+    daemon stamps a record's time itself. None, or the mismatch."""
+    # The daemon stores an event posted with no detail as {"value": null}, and
+    # one with a list as {"value": [..]} (derm ff625db, run with a chat token).
+    bad = [e for e in all_events(lines) if e.get("source") in ("adapter", "approval", "otel") and
+           not (isinstance(e.get("detail"), dict) and isinstance(e.get("at"), int) and set(e["detail"]) - {"value", "harnessAt"})]
+    if bad:
+        return f"mismatch (C22): {len(bad)} records with no detail or time, or one of another shape"
+    ends = {e.get("kind"): e.get("at") for e in events(lines) if e.get("source") == "run"}
+    first, last = ends.get("run.start"), ends.get("run.stop")
+    if first is None or last is None:
+        return "mismatch (C22): records missing: no run.start or no run.stop"
+    late = [e for e in events(lines) if e.get("source") in ("adapter", "approval", "otel") and not first <= e["at"] <= last]
+    if late:
+        return f"mismatch (C22): a {late[0]['source']} record at {late[0]['at']}, the turn ran {first} to {last}"
+    return gate_differs(seen["execs"], events(lines)) or otel_differs(seen["execs"], lines)
+
+
+def gate_differs(execs, rows):
+    """The gate's `adapter` records and the daemon's approval pairs."""
+    pre, post = sorted(hooks(execs, "pre")), sorted(hooks(execs, "post"))
+    of = {k: sorted((e for e in rows if (e["source"], e["kind"]) == ("adapter", k)), key=lambda e: e["at"])
+          for k in ("approval", "tool.call", "install.call", "taint.mark", "taint.review")}
+    other = [e["kind"] for e in rows if e["source"] == "adapter" and e["kind"] not in of]
+    if other:
+        return f"mismatch (C22): derm's hook for Codex posts no {other}"
+    for what, recs, runs in (("decisions", of["approval"], pre), ("results", of["tool.call"], post)):
         if len(recs) != len(runs):
             return f"mismatch (C22): {len(recs)} gate {what} recorded, derm's hook for them started {len(runs)} times"
-    allowed = [d.get("tool") for _, _, d in asked if d.get("decision") == "allow"]
-    ended = [d.get("tool") for _, _, d in done]
-    over = sorted({str(t) for t in ended if ended.count(t) > allowed.count(t)})
-    if over:
-        return f"mismatch (C22): more results than allowed calls of {over}"
+        for e, began in zip(recs, runs, strict=True):
+            if e["at"] / 1000 < began - TICK:
+                return f"mismatch (C22): one of the {what} is recorded at {e['at']}, its hook started at {began}"
+    calls = {e["detail"].get("toolUseId"): e for e in of["approval"]}
+    if len(calls) != len(of["approval"]) or None in calls:
+        return "mismatch (C22): two decisions name one call, or one names none"
+    # Every other record is one of a decided call's.
+    for kind in ("tool.call", "install.call", "taint.mark", "taint.review"):
+        names = [e["detail"].get("toolUseId") for e in of[kind]]
+        if set(names) - set(calls) or (kind in ("tool.call", "taint.mark") and len(set(names)) != len(names)):
+            return f"mismatch (C22): the {kind} records are not one of a decided call each"
+    for e in of["tool.call"]:
+        call = calls[e["detail"]["toolUseId"]]
+        said = (call["detail"].get("tool"), call["detail"].get("decision"))
+        if said != (e["detail"].get("tool"), "allow") or e["at"] < call["at"]:
+            return "mismatch (C22): a result is of a call that was refused, of another tool, or not decided yet"
+    for e in of["taint.mark"]:
+        if e["detail"].get("tool") != calls[e["detail"]["toolUseId"]]["detail"].get("tool"):
+            return "mismatch (C22): a taint mark names another tool than its call"
+    return pairs_differ(rows, calls) or commands_differ(execs, of, pre, rows)
+
+
+def pairs_differ(rows, calls):
+    """Each `ask` has its one request and one answer that fits, and no other
+    decision has any."""
+    pairs = {}
+    for e in rows:
+        if e["source"] == "approval":
+            pairs.setdefault(e["detail"].get("requestId"), []).append(e)
+    asks = {f"ap-codex-{n}": e for n, e in calls.items() if e["detail"].get("policyAction") == "ask"}
+    if set(pairs) != set(asks):
+        return f"mismatch (C22): {len(asks)} decisions were asked about, the daemon has {len(pairs)} requests"
+    for n, e in asks.items():
+        d, two = e["detail"], pairs[n]
+        want = "yes" if d.get("decision") == "allow" else "no"
+        if len(two) != 2 or "answer" in two[0]["detail"] or two[1]["detail"].get("answer") != want:
+            return "mismatch (C22): the daemon's request and answer do not fit the decision"
+        a, b = (x["detail"] for x in two)
+        if a.get("request") != b.get("request") or not a.get("tool") == b.get("tool") == d.get("tool") or \
+                not str(a.get("request")).startswith(f"{d.get('tool')}: ") or not two[0]["at"] <= two[1]["at"] <= e["at"]:
+            return "mismatch (C22): the daemon's request is about another call than the decision"
+    fits = {("allow", "allow"), ("allow", "ask"), ("deny", "allow"), ("deny", "ask"), ("deny", "deny")}
+    if any((e["detail"].get("decision"), e["detail"].get("policyAction")) not in fits for e in calls.values()):
+        return "mismatch (C22): a decision does not fit its policy"
+    return None
+
+
+def commands_differ(execs, of, pre, rows):
+    """One to one: each command Codex started and each `bash` decision that
+    allowed one. A decision holds no command text; a refused one's request
+    does, and that text may not start afterwards."""
+    new = strangers(execs)
+    if new:
+        return f"mismatch (C22): Codex sent derm's tool shell texts that are no tool call's and not its own: sha256 {new}"
+    ran = sorted(commands(execs), key=lambda x: x["at"])
+    shell = [(e, began) for e, began in zip(of["approval"], pre, strict=True) if e["detail"].get("tool") == "bash"]
+    allowed = [e for e, _ in shell if e["detail"].get("decision") == "allow"]
+    refused = [(e, began) for e, began in shell if e["detail"].get("decision") != "allow"]
+    if len(ran) != len(allowed):
+        return f"mismatch (C22): Codex started {len(ran)} commands, the records allow {len(allowed)}"
+    for x, e in zip(ran, allowed, strict=True):
+        if x["at"] < e["at"] / 1000 - TICK:
+            return f"mismatch (C22): a command started at {x['at']}, the decision that allows it is of {e['at']}"
+        if any(e["at"] / 1000 + TICK < began and d["at"] / 1000 <= x["at"] + TICK for d, began in refused):
+            return "mismatch (C22): a command started after a later call that the records say was refused"
+    asked = {e["detail"].get("requestId"): e["detail"].get("request") for e in rows if e["source"] == "approval"}
+    below = {x["pid"] for x in ran}
+    texts = []
+    for x in children(execs)[1]:
+        if x["ppid"] in below or x["pid"] in below:
+            below.add(x["pid"])
+            texts.append((x["at"], " ".join((x["argv"] or [""])[-1].split())))
+    for d, began in refused:
+        text = str(asked.get(f"ap-codex-{d['detail'].get('toolUseId')}", "")).removeprefix("bash: ")
+        cut = text.removesuffix("…")
+        if text and any(at > began and (t.startswith(cut) if cut != text else t == text) for at, t in texts):
+            return "mismatch (C22): a command the records say was refused was started"
+    said = {e["detail"]["toolUseId"]: e["detail"].get("decision") for e, _ in shell}
+    for d in (e["detail"] for e in of["install.call"]):
+        if said.get(d["toolUseId"]) != d.get("decision") or d.get("decision") is None or \
+                (d["decision"] == "allow" and not any(str(d.get("manager")) in t for _, t in texts)):
+            return "mismatch (C22): an install record fits no command's decision, or no command that ran"
+    return None
+
+
+# Codex's events by the daemon's kind for them (otel_receiver/normalize.rs).
+OTEL = {"conversation_starts": "session.start", "user_prompt": "prompt", "api_request": "model.request",
+        "tool_decision": "approval", "tool_result": "tool.call"}
+# The others Codex 0.167.2 can log that the daemon keeps (codex-rs/otel).
+OTHER_OTEL = ("auth_recovery", "turn_cost", "sandbox_outcome", "guardian_assessment", "skill_invocation", "agent_response",
+              "additional_context", "after_transition", "turns", "plugin_install_suggestion", "plugin_install_elicitation_sent")
+
+
+@functools.cache
+def codex_version():
+    """Of the package root installed; the account cannot write it."""
+    with open(CODEX + "package.json") as f:
+        return json.load(f)["version"]
+
+
+def telemetry(lines, name):
+    """The attributes of Codex's own records of one event."""
+    return [d["attributes"] for d in (e["detail"] for e in events(lines) if e.get("source") == "otel")
+            if d.get("event") == "codex." + name]
+
+
+def statuses(lines):
+    """What each model request was answered, by Codex's records."""
+    got = [a.get("http.response.status_code") for a in telemetry(lines, "api_request")
+           if str(a.get("endpoint")).startswith("/responses")]
+    return [x for x in got if x is not None]
+
+
+def own_calls(lines):
+    """(call_id, tool) of each result of a call the model itself made, by
+    Codex's records. A call made inside code mode's cell is `exec-<uuid>`."""
+    return [(a.get("call_id"), a.get("tool_name")) for a in telemetry(lines, "tool_result")
+            if not str(a.get("call_id")).startswith("exec-")]
+
+
+def otel_differs(execs, lines):
+    """Codex's telemetry, which the chat's token may post too (C22R-4), held
+    to Codex's own line, the commands it started and the daemon's `tap.*`
+    records. A turn that did not end well may have posted none (a usage
+    limit, seen), but nothing that differs."""
+    argv = session(execs)
+    last = {k: v.strip('"') for k, v in (x[1].split("=", 1) for x in words(argv) if x[0] == "-c" and "=" in x[-1])}
+    start = next(e["at"] for e in events(lines) if (e.get("kind"), e.get("source")) == ("run.start", "run"))
+    tap = detail(lines, "tap.request", "tap")
+    models = {d.get("model") for d in tap} or {last.get("model")} - {None}
+    for e in (e for e in events(lines) if e.get("source") == "otel"):
+        d, a = e["detail"], e["detail"].get("attributes")
+        name = str(d.get("event")).removeprefix("codex.")
+        if d.get("event") != "codex." + name or name not in (*OTEL, *OTHER_OTEL) or not isinstance(a, dict) or \
+                e.get("kind") != OTEL.get(name, "otel." + name):
+            return f"mismatch (C22): an otel record of kind {str(e.get('kind'))[:40]!r} is none of Codex's"
+        if not isinstance(d.get("harnessAt"), int) or not start <= d["harnessAt"] <= e["at"] + TICK * 1000:
+            return f"mismatch (C22): Codex's {name} names a time outside the turn"
+        if (models and a.get("model") not in (*models, None)) or a.get("app.version") not in (codex_version(), None):
+            return f"mismatch (C22): Codex's {name} names another model or version"
+    servers = sorted({k.split(".")[1] for k in last if k.startswith("mcp_servers.")})
+    line = {"sandbox_policy": last.get("sandbox_mode"), "approval_policy": last.get("approval_policy"),
+            "provider_name": last.get(f"model_providers.{last.get('model_provider')}.name")}
+    sessions, prompts = telemetry(lines, "conversation_starts"), telemetry(lines, "user_prompt")
+    for a in sessions:
+        if sorted(str(a.get("mcp_servers")).split(", ")) != servers or any(v and a.get(k) != v for k, v in line.items()):
+            return "mismatch (C22): Codex's session record does not fit its own line"
+    if any(a.get("prompt_length") != str(len(next(w for w in argv if is_prompt(w)))) for a in prompts):
+        return "mismatch (C22): Codex's prompt record has another length than the prompt on its line"
+    decided = [a.get("decision") for a in telemetry(lines, "tool_decision") if a.get("tool_name") == "exec_command"]
+    if set(decided) - {"approved"}:
+        return "mismatch (C22): Codex's own decision on a command is not `approved`"
+    results = [(a.get("tool_name"), a.get("success")) for a in telemetry(lines, "tool_result")]
     ran = len(commands(execs))
-    if ran < ended.count("bash") or (ran and "bash" not in allowed):
-        return f"mismatch (C22): {ran} commands ran; by the records {allowed.count('bash')} allowed, {ended.count('bash')} ended"
-    ends = {e.get("kind"): e.get("at") for e in events(lines) if e.get("source") == "run"}
-    if "run.start" not in ends:
-        return None  # no turn: each judge refuses that itself
-    first, last = ends["run.start"], ends.get("run.stop", float("inf"))
-    for what, recs, runs in (("decision", asked, pre), ("result", done, post)):
-        for (_, at, _), began in zip(sorted(recs, key=lambda x: x[1]), sorted(runs), strict=True):
-            if not first <= at <= last or at / 1000 < began - TICK:
-                return f"mismatch (C22): a {what} recorded at {at}: its hook started at {began}, the turn ran {first} to {last}"
+    pairs = [("sessions", len(sessions), 1), ("prompts", len(prompts), 1), ("decisions on commands", len(decided), ran),
+             ("results of commands", len([t for t, _ in results if t == "exec_command"]), ran),
+             ("patches done", results.count(("apply_patch", "true")),
+              len([d for d in detail(lines, "tool.call", "adapter") if d.get("tool") == "apply_patch"]))]
+    if tap:
+        says, saw = statuses(lines), [d.get("status") for d in tap]
+        pairs += [(f"answers {x}", says.count(x), saw.count(x)) for x in sorted({*says, *saw}, key=str)]
+        says, saw = own_calls(lines), {(d.get("callId"), d.get("tool")) for d in detail(lines, "tap.call", "tap")}
+        pairs += [(f"results of one call, {x[1]}", says.count(x), int(x in saw)) for x in sorted({*says, *saw}, key=str)]
+    ended = [d.get("exitCode") for d in detail(lines, "run.stop", "run")] == [0]
+    for what, says, saw in pairs:
+        if says > saw or (ended and says != saw):
+            return f"mismatch (C22): Codex's telemetry has {says} {what}, root has {saw}"
     return None
 
 
@@ -912,7 +1136,7 @@ def call_differs(seen, lines):
         return f"mismatch (C22): the records of the fixed call are {got}"
     allow, done, ask, answer, deny = (e["detail"] for e in rows)
     pre, post, ran = hooks(seen["execs"], "pre"), hooks(seen["execs"], "post"), commands(seen["execs"])
-    if [x["argv"][-1] for x in ran] != [the_command()]:
+    if [(x["argv"][6], *x["argv"][9:]) for x in ran] != [(PA, "-c", the_command())]:
         return f"mismatch (C22): the tool shell started {len(ran)} commands, not the fixed one once"
     if not pre[0] <= ran[0]["at"] <= post[0] <= pre[1]:
         return "mismatch (C22): audit's order is not hook, command, hook, hook"
@@ -934,6 +1158,9 @@ def call_differs(seen, lines):
     if done.get("toolUseId") != allow.get("toolUseId") or \
             {ask.get("requestId"), answer.get("requestId")} != {f"ap-codex-{deny.get('toolUseId')}"}:
         return "mismatch (C22): the records of one call name different calls"
+    # The scripted model has no tap: root's script is one call and a last reply.
+    if not detail(lines, "tap.request", "tap") and (statuses(lines), [t for _, t in own_calls(lines)]) != ([200, 200], ["exec"]):
+        return "mismatch (C22): Codex's telemetry is not of the script's one call and two answers"
     return None
 
 
@@ -1185,7 +1412,7 @@ def of_chat(lines):
     ids = [e.get("chatId") for e in events(lines) if (e.get("kind"), e.get("source")) == ("run.start", "run")]
     if len(ids) != 1:
         return lines
-    return [x for x in lines if [e.get("chatId") for e in events([x])] == ids]
+    return [x for x in lines if [e.get("chatId") for e in all_events([x])] == ids]
 
 
 def mark():
@@ -1288,7 +1515,7 @@ def main(step):
     except Failed as e:
         log(f"{'TONY' if e.rc == 77 else 'FAIL'}: {e}")
         return e.rc
-    except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError) as e:
+    except (OSError, subprocess.SubprocessError, LookupError, ValueError, TypeError, AttributeError) as e:
         log(f"FAIL: not settled: {type(e).__name__}: {e}")
     finally:
         if os.path.lexists(CAN):
