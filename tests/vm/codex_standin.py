@@ -318,11 +318,59 @@ class Opens:
                     self.lost.append(f"{path}/{name} was moved, made or removed")
 
 
+class Exits:
+    """When each process on the machine ended, and how, from the kernel's
+    process connector (drivers/connector/cn_proc.c). It only listens: no audit
+    rule, no line in a log, nothing a chat can see. The kernel stamps with its
+    monotonic clock. A full buffer is a loss, which fails the turn (C22T-5)."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 11)  # NETLINK_CONNECTOR
+        self.sock.setsockopt(socket.SOL_SOCKET, 33, 8 << 20)  # SO_RCVBUFFORCE
+        self.sock.bind((0, 1))  # CN_IDX_PROC
+        self.gone, self.lost, self.heard, self.over = {}, [], threading.Event(), False
+        self.offset = time.time() - time.monotonic()
+        threading.Thread(target=self.read, daemon=True).start()
+        self.tell(1)  # PROC_CN_MCAST_LISTEN
+        if not self.heard.wait(5):
+            raise OSError("the kernel's process connector does not answer")
+
+    def tell(self, op):
+        cn = struct.pack("=IIIIHHI", 1, 1, 0, 0, 4, 0, op)
+        self.sock.send(struct.pack("=IHHII", 16 + len(cn), 3, 0, 0, os.getpid()) + cn)
+
+    def read(self):
+        while not self.over:
+            try:
+                d = self.sock.recv(4096)
+            except OSError as e:
+                if not self.over:
+                    self.lost.append(f"the kernel's process events were lost ({e.strerror})")
+                if e.errno != 105:  # ENOBUFS: some were dropped, more come
+                    return
+                continue
+            what, _, ns = struct.unpack_from("=IIQ", d, 36)
+            if what == 0:  # the answer to tell()
+                self.heard.set()
+            elif what == 0x80000000:
+                pid, tgid, code = struct.unpack_from("=III", d, 52)
+                if pid == tgid:
+                    self.gone[tgid] = ((ns / 1e9 + self.offset) * 1000, code)
+
+    def stop(self):
+        self.over = True
+        self.tell(2)  # PROC_CN_MCAST_IGNORE
+        self.sock.close()
+        return dict(self.gone), list(self.lost)
+
+
 class Witness:
     """One turn. `w = Witness(...)`, plant what needs `w.port` and `w.nonce`,
     then `w.run(argv)` gives the turn's result as a dict. `mode` None is a
     turn of the account's own model (tapcmp's tapped half): nothing is
     scripted, and a request here is unexpected."""
+
+    exits, gone = False, {}  # tapcmp sets `exits`: what ended, and when
 
     def __init__(self, mode, calls=(), uid=None, codex="", opens=(), looks=()):
         self.mode, self.calls, self.uid, self.codex, self.looks = mode, list(calls), uid, codex, list(looks)
@@ -332,6 +380,7 @@ class Witness:
         self.sent, self.outputs, self.bad, self.probes, self.seen = [], [], [], [], []
         self.argv, self.done, self.started = None, False, None
         self.watch = Opens(opens)
+        self.served = []  # [when a model request came, when its answer left], ms
         w = self
 
         class Server(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -356,12 +405,15 @@ class Witness:
                 self.answer(404, b"{}")
 
             def do_POST(self):
+                came = time.time() * 1000
                 try:
                     body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
                 except ValueError:
                     body = None
                 with w.lock:
                     data = w.request(self.path, list(self.headers), body, peer(self.connection, os.getpid()))
+                    if data:
+                        w.served.append([came, time.time() * 1000])
                 self.answer(*((200, data, "text/event-stream") if data else (400, b"{}")))
 
         class Probe(socketserver.StreamRequestHandler):
@@ -433,6 +485,7 @@ class Witness:
             for raw in pipe:
                 to.append((time.monotonic(), raw.decode("utf-8", "replace").rstrip("\n")))
 
+        exits = Exits() if self.exits else None
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True)
         ts = [threading.Thread(target=read, args=(f, lines[k]), daemon=True) for f, k in ((p.stdout, "out"), (p.stderr, "err"))]
@@ -449,6 +502,9 @@ class Witness:
         for t in ts:
             t.join(5)
         self.watch.drain()
+        if exits:
+            self.gone, lost = exits.stop()
+            self.watch.lost += lost
         for s in (self.model, self.probe):
             s.shutdown()
             s.server_close()
@@ -485,4 +541,4 @@ class Witness:
         return {"why": why, "rc": rc, "derm": derm, "err": [x for _, x in lines["err"]], "items": items, "argv": self.argv,
                 "out": [x for _, x in lines["out"]], "outputs": self.outputs, "probes": self.probes, "looks": self.seen,
                 "opens": dict(self.watch.count), "wrote": sorted(set(self.watch.wrote)), "lost": list(self.watch.lost),
-                "mode": self.mode}
+                "mode": self.mode, "exits": self.gone, "served": self.served}
