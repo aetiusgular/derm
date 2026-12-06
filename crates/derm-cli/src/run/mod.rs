@@ -2910,11 +2910,19 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     let refused_after_start: Option<String> = match user::macos::wire::confirm_started(pid) {
         Ok(()) => None,
         Err(why) => {
-            // SAFETY: kill(2) on the pid this run started and still waits on.
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            // Review 2 L1: kill's result is read; a chat that could not be
+            // stopped is said, and the lock stays until it ends (fail safe).
+            let kill = |p: u32| {
+                // SAFETY: kill(2) on the pid this run started and still waits on.
+                if unsafe { libc::kill(p as libc::pid_t, libc::SIGTERM) } == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            };
+            for line in user::macos::wire::stop_refused(pid, &why, &kill) {
+                say(holding, &line);
             }
-            say(holding, &why);
             Some(why)
         }
     };

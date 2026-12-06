@@ -1087,6 +1087,17 @@ fn open_dir_at(at: libc::c_int, name: &str) -> Result<Option<(libc::c_int, libc:
     Ok(Some((fd, st)))
 }
 
+/// Whether an `fstat` is a folder this process just made: a folder of its
+/// effective uid (root's, in the helper) with no folder inside (`st_nlink`
+/// 2: itself and `.`).
+fn just_made(st: &libc::stat) -> bool {
+    // SAFETY: geteuid cannot fail.
+    let maker = unsafe { libc::geteuid() };
+    mode_bits(st.st_mode) & mode_bits(libc::S_IFMT) == mode_bits(libc::S_IFDIR)
+        && st.st_uid == maker
+        && st.st_nlink == 2
+}
+
 /// Whether an `fstat` is a folder of `uid`'s at exactly 0700.
 fn own_private_dir(st: &libc::stat, uid: u32) -> bool {
     mode_bits(st.st_mode) & mode_bits(libc::S_IFMT) == mode_bits(libc::S_IFDIR)
@@ -1162,10 +1173,16 @@ fn make_folder_at_with(
         ));
     }
     between();
-    let Some((fd, _)) = open_dir_at(at.0, last)? else {
+    let Some((fd, fresh)) = open_dir_at(at.0, last)? else {
         return refuse(last);
     };
     let made = Fd(fd);
+    // Review 1 I1, review 2 L2: the entry opened is the one just made, or
+    // root gives nothing away: a folder of the maker's (root, in the
+    // helper) with no folder inside (`st_nlink` 2), else refuse.
+    if !just_made(&fresh) {
+        return refuse(last);
+    }
     // SAFETY: `made` is an open folder of ours (root's, just made).
     if unsafe { libc::fchown(made.0, uid, gid) } != 0 || unsafe { libc::fchmod(made.0, 0o700) } != 0
     {

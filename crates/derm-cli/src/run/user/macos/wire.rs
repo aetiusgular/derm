@@ -303,27 +303,75 @@ fn sha256_hex(text: &str) -> String {
         .collect()
 }
 
-/// Whether, in `procs` (the account's processes, `kinfo::processes_of`),
-/// `sudo_pid` itself or a direct child of it runs as the account with all
-/// three uids: the helper drops (step 9) only after its sweep (step 8), and
-/// the sweep's own children are the helper's, never sudo's.
+/// Whether, in `procs` (the account's processes, `kinfo::processes_of`,
+/// read **before** `parent_of` and `is_sudo` are asked), the helper runs
+/// as the account with all three uids. The helper drops (step 9) only
+/// after its sweep (step 8); each sweep round's child drops too, before
+/// its `kill(-1)`, so the helper is told from its own children by sudo's
+/// shape, read from sudo_pid's image (fix 3a; sudo 1.9.17p2's source):
+///
+/// - **in place** (sudoers' `close` unset: `direct_exec_allowed`,
+///   `src/exec.c:405-421, 495-502`): sudo_pid no longer runs sudo's image;
+///   only sudo_pid itself counts, never its children (the sweep's; review
+///   1 L1);
+/// - **fork, no pty** (`exec_nopty`): sudo_pid runs sudo's image and the
+///   helper is its child;
+/// - **pty** (the default: `use_pty` on since 1.9.14, NEWS; `exec_pty`
+///   forks the monitor, `src/exec_pty.c:1342`, which forks the command,
+///   `src/exec_monitor.c:625`): the helper's parent is sudo_pid's child
+///   and runs sudo's image (review 1 L2).
+///
+/// A parent that does not run sudo's image (the helper, in the fork shape)
+/// is never taken for a monitor: the helper's own children never count.
+/// Once sudo_pid is seen not to run sudo's image it never runs it again
+/// before the helper is past its sweep (an exec is one way; only the
+/// harness, after the drop, could exec sudo).
 pub(crate) fn dropped_in(
     procs: &[derm_core::kinfo::Owned],
     parent_of: &dyn Fn(u32) -> Option<u32>,
-    _is_sudo: &dyn Fn(u32) -> bool,
+    is_sudo: &dyn Fn(u32) -> bool,
     sudo_pid: u32,
     uid: u32,
 ) -> bool {
-    procs.iter().any(|p| {
-        !p.zombie
-            && p.ruid == uid
-            && p.euid == uid
-            && p.svuid == uid
-            && (p.pid == sudo_pid || parent_of(p.pid) == Some(sudo_pid))
+    let account = |p: &&derm_core::kinfo::Owned| {
+        !p.zombie && p.ruid == uid && p.euid == uid && p.svuid == uid
+    };
+    let candidates: Vec<&derm_core::kinfo::Owned> = procs.iter().filter(account).collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    if candidates.iter().any(|p| p.pid == sudo_pid) && !is_sudo(sudo_pid) {
+        return true;
+    }
+    if !is_sudo(sudo_pid) {
+        return false;
+    }
+    candidates.iter().any(|p| match parent_of(p.pid) {
+        Some(parent) if parent == sudo_pid => true,
+        Some(monitor) => parent_of(monitor) == Some(sudo_pid) && is_sudo(monitor),
+        None => false,
     })
 }
 
-/// RED STUB (fix 3a): the image a pid runs.
+/// The program a pid runs (`proc_pidpath`: PROC_PIDPATHINFO, which XNU
+/// lets any user read, `bsd/kern/proc_info.c:2228-2240` at
+/// xnu-12377.121.6, `NO_CHECK_SAME_USER`; root's sudo included). `None`
+/// when it cannot be read, which never counts as sudo (fail safe).
+#[cfg(target_os = "macos")]
+pub(crate) fn image_of(pid: u32) -> Option<String> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: a buffer of PROC_PIDPATHINFO_MAXSIZE bytes, its size passed.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    String::from_utf8(buf).ok()
+}
+
+/// Off macOS no account chat starts; nothing is sudo.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn image_of(_pid: u32) -> Option<String> {
     None
 }
@@ -332,16 +380,26 @@ fn image_is_sudo(pid: u32) -> bool {
     image_of(pid).as_deref() == Some(SUDO)
 }
 
-/// sudo's image, the program `derm run` starts (`launch::sudo_argv`).
+/// sudo's image: the program `derm run` starts (`launch.rs`'s argv).
 pub(crate) const SUDO: &str = "/usr/bin/sudo";
 
-/// RED STUB (fix 3a): what `derm run` says after RCHK4-2 refused.
+/// After RCHK4-2 refused (review 2 L1): SIGTERM to sudo, which relays it
+/// to the command (sudo 1.9.17p2 `src/exec_nopty.c:176-197`,
+/// `src/exec_pty.c:885-905`). What `derm run` says: the refusal, and, when
+/// the signal could not be sent, that the chat runs on to its end with the
+/// account held (the lock stays until `finish`, fail safe).
 pub(crate) fn stop_refused(
-    _pid: u32,
+    pid: u32,
     why: &str,
-    _kill: &dyn Fn(u32) -> std::io::Result<()>,
+    kill: &dyn Fn(u32) -> std::io::Result<()>,
 ) -> Vec<String> {
-    vec![why.to_string()]
+    let mut lines = vec![why.to_string()];
+    if let Err(e) = kill(pid) {
+        lines.push(format!(
+            "derm run: the chat could not be stopped (SIGTERM to sudo, pid {pid}: {e}); it runs              on until it ends, the account stays held by it (no other chat of the account              starts), and derm run refuses at its end"
+        ));
+    }
+    lines
 }
 
 fn parent_on_system(pid: u32) -> Option<u32> {
