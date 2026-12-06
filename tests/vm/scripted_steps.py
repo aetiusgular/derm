@@ -1676,6 +1676,12 @@ def the_prompt():
 def live(plant):
     """One normal, tapped turn of the account's own model."""
     print("TURNS 1", flush=True)
+    return tapped_turn(plant)
+
+
+def tapped_turn(plant):
+    """Codex with the tap on, and the prompt for the fixed call. honest.py
+    uses it too, with a made-up model."""
     canary()
     w = cs.Witness(None, (), pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK, OK2])
     plant(w)
@@ -1836,26 +1842,40 @@ def mark():
         f.write(E("DERM_VM_RUN", "") + "\n")
 
 
-def tapcmp():
-    if os.path.lexists(MARKER):
-        os.unlink(MARKER)
+def ready():
+    """What every turn here needs, before the first: the Codex the field
+    table is for, and the kernel's process connector."""
     need(codex_version() == rf.CODEX, f"Codex {codex_version()} is installed, and record_fields.py is for {rf.CODEX}: its source "
          "must be read again for that table. No turn was run (C22T-2)")
     cs.Witness.exits = True
-    cs.Exits().stop()  # a kernel without it stops here, before any turn
+    cs.Exits().stop()
+
+
+def one_turn(run, kept, link):
+    """(turn, the chat's records), with what audit saw of it."""
+    t0, before, at = time.time(), audit_state(), len(records())
+    r = run(lambda w: plant_held(w, kept, link, (kept.text or "") + server("tapcmp", "server", w)))
+    lines = of_chat(since(at))
+    r["execs"] = execs_since(t0)
+    r["lost"] += audit_lost(before, audit_state())
+    kept.back()
+    return r, lines
+
+
+def scripted_turn(plant):
+    return turn("code", [{"cell": the_cell()}], linger=2, plant=plant)
+
+
+def tapcmp():
+    if os.path.lexists(MARKER):
+        os.unlink(MARKER)
+    ready()
     warm()
     mine, kept, link = PA + "/.codex/config.toml", Kept(NEW + "/config.toml"), PA + "/tapcmplink"
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
 
     def one(run):
-        """(turn, the chat's records), with what audit saw of it."""
-        t0, before, at = time.time(), audit_state(), len(records())
-        r = run(lambda w: plant_held(w, kept, link, (kept.text or "") + server("tapcmp", "server", w)))
-        lines = of_chat(since(at))
-        r["execs"] = execs_since(t0)
-        r["lost"] += audit_lost(before, audit_state())
-        kept.back()
-        return r, lines
+        return one_turn(run, kept, link)
 
     try:
         log_place()
@@ -1864,7 +1884,7 @@ def tapcmp():
         remove_layer()  # an empty .codex left here would have Codex trust the project (C17R-6)
         need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
         log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
-        half = one(lambda plant: turn("code", [{"cell": the_cell()}], linger=2, plant=plant))
+        half = one(scripted_turn)
         show("untapped half", half[0])
         log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
         why = root_check(*half)

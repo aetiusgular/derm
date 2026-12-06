@@ -120,6 +120,11 @@ of them. Their parsers and tests stay.
 
 ## The Linux gate
 
+`tapcmph` runs honest turns through tapcmp's own judge, with a made-up model and
+made-up sign-ins: 0 live turns, nothing leaves the VM, no audit rule added, no
+tapcmp marker. By name only, and alone in its request. Its `MEASURED` lines are
+for the numbers and slacks in `record_fields.py` (call C22; `honest.py`).
+
 `gate` runs ci.yml's `rust` and `node` jobs and `gate-suite` its `auto` job, in
 the VM (D8: repository code never runs on the rig's host). Both are by name
 only, use no harness turn, and are queued one gate step a
