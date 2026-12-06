@@ -674,7 +674,7 @@ pub(crate) fn store_hidden_from_tools(harness: &str, tool_shell: bool) -> bool {
 /// place, said at the start and in `run.start`.
 pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     let mut v = vec![
-        "the harness's own file tools, which run inside it (a read by the harness is not flagged)",
+        "the harness's own file tools, which run inside it (a read by the harness is not flagged; derm's gate asks for each call that names the store, by the path and where its links lead, and does not refuse it; a hard link to a store file or a link swapped between the check and the read is not caught, M-6)",
     ];
     if harness == "codex" {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
@@ -696,7 +696,7 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         // folder (P2R-4's rest); Pi's own write and edit tools take any
         // absolute path (Pi 1.6.0 `core/tools/write.js:31`,
         // `core/tools/path-utils.js:38-44`) and run inside Pi, so they can.
-        v.push("Pi itself after its own write and edit tools rewrite its per-chat agent folder (pi-chats/<chat>: settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork; commands through the tool shell cannot write that folder (F-5)");
+        v.push("Pi itself after its own write and edit tools rewrite its per-chat agent folder (pi-chats/<chat>: settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork; commands through the tool shell cannot write that folder (F-5); derm's gate asks for each such write (M-6)");
     }
     v
 }

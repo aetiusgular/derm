@@ -82,6 +82,18 @@ fn push(parts: &mut Vec<String>, c: &str) {
 /// and what follows it kept as written; a dangling last link resolved to its
 /// target. `Err` when a part cannot be looked at, or after 40 links.
 pub fn resolve(path: &Path) -> Result<PathBuf, String> {
+    resolve_with(path, false)
+}
+
+/// [`resolve`], with a part the caller may not look at (`EACCES`) taken as
+/// missing: what follows it is kept as written. For a check run as the
+/// harness's own uid (M-6, `account_store`): a folder the check cannot
+/// search, the harness cannot open through either.
+pub fn resolve_past_unsearchable(path: &Path) -> Result<PathBuf, String> {
+    resolve_with(path, true)
+}
+
+fn resolve_with(path: &Path, unsearchable_as_missing: bool) -> Result<PathBuf, String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     let parts = |p: &Path| -> Vec<OsString> {
@@ -120,7 +132,9 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
             Ok(_) => done = next,
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::ENOTDIR) =>
+                    || e.raw_os_error() == Some(libc::ENOTDIR)
+                    || (unsearchable_as_missing
+                        && e.kind() == std::io::ErrorKind::PermissionDenied) =>
             {
                 // Missing: what follows is made as written (`..` still
                 // drops a part, as the kernel would once it exists).

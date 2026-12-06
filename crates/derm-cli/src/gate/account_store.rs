@@ -1,0 +1,471 @@
+//! M-6 (F5R-9's `signin.read` half; P2R-4's rest; wave A3 run 6): a
+//! harness's own file tool that reaches an agent account's sign-in store
+//! (`<agents root>/<slug>/signin/...`) or its Pi chat folders
+//! (`<agents root>/<slug>/pi-chats/...`) is asked about, whatever the policy
+//! allows. A deny stays a deny ([`super::core`] runs this on an allow only).
+//!
+//! Why the gate: the harness's own file tools (Claude Code's Read, Write,
+//! Edit, NotebookEdit, Grep and Glob; Pi's read, write, edit, grep, find
+//! and ls; Codex's `apply_patch` and its function tools such as
+//! `view_image`) run inside the harness's process, which must read its own
+//! store, so neither the tool domain (which hides the store from tool
+//! commands) nor the daemon's `signin.read` flag (which leaves out the
+//! harness's own program, `installs/project.rs`) stands in front of them.
+//! Before this the default preset answered "allow, rule read allow" to
+//! Claude Code's Read of `signin/claude-code/.credentials.json` (merge
+//! check, `acct_merge2.md` Look out 3, V by run).
+//!
+//! What is read (each harness's own shapes at derm's pins; research in
+//! `plans/parallel/auto_A3_s6.md`):
+//! - the top-level string fields [`PATH_KEYS`] of any tool's input but a
+//!   shell's (a shell's commands run in the tool domain): Claude Code
+//!   2.1.322's `file_path` and `notebook_path` and Grep's and Glob's `path`;
+//!   Pi 1.6.0's `path`; a Codex function tool's raw arguments (`view_image`'s
+//!   `path`). The rest of [`PATH_KEYS`] are other agents' names for a path,
+//!   read too because an extra ask is the side that fails safe;
+//! - a path glob's `pattern` (Claude Code's Glob, Pi's find): its part
+//!   before the first wildcard, from the search's folder;
+//! - a patch's `*** Add/Update/Delete File:` and `*** Move to:` headers
+//!   (`patch_paths::named`, Codex's `apply_patch`);
+//! - a walk with no `path` (Grep, Glob, find, ls, grep): the call's folder.
+//!
+//! How a path is read: as written, trimmed (Claude Code's `expandPath`), and
+//! as Pi 1.6.0 reads it (`utils/paths.js:100-128`: Unicode spaces as spaces,
+//! a leading `@` dropped, `~` and `~/` as `$HOME`, a `file://` URL decoded);
+//! each joined to the call's folder lexically (`..` drops a part, as
+//! Node's `path.resolve` and Codex do) and also as the kernel walks it, and
+//! each followed through every link on the way (`patch_paths`). Any of those
+//! inside a store, or a walk's folder above one (`/`, `/var`, ...,
+//! `<agents root>/<slug>`), asks; so does a path that cannot be resolved (a
+//! link loop, a bad `file://` URL, `~` with no `$HOME`, a relative path with
+//! no folder). Names are compared in ASCII lower case, as macOS's default
+//! file system compares them.
+//!
+//! Not covered (named in the status doc): a hard link to a store file made
+//! elsewhere (the tool domain's Landlock refuses a link out of a hierarchy
+//! it does not grant, case 381; a harness's own file tools make no links);
+//! a link swapped between this check and the harness's open (as
+//! `patch_paths`); a bind mount of a store elsewhere; Unicode normalization
+//! of a name (macOS, where accounts are off, G2).
+
+use std::path::{Path, PathBuf};
+
+use derm_core::policy::{Step, SHELL_TOOLS};
+use derm_core::project::layout;
+use serde_json::Value;
+
+/// Where every agent account's home is: Linux's, and macOS's real path
+/// (`/var` is a link into `/private`): `derm-daemon`'s, the folders its
+/// `signin.read` flag reads by.
+pub const AGENTS_ROOTS: [&str; 2] = [
+    derm_daemon::installs::project::AGENTS_ROOT,
+    derm_daemon::installs::project::MAC_AGENTS_ROOT,
+];
+
+/// The input fields read as paths.
+pub const PATH_KEYS: [&str; 7] = [
+    "file_path",
+    "notebook_path",
+    "path",
+    "filePath",
+    "absolute_path",
+    "dir_path",
+    "directory",
+];
+
+/// Tools that walk a folder: with no path they start in the call's folder.
+const WALKERS: [&str; 4] = ["grep", "glob", "find", "ls"];
+
+/// Tools whose `pattern` is a path glob.
+const PATH_GLOBS: [&str; 2] = ["glob", "find"];
+
+/// What a path reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Inside `<root>/<slug>/signin`.
+    Signin,
+    /// Inside `<root>/<slug>/pi-chats`.
+    PiChats,
+    /// A folder above a store (`/` to `<root>/<slug>`).
+    Above,
+}
+
+/// The step and the reason when `normalized`'s input reaches a store; never
+/// the input's text.
+pub fn check(
+    normalized: &str,
+    input: &Value,
+    cwd: Option<&Path>,
+    home: Option<&str>,
+) -> Option<(Step<'static>, String)> {
+    if cfg!(not(unix)) || SHELL_TOOLS.contains(&normalized) {
+        return None;
+    }
+    let mut named: Vec<String> = Vec::new();
+    if let Value::Object(fields) = input {
+        for k in PATH_KEYS {
+            if let Some(Value::String(s)) = fields.get(k) {
+                named.push(s.clone());
+            }
+        }
+        let root = fields
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
+        if WALKERS.contains(&normalized) && !named.iter().any(|s| !s.is_empty()) {
+            named.push(".".into());
+        }
+        if PATH_GLOBS.contains(&normalized) {
+            if let Some(pattern) = fields.get("pattern").and_then(Value::as_str) {
+                let lit = literal_dir(pattern);
+                named.push(if lit.starts_with('/') {
+                    lit
+                } else {
+                    format!("{root}/{lit}")
+                });
+            }
+        }
+    }
+    if matches!(normalized, "apply_patch" | "patch") {
+        let mut texts = Vec::new();
+        strings(input, &mut texts, 0);
+        for t in texts {
+            named.extend(super::patch_paths::named(t));
+        }
+    }
+    if named.is_empty() {
+        return None;
+    }
+    let base = match cwd.filter(|c| c.is_absolute()) {
+        Some(c) => Some(c.to_path_buf()),
+        None => std::env::current_dir().ok(),
+    };
+    let mut unresolved = false;
+    let mut found: Option<Reach> = None;
+    for s in &named {
+        match reach_of(s, base.as_deref(), home) {
+            Ok(Some(r)) => {
+                found = Some(match (found, r) {
+                    (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
+                    (Some(Reach::PiChats), _) | (_, Reach::PiChats) => Reach::PiChats,
+                    _ => Reach::Above,
+                })
+            }
+            Ok(None) => {}
+            Err(()) => unresolved = true,
+        }
+    }
+    match found {
+        Some(Reach::Signin) => Some((
+            Step::SecretPath,
+            "input names an agent account's sign-in store (signin/)".into(),
+        )),
+        Some(Reach::PiChats) => Some((
+            Step::RunsLaterPath,
+            "input names an agent account's Pi chat folder (pi-chats/), which Pi reads again"
+                .into(),
+        )),
+        Some(Reach::Above) => Some((
+            Step::SecretPath,
+            "input names a folder that holds agent accounts' sign-in stores".into(),
+        )),
+        None if unresolved => Some((
+            Step::SecretPath,
+            "a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store".into(),
+        )),
+        None => None,
+    }
+}
+
+/// What one named path reaches, in any of its readings; `Err` when one of
+/// them cannot be resolved and none reaches a store.
+fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<Option<Reach>, ()> {
+    let mut spellings = vec![s.to_string(), s.trim().to_string()];
+    let mut unresolved = false;
+    match pi_spelling(s, home) {
+        Ok(p) => spellings.push(p),
+        Err(()) => unresolved = true,
+    }
+    spellings.dedup();
+    let mut best: Option<Reach> = None;
+    let mut note = |r: Option<Reach>| {
+        if let Some(r) = r {
+            if best.is_none_or(|b| b == Reach::Above && r != Reach::Above) {
+                best = Some(r);
+            }
+        }
+    };
+    for sp in spellings.iter().filter(|s| !s.is_empty()) {
+        let (lexical, raw) = if sp.starts_with('/') {
+            (
+                super::patch_paths::lexical(Path::new("/"), sp),
+                PathBuf::from(sp),
+            )
+        } else if let Some(b) = base {
+            (super::patch_paths::lexical(b, sp), b.join(sp))
+        } else {
+            unresolved = true;
+            continue;
+        };
+        note(reach(&lexical));
+        for p in [&lexical, &raw] {
+            match super::patch_paths::resolve_past_unsearchable(p) {
+                Ok(real) => note(reach(&real)),
+                Err(_) => unresolved = true,
+            }
+        }
+    }
+    match best {
+        Some(r) => Ok(Some(r)),
+        None if unresolved => Err(()),
+        None => Ok(None),
+    }
+}
+
+/// `p`'s place against the agents' roots, by parts, in ASCII lower case.
+pub fn reach(p: &Path) -> Option<Reach> {
+    let parts: Vec<String> = p
+        .to_string_lossy()
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut out = None;
+    for root in AGENTS_ROOTS {
+        let r: Vec<&str> = root.split('/').filter(|c| !c.is_empty()).collect();
+        let n = parts.len();
+        let prefix = |len: usize| {
+            parts
+                .iter()
+                .take(len)
+                .map(String::as_str)
+                .eq(r.iter().copied().take(len))
+        };
+        if n >= r.len() + 2 && prefix(r.len()) {
+            match parts[r.len() + 1].as_str() {
+                x if x == layout::SIGNIN => return Some(Reach::Signin),
+                x if x == layout::PI_CHATS => return Some(Reach::PiChats),
+                _ => {}
+            }
+        } else if n <= r.len() + 1 && prefix(n.min(r.len())) {
+            out = Some(Reach::Above);
+        }
+    }
+    out
+}
+
+/// The path as Pi 1.6.0's `resolveToCwd` reads it before joining it
+/// (`utils/paths.js:100-123`: `normalizeUnicodeSpaces`, `stripAtPrefix`,
+/// `~` and `~/` from `os.homedir()`, which is `$HOME`, and a `file://` URL
+/// through `fileURLToPath`). `Err` where Pi would expand what derm cannot:
+/// `~` with no `$HOME`, or a URL `fileURLToPath` refuses.
+fn pi_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
+    let mut p: String = s
+        .chars()
+        .map(|c| {
+            if matches!(
+                c,
+                '\u{A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+            ) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    if let Some(rest) = p.strip_prefix('@') {
+        p = rest.to_string();
+    }
+    if p == "~" || p.starts_with("~/") {
+        let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
+    }
+    if p.len() >= 7 && p[..7].eq_ignore_ascii_case("file://") {
+        return file_url_path(&p[7..]);
+    }
+    Ok(p)
+}
+
+/// The path of a `file://` URL after its scheme, as WHATWG's parser and
+/// Node's `fileURLToPath` give it on POSIX: tabs and newlines dropped, `\`
+/// as `/`, an empty or `localhost` host only, no `%2F`, and percent escapes
+/// decoded (`..` is resolved later, lexically).
+fn file_url_path(rest: &str) -> Result<String, ()> {
+    let rest: String = rest
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let path = if rest.starts_with('/') {
+        rest.as_str()
+    } else if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+        &rest[9..]
+    } else {
+        return Err(());
+    };
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| ())?;
+            if let Ok(b) = u8::from_str_radix(hex, 16) {
+                if b == b'/' {
+                    return Err(());
+                }
+                out.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).map_err(|_| ())
+}
+
+/// The folder part of a glob before its first wildcard (`*`, `?`, `[`,
+/// `{`): `/a/b/*/c` is `/a/b`, `src/**` is `src`, `*.rs` is `.`.
+fn literal_dir(pattern: &str) -> String {
+    let cut = pattern.find(['*', '?', '[', '{']).unwrap_or(pattern.len());
+    let head = &pattern[..cut];
+    if cut == pattern.len() {
+        return head.to_string();
+    }
+    match head.rfind('/') {
+        Some(0) => "/".into(),
+        Some(i) => head[..i].to_string(),
+        None => ".".into(),
+    }
+}
+
+fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out, depth + 1)),
+        Value::Object(o) => o.values().for_each(|x| strings(x, out, depth + 1)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn m6_a_path_is_placed_against_both_roots_by_parts() {
+        let r = |p: &str| reach(Path::new(p));
+        assert_eq!(r("/var/lib/derm/agents/box/signin"), Some(Reach::Signin));
+        assert_eq!(
+            r("/var/lib/derm/agents/box/signin/codex/auth.json"),
+            Some(Reach::Signin)
+        );
+        assert_eq!(
+            r("/private/var/lib/derm/agents/m1/Signin/claude-code/x"),
+            Some(Reach::Signin)
+        );
+        assert_eq!(
+            r("/var/lib/derm/agents/box/pi-chats/abc/settings.json"),
+            Some(Reach::PiChats)
+        );
+        for above in [
+            "/",
+            "/var",
+            "/var/lib/derm",
+            "/var/lib/derm/agents",
+            "/var/lib/derm/agents/box",
+            "/private",
+            "/private/var/lib/derm/agents/m1",
+        ] {
+            assert_eq!(r(above), Some(Reach::Above), "{above}");
+        }
+        for none in [
+            "/var/lib/derm/agents/box/projects/0123456789abcdef/home/a",
+            "/var/lib/derm/agents/box/signinx/a",
+            "/var/lib/derm/agents/signin/a",
+            "/home/u/work/signin/codex/auth.json",
+            "/var/lib/dermx",
+            "/srv/w",
+        ] {
+            assert_eq!(r(none), None, "{none}");
+        }
+    }
+
+    #[test]
+    fn m6_pis_spelling_is_its_resolve_to_cwds() {
+        let h = Some("/h/u");
+        assert_eq!(pi_spelling("@/a/b", h), Ok("/a/b".into()));
+        assert_eq!(pi_spelling("~", h), Ok("/h/u".into()));
+        assert_eq!(pi_spelling("~/x", h), Ok("/h/u/x".into()));
+        assert_eq!(pi_spelling("@~/x", h), Ok("/h/u/x".into()));
+        assert_eq!(pi_spelling("~x", h), Ok("~x".into()));
+        assert_eq!(pi_spelling("~/x", None), Err(()));
+        assert_eq!(pi_spelling("a\u{A0}b", h), Ok("a b".into()));
+        assert_eq!(
+            pi_spelling("file:///v/%73ignin/a%20b?q#f", h),
+            Ok("/v/signin/a b".into())
+        );
+        assert_eq!(pi_spelling("FILE://localhost/v/x", h), Ok("/v/x".into()));
+        assert_eq!(pi_spelling("file:///v\\x\ty", h), Ok("/v/xy".into()));
+        assert_eq!(pi_spelling("file:///v/a%2Fb", h), Err(()));
+        assert_eq!(pi_spelling("file://host/v", h), Err(()));
+        assert_eq!(pi_spelling("file:///v/%zz%4", h), Ok("/v/%zz%4".into()));
+    }
+
+    #[test]
+    fn m6_a_globs_folder_is_its_part_before_the_first_wildcard() {
+        assert_eq!(literal_dir("/a/b/*/c"), "/a/b");
+        assert_eq!(literal_dir("/*"), "/");
+        assert_eq!(literal_dir("src/**"), "src");
+        assert_eq!(literal_dir("*.rs"), ".");
+        assert_eq!(literal_dir("a/{b,c}"), "a");
+        assert_eq!(literal_dir("/a/b/c.json"), "/a/b/c.json");
+    }
+
+    /// Each reading names its own reason: a store hit is never the
+    /// "cannot be resolved" ask.
+    #[test]
+    fn m6_the_reason_names_what_was_reached() {
+        let s = |input: Value, cwd: Option<&str>, home: Option<&str>| {
+            check("read", &input, cwd.map(Path::new), home).map(|(_, why)| why)
+        };
+        let signin = Some("input names an agent account's sign-in store (signin/)".to_string());
+        assert_eq!(
+            s(
+                serde_json::json!({"path": "file:///var/lib/derm/agents/b/%73ignin/codex/auth.json"}),
+                Some("/srv"),
+                None
+            ),
+            signin
+        );
+        assert_eq!(
+            s(
+                serde_json::json!({"path": "~/../../../signin/x"}),
+                Some("/srv"),
+                Some("/var/lib/derm/agents/b/projects/0123456789abcdef/home")
+            ),
+            signin
+        );
+        assert!(s(serde_json::json!({"path": "~/x"}), Some("/srv"), None)
+            .unwrap()
+            .contains("cannot be resolved"));
+        assert_eq!(
+            s(serde_json::json!({"path": "/srv/x"}), Some("/srv"), None),
+            None
+        );
+        assert_eq!(
+            check(
+                "bash",
+                &serde_json::json!({"command": "cat /var/lib/derm/agents/b/signin/x", "path": "/var/lib/derm/agents/b/signin"}),
+                None,
+                None
+            ),
+            None
+        );
+    }
+}

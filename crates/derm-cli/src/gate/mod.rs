@@ -21,6 +21,7 @@
 //! (wave 5b plan section 2.0, part 3; wave 6 plan section 2.0, part 3): a
 //! lane that needs a change writes a request.
 
+pub mod account_store;
 pub mod core;
 pub mod daemon;
 pub mod daemon_stop;

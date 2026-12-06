@@ -361,6 +361,21 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     if answer.action == Action::Deny {
         return answer;
     }
+    // M-6 (F5R-9's `signin.read` half, P2R-4's rest): a tool that reaches an
+    // agent account's sign-in store or Pi chat folder, its path resolved,
+    // asks whatever the policy allows (`account_store`); the redaction below
+    // still applies to the ask.
+    if answer.action == Action::Allow {
+        if let Some((step, why)) = super::account_store::check(
+            &answer.normalized_tool,
+            &call.tool_input,
+            call.cwd.as_deref(),
+            env.get("HOME"),
+        ) {
+            answer.action = Action::Ask;
+            answer.name_reason(policy::permission_of(step), why);
+        }
+    }
     // N-1 fix round 1, review R-1 fix 2: a write that lands in the chat's
     // own Codex home (the hook's `CODEX_HOME`, when Codex passes it on) asks,
     // whatever the folder is named.
