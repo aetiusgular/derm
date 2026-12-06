@@ -153,7 +153,22 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
-      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/root-macos.sh
+      # derm and its unit-test binary, built as the runner's user, for the
+      # script's root helper and run-as blocks (p3c's table, p3d review 2
+      # finding 2): the script installs derm's root copy from the first and
+      # runs two ignored tests of the second as root.
+      - name: build derm
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build -p derm-cli
+          cargo test -p derm-cli --bin derm --no-run 2>&1 | tee build.log
+          t="$(sed -n 's/^ *Executable unittests src\/main.rs (\(.*\))$/\1/p' build.log | tail -1)"
+          case "$t" in /*) ;; *) t="$PWD/$t" ;; esac
+          [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
+          echo "tests=$t" >>"$GITHUB_OUTPUT"
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos.sh
   node:
     runs-on: ubuntu-24.04
     steps:

@@ -23,9 +23,17 @@ SUDOERS=/private/etc/sudoers.d/derm-ci
 ANCHOR=com.apple/derm-ci
 CRONDENY=/usr/lib/cron/cron.deny
 PASSED=0 FAILED=0 TOKEN=""
+# derm's root helper and run-as (p3c's three root-macos blocks): a fourth
+# account in the real group name and C3's home shape, derm's root copy, the
+# registry and C5's sudoers rule for the person who ran sudo.
+DG=derm-agents DGID=4912 C=derm-cic CU=613 CSLUG=cic
+CH=/private/var/lib/derm/agents/$CSLUG
+LIB=/usr/local/lib/derm REGDIR=/private/etc/derm
+HSUDOERS=/private/etc/sudoers.d/derm-ci-helper
 
-for x in "$A" "$B"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
-dscl . -read "/Groups/$G" >/dev/null 2>&1 && { echo "$G exists" >&2; exit 2; }
+for x in "$A" "$B" "$C"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
+for g in "$G" "$DG"; do dscl . -read "/Groups/$g" >/dev/null 2>&1 && { echo "$g exists" >&2; exit 2; }; done
+for d in "$LIB" "$REGDIR" /private/var/lib/derm; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
@@ -37,7 +45,12 @@ cleanup() {
 	echo "== clean up"
 	[ -n "$TOKEN" ] && pfctl -X "$TOKEN" >/dev/null 2>&1
 	pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
-	rm -f "$SUDOERS"
+	rm -f "$SUDOERS" "$HSUDOERS"
+	id "$C" >/dev/null 2>&1 && sysadminctl -deleteUser "$C" >/dev/null 2>&1
+	dseditgroup -o delete "$DG" >/dev/null 2>&1
+	rm -rf "$LIB" "$REGDIR" /private/var/lib/derm
+	id "$C" >/dev/null 2>&1 && echo "  LEFT: $C"
+	for d in "$LIB" "$REGDIR" /private/var/lib/derm "$HSUDOERS"; do [ -e "$d" ] && echo "  LEFT: $d"; done
 	[ -f "$S/cron.deny.before" ] && cp "$S/cron.deny.before" "$CRONDENY"
 	[ -f "$S/cron.deny.absent" ] && rm -f "$CRONDENY"
 	crontab -r -u "$A" >/dev/null 2>&1
@@ -150,6 +163,71 @@ echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && note "befo
 crontab -r -u "$A" >/dev/null 2>&1
 echo "$A" >>"$CRONDENY"
 echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && bad "cron.deny did not stop $A" || ok "cron.deny stops $A"
+
+echo "== derm's root helper and run-as (p3c's root-macos blocks; contract C5)"
+# DERM_CI_DERM: the built derm; DERM_CI_TESTS: derm-cli's unit-test binary
+# (the workflow builds both as the runner's user before this script).
+derm_blocks() {
+	local P="${SUDO_USER:-}" out code
+	{ [ -x "${DERM_CI_DERM:-}" ] && [ -x "${DERM_CI_TESTS:-}" ]; } || { bad "DERM_CI_DERM and DERM_CI_TESTS must name the built derm and its test binary"; return; }
+	{ [ -n "$P" ] && [ "$P" != root ]; } || { bad "no person ran this through sudo (SUDO_USER)"; return; }
+	# derm's root copy (C6): root's folders, the helper a copy under its own name.
+	install -d -o root -g wheel -m 0755 "$LIB" "$LIB/bin"
+	install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm"
+	install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm-macos-account"
+	# The account (C2's group name, C3's home) and the folders the installer makes.
+	dseditgroup -o create -i "$DGID" "$DG" || { bad "group $DG"; return; }
+	sysadminctl -addUser "$C" -UID "$CU" -password "$(openssl rand -hex 16)" -home "$CH" -shell /usr/bin/false >/dev/null 2>&1
+	id "$C" >/dev/null 2>&1 || { bad "sysadminctl -addUser $C with the home $CH"; return; }
+	dseditgroup -o edit -a "$C" -t user "$DG"
+	install -d -o root -g wheel -m 0755 /private/var/lib/derm /private/var/lib/derm/agents
+	for d in "$CH" "$CH/signin" "$CH/signin/codex" "$CH/Library" "$CH/Library/Keychains"; do
+		install -d -o "$C" -g "$DG" -m 0700 "$d"
+	done
+	# The registry (C1): root's file in root's folder.
+	install -d -o root -g wheel -m 0755 "$REGDIR"
+	printf '{"version":1,"group":"%s","gid":%s,"accounts":[{"name":"%s","uid":%s,"subscription":"CI","home":"%s"}]}\n' \
+		"$DG" "$DGID" "$C" "$CU" "$CH" >"$REGDIR/agents.json"
+	chown root:wheel "$REGDIR/agents.json" && chmod 0644 "$REGDIR/agents.json"
+
+	# 1. FreshDrop -> the root copy's run-as: the installer's command as the
+	# account, any other refused (run_as_tests.rs, ignored in the plain run).
+	# 3. Lane B2's keychain recipe through FreshDrop reads 36 (C10).
+	for t in fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other \
+		keychain_recipe_through_fresh_drop_reads_36; do
+		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_CI_ACCOUNT="$C" "$DERM_CI_TESTS" --ignored --exact "run::user::macos::run_as::tests::$t" 2>&1)"
+		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::run_as::tests::$t ... ok" &&
+			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
+			ok "$t"
+		else
+			bad "$t"
+			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
+		fi
+	done
+	# The run-as is root's alone: the person gets a refusal.
+	out="$(as "$P" "$LIB/bin/derm" agents macos-run-as --uid "$CU" -- /usr/bin/security default-keychain -d user 2>&1)"
+	case "$out" in *"only root runs this"*) ok "the run-as refuses the person" ;; *) bad "the run-as as the person: $out" ;; esac
+
+	# 2. --present and --sweep-only through C5's rule (no SETENV), as the person.
+	printf '# derm CI (contract C5)\n%s ALL=(root) NOPASSWD: %s\n' "$P" "$LIB/bin/derm-macos-account" >"$S/hsudoers"
+	visudo -cf "$S/hsudoers" >/dev/null || { bad "visudo refused C5's rule"; return; }
+	install -o root -g wheel -m 0440 "$S/hsudoers" "$HSUDOERS"
+	local helper=(/usr/bin/sudo -n -- "$LIB/bin/derm-macos-account")
+	local rel=signin/codex/auth.json
+	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- "$rel" 2>&1)"; code=$?
+	[ "$code" = 3 ] && ok "--present: no store file, exit 3" || bad "--present with no file: exit $code: $out"
+	touch "$CH/$rel" && chown "$C:$DG" "$CH/$rel" && chmod 0600 "$CH/$rel"
+	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- "$rel" 2>&1)"; code=$?
+	[ "$code" = 0 ] && ok "--present: the store file, exit 0" || bad "--present with the file: exit $code: $out"
+	out="$(as "$P" "${helper[@]}" --present --account "$C" --home "$CH" -- /etc/master.passwd 2>&1)"; code=$?
+	case "$code:$out" in 1:*"not a sign-in store file"*) ok "--present refuses a path outside the table" ;; *) bad "--present /etc/master.passwd: exit $code: $out" ;; esac
+	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
+	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
+	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
+	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
+	rm -f "$HSUDOERS"
+}
+derm_blocks
 
 echo "== sysadminctl -deleteUser (step 19)"
 sysadminctl -deleteUser "$A" >/dev/null 2>&1

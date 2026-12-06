@@ -269,3 +269,61 @@ fn the_sudoers_rule_text_is_unchanged() {
          tony ALL=(root) NOPASSWD: /usr/local/lib/derm/bin/derm-macos-account\n"
     );
 }
+
+// ---- root-macos (p3c's red-test table; p3d review 2, finding 2) ----
+//
+// Run only by `scripts/auto/ci/root-macos.sh` as root on GitHub's macos-26
+// runner, after it installed derm's root copy at `ROOT_DERM`, wrote the
+// registry (`/private/etc/derm/agents.json`) and made the throwaway account
+// `DERM_CI_ACCOUNT` with its home; never on a person's Mac.
+
+/// The throwaway account the script made, from the registry as root.
+#[cfg(target_os = "macos")]
+fn ci_account() -> (u32, String) {
+    assert_eq!(
+        std::env::var("DERM_ROOT_MACOS_TEST").as_deref(),
+        Ok("1"),
+        "root-macos.sh runs this, as root, on a throwaway runner"
+    );
+    let name = std::env::var("DERM_CI_ACCOUNT").expect("DERM_CI_ACCOUNT");
+    let reg = super::super::helper::load_macos_registry().unwrap();
+    let a = reg.accounts.iter().find(|a| a.name == name).unwrap();
+    (a.uid, a.home.clone())
+}
+
+/// FreshDrop starts the root copy's run-as, which runs one of the
+/// installer's commands as the account (derm's own probe, exit 0, its one
+/// line) and refuses any other (`/usr/bin/id`), exit 1, naming why.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "root-macos only: root, derm's root copy and a throwaway account"]
+fn fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other() {
+    use crate::agents::macos::install::apply::SessionDrop;
+    let (uid, _) = ci_account();
+    let probe = [ROOT_DERM, "agents", "macos-probe"].map(String::from);
+    let ran = FreshDrop.run_as(uid, &probe, None);
+    assert_eq!(ran.code, 0, "{}", ran.out);
+    assert_eq!(ran.out.trim().lines().count(), 1, "{}", ran.out);
+    let ran = FreshDrop.run_as(uid, &["/usr/bin/id".to_string()], None);
+    assert_eq!(ran.code, 1, "{}", ran.out);
+    assert!(
+        ran.out.contains("not one of the installer's commands"),
+        "{}",
+        ran.out
+    );
+}
+
+/// Lane B2's keychain recipe (`apply::make_keychain`, its own
+/// `keychain_recipe` on stdin) through FreshDrop: the account's default
+/// keychain is the new one, its file the account's at 0600, and
+/// `show-keychain-info` exits 36 (locked, no interaction) in a new session.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "root-macos only: root, derm's root copy and a throwaway account"]
+fn keychain_recipe_through_fresh_drop_reads_36() {
+    use crate::agents::macos::install::apply;
+    let (uid, home) = ci_account();
+    let kc = apply::keychain_path(&home);
+    let mut host = apply::SystemHost { session: FreshDrop };
+    apply::make_keychain(&mut host, uid, &kc).unwrap();
+}
