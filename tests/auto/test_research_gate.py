@@ -24,6 +24,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 GATE = ROOT / "scripts/auto/research-gate"
 TRANSCRIPT = "a1b2c3d4e5f60718"
+# Fix round 4, L3: `arm` writes the integration branch's full remote-tracking name into the marker,
+# and `commits` takes no other BASE. Case.fetched() puts that branch at refs/remotes/origin/int.
+PIN = "on refs/remotes/origin/int\n"
 
 
 def load():
@@ -100,7 +103,7 @@ class Case(unittest.TestCase):
             self.env[f"GIT_{who}_NAME"], self.env[f"GIT_{who}_EMAIL"] = "t", "t@example.invalid"
         self.git("init", "-q", "-b", "main")
         self.put("src/a.c", "int a;\nint b;\n")
-        self.put("research/.gate", "on\n")
+        self.put("research/.gate", PIN)
         self.git("add", "-A")
         self.git("commit", "-qm", "base")
         self.put("research/.task", "T1\n")
@@ -963,6 +966,7 @@ class BaseByFullName(Case):
     def setUp(self):
         super().setUp()
         self.put("research/.gitignore", ".task\n")
+        self.put("research/.gate", f"on refs/remotes/origin/{self.INT}\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "ignore")
         remote = self.tmp / "remote.git"
@@ -1039,6 +1043,90 @@ class BaseByFullName(Case):
         code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/w")
         self.assertEqual(code, 0, out)
         self.assertIn("task T1 approved", out)
+
+    def test_a_worker_branch_typed_as_base_is_refused(self):
+        """Fourth review, L3: the worker pushes a branch named like an integration branch at its forged approval."""
+        self.forge(f"refs/heads/{self.INT}-approved")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}-approved..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"refs/remotes/origin/{self.INT}", out)
+        self.assertNotIn("task T1 approved", out)
+
+    def test_a_worker_branch_whose_marker_names_itself_is_refused(self):
+        """L3: the worker also rewrites the marker on its branch to name that branch."""
+        (self.worker / "research/.gate").write_text(f"on refs/remotes/origin/{self.INT}-approved\n")
+        self.g(self.worker, "commit", "-qam", "marker")
+        self.forge(f"refs/heads/{self.INT}-approved")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}-approved..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn("names", out)
+        self.assertNotIn("task T1 approved", out)
+
+    def test_a_range_with_no_commits_says_so(self):
+        """L3: an empty range is not a pass."""
+        self.git("fetch", "-q", "--no-tags", "origin")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/{self.INT}")
+        self.assertEqual(code, 5, out)
+        self.assertIn("no commits", out)
+        self.g(self.worker, "push", "-q", "origin", "w")
+        self.git("fetch", "-q", "--no-tags", "origin")
+        self.assertEqual(run_tool(self, "commits", "refs/remotes/origin/w..refs/remotes/origin/w")[0], 2)
+
+
+class ArmPins(Case):
+    """Fourth review, L3 and L4: `arm` takes the integration branch's full remote-tracking name
+    only, and writes it into the marker; `commits` takes no other BASE."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("rm", "-q", "research/.gate")
+        self.put("research/.gitignore", ".task\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "before the gate")
+        self.git("update-ref", "refs/remotes/origin/integration/x", "HEAD")
+
+    def test_arm_refuses_a_short_name(self):
+        for ref in ("origin/integration/x", "remotes/origin/integration/x", "integration/x", self.git("rev-parse", "HEAD")):
+            with self.subTest(ref=ref):
+                code, out = run_tool(self, "arm", ref)
+                self.assertEqual(code, 2, out)
+                self.assertFalse((self.r / ".gate").exists())
+
+    def test_arm_refuses_a_name_a_tag_shadows(self):
+        self.git("tag", "refs/remotes/origin/integration/x", "HEAD")
+        code, out = run_tool(self, "arm", "refs/remotes/origin/integration/x")
+        self.assertEqual(code, 2, out)
+        self.assertIn("ambiguous", out)
+
+    def test_arm_writes_the_full_name_and_commits_takes_no_other_base(self):
+        code, out = run_tool(self, "arm", "refs/remotes/origin/integration/x")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.r / ".gate").read_text(), "on refs/remotes/origin/integration/x\n")
+        self.git("add", "research")
+        self.git("commit", "-qm", "arm")
+        base = self.git("rev-parse", "HEAD")
+        self.arm_ref(base)
+        self.git("update-ref", "refs/remotes/origin/integration/y", base)
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x")
+        code, out = run_tool(self, "commits", "refs/remotes/origin/integration/x..HEAD")
+        self.assertEqual(code, 1, out)
+        code, out = run_tool(self, "commits", "refs/remotes/origin/integration/y..HEAD")
+        self.assertEqual(code, 2, out)
+        self.assertIn("refs/remotes/origin/integration/x", out)
+
+    def test_an_older_marker_is_refused_clearly(self):
+        """A marker from before fix round 4 names no branch: the hook still counts it, `commits` refuses it."""
+        self.put("research/.gate", "on\n")
+        self.git("add", "research")
+        self.git("commit", "-qm", "arm the old way")
+        self.refused(self.edit())
+        base = self.git("rev-parse", "HEAD")
+        self.put("src/a.c", "x")
+        self.git("commit", "-qam", "x")
+        code, out = run_tool(self, "commits", f"{self.fetched(base)}..HEAD")
+        self.assertEqual(code, 2, out)
+        self.assertIn("names no integration branch", out)
 
 
 class Off(Case):
@@ -1123,7 +1211,7 @@ class OldBranches(Case):
         self.git("add", "src")
         self.git("commit", "-qm", "before the marker")
         self.old = self.git("rev-parse", "HEAD")
-        self.put("research/.gate", "on\n")
+        self.put("research/.gate", PIN)
         self.put("research/.gitignore", ".task\n")
         self.git("add", "research")
         self.git("commit", "-qm", "arm")
@@ -1167,24 +1255,30 @@ class OldBranches(Case):
         self.git("update-ref", "refs/remotes/origin/lane", "HEAD")
         self.git("checkout", "-q", "-b", "int", self.old)
         self.git("update-ref", "refs/remotes/origin/integration/x", "HEAD")
-        code, out = run_tool(self, "arm", "origin/integration/x")
+        code, out = run_tool(self, "arm", "refs/remotes/origin/integration/x")
         self.assertEqual(code, 0, out)
         self.git("add", "research")
         self.git("commit", "-qm", "arm")
         self.base = self.git("rev-parse", "HEAD")
+        self.arm_ref(self.base)
+        rng = "refs/remotes/origin/integration/x..HEAD"
         self.git("merge", "-q", "--no-ff", "-m", "m", "w")
-        code, out = self.judge()
+        code, out = self.judge(rng)
         self.assertEqual(code, 0, out)
         self.assertIn("waived", out)
         self.put("research/pregate.txt", "0" * 40 + "\n")
         self.git("commit", "-qam", "more waivers")
-        self.assertEqual(self.judge()[0], 1)
+        self.assertEqual(self.judge(rng)[0], 1)
 
     def test_a_range_is_two_dots_from_an_armed_base(self):
         for rng in (f"{self.base}...HEAD", "HEAD", "..HEAD", f"{self.base}..", "--all..HEAD"):
             self.assertEqual(self.judge(rng)[0], 2, rng)
         self.arm_ref(self.base)
         self.assertEqual(self.judge(f"{self.old}..HEAD")[0], 2)
+        # Fourth review, N5: a sha is refused earlier, as "not a full name"; this reaches the gate's age.
+        code, out = self.judge(f"{self.fetched(self.old)}..HEAD")
+        self.assertEqual(code, 2, out)
+        self.assertIn("older than the gate", out)
 
     def test_a_closed_task_opens_nothing_on_an_older_branch(self):
         self.put("research/.task", "T1\n")
