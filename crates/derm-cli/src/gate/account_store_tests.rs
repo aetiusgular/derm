@@ -577,3 +577,116 @@ fn m6_rv1_1_ordinary_fallback_spellings_stay_allowed() {
         Some(cwd),
     ));
 }
+
+/// Separate review 2, RV2-1 and design call (a) as the driver decided it:
+/// the NFD fail-safe is the Pi family's `read` only. Claude Code 2.1.322's
+/// Read makes no NFD try (`_ct`, its only ENOENT retry, swaps AM/PM's
+/// space), so its Read of a missing path with a character outside ASCII,
+/// in a folder with such a name too, is not asked by M-6.
+#[test]
+fn m6_rv2_1_claude_codes_read_of_a_missing_non_ascii_path_is_not_asked() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir_all(cwd.join("jos\u{e9}")).unwrap();
+    for p in [
+        "caf\u{e9}-missing.md",
+        "\u{6587}\u{4ef6}.md",
+        "jos\u{e9}/missing.md",
+        "missing-dir-\u{e9}/x.md",
+    ] {
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        let c = call("claude-code", "Read", json!({"file_path": abs}), Some(cwd));
+        for (n, action, reason) in answers(&c, &env()) {
+            assert_eq!(action, Action::Allow, "{n}: {reason} for {p}");
+        }
+    }
+}
+
+/// The other side of RV2-1: Pi 1.6.0's and oh-my-pi 18.16.0's `read` each
+/// open the NFD form of a missing path (`path-utils.js:83-86`;
+/// `src/tools/path-utils.ts:1267-1271`), so an NFD link into the store, and
+/// a missing non-ASCII path derm cannot normalize, still ask for both.
+#[test]
+fn m6_rv2_1_the_pi_familys_read_of_an_nfd_link_into_the_store_still_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(format!("{ACCT}/signin"), cwd.join("cafe\u{301}")).unwrap();
+    for agent in ["pi", "oh-my-pi"] {
+        for p in ["caf\u{e9}/codex/auth.json", "caf\u{e9}-missing.md"] {
+            asks_everywhere(&call(agent, "read", json!({"path": p}), Some(cwd)), &env());
+        }
+    }
+}
+
+/// Separate review 2, RV2-2: `/proc/self`, `/proc/thread-self`,
+/// `/proc/<pid>` and `/dev/fd` name the process that opens them. derm
+/// resolves them in the hook's process, the harness opens them in its own,
+/// so a path through any of them, written or by a link, is unresolved and
+/// asks.
+#[test]
+fn m6_rv2_2_a_path_through_proc_self_or_dev_fd_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    std::os::unix::fs::symlink("/proc/self/cwd", cwd.join("here")).unwrap();
+    std::os::unix::fs::symlink("/dev/fd", cwd.join("fds")).unwrap();
+    let mine = cwd.to_string_lossy().into_owned();
+    let pid = std::process::id();
+    for p in [
+        format!("/proc/self/root{mine}/notes.md"),
+        format!("/proc/thread-self/root{mine}/notes.md"),
+        format!("/proc/{pid}/root{mine}/notes.md"),
+        "/proc/self/cwd/Cargo.toml".to_string(),
+        "/dev/fd/0".to_string(),
+        "/dev/stdin".to_string(),
+        format!("{mine}/here/Cargo.toml"),
+        format!("{mine}/fds/0"),
+    ] {
+        asks_everywhere(
+            &call("claude-code", "Read", json!({"file_path": p}), Some(cwd)),
+            &env(),
+        );
+        asks_everywhere(&call("pi", "read", json!({"path": p}), Some(cwd)), &env());
+    }
+    // The control: `/proc` itself and a file in it that names no process.
+    for p in ["/proc/cpuinfo", "/proc"] {
+        let c = call("claude-code", "Read", json!({"file_path": p}), Some(cwd));
+        let a = decide_call(&preset("workspace-write"), &c, &env());
+        assert_eq!(a.action, Action::Allow, "{}: {p}", a.reason);
+    }
+}
+
+/// Separate review 2, RV2-4: an MCP tool the policy allows, with a `path`
+/// into the store, asks; the same tool on an ordinary path stays allowed.
+#[test]
+fn m6_rv2_4_an_mcp_tool_with_a_path_into_the_store_asks() {
+    let p = LoadedPolicy {
+        policy: derm_core::policy::parse(
+            r#"{"version":1,"rules":[{"tool":"fs/*","action":"allow"}]}"#,
+        )
+        .unwrap(),
+        problem: None,
+    };
+    for path in [
+        format!("{ACCT}/signin/codex/auth.json"),
+        format!("{PROJECT_HOME}/../../../signin/claude-code/.credentials.json"),
+        format!("{ACCT}/pi-chats/abc/settings.json"),
+    ] {
+        let c = call(
+            "claude-code",
+            "mcp__fs__read_file",
+            json!({"path": path}),
+            Some(Path::new("/srv/w")),
+        );
+        let a = decide_call(&p, &c, &env());
+        assert_eq!(a.action, Action::Ask, "{}: {path}", a.reason);
+    }
+    let c = call(
+        "claude-code",
+        "mcp__fs__read_file",
+        json!({"path": "/srv/w/notes.md"}),
+        Some(Path::new("/srv/w")),
+    );
+    let a = decide_call(&p, &c, &env());
+    assert_eq!(a.action, Action::Allow, "{}", a.reason);
+}

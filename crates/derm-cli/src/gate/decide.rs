@@ -621,6 +621,37 @@ mod tests {
             .is_none());
     }
 
+    /// Separate review 2, RV2-1: the NFD fail-safe is the Pi family's
+    /// `read` only (design call (a), decided by the driver). A client
+    /// `fs/write_text_file` or `fs/read_text_file` of a new file with a
+    /// character outside ASCII in its path, outside any store, goes to the
+    /// client; one into a store is still refused (call (b)).
+    #[test]
+    fn m6_rv2_1_an_acp_client_request_for_a_new_non_ascii_file_is_not_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "dm6rv2-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let c = ctx(
+            r#"[{"tool":"read_file","action":"allow"},{"tool":"read","action":"allow"},{"tool":"write","action":"allow"}]"#,
+        );
+        for name in ["caf\u{e9}.md", "\u{6587}\u{4ef6}.md", "jos\u{e9}/new.md"] {
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let (refuse, why) =
+                client_write(&c, &json!({"sessionId": "s", "path": path, "content": "x"}));
+            assert!(refuse.is_none(), "{path}: {why}");
+            let (refuse, why) = client_read(&c, &json!({"sessionId": "s", "path": path}));
+            assert!(refuse.is_none(), "{path}: {why}");
+            let v = permission(&c, &info(Some("read_file"), "read", json!({"path": path})));
+            assert_eq!(v.decision, "allow", "{path}: {v:?}");
+        }
+        let (refuse, why) = client_write(
+            &c,
+            &json!({"sessionId": "s", "path": "/var/lib/derm/agents/box/signin/caf\u{e9}.json", "content": "x"}),
+        );
+        assert!(refuse.is_some(), "{why}");
+    }
+
     #[test]
     fn merging_keeps_what_an_update_leaves_out() {
         let mut i = ToolInfo::default();

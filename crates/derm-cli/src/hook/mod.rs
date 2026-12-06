@@ -216,10 +216,21 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
             ),
         );
     }
+    #[cfg(test)]
+    if PANIC_FOR_TEST.with(std::cell::Cell::get) {
+        panic!("a panic forced by a test");
+    }
     match family {
         Family::ClaudeFormat => claude_format::answer(agent, event, stdin),
         Family::Native => native::answer(agent, event, stdin),
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: makes [`answer`] panic once the agent and event are read,
+    /// standing in for a bug in a dialect (separate review 2, RV2-3).
+    static PANIC_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn agent_list() -> String {
@@ -232,6 +243,24 @@ fn agent_list() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Separate review 2, RV2-3: Codex 0.167.2 blocks a call only on exit 0
+    /// with a block or exit 2 with a reason on stderr; any other exit,
+    /// a panic's 101 among them, is `Failed` and the call runs
+    /// (`hooks/src/events/pre_tool_use.rs:266-291` at `ce21072`). So a
+    /// panic in `derm hook codex pre` is that exit 2, with a reason.
+    #[test]
+    fn m6_rv2_3_a_panic_in_derm_hook_codex_pre_blocks_the_call() {
+        super::PANIC_FOR_TEST.with(|p| p.set(true));
+        let input = br#"{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"command":"x"}}"#;
+        let r = super::answer("codex", "pre", &mut &input[..]);
+        super::PANIC_FOR_TEST.with(|p| p.set(false));
+        assert_eq!(r.exit, 2, "{r:?}");
+        assert!(r.stdout.is_empty(), "{r:?}");
+        assert!(r.stderr.starts_with("derm: "), "{r:?}");
+        assert!(r.stderr.contains("panic"), "{r:?}");
+        assert!(!r.stderr.contains("forced by a test"), "{r:?}");
+    }
+
     /// Fix pass 9 (note BG section 1): a leading UTF-8 BOM, as Windows
     /// PowerShell 5.1 can put on a hook's stdin, is not a reason to deny.
     #[test]
