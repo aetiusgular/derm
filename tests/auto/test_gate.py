@@ -74,6 +74,9 @@ class Gate(unittest.TestCase):
             ("vitest", 0, "No test files found\n", False),
             ("unittest", 0, "Ran 4 tests in 0.1s\n\nOK (skipped=1)\n", True),
             ("unittest", 0, "Ran 0 tests in 0.0s\n\nOK\n", False),
+            ("unittest", 0, "Ran 3 tests in 0.0s\n\nOK (skipped=3)\n", False),
+            ("vitest", 0, "      Tests  6 skipped (6)\n", False),
+            ("cargo", 0, "test result: ok. 0 passed; 0 failed; 5 ignored\n", False),
             ("unittest", 1, "Ran 4 tests in 0.1s\n\nFAILED (failures=1, errors=2)\n", False),
             ("plain", 0, "", True),
             ("plain", 1, "", False),
@@ -124,6 +127,65 @@ class Gate(unittest.TestCase):
                 self.assertIn(line + "\n", text)
             self.assertNotIn("TURNS", text)
 
+    def test_c19r6_every_new_or_changed_step_of_ci_yml_is_drift(self):
+        ci = (REPO / ".github/workflows/ci.yml").read_text()
+        at = "      - run: npx tsc --noEmit\n"
+        for new in (
+            "      - run: |\n          node new.mjs\n",
+            "      - if: always()\n        run: node new.mjs\n",
+            "      - working-directory: x\n        run: npx tsc --noEmit\n",
+            "      - name: new\n        run: node new.mjs\n",
+            "      - uses: someone/else@v1\n",
+            "      - run: npx tsc --noEmit\n        env:\n          X: 1\n",
+        ):
+            self.assertEqual(len(gate.drift(ci.replace(at, at + new), ["node"], gate.NODE)), 1, new)
+        # A block known by name is held to its text; a comment is not text.
+        self.assertTrue(gate.drift(ci.replace("cargo test --workspace 2>&1", "cargo test 2>&1"), ["rust"], gate.RUST))
+        self.assertEqual(gate.drift(ci.replace(at, "      # a note\n" + at), ["node"], gate.NODE), [])
+
+    def test_c19r3_a_home_that_is_there_stops_the_step_before_root_writes(self):
+        # The other gate step of one request: its code owns /home/gate, and
+        # root would write through links it planted.
+        with tempfile.TemporaryDirectory() as d:
+            with (
+                mock.patch.object(gate, "HOME", d),
+                mock.patch.object(gate, "sh") as sh,
+                mock.patch.object(gate, "fetch") as fetch,
+                mock.patch.object(gate, "as_gate") as ran,
+                mock.patch.object(gate.os.path, "isdir", return_value=True),
+            ):
+                for suite in (False, True):
+                    self.assertIn("one gate step a request", gate.prepare("/x", suite))
+                for m in (sh, fetch, ran):
+                    m.assert_not_called()
+
+    def test_c19r3_root_writes_nothing_once_the_gates_user_has_run(self):
+        did = []
+
+        def ran(cmd):
+            did.append("gate")
+            return 0, "gate\n" if cmd.startswith("id -Gn") else f"v{gate.NODE_VERSION}\nversion: 0.11.0\n"
+
+        for suite in (False, True):
+            did.clear()
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.multiple(
+                    gate, HOME=d + "/home", TOOLS=d + "/tools", as_gate=ran, sh=lambda *a: did.append(a)
+                ),
+                mock.patch.object(gate, "fetch", lambda pin, dest: did.append(("fetch", dest))),
+                mock.patch.object(gate.os.path, "isdir", lambda p: p.startswith("/root/.rustup")),
+                mock.patch.object(gate.os, "makedirs"),
+                mock.patch.object(gate.os, "symlink"),
+                mock.patch.object(gate, "log"),
+            ):
+                self.assertIsNone(gate.prepare("/x", suite))
+                first = did.index("gate")
+                self.assertEqual(set(did[first:]), {"gate"})
+                # What is fetched goes to root's own folder, never the user's.
+                got = [x[1] for x in did[:first] if x[0] == "fetch"]
+                self.assertTrue(got and all(x.startswith(d + "/tools/") for x in got), got)
+
     def test_the_pinned_node_is_the_major_ci_yml_names(self):
         ci = (REPO / ".github/workflows/ci.yml").read_text()
         self.assertIsNone(gate.node_drift(ci))
@@ -141,7 +203,8 @@ class Gate(unittest.TestCase):
             (Path(d) / "bin").mkdir()
             for suite in (False, True):
                 with (
-                    mock.patch.object(gate, "HOME", d),
+                    mock.patch.object(gate, "HOME", d + "/home"),
+                    mock.patch.object(gate, "TOOLS", f"{d}/tools{suite}"),
                     mock.patch.object(gate, "sh"),
                     mock.patch.object(gate.os.path, "exists", return_value=False),
                     mock.patch.object(gate.os.path, "isdir", return_value=True),

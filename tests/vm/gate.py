@@ -19,12 +19,12 @@ import hashlib
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
 
 USER, HOME = "gate", "/home/gate"
+TOOLS = "/usr/local/lib/derm-gate"  # root's: what is fetched, and bin/ on the user's PATH
 TREE = HOME + "/d"  # short: the deepest test socket must fit sun_path (r01, P2B-1)
 TOOLCHAIN = "1.97.0-x86_64-unknown-linux-gnu"
 MAC = ("macos/activity-collector", "macos/computer-use-helper")
@@ -49,14 +49,16 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
                   "tests/vm/*.sh"),
         ("plain", "shellcheck -S warning -x -s bash tests/vm/steps/*.sh"),
         ("unittest", "python -m unittest discover -s tests/auto -t tests/auto")]
-# ci.yml's steps these do not run as written, by command or name, and why.
+# ci.yml's steps these do not run as written, and why. A block is held by its
+# text too: [the start of its sha256, comments left out] (C19R-6).
 NOT_HERE = {
-    "cargo test": "run above, with --no-fail-fast",
-    "macOS workspaces": "run above, one command a line",
-    "root tests (R-3)": "needs sudo; the gate's user has none. CI runs it",
-    "cli contract": "needs the real CLIs; CI has none and skips it",
+    "cargo test [9b84dcaa4f52]": "run above, with --no-fail-fast",
+    "macOS workspaces [f31b054aec5c]": "run above, one command a line",
+    "cli contract [141a66eb29b5]": "needs the real CLIs; CI has none and skips it",
+    "root tests (R-3) [fa7d50db09ed]": "needs sudo; the gate's user has none. CI runs it",
     "pip install ruff==0.16.9": "the VM has no pip: the same release's wheel, by its hash",
 }
+USES = {"actions/checkout@v4", "actions/setup-node@v4", "actions/setup-python@v5"}
 RUFF = ("https://files.pythonhosted.org/packages/bc/b8/9c543074918061abbefc3bd139bee22de35abedb00dde0f2d27288838962/"
         "ruff-0.16.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
         "a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728")
@@ -64,6 +66,8 @@ RUFF = ("https://files.pythonhosted.org/packages/bc/b8/9c543074918061abbefc3bd13
 # binary as npm's `node` package ships it. Ubuntu 26.04's own 22.22.1 refuses
 # `.ts` files (ERR_UNKNOWN_FILE_EXTENSION, r-20261206-2110), which the same
 # release built by Node's project runs (V by run, 6 Dec 2026).
+SHELLCHECK = ("https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz",
+              "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198")
 NODE_VERSION = "24.23.0"
 NODE_PIN = (f"https://registry.npmjs.org/node-linux-x64/-/node-linux-x64-{NODE_VERSION}.tgz",
             "54190051b6d6d588d2b4887d5b360400ef45a4aa4b9897aefcf3a565ca0c7a24")
@@ -79,9 +83,21 @@ def log(msg):
 
 
 def ci_steps(text, job):
-    """A job's steps in ci.yml: the command of a one-line `run`, else its name."""
+    """A job's steps in ci.yml, whatever key each starts with: the command of
+    a step that is one `run` line; nothing for a known `uses`; else the name
+    (or "step") and a hash of the step's text."""
     m = re.search(rf"(?ms)^  {job}:\n(.*?)(?=^  [\w-]+:\n|\Z)", text)
-    return re.findall(r"(?m)^      - (?:run|name): (?!\|)(.+?)\s*$", m[1]) if m else []
+    body = "".join(x for x in (m[1] if m else "").splitlines(True) if x.strip() and not x.lstrip().startswith("#"))
+    out = []
+    for step in re.split(r"(?m)^      - ", body)[1:]:
+        one = re.fullmatch(r"run: (?![|>])(.+?)\s*", step)
+        uses = re.match(r"uses: (\S+)", step)
+        if one:
+            out.append(one[1])
+        elif not (uses and uses[1] in USES and "run:" not in step):
+            name = re.search(r"(?m)^(?:        )?name: (.+?)\s*$", step)
+            out.append(f"{name[1] if name else 'step'} [{hashlib.sha256(step.rstrip().encode()).hexdigest()[:12]}]")
+    return out
 
 
 def drift(text, jobs, plan):
@@ -127,7 +143,8 @@ def judge(kind, rc, text):
         m = re.search(r"(?m)^Ran (\d+) tests?\b", text)
         bad = re.search(r"(?m)^FAILED \((.*)\)$", text)
         failed = sum(int(n) for n in re.findall(r"(?:failures|errors)=(\d+)", bad[1])) if bad else 0
-        passed = (int(m[1]) if m else 0) - failed
+        skipped = re.search(r"(?m)^(?:OK|FAILED) \(.*?skipped=(\d+)", text)
+        passed = (int(m[1]) if m else 0) - failed - (int(skipped[1]) if skipped else 0)
     else:
         return rc == 0, f"exit {rc}"
     ok = rc == 0 and passed > 0 and failed == 0
@@ -163,7 +180,8 @@ def run_all(plan, run):
 def as_gate(cmd):
     """One command as the gate's user, the sign-in volume covered."""
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TZ": "UTC", "CI": "true",
-           "NO_COLOR": "1", "PATH": f"{HOME}/.cargo/bin:{HOME}/bin:/usr/sbin:/usr/bin:/sbin:/bin", "RUSTUP_TOOLCHAIN": TOOLCHAIN,
+           "NO_COLOR": "1", "PATH": f"{HOME}/.cargo/bin:{TOOLS}/bin:/usr/sbin:/usr/bin:/sbin:/bin", "RUSTUP_TOOLCHAIN": TOOLCHAIN,
+           "npm_config_yes": "false",  # npx runs what npm ci put there, and fetches nothing itself
            "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"}
     inner = " ".join(shlex.quote(x) for x in ("runuser", "-u", USER, "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()),
                                               "/bin/bash", "-c", f"cd {TREE} && {cmd}"))
@@ -177,40 +195,47 @@ def sh(*argv):
     subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
 
+def tools(suite):
+    """The pinned tools, fetched, checked and kept in root's own folder."""
+    os.makedirs(TOOLS + "/bin")
+    pins = [(RUFF, "ruff.whl"), (SHELLCHECK, "shellcheck.txz")] if suite else [(NODE_PIN, "node.tgz")]
+    for pin, name in pins:
+        why = fetch(pin, f"{TOOLS}/{name}")
+        if why:
+            return why
+    untar = ("tar", "-C", TOOLS + "/bin", "--no-same-owner")
+    if suite:
+        os.symlink("/usr/bin/python3", TOOLS + "/bin/python")
+        sh("python3", "-I", "-m", "zipfile", "-e", TOOLS + "/ruff.whl", TOOLS + "/ruff")
+        sh("install", "-m", "0755", TOOLS + "/ruff/ruff-0.16.9.data/scripts/ruff", TOOLS + "/bin/ruff")
+        sh(*untar, "--strip-components=1", "-xJf", TOOLS + "/shellcheck.txz", "shellcheck-v0.11.0/shellcheck")
+    else:
+        sh(*untar, "--strip-components=2", "-xzf", TOOLS + "/node.tgz", "package/bin/node")
+    sh("chmod", "-R", "go-w,a+rX", TOOLS)
+    return None
+
+
 def prepare(src, suite):
-    """The user, its toolchain (root's, copied: no fetch), the source."""
+    """The tools, the user, its toolchain (root's, copied: no fetch), the
+    source. Root writes nothing in the user's reach once the user has run
+    (C19R-3): its home must not be there yet, so one gate step a request."""
     if os.path.exists("/etc/derm/agents.json"):
         return "this VM has an agent account: queue gate and gate-suite with no other step"
+    if os.path.lexists(HOME):
+        return f"{HOME} is there already, its user's to change: one gate step a request"
     root = f"/root/.rustup/toolchains/{TOOLCHAIN}"
     if not os.path.isdir(root):
         return f"no {root} in the snapshot: rig-setup.sh --rebuild-vm (Tony's)"
-    if not os.path.isdir(HOME):  # the other gate step of this request made it
-        sh("useradd", "--create-home", "--shell", "/bin/bash", USER)
-        os.makedirs(f"{HOME}/.rustup/toolchains")
-        sh("cp", "-a", root, f"{HOME}/.rustup/toolchains/")
-        sh("cp", "-a", "/root/.rustup/settings.toml", f"{HOME}/.rustup/")
-        os.makedirs(f"{HOME}/.cargo")
-        sh("cp", "-a", "/root/.cargo/bin", f"{HOME}/.cargo/")
-        os.makedirs(HOME + "/bin")
-    sh("rm", "-rf", TREE)
+    why = tools(suite)
+    if why:
+        return why
+    sh("useradd", "--create-home", "--shell", "/bin/bash", USER)
+    os.makedirs(f"{HOME}/.rustup/toolchains")
+    sh("cp", "-a", root, f"{HOME}/.rustup/toolchains/")
+    sh("cp", "-a", "/root/.rustup/settings.toml", f"{HOME}/.rustup/")
+    os.makedirs(f"{HOME}/.cargo")
+    sh("cp", "-a", "/root/.cargo/bin", f"{HOME}/.cargo/")
     sh("cp", "-a", src, TREE)
-    if suite:
-        os.symlink("/usr/bin/python3", HOME + "/bin/python")
-        whl = HOME + "/ruff.whl"
-        why = fetch(RUFF, whl)
-        if why:
-            return why
-        sh("python3", "-I", "-m", "zipfile", "-e", whl, HOME + "/ruff")
-        shutil.copy(HOME + "/ruff/ruff-0.16.9.data/scripts/ruff", HOME + "/bin/ruff")
-        os.chmod(HOME + "/bin/ruff", 0o755)
-        if not shutil.which("shellcheck"):
-            sh("apt-get", "update", "-q")
-            sh("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "--no-install-recommends", "shellcheck")
-    else:
-        why = fetch(NODE_PIN, HOME + "/node.tgz")
-        if why:
-            return why
-        sh("tar", "-xzf", HOME + "/node.tgz", "-C", HOME + "/bin", "--no-same-owner", "--strip-components=2", "package/bin/node")
     sh("chown", "-R", f"{USER}:{USER}", HOME)
     # actions/checkout leaves a repository; the worker's export has none.
     rc, out = as_gate("git init -q && git add -A && git -c user.name=gate -c user.email=gate@invalid commit -qm gate")
@@ -225,6 +250,8 @@ def prepare(src, suite):
     rc, out = as_gate(ask)
     if not suite and out.splitlines()[:1] != ["v" + NODE_VERSION]:
         return f"the gate's node is {out.splitlines()[:1]}, not v{NODE_VERSION}"
+    if suite and "version: 0.11.0" not in out.splitlines():
+        return "the gate's shellcheck is not the pinned 0.11.0"
     log("versions: " + " | ".join(x for x in out.splitlines() if re.search(r"\d+\.\d+", x)))
     return None
 

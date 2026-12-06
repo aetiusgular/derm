@@ -122,11 +122,12 @@ of them. Their parsers and tests stay.
 
 `gate` runs ci.yml's `rust` and `node` jobs and `gate-suite` its `auto` job, in
 the VM (D8: repository code never runs on the rig's host). Both are by name
-only, use no harness turn, and are queued with no other kind of step. They
+only, use no harness turn, and are queued one gate step a
+request, with no other step. They
 test the request's `commit`. Everything runs as the user `gate`, with no sudo,
 no agent account and no sign-in store. The toolchain is root's, copied from
-the snapshot; crates, npm packages, shellcheck, and by a pinned sha256 ruff's
-wheel and the Node major ci.yml names, are fetched in the run. That Node is
+the snapshot; crates, npm packages, and by a pinned sha256 ruff's
+wheel, shellcheck and the Node major ci.yml names, are fetched in the run. That Node is
 the gate user's alone; a failed fetch or another hash fails the step. `gate.py` fails when ci.yml has a command
 it does not know.
 
