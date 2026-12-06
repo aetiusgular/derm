@@ -417,6 +417,21 @@ mod tests {
         assert_eq!(pi_spelling("file:///v/%zz%4", h), Ok("/v/%zz%4".into()));
     }
 
+    /// Fix pass 1, FX-1 (found by RV1-1's control test): a path whose
+    /// seventh or tenth byte falls inside a character (`résumé.md`) panicked
+    /// the gate on a byte slice. A panicking hook blocks Claude Code's call
+    /// (`onFailure: block`) and lets Codex's through (case 70).
+    #[test]
+    fn m6_fx1_a_character_across_byte_7_or_10_does_not_panic() {
+        let h = Some("/h/u");
+        assert_eq!(
+            pi_spelling("r\u{e9}sum\u{e9}.md", h),
+            Ok("r\u{e9}sum\u{e9}.md".into())
+        );
+        assert_eq!(pi_spelling("file://localhost\u{e9}/x", h), Err(()));
+        assert_eq!(pi_spelling("file://\u{e9}", h), Err(()));
+    }
+
     #[test]
     fn m6_a_globs_folder_is_its_part_before_the_first_wildcard() {
         assert_eq!(literal_dir("/a/b/*/c"), "/a/b");

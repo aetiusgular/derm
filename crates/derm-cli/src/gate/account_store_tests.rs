@@ -454,3 +454,126 @@ fn m6_a_path_that_cannot_be_resolved_asks() {
         &env(),
     );
 }
+
+/// Separate review 1, RV1-1: Pi 1.6.0's `read` resolves with
+/// `resolveReadPathAsync` (`dist/core/tools/read.js:197`), which, when the
+/// path it resolved is missing, opens the first of these that exists
+/// (`dist/core/tools/path-utils.js:72-98`): `" AM."`/`" PM."` (any case)
+/// with U+202F for the space, the NFD form, `'` as U+2019, and NFD with
+/// U+2019. A link planted under one of those names into the store is read
+/// through, so each asks. The store does not exist on the test machine:
+/// the links dangle and the gate follows their text, as the kernel would.
+#[test]
+fn m6_rv1_1_a_link_under_each_of_pis_read_fallback_spellings_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    let link = |name: &str, to: String| std::os::unix::fs::symlink(to, cwd.join(name)).unwrap();
+    // `'` as U+2019.
+    link("x\u{2019}", format!("{ACCT}/signin"));
+    // A space before `AM.`/`pm.` as U+202F (Pi's regex is `/ (AM|PM)\./gi`).
+    link(
+        "shot\u{202F}AM.png",
+        format!("{ACCT}/signin/codex/auth.json"),
+    );
+    link("notes\u{202F}pm.txt", format!("{ACCT}/signin/pi/auth.json"));
+    // NFD: `é` as `e` and U+0301.
+    link("cafe\u{301}", format!("{ACCT}/signin"));
+    // NFD and U+2019 together (Pi's last try).
+    link("d\u{2019}e\u{301}", format!("{ACCT}/signin"));
+    for p in [
+        "x'/pi/auth.json",
+        "shot AM.png",
+        "notes pm.txt",
+        "caf\u{e9}/codex/auth.json",
+        "d'\u{e9}/codex/auth.json",
+    ] {
+        asks_everywhere(&call("pi", "read", json!({"path": p}), Some(cwd)), &env());
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        asks_everywhere(
+            &call(
+                "pi",
+                "read",
+                json!({"path": abs}),
+                Some(Path::new("/srv/w")),
+            ),
+            &env(),
+        );
+    }
+}
+
+/// Separate review 1, RV1-3: Claude Code 2.1.322's Read, on ENOENT, swaps
+/// the space before `AM.png`/`PM.png` in the last part of the path for
+/// U+202F, or U+202F for a space, and reads that file instead (`_ct` in the
+/// `claude` binary: `/^(.+)([  ])(AM|PM)(\.png)$/` on the basename).
+#[test]
+fn m6_rv1_3_claude_codes_am_pm_space_swap_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(
+        format!("{ACCT}/signin/claude-code/.credentials.json"),
+        cwd.join("s\u{202F}AM.png"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        format!("{ACCT}/signin/codex/auth.json"),
+        cwd.join("t PM.png"),
+    )
+    .unwrap();
+    for name in ["s AM.png", "t\u{202F}PM.png"] {
+        let abs = cwd.join(name).to_string_lossy().into_owned();
+        asks_everywhere(
+            &call("claude-code", "Read", json!({"file_path": abs}), Some(cwd)),
+            &env(),
+        );
+    }
+}
+
+/// The control for RV1-1 and RV1-3: ordinary files with non-ASCII, curly
+/// quote and AM/PM names, a missing ASCII file, a link under a fallback
+/// name to an ordinary folder, and Pi's write of a new non-ASCII file (Pi's
+/// write uses `resolveToCwd` only, `write.js:31`) stay allowed.
+#[test]
+fn m6_rv1_1_ordinary_fallback_spellings_stay_allowed() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    std::fs::write(cwd.join("it\u{2019}s.md"), "x").unwrap();
+    std::fs::write(cwd.join("shot\u{202F}AM.png"), "x").unwrap();
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::write(cwd.join("src/a.rs"), "x").unwrap();
+    std::os::unix::fs::symlink(cwd.join("src"), cwd.join("y\u{2019}")).unwrap();
+    let allowed = |c: GateCall| {
+        let a = decide_call(&preset("workspace-write"), &c, &env());
+        assert_eq!(
+            a.action,
+            Action::Allow,
+            "{} for {:?}",
+            a.reason,
+            c.tool_input
+        );
+    };
+    for p in [
+        "caf\u{e9}.md",
+        "it's.md",
+        "shot AM.png",
+        "y'/a.rs",
+        "missing.md",
+    ] {
+        allowed(call("pi", "read", json!({"path": p}), Some(cwd)));
+    }
+    for p in ["caf\u{e9}.md", "shot AM.png", "missing.md"] {
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        allowed(call(
+            "claude-code",
+            "Read",
+            json!({"file_path": abs}),
+            Some(cwd),
+        ));
+    }
+    allowed(call(
+        "pi",
+        "write",
+        json!({"path": "r\u{e9}sum\u{e9}.md", "content": "x"}),
+        Some(cwd),
+    ));
+}

@@ -538,6 +538,52 @@ mod tests {
         assert_eq!(permission(&c, &i).decision, "ask");
     }
 
+    /// Separate review 1, RV1-4: `derm acp` decides here, not through
+    /// `gate::core::decide_call`, so M-6's account-store check is run here
+    /// too. A tool call that names an agent account's store asks whatever
+    /// the policy allows (a deny in full access); a client `fs/*` request
+    /// that names one is refused, since derm cannot ask about it.
+    #[test]
+    fn m6_rv1_4_an_acp_call_or_client_request_into_an_accounts_store_is_not_allowed() {
+        let store = "/var/lib/derm/agents/box/signin/codex/auth.json";
+        let c = ctx(
+            r#"[{"tool":"read_file","action":"allow"},{"tool":"read","action":"allow"},{"tool":"write","action":"allow"}]"#,
+        );
+        for raw in [
+            json!({"path": store}),
+            json!({"file_path": "/var/lib/derm/agents/box/projects/0123456789abcdef/home/../../../signin/codex/auth.json"}),
+            json!({"absolute_path": "/var/lib/derm/agents/box/pi-chats/abc/settings.json"}),
+        ] {
+            let v = permission(&c, &info(Some("read_file"), "read", raw.clone()));
+            assert_eq!(v.decision, "ask", "{raw}: {v:?}");
+            assert_eq!(answer(&v, &options()), Answer::Forward);
+        }
+        let mut full = ctx(r#"[{"tool":"read_file","action":"allow"}]"#);
+        full.full_access = true;
+        let v = permission(
+            &full,
+            &info(Some("read_file"), "read", json!({"path": store})),
+        );
+        assert_eq!(v.decision, "deny", "{v:?}");
+        let (refuse, why) = client_read(&c, &json!({"sessionId": "s", "path": store}));
+        assert!(refuse.is_some(), "{why}");
+        let (refuse, why) = client_write(
+            &c,
+            &json!({"sessionId": "s", "path": "/var/lib/derm/agents/box/pi-chats/abc/settings.json", "content": "{}"}),
+        );
+        assert!(refuse.is_some(), "{why}");
+        // The control: an ordinary path stays allowed on every route.
+        let v = permission(
+            &c,
+            &info(Some("read_file"), "read", json!({"path": "/w/a"})),
+        );
+        assert_eq!(v.decision, "allow", "{v:?}");
+        assert!(client_read(&c, &json!({"path": "/w/a"})).0.is_none());
+        assert!(client_write(&c, &json!({"path": "/w/a", "content": "x"}))
+            .0
+            .is_none());
+    }
+
     #[test]
     fn merging_keeps_what_an_update_leaves_out() {
         let mut i = ToolInfo::default();
