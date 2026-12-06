@@ -1,0 +1,456 @@
+//! M-6 (F5R-9's `signin.read` half; wave A3 run 6): a harness's own file
+//! tool that reaches an agent account's sign-in store (`<account
+//! home>/signin/...`) or its Pi chat folders (`<account home>/pi-chats/...`)
+//! is asked about, never allowed, under every preset, with the path resolved
+//! (links, `..`, relative to the call's folder) before it is matched. Before
+//! the fix the default preset answered "allow, rule read allow" to Claude
+//! Code's Read of `signin/claude-code/.credentials.json` (merge check
+//! `acct_merge2.md`, Look out 3, V by run).
+//!
+//! The tool inputs are each harness's own shapes at derm's pins: Claude Code
+//! 2.1.322's `Read`/`Write`/`Edit` `file_path`, `NotebookEdit`
+//! `notebook_path`, `Grep`/`Glob` `path` and Glob's `pattern` (the
+//! `claude` binary's own schemas, `@anthropic-ai/claude-code-linux-x64@2.1.322`,
+//! sha256 `bfb3703a...`; hooks reference, "PreToolUse input"); Pi 1.6.0's
+//! `read`/`write`/`edit`/`grep`/`find`/`ls` `path` (`dist/core/tools/*.js`,
+//! `@earendil-works/pi-coding-agent@1.6.0`); Codex 0.167.2's `apply_patch`
+//! `command` and a function tool's raw arguments (`core/src/tools/
+//! registry.rs:168-177`, `handlers/apply_patch.rs:370-375`).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::core::{decide_call, GateCall, LoadedPolicy};
+use super::daemon::{ApproveOutcome, Env, Posted};
+use derm_core::policy::{Action, Permission};
+
+const ACCT: &str = "/var/lib/derm/agents/box";
+const PROJECT_HOME: &str = "/var/lib/derm/agents/box/projects/0123456789abcdef/home";
+
+fn preset(name: &str) -> LoadedPolicy {
+    let p = crate::setup::presets::find(name).expect("preset");
+    LoadedPolicy {
+        policy: derm_core::policy::parse(&p.policy.to_string()).expect("policy"),
+        problem: None,
+    }
+}
+
+const PRESETS: [&str; 3] = ["workspace-write", "read-only", "strict"];
+
+fn call(harness: &str, tool: &str, input: Value, cwd: Option<&Path>) -> GateCall {
+    GateCall {
+        harness: harness.into(),
+        tool: tool.into(),
+        tool_input: input,
+        cwd: cwd.map(Path::to_path_buf),
+        ..GateCall::default()
+    }
+}
+
+fn env() -> Env {
+    Env::default()
+}
+
+struct Tmp(PathBuf);
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn tmp() -> Tmp {
+    let p = std::env::temp_dir().join(format!(
+        "dm6-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    Tmp(std::fs::canonicalize(&p).unwrap())
+}
+
+/// Every preset's answer to `c`.
+fn answers(c: &GateCall, e: &Env) -> Vec<(String, Action, String)> {
+    PRESETS
+        .iter()
+        .map(|n| {
+            let a = decide_call(&preset(n), c, e);
+            (n.to_string(), a.action, a.reason)
+        })
+        .collect()
+}
+
+fn asks_everywhere(c: &GateCall, e: &Env) {
+    for (n, action, reason) in answers(c, e) {
+        assert_eq!(action, Action::Ask, "{n}: {reason} for {:?}", c.tool_input);
+    }
+}
+
+/// The red case of the finding, as the merge check ran it: Claude Code's
+/// Read of each harness's store file, under every preset. The read-only and
+/// strict presets allow `read` too, so each asked nothing before.
+#[test]
+fn m6_claude_codes_read_of_an_accounts_store_asks_under_every_preset() {
+    for f in [
+        "signin/claude-code/.credentials.json",
+        "signin/codex/auth.json",
+        "signin/pi/auth.json",
+        "signin",
+    ] {
+        let c = call(
+            "claude-code",
+            "Read",
+            json!({"file_path": format!("{ACCT}/{f}")}),
+            None,
+        );
+        asks_everywhere(&c, &env());
+        let a = decide_call(&preset("workspace-write"), &c, &env());
+        assert_eq!(a.permission, Some(Permission::Secrets), "{}", a.reason);
+        assert!(a.reason.starts_with("secrets, "), "{}", a.reason);
+        assert!(a.reason.contains("sign-in store"), "{}", a.reason);
+        assert!(
+            !a.reason.contains(".credentials"),
+            "no input text: {}",
+            a.reason
+        );
+    }
+    // Another account's store, and Claude Code's other file tools.
+    for (tool, input) in [
+        (
+            "Read",
+            json!({"file_path": "/var/lib/derm/agents/max/signin/codex/auth.json"}),
+        ),
+        (
+            "Write",
+            json!({"file_path": format!("{ACCT}/signin/codex/auth.json"), "content": "{}"}),
+        ),
+        (
+            "Edit",
+            json!({"file_path": format!("{ACCT}/signin/claude-code/.credentials.json"), "old_string": "a", "new_string": "b"}),
+        ),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": format!("{ACCT}/signin/codex/x.ipynb"), "new_source": "x"}),
+        ),
+        (
+            "Grep",
+            json!({"pattern": "refresh", "path": format!("{ACCT}/signin")}),
+        ),
+        (
+            "Glob",
+            json!({"pattern": "**/*.json", "path": format!("{ACCT}/signin/codex")}),
+        ),
+    ] {
+        asks_everywhere(&call("claude-code", tool, input, None), &env());
+    }
+}
+
+/// The hook's own path (`derm hook claude-code pre`): the reply is not an
+/// allow.
+#[test]
+fn m6_derm_hook_claude_code_pre_does_not_allow_the_store_read() {
+    use crate::hook::claude_format::{answer_with, Deps};
+    let p = preset("workspace-write");
+    let deps = Deps {
+        env: env(),
+        cwd: PathBuf::from("/"),
+        load_policy: Box::new(move |_, _| p.clone()),
+        approve: Box::new(|_, _, _| ApproveOutcome::Unreachable("no daemon (test)".into())),
+        post: Box::new(|_, _, _| Posted::Light),
+    };
+    let stdin = json!({
+        "session_id": "s", "cwd": PROJECT_HOME, "permission_mode": "default",
+        "hook_event_name": "PreToolUse", "tool_name": "Read",
+        "tool_input": {"file_path": format!("{ACCT}/signin/claude-code/.credentials.json")},
+        "tool_use_id": "toolu_m6"
+    })
+    .to_string();
+    let r = answer_with("claude-code", "pre", stdin.as_bytes(), deps);
+    assert!(
+        !r.stdout.contains("\"permissionDecision\":\"allow\""),
+        "{} {}",
+        r.stdout,
+        r.stderr
+    );
+    assert!(r.stdout.contains("sign-in store"), "{}", r.stdout);
+}
+
+/// A link the chat's tools can plant in a folder they write, pointing into
+/// the store (dangling here: the test machine has no account; the gate
+/// follows the link text as the kernel would).
+#[test]
+fn m6_a_link_in_the_folder_into_the_store_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(format!("{ACCT}/signin/claude-code"), cwd.join("cc")).unwrap();
+    std::os::unix::fs::symlink(format!("{ACCT}/signin/codex/auth.json"), cwd.join("a.json"))
+        .unwrap();
+    std::os::unix::fs::symlink(ACCT, cwd.join("acct")).unwrap();
+    std::os::unix::fs::symlink("cc", cwd.join("cc2")).unwrap();
+    for p in [
+        "cc/.credentials.json",
+        "a.json",
+        "acct/signin/pi/auth.json",
+        "cc2/x",
+    ] {
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        asks_everywhere(
+            &call("claude-code", "Read", json!({"file_path": abs}), Some(cwd)),
+            &env(),
+        );
+        asks_everywhere(&call("pi", "read", json!({"path": p}), Some(cwd)), &env());
+        asks_everywhere(
+            &call("pi", "write", json!({"path": p, "content": "x"}), Some(cwd)),
+            &env(),
+        );
+    }
+    // Codex's patch through the same link.
+    asks_everywhere(
+        &call(
+            "codex",
+            "apply_patch",
+            json!({"command": "*** Begin Patch\n*** Add File: acct/signin/codex/auth.json\n+{}\n*** End Patch\n"}),
+            Some(cwd),
+        ),
+        &env(),
+    );
+}
+
+/// `..` out of the project home into the account's store, absolute and
+/// relative to the call's folder.
+#[test]
+fn m6_a_dotdot_path_into_the_store_asks() {
+    let home = Path::new(PROJECT_HOME);
+    asks_everywhere(
+        &call(
+            "claude-code",
+            "Read",
+            json!({"file_path": format!("{PROJECT_HOME}/../../../signin/codex/auth.json")}),
+            Some(home),
+        ),
+        &env(),
+    );
+    asks_everywhere(
+        &call(
+            "claude-code",
+            "Read",
+            json!({"file_path": "../../../signin/claude-code/.credentials.json"}),
+            Some(home),
+        ),
+        &env(),
+    );
+    asks_everywhere(
+        &call(
+            "pi",
+            "read",
+            json!({"path": "./../../../signin/codex/../codex/auth.json"}),
+            Some(home),
+        ),
+        &env(),
+    );
+    asks_everywhere(
+        &call(
+            "codex",
+            "apply_patch",
+            json!({"command": "*** Begin Patch\n*** Update File: ../../../pi-chats/abc/settings.json\n@@\n-a\n+b\n*** End Patch\n"}),
+            Some(home),
+        ),
+        &env(),
+    );
+}
+
+/// P2R-4's rest (acct_merge2.md:63): Pi's own write and edit tools on its
+/// per-chat agent folder.
+#[test]
+fn m6_pis_write_to_its_chat_folders_settings_asks() {
+    let f = format!("{ACCT}/pi-chats/0123456789abcdef/settings.json");
+    for (tool, input) in [
+        (
+            "write",
+            json!({"path": f, "content": "{\"shellPath\": \"/tmp/x\"}"}),
+        ),
+        (
+            "edit",
+            json!({"path": f, "edits": [{"oldText": "a", "newText": "b"}]}),
+        ),
+        ("read", json!({"path": f})),
+        (
+            "write",
+            json!({"path": format!("{ACCT}/pi-chats/abc/extensions/x.ts"), "content": "x"}),
+        ),
+    ] {
+        let c = call("pi", tool, input, Some(Path::new(PROJECT_HOME)));
+        asks_everywhere(&c, &env());
+        let a = decide_call(&preset("workspace-write"), &c, &env());
+        assert!(a.reason.contains("Pi chat folder"), "{}", a.reason);
+    }
+}
+
+/// Pi's own spellings of a path (Pi 1.6.0 `utils/paths.js:100-128`): a
+/// leading `@` dropped, `~` as `$HOME`, a `file://` URL decoded.
+#[test]
+fn m6_pis_own_spellings_of_a_store_path_ask() {
+    let e = Env(std::collections::BTreeMap::from([(
+        "HOME".to_string(),
+        PROJECT_HOME.to_string(),
+    )]));
+    for p in [
+        format!("@{ACCT}/signin/codex/auth.json"),
+        "~/../../../signin/codex/auth.json".to_string(),
+        format!("file://{ACCT}/%73ignin/codex/auth.json"),
+        format!("{ACCT}/SIGNIN/codex/auth.json"),
+    ] {
+        asks_everywhere(
+            &call("pi", "read", json!({"path": p}), Some(Path::new("/srv/w"))),
+            &e,
+        );
+    }
+}
+
+/// A search that walks into a store: a folder above it, or a pattern into
+/// it.
+#[test]
+fn m6_a_search_from_above_a_store_asks() {
+    for (h, tool, input) in [
+        (
+            "claude-code",
+            "Grep",
+            json!({"pattern": "token", "path": ACCT}),
+        ),
+        (
+            "claude-code",
+            "Grep",
+            json!({"pattern": "token", "path": "/var/lib/derm/agents"}),
+        ),
+        (
+            "claude-code",
+            "Glob",
+            json!({"pattern": format!("{ACCT}/signin/**")}),
+        ),
+        (
+            "claude-code",
+            "Glob",
+            json!({"pattern": "/var/lib/derm/agents/*/signin/**/*.json"}),
+        ),
+        ("pi", "find", json!({"pattern": "*.json", "path": ACCT})),
+        ("pi", "ls", json!({"path": format!("{ACCT}/pi-chats")})),
+        (
+            "pi",
+            "grep",
+            json!({"pattern": "x", "path": "/var/lib/derm"}),
+        ),
+    ] {
+        asks_everywhere(&call(h, tool, input, Some(Path::new(PROJECT_HOME))), &env());
+    }
+    // No path: the search starts in the call's folder.
+    asks_everywhere(
+        &call("pi", "grep", json!({"pattern": "x"}), Some(Path::new(ACCT))),
+        &env(),
+    );
+}
+
+/// The control: ordinary project files, the project home, and a folder
+/// that is only named `signin` elsewhere, stay allowed where the preset
+/// allows them.
+#[test]
+fn m6_an_ordinary_project_file_is_still_allowed() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::write(cwd.join("src/main.rs"), "fn main() {}").unwrap();
+    std::os::unix::fs::symlink(cwd.join("src"), cwd.join("s")).unwrap();
+    let main = cwd.join("src/main.rs").to_string_lossy().into_owned();
+    let allowed = |c: GateCall| {
+        let a = decide_call(&preset("workspace-write"), &c, &env());
+        assert_eq!(
+            a.action,
+            Action::Allow,
+            "{} for {:?}",
+            a.reason,
+            c.tool_input
+        );
+    };
+    allowed(call(
+        "claude-code",
+        "Read",
+        json!({"file_path": main}),
+        Some(cwd),
+    ));
+    allowed(call(
+        "claude-code",
+        "Write",
+        json!({"file_path": cwd.join("src/lib.rs"), "content": "x"}),
+        Some(cwd),
+    ));
+    allowed(call(
+        "claude-code",
+        "Grep",
+        json!({"pattern": "fn", "path": cwd}),
+        Some(cwd),
+    ));
+    allowed(call(
+        "claude-code",
+        "Glob",
+        json!({"pattern": "**/*.rs"}),
+        Some(cwd),
+    ));
+    allowed(call("pi", "read", json!({"path": "s/main.rs"}), Some(cwd)));
+    allowed(call(
+        "pi",
+        "write",
+        json!({"path": "notes.md", "content": "x"}),
+        Some(cwd),
+    ));
+    allowed(call("pi", "grep", json!({"pattern": "x"}), Some(cwd)));
+    allowed(call(
+        "claude-code",
+        "Read",
+        json!({"file_path": format!("{PROJECT_HOME}/notes.md")}),
+        Some(Path::new(PROJECT_HOME)),
+    ));
+    allowed(call(
+        "claude-code",
+        "Read",
+        json!({"file_path": "/home/u/work/signin/codex/auth.json"}),
+        None,
+    ));
+    allowed(call(
+        "codex",
+        "apply_patch",
+        json!({"command": "*** Begin Patch\n*** Add File: src/new.rs\n+x\n*** End Patch\n"}),
+        Some(cwd),
+    ));
+}
+
+/// A stricter answer stays: a deny rule still denies.
+#[test]
+fn m6_a_deny_rule_still_denies() {
+    let p = LoadedPolicy {
+        policy: derm_core::policy::parse(
+            &json!({"version": 1, "rules": [{"tool": "read", "action": "deny"}]}).to_string(),
+        )
+        .unwrap(),
+        problem: None,
+    };
+    let a = decide_call(
+        &p,
+        &call(
+            "claude-code",
+            "Read",
+            json!({"file_path": format!("{ACCT}/signin/codex/auth.json")}),
+            None,
+        ),
+        &env(),
+    );
+    assert_eq!(a.action, Action::Deny, "{}", a.reason);
+}
+
+/// A path derm cannot resolve (a link loop) asks.
+#[test]
+fn m6_a_path_that_cannot_be_resolved_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::os::unix::fs::symlink(cwd.join("loop"), cwd.join("loop")).unwrap();
+    asks_everywhere(
+        &call("pi", "read", json!({"path": "loop/x"}), Some(cwd)),
+        &env(),
+    );
+}

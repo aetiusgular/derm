@@ -32,6 +32,9 @@ pub mod serve;
 pub mod taint;
 
 #[cfg(test)]
+mod account_store_tests;
+
+#[cfg(test)]
 #[path = "../../tests/support/fake_daemon.rs"]
 pub(crate) mod fake_daemon;
 
