@@ -52,7 +52,7 @@ system_now() {
 off() {
 	local what="$1" out code; shift
 	rm -f "$S/log/ran"; system_now >"$S/before"
-	out="$("$@")"; code=$?
+	out="$("$@" 2>&1)"; code=$?
 	system_now >"$S/after"
 	if [ "$code" != 0 ] && [ ! -e "$S/log/ran" ] && cmp -s "$S/before" "$S/after" && case "$out" in *"$OFF"*) true ;; *) false ;; esac; then ok "$what: refused"; else
 		bad "$what: exit $code, ran as: $(cat "$S/log/ran" 2>/dev/null | tr '\n' ' '), system changed: $(cmp -s "$S/before" "$S/after" && echo no || echo yes)"
@@ -88,15 +88,15 @@ runs "no account here"
 off "derm agents add" derm "$D" agents add "$SLUG" --subscription CI
 off "derm agents add --print" derm "$D" agents add "$SLUG" --subscription CI --print
 off "derm agents login" derm "$D" agents login codex --account "$SLUG"
-off "derm agents macos-install, as root" "$D" agents macos-install --account "$SLUG" --subscription CI 2>&1
-off "install.sh with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes 2>&1
+off "derm agents macos-install, as root" "$D" agents macos-install --account "$SLUG" --subscription CI
+off "install.sh with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
 undo >/dev/null
 
 # An account a test build made (as derm-m1 on Tony's Mac).
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
 runs "an account is here"
 off "an account is here: no --account, no default" derm "$D" run claude-code --boundary none --no-daemon
-off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes 2>&1
+off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
 # The default build as the root copies too: what it still does there.
 for f in derm derm-macos-account; do install -o root -g wheel -m 0755 "$D" "$LIB/bin/$f"; done
 shasum -a 256 "$LIB/bin/derm" "$LIB/bin/derm-macos-account" "$LIB/agent-user/uninstall.sh" >"$REG/install.sha256"
