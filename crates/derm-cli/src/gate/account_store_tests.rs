@@ -690,3 +690,172 @@ fn m6_rv2_4_an_mcp_tool_with_a_path_into_the_store_asks() {
     let a = decide_call(&p, &c, &env());
     assert_eq!(a.action, Action::Allow, "{}", a.reason);
 }
+
+/// A policy that allows every read-like tool these tests name, so an ask
+/// can only come from M-6.
+fn reads_allowed() -> LoadedPolicy {
+    LoadedPolicy {
+        policy: derm_core::policy::parse(
+            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"read_file","action":"allow"},{"tool":"view_image","action":"allow"},{"tool":"grep","action":"allow"}]}"#,
+        )
+        .unwrap(),
+        problem: None,
+    }
+}
+
+/// Separate review 3, RV3-1: OpenClaw 2026.10.8's `read`, on ENOENT or
+/// ENOTDIR, opens the one match among `getReadPathVariants` of the path
+/// (`dist/tools-i9GF7Q5n.mjs:1396-1418`), which rewrites the last part only
+/// (`dist/path-utils-S10YpSZj.mjs:48-63`): Unicode spaces as spaces, then
+/// as written and with `/ (?=(?:AM|PM)(?:\b|\.))/gi` given U+202F, each
+/// with `‘`/`’` as `'` and with `'`/`‘` as `’`, each in NFC and (not on
+/// macOS) NFD. A link under each such name into the store asks, through
+/// `derm gate serve --agent openclaw` (`GateCall.harness` is the agent,
+/// `gate/serve/mod.rs:364`).
+#[test]
+fn m6_rv3_1_openclaws_read_fallback_spellings_into_the_store_ask() {
+    let t = tmp();
+    let cwd = &t.0;
+    let link = |name: &str, to: String| std::os::unix::fs::symlink(to, cwd.join(name)).unwrap();
+    // NFD of `ré.json`.
+    link("re\u{301}.json", format!("{ACCT}/signin/codex/auth.json"));
+    // `’` as `'`.
+    link("k'", format!("{ACCT}/signin/pi/auth.json"));
+    // A space before `AM`/`pm` at a word boundary as U+202F (no `.png`, no `.`).
+    link("oc\u{202F}AM", format!("{ACCT}/signin/codex/auth.json"));
+    link("od\u{202F}pm", format!("{ACCT}/signin/codex/auth.json"));
+    for p in ["r\u{e9}.json", "k\u{2019}", "oc AM", "od pm"] {
+        asks_everywhere(
+            &call("openclaw", "read", json!({"path": p}), Some(cwd)),
+            &env(),
+        );
+        let abs = cwd.join(p).to_string_lossy().into_owned();
+        asks_everywhere(
+            &call(
+                "openclaw",
+                "read",
+                json!({"path": abs}),
+                Some(Path::new("/srv/w")),
+            ),
+            &env(),
+        );
+    }
+}
+
+/// Separate review 3, RV3-1's design call, as the driver decided it: the
+/// read fail-safe (a missing path with a character outside ASCII, whose NFC
+/// or NFD form derm cannot compute, asks) is every harness's read-like tool
+/// but those checked by source to make no such try: Claude Code 2.1.322
+/// (its Read's only ENOENT retry is `_ct`, the `AM.png`/`PM.png` swap) and
+/// Codex 0.167.2 (`view_image` joins the path to the cwd and fails on a
+/// miss, `core/src/tools/handlers/view_image.rs:144-175` at `ce21072`).
+/// `derm acp`'s requests stay out of it (`account_store::check`, RV2-1).
+#[test]
+fn m6_rv3_1_every_unchecked_harnesss_read_of_a_missing_non_ascii_path_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    let p = reads_allowed();
+    for (agent, tool, key) in [
+        ("openclaw", "read", "path"),
+        ("opencode", "read", "filePath"),
+        ("kilo", "read", "filePath"),
+        ("amp", "read", "path"),
+        ("cline", "read_file", "path"),
+        ("gemini", "read_file", "absolute_path"),
+        ("qwen-code", "read_file", "absolute_path"),
+        ("openclaude", "Read", "file_path"),
+        ("some-new-agent", "read", "path"),
+    ] {
+        for name in ["caf\u{e9}-missing.md", "x\u{2019}s-missing.md"] {
+            let abs = cwd.join(name).to_string_lossy().into_owned();
+            let c = call(agent, tool, json!({ key: abs }), Some(cwd));
+            let a = decide_call(&p, &c, &env());
+            assert_eq!(
+                a.action,
+                Action::Ask,
+                "{agent} {tool}: {} for {name}",
+                a.reason
+            );
+        }
+    }
+    // The checked harnesses: no ask from M-6 on the same paths.
+    for (agent, tool, key) in [
+        ("claude-code", "read", "file_path"),
+        ("codex", "view_image", "path"),
+    ] {
+        for name in ["caf\u{e9}-missing.md", "x\u{2019}s-missing.md"] {
+            let abs = cwd.join(name).to_string_lossy().into_owned();
+            let got =
+                super::account_store::check_for(agent, tool, &json!({ key: abs }), Some(cwd), None);
+            assert_eq!(got, None, "{agent} {tool}: {name}");
+        }
+    }
+}
+
+/// Separate review 3, RV3-2: oh-my-pi 18.16.0's `read` resolves with
+/// `resolveReadPathAsync` (`src/tools/path-utils.ts:1249-1290`), which
+/// first tries `tryShellEscapedPath` of the resolved path when it holds a
+/// `\` and a `/` (`:52-55`: `replace(/\\([ \t"'(){}[\]])/g, "$1")`). A link
+/// under the unescaped name into the store, read by the escaped spelling,
+/// asks. The same goes for every harness outside the checked ones.
+#[test]
+fn m6_rv3_2_oh_my_pis_shell_unescaped_spelling_into_the_store_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    let link =
+        |name: &str| std::os::unix::fs::symlink(format!("{ACCT}/signin"), cwd.join(name)).unwrap();
+    link("a b");
+    link("p(1)");
+    link("q[x]{y}");
+    link("t\t\"u'");
+    for agent in ["oh-my-pi", "openclaw"] {
+        for p in [
+            "a\\ b/codex/auth.json",
+            "p\\(1\\)/codex/auth.json",
+            "q\\[x\\]\\{y\\}/codex/auth.json",
+            "t\\\t\\\"u\\'/codex/auth.json",
+        ] {
+            asks_everywhere(&call(agent, "read", json!({"path": p}), Some(cwd)), &env());
+            let abs = cwd.join(p).to_string_lossy().into_owned();
+            asks_everywhere(
+                &call(
+                    agent,
+                    "read",
+                    json!({"path": abs}),
+                    Some(Path::new("/srv/w")),
+                ),
+                &env(),
+            );
+        }
+    }
+}
+
+/// The control for RV3-1 and RV3-2: ordinary files under every one of
+/// those spellings, a missing ASCII path, and a write of a new non-ASCII
+/// file stay allowed for OpenClaw and oh-my-pi.
+#[test]
+fn m6_rv3_ordinary_spellings_stay_allowed_for_openclaw_and_oh_my_pi() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    std::fs::write(cwd.join("oc\u{202F}AM"), "x").unwrap();
+    std::fs::write(cwd.join("k\u{2019}"), "x").unwrap();
+    std::fs::create_dir_all(cwd.join("a b")).unwrap();
+    std::fs::write(cwd.join("a b/n.md"), "x").unwrap();
+    let p = preset("workspace-write");
+    for agent in ["openclaw", "oh-my-pi"] {
+        for path in ["caf\u{e9}.md", "oc AM", "k'", "a\\ b/n.md", "missing.md"] {
+            let c = call(agent, "read", json!({ "path": path }), Some(cwd));
+            let a = decide_call(&p, &c, &env());
+            assert_eq!(a.action, Action::Allow, "{agent}: {} for {path}", a.reason);
+        }
+        let c = call(
+            agent,
+            "write",
+            json!({"path": "r\u{e9}sum\u{e9}.md", "content": "x"}),
+            Some(cwd),
+        );
+        let a = decide_call(&p, &c, &env());
+        assert_eq!(a.action, Action::Allow, "{agent}: {}", a.reason);
+    }
+}

@@ -296,6 +296,35 @@ mod tests {
         assert!(!r.stderr.contains("forced by a test"), "{r:?}");
     }
 
+    /// Separate review 3, RV3-3: a panic in `derm hook claude-code pre` or
+    /// `derm hook gemini before` exited 101 with the panic's message, which
+    /// can quote the tool input, on stderr. Now it is the agent's own
+    /// fail-closed deny (`fail_closed`: exit 2 with `derm: <reason>` on
+    /// stderr), and the panic's message is not echoed.
+    #[test]
+    fn m6_rv3_3_a_panic_in_derm_hook_claude_code_pre_or_gemini_before_blocks_the_call() {
+        let claude = br#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"x"}}"#;
+        let gemini = br#"{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"x"}}"#;
+        for (agent, event, input) in [
+            ("claude-code", "pre", &claude[..]),
+            ("gemini", "before", &gemini[..]),
+        ] {
+            super::PANIC_FOR_TEST.with(|p| p.set(true));
+            let r = std::panic::catch_unwind(|| super::answer(agent, event, &mut &input[..]));
+            super::PANIC_FOR_TEST.with(|p| p.set(false));
+            let r = r.unwrap_or_else(|_| panic!("{agent} {event}: the panic was not caught"));
+            assert_eq!(
+                r,
+                super::fail_closed(agent, super::PANICKED),
+                "{agent} {event}"
+            );
+            assert_eq!(r.exit, 2, "{agent} {event}: {r:?}");
+            assert!(r.stderr.starts_with("derm: "), "{r:?}");
+            assert!(!r.stderr.contains("forced by a test"), "{r:?}");
+            assert!(!r.stdout.contains("forced by a test"), "{r:?}");
+        }
+    }
+
     /// Fix pass 9 (note BG section 1): a leading UTF-8 BOM, as Windows
     /// PowerShell 5.1 can put on a hook's stdin, is not a reason to deny.
     #[test]
