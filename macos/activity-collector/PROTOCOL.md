@@ -99,7 +99,12 @@ answered with an error and the connection closed.
 ## What the daemon follows
 
 - A registered PID and every descendant, through `fork` and `exec`, until it
-  exits.
+  exits. A descendant already alive when the registration is applied is
+  learned from the kernel's process table at that moment
+  (`proc_listchildpids`, breadth first, at most 8 levels and 256 pids, no
+  zombies), only when the registered process's real uid is the registering
+  peer's uid, and never taken from another chat that already follows it.
+  Events the daemon read before the registration was applied stay dropped.
 - During a grant, any process whose executable sits under
   `<appPath>/Contents/`, and its descendants, attributed to the grant's chat.
   A grant without `appPath` records nothing.
