@@ -180,8 +180,9 @@ pub(crate) const CODEX_SHELL_OVER: &[&str] = &["/bin/sh", "/usr/bin/sh"];
 /// v6.18), so derm itself is the first program that runs.
 pub(crate) const ENTRY_FLAG: &str = "--derm-tool-entry=";
 /// Linux reads a shebang line from the first `BINPRM_BUF_SIZE` (256) bytes
-/// (`include/uapi/linux/binfmts.h` at v6.18) and may cut the argument, so a
-/// line (with its newline) longer than this refuses the start.
+/// (`include/uapi/linux/binfmts.h` at v6.18): a line over 256 bytes is cut
+/// silently (review R1-6, run); derm refuses a line (with its newline) over
+/// 255.
 pub(crate) const SHEBANG_MAX: usize = 255;
 /// F-2: what a refused name prints, before exit 126.
 pub(crate) const REFUSAL: &str = "derm: only bash runs in an account Codex chat";
@@ -411,12 +412,50 @@ pub(crate) fn layer_files(
 /// so bubblewrap binds the cover on the file itself (`/bin/sh` and
 /// `/usr/bin/sh` are links to `dash` on Ubuntu); one that is not there is
 /// left out.
+///
+/// Fix round 1, R1-2: each cover must be a plain POSIX shell that is not
+/// bash ([`cover_problem`]), or the start is refused with the reason.
 pub(crate) fn shell_covers(layer: &Layer) -> Result<Vec<String>, String> {
     let real = resolve(&layer.shell_over)?;
-    Ok(real
+    let covers: Vec<String> = real
         .into_iter()
         .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
-        .collect())
+        .collect();
+    if covers.is_empty() {
+        return Ok(covers);
+    }
+    let bash = std::fs::canonicalize("/bin/bash")
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(|e| format!("/bin/bash: {e}"))?;
+    for c in &covers {
+        if let Some(why) = cover_problem(c, &bash) {
+            return Err(why);
+        }
+    }
+    Ok(covers)
+}
+
+/// The POSIX shells a cover may be: each runs one program for one name.
+pub(crate) const COVER_SHELLS: &[&str] = &["dash", "sh", "mksh", "ksh", "posh"];
+
+/// R1-2: why the real file `cover` (what `/bin/sh` names) cannot be covered
+/// by the tool `sh`, given bash's real file. Bash: the entry execs
+/// `/bin/bash`, which would be the entry again, a loop. Anything else not a
+/// plain POSIX shell (busybox, whose applets share its file): every program
+/// linked to it would become the tool `sh`.
+pub(crate) fn cover_problem(cover: &str, bash: &str) -> Option<String> {
+    if cover == bash {
+        return Some(format!(
+            "this system's /bin/sh is bash ({cover}); a Codex account chat needs /bin/sh to be another program, such as dash"
+        ));
+    }
+    let name = cover.rsplit('/').next().unwrap_or(cover);
+    (!COVER_SHELLS.contains(&name)).then(|| {
+        format!(
+            "this system's /bin/sh is {cover}, not one of {}; derm covers /bin/sh in a Codex account chat only where it is its own program (busybox is not covered)",
+            COVER_SHELLS.join(", ")
+        )
+    })
 }
 
 /// Whether `s` can sit inside a single-quoted shell word and a bubblewrap
