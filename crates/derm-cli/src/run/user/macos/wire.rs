@@ -311,7 +311,7 @@ fn sha256_hex(text: &str) -> String {
 /// shape, read from sudo_pid's image (fix 3a; sudo 1.9.17p2's source):
 ///
 /// - **in place** (sudoers' `close` unset: `direct_exec_allowed`,
-///   `src/exec.c:405-421, 495-502`): sudo_pid no longer runs sudo's image;
+///   `src/exec.c:405-421, 498-504`): sudo_pid no longer runs sudo's image;
 ///   only sudo_pid itself counts, never its children (the sweep's; review
 ///   1 L1);
 /// - **fork, no pty** (`exec_nopty`): sudo_pid runs sudo's image and the
