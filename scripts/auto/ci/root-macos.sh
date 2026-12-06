@@ -241,6 +241,10 @@ derm_blocks() {
 	chflags uchg "$CH/chats/c1/locked" && chflags uappnd "$CH/chats/c2" || bad "chflags uchg/uappnd as root"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
+	# I-6: the helper's own entry in the system log, read back. Recorded, not
+	# judged: whether `log show` gives a new entry back in time on a runner
+	# is not established. "<private>" here would mean macOS hid the text.
+	note "system log: $(/usr/bin/perl -e 'alarm 60; exec @ARGV' /usr/bin/log show --last 5m --style json --predicate 'process == "derm-macos-account" AND eventMessage BEGINSWITH "derm sweep"' 2>&1 | grep -E '"(eventMessage|userID|processImagePath|messageType)"' | tr -s ' \t\n' ' ' | cut -c1-1500)"
 	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
 		ok "--sweep-only emptied $CH/chats (a uchg file and a uappnd folder too) and followed no link (P3B-R1, p5e)"
 	else

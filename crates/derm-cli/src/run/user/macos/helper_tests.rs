@@ -43,6 +43,8 @@ struct Fake {
     kc_exit: i32,
     swept: Option<Swept>,
     said: Vec<String>,
+    /// I-6: the system log's entries, with how many calls came before.
+    logged: Vec<(usize, SweepLog)>,
     token_written: Option<(String, String)>,
     exec: Option<Exec>,
     /// What `lstat` answers, by path; anything else is not there.
@@ -94,6 +96,7 @@ impl Fake {
                 jobs: None,
             }),
             said: vec![],
+            logged: vec![],
             token_written: None,
             exec: None,
             stats: vec![(
@@ -155,9 +158,17 @@ impl Host for Fake {
         self.step("session_create", Fail::Session)?;
         Ok(self.fail != Fail::NotNew)
     }
-    fn sweep(&mut self, _account: &str, _uid: u32, _gid: u32) -> Result<Swept, String> {
-        self.step("sweep", Fail::Sweep)?;
+    fn sweep(&mut self, _account: &str, _uid: u32, _gid: u32) -> Result<Swept, Refused> {
+        self.step("sweep", Fail::Sweep).map_err(|why| Refused {
+            why,
+            rounds: 3,
+            bootout: Some(Err("exit status: 5".into())),
+        })?;
         Ok(self.swept.take().unwrap())
+    }
+    fn log(&mut self, entry: &SweepLog) {
+        assert!(self.said.is_empty() && self.out.is_empty(), "logged first");
+        self.logged.push((self.calls.len(), entry.clone()));
     }
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String> {
         assert_eq!((uid, gid), (UID, UID));
@@ -847,6 +858,42 @@ fn sweep_args() -> Vec<String> {
     ["--sweep-only", "--account", "derm-max", "--home", HOME]
         .map(String::from)
         .to_vec()
+}
+
+/// I-6 (Tony's call (b)): each sweep's result, passed or refused, is one
+/// entry of the system log, at a start and at `--sweep-only`, written as
+/// root right after the sweep; the refusal stays as it was; a start that
+/// does not sweep logs nothing.
+#[test]
+fn i6_every_sweep_is_logged_once_as_root_passed_or_refused() {
+    for (args, mode) in [
+        (argv(true), "mode=\"start c1\""),
+        (sweep_args(), "mode=\"sweep-only\""),
+    ] {
+        for fail in [Fail::None, Fail::Sweep] {
+            let passes = fail == Fail::None;
+            let mut h = Fake::new();
+            h.fail = fail;
+            let (_, why) = run_mode(&mut h, &args);
+            assert_eq!(h.logged.len(), 1, "{mode} passes {passes}");
+            let (at, l) = &h.logged[0];
+            assert_eq!(h.calls[at - 1], "sweep", "before the drop, as root");
+            assert_eq!((l.passed, l.uid), (passes, UID));
+            assert!(
+                l.text.contains(mode) && l.text.contains("account=\"derm-max\""),
+                "{l:?}"
+            );
+            if !passes {
+                assert_eq!((l.rounds, l.bootout), (3, 1));
+                assert!(l.text.contains("refused=\"sweep failed\""), "{l:?}");
+                assert_eq!(why, "sweep failed");
+                assert_eq!(h.calls.last().unwrap(), "sweep", "nothing runs after it");
+            }
+        }
+    }
+    let mut h = Fake::new();
+    run(&mut h, &argv(false));
+    assert!(h.logged.is_empty());
 }
 
 /// I-3's `--sweep-only` (review C4): no session, the sweep, its `Swept`

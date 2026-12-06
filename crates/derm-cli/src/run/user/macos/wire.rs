@@ -276,24 +276,23 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
 /// the daemon's join routes on (B3-R6, `auto_A2B_p4b.md` Look out 1), plus
 /// C11's ([`super::start::agent_user_fields`]: `os: "macos"`, by which the
 /// daemon picks the macOS home) and `harnessExe` and `idle`. `idle`: derm
-/// run asked the helper to sweep (`--idle`). Where the sweep's own result
-/// is recorded is I-6, Tony's call: until then there is no `sweep` key
-/// (absent, not `null`, which would say the account was not idle); the
-/// sweep's line is on the terminal.
+/// run asked the helper to sweep (`--idle`). `sweep` says the same in
+/// words and never a result, which derm run does not have when it posts
+/// `run.start` (I-6, Tony's call (b) of 6 Dec 2026): that is on the
+/// terminal and in the system log ([`super::sweep_log`]).
 pub(crate) fn agent_user_record(
     account: &Account,
     harness: &str,
     profile_sha256: &str,
     idle: bool,
 ) -> Value {
-    let mut record = super::start::agent_user_fields(profile_sha256, None);
+    let mut record = super::start::agent_user_fields(profile_sha256, idle);
     record.insert("user".into(), json!(account.name));
     record.insert("uid".into(), json!(account.uid));
     record.insert("how".into(), json!("sudo root helper"));
     record.insert("account".into(), json!(account.slug()));
     record.insert("harnessExe".into(), json!(harness));
     record.insert("idle".into(), json!(idle));
-    record.remove("sweep");
     Value::Object(record)
 }
 
@@ -499,8 +498,8 @@ pub(crate) fn sweep_on_system(account: &str, home: &str) -> Result<(), chat::Swe
 }
 
 /// Runs `argv` (an argument list, never a shell) with no environment,
-/// stdin and stdout on `/dev/null` (the helper's `Swept` line is not
-/// recorded: I-6) and stderr on the person's terminal (the sweep's line,
+/// stdin and stdout on `/dev/null` (the helper writes its result to the
+/// system log itself: I-6) and stderr on the person's terminal (the sweep's line,
 /// as at the start), for at most `limit`; past it, SIGTERM (sudo passes a
 /// signal from its caller on to the command, C2 (5)'s sources), its
 /// result said, and a short wait. `Ok` on exit 0;
