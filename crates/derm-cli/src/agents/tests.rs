@@ -730,6 +730,43 @@ fn b2_macos_probe_prints_the_line_agents_check_parses() {
     assert!(out.is_empty());
 }
 
+/// M1-2: `derm agents macos-probe` says what each probe met on a line of its
+/// own before the line the check parses; a TCP probe that shows neither an
+/// answer nor a block ends it with exit 1 and no probe line.
+#[test]
+fn m13_macos_probe_says_why_first_and_an_unclear_probe_gives_no_line() {
+    use super::macos::install::probe::{parse_probe_line, run_report, ProbeTargets};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed = l.local_addr().unwrap();
+    drop(l);
+    let to = ProbeTargets {
+        tcp4: closed,
+        tcp6: closed,
+        udp_other: closed,
+        dns: closed,
+    };
+    let r = run_report(&to, std::time::Duration::from_millis(500));
+    let say = |a: &[&str], r: &dyn Fn() -> super::macos::install::probe::Report| {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = macos_probe_why(&s(a), &mut out, &mut err, r);
+        (code, String::from_utf8(out).unwrap())
+    };
+    let (code, out) = say(&[], &|| r.clone());
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        code == 0 && lines.len() == 2 && lines[0] == r.why_line(),
+        "{out}"
+    );
+    assert!(parse_probe_line(lines[1]).is_some(), "{out}");
+    let (code, out) = say(&[], &|| r.clone().with_tcp6_error(1));
+    assert!(code == 1 && out.contains("tcp6=error-1"), "{out}");
+    assert!(!out.contains("derm-probes"), "{out}");
+    assert_eq!(
+        say(&["x"], &|| panic!("probed with an argument")),
+        (2, String::new())
+    );
+}
+
 /// Integration p3a: the root copy's macOS steps refuse off macOS, and on
 /// macOS refuse unless root from the root copy (this test binary is
 /// neither the root copy nor, in CI, root), before any system change.

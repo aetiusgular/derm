@@ -487,6 +487,24 @@ fn macos_probe(
     }
 }
 
+/// [`macos_probe`] with the why line first (the check parses the last line).
+/// A TCP probe that shows neither an answer nor a block ends the run with
+/// exit 1 and no probe line, so the check refuses and quotes the why line.
+fn macos_probe_why(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    report: &dyn Fn() -> macos::install::probe::Report,
+) -> u8 {
+    let Some(r) = args.is_empty().then(report) else {
+        return macos_probe(args, out, err, &Default::default);
+    };
+    if writeln!(out, "{}", r.why_line()).is_err() || r.unclear() {
+        return 1;
+    }
+    macos_probe(args, out, err, &|| r.probes)
+}
+
 /// `derm agents macos-install`, `macos-uninstall` and (on macOS) `check`:
 /// lane B2's request 2, as root from derm's root copy
 /// (`macos::install::root_cmd`), on the real system. The account-side
@@ -555,13 +573,14 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("macos-probe") {
         // Lane B2's request 2: run as the account by `agents_check`
         // through derm's root copy; the line is the check's to parse.
-        let probe = || {
-            macos::install::probe::run_probes(
+        // M1-2: what each probe met is a line of its own before it.
+        let report = || {
+            macos::install::probe::run_report(
                 &macos::install::probe::ProbeTargets::public(),
                 std::time::Duration::from_secs(3),
             )
         };
-        return macos_probe(&args[1..], ctx.out, ctx.err, &probe);
+        return macos_probe_why(&args[1..], ctx.out, ctx.err, &report);
     }
     if matches!(verb, Some("macos-install" | "macos-uninstall"))
         || (verb == Some("check") && !ctx.linux)

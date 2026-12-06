@@ -7,6 +7,19 @@
 //! ICMP unreachable (`block return`), so each probe ends fast either way;
 //! the timeout covers a dropped packet. The result feeds `probe_verdict`.
 //!
+//! A TCP probe asks whether the handshake completed, and takes neither std's
+//! word nor one error for it ([`tcp_reach`], M1-2):
+//! - macOS says "connected" for an IPv6 connect that pf blocked. XNU's
+//!   `ip6_output_list` hands pf's `EJUSTRETURN` (-2, "don't modify regs") up
+//!   to `connect(2)`, which then returns its own first argument, the
+//!   descriptor, and no error; IPv4's `ip_output_list` drops that code (XNU
+//!   12377.121.6 `pf_ioctl.c:4797`, `ip6_output.c:1539`, `ip_output.c:1131`,
+//!   `arm/systemcalls.c:504`; V by run on macOS 26.7.2, CI run 47684932419).
+//!   `connect_timeout` (Rust 1.97.0 and 1.98.0 alike) returns `Ok` there
+//!   before it polls.
+//! - A connection that was made and then reset got out, so it is an answer,
+//!   though `peer_addr` fails and `SO_ERROR` holds `ECONNRESET` (same run).
+//!
 //! A probe whose target does not answer even when the network is open
 //! reads as blocked, which fails unsafe; so the targets are fixed anycast
 //! services. Which addresses answer from Tony's Mac is I (not read in a
@@ -16,7 +29,7 @@
 use super::Probes;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where each probe goes.
 #[derive(Clone, Debug)]
@@ -67,52 +80,188 @@ fn dns_query() -> Vec<u8> {
     ]
 }
 
-fn tcp_answers(to: SocketAddr, t: Duration) -> bool {
-    TcpStream::connect_timeout(&to, t).is_ok()
+/// What a probe found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// The target was reached.
+    Answered,
+    /// It was not: the word for the why line.
+    No(&'static str),
+    /// The probe failed in a way that shows neither (the OS error, 0 for
+    /// none): no answer for the person's control, and no proof of a block
+    /// for the account ([`Report::unclear`]).
+    Unclear(i32),
 }
 
-fn udp_answers(to: SocketAddr, payload: &[u8], t: Duration) -> bool {
+/// What a failed connect (or the socket's own error) says. A reset is the
+/// end of a connection that was made: a SYN that is refused reads
+/// `ECONNREFUSED` (XNU 12377.121.6 `tcp_input.c:4192`).
+fn connect_error(e: &std::io::Error) -> Reach {
+    use std::io::ErrorKind as K;
+    match e.kind() {
+        K::ConnectionReset => Reach::Answered,
+        K::ConnectionRefused => Reach::No("refused"),
+        K::TimedOut => Reach::No("timeout"),
+        K::HostUnreachable | K::NetworkUnreachable | K::NetworkDown | K::AddrNotAvailable => {
+            Reach::No("no-route")
+        }
+        _ => Reach::Unclear(e.raw_os_error().unwrap_or(0)),
+    }
+}
+
+/// Whether the connection std called made really is: connected, or made and
+/// reset since. A socket still connecting (a blocked IPv6 connect on macOS,
+/// until pf's reset arrives) is asked again until `until`. `peer_addr` comes
+/// before `take_error`, which clears what it reads.
+fn settle(s: &TcpStream, until: Instant) -> Reach {
+    loop {
+        let Err(peer) = s.peer_addr() else {
+            return Reach::Answered;
+        };
+        match s.take_error() {
+            Ok(Some(e)) => {
+                return match connect_error(&e) {
+                    Reach::No("refused") => Reach::No("refused-after-ok"),
+                    r => r,
+                }
+            }
+            Ok(None) if peer.kind() == std::io::ErrorKind::NotConnected => {}
+            // Torn down between the two reads: its error is there now.
+            Ok(None) => match s.take_error() {
+                Ok(Some(e)) => return connect_error(&e),
+                _ => return Reach::Unclear(peer.raw_os_error().unwrap_or(0)),
+            },
+            Err(e) => return Reach::Unclear(e.raw_os_error().unwrap_or(0)),
+        }
+        if Instant::now() >= until {
+            return Reach::No("timeout-after-ok");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// One TCP connect within `t`, and the stream when std gave one.
+fn tcp_reach(to: SocketAddr, t: Duration) -> (Reach, Option<TcpStream>) {
+    let until = Instant::now() + t;
+    match TcpStream::connect_timeout(&to, t) {
+        Ok(s) => (settle(&s, until), Some(s)),
+        Err(e) => (connect_error(&e), None),
+    }
+}
+
+fn udp_reach(to: SocketAddr, payload: &[u8], t: Duration) -> Reach {
     let bind: SocketAddr = if to.is_ipv4() {
         "0.0.0.0:0".parse().expect("fixed")
     } else {
         "[::]:0".parse().expect("fixed")
     };
-    let Ok(s) = UdpSocket::bind(bind) else {
-        return false;
+    let ask = || {
+        let s = UdpSocket::bind(bind)?;
+        s.set_read_timeout(Some(t))?;
+        s.connect(to)?;
+        s.send(payload)?;
+        s.recv(&mut [0u8; 512])
     };
-    if s.set_read_timeout(Some(t)).is_err() || s.connect(to).is_err() {
-        return false;
+    match ask() {
+        Ok(0) => Reach::No("empty"),
+        Ok(_) => Reach::Answered,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Reach::No("timeout"),
+        Err(e) => match connect_error(&e) {
+            // UDP has no connection to reset.
+            Reach::Answered => Reach::No("reset"),
+            r => r,
+        },
     }
-    if s.send(payload).is_err() {
-        return false;
-    }
-    let mut buf = [0u8; 512];
-    matches!(s.recv(&mut buf), Ok(n) if n > 0)
 }
 
-fn dns_tcp_answers(to: SocketAddr, t: Duration) -> bool {
-    let Ok(mut s) = TcpStream::connect_timeout(&to, t) else {
-        return false;
+/// DNS over TCP: a reply, or a connection the other side made and then
+/// closed or reset (TCP to port 53 got out). One that stays silent is no
+/// answer, as before.
+fn dns_tcp_reach(to: SocketAddr, t: Duration) -> Reach {
+    let mut s = match tcp_reach(to, t) {
+        (Reach::Answered, Some(s)) => s,
+        (r, _) => return r,
     };
     let q = dns_query();
     let mut msg = (q.len() as u16).to_be_bytes().to_vec();
     msg.extend_from_slice(&q);
-    if s.set_read_timeout(Some(t)).is_err() || s.write_all(&msg).is_err() {
-        return false;
+    let ask = |s: &mut TcpStream| {
+        s.set_read_timeout(Some(t))?;
+        s.write_all(&msg)?;
+        s.read_exact(&mut [0u8; 2])
+    };
+    use std::io::ErrorKind as K;
+    match ask(&mut s) {
+        Err(e) if matches!(e.kind(), K::WouldBlock | K::TimedOut) => Reach::No("silent"),
+        _ => Reach::Answered,
     }
-    let mut len = [0u8; 2];
-    s.read_exact(&mut len).is_ok()
+}
+
+/// The probes' results and, for the person, what each one met.
+#[derive(Clone, Debug)]
+pub(crate) struct Report {
+    pub probes: Probes,
+    reach: [Reach; 5],
+}
+
+impl Report {
+    /// `derm-probe-why tcp4=refused ...`: one word a probe, no address.
+    /// `refused-after-ok` is macOS's false "connected" (the module's note).
+    pub(crate) fn why_line(&self) -> String {
+        let mut s = "derm-probe-why".to_string();
+        for (k, r) in LINE_KEYS.iter().zip(self.reach) {
+            s.push_str(&match r {
+                Reach::Answered => format!(" {k}=answered"),
+                Reach::No(w) => format!(" {k}={w}"),
+                Reach::Unclear(n) => format!(" {k}=error-{n}"),
+            });
+        }
+        s
+    }
+
+    /// This report with its IPv6 probe ended by the OS error `n`.
+    #[cfg(test)]
+    pub(crate) fn with_tcp6_error(mut self, n: i32) -> Self {
+        self.reach[1] = Reach::Unclear(n);
+        self
+    }
+
+    /// True when a TCP probe to 443 failed in a way that does not show a
+    /// block, so the account's run proves nothing and must not read as
+    /// blocked. Not UDP, where any failed send has always read as no answer,
+    /// and not DNS, which never refuses (CHK-3 (b)).
+    pub(crate) fn unclear(&self) -> bool {
+        self.reach[..2]
+            .iter()
+            .any(|r| matches!(r, Reach::Unclear(_)))
+    }
 }
 
 /// Runs every probe once, each with `timeout`.
-pub(crate) fn run_probes(to: &ProbeTargets, timeout: Duration) -> Probes {
-    Probes {
-        tcp4: tcp_answers(to.tcp4, timeout),
-        tcp6: tcp_answers(to.tcp6, timeout),
-        udp_other: udp_answers(to.udp_other, &ntp_request(), timeout),
-        dns_udp: udp_answers(to.dns, &dns_query(), timeout),
-        dns_tcp: dns_tcp_answers(to.dns, timeout),
+pub(crate) fn run_report(to: &ProbeTargets, timeout: Duration) -> Report {
+    let reach = [
+        tcp_reach(to.tcp4, timeout).0,
+        tcp_reach(to.tcp6, timeout).0,
+        udp_reach(to.udp_other, &ntp_request(), timeout),
+        udp_reach(to.dns, &dns_query(), timeout),
+        dns_tcp_reach(to.dns, timeout),
+    ];
+    let on = |i: usize| reach[i] == Reach::Answered;
+    Report {
+        probes: Probes {
+            tcp4: on(0),
+            tcp6: on(1),
+            udp_other: on(2),
+            dns_udp: on(3),
+            dns_tcp: on(4),
+        },
+        reach,
     }
+}
+
+/// [`run_report`]'s results alone.
+pub(crate) fn run_probes(to: &ProbeTargets, timeout: Duration) -> Probes {
+    run_report(to, timeout).probes
 }
 
 /// `derm agents check`'s verdict (part 3, part 2's Look out 7): the
@@ -401,5 +550,173 @@ mod tests {
         ] {
             assert!(parse_probe_line(bad).is_none(), "{bad:?}");
         }
+    }
+
+    // M1-2. Where a listener on ::1 cannot be had (a Linux box without
+    // IPv6) the IPv6 half is skipped; macOS always has it.
+    #[cfg(unix)]
+    fn listeners() -> Vec<TcpListener> {
+        let mut v = vec![TcpListener::bind("127.0.0.1:0").unwrap()];
+        match TcpListener::bind("[::1]:0") {
+            Ok(l) => v.push(l),
+            Err(e) if cfg!(target_os = "macos") => panic!("no ::1: {e}"),
+            Err(e) => eprintln!("no ::1 here: {e}"),
+        }
+        v
+    }
+
+    /// Closes with a reset: `SO_LINGER` of 0 s (std's is not stable).
+    #[cfg(unix)]
+    fn reset(c: TcpStream) {
+        use std::os::fd::AsRawFd;
+        let l = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: `l` is a `linger` of the length given; `c` is open.
+        let r = unsafe {
+            libc::setsockopt(
+                c.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                (&raw const l).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(r, 0);
+    }
+
+    #[cfg(unix)]
+    const T: Duration = Duration::from_secs(2);
+
+    #[cfg(unix)]
+    #[test]
+    fn m13_every_connection_that_was_made_is_an_answer() {
+        for how in ["no accept", "close", "reset", "half-closed", "slow accept"] {
+            for l in listeners() {
+                let to = l.local_addr().unwrap();
+                let n = if how == "reset" { 200 } else { 3 };
+                let srv = std::thread::spawn(move || {
+                    let mut held = Vec::new();
+                    for _ in 0..n {
+                        if how == "no accept" {
+                            break;
+                        }
+                        if how == "slow accept" {
+                            std::thread::sleep(Duration::from_millis(150));
+                        }
+                        let (c, _) = l.accept().unwrap();
+                        match how {
+                            "close" => drop(c),
+                            "reset" => reset(c),
+                            "half-closed" => {
+                                c.shutdown(std::net::Shutdown::Write).unwrap();
+                                held.push(c);
+                            }
+                            _ => held.push(c),
+                        }
+                    }
+                    (l, held)
+                });
+                for i in 0..n {
+                    assert_eq!(tcp_reach(to, T).0, Reach::Answered, "{how} {to} {i}");
+                }
+                drop(srv.join().unwrap());
+            }
+        }
+    }
+
+    /// The hole in "`take_error` is none and `peer_addr` succeeds": once the
+    /// reset is in, both fail, and the packet still got out.
+    #[cfg(unix)]
+    #[test]
+    fn m13_a_connection_reset_before_it_is_read_is_an_answer() {
+        for l in listeners() {
+            let s = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            reset(l.accept().unwrap().0);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(s.peer_addr().is_err());
+            assert_eq!(settle(&s, Instant::now() + T), Reach::Answered);
+        }
+        let e = std::io::Error::from_raw_os_error(libc::ECONNRESET);
+        assert_eq!(connect_error(&e), Reach::Answered);
+    }
+
+    /// A stream std gave for a connect that never completed, as macOS does
+    /// for a blocked IPv6 one: a socket still unconnected, then a refused
+    /// one. root-macos.sh runs the real case under pf.
+    #[cfg(unix)]
+    #[test]
+    fn m13_a_stream_that_is_not_connected_is_no_answer() {
+        use std::os::fd::FromRawFd;
+        let socket = || {
+            // SAFETY: a new socket, owned by the stream alone.
+            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+            assert!(fd >= 0);
+            unsafe { TcpStream::from_raw_fd(fd) }
+        };
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert_eq!(settle(&socket(), soon), Reach::No("timeout-after-ok"));
+        assert_eq!(tcp_reach(closed_tcp(), T).0, Reach::No("refused"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn m13_an_error_that_shows_no_block_is_unclear_and_never_blocked() {
+        let of = |n| connect_error(&std::io::Error::from_raw_os_error(n));
+        for n in [libc::EMFILE, libc::EPERM, libc::EACCES, libc::EINVAL] {
+            assert_eq!(of(n), Reach::Unclear(n));
+        }
+        for n in [
+            libc::ECONNREFUSED,
+            libc::ETIMEDOUT,
+            libc::EHOSTUNREACH,
+            libc::ENETUNREACH,
+        ] {
+            assert!(matches!(of(n), Reach::No(_)), "{n}");
+        }
+        let mut r = run_report(
+            &ProbeTargets {
+                tcp4: closed_tcp(),
+                tcp6: closed_tcp(),
+                udp_other: closed_udp(),
+                dns: closed_tcp(),
+            },
+            Duration::from_millis(500),
+        );
+        assert!(!r.unclear());
+        assert_eq!(
+            r.why_line(),
+            "derm-probe-why tcp4=refused tcp6=refused udp=refused dns-udp=refused dns-tcp=refused"
+        );
+        r.reach[2] = Reach::Unclear(libc::EPERM);
+        assert!(!r.unclear());
+        r.reach[1] = Reach::Unclear(libc::EPERM);
+        assert!(r.unclear() && r.why_line().contains(" tcp6=error-1 "));
+    }
+
+    /// Tony's Mac once IPv6 reads blocked: Cisco Secure Client's DNS proxy
+    /// answers in front of pf (M1-2). A warning, not a refusal (C4).
+    #[test]
+    fn m13_the_macs_line_with_dns_answered_warns_and_does_not_refuse() {
+        let line = "derm-probes tcp4=0 tcp6=0 udp=0 dns-udp=1 dns-tcp=1";
+        let account = parse_probe_line(line).unwrap();
+        let Verdict::Start { notes } = checked_verdict(&account, &all(true)) else {
+            panic!("DNS in front of pf refused the check")
+        };
+        assert_eq!(
+            notes,
+            [
+                "DNS is open past pf: a public resolver answered over UDP and TCP \
+                 (a network extension in front of pf may answer it)",
+                super::super::NOT_COVERED_NOTE
+            ]
+        );
+        // What the Mac printed on 6 Dec still refuses.
+        let was = parse_probe_line(&line.replace("tcp6=0", "tcp6=1")).unwrap();
+        assert!(matches!(
+            checked_verdict(&was, &all(true)),
+            Verdict::Refuse(w) if w.contains("IPv6")
+        ));
     }
 }
