@@ -130,6 +130,10 @@ pub(crate) trait Host {
     fn say(&mut self, line: &str);
     /// `execve`; returns only on failure, with why.
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String;
+    /// As root, right before the drop, for a chat and a sign-in: pf is up
+    /// and holds the account (C4), and the account is closed as the
+    /// installer left it (C2). `Err` says what is not and what mends it.
+    fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -1121,6 +1125,10 @@ impl Host for RealHost {
 
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         super::stage::exec_clean(argv, env)
+    }
+
+    fn walls(&mut self, _account: &str, _acct: &Account) -> Result<(), String> {
+        Ok(())
     }
 }
 

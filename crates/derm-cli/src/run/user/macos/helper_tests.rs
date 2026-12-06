@@ -29,6 +29,7 @@ enum Fail {
     Drop,
     Keychain,
     Token,
+    Walls,
 }
 
 struct Fake {
@@ -223,6 +224,10 @@ impl Host for Fake {
         self.exec = Some((argv.to_vec(), env.to_vec()));
         "exec stub".into()
     }
+    fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String> {
+        assert_eq!((account, acct.uid, acct.gid), ("derm-max", UID, UID));
+        self.step("walls", Fail::Walls)
+    }
 }
 
 /// The project home the examples' chats may write (inside the home).
@@ -270,6 +275,7 @@ fn all() -> Vec<&'static str> {
         "plan_read",
         "session_create",
         "sweep",
+        "walls",
         "drop_to",
         "keychain",
         "write_token",
@@ -353,6 +359,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
         (Fail::Session, "session_create"),
         (Fail::NotNew, "session_create"),
         (Fail::Sweep, "sweep"),
+        (Fail::Walls, "walls"),
         (Fail::Drop, "drop_to"),
         (Fail::Keychain, "keychain"),
         (Fail::Token, "write_token"),
@@ -701,6 +708,7 @@ fn login_mode_checks_like_a_start_and_execs_the_plan_env_without_a_sweep_or_prof
             "read_plan",
             "plan_read",
             "session_create",
+            "walls",
             "drop_to",
             "keychain",
             "exec"
@@ -1795,4 +1803,27 @@ fn p5e_r2l2_the_accounts_uchg_and_uappnd_entries_are_cleared_and_removed() {
     assert!(std::fs::remove_file(&locked).is_err(), "uchg did not hold");
     assert_eq!(remove_chats_at(&home, uid), Ok(2));
     assert!(std::fs::read_dir(&chats).unwrap().next().is_none());
+}
+
+/// M1-1's review, R1 and R2: a sign-in and a start that does not sweep read
+/// the walls too, and a refusal there runs nothing as the account. The
+/// store read and the end-of-chat sweep run no harness and must work
+/// when a wall is down, so they do not ask.
+#[test]
+fn m12_a_wall_that_is_down_refuses_a_chat_and_a_sign_in_before_the_drop() {
+    for args in [argv(true), argv(false), login_args()] {
+        let mut h = Fake::new();
+        if args[0] == LOGIN {
+            h.plan_text = login_plan();
+        }
+        h.fail = Fail::Walls;
+        let (code, why) = run_mode(&mut h, &args);
+        assert_eq!((code, why.as_str()), (1, "walls failed"), "{args:?}");
+        assert_eq!(h.calls.last().unwrap(), "walls");
+        assert!(!h.calls.iter().any(|c| c == "drop_to"));
+    }
+    let mut h = Fake::new();
+    h.fail = Fail::Walls;
+    assert_eq!(run_mode(&mut h, &sweep_args()).0, 0);
+    assert!(!h.calls.iter().any(|c| c == "walls"));
 }

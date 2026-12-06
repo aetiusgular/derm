@@ -52,6 +52,11 @@ pub(crate) trait Host {
     /// The names in the folder `path` (never followed through a link):
     /// `Ok(None)` when nothing is there, `Err` when it cannot be read.
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String>;
+    /// Waits `d` before the next read of something the system does on its
+    /// own time.
+    fn pause(&mut self, d: std::time::Duration) {
+        std::thread::sleep(d);
+    }
 }
 
 /// The cron and `at` deny files (contract C2 (2); V by run, B0 steps 15 and

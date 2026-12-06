@@ -763,17 +763,40 @@ fn m11_an_install_that_made_no_account_is_undone_by_the_one_undo() {
     assert!(!h.calls.iter().any(|c| c.contains("-deleteUser")));
 }
 
+/// M1-1's review, R1: pf down after the daemon's start is never "is set up".
+#[test]
+fn m12_an_install_with_pf_down_names_the_undo_and_not_set_up() {
+    let mut h = mac();
+    h.reply("/sbin/pfctl -s info", 0, "Status: Disabled\n");
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("pf is not up") && err.contains("uninstall.sh --account max"),
+        "{err}"
+    );
+    assert!(!said.out.iter().any(|l| l.contains("is set up")));
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+}
+
 /// M1-1: `sysadminctl -addUser` of a name that is there exits 0 too ("User
 /// named '...' already exists.", V by run, CI run 47678414012). A user of
 /// that name refuses the install before anything changes, so derm never
 /// disables it and the undo is not left facing an account not derm's.
 #[test]
 fn m11_a_user_of_that_name_refuses_the_install_with_nothing_changed() {
+    // N3: whatever the case, as dscl may not tell them apart.
+    for there in ["derm-max", "Derm-Max"] {
+        refuses_a_taken_name(there);
+    }
+}
+
+fn refuses_a_taken_name(there: &str) {
     let mut h = mac();
     h.reply(
         "/usr/bin/dscl . -list /Users UniqueID",
         0,
-        "root 0\ntony 501\nderm-max             777\n",
+        &format!("root 0\ntony 501\n{there}             777\n"),
     );
     let files = h.files.clone();
     let said = install_max(&Env::good(), &mut h);
