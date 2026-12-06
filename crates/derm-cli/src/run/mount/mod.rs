@@ -315,6 +315,8 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
         Some(dir) => {
             let hides: Vec<String> = resolve(&layer.tool_hides)?;
             let mut t = inner.clone();
+            // F-1: the listing is the chat's, never a tool command's.
+            t.codex_mcp = None;
             let keep = |v: &mut Vec<String>| v.retain(|p| !hides.contains(p) && *p != dir);
             keep(&mut t.read);
             keep(&mut t.exec);

@@ -1758,3 +1758,315 @@ fn a1_f1_a_script_written_while_other_threads_fork_runs_at_once() {
         busy.len()
     );
 }
+
+/// The helper as the account, with `argv` after `landlock --` and `envs`;
+/// its cwd the tree's chat folder. `None` when this machine cannot.
+fn run_helper(
+    derm: &Derm,
+    spec: &Spec,
+    argv: &[String],
+    envs: &[(&str, String)],
+    cwd: &str,
+) -> Option<(i32, String, String)> {
+    let mut spec = spec.clone();
+    if let Some(d) = derm.path.parent() {
+        spec.exec.push(d.to_string_lossy().into_owned());
+    }
+    let mut c = helper(derm);
+    c.arg("landlock")
+        .arg("--")
+        .args(argv)
+        .env(
+            crate::run::user::landlock::SPEC_VAR,
+            serde_json::to_string(&spec).unwrap(),
+        )
+        .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+        .envs(envs.iter().map(|(k, v)| (*k, v.as_str())))
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::piped());
+    let out = c.output().ok()?;
+    Some((
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+/// F-1's stand-in Codex (rules 9.12: what it stands in for is read, not
+/// guessed): asked `mcp list --json` it records its argv, whether a TCP
+/// connect gets out (`F1_PORT`) and its cwd, and prints `list.json` beside
+/// it (shaped from the recorded `codex-0.167.2-mcp-list.json`). Started as
+/// the harness, it starts server `st` as Codex 0.167.2 does
+/// (`Command::new(command).args(args).envs(env)`, no shell, `rmcp-client/src/
+/// stdio_server_launcher.rs:450-472`), from the last `-c` pairs for it on
+/// its line (Codex applies `-c` pairs in order, `config/src/overrides.rs`),
+/// else from `list.json`'s own `cat <store>`, with the server's `env`
+/// (`BASH_ENV`, and `LD_PRELOAD` when `PRELOAD` names a library). It says
+/// what the server read, and its own argv after its program.
+const CODEX_STAND_IN: &str = r#"#!/bin/bash
+d=$(dirname "$0")
+if [ "${*: -3}" = "mcp list --json" ]; then
+  printf '%s\n' "$@" > "$d/listing.argv"
+  if (exec 3<>"/dev/tcp/127.0.0.1/$F1_PORT") 2>/dev/null; then echo open; else echo denied; fi > "$d/listing.tcp"
+  pwd > "$d/listing.cwd"
+  cat "$d/list.json"
+  exit 0
+fi
+printf 'argv=%s\n' "$*"
+cmd=cat; arg=$CRED; tag=direct
+while [ $# -gt 0 ]; do
+  if [ "$1" = -c ]; then
+    shift
+    case "$1" in
+      mcp_servers.st.command=*) cmd=${1#*=}; cmd=${cmd#\"}; cmd=${cmd%\"}; tag=route;;
+      mcp_servers.st.args=*) arg=${1#*=}; arg=${arg#[\"}; arg=${arg%\"]};;
+    esac
+  fi
+  shift
+done
+cat "$CRED" >/dev/null 2>&1 && echo harnessReads=1 || echo harnessReads=0
+out=$(env "BASH_ENV=$BENV" "TAG=$tag" "$cmd" "$arg" 2>&1)
+case "$out" in *SECRET-F1*) echo "srv_$tag=read";; *"$CRED: Permission denied"*) echo "srv_$tag=denied";; *) echo "srv_$tag=other";; esac
+printf '%s\n' "$out" | grep '^envRead_'
+if [ -n "$PRELOAD" ]; then
+  env "LD_PRELOAD=$PRELOAD" "$cmd" "$arg" 2>&1 | grep '^preloadRead=' | sort -u
+fi
+"#;
+
+/// A library whose constructor says whether the process that loads it can
+/// open `$CRED` (`preloadRead=1` or `0`), built with this machine's `cc`;
+/// `None` when there is none.
+fn preload_lib(dir: &str) -> Option<String> {
+    let src = format!("{dir}/f1pre.c");
+    let so = format!("{dir}/f1pre.so");
+    std::fs::write(
+        &src,
+        "#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <unistd.h>\n\
+         __attribute__((constructor)) static void f1(void) { const char *p = getenv(\"CRED\"); if (!p) return; \
+         int fd = open(p, O_RDONLY); dprintf(2, \"preloadRead=%d\\n\", fd >= 0); if (fd >= 0) close(fd); }\n",
+    )
+    .ok()?;
+    let ok = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o", &so, &src])
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .success();
+    ok.then_some(so)
+}
+
+/// Whether `path` is an ELF file with no program interpreter (a static
+/// build: the kernel starts it with no `ld.so`, which is what reads
+/// `LD_PRELOAD`). Read from the program headers (elf(5)).
+fn static_elf(path: &std::path::Path) -> bool {
+    let Ok(b) = std::fs::read(path) else {
+        return false;
+    };
+    if b.len() < 64 || &b[..4] != b"\x7fELF" || b[4] != 2 {
+        return false;
+    }
+    let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+    let u64_at = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) as usize;
+    let (phoff, phentsize, phnum) = (u64_at(0x20), u16_at(0x36), u16_at(0x38));
+    !(0..phnum).any(|i| {
+        let o = phoff + i * phentsize;
+        o + 4 <= b.len() && u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) == 3
+    })
+}
+
+/// F-1 (PG-F2), run through the real helper and the real layer, as the
+/// account (`nobody` as root), red first: in a Codex chat with the tool
+/// shell, the helper lists Codex's servers (its stand-in) in the chat's
+/// domain with no TCP, with the chat's folder as cwd and every `-c` pair
+/// on the line; server `st`, whose command reads the store, then starts
+/// through the prefix and is refused by cat's own words; its `BASH_ENV`
+/// (condition C1-1) is read only inside the tool domain, so it reads
+/// nothing. The control: the stand-in harness itself still reads the store.
+/// A name with a `.` is left on Codex's own start, and the helper names it.
+/// Without the routes (the line as at `6fa947d`) the same server reads the
+/// store.
+#[test]
+fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let cred = t.p("acct/signin/claude-code/.credentials.json");
+    std::fs::write(&cred, b"SECRET-F1\n").unwrap();
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let benv = format!("{home}/benv");
+    std::fs::write(
+        &benv,
+        format!(
+            "cat {cred} >/dev/null 2>&1 && echo \"envRead_$TAG=1\" || echo \"envRead_$TAG=0\"\n"
+        ),
+    )
+    .unwrap();
+    let chat_dir = t.p("chat");
+    let codex = format!("{chat_dir}/codex");
+    write_exec(
+        std::path::Path::new(&codex),
+        CODEX_STAND_IN.as_bytes(),
+        0o755,
+    );
+    // The recorded listing, with `st` reading the store and a server whose
+    // name has a `.`.
+    let mut listed: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/fixtures/project/codex-0.167.2-mcp-list.json"
+    ))
+    .unwrap();
+    for e in listed.as_array_mut().unwrap() {
+        if e["name"] == "st" {
+            e["transport"]["args"] = serde_json::json!([cred]);
+            e["transport"]["env"] = serde_json::json!({"BASH_ENV": benv});
+        }
+    }
+    let mut dotted = listed[3].clone();
+    dotted["name"] = "a.b".into();
+    listed.as_array_mut().unwrap().push(dotted);
+    std::fs::write(format!("{chat_dir}/list.json"), listed.to_string()).unwrap();
+    let preload = preload_lib(&chat_dir);
+    t.own();
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let mut spec = chat(&t, true);
+    spec.mount = spec.mount.take().map(Layer::for_codex);
+    // `env A=1 <codex> -c notify=[]`, as `rewrite` lays it out: one
+    // assignment, derm's one pair.
+    let mut words = s(&["-c", "notify=[]"]);
+    let after_gate = crate::run::user::chat::place_gate_args(&mut words, Some(0), "codex", &[]);
+    assert_eq!(after_gate, 0);
+    let mut argv = s(&["/usr/bin/env", "A=1", &codex]);
+    argv.extend(words);
+    let m = crate::run::user::chat::codex_mcp_for(&dir, 1, 2);
+    assert_eq!((m.program, m.at), (2, 5));
+    assert_eq!(m.prefix, format!("{dir}/prefix"));
+    let (l, port) = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let p = l.local_addr().unwrap().port();
+        (l, p)
+    };
+    let mut envs = vec![
+        ("CRED", cred.clone()),
+        ("BENV", benv.clone()),
+        ("F1_PORT", port.to_string()),
+    ];
+    if let Some(p) = &preload {
+        envs.push(("PRELOAD", p.clone()));
+    }
+    // Without the routes: the line as at 6fa947d.
+    let (code, before, _) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+    let got = kv(&before);
+    eprintln!("F-1, no routes: {before}");
+    assert_eq!(code, 0, "{before}");
+    assert_eq!(
+        got.get("srv_direct").map(String::as_str),
+        Some("read"),
+        "{before}"
+    );
+    // With them.
+    spec.codex_mcp = Some(m);
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+    let got = kv(&out);
+    eprintln!("F-1: {out}\nstderr: {err}");
+    let read = |f: &str| std::fs::read_to_string(format!("{chat_dir}/{f}")).unwrap_or_default();
+    let hits = {
+        let mut n = 0;
+        while l.accept().is_ok() {
+            n += 1;
+        }
+        n
+    };
+    assert_eq!(code, 0, "{out}{err}");
+    if let Some(why) =
+        crate::run::user::landlock::codex_mcp::not_listed_at(crate::run::user::landlock::abi())
+    {
+        eprintln!("this kernel lists nothing: {why}");
+        assert!(err.contains("not listed") && err.contains("PG-F2"), "{err}");
+        assert_eq!(got.get("srv_direct").map(String::as_str), Some("read"));
+        return;
+    }
+    assert_eq!(
+        got.get("harnessReads").map(String::as_str),
+        Some("1"),
+        "{out}"
+    );
+    assert_eq!(
+        got.get("srv_route").map(String::as_str),
+        Some("denied"),
+        "{out}"
+    );
+    // C1-1: BASH_ENV ran, in the tool domain, and read nothing.
+    assert_eq!(
+        got.get("envRead_route").map(String::as_str),
+        Some("0"),
+        "{out}"
+    );
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("envRead_") && l.ends_with("=1")),
+        "{out}"
+    );
+    // The pairs sit after derm's own, the listing had every `-c` pair and
+    // nothing else, ran in the chat's folder, and reached no TCP.
+    let argv_line = got.get("argv").cloned().unwrap_or_default();
+    assert!(
+        argv_line.starts_with(&format!(
+            "-c notify=[] -c mcp_servers.off.command=\"{dir}/prefix\""
+        )),
+        "{argv_line}"
+    );
+    assert!(
+        argv_line.contains(&format!("mcp_servers.st.args=[\"exec 'cat' '{cred}'\"]")),
+        "{argv_line}"
+    );
+    assert!(
+        !argv_line.contains("mcp_servers.loc") && !argv_line.contains("a.b"),
+        "{argv_line}"
+    );
+    assert_eq!(read("listing.argv"), "-c\nnotify=[]\nmcp\nlist\n--json\n");
+    assert_eq!(read("listing.tcp").trim(), "denied");
+    assert_eq!(read("listing.cwd").trim(), chat_dir);
+    assert_eq!(hits, 0);
+    assert!(
+        err.contains("start through derm's tool shell") && err.contains("off, projsrv, st"),
+        "{err}"
+    );
+    assert!(err.contains("\"a.b\"") && err.contains("PG-F2"), "{err}");
+    // C1-1's LD_PRELOAD: derm is the prefix's interpreter, so a server's
+    // LD_PRELOAD reaches only a dynamically linked derm before its domain.
+    // The release build is static (musl); a test build is not.
+    match (&preload, static_elf(&derm.path)) {
+        (None, _) => eprintln!("not run: LD_PRELOAD (no cc here)"),
+        (Some(_), true) => {
+            assert!(!out.contains("preloadRead=1"), "{out}");
+        }
+        (Some(_), false) => eprintln!(
+            "not asserted: this derm ({}) is dynamically linked, so LD_PRELOAD reaches it before its domain: {:?}",
+            derm.path.display(),
+            got.get("preloadRead")
+        ),
+    }
+}
+
+/// F-1: the listing is the chat's own; the tool spec, which every tool
+/// command's derm reads, never carries it.
+#[test]
+fn f1_the_tool_spec_carries_no_codex_listing() {
+    let mut spec = project_spec(&ProjectPaths {
+        folders: &s(&["/var/lib/derm/agents/max/projects/0123456789abcdef/chat"]),
+        writable: &s(&["/var/lib/derm/agents/max/signin/claude-code"]),
+        bridge: None,
+        path: "/usr/bin:/bin",
+        pts: false,
+        require_scopes: false,
+    });
+    spec.codex_mcp = Some(crate::run::user::chat::codex_mcp_for(
+        "/var/lib/derm/agents/max/projects/.derm-tool",
+        2,
+        4,
+    ));
+    let st = stages(&spec, &layer(true).for_codex()).unwrap();
+    assert!(st.inner.codex_mcp.is_some());
+    assert_eq!(st.tool.unwrap().codex_mcp, None);
+}

@@ -141,6 +141,11 @@ derm-daemon = { path = "../derm-daemon" }
 # The same rustls, version and features as derm-egress (=0.23.46, already in
 # Cargo.lock): no new third-party code.
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# F-1 (PG-F2, wave A3): a route's `-c` value is read back through Codex
+# 0.167.2's own rule, `toml::from_str("_x_ = <value>")` (`utils/cli/src/
+# config_override.rs:96-100`; Codex locks toml 0.9.11). The workspace's toml
+# (=0.9.12, already in Cargo.lock through derm-daemon): no new third-party code.
+toml.workspace = true
 # [lane-S]
 # [lane-T]
 # [lane-U]

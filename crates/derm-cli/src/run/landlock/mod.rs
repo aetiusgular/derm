@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 /// before this domain. Declared in `run/mod.rs` since P2 integration
 /// (request PG-1); named here so `landlock::mount` still reads.
 pub(crate) use crate::run::mount;
+pub(crate) mod codex_mcp;
 pub(crate) mod netcheck;
 pub(crate) mod reprobe;
 pub(crate) mod setup;
@@ -97,6 +98,12 @@ pub(crate) struct Spec {
     /// owner check, which the namespace would read as "not root's".
     #[serde(default)]
     pub resolved: bool,
+    /// F-1 (PG-F2, wave A3): in an account Codex chat with the tool shell,
+    /// the stage inside the layer lists Codex's MCP servers (with no TCP)
+    /// and starts each stdio one through the tool shell's prefix
+    /// (`codex_mcp.rs`). `None`: nothing is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_mcp: Option<codex_mcp::CodexMcp>,
 }
 
 /// What [`apply`] put in place.
@@ -238,6 +245,7 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         unix,
         mount: None,
         resolved: false,
+        codex_mcp: None,
     }
 }
 
@@ -288,6 +296,7 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         unix,
         mount: None,
         resolved: false,
+        codex_mcp: None,
     }
 }
 
@@ -655,6 +664,18 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
             );
         }
     }
+    // F-1 (PG-F2): in the chat's domain, as the account, before the
+    // harness: Codex's stdio MCP servers through the tool shell's prefix.
+    let routed: Vec<String>;
+    let argv = match &spec.codex_mcp {
+        Some(m) => {
+            let (a, line) = codex_mcp::route(m, argv, abi());
+            eprintln!("{line}");
+            routed = a;
+            &routed[..]
+        }
+        None => argv,
+    };
     let err = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .envs(extra)

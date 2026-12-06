@@ -431,11 +431,23 @@ pub(crate) fn wrap(
             gate.args.push(flag.to_string());
         }
     }
-    place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
+    let after_gate = place_gate_args(&mut launch.args, ctx.harness_args_at, &harness, &gate.args);
     let mut assign = project::project_env(&pc);
     assign.extend(gate.env.iter().cloned());
     if let Some(dir) = &tool_dir {
         project::tool_shell_env(&harness, dir, &mut assign);
+    }
+    // F-1 (PG-F2): with the tool shell, the helper lists Codex's MCP servers
+    // in the chat's domain (no TCP) and starts each stdio one through the
+    // prefix; the spec already in `set` is written again with it.
+    if let (true, Some(dir)) = (harness == "codex", &tool_dir) {
+        spec.codex_mcp = Some(codex_mcp_for(dir, assign.len(), after_gate));
+        let json = serde_json::to_string(&spec).map_err(|e| (1, e.to_string()))?;
+        for (k, v) in set.iter_mut() {
+            if k == landlock::SPEC_VAR {
+                *v = json.clone();
+            }
+        }
     }
     if !gate.line.is_empty() {
         eprintln!("{}", gate.line);
@@ -647,7 +659,10 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     ];
     if harness == "codex" {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
-        v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
+        // F-1 (PG-F2, wave A3): each stdio server Codex's listing names
+        // starts through the tool shell's prefix; the helper names at the
+        // start any it leaves out.
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out: a name that is not a bare TOML key, a listing that failed or timed out, or a kernel without Landlock's network rights (ABI 4); the helper names each at the start (PG-F2)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -849,16 +864,19 @@ pub(crate) fn sign_in_route_lines(
 /// Puts derm's gate words before the harness's own (request PA-2): for
 /// Codex past a session subcommand, beside the tap's and the export's `-c`
 /// pairs, so every `-c` derm adds is on one side of it (case 184).
+///
+/// Returns where the words after derm's start (F-1 puts its route pairs
+/// there).
 pub(crate) fn place_gate_args(
     args: &mut Vec<String>,
     words_at: Option<usize>,
     harness: &str,
     gate: &[String],
-) {
-    if gate.is_empty() {
-        return;
-    }
+) -> usize {
     let mut at = words_at.unwrap_or(0).min(args.len());
+    if gate.is_empty() {
+        return at;
+    }
     if harness == "codex"
         && args
             .get(at)
@@ -867,6 +885,26 @@ pub(crate) fn place_gate_args(
         at += 1;
     }
     args.splice(at..at, gate.iter().cloned());
+    at + gate.len()
+}
+
+/// F-1 (PG-F2): what the helper's inner stage needs to start a Codex
+/// chat's stdio MCP servers through the tool shell's prefix. The helper's
+/// argv is `<env> <assign>… <program> <args>…` (`rewrite`), so Codex is at
+/// `1 + assign`, and derm's pairs end `after_gate` words past it.
+pub(crate) fn codex_mcp_for(
+    tool_dir: &str,
+    assign: usize,
+    after_gate: usize,
+) -> landlock::codex_mcp::CodexMcp {
+    let program = 1 + assign;
+    landlock::codex_mcp::CodexMcp {
+        prefix: format!("{tool_dir}/{}", landlock::mount::PREFIX),
+        program,
+        at: program + 1 + after_gate,
+        own: vec![project::SERVER.to_string()],
+        limit_secs: landlock::codex_mcp::LIMIT_SECS,
+    }
 }
 
 fn layout_home(account_home: &str, id: &crate::project::ProjectId) -> String {
@@ -1846,6 +1884,23 @@ mod tests {
         assert!(!store_hidden_from_tools("codex", true));
     }
 
+    /// F-1 (PG-F2), red first: the start keeps naming PG-F2, now only for
+    /// the stdio servers derm's listing leaves out, and says why one is.
+    #[test]
+    fn f1_the_start_names_pg_f2_only_for_servers_the_listing_left_out() {
+        let v = store_not_hidden_from("codex");
+        let l = v.iter().find(|l| l.contains("PG-F2")).expect("PG-F2 named");
+        for what in [
+            "left out",
+            "bare TOML key",
+            "timed out",
+            "ABI 4",
+            "names each",
+        ] {
+            assert!(l.contains(what), "{what}: {l}");
+        }
+    }
+
     /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the
     /// tool domain, so the start no longer says a command can rewrite it.
     /// What still can is Pi's own write and edit tools, which run inside Pi
@@ -2050,6 +2105,63 @@ mod tests {
             companion: None,
             scratch_dir: None,
         }
+    }
+
+    /// F-1 (PG-F2), red first: the helper's `codexMcp` names Codex on the
+    /// argv `rewrite` gives the helper, and the place right after derm's own
+    /// `-c` pairs, past Codex's session subcommand and before the person's
+    /// own words; and the tool spec never carries it.
+    #[test]
+    fn f1_the_helpers_codex_listing_points_past_derms_pairs_on_its_argv() {
+        let mut p = plan();
+        p.program = "/usr/local/bin/codex".into();
+        p.args = vec!["exec".into(), "fix it".into()];
+        let gate: Vec<String> = ["-c", "notify=[]", "-c", "hooks=1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let after = place_gate_args(&mut p.args, Some(0), "codex", &gate);
+        assert_eq!(after, 5);
+        let assign = vec![
+            ("HOME".to_string(), "/h".to_string()),
+            ("CODEX_HOME".to_string(), "/p/.codex".to_string()),
+            ("PATH".to_string(), "/t:/usr/bin".to_string()),
+        ];
+        rewrite(
+            &mut p,
+            &Route {
+                sudo: "/usr/bin/sudo",
+                env_tool: "/usr/bin/env",
+                helper: "/usr/local/bin/derm",
+                user: "derm-max",
+                assign: &assign,
+                program: "/usr/local/bin/codex",
+            },
+            &[],
+        );
+        let i = p
+            .args
+            .iter()
+            .position(|a| a == landlock::SUBCOMMAND)
+            .unwrap();
+        assert_eq!(p.args[i + 1], "--");
+        let argv = &p.args[i + 2..];
+        let m = codex_mcp_for("/acct/projects/.derm-tool", assign.len(), after);
+        assert_eq!(argv[m.program], "/usr/local/bin/codex");
+        assert_eq!(argv[m.program + 1], "exec");
+        assert_eq!(argv[m.at - 1], "hooks=1");
+        assert_eq!(argv[m.at], "fix it");
+        assert_eq!(m.prefix, "/acct/projects/.derm-tool/prefix");
+        assert_eq!(m.own, [project::SERVER]);
+        assert_eq!(m.limit_secs, 10);
+        // The listing sees derm's pairs, not the session's words.
+        assert_eq!(
+            landlock::codex_mcp::listing_argv(argv, &m).unwrap()[m.program + 1..],
+            ["-c", "notify=[]", "-c", "hooks=1", "mcp", "list", "--json"]
+        );
+        // Without derm's words the place is where the harness's start.
+        let mut bare = vec!["resume".to_string()];
+        assert_eq!(place_gate_args(&mut bare, Some(0), "codex", &[]), 0);
     }
 
     #[test]
