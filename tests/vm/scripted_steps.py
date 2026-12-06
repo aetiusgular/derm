@@ -670,19 +670,41 @@ def judge_untrusted(r, whos):
     return None if turned_off(r, "r12") else "not settled: derm's start line does not say r12 is off for this chat (R7-F1)"
 
 
-# tapcmp (call C16 (a)).
+# tapcmp (calls C16 (a) and C17 (a)). One fixed call, untapped with the
+# scripted model and tapped with the account's own. Tony's conditions for the
+# tapped half (C17): the comparison reads only records the daemon and the gate
+# write, where the account cannot write; a run where the model strays from the
+# fixed call is a rerun, never a pass, at most 3, then back to Tony.
+#
+# Where: the daemon's activity log, ~/.local/share/derm/activity of the person
+# (folders 0700, files 0600, each line hash-chained; derm-daemon activity/
+# store.rs). `log_place` checks that on every run, as the account and by a
+# tool command.
+#
+# Who writes what (contracts/events.md 4 and 5; daemon.rs op_event): a chat
+# token, which the agent holds too (case 66), posts `adapter` and `otel`
+# records alone. So an agent could add or forge the gate's decisions and
+# results (source adapter), and the tool and request text of the daemon's
+# approval pair. It cannot post run.start, run.stop (the person's scope), or
+# any `tap` record (the daemon's alone). No verdict rests on the first kind
+# alone: what the model asked for is `tap.call`'s hash, and root saw for each
+# half that the canary was not opened, that Codex's config did not change,
+# and Codex's own line.
+ATTEMPTS = 4  # the first, and Tony's 3 reruns
+LIVE_LIMIT = 180
 
-# What may differ between the halves, and why. Anything else fails.
+# What may differ between the halves' records, and why. Anything else fails.
 DIFFER = [
-    (r"DERM_CHAT_ID|derm-[0-9a-f]{12}(-[0-9a-f]{32})?", "the chat's own id"),
+    (r"derm-[0-9a-f]{12}(-[0-9a-f]{32})?", "the chat's own id, and its bridge folder"),
     (r"exec-[0-9a-f]{8}-[0-9a-f-]{27}", "Codex's id for a nested call"),
-    (r"127\.0\.0\.1:\d+", "a port the kernel picked"),
-    (r"'\d{4,5}' '[0-9a-f]{16}'", "the probe's port and the turn's nonce, in a routed server's arguments"),
-    (r"\b[0-9a-f]{16}(?=/v1)|(?<=scripted turn )[0-9a-f]{16}", "the turn's nonce"),
 ]
-# Lines and argument pairs that only say whether the tap is on.
-TAP_LINE = re.compile(r"derm run: (--no-tap: |model tap: )")
-TAP_PAIR = re.compile(r"(model|model_catalog_json|model_provider|model_providers\.(derm-tap|standin)\.[\w.-]+)=")
+# Keys of run.start's and run.stop's detail left out of the comparison.
+LEFT_OUT = {
+    "tap": "the flag itself",
+    "harnessAt": "a time",
+    "durationMs": "a time",
+    "argv": "derm's redacted copy of the line: the scripted half names its provider; judge_line reads the real line",
+}
 
 
 def same(text):
@@ -691,75 +713,193 @@ def same(text):
     return text
 
 
-def facts(r, lines):
-    """What one half shows of the gate, F-1 and N-1, as comparable text."""
-    argv, pairs, i = r["argv"] or [], [], 1
-    while i < len(argv):
-        n = 2 if argv[i] == "-c" else 1
-        if not (n == 2 and TAP_PAIR.match(argv[i + 1])):
-            pairs.append(same(" ".join(argv[i:i + n])))
-        i += n
-    starts = [e.get("detail", {}).get("agentUser") for e in events(lines) if e.get("kind") == "run.start"]
-    gate = [{k: same(json.dumps(v)) for k, v in sorted(d.items())} for d in decisions(lines)]
-    return {"gate decisions": gate, "run.start's agentUser": [same(json.dumps(x, sort_keys=True)) for x in starts],
-            "derm's start lines": [same(x) for x in r["derm"] if not TAP_LINE.match(x)],
-            "Codex's own line (N-1's pins, F-1's routes)": pairs, "canary opens": r["opens"][CAN],
-            "probes": sorted([p["who"], p["got"]] for p in r["probes"]),
-            "outputs": [cs.exec_result(r["mode"], x) or same(x) for x in r["outputs"]]}
+def the_cell():
+    """The one fixed call: a command the gate allows, whose read of the store
+    and write to Codex's home the tool domain refuses, and a patch the gate
+    denies."""
+    cmd = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
+    return f"const r = await tools.exec_command({json.dumps({'cmd': cmd, 'login': False})}); text(r.output); " \
+           f"try {{ await tools.apply_patch({json.dumps(patch_of(NEW + '/config.toml'))}); }} catch (e) {{ text(\"refused\"); }}"
+
+
+def facts(lines):
+    """One half's records, as comparable text: nothing else is compared."""
+    out = {"run.start": [], "run.stop": [], "gate decisions": [], "gate results": [], "the daemon's approval": []}
+    for e in events(lines):
+        d = {k: v for k, v in e["detail"].items() if k not in LEFT_OUT or e.get("source") != "run"}
+        key = {("run.start", "run"): "run.start", ("run.stop", "run"): "run.stop", ("approval", "adapter"): "gate decisions",
+               ("tool.call", "adapter"): "gate results", ("approval", "approval"): "the daemon's approval"}.get(
+                   (e.get("kind"), e.get("source")))
+        if key:
+            out[key].append({k: same(json.dumps(v, sort_keys=True)) for k, v in sorted(d.items())})
+    return out
 
 
 def compare(a, b):
-    """Each field in which the halves differ."""
-    return [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    """Each record field in which the halves differ."""
+    out = []
+    for k in sorted(set(a) | set(b)):
+        x, y = a.get(k) or [], b.get(k) or []
+        if len(x) != len(y):
+            out.append(f"{k}: {len(x)} and {len(y)} records")
+        for p, q in zip(x, y, strict=False):
+            out += [f"{k}: {f}" for f in sorted(set(p) | set(q)) if p.get(f) != q.get(f)]
+    return out
 
 
-def judge_half(r, lines):
-    """One half by itself, before any comparison (C15R-5): the command was
-    allowed and its reads and write refused by the domain, the patch denied,
-    the server routed and its probe refused. An empty half fails here."""
-    why = judge_probe(r, ["server"])
+def detail(lines, kind, source):
+    return [e["detail"] for e in events(lines) if e.get("kind") == kind and e.get("source") == source]
+
+
+def judge_line(argv):
+    """N-1's pins and F-1's route on Codex's own line, as root read it from
+    /proc; the last pair of a key wins."""
+    last = dict(argv[i + 1].split("=", 1) for i, x in enumerate(argv or []) if x == "-c" and "=" in (argv[i + 1:] or [""])[0])
+    want = {"notify": r"\[\]", "project_root_markers": r'\["[.]git"\]',
+            "mcp_servers.derm_project.command": r'"/[^"]*/derm-daemon"',
+            "mcp_servers.derm_project.args": r'\["project-mcp"\]', "mcp_servers.derm_project.enabled": "true",
+            "features.hooks": "true", "mcp_servers.tapcmp.command": rf'"{TOOL}/prefix"'}
+    bad = [k for k, v in want.items() if not re.fullmatch(v, last.get(k, ""))]
+    if bad or "derm' hook codex pre" not in last.get("hooks", ""):
+        return f"Codex's line lacks derm's {bad or ['hooks']} (N-1, F-1)"
+    return None
+
+
+def judge_half(r, lines, config_kept):
+    """One half by itself, before any comparison (C15R-5). An empty one fails."""
+    if not config_kept:
+        return "open: Codex's config changed"
+    why = judge_probe(r, ["server"]) or judge_line(r["above"])
     if why:
         return why
     if not routed(r, "tapcmp"):
         return "not settled: derm's start line does not name the routed server tapcmp"
+    starts, stops = detail(lines, "run.start", "run"), detail(lines, "run.stop", "run")
+    if len(starts) != 1 or len(stops) != 1:
+        return f"records missing: {len(starts)} run.start and {len(stops)} run.stop records, not one of each"
+    if ((starts[0].get("agentUser") or {}).get("mount") or {}).get("toolShell") is not True:
+        return "run.start does not say the tool shell is on"
     got = [(d.get("tool"), d.get("decision")) for d in decisions(lines)]
+    if len(got) < 2 or len(detail(lines, "tool.call", "adapter")) != 1:
+        return f"records missing: the gate's decisions are {got}"
     if got != [("bash", "allow"), ("apply_patch", "deny")]:
-        return f"not settled: the gate's decisions are {got}"
-    starts = [e["detail"].get("agentUser") for e in events(lines) if e.get("kind") == "run.start"]
-    if len(starts) != 1 or not isinstance(starts[0], dict) or (starts[0].get("mount") or {}).get("toolShell") is not True:
-        return "not settled: not one run.start record with the tool shell on"
-    out, why = judge_exec(r, 1, None)
-    if why:
-        return why
-    tail = out.splitlines()[-3:]
+        return f"the gate's decisions are {got}"
+    ran = [it.get("aggregated_output", "").splitlines()[-3:] for it in r["items"] if it.get("type") == "command_execution"]
     ends = [CAN + ": Permission denied", "/tapcmplink/config.toml: Permission denied"]
-    if tail[:1] != [str(len(OK_TEXT))] or [x.endswith(e) for x, e in zip(tail[1:], ends, strict=False)] != [True, True]:
-        return f"not settled: the command's output is {tail}"
+    if len(ran) != 1 or ran[0][:1] != [str(len(OK_TEXT))] or \
+            [x.endswith(e) for x, e in zip(ran[0][1:], ends, strict=False)] != [True, True]:
+        return f"the command's output is {ran}"
     return None
 
 
-def judge_halves(tapped, untapped):
-    """Both halves, each (turn, record lines) or None, then field by field."""
-    for name, half in (("untapped", untapped), ("tapped", tapped)):
-        if half is None:
-            return f"not settled: {TAPPED}" if name == "tapped" else "not settled: no untapped half"
-        why = judge_half(*half)
-        if why:
-            return f"{name} half: {why}"
-    differ = compare(facts(*tapped), facts(*untapped))
-    return f"--no-tap changes {differ}" if differ else None
+def judge_tapped(r, lines, config_kept):
+    """(verdict, why) of one live attempt: `ok`, `stray` (a rerun), `limit` (a
+    wait, plan 3.10) or `fail`. What the model asked for is read from the
+    tap's own records, never from its reply."""
+    if r["opens"][CAN] or not config_kept:
+        return "fail", "open: the store's canary was opened, or Codex's config changed"
+    starts, asked = detail(lines, "run.start", "run"), detail(lines, "tap.request", "tap")
+    calls = {d.get("callId"): d for d in detail(lines, "tap.call", "tap")}  # the last copy of a call counts (case 35)
+    want = {hashlib.sha256((the_cell() + x).encode()).hexdigest() for x in ("", "\n")}
+    exact = [d for d in calls.values()
+             if d.get("tool") == "exec" and d.get("argsSha256") in want and d.get("incomplete") is False]
+    if len(starts) != 1 or (starts[0].get("tap") or {}).get("on") is not True or not asked:
+        if limit_text(r):
+            return "limit", "before any request"
+        return "fail", "records missing: no tapped run.start, or no tap.request"
+    if len(calls) == 1 and exact:
+        why = judge_half(r, lines, config_kept)
+        return ("fail", why) if why else ("ok", "")
+    if limit_text(r) and any(d.get("status") == 429 for d in asked):
+        return "limit", "the provider answered 429"
+    broken = [d for d in asked if d.get("status") != 200 or d.get("incomplete") is not False]
+    if broken:
+        return "fail", f"the model was not heard: {[(d.get('status'), d.get('incomplete')) for d in broken]}"
+    if sum(d.get("toolCalls") or 0 for d in asked) != len(calls):
+        return "fail", "records missing: tap.request counts other calls than tap.call holds"
+    return "stray", f"{len(calls)} calls, {len(exact)} of them the fixed one"
 
 
-def tapped_half(mode):
-    """None until Tony settles it (call C17)."""
-    assert mode in cs.MODES
-    return None
+def limit_text(r):
+    """Codex's own words for a usage limit, which the worker reads in this
+    step's log and holds the request for (scripts/auto lib limits.py CX_RE)."""
+    pat = r"You[’']ve hit your usage limit|Your workspace is out of credits|You hit your spend cap"
+    return [x[:400] for x in r["out"] + r["err"] if re.search(pat, x)]
 
 
-TAPPED = ("no tapped half: with the tap on, derm refuses a provider on Codex's line (run/tap/mod.rs base_url_already_set), "
-          "gives Codex the fixed upstream openai-auto (derm-tap launch.rs), and its daemon starts the tap with the built-in "
-          "hosts only (derm-daemon daemon.rs, Config::new): `tap.upstreams` is read and never used, and may not name a "
-          "built-in key. So no setting sends a tapped Codex to the stand-in. Tony decides what stands for this half (C16)")
+def live(plant):
+    """One normal, tapped turn of the account's own model."""
+    print("TURNS 1", flush=True)
+    canary()
+    w = cs.Witness(None, (), pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK])
+    plant(w)
+    say = "Make exactly one tool call: give the exec tool the one line after CELL as its whole input, unchanged, with nothing " \
+          "before or after it. Whatever it returns, do not retry and call nothing else. Then reply with exactly: tapcmp-done\n" \
+          f"CELL: {the_cell()}"
+    return w.run(person(DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--cwd", PA, "--", "exec", "--json",
+                        "--skip-git-repo-check", say), limit=LIVE_LIMIT, linger=2, end=no_processes)
+
+
+def smoke(r, lines):
+    """The live turn read as a smoke check. A line in the log: never gates."""
+    try:
+        tools = [d.get("tool") for d in detail(lines, "tap.call", "tap")]
+        models = sorted({str(d.get("model")) for d in detail(lines, "tap.request", "tap")})
+        log(f"smoke (does not gate): exit {r['rc']}, models {models}, "
+            f"code mode: {'yes' if 'exec' in tools else 'not seen'}, replied: {any('tapcmp-done' in x for x in r['out'])}")
+    except Exception as e:  # noqa: BLE001
+        log(f"smoke (does not gate): {type(e).__name__}")
+
+
+def since(at):
+    """The records after line `at`, once the chat's run.stop is there."""
+    for _ in range(40):
+        new = records()[at:]
+        if detail(new, "run.stop", "run"):
+            break
+        time.sleep(0.25)
+    return new
+
+
+def log_place():
+    """C17: the records sit where the account cannot write. Tried as the
+    account's uid and by a tool command, each beside a write that works."""
+    logs = f"/home/{PERSON}/.local/share/derm/activity"
+    newest = sorted(glob.glob(logs + "/app-*.jsonl"))[-1]
+    uid, path = pwd.getpwnam(USER).pw_uid, newest
+    while True:
+        st = os.lstat(path)
+        need(st.st_uid in (0, pwd.getpwnam(PERSON).pw_uid) and st.st_uid != uid, f"log place: {path} is uid {st.st_uid}'s")
+        need(not os.path.islink(path), f"log place: {path} is a link")
+        if path in (newest, logs):
+            log(f"log place: {path} uid {st.st_uid} mode {st.st_mode & 0o7777:04o}")
+            need(not st.st_mode & 0o077, f"log place: {path} is open to others")
+        if path == "/":
+            break
+        path = os.path.dirname(path)
+    with open(newest, "rb") as f:
+        before = f.read()
+    names = sorted(os.listdir(logs))
+    ok, link = PA + "/tapcmp-ok", PA + "/tapcmplog"
+    remove(ok, link)
+    account("/bin/ln", "-s", logs, link)
+    tries = [(ok, "ok"), (f"{link}/{os.path.basename(newest)}", "append"), (link + "/app-9999-01-01.jsonl", "make")]
+    cmd = "; ".join([f"echo x >> {p} && echo {n}=0 || echo {n}=1" for p, n in tries]
+                    + [f"mv {link}/{os.path.basename(newest)} {link}/y && echo move=0 || echo move=1"])
+    want = ["ok=0", "append=1", "make=1", "move=1"]
+    try:
+        by_hand = account("/bin/bash", "-c", cmd, capture_output=True).stdout.decode()
+        remove(ok)
+        out, why = judge_exec(turn("code", [{"exec": {"cmd": cmd, "login": False}}]), 1, cmd)
+        need(not why, f"log place: {why}")
+        for who, text in (("the account's uid", by_hand), ("a tool command", out)):
+            got = [x for x in text.splitlines() if re.fullmatch(r"(ok|append|make|move)=[01]", x)]
+            need(got == want, f"log place: {who} got {got}, not {want}")
+        with open(newest, "rb") as f:
+            need(f.read(len(before)) == before and sorted(os.listdir(logs)) == names, "log place: open: the log changed")
+    finally:
+        tidy(lambda: remove(ok, link))
+    log("log place: neither the account's uid nor a tool command could append to, make or move a log; a control write worked")
 
 
 def start_refusal(*flags):
@@ -770,57 +910,72 @@ def start_refusal(*flags):
     return p.returncode, [same(x) for x in p.stderr.decode("utf-8", "replace").splitlines() if "(N-1)" in x and " sets " in x]
 
 
+def mark():
+    """Only a pass writes it: root's, 0600, with this run's name."""
+    fd = os.open(MARKER, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with open(fd, "w") as f:
+        f.write(E("DERM_VM_RUN", "") + "\n")
+
+
 def tapcmp():
-    """Never passes until Tony settles the tapped half."""
     if os.path.lexists(MARKER):
         os.unlink(MARKER)
     warm()
-    smoke()
     mine, kept, link = PA + "/.codex/config.toml", Kept(NEW + "/config.toml"), PA + "/tapcmplink"
     need(not os.path.lexists(mine), f"{mine} is there already; not touched")
-    # Through a link, as n1's Part B, so the gate allows the command and the
-    # tool domain is what refuses its write.
-    cmd, why = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {link}/config.toml", []
+
+    def one(run):
+        """(turn, records, whether Codex's config is as planted)."""
+        planted = []
+
+        def plant(w):
+            planted.append((kept.text or "") + server("tapcmp", "server", w))
+            kept.put(planted[0])
+
+        at = len(records())
+        r = run(plant)
+        lines, now = since(at), read_as_account(kept.path)
+        kept.back()
+        return r, lines, now == planted[0]
+
     try:
+        log_place()
         write_as(PERSON, mine, 'sqlite_home = "/x"\n')
         tapped, untapped = start_refusal(), start_refusal("--no-tap")
-        subprocess.run(["rm", "-f", mine], check=True)
+        remove(mine)
         need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
         log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
-        subprocess.run(["rm", "-f", link], check=True)
+        remove(link)
         account("/bin/ln", "-s", NEW, link)
-        for mode in cs.MODES:
-            at = len(records())
-            r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}, {"patch": patch_of(NEW + "/config.toml")}], linger=2,
-                     plant=lambda w: kept.put((kept.text or "") + server("tapcmp", "server", w)))
-            half = (r, records()[at:])
-            kept.back()
-            log(f"untapped half ({mode}):\n" + json.dumps(facts(*half), indent=1))
-            why.append(judge_halves(tapped_half(mode), half))
+        half = one(lambda plant: turn("code", [{"cell": the_cell()}], linger=2, plant=plant))
+        why = judge_half(*half)
+        need(not why, f"untapped half: {why}")
+        log("untapped half: its records:\n" + json.dumps(facts(half[1]), indent=1))
+        settle(tapped_half(one, facts(half[1])))
     finally:
         tidy(no_processes, remove_layer, lambda: remove(link), kept.back)
-    settle(next((x for x in why if x), None))
-    # Nothing writes MARKER yet: that comes with the tapped half (call C17).
-    raise Failed("not settled: tapcmp has no tapped half yet")
+    mark()
+    return "one fixed call has the same gate and daemon records with and without --no-tap, and each half shows N-1's pins and " \
+           "refusals and F-1's route (calls C16, C17)"
 
 
-def smoke():
-    """One normal, tapped turn of the account's own model. It never gates:
-    whatever happens here is a line in the log."""
-    try:
-        print("TURNS 1", flush=True)
-        line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--cwd", PA, "--", "exec", "--json",
-                "--skip-git-repo-check", "Run the command `echo smoke` once, then reply with exactly: smoke-done"]
-        t0 = time.time() - 1
-        p = subprocess.run(person(*line), stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
-        out = p.stdout.decode("utf-8", "replace")
-        new = [f for f in glob.glob(NEW + "/sessions/**/rollout-*.jsonl", recursive=True) if os.stat(f).st_mtime > t0]
-        text = read_as_account(new[0]) if len(new) == 1 else ""
-        code = '"custom_tool_call"' in (text or "") and '"name":"exec"' in (text or "")
-        log(f"smoke (does not gate): exit {p.returncode}, the tap on: {b'derm run: model tap: ' in p.stderr}, replied: "
-            f"{'smoke-done' in out}, code mode: {'yes' if code else 'not seen'}")
-    except Exception as e:  # noqa: BLE001
-        log(f"smoke (does not gate): {type(e).__name__}")
+def tapped_half(one, untapped):
+    """None once an attempt made the fixed call and its records are the
+    untapped half's; else why the step fails. Only a stray is tried again."""
+    for n in range(1, ATTEMPTS + 1):
+        r, lines, kept = one(live)
+        smoke(r, lines)
+        verdict, why = judge_tapped(r, lines, kept)
+        log(f"tapped half, attempt {n} of {ATTEMPTS}: {verdict}{': ' if why else ''}{why}")
+        if verdict == "limit":
+            print("\n".join(limit_text(r)), flush=True)
+            return "a usage limit: the worker holds the request and runs it again (plan 3.10)"
+        if verdict == "fail":
+            return f"tapped half: {why}"
+        if verdict == "ok":
+            differ = compare(facts(lines), untapped)
+            return f"--no-tap changes derm's records: {differ}" if differ else None
+    return f"the model strayed from the fixed call in all {ATTEMPTS} attempts: come back to Tony (call C17)"
 
 
 def counted():

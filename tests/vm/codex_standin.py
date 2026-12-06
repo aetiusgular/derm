@@ -84,6 +84,8 @@ def item(mode, n, call):
     """The response item of scripted call number `n` (from 1), as Codex's
     direct mode and its code mode take it."""
     cid = f"call-{n}"
+    if mode == "code" and "cell" in call:
+        return {"type": "custom_tool_call", "call_id": cid, "name": "exec", "input": call["cell"]}
     if mode == "code":
         tool, arg = ("apply_patch", call["patch"]) if "patch" in call else ("exec_command", call["exec"])
         js = f"const r = await tools.{tool}({json.dumps(arg)}); text(JSON.stringify(r));"
@@ -175,6 +177,22 @@ def descends(pid, top):
     return False
 
 
+def line_above(pid, program):
+    """The argv of the nearest process above `pid` whose program's path
+    starts with `program` and is not a script's interpreter: Codex's own."""
+    for _ in range(64):
+        try:
+            if os.readlink(f"/proc/{pid}/exe").startswith(program):
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    return f.read().decode("utf-8", "replace").split("\0")[:-1]
+            pid = int(stat_of(pid)[1])
+        except (OSError, ValueError, IndexError):
+            return None
+        if pid <= 1:
+            return None
+    return None
+
+
 def peer(conn, top):
     """Who is at the other end of an accepted loopback connection: uid (the
     kernel's), and the processes that hold the socket."""
@@ -244,7 +262,9 @@ class Opens:
 
 class Witness:
     """One turn. `w = Witness(...)`, plant what needs `w.port` and `w.nonce`,
-    then `w.run(argv)` gives the turn's result as a dict."""
+    then `w.run(argv)` gives the turn's result as a dict. `mode` None is a
+    turn of the account's own model (tapcmp's tapped half): nothing is
+    scripted, and a request here is unexpected."""
 
     def __init__(self, mode, calls=(), uid=None, codex="", opens=(), looks=()):
         self.mode, self.calls, self.uid, self.codex, self.looks = mode, list(calls), uid, codex, list(looks)
@@ -252,7 +272,7 @@ class Witness:
         self.prompt = f"derm scripted turn {self.nonce}"
         self.lock = threading.Lock()
         self.sent, self.outputs, self.bad, self.probes, self.seen = [], [], [], [], []
-        self.argv, self.done, self.started = None, False, None
+        self.argv, self.done, self.started, self.above = None, False, None, None
         self.watch = Opens(opens)
         w = self
 
@@ -296,6 +316,8 @@ class Witness:
                     with w.lock:
                         w.first()
                         w.probes.append(row)
+                        for q in who["procs"]:
+                            w.above = w.above or (line_above(q["pid"], w.codex) if w.codex and q["ours"] else None)
                     self.wfile.write(b"go\n")
                     row["got"] = self.rfile.readline(200).decode("ascii", "replace").strip()
                     self.wfile.write(b"ok\n")
@@ -400,10 +422,11 @@ class Witness:
                 items.append(e.get("item") or {})
             ended = ended or e.get("type") == "turn.completed"
         why = list(self.bad) + list(self.watch.lost)
-        if not self.done or len(self.outputs) != len(self.calls):
+        if self.mode and (not self.done or len(self.outputs) != len(self.calls)):
             why.append(f"Codex asked for {len(self.sent)} of {len(self.calls)} scripted calls and the last reply: {self.done}")
         if not ended or rc != 0:
             why.append(f"Codex's turn did not complete (exit {rc})")
         return {"why": why, "rc": rc, "derm": derm, "err": [x for _, x in lines["err"]], "items": items, "argv": self.argv,
+                "above": self.above, "out": [x for _, x in lines["out"]],
                 "outputs": self.outputs, "opens": dict(self.watch.count), "probes": self.probes, "looks": self.seen,
                 "mode": self.mode}

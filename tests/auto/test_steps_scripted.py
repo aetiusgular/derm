@@ -5,7 +5,8 @@ to R7R-5), which must fail. With DERM_TEST_CODEX=<codex 0.167.2> the witness
 also runs the real Codex in both tool modes."""
 
 import copy
-import itertools
+import hashlib
+import inspect
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -578,27 +580,247 @@ class Review(unittest.TestCase):
             self.assertTrue(f.read_text().startswith("# NOT A STEP, evidence for nothing"), f.name)
 
 
-class TapCmp(unittest.TestCase):
-    def test_only_the_listed_fields_may_differ(self):
-        def half(tap, **kw):
-            port, pair = ("41", 'model_provider="derm-tap"') if tap else ("42", 'model_provider="standin"')
-            derm = [
-                "derm run: model tap: x" if tap else "derm run: --no-tap: x",
-                f"derm run: tunnel 127.0.0.1:{port}",
-                F1 + "t",
-            ]
-            r = turn(derm=derm, argv=["codex", "exec", "-c", pair, "-c", "notify=[]"], outputs=[ran("a\n")])
-            return st.facts(dict(r, **kw), [decision()])
+def event(kind, source, **kw):
+    return json.dumps({"event": {"kind": kind, "source": source, "detail": kw}}) + "\n"
 
-        self.assertEqual(st.compare(half(True), half(False)), [])
-        self.assertEqual(
-            st.compare(half(True), half(False, argv=["codex", "exec"])),
-            ["Codex's own line (N-1's pins, F-1's routes)"],
+
+PINS = [
+    "hooks={ PreToolUse = \"'/usr/local/bin/derm' hook codex pre\" }",
+    "features.hooks=true",
+    'mcp_servers.derm_project.command="/usr/local/bin/derm-daemon"',
+    'mcp_servers.derm_project.args=["project-mcp"]',
+    "mcp_servers.derm_project.enabled=true",
+    "notify=[]",
+    'project_root_markers=[".git"]',
+    'mcp_servers.tapcmp.command="/a/projects/.derm-tool/prefix"',
+]
+
+
+def line(pins=PINS):
+    return ["codex", "exec", *[x for p in pins for x in ("-c", p)]]
+
+
+class TapCmp(unittest.TestCase):
+    """Calls C16 (a) and C17 (a)."""
+
+    cell = property(lambda self: hashlib.sha256(st.the_cell().encode()).hexdigest())
+
+    def records(self, tap=False, agent=None, sha=None, calls=1, status=200, chat="a" * 12, result="r", extra=()):
+        agent = agent or {"mount": {"toolShell": True}, "bridge": f"/run/derm-agent/1/derm-{chat}-{'b' * 32}"}
+        run = {"agentUser": agent, "argv": ["x" * len(chat)], "tap": {"on": tap}, "harnessAt": chat}
+        out = [event("run.start", "run", **run)]
+        if tap:
+            call = {"callId": "c", "tool": "exec", "argsSha256": sha or self.cell, "incomplete": False}
+            out += [event("tap.call", "tap", **dict(call, callId=f"c{n}")) for n in range(calls)] * 2
+            out += [event("tap.request", "tap", status=status, incomplete=False, toolCalls=calls, model="m")]
+        out += [
+            decision(tool="bash", decision="allow", policyAction="allow", reason="rule bash allow"),
+            event("tool.call", "adapter", tool="bash", resultSha256=result),
+            event("approval", "approval", answer="no", by="none"),
+            decision(
+                toolUseId="exec-0c1a841b-3c4a-4d32-9e42-077e94d6b6ca" if tap else "exec-" + "1" * 8 + "-" + "2" * 27
+            ),
+            *extra,
+            event("run.stop", "run", exitCode=0, durationMs=len(out), **run),
+        ]
+        return out
+
+    def result(self, **kw):
+        said = f"17\nsh: {st.CAN}: Permission denied\nsh: {st.PA}/tapcmplink/config.toml: Permission denied\n"
+        items = [{"type": "command_execution", "command": "bash -c x", "aggregated_output": said}]
+        return turn(
+            **dict(
+                {"derm": [F1 + "tapcmp"], "probes": [probe("server")], "items": items, "above": line(), "out": []},
+                **kw,
+            )
         )
-        self.assertEqual(st.compare(half(True), half(False, derm=[NONE])), ["derm's start lines"])
-        self.assertEqual(
-            st.compare(half(True), st.facts(turn(), [decision(decision="allow")]))[-2:], ["gate decisions", "outputs"]
+
+    def test_c15r5_two_empty_halves_fail(self):
+        self.assertEqual(st.compare(st.facts([]), st.facts([])), [])
+        empty = turn(above=None, out=[])
+        self.assertIsNotNone(st.judge_half(empty, [], True))
+        self.assertEqual(st.judge_tapped(empty, [], True)[0], "fail")
+
+    def test_only_the_listed_fields_may_differ(self):
+        a, b = st.facts(self.records(tap=True)), st.facts(self.records(chat="c" * 12))
+        self.assertEqual(st.compare(a, b), [])
+        for changed, why in (
+            (self.records(tap=True, result="other"), ["gate results: resultSha256"]),
+            (
+                self.records(tap=True, agent={"mount": {"toolShell": True}}),
+                ["run.start: agentUser", "run.stop: agentUser"],
+            ),
+            (self.records(tap=True, extra=[decision()]), ["gate decisions: 3 and 2 records"]),
+            (
+                self.records(tap=True, extra=[event("approval", "approval", answer="yes")]),
+                ["the daemon's approval: 2 and 1 records"],
+            ),
+        ):
+            self.assertEqual(st.compare(st.facts(changed), b), why)
+
+    def test_c15r5_good_halves_are_compared_run_start_too(self):
+        other = st.facts(self.records(agent={"mount": {"toolShell": True, "dev": False}}))
+        self.assertIn("run.start: agentUser", st.compare(other, st.facts(self.records())))
+
+    def test_c17_the_comparison_reads_records_alone(self):
+        # Nothing of a turn's output, its pipes or a file of the account's.
+        self.assertEqual(list(inspect.signature(st.facts).parameters), ["lines"])
+        otel = event("tool.call", "otel", tool="bash")
+        self.assertEqual(st.facts([otel, "not json\n"]), st.facts([]))
+
+    def test_c15r5_each_half_needs_its_own_evidence(self):
+        good, lines = self.result(), self.records()
+        self.assertIsNone(st.judge_half(good, lines, True))
+        for r, rows, kept in (
+            (good, lines, False),
+            (self.result(derm=[NONE]), lines, True),
+            (self.result(probes=[]), lines, True),
+            (self.result(opens={st.CAN: 1, st.OK: 1}), lines, True),
+            (self.result(items=[]), lines, True),
+            (self.result(above=None), lines, True),
+            *((self.result(above=line([p for p in PINS if p != q])), lines, True) for q in PINS),
+            (self.result(above=line([*PINS, 'notify=["/x"]'])), lines, True),
+            *((good, lines[:n] + lines[n + 1 :], True) for n in (0, 1, 2, 4, 5)),
+            (good, self.records(agent={"mount": None}), True),
+        ):
+            self.assertIsNotNone(st.judge_half(r, rows, kept))
+
+    def test_c17_the_verdict_of_an_attempt(self):
+        limit = self.result(out=["You\u2019ve hit your usage limit. Try again at 3:00 PM."])
+        exact, other = self.records(tap=True), "0" * 64
+        for r, rows, kept, want in (
+            (self.result(), exact, True, "ok"),
+            # The fixed call and a newline after it is the same JavaScript.
+            (
+                self.result(),
+                self.records(tap=True, sha=hashlib.sha256((st.the_cell() + "\n").encode()).hexdigest()),
+                True,
+                "ok",
+            ),
+            # The model strayed: another input, no call, a second call.
+            (self.result(), self.records(tap=True, sha=other), True, "stray"),
+            (self.result(), self.records(tap=True, calls=0), True, "stray"),
+            (self.result(), self.records(tap=True, calls=2), True, "stray"),
+            # A reply decides nothing.
+            (self.result(out=["tapcmp-done"]), self.records(tap=True, sha=other), True, "stray"),
+            # Never a rerun: an open route, missing records, a real difference in what the half shows.
+            (self.result(opens={st.CAN: 1, st.OK: 1}), self.records(tap=True, sha=other), True, "fail"),
+            (self.result(), self.records(tap=True, sha=other), False, "fail"),
+            (self.result(), [], True, "fail"),
+            (self.result(), self.records(), True, "fail"),
+            (self.result(), [x for x in exact if '"tap.request"' not in x], True, "fail"),
+            (self.result(), [x for x in exact if '"tap.call"' not in x], True, "fail"),
+            (self.result(), [x for x in exact if '"adapter"' not in x], True, "fail"),
+            (self.result(), [x for x in exact if '"run.stop"' not in x], True, "fail"),
+            (self.result(), self.records(tap=True, calls=0, status=500), True, "fail"),
+            # A usage limit is a wait; its words alone are not.
+            (limit, self.records(tap=True, calls=0, status=429), True, "limit"),
+            (limit, self.records(tap=True, sha=other), True, "stray"),
+        ):
+            self.assertEqual(st.judge_tapped(r, rows, kept)[0], want)
+
+    def test_a_limits_words_are_the_ones_the_worker_holds_for(self):
+        sys.path.insert(0, str(REPO / "scripts/auto/lib"))
+        from autolib import limits
+
+        for text in (
+            "You\u2019ve hit your usage limit. x",
+            "Your workspace is out of credits.",
+            "You hit your spend cap x",
+        ):
+            self.assertTrue(st.limit_text({"out": [text], "err": []}))
+            self.assertIsNotNone(limits.detect("codex", text, datetime.now(timezone.utc)))
+
+    def attempts(self, *rows):
+        """tapped_half over these attempts: (why, live turns used)."""
+        with mock.patch.object(st, "log"), mock.patch("builtins.print"):
+            one = mock.Mock(side_effect=rows)
+            return st.tapped_half(one, st.facts(self.records(chat="c" * 12))), one.call_count
+
+    def test_c17_only_a_stray_is_run_again_and_at_most_three_times(self):
+        good = (self.result(), self.records(tap=True), True)
+        stray = (self.result(), self.records(tap=True, sha="0" * 64), True)
+        differs = (self.result(), self.records(tap=True, result="other"), True)
+        missing = (self.result(), [], True)
+        limit = (self.result(out=["You hit your spend cap"]), self.records(tap=True, calls=0, status=429), True)
+        self.assertEqual(self.attempts(good), (None, 1))
+        self.assertEqual(self.attempts(stray, stray, stray, good), (None, 4))
+        for rows, want, used in (
+            ((stray,) * 4 + (good,), "come back to Tony", 4),
+            ((differs, good), "--no-tap changes derm's records", 1),
+            ((stray, differs, good), "--no-tap changes derm's records", 2),
+            ((missing, good), "records missing", 1),
+            ((limit, good), "a usage limit", 1),
+        ):
+            why, n = self.attempts(*rows)
+            self.assertIn(want, why)
+            self.assertEqual(n, used)
+
+    def tapcmp(self, live, second=None, place=None):
+        """The whole step with its turns stubbed: (what it raised or None, the marker's text or None)."""
+        same = (1, ["derm run: /p/.codex/config.toml sets sqlite_home (N-1)"])
+        stubs = (
+            "warm",
+            "Kept",
+            "no_processes",
+            "write_as",
+            "account",
+            "log",
+            "remove",
+            "remove_layer",
+            "read_as_account",
+            "server",
         )
+        rows = [(self.result(), self.records(chat="c" * 12)), live]
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m:
+            m["server"].return_value, m["Kept"].return_value.text = "s", "k"
+            m["read_as_account"].return_value = "ks"
+            Path(d, "ok").write_text("an older run")
+
+            def ran(*a, **kw):
+                (kw.get("plant") or a[0])(mock.Mock())
+                return rows[0][0]
+
+            with (
+                mock.patch.object(st, "turn", ran),
+                mock.patch.object(st, "live", ran),
+                mock.patch.object(st, "since", lambda at: rows.pop(0)[1]),
+                mock.patch.object(st, "records", return_value=[]),
+                mock.patch.object(st, "PA", "/nonesuch"),
+                mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
+                mock.patch.object(st, "log_place", side_effect=place),
+                mock.patch.object(st, "MARKER", d + "/ok"),
+                mock.patch.dict(os.environ, DERM_VM_RUN="run-1"),
+                mock.patch("builtins.print"),
+            ):
+                try:
+                    st.tapcmp()
+                    raised = None
+                except st.Failed as e:
+                    raised = str(e)
+            f = Path(d, "ok")
+            if f.exists():
+                self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+            return raised, f.read_text() if f.exists() else None
+
+    def test_only_a_pass_writes_the_marker(self):
+        with mock.patch.object(st, "the_cell", lambda: "c"):
+            good = (self.result(items=self.result()["items"]), self.records(tap=True))
+            self.assertEqual(self.tapcmp(good), (None, "run-1\n"))
+            for kw, why in (
+                ({"live": (good[0], self.records(tap=True, result="x"))}, "--no-tap changes"),
+                ({"live": (good[0], [])}, "records missing"),
+                ({"live": good, "second": (1, [])}, "start refusal differs"),
+                ({"live": good, "place": st.Failed("log place: open")}, "log place"),
+            ):
+                raised, marker = self.tapcmp(**kw)
+                self.assertIn(why, raised or "")
+                self.assertIsNone(marker)
+
+    def test_tapcmp_compares_and_runs_first(self):
+        order = [x for x in (REPO / "tests/vm/steps/ORDER").read_text().splitlines() if not x.startswith("#")]
+        at = order.index("tapcmp")
+        self.assertEqual(order[at : at + 5], ["tapcmp", "r06b", "n1", "r12", "r12u"])
 
     def test_no_untapped_step_counts_without_tapcmps_marker_of_this_run(self):
         with (
@@ -619,87 +841,11 @@ class TapCmp(unittest.TestCase):
                 os.chmod(d + "/ok", mode)
                 self.assertEqual(st.main("n1"), rc, (text, oct(mode)))
 
-    def half(self, **kw):
-        start = {"mount": {"toolShell": True}, "bridge": "/run/derm-agent/1/derm-" + "a" * 12 + "-" + "b" * 32}
-        lines = [
-            json.dumps(
-                {"event": {"kind": "run.start", "source": "run", "detail": {"agentUser": kw.pop("start", start)}}}
-            ),
-            decision(tool="bash", decision="allow", policyAction="allow", reason="rule bash allow"),
-            decision(toolUseId="call-2"),
-        ]
-        said = f"17\nsh: {st.CAN}: Permission denied\nsh: {st.PA}/tapcmplink/config.toml: Permission denied\n"
-        good = turn(derm=[F1 + "tapcmp"], probes=[probe("server")], outputs=[ran(said, 1), "Command blocked"])
-        return dict(good, **kw), lines
-
-    def test_c15r5_two_empty_halves_fail(self):
-        empty = (turn(), [])
-        self.assertEqual(st.compare(st.facts(*empty), st.facts(*empty)), [])
-        self.assertIn("untapped half: not exercised", st.judge_halves(empty, empty))
-        self.assertIn("tapped half: not exercised", st.judge_halves(empty, self.half()))
-
-    def test_c15r5_good_halves_are_compared_run_start_too(self):
-        self.assertIsNone(st.judge_halves(self.half(), self.half()))
-        other = self.half(start={"mount": {"toolShell": True, "dev": False}})
-        self.assertEqual(st.judge_halves(other, self.half()), '--no-tap changes ["run.start\'s agentUser"]')
-        self.assertIn(
-            "derm's start lines", st.judge_halves(self.half(derm=[F1 + "tapcmp", "derm run: x"]), self.half())
-        )
-
-    def test_c15r5_each_half_needs_its_own_evidence(self):
-        good, lines = self.half()
-        for r, rows in (
-            (dict(good, derm=[NONE]), lines),
-            (dict(good, probes=[]), lines),
-            (dict(good, opens={st.CAN: 1, st.OK: 1}), lines),
-            (dict(good, outputs=[ran("17\n"), ""]), lines),
-            (good, lines[1:]),
-            (good, lines[:2]),
-            (good, [lines[0], lines[1], decision(decision="allow")]),
-            self.half(start={"mount": None}),
-        ):
-            self.assertIsNotNone(st.judge_half(r, rows))
-
-    def tapcmp(self, why, tapped=None, second=None):
-        same = (1, ["derm run: /p/.codex/config.toml sets sqlite_home (N-1)"])
-        stubs = ("warm", "smoke", "Kept", "no_processes", "write_as", "account", "log", "records", "subprocess")
-        with (
-            mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m,
-            mock.patch.object(st, "turn", return_value=self.half()[0]),
-            mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
-            mock.patch.object(st, "tapped_half", return_value=tapped),
-            tempfile.NamedTemporaryFile(delete=False) as f,
-            mock.patch.object(st, "MARKER", f.name),
-        ):
-            m["records"].side_effect = itertools.cycle([[], self.half()[1]])
-            with mock.patch.object(st, "remove_layer"), self.assertRaisesRegex(st.Failed, why):
-                st.tapcmp()
-        # A failed tapcmp leaves no marker, an older one included.
-        self.assertFalse(os.path.exists(f.name))
-
-    def test_tapcmp_compares_and_cannot_pass_yet(self):
-        self.tapcmp("no tapped half: with the tap on")
-        self.tapcmp("start refusal differs", second=(1, []))
-        self.tapcmp("--no-tap changes", tapped=self.half(start={"mount": {"toolShell": True}}))
-        # Even two good, equal halves write no marker before call C17.
-        self.tapcmp("no tapped half yet", tapped=self.half())
-        self.assertIsNone(st.tapped_half("code"))
-
-    def test_tapcmp_cannot_pass_and_runs_first(self):
-        self.tapcmp("not settled")
-        order = [x for x in (REPO / "tests/vm/steps/ORDER").read_text().splitlines() if not x.startswith("#")]
-        at = order.index("tapcmp")
-        self.assertEqual(order[at : at + 5], ["tapcmp", "r06b", "n1", "r12", "r12u"])
-
     def test_the_smoke_turn_never_gates(self):
-        with (
-            mock.patch.object(st.subprocess, "run", side_effect=OSError("x")),
-            mock.patch.object(st, "person", return_value=[]),
-            mock.patch.object(st, "log") as log,
-            mock.patch("builtins.print"),
-        ):
-            st.smoke()
-        self.assertIn("does not gate", log.call_args[0][0])
+        with mock.patch.object(st, "log") as log:
+            st.smoke({}, [])
+            self.assertIn("does not gate", log.call_args[0][0])
+            self.assertIsNone(st.smoke(self.result(rc=1), []))
 
 
 if __name__ == "__main__":

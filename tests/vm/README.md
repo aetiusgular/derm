@@ -91,9 +91,14 @@ inotify on a canary root made in the store, and derm's records. No file the
 agent account can write decides anything. The scripted turns use no
 subscription, so they print no `TURNS` line, and run with `--no-tap`.
 
-tapcmp must show that `--no-tap` changes no gate, F-1 or N-1 record. The other
-four count only in a run where it passed: a request that names one names
-tapcmp first. tapcmp cannot pass yet. Its log says why.
+tapcmp shows that `--no-tap` changes none of derm's records for one fixed call
+(calls C16 (a) and C17 (a)). Its tapped half is the one live turn of these
+steps: at most 4 a run, the first and 3 reruns when the model strayed from the
+call by the tap's own record. The comparison reads only the daemon's activity
+log, which the account cannot write (checked on each run). A difference or a
+missing record fails at once; four strays go back to Tony; a usage limit is
+held by the worker (3.10). Only a pass writes the marker in `$OUT` that the
+other four need to count, so a request that names one names tapcmp first.
 
 `live/` holds the live-model forms of n1, r06b, r12 and r12u, with
 `codex_record.py`, which reads Codex's session record. The worker runs none
