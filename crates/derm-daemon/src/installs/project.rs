@@ -12,7 +12,9 @@
 //!   by a process that is not the chat's harness (`run.start`'s
 //!   `harnessExe` or `harnessChildExe`, case 177). The open reaches the
 //!   daemon only when the account's own audit rules file is loaded
-//!   (`derm-audit-feed rules --account`, its `-F dir=<home>/signin` line).
+//!   (`derm-audit-feed rules --account`, its `-F dir=<home>/signin` line);
+//!   on macOS the collector keeps every open in an account's store
+//!   (contract C8, `filter::is_agent_store_path`).
 //! - `net.unix`: a `connect` by an account's process to a Unix socket, from
 //!   the Linux feed's `unix.connect` ([`UNIX_CONNECT`]), with `outside` true
 //!   when the socket is outside the chat's project folders and its bridge.
@@ -20,11 +22,15 @@
 //! What a chat is comes from its daemon-scope `run.start` only (source
 //! `run`, which no chat token may post): `agentUser.account` names the
 //! account (its home is `/var/lib/derm/agents/<slug>`, `contracts/
-//! agents.md` via `run/user/accounts.rs`), the project id is the event's
-//! `project` or `detail.project.id`, and the folders are `cwd`, `folders`
-//! and `project.folder`. A chat that runs as the person, or a record from a
-//! chat token, gives nothing here: the paths are read from the OS feed's
-//! records only (source `auditd`), which only the daemon scope posts.
+//! agents.md` via `run/user/accounts.rs`; on macOS C3's real path
+//! `/private/var/lib/derm/agents/<slug>`, B3-R6), the project id is the
+//! event's `project` or `detail.project.id`, and the folders are `cwd`,
+//! `folders` and `project.folder`. A chat that runs as the person, or a
+//! record from a chat token, gives nothing here: the paths are read from
+//! the OS feeds' records only (source `auditd`, and on macOS `eslogger`,
+//! the collector's records the daemon's pump ingests), which no chat token
+//! posts. On macOS a record the collector kept for an account's uid alone
+//! (no chat) is read for that account's chats (B3-R6, `account_record`).
 //!
 //! One record per chat, kind and path (and process, for `signin.read`) in a
 //! minute: a harness rewrites `.claude.json` at every start and a resolver
@@ -61,6 +67,35 @@ pub const UNIX_CONNECT: &str = "unix.connect";
 /// which its one reader refuses unless it is this folder and the slug,
 /// `crates/derm-cli/src/run/user/accounts.rs`).
 pub const AGENTS_ROOT: &str = "/var/lib/derm/agents";
+
+/// Where every agent account's home is on macOS (B3-R6; contract C3):
+/// `agents::macos::install::agent_home(Os::MacOs, slug)`'s folder, the
+/// real path (`/var` is a link into `/private`, rules case 111).
+pub const MAC_AGENTS_ROOT: &str = "/private/var/lib/derm/agents";
+
+/// How long a record the collector kept for an account's uid alone waits
+/// for a chat of that account (daemon time; B3-R6 (d)).
+pub const HOLD_MS: i64 = 10_000;
+/// At most this many such records wait.
+pub const MAX_HELD: usize = 64;
+
+/// An account's home: C3's real path for a macOS chat, else the Linux one.
+pub(crate) fn account_home(slug: &str, mac: bool) -> String {
+    format!("{}/{slug}", if mac { MAC_AGENTS_ROOT } else { AGENTS_ROOT })
+}
+
+/// A path of a macOS chat's record as it lies on disk: one by `/var`, a
+/// link into `/private` (rules case 111), read as its `/private` path, so a
+/// name that did not resolve the link still meets the home (eslogger is
+/// taken to print real paths, I, `acctB_B3.md` part 1 Research). Any other
+/// path, and every path of a Linux chat, as given.
+fn on_disk<'a>(chat: &Chat, p: &'a str) -> std::borrow::Cow<'a, str> {
+    if chat.mac && p.starts_with("/var/") {
+        std::borrow::Cow::Owned(format!("/private{p}"))
+    } else {
+        std::borrow::Cow::Borrowed(p)
+    }
+}
 
 /// The root of the chats' bridge folders (`crates/derm-cli/src/run/user/
 /// bridge.rs`, `BASE_ROOT`): `<root>/<person uid>/<chat part>-<32 hex>`.
@@ -187,7 +222,10 @@ fn inside(path: &str, folder: &str) -> bool {
 /// uid, any path that is not one of the system files its rules also watch:
 /// there the only other watch is the store, so a read the kernel matched to
 /// it came through a link the agent may have made anywhere (the record
-/// names the link, as run).
+/// names the link, as run). The uid reading is the Linux feed's only
+/// (B3-R6): it rests on the account's audit rules file, while the macOS
+/// collector keeps other sensitive opens of the account's too (`.env`,
+/// `~/.ssh`, `macos/activity-collector/src/filter.rs`, `is_sensitive_path`).
 fn signin_path(chat: &Chat, e: &Event, p: &str) -> bool {
     let store = format!("{}/{}", chat.account_home, layout::SIGNIN);
     if inside(p, &store) {
@@ -206,7 +244,8 @@ fn signin_path(chat: &Chat, e: &Event, p: &str) -> bool {
             }
         }
     }
-    e.kind == "open"
+    e.source == Source::Auditd
+        && e.kind == "open"
         && chat.uid.is_some()
         && e.detail.get("uid").and_then(Value::as_u64) == chat.uid
         && !SYSTEM_SENSITIVE.iter().any(|s| inside(p, s))
@@ -295,6 +334,12 @@ struct Chat {
     /// The minute's start, records written in it, and those not written.
     minute: (i64, u32, u64),
     stopped_at: Option<i64>,
+    /// A macOS chat (`agentUser.os` `"macos"`, contract C11): its home is
+    /// C3's real path (B3-R6).
+    mac: bool,
+    /// The harness `run.start` names, for the collector's records, which
+    /// carry none.
+    harness_id: String,
 }
 
 /// The step P flags (`project.control`, `signin.read`, `net.unix`).
@@ -303,6 +348,9 @@ pub struct ProjectFlags {
     chats: HashMap<String, Chat>,
     order: VecDeque<String>,
     os_seen: i64,
+    /// Records the collector kept for an account's uid alone that no chat
+    /// of that account took yet, oldest first (B3-R6 (d)).
+    held: VecDeque<Event>,
 }
 
 fn str_at<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
@@ -333,9 +381,34 @@ impl ProjectFlags {
             self.os_seen = self.os_seen.max(t);
         }
         if e.chat_id.is_empty() {
+            return self.account_record(e);
+        }
+        self.let_go(e.at);
+        if e.source == Source::Run {
+            match e.kind.as_str() {
+                "run.start" => return self.start(e),
+                "run.stop" => {
+                    if let Some(c) = self.chats.get_mut(&e.chat_id) {
+                        c.stopped_at.get_or_insert(e.at);
+                    }
+                }
+                _ => {}
+            }
             return Vec::new();
         }
-        let (now, os_seen) = (e.at, self.os_seen);
+        // Only the OS feeds' own records name paths here (a chat token
+        // posts adapter and OTel records only, `op_event`): the Linux
+        // feed's, and the macOS collector's through the daemon's pump
+        // (`collector::Pump`, B3-R6).
+        if !matches!(e.source, Source::Auditd | Source::Eslogger) {
+            return Vec::new();
+        }
+        self.flag(&e.chat_id, e, 0)
+    }
+
+    /// Lets go of the stopped chats the join no longer keeps.
+    fn let_go(&mut self, now: i64) {
+        let os_seen = self.os_seen;
         let gone: Vec<String> = self
             .chats
             .iter()
@@ -349,30 +422,72 @@ impl ProjectFlags {
             self.chats.remove(&k);
             self.order.retain(|c| *c != k);
         }
-        if e.source == Source::Run {
-            match e.kind.as_str() {
-                "run.start" => self.start(e),
-                "run.stop" => {
-                    if let Some(c) = self.chats.get_mut(&e.chat_id) {
-                        c.stopped_at.get_or_insert(e.at);
-                    }
-                }
-                _ => {}
+    }
+
+    /// B3-R6 (c): a record the macOS collector kept for an agent account's
+    /// uid alone (no tree placed it: empty chat, `detail.uid`, `detail.tier`
+    /// `"account"`; `macos/activity-collector/src/daemon.rs`,
+    /// `process_line_with_agent_uids`) is read for each chat of that
+    /// account (`run.start`'s `agentUser.uid`) that ran when it happened:
+    /// running, or stopped after its OS time (the pump reads the collector
+    /// a little late). Under C2 (5) those chats are one project's. With no
+    /// such chat it is held (`HOLD_MS`, `MAX_HELD`) for the account's next
+    /// `run.start` (d). Nothing else with no chat is read (the Linux feed
+    /// places every record it posts).
+    fn account_record(&mut self, e: &Event) -> Vec<Event> {
+        if e.source != Source::Eslogger || str_at(&e.detail, "tier") != Some("account") {
+            return Vec::new();
+        }
+        let Some(uid) = e
+            .detail
+            .get("uid")
+            .and_then(Value::as_u64)
+            .filter(|u| *u != 0)
+        else {
+            return Vec::new();
+        };
+        self.let_go(e.at);
+        let when = crate::join::os_feed_time(e).unwrap_or(e.at);
+        let chats: Vec<String> = self
+            .order
+            .iter()
+            .filter(|c| {
+                self.chats.get(*c).is_some_and(|ch| {
+                    ch.uid == Some(uid) && ch.stopped_at.is_none_or(|s| when <= s)
+                })
+            })
+            .cloned()
+            .collect();
+        if chats.is_empty() {
+            self.held.retain(|h| e.at - h.at <= HOLD_MS);
+            self.held.push_back(e.clone());
+            while self.held.len() > MAX_HELD {
+                self.held.pop_front();
             }
             return Vec::new();
         }
-        // Only the OS feed's own records name paths here (a chat token
-        // posts adapter and OTel records only, `op_event`).
-        if e.source != Source::Auditd {
-            return Vec::new();
+        let mut out = Vec::new();
+        for chat in chats {
+            let made = self.flag(&chat, e, out.len());
+            out.extend(made);
         }
-        let Some(chat) = self.chats.get(&e.chat_id) else {
+        out
+    }
+
+    /// The records one OS record gives for `chat_id`; their ids count from
+    /// `first` (so one record read for two chats gives distinct ids).
+    fn flag(&mut self, chat_id: &str, e: &Event, first: usize) -> Vec<Event> {
+        let Some(chat) = self.chats.get(chat_id) else {
             return Vec::new();
         };
         let exe = str_at(&e.detail, "exe").unwrap_or("").to_string();
         let mut found: Vec<(&'static str, String, Value, String)> = Vec::new();
         match e.kind.as_str() {
-            "truncate" | "rename" | "link" => {
+            // `copyfile` and `clone` are the macOS collector's: each puts
+            // its new file at `dest` (`macos/activity-collector/src/
+            // event.rs:296-306`, Apple's `es_event_copyfile_t` and
+            // `es_event_clone_t`); the Linux feed gives neither.
+            "truncate" | "rename" | "link" | "copyfile" | "clone" => {
                 if let Some(dir) = &chat.project_dir {
                     let home = format!("{dir}/{}", layout::HOME);
                     // A rename's or a link's new name first: that is the
@@ -381,10 +496,12 @@ impl ProjectFlags {
                         let Some(p) = str_at(&e.detail, key) else {
                             continue;
                         };
-                        if key == "path" && matches!(e.kind.as_str(), "rename" | "link") {
+                        if key == "path"
+                            && matches!(e.kind.as_str(), "rename" | "link" | "copyfile" | "clone")
+                        {
                             continue;
                         }
-                        if let Some(marker) = project_control(p, &home) {
+                        if let Some(marker) = project_control(&on_disk(chat, p), &home) {
                             found.push((
                                 kinds::CONTROL,
                                 p.to_string(),
@@ -403,7 +520,10 @@ impl ProjectFlags {
                 // `create` and `write`; `rules.rs`).
                 let path_only = e.detail.get("pathOnly") == Some(&Value::Bool(true));
                 if let Some(p) = str_at(&e.detail, "path") {
-                    if !path_only && signin_path(chat, e, p) && !chat.harness.contains(&exe) {
+                    if !path_only
+                        && signin_path(chat, e, &on_disk(chat, p))
+                        && !chat.harness.contains(&exe)
+                    {
                         found.push((
                             kinds::SIGNIN_READ,
                             p.to_string(),
@@ -418,8 +538,9 @@ impl ProjectFlags {
                 }
                 if e.kind != "open" {
                     if let Some(marker) = chat.project_dir.as_ref().and_then(|dir| {
-                        str_at(&e.detail, "path")
-                            .and_then(|p| project_control(p, &format!("{dir}/{}", layout::HOME)))
+                        str_at(&e.detail, "path").and_then(|p| {
+                            project_control(&on_disk(chat, p), &format!("{dir}/{}", layout::HOME))
+                        })
                     }) {
                         let p = str_at(&e.detail, "path").unwrap_or_default().to_string();
                         found.push((
@@ -441,7 +562,7 @@ impl ProjectFlags {
                             || chat.folders.iter().any(|f| inside(p, f))
                             || match chat.bridge.as_deref() {
                                 Some(b) => inside(p, b),
-                                None => in_bridge(p, &e.chat_id),
+                                None => in_bridge(p, chat_id),
                             })
                     };
                     let what = if outside {
@@ -470,7 +591,7 @@ impl ProjectFlags {
             } else {
                 String::new()
             };
-            let chat = self.chats.get_mut(&e.chat_id).expect("read above");
+            let chat = self.chats.get_mut(chat_id).expect("read above");
             let key = (kind.to_string(), path.clone(), key_exe);
             if chat.seen.get(&key).is_some_and(|t| e.at - *t < REPEAT_MS) {
                 continue;
@@ -519,10 +640,15 @@ impl ProjectFlags {
                     .as_ref()
                     .map(|p| p.as_str().to_string())
                     .unwrap_or_default(),
-                id: format!("{id_kind}-{}-{k}", e.id),
+                id: format!("{id_kind}-{}-{}", e.id, first + k),
                 at: e.at,
-                chat_id: e.chat_id.clone(),
-                harness: e.harness.clone(),
+                chat_id: chat_id.to_string(),
+                // The collector's records name no harness: the chat's.
+                harness: if e.source == Source::Eslogger && e.harness.is_empty() {
+                    chat.harness_id.clone()
+                } else {
+                    e.harness.clone()
+                },
                 source: Source::Derm,
                 kind: kind.to_string(),
                 summary,
@@ -536,17 +662,21 @@ impl ProjectFlags {
 
     /// A daemon-scope `run.start`: an account chat is kept, any other chat
     /// (a run as the person) is let go, and an id run again starts afresh.
-    fn start(&mut self, e: &Event) {
+    /// The records held for the account's uid are read for it (B3-R6 (d)).
+    fn start(&mut self, e: &Event) -> Vec<Event> {
         self.chats.remove(&e.chat_id);
         self.order.retain(|c| *c != e.chat_id);
         let d = &e.detail;
         let Some(user) = d.get("agentUser") else {
-            return;
+            return Vec::new();
         };
         let Some(slug) = str_at(user, "account").filter(|s| valid_slug(s)) else {
-            return;
+            return Vec::new();
         };
-        let account_home = format!("{AGENTS_ROOT}/{slug}");
+        // B3-R6 (b): a macOS chat's home is C3's real path, by C11's
+        // `agentUser.os` (`run/user/macos/start.rs`, `agent_user_fields`).
+        let mac = str_at(user, "os") == Some("macos");
+        let account_home = account_home(slug, mac);
         let project = ProjectId::parse(&e.project).or_else(|| {
             d.get("project")
                 .and_then(|p| str_at(p, "id"))
@@ -621,14 +751,36 @@ impl ProjectFlags {
                 folders,
                 bridge,
                 scoped,
+                mac,
+                harness_id: e.harness.clone(),
                 ..Chat::default()
             },
         );
+        // (d): what the collector kept for this account's uid before this
+        // start reached the daemon, within `HOLD_MS`; read once.
+        let Some(uid) = uid else {
+            return Vec::new();
+        };
+        let now = e.at;
+        let (mine, rest): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .filter(|h| now - h.at <= HOLD_MS)
+            .partition(|h| h.detail.get("uid").and_then(Value::as_u64) == Some(uid));
+        self.held = rest.into();
+        let mut out = Vec::new();
+        for h in mine {
+            let made = self.flag(&e.chat_id, &h, 0);
+            out.extend(made);
+        }
+        out
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod macos_tests;
 
 /// Step P's flags per chat over a report's window (request PC R3), in the
 /// shape `derm watch report` reads (`projectFlags`): `{"chats": {<chat>:
