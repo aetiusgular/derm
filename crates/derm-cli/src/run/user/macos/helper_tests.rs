@@ -48,6 +48,10 @@ struct Fake {
     /// What `lstat` answers, by path; anything else is not there.
     stats: Vec<(String, FileStat)>,
     out: Vec<String>,
+    /// P3B-R2: the folders made, as `<home>/<rel>`, with the ids given.
+    made: Vec<(String, u32, u32)>,
+    script: Option<(String, String)>,
+    cwd: Option<String>,
 }
 
 impl Fake {
@@ -100,6 +104,9 @@ impl Fake {
                 },
             )],
             out: vec![],
+            made: vec![],
+            script: None,
+            cwd: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -177,6 +184,32 @@ impl Host for Fake {
             .find(|(p, _)| p == path)
             .map(|(_, st)| *st))
     }
+    fn make_folder(&mut self, home: &str, rel: &str, uid: u32, gid: u32) -> Result<(), String> {
+        self.calls.push("make_folder".into());
+        let path = format!("{home}/{rel}");
+        self.made.push((path.clone(), uid, gid));
+        self.stats.push((
+            path,
+            FileStat {
+                regular: false,
+                dir: true,
+                owner: uid,
+                mode: 0o040700,
+            },
+        ));
+        Ok(())
+    }
+    fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String> {
+        assert_eq!(uid, UID);
+        self.calls.push("write_script".into());
+        self.script = Some((path.into(), text.into()));
+        Ok(())
+    }
+    fn chdir(&mut self, dir: &str) -> Result<(), String> {
+        self.calls.push("chdir".into());
+        self.cwd = Some(dir.into());
+        Ok(())
+    }
     fn exec(&mut self, argv: &[String], env: &[(String, String)]) -> String {
         self.calls.push("exec".into());
         self.exec = Some((argv.to_vec(), env.to_vec()));
@@ -212,29 +245,38 @@ fn argv(idle: bool) -> Vec<String> {
     line[4..].to_vec()
 }
 
-const ALL: [&str; 14] = [
-    "clear_env",
-    "audit_uid",
-    "account",
-    "real_path",
-    "real_path",
-    "real_path",
-    "real_path",
-    "read_plan",
-    "plan_read",
-    "session_create",
-    "sweep",
-    "drop_to",
-    "keychain",
-    "write_token",
-];
+/// P3B-R2: each folder the start needs, read, made, read again (part 4a).
+const MADE: [&str; 3] = ["lstat", "make_folder", "lstat"];
+
+fn all() -> Vec<&'static str> {
+    let mut v = vec!["clear_env", "audit_uid", "account", "real_path"];
+    // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
+    for _ in 0..6 {
+        v.extend(MADE);
+    }
+    v.extend([
+        "real_path",
+        "real_path",
+        "real_path",
+        "read_plan",
+        "plan_read",
+        "session_create",
+        "sweep",
+        "drop_to",
+        "keychain",
+        "write_token",
+        "write_script",
+        "chdir",
+    ]);
+    v
+}
 
 #[test]
 fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env() {
     let mut h = Fake::new();
     let why = run(&mut h, &argv(true));
     assert!(why.contains("exec stub"), "{why}");
-    let mut want: Vec<&str> = ALL.to_vec();
+    let mut want: Vec<&str> = all();
     want.push("exec");
     assert_eq!(h.calls, want);
     let (x, env) = h.exec.unwrap();
@@ -1061,4 +1103,117 @@ fn r6_present_checks_the_sign_in_folders_are_the_accounts_own_before_the_file() 
         assert_eq!(h.calls, want, "{stats:?}");
         assert!(h.exec.is_none());
     }
+}
+
+/// P3B-R2 (part 4a, red first): the helper makes the chat's folder, its
+/// `tmp` and the project's home inside the account's home, parents first,
+/// each the account's (uid and group) at 0700, as root before the drop and
+/// before the real-path checks that need them; Claude Code's headers script
+/// goes in the chat's own folder beside the token, and the harness starts
+/// in the project's home.
+#[test]
+fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_the_drop() {
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(true));
+    assert!(why.contains("exec stub"), "{why}");
+    let made: Vec<&str> = h.made.iter().map(|(p, _, _)| p.as_str()).collect();
+    assert_eq!(
+        made,
+        [
+            format!("{HOME}/chats"),
+            DIR.to_string(),
+            format!("{DIR}/tmp"),
+            format!("{HOME}/projects"),
+            format!("{HOME}/projects/0123456789abcdef"),
+            PROJECT.to_string(),
+        ]
+    );
+    assert!(h.made.iter().all(|(_, u, g)| (*u, *g) == (UID, UID)));
+    let pos = |c: &str| h.calls.iter().position(|x| x == c).unwrap();
+    assert!(pos("make_folder") < pos("drop_to"), "{:?}", h.calls);
+    assert!(pos("make_folder") < pos("read_plan"), "{:?}", h.calls);
+    // The home's real path is checked before anything is made in it.
+    assert!(pos("real_path") < pos("make_folder"), "{:?}", h.calls);
+    let (script, text) = h.script.clone().expect("the headers script");
+    assert_eq!(script, format!("{DIR}/{}", launch::OTEL_HELPER_FILE));
+    assert!(text.contains(TOKEN) && text.contains("x-derm-token"), "{text}");
+    assert_eq!(h.cwd.as_deref(), Some(PROJECT));
+    assert!(pos("write_script") > pos("drop_to"));
+}
+
+/// P3B-R2: folders already there and the account's at 0700 are taken as
+/// they are; anything else there (a link, a file, another owner, a wider
+/// mode) refuses before anything is made past it and before the drop.
+#[test]
+fn p3b_r2_an_existing_path_that_is_not_the_accounts_own_folder_refuses() {
+    let st = |dir: bool, owner: u32, mode: u32| FileStat {
+        regular: !dir,
+        dir,
+        owner,
+        mode,
+    };
+    // Already there, the account's: nothing made for it.
+    let mut h = Fake::new();
+    h.stats.push((format!("{HOME}/chats"), st(true, UID, 0o040700)));
+    h.stats.push((DIR.to_string(), st(true, UID, 0o040700)));
+    let why = run(&mut h, &argv(false));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(h.made.iter().all(|(p, _, _)| p != DIR && p != &format!("{HOME}/chats")));
+    for (path, bad) in [
+        (format!("{HOME}/chats"), st(false, UID, 0o120777)), // a link
+        (DIR.to_string(), st(false, UID, 0o100600)),          // a file
+        (DIR.to_string(), st(true, PERSON, 0o040700)),        // another owner
+        (format!("{DIR}/tmp"), st(true, UID, 0o040755)),      // a wider mode
+        (PROJECT.to_string(), st(true, 0, 0o040700)),         // root's
+    ] {
+        let mut h = Fake::new();
+        h.stats.push((path.clone(), bad));
+        let why = run(&mut h, &argv(true));
+        assert!(h.exec.is_none(), "{path}: {why}");
+        assert!(why.contains(&path) && why.contains("not a folder"), "{why}");
+        assert!(!h.calls.iter().any(|c| c == "drop_to" || c == "read_plan"));
+        assert!(h.made.iter().all(|(p, _, _)| p != &path), "{path}");
+    }
+}
+
+/// P3B-R2 on the system: the real `make_folder` makes the last part only,
+/// through descriptors, refuses a link anywhere on the way and an entry
+/// already there, and a part before the last that is not the caller's
+/// folder at 0700. Run as the test's own user (uid and group its own).
+#[test]
+fn p3b_r2_the_real_make_folder_goes_by_descriptor_and_refuses_a_link_or_an_entry() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let base = std::env::temp_dir().join(format!("p4a-mk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let home = std::fs::canonicalize(&base).unwrap();
+    let home = home.to_str().unwrap();
+    // SAFETY: getuid and getgid cannot fail.
+    let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+    let mut host = RealHost;
+    host.make_folder(home, "chats", uid, gid).unwrap();
+    host.make_folder(home, "chats/c1", uid, gid).unwrap();
+    let m = std::fs::symlink_metadata(format!("{home}/chats/c1")).unwrap();
+    assert!(m.is_dir() && m.uid() == uid && m.mode() & 0o7777 == 0o700);
+    // An entry already there refuses (mkdirat's EEXIST).
+    assert!(host.make_folder(home, "chats/c1", uid, gid).is_err());
+    // A link on the way refuses, wherever it points.
+    std::os::unix::fs::symlink("/tmp", format!("{home}/projects")).unwrap();
+    let never = format!("p4a-never-{}", std::process::id());
+    let e = host
+        .make_folder(home, &format!("projects/{never}"), uid, gid)
+        .unwrap_err();
+    assert!(e.contains("projects"), "{e}");
+    assert!(!std::path::Path::new(&format!("/tmp/{never}")).exists());
+    // A part before the last that is not 0700 refuses.
+    std::fs::create_dir(format!("{home}/wide")).unwrap();
+    std::fs::set_permissions(format!("{home}/wide"), std::fs::Permissions::from_mode(0o755))
+        .unwrap();
+    assert!(host.make_folder(home, "wide/y", uid, gid).is_err());
+    assert!(!std::path::Path::new(&format!("{home}/wide/y")).exists());
+    // `..` or an empty part never reaches the system.
+    assert!(host.make_folder(home, "chats/../z", uid, gid).is_err());
+    assert!(host.make_folder(home, "chats//z", uid, gid).is_err());
+    std::fs::remove_dir_all(&base).unwrap();
 }
