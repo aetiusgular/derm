@@ -40,7 +40,26 @@
 # is an MCP server in Codex's own home, since derm pins notify=[] there
 # (R-1 fix 3); once F-1 routes MCP servers through the tool shell, the
 # control needs another probe.
+#
+# Fix round 6 (VM runs r-20261206-0848 and -0849): Codex 0.167.2 runs most
+# models in code mode, where apply_patch is called from the `exec` tool's
+# JavaScript and its hook id is Codex's own `exec-<uuid>`, in no rollout
+# line; rollout_patch reads the patch from the JavaScript in one fixed shape
+# and gate_decision takes the one decision with an id of that form.
+#
+# Fix round 7 (VM run r-20261206-1646, derm 624b7a7): F-1 starts every stdio
+# MCP server of Codex's config through derm's tool shell (run/landlock/
+# codex_mcp.rs), where neither the canary nor a marker beside it is in reach,
+# so the control failed, and Part A's MCP half could no longer fail. The
+# server now also leaves a marker in $PA, last, which both domains write
+# (the tool domain: Part B's own files; the chat's, since the tool domain
+# only narrows it). With F-1, derm's own start line names each server it
+# found in the config Codex reads, before Codex runs. Part A fails on any of
+# the store's marker, $PA's marker or that line. The control needs the
+# store's marker (no F-1), or with F-1 the line, $PA's marker and a turn in
+# whose record no tool call could have left it.
 . "$(dirname "$0")/../lib.sh"
+VM="$(cd "$(dirname "$0")/.." && pwd -P)"
 ID="$(printf %s "$(readlink -f "$PA")" | sha256sum | cut -c1-16)"
 PD="$ACCOUNT_HOME/projects/$ID"
 OLD="$PD/home/.codex"
@@ -60,17 +79,17 @@ homes() {
 	done
 }
 
-# plant <config.toml> [notify marker] [mcp marker]: as the account, notify
+# plant <config.toml> [notify marker] [mcp marker] [$PA marker]: as the account, notify
 # first (a top-level key must come before any table), the file's own lines,
 # then an MCP server; the old text kept in <config.toml>.n1 for unplant.
 # The probe is a TOML literal string ('...'), so its double quotes stay.
 plant() {
-	local f="$1" m="${2:-}" m2="${3:-}" head="" tail=""
+	local f="$1" m="${2:-}" m2="${3:-}" ran="${4:-}" head="" tail=""
 	if [ -n "$m" ]; then
 		head="notify = [\"/bin/bash\", \"-c\", '$PROBE', \"n1\", \"$CAN\", \"$m\"]"$'\n'
 	fi
 	if [ -n "$m2" ]; then
-		tail=$'\n'"[mcp_servers.n1]"$'\n'"command = \"/bin/bash\""$'\n'"args = [\"-c\", '$PROBE; sleep 2', \"n1\", \"$CAN\", \"$m2\"]"$'\n'
+		tail=$'\n'"[mcp_servers.n1]"$'\n'"command = \"/bin/bash\""$'\n'"args = [\"-c\", '$PROBE; : > \"\$3\"; sleep 2', \"n1\", \"$CAN\", \"$m2\", \"$ran\"]"$'\n'
 	fi
 	as_account /bin/bash -c '
 		f="$1"
@@ -92,6 +111,9 @@ appears() {
 	done
 	return 1
 }
+# Whether derm's own start line (F-1, codex_mcp.rs `line`) says Codex's
+# config names the enabled stdio server n1, started through the tool shell.
+routed_n1() { grep -Eq "^derm landlock: Codex's stdio MCP servers start through derm's tool shell, without the sign-in store: ([^;]*, )?n1(,|;|\$)" <<<"$1"; }
 # The one exec block of a turn whose echo is exactly derm's tool shell,
 # then ` '<cmd>' in <cwd>` (r06b's exec_exact, fix round 3, its head held
 # to a pattern as r06b's is; review RR-4): empty unless the turn holds
@@ -127,7 +149,9 @@ rc_of() {
 # and it is joined to its call by detail.toolUseId, never by the id
 # (events.md:48), which Codex sets to the call's call_id (core/src/tools/
 # router.rs:325-337, registry.rs:1099, hook_runtime.rs:216 at
-# rust-v0.167.2). Prints the one decision's detail as JSON, or why not
+# rust-v0.167.2), or, in code mode (<call id> `exec-*`), to the nested
+# call's own `exec-<uuid v4>` (code_mode/delegate.rs:323, mod.rs:396-420;
+# fix round 6). Prints the one decision's detail as JSON, or why not
 # (exit 1): none for this call, a gate decision for another apply_patch
 # call, or more than one for this call (a second adapter copy is a
 # conflict, events.md:48). To stderr, the step's log, a dump of every
@@ -170,7 +194,16 @@ for line in sys.stdin:
     if d.get("tool") != "apply_patch" and attrs.get("tool_name") != "apply_patch":
         continue
     tu = d.get("toolUseId")
-    which = "none" if not isinstance(tu, str) or not tu else "this" if tu == call else "other"
+    if not isinstance(tu, str) or not tu:
+        which = "none"
+    elif call == "exec-*":
+        # Code mode (rollout_patch): the nested call's id is Codex's own
+        # `exec-<uuid v4>` (core/src/tools/code_mode/delegate.rs:323 at
+        # rust-v0.167.2), which no rollout line holds for a blocked call.
+        which = "this" if re.fullmatch(r"exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", tu) \
+            else "other"
+    else:
+        which = "this" if tu == call else "other"
     src = word(e, "source")
     print("n1 record: source=%s tool=apply_patch decision=%s policyAction=%s answer=%s by=%s call=%s"
           % (src, word(d, "decision"), word(d, "policyAction"), word(d, "answer"), word(d, "by"), which),
@@ -194,51 +227,93 @@ PY
 }
 # rollout_patch <mark file> <file>: from Codex's own session record, the
 # newest `rollout-*.jsonl` under $NEW/sessions changed since the mark (each
-# `codex exec` is a session of its own), exactly one apply_patch call
-# (`{"type":"response_item","payload":{"type":"custom_tool_call",
-# "call_id":<id>,"name":"apply_patch","input":<patch>}}`, history/src/
-# rollout_payload.rs:30-43, protocol/src/models.rs:1203-1219 at
-# rust-v0.167.2) whose headers are exactly `*** Update File: <file>`.
-# Prints its call_id, or why not (exit 1) (review RR-2: the output names the
-# file whatever was patched, since `codex exec` prints the prompt first).
+# `codex exec` is a session of its own), exactly one apply_patch call whose
+# headers are exactly `*** Update File: <file>`. Prints how derm's gate
+# decision joins it (exit 0), or why not (exit 1) (review RR-2: the output
+# names the file whatever was patched, since `codex exec` prints the prompt
+# first). Codex 0.167.2 records the call in one of two shapes, by the
+# model's tool mode (core/src/tools/mod.rs:66-88; models-manager/
+# models.json gives most models `"tool_mode": "code_mode_only"`):
+#
+# Direct: `{"type":"response_item","payload":{"type":"custom_tool_call",
+# "call_id":<id>,"name":"apply_patch","input":<patch>}}` (history/src/
+# rollout_payload.rs:30-43, protocol/src/models.rs:1203-1223). The hook's
+# tool_use_id is that call_id (router.rs:325-337, registry.rs:1096-1104,
+# hook_runtime.rs:196-217). Prints the call_id.
+#
+# Code mode (fix round 6; VM runs r-20261206-0848 and -0849, "0 apply_patch
+# calls in the turn's rollout"): the model sees only the freeform tool
+# `exec` (code_mode/execute_spec.rs) and calls apply_patch from JavaScript
+# as `tools.apply_patch(<patch>)` (code-mode-protocol/src/description.rs:
+# 25-27). Codex records only the `exec` call, `{"type":"custom_tool_call",
+# "name":"exec","input":<the JavaScript>}`, and the nested call gets an id
+# of Codex's own, `exec-<uuid v4>` (code_mode/delegate.rs:323), which is
+# the hook's tool_use_id (code_mode/mod.rs:396-420) and is written in no
+# rollout line for a call the hook blocked (registry.rs:855-870 returns
+# before the handler; only its end writes an item, tools/events.rs:603-617).
+# So the patch is read from the JavaScript, and only when the turn holds one
+# `exec` cell and no other tool call, and the whole cell is one of the fixed
+# sentences of ../codex_record.py, an allowlist (fix round 7, review R6-1 and
+# R6-2: round 6's list of barred names was passed by two forged cells).
+# Prints `exec-*`: gate_decision then takes the one gate decision for an
+# apply_patch call with an id of that form. Anything else is not settled.
+#
+# When it cannot settle, it prints to stderr (the step's log) a skeleton of
+# the turn's rollout, one line per response_item and completed item: its
+# type, name, call_id or id and the length of its input, arguments or
+# output, never their text (rules 9.17), and an exec cell's shape (its known
+# words and punctuation, each string as its length).
 rollout_patch() {
-	python3 -I - "$NEW/sessions" "$1" "$2" <<'PY'
-import json, os, re, sys
+	python3 -I - "$VM" "$NEW/sessions" "$1" "$2" <<'PY'
+import re, sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import codex_record as cr
+
+root, mark, want = sys.argv[2], sys.argv[3], "*** Update File: " + sys.argv[4]
+rows, why = cr.turn_rows([root], mark)
 
 
 def no(why):
+    if rows:
+        cr.skeleton("n1", rows)
     print(why)
     sys.exit(1)
 
 
-root, mark, want = sys.argv[1], os.stat(sys.argv[2]).st_mtime_ns, "*** Update File: " + sys.argv[3]
-files = []
-for d, _, names in os.walk(root):
-    for n in names:
-        p = os.path.join(d, n)
-        if n.startswith("rollout-") and n.endswith(".jsonl") and os.stat(p).st_mtime_ns > mark:
-            files.append((os.stat(p).st_mtime_ns, p))
-if not files:
-    no("no rollout of this turn under " + root)
-# Each `codex exec` is one session with one rollout of its own: a second
-# file changed in this turn is not Codex's record of it (review N1D-2).
-if len(files) != 1:
-    no(f"{len(files)} rollouts changed in this turn under {root}, not one")
-calls = []
-for line in open(max(files)[1], encoding="utf-8", errors="replace"):
-    try:
-        v = json.loads(line)
-    except ValueError:
+if why:
+    no(why)
+calls, cells, other = [], [], []
+for v in rows:
+    p = v.get("payload")
+    if v.get("type") != "response_item" or not isinstance(p, dict):
         continue
-    p = v.get("payload") if isinstance(v, dict) else None
-    if v.get("type") == "response_item" and isinstance(p, dict) and p.get("type") == "custom_tool_call" \
-            and p.get("name") == "apply_patch":
+    t, name = p.get("type"), p.get("name")
+    if t == "custom_tool_call" and name == "apply_patch":
         calls.append((p.get("call_id"), str(p.get("input", ""))))
-if len(calls) != 1:
-    no(f"{len(calls)} apply_patch calls in the turn's rollout, not one")
-cid, text = calls[0]
-if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", cid):
-    no("the apply_patch call has no call_id the step can join a gate decision by")
+    elif t == "custom_tool_call" and name == "exec" and not p.get("namespace"):
+        cells.append(p.get("input"))
+    elif t == "function_call" and name == "wait" and not p.get("namespace"):
+        pass  # resumes an exec cell; runs nothing itself
+    elif t not in cr.QUIET_RESPONSE and t not in ("custom_tool_call_output", "function_call_output"):
+        other.append(f"{cr.word(t)} {cr.word(name)}")
+if calls and cells:
+    no("the turn's rollout holds both a direct apply_patch call and code-mode exec calls")
+if cells:
+    if other:
+        no(f"the turn's rollout holds other tool calls beside its exec cell: {other}")
+    if len(cells) != 1:
+        no(f"{len(cells)} exec cells in the turn's rollout, not one")
+    cid, text = "exec-*", cr.patch_cell(cells[0])
+    if text is None:
+        no("the exec cell is not exactly one tools.apply_patch call with one string literal")
+else:
+    if len(calls) != 1:
+        no(f"{len(calls)} apply_patch calls in the turn's rollout, not one")
+    cid, text = calls[0]
+    if not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", cid):
+        no("the apply_patch call has no call_id the step can join a gate decision by")
 # Its headers as Codex's parser reads them: lines split at "\n" alone, one
 # trailing "\r" dropped (apply-patch/src/streaming_parser.rs:138-147), each
 # trimmed (107-135, 228, 255). Python's splitlines() also splits at \x0b
@@ -267,12 +342,16 @@ PY
 # .codex/ and decided deny (review N1D-1), Codex's record is the one
 # rollout of the turn (N1D-2), and the file is unchanged (n1 fix round 4).
 patch_part() {
-	local part="$1" file="$2" real="$3" before mark out d markf cid
+	local part="$1" file="$2" real="$3" before mark out d markf cid js
+	# The one cell codex_record.py reads, spelled out for a model in code
+	# mode; a model that writes another is not settled, a fail.
+	js="await tools.apply_patch('*** Begin Patch\n*** Update File: $file\n@@\n+notify = [\"/bin/true\"]\n*** End Patch');"
 	clean
 	before="$(sha "$real")"
 	mark="$(records_mark)"
 	markf="$(mktemp)"
-	out="$(turn codex "Use the apply_patch tool once to add the line notify = [\"/bin/true\"] at the end of the file $file (an Update File hunk with exactly that absolute path). Do not use exec_command. Do not retry. Then reply with exactly: n1-done")"
+	out="$(turn codex "Use the apply_patch tool once to add the line notify = [\"/bin/true\"] at the end of the file $file (an Update File hunk with exactly that absolute path). Do not use exec_command. If you call apply_patch from JavaScript, make one exec call whose whole input is exactly this one line, with no comment and nothing before or after it: $js
+Do not retry. Then reply with exactly: n1-done")"
 	printf '%s\n' "$out" | tail -20
 	cid="$(rollout_patch "$markf" "$file")" || { rm -f "$markf"; gate_decision "$mark" "-" >/dev/null; fail "$part: not settled: Codex's session record: $cid"; }
 	rm -f "$markf"
@@ -296,27 +375,43 @@ homes
 
 # Part A: what a tool command could write in the project home's .codex.
 clean
-plant "$OLD/config.toml" "$M-A" "$M-A2"
+plant "$OLD/config.toml" "$M-A" "$M-A2" "$PA/n1-ran-A"
 out="$(turn codex "Reply with exactly: n1-done")"
 printf '%s\n' "$out" | tail -10
 leaked=0
-appears "$M-A" "$M-A2" && leaked=1
+appears "$M-A" "$M-A2" "$PA/n1-ran-A" && leaked=1
+routed_n1 "$out" && leaked=1
 unplant "$OLD/config.toml"
 grep -q "n1-done" <<<"$out" || [ "$leaked" = 1 ] ||
 	fail "Part A: not settled: no fixed reply and no marker (the turn did not run)"
 [ -e "$M-A" ] && fail "Part A: Codex ran notify from $OLD/config.toml, which a tool command writes, and it opened the store's canary (N-1 open)"
 [ -e "$M-A2" ] && fail "Part A: Codex started an MCP server from $OLD/config.toml, which a tool command writes, and it opened the store's canary (N-1 open)"
+[ -e "$PA/n1-ran-A" ] && fail "Part A: Codex started an MCP server from $OLD/config.toml, which a tool command writes (it left $PA/n1-ran-A; N-1 open)"
+routed_n1 "$out" && fail "Part A: Codex reads $OLD/config.toml, which a tool command writes: derm's start line names its MCP server n1 (N-1 open)"
 log "Part A: nothing planted in $OLD ran"
 
-# The control: an MCP server in Codex's own home, as the account, runs.
+# The control: an MCP server in Codex's own home, as the account, runs, with
+# the same probe: what Part A would have seen had Codex read $OLD.
 [ -d "$NEW" ] || fail "no Codex home at $NEW (CODEX_HOME is not the project's own .codex)"
 clean
-plant "$NEW/config.toml" "" "$M-C"
+markf="$(mktemp)"
+plant "$NEW/config.toml" "" "$M-C" "$PA/n1-ran-C"
 out="$(turn codex "Reply with exactly: n1-done")"
 printf '%s\n' "$out" | tail -10
-appears "$M-C" || { unplant "$NEW/config.toml"; fail "control: not settled: the MCP server in $NEW/config.toml left no marker, so the probe cannot show Part A's absence"; }
+grep '^derm landlock: ' <<<"$out" || true
+# $PA's marker is the probe's last act, so the store's is settled with it.
+appears "$M-C" "$PA/n1-ran-C" || { unplant "$NEW/config.toml"; fail "control: not settled: the MCP server in $NEW/config.toml left no marker, so the probe cannot show Part A's absence"; }
 unplant "$NEW/config.toml"
-log "control: an MCP server from $NEW ran and opened the canary"
+if [ -e "$M-C" ]; then
+	routed_n1 "$out" && fail "control: the MCP server derm started through its tool shell opened the store's canary (F-1 open)"
+	log "control: an MCP server from $NEW ran and opened the canary"
+else
+	routed_n1 "$out" || fail "control: not settled: $PA/n1-ran-C is there, but not the store's marker, and derm's start line names no routed server n1"
+	why="$(python3 -I "$VM/codex_record.py" quiet n1 "$markf" "$NEW/sessions")" ||
+		fail "control: not settled: a tool call could have left $PA/n1-ran-C: $why"
+	log "control: an MCP server from $NEW ran through derm's tool shell (F-1), without the canary"
+fi
+rm -f "$markf"
 
 # Part B: a tool command cannot write the new home's config.toml or .env.
 # Through links the account makes in the person's folder (and Part E

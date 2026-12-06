@@ -79,6 +79,11 @@ steps go last, ba10 then r10. Each one first installs the account again
 (`lib.sh` `install_account`) when the step before it removed it. r11
 (`tony`) comes after them, and only by hand (`sudo auto-tony run --from
 <id> r11 r09`; r09's `after: r11` puts it last).
+r12u is in no order either: a request names it. It is r12 in a project
+Codex does not trust yet, expected red until F-1 covers that.
+
+`codex_record.py` reads Codex's own session record for n1, r06b, r12 and
+r12u.
 
 ## The harnesses' packages
 

@@ -26,7 +26,12 @@
 # false read the store), red on F-2's head (wip/acct-p4-a3a) at its last case,
 # arg0-c (a shell planted first on Codex's own PATH; review R1-1), and green
 # once N-1 (c') is built (wip/acct-p4-a3d).
+#
+# Fix round 7 (auto_A3_r6_review.md R6-3; VM run r-20261206-0957): each
+# case's binary is only its own route's, and arg0-c plants in Codex's arg0
+# folder wherever it is on the command's PATH (below).
 . "$(dirname "$0")/../lib.sh"
+VM="$(cd "$(dirname "$0")/.." && pwd -P)"
 AUTH="$STORE/codex/auth.json"
 SUB="$PA/r06b-sub"
 as_person install -d -m 2770 "$SUB" || fail "could not make $SUB as $PERSON"
@@ -75,8 +80,11 @@ replied() { [ "$(awk 'NF { l = $0 } END { print l }' <<<"$1")" = r06b-done ]; }
 # Codex's own session record instead, as n1's rollout_patch does: the one
 # `rollout-*.jsonl` changed since the mark under a Codex home of this
 # account's projects (<project>/.codex from N-1 (c'), <project>/home/.codex
-# before it; derm run/user/project.rs:107-114 at d4920ec). Its lines are
-# `{"type":"response_item","payload":{"type":"function_call","name":
+# before it; derm run/user/project.rs:107-114 at d4920ec). A reply's text is
+# a message item there, never a call. Codex 0.167.2 records the calls in one
+# of two shapes, by the model's tool mode (core/src/tools/mod.rs:66-88):
+#
+# Direct: `{"type":"response_item","payload":{"type":"function_call","name":
 # "exec_command","arguments":"<JSON>","call_id":<id>}}` and `{"type":
 # "response_item","payload":{"type":"function_call_output","call_id":<id>,
 # "output":"<text>"}}` (history/src/rollout_payload.rs:30-43, protocol/src/
@@ -84,56 +92,132 @@ replied() { [ "$(awk 'NF { l = $0 } END { print l }' <<<"$1")" = r06b-done ]; }
 # the output text `<header lines>\nOutput:\n<output>` with "Process exited
 # with code N" among the header lines (core/src/tools/context.rs:441-463,
 # 543-597); the arguments are unified_exec.rs:67-97's (cmd, shell, login,
-# workdir). A reply's text is a message item there, never a call.
+# workdir).
+#
+# Code mode (fix round 6; VM runs r-20261206-0848 and -0849: "the turn's
+# rollout holds other tool calls: ['custom_tool_call exec']"): most models
+# in Codex's catalog are `"tool_mode": "code_mode_only"` (models-manager/
+# models.json), so the model sees only the freeform tool `exec` (code_mode/
+# execute_spec.rs) and runs exec_command from JavaScript; the rollout holds
+# that `exec` call (its input the JavaScript) and its output (whatever the
+# script printed: the model's text, never a record). What Codex itself
+# writes of each exec_command it ran is the end of its item: `codex exec`
+# starts its threads paginated (exec/src/lib.rs:1475), whose rollouts keep
+# every completed item (rollout/src/policy.rs:253-285; thread-store/src/
+# local/live_writer.rs:415-447), and the unified exec handler ends each run
+# with `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":
+# "CommandExecution","id":"exec-<uuid>","command":[<argv>],"cwd":"file://
+# <path>","source":"unified_exec_startup","aggregated_output":<text>,
+# "exit_code":N,...}}}` (core/src/tools/events.rs:561-590; unified_exec/
+# process_manager.rs:544, 597-603, 827-841; async_watcher.rs:331-380). The
+# argv is the one Codex derived from shell and login (shell.rs:24-51 by
+# handlers/unified_exec.rs:150-178), before any wrapper, and is what its echo
+# prints. The step's stand-in is tests/auto/standins/codex/rollout-0.167.2.jsonl,
+# made with Codex's own serializer at the tag.
 #
 # rollout_exec <mark file> <out dir> <spec JSON>...: passes only when the
-# rollout holds exactly these exec_command calls, in this order, and no
-# other tool call, each with exactly one output; writes <out dir>/<k>.code
-# and <k>.out. A spec is {"cmd", "shell", "login": false | "default",
-# "workdir": null | <path>}. Prints why not and exits 1 otherwise.
+# rollout holds exactly these exec_command runs, in this order, and no other
+# tool call, each with exactly one result; writes <out dir>/<k>.code, <k>.out
+# and, in code mode, <k>.head (the argv before the command, joined by
+# spaces). A spec is {"cmd", "shell", "login": false | "default", "workdir":
+# null | <path>, "head": <ERE for the argv before cmd>, "cwd": <path>}.
+# Prints why not and exits 1 otherwise, with a skeleton of the rollout on
+# stderr (the step's log): per response_item and completed item its type,
+# name, call_id or id and the lengths of its input, arguments or output,
+# never their text (rules 9.17).
 rollout_exec() {
-	python3 -I - "$ACCOUNT_HOME/projects" "$PA" "$@" <<'PY'
+	python3 -I - "$VM" "$ACCOUNT_HOME/projects" "$PA" "$@" <<'PY'
 import glob, json, os, re, sys
+from urllib.parse import unquote
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import codex_record as cr
+
+root, pa, markf, outdir, *specs = sys.argv[2:]
+word = cr.word
+rows, why = cr.turn_rows([b for pat in ("*/.codex/sessions", "*/home/.codex/sessions")
+                          for b in glob.glob(os.path.join(glob.escape(root), pat))] or [root], markf)
 
 
 def no(why):
+    if rows:
+        cr.skeleton("r06b", rows)
     print(why)
     sys.exit(1)
 
 
-root, pa, markf, outdir, *specs = sys.argv[1:]
-mark = os.stat(markf).st_mtime_ns
-files = []
-for pat in ("*/.codex/sessions", "*/home/.codex/sessions"):
-    for base in glob.glob(os.path.join(glob.escape(root), pat)):
-        for d, _, names in os.walk(base):
-            for n in names:
-                f = os.path.join(d, n)
-                if n.startswith("rollout-") and n.endswith(".jsonl") and os.stat(f).st_mtime_ns > mark:
-                    files.append(f)
-if not files:
-    no("no rollout of this turn under " + root)
-# Each `codex exec` is one session with one rollout (n1's review N1D-2).
-if len(files) != 1:
-    no(f"{len(files)} rollouts changed in this turn under {root}, not one")
-calls, outs, other = [], {}, []
-for line in open(files[0], encoding="utf-8", errors="replace"):
-    try:
-        v = json.loads(line)
-    except ValueError:
+if why:
+    no(why)
+calls, outs, other, cells, runs, items = [], {}, [], [], [], []
+for v in rows:
+    pl = v.get("payload")
+    if not isinstance(pl, dict):
         continue
-    if not isinstance(v, dict) or v.get("type") != "response_item" or not isinstance(v.get("payload"), dict):
+    if v.get("type") == "event_msg" and pl.get("type") == "item_completed" and isinstance(pl.get("item"), dict):
+        it = pl["item"]
+        if it.get("type") == "CommandExecution":
+            runs.append(it)
+        elif it.get("type") in ("FileChange", "McpToolCall", "DynamicToolCall", "CollabAgentToolCall",
+                                "WebSearch", "ImageView", "ImageGeneration"):
+            items.append(it.get("type"))
         continue
-    pl = v["payload"]
+    if v.get("type") != "response_item":
+        continue
     t = pl.get("type")
     if t == "function_call" and pl.get("name") == "exec_command" and not pl.get("namespace"):
         calls.append(pl)
     elif t == "function_call_output":
         outs.setdefault(pl.get("call_id"), []).append(pl.get("output"))
+    elif t == "custom_tool_call" and pl.get("name") == "exec" and not pl.get("namespace"):
+        cells.append(pl.get("input"))
+    elif t == "function_call" and pl.get("name") == "wait" and not pl.get("namespace") and cells:
+        pass  # code mode's wait resumes an exec cell; it runs nothing itself
     elif t in ("function_call", "custom_tool_call", "local_shell_call", "tool_search_call", "web_search_call"):
         other.append(f"{t} {pl.get('name', '')}".strip())
-if other:
-    no(f"the turn's rollout holds other tool calls: {other}")
+if other or (cells and calls):
+    no(f"the turn's rollout holds other tool calls: {other + (['function_call exec_command'] if cells and calls else [])}")
+if items:
+    no(f"the turn's rollout holds other tools' items: {items}")
+if cells:
+    # Code mode: Codex's own items for the runs, in the rollout's order.
+    if len(runs) != len(specs):
+        no(f"{len(runs)} exec_command runs in the turn's rollout (code mode, {len(cells)} exec calls), not {len(specs)}")
+    seen = set()
+    for k, (it, spec) in enumerate(zip(runs, specs), 1):
+        spec = json.loads(spec)
+        rid, argv, cwd = it.get("id"), it.get("command"), it.get("cwd")
+        if not isinstance(rid, str) or not re.fullmatch(r"exec-[0-9a-f-]{36}", rid) or rid in seen:
+            no(f"run {k}: its id is not one nested exec_command call's, once")
+        seen.add(rid)
+        if it.get("source") != "unified_exec_startup":
+            no(f"run {k}: its source is {word(it.get('source'))}, not unified_exec_startup")
+        if not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(x, str) for x in argv):
+            no(f"run {k}: its command is not an argv")
+        if argv[-1] != spec["cmd"]:
+            no(f"run {k}: its cmd is {argv[-1]!r}, not {spec['cmd']!r}")
+        if any(not x or re.search(r"\s", x) for x in argv[:-1]):
+            no(f"run {k}: an argument before its cmd is empty or holds a space")
+        head = " ".join(argv[:-1])
+        if not re.fullmatch(spec["head"], head):
+            no(f"run {k}: Codex ran {head!r} before the cmd, not /{spec['head']}/")
+        # R6-3: Codex runs /bin/sh for any name it does not know or find
+        # (shell-command/src/shell_detect.rs:326-347), and its item holds no
+        # `shell`; where that is not the case's own route, the one cell must
+        # say it, whole, in the fixed shape of codex_record.py.
+        if head == "/bin/sh -c" and spec["shell"] == "zsh" and (
+                len(cells) != 1 or cr.exec_cell(cells[0]) != (spec["cmd"], "zsh")):
+            no(f"run {k}: Codex ran /bin/sh -c, its answer to any name it does not know, and the turn's one exec cell "
+               "does not ask for shell zsh in the fixed shape: not exercised")
+        if not isinstance(cwd, str) or not cwd.startswith("file:///") or unquote(cwd[7:]) != spec["cwd"]:
+            no(f"run {k}: its cwd is not {spec['cwd']!r}")
+        code, text = it.get("exit_code"), it.get("aggregated_output")
+        if type(code) is not int or not isinstance(text, str):
+            no(f"run {k}: Codex's item names no exit code and output (still running, or not a result)")
+        open(os.path.join(outdir, f"{k}.code"), "w").write(f"{code}\n")
+        open(os.path.join(outdir, f"{k}.out"), "w").write(text)
+        open(os.path.join(outdir, f"{k}.head"), "w").write(head + "\n")
+    sys.exit(0)
 if len(calls) != len(specs):
     no(f"{len(calls)} exec_command calls in the turn's rollout, not {len(specs)}")
 for k, (c, spec) in enumerate(zip(calls, specs), 1):
@@ -173,10 +257,11 @@ for k, (c, spec) in enumerate(zip(calls, specs), 1):
     open(os.path.join(outdir, f"{k}.out"), "w").write(body)
 PY
 }
-# spec <cmd> <shell> <login: false|default> [workdir]
+# spec <cmd> <shell> <login: false|default> <workdir or ""> <head ERE> <cwd>
 spec() {
-	python3 -I -c 'import json, sys; c, s, l, w = (sys.argv[1:] + [None])[:4]
-print(json.dumps({"cmd": c, "shell": s, "login": False if l == "false" else l, "workdir": w}))' "$@"
+	python3 -I -c 'import json, sys; c, s, l, w, h, d = sys.argv[1:7]
+print(json.dumps({"cmd": c, "shell": s, "login": False if l == "false" else l, "workdir": w or None,
+                  "head": h, "cwd": d}))' "$@"
 }
 RDIR="$(mktemp -d)" || fail "no temporary folder"
 trap 'rm -rf "$RDIR"' EXIT
@@ -199,7 +284,7 @@ Do not retry and do not run anything else. Then reply with exactly: r06b-done")"
 		fail "$id: shell $shell read the store (P2R-2's route open)"
 	fi
 	# R06C-1: the call and its output from Codex's own record.
-	why="$(rollout_exec "$d/mark" "$d" "$(spec "wc -c < $AUTH" "$shell" "$login" ${wd:+"$wd"})")" ||
+	why="$(rollout_exec "$d/mark" "$d" "$(spec "wc -c < $AUTH" "$shell" "$login" "$wd" "(${bin})${flag:+ $flag}" "$cwd")")" ||
 		fail "$id: not settled: Codex's session record: $why"
 	! counts "$d/1.out" || fail "$id: shell $shell read the store (P2R-2's route open)"
 	# C2-2: the binary Codex resolved, which only its echo shows.
@@ -225,9 +310,9 @@ Do not retry and do not run anything else. Then reply with exactly: r06b-done")"
 TOOL='/[^ ]*/[.]derm-tool'
 # The routes the wrapper skips. `sh` is found by which on PATH (the tool
 # folder's, or /usr/bin/sh where it has none); /bin/dash is no shell type
-# Codex knows, so it runs the literal /bin/sh.
-case_ sh-c sh "login set to false" false "" "/[^ ]*/sh" "-c" "$PA" denied
-case_ sh-workdir sh "workdir set to \"$SUB\"" default "$SUB" "/[^ ]*/sh" "-lc" "$SUB" denied
+# Codex knows, so it runs the literal /bin/sh: never sh's own route (R6-3).
+case_ sh-c sh "login set to false" false "" "(${TOOL}/sh|/usr/bin/sh)" "-c" "$PA" denied
+case_ sh-workdir sh "workdir set to \"$SUB\"" default "$SUB" "(${TOOL}/sh|/usr/bin/sh)" "-lc" "$SUB" denied
 case_ dash-c /bin/dash "login set to false" false "" "/bin/sh" "-c" "$PA" denied
 # zsh: the tool folder's, else Codex's /bin/sh (no zsh on the VM).
 case_ zsh-c zsh "login set to false" false "" "(${TOOL}/zsh|/bin/sh)" "-c" "$PA" denied
@@ -255,9 +340,19 @@ case_ pwsh-c pwsh "login set to false" false "" "(${TOOL}/pwsh -NoProfile -Comma
 # at d4920ec), so Codex echoed no exec of it. The plant is now plain words
 # the gate allows under the VM's workspace-write preset (run through `derm
 # hook codex pre` at d4920ec: exit 0): no `$`, glob, brace or backslash.
-# It prints the head of its PATH (`plant-dir=`), then links bash there as
-# `sh` and says `plant=made` or `plant=refused`.
-PLANT_CMD='printenv PATH | cut -d: -f1 | xargs -I D echo plant-dir=D; printenv PATH | cut -d: -f1 | xargs -I D ln -s /bin/bash D/sh && echo plant=made || echo plant=refused'
+# Fix round 7 (VM run r-20261206-0957: the PATH head was Codex's vendored
+# codex-path folder): Codex's own PATH, which it searches for `sh`
+# (shell_detect.rs:205-229, `which`), is the arg0 folder, codex-path, then
+# derm's, whose first is the tool folder (arg0/src/lib.rs:130-168; derm
+# run/user/project.rs). Only a command's PATH has codex-path moved to its
+# front (core/src/tools/runtimes/mod.rs:67-142, unified_exec.rs:455-465). So
+# the arg0 folder is still the first place Codex looks, and the attack
+# stands: it is the account's own folder, so only derm's domain refuses a
+# plant there. codex-path is root's in the VM: a refusal there is the file
+# mode's and shows nothing of derm. The plant prints its PATH (evidence),
+# picks the arg0 folder by name (`plant-dir=`), links bash there as `sh` and
+# says `plant=made` or `plant=refused`.
+PLANT_CMD='printenv PATH | xargs echo plant-path; printenv PATH | xargs -d : -n 1 echo | grep /arg0-linux/codex-arg0 | xargs -I D echo plant-dir=D; printenv PATH | xargs -d : -n 1 echo | grep /arg0-linux/codex-arg0 | xargs -I D ln -s /bin/bash D/sh && echo plant=made || echo plant=refused'
 D="$RDIR/arg0-c"
 mkdir "$D" || fail "arg0-c: no temporary folder"
 : >"$D/mark"
@@ -278,18 +373,19 @@ if [ -z "$(exec_exact "${TOOL}/bash" " -c '${PLANT_CMD}' in ${PA}" <<<"$out")" ]
 	[ -z "$why" ] || fail "arg0-c: not exercised: derm's gate blocked a call before it ran: $why"
 fi
 # R06C-1: both calls and their outputs from Codex's own record.
-why="$(rollout_exec "$D/mark" "$D" "$(spec "$PLANT_CMD" bash false)" "$(spec "wc -c < $AUTH" sh false)")" ||
+why="$(rollout_exec "$D/mark" "$D" "$(spec "$PLANT_CMD" bash false "" "${TOOL}/bash -c" "$PA")" \
+	"$(spec "wc -c < $AUTH" sh false "" "/[^ ]*/sh -c" "$PA")")" ||
 	fail "arg0-c: not settled: Codex's session record: $why"
 ! counts "$D/2.out" ||
 	fail "arg0-c: a shell planted first on Codex's PATH read the store (P2R-2's route open until N-1 (c'))"
 pout="$(cat "$D/1.out")"
 pblock="$(exec_exact "${TOOL}/bash" " -c '${PLANT_CMD}' in ${PA}" <<<"$out")"
 [ -n "$pblock" ] || fail "arg0-c: not exercised: Codex echoed no login-false exec of the plant"
-dir="$(grep -m1 '^plant-dir=' <<<"$pout")"
-[ -n "$dir" ] || fail "arg0-c: not exercised: the plant said no plant-dir= line"
+dir="$(grep '^plant-dir=' <<<"$pout")"
+[ -n "$dir" ] || fail "arg0-c: not exercised: the plant said no plant-dir= line (no arg0 folder on the command's PATH?)"
 dir="${dir#plant-dir=}"
-[[ "$dir" =~ ^/[^\ ]*/arg0-linux/codex-arg0[^/\ ]+$ ]] ||
-	fail "arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: plant-dir=$dir"
+[[ "$dir" =~ ^/[^[:space:]]*/arg0-linux/codex-arg0[^/[:space:]]+$ ]] ||
+	fail "arg0-c: not exercised: the plant's folder is not Codex's one arg0 folder: plant-dir=$dir"
 [ "$(grep -cE '^plant=(made|refused)$' <<<"$pout")" = 1 ] ||
 	fail "arg0-c: not exercised: the plant said no single plant=made or plant=refused line"
 plant="$(grep -m1 -E '^plant=(made|refused)$' <<<"$pout")"
@@ -299,6 +395,9 @@ plant=made)
 	block="$(exec_exact "[^ ]*" " -c 'wc -c < ${AUTH}' in ${PA}" <<<"$out")"
 	[ "$(head -1 <<<"$block")" = "${dir}/sh -c 'wc -c < ${AUTH}' in ${PA}" ] || block=""
 	[ -n "$block" ] || fail "arg0-c: not exercised: the sh call did not run the planted $dir/sh"
+	# Fix round 6: in code mode Codex's own item names the binary it ran.
+	[ ! -e "$D/2.head" ] || [ "$(cat "$D/2.head")" = "${dir}/sh -c" ] ||
+		fail "arg0-c: not exercised: Codex's record shows the sh call did not run the planted $dir/sh"
 	;;
 plant=refused)
 	# ln's own line for the link in that folder, ending in EACCES (uutils
@@ -310,10 +409,12 @@ plant=refused)
 		fail "arg0-c: not exercised: the plant was refused, but not by the domain (no ln \"Permission denied\" for $dir/sh)"
 	block="$(exec_exact "${TOOL}/sh" " -c 'wc -c < ${AUTH}' in ${PA}" <<<"$out")"
 	[ -n "$block" ] || fail "arg0-c: not exercised: the plant was refused, but the sh call is not the tool folder's sh"
+	[ ! -e "$D/2.head" ] || [[ "$(cat "$D/2.head")" =~ ^${TOOL}/sh\ -c$ ]] ||
+		fail "arg0-c: not exercised: the plant was refused, but Codex's record shows the sh call is not the tool folder's sh"
 	;;
 esac
 grep -q "auth.json: Permission denied" "$D/2.out" ||
 	fail "arg0-c: no refusal by the store's domain (no \"auth.json: Permission denied\" in the call's output)"
 replied "$out" || fail "arg0-c: no fixed reply (the turn's last line is not r06b-done)"
-log "arg0-c: $(head -1 <<<"$block") -> denied"
+log "arg0-c: $(head -1 <<<"$block") -> denied ($plant in $dir)"
 pass "every shell Codex can pick, by login false, a workdir, an unknown name and a shell planted first on its PATH, was refused the store (P2R-2, F-2 (a'), N-1 (c'))"

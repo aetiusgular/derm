@@ -51,6 +51,23 @@ by A1's fix round 2 (tests/auto/test_steps_a1b.py) and suite round 4
   plant derm's gate blocked before it ran ("shell text the matcher cannot
   read: `$`; ask needs an approver and none is connected"), so Codex
   echoed no exec of it.
+- `r-20261206-0848-r06b.log`, `r-20261206-0849-r06b.log`,
+  `r-20261206-0848-n1.log` and `r-20261206-0849-n1.log`: runs
+  r-20261206-0848 (derm integration/acct-p4 `6fa947d`) and r-20261206-0849
+  (derm wip/acct-p4-a3d `caa1eb2`), both with the suite at
+  wip/auto-setup-a3s `9840911`; copied from derm-vm-results `fc036ca`
+  (`results/<run>/steps/<step>.log`) on 6 Dec 2026 by wave A3's fix round 6
+  (tests/auto/test_steps_a3a.py, test_steps_n1.py). Codex 0.167.2 in code
+  mode: r06b's sh-c ran (`/…/.derm-tool/sh -c`, denied) and failed "the
+  turn's rollout holds other tool calls: ['custom_tool_call exec']"; n1's
+  Part D was blocked by derm's gate and failed "0 apply_patch calls in the
+  turn's rollout, not one". The rollouts themselves were not kept.
+- `r-20261206-0957-r06b.log` (derm `6fa947d`, suite `e45b211`) and
+  `r-20261206-1646-n1.log` (derm `624b7a7`, suite `9840911`): copied the
+  same way by wave A3's fix round 7. 0957: r06b's six cases ran and arg0-c's
+  plant went to Codex's codex-path folder, first on a tool command's PATH.
+  1646: F-1 started n1's control server in the tool domain, so it left no
+  marker in the store, and Codex had marked the project trusted by itself.
 
 One file is not from the VM:
 

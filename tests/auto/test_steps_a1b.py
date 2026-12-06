@@ -83,6 +83,9 @@ class Step:
         self.out.mkdir()
         self.rec.mkdir()
         (self.vm / "lib.sh").write_text(STUB_LIB + lib_line("A4_PROBE_TEXT") + "\n" + extra)
+        # The steps' shared Python (codex_record.py, A3 fix round 7).
+        for f in STEPS.parent.glob("*.py"):
+            (self.vm / f.name).write_text(f.read_text())
         self.name = name
         (self.vm / "steps" / f"{name}.sh").write_text(text if text is not None else (STEPS / f"{name}.sh").read_text())
 

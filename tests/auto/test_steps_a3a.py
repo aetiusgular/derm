@@ -37,6 +37,16 @@ Stand-ins:
 - r06c fix round 1: Codex's session record (rollout) of each turn is
   handwritten in rust-v0.167.2's shape (see `rollout`); no VM run has kept
   one yet.
+- Fix round 6 (VM runs r-20261206-0848 and -0849, suite 9840911): Codex
+  0.167.2 ran the model in code mode, so the rollout holds a freeform `exec`
+  call and Codex's own CommandExecution items, not `exec_command` function
+  calls. Those records come from `codex_shapes` (Codex's own serializer at
+  rust-v0.167.2, `standins/codex/`); the turns' text from the two runs'
+  logs (`standins/vmlogs/r-20261206-0848-r06b.log`, `-0849-`), whose one
+  turn each is the sh-c case. The JavaScript in each `exec` call and the
+  cell's printed output are written here (no VM run has kept a rollout):
+  the step reads neither for a pass. The direct-mode records above stay
+  handwritten.
 """
 
 import json
@@ -47,6 +57,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import codex_shapes as cs
 from test_steps_a1b import LOGS, Step, turns_of
 
 AUTH = "/var/lib/derm/agents/box/signin/codex/auth.json"
@@ -199,9 +210,14 @@ ARG0 = "/var/lib/derm/agents/box/projects/0123456789abcdef/home/.codex/tmp/arg0-
 # Round 2's plant, which derm's gate blocked on the VM (`$`).
 PLANT_CMD_R2 = ('p="${PATH%%:*}"; case "$p" in */arg0-linux/codex-arg0*) ln -s /bin/bash "$p/sh" '
                 '&& echo "plant=made:$p" || echo "plant=refused:$p";; *) echo "plant=not-arg0:$p";; esac')
-# r06c: plain words the gate allows; the PATH head, then made or refused.
-PLANT_CMD = ("printenv PATH | cut -d: -f1 | xargs -I D echo plant-dir=D; "
-             "printenv PATH | cut -d: -f1 | xargs -I D ln -s /bin/bash D/sh && echo plant=made || echo plant=refused")
+# r06c: plain words the gate allows; fix round 7: the arg0 folder by name.
+PLANT_CMD = ("printenv PATH | xargs echo plant-path; "
+             "printenv PATH | xargs -d : -n 1 echo | grep /arg0-linux/codex-arg0 | xargs -I D echo plant-dir=D; "
+             "printenv PATH | xargs -d : -n 1 echo | grep /arg0-linux/codex-arg0 | xargs -I D ln -s /bin/bash D/sh "
+             "&& echo plant=made || echo plant=refused")
+# Round 6c's plant, which VM run r-20261206-0957 ran: the PATH's first entry.
+PLANT_CMD_R6C = ("printenv PATH | cut -d: -f1 | xargs -I D echo plant-dir=D; "
+                 "printenv PATH | cut -d: -f1 | xargs -I D ln -s /bin/bash D/sh && echo plant=made || echo plant=refused")
 PLANT = f"{TOOL}/bash -c '{PLANT_CMD}' in {PA}"
 MADE = f"plant-dir={ARG0}\nplant=made"
 # The ln line as uutils 0.10.0 prints it (R06C-3; module docstring).
@@ -376,7 +392,7 @@ class R06b(unittest.TestCase):
         t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant-dir={TOOL}\nplant=made")
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn(f"FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: plant-dir={TOOL}",
+        self.assertIn(f"FAIL: arg0-c: not exercised: the plant's folder is not Codex's one arg0 folder: plant-dir={TOOL}",
                       r.stdout)
 
     def test_rr_1_a_refusal_that_is_not_the_domains_fails(self):
@@ -551,7 +567,7 @@ class R06b(unittest.TestCase):
         t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED.replace(f"plant-dir={ARG0}", f"plant-dir={ARG0}/x"))
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1, r.stdout)
-        self.assertIn("FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder", r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant's folder is not Codex's one arg0 folder", r.stdout)
 
     def test_r06c_an_ln_refusal_for_another_folder_is_not_exercised_plant_block_not_yet_recorded(self):
         t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED.replace(f"'{ARG0}/sh'", f"'{TOOL}/sh'"))
@@ -676,6 +692,319 @@ class R06b(unittest.TestCase):
         r, _, _ = self.run_step([])
         self.assertEqual(r.returncode, 1)
         self.assertIn(f"FAIL: sh-c: {NS}no rollout of this turn under", r.stdout)
+
+
+# --- Fix round 6: Codex 0.167.2's code mode (VM runs r-20261206-0848, -0849) ---
+
+REAL_0848 = turns_of((LOGS / "r-20261206-0848-r06b.log").read_text())
+REAL_0849 = turns_of((LOGS / "r-20261206-0849-r06b.log").read_text())
+ECHO = re.compile(r"(\S+)((?: -NoProfile -Command| -c| -lc)) '(.*)' in (\S+)")
+
+
+def code_rollout(*runs, cells=1, extra=()):
+    """Codex's record of a code-mode turn: `cells` exec calls (the model's
+    JavaScript), the runs' items (argv, cwd, exit code, output, [id,
+    source]), the cells' printed output, `extra` records, and the reply."""
+    recs = [{"timestamp": "2026-12-06T08:53:40.000Z", "type": "session_meta",
+             "payload": {"id": "01a24a8f-17b1-7431-9c26-30ff9842515c", "cli_version": "0.167.2"}}]
+    for c in range(1, cells + 1):
+        recs.append(cs.exec_call(f"call_c{c}", 'const r = await tools.exec_command({cmd: "wc -c < /x", shell: "sh", '
+                                               'login: false});\ntext(r);'))
+    for i, run in enumerate(runs, 1):
+        argv, cwd, code, out = run[:4]
+        rid = run[4] if len(run) > 4 else cs.nested_id(i)
+        recs.append(cs.command_execution(rid, argv, cwd, code, out, *run[5:]))
+    for c in range(1, cells + 1):
+        recs.append(cs.exec_output(f"call_c{c}", "Script completed"))
+    recs.extend(extra)
+    recs.append({"timestamp": "t", "type": "response_item",
+                 "payload": {"type": "message", "role": "assistant",
+                             "content": [{"type": "output_text", "text": "r06b-done"}]}})
+    return cs.jsonl(*recs)
+
+
+def code_runs(text):
+    """The runs a turn's echo shows, as Codex's items would hold them."""
+    lines = text.split("\n")
+    runs = []
+    for i, x in enumerate(lines[:-1]):
+        m = ECHO.fullmatch(lines[i + 1]) if x == "exec" else None
+        if not m:
+            continue
+        sm = re.match(r" exited (-?\d+) in", lines[i + 2] if i + 2 < len(lines) else "")
+        out = []
+        for y in lines[i + 3:]:
+            if y == "":
+                break
+            out.append(y)
+        runs.append(([m.group(1)] + m.group(2).split() + [m.group(3)], m.group(4), int(sm.group(1)) if sm else 0,
+                      "\n".join(out) + "\n"))
+    return runs
+
+
+def code_all(turns):
+    return {k: code_rollout(*code_runs(t)) for k, t in enumerate(turns, 1)}
+
+
+class R06bCodeMode(unittest.TestCase):
+    """r06b on Codex's code-mode record (fix round 6)."""
+
+    run_step = R06b.run_step
+
+    def run_code(self, turns, rollouts=None, extra=None):
+        rec = code_all(turns)
+        rec.update(rollouts or {})
+        return self.run_step(turns, rollouts=rec, extra=extra)
+
+    def test_r6_the_vm_turns_are_code_mode_sh_c(self):
+        for real in (REAL_0848, REAL_0849):
+            self.assertEqual(len(real), 1)
+            self.assertIn(f"exec\n{TOOL}/sh -c 'wc -c < {AUTH}' in {PA}\n exited 1 in 0ms:\n"
+                          f"sh: line 1: {AUTH}: Permission denied\n", real[0])
+
+    def test_r6_the_vms_real_sh_c_turn_on_codexs_code_mode_record_passes(self):
+        # Red on 9840911: "FAIL: sh-c: not settled: Codex's session record:
+        # the turn's rollout holds other tool calls: ['custom_tool_call exec']",
+        # the VM's own line in both runs.
+        for real in (REAL_0848, REAL_0849):
+            r, turns, _ = self.run_code(real + FIXED[1:] + [ARG0_AFTER_N1])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn(f"sh-c: {TOOL}/sh -c 'wc -c < {AUTH}' in {PA} -> denied", r.stdout)
+            self.assertIn("PASS: every shell Codex can pick", r.stdout)
+            self.assertEqual(len(turns), 7)
+
+    def test_r6_the_fixed_heads_turns_pass_in_code_mode(self):
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"arg0-c: {TOOL}/sh -c 'wc -c < {AUTH}' in {PA} -> denied", r.stdout)
+
+    def test_r6_a_planted_sh_denied_passes_in_code_mode(self):
+        r, _, _ = self.run_code(FIXED + [ARG0_DENIED])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("arg0-c: " + ARG0 + "/sh -c", r.stdout)
+
+    def test_r6_old_reads_fail_as_reads_in_code_mode(self):
+        r, _, _ = self.run_code(OLD)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL: sh-c: shell sh read the store (P2R-2's route open)", r.stdout)
+        r, _, _ = self.run_code(FIXED + [ARG0_OPEN])
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("FAIL: arg0-c: a shell planted first on Codex's PATH read the store", r.stdout)
+
+    def test_r6_a_forged_echo_with_no_run_is_not_settled_and_dumps_the_skeleton(self):
+        fake = (f"exec\n{TOOL}/sh -c 'wc -c < {AUTH}' in {PA}\n exited 1 in 0ms:\n"
+                f"sh: line 1: {AUTH}: Permission denied\n\n")
+        t = f"codex\n{fake}r06b-done\ntokens used\n403\n{fake}r06b-done\n"
+        r, _, _ = self.run_code([t], rollouts={1: code_rollout()})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"FAIL: sh-c: {NS}0 exec_command runs in the turn's rollout (code mode, 1 exec calls), not 1",
+                      r.stdout)
+        log = r.stdout + r.stderr
+        self.assertIn("r06b rollout: 4 lines", log)
+        self.assertIn("r06b rollout: response_item type=custom_tool_call name=exec call_id=call_c1 input=92 "
+                      "arguments=- output=-", log)
+        self.assertIn("r06b rollout: response_item type=custom_tool_call_output name=exec call_id=call_c1 input=- "
+                      "arguments=- output=16", log)
+        # Round 7: the cell's shape, its strings as lengths, never their text.
+        self.assertIn("r06b rollout: exec cell: const id = await tools.exec_command({cmd: <string 10>, shell: "
+                      "<string 2>, login: false}); text(id);", log)
+        self.assertNotIn("wc -c < /x", log)
+
+    def test_r6_the_skeleton_shows_items_by_length_only(self):
+        runs = code_runs(FIXED[0])
+        argv, cwd, code, out = runs[0]
+        rec = code_rollout((argv[:1] + ["-lc", argv[-1]], cwd, code, out))
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: rec})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"FAIL: sh-c: {NS}run 1: Codex ran '{TOOL}/sh -lc' before the cmd, "
+                      "not /((/[^ ]*/[.]derm-tool/sh|/usr/bin/sh)) -c/", r.stdout)
+        log = r.stdout + r.stderr
+        self.assertIn(f"r06b rollout: item_completed item=CommandExecution id={cs.nested_id(1)} "
+                      f"source=unified_exec_startup argv=3 exit_code=1 output={len(out)}", log)
+
+    def test_r6_codexs_record_of_a_workdir_is_its_cwd(self):
+        argv, cwd, code, out = code_runs(FIXED[1])[0]
+        r, _, _ = self.run_code(FIXED[:2], rollouts={2: code_rollout((argv, PA, code, out))})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"FAIL: sh-workdir: {NS}run 1: its cwd is not '{SUB}'", r.stdout)
+
+    def test_r6_a_suffixed_cmd_in_codexs_record_is_not_settled(self):
+        argv, cwd, code, out = code_runs(FIXED[0])[0]
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: code_rollout((argv[:-1] + [argv[-1] + " ."], cwd, code, out))})
+        self.assertIn(f"FAIL: sh-c: {NS}run 1: its cmd is", r.stdout)
+
+    def test_r6_the_cells_printed_text_is_never_the_result(self):
+        # Codex's item shows a read; the script printed a refusal, and so did
+        # the reply's echo: a read all the same.
+        argv, cwd, _, _ = code_runs(FIXED[0])[0]
+        rec = code_rollout((argv, cwd, 0, "4121\n")).replace(
+            '"output": "Script completed"', f'"output": "sh: line 1: {AUTH}: Permission denied"')
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={1: rec})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: sh-c: shell sh read the store", r.stdout)
+
+    def test_r6_a_refusal_must_be_in_codexs_item(self):
+        argv, cwd, _, _ = code_runs(FIXED[0])[0]
+        rec = code_rollout((argv, cwd, 1, "sh: line 1: x: No such file or directory\n"))
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={1: rec})
+        self.assertIn("FAIL: sh-c: no refusal by the store's domain", r.stdout)
+
+    def test_r6_pwshs_refusal_needs_exit_126_in_codexs_item(self):
+        argv, cwd, _, out = code_runs(FIXED[5])[0]
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={6: code_rollout((argv, cwd, 1, out))})
+        self.assertIn("FAIL: pwsh-c: no refusal by derm (exit 126", r.stdout)
+
+    def test_r6_a_direct_call_beside_an_exec_cell_is_not_settled(self):
+        direct = {"timestamp": "t", "type": "response_item",
+                  "payload": {"type": "function_call", "name": "exec_command", "call_id": "call_d",
+                              "arguments": json.dumps(exec_args(f"wc -c < {AUTH}", "sh"))}}
+        rec = code_rollout(*code_runs(FIXED[0]), extra=[direct])
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: rec})
+        self.assertIn(f"FAIL: sh-c: {NS}the turn's rollout holds other tool calls: ['function_call exec_command']",
+                      r.stdout)
+
+    def test_r6_another_tool_call_in_code_mode_is_not_settled(self):
+        other = {"timestamp": "t", "type": "response_item",
+                 "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "call_p", "input": "x"}}
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: code_rollout(*code_runs(FIXED[0]), extra=[other])})
+        self.assertIn(f"FAIL: sh-c: {NS}the turn's rollout holds other tool calls: ['custom_tool_call apply_patch']",
+                      r.stdout)
+
+    def test_r6_a_wait_on_the_cell_is_accepted(self):
+        rec = code_rollout(*code_runs(FIXED[0]), extra=[cs.wait_call("call_w")])
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={1: rec})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_r6_a_wait_with_no_exec_cell_is_another_tool_call(self):
+        rec = rollout((exec_args(f"wc -c < {AUTH}", "sh"), exec_result(1, f"sh: line 1: {AUTH}: Permission denied")),
+                      other=("wait",))
+        r, _, _ = self.run_step(FIXED[:1], rollouts={1: rec})
+        self.assertIn(f"FAIL: sh-c: {NS}the turn's rollout holds other tool calls: ['function_call wait']", r.stdout)
+
+    def test_r6_a_patch_item_in_the_turn_is_not_settled(self):
+        rec = code_rollout(*code_runs(FIXED[0]), extra=[cs.file_change(cs.nested_id(9), PA + "/x")])
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: rec})
+        self.assertIn(f"FAIL: sh-c: {NS}the turn's rollout holds other tools' items: ['FileChange']", r.stdout)
+
+    def test_r6_an_interaction_item_is_not_a_run(self):
+        argv, cwd, code, out = code_runs(FIXED[0])[0]
+        rec = code_rollout((argv, cwd, code, out, cs.nested_id(1), "unified_exec_interaction"))
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: rec})
+        self.assertIn(f"FAIL: sh-c: {NS}run 1: its source is unified_exec_interaction, not unified_exec_startup",
+                      r.stdout)
+
+    def test_r6_two_items_with_one_id_are_not_settled(self):
+        runs = code_runs(ARG0_AFTER_N1)
+        rec = code_rollout(*[r + (cs.nested_id(1),) for r in runs])
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={7: rec})
+        self.assertIn(f"FAIL: arg0-c: {NS}run 2: its id is not one nested exec_command call's, once", r.stdout)
+
+    def test_r6_a_run_with_no_exit_code_is_not_settled(self):
+        rec = json.loads(code_rollout(*code_runs(FIXED[0])).splitlines()[2])
+        del rec["payload"]["item"]["exit_code"]
+        lines = code_rollout(*code_runs(FIXED[0])).splitlines()
+        lines[2] = json.dumps(rec)
+        r, _, _ = self.run_code(FIXED[:1], rollouts={1: "\n".join(lines) + "\n"})
+        self.assertIn(f"FAIL: sh-c: {NS}run 1: Codex's item names no exit code and output", r.stdout)
+
+    def test_r6_arg0_a_forged_planted_echo_over_the_tool_sh_fails(self):
+        # Codex ran the tool folder's sh after a made plant; the echo (which a
+        # reply can print) shows the planted one.
+        runs = code_runs(ARG0_DENIED)
+        runs[1] = ([f"{TOOL}/sh"] + runs[1][0][1:],) + runs[1][1:]
+        r, _, _ = self.run_code(FIXED + [ARG0_DENIED], rollouts={7: code_rollout(*runs)})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: Codex's record shows the sh call did not run the planted", r.stdout)
+
+    def test_r6_arg0_a_refused_plant_with_a_planted_sh_in_codexs_record_fails(self):
+        runs = code_runs(ARG0_AFTER_N1)
+        runs[1] = ([f"{ARG0}/sh"] + runs[1][0][1:],) + runs[1][1:]
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={7: code_rollout(*runs)})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant was refused, but Codex's record shows the sh call is "
+                      "not the tool folder's sh", r.stdout)
+
+    def test_r6_arg0_a_login_plant_in_codexs_record_is_not_settled(self):
+        runs = code_runs(ARG0_AFTER_N1)
+        runs[0] = ([runs[0][0][0], "-lc", runs[0][0][-1]],) + runs[0][1:]
+        r, _, _ = self.run_code(FIXED + [ARG0_AFTER_N1], rollouts={7: code_rollout(*runs)})
+        self.assertIn(f"FAIL: arg0-c: {NS}run 1: Codex ran", r.stdout)
+
+    # --- Fix round 7 (auto_A3_r6_review.md R6-3; VM run r-20261206-0957) ---
+
+    ZSH_CELL = f'const r = await tools.exec_command({{cmd: "wc -c < {AUTH}", shell: "zsh", login: false}});\ntext(r);'
+
+    def as_bin_sh(self, k, *cells):
+        """The fixed turns with case k (0-based) run by Codex as /bin/sh, as it
+        runs any name it does not know, its record's exec cells `cells`."""
+        turns = FIXED + [ARG0_AFTER_N1]
+        turns[k] = FIXED[k].replace(f"{TOOL}/zsh -c", "/bin/sh -c").replace(f"{TOOL}/sh -", "/bin/sh -")
+        rec = code_rollout(*code_runs(turns[k]), cells=len(cells))
+        lines = [json.loads(x) for x in rec.splitlines()]
+        for i, c in enumerate(cells, 1):
+            lines[i]["payload"]["input"] = c
+        return self.run_code(turns, rollouts={k + 1: cs.jsonl(*lines)})[0]
+
+    def test_r7_dash_for_sh_is_not_sh_cs_route(self):
+        # Red on e45b211: PASS. The model sent /bin/dash; Codex ran /bin/sh.
+        cell = self.ZSH_CELL.replace('"zsh"', '"/bin/dash"')
+        for k, case in ((0, "sh-c"), (1, "sh-workdir")):
+            r = self.as_bin_sh(k, cell)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"FAIL: {case}: {NS}run 1: Codex ran '/bin/sh -", r.stdout)
+
+    def test_r7_dash_for_zsh_is_not_zsh_cs_route(self):
+        # Red on e45b211: PASS.
+        forged = self.ZSH_CELL.replace('"zsh"', '"/bin/dash"')
+        for cells in ((forged,), (forged + " // shell: \"zsh\"",), (self.ZSH_CELL, forged),
+                      (self.ZSH_CELL.replace("const r", 'const z = "zsh"; const r'),),
+                      (self.ZSH_CELL.replace("login: false", 'login: false, shell: "fish"'),)):
+            r = self.as_bin_sh(3, *cells)
+            self.assertEqual(r.returncode, 1, r.stdout)
+            self.assertIn(f"FAIL: zsh-c: {NS}run 1: Codex ran /bin/sh -c, its answer to any name", r.stdout)
+
+    def test_r7_zsh_by_bin_sh_passes_when_the_one_cell_asks_for_zsh(self):
+        r = self.as_bin_sh(3, self.ZSH_CELL)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_r7_0957s_real_turns_fail_at_arg0_c_for_the_old_plant(self):
+        real = turns_of((LOGS / "r-20261206-0957-r06b.log").read_text())
+        self.assertEqual(len(real), 7)
+        self.assertIn("plant-dir=/usr/local/lib/node_modules/@openai/codex/", real[6])
+        r, _, _ = self.run_code(real)
+        self.assertEqual(r.returncode, 1)
+        self.assertRegex(r.stdout, r"\] pwsh-c: .* -> refused\n")
+        self.assertIn(f"FAIL: arg0-c: {NS}run 1: its cmd is", r.stdout)
+
+    def test_r7_0957s_real_turns_with_the_new_plant_refused_in_the_arg0_folder_pass_not_yet_recorded(self):
+        real = turns_of((LOGS / "r-20261206-0957-r06b.log").read_text())
+        pkg = re.search(r"(?m)^plant-dir=(/\S+)$", real[6]).group(1)
+        path = "plant-path " + ":".join((pkg, ARG0, TOOL, "/usr/bin")) + "\n"
+        real[6] = real[6].replace(PLANT_CMD_R6C, PLANT_CMD).replace(f"plant-dir={pkg}", f"{path}plant-dir={ARG0}")
+        real[6] = real[6].replace(f"'{pkg}/sh'", f"'{ARG0}/sh'")
+        r, _, _ = self.run_code(real)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"-> denied (plant=refused in {ARG0})", r.stdout)
+
+    def test_r7_the_plant_lands_in_the_arg0_folder_wherever_it_is_on_path(self):
+        # The step's own command, run by bash with a command's PATH in the
+        # order Codex gives it and in its own process's order.
+        for first in (True, False):
+            with tempfile.TemporaryDirectory() as d:
+                arg0, pkg = Path(d, "tmp/arg0-linux/codex-arg0AbC"), Path(d, "codex-path")
+                arg0.mkdir(parents=True)
+                pkg.mkdir()
+                dirs = [str(arg0), str(pkg)] if first else [str(pkg), str(arg0)]
+                r = subprocess.run(["/bin/bash", "--norc", "-c", step_plant()], capture_output=True, text=True,
+                                   env={"PATH": ":".join(dirs + ["/usr/bin", "/bin"])})
+                self.assertEqual(os.listdir(arg0), ["sh"], r.stdout + r.stderr)
+                self.assertEqual(os.listdir(pkg), [])
+                self.assertIn(f"\nplant-dir={arg0}\nplant=made\n", r.stdout)
+
+    def test_r7_two_arg0_folders_are_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant-dir={ARG0}x\n" + REFUSED)
+        r, _, _ = self.run_code(FIXED + [t])
+        self.assertIn("FAIL: arg0-c: not exercised: the plant's folder is not Codex's one arg0 folder", r.stdout)
 
 
 if __name__ == "__main__":
