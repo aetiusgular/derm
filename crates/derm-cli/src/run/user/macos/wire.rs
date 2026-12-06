@@ -528,6 +528,9 @@ pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), chat::
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 return Err(match status.code() {
+                    Some(c) if c == i32::from(super::helper::SWEPT_LEFT) => {
+                        SweepFail::Left(format!("{program} exited {c}"))
+                    }
                     Some(c) => SweepFail::Failed(format!("{program} exited {c}")),
                     None => SweepFail::Failed(format!("{program} ended by a signal ({status})")),
                 })
@@ -552,7 +555,7 @@ pub(crate) fn run_bounded(argv: &[String], limit: Duration) -> Result<(), chat::
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    Err(SweepFail::Failed(format!(
+    Err(SweepFail::Running(format!(
         "{program} did not finish within {} s; {sent}, and it is still running",
         limit.as_secs_f32()
     )))
@@ -566,8 +569,7 @@ pub(crate) fn sigterm(pid: u32) -> String {
         return format!("SIGTERM could not be sent to pid {pid}: not a pid");
     };
     // SAFETY: kill(2) with a positive pid and a plain signal.
-    unsafe { libc::kill(p, libc::SIGTERM) };
-    if true {
+    if unsafe { libc::kill(p, libc::SIGTERM) } == 0 {
         "it was sent SIGTERM".to_string()
     } else {
         format!(

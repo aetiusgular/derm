@@ -48,6 +48,8 @@ cleanup() {
 	rm -f "$SUDOERS" "$HSUDOERS"
 	id "$C" >/dev/null 2>&1 && sysadminctl -deleteUser "$C" >/dev/null 2>&1
 	dseditgroup -o delete "$DG" >/dev/null 2>&1
+	# p5e: a uchg/uappnd entry a failed check left would stop rm -rf.
+	[ -e /private/var/lib/derm ] && chflags -R -P nouchg,nouappnd /private/var/lib/derm >/dev/null 2>&1
 	rm -rf "$LIB" "$REGDIR" /private/var/lib/derm
 	id "$C" >/dev/null 2>&1 && echo "  LEFT: $C"
 	for d in "$LIB" "$REGDIR" /private/var/lib/derm "$HSUDOERS"; do [ -e "$d" ] && echo "  LEFT: $d"; done
@@ -232,13 +234,33 @@ derm_blocks() {
 	printf x >"$CH/chats/c1/token" && chown "$C:$DG" "$CH/chats/c1/token" && chmod 0600 "$CH/chats/c1/token"
 	ln -s "$S/keep" "$CH/chats/c1/filelink"
 	ln -s "$S" "$CH/chats/dirlink"
+	# p5e (review 2 L2): a chat's own uchg file and uappnd folder, which
+	# stop even root's unlink until the helper clears them by descriptor.
+	printf x >"$CH/chats/c1/locked" && chown "$C:$DG" "$CH/chats/c1/locked"
+	printf x >"$CH/chats/c2/f" && chown "$C:$DG" "$CH/chats/c2/f"
+	chflags uchg "$CH/chats/c1/locked" && chflags uappnd "$CH/chats/c2" || bad "chflags uchg/uappnd as root"
 	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>/dev/null)"; code=$?
 	case "$code:$out" in 0:*"\"uid\":$CU"*) ok "--sweep-only: exit 0, one Swept line ($out)" ;; *) bad "--sweep-only: exit $code: $out" ;; esac
 	if [ -d "$CH/chats" ] && [ ! -L "$CH/chats" ] && [ -z "$(ls -A "$CH/chats")" ] && [ "$(cat "$S/keep" 2>/dev/null)" = keep ] && [ -d "$S" ]; then
-		ok "--sweep-only emptied $CH/chats and followed no link (P3B-R1)"
+		ok "--sweep-only emptied $CH/chats (a uchg file and a uappnd folder too) and followed no link (P3B-R1, p5e)"
 	else
-		bad "--sweep-only and the chat folders: $(ls -lA "$CH/chats" 2>&1 | tr '\n' ';') keep: $(cat "$S/keep" 2>&1)"
+		bad "--sweep-only and the chat folders: $(ls -lAO "$CH/chats" 2>&1 | tr '\n' ';') keep: $(cat "$S/keep" 2>&1)"
 	fi
+	# p5e: a tree past the walk's bound (32 below chats) is swept and left,
+	# named, with its own exit (2), never "did not finish" (1).
+	d="$CH/chats/deep" i=0
+	while [ "$i" -lt 34 ]; do
+		install -d -o "$C" -g "$DG" -m 0700 "$d"
+		d="$d/d" i=$((i + 1))
+	done
+	out="$(as "$P" "${helper[@]}" --sweep-only --account "$C" --home "$CH" 2>&1 >/dev/null)"; code=$?
+	case "$code:$out" in
+	2:*"swept; 1 entries left in $CH/chats"*"deeper than 32 folders below chats, left"*)
+		[ -d "$CH/chats/deep" ] && ok "--sweep-only past the bound: exit 2, swept, the deep tree named and left" || bad "--sweep-only removed the deep tree's top: $out"
+		;;
+	*) bad "--sweep-only past the bound: exit $code: $out" ;;
+	esac
+	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
 	rm -f "$HSUDOERS"

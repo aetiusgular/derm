@@ -380,9 +380,19 @@ pub(crate) fn finish() {
     macos::wire::finish();
 }
 
+/// `atexit`'s end: the bridge, and on macOS the plan file and lock only
+/// (`macos::wire::finish_at_exit`, [`macos::chat::release`]): no process,
+/// so no end-of-chat sweep, ever starts from an exit handler (P3B-R1;
+/// p5e, review 2 I5). Never [`finish`] on macOS.
 #[cfg(unix)]
 pub(super) extern "C" fn finish_at_exit() {
-    finish();
+    if let Ok(mut slot) = BRIDGE.lock() {
+        slot.take();
+    }
+    #[cfg(target_os = "linux")]
+    chat::finish_sign_in_route();
+    #[cfg(target_os = "macos")]
+    macos::wire::finish_at_exit();
 }
 
 #[cfg(unix)]

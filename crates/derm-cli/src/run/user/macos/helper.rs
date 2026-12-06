@@ -902,8 +902,8 @@ fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
     match host.remove_chats(&home, uid) {
         Ok(n) => {
             host.say(&format!(
-                "derm-macos-account: {account}: removed {n} chat folder(s) of ended chats \
-                 from {home}/chats (their token files and headers scripts with them)"
+                "derm-macos-account: {account}: removed {n} entries of ended chats from \
+                 {home}/chats (their folders, token files and headers scripts)"
             ));
             (0, String::new())
         }
@@ -914,11 +914,13 @@ fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
                  removed from {home}/chats: {why}"
             ),
         ),
-        Err(e @ ChatsErr::Left { .. }) => (
-            1,
+        Err(ChatsErr::Left { removed, left }) => (
+            SWEPT_LEFT,
             format!(
-                "derm-macos-account: {account} is swept, but its ended chats' folders were not \
-                 all removed from {home}/chats: {e}"
+                "derm-macos-account: {account}: swept; {} entries left in {home}/chats \
+                 ({removed} removed): {}",
+                left.len(),
+                left.join("; ")
             ),
         ),
     }
@@ -1312,11 +1314,14 @@ const USER_LOCKS: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
 /// Clears [`USER_LOCKS`] on the open entry `fd`, whose `fstat` is `st`
 /// (macOS; p5e, review 2 L2). The caller has checked `st` is the
 /// account's. Root may (`chflags.2:89-95`); `fchflags` goes by the
-/// descriptor, so no path is followed.
+/// descriptor, so no path is followed. As Apple's `rm` does as root
+/// (file_cmds `rm/rm.c:269-274, 296-300` at `659a8a3`), an entry with a
+/// system flag (`schg`/`sappnd`, root's own) is left as it is: its
+/// removal then fails and names it.
 #[cfg(target_vendor = "apple")]
 fn clear_user_flags(fd: libc::c_int, st: &libc::stat) -> Result<(), String> {
     let set = st.st_flags & USER_LOCKS;
-    if set == 0 {
+    if set == 0 || st.st_flags & (libc::SF_IMMUTABLE | libc::SF_APPEND) != 0 {
         return Ok(());
     }
     // SAFETY: fd is open.
@@ -1419,7 +1424,11 @@ fn names_in(fd: libc::c_int, readdir: ReadDir<'_>) -> Result<Vec<std::ffi::CStri
         clear_errno();
         let ent = readdir(dir);
         if ent.is_null() {
-            break Ok::<(), String>(()); // p5e red: the old end on any NULL
+            let e = std::io::Error::last_os_error();
+            break match e.raw_os_error() {
+                Some(0) | None => Ok(()),
+                Some(_) => Err(format!("readdir: {e}")),
+            };
         }
         // SAFETY: a non-NULL entry from readdir; d_name is NUL-terminated
         // inside it, and it is read before the next call.

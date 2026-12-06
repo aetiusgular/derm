@@ -248,11 +248,25 @@ pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     match super::account_idle(rows, &account, Some(&chat)) {
         Ok(true) => match seam.sweep_only(&account, &home) {
             Ok(()) => {}
-            Err(why) => seam.say(&format!(
+            Err(SweepFail::Left(why)) => seam.say(&format!(
+                "derm run: {account} is swept; entries of its ended chats were left in \
+                 {home}/chats ({why}): the helper named them above, and a later chat's end \
+                 tries them again"
+            )),
+            Err(SweepFail::Failed(why)) => seam.say(&format!(
                 "derm run: {account}'s end-of-chat sweep did not finish ({why}); what chat \
                  {chat} left running as {account} is ended at the account's next idle \
                  start, and its chat folders stay until a later chat's end sweeps them"
             )),
+            Err(SweepFail::Running(why)) => {
+                seam.say(&format!(
+                    "derm run: {account}'s end-of-chat sweep did not finish ({why}); the \
+                     account's lock is kept until this derm run exits, so no chat of \
+                     {account} starts while the sweep may still run"
+                ));
+                seam.keep_until_exit(lock);
+                return;
+            }
         },
         // Another chat of the account runs: its end sweeps.
         Ok(false) => {}
