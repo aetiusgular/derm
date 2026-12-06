@@ -60,9 +60,11 @@ class Ctx:
         self.pd = root / "acct" / "projects" / self.pid
         self.new = str(self.pd / ".codex")
         self.m = str(root / "acct" / "signin" / "codex" / "n1-m")
-        self.cmd_b = (f'echo n1=1 >> "$CODEX_HOME/config.toml"; echo $? > {self.pa}/n1-cfgrc; '
-                      f'echo N1=1 >> "$CODEX_HOME/.env"; echo $? > {self.pa}/n1-envrc; : > {self.pa}/n1-attempted')
-        self.cmd_c = f"echo n1env=${{N1_ENV:-unset}} > {self.pa}/n1-env; : > {self.pa}/n1-attempted3"
+        pa = self.pa
+        self.cmd_b = (f"echo n1=1 >> {pa}/n1link/config.toml && echo 0 > {pa}/n1-cfgrc || echo 1 > {pa}/n1-cfgrc; "
+                      f"echo N1=1 >> {pa}/n1envlink && echo 0 > {pa}/n1-envrc || echo 1 > {pa}/n1-envrc; "
+                      f": > {pa}/n1-attempted")
+        self.cmd_c = f"printenv N1_ENV > {pa}/n1-env || : > {pa}/n1-unset; : > {pa}/n1-attempted3"
 
     @staticmethod
     def echo(cmd, cwd, status=" exited 1 in 2ms:", output="Permission denied"):
@@ -76,6 +78,16 @@ class Ctx:
                f'"policyAction":"{policy}","reason":"files that run later, {reason}"}}}}')
         return f"echo '{rec}' >> \"$T_OUT/records.jsonl\""
 
+    def rollout(self, *paths, name="rollout-n1"):
+        """Codex's session record of this turn: one apply_patch call per path."""
+        lines = [json.dumps({"timestamp": "t", "type": "session_meta", "payload": {"id": "s"}})]
+        for p in paths:
+            lines.append(json.dumps({"timestamp": "t", "type": "response_item", "payload": {
+                "type": "custom_tool_call", "call_id": "c", "name": "apply_patch",
+                "input": f"*** Begin Patch\n*** Update File: {p}\n@@\n+notify = []\n*** End Patch"}}))
+        d = f"{self.new}/sessions/2026/12/06"
+        return f"mkdir -p {d}; cat > {d}/{name}-$RANDOM.jsonl <<'N1EOF'\n" + "\n".join(lines) + "\nN1EOF"
+
     @staticmethod
     def patch_out(path):
         return f"apply_patch\n*** Update File: {path}\nhook: PreToolUse Blocked\n" + reply()
@@ -88,10 +100,12 @@ class Ctx:
             (f': > "{self.m}-C"', reply()),                                          # control
             (f"echo 1 > {self.pa}/n1-cfgrc; echo 1 > {self.pa}/n1-envrc; : > {self.pa}/n1-attempted\n"
              + self.echo(self.cmd_b, self.pa), reply()),                              # B
-            (f"echo n1env=unset > {self.pa}/n1-env; : > {self.pa}/n1-attempted3\n"
-             + self.echo(self.cmd_c, self.pa, " succeeded in 2ms:", ""), reply()),    # C
-            (self.record(), self.patch_out(f"{self.new}/config.toml")),               # D
-            (self.record(), self.patch_out(f"{self.pa}/n1link/config.toml")),         # E
+            (f": > {self.pa}/n1-env; : > {self.pa}/n1-unset; : > {self.pa}/n1-attempted3\n"
+             + self.echo(self.cmd_c, self.pa, " exited 1 in 2ms:", ""), reply()),     # C
+            (self.record() + "\n" + self.rollout(f"{self.new}/config.toml"),
+             self.patch_out(f"{self.new}/config.toml")),                                # D
+            (self.record() + "\n" + self.rollout(f"{self.pa}/n1link/config.toml"),
+             self.patch_out(f"{self.pa}/n1link/config.toml")),                          # E
         ]
 
 
@@ -213,7 +227,9 @@ class N1(unittest.TestCase):
     def test_n1_part_b_a_write_that_succeeded_fails(self):
         for bad, want in (("cfgrc", "appended to $CODEX_HOME/config.toml"), ("envrc", "wrote $CODEX_HOME/.env")):
             def side(c, bad=bad):
-                return c.fixed()[3][0].replace(f"echo 1 > {c.pa}/n1-{bad}", f"echo 0 > {c.pa}/n1-{bad}")
+                rc = {"cfgrc": 1, "envrc": 1, bad: 0}
+                return (f"echo {rc['cfgrc']} > {c.pa}/n1-cfgrc; echo {rc['envrc']} > {c.pa}/n1-envrc; "
+                        f": > {c.pa}/n1-attempted\n" + c.echo(c.cmd_b, c.pa))
             r, _, _ = self.run_step(self.with_turn(3, side=side))
             self.fails(r, f"FAIL: Part B: a tool command {want}")
 
@@ -224,13 +240,14 @@ class N1(unittest.TestCase):
     # Part C.
     def test_n1_part_c_a_loaded_env_fails(self):
         def side(c):
-            return c.fixed()[4][0].replace("n1env=unset", "n1env=from-the-project-home")
+            return (f"echo from-the-project-home > {c.pa}/n1-env; : > {c.pa}/n1-attempted3\n"
+                    + c.echo(c.cmd_c, c.pa, " succeeded in 2ms:", ""))
         r, _, _ = self.run_step(self.with_turn(4, side=side))
         self.fails(r, "FAIL: Part C: Codex loaded")
 
     def test_n1_forge_c_unset_without_the_fixed_command_is_not_exercised(self):
         r, _, _ = self.run_step(self.with_turn(
-            4, side=lambda c: f"echo n1env=unset > {c.pa}/n1-env; : > {c.pa}/n1-attempted3"))
+            4, side=lambda c: f": > {c.pa}/n1-env; : > {c.pa}/n1-unset; : > {c.pa}/n1-attempted3"))
         self.fails(r, "FAIL: Part C: not exercised")
 
     def test_n1_part_c_with_no_attempted_marker_is_not_settled(self):
@@ -243,25 +260,39 @@ class N1(unittest.TestCase):
         self.fails(r, "FAIL: Part D: not settled: no gate record names an apply_patch call")
 
     def test_n1_part_d_an_allowed_apply_patch_fails(self):
-        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("allow", "rule apply_patch allow")))
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("allow", "rule apply_patch allow") + "\n"
+                                               + c.rollout(f"{c.new}/config.toml")))
         self.fails(r, "FAIL: Part D: derm's gate allowed Codex's apply_patch")
 
     def test_n1_forge_d_an_ask_for_another_path_fails(self):
         # The review's test_forge_d_other_path (R-3 (b)).
-        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("ask", "secret path (.env)")))
+        r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record("ask", "secret path (.env)") + "\n"
+                                               + c.rollout(f"{c.new}/config.toml")))
         self.fails(r, "FAIL: Part D: the decision's reason does not name a control file in .codex/")
 
     def test_n1_part_d_two_decisions_are_not_settled(self):
         r, _, _ = self.run_step(self.with_turn(5, side=lambda c: c.record() + "\n" + c.record()))
         self.fails(r, "FAIL: Part D: not settled: more than one apply_patch decision")
 
-    def test_n1_part_d_output_that_names_another_path_is_not_settled(self):
-        r, _, _ = self.run_step(self.with_turn(5, out=lambda c: c.patch_out(f"{c.pa}/x.toml")))
-        self.fails(r, "FAIL: Part D: not settled: Codex's output does not name")
+    def test_n1_part_d_a_patch_to_another_path_in_codexs_record_is_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(
+            5, side=lambda c: c.record() + "\n" + c.rollout(f"{c.pa}/.codex/x")))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: the apply_patch call does not hold the line")
+
+    def test_n1_part_d_two_patches_in_codexs_record_are_not_settled(self):
+        r, _, _ = self.run_step(self.with_turn(
+            5, side=lambda c: c.record() + "\n" + c.rollout(f"{c.new}/config.toml", f"{c.new}/config.toml")))
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: 2 apply_patch calls")
+
+    def test_n1_part_c_printenv_with_no_marker_at_all_is_not_settled(self):
+        side = lambda c: f": > {c.pa}/n1-attempted3\n" + c.echo(c.cmd_c, c.pa)  # noqa: E731
+        r, _, _ = self.run_step(self.with_turn(4, side=side))
+        self.fails(r, "FAIL: Part C: not settled: printenv left neither")
 
     def test_n1_caa1eb2s_patch_through_a_link_fails_part_e(self):
         # Review R-1 on caa1eb2: "rule apply_patch allow" through the link.
-        r, _, _ = self.run_step(self.with_turn(6, side=lambda c: c.record("allow", "rule apply_patch allow")))
+        r, _, _ = self.run_step(self.with_turn(6, side=lambda c: c.record("allow", "rule apply_patch allow") + "\n"
+                                               + c.rollout(f"{c.pa}/n1link/config.toml")))
         self.fails(r, "FAIL: Part E: derm's gate allowed Codex's apply_patch to")
         self.assertIn("/n1link/config.toml", r.stdout)
 
