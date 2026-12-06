@@ -44,6 +44,11 @@ pub(crate) fn undo_line(slug: &str) -> String {
     )
 }
 
+/// The registry's lock (fix 1a, review 1 L2): root's, 0600, beside C1 in
+/// the folder `install.sh` makes (step 1), held from the registry's read to
+/// its write and every step between, by install and uninstall alike.
+pub(crate) const REGISTRY_LOCK: &str = "/private/etc/derm/agents.lock";
+
 /// The harnesses whose `signin/<harness>/` folders an account gets (C10;
 /// Linux's layout makes the same three, `packaging/linux/agent-user/
 /// install-account.sh` step 5).
@@ -265,6 +270,10 @@ pub(crate) fn install(env: &dyn RootEnv, host: &mut dyn Host, args: &[String]) -
         Ok(p) => p,
         Err(e) => return said.fail(1, e),
     };
+    let _held = match host.lock(REGISTRY_LOCK) {
+        Ok(g) => g,
+        Err(e) => return said.fail(1, format!("{e}; nothing changed")),
+    };
     install_checked(host, slug, label, &person)
 }
 
@@ -414,6 +423,10 @@ pub(crate) fn uninstall(env: &dyn RootEnv, host: &mut dyn Host, args: &[String])
     let (person, _) = match person(env) {
         Ok(p) => p,
         Err(e) => return said.fail(1, e),
+    };
+    let _held = match host.lock(REGISTRY_LOCK) {
+        Ok(g) => g,
+        Err(e) => return said.fail(1, format!("{e}; nothing removed")),
     };
     uninstall_checked(host, slug, &person)
 }

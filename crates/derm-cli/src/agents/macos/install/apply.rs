@@ -45,6 +45,10 @@ pub(crate) trait Host {
     fn read(&self, path: &str) -> Option<String>;
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String>;
+    /// Takes the exclusive lock on `path`, a 0600 file of root's in a
+    /// folder of root's alone, waiting a while for another holder; held
+    /// while the guard lives (fix 1a, review 1 L2).
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String>;
 }
 
 /// The cron and `at` deny files (contract C2 (2); V by run, B0 steps 15 and
@@ -1196,7 +1200,51 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         }
         Ok(())
     }
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // The folder from `/` root's alone, the file not a link (open
+        // refuses one: O_NOFOLLOW), a regular 0600 file of root's; then
+        // `flock(LOCK_EX)`, as `run::user::macos::lock` takes the
+        // person's lock (it belongs to the open file and goes with it).
+        parents_root_owned(self, path)?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|e| format!("the lock {path}: {e}"))?;
+        let m = f.metadata().map_err(|e| format!("the lock {path}: {e}"))?;
+        if !m.file_type().is_file() || m.uid() != 0 || m.mode() & 0o077 != 0 {
+            return Err(format!("the lock {path} is not a 0600 file of root's"));
+        }
+        let until = std::time::Instant::now() + REGISTRY_LOCK_WAIT;
+        loop {
+            // SAFETY: an integer call on the open descriptor f holds.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(Box::new(f));
+            }
+            let e = std::io::Error::last_os_error();
+            if !matches!(e.raw_os_error(), Some(libc::EWOULDBLOCK | libc::EINTR)) {
+                return Err(format!("the lock {path}: {e}"));
+            }
+            if std::time::Instant::now() >= until {
+                return Err(format!(
+                    "another install or uninstall holds {path} after {} s; nothing changed, try again once it is done",
+                    REGISTRY_LOCK_WAIT.as_secs()
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 }
+
+/// How long the root steps wait for the registry's lock.
+#[cfg(unix)]
+const REGISTRY_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(test)]
 #[path = "apply_tests.rs"]

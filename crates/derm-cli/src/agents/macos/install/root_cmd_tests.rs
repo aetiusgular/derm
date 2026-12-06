@@ -89,6 +89,9 @@ impl Host for NoDrop {
     fn write(&mut self, path: &str, text: &str, mode: u32) -> Result<(), String> {
         self.0.write(path, text, mode)
     }
+    fn lock(&mut self, path: &str) -> Result<Box<dyn std::any::Any>, String> {
+        self.0.lock(path)
+    }
 }
 
 fn args(a: &[&str]) -> Vec<String> {
@@ -525,4 +528,55 @@ fn fix1a_a_registry_gid_another_group_took_meanwhile_is_refused() {
         .calls
         .iter()
         .any(|c| c.contains("dseditgroup -o create -i 601 derm-agents")));
+}
+
+/// Fix 1a (review 1 L2): the registry's read, change and write (and every
+/// step between) run under one lock, so two installs at once cannot pick
+/// the same free uid and drop each other's entry.
+#[test]
+fn fix1a_the_registry_is_read_and_written_under_the_lock() {
+    let env = Env::good();
+    let mut h = mac();
+    assert_eq!(install_max(&env, &mut h).code, 0);
+    let reg: Vec<bool> = h
+        .writes
+        .iter()
+        .filter(|(p, _)| p == REG)
+        .map(|(_, l)| *l)
+        .collect();
+    assert_eq!(reg, vec![true], "{:?}", h.writes);
+    assert!(h.writes.iter().all(|(_, l)| *l), "{:?}", h.writes);
+    assert_eq!(h.held.get(), 0, "released at the end");
+    // Uninstall of one of two rewrites the registry under it too.
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\nderm-max 601\n",
+    );
+    let kc = "/private/var/lib/derm/agents/pro/Library/Keychains/derm.keychain-db";
+    h.put(kc, file(602, 0o644));
+    h.reply(
+        "/usr/bin/security default-keychain -d user",
+        0,
+        &format!("    \"{kc}\"\n"),
+    );
+    h.reply(
+        &format!("/usr/bin/security show-keychain-info {kc}"),
+        36,
+        "",
+    );
+    let pro = install(
+        &env,
+        &mut h,
+        &args(&["--account", "pro", "--subscription", "Pro"]),
+    );
+    assert_eq!(pro.code, 0, "{pro:?}");
+    h.writes.clear();
+    assert_eq!(
+        uninstall(&env, &mut h, &args(&["--account", "max"])).code,
+        0
+    );
+    assert!(h.writes.iter().any(|(p, _)| p == REG), "{:?}", h.writes);
+    assert!(h.writes.iter().all(|(_, l)| *l), "{:?}", h.writes);
+    assert_eq!(h.held.get(), 0);
 }
