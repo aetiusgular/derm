@@ -575,6 +575,47 @@ pub fn open_from_root(
     Ok(held)
 }
 
+/// `struct statx` as the kernel writes it (`include/uapi/linux/stat.h`, the
+/// same on every architecture), with the fields [`Held::identity`] reads
+/// named. Finding M-6: libc 0.2.189 has `statx` for musl only under its
+/// unstable `musl_v1_2_3` cfg (`src/unix/linux_like/mod.rs:257-262`), which
+/// also changes other types, so derm's release target did not compile. The
+/// system call is asked directly on every target, as rustix's backend does
+/// (`via SYS_statx`, `src/backend/libc/fs/syscalls.rs` at v1.1.4). A kernel
+/// without it answers ENOSYS, so `None`, as glibc's fallback gave (it has
+/// no birth time).
+#[repr(C)]
+struct Statx {
+    mask: u32,
+    _to_ino: [u32; 7],
+    ino: u64,
+    _to_btime: [u64; 5],
+    btime: StatxTime,
+    _to_dev: [u64; 5],
+    dev_major: u32,
+    dev_minor: u32,
+    _rest: [u64; 14],
+}
+
+#[repr(C)]
+struct StatxTime {
+    sec: i64,
+    nsec: u32,
+    _pad: i32,
+}
+
+const STATX_INO: u32 = 0x100;
+const STATX_BTIME: u32 = 0x800;
+
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(size_of::<StatxTime>() == 16 && offset_of!(StatxTime, nsec) == 8);
+    assert!(offset_of!(Statx, mask) == 0 && offset_of!(Statx, ino) == 0x20);
+    assert!(offset_of!(Statx, btime) == 0x50);
+    assert!(offset_of!(Statx, dev_major) == 0x88 && offset_of!(Statx, dev_minor) == 0x8c);
+    assert!(size_of::<Statx>() == 0x100);
+};
+
 impl Held {
     fn proc_path(&self) -> Result<CString, Error> {
         cstr(format!("/proc/self/fd/{}", self.fd.as_raw_fd()).as_bytes())
@@ -604,29 +645,27 @@ impl Held {
     /// `STATX_BTIME` out of the mask it answers): the caller then keys by
     /// path, as before.
     pub fn identity(&self) -> Option<String> {
-        // SAFETY: an all-zero statx is a valid out buffer; the descriptor is
-        // open and the path an empty C string.
-        let mut sx: libc::statx = unsafe { std::mem::zeroed() };
+        // SAFETY: integers only, so all-zero is a valid value.
+        let mut sx: Statx = unsafe { std::mem::zeroed() };
+        let want = STATX_INO | STATX_BTIME;
+        // SAFETY: the descriptor is open, the path an empty C string, and
+        // the kernel writes at most the 256 bytes `Statx` is.
         let r = unsafe {
-            libc::statx(
-                self.fd.as_raw_fd(),
+            libc::syscall(
+                libc::SYS_statx,
+                libc::c_long::from(self.fd.as_raw_fd()),
                 c"".as_ptr(),
-                libc::AT_EMPTY_PATH,
-                libc::STATX_INO | libc::STATX_BTIME,
-                &mut sx,
+                libc::c_long::from(libc::AT_EMPTY_PATH),
+                want as libc::c_ulong,
+                &mut sx as *mut Statx,
             )
         };
-        let want = libc::STATX_INO | libc::STATX_BTIME;
-        if r != 0 || sx.stx_mask & want != want {
+        if r != 0 || sx.mask & want != want {
             return None;
         }
         Some(format!(
             "{}:{}:{}:{}.{}",
-            sx.stx_dev_major,
-            sx.stx_dev_minor,
-            sx.stx_ino,
-            sx.stx_btime.tv_sec,
-            sx.stx_btime.tv_nsec
+            sx.dev_major, sx.dev_minor, sx.ino, sx.btime.sec, sx.btime.nsec
         ))
     }
 
@@ -826,6 +865,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Finding M-6: the identity read through the system call is what libc's
+    /// own `statx` (glibc's; libc has none for musl) and stat(2) say of the
+    /// same file, for a file, a folder and a link held unfollowed.
+    #[test]
+    fn m6_an_identity_is_what_statx_and_stat_say() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tmp("m6").canonicalize().unwrap();
+        std::fs::write(d.join("f"), b"x").unwrap();
+        std::fs::create_dir(d.join("d")).unwrap();
+        std::os::unix::fs::symlink("f", d.join("l")).unwrap();
+        let dir = open_from_root(&d, |_| Ok(())).unwrap();
+        for n in ["f", "d", "l"] {
+            let h = dir.child(n.as_ref()).unwrap();
+            let got = h.identity();
+            #[cfg(target_env = "gnu")]
+            {
+                let p = CString::new(d.join(n).to_str().unwrap()).unwrap();
+                // SAFETY: a zeroed out buffer and a C string.
+                let mut sx: libc::statx = unsafe { std::mem::zeroed() };
+                let r = unsafe {
+                    libc::statx(
+                        libc::AT_FDCWD,
+                        p.as_ptr(),
+                        libc::AT_SYMLINK_NOFOLLOW,
+                        libc::STATX_INO | libc::STATX_BTIME,
+                        &mut sx,
+                    )
+                };
+                assert_eq!(r, 0);
+                let want = (sx.stx_mask & libc::STATX_BTIME != 0).then(|| {
+                    format!(
+                        "{}:{}:{}:{}.{}",
+                        sx.stx_dev_major,
+                        sx.stx_dev_minor,
+                        sx.stx_ino,
+                        sx.stx_btime.tv_sec,
+                        sx.stx_btime.tv_nsec
+                    )
+                });
+                assert_eq!(got, want, "{n}");
+            }
+            let m = std::fs::symlink_metadata(d.join(n)).unwrap();
+            if let Some(got) = got {
+                let (maj, min) = (libc::major(m.dev()), libc::minor(m.dev()));
+                assert!(
+                    got.starts_with(&format!("{maj}:{min}:{}:", m.ino())),
+                    "{n}: {got}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

@@ -1228,6 +1228,149 @@ fn rr3_2_a_codex_config_hard_linked_before_the_chat_refuses_the_start() {
     );
 }
 
+/// Review RR4-2: the two limits of the `.codex` walk refuse the start, and
+/// only past them: 16 folders deep and 4,096 entries (counted over the
+/// whole tree) are read, one more of either is not.
+#[test]
+fn rr4_2_a_codex_past_the_walks_limits_refuses_the_start() {
+    let t = Tree::new();
+    let chat = t.p("chat");
+    let c = ConfigDir {
+        base: chat.clone(),
+        dir: chat.clone(),
+    };
+    let codex = t.base.join("chat/.codex");
+    let deep = |n: usize| (0..n).fold(codex.clone(), |p, _| p.join("d"));
+    std::fs::create_dir_all(deep(16)).unwrap();
+    assert_eq!(ready_config_dir(&c), Ok(false));
+    std::fs::create_dir(deep(17)).unwrap();
+    let e = ready_config_dir(&c).unwrap_err();
+    assert!(e.contains("more than 16 folders deep"), "{e}");
+    std::fs::remove_dir_all(&codex).unwrap();
+    // Two folders and 4,094 files in them: 4,096 entries.
+    for d in ["a", "b"] {
+        std::fs::create_dir_all(codex.join(d)).unwrap();
+        for i in 0..2047 {
+            std::fs::write(codex.join(d).join(i.to_string()), b"").unwrap();
+        }
+    }
+    assert_eq!(ready_config_dir(&c), Ok(false));
+    std::fs::write(codex.join("a/one-more"), b"").unwrap();
+    let e = ready_config_dir(&c).unwrap_err();
+    assert!(e.contains("more than 4096 entries"), "{e}");
+}
+
+/// Review RR4-1 (red first): the account's home is reached through a
+/// relative link (as `/var/lib/derm` linked to a data disk is), and Codex's
+/// folder is the project home. The chain names the home by its real path
+/// and the layer names the project through the link, so [`argv`] filed the
+/// home's binds as outside the project, before it is bound back, and that
+/// bind undid them. Red on `624b7a7`: `ro` before `back`, and `chatWrite=1`
+/// in the run.
+///
+/// The run needs the two things that let such a chat start at all: root's
+/// link (`rule_fd` refuses anyone else's; so run by a person this is exit
+/// 126), and a `projects/.derm-tool` already on the host (without one the
+/// stage inside opens the tool folder by the linked path, with no link
+/// followed, and refuses the start). A tool command still does not start.
+#[test]
+fn rr4_1_a_link_on_the_accounts_path_keeps_the_project_codex_read_only() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    std::os::unix::fs::symlink("acct", t.base.join("al")).unwrap();
+    std::fs::create_dir(t.base.join("acct/projects").join(TOOL_DIR)).unwrap();
+    let acct = t.p("al");
+    let home = t.p("al/projects/aaaaaaaaaaaaaaaa/home");
+    let real = std::fs::canonicalize(&home).unwrap();
+    let real = real.to_str().unwrap();
+    assert_ne!(real, home);
+    let sockdir = format!("{home}/{CODEX_APP_SERVER_DIR}");
+    std::fs::create_dir_all(&sockdir).unwrap();
+    let kept = "model = \"m\"\n";
+    std::fs::write(format!("{home}/.codex/config.toml"), kept).unwrap();
+    let chat = t.p("chat");
+    let folders = vec![chat.clone()];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    t.own();
+    if role_uid().is_some() {
+        std::os::unix::fs::lchown(t.base.join("al"), Some(0), Some(0)).unwrap();
+    }
+    let _daemon = listen(&t.p(&format!(
+        "acct/projects/aaaaaaaaaaaaaaaa/home/{CODEX_APP_SERVER_DIR}/s"
+    )));
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    )
+    .for_codex();
+    l.hide.push(t.p("fake/resolve.sock"));
+    crate::run::user::chat::codex_config_cover(&mut l, &chat, &s(&["-C", &home]), &pc).unwrap();
+    assert!(
+        l.config_dirs.iter().any(|c| c.dir == real),
+        "{:?}",
+        l.config_dirs
+    );
+    // derm's own arguments: the project is bound back, then its home's
+    // `.codex` read-only, then the cover.
+    let a = argv(&l, &[], None);
+    let at = |w: [&str; 2]| {
+        a.windows(2)
+            .position(|x| x == w)
+            .unwrap_or_else(|| panic!("{w:?}: {a:?}"))
+    };
+    let back = at(["--bind", l.project.as_deref().unwrap()]);
+    let ro = at(["--ro-bind", &format!("{real}/.codex")]);
+    let covered = at(["--tmpfs", &l.cover_dirs[0]]);
+    eprintln!("RR4-1: back {back}, ro {ro}, covered {covered}");
+    spec.mount = Some(l);
+    let dir = format!("{acct}/projects/{TOOL_DIR}");
+    let write = |key: &str, sh: &str| {
+        format!(
+            "o=$({sh} -c 'echo x >> {home}/.codex/config.toml' 2>&1); c=$?; case \"$c:$o\" in 0:*) echo {key}=1;; *'Read-only file system'*) echo {key}=ro;; *) echo \"{key}=other:$c:$o\";; esac; "
+        )
+    };
+    let script = format!(
+        "{}{}echo seen=$(ls -A {sockdir})\n",
+        write("toolWrite", &format!("{dir}/bash")),
+        write("chatWrite", "/bin/bash"),
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("RR4-1: {out}");
+    assert_eq!(
+        std::fs::read_to_string(format!("{home}/.codex/config.toml")).unwrap(),
+        kept,
+        "{out}"
+    );
+    if role_uid().is_some() {
+        assert_eq!(code, 0, "{out}");
+        for (k, v) in [("chatWrite", "ro"), ("seen", "")] {
+            assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
+        }
+    } else {
+        assert_eq!(code, 126, "{out}");
+    }
+    assert!(back < ro && ro < covered, "{back} {ro} {covered}: {a:?}");
+}
+
 /// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2
 /// can resolve by `which` (the list copied from `shell_detect.rs:42-47` at
 /// `rust-v0.167.2`, [`CODEX_SHELL_NAMES`]) is found first in the tool

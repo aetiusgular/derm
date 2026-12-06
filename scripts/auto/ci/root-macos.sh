@@ -30,8 +30,11 @@ DG=derm-agents DGID=4912 C=derm-cic CU=613 CSLUG=cic
 CH=/private/var/lib/derm/agents/$CSLUG
 LIB=/usr/local/lib/derm REGDIR=/private/etc/derm
 HSUDOERS=/private/etc/sudoers.d/ci-derm-helper
+# M1-1: the account derm's own installer makes and its undo removes.
+ISLUG=cim I=derm-cim
+IPLIST=/Library/LaunchDaemons/io.github.aetiusgular.derm.agents-pf.plist
 
-for x in "$A" "$B" "$C"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
+for x in "$A" "$B" "$C" "$I"; do id "$x" >/dev/null 2>&1 && { echo "$x exists; this test starts from none" >&2; exit 2; }; done
 for g in "$G" "$DG"; do dscl . -read "/Groups/$g" >/dev/null 2>&1 && { echo "$g exists" >&2; exit 2; }; done
 for d in "$LIB" "$REGDIR" /private/var/lib/derm; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 
@@ -47,6 +50,16 @@ cleanup() {
 	pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
 	rm -f "$SUDOERS" "$HSUDOERS"
 	id "$C" >/dev/null 2>&1 && sysadminctl -deleteUser "$C" >/dev/null 2>&1
+	# M1-1: only what a failed installer block left.
+	[ -f "$S/policy.before" ] && pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1
+	id "$I" >/dev/null 2>&1 && sysadminctl -deleteUser "$I" >/dev/null 2>&1
+	if [ -e "$IPLIST" ]; then
+		launchctl bootout system/io.github.aetiusgular.derm.agents-pf >/dev/null 2>&1
+		pfctl -a com.apple/derm-agents -F all >/dev/null 2>&1
+		rm -f "$IPLIST"
+	fi
+	rm -rf /private/var/db/derm
+	rm -f "/private/etc/sudoers.d/derm-${SUDO_USER:-none}" /private/etc/ssh/sshd_config.d/100-derm.conf
 	dseditgroup -o delete "$DG" >/dev/null 2>&1
 	# p5e: a uchg/uappnd entry a failed check left would stop rm -rf.
 	[ -e /private/var/lib/derm ] && chflags -R -P nouchg,nouappnd /private/var/lib/derm >/dev/null 2>&1
@@ -166,6 +179,77 @@ crontab -r -u "$A" >/dev/null 2>&1
 echo "$A" >>"$CRONDENY"
 echo '0 0 1 1 * /usr/bin/true' | as "$A" crontab - >/dev/null 2>&1 && bad "cron.deny did not stop $A" || ok "cron.deny stops $A"
 
+echo "== derm's own installer and undo, under the Mac's password policy (M1-1)"
+# The runner's stock policy lets an empty password through
+# ('^$|.{4,}+', com.apple.defaultpasswordpolicy); a Mac with FileVault has
+# '.{4,}+' (com.apple.defaultpasswordpolicy.fde, Tony's Mac, M1), under which
+# sysadminctl -addUser with an empty password exits 0 and makes no record.
+# So this sets the Mac's, and puts the runner's back.
+set_policy() {
+	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+		'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+		"<plist version=\"1.0\"><dict><key>policyCategoryPasswordContent</key><array><dict><key>policyContent</key><string>policyAttributePassword matches '$1'</string><key>policyIdentifier</key><string>com.apple.defaultpasswordpolicy.fde</string></dict></array></dict></plist>" >"$S/policy.plist"
+	pwpolicy -setaccountpolicies "$S/policy.plist" >/dev/null 2>&1
+	pwpolicy -getaccountpolicies 2>/dev/null | grep -Fq "matches '$1'"
+}
+installer_block() {
+	local P="${SUDO_USER:-}" out code pkg
+	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
+	pkg="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+	note "audit user of this run: $(id -A 2>&1 | tr '\n' ' '); person: $P $(id -u "$P")"
+	pwpolicy -getaccountpolicies 2>/dev/null | sed '1d' >"$S/policy.before"
+	# A policy no password of derm's meets: the real 5402 and exit 0.
+	set_policy '.{200,}' || { bad "the test policy was not set"; return; }
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	case "$code:$out" in
+	1:*"(5402)"*"uninstall.sh --account $ISLUG"*)
+		case "$out" in *"no record"*) ok "a refused password stops the install at the read-back, 5402 named" ;; *) bad "the install went past a refused password" ;; esac ;;
+	*) bad "install under a policy that refuses: exit $code" ;;
+	esac
+	printf '%s\n' "$out" | tail -12 | sed 's/^/    /'
+	installer_undo "after the stopped install"
+	set_policy '.{4,}+' || { bad "the Mac's policy was not set"; return; }
+	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$DERM_CI_DERM" --yes 2>&1)"; code=$?
+	[ "$code" = 0 ] && ok "install.sh under the Mac's policy: exit 0" || bad "install.sh under the Mac's policy: exit $code"
+	printf '%s\n' "$out" | tail -16 | sed 's/^/    /'
+	out="$(dscl . -read "/Users/$I" RealName NFSHomeDirectory UserShell 2>&1 | tr '\n' ' ')"
+	case "$out" in *"/private/var/lib/derm/agents/$ISLUG"*"derm agent $ISLUG"*"/usr/bin/false"*) ok "the record is the one asked for" ;; *) bad "the record: $out" ;; esac
+	out="$(dsmemberutil checkmembership -U "$I" -G com.apple.access_disabled 2>&1)"
+	[ "$out" = "user is a member of the group" ] && ok "the account is in com.apple.access_disabled" || bad "access_disabled: $out"
+	out="$(dscl . -authonly "$I" "" 2>&1)"
+	id "$I" >/dev/null 2>&1 || out="no account $I"
+	case "$out" in *eDSAuthAccountDisabled*|*eDSAuthFailed*) ok "an empty password does not sign in (${out%%$'\n'*})" ;; *) bad "an empty password: $out" ;; esac
+	# The wall the install leaves: the anchor's block rules, the LaunchDaemon's
+	# -E token (it runs on its own, so up to 10 s), and the account's refusal.
+	for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q '^Token' /private/var/db/derm/pf.token 2>/dev/null && break; sleep 1; done
+	grep -q '^Token' /private/var/db/derm/pf.token 2>/dev/null && ok "derm's LaunchDaemon took its pf -E token" || bad "no pf token: $(ls -ld /private/var/db /private/var/db/derm 2>&1 | tr '\n' ' ')"
+	out="$(pfctl -a com.apple/derm-agents -s rules 2>/dev/null | grep -c '^block return out')"
+	[ "$out" -ge 2 ] && ok "the anchor holds its block rules ($out)" || bad "the anchor's block rules: $out"
+	if /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ 2>/dev/null; then
+		as "$I" /usr/bin/true || bad "$I runs nothing through sudo, so the next check shows nothing"
+		as "$I" /usr/bin/curl -sS -m 10 -o /dev/null https://www.apple.com/ >/dev/null 2>&1 && bad "$I reached the network after derm's install" || ok "$I does not reach the network, root does"
+	else
+		note "root could not reach the network (runner's own network)"
+	fi
+	installer_undo "after the install"
+	pwpolicy -setaccountpolicies "$S/policy.before" >/dev/null 2>&1 || note "the runner's policy was not put back"
+}
+installer_undo() {
+	local out code left="" x
+	if [ ! -x "$LIB/agent-user/uninstall.sh" ]; then bad "$1: no undo at $LIB/agent-user/uninstall.sh"; return; fi
+	out="$("$LIB/agent-user/uninstall.sh" --account "$ISLUG" --yes 2>&1)"; code=$?
+	dscl . -read "/Users/$I" UniqueID 2>&1 | grep -q eDSRecordNotFound || left="$left $I"
+	dscl . -read "/Groups/$DG" PrimaryGroupID 2>&1 | grep -q eDSRecordNotFound || left="$left $DG"
+	for x in "$LIB" "$REGDIR" /private/var/lib/derm /private/var/db/derm "$IPLIST" "/private/etc/sudoers.d/derm-${SUDO_USER:-}" /private/etc/ssh/sshd_config.d/100-derm.conf; do
+		[ -e "$x" ] && left="$left $x"
+	done
+	if [ "$code" = 0 ] && [ -z "$left" ]; then ok "$1: the one undo command leaves nothing"; else
+		bad "$1: the undo: exit $code, left:$left"
+		printf '%s\n' "$out" | tail -12 | sed 's/^/    /'
+	fi
+}
+installer_block
+
 echo "== derm's root helper and run-as (p3c's root-macos blocks; contract C5)"
 # DERM_CI_DERM: the built derm; DERM_CI_TESTS: derm-cli's unit-test binary
 # (the workflow builds both as the runner's user before this script).
@@ -263,7 +347,42 @@ derm_blocks() {
 	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
+	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse
+	# (there is no codex here); only its log entry is read below.
+	printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/plan" && chown "$P" "$T/plan" && chmod 0600 "$T/plan"
+	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
+	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
+	i6_log
 	rm -f "$HSUDOERS"
+}
+
+# I-6: each sweep's entry in the system log, read by the contract's command
+# (C2 (6), "The sweep's record") for up to 30 s: root's, and its text in
+# clear. Not by program path: macOS 26 gives the helper's entries the path of
+# its identical copy bin/derm (CI run 47681287894). A control written as root
+# tells a log that gives nothing back (a note) from a missing entry (a fail).
+i6_log() {
+	local m code n=0 until=$(($(date +%s) + 30))
+	/usr/bin/logger "derm sweep control $$"
+	while :; do
+		n=$((n + 1))
+		/usr/bin/log show --last 5m --style ndjson --predicate 'eventMessage BEGINSWITH "derm sweep"' >"$S/log.out" 2>"$S/log.err"; code=$?
+		grep '"formatString":"derm sweep ' "$S/log.out" | grep '"userID":0,' >"$S/log.ours"
+		grep -q "derm sweep control $$" "$S/log.out" && grep -Fq 'mode=\"sweep-only\" account=\"'"$C" "$S/log.ours" && grep -Fq 'mode=\"start ci-i6\" account=\"'"$C" "$S/log.ours" && break
+		[ "$(date +%s)" -ge "$until" ] && break
+		sleep 3
+	done
+	note "log show: exit $code, $n read(s), $(wc -l <"$S/log.ours" | tr -d ' ') of the helper's entries"
+	for m in sweep-only "start ci-i6"; do
+		if grep -Fq 'mode=\"'"$m"'\" account=\"'"$C"'\" refused=\"no\" bootout=\"' "$S/log.ours"; then
+			ok "the system log holds the sweep of \"$m\", uid 0, its text in clear"
+		elif grep -q "derm sweep control $$" "$S/log.out"; then
+			bad "the system log gave the control back and no readable entry of \"$m\""
+		else
+			note "NOT CHECKED: the system log gave not even the control back (\"$m\")"
+		fi
+	done
+	[ "$(grep -c 'mode=' "$S/log.ours")" -ge 2 ] || { head -5 "$S/log.err"; cut -c1-1200 "$S/log.out" | head -8; } | sed 's/^/    /'
 }
 derm_blocks
 

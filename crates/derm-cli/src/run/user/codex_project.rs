@@ -113,8 +113,20 @@ pub(crate) fn is_root(dir: &Path) -> bool {
 
 /// Stops the start when a project layer Codex would read for a chat in
 /// `cwd` sets a key of [`refused_key`]. A `.codex` that is a link, a file
-/// that is a link or over 1 MiB, or text that is not TOML stops it too.
+/// that is a link or over 1 MiB, or text that is not TOML stops it too, and
+/// so does a folder, or a `.git` that decides the walk, the person cannot
+/// look in (review M6R-2): Codex reads it as the account.
 pub(crate) fn refusal(cwd: &Path) -> Result<(), String> {
+    use crate::run::claude_gate::git_there;
+    for d in cwd.ancestors() {
+        let git = d.join(".git");
+        if git_there(&git)? && git.is_dir() {
+            git_there(&git.join("HEAD"))?;
+        }
+        if is_root(d) {
+            break;
+        }
+    }
     for dir in layer_dirs(cwd) {
         let folder = dir.join(".codex");
         // A `.codex` that is a plain file is no layer (Codex reads only a
@@ -223,9 +235,16 @@ pub(crate) fn config_dirs(
                     }
                 }
             }
-            let Ok(real) = std::fs::canonicalize(d) else {
-                continue;
-            };
+            // Review M6R-1: a folder that does not resolve for the person
+            // (the account's own, 0700) may still be one Codex reads and a
+            // command writes; skipped, its `.codex` stayed writable. One
+            // that is not there refuses too: a command could make it.
+            let real = std::fs::canonicalize(d).map_err(|e| {
+                format!(
+                    "{}: {e}; Codex reads its project config (.codex) there and derm cannot reach the folder as you, so it cannot keep that config read-only; start the chat from a folder you can open",
+                    d.display()
+                )
+            })?;
             if let Some(b) = under(&real) {
                 out.insert(crate::run::mount::ConfigDir {
                     base: b.to_string_lossy().into_owned(),
@@ -296,6 +315,174 @@ pub(crate) fn layer_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `f` as a person who is not the account: as root, on a thread
+    /// whose effective uid is 4321 (the raw call changes this thread only);
+    /// else as the caller, for whom [`close`] shuts the folder.
+    fn as_person<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                if derm_core::platform::effective_user() == 0 {
+                    // SAFETY: three integers; this thread ends with `f`.
+                    let r = unsafe { libc::syscall(libc::SYS_setresuid, -1i64, 4321i64, -1i64) };
+                    assert_eq!(r, 0);
+                }
+                f()
+            })
+            .join()
+            .unwrap()
+        })
+    }
+
+    /// `p` open to the account alone (0700), or, where the tests are not
+    /// root, to nobody; `false` opens it again.
+    fn close(p: &Path, shut: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = derm_core::platform::effective_user() == 0;
+        if root {
+            std::os::unix::fs::chown(p, Some(65534), Some(65534)).unwrap();
+        }
+        let mode = match (shut, root) {
+            (false, _) => 0o755,
+            (true, true) => 0o700,
+            (true, false) => 0,
+        };
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Reviews M6R-1 and M6R-2 (red first), as another uid than the
+    /// account's: a folder of the chain the person cannot look in is not
+    /// "not there". The cover of `.codex` (`-C` two levels down, and the
+    /// account's own 0700 home) and the start's read of the project config
+    /// (Codex's and Claude Code's; `packages/api` itself is `derm run
+    /// --cwd`'s case, which resolves without a right on the folder) refuse
+    /// the start and name the folder; open, each reads as before. Red on
+    /// `239e4de`: `Ok` with the folder left out, and `Ok(())`.
+    #[test]
+    fn m6r_a_folder_the_person_cannot_look_in_refuses_the_start() {
+        use crate::run::claude_gate::chat_folder_settings_refusal as claude;
+        let d = std::env::temp_dir().join(format!("dpa-m6r-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("chat/packages/api/.codex")).unwrap();
+        std::fs::create_dir_all(d.join("chat/packages/api/.claude")).unwrap();
+        let d = std::fs::canonicalize(&d).unwrap();
+        let (chat, up) = (d.join("chat"), d.join("chat/packages"));
+        let api = up.join("api");
+        let writes = vec![chat.to_string_lossy().into_owned()];
+        let cover = || as_person(|| config_dirs(&[chat.clone(), api.clone()], &writes));
+        assert_eq!(cover().unwrap().len(), 3);
+        assert_eq!(as_person(|| refusal(&api)), Ok(()));
+        assert_eq!(as_person(|| claude(&api)), Ok(()));
+        std::fs::write(
+            api.join(".codex/config.toml"),
+            "model_instructions_file = \"/x\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            api.join(".claude/settings.json"),
+            r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:9"}}"#,
+        )
+        .unwrap();
+        let mut bad = Vec::new();
+        let mut check = |what: &str, got: Result<(), String>, names: &Path| match got {
+            Err(e) if e.contains(&names.display().to_string()) && e.contains("start the chat") => {}
+            got => bad.push(format!("{what}: {got:?}")),
+        };
+        for shut in [&up, &api] {
+            close(shut, true);
+            check("codex", as_person(|| refusal(&api)), &api);
+            check("claude", as_person(|| claude(&api)), &api);
+            if *shut == up {
+                check("cover", cover().map(drop), &api);
+            } else {
+                // Its own name resolves, so it is covered.
+                assert_eq!(cover().unwrap().len(), 3);
+            }
+            close(shut, false);
+        }
+        // The account's home, 0700: `-C <project home>`. `writes` names
+        // folders in it too, which do not resolve, and that alone refuses
+        // nothing (every Codex chat has them).
+        let home = d.join("acct/projects/p/home");
+        std::fs::create_dir_all(&home).unwrap();
+        close(&d.join("acct"), true);
+        let w = [writes.clone(), vec![home.to_string_lossy().into_owned()]].concat();
+        let one = as_person(|| config_dirs(std::slice::from_ref(&chat), &w));
+        assert_eq!(one.unwrap().len(), 1);
+        let both = as_person(|| config_dirs(&[chat.clone(), home.clone()], &w));
+        check("home", both.map(drop), &home);
+        close(&d.join("acct"), false);
+        assert!(bad.is_empty(), "{bad:#?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// M6R-2's class, one step on (red first): the repository's root decides
+    /// which folders are read, and a `.git` the person cannot look in (the
+    /// account's, 0700, or a link into such a folder) read as "no
+    /// repository", so the root's own config was not read. It refuses; a
+    /// `.git` that is not there, or has no `HEAD`, reads as before, and one
+    /// above the nearest root is not looked at.
+    #[test]
+    fn m6r_a_git_folder_the_person_cannot_look_in_refuses_the_start() {
+        use crate::run::claude_gate::chat_folder_settings_refusal as claude;
+        let d = std::env::temp_dir().join(format!("dpa-m6rg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let (repo, sub) = (d.join("repo"), d.join("repo/pkg"));
+        std::fs::create_dir_all(&sub).unwrap();
+        let git = repo.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        assert_eq!(as_person(|| refusal(&sub)), Ok(()));
+        std::fs::write(git.join("HEAD"), "x").unwrap();
+        assert_eq!(as_person(|| refusal(&sub)), Ok(()));
+        close(&git, true);
+        let shut = as_person(|| refusal(&sub));
+        // Claude Code asks only whether `.git` is there.
+        assert_eq!(as_person(|| claude(&sub)), Ok(()));
+        // Below it, a root of its own: the shut one is not reached.
+        std::fs::write(sub.join(".git"), "gitdir: x\n").unwrap();
+        assert_eq!(as_person(|| refusal(&sub)), Ok(()));
+        std::fs::remove_file(sub.join(".git")).unwrap();
+        close(&git, false);
+        // A link into a folder only the account can look in.
+        std::fs::create_dir_all(d.join("priv/g")).unwrap();
+        std::fs::write(d.join("priv/g/HEAD"), "x").unwrap();
+        std::fs::remove_dir_all(&git).unwrap();
+        std::os::unix::fs::symlink(d.join("priv/g"), &git).unwrap();
+        close(&d.join("priv"), true);
+        let links = [as_person(|| refusal(&sub)), as_person(|| claude(&sub))];
+        close(&d.join("priv"), false);
+        for (i, got) in [&shut, &links[0], &links[1]].into_iter().enumerate() {
+            assert!(
+                got.as_ref()
+                    .is_err_and(|e| e.contains(&git.display().to_string())),
+                "{i}: {got:?} {shut:?} {links:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// M6R-2: only "not found" means not there. A path that goes through a
+    /// file (ENOTDIR), a loop of links (ELOOP) or a name too long refuses.
+    #[test]
+    fn m6r_only_not_found_means_not_there() {
+        let d = std::env::temp_dir().join(format!("dpa-m6re-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("file"), "").unwrap();
+        std::os::unix::fs::symlink("loop", d.join("loop")).unwrap();
+        let read = |p: &Path| {
+            crate::run::claude_gate::read_chat_file(&p.join(".c/config.toml"), &p.join(".c"))
+        };
+        assert_eq!(read(&d), Ok(None));
+        assert_eq!(read(&d.join("missing")), Ok(None));
+        let long = d.join("n".repeat(300));
+        let got: Vec<_> = [d.join("file"), d.join("loop"), long]
+            .iter()
+            .map(|p| read(p).is_err())
+            .collect();
+        assert_eq!(got, [true, true, true]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 
     /// N-1 (d), review C-4 (red first): each key a trusted project layer
     /// keeps and that acts in the chat's own domain stops the start, in

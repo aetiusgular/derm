@@ -740,3 +740,51 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
     assert_eq!(said.code, 1, "{said:?}");
     assert_eq!(read_person(&h.0), Ok(Some("tony".into())));
 }
+
+/// M1-1, the Mac's run of 6 Dec: `sysadminctl -addUser` exits 0 and makes
+/// no record. The install stops there, and the one undo command clears all
+/// it made.
+#[test]
+fn m11_an_install_that_made_no_account_is_undone_by_the_one_undo() {
+    let mut h = mac();
+    h.reply(
+        "/usr/sbin/sysadminctl -addUser derm-max -fullName derm agent max -UID 601 -GID 601 \
+         -shell /usr/bin/false -home /private/var/lib/derm/agents/max -password -",
+        0,
+        "New account password error.  (5402)\n",
+    );
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(said.err.join("\n").contains("no record"), "{said:?}");
+    assert!(h.lstat(REG).is_some());
+    let said = uninstall(&Env::good(), &mut h, &args(&["--account", "max"]));
+    assert_eq!(said.code, 0, "{said:?}");
+    assert!(h.lstat(REG).is_none());
+    assert!(!h.calls.iter().any(|c| c.contains("-deleteUser")));
+}
+
+/// M1-1: `sysadminctl -addUser` of a name that is there exits 0 too ("User
+/// named '...' already exists.", V by run, CI run 47678414012). A user of
+/// that name refuses the install before anything changes, so derm never
+/// disables it and the undo is not left facing an account not derm's.
+#[test]
+fn m11_a_user_of_that_name_refuses_the_install_with_nothing_changed() {
+    let mut h = mac();
+    h.reply(
+        "/usr/bin/dscl . -list /Users UniqueID",
+        0,
+        "root 0\ntony 501\nderm-max             777\n",
+    );
+    let files = h.files.clone();
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err.join("\n").contains("derm-max") && said.err.join("\n").contains("nothing changed"),
+        "{said:?}"
+    );
+    assert_eq!(h.files, files);
+    assert!(!h
+        .calls
+        .iter()
+        .any(|c| c.contains("sysadminctl") || c.contains("pwpolicy") || c.contains("pfctl")));
+}
