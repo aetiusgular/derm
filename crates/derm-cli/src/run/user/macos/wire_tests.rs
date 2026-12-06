@@ -281,3 +281,94 @@ fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
     assert_eq!(r["idle"], true);
     assert!(r.get("how").is_some() && r.get("sweep").is_none(), "{r}");
 }
+
+// ---- P3B-R1: the end-of-chat sweep's run (C2 (6), RCHK6-3) ----
+
+fn sh(script: &str) -> Vec<String> {
+    ["/bin/sh", "-c", script].map(String::from).to_vec()
+}
+
+/// The end-of-chat sweep's line runs with no environment and nothing on
+/// stdin, its exit read: 0 is `Ok`, anything else names the exit.
+#[test]
+fn p3b_r1_the_end_sweep_runs_with_no_environment_and_its_exit_decides() {
+    let long = Duration::from_secs(20);
+    assert_eq!(run_bounded(&sh("exit 0"), long), Ok(()));
+    // No variable reaches it (sudo would clear them anyway, C5), and stdin
+    // is at its end. (dash gives an unset PATH a default, so PATH is not
+    // asked; `cargo test` sets CARGO.)
+    assert_eq!(
+        run_bounded(
+            &sh("[ -z \"${HOME+x}${USER+x}${LOGNAME+x}${CARGO+x}\" ] && ! read x"),
+            long
+        ),
+        Ok(())
+    );
+    let e = run_bounded(&sh("exit 3"), long).unwrap_err().to_string();
+    assert!(e.contains("exit 3") || e.contains("exited 3"), "{e}");
+    let e = run_bounded(&["/nonexistent/p5b-sudo".to_string()], long)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("/nonexistent/p5b-sudo"), "{e}");
+}
+
+/// A sweep that does not end within its bound is sent SIGTERM (sudo
+/// passes it on to the helper, C2 (5)'s sources) and said; `derm run` does
+/// not wait on it for ever.
+#[test]
+fn p3b_r1_a_sweep_past_its_bound_is_stopped_and_said() {
+    let t = std::time::Instant::now();
+    let e = run_bounded(&sh("sleep 30"), Duration::from_millis(300))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("did not finish within"), "{e}");
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}
+
+// ---- p5e: review 1 L4 / review 2 L1 and L2 ----
+
+/// Review 2 L1: `kill`'s result is read and said: a pid that is not there
+/// gives "could not be sent" with the reason, a child of ours "was sent".
+#[test]
+fn p5e_sigterms_result_is_checked_and_said() {
+    // Above every pid_max, so no process can have it.
+    let e = sigterm(0x7fff_fff0);
+    assert!(
+        e.starts_with("SIGTERM could not be sent to it: ") && e.contains("No such process"),
+        "{e}"
+    );
+    let mut c = std::process::Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .unwrap();
+    assert_eq!(sigterm(c.id()), "it was sent SIGTERM");
+    let _ = c.wait();
+}
+
+/// Review 1 L4 / review 2 L1: a helper that ignores SIGTERM past the bound
+/// is reported still running (the caller then keeps the account's lock),
+/// with the signal's result; the helper's "swept, entries left" exit is
+/// its own kind.
+#[test]
+fn p5e_a_sweep_that_ignores_sigterm_is_still_running_and_exit_2_is_left() {
+    let t = std::time::Instant::now();
+    let r = run_bounded(&sh("trap '' TERM; sleep 4"), Duration::from_millis(300));
+    let Err(chat::SweepFail::Running(why)) = &r else {
+        panic!("{r:?}");
+    };
+    assert!(
+        why.contains("did not finish within")
+            && why.contains("it was sent SIGTERM")
+            && why.contains("still running"),
+        "{why}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+    assert_eq!(
+        run_bounded(&sh("exit 2"), Duration::from_secs(20)),
+        Err(chat::SweepFail::Left("/bin/sh exited 2".into()))
+    );
+    assert_eq!(
+        run_bounded(&sh("exit 1"), Duration::from_secs(20)),
+        Err(chat::SweepFail::Failed("/bin/sh exited 1".into()))
+    );
+}

@@ -52,6 +52,8 @@ struct Fake {
     made: Vec<(String, u32, u32)>,
     script: Option<(String, String)>,
     cwd: Option<String>,
+    /// P3B-R1: what `remove_chats` answers.
+    chats: Result<usize, ChatsErr>,
 }
 
 impl Fake {
@@ -107,6 +109,7 @@ impl Fake {
             made: vec![],
             script: None,
             cwd: None,
+            chats: Ok(2),
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -198,6 +201,11 @@ impl Host for Fake {
             },
         ));
         Ok(())
+    }
+    fn remove_chats(&mut self, home: &str, uid: u32) -> Result<usize, ChatsErr> {
+        assert_eq!((home, uid), (HOME, UID));
+        self.calls.push("remove_chats".into());
+        self.chats.clone()
     }
     fn write_script(&mut self, path: &str, text: &str, uid: u32) -> Result<(), String> {
         assert_eq!(uid, UID);
@@ -848,9 +856,17 @@ fn sweep_only_prints_one_swept_line_on_stdout_and_refuses_on_a_leftover() {
     let mut h = Fake::new();
     let (code, why) = run_mode(&mut h, &sweep_args());
     assert_eq!(code, 0, "{why}");
+    // P3B-R1: after a clean sweep, the account's chat folders go.
     assert_eq!(
         h.calls,
-        ["clear_env", "audit_uid", "account", "real_path", "sweep"]
+        [
+            "clear_env",
+            "audit_uid",
+            "account",
+            "real_path",
+            "sweep",
+            "remove_chats"
+        ]
     );
     assert_eq!(h.out.len(), 1, "{:?}", h.out);
     let v: serde_json::Value = serde_json::from_str(&h.out[0]).unwrap();
@@ -859,7 +875,8 @@ fn sweep_only_prints_one_swept_line_on_stdout_and_refuses_on_a_leftover() {
     assert_eq!(v["rounds"], 1);
     assert!(v["bootout"].is_null() && v["jobs"].is_null(), "{v}");
     assert!(!h.out[0].contains('\n'));
-    assert_eq!(h.said.len(), 1);
+    // The sweep's line, then P3B-R1's removal line.
+    assert_eq!(h.said.len(), 2, "{:?}", h.said);
     assert!(h.said[0].contains("ran clean"), "{:?}", h.said);
     // A leftover (the sweep's refusal) exits 1 and prints nothing on stdout.
     let mut h = Fake::new();
@@ -1274,4 +1291,508 @@ fn f3a_make_folder_refuses_an_entry_swapped_in_after_mkdirat_and_never_chowns_it
     // The folder it made itself still passes.
     make_folder_at_with(&home, "mine", uid, gid, &mut || {}).unwrap();
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+// ---- P3B-R1: the end of the account's last chat (C2 (6), C7) ----
+
+/// `--sweep-only` removes the account's chat folders (`<home>/chats/*`,
+/// with each chat's token file and headers script) only after a clean
+/// sweep: never after a refusal (a leftover could still be running), and a
+/// removal that fails exits 1, naming it, after the sweep's own line (the
+/// sweep did run). No new argument: the mode's line is unchanged.
+#[test]
+fn p3b_r1_sweep_only_removes_the_chat_folders_only_after_a_clean_sweep() {
+    let mut h = Fake::new();
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, 0, "{why}");
+    assert_eq!(h.calls.last().unwrap(), "remove_chats");
+    assert!(
+        h.said[1].contains("derm-max") && h.said[1].contains("removed 2 entries of ended chats"),
+        "{:?}",
+        h.said
+    );
+    // A refused sweep removes nothing.
+    let mut h = Fake::new();
+    h.fail = Fail::Sweep;
+    let (code, _) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, 1);
+    assert!(
+        !h.calls.iter().any(|c| c == "remove_chats"),
+        "{:?}",
+        h.calls
+    );
+    // A removal that fails: exit 1, named; the Swept line is still out.
+    let mut h = Fake::new();
+    h.chats = Err(ChatsErr::Refused(
+        "chats/c1: Operation not permitted".into(),
+    ));
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, 1);
+    assert!(
+        why.contains("derm-max") && why.contains("Operation not permitted"),
+        "{why}"
+    );
+    assert_eq!(h.out.len(), 1);
+    // Still no other word on the mode's line.
+    for extra in [["--chat", "c1"], ["--chat-dir", DIR]] {
+        let mut v = sweep_args();
+        v.extend(extra.map(String::from));
+        let mut h = Fake::new();
+        assert_eq!(run_mode(&mut h, &v).0, 1);
+        assert!(!h.calls.iter().any(|c| c == "remove_chats"));
+    }
+}
+
+/// The line `derm run` starts at a chat's end is exactly the helper's
+/// `--sweep-only` line, which the helper parses (the two sides joined),
+/// and nothing a caller could widen: only C5's helper under the root copy,
+/// a `derm-<slug>` account and a plain absolute home.
+#[test]
+fn p3b_r1_derm_runs_end_line_is_the_helpers_sweep_only_line() {
+    let helper = "/usr/local/lib/derm/bin/derm-macos-account";
+    let line = super::super::sweep_only_argv(helper, "derm-max", HOME).unwrap();
+    assert_eq!(
+        line,
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "--",
+            helper,
+            "--sweep-only",
+            "--account",
+            "derm-max",
+            "--home",
+            HOME
+        ]
+    );
+    assert_eq!(
+        parse_sweep(&line[5..]),
+        Ok(("derm-max".to_string(), HOME.to_string()))
+    );
+    for (h, a, home) in [
+        ("/tmp/derm-macos-account", "derm-max", HOME),
+        ("derm-macos-account", "derm-max", HOME),
+        (helper, "max", HOME),
+        (helper, "--idle", HOME),
+        (helper, "derm-max", "relative/home"),
+        (helper, "derm-max", "/private/var/lib/derm/agents/../max"),
+    ] {
+        assert!(
+            super::super::sweep_only_argv(h, a, home).is_err(),
+            "{h} {a} {home}"
+        );
+    }
+}
+
+/// A test folder that goes at the end.
+struct Scratch(std::path::PathBuf);
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(name: &str) -> (Scratch, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let base = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let real = std::fs::canonicalize(&base).unwrap();
+    let s = real.to_str().unwrap().to_string();
+    (Scratch(base), s)
+}
+
+fn dir700(p: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir(p).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// P3B-R1 on the system: the real removal empties `<home>/chats` (never
+/// `chats` itself) going by descriptor from the home, never through a
+/// link: a link inside a chat folder or in `chats` is removed as a link
+/// and what it points to stays; a `chats` that is a link, or a home that
+/// is not the account's, removes nothing. Run as the test's own user.
+#[test]
+fn p3b_r1_the_real_removal_empties_chats_by_descriptor_and_never_follows_a_link() {
+    let (_h, home) = scratch("p5b-rm-home");
+    let (_o, outside) = scratch("p5b-rm-outside");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    std::fs::write(format!("{outside}/keep.txt"), "keep").unwrap();
+    dir700(&format!("{outside}/keepdir"));
+    std::fs::write(format!("{outside}/keepdir/inner.txt"), "keep").unwrap();
+    // No chats folder yet: nothing to do.
+    assert_eq!(remove_chats_at(&home, uid), Ok(0));
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    let c1 = format!("{chats}/c1");
+    dir700(&c1);
+    std::fs::write(format!("{c1}/token"), "c0ffee").unwrap();
+    std::fs::write(format!("{c1}/otel-headers.sh"), "#!/bin/sh\n").unwrap();
+    dir700(&format!("{c1}/tmp"));
+    std::fs::create_dir_all(format!("{c1}/tmp/a/b/c")).unwrap();
+    std::fs::write(format!("{c1}/tmp/a/b/c/f"), "x").unwrap();
+    std::os::unix::fs::symlink(&outside, format!("{c1}/dirlink")).unwrap();
+    std::os::unix::fs::symlink(format!("{outside}/keep.txt"), format!("{c1}/filelink")).unwrap();
+    dir700(&format!("{chats}/c2"));
+    std::os::unix::fs::symlink(&outside, format!("{chats}/linkchat")).unwrap();
+    std::fs::write(format!("{chats}/afile"), "x").unwrap();
+    assert_eq!(remove_chats_at(&home, uid), Ok(4));
+    let left: Vec<_> = std::fs::read_dir(&chats).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(std::fs::symlink_metadata(&chats).unwrap().is_dir());
+    assert_eq!(
+        std::fs::read_to_string(format!("{outside}/keep.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{outside}/keepdir/inner.txt")).unwrap(),
+        "keep"
+    );
+    // `chats` itself a link: refused, nothing behind it removed.
+    std::fs::remove_dir(&chats).unwrap();
+    std::os::unix::fs::symlink(&outside, &chats).unwrap();
+    assert!(remove_chats_at(&home, uid).is_err());
+    assert!(std::path::Path::new(&format!("{outside}/keepdir/inner.txt")).exists());
+    std::fs::remove_file(&chats).unwrap();
+    // A home that is not the account's: refused, nothing removed.
+    dir700(&chats);
+    dir700(&format!("{chats}/c3"));
+    let e = remove_chats_at(&home, uid.wrapping_add(1))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("home"), "{e}");
+    assert!(std::path::Path::new(&format!("{chats}/c3")).exists());
+}
+
+/// P3B-R1: a tree deeper than the bound, or (as root) a folder that is not
+/// the account's, is left and named; every other chat folder still goes.
+#[test]
+fn p3b_r1_the_real_removal_leaves_and_names_what_it_will_not_enter_and_removes_the_rest() {
+    use std::os::unix::fs::MetadataExt;
+    let (_h, home) = scratch("p5b-rm-deep");
+    // SAFETY: getuid and geteuid cannot fail.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    let mut deep = format!("{chats}/deep");
+    for _ in 0..(CHATS_DEPTH + 4) {
+        std::fs::create_dir_all(&deep).unwrap();
+        deep.push_str("/d");
+    }
+    dir700(&format!("{chats}/c4"));
+    std::fs::write(format!("{chats}/c4/token"), "x").unwrap();
+    if euid == 0 {
+        let theirs = format!("{chats}/theirs");
+        dir700(&theirs);
+        std::fs::write(format!("{theirs}/f"), "x").unwrap();
+        std::os::unix::fs::chown(&theirs, Some(4242), Some(4242)).unwrap();
+    }
+    let e = remove_chats_at(&home, uid).unwrap_err().to_string();
+    assert!(e.contains("deep"), "{e}");
+    assert!(!std::path::Path::new(&format!("{chats}/c4")).exists());
+    if euid == 0 {
+        assert!(e.contains("theirs"), "{e}");
+        let f = format!("{chats}/theirs/f");
+        assert!(std::path::Path::new(&f).exists());
+        assert_eq!(std::fs::symlink_metadata(&f).unwrap().uid(), 0);
+    }
+}
+
+// ---- p5e: review 1 L1, L2 and review 2 L2 on the real removal ----
+
+/// `errno` set, as a failing `readdir` leaves it (a test's stand-in).
+fn set_errno(e: libc::c_int) {
+    // SAFETY: errno is this thread's own int.
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        *libc::__error() = e
+    };
+    // SAFETY: errno is this thread's own int.
+    #[cfg(not(target_vendor = "apple"))]
+    unsafe {
+        *libc::__errno_location() = e
+    };
+}
+
+/// Review 1 L1 (M4, M2): each refusal of the home and of `chats` says its
+/// own words, and nothing under it goes. A home that is not the account's
+/// is refused as the home (not by a later check); as root, a `chats` of
+/// another owner is refused as `chats`, its entries (the account's) kept.
+#[test]
+fn p5e_l1_the_home_and_chats_owner_refusals_say_their_own_words_and_remove_nothing() {
+    let (_h, home) = scratch("p5e-rm-own");
+    // SAFETY: getuid and geteuid cannot fail.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    std::fs::write(format!("{chats}/c1/token"), "x").unwrap();
+    // The home is not the account's (every folder under it is the test's
+    // user, so only the home's own check can refuse with these words).
+    assert_eq!(
+        remove_chats_at(&home, uid.wrapping_add(1)),
+        Err(ChatsErr::Refused(format!(
+            "the home {home} is not the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    if euid != 0 {
+        eprintln!("p5e: not root: the chowned cases need root (the cloud runs them as root)");
+        return;
+    }
+    // As root: `chats` another owner's, its entry the account's.
+    std::os::unix::fs::chown(&chats, Some(4242), Some(4242)).unwrap();
+    assert_eq!(
+        remove_chats_at(&home, uid),
+        Err(ChatsErr::Refused(format!(
+            "{chats} is not a folder of the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    std::os::unix::fs::chown(&chats, Some(uid), Some(uid)).unwrap();
+    // As root: the home another owner's, `chats` and its entry the
+    // account's.
+    std::os::unix::fs::chown(&home, Some(4242), Some(4242)).unwrap();
+    assert_eq!(
+        remove_chats_at(&home, uid),
+        Err(ChatsErr::Refused(format!(
+            "the home {home} is not the account's"
+        )))
+    );
+    assert!(std::path::Path::new(&format!("{chats}/c1/token")).exists());
+    std::os::unix::fs::chown(&home, Some(uid), Some(uid)).unwrap();
+}
+
+/// Review 1 L1 (M3): an account process swaps a chat folder for a link
+/// out of the home after the walk's `fstatat` and before its open. The
+/// open must refuse the link (`O_NOFOLLOW`: ELOOP), name it and leave
+/// what the link points to.
+#[test]
+fn p5e_l1_a_folder_swapped_for_a_link_mid_walk_is_refused_and_its_target_stays() {
+    let (_h, home) = scratch("p5e-rm-swap");
+    let (_o, outside) = scratch("p5e-rm-swap-out");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    dir700(&format!("{outside}/keepdir"));
+    std::fs::write(format!("{outside}/keepdir/keep.txt"), "keep").unwrap();
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    std::fs::write(format!("{chats}/c1/token"), "x").unwrap();
+    let target = format!("{chats}/c1");
+    let mut swapped = 0;
+    let mut swap = |shown: &str| {
+        if shown == target {
+            std::fs::rename(&target, format!("{chats}/away")).unwrap();
+            std::os::unix::fs::symlink(&outside, &target).unwrap();
+            swapped += 1;
+        }
+    };
+    // SAFETY: readdir on the DIR* names_in opened.
+    let r = remove_chats_at_with(&home, uid, &mut swap, &mut |d| unsafe { libc::readdir(d) });
+    assert_eq!(swapped, 1);
+    let Err(ChatsErr::Left { left, .. }) = &r else {
+        panic!("a swapped-in link was not refused: {r:?}");
+    };
+    assert!(
+        left.iter()
+            .any(|e| e.starts_with(&format!("{target}: not a folder reached without a link"))),
+        "{left:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{outside}/keepdir/keep.txt")).unwrap(),
+        "keep"
+    );
+    assert!(std::fs::symlink_metadata(&target)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+/// A tmpfs mounted for one test, unmounted on drop (also on a panic).
+#[cfg(target_os = "linux")]
+struct Mounted(std::ffi::CString);
+#[cfg(target_os = "linux")]
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        // SAFETY: a NUL-terminated path this test mounted.
+        unsafe { libc::umount2(self.0.as_ptr(), libc::MNT_DETACH) };
+    }
+}
+
+/// Review 1 L1 (M1): a folder of the account's that is another file
+/// system's (a mount inside a chat folder) is never entered: named "on
+/// another device", left with what is in it. Linux, as root (a tmpfs
+/// mount); the account's uid is the test's.
+#[cfg(target_os = "linux")]
+#[test]
+fn p5e_l1_a_mount_inside_a_chat_folder_is_not_entered() {
+    let (_h, home) = scratch("p5e-rm-mount");
+    // SAFETY: getuid and geteuid cannot fail.
+    let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+    if euid != 0 {
+        eprintln!("p5e: not root: mounting a tmpfs needs root (the cloud runs this as root)");
+        return;
+    }
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    let mnt = format!("{chats}/c1/mnt");
+    dir700(&mnt);
+    let c = std::ffi::CString::new(mnt.clone()).unwrap();
+    // SAFETY: NUL-terminated strings; a fresh tmpfs on a folder of ours.
+    let rc = unsafe {
+        libc::mount(
+            c"tmpfs".as_ptr(),
+            c.as_ptr(),
+            c"tmpfs".as_ptr(),
+            0,
+            c"size=1m,mode=0700".as_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        eprintln!(
+            "p5e: tmpfs mount refused here ({}); the device check is not pinned in this run",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+    // Dropped before `_h` (declared after it), so the scratch folder is
+    // removed only once nothing is mounted in it.
+    let _m = Mounted(c);
+    std::fs::write(format!("{mnt}/keep.txt"), "keep").unwrap();
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(&mnt).unwrap().uid(), uid);
+    let r = remove_chats_at(&home, uid);
+    let Err(ChatsErr::Left { left, .. }) = &r else {
+        panic!("a mount was entered: {r:?}");
+    };
+    assert_eq!(
+        left,
+        &[format!("{mnt}: on another device than the home, left")]
+    );
+    assert_eq!(
+        std::fs::read_to_string(format!("{mnt}/keep.txt")).unwrap(),
+        "keep"
+    );
+}
+
+/// Review 1 L2 / review 2 I2: a `readdir` error in `chats` is an error,
+/// never the folder's end: the removal refuses, names it, and removes
+/// nothing it listed before the error.
+#[test]
+fn p5e_l2_a_readdir_error_is_an_error_never_the_folders_end() {
+    let (_h, home) = scratch("p5e-rm-readdir");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    for c in ["c1", "c2"] {
+        dir700(&format!("{chats}/{c}"));
+        std::fs::write(format!("{chats}/{c}/token"), "x").unwrap();
+    }
+    // The real readdir until one chat's name came back, then EIO.
+    let mut named = 0;
+    let mut flaky = |d: *mut libc::DIR| {
+        if named == 1 {
+            set_errno(libc::EIO);
+            return std::ptr::null_mut();
+        }
+        // SAFETY: readdir on the DIR* names_in opened.
+        let ent = unsafe { libc::readdir(d) };
+        if !ent.is_null() {
+            // SAFETY: a non-NULL entry; d_name is NUL-terminated in it.
+            let n = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if n.to_bytes() != b"." && n.to_bytes() != b".." {
+                named += 1;
+            }
+        }
+        ent
+    };
+    let r = remove_chats_at_with(&home, uid, &mut |_| {}, &mut flaky);
+    let eio = std::io::Error::from_raw_os_error(libc::EIO);
+    assert_eq!(
+        r,
+        Err(ChatsErr::Refused(format!("{chats}: readdir: {eio}")))
+    );
+    for c in ["c1", "c2"] {
+        assert!(std::path::Path::new(&format!("{chats}/{c}/token")).exists());
+    }
+}
+
+/// Review 2 L2: a removal that left entries (a folder past the bound,
+/// another owner's, a link it will not follow) exits [`SWEPT_LEFT`] with
+/// "swept; N entries left: ...", after the `Swept` line: the sweep did
+/// finish, so it is not said as a refusal. A refusal before the walk is
+/// still exit 1.
+#[test]
+fn p5e_r2l2_entries_left_exit_swept_left_naming_them() {
+    let deep = format!("{HOME}/chats/deep/d: deeper than {CHATS_DEPTH} folders below chats, left");
+    let mut h = Fake::new();
+    h.chats = Err(ChatsErr::Left {
+        removed: 3,
+        left: vec![deep.clone()],
+    });
+    let (code, why) = run_mode(&mut h, &sweep_args());
+    assert_eq!(code, SWEPT_LEFT);
+    assert_eq!(
+        why,
+        format!("derm-macos-account: derm-max: swept; 1 entries left in {HOME}/chats (3 removed): {deep}")
+    );
+    assert_eq!(h.out.len(), 1);
+    assert_eq!(SWEPT_LEFT, 2);
+    // The real walk: a tree past the bound is Left, the rest removed.
+    let (_s, home) = scratch("p5e-rm-left");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    let mut d = format!("{chats}/deep");
+    for _ in 0..(CHATS_DEPTH + 2) {
+        std::fs::create_dir_all(&d).unwrap();
+        d.push_str("/d");
+    }
+    dir700(&format!("{chats}/c1"));
+    let r = remove_chats_at(&home, uid);
+    let Err(ChatsErr::Left { removed, left }) = &r else {
+        panic!("{r:?}");
+    };
+    assert_eq!(*removed, 1);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].ends_with(&format!(
+        ": deeper than {CHATS_DEPTH} folders below chats, left"
+    )));
+}
+
+/// Review 2 L2 (macOS): a chat's own `uchg` file and `uappnd` folder (the
+/// account may set both, XNU `chflags.2:89-95`) would stop even root's
+/// `unlinkat` (`vfs_subr.c:9033-9061`); the removal clears them by
+/// descriptor on the account's entries and removes them.
+#[cfg(target_os = "macos")]
+#[test]
+fn p5e_r2l2_the_accounts_uchg_and_uappnd_entries_are_cleared_and_removed() {
+    let (_s, home) = scratch("p5e-rm-flags");
+    // SAFETY: getuid cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let chats = format!("{home}/chats");
+    dir700(&chats);
+    dir700(&format!("{chats}/c1"));
+    let locked = format!("{chats}/c1/locked");
+    std::fs::write(&locked, "x").unwrap();
+    dir700(&format!("{chats}/c2"));
+    std::fs::write(format!("{chats}/c2/f"), "x").unwrap();
+    for (p, flag) in [
+        (locked.clone(), libc::UF_IMMUTABLE),
+        (format!("{chats}/c2"), libc::UF_APPEND),
+    ] {
+        let c = std::ffi::CString::new(p.clone()).unwrap();
+        // SAFETY: a NUL-terminated path of the test's own.
+        assert_eq!(unsafe { libc::chflags(c.as_ptr(), flag) }, 0, "{p}");
+    }
+    assert!(std::fs::remove_file(&locked).is_err(), "uchg did not hold");
+    assert_eq!(remove_chats_at(&home, uid), Ok(2));
+    assert!(std::fs::read_dir(&chats).unwrap().next().is_none());
 }
