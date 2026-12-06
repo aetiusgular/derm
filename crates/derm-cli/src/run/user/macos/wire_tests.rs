@@ -128,3 +128,19 @@ fn lock_span_the_helper_is_past_its_sweep_only_when_sudos_child_is_the_account()
     assert!(!dropped_in(&[own(901, U + 1)], &parent, SUDO, U));
     assert!(!dropped_in(&[], &parent, SUDO, U));
 }
+
+/// p4b's request (B3-R6): the daemon's join routes a macOS account chat by
+/// `agentUser.os == "macos"`, `account` (the slug) and `uid`; the record
+/// keeps Linux's keys and adds C11's, with no `sweep` until I-6.
+#[test]
+fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
+    let r = agent_user_record(&acct("max"), "/usr/local/lib/derm/bin/claude", "ab12", true);
+    assert_eq!(r["os"], "macos");
+    assert_eq!(r["user"], "derm-max");
+    assert_eq!(r["account"], "max");
+    assert_eq!(r["uid"], 47_611);
+    assert_eq!(r["profileSha256"], "ab12");
+    assert_eq!(r["projectLock"], "account");
+    assert_eq!(r["idle"], true);
+    assert!(r.get("how").is_some() && r.get("sweep").is_none(), "{r}");
+}

@@ -261,15 +261,35 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     launch.env_set.clear();
     launch.program = argv[0].clone();
     launch.args = argv[1..].to_vec();
-    let mut record = super::start::agent_user_fields(&sha256_hex(&profile), None);
-    record.insert("user".into(), json!(w.account.name));
-    record.insert("uid".into(), json!(w.account.uid));
+    Ok(agent_user_record(
+        w.account,
+        harness,
+        &sha256_hex(&profile),
+        idle,
+    ))
+}
+
+/// `run.start`'s `agentUser` for a macOS account chat: Linux's keys
+/// (`user`, `uid`, `how`, `account` the slug; `run/user/chat.rs`), which
+/// the daemon's join routes on (B3-R6, `auto_A2B_p4b.md` Look out 1), plus
+/// C11's ([`super::start::agent_user_fields`]: `os: "macos"`, by which the
+/// daemon picks the macOS home) and `harnessExe` and `idle`. `idle`: derm
+/// run asked the helper to sweep (`--idle`). Where the sweep's own result
+/// is recorded is I-6, Tony's call: until then there is no `sweep` key
+/// (absent, not `null`, which would say the account was not idle); the
+/// sweep's line is on the terminal.
+pub(crate) fn agent_user_record(
+    account: &Account,
+    harness: &str,
+    profile_sha256: &str,
+    idle: bool,
+) -> Value {
+    let mut record = super::start::agent_user_fields(profile_sha256, None);
+    record.insert("user".into(), json!(account.name));
+    record.insert("uid".into(), json!(account.uid));
     record.insert("how".into(), json!("sudo root helper"));
+    record.insert("account".into(), json!(account.slug()));
     record.insert("harnessExe".into(), json!(harness));
-    // `idle`: derm run asked the helper to sweep (`--idle`). Where the
-    // sweep's own result is recorded is I-6, Tony's call: until then
-    // `agentUser` carries no `sweep` (absent, not `null`, which would say
-    // the account was not idle); the sweep's line is on the terminal.
     record.insert("idle".into(), json!(idle));
     record.remove("sweep");
     Ok(Value::Object(record))
