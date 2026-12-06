@@ -610,8 +610,8 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
 /// `rust-v0.167.2`, [`CODEX_SHELL_NAMES`]) is found first in the tool
 /// folder, on the chat's `PATH` ([`crate::run::user::project::project_env`]
 /// with [`crate::run::user::project::tool_shell_env`]). derm's `PATH` only:
-/// Codex's own prepend holds only `apply_patch`, `applypatch` and its
-/// sandbox alias (`arg0/src/lib.rs:21-22, 381-391`, review of the calls).
+/// Codex's own prepend (`$CODEX_HOME/tmp/arg0-linux/codex-arg0*`) is
+/// tool-writable until N-1 (c′); this test does not model it (review R1-1).
 /// The walk reads this machine's folders for every entry but the tool
 /// folder, whose files are the layer's.
 #[test]
@@ -735,6 +735,29 @@ fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
     assert!(entry_fits("/usr/local/bin/de rm", &dir).is_err());
 }
 
+/// Fix round 1, R1-2: where `/bin/sh`'s real file is bash's (Fedora, RHEL,
+/// Arch, openSUSE), the cover would bind the `sh` entry over bash, and the
+/// entry's `exec /bin/bash` would run the entry again, for ever (the
+/// review ran it). A cover that is bash, or not a plain POSIX shell (busybox,
+/// whose applets share its file), refuses the start with the reason.
+#[test]
+fn r1_2_a_cover_that_is_bash_or_busybox_refuses_the_start() {
+    let bash = "/usr/bin/bash";
+    assert_eq!(cover_problem("/usr/bin/dash", bash), None);
+    assert_eq!(cover_problem("/usr/bin/mksh", bash), None);
+    let why = cover_problem("/usr/bin/bash", bash).expect("bash refused");
+    assert!(why.contains("/bin/sh is bash"), "{why}");
+    // bash under another name is still bash's file.
+    assert!(cover_problem("/usr/bin/sh", "/usr/bin/sh").is_some());
+    let why = cover_problem("/usr/bin/busybox", bash).expect("busybox refused");
+    assert!(why.contains("busybox"), "{why}");
+    // Here (Ubuntu: dash), the real covers pass.
+    let l = layer(true).for_codex();
+    if std::fs::canonicalize("/bin/sh").is_ok_and(|p| p.ends_with("dash")) {
+        assert!(shell_covers(&l).is_ok());
+    }
+}
+
 /// F-2 red test 3, with conditions C2-1 and C2-3, run with the real
 /// bubblewrap: in a Codex layer, the harness (started as `/bin/bash`, since
 /// `/bin/sh` is the tool shell there) still reads the store (the control),
@@ -791,13 +814,15 @@ fn p2r_2_in_a_codex_layer_no_shell_codex_can_pick_reads_the_store() {
     script += &refused("powershell", &format!("{dir}/powershell -Command {cat}"));
     script += &refused("cmd", &format!("{dir}/cmd /c {cat}"));
     script += "sh -c 'sh -c \"echo nested=1\"'; /bin/sh -c '/bin/sh -c \"echo nestedBinSh=1\"'; ";
-    for (tag, cmd) in [
-        ("dirBash", format!("{dir}/bash -c true")),
-        ("dirSh", format!("{dir}/sh -c true")),
-        ("binSh", "/bin/sh -c true".to_string()),
+    // R1-5: each sub-case says it ran (`ran_<tag>=1`), by its own words.
+    for (tag, sh) in [
+        ("dirBash", format!("{dir}/bash")),
+        ("dirSh", format!("{dir}/sh")),
+        ("binSh", "/bin/sh".to_string()),
     ] {
+        let cmd = format!("{sh} -c 'echo ran_$TAG=1'");
         script += &format!("TAG={tag} BASH_ENV={benv} {cmd}; ");
-        script += &format!("env 'BASH_FUNC_exec%%={func}' {cmd}; ");
+        script += &format!("TAG=func{tag} env 'BASH_FUNC_exec%%={func}' {cmd}; ");
     }
     let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
     let got = kv(&out);
@@ -820,6 +845,12 @@ fn p2r_2_in_a_codex_layer_no_shell_codex_can_pick_reads_the_store() {
         // C2-1: BASH_ENV is read by the tool domain's bash (refused there),
         // never before it.
         ("envRead_dirBash", "0"),
+        ("ran_dirBash", "1"),
+        ("ran_dirSh", "1"),
+        ("ran_binSh", "1"),
+        ("ran_funcdirBash", "1"),
+        ("ran_funcdirSh", "1"),
+        ("ran_funcbinSh", "1"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
     }
