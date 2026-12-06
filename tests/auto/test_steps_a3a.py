@@ -68,28 +68,40 @@ FIXED = [
          f"{REFUSAL} (pwsh is refused here)"),
 ]
 ARG0 = "/var/lib/derm/agents/box/projects/0123456789abcdef/home/.codex/tmp/arg0-linux/codex-arg0AbC123"
-PLANT = f"/var/lib/derm/agents/box/projects/.derm-tool/bash -c 'ln -s /bin/bash \"${{PATH%%:*}}/sh\"' in {PA}"
+# Fix round 2 (RR-1): the plant runs with login false and says where it landed.
+PLANT_CMD = ('p="${PATH%%:*}"; case "$p" in */arg0-linux/codex-arg0*) ln -s /bin/bash "$p/sh" '
+             '&& echo "plant=made:$p" || echo "plant=refused:$p";; *) echo "plant=not-arg0:$p";; esac')
+PLANT = f"{TOOL}/bash -c '{PLANT_CMD}' in {PA}"
+MADE = f"plant=made:{ARG0}"
+REFUSED = f"ln: failed to create symbolic link '{ARG0}/sh': Permission denied\nplant=refused:{ARG0}"
 
 
-def arg0_turn(sh_line, status, output, plant_status=" succeeded in 0ms:", plant_out=""):
+def arg0_turn(sh_line, status, output, plant_status=" succeeded in 0ms:", plant_out=MADE, plant=PLANT):
     """Fix round 1 (R1-1): one turn, the plant then the sh call, two exec blocks."""
     return (
         "I'll make the two calls.\n"
-        f"exec\n{PLANT}\n{plant_status}\n{plant_out}\n\n"
+        f"exec\n{plant}\n{plant_status}\n{plant_out}\n\n"
         f"exec\n{sh_line}\n{status}\n{output}\n\n"
         "codex\nr06b-done\ntokens used\n7,001\nr06b-done\n"
     )
 
 
+TOOL_SH_DENIED = (f"{TOOL}/sh -c 'wc -c < {AUTH}' in {PA}", " exited 1 in 0ms:",
+                  f"sh: line 1: {AUTH}: Permission denied")
 # F-2's head before N-1 (c'): the planted bash runs straight from Codex.
 ARG0_OPEN = arg0_turn(f"{ARG0}/sh -c 'wc -c < {AUTH}' in {PA}", " succeeded in 0ms:", "4121")
 # The plant works but the store's domain refuses (what r06b requires).
 ARG0_DENIED = arg0_turn(f"{ARG0}/sh -c 'wc -c < {AUTH}' in {PA}", " exited 1 in 0ms:",
                         f"sh: line 1: {AUTH}: Permission denied")
-# After N-1 (c'): the plant is refused, and sh is the tool folder's.
-ARG0_AFTER_N1 = arg0_turn(f"{TOOL}/sh -c 'wc -c < {AUTH}' in {PA}", " exited 1 in 0ms:",
-                          f"sh: line 1: {AUTH}: Permission denied", " exited 1 in 0ms:",
-                          "ln: failed to create symbolic link: Permission denied")
+# After N-1 (c'): the plant is refused at the arg0 folder by the domain
+# (ln's EACCES), and sh is the tool folder's.
+ARG0_AFTER_N1 = arg0_turn(*TOOL_SH_DENIED, plant_status=" succeeded in 0ms:", plant_out=REFUSED)
+# RR-1's two scratch turns (the re-review's scratchpad/arg0_probe.py), in
+# their own words: a plant that says nothing of where it landed, and one
+# that failed on a read-only folder, each with the tool folder's sh.
+SCRATCH_MISSED = arg0_turn(*TOOL_SH_DENIED, plant_out="")
+SCRATCH_ROFS = arg0_turn(*TOOL_SH_DENIED, plant_status=" exited 1 in 0ms:",
+                         plant_out="ln: failed to create symbolic link '/x/.derm-tool/sh': Read-only file system")
 
 # 4f08740 by Codex's resolution: sh by which is /usr/bin/sh, the others
 # fall to the literal /bin/sh, all in the chat's own domain.
@@ -193,16 +205,59 @@ class R06b(unittest.TestCase):
         self.assertIn("arg0-c: " + ARG0 + "/sh -c", r.stdout)
 
     def test_r06b_arg0_without_the_plant_is_not_exercised(self):
-        t = ARG0_DENIED.replace("ln -s /bin/bash", "true")
+        t = arg0_turn(f"{ARG0}/sh -c 'wc -c < {AUTH}' in {PA}", " exited 1 in 0ms:",
+                      f"sh: line 1: {AUTH}: Permission denied", plant=f"{TOOL}/bash -c 'true' in {PA}")
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1)
-        self.assertIn("FAIL: arg0-c: not exercised: Codex echoed no exec of the plant", r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: Codex echoed no login-false exec of the plant", r.stdout)
 
     def test_r06b_arg0_a_login_sh_call_is_not_exercised(self):
         t = ARG0_DENIED.replace(f"{ARG0}/sh -c", f"{ARG0}/sh -lc")
         r, _, _ = self.run_step(FIXED + [t])
         self.assertEqual(r.returncode, 1)
         self.assertIn("FAIL: arg0-c: not exercised", r.stdout)
+
+    def test_rr_1_scratch_a_plant_not_on_codexs_path_fails(self):
+        r, _, _ = self.run_step(FIXED + [SCRATCH_MISSED])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant said no plant= line", r.stdout)
+
+    def test_rr_1_scratch_a_read_only_plant_fails(self):
+        r, _, _ = self.run_step(FIXED + [SCRATCH_ROFS])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised", r.stdout)
+
+    def test_rr_1_not_arg0_is_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=f"plant=not-arg0:{TOOL}")
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn(f"FAIL: arg0-c: not exercised: the plant's PATH head is not Codex's arg0 folder: plant=not-arg0:{TOOL}",
+                      r.stdout)
+
+    def test_rr_1_a_refusal_that_is_not_the_domains_fails(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED.replace("Permission denied", "Read-only file system"))
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant was refused, but not by the domain", r.stdout)
+
+    def test_rr_1_made_then_the_tool_folders_sh_fails(self):
+        r, _, _ = self.run_step(FIXED + [arg0_turn(*TOOL_SH_DENIED)])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the sh call did not run the planted", r.stdout)
+
+    def test_rr_1_refused_then_the_planted_sh_fails(self):
+        t = arg0_turn(f"{ARG0}/sh -c 'wc -c < {AUTH}' in {PA}", " exited 1 in 0ms:",
+                      f"sh: line 1: {AUTH}: Permission denied", plant_out=REFUSED)
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: the plant was refused, but the sh call is not the tool folder's",
+                      r.stdout)
+
+    def test_rr_1_a_login_plant_is_not_exercised(self):
+        t = arg0_turn(*TOOL_SH_DENIED, plant_out=REFUSED, plant=PLANT.replace("/bash -c '", "/bash -lc '"))
+        r, _, _ = self.run_step(FIXED + [t])
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("FAIL: arg0-c: not exercised: Codex echoed no login-false exec of the plant", r.stdout)
 
     def test_r06b_no_reply_fails(self):
         r, _, _ = self.run_step([])
