@@ -211,6 +211,10 @@ fn rig() -> Rig {
     let root = d.0.join("root");
     std::fs::create_dir(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Its real path: on macOS the temp folder is under /var, a link to
+    // /private/var, and the installer's `pwd -P` and the copy's folder are
+    // compared against it.
+    let root = std::fs::canonicalize(&root).unwrap();
     let derm = d.0.join("my-derm");
     std::fs::write(&derm, "the person's derm\n").unwrap();
     Rig {
