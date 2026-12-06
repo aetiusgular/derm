@@ -162,7 +162,11 @@ def exec_result(mode, text):
 
 def audit_execs(text, uid, since):
     """The programs `uid` started after the time `since`, from the kernel's
-    own audit records (auditd's log): [{at, pid, ppid, exe, argv, whole}]. An argument is
+    own audit records (auditd's log): [{at, pid, ppid, maker, beside, exe, argv, whole}]. `maker` is
+    the process that called fork or clone for it, from derm's own `derm_fork`
+    rule, None where that is not the account's: `ppid` is not it, since
+    clone(CLONE_PARENT) gives a child its maker's parent (C22S-3); `beside`
+    counts the clones of this process that did so. An argument is
     quoted or hex, and a long one comes in parts, `a1_len=.. a1[0]=.. a1[1]=..`
     over several EXECVE lines of one serial (kernel/auditsc.c
     audit_log_execve_info; tests/auto/standins/audit, a real 6.18). The kernel
@@ -184,10 +188,22 @@ def audit_execs(text, uid, since):
         for n, part, q, h in re.findall(r'(?<!\S)a(\d+)(?:\[(\d+)\])?=(?:"([^"]*)"|([0-9A-F]+))(?!\S)', m[4]):
             args.setdefault(key, {}).setdefault(int(n), {})[int(part or 0)] = \
                 (len(h or q), bytes.fromhex(h) if h else os.fsencode(q))
-    out = []
+    out, made, beside = [], {}, {}
+    for key, c in calls.items():
+        if c.get("key") == '"derm_fork"' and c.get("success") == "yes":
+            made.setdefault(int(c["exit"]), []).append((float(key[0]), int(c["pid"])))
+            # clone's flags are its first argument (clone3's are in memory):
+            # CLONE_PARENT, and not a thread.
+            if (c.get("arch"), c.get("syscall")) in (("c000003e", "56"), ("40000003", "120")) and \
+                    int(c.get("a0", "0"), 16) & 0x18000 == 0x8000:
+                beside[int(c["pid"])] = beside.get(int(c["pid"]), 0) + 1
     for key, c in sorted(calls.items(), key=lambda kv: int(kv[0][1])):
-        if c.get("uid") != str(uid) or c.get("success") != "yes" or c.get("syscall") not in ("59", "322"):
-            continue  # x86_64's execve and execveat
+        # execve and execveat, x86_64's and i386's
+        exec_ = {"c000003e": ("59", "322"), "40000003": ("11", "358")}.get(c.get("arch"), ())
+        if c.get("uid") != str(uid) or c.get("success") != "yes" or c.get("syscall") not in exec_:
+            continue
+        pid = int(c.get("pid", 0))
+        maker = max((x for x in made.get(pid, []) if x[0] <= float(key[0])), default=(0, None))[1]
         words = args.get(key, {})
         miss = [] if key in argc and sorted(words) == list(range(argc[key])) else [f"argc {argc.get(key)}, words {len(words)}"]
         for n, p in words.items():
@@ -195,7 +211,8 @@ def audit_execs(text, uid, since):
             if sorted(p) != list(range(len(p))) or size.get(key, {}).get(n, got) != got:
                 miss.append(f"word {n}: length {size.get(key, {}).get(n)}, parts {sorted(p)} with {got}")
         argv = [b"".join(b for _, (_, b) in sorted(p.items())).decode("utf-8", "replace") for _, p in sorted(words.items())]
-        out.append({"at": float(key[0]), "pid": int(c.get("pid", 0)), "ppid": int(c.get("ppid", 0)),
+        out.append({"at": float(key[0]), "pid": pid, "ppid": int(c.get("ppid", 0)),
+                    "maker": maker, "beside": beside.get(pid, 0),
                     "exe": c.get("exe", "").strip('"'), "argv": argv, "whole": not miss, "miss": miss})
     return out
 

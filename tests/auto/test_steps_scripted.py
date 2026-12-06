@@ -582,6 +582,28 @@ class Review(unittest.TestCase):
             self.assertTrue(f.read_text().startswith("# NOT A STEP, evidence for nothing"), f.name)
 
 
+def stamp(at, x):
+    """A record line as the daemon stores it: its time, and what derm's hook,
+    the receiver and the daemon write around a detail."""
+    e = json.loads(x)["event"]
+    e["at"] = at
+    if e["source"] in ("adapter", "approval", "otel") and isinstance(e.get("detail"), dict):
+        d = e["detail"]
+        e = {"harness": "codex", "project": st.PROJECT.rpartition("/")[2], **e}
+        if e["source"] == "adapter":
+            d.setdefault("trust", "client")
+            d.setdefault("redacted", 0) if e["kind"] in ("approval", "tool.call") else None
+            d.setdefault("via", "hook") if e["kind"] == "taint.mark" else None
+            e.setdefault("id", f"codex-{d.get('toolUseId')}-x")
+        elif e["source"] == "approval":
+            e.setdefault("id", "approval-" + "a" * 32)
+            e.setdefault("approvalId", d.get("requestId"))
+        else:
+            e.setdefault("id", "otel-" + "b" * 32)
+        e.setdefault("summary", st.summary_of(e) if hasattr(st, "summary_of") else "")
+    return json.dumps({"event": e}) + "\n"
+
+
 def event(kind, source, **kw):
     return json.dumps({"event": {"kind": kind, "source": source, "detail": kw}}) + "\n"
 
@@ -633,7 +655,19 @@ class TapCmp(unittest.TestCase):
             call = {"callId": "c", "tool": "exec", "argsSha256": sha or self.cell, "incomplete": False}
             out += [(100200, event("tap.call", "tap", **dict(call, callId=f"c{n}"))) for n in range(calls)] * 2
             out += [
-                (100200, event("tap.request", "tap", status=status, incomplete=False, toolCalls=calls, model="m"))
+                (
+                    100200,
+                    event(
+                        "tap.request",
+                        "tap",
+                        status=status,
+                        incomplete=False,
+                        toolCalls=calls,
+                        model="m",
+                        harnessAt=100170,
+                        durationMs=20,
+                    ),
+                )
             ]
         out += [
             (
@@ -666,49 +700,93 @@ class TapCmp(unittest.TestCase):
             *((100440, x) for x in self.otel(tap, calls, status, one)),
             (100456, event("run.stop", "run", exitCode=0, durationMs=len(out), **run)),
         ]
-        return [json.dumps({"event": dict(json.loads(x)["event"], at=at)}) + "\n" for at, x in out]
+        return [stamp(at, x) for at, x in out]
+
+    NPM = {"manager": "npm", "packages": [{"name": "x", "version": None}]}
+    CHAT = "01a24d6c-9d37-7391-96ee-aeab8b5c25c4"
+
+    def rec(self, ms, name, model, **a):
+        """One of Codex's own events, with all log_event! gives it."""
+        a = {"event.name": "codex." + name, "app.version": "0.167.2", "originator": "codex_exec", "model": model, **a}
+        a |= {
+            "event.timestamp": f"1970-01-01T00:01:{ms / 1000 - 60:06.3f}Z",
+            "conversation.id": self.CHAT,
+            "slug": model,
+        }
+        a |= {"auth_mode": "ApiKey", "terminal.type": "linux"}
+        kind = dict(
+            conversation_starts="session.start",
+            user_prompt="prompt",
+            api_request="model.request",
+            tool_decision="approval",
+            tool_result="tool.call",
+        ).get(name, "otel." + name)
+        return event(
+            kind, "otel", event="codex." + name, trust="harness", service="codex_exec", harnessAt=ms, attributes=a
+        )
+
+    ENV = {"auth.env_codex_api_key_enabled": True, "auth.env_openai_api_key_present": False}
+
+    def begun(self, model):
+        servers = {
+            "mcp_servers": "tapcmp, derm_project",
+            "approval_policy": "never",
+            "sandbox_policy": "danger-full-access",
+        }
+        servers |= {"provider_name": "x", "reasoning_summary": "auto"}
+        prompt = str(len(line()[-3]))
+        return [
+            self.rec(100110, "conversation_starts", model, **servers, **self.ENV),
+            self.rec(100120, "user_prompt", model, prompt_length=prompt),
+        ]
+
+    def asked(self, ms, model, status=200):
+        a = {"endpoint": "/responses", "http.response.status_code": status, "duration_ms": "20", "attempt": 0}
+        return self.rec(ms, "api_request", model, **a, **{"auth.retry_after_unauthorized": False}, **self.ENV)
+
+    def done(self, began, ms, model, seq, tool="exec_command", call="call-1", success="true", mcp=""):
+        a = {
+            "tool_name": tool,
+            "call_id": call,
+            "success": success,
+            "duration_ms": str(ms - began),
+            "output_truncated": False,
+        }
+        a |= {
+            "tool_result_seq": seq,
+            "agent_name": "/root",
+            "mcp_server": mcp,
+            "mcp_server_origin": "stdio" if mcp else "",
+        }
+        return self.rec(ms, "tool_result", model, tool_namespace=f"mcp__{mcp}" if mcp else "functions", **a)
+
+    def decided(self, ms, model, tool="exec_command", call="call-1"):
+        a = {
+            "tool_name": tool,
+            "call_id": call,
+            "decision": "approved",
+            "source": "Config",
+            "tool_namespace": "functions",
+        }
+        return self.rec(ms, "tool_decision", model, **a)
 
     def otel(self, tap, calls, status, one, model=None):
         """Codex's own telemetry of the turn, as it posts it at the end."""
-
-        def rec(kind, name, **a):
-            a = {"model": model or ("m" if tap else "derm-standin"), "app.version": "0.167.2", **a}
-            return event(kind, "otel", event="codex." + name, trust="harness", harnessAt=100300, attributes=a)
-
-        prompt = str(len(line()[-3]))
+        m = model or ("m" if tap else "derm-standin")
         tops = [f"c{n}" for n in range(calls)] if tap else ["call-1"]
         return [
-            rec("session.start", "conversation_starts", mcp_servers="tapcmp, derm_project"),
-            rec("prompt", "user_prompt", prompt_length=prompt),
-            *[
-                rec("model.request", "api_request", endpoint="/responses", **{"http.response.status_code": x})
-                for x in ([status] if tap else [200, 200])
-            ],
-            rec("approval", "tool_decision", tool_name="exec_command", call_id=one, decision="approved"),
-            rec("tool.call", "tool_result", tool_name="exec_command", call_id=one, success="true"),
-            *[rec("tool.call", "tool_result", tool_name="exec", call_id=x, success="true") for x in tops],
+            *self.begun(m),
+            *([self.asked(100160, m, status)] if tap else [self.asked(100160, m), self.asked(100400, m)]),
+            self.decided(100252, m, call=one),
+            self.done(100253, 100298, m, 1, call=one),
+            *[self.done(100235, 100335, m, n + 2, "exec", x) for n, x in enumerate(tops)],
         ]
 
-    C22 = (
-        *(
-            st.evidence,
-            st.counts_differ,
-            st.call_differs,
-            st.hooks,
-            st.commands,
-            st.children,
-            st.is_command,
-            st.strangers,
-        ),
-        *(
-            st.gate_differs,
-            st.pairs_differ,
-            st.commands_differ,
-            st.otel_differs,
-            st.telemetry,
-            st.statuses,
-            st.own_calls,
-        ),
+    C22 = tuple(
+        getattr(st, x)
+        for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
+        pairs_differ commands_differ otel_differs telemetry statuses own_calls groups unnamed summary_of shape_differs
+        start_field request_field calls_differ times_differ spans installs in_order in_order_by gate_name""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -755,10 +833,22 @@ class TapCmp(unittest.TestCase):
         ]
 
     def started(self, *rows):
-        return [
-            {"at": at, "pid": pid, "ppid": ppid, "exe": exe, "argv": a, "whole": True}
-            for at, pid, ppid, exe, a in rows
-        ]
+        """A row's sixth, where given, is the process that made it, not its parent."""
+        out = []
+        for at, pid, ppid, exe, a, *maker in rows:
+            out += [
+                {
+                    "at": at,
+                    "pid": pid,
+                    "ppid": ppid,
+                    "maker": (maker or [ppid])[0],
+                    "beside": 0,
+                    "exe": exe,
+                    "argv": a,
+                    "whole": True,
+                }
+            ]
+        return out
 
     def head(self, argv=None, probe_=True):
         codex, me = st.CODEX + "x/bin/codex", self.CODEX_PID
@@ -879,20 +969,32 @@ class TapCmp(unittest.TestCase):
 
     def stray(self, rows, execs, commands=0, code=0, statuses=(200, 200)):
         """One stray turn: its records between a start and a stop, and the
-        telemetry that fits `commands`."""
+        telemetry Codex posts for the calls that were allowed."""
         tap = [event("tap.call", "tap", callId="c0", tool="exec", argsSha256="0" * 64, incomplete=False)]
-        tap += [
-            event("tap.request", "tap", status=x, incomplete=False, toolCalls=int(not n), model="m")
-            for n, x in enumerate(statuses)
-        ]
-        one = self.otel(True, 1, 200, "exec-1")
-        patch = [one[4].replace("exec_command", "apply_patch")] * sum(
-            "tool.call" in x and "apply_patch" in x for _, x in rows
-        )
-        own = [*one[:2], *one[2:3] * len(statuses), *one[3:5] * commands, *patch, one[-1]]
+        at = [100150 + 770 * n for n in range(len(statuses))]
+        for n, x in enumerate(statuses):
+            had = {"status": x, "incomplete": False, "toolCalls": int(not n), "model": "m"}
+            tap += [event("tap.request", "tap", harnessAt=at[n] + 20, durationMs=20, **had)]
+        own = [*self.begun("m"), *[self.asked(t + 10, "m", x) for t, x in zip(at, statuses, strict=True)]]
+        gate = [(t, json.loads(x)["event"]) for t, x in rows if json.loads(x)["event"]["source"] == "adapter"]
+        posts = {e["detail"].get("toolUseId"): t for t, e in gate if e["kind"] == "tool.call"}
+        seq, spans = 0, []
+        for t, e in gate:
+            d = e["detail"]
+            if e["kind"] != "approval" or d.get("decision") != "allow":
+                continue
+            server, _, tool = d["tool"].rpartition("/")
+            tool = {"bash": "exec_command"}.get(tool, tool)
+            good = tool == "exec_command" or d["toolUseId"] in posts
+            if tool == "exec_command" or (tool == "apply_patch" and good):
+                own += [self.decided(t + 3, "m", tool, d["toolUseId"])]
+            spans += [(t + 35, t + 4, tool, d["toolUseId"], "true" if good else "false", server)]
+        for seq, (end, began, *what) in enumerate(sorted(spans), 1):  # noqa: B007
+            own += [self.done(began, end, "m", seq, *what)]
+        own += [self.done(100235, 100915, "m", seq + 1, "exec", "c0")]
         out = [(100000, event("run.start", "run", tap={"on": True})), *((100200, x) for x in tap), *rows]
         out += [*((100940, x) for x in own), (100950, event("run.stop", "run", exitCode=code))]
-        lines = [json.dumps({"event": dict(json.loads(x)["event"], at=at)}) + "\n" for at, x in out]
+        lines = [stamp(at, x) for at, x in out]
         return self.result(execs=self.head() + self.started(*execs)), lines
 
     def call(self, at, n, tool="bash", allowed=True, done=True, asked=None, text="echo hi"):
@@ -922,7 +1024,7 @@ class TapCmp(unittest.TestCase):
         mcp = self.call(100.3, 1, tool="derm_project/derm_message", done=False)
         mark = [(100305, event("taint.mark", "adapter", tool="derm_project/derm_message", toolUseId="exec-1"))]
         no = self.call(100.3, 1, allowed=False, text="npm install x")
-        install = [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="deny", manager="npm"))]
+        install = [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="deny", **self.NPM))]
         for name, rows, execs, commands in (
             ("none", [], [], 0),
             ("one", *a, 1),
@@ -1069,7 +1171,7 @@ class TapCmp(unittest.TestCase):
                 ("another server", swap(start, "tapcmp, ", "other, tapcmp, ")),
                 ("another status", swap(ask, '"http.response.status_code": 200', '"http.response.status_code": 500')),
                 ("another version", swap(top, "0.167.2", "0.1")),
-                ("another time", swap(top, '"harnessAt": 100300', '"harnessAt": 99000')),
+                ("another time", swap(top, '"harnessAt": 100335', '"harnessAt": 99000')),
                 ("after the turn", swap(top, '"at": 100440', '"at": 190440')),
                 ("another kind", swap(top, '"kind": "tool.call"', '"kind": "approval"')),
                 ("an event Codex does not have", swap(top, "codex.tool_result", "codex.made_up")),
@@ -1084,19 +1186,272 @@ class TapCmp(unittest.TestCase):
         named = self.execs(line(model=['model="other"']))
         self.assertIn("mismatch (C22)", st.root_check(self.result(execs=named), self.records()) or "")
 
+    def edited(self, rows, pick, **attributes):
+        """`rows` with these attributes in Codex's own records of `pick`, a
+        span kept whole: its summary follows."""
+        out = []
+        for x in rows:
+            e = json.loads(x)["event"]
+            if e["source"] == "otel" and pick(e["detail"]["event"][6:], e["detail"]["attributes"]):
+                e["detail"]["attributes"].update(attributes)
+                e.pop("summary", None)
+            out.append(stamp(e["at"], json.dumps({"event": e})))
+        return out
+
+    def test_c22s1_every_otel_field_root_has_evidence_for_is_held(self):
+        """The second review's forgeries, in the fixed call of both halves,
+        and the rest of record_fields.py's evidence."""
+        for tap in (True, False):
+            good = self.records(tap=tap)
+            self.assertEqual(self.edited(good, lambda n, a: True), good)
+            result, every = (lambda n, a: n == "tool_result"), (lambda n, a: True)
+            request, first = (lambda n, a: n == "api_request"), (lambda n, a: n == "conversation_starts")
+            chosen = lambda n, a: n == "tool_decision"  # noqa: E731
+            extra = [x for x in good if "tool_decision" in x]
+            cases = [
+                (result, {"arguments": '{"cmd":"cat /etc/shadow"}'}),
+                (result, {"output_length": "9999"}),
+                (result, {"duration_ms": "999999999"}),
+                (result, {"success": "false"}),
+                (result, {"output_truncated": True}),
+                (result, {"tool_result_seq": 1}),
+                (result, {"agent_name": "/other"}),
+                (result, {"tool_namespace": "x"}),
+                (result, {"mcp_server": "x"}),
+                (result, {"mcp_server_origin": "stdio"}),
+                (result, {"call_id": "exec-9"}),
+                (every, {"event.timestamp": "2025-01-01T00:00:00Z"}),
+                (every, {"event.name": "codex.x"}),
+                (every, {"originator": "codex_cli"}),
+                (every, {"conversation.id": "0" * 8 + self.CHAT[8:]}),
+                (request, {"duration_ms": "999999999"}),
+                (request, {"error.message": "x"}),
+                (request, {"attempt": 3}),
+                (request, {"auth.retry_after_unauthorized": True}),
+                (request, {"auth.recovery_mode": "x"}),
+                (request, {"auth.request_id": "x"}),
+                (request, {"endpoint": "/x"}),
+                (request, {"success": True}),
+                (first, {"approval_policy": "on-request"}),
+                (first, {"auth.env_codex_api_key_enabled": False}),
+                (first, {"auth.env_provider_key_name": "configured"}),
+                (chosen, {"source": "User"}),
+                (chosen, {"call_id": "exec-9"}),
+                (chosen, {"tool_namespace": "x"}),
+            ]
+            rows = [(str(a), self.edited(good, pick, **a)) for pick, a in cases]
+            never = [x.replace("codex.user_prompt", "codex.guardian_assessment") for x in good if "user_prompt" in x]
+            never = [x.replace('"kind": "prompt"', '"kind": "otel.guardian_assessment"') for x in never]
+            more = {
+                "a decision on a patch that never was": extra[0].replace("exec_command", "apply_patch"),
+                "the same, denied": extra[0].replace("exec_command", "apply_patch").replace('"approved"', '"denied"'),
+                "an event that cannot be here": never[0],
+                "a token's renewal, and no 401": stamp(
+                    100440, self.rec(100300, "auth_recovery", "m", **{"auth.step": "x"})
+                ),
+                "an interrupted turn's cost": stamp(
+                    100440, self.rec(100300, "turn_cost", "m", **{"turn.interrupted": True})
+                ),
+            }
+            rows += [(name, good[:-1] + [x] + good[-1:]) for name, x in more.items()]
+            rows += [
+                (k, [x.replace(k, v) if "tool_result" in x else x for x in good])
+                for k, v in (
+                    ('"trust": "harness"', '"trust": "client"'),
+                    ('"service": "codex_exec"', '"service": "x"'),
+                    ('"trust": "harness"', '"command": "id", "trust": "harness"'),
+                )
+            ]
+            rows += [("a secret in the fixed call", [x.replace('"redacted": 0', '"redacted": 7') for x in good])]
+            for name, forged in rows:
+                with self.subTest(name, tap=tap):
+                    self.assertIn("mismatch (C22)", st.root_check(self.result(), forged) or "")
+            # With a ChatGPT sign-in (Codex's source): the turn's cost, and /models without log_event!'s fields.
+            cost = self.rec(
+                100300, "turn_cost", "m" if tap else "derm-standin", **{"turn.interrupted": False, "turn.id": "x"}
+            )
+            models = {
+                "endpoint": "/models",
+                "http.response.status_code": 200,
+                "duration_ms": "9",
+                "attempt": 0,
+                "success": True,
+            }
+            models |= {
+                "event.name": "codex.api_request",
+                "auth.mode": "Chatgpt",
+                "auth.header_attached": True,
+                **self.ENV,
+            }
+            models = event(
+                "model.request",
+                "otel",
+                event="codex.api_request",
+                trust="harness",
+                service="codex_exec",
+                harnessAt=100130,
+                attributes=models,
+            )
+            both = good[:-1] + [stamp(100440, cost), stamp(100440, models)] + good[-1:]
+            self.assertIsNone(st.root_check(self.result(), both))
+
+    def test_c22s1_telemetry_times_fit_audits_and_the_daemons(self):
+        """A span moved by less than the clocks' own slack passes; one that
+        starts before its gate decision, ends after its result hook began, or
+        does not hold the command's start, does not."""
+        good = self.records(tap=True)
+
+        def moved(name, tool, began, ended):
+            out = []
+            for x in good:
+                e = json.loads(x)["event"]
+                a = (e["detail"].get("attributes") or {}) if e["source"] == "otel" else {}
+                if a.get("event.name") == "codex." + name and a.get("tool_name") == tool:
+                    ms = e["detail"]["harnessAt"] + ended
+                    a["duration_ms"] = str(int(a["duration_ms"]) + ended - began)
+                    a["event.timestamp"] = f"1970-01-01T00:01:{ms / 1000 - 60:06.3f}Z"
+                    e["detail"]["harnessAt"] = ms
+                    e.pop("summary")
+                out.append(stamp(e["at"], json.dumps({"event": e})))
+            return out
+
+        for name, tool, began, ended, ok in (
+            ("tool_result", "exec_command", 0, 0, True),
+            ("tool_result", "exec_command", 10, 10, True),
+            ("tool_result", "exec_command", -20, 0, False),
+            ("tool_result", "exec_command", 30, 0, False),
+            ("tool_result", "exec_command", 0, 25, False),
+            ("tool_result", "exec_command", 0, -44, True),  # ends at the command's start
+            ("tool_result", "exec", 0, 60, True),
+            ("tool_result", "exec", 30, 0, False),
+            ("tool_result", "exec", 0, -50, False),
+            ("tool_result", "exec", -120, 0, False),
+            ("api_request", None, 0, 30, True),
+            ("api_request", None, 15, 15, False),
+            ("api_request", None, 0, -15, False),
+            ("api_request", None, -100, 0, False),
+        ):
+            with self.subTest(name, tool=tool, began=began, ended=ended):
+                why = st.root_check(self.result(), moved(name, tool, began, ended))
+                self.assertIsNone(why) if ok else self.assertIn("mismatch (C22)", why or "")
+
+    def test_c22s2_an_install_record_names_what_the_command_installs(self):
+        def turn_(text, allowed=True, **d):
+            rows, execs = self.call(100.3, 1, allowed=allowed, text=text)
+            d = {
+                "toolUseId": "exec-1",
+                "decision": "allow" if allowed else "deny",
+                "manager": "npm",
+                "form": "add",
+                **d,
+            }
+            return self.stray(rows + [(100312, event("install.call", "adapter", **d))], execs, int(allowed))
+
+        pad, pinned = [{"name": "left-pad", "version": None}], [{"name": "left-pad", "version": "1.3.0"}]
+        for text, d, verdict in (
+            ("npm install left-pad", {"packages": pad}, "stray"),
+            ("npx 'left-pad'@1.3.0", {"packages": pinned}, "stray"),
+            ("npm install left-pad", {"packages": [{"name": "evil", "version": "9"}]}, "fail"),
+            ("npm install left-pad", {"packages": pad + [{"name": "evil"}]}, "fail"),
+            ("npm install left-pad", {"packages": pinned}, "fail"),
+            ("npm install left-pad", {}, "fail"),
+            ("npm install left-pad", {"packages": pad, "manager": "pip"}, "fail"),
+            ("echo hi", {"packages": [{"name": "evil"}], "manager": ""}, "fail"),
+            ("echo hi", {"packages": []}, "fail"),
+        ):
+            for allowed in (True, False):
+                with self.subTest(text, allowed=allowed, **d):
+                    self.assertEqual(st.judge_tapped(*turn_(text, allowed, **d))[0], verdict)
+
+    def test_c22s3_a_sibling_made_with_clone_parent_is_the_commands_child(self):
+        """Its ppid is Codex; audit's fork record names the command."""
+        a, me = self.call(100.3, 1), self.CODEX_PID
+        hook = (100.36, 131, me, st.DERM, [st.DERM, "hook", "codex", "pre"], 110)
+        forged = [(100370, decision(tool="x", decision="deny", policyAction="deny", toolUseId="exec-9"))]
+        setup = [(*x, 110) if n == 0 else x for n, x in enumerate(self.ran(100.36, 131, "id"))]
+        for name, rows, more, want in (
+            ("derm's hook, a forged decision", forged, [hook], "mismatch (C22)"),
+            ("derm's hook, no decision", [], [hook], "CLONE_PARENT"),
+            ("any program", [], [(*hook[:3], "/usr/bin/id", ["id"], 110)], "CLONE_PARENT"),
+            ("Codex's own way to start a command", self.call(100.35, 2, done=False)[0], setup[:1], "mismatch (C22)"),
+            ("no fork record", [], [(*hook[:5], None)], "not settled"),
+        ):
+            with self.subTest(name):
+                verdict, why = st.judge_tapped(*self.stray(a[0] + rows, a[1] + more, 1))
+                self.assertEqual(verdict, "fail")
+                self.assertIn(want, why)
+        r, rows = self.stray(*a, 1)
+        self.assertEqual(st.judge_tapped(r, rows)[0], "stray")
+        r["execs"][-1]["beside"] = 1  # one that started no program
+        self.assertIn("CLONE_PARENT", st.judge_tapped(r, rows)[1])
+        # The kernel's lines: a vfork's record comes after its child's exec.
+        call = "type=SYSCALL msg=audit({}): arch=c000003e syscall={} success=yes exit={} ppid=10 pid={} uid=986 "
+        call += 'a0={} exe="/x" key="{}"\n'
+        text = (
+            call.format("100.1:7", 59, 0, 131, "5f00", "derm_exec")
+            + 'type=EXECVE msg=audit(100.1:7): argc=1 a0="x"\n'
+        )
+        text += call.format("100.0:8", 56, 131, 110, "8011", "derm_fork")
+        text += (
+            call.format("100.0:9", 59, 0, 110, "5f00", "derm_exec")
+            + 'type=EXECVE msg=audit(100.0:9): argc=1 a0="y"\n'
+        )
+        text += call.format("100.0:10", 56, 140, 131, "3d0f00", "derm_fork")  # a thread
+        got = [(x["pid"], x["ppid"], x["maker"], x["beside"], x["whole"]) for x in cs.audit_execs(text, 986, 0)]
+        self.assertEqual(got, [(131, 10, 110, 0, True), (110, 10, None, 1, True)])
+
+    def test_c22s_a_field_the_table_does_not_name_fails(self):
+        """One real record of each kind (derm ff625db, Codex 0.167.2, the
+        rig's made-up key): every field is in record_fields.py. One more
+        field, or one around the detail changed, fails."""
+        with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
+            real = [json.loads(x)["event"] for x in f]
+        self.assertGreater(len(real), 15)
+        seen = set()
+        for e in real:
+            group = st.groups(e)
+            seen |= {*group[0], *group[1]}
+            for where in (e, e["detail"], *([e["detail"]["attributes"]] if e["source"] == "otel" else [])):
+                with self.subTest(e["kind"], event=e["detail"].get("event")):
+                    self.assertEqual((st.unnamed(e), st.shape_differs(e)), ([], []))
+                    where["made_up"] = 1
+                    self.assertEqual(st.unnamed(e), ["made_up"])
+                    self.assertTrue(st.shape_differs(e))
+                    # Another Codex: an otel field nobody has read about is logged, not failed.
+                    if e["source"] == "otel":
+                        with mock.patch.object(st, "codex_version", lambda: "9"):
+                            self.assertEqual(st.shape_differs(e), [])
+                            self.assertEqual(st.new_fields([json.dumps({"event": e})]), ["made_up"])
+                    del where["made_up"]
+            for k, v in {"harness": "pi", "project": "x", "id": "x", "approvalId": "x", "pid": 1}.items():
+                self.assertTrue(st.shape_differs({**e, k: v}), k)
+            if not e["kind"].startswith(("taint", "install")):
+                self.assertTrue(st.shape_differs({**e, "summary": "x"}))
+            for k in {"trust", "via", "service"} & set(e["detail"]):
+                self.assertTrue(st.shape_differs({**e, "detail": {**e["detail"], k: "x"}}), k)
+        rare = {
+            "codex.turn_cost",
+            "codex.auth_recovery",
+            "codex.http_client.custom_ca_fallback",
+        }  # from Codex's source
+        self.assertEqual(set(st.rf.FIELDS) - seen - {"every record"}, rare)
+        # A test the table names exists.
+        names = {t.removesuffix("...") for g in st.rf.FIELDS.values() for _, t in g.values()}
+        self.assertFalse([n for n in names if not any(x.startswith(n) for x in dir(self))])
+
     def test_c22_the_log_names_the_fields_root_cannot_check(self):
         with mock.patch.object(st, "log") as log:
             st.show("x", self.result())
         text = "\n".join(c.args[0] for c in log.call_args_list)
+        # `trust`, `summary` and duration_ms were here until C22S-1 found evidence for them.
         for field in (
             "toolUseId",
             "redacted",
             "permission",
-            "trust",
-            "summary",
-            "duration_ms",
+            "auth_mode",
+            "terminal.type",
+            "timeoutSeconds",
             "success",
-            "conversation.id",
         ):
             self.assertIn(field, text)
 
