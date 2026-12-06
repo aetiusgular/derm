@@ -598,6 +598,88 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
     }
 }
 
+/// Call F-5 (a′), P2R-4's rest (red first), run, with its review's C5-2:
+/// a Pi chat's own agent folder, which Pi reads again on `/reload`, `/new`,
+/// `/resume` or `/fork` (`settings.json`'s `shellPath`, `extensions/`), is
+/// the harness's to write, and a command through the tool shell can neither
+/// rewrite `settings.json` nor make a file in `extensions/`, while it still
+/// writes its project home. The folder is made by the real helper's setup
+/// (as the account, before the layer and the domain) under
+/// `<account>/pi-chats/`, and is gone when the chat ends.
+#[test]
+fn p2r_4_a_tool_command_cannot_rewrite_pis_agent_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/pi")).unwrap();
+    // The helper's setup takes the account's folders only at 0700.
+    for d in [
+        "acct",
+        "acct/projects",
+        "acct/projects/aaaaaaaaaaaaaaaa",
+        "acct/projects/aaaaaaaaaaaaaaaa/home",
+        "acct/projects/aaaaaaaaaaaaaaaa/tmp",
+        "acct/projects/aaaaaaaaaaaaaaaa/run",
+        "acct/signin",
+        "acct/signin/pi",
+    ] {
+        std::fs::set_permissions(t.base.join(d), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    t.own();
+    let acct = t.p("acct");
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let mut spec = chat(&t, true);
+    spec.setup = Some(crate::run::user::landlock::setup::Setup {
+        account_home: acct.clone(),
+        project: "aaaaaaaaaaaaaaaa".into(),
+        harness: "pi".into(),
+        files: Vec::new(),
+        pi_shell: Some(format!("{dir}/bash")),
+        pi_dir: None,
+    });
+    let pi = crate::run::user::project::new_pi_chat_dir(&acct);
+    crate::run::user::project::grant_pi_chat(&mut spec, &pi);
+    let script = format!(
+        "D=\"$PI_CODING_AGENT_DIR\"; echo dir=$D; \
+         echo '{{}}' > \"$D/settings.json\" && echo harnessWrites=1 || echo harnessWrites=0; \
+         mkdir -p \"$D/extensions\" && echo harnessMakesExtensions=1 || echo harnessMakesExtensions=0; \
+         {dir}/bash -c 'echo x > \"$PI_CODING_AGENT_DIR/settings.json\"' 2>/dev/null && echo toolWritesSettings=1 || echo toolWritesSettings=0; \
+         {dir}/bash -c 'echo x > \"$PI_CODING_AGENT_DIR/extensions/evil.ts\"' 2>/dev/null && echo toolWritesExtensions=1 || echo toolWritesExtensions=0; \
+         {dir}/bash -c 'mkdir \"$PI_CODING_AGENT_DIR/extensions/evil\"' 2>/dev/null && echo toolMakesExtensionDir=1 || echo toolMakesExtensionDir=0; \
+         {dir}/bash -c 'touch {home}/x' && echo toolWrites=1 || echo toolWrites=0; \
+         grep -q x \"$D/settings.json\" && echo settingsChanged=1 || echo settingsChanged=0; \
+         [ -e \"$D/extensions/evil.ts\" ] && echo extensionThere=1 || echo extensionThere=0"
+    );
+    let (code, out) = run_chat(&derm, &spec, &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("P2R-4: {got:?}");
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        got.get("dir").map(String::as_str),
+        Some(pi.as_str()),
+        "{got:?}"
+    );
+    for (k, v) in [
+        ("harnessWrites", "1"),
+        ("harnessMakesExtensions", "1"),
+        ("toolWritesSettings", "0"),
+        ("toolWritesExtensions", "0"),
+        ("toolMakesExtensionDir", "0"),
+        ("toolWrites", "1"),
+        ("settingsChanged", "0"),
+        ("extensionThere", "0"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+    // The chat ended: its folder went, `pi-chats` stays.
+    assert!(
+        std::fs::symlink_metadata(&pi).is_err(),
+        "{pi} is still there"
+    );
+    assert!(t.base.join("acct/pi-chats").is_dir());
+}
+
 /// SBT-4 (S box test, high), run: with Codex's own sandbox off, what Codex
 /// runs for a command (its `bash -lc`) runs in an account chat's domain and
 /// layer, where Codex's own (bubblewrap) cannot start.

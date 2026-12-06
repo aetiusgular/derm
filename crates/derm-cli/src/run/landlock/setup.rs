@@ -44,6 +44,12 @@ pub(crate) struct Setup {
     /// as its `shellPath` (only with the mount layer's tool shell).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pi_shell: Option<String>,
+    /// Call F-5 (a′): a Pi chat's own agent folder,
+    /// `<account home>/pi-chats/<32 hex>`, named by `derm run` so the same
+    /// path is in the chat's write rights and in the tool shell's hides.
+    /// Made here, new, with no link followed; removed at the chat's end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi_dir: Option<String>,
 }
 
 /// One file in the project home, by its path under it.
@@ -295,6 +301,13 @@ pub(crate) fn pi_agent_dir(
             format!("{project_home}/.pi/agent/sessions"),
         ),
     ])
+}
+
+/// Call F-5 (a′): at the chat's end, as the account and outside its domain,
+/// the chat's own Pi agent folder goes.
+pub(crate) fn end(_s: Option<&Setup>) -> Result<(), String> {
+    // Red stub (F-5): nothing is removed.
+    Ok(())
 }
 
 /// Review R2's rest: an agent account's Claude Code reads its user settings
@@ -900,6 +913,12 @@ mod tests {
             harness: harness.into(),
             files,
             pi_shell: None,
+            pi_dir: (harness == "pi").then(|| {
+                layout::pi_chat_dir(
+                    home.to_str().unwrap(),
+                    &uuid::Uuid::new_v4().simple().to_string(),
+                )
+            }),
         }
     }
 
@@ -1032,9 +1051,11 @@ mod tests {
     }
 
     /// Tony's call 7a (red first; review PI-S3): each Pi chat gets its own
-    /// agent folder under the project's runtime folder, with derm's settings
-    /// and the store's `auth.json`; the project home's `~/.pi/agent`, which
-    /// the chat writes, is not what Pi reads.
+    /// agent folder, with derm's settings and the store's `auth.json`; the
+    /// project home's `~/.pi/agent`, which the chat writes, is not what Pi
+    /// reads. Call F-5 (a′) moved the folder from the project's runtime
+    /// folder to `<account home>/pi-chats/` (the assertion on where it is
+    /// changed with it; [`f5_c5_1_a_pi_chats_agent_folder_is_made_new_under_pi_chats_with_no_link_followed`]).
     #[test]
     fn call_7a_each_pi_chat_gets_its_own_agent_folder() {
         let a = account();
@@ -1044,8 +1065,8 @@ mod tests {
         let dir = var(&env, "PI_CODING_AGENT_DIR")
             .expect("an agent folder")
             .to_string();
-        let run = a.0.join("projects").join(&s.project).join("run");
-        assert!(Path::new(&dir).starts_with(&run), "{dir}");
+        assert!(Path::new(&dir).starts_with(a.0.join("pi-chats")), "{dir}");
+        assert!(!Path::new(&dir).starts_with(a.0.join("projects")), "{dir}");
         let m = std::fs::symlink_metadata(&dir).unwrap();
         assert!(m.is_dir() && m.mode() & 0o7777 == 0o700, "{dir}");
         assert_eq!(
@@ -1061,9 +1082,126 @@ mod tests {
             var(&env, "PI_CODING_AGENT_SESSION_DIR"),
             Some(home.join(".pi/agent/sessions").to_str().unwrap())
         );
-        // A second chat gets a second folder.
-        let env2 = make(&s).unwrap();
+        // A second chat gets a second folder (each chat's `derm run` names
+        // its own, F-5).
+        let env2 = make(&setup(&a.0, "pi", Vec::new())).unwrap();
         assert_ne!(var(&env2, "PI_CODING_AGENT_DIR").unwrap(), dir);
+    }
+
+    /// Call F-5 (a′) and its review's condition C5-1 (red first): the
+    /// folder `derm run` named, `<account home>/pi-chats/<32 hex>`, is the
+    /// one Pi gets; `pi-chats` and the folder are made 0700 by a walk that
+    /// follows no link (a link a chat planted at `pi-chats` is refused, its
+    /// target untouched), the folder must be new (nothing a chat left there
+    /// is reused), and a Pi setup with no such folder, or another path, is
+    /// refused.
+    #[test]
+    fn f5_c5_1_a_pi_chats_agent_folder_is_made_new_under_pi_chats_with_no_link_followed() {
+        let a = account();
+        pi_store(&a);
+        let acct = a.0.to_str().unwrap().to_string();
+        let s = setup(&a.0, "pi", Vec::new());
+        let want = s.pi_dir.clone().expect("named by derm run");
+        let env = make(&s).unwrap();
+        assert_eq!(var(&env, "PI_CODING_AGENT_DIR"), Some(want.as_str()));
+        for p in [a.0.join("pi-chats"), Path::new(&want).to_path_buf()] {
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            assert!(m.is_dir(), "{}", p.display());
+            assert_eq!(m.mode() & 0o7777, 0o700, "{}", p.display());
+        }
+        assert_eq!(
+            std::fs::read_link(Path::new(&want).join("auth.json")).unwrap(),
+            a.0.join("signin/pi/auth.json")
+        );
+        // Not reused: the same name again stops the start.
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(&want), "{e}");
+        // A Pi chat with no folder named, or one that is not a new name
+        // under this account's `pi-chats`, is refused.
+        let mut none = setup(&a.0, "pi", Vec::new());
+        none.pi_dir = None;
+        assert!(make(&none).is_err());
+        let hex = uuid::Uuid::new_v4().simple().to_string();
+        for bad in [
+            format!("{acct}/projects/{hex}"),
+            format!("{acct}/pi-chats/../{hex}"),
+            format!("{acct}/pi-chats/{}", &hex[..8]),
+            format!("{acct}/pi-chats/{hex}/x"),
+            format!("/tmp/pi-chats/{hex}"),
+        ] {
+            let mut s = setup(&a.0, "pi", Vec::new());
+            s.pi_dir = Some(bad.clone());
+            assert!(make(&s).is_err(), "{bad}");
+            assert!(!Path::new(&bad).exists(), "{bad}");
+        }
+        // A link a chat put at `pi-chats` is refused, never followed.
+        let elsewhere = a.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(a.0.join("pi-chats")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, a.0.join("pi-chats")).unwrap();
+        let e = make(&setup(&a.0, "pi", Vec::new())).unwrap_err();
+        assert!(e.contains("pi-chats") && e.contains("link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // And a `pi-chats` that others can open is refused too.
+        std::fs::remove_file(a.0.join("pi-chats")).unwrap();
+        std::fs::create_dir(a.0.join("pi-chats")).unwrap();
+        std::fs::set_permissions(a.0.join("pi-chats"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        assert!(make(&setup(&a.0, "pi", Vec::new()))
+            .unwrap_err()
+            .contains("0700"));
+    }
+
+    /// Call F-5 (a′) (red first): at the chat's end the helper removes the
+    /// chat's own Pi agent folder, as the account, following no link: a
+    /// link inside it goes as a link (its target stays), and `pi-chats`
+    /// stays for the next chat. A `pi-chats` that became a link is not
+    /// followed, and its target's folder of the same name stays.
+    #[test]
+    fn f5_a_pi_chats_agent_folder_goes_at_the_chats_end_with_no_link_followed() {
+        let a = account();
+        pi_store(&a);
+        let s = setup(&a.0, "pi", Vec::new());
+        let env = make(&s).unwrap();
+        let dir = Path::new(var(&env, "PI_CODING_AGENT_DIR").unwrap()).to_path_buf();
+        let keep = a.0.join("keep");
+        std::fs::write(&keep, "keep").unwrap();
+        std::fs::create_dir_all(dir.join("extensions/deep/er")).unwrap();
+        std::fs::write(dir.join("extensions/deep/er/x.ts"), "x").unwrap();
+        std::fs::write(dir.join("trust.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(&keep, dir.join("extensions/to-keep")).unwrap();
+        std::os::unix::fs::symlink(&a.0, dir.join("up")).unwrap();
+        assert_eq!(end(Some(&s)), Ok(()));
+        assert!(
+            std::fs::symlink_metadata(&dir).is_err(),
+            "{}",
+            dir.display()
+        );
+        assert!(a.0.join("pi-chats").is_dir());
+        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep");
+        assert!(a.0.join("signin/pi").is_dir());
+        // Gone already: nothing to do.
+        assert_eq!(end(Some(&s)), Ok(()));
+        // Not a Pi chat: nothing to do.
+        assert_eq!(end(None), Ok(()));
+        assert_eq!(end(Some(&setup(&a.0, "codex", Vec::new()))), Ok(()));
+        // `pi-chats` swapped for a link during the chat: not followed.
+        let s2 = setup(&a.0, "pi", Vec::new());
+        make(&s2).unwrap();
+        let name = Path::new(s2.pi_dir.as_deref().unwrap())
+            .file_name()
+            .unwrap()
+            .to_owned();
+        let other = a.0.join("other");
+        std::fs::create_dir_all(other.join(&name)).unwrap();
+        std::fs::write(other.join(&name).join("f"), "f").unwrap();
+        std::fs::rename(a.0.join("pi-chats"), a.0.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&other, a.0.join("pi-chats")).unwrap();
+        assert!(end(Some(&s2)).is_err());
+        assert_eq!(
+            std::fs::read_to_string(other.join(&name).join("f")).unwrap(),
+            "f"
+        );
     }
 
     /// Tony's call 7a: a root-owned folder fills it instead, and one that is

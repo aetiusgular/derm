@@ -1776,6 +1776,27 @@ mod tests {
         assert!(store_not_hidden_from("pi")[1].contains("/reload"));
     }
 
+    /// Call F-5 (a′) (red first): Pi's per-chat agent folder is out of the
+    /// tool domain, so the start no longer says a command can rewrite it.
+    /// What still can is Pi's own write and edit tools, which run inside Pi
+    /// and take any absolute path (Pi 1.6.0 `core/tools/write.js:31`,
+    /// `resolveToCwd`, "Handles ~ expansion and absolute paths",
+    /// `core/tools/path-utils.js:38-44`), so the line names them instead.
+    #[test]
+    fn f5_the_start_names_pis_own_file_tools_not_its_commands_for_its_agent_folder() {
+        let v = store_not_hidden_from("pi");
+        let l = v
+            .iter()
+            .find(|l| l.contains("agent folder"))
+            .expect("the agent folder's line");
+        assert!(!l.contains("after a command rewrites"), "{l}");
+        assert!(
+            l.contains("write and edit tools") && l.contains("pi-chats") && l.contains("/reload"),
+            "{l}"
+        );
+        assert!(l.contains("tool shell cannot"), "{l}");
+    }
+
     /// Lane PG, P-C8 and BT-18: the start's socket line follows the layer
     /// and the kernel's ABI.
     #[test]

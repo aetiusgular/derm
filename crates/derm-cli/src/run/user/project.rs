@@ -152,7 +152,22 @@ pub(crate) fn project_setup(c: &ProjectChat<'_>, entry: Option<setup::File>) -> 
         harness: c.harness.to_string(),
         files: entry.into_iter().collect(),
         pi_shell: None,
+        pi_dir: None,
     }
+}
+
+/// Call F-5 (a′): a new name for a Pi chat's own agent folder,
+/// `<account home>/pi-chats/<32 hex>` (`layout::pi_chat_dir`).
+pub(crate) fn new_pi_chat_dir(account_home: &str) -> String {
+    layout::pi_chat_dir(account_home, &uuid::Uuid::new_v4().simple().to_string())
+}
+
+/// Call F-5 (a′): `dir`, a Pi chat's own agent folder, goes into the chat's
+/// write rights by its exact path, into the helper's setup (which makes it
+/// before the domain and removes it at the chat's end), and, where the
+/// chat's layer has a tool shell, into the paths the tool domain loses.
+pub(crate) fn grant_pi_chat(_spec: &mut Spec, _dir: &str) {
+    // Red stub (F-5): the folder stays under the project's `run`.
 }
 
 /// derm's gateway entry for `harness`, as the harness's own user config
@@ -617,6 +632,73 @@ mod tests {
             bridge: Some("/run/derm-agent/1000/c-x"),
             require_scopes: true,
         }
+    }
+
+    /// Call F-5 (a′) (red first; P2R-4's rest): a Pi chat's own agent
+    /// folder is `<account home>/pi-chats/<32 hex>`, outside its project's
+    /// folders; the chat's spec writes it by its exact path and the helper
+    /// is told to make it, and the tool domain (`mount::stages`) loses it,
+    /// while the chat's own domain keeps it. Without a tool shell the layer
+    /// hides nothing new. Landlock gives a path the union of the rules
+    /// above it, and the tool stage drops rules by exact path
+    /// (`mount/mod.rs` `stages`), so the folder must sit under no rule path
+    /// the tool domain keeps, which `run/` was.
+    #[test]
+    fn f5_a_pi_chats_agent_folder_is_in_its_write_rights_and_out_of_its_tools() {
+        use crate::run::mount::{project_layer, stages, ProjectLayer};
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let pc = chat(&id, &f, "pi");
+        let layer_with = |hides: Vec<String>| {
+            project_layer(
+                "/usr/bin/bwrap",
+                &ProjectLayer {
+                    account_home: ACCOUNT,
+                    project_dir: &layout::project_dir(ACCOUNT, &id),
+                    tool_hides: hides,
+                },
+            )
+        };
+        let dir = new_pi_chat_dir(ACCOUNT);
+        let name = dir
+            .strip_prefix(&format!("{ACCOUNT}/pi-chats/"))
+            .expect("under the account's pi-chats");
+        assert!(
+            name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{dir}"
+        );
+        assert_ne!(new_pi_chat_dir(ACCOUNT), dir, "a new name per chat");
+        assert!(!dir.starts_with(&layout::project_dir(ACCOUNT, &id)));
+
+        let mut spec = project_chat_spec(&pc);
+        spec.setup = Some(project_setup(&pc, None));
+        spec.mount = Some(layer_with(vec![layout::signin_dir(ACCOUNT, "pi")]));
+        grant_pi_chat(&mut spec, &dir);
+        assert!(spec.write.contains(&dir), "{:?}", spec.write);
+        assert!(!spec.unix.contains(&dir), "{:?}", spec.unix);
+        assert_eq!(
+            spec.setup.as_ref().and_then(|s| s.pi_dir.as_deref()),
+            Some(dir.as_str())
+        );
+        let layer = spec.mount.clone().unwrap();
+        assert!(layer.tool_hides.contains(&dir), "{:?}", layer.tool_hides);
+        let st = stages(&spec, &layer).unwrap();
+        assert!(st.inner.write.contains(&dir), "the chat keeps it");
+        let tool = st.tool.expect("a tool shell");
+        for v in [&tool.read, &tool.exec, &tool.write, &tool.unix] {
+            assert!(!v.iter().any(|p| p.starts_with(&dir)), "{v:?}");
+            assert!(
+                !v.iter().any(|p| dir.starts_with(&format!("{p}/"))),
+                "a rule above it: {v:?}"
+            );
+        }
+
+        let mut bare = project_chat_spec(&pc);
+        bare.setup = Some(project_setup(&pc, None));
+        bare.mount = Some(layer_with(Vec::new()));
+        grant_pi_chat(&mut bare, &dir);
+        assert!(bare.write.contains(&dir));
+        assert!(bare.mount.unwrap().tool_hides.is_empty());
     }
 
     /// Box research BR-4: the account's Claude Code ran its native updater
