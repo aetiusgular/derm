@@ -444,13 +444,30 @@ def trailers(root, rev):
 
 
 def cmd_arm(root, a):
-    """Once: the marker, and the commits already pushed on other branches, which no task can cover."""
+    """Once: the marker, naming the integration branch, and the commits already pushed on other
+    branches, which no task can cover."""
     if a.ref.startswith("-") or core.armed_refs(root) or os.path.lexists(Path(root, core.MARKER)):
         raise Refused("already armed, or not a ref")
-    old = core.git(root, "rev-list", "--remotes", "--not", a.ref).stdout.decode()
-    write(root, core.MARKER, "on\n")
+    # Fourth review, L4: the same full-name check as BASE, so no tag or branch can stand in for it.
+    tip = one_ref(root, a.ref, "the integration branch")
+    old = core.git(root, "rev-list", "--remotes", "--not", tip).stdout.decode()
+    write(root, core.MARKER, f"on {a.ref}\n")
     write(root, PREGATE, old)
-    print(f"wrote {core.MARKER} and {PREGATE} ({len(old.split())} commits waived); commit both on the integration branch")
+    print(
+        f"wrote {core.MARKER} (naming {a.ref}) and {PREGATE} ({len(old.split())} commits waived);"
+        " commit both on the integration branch"
+    )
+
+
+# Fourth review, L3: since fix round 4 the marker is "on <the integration branch's full remote-tracking name>".
+# A marker from before ("on" alone) still arms the hook; `commits` refuses it as BASE (see pin_of).
+PIN = re.compile(r"\Aon (refs/remotes/[^/\s]+/\S+)\n?\Z")
+
+
+def pin_of(raw):
+    """The integration branch a marker names; None when it names none (written before fix round 4, or not by arm)."""
+    m = PIN.match(raw.decode("utf-8", "replace"))
+    return m.group(1) if m else None
 
 
 # gitrevisions(7), "<refname>", and refs.c's ref_rev_parse_rules at git v2.43.0: a name means the
@@ -461,9 +478,9 @@ RULES = ("{}", "refs/{}", "refs/tags/{}", "refs/heads/{}", "refs/remotes/{}", "r
 def one_ref(root, name, what):
     """Third review, M11: the commit `name` names, where name is a full refname that no other ref
     answers to. BASE must be a remote-tracking branch; the tip may also be HEAD or another full ref."""
-    if what == "BASE":
+    if what != "tip":
         if not (name.startswith("refs/remotes/") and len(name.split("/")) >= 4):
-            raise Refused(f"BASE {name!r}: give the integration branch's full name, refs/remotes/<remote>/<branch>")
+            raise Refused(f"{what} {name!r}: give the integration branch's full name, refs/remotes/<remote>/<branch>")
     elif not (name == "HEAD" or name.startswith("refs/")):
         raise Refused(f"the tip {name!r}: give HEAD or a full name, refs/remotes/<remote>/<branch>")
     out = core.git(root, "for-each-ref", "--format=%(refname) %(symref)").stdout.decode("utf-8", "surrogateescape")
@@ -481,16 +498,47 @@ def one_ref(root, name, what):
     return p.stdout.decode().strip()
 
 
+EMPTY = 5  # `commits`: the range holds no commits
+
+
+def pinned(root, base_name, marker):
+    """Fourth review, L3: BASE must be the branch `arm` named, and no fetched branch may name another.
+    A worker can push a branch whose marker names itself; the integration branch's own marker then
+    disagrees, and the check refuses rather than pick one."""
+    pin = pin_of(marker)
+    if pin is None:
+        raise Refused(
+            f"{base_name}'s {core.MARKER} names no integration branch (written before fix round 4, or not by arm):"
+            f" on the integration branch, make it read 'on refs/remotes/<remote>/<branch>', commit, push and fetch"
+        )
+    if pin != base_name:
+        raise Refused(f"{base_name} is not the integration branch: the gate was armed on {pin}")
+    out = core.git(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/").stdout
+    for line in out.decode("utf-8", "surrogateescape").splitlines():
+        ref, _, sym = line.partition(" ")
+        other = None if sym else pin_of(blob(root, ref, core.MARKER) or b"")
+        if other not in (None, pin):
+            raise Refused(f"{ref}'s {core.MARKER} names {other}, not {pin}: two branches claim to be the integration branch")
+
+
 def cmd_commits(root, a):
     base_name, dots, tip_name = a.range.partition("..")
     if not (base_name and dots and tip_name) or base_name.startswith("-") or tip_name.startswith(("-", ".")):
         raise Refused("give BASE..TIP, where BASE is refs/remotes/<remote>/<integration branch> as just fetched")
     base, tip = one_ref(root, base_name, "BASE"), one_ref(root, tip_name, "tip")
-    armed, bad = blob(root, base, core.MARKER) is not None, 0
+    marker, bad = blob(root, base, core.MARKER), 0
+    armed = marker is not None
     if not armed and core.armed_refs(root):
         raise Refused(f"{base_name} is older than the gate; BASE is the integration branch as just fetched")
+    if armed:
+        pinned(root, base_name, marker)
     waived = set((blob(root, base, PREGATE) or b"").decode().split())
-    for line in core.git(root, "rev-list", "--reverse", "--parents", f"{base}..{tip}").stdout.decode().splitlines():
+    lines = core.git(root, "rev-list", "--reverse", "--parents", f"{base}..{tip}").stdout.decode().splitlines()
+    if not lines:
+        # Fourth review, L3: nothing judged is not a pass.
+        print(f"no commits in {base_name}..{tip_name}: nothing was judged")
+        return EMPTY
+    for line in lines:
         rev, *parents = line.split()
         if rev in waived:
             ok, why = True, f"waived by {PREGATE}"
