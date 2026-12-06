@@ -525,7 +525,10 @@ pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String>
 /// than that. `None` when it is not there. A folder above swapped for a
 /// link between the look and the open is not caught (low).
 #[cfg(target_os = "linux")]
-fn read_chat_file(f: &std::path::Path, folder: &std::path::Path) -> Result<Option<String>, String> {
+pub(crate) fn read_chat_file(
+    f: &std::path::Path,
+    folder: &std::path::Path,
+) -> Result<Option<String>, String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     const MAX: u64 = 1024 * 1024;

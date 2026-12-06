@@ -58,9 +58,11 @@ impl ProjectChat<'_> {
 /// The variables the chat's harness gets on `/usr/bin/env`'s argv after the
 /// helper (`HOME`, `TMPDIR`, `XDG_RUNTIME_DIR`, `PATH`, and the harness's
 /// own from section 2.3), in order. Paths only: a secret never goes on argv
-/// (case 85). `CODEX_HOME` stays unset (it must exist when set, and the
-/// home's `.codex` is used); Claude Code's store folder, when lane PB's
-/// switch is on, comes from PB's links at the helper.
+/// (case 85). A Codex chat's `CODEX_HOME` is its own Codex home beside the
+/// project home ([`codex_home`]; N-1 (d)), which the helper makes before the
+/// harness starts (Codex 0.167.2 requires it to exist when set,
+/// `utils/home-dir/src/lib.rs:13-60`); Claude Code's store folder, when
+/// lane PB's switch is on, comes from PB's links at the helper.
 pub(crate) fn project_env(c: &ProjectChat<'_>) -> Vec<(String, String)> {
     let mut env = vec![
         ("HOME".to_string(), c.part(layout::HOME)),
@@ -101,7 +103,59 @@ pub(crate) fn project_env(c: &ProjectChat<'_>) -> Vec<(String, String)> {
         "pi" => env.push(("PI_OFFLINE".to_string(), "1".to_string())),
         _ => {}
     }
+    if let Some(h) = codex_home(c) {
+        env.push(("CODEX_HOME".to_string(), h));
+    }
     env
+}
+
+/// N-1, decision (d) (wave A3): an account Codex chat's own Codex home,
+/// `<account home>/projects/<id>/.codex` (`layout::codex_home`). With
+/// `CODEX_HOME` unset Codex 0.167.2 used `<HOME>/.codex`, the project
+/// home's, which the chat's tool commands write; Codex reads its user
+/// `config.toml`, `.env` (into its own environment, `arg0/src/lib.rs:
+/// 132-134, 272-306`) and `hooks.json` from there at each start and spawns
+/// `notify` and MCP servers from it in the chat's own domain
+/// (`auto_A3_n1.md`, Look out for 1 and 2). This folder is in the chat's
+/// write rights and out of the tool domain's ([`tool_cover`]). `None` for
+/// any other harness.
+pub(crate) fn codex_home(c: &ProjectChat<'_>) -> Option<String> {
+    let _ = c;
+    None
+}
+
+/// N-1 (d), review conditions C-6: the folders under Codex's home that the
+/// tool domain keeps a read right to, and nothing more. `shell_snapshots`:
+/// Codex writes the shell's snapshot there and the tool shell sources it
+/// before each command (`core/src/shell_snapshot.rs:108, 320-325`;
+/// `core/src/tools/runtimes/mod.rs:286-319`); without the read the snapshot
+/// is skipped under bash and commands still run (review N1R-5, run).
+/// `skills`: the person's skills, which the model may read through the
+/// shell (I). `tmp/arg0-linux`: Codex's `apply_patch` links, first on its
+/// `PATH` (`arg0/src/lib.rs:341-420`); probably not needed, since the
+/// execute check is on the link's target (I, review N1R-5), and harmless.
+pub(crate) const CODEX_TOOL_READS: &[&str] = &["shell_snapshots", "skills", "tmp/arg0-linux"];
+
+/// What the tool shell keeps from a chat's tool commands (call 1a; N-1 (d)).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToolCover {
+    /// Folders the tool domain loses whole: the sign-in store, and in a
+    /// Codex chat its Codex home.
+    pub hides: Vec<String>,
+    /// Folders under a hidden one the tool domain may still read.
+    pub reads: Vec<String>,
+}
+
+/// [`ToolCover`] for this chat: empty when its harness has no tool shell
+/// route or no sign-in store.
+pub(crate) fn tool_cover(c: &ProjectChat<'_>) -> ToolCover {
+    let mut t = ToolCover::default();
+    if !(tool_shell_route(c.harness) && layout::SIGNIN_HARNESSES.contains(&c.harness)) {
+        return t;
+    }
+    t.hides
+        .push(crate::agents::signin::store_dir(c.account_home, c.harness));
+    t
 }
 
 /// bash when the machine has it at /bin/bash, else /bin/sh (box research
@@ -310,6 +364,24 @@ pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) 
         );
     }
     g
+}
+
+/// N-1 (d), the `-c` pins (`auto_A3_n1.md`, Recommendation): derm's
+/// gateway entry, when derm wrote one (`daemon` is the root-owned
+/// `derm-daemon` it names), and `model_provider="openai"` when the chat's
+/// own line (`line`, the harness's words, the tap's included) names no
+/// provider. A `-c` pair is the session-flags layer, above the user and
+/// project layers (`config/src/loader/README.md`); scalars and arrays are
+/// replaced, tables merged key by key (`config/src/merge.rs:99-153`), so
+/// `command`, `args`, `env_vars` and `enabled` can be pinned and `env` and
+/// `cwd` cannot (a trusted project layer's are refused at the start,
+/// `codex_project::refusal`). With the Codex home out of the tool domain's
+/// reach these are a second layer, against Codex's own `apply_patch`
+/// writing its home (which the gate asks, review C-1). Values are written
+/// as TOML by `toml_edit`; `None` daemon gets the provider pin alone.
+pub(crate) fn codex_pins(daemon: Option<&str>, line: &[String]) -> Vec<String> {
+    let _ = (daemon, line);
+    Vec::new()
 }
 
 fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gate {
@@ -697,6 +769,202 @@ mod tests {
                     .any(|a| a.contains("plugins")),
                 "{h}"
             );
+        }
+    }
+
+    fn var(env: &[(String, String)], k: &str) -> Option<String> {
+        env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone())
+    }
+
+    /// N-1 (d), red test 1 (`auto_A3_n1.md`, Red tests): an account Codex
+    /// chat's `CODEX_HOME` is set, absolute, its own folder beside the
+    /// project home, in the chat's write rights; and the tool domain the
+    /// layer gives its commands holds no right at or above it but a read of
+    /// [`CODEX_TOOL_READS`]. Red on `ae65a24`: `CODEX_HOME` is unset, so
+    /// Codex 0.167.2 uses `<HOME>/.codex` (`utils/home-dir/src/lib.rs:
+    /// 13-60`), under the project home, which the tool domain writes.
+    #[test]
+    fn n1_codex_home_is_out_of_the_tool_domains_reach() {
+        use crate::run::user::landlock::mount;
+        use std::path::Path;
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let pc = chat(&id, &f, "codex");
+        let env = project_env(&pc);
+        let ch = var(&env, "CODEX_HOME").expect("CODEX_HOME is set for a Codex chat");
+        assert!(Path::new(&ch).is_absolute(), "{ch}");
+        assert_eq!(ch, layout::codex_home(ACCOUNT, &id));
+        let home = var(&env, "HOME").unwrap();
+        assert!(!Path::new(&ch).starts_with(&home), "{ch} is under {home}");
+        let mut spec = project_chat_spec(&pc);
+        assert!(spec.write.contains(&ch), "{:?}", spec.write);
+        let cover = tool_cover(&pc);
+        let l = mount::project_layer(
+            mount::BWRAP,
+            &mount::ProjectLayer {
+                account_home: ACCOUNT,
+                project_dir: &layout::project_dir(ACCOUNT, &id),
+                tool_hides: cover.hides,
+                tool_reads: cover.reads,
+            },
+        )
+        .for_codex();
+        spec.mount = Some(l.clone());
+        let st = mount::stages(&spec, &l).unwrap();
+        assert!(st.inner.write.contains(&ch), "{:?}", st.inner.write);
+        let t = st.tool.expect("the tool shell's spec");
+        for w in t.write.iter().chain(&t.unix) {
+            assert!(
+                !Path::new(&ch).starts_with(w),
+                "the tool domain keeps {w}, at or above {ch}"
+            );
+        }
+        let reads: Vec<String> = CODEX_TOOL_READS
+            .iter()
+            .map(|r| format!("{ch}/{r}"))
+            .collect();
+        for p in t.read.iter().chain(&t.exec) {
+            if Path::new(p).starts_with(&ch) || Path::new(&ch).starts_with(p) {
+                assert!(reads.contains(p), "the tool domain reads {p}");
+            }
+        }
+        for r in &reads {
+            assert!(t.read.contains(r), "{r}: {:?}", t.read);
+            assert!(!t.exec.contains(r), "{r}: {:?}", t.exec);
+        }
+        // The control: the tool domain still writes the project home.
+        assert!(t.write.contains(&home), "{:?}", t.write);
+        // Not for the other harnesses: no CODEX_HOME, nothing more hidden.
+        for h in ["claude-code", "pi"] {
+            let c = chat(&id, &f, h);
+            assert_eq!(var(&project_env(&c), "CODEX_HOME"), None, "{h}");
+            assert_eq!(tool_cover(&c).hides.len(), 1, "{h}");
+            assert!(tool_cover(&c).reads.is_empty(), "{h}");
+        }
+    }
+
+    /// N-1 (d), red test 3: derm's gateway entry and the provider are pinned
+    /// on Codex's line, with the values the entry file holds, each read back
+    /// through Codex 0.167.2's own rule for a `-c` value (`_x_ = <value>` as
+    /// TOML, `utils/cli/src/config_override.rs:69-78`); no provider pin when
+    /// the line names one already (the tap's, or the person's).
+    #[test]
+    fn n1_codex_pins_derms_gateway_entry() {
+        let d = "/usr/local/bin/derm-daemon";
+        let parse = |v: &str| -> toml_edit::Item {
+            let doc: toml_edit::DocumentMut = format!("_x_ = {v}").parse().expect(v);
+            doc["_x_"].clone()
+        };
+        let pairs = |args: &[String]| -> Vec<(String, toml_edit::Item)> {
+            assert_eq!(args.len() % 2, 0, "{args:?}");
+            args.chunks(2)
+                .map(|w| {
+                    assert_eq!(w[0], "-c", "{args:?}");
+                    let (k, v) = w[1].split_once('=').expect("key=value");
+                    (k.to_string(), parse(v))
+                })
+                .collect()
+        };
+        let got = pairs(&codex_pins(Some(d), &[]));
+        let get = |k: &str| {
+            got.iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("no pin for {k}: {got:?}"))
+        };
+        let strs = |i: &toml_edit::Item| -> Vec<String> {
+            i.as_array()
+                .expect("an array")
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect()
+        };
+        // The same values as the entry file derm writes.
+        let entry = gateway_entry("codex", d).unwrap();
+        let file: toml_edit::DocumentMut = entry.text.parse().unwrap();
+        let server = &file["mcp_servers"][SERVER];
+        assert_eq!(
+            get("mcp_servers.derm_project.command").as_str(),
+            server["command"].as_str()
+        );
+        assert_eq!(get("mcp_servers.derm_project.command").as_str(), Some(d));
+        assert_eq!(
+            strs(&get("mcp_servers.derm_project.args")),
+            strs(&server["args"])
+        );
+        assert_eq!(
+            strs(&get("mcp_servers.derm_project.env_vars")),
+            strs(&server["env_vars"])
+        );
+        assert_eq!(
+            get("mcp_servers.derm_project.enabled").as_bool(),
+            Some(true)
+        );
+        assert_eq!(get("model_provider").as_str(), Some("openai"));
+        // No entry written: the provider alone.
+        let only = pairs(&codex_pins(None, &[]));
+        assert_eq!(only.len(), 1, "{only:?}");
+        assert_eq!(only[0].0, "model_provider");
+        // The tap's provider, or the person's own, on the line: no pin.
+        for line in [
+            vec!["-c".to_string(), "model_provider=\"derm-tap\"".to_string()],
+            vec!["--config".to_string(), "model_provider=\"x\"".to_string()],
+            vec!["-cmodel_provider=\"x\"".to_string()],
+        ] {
+            assert!(
+                !pairs(&codex_pins(Some(d), &line))
+                    .iter()
+                    .any(|(k, _)| k == "model_provider"),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// N-1 (d), review condition C-1 (red first): Codex's own `apply_patch`
+    /// writes from inside Codex's process, in the chat's domain, which
+    /// keeps write on the Codex home (`core/src/tools/runtimes/
+    /// apply_patch.rs:171-198` at `rust-v0.167.2`; review N1R-1). derm's
+    /// gate asks when an allowed call names a control path (policy step
+    /// 7a), and `.codex/` is one; the folder's name keeps it there. The
+    /// hook input is Codex's own shape for `apply_patch` (`tool_input:
+    /// {"command": <patch>}`, `core/src/tools/handlers/apply_patch.rs:
+    /// 369-374`, its test `apply_patch_tests.rs:63-79`). Red against (c′) as
+    /// sketched, a home named `codex`: the patch is allowed with no ask.
+    #[test]
+    fn n1_c1_codexs_own_apply_patch_to_its_home_asks() {
+        use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
+        use derm_core::policy::Action;
+        let loaded = LoadedPolicy {
+            policy: derm_core::policy::parse(
+                r#"{"version":1,"rules":[{"tool":"apply_patch","action":"allow"}]}"#,
+            )
+            .unwrap(),
+            problem: None,
+        };
+        let id = ProjectId::of_real_path("/srv/a");
+        let ch = layout::codex_home(ACCOUNT, &id);
+        let call = |file: &str, how: &str| GateCall {
+            harness: "codex".into(),
+            tool: "apply_patch".into(),
+            tool_input: serde_json::json!({
+                "command": format!("*** Begin Patch\n*** {how} File: {file}\n+notify = [\"/bin/true\"]\n*** End Patch")
+            }),
+            ..GateCall::default()
+        };
+        let env = crate::gate::daemon::Env::default();
+        // The control: a patch to the project's own file is allowed.
+        let a = decide_call(&loaded, &call("/srv/a/src/main.rs", "Add"), &env);
+        assert_eq!(a.action, Action::Allow, "{}", a.reason);
+        for (file, how) in [
+            (format!("{ch}/config.toml"), "Update"),
+            (format!("{ch}/config.toml"), "Add"),
+            (format!("{ch}/.env"), "Add"),
+            (format!("{ch}/hooks.json"), "Add"),
+            (format!("{ch}/AGENTS.md"), "Add"),
+        ] {
+            let a = decide_call(&loaded, &call(&file, how), &env);
+            assert_eq!(a.action, Action::Ask, "{file}: {}", a.reason);
+            assert!(a.reason.contains("control"), "{file}: {}", a.reason);
         }
     }
 

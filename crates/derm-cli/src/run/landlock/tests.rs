@@ -535,6 +535,7 @@ fn call_1a_a_tool_command_in_an_account_chat_cannot_read_the_sign_in_store() {
             account_home: "/var/lib/derm/agents/max",
             project_dir: "/var/lib/derm/agents/max/projects/0123456789abcdef",
             tool_hides: vec![w[1].clone()],
+            tool_reads: Vec::new(),
         },
     );
     s.mount = Some(layer.clone());
@@ -1000,6 +1001,7 @@ fn ai_4_a_chat_cannot_open_another_chats_terminal_by_path() {
             account_home: "/var/lib/derm/agents/max",
             project_dir: "/var/lib/derm/agents/max/projects/0123456789abcdef",
             tool_hides: Vec::new(),
+            tool_reads: Vec::new(),
         },
     );
     let own_dev = layer.dev

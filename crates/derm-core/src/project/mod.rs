@@ -100,6 +100,14 @@ pub mod layout {
     pub const RUN: &str = "run";
     /// The per-harness store folder names under `signin/`.
     pub const SIGNIN_HARNESSES: &[&str] = &["claude-code", "codex", "pi"];
+    /// N-1, decision (d) (wave A3): an account Codex chat's own Codex home,
+    /// `<account home>/projects/<id>/.codex`, its `CODEX_HOME`. Beside
+    /// `home`, `tmp` and `run`, outside the project home the chat's tool
+    /// commands write, so no command rewrites the `config.toml`, `.env` or
+    /// `hooks.json` Codex reads at its next start. Named `.codex` (review
+    /// condition C-1) so the gate's control list (`policy::CONTROL_PATHS`,
+    /// step 7a) still names it.
+    pub const CODEX_HOME: &str = "codex";
 
     /// `<account home>/projects/<id>`.
     pub fn project_dir(account_home: &str, id: &super::ProjectId) -> String {
@@ -108,6 +116,12 @@ pub mod layout {
             account_home.trim_end_matches('/'),
             id.as_str()
         )
+    }
+
+    /// `<account home>/projects/<id>/.codex`: an account Codex chat's
+    /// `CODEX_HOME` ([`CODEX_HOME`]).
+    pub fn codex_home(account_home: &str, id: &super::ProjectId) -> String {
+        format!("{}/{CODEX_HOME}", project_dir(account_home, id))
     }
 
     /// `<account home>/signin/<harness>`.

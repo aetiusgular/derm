@@ -123,6 +123,11 @@ pub(crate) struct Layer {
     /// does not know). Each is bound at its real path, outside links read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell_over: Vec<String>,
+    /// N-1 (d): folders under a [`Layer::tool_hides`] folder that the tool
+    /// domain may still read (a Codex chat's `shell_snapshots`, `skills` and
+    /// `tmp/arg0-linux`, `project::CODEX_TOOL_READS`), and nothing else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_reads: Vec<String>,
 }
 
 impl Layer {
@@ -215,8 +220,11 @@ pub(crate) struct ProjectLayer<'a> {
     pub account_home: &'a str,
     pub project_dir: &'a str,
     /// The harness's sign-in store folder, when the harness has a tool
-    /// shell route (Claude Code, Codex).
+    /// shell route (Claude Code, Codex), and a Codex chat's Codex home
+    /// (N-1 (d); `project::tool_cover`).
     pub tool_hides: Vec<String>,
+    /// What the tool domain may still read under those (N-1 (d)).
+    pub tool_reads: Vec<String>,
 }
 
 /// The layer for one project chat.
@@ -237,6 +245,7 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         )],
         codex_shells: false,
         shell_over: Vec::new(),
+        tool_reads: p.tool_reads.clone(),
     }
 }
 

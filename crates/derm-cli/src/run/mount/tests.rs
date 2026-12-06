@@ -24,6 +24,7 @@ fn layer(tool: bool) -> Layer {
             } else {
                 Vec::new()
             },
+            tool_reads: Vec::new(),
         },
     )
 }
@@ -371,6 +372,7 @@ fn chat(t: &Tree, tool: bool) -> Spec {
             account_home: &t.p("acct"),
             project_dir: &t.p("acct/projects/aaaaaaaaaaaaaaaa"),
             tool_hides: if tool { vec![store] } else { Vec::new() },
+            tool_reads: Vec::new(),
         },
     );
     l.hide.push(t.p("fake/resolve.sock"));
@@ -602,6 +604,104 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
         ("prefixTwoArgs", "2"),
     ] {
         assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {got:?}");
+    }
+}
+
+/// N-1 (d), red test 2 (`auto_A3_n1.md`, Red tests; review C-6), run: in
+/// an account Codex chat's layer, built from the chat route's own functions
+/// (`project::project_env`, `project_chat_spec`, `tool_cover`), the chat
+/// writes Codex's home and a tool command cannot: not its `config.toml`,
+/// `.env` or `hooks.json`, not a rename of the folder, not a program in
+/// `tmp/arg0-linux` (first on Codex's `PATH`) or a file in
+/// `shell_snapshots`; it still reads the shell snapshot and writes the
+/// project home. The Codex home is the chat's `CODEX_HOME`, or `<HOME>/.codex`
+/// when it is unset, as Codex 0.167.2 takes it (`utils/home-dir/src/lib.rs:
+/// 13-60`). Each refusal by the kernel's own words. Red on `ae65a24`:
+/// `CODEX_HOME` is unset, the home is the project home's `.codex`, and
+/// `toolCfg=1`.
+#[test]
+fn n1_a_tool_command_cannot_write_codexs_own_home() {
+    use crate::run::user::project;
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    std::fs::create_dir_all(t.base.join("acct/signin/codex")).unwrap();
+    let id = derm_core::project::ProjectId::parse("aaaaaaaaaaaaaaaa").unwrap();
+    let acct = t.p("acct");
+    let folders = vec![t.p("chat")];
+    let pc = project::ProjectChat {
+        account_home: &acct,
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: crate::run::user::landlock::abi() >= crate::run::user::landlock::SCOPES_ABI,
+    };
+    let env = project::project_env(&pc);
+    let var = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    let home = var("HOME").unwrap();
+    let ch = var("CODEX_HOME").unwrap_or_else(|| format!("{home}/.codex"));
+    for d in ["shell_snapshots", "skills", "tmp/arg0-linux"] {
+        std::fs::create_dir_all(format!("{ch}/{d}")).unwrap();
+    }
+    std::fs::write(format!("{ch}/config.toml"), "model = \"m\"\n").unwrap();
+    std::fs::write(format!("{ch}/shell_snapshots/s.sh"), "true\n").unwrap();
+    t.own();
+    let mut spec = project::project_chat_spec(&pc);
+    spec.check_network = false;
+    let cover = project::tool_cover(&pc);
+    let mut l = project_layer(
+        &bwrap_here().unwrap_or_default(),
+        &ProjectLayer {
+            account_home: &acct,
+            project_dir: &derm_core::project::layout::project_dir(&acct, &id),
+            tool_hides: cover.hides,
+            tool_reads: cover.reads,
+        },
+    );
+    l.hide.push(t.p("fake/resolve.sock"));
+    spec.mount = Some(l.for_codex());
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let tool = |key: &str, cmd: &str| {
+        format!(
+            "o=$({dir}/bash -c '{cmd}' 2>&1); c=$?; case \"$c:$o\" in 0:*) echo {key}=1;; *'Permission denied'*) echo {key}=denied;; *) echo \"{key}=other:$c:$o\";; esac; "
+        )
+    };
+    let mut script = format!("echo x >> {ch}/config.toml && echo chatCfg=1 || echo chatCfg=0; ");
+    script += &tool("toolCfg", &format!("echo x >> {ch}/config.toml"));
+    script += &tool("toolCfgRead", &format!("cat {ch}/config.toml"));
+    script += &tool("toolEnv", &format!("echo PATH=/x > {ch}/.env"));
+    script += &tool("toolHooks", &format!("echo {{}} > {ch}/hooks.json"));
+    script += &tool(
+        "toolArg0",
+        &format!("mkdir {ch}/tmp/arg0-linux/x && echo exit 0 > {ch}/tmp/arg0-linux/x/bash"),
+    );
+    script += &tool(
+        "toolSnapWrite",
+        &format!("echo x > {ch}/shell_snapshots/new.sh"),
+    );
+    script += &tool("toolSnapRead", &format!("cat {ch}/shell_snapshots/s.sh"));
+    script += &tool("toolSkillsRead", &format!("ls {ch}/skills"));
+    script += &tool("toolWrites", &format!("touch {home}/x"));
+    // Last: on the old layout it moves the folder away.
+    script += &tool("toolRename", &format!("mv {ch} {ch}.moved"));
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("N-1: {out}");
+    assert_eq!(code, 0, "{out}");
+    for (k, v) in [
+        ("chatCfg", "1"),
+        ("toolCfg", "denied"),
+        ("toolCfgRead", "denied"),
+        ("toolEnv", "denied"),
+        ("toolHooks", "denied"),
+        ("toolRename", "denied"),
+        ("toolArg0", "denied"),
+        ("toolSnapWrite", "denied"),
+        ("toolSnapRead", "1"),
+        ("toolSkillsRead", "1"),
+        ("toolWrites", "1"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
     }
 }
 

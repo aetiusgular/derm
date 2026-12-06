@@ -324,19 +324,16 @@ pub(crate) fn wrap(
     // here; without it the chat runs on its domain alone, and says so.
     let layer = match landlock::mount::usable(|p| super::trusted_tool(p, false)) {
         Ok(bwrap) => {
-            let tool_hides = if project::tool_shell_route(&harness)
-                && derm_core::project::layout::SIGNIN_HARNESSES.contains(&harness.as_str())
-            {
-                vec![crate::agents::signin::store_dir(&acct.home, &harness)]
-            } else {
-                Vec::new()
-            };
+            // Call 1a and N-1 (d): the store, and a Codex chat's own Codex
+            // home, out of the tool domain's reach.
+            let cover = project::tool_cover(&pc);
             let l = landlock::mount::project_layer(
                 &bwrap,
                 &landlock::mount::ProjectLayer {
                     account_home: &acct.home,
                     project_dir: &derm_core::project::layout::project_dir(&acct.home, &project.id),
-                    tool_hides,
+                    tool_hides: cover.hides,
+                    tool_reads: cover.reads,
                 },
             );
             // F-2 (P2R-2, wave A3): Codex's model picks each command's
@@ -1776,8 +1773,37 @@ mod tests {
             assert!(l.contains("file tools"), "{l}");
             assert!(!l.contains("alone"), "{l}");
         }
-        assert_eq!(store_not_hidden_from("codex").len(), 3);
+        // N-1 (d) (changed, not weakened: two lines more, each named below).
+        assert_eq!(store_not_hidden_from("codex").len(), 6);
         assert!(store_not_hidden_from("pi")[1].contains("/reload"));
+    }
+
+    /// N-1 (d), its review's C-1 and section 2 (red first): the start names
+    /// what the Codex home's move leaves open for Codex, beside P2R-2 and
+    /// PG-F2 (F-1, not built): Codex's own `apply_patch` writing its home,
+    /// which the gate asks for and does not refuse; a project `AGENTS.md`
+    /// that is a link into the store, which Codex reads itself; and a hook
+    /// the person trusted whose script a command can rewrite.
+    #[test]
+    fn n1_the_start_names_what_the_codex_homes_move_leaves_open() {
+        let v = store_not_hidden_from("codex");
+        let has = |what: &str| v.iter().any(|l| l.contains(what));
+        assert!(
+            has("apply_patch") && has("CODEX_HOME") && has("asks"),
+            "{v:?}"
+        );
+        assert!(has("AGENTS.md") && has("link"), "{v:?}");
+        assert!(has("hook") && has("trusted"), "{v:?}");
+        assert!(has("PG-F2") && has("P2R-2"), "{v:?}");
+        for h in ["claude-code", "pi"] {
+            assert!(
+                !store_not_hidden_from(h)
+                    .iter()
+                    .any(|l| l.contains("CODEX_HOME")),
+                "{h}"
+            );
+        }
+        assert!(!store_hidden_from_tools("codex", true));
     }
 
     /// Lane PG, P-C8 and BT-18: the start's socket line follows the layer

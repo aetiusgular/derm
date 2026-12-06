@@ -984,6 +984,71 @@ mod tests {
         }
     }
 
+    /// N-1 (d) (red first): for a Codex chat the helper makes the project's
+    /// own Codex home, `<project>/.codex`, 0700 and new or the account's,
+    /// with no link followed; derm's gateway entry, the sign-in links and the
+    /// folders the tool domain may read go there, and nothing into the
+    /// project home's `.codex`, which Codex no longer reads. A link in the
+    /// Codex home's place, or a Codex home others can open, stops the start.
+    #[test]
+    fn n1_the_helper_makes_codexs_own_home_beside_the_project_home() {
+        let a = account();
+        let store = a.0.join("signin/codex");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let entry = crate::run::user::project::gateway_entry("codex", "/usr/local/bin/derm-daemon")
+            .unwrap();
+        let s = setup(&a.0, "codex", vec![entry.clone()]);
+        make(&s).unwrap();
+        let dir = a.0.join("projects").join(&s.project);
+        let ch = dir.join(".codex");
+        let m = std::fs::symlink_metadata(&ch).unwrap();
+        assert!(m.is_dir() && m.mode() & 0o7777 == 0o700, "{:o}", m.mode());
+        assert_eq!(
+            std::fs::read_to_string(ch.join("config.toml")).unwrap(),
+            entry.text
+        );
+        for (l, t) in [("auth.json", "auth.json"), ("auth.lock", "auth.lock")] {
+            assert_eq!(
+                std::fs::read_link(ch.join(l)).unwrap(),
+                store.join(t),
+                "{l}"
+            );
+        }
+        for r in crate::run::user::project::CODEX_TOOL_READS {
+            let m = std::fs::symlink_metadata(ch.join(r)).unwrap();
+            assert!(m.is_dir(), "{r}");
+        }
+        assert!(
+            !dir.join("home/.codex").exists(),
+            "the project home's .codex"
+        );
+        // A second start keeps it all.
+        make(&s).unwrap();
+        // A link in the Codex home's place is refused, never followed.
+        let elsewhere = a.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&ch).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &ch).unwrap();
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(".codex") && e.contains("link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // So is one others can open.
+        std::fs::remove_file(&ch).unwrap();
+        std::fs::create_dir(&ch).unwrap();
+        std::fs::set_permissions(&ch, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(make(&s).unwrap_err().contains("0700"));
+        // Another harness gets no Codex home made.
+        let b = account();
+        make(&setup(&b.0, "other", Vec::new())).unwrap();
+        assert!(!b
+            .0
+            .join("projects")
+            .join(&s.project)
+            .join(".codex")
+            .exists());
+    }
+
     /// Review R2's rest (case RV-1): a project home whose Claude Code user
     /// settings name a variable derm sets and cannot pin stops the start.
     #[test]

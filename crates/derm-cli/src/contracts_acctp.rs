@@ -101,7 +101,12 @@ fn pa_two_projects_in_one_account_do_not_reach_each_other() {
 /// P2 (contracts/projects.md section 2.2 and 2.3): the harness's `HOME`,
 /// `TMPDIR` and `XDG_RUNTIME_DIR` are its project's, its `PATH` holds no
 /// folder a chat writes, and Codex's store is reached by its links, not a
-/// variable. Red on the base: no project variables at all.
+/// variable. Red on the base: no project variables at all. N-1 (d), review
+/// C-3: Codex's home is its project's own `.codex`, beside the project home
+/// (changed, not weakened: the assertion that `CODEX_HOME` was unset is
+/// replaced by one that names the folder, which the stronger
+/// `project::tests::n1_codex_home_is_out_of_the_tool_domains_reach` holds out
+/// of the tool domain's reach).
 #[test]
 fn pa_a_project_chat_gets_its_own_home_tmp_and_runtime_folder() {
     let a = ProjectId::of_real_path("/srv/work/a");
@@ -118,10 +123,8 @@ fn pa_a_project_chat_gets_its_own_home_tmp_and_runtime_folder() {
     assert_eq!(get("TMPDIR"), format!("{dir}/tmp"), "{env:?}");
     assert_eq!(get("XDG_RUNTIME_DIR"), format!("{dir}/run"), "{env:?}");
     assert_eq!(get("PATH"), "/usr/local/bin:/usr/bin:/bin", "{env:?}");
-    assert!(
-        env.iter().all(|(n, _)| n != "CODEX_HOME"),
-        "CODEX_HOME must exist when set; the home's .codex is used: {env:?}"
-    );
+    assert_eq!(get("CODEX_HOME"), format!("{dir}/.codex"), "{env:?}");
+    assert!(!get("CODEX_HOME").starts_with(&get("HOME")), "{env:?}");
 }
 
 fn write(p: &Path, text: &str) {
@@ -275,15 +278,18 @@ fn account_with_store(s: &Scratch, harness: &str) -> PathBuf {
     acct
 }
 
-/// P3, P-C4, C6 (contracts/projects.md section 2.3): two project homes
-/// reach one Codex `auth.json` and one `auth.lock` by links; a save through
-/// either leaves one regular file in the store and both links in place; the
-/// commit lock is one lock. Red on the base: no link is made.
+/// P3, P-C4, C6 (contracts/projects.md section 2.3): two projects reach one
+/// Codex `auth.json` and one `auth.lock` by links; a save through either
+/// leaves one regular file in the store and both links in place; the commit
+/// lock is one lock. Red on the base: no link is made. N-1 (d), review C-3:
+/// the links are in each project's own Codex home, `<project>/.codex`, so
+/// the base is the project folder, not its home (changed, not weakened:
+/// the same assertions, at the path Codex now reads).
 #[test]
 fn pb_codex_links_survive_a_save_and_share_the_commit_lock() {
     let s = scratch("codex-links");
     let acct = account_with_store(&s, "codex");
-    let (pa, pb) = (s.0.join("proj-a/home"), s.0.join("proj-b/home"));
+    let (pa, pb) = (s.0.join("proj-a"), s.0.join("proj-b"));
     for home in [&pa, &pb] {
         std::fs::create_dir_all(home).unwrap();
         crate::agents::signin::link_project_home(&acct, home, "codex")
