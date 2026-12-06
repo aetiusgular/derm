@@ -1,6 +1,7 @@
 """tests/vm/gate.py, the Linux gate in the VM (D8): a planted failing test, a
 formatting error and zero tests run must each fail the step."""
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -122,6 +123,33 @@ class Gate(unittest.TestCase):
             for line in ("# tag: auto", "# harness: none", "# setup: none", "# kernel: no"):
                 self.assertIn(line + "\n", text)
             self.assertNotIn("TURNS", text)
+
+    def test_the_pinned_node_is_the_major_ci_yml_names(self):
+        ci = (REPO / ".github/workflows/ci.yml").read_text()
+        self.assertIsNone(gate.node_drift(ci))
+        self.assertIn("names Node 26", gate.node_drift(ci.replace('node-version: "24"', 'node-version: "26"')))
+        self.assertIn("names Node None", gate.node_drift(""))
+
+    def test_a_failed_or_mismatched_fetch_stops_the_step(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "f").write_text("x")
+            url, sha = Path(d, "f").as_uri(), hashlib.sha256(b"x").hexdigest()
+            self.assertIsNone(gate.fetch((url, sha), d + "/out"))
+            self.assertIn("is not the pinned file", gate.fetch((url, "0" * 64), d + "/out"))
+            self.assertIn("could not fetch", gate.fetch((url + "gone", sha), d + "/out"))
+            # prepare hands it on and runs nothing after it.
+            (Path(d) / "bin").mkdir()
+            for suite in (False, True):
+                with (
+                    mock.patch.object(gate, "HOME", d),
+                    mock.patch.object(gate, "sh"),
+                    mock.patch.object(gate.os.path, "exists", return_value=False),
+                    mock.patch.object(gate.os.path, "isdir", return_value=True),
+                    mock.patch.object(gate, "fetch", return_value="is not the pinned file"),
+                    mock.patch.object(gate, "as_gate") as ran,
+                ):
+                    self.assertEqual(gate.prepare("/x", suite), "is not the pinned file")
+                    ran.assert_not_called()
 
     def test_an_agent_account_on_the_machine_stops_the_step(self):
         with mock.patch.object(gate.os.path, "exists", return_value=True):

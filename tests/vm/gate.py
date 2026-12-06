@@ -15,6 +15,7 @@ run here nor named in NOT_HERE. Each command's whole output stays in the VM;
 the log gets one line with its counts, and the first failures.
 """
 
+import hashlib
 import os
 import re
 import shlex
@@ -59,6 +60,13 @@ NOT_HERE = {
 RUFF = ("https://files.pythonhosted.org/packages/bc/b8/9c543074918061abbefc3bd139bee22de35abedb00dde0f2d27288838962/"
         "ruff-0.16.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
         "a21713e629d3e5bdb2f5c2def1cc7f04f47fa8e1a7eb0571b4a28e1da64bc728")
+# The Node major ci.yml's node job names, for the gate's user alone: the node
+# binary as npm's `node` package ships it. Ubuntu 26.04's own 22.22.1 refuses
+# `.ts` files (ERR_UNKNOWN_FILE_EXTENSION, r-20261206-2110), which the same
+# release built by Node's project runs (V by run, 6 Dec 2026).
+NODE_VERSION = "24.23.0"
+NODE_PIN = (f"https://registry.npmjs.org/node-linux-x64/-/node-linux-x64-{NODE_VERSION}.tgz",
+            "54190051b6d6d588d2b4887d5b360400ef45a4aa4b9897aefcf3a565ca0c7a24")
 # Words the worker's triage acts on (a usage limit holds the queue, a sign-in
 # goes to Tony): in a test's own output here they are only text.
 TRIAGE = re.compile(r"hit your|out of credits|usage_limit_reached|run /login|Not logged in|refresh token|invalid_grant|"
@@ -84,6 +92,24 @@ def drift(text, jobs, plan):
         steps = ci_steps(text, job)
         out += [f"{job}: {s}" for s in steps if s not in have] if steps else [f"{job}: no steps read from ci.yml"]
     return out
+
+
+def node_drift(text):
+    """Why the pinned Node is not the one ci.yml's node job names, or None."""
+    m = re.search(r"(?ms)^  node:\n.*?^ +node-version: \"?(\d+)\"?$", text)
+    want = m[1] if m else None
+    return None if want == NODE_VERSION.split(".")[0] else f"ci.yml's node job names Node {want}; the pin is {NODE_VERSION}"
+
+
+def fetch(pin, dest):
+    """A pinned file, or why not: a failed fetch and another hash both stop
+    the step."""
+    url, sha = pin
+    if subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", dest, url], stdin=subprocess.DEVNULL).returncode:
+        return f"could not fetch {url}"
+    with open(dest, "rb") as f:
+        got = hashlib.file_digest(f, "sha256").hexdigest()
+    return None if got == sha else f"{url} is not the pinned file (sha256 {got})"
 
 
 def judge(kind, rc, text):
@@ -137,7 +163,7 @@ def run_all(plan, run):
 def as_gate(cmd):
     """One command as the gate's user, the sign-in volume covered."""
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TZ": "UTC", "CI": "true",
-           "NO_COLOR": "1", "PATH": f"{HOME}/.cargo/bin:{HOME}/bin:/usr/bin:/bin", "RUSTUP_TOOLCHAIN": TOOLCHAIN,
+           "NO_COLOR": "1", "PATH": f"{HOME}/.cargo/bin:{HOME}/bin:/usr/sbin:/usr/bin:/sbin:/bin", "RUSTUP_TOOLCHAIN": TOOLCHAIN,
            "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "line-tables-only"}
     inner = " ".join(shlex.quote(x) for x in ("runuser", "-u", USER, "--", "env", "-i", *(f"{k}={v}" for k, v in env.items()),
                                               "/bin/bash", "-c", f"cd {TREE} && {cmd}"))
@@ -171,15 +197,20 @@ def prepare(src, suite):
     if suite:
         os.symlink("/usr/bin/python3", HOME + "/bin/python")
         whl = HOME + "/ruff.whl"
-        sh("curl", "-fsSL", "--retry", "3", "-o", whl, RUFF[0])
-        if subprocess.run(["sha256sum", "-c", "-"], input=f"{RUFF[1]}  {whl}\n".encode(), stdout=subprocess.DEVNULL).returncode:
-            return "ruff's wheel is not the pinned one"
+        why = fetch(RUFF, whl)
+        if why:
+            return why
         sh("python3", "-I", "-m", "zipfile", "-e", whl, HOME + "/ruff")
         shutil.copy(HOME + "/ruff/ruff-0.16.9.data/scripts/ruff", HOME + "/bin/ruff")
         os.chmod(HOME + "/bin/ruff", 0o755)
         if not shutil.which("shellcheck"):
             sh("apt-get", "update", "-q")
             sh("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-q", "--no-install-recommends", "shellcheck")
+    else:
+        why = fetch(NODE_PIN, HOME + "/node.tgz")
+        if why:
+            return why
+        sh("tar", "-xzf", HOME + "/node.tgz", "-C", HOME + "/bin", "--no-same-owner", "--strip-components=2", "package/bin/node")
     sh("chown", "-R", f"{USER}:{USER}", HOME)
     # actions/checkout leaves a repository; the worker's export has none.
     rc, out = as_gate("git init -q && git add -A && git -c user.name=gate -c user.email=gate@invalid commit -qm gate")
@@ -192,6 +223,8 @@ def prepare(src, suite):
         return f"the gate's user is not alone: {out.split()[:8]}"
     ask = "node --version; cargo --version; git --version; python3 --version" + ("; shellcheck --version" if suite else "")
     rc, out = as_gate(ask)
+    if not suite and out.splitlines()[:1] != ["v" + NODE_VERSION]:
+        return f"the gate's node is {out.splitlines()[:1]}, not v{NODE_VERSION}"
     log("versions: " + " | ".join(x for x in out.splitlines() if re.search(r"\d+\.\d+", x)))
     return None
 
@@ -200,7 +233,8 @@ def main(step, src):
     suite = step == "gate-suite"
     plan, jobs = (AUTO, ["auto"]) if suite else (RUST + NODE, ["rust", "node"])
     with open(src + "/.github/workflows/ci.yml", encoding="utf-8") as f:
-        missing = drift(f.read(), jobs, plan)
+        ci = f.read()
+    missing = drift(ci, jobs, plan) + [x for x in [None if suite else node_drift(ci)] if x]
     try:
         why = prepare(src, suite)
     except (OSError, subprocess.CalledProcessError) as e:

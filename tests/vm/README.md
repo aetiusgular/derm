@@ -125,8 +125,9 @@ the VM (D8: repository code never runs on the rig's host). Both are by name
 only, use no harness turn, and are queued with no other kind of step. They
 test the request's `commit`. Everything runs as the user `gate`, with no sudo,
 no agent account and no sign-in store. The toolchain is root's, copied from
-the snapshot; crates, npm packages, ruff's wheel (pinned by hash) and
-shellcheck are fetched in the run. `gate.py` fails when ci.yml has a command
+the snapshot; crates, npm packages, shellcheck, and by a pinned sha256 ruff's
+wheel and the Node major ci.yml names, are fetched in the run. That Node is
+the gate user's alone; a failed fetch or another hash fails the step. `gate.py` fails when ci.yml has a command
 it does not know.
 
 ## The harnesses' packages
