@@ -26,6 +26,7 @@ use crate::protocol::{self, EsloggerState, ReadRequest, RegisterRequest, Status}
 use crate::retention;
 use crate::timefmt;
 use crate::tree::{Attribution, TrackError, Tracker};
+use crate::walk::{self, ChildLister, Walk};
 
 /// The fixed eslogger binary.
 pub const ESLOGGER: &str = "/usr/bin/eslogger";
@@ -99,28 +100,38 @@ pub fn process_line_with_agent_uids(
     }
 }
 
-/// Applies one registration request to the tracker.
-pub fn apply_register(tracker: &mut Tracker, req: &RegisterRequest) -> Result<(), &'static str> {
+/// Applies one registration request to the tracker. A `register` also
+/// adopts the root's live descendants through `lister` when the root's
+/// real uid is `peer_uid`, the registering connection's (`walk.rs`); the
+/// walk is returned. Call it with the tracker held for the whole call.
+pub fn apply_register(
+    tracker: &mut Tracker,
+    req: &RegisterRequest,
+    lister: &dyn ChildLister,
+    peer_uid: Option<u32>,
+) -> Result<Option<Walk>, &'static str> {
     let result = match req {
         RegisterRequest::Register {
             pid,
             chat_id,
             kind,
             at,
-        } => tracker.register(*pid, chat_id, *kind, *at),
+        } => walk::register_walking(tracker, lister, *pid, chat_id, *kind, *at, peer_uid).map(Some),
         RegisterRequest::Grant {
             chat_id,
             bundle_id,
             app_path,
             at,
-        } => tracker.grant(chat_id, bundle_id, app_path.as_deref(), *at),
+        } => tracker
+            .grant(chat_id, bundle_id, app_path.as_deref(), *at)
+            .map(|()| None),
         RegisterRequest::GrantEnded {
             chat_id,
             bundle_id,
             at,
         } => {
             tracker.grant_ended(chat_id, bundle_id, *at);
-            Ok(())
+            Ok(None)
         }
     };
     result.map_err(|TrackError::Full| "full")
@@ -247,6 +258,10 @@ pub struct Shared {
     /// C1's identity as last read, and when it was last checked. Held for
     /// a whole reload, so two reloads never interleave.
     registry_watch: Mutex<RegistryWatch>,
+    /// Reads the live process table for a registration's walk.
+    lister: Box<dyn ChildLister>,
+    /// Registrations whose walk stopped at a bound or a full listing.
+    pub walks_cut: AtomicU64,
 }
 
 /// What [`Shared::check_agent_registry`] compares against.
@@ -285,7 +300,16 @@ impl Shared {
             agent_uids_error: Mutex::new(None),
             registry,
             registry_watch: Mutex::new(RegistryWatch::default()),
+            lister: walk::system_lister(),
+            walks_cut: AtomicU64::new(0),
         })
+    }
+
+    /// The same collector reading the process table through `lister`
+    /// (tests).
+    pub fn with_lister(mut self, lister: Box<dyn ChildLister>) -> Shared {
+        self.lister = lister;
+        self
     }
 
     /// Reads C1's agent uids again (at start, each maintenance round,
@@ -432,7 +456,14 @@ pub enum SocketKind {
 }
 
 /// Handles one registration connection: up to 64 request lines.
-pub fn handle_register<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut writer: W) {
+/// `peer_uid` is the connection's peer's effective uid (`None`: unknown,
+/// and no registration walks).
+pub fn handle_register<R: BufRead, W: Write>(
+    shared: &Shared,
+    mut reader: R,
+    mut writer: W,
+    peer_uid: Option<u32>,
+) {
     let mut buf = Vec::new();
     for _ in 0..protocol::MAX_REQUESTS_PER_CONNECTION {
         let req = match lines::read_capped(&mut reader, &mut buf, protocol::MAX_REQUEST_BYTES) {
@@ -445,9 +476,22 @@ pub fn handle_register<R: BufRead, W: Write>(shared: &Shared, mut reader: R, mut
             Ok(req) => {
                 // Bound first, so the tracker is released before C1 is
                 // read again (ingest takes the tracker; review r1e L2).
-                let applied = apply_register(&mut lock(&shared.tracker), &req);
+                // The root and its live descendants go in under this one
+                // hold (P4A-R1-T, review P5CR-5).
+                let applied = apply_register(
+                    &mut lock(&shared.tracker),
+                    &req,
+                    &*shared.lister,
+                    peer_uid,
+                );
                 match applied {
-                    Ok(()) => {
+                    Ok(walked) => {
+                        if walked.is_some_and(|w| w.cut()) {
+                            shared.walks_cut.fetch_add(1, Ordering::Relaxed);
+                            eprintln!(
+                                "activity-collector: a registration's walk of live descendants stopped at a bound"
+                            );
+                        }
                         shared.reload_agent_uids();
                         (protocol::reply_ok(), false)
                     }
@@ -530,7 +574,7 @@ pub fn handle_connection(shared: &Shared, allow: &Allow, kind: SocketKind, strea
     }
     let reader = BufReader::new(&stream);
     match kind {
-        SocketKind::Register => handle_register(shared, reader, writer),
+        SocketKind::Register => handle_register(shared, reader, writer, walk::peer_uid(&stream)),
         SocketKind::Read => handle_read(shared, reader, writer),
     }
 }
@@ -1148,7 +1192,7 @@ mod tests {
 
     fn register_session(shared: &Shared, input: &str) -> String {
         let mut out = Vec::new();
-        handle_register(shared, Cursor::new(input.as_bytes().to_vec()), &mut out);
+        handle_register(shared, Cursor::new(input.as_bytes().to_vec()), &mut out, None);
         String::from_utf8(out).unwrap()
     }
 
@@ -1176,6 +1220,73 @@ mod tests {
         let out = register_session(&shared, "{\"v\":1,\"op\":\"grantEnded\"");
         assert_eq!(out, "{\"ok\":false,\"error\":\"no newline\"}\n");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The process table at the registration in the recorded pty case
+    /// (`tests/fixtures/sudo_pty_account_26.7.2.jsonl`): sudo 2306, its
+    /// monitor 2307, the command 2308.
+    #[derive(Debug)]
+    struct SudoTable;
+
+    impl walk::ChildLister for SudoTable {
+        fn list_children(&self, pid: u32, buf: &mut [u32]) -> i32 {
+            let kid = match pid {
+                2306 => 2307,
+                2307 => 2308,
+                _ => return 0,
+            };
+            buf[0] = kid;
+            1
+        }
+        fn status(&self, pid: u32) -> Option<walk::ProcStatus> {
+            Some(walk::ProcStatus {
+                ruid: if pid == 2308 { 621 } else { 501 },
+                zombie: false,
+            })
+        }
+    }
+
+    /// P4A-R1-T (g) through the registration socket: the walk runs with
+    /// the connection's peer uid and the collector's lister, under the
+    /// registration's hold of the tracker; with no peer uid it does not.
+    #[test]
+    fn p5d_a_registration_on_the_socket_adopts_the_live_descendants_for_its_peer() {
+        let fixture = include_str!("../tests/fixtures/sudo_pty_account_26.7.2.jsonl");
+        let seq = |l: &str| {
+            serde_json::from_str::<serde_json::Value>(l)
+                .ok()
+                .and_then(|v| v.get("global_seq_num")?.as_u64())
+        };
+        let lines: Vec<&str> = fixture.lines().filter(|l| seq(l).is_some()).collect();
+        let (before, after): (Vec<&str>, Vec<&str>) =
+            lines.into_iter().partition(|l| seq(l).unwrap() <= 981);
+        let register = "{\"v\":1,\"op\":\"register\",\"pid\":2306,\"chatId\":\"c\",\"kind\":\"harness\",\"at\":1}\n";
+        for (peer, kept) in [(Some(501), vec![2308, 2307, 2306]), (None, vec![2306])] {
+            let dir = temp_dir("daemon-p5d-walk");
+            let shared = Shared::open(&dir).unwrap().with_lister(Box::new(SudoTable));
+            for l in &before {
+                assert!(shared.ingest(l).is_none());
+            }
+            let mut out = Vec::new();
+            handle_register(
+                &shared,
+                Cursor::new(register.as_bytes().to_vec()),
+                &mut out,
+                peer,
+            );
+            assert_eq!(String::from_utf8(out).unwrap(), "{\"ok\":true}\n");
+            let logged: Vec<u32> = after
+                .iter()
+                .filter_map(|l| shared.ingest(l))
+                .map(|e| {
+                    assert_eq!(e.chat_id, "c");
+                    e.pid.unwrap()
+                })
+                .collect();
+            assert_eq!(logged, kept, "peer {peer:?}");
+            assert_eq!(shared.walks_cut.load(Ordering::Relaxed), 0);
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

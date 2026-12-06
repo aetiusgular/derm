@@ -22,3 +22,4 @@ pub mod service;
 pub mod sm_app_service;
 pub mod timefmt;
 pub mod tree;
+pub mod walk;
