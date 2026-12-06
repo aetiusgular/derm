@@ -204,6 +204,8 @@ derm_blocks() {
 			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
 		fi
 	done
+	# Where `security` keeps the account's default (fix 2): the file, or why not.
+	note "after the recipe: $(ls -ld "$CH/Library/Preferences" "$CH/Library/Preferences/com.apple.security.plist" 2>&1 | tr '\n' ';')"
 	# The run-as is root's alone: the person gets a refusal.
 	out="$(as "$P" "$LIB/bin/derm" agents macos-run-as --uid "$CU" -- /usr/bin/security default-keychain -d user 2>&1)"
 	case "$out" in *"only root runs this"*) ok "the run-as refuses the person" ;; *) bad "the run-as as the person: $out" ;; esac

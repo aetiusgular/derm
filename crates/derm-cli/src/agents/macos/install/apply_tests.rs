@@ -1452,7 +1452,12 @@ fn fix1a_the_installer_refuses_a_label_with_a_space_at_either_end() {
 #[cfg(unix)]
 #[test]
 fn fix1a_the_real_lock_refuses_a_folder_that_is_not_roots_alone() {
-    let d = std::env::temp_dir().join(format!("derm-fix1a-lock-{}", std::process::id()));
+    // By its real path: on macOS `temp_dir()` is under `/var`, a link to
+    // `/private/var`, which would refuse as "a link" before the check this
+    // test is named for (re-review N1, rust-macos at `33225e3`).
+    let d = std::fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("derm-fix1a-lock-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     let path = d.join("agents.lock");
     let mut host = SystemHost { session: NoSession };

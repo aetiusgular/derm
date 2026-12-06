@@ -363,8 +363,9 @@ pub(crate) struct AccountSpec<'a> {
 
 /// The folders the installer makes for an account, in order, each the
 /// account's at 0700 (contract C3: the home 0700 and the account's, not
-/// `createhomedir`'s 0750; C10: `signin/` and `signin/<harness>/`, and
-/// the keychain's folder).
+/// `createhomedir`'s 0750; C10: `signin/` and `signin/<harness>/`, the
+/// keychain's folder, and `Library/Preferences`, where `security` keeps
+/// the account's default keychain).
 pub(crate) fn account_folders(spec: &AccountSpec<'_>) -> Result<Vec<String>, String> {
     if !account_name(spec.name) {
         return Err(format!("{:?} is not an agent account's name", spec.name));
@@ -375,6 +376,13 @@ pub(crate) fn account_folders(spec: &AccountSpec<'_>) -> Result<Vec<String>, Str
         home.clone(),
         format!("{home}/signin"),
         format!("{home}/Library"),
+        // `security default-keychain -d user -s` keeps the default in
+        // `$HOME/Library/Preferences/com.apple.security.plist`, written by a
+        // plain `open(O_CREAT)` that makes no folder and ignores its error
+        // (Security-61901.120.67 `OSX/libsecurity_keychain/lib/
+        // DLDBListCFPref.cpp:28, 164, 316-336`): without this folder the
+        // recipe's default is lost (root-macos at `cb57c45`).
+        format!("{home}/Library/Preferences"),
         format!("{home}/Library/Keychains"),
     ];
     for h in spec.harnesses {
