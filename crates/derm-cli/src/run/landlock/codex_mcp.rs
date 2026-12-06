@@ -33,9 +33,18 @@
 //! - has a limit ([`LIMIT_SECS`]) as a backstop, then its process group is
 //!   killed.
 //!
-//! Fail safe: a server not routed (its name is not a bare TOML key, its
-//! words cannot be passed, or the listing failed) starts as before, and
-//! the helper names it at the start ("PG-F2"). A quoted dotted key stops
+//! What a config chooses cannot opt a server out (fix round 2, review
+//! RR-2): a project's `.codex/config.toml` is tool-writable once the
+//! project is trusted, so every reason a server could not be routed that
+//! such a config can cause either turns the server off on Codex's line
+//! (`-c mcp_servers.<name>.enabled=false`, for a bare name: its words
+//! cannot be passed, or an `env` name derm cannot check, [`routes`]) or
+//! refuses the start (an enabled server whose name is not a bare TOML key,
+//! which a `-c` pair can neither route nor turn off; a listing that failed,
+//! timed out or is not Codex's list, [`route`]). Only what the person's
+//! own line or the machine decides still leaves every server on Codex's
+//! own start, named at the start ("PG-F2"): Landlock below ABI 4, a line
+//! the listing cannot follow ([`scan_line`]). A quoted dotted key stops
 //! every Codex start (R4 H), so derm never writes one.
 
 use std::time::Duration;
@@ -82,8 +91,14 @@ pub(crate) struct Routes {
     /// enabled later still starts through the prefix, but they do not start
     /// now (review R1-6).
     pub off: Vec<String>,
-    /// The stdio servers left on Codex's own start, with why.
+    /// The stdio servers left on Codex's own start, with why: since fix
+    /// round 2 only disabled ones whose name is not a bare TOML key (they
+    /// do not start; an enabled one refuses the start, [`routes`]).
     pub left: Vec<(String, &'static str)>,
+    /// The stdio servers turned off on Codex's line
+    /// (`-c mcp_servers.<name>.enabled=false`), with why: what the config
+    /// gives derm cannot be passed or checked (fix round 2, RR-1, RR-2).
+    pub stopped: Vec<(String, &'static str)>,
     /// Per server, the dynamic loader's variables in its `env` that derm
     /// empties until the tool domain ([`loader_var`], review R1-1).
     pub emptied: Vec<(String, Vec<String>)>,
@@ -91,11 +106,15 @@ pub(crate) struct Routes {
 
 /// glibc's own list of the variables its loader and libc read that it
 /// removes for a set-user-ID program (`UNSECURE_ENVVARS`,
-/// `sysdeps/generic/unsecvars.h` at glibc-2.39): the variables that must
-/// not reach a program running with rights its caller should not lend,
-/// which is derm as the prefix's interpreter before it makes the tool
-/// domain (review R1-1). Every `LD_` name is treated the same
-/// ([`loader_var`]).
+/// `sysdeps/generic/unsecvars.h`): the variables that must not reach a
+/// program running with rights its caller should not lend, which is derm
+/// as the prefix's interpreter before it makes the tool domain (review
+/// R1-1). The 34 names of glibc-2.39 (CI's and the cloud's ubuntu-24.04),
+/// with `LD_PROFILE_OUTPUT`, which the 2.43 line adds (it drops
+/// `LD_HWCAP_MASK`, kept here; Ubuntu 26.04, the VM's, ships 2.43), and the
+/// tunable alias `MALLOC_CHECK_` (`elf/dl-tunables.list:32`), which glibc
+/// does not list (fix round 2, review RR-5). Every `LD_` name is treated
+/// the same ([`loader_var`]).
 pub(crate) const LOADER_VARS: &[&str] = &[
     "GCONV_PATH",
     "GETCONF_DIR",
@@ -112,6 +131,7 @@ pub(crate) const LOADER_VARS: &[&str] = &[
     "LD_ORIGIN_PATH",
     "LD_PRELOAD",
     "LD_PROFILE",
+    "LD_PROFILE_OUTPUT",
     "LD_SHOW_AUXV",
     "LD_VERBOSE",
     "LD_WARN",
@@ -119,6 +139,7 @@ pub(crate) const LOADER_VARS: &[&str] = &[
     "LOCPATH",
     "MALLOC_ARENA_MAX",
     "MALLOC_ARENA_TEST",
+    "MALLOC_CHECK_",
     "MALLOC_MMAP_MAX_",
     "MALLOC_MMAP_THRESHOLD_",
     "MALLOC_PERTURB_",
@@ -146,14 +167,17 @@ pub(crate) const LOADER_VARS: &[&str] = &[
 /// strings do not load anything") or `LD_LIBRARY_PATH` (`_dl_init_paths`,
 /// `*llp != '\0'`); and sets it again inside the tool domain, for the
 /// server alone ([`command_line`]).
-/// A name `export` does not take (an `LD_` name with a `-` or a `.`) is
-/// none of glibc's, which matches its names byte for byte, so it is left.
+/// Only a name `export` takes is one of these; a name it does not take is
+/// never left as inert: glibc's loader ends a name at its first `=`
+/// (`process_envvars_default`, `while (envline[len] != '\0' && envline[len]
+/// != '=')`), so the key `LD_PRELOAD=/p/x.so:` is `LD_PRELOAD` to it (fix
+/// round 2, review RR-1, run). Such a server is not started ([`env_check`]).
 pub(crate) fn loader_var(name: &str) -> bool {
     shell_name(name) && (name.starts_with("LD_") || LOADER_VARS.contains(&name))
 }
 
 /// A name `export` takes as it is (`[A-Za-z_][A-Za-z0-9_]*`).
-fn shell_name(name: &str) -> bool {
+pub(crate) fn shell_name(name: &str) -> bool {
     let mut b = name.bytes();
     b.next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
@@ -220,15 +244,24 @@ fn toml_strings(v: &[String]) -> String {
     toml_edit::Value::Array(a).to_string().trim().to_string()
 }
 
+/// Why a server's `env` or `env_vars` cannot be checked, said at the start.
+const ENV_NAME: &str = "an env name derm cannot check";
+const ENV_SHAPE: &str = "its env or env_vars is not the shape Codex lists";
+
+/// The names to empty on Codex's line, and the `env` ones with their
+/// values to set again in the tool domain.
+type LoaderEnv = (Vec<String>, Vec<(String, String)>);
+
 /// The loader variables ([`loader_var`]) a listed stdio server's `env`
 /// and `env_vars` name: the names to empty on Codex's line, and the `env`
 /// ones with their values, to set again inside the tool domain (an
 /// `env_vars` one takes its value from Codex's own environment, which derm
-/// does not read here, so the server gets it empty). `None` when `env` or
-/// `env_vars` is not the shape Codex lists (`env`: an object of strings or
-/// null; `env_vars`: names, or objects with a `name`).
-#[allow(clippy::type_complexity)]
-fn loader_env(t: Option<&serde_json::Value>) -> Option<(Vec<String>, Vec<(String, String)>)> {
+/// does not read here, so the server gets it empty). `Err` with why when
+/// a name is not a plain shell name ([`shell_name`]; review RR-1: one with
+/// a `=` is a loader variable to glibc, and a `-c` pair cannot name it), or
+/// `env` or `env_vars` is not the shape Codex lists (`env`: an object of
+/// strings or null; `env_vars`: names, or objects with a `name`).
+fn env_check(t: Option<&serde_json::Value>) -> Result<LoaderEnv, &'static str> {
     use serde_json::Value;
     let mut empty: Vec<String> = Vec::new();
     let mut restore = Vec::new();
@@ -236,14 +269,17 @@ fn loader_env(t: Option<&serde_json::Value>) -> Option<(Vec<String>, Vec<(String
         None | Some(Value::Null) => {}
         Some(Value::Object(m)) => {
             for (k, v) in m {
-                let v = v.as_str()?;
+                if !shell_name(k) {
+                    return Err(ENV_NAME);
+                }
+                let v = v.as_str().ok_or(ENV_SHAPE)?;
                 if loader_var(k) {
                     empty.push(k.clone());
                     restore.push((k.clone(), v.to_string()));
                 }
             }
         }
-        Some(_) => return None,
+        Some(_) => return Err(ENV_SHAPE),
     }
     match t.and_then(|t| t.get("env_vars")) {
         None | Some(Value::Null) => {}
@@ -251,26 +287,38 @@ fn loader_env(t: Option<&serde_json::Value>) -> Option<(Vec<String>, Vec<(String
             for x in a {
                 let n = match x {
                     Value::String(n) => n.as_str(),
-                    Value::Object(o) => o.get("name")?.as_str()?,
-                    _ => return None,
+                    Value::Object(o) => o.get("name").and_then(Value::as_str).ok_or(ENV_SHAPE)?,
+                    _ => return Err(ENV_SHAPE),
                 };
+                if !shell_name(n) {
+                    return Err(ENV_NAME);
+                }
                 if loader_var(n) && !empty.iter().any(|e| e == n) {
                     empty.push(n.to_string());
                 }
             }
         }
-        Some(_) => return None,
+        Some(_) => return Err(ENV_SHAPE),
     }
-    Some((empty, restore))
+    Ok((empty, restore))
 }
 
 /// The pure part: from `codex mcp list --json`'s text, the `-c` pairs that
-/// start every stdio server through `prefix`, and the servers left out.
-/// HTTP servers start no process and are skipped; disabled stdio servers are
-/// routed too (a pair sets no `enabled`), so one enabled later still starts
-/// through the prefix. `own` are derm's own servers, left as derm pins them
-/// but for the loader variables in their `env`, which are emptied too
-/// (review R1-1: derm pins no `env` for `derm_project`).
+/// start every stdio server through `prefix`, and the servers left out or
+/// turned off. HTTP servers start no process and are skipped; disabled
+/// stdio servers are routed too (a pair sets no `enabled`), so one enabled
+/// later still starts through the prefix. `own` are derm's own servers,
+/// left as derm pins them but for the loader variables in their `env`,
+/// which are emptied too (review R1-1: derm pins no `env` for
+/// `derm_project`).
+///
+/// What a config chooses cannot opt a server out (fix round 2, RR-1,
+/// RR-2): a server whose words cannot be passed or whose `env` names derm
+/// cannot check is turned off (`-c mcp_servers.<name>.enabled=false`, which
+/// the real Codex 0.167.2 honours over the config's own `enabled = true`,
+/// V by run); an enabled server whose name is not a bare TOML key can be
+/// neither routed nor turned off, so `Err` refuses the start, naming it.
+/// `Err` too for a text that is not Codex's list.
 pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Routes, String> {
     let v: serde_json::Value = serde_json::from_str(list_json)
         .map_err(|e| format!("Codex's server list is not JSON ({e})"))?;
@@ -278,6 +326,7 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         .as_array()
         .ok_or("Codex's server list is not a JSON array")?;
     let mut r = Routes::default();
+    let mut refuse: Vec<String> = Vec::new();
     let empty_pairs = |name: &str, names: &[String], pairs: &mut Vec<String>| {
         for k in names {
             pairs.extend([
@@ -285,6 +334,13 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
                 format!("mcp_servers.{name}.env.{k}={}", toml_string("")),
             ]);
         }
+    };
+    let stop = |name: &str, why: &'static str, r: &mut Routes| {
+        r.pairs.extend([
+            "-c".to_string(),
+            format!("mcp_servers.{name}.enabled=false"),
+        ]);
+        r.stopped.push((name.to_string(), why));
     };
     for e in entries {
         let name = e
@@ -298,24 +354,37 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
         if kind != Some("stdio") {
             continue;
         }
-        if own.iter().any(|o| o == name) {
-            // derm's own server starts directly (it reads no store), so
-            // nothing is set again for it; a name derm pins is a bare key.
-            if let Some((empty, _)) = loader_env(t).filter(|_| bare_key(name)) {
-                if !empty.is_empty() {
-                    empty_pairs(name, &empty, &mut r.pairs);
-                    r.emptied.push((name.to_string(), empty));
-                }
+        let enabled = e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false);
+        if !bare_key(name) {
+            // No `-c` pair can name it: neither a route nor `enabled=false`.
+            if enabled {
+                refuse.push(format!("{name:?}"));
+            } else {
+                r.left.push((
+                    name.to_string(),
+                    "disabled, and its name is not a bare TOML key, which a -c pair cannot name",
+                ));
             }
             continue;
         }
-        if !bare_key(name) {
-            r.left.push((
-                name.to_string(),
-                "its name is not a bare TOML key, which a -c pair cannot name",
-            ));
+        let env = match env_check(t) {
+            Ok(env) => env,
+            Err(why) => {
+                stop(name, why, &mut r);
+                continue;
+            }
+        };
+        if own.iter().any(|o| o == name) {
+            // derm's own server starts directly (it reads no store), so
+            // nothing is set again for it.
+            let (empty, _) = env;
+            if !empty.is_empty() {
+                empty_pairs(name, &empty, &mut r.pairs);
+                r.emptied.push((name.to_string(), empty));
+            }
             continue;
         }
+        let (empty, restore) = env;
         let command = t
             .and_then(|t| t.get("command"))
             .and_then(serde_json::Value::as_str);
@@ -328,21 +397,15 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             }
             Some(_) => None,
         };
-        let Some((empty, restore)) = loader_env(t) else {
-            r.left.push((
-                name.to_string(),
-                "its env or env_vars is not the shape Codex lists",
-            ));
-            continue;
-        };
         let Some(line) = command
             .zip(args)
             .and_then(|(c, a)| command_line(c, &a, &restore))
         else {
-            r.left.push((
-                name.to_string(),
+            stop(
+                name,
                 "its command or arguments cannot be passed as words",
-            ));
+                &mut r,
+            );
             continue;
         };
         r.pairs.extend([
@@ -356,9 +419,15 @@ pub(crate) fn routes(list_json: &str, prefix: &str, own: &[String]) -> Result<Ro
             r.emptied.push((name.to_string(), empty));
         }
         r.routed.push(name.to_string());
-        if e.get("enabled").and_then(serde_json::Value::as_bool) == Some(false) {
+        if !enabled {
             r.off.push(name.to_string());
         }
+    }
+    if !refuse.is_empty() {
+        return Err(format!(
+            "Codex's config names the enabled stdio MCP server {}, whose name is not a bare TOML key (letters, digits, _ and -), so derm can neither start it through its tool shell nor turn it off on Codex's line, and it would start in this chat's domain with the sign-in store in reach; rename it to a bare key, or set enabled = false for it, in the Codex config that names it (codex mcp list shows it)",
+            refuse.join(", ")
+        ));
     }
     Ok(r)
 }
@@ -437,10 +506,13 @@ pub(crate) fn scan_line(args: &[String]) -> Result<LineScan, String> {
                         "{flag} is on Codex's line, which codex mcp list does not take"
                     ));
                 }
-                if let Some(v) = a
-                    .strip_prefix("--config=")
-                    .or_else(|| a.strip_prefix("-c").filter(|r| !r.is_empty()))
-                {
+                // clap reads `-c=K=V` as `K=V`: one `=` after a short flag
+                // is dropped (fix round 2, review RR-4; V by run).
+                if let Some(v) = a.strip_prefix("--config=").or_else(|| {
+                    a.strip_prefix("-c")
+                        .filter(|r| !r.is_empty())
+                        .map(|r| r.strip_prefix('=').unwrap_or(r))
+                }) {
                     s.pairs.extend(["-c".to_string(), v.to_string()]);
                 } else if a.starts_with("--enable=") || a.starts_with("--disable=") {
                     s.toggles.push(a.to_string());
@@ -660,17 +732,28 @@ pub(crate) fn list(
 
 /// What the helper's inner stage runs: the listing, then the helper's argv
 /// with the route pairs where Codex's options end ([`route_at`]), and the
-/// line it says. On any failure the
-/// argv is unchanged and the line says every server starts directly.
-pub(crate) fn route(m: &CodexMcp, argv: &[String], abi: i64) -> (Vec<String>, String) {
+/// line it says. Where the machine or the person's own line stops the
+/// listing (Landlock below ABI 4, a line it cannot follow, derm's own
+/// prefix path), the argv is unchanged and the line says every server
+/// starts directly (PG-F2). `Err` refuses the start (fix round 2, review
+/// RR-2): a listing that fails, times out or is not Codex's list, which a
+/// config tools can write can cause (V by run: a 5 MiB server entry makes
+/// the real Codex 0.167.2's listing longer than derm reads, while Codex
+/// starts the other servers), or an enabled server derm can neither route
+/// nor turn off ([`routes`]).
+pub(crate) fn route(
+    m: &CodexMcp,
+    argv: &[String],
+    abi: i64,
+) -> Result<(Vec<String>, String), String> {
     let unchanged = |why: String| {
-        (
+        Ok((
             argv.to_vec(),
             format!(
                 "derm {}: Codex's MCP servers were not listed ({why}); each stdio server Codex starts from its config starts directly in this chat's domain, with the sign-in store in reach (PG-F2)",
                 super::SUBCOMMAND
             ),
-        )
+        ))
     };
     if let Some(why) = not_listed_at(abi) {
         return unchanged(why);
@@ -684,21 +767,19 @@ pub(crate) fn route(m: &CodexMcp, argv: &[String], abi: i64) -> (Vec<String>, St
     };
     let cwd =
         crate::run::user::chat::codex_cd(&argv[m.program + 1..]).map(std::path::PathBuf::from);
-    let text = match list(&largv, cwd.as_deref(), Duration::from_secs(m.limit_secs)) {
-        Ok(t) => t,
-        Err(why) => return unchanged(format!("codex mcp list: {why}")),
-    };
-    let r = match routes(&text, &m.prefix, &m.own) {
-        Ok(r) => r,
-        Err(why) => return unchanged(why),
-    };
     let at = match route_at(argv, m) {
         Ok(at) => at,
         Err(why) => return unchanged(why),
     };
+    let text = list(&largv, cwd.as_deref(), Duration::from_secs(m.limit_secs)).map_err(|why| {
+        format!(
+            "codex mcp list: {why}; without Codex's server list derm cannot start its stdio MCP servers through its tool shell, and a Codex config can make the listing fail; check that codex mcp list --json lists your servers, then start the chat again"
+        )
+    })?;
+    let r = routes(&text, &m.prefix, &m.own)?;
     let mut out = argv.to_vec();
     out.splice(at..at, r.pairs.iter().cloned());
-    (out, line(&r))
+    Ok((out, line(&r)))
 }
 
 /// The start's line for what [`routes`] found.
@@ -735,6 +816,14 @@ pub(crate) fn line(r: &Routes) -> String {
             e.join(", ")
         ));
     }
+    if !r.stopped.is_empty() {
+        let stopped: Vec<String> = r
+            .stopped
+            .iter()
+            .map(|(n, why)| format!("{n} ({why})"))
+            .collect();
+        s.push_str(&format!("; not started: {}", stopped.join(", ")));
+    }
     if !r.left.is_empty() {
         let left: Vec<String> = r
             .left
@@ -742,7 +831,7 @@ pub(crate) fn line(r: &Routes) -> String {
             .map(|(n, why)| format!("{n:?} ({why})"))
             .collect();
         s.push_str(&format!(
-            "; started directly in this chat's domain, with the store in reach (PG-F2): {}",
+            "; left on Codex's own start, so in this chat's domain with the store in reach if Codex starts it during the chat (PG-F2): {}",
             left.join(", ")
         ));
     }

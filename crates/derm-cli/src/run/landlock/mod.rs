@@ -669,10 +669,20 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     let routed: Vec<String>;
     let argv = match &spec.codex_mcp {
         Some(m) => {
-            let (a, line) = codex_mcp::route(m, argv, abi());
-            eprintln!("{line}");
-            routed = a;
-            &routed[..]
+            // Fix round 2, review RR-2: what a config can choose to keep a
+            // server off the tool shell stops the start instead.
+            match codex_mcp::route(m, argv, abi()) {
+                Ok((a, line)) => {
+                    eprintln!("{line}");
+                    routed = a;
+                    &routed[..]
+                }
+                Err(why) => {
+                    let codex = argv.get(m.program).unwrap_or(&argv[0]);
+                    eprintln!("derm {SUBCOMMAND}: {why}; not starting {codex}");
+                    return 126;
+                }
+            }
         }
         None => argv,
     };

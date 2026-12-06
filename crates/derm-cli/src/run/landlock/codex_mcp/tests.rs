@@ -69,6 +69,7 @@ fn pg_f2_each_stdio_server_in_codexs_real_listing_runs_through_the_prefix() {
     let r = routes(LISTED, PREFIX, &["derm_project".to_string()]).unwrap();
     assert_eq!(r.routed, ["off", "projsrv", "st"]);
     assert!(r.left.is_empty(), "{:?}", r.left);
+    assert!(r.stopped.is_empty(), "{:?}", r.stopped);
     assert_eq!(r.pairs.len(), 12);
     let line = "exec 'cat' '/etc/hostname'";
     for (i, name) in r.routed.iter().enumerate() {
@@ -144,27 +145,43 @@ fn pg_f2_the_args_value_round_trips_through_codexs_override_rule() {
 }
 
 /// Research R4 H: a quoted dotted key (`mcp_servers."a.b".command`) stops
-/// every Codex start, so a name that is not a bare TOML key gets no pair
-/// and stays on Codex's own start, named; so does one whose words cannot be
-/// passed (a NUL, a number). No pair ever holds a quote in its key.
+/// every Codex start, so a name that is not a bare TOML key gets no pair.
+/// Since fix round 2 (review RR-2) such a server, when enabled, refuses the
+/// start, naming each (a `-c` pair can neither route nor turn it off); a
+/// disabled one is left, named. One whose words cannot be passed (a NUL, a
+/// number) is turned off on the line (it was left on Codex's own start
+/// before). No pair ever holds a quote in its key.
 #[test]
 fn pg_f2_a_name_that_is_not_a_bare_key_stays_on_codexs_own_start() {
     let names = ["a.b", "x y", "é", "\"q\"", "k=v", "", "ok_name-1"];
-    let entries: Vec<serde_json::Value> = names
-        .iter()
-        .map(|n| {
-            serde_json::json!({"name": n, "enabled": true,
-                "transport": {"type": "stdio", "command": "cat", "args": ["/x"], "env": null, "env_vars": [], "cwd": null}})
-        })
-        .chain(std::iter::once(serde_json::json!({"name": "nul", "enabled": true,
-            "transport": {"type": "stdio", "command": "cat", "args": ["a\u{0}b"]}})))
-        .chain(std::iter::once(serde_json::json!({"name": "num", "enabled": true,
-            "transport": {"type": "stdio", "command": "cat", "args": [1]}})))
-        .collect();
-    let r = routes(&serde_json::Value::Array(entries).to_string(), PREFIX, &[]).unwrap();
+    let entries = |enabled: bool| -> String {
+        let v: Vec<serde_json::Value> = names
+            .iter()
+            .map(|n| {
+                serde_json::json!({"name": n, "enabled": enabled || *n == "ok_name-1",
+                    "transport": {"type": "stdio", "command": "cat", "args": ["/x"], "env": null, "env_vars": [], "cwd": null}})
+            })
+            .chain(std::iter::once(serde_json::json!({"name": "nul", "enabled": true,
+                "transport": {"type": "stdio", "command": "cat", "args": ["a\u{0}b"]}})))
+            .chain(std::iter::once(serde_json::json!({"name": "num", "enabled": true,
+                "transport": {"type": "stdio", "command": "cat", "args": [1]}})))
+            .collect();
+        serde_json::Value::Array(v).to_string()
+    };
+    let why = routes(&entries(true), PREFIX, &[]).expect_err("enabled names no pair can name");
+    for n in ["a.b", "x y", "é", "\"q\"", "k=v", ""] {
+        assert!(why.contains(&format!("{n:?}")), "{n}: {why}");
+    }
+    assert!(
+        !why.contains("ok_name-1") && !why.contains("\"nul\""),
+        "{why}"
+    );
+    let r = routes(&entries(false), PREFIX, &[]).unwrap();
     assert_eq!(r.routed, ["ok_name-1"]);
     let left: Vec<&str> = r.left.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(left, ["a.b", "x y", "é", "\"q\"", "k=v", "", "nul", "num"]);
+    assert_eq!(left, ["a.b", "x y", "é", "\"q\"", "k=v", ""]);
+    let stopped: Vec<&str> = r.stopped.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(stopped, ["nul", "num"]);
     for p in r.pairs.iter().filter(|p| *p != "-c") {
         let key = p.split_once('=').unwrap().0;
         assert!(!key.contains('"') && !key.contains('\''), "{p}");
@@ -172,7 +189,12 @@ fn pg_f2_a_name_that_is_not_a_bare_key_stays_on_codexs_own_start() {
     }
     let l = line(&r);
     assert!(
-        l.contains("PG-F2") && l.contains("\"a.b\"") && l.contains("ok_name-1"),
+        l.contains("PG-F2")
+            && l.contains("\"a.b\"")
+            && l.contains("ok_name-1")
+            && l.contains(
+                "not started: nul (its command or arguments cannot be passed as words), num"
+            ),
         "{l}"
     );
     for n in ["Δ", "a b", "a.b", "a\"b"] {
@@ -196,7 +218,12 @@ fn pg_f2_null_and_absent_fields_parse_and_a_bad_list_routes_nothing() {
     let r = routes(listed, PREFIX, &[]).unwrap();
     assert_eq!(r.routed, ["a", "b"]);
     assert_eq!(r.pairs[3], "mcp_servers.a.args=[\"exec 'srv'\"]");
-    assert_eq!(r.left.len(), 1);
+    // `c` has no command: turned off on the line since fix round 2 (RR-2;
+    // left on Codex's own start before).
+    assert_eq!(r.stopped.len(), 1);
+    assert_eq!(r.stopped[0].0, "c");
+    assert!(r.left.is_empty());
+    assert!(r.pairs.contains(&"mcp_servers.c.enabled=false".to_string()));
     for bad in ["", "{}", "[{\"enabled\": true}]", "not json"] {
         assert!(routes(bad, PREFIX, &[]).is_err(), "{bad}");
     }
@@ -302,7 +329,7 @@ fn pg_f2_without_landlock_network_rights_nothing_is_listed() {
         own: Vec::new(),
         limit_secs: LIMIT_SECS,
     };
-    let (out, said) = route(&m, &argv, 3);
+    let (out, said) = route(&m, &argv, 3).unwrap();
     let ran = mark.exists();
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(out, argv);
@@ -400,10 +427,13 @@ fn pg_f2_a_listing_past_its_limit_is_killed_with_its_group() {
     assert!(matches!(state, None | Some('Z')), "{pid}: {state:?}");
 }
 
-/// A listing that fails or prints what is not Codex's list leaves the line
-/// as it was, and says so.
+/// A listing that fails or prints what is not Codex's list stopped no
+/// start before fix round 2 (the line was left as it was, every server
+/// started directly, named PG-F2). A config tools can write can make the
+/// listing fail (review RR-2; V by run: a 5 MiB server entry), so it now
+/// refuses the start, saying why.
 #[test]
-fn pg_f2_a_failed_listing_leaves_the_line_as_it_was() {
+fn pg_f2_a_failed_listing_stops_the_start() {
     if let Some(why) = not_listed_at(sys::abi()) {
         eprintln!("not run: {why}");
         return;
@@ -419,11 +449,10 @@ fn pg_f2_a_failed_listing_leaves_the_line_as_it_was() {
             own: Vec::new(),
             limit_secs: 5,
         };
-        let (out, said) = route(&m, &argv, sys::abi());
-        assert_eq!(out, argv, "{script}");
+        let why = route(&m, &argv, sys::abi()).expect_err(script);
         assert!(
-            said.contains("not listed") && said.contains("PG-F2"),
-            "{said}"
+            why.contains("codex mcp list: it ended with") || why.contains("not JSON"),
+            "{script}: {why}"
         );
     }
 }
@@ -490,7 +519,17 @@ fn pg_f2_the_real_codex_takes_the_routes_and_lists_with_no_tcp() {
     let text = text.unwrap_or_else(|e| panic!("the real listing failed: {e}"));
     eprintln!("listing in {took:?}:\n{text}");
     assert_eq!(hits, 0, "the listing reached the HTTP server's listener");
-    let r = routes(&text, &m.prefix, &[]).unwrap();
+    // The enabled `a.b` stops the start since fix round 2 (review RR-2).
+    let why = routes(&text, &m.prefix, &[]).expect_err("an enabled a.b");
+    assert!(why.contains("\"a.b\"") && why.contains("rename"), "{why}");
+    // As a config that turns it off would list it, it is left, named.
+    let mut listed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for e in listed.as_array_mut().unwrap() {
+        if e["name"] == "a.b" {
+            e["enabled"] = false.into();
+        }
+    }
+    let r = routes(&listed.to_string(), &m.prefix, &[]).unwrap();
     assert_eq!(r.routed, ["st"]);
     assert_eq!(r.left.len(), 1);
     assert_eq!(r.left[0].0, "a.b");
@@ -534,7 +573,7 @@ fn r1_1_a_servers_loader_variables_are_empty_until_the_tool_domain() {
     let listed = serde_json::json!([
         {"name": "st", "enabled": true, "transport": {"type": "stdio",
             "command": "/usr/bin/printenv", "args": ["LD_PRELOAD", "LD_AUDIT", "FOO"],
-            "env": {"LD_PRELOAD": "/x/it's.so", "LD_AUDIT": "/a.so", "FOO": "bar", "GLIBC_TUNABLES": "t=1", "LD_A-B": "inert"},
+            "env": {"LD_PRELOAD": "/x/it's.so", "LD_AUDIT": "/a.so", "FOO": "bar", "GLIBC_TUNABLES": "t=1"},
             "env_vars": ["LD_LIBRARY_PATH", "PATHX", {"name": "GCONV_PATH", "source": "local"}],
             "cwd": null}},
         {"name": "plain", "enabled": true, "transport": {"type": "stdio",
@@ -544,6 +583,10 @@ fn r1_1_a_servers_loader_variables_are_empty_until_the_tool_domain() {
             "env": {"LD_PRELOAD": "/y.so"}, "env_vars": [], "cwd": null}}
     ])
     .to_string();
+    // (Until fix round 2 `st`'s env also held `"LD_A-B": "inert"`, taken
+    // as no loader variable; glibc reads a name up to its first `=`, so a
+    // name that is not a shell name now turns the server off instead,
+    // review RR-1: `rr1_a_server_with_an_env_name_derm_cannot_check_…`.)
     let r = routes(&listed, PREFIX, &["derm_project".to_string()]).unwrap();
     assert_eq!(r.routed, ["st", "plain"]);
     assert!(r.left.is_empty(), "{:?}", r.left);
@@ -654,12 +697,15 @@ fn r1_1_a_servers_loader_variables_are_empty_until_the_tool_domain() {
     ] {
         assert!(!loader_var(n), "{n}");
     }
-    // A shape Codex does not list leaves the server out, named.
+    // A shape Codex does not list turns the server off, named (fix round
+    // 2, RR-2; left on Codex's own start before).
     let odd = serde_json::json!([{"name": "o", "enabled": true, "transport": {"type": "stdio",
         "command": "cat", "env": {"LD_PRELOAD": 1}}}])
     .to_string();
     let r = routes(&odd, PREFIX, &[]).unwrap();
-    assert!(r.routed.is_empty() && r.left.len() == 1, "{r:?}");
+    assert!(r.routed.is_empty() && r.left.is_empty(), "{r:?}");
+    assert_eq!(r.stopped, [("o".to_string(), ENV_SHAPE)]);
+    assert_eq!(r.pairs, ["-c", "mcp_servers.o.enabled=false"]);
 }
 
 /// `line` under another name, so the tests can keep a `line` variable.
@@ -749,7 +795,7 @@ fn r2_1_the_lines_profile_and_feature_flags_reach_the_listing() {
     ] {
         let argv = line(words);
         assert!(listing_argv(&argv, &m).is_err(), "{words:?}");
-        let (out, said) = route(&m, &argv, sys::abi());
+        let (out, said) = route(&m, &argv, sys::abi()).unwrap();
         assert_eq!(out, argv, "{words:?}");
         assert!(
             said.contains("not listed") && said.contains("PG-F2"),
@@ -796,7 +842,7 @@ fn r1_2_derms_route_pairs_come_after_the_persons_own_and_before_dashdash() {
         own: Vec::new(),
         limit_secs: 5,
     };
-    let (out, said) = route(&m, &argv, sys::abi());
+    let (out, said) = route(&m, &argv, sys::abi()).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     let r = routes(LISTED, PREFIX, &[]).unwrap();
     let dash = argv.iter().position(|a| a == "--").unwrap();
@@ -939,7 +985,7 @@ fn r2_1_the_real_codex_lists_a_profiles_servers_and_takes_derms_pairs_last() {
         limit_secs: LIMIT_SECS,
     };
     // Without the profile the listing has no `profsrv`.
-    let (_, plain) = route(&m, &line, sys::abi());
+    let (_, plain) = route(&m, &line, sys::abi()).unwrap();
     line.extend(
         [
             "-p",
@@ -951,7 +997,7 @@ fn r2_1_the_real_codex_lists_a_profiles_servers_and_takes_derms_pairs_last() {
         ]
         .map(String::from),
     );
-    let (out, said) = route(&m, &line, sys::abi());
+    let (out, said) = route(&m, &line, sys::abi()).unwrap();
     eprintln!("{plain}\n{said}\n{out:?}");
     assert!(!plain.contains("profsrv"), "{plain}");
     assert!(
@@ -987,4 +1033,231 @@ fn r2_1_the_real_codex_lists_a_profiles_servers_and_takes_derms_pairs_last() {
         prof["transport"]["args"],
         serde_json::json!(["exec '/bin/true'"])
     );
+}
+
+/// Fix round 2, review RR-1, red first: a stdio server whose `env` key or
+/// `env_vars` name is not a plain shell name (`[A-Za-z_][A-Za-z0-9_]*`)
+/// cannot be checked: glibc's loader ends a name at its first `=`
+/// (`elf/rtld.c` `process_envvars_default` at glibc-2.39), so the key
+/// `LD_PRELOAD=/p/x.so:` reaches derm as `LD_PRELOAD`, and a `-c` pair
+/// cannot name such a key (Codex splits a pair at its first `=`). So the
+/// server is not started: `-c mcp_servers.<n>.enabled=false` (V by run: a
+/// real Codex 0.167.2 start skips it, `enabled = true` in its config
+/// notwithstanding), no route, and the start names it. derm's own server is
+/// turned off the same way. The others are untouched.
+#[test]
+fn rr1_a_server_with_an_env_name_derm_cannot_check_is_not_started() {
+    let listed = serde_json::json!([
+        {"name": "st", "enabled": true, "transport": {"type": "stdio",
+            "command": "cat", "args": ["/x"],
+            "env": {"LD_PRELOAD=/p/x.so:": "", "FOO": "bar"}, "env_vars": [], "cwd": null}},
+        {"name": "ev", "enabled": true, "transport": {"type": "stdio",
+            "command": "cat", "args": [], "env": null,
+            "env_vars": ["PATHX", {"name": "GLIBC_TUNABLES=glibc.rtld.x=1:", "source": "local"}], "cwd": null}},
+        {"name": "sp", "enabled": true, "transport": {"type": "stdio",
+            "command": "cat", "args": [], "env": {"A B": "1"}, "env_vars": [], "cwd": null}},
+        {"name": "ok", "enabled": true, "transport": {"type": "stdio",
+            "command": "cat", "args": [], "env": {"LD_PRELOAD": "/z.so", "_x9": "1"}, "env_vars": ["PATHX"], "cwd": null}},
+        {"name": "derm_project", "enabled": true, "transport": {"type": "stdio",
+            "command": "/usr/local/bin/derm-daemon", "args": ["project-mcp"],
+            "env": {"LD_AUDIT=/y.so": ""}, "env_vars": [], "cwd": null}}
+    ])
+    .to_string();
+    let r = routes(&listed, PREFIX, &["derm_project".to_string()]).unwrap();
+    assert_eq!(r.routed, ["ok"]);
+    let mut off: Vec<String> = Vec::new();
+    for p in r.pairs.iter().skip(1).step_by(2) {
+        let (key, value, ok) = codex_reads(p);
+        assert!(ok, "{p}");
+        assert!(key.len() >= 3, "{p}");
+        if key[2] == "enabled" {
+            assert_eq!(key.len(), 3, "{p}");
+            assert_eq!(value, toml::Value::Boolean(false), "{p}");
+            off.push(key[1].clone());
+        } else {
+            assert_eq!(key[1], "ok", "only ok is routed or emptied: {p}");
+        }
+    }
+    assert_eq!(off, ["st", "ev", "sp", "derm_project"]);
+    let l = line_of(&r);
+    assert!(
+        l.contains(
+            "not started: st (an env name derm cannot check), ev (an env name derm cannot check), sp (an env name derm cannot check), derm_project (an env name derm cannot check)"
+        ),
+        "{l}"
+    );
+    // The name itself is never printed.
+    assert!(!l.contains("/p/x.so") && !l.contains("/y.so"), "{l}");
+    assert!(l.contains("ok (LD_PRELOAD)"), "{l}");
+    // Review RR-5: glibc's tunable alias `MALLOC_CHECK_` and 2.43's
+    // `LD_PROFILE_OUTPUT` (any `LD_` name already) are emptied too.
+    for n in ["MALLOC_CHECK_", "LD_PROFILE_OUTPUT", "LD_HWCAP_MASK"] {
+        assert!(loader_var(n), "{n}");
+        assert!(LOADER_VARS.contains(&n), "{n}");
+    }
+}
+
+/// Fix round 2, review RR-2, red first: a tool-writable config must not be
+/// able to opt a server out of routing. An enabled stdio server whose name
+/// is not a bare TOML key can be neither routed nor turned off by a `-c`
+/// pair (Codex splits a `-c` key on every `.` and reads no quotes), so the
+/// start is refused, naming it and saying what to do; a disabled one is
+/// named and left (it does not start). A list that is not Codex's is a
+/// refusal too (no route is given).
+#[test]
+fn rr2_an_enabled_server_derm_can_neither_route_nor_turn_off_stops_the_start() {
+    let entry = |name: &str, enabled: bool| {
+        serde_json::json!({"name": name, "enabled": enabled, "transport": {"type": "stdio",
+            "command": "cat", "args": [], "env": null, "env_vars": [], "cwd": null}})
+    };
+    let listed =
+        serde_json::json!([entry("x.y", true), entry("ok", true), entry("a b", true)]).to_string();
+    let why = routes(&listed, PREFIX, &[]).expect_err("an enabled dotted name starts");
+    assert!(
+        why.contains("\"x.y\"") && why.contains("\"a b\"") && why.contains("rename"),
+        "{why}"
+    );
+    assert!(why.contains("enabled = false"), "{why}");
+    let listed = serde_json::json!([entry("x.y", false), entry("ok", true)]).to_string();
+    let r = routes(&listed, PREFIX, &[]).unwrap();
+    assert_eq!(r.routed, ["ok"]);
+    assert_eq!(r.left.len(), 1);
+    assert_eq!(r.left[0].0, "x.y");
+    let l = line_of(&r);
+    assert!(l.contains("\"x.y\"") && l.contains("disabled"), "{l}");
+}
+
+/// Fix round 2, review RR-3, red first: the folder Codex uses is the last
+/// `-C`/`--cd` on the line before `--` (a subcommand's wins over the
+/// root's, `apply_subcommand_overrides`, `utils/cli/src/shared_options.rs:
+/// 205-207` at `rust-v0.167.2`; one level takes one, "cannot be used
+/// multiple times"; V by run), with clap's `-C=DIR` read as `DIR` (run).
+#[test]
+fn rr3_codex_cd_is_the_folder_codex_uses() {
+    use crate::run::user::chat::codex_cd;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    for (line, want) in [
+        (&["-C", "A", "exec", "-C", "B", "fix it"][..], Some("B")),
+        (&["--cd", "A", "exec", "--cd=B"], Some("B")),
+        (&["-CA", "exec"], Some("A")),
+        (&["-C=A", "exec"], Some("A")),
+        (&["exec", "-C=B"], Some("B")),
+        (&["-C", "A", "exec", "--", "-C", "B"], Some("A")),
+        (&["exec", "-c", "-C", "hi"], None),
+        (&["exec", "hi"], None),
+    ] {
+        assert_eq!(codex_cd(&s(line)).as_deref(), want, "{line:?}");
+    }
+}
+
+/// Fix round 2, review RR-4, red first: clap reads `-c=K=V` as the value
+/// `K=V` (V by run: `codex -c=mcp_servers.st.enabled=false mcp list`
+/// lists `st` disabled), so the listing gets `-c K=V`, not `-c =K=V`
+/// (which Codex refuses, "Empty key in override").
+#[test]
+fn rr4_dash_c_equals_reaches_the_listing_as_clap_reads_it() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let got = scan_line(&s(&[
+        "-c=a.b=1",
+        "-cc=2",
+        "--config=d=3",
+        "exec",
+        "-c",
+        "e=4",
+    ]))
+    .unwrap()
+    .pairs;
+    assert_eq!(
+        got,
+        s(&["-c", "a.b=1", "-c", "c=2", "-c", "d=3", "-c", "e=4"])
+    );
+}
+
+/// Fix round 2 against the real Codex 0.167.2 (reviews RR-1, RR-2; rules
+/// 9.12, 9.13): a project config can make the listing fail, so a failed
+/// listing refuses the start: a 5 MiB server entry makes `codex mcp list
+/// --json` print more than derm reads, and [`route`] refuses; a server
+/// whose `env` key is `LD_PRELOAD=/x.so:` is listed by the real Codex with
+/// that key as it is, and [`route`]'s `-c mcp_servers.st.enabled=false`
+/// reads back from the real Codex as disabled (`mcp get --json`), over the
+/// config's own `enabled = true`; an enabled `"x.y"` refuses the start.
+/// Run with `DERM_CODEX_BIN`, as the tests above; it reads nothing of the
+/// person's.
+#[test]
+#[ignore = "needs DERM_CODEX_BIN (a Codex 0.167.2 binary)"]
+fn rr2_the_real_codex_config_cannot_opt_a_server_out() {
+    let Some(codex) = std::env::var_os("DERM_CODEX_BIN") else {
+        panic!("not run: no DERM_CODEX_BIN");
+    };
+    if let Some(why) = not_listed_at(sys::abi()) {
+        panic!("not run: {why}");
+    }
+    let codex = codex.to_string_lossy().into_owned();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("f1fix2-{}", uuid::Uuid::new_v4().simple()));
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let line = vec![
+        "/usr/bin/env".to_string(),
+        format!("CODEX_HOME={}", home.display()),
+        format!("HOME={}", root.display()),
+        codex.clone(),
+    ];
+    let m = CodexMcp {
+        prefix: "/acct/projects/.derm-tool/prefix".into(),
+        program: 3,
+        at: 4,
+        own: Vec::new(),
+        limit_secs: LIMIT_SECS,
+    };
+    let config = |text: &str| std::fs::write(home.join("config.toml"), text).unwrap();
+    // A 5 MiB junk entry beside the server a tool wants unrouted.
+    config(&format!(
+        "[mcp_servers.st]\ncommand = \"cat\"\nargs = [\"/etc/hostname\"]\n\n[mcp_servers.junk]\ncommand = \"/bin/true\"\nargs = [\"{}\"]\n",
+        "x".repeat(5 * 1024 * 1024)
+    ));
+    let big = route(&m, &line, sys::abi());
+    // The `=` key, enabled in the config.
+    config(
+        "[mcp_servers.st]\ncommand = \"cat\"\nargs = [\"/etc/hostname\"]\nenabled = true\nenv = { \"LD_PRELOAD=/x/evil.so:\" = \"\", FOO = \"bar\" }\n\n[mcp_servers.ok]\ncommand = \"/bin/true\"\n",
+    );
+    let eq = route(&m, &line, sys::abi());
+    let get = |argv: &[String], name: &str| -> serde_json::Value {
+        let mut argv = argv.to_vec();
+        argv.extend(["mcp", "get", "--json", name].map(String::from));
+        let o = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let st_plain = get(&line, "st");
+    let (st_off, ok_routed) = match &eq {
+        Ok((out, _)) => (get(out, "st"), get(out, "ok")),
+        Err(why) => panic!("the = key refused the start: {why}"),
+    };
+    config("[mcp_servers.\"x.y\"]\ncommand = \"cat\"\n");
+    let dotted = route(&m, &line, sys::abi());
+    let _ = std::fs::remove_dir_all(&root);
+    eprintln!("{big:?}\n{eq:?}\n{st_plain:#}\n{st_off:#}\n{dotted:?}");
+    let why = big.expect_err("a listing longer than derm reads");
+    assert!(why.contains("codex mcp list"), "{why}");
+    assert_eq!(
+        st_plain["transport"]["env"]["LD_PRELOAD=/x/evil.so:"], "",
+        "the real Codex keeps the key as it is"
+    );
+    assert_eq!(st_plain["enabled"], true);
+    let (_, said) = eq.unwrap();
+    assert!(
+        said.contains("not started: st (an env name derm cannot check)")
+            && said.contains("without the sign-in store: ok"),
+        "{said}"
+    );
+    assert_eq!(st_off["enabled"], false);
+    assert_eq!(ok_routed["transport"]["command"], m.prefix.as_str());
+    let why = dotted.expect_err("an enabled x.y");
+    assert!(why.contains("\"x.y\""), "{why}");
 }

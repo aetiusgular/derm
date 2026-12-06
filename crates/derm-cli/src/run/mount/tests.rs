@@ -1807,7 +1807,10 @@ fn run_helper(
 /// (`DEFAULT_ENV_VARS`, `rmcp-client/src/utils.rs:150-163`), then the
 /// server's `env` (`st.env`, the same as `list.json`'s), each `-c
 /// mcp_servers.st.env.<K>=<V>` on the line over it; plus `TAG`, this
-/// test's own mark of which start it was. Unlike Codex it reads a `-c`
+/// test's own mark of which start it was. A `-c mcp_servers.st.enabled=
+/// false` keeps it from starting `st` (`srv_off=1`), as the real Codex
+/// 0.167.2 does (fix round 2, V by run); a file `list.fail` makes its
+/// listing fail. Unlike Codex it reads a `-c`
 /// value by stripping its quotes and brackets, not as TOML (the real-Codex
 /// tests in `codex_mcp/tests.rs` cover the TOML). It says what the server
 /// read, and its own argv after its program.
@@ -1817,6 +1820,7 @@ if [ "${*: -3}" = "mcp list --json" ]; then
   printf '%s\n' "$@" > "$d/listing.argv"
   if (exec 3<>"/dev/tcp/127.0.0.1/$F1_PORT") 2>/dev/null; then echo open; else echo denied; fi > "$d/listing.tcp"
   pwd > "$d/listing.cwd"
+  [ -e "$d/list.fail" ] && exit 3
   cat "$d/list.json"
   exit 0
 fi
@@ -1831,6 +1835,7 @@ while [ $# -gt 0 ]; do
       mcp_servers.st.command=*) cmd=${1#*=}; cmd=${cmd#\"}; cmd=${cmd%\"}; tag=route;;
       mcp_servers.st.args=*) arg=${1#*=}; arg=${arg#[\"}; arg=${arg%\"]};;
       mcp_servers.st.env.*=*) k=${1#mcp_servers.st.env.}; k=${k%%=*}; v=${1#*=}; v=${v#\"}; v=${v%\"}; E[$k]=$v;;
+      mcp_servers.st.enabled=false) off=1;;
     esac
   fi
   shift
@@ -1841,6 +1846,7 @@ for v in HOME LOGNAME PATH SHELL USER LANG LC_ALL TERM TMPDIR TZ; do
   [ -n "${!v+x}" ] && envs+=("$v=${!v}")
 done
 for k in "${!E[@]}"; do envs+=("$k=${E[$k]}"); done
+[ -n "$off" ] && { echo srv_off=1; exit 0; }
 out=$(env -i "${envs[@]}" "TAG=$tag" "$cmd" "$arg" 2>&1)
 case "$out" in *SECRET-F1*) echo "srv_$tag=read";; *"$CRED: Permission denied"*) echo "srv_$tag=denied";; *) echo "srv_$tag=other";; esac
 printf '%s\n' "$out" | grep '^envRead_'
@@ -1943,6 +1949,9 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
     }
     let mut dotted = listed[3].clone();
     dotted["name"] = "a.b".into();
+    // Disabled: an enabled one stops the start since fix round 2 (review
+    // RR-2, `rr2_a_config_derm_cannot_route_stops_the_start`).
+    dotted["enabled"] = false.into();
     listed.as_array_mut().unwrap().push(dotted);
     std::fs::write(format!("{chat_dir}/list.json"), listed.to_string()).unwrap();
     let env_lines: String = st_env
@@ -2100,6 +2109,193 @@ fn f1_a_codex_server_from_its_config_runs_in_the_tool_domain_not_the_chats() {
             assert!(err.contains("st (LD_PRELOAD)"), "{err}");
         }
     }
+}
+
+/// What [`rr_chat`] gives: the tree, the store, the chat's folder, the spec,
+/// the helper's argv and its environment.
+type RrChat = (
+    Tree,
+    String,
+    String,
+    Spec,
+    Vec<String>,
+    Vec<(&'static str, String)>,
+);
+
+/// A Codex chat for the fix round 2 run tests, set up as the F-1 run test
+/// above sets its own: the stand-in Codex, the recorded listing with `st`
+/// reading the store with `st_env(<chat folder>)` as its `env` (each
+/// `k=v` line of `st.env` is what Codex puts in the server's environment:
+/// the key, `=`, the value), and `extra` entries after it; the spec has
+/// the routes.
+fn rr_chat(
+    st_env: impl FnOnce(&str) -> Vec<(String, String)>,
+    extra: &[serde_json::Value],
+) -> RrChat {
+    let t = Tree::new();
+    let cred = t.p("acct/signin/claude-code/.credentials.json");
+    std::fs::write(&cred, b"SECRET-F1\n").unwrap();
+    let chat_dir = t.p("chat");
+    let codex = format!("{chat_dir}/codex");
+    write_exec(
+        std::path::Path::new(&codex),
+        CODEX_STAND_IN.as_bytes(),
+        0o755,
+    );
+    let mut listed: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../contracts/fixtures/project/codex-0.167.2-mcp-list.json"
+    ))
+    .unwrap();
+    let mut env = serde_json::Map::new();
+    env.insert("CRED".into(), cred.clone().into());
+    for (k, v) in st_env(&chat_dir) {
+        env.insert(k, v.into());
+    }
+    for e in listed.as_array_mut().unwrap() {
+        if e["name"] == "st" {
+            e["transport"]["args"] = serde_json::json!([cred]);
+            e["transport"]["env"] = serde_json::Value::Object(env.clone());
+        }
+    }
+    listed.as_array_mut().unwrap().extend(extra.iter().cloned());
+    std::fs::write(format!("{chat_dir}/list.json"), listed.to_string()).unwrap();
+    let env_lines: String = env
+        .iter()
+        .map(|(k, v)| format!("{k}={}\n", v.as_str().unwrap()))
+        .collect();
+    std::fs::write(format!("{chat_dir}/st.env"), env_lines).unwrap();
+    t.own();
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let mut spec = chat(&t, true);
+    spec.mount = spec.mount.take().map(Layer::for_codex);
+    let mut words = s(&["-c", "notify=[]"]);
+    crate::run::user::chat::place_gate_args(&mut words, Some(0), "codex", &[]);
+    let mut argv = s(&["/usr/bin/env", "A=1", &codex]);
+    argv.extend(words);
+    spec.codex_mcp = Some(crate::run::user::chat::codex_mcp_for(&dir, 1, 2));
+    let envs = vec![("CRED", cred.clone()), ("F1_PORT", "9".to_string())];
+    (t, cred, chat_dir, spec, argv, envs)
+}
+
+/// Fix round 2, review RR-1, red first, through the real helper and layer:
+/// a server whose `env` key is `LD_PRELOAD=<lib>:` is passed by Codex as
+/// it is, and glibc's loader ends the name at the first `=` (`elf/rtld.c`
+/// `process_envvars_default`, glibc-2.39), so before this round the routed
+/// server's derm (the prefix's interpreter, dynamic here) loaded the
+/// library before its domain and read the store (`preloadRead=1`, review
+/// run 2). Now the server is not started (`-c mcp_servers.st.enabled=false`,
+/// which the stand-in honours as the real Codex does), nothing of it runs,
+/// and the start names it; the other servers are routed as before.
+#[test]
+fn rr1_a_server_with_an_env_name_derm_cannot_check_is_not_started() {
+    let Some(derm) = ready() else { return };
+    let mut preload = None;
+    let mut key = String::new();
+    let (_t, _cred, chat_dir, spec, argv, envs) = rr_chat(
+        |dir| {
+            preload = preload_lib(dir);
+            key = format!(
+                "LD_PRELOAD={}:",
+                preload.as_deref().unwrap_or("/nonexistent/f1pre.so")
+            );
+            vec![(key.clone(), String::new())]
+        },
+        &[],
+    );
+    // The library works, and the key reaches it: without the routes the
+    // server, started in the chat's domain, loads it and reads the store.
+    let mut plain = spec.clone();
+    plain.codex_mcp = None;
+    let (code, before, _) = run_helper(&derm, &plain, &argv, &envs, &chat_dir).expect("ran");
+    eprintln!("RR-1, no routes: {before}");
+    assert_eq!(code, 0, "{before}");
+    if preload.is_some() {
+        assert!(before.contains("preloadRead=1"), "{before}");
+    }
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+    eprintln!("RR-1: {out}\nstderr: {err}");
+    assert_eq!(code, 0, "{out}{err}");
+    if crate::run::user::landlock::codex_mcp::not_listed_at(crate::run::user::landlock::abi())
+        .is_some()
+    {
+        eprintln!("not run: this kernel lists nothing");
+        return;
+    }
+    let got = kv(&out);
+    let argv_line = got.get("argv").cloned().unwrap_or_default();
+    assert!(
+        argv_line.contains("-c mcp_servers.st.enabled=false"),
+        "{argv_line}"
+    );
+    assert!(!argv_line.contains("mcp_servers.st.command"), "{argv_line}");
+    assert_eq!(got.get("srv_off").map(String::as_str), Some("1"), "{out}");
+    assert!(
+        !out.contains("srv_route") && !out.contains("srv_direct"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("preloadRead=1") && !err.contains("preloadRead=1"),
+        "{out}{err}"
+    );
+    assert_eq!(
+        got.get("harnessReads").map(String::as_str),
+        Some("1"),
+        "{out}"
+    );
+    assert!(
+        err.contains("not started: st (an env name derm cannot check)"),
+        "{err}"
+    );
+    assert!(!err.contains(&key), "{err}");
+    assert!(
+        err.contains("start through derm's tool shell, without the sign-in store: projsrv;"),
+        "{err}"
+    );
+}
+
+/// Fix round 2, review RR-2, red first, through the real helper and layer:
+/// what a tool-writable config can choose no longer opts a server out of
+/// the tool shell. A listing that fails (here the stand-in's own exit 3; a
+/// config can cause one, V by run: a 5 MiB junk server makes the real
+/// Codex 0.167.2's listing 5.2 MB, past derm's 4 MiB read, while Codex
+/// still starts the other servers) stops the start before Codex runs; so
+/// does an enabled stdio server whose name is not a bare TOML key. Before
+/// this round both started every (or that) server directly in the chat's
+/// domain, where `st` read the store.
+#[test]
+fn rr2_a_config_derm_cannot_route_stops_the_start() {
+    let Some(derm) = ready() else { return };
+    if let Some(why) =
+        crate::run::user::landlock::codex_mcp::not_listed_at(crate::run::user::landlock::abi())
+    {
+        eprintln!("not run: {why}");
+        return;
+    }
+    let (_t, _cred, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[]);
+    std::fs::write(format!("{chat_dir}/list.fail"), b"").unwrap();
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+    eprintln!("RR-2, failed listing: {out}\nstderr: {err}");
+    assert_eq!(code, 126, "{out}{err}");
+    assert!(err.contains("not starting"), "{err}");
+    assert!(err.contains("codex mcp list"), "{err}");
+    assert!(
+        !out.contains("harnessReads") && !out.contains("srv_"),
+        "{out}"
+    );
+    let dotted = serde_json::json!({"name": "x.y", "enabled": true, "transport": {"type": "stdio",
+        "command": "cat", "args": ["/x"], "env": null, "env_vars": [], "cwd": null}});
+    let (_t2, _c2, chat_dir, spec, argv, envs) = rr_chat(|_| Vec::new(), &[dotted]);
+    let (code, out, err) = run_helper(&derm, &spec, &argv, &envs, &chat_dir).expect("ran");
+    eprintln!("RR-2, dotted name: {out}\nstderr: {err}");
+    assert_eq!(code, 126, "{out}{err}");
+    assert!(
+        err.contains("\"x.y\"") && err.contains("rename") && err.contains("not starting"),
+        "{err}"
+    );
+    assert!(
+        !out.contains("harnessReads") && !out.contains("srv_"),
+        "{out}"
+    );
 }
 
 /// F-1: the listing is the chat's own; the tool spec, which every tool

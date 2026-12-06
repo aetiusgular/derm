@@ -661,8 +661,9 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         v.push("an exec_command call whose `shell` argument names a shell other than bash, which Codex runs as /bin/sh or what PATH gives in this chat's domain (P2R-2)");
         // F-1 (PG-F2, wave A3): each stdio server Codex's listing names
         // starts through the tool shell's prefix; the helper names at the
-        // start any it leaves out.
-        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out: a name that is not a bare TOML key, a listing that failed or timed out, a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); the helper names each at the start (PG-F2)");
+        // start any it leaves out. Fix round 2 (review RR-2): only for
+        // reasons a config cannot choose.
+        v.push("an MCP server Codex starts directly, not by its shell, which derm's listing left out, for a reason the machine or your own line gives, never one a config chooses: a line with --ignore-user-config, --worktree or --remote, or a kernel without Landlock's network rights (ABI 4); and a disabled server whose name is not a bare TOML key, if Codex starts it during the chat. What a config chooses stops the start (an enabled stdio server whose name is not a bare TOML key, a listing that failed or timed out) or turns the server off (an env name derm cannot check, words it cannot pass). The helper names each at the start (PG-F2)");
         // N-1 (d) and its review (C-1; section 2, items 3 and 4): what the
         // Codex home's move to `<project>/.codex` leaves open.
         v.push("Codex's own apply_patch writing its home ($CODEX_HOME: config.toml, .env, hooks.json), which runs in this chat's domain; derm's gate asks for it, by the path the patch names and where its links lead, and does not refuse it; a link swapped between the gate's check and Codex's write is not caught (N-1, gate ask only; the swap open, low)");
@@ -1067,16 +1068,39 @@ pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
 
 /// N-1 (d), review C-4: the folder Codex's `-C`/`--cd` names on the chat's
 /// line, if any (Codex 0.167.2 `utils/cli/src/shared_options.rs:67`, `--cd`,
-/// short `-C`), as
-/// written: relative to the chat's folder when not absolute.
+/// short `-C`), as written: relative to the chat's folder when not
+/// absolute. The one Codex uses (fix round 2, review RR-3): the last before
+/// `--`, since a subcommand's `-C` wins over the root's
+/// (`apply_subcommand_overrides`, `shared_options.rs:205-207`) and one level
+/// takes one ("cannot be used multiple times"; V by run); clap reads
+/// `-C=DIR` as `DIR` (run). The values of `-c`, `-p` and the feature flags
+/// are skipped, as [`crate::run::user::landlock::codex_mcp::scan_line`]
+/// reads them.
 pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
-    args.iter().enumerate().find_map(|(i, a)| match a.as_str() {
-        "-C" | "--cd" => args.get(i + 1).cloned(),
-        _ => a
-            .strip_prefix("--cd=")
-            .or_else(|| a.strip_prefix("-C").filter(|r| !r.is_empty()))
-            .map(str::to_string),
-    })
+    let mut cd = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--" => break,
+            "-C" | "--cd" => {
+                cd = args.get(i + 1).cloned();
+                i += 1;
+            }
+            "-c" | "--config" | "-p" | "--profile" | "--enable" | "--disable" => i += 1,
+            _ => {
+                if let Some(v) = a.strip_prefix("--cd=").or_else(|| {
+                    a.strip_prefix("-C")
+                        .filter(|r| !r.is_empty())
+                        .map(|r| r.strip_prefix('=').unwrap_or(r))
+                }) {
+                    cd = Some(v.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    cd
 }
 
 /// `derm-daemon` beside the helper, when it is a root-owned copy.
@@ -1897,6 +1921,10 @@ mod tests {
             "--ignore-user-config, --worktree or --remote",
             "ABI 4",
             "names each",
+            // Fix round 2, review RR-2.
+            "never one a config chooses",
+            "stops the start",
+            "turns the server off",
         ] {
             assert!(l.contains(what), "{what}: {l}");
         }
