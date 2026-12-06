@@ -109,11 +109,14 @@ fn connect_error(e: &std::io::Error) -> Reach {
     }
 }
 
-/// What the socket's error says once std called the connection made.
+/// What the socket's error says once std called the connection made: pf's
+/// refusal is a block, a reset an answer, and nothing else shows either (a
+/// route or an address may have gone since; m13's review, R2).
 fn after_ok(e: &std::io::Error) -> Reach {
     match connect_error(e) {
         Reach::No("refused") => Reach::No("refused-after-ok"),
-        r => r,
+        Reach::Answered => Reach::Answered,
+        _ => Reach::Unclear(e.raw_os_error().unwrap_or(0)),
     }
 }
 

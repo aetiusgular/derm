@@ -38,8 +38,9 @@ fn read(run: &mut dyn FnMut(&[&str]) -> Ran, argv: &[&str]) -> Result<String, St
 /// let a packet out first ([`nothing_passes_first`]; a flush of the main
 /// ruleset leaves derm's anchor loaded and unused);
 /// and derm's anchor blocks the uid and the gid and passes loopback alone.
-/// Not read: a `set skip` on an interface, and another `com.apple/*` anchor
-/// that passes first; both take root to set.
+/// Not read: a `set skip` on an interface, another `com.apple/*` anchor that
+/// passes first, and a `nat pass` or `rdr pass` inside an anchor; each
+/// takes root to set.
 pub(crate) fn pf_up(
     run: Run<'_>,
     token_file: Option<&str>,
@@ -81,7 +82,17 @@ pub(crate) fn pf_up(
              programs' rules)",
         );
     };
-    if let Err(why) = nothing_passes_first(&mut get, rule_lines(&main).take(at)) {
+    let nat = get(&[PFCTL, "-s", "nat"])?;
+    // M12-6: `nat pass`, `rdr pass` and `binat pass` skip every filter rule.
+    let skips = rule_lines(&nat).find(|l| {
+        let w: Vec<&str> = l.split_whitespace().collect();
+        w.contains(&"pass") && w.get(1..4) != Some(&["pass", "on", "lo0"])
+    });
+    let first = match skips {
+        Some(l) => Err(format!("pf's main ruleset has the translation rule `{l}`")),
+        None => nothing_passes_first(&mut get, rule_lines(&main).take(at)),
+    };
+    if let Err(why) = first {
         return down(
             &format!(
                 "{why}. Those rules are read before derm's and could let the account out past \
@@ -113,39 +124,134 @@ fn rule_lines(shown: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A rule that cannot let a packet out ahead of derm's: pf takes the last
-/// rule that matches, or the first `quick` one, so a block or a `pass`
-/// with no `quick` leaves derm's `block ... quick` the last word.
-fn harmless(rule: &str) -> bool {
-    let mut words = rule.split_whitespace();
-    match words.next() {
-        Some("pass") => !words.any(|w| w == "quick"),
-        Some(w) => w == "block" || w == "scrub" || w == "scrub-anchor",
-        None => true,
+/// The words of one line of `pfctl -s rules`, taken off the front as they
+/// are recognised. A line is known only when none is left.
+struct Words<'a>(std::iter::Peekable<std::str::SplitWhitespace<'a>>);
+
+impl<'a> Words<'a> {
+    fn of(line: &'a str) -> Self {
+        Self(line.split_whitespace().peekable())
+    }
+    /// Takes the next word when it is one of `any`.
+    fn take(&mut self, any: &[&str]) -> bool {
+        self.0.next_if(|w| any.contains(w)).is_some()
+    }
+    /// Takes the next word when every byte of it is a letter, a digit or in
+    /// `more`.
+    fn plain(&mut self, more: &[u8]) -> bool {
+        self.0
+            .next_if(|w| {
+                w.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || more.contains(&b))
+            })
+            .is_some()
+    }
+    /// `first`, when it is next, and the plain word it needs after it. False
+    /// only when that word is not there or not plain.
+    fn pair(&mut self, first: &str, more: &[u8]) -> bool {
+        !self.take(&[first]) || self.plain(more)
+    }
+    /// `all`, or `from <address> [port ...] to <address> [port ...]`.
+    fn hosts(&mut self) -> bool {
+        if self.take(&["all"]) {
+            return true;
+        }
+        ["from", "to"].iter().all(|side| {
+            self.take(&[side]) && self.plain(b".:/") && {
+                if self.take(&["port"]) {
+                    self.take(&["="]);
+                    self.plain(b":")
+                } else {
+                    true
+                }
+            }
+        })
+    }
+    fn end(&mut self) -> bool {
+        self.0.peek().is_none()
     }
 }
 
+/// A rule derm knows word for word, that cannot let a packet out ahead of
+/// its own: pf takes the last rule that matches, or the first `quick` one,
+/// so a block, or a `pass` with no `quick`, leaves derm's `block ... quick`
+/// the last word. A scrub rule passes nothing. An allowlist: one word derm
+/// does not know and the rule is not harmless.
+fn harmless(rule: &str) -> bool {
+    let mut w = Words::of(rule);
+    if w.take(&["scrub-anchor", "scrub"]) {
+        if rule.starts_with("scrub-anchor") && !w.plain(b"\"./*_-") {
+            return false;
+        }
+        w.take(&["in", "out"]);
+        return w.pair("on", b"")
+            && w.take(&["all"])
+            && (!w.take(&["fragment"]) || w.take(&["reassemble"]))
+            && w.end();
+    }
+    let block = w.take(&["block"]);
+    if block {
+        w.take(&["drop", "return"]);
+    } else if !w.take(&["pass"]) {
+        return false;
+    }
+    w.take(&["in", "out"]);
+    if w.take(&["log"]) {
+        w.take(&["(all)"]);
+    }
+    if block {
+        w.take(&["quick"]);
+    }
+    if !w.pair("on", b"") {
+        return false;
+    }
+    w.take(&["inet", "inet6"]);
+    if !w.pair("proto", b"-") || !w.hosts() {
+        return false;
+    }
+    for id in ["user", "group"] {
+        if w.take(&[id]) && !(w.take(&["="]) && w.plain(b"")) {
+            return false;
+        }
+    }
+    if !w.pair("flags", b"/") {
+        return false;
+    }
+    if w.take(&["keep", "no"]) && !w.take(&["state"]) {
+        return false;
+    }
+    w.end()
+}
+
+/// The name in `anchor "<name>" [in|out] [on <interface>] all`, the one shape
+/// of anchor line derm reads into. `None` for any other: a `quick` one (which
+/// pfctl prints after the name, and which makes a plain pass inside it
+/// final, M12-1b), a wildcard, one with no name or a path derm would not
+/// read as pf does.
+fn plain_anchor(line: &str) -> Option<&str> {
+    let (name, rest) = line.strip_prefix("anchor \"")?.split_once('"')?;
+    let ok = !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b));
+    let mut w = Words::of(rest);
+    w.take(&["in", "out"]);
+    (ok && w.pair("on", b"") && w.take(&["all"]) && w.end()).then_some(name)
+}
+
 /// M12-1: a `quick` rule inside an anchor ends the whole evaluation, so each
-/// anchor the main ruleset names before `com.apple/*` is read. One plain
-/// anchor, by name, whose own rules are all [`harmless`], is fine (a VPN's
-/// that only blocks); a `quick` or wildcard anchor, one with no name, one
-/// that holds another anchor or cannot be read, and any line derm does not
-/// know, are not. `Err` names the line, and the rule in it.
+/// anchor the main ruleset names before `com.apple/*` is read. A
+/// [`plain_anchor`] whose own rules are all [`harmless`] is fine (a VPN's
+/// that only blocks); one that holds another anchor or cannot be read, and
+/// any other line, is not. `Err` names the line, and the rule in it.
 fn nothing_passes_first<'a>(
     get: &mut dyn FnMut(&[&str]) -> Result<String, String>,
     before: impl Iterator<Item = &'a str>,
 ) -> Result<(), String> {
     for line in before.filter(|l| !harmless(l)) {
-        let name = line
-            .strip_prefix("anchor \"")
-            .and_then(|r| r.split_once('"'))
-            .map(|(n, _)| n)
-            .filter(|n| {
-                !n.is_empty()
-                    && n.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
-            });
-        let Some(name) = name else {
+        let Some(name) = plain_anchor(line) else {
             return Err(format!("pf's main ruleset has `{line}` before com.apple/*"));
         };
         let inside = get(&[PFCTL, "-a", name, "-s", "rules"])
@@ -352,7 +458,8 @@ mod tests {
     /// same. [`ALTQ`] is what that run printed on stderr.
     const MAIN: &str =
         "scrub-anchor \"com.apple/*\" all fragment reassemble\nanchor \"com.apple/*\" all\n";
-    /// `pfctl -s nat` with the stock `/etc/pf.conf`.
+    /// `pfctl -s nat` with the stock `/etc/pf.conf` (CI run 47689725206,
+    /// as are the `quick` anchors' and translation rules' lines below).
     const NAT: &str = "nat-anchor \"com.apple/*\" all\nrdr-anchor \"com.apple/*\" all\n";
     const REFS: &str = "TOKENS:\nPID      Process Name                 TOKEN                    \
                         TIMESTAMP\n1236     pfctl                        9941715821290441041      \
@@ -429,6 +536,11 @@ mod tests {
     fn m12_each_read_alone_refuses() {
         for key in up().keys() {
             for (code, out) in [(1, up()[key].1.clone()), (0, String::new())] {
+                // No translation rule at all is fine (a main ruleset with
+                // none prints nothing, CI run 47689725206).
+                if key.ends_with("-s nat") && code == 0 {
+                    continue;
+                }
                 let mut m = up();
                 m.insert(key.clone(), (code, out));
                 assert!(both(&m, Some(TOKEN)).is_err(), "{key} ({code})");
