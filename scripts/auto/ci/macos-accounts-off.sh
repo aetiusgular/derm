@@ -1,0 +1,118 @@
+#!/bin/bash
+# CI's root-macos job: macOS agent accounts are off (Tony's C18 (b), 6 Dec
+# 2026; goal G1 line 5, derm-vm-results goals/derm). A default build of derm
+# refuses, before any change, to install one, sign one in or start a chat on
+# one, and never runs that chat as the person instead. What removes or reads
+# an account keeps working.
+#
+#   sudo DERM_ROOT_MACOS_TEST=1 DERM_CI_DERM=<default build> DERM_CI_DERM_TEST=<macos-accounts-test build> scripts/auto/ci/macos-accounts-off.sh
+#
+# Never run it on a person's Mac. Written for /bin/bash 3.2.
+set -u
+export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
+[ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
+P="${SUDO_USER:-}"
+{ [ -n "$P" ] && [ "$P" != root ]; } || { echo "no person ran this through sudo" >&2; exit 2; }
+{ [ -x "${DERM_CI_DERM:-}" ] && [ -x "${DERM_CI_DERM_TEST:-}" ]; } || { echo "DERM_CI_DERM and DERM_CI_DERM_TEST must name the built programs" >&2; exit 2; }
+OFF="macOS agent accounts are not ready (goal G2); Linux is"
+LIB=/usr/local/lib/derm REG=/private/etc/derm SLUG=cioff S=/private/tmp/derm-off
+A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
+for d in "$LIB" "$REG" /private/var/lib/derm "$S"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
+PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
+SET="$PH/.derm/settings.json"
+PASSED=0 FAILED=0
+ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
+bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
+undo() { [ -x "$LIB/agent-user/uninstall.sh" ] && "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes 2>&1; }
+cleanup() {
+	set +e
+	undo >/dev/null
+	rm -f "$SET"
+	[ -f "$S/settings.before" ] && install -o "$P" -m 0600 "$S/settings.before" "$SET"
+	rm -rf "$S"
+}
+install -d -m 0755 "$S" "$S/bin"
+install -d -o "$P" -m 0755 "$S/web" "$S/log"
+[ -f "$SET" ] && cp "$SET" "$S/settings.before"
+trap cleanup EXIT
+# The person's harnesses: each says that it ran, and as whom.
+for h in claude codex pi other; do printf '#!/bin/bash\nid -un >>%s/log/ran\n' "$S" >"$S/bin/$h" && chmod 0755 "$S/bin/$h"; done
+derm() { (cd "$S/web" && sudo -n -H -u "$P" /usr/bin/env PATH="$S/bin:$PATH" "$@" </dev/null 2>&1); }
+settings() { printf '%s' "$1" >"$S/set" && install -d -o "$P" -m 0700 "$PH/.derm" && install -o "$P" -m 0600 "$S/set" "$SET"; }
+system_now() {
+	dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID
+	ls -lR "$LIB" "$REG" /private/var/lib/derm /private/var/db/derm 2>&1
+	ls -l /private/etc/sudoers.d /private/etc/ssh/sshd_config.d /Library/LaunchDaemons /usr/lib/cron 2>&1
+	pfctl -a com.apple/derm-agents -s rules 2>/dev/null
+}
+# $1 what, then the command. Refused with OFF, not exit 0, nothing ran,
+# nothing on the system changed.
+off() {
+	local what="$1" out code; shift
+	rm -f "$S/log/ran"; system_now >"$S/before"
+	out="$("$@")"; code=$?
+	system_now >"$S/after"
+	if [ "$code" != 0 ] && [ ! -e "$S/log/ran" ] && cmp -s "$S/before" "$S/after" && case "$out" in *"$OFF"*) true ;; *) false ;; esac; then ok "$what: refused"; else
+		bad "$what: exit $code, ran as: $(cat "$S/log/ran" 2>/dev/null | tr '\n' ' '), system changed: $(cmp -s "$S/before" "$S/after" && echo no || echo yes)"
+		printf '%s\n' "$out" | tail -3 | cut -c1-400 | sed 's/^/    /'
+	fi
+}
+D="$DERM_CI_DERM"
+runs() { # the spellings of an account chat, $1 where
+	off "$1: --account, claude-code" derm "$D" run claude-code --account "$SLUG" --boundary none
+	off "$1: --account=, claude-code" derm "$D" run claude-code "--account=$SLUG" --boundary none
+	off "$1: --account first" derm "$D" run --account "$SLUG" --boundary none claude-code
+	off "$1: --account, codex" derm "$D" run codex --account "$SLUG" --boundary none
+	off "$1: --account, pi --ungated" derm "$D" run pi --account "$SLUG" --boundary none --ungated
+	off "$1: --account, another program" derm "$D" run --account "$SLUG" --boundary none -- other
+	off "$1: --account, no --boundary" derm "$D" run claude-code --account "$SLUG"
+	off "$1: --account, srt" derm "$D" run claude-code --account "$SLUG" --boundary srt
+	off "$1: --account, --no-daemon" derm "$D" run claude-code --account "$SLUG" --boundary none --no-daemon
+	off "$1: --account, --dry-run" derm "$D" run claude-code --account "$SLUG" --boundary none --dry-run
+	off "$1: --account, DERM_RUN_AS=you" derm DERM_RUN_AS=you "$D" run claude-code --account "$SLUG" --boundary none --no-daemon
+	settings "{\"agents\":{\"default\":\"$SLUG\"}}"
+	off "$1: agents.default" derm "$D" run claude-code --boundary none --no-daemon
+	off "$1: agents.default, --dry-run" derm "$D" run codex --boundary none --no-daemon --dry-run
+	settings '{"agents":{"default":7}}'
+	off "$1: an agents.default derm cannot read" derm "$D" run claude-code --boundary none --no-daemon
+	rm -f "$SET"
+}
+
+echo "== macOS agent accounts are off (G1 line 5)"
+rm -f "$SET" "$S/log/ran"
+derm "$D" run claude-code --boundary none --no-daemon >"$S/control"
+[ "$(cat "$S/log/ran" 2>/dev/null)" = "$P" ] && ok "control: a chat with no account still runs as the person" || { bad "control: no chat ran"; tail -4 "$S/control" | cut -c1-400; }
+runs "no account here"
+off "derm agents add" derm "$D" agents add "$SLUG" --subscription CI
+off "derm agents add --print" derm "$D" agents add "$SLUG" --subscription CI --print
+off "derm agents login" derm "$D" agents login codex --account "$SLUG"
+off "derm agents macos-install, as root" "$D" agents macos-install --account "$SLUG" --subscription CI 2>&1
+off "install.sh with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes 2>&1
+undo >/dev/null
+
+# An account a test build made (as derm-m1 on Tony's Mac).
+sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
+runs "an account is here"
+off "an account is here: no --account, no default" derm "$D" run claude-code --boundary none --no-daemon
+off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes 2>&1
+# The default build as the root copies too: what it still does there.
+for f in derm derm-macos-account; do install -o root -g wheel -m 0755 "$D" "$LIB/bin/$f"; done
+shasum -a 256 "$LIB/bin/derm" "$LIB/bin/derm-macos-account" "$LIB/agent-user/uninstall.sh" >"$REG/install.sha256"
+install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
+printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$S/cplan" && printf 'TERM=xterm\n' >"$S/lplan" && chown "$P" "$S/cplan" "$S/lplan" && chmod 0600 "$S/cplan" "$S/lplan"
+helper() { derm /usr/bin/sudo -n -- "$LIB/bin/derm-macos-account" "$@"; }
+off "the helper's chat start" helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/codex" --plan "$S/cplan" -- "$LIB/bin/codex" x
+off "the helper's sign-in" helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" login --device-auth
+out="$(helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" logout)"
+[ "$out" = logout ] && ok "the helper's sign-out runs" || bad "the helper's sign-out: $out"
+out="$(helper --sweep-only --account "$A" --home "$H")" && ok "--sweep-only: exit 0" || bad "--sweep-only: $out"
+out="$(derm "$D" agents list)" && case "$out" in *"$A"*) true ;; *) false ;; esac && ok "derm agents list names the account" || bad "agents list: $out"
+out="$(derm /usr/bin/sudo -n "$LIB/bin/derm" agents check 2>&1; "$LIB/bin/derm" agents check 2>&1)"
+case "$out" in *"$OFF"*) bad "agents check: $out" ;; *"$A: blocked"*) ok "derm agents check still checks" ;; *) bad "agents check: $out" ;; esac
+out="$(undo)" && ! dscl . -read "/Users/$A" >/dev/null 2>&1 && [ ! -e "$LIB" ] && [ ! -e "$REG" ] && ok "the undo, run by a default build, leaves nothing" || bad "the undo: $(printf '%s' "$out" | tail -5)"
+
+echo
+echo "macos-accounts-off: $PASSED passed, $FAILED failed"
+[ "$FAILED" = 0 ]

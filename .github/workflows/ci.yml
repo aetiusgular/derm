@@ -234,6 +234,8 @@ jobs:
           case "$t" in /*) ;; *) t="$PWD/$t" ;; esac
           [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
           echo "tests=$t" >>"$GITHUB_OUTPUT"
+      # Tony's C18 (b), G1 line 5: a default build refuses macOS accounts.
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/debug/derm" scripts/auto/ci/macos-accounts-off.sh
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos.sh
       # M1-4: a real `derm run --account` chat with a real daemon.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" scripts/auto/ci/root-macos-chat.sh
