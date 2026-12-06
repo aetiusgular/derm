@@ -185,7 +185,7 @@ impl Host for Fake {
 }
 
 /// The project home the examples' chats may write (inside the home).
-const PROJECT: &str = "/private/var/lib/derm/agents/max/projects/web/home";
+const PROJECT: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/home";
 
 fn argv(idle: bool) -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
@@ -838,5 +838,209 @@ fn a_mode_word_after_the_first_position_or_twice_refuses() {
         assert_eq!(code, 1, "{v:?}");
         assert!(why.contains("unknown argument"), "{v:?}: {why}");
         assert_eq!(h.calls, ["clear_env"], "{v:?}");
+    }
+}
+
+// ---- fix round 1 (plans/parallel/auto_A2B_fix1b.md) ----
+
+const CODEX: &str = "/usr/local/lib/derm/bin/codex";
+
+/// Lane B3's own `--login` line (`signin::login_argv`) for the entry `h`
+/// of `agents::harness::ALL` with `words`, as the helper sees it.
+fn b3_login(h: usize, program: &str, words: &[&str]) -> Vec<String> {
+    use crate::agents::registry::Account as RegAccount;
+    let a = RegAccount {
+        slug: "max".into(),
+        name: "derm-max".into(),
+        uid: UID,
+        subscription: "Claude Max".into(),
+        home: HOME.into(),
+    };
+    crate::agents::macos::signin::login_argv(&crate::agents::macos::signin::LoginSpec {
+        account: &a,
+        harness: &crate::agents::harness::ALL[h],
+        program,
+        words,
+        plan: PLAN,
+    })
+    .unwrap()[4..]
+        .to_vec()
+}
+
+fn login_fake(store: &str) -> Fake {
+    let mut h = Fake::new();
+    h.plan_text = login_plan();
+    h.stats = vec![(
+        store.to_string(),
+        FileStat {
+            regular: false,
+            dir: true,
+            owner: UID,
+            mode: 0o040700,
+        },
+    )];
+    h
+}
+
+/// p3d review 1, R1: `--login` runs only lane B3's own lines, word for
+/// word (Claude Code's `--settings` block whole), never the caller's.
+#[test]
+fn r1_login_takes_only_lane_b3s_own_lines_word_for_word() {
+    let codex_store = format!("{HOME}/signin/codex");
+    for (i, program, store) in [(0, HARNESS, STORE), (1, CODEX, codex_store.as_str())] {
+        let s = &crate::agents::harness::ALL[i];
+        let sign_in: Vec<&str> = s.argv[1..].to_vec();
+        for words in [sign_in.as_slice(), s.logout] {
+            let line = b3_login(i, program, words);
+            let mut h = login_fake(store);
+            let (code, why) = run_mode(&mut h, &line);
+            assert_eq!(code, 1);
+            assert!(why.contains("exec stub"), "{words:?}: {why}");
+            let after = line.iter().position(|w| w == "--").unwrap() + 1;
+            assert_eq!(h.exec.unwrap().0, line[after..], "{words:?}");
+        }
+    }
+    let base = b3_login(0, HARNESS, &["auth", "login"]);
+    let at = base.iter().position(|w| w == "--settings").unwrap();
+    let mut cases: Vec<(Vec<String>, &str)> = Vec::new();
+    let mut v = base.clone();
+    v.truncate(at + 2);
+    v.extend(["-p", "do it", "--dangerously-skip-permissions"].map(String::from));
+    cases.push((v, "a task with the permissions off"));
+    let mut v = base.clone();
+    v[at + 1] =
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/id"}]}]}}"#
+            .into();
+    cases.push((v, "a settings block with a hook"));
+    let mut v = base.clone();
+    let mut j: serde_json::Value = serde_json::from_str(&v[at + 1]).unwrap();
+    j["apiKeyHelper"] = "/usr/bin/id".into();
+    v[at + 1] = j.to_string();
+    cases.push((v, "B3's block plus an apiKeyHelper"));
+    let mut v = base.clone();
+    v.drain(at..at + 2);
+    cases.push((v, "no settings block"));
+    let mut v = base.clone();
+    v.push("--debug".into());
+    cases.push((v, "a word more"));
+    let mut v = base.clone();
+    v.pop();
+    cases.push((v, "a word less"));
+    let mut v = b3_login(1, CODEX, &["login", "--device-auth"]);
+    let n = v.len();
+    v.truncate(n - 2);
+    v.extend(["exec", "id"].map(String::from));
+    cases.push((v, "codex exec"));
+    let mut v = b3_login(1, CODEX, &["logout"]);
+    v.push("--config".into());
+    v.push("x=1".into());
+    cases.push((v, "codex's logout with a flag more"));
+    for (v, what) in cases {
+        let mut h = login_fake(STORE);
+        let (code, why) = run_mode(&mut h, &v);
+        assert_eq!(code, 1, "{what}");
+        assert!(why.contains("not lane B3's sign-in line"), "{what}: {why}");
+        assert_eq!(h.calls, ["clear_env"], "{what}");
+        assert!(h.exec.is_none(), "{what}");
+    }
+}
+
+/// p3d review 1, R2 (and review 2, finding 3): the chat folder is
+/// `<home>/chats/<chat>` and the write roots are only it and one
+/// `<home>/projects/<id>/home`, refused at the parse.
+#[test]
+fn r2_the_helper_refuses_a_chat_folder_or_write_root_the_chat_does_not_own() {
+    let mut cases: Vec<Vec<String>> = Vec::new();
+    for (flag, value) in [
+        ("--chat-dir", format!("{HOME}/chats")),
+        ("--chat-dir", format!("{HOME}/chats/c2")),
+        ("--write-root", format!("{HOME}/chats/c2")),
+        ("--write-root", format!("{HOME}/signin")),
+        ("--write-root", format!("{HOME}/.claude")),
+        (
+            "--write-root",
+            format!("{HOME}/projects/fedcba9876543210/home"),
+        ),
+    ] {
+        let mut v = argv(true);
+        if flag == "--chat-dir" {
+            let i = v.iter().position(|w| w == flag).unwrap();
+            v[i + 1] = value;
+        } else {
+            v.insert(0, value);
+            v.insert(0, flag.to_string());
+        }
+        cases.push(v);
+    }
+    for v in cases {
+        let mut h = Fake::new();
+        let (code, why) = run_mode(&mut h, &v);
+        assert_eq!(code, 1, "{v:?}");
+        assert!(
+            why.contains("chat folder") || why.contains("write root"),
+            "{v:?}: {why}"
+        );
+        assert_eq!(h.calls, ["clear_env"], "{v:?}");
+    }
+}
+
+/// p3d review 1, R6: `--present` reads `signin` and `signin/<h>` as the
+/// account's own 0700 folders (no link) before the file's `lstat`.
+#[test]
+fn r6_present_checks_the_sign_in_folders_are_the_accounts_own_before_the_file() {
+    let rel = crate::agents::macos::signin::store_file("codex").unwrap();
+    let file = format!("{HOME}/{rel}");
+    let signin = format!("{HOME}/signin");
+    let folder = format!("{HOME}/signin/codex");
+    let dir = |owner: u32, mode: u32| FileStat {
+        regular: false,
+        dir: true,
+        owner,
+        mode,
+    };
+    let link = FileStat {
+        regular: false,
+        dir: false,
+        owner: UID,
+        mode: 0o120755,
+    };
+    let reg = FileStat {
+        regular: true,
+        dir: false,
+        owner: UID,
+        mode: 0o100600,
+    };
+    let good = vec![
+        (signin.clone(), dir(UID, 0o040700)),
+        (folder.clone(), dir(UID, 0o040700)),
+        (file.clone(), reg),
+    ];
+    let set = |p: &str, st: Option<FileStat>| {
+        let mut v: Vec<(String, FileStat)> = good.iter().filter(|(q, _)| q != p).cloned().collect();
+        if let Some(st) = st {
+            v.push((p.to_string(), st));
+        }
+        v
+    };
+    let head = ["clear_env", "audit_uid", "account", "real_path", "drop_to"];
+    for (stats, code, lstats) in [
+        (good.clone(), 0u8, 3usize),
+        (set(&file, None), 3, 3),
+        (set(&signin, Some(link)), 1, 1),
+        (set(&signin, Some(dir(PERSON, 0o040700))), 1, 1),
+        (set(&folder, Some(link)), 1, 2),
+        (set(&folder, Some(dir(UID, 0o040755))), 1, 2),
+        (set(&folder, Some(dir(0, 0o040700))), 1, 2),
+        (set(&folder, Some(reg)), 1, 2),
+        (set(&folder, None), 3, 2),
+    ] {
+        let mut h = Fake::new();
+        h.stats = stats.clone();
+        let (got, why) = run_mode(&mut h, &present_args(&rel));
+        assert_eq!(got, code, "{stats:?}: {why}");
+        let mut want: Vec<&str> = head.to_vec();
+        want.extend(std::iter::repeat_n("lstat", lstats));
+        assert_eq!(h.calls, want, "{stats:?}");
+        assert!(h.exec.is_none());
     }
 }

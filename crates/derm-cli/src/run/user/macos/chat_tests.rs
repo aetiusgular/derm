@@ -158,7 +158,8 @@ fn i3_an_unread_list_a_held_lock_or_a_bad_plan_refuses_and_leaves_no_plan_file()
     };
     assert!(prepare(&mut f, &start(&args, &[], HELPER)).is_err());
     assert_eq!(f.steps, ["lock derm-max"]);
-    // Case 286: the plan refuses a token variable; no file is written.
+    // The plan's own token line (`DERM_CHAT_TOKEN`) named by the caller:
+    // refused, no file is written (case 286 is the OAuth token: below).
     let env = vec![("DERM_CHAT_TOKEN".to_string(), "x".to_string())];
     let mut f = Fake::default();
     assert!(prepare(&mut f, &start(&args, &env, HELPER)).is_err());
@@ -251,4 +252,99 @@ fn i3_the_real_seam_keeps_its_lock_and_a_0600_plan_in_the_persons_private_folder
     std::fs::set_permissions(&plans, std::fs::Permissions::from_mode(0o755)).unwrap();
     let e = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap_err();
     assert!(e.contains("0700"), "{e}");
+}
+
+// ---- fix round 1 (plans/parallel/auto_A2B_fix1b.md) ----
+
+/// p3ab review 2, low 3: case 286 (`CLAUDE_CODE_OAUTH_TOKEN`, every name
+/// the helper refuses) refuses in `prepare`, before any plan file.
+#[test]
+fn case_286_an_oauth_token_in_the_plan_refuses_before_a_plan_file_is_written() {
+    let args: Vec<String> = Vec::new();
+    let env = vec![(
+        "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+        "sk-ant-oat01-x".to_string(),
+    )];
+    let mut f = Fake::default();
+    let e = prepare(&mut f, &start(&args, &env, HELPER)).unwrap_err();
+    assert!(
+        e.contains("CLAUDE_CODE_OAUTH_TOKEN") && e.contains("case 286"),
+        "{e}"
+    );
+    assert!(!e.contains("sk-ant"), "{e}");
+    assert!(!f.steps.iter().any(|s| s == "write_plan"), "{:?}", f.steps);
+    assert!(f.plans.is_empty());
+}
+
+/// p3ab review 1, L3: a `run-*` plan file a killed `derm run` left behind
+/// goes at the next start, when it is old and its chat is not listed.
+#[test]
+fn l3_a_start_prunes_stale_plan_files_of_chats_the_daemon_does_not_list() {
+    let d = Dir(std::env::temp_dir().join(format!("dprune-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&d.0);
+    std::fs::create_dir_all(d.0.join("plans")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(d.0.join("plans"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let mk = |name: &str, aged: bool| {
+        let p = d.0.join("plans").join(name);
+        std::fs::write(&p, "DERM_CHAT_TOKEN=x\n").unwrap();
+        if aged {
+            std::fs::File::options()
+                .write(true)
+                .open(&p)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+        p
+    };
+    let uuid = "0123456789abcdef0123456789abcdef";
+    let stale = mk(&format!("run-gone-{uuid}"), true);
+    let live = mk(&format!("run-c0-{uuid}"), true);
+    let young = mk(&format!("run-starting-{uuid}"), false);
+    let other = mk("login-x", true);
+    let rows = vec![row("c0", "derm-max", "web")];
+    let read = || Ok(rows.clone());
+    let mut seam = RealSeam {
+        state: d.0.clone(),
+        running: &read,
+        wait: Duration::from_secs(1),
+    };
+    let args: Vec<String> = Vec::new();
+    let p = prepare(&mut seam, &start(&args, &[], HELPER)).unwrap();
+    assert!(!stale.exists(), "a stale file of a chat not listed stays");
+    assert!(live.exists() && young.exists() && other.exists());
+    assert!(Path::new(&p.plan).exists());
+    finish(&mut seam, p);
+}
+
+/// p3ab review 2, low 1 (contract C2 (5), RCHK4-2): after `run.start`, the
+/// chat runs on only when the daemon lists its own row, alive.
+#[test]
+fn rchk4_2_the_chat_runs_on_only_once_its_own_row_is_listed_alive() {
+    let mut f = Fake {
+        running: Some(Ok(vec![row("c1", "derm-max", "web")])),
+        ..Fake::default()
+    };
+    assert_eq!(confirm_live_row(&mut f, "derm-max", "c1"), Ok(()));
+    let mut dead = row("c1", "derm-max", "web");
+    dead["alive"] = json!(false);
+    for (rows, why) in [
+        (Ok(vec![]), "no row (the daemon's run cap)"),
+        (Ok(vec![dead]), "not alive"),
+        (
+            Ok(vec![row("c1", "derm-ann", "web")]),
+            "another account's row",
+        ),
+        (Ok(vec![row("c2", "derm-max", "web")]), "another chat's row"),
+        (Err("the daemon is not running".to_string()), "unread"),
+    ] {
+        let mut f = Fake {
+            running: Some(rows),
+            ..Fake::default()
+        };
+        let e = confirm_live_row(&mut f, "derm-max", "c1").unwrap_err();
+        assert!(e.contains("RCHK4-2") && e.contains("c1"), "{why}: {e}");
+    }
 }

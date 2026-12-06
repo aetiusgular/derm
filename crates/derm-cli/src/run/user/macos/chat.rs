@@ -112,6 +112,15 @@ pub(crate) fn finish<S: Seam>(seam: &mut S, p: Prepared<S::Lock>) {
     drop(p.lock);
 }
 
+/// RCHK4-2 (contract C2 (5)): red stub, built in the fix commit.
+pub(crate) fn confirm_live_row<S: Seam>(
+    _seam: &mut S,
+    _account: &str,
+    _chat: &str,
+) -> Result<(), String> {
+    Ok(())
+}
+
 /// The person's files and the daemon.
 pub(crate) struct RealSeam<'a> {
     /// The person's `~/.derm`: `locks/` and `plans/` (each 0700, theirs).

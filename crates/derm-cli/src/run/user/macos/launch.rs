@@ -832,6 +832,8 @@ mod tests {
 
     const CLAUDE: &str = "/usr/local/lib/derm/bin/claude";
     const STORE: &str = "/private/var/lib/derm/agents/max/signin/claude-code";
+    /// A project id (`derm_core::project::ProjectId`: 16 lower-case hex).
+    const PID: &str = "0123456789abcdef";
 
     #[test]
     fn f1_only_the_c6_harness_programs_are_taken_never_node_derm_or_the_helper() {
@@ -860,7 +862,7 @@ mod tests {
 
     #[test]
     fn f1_the_helper_builds_the_profile_from_checked_parts_with_its_own_chat_folder() {
-        let project = format!("{HOME}/projects/web/home");
+        let project = format!("{HOME}/projects/{PID}/home");
         let roots = vec![project.clone()];
         let deny = vec![format!("{HOME}/chats/c2")];
         let ports = [41011u16];
@@ -881,19 +883,33 @@ mod tests {
         })
         .unwrap();
         // P3B-R3: after chat_profile's text, the account's other chats and
-        // other projects are denied to reads, without listing the home.
-        let tail = format!(
-            "; Reads of the account's other chats and projects (P3B-R3)\n\
-             (deny file-read* (require-all (subpath \"{HOME}/chats\") (require-not (subpath \"{DIR}\"))))\n\
-             (deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/web\"))))\n"
+        // other projects are denied to reads, without listing the home; the
+        // other sign-in stores to reads and writes (p3d review 1, R3); then
+        // the three parents' own metadata (p3d review 2, finding 1).
+        let tail = |projects: &str| {
+            format!(
+                "; Reads of the account's other chats and projects (P3B-R3)\n\
+                 (deny file-read* (require-all (subpath \"{HOME}/chats\") (require-not (subpath \"{DIR}\"))))\n\
+                 {projects}\n\
+                 ; Reads and writes of the account's other sign-in stores (p3d review 1, R3)\n\
+                 (deny file-read* file-write* (require-all (subpath \"{HOME}/signin\") (require-not (subpath \"{STORE}\"))))\n\
+                 ; The metadata of those three folders alone, so realpath() passes them (srt 0.0.81)\n\
+                 (allow file-read-metadata (literal \"{HOME}/chats\") (literal \"{HOME}/projects\") (literal \"{HOME}/signin\"))\n"
+            )
+        };
+        assert_eq!(
+            text,
+            format!(
+                "{want}{}",
+                tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))"))
+            )
         );
-        assert_eq!(text, format!("{want}{tail}"));
         // With no project write root, every project is denied.
         let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
         assert!(
-            bare.ends_with(&format!(
-                "(deny file-read* (subpath \"{HOME}/projects\"))\n"
-            )),
+            bare.ends_with(&tail(&format!(
+                "(deny file-read* (subpath \"{HOME}/projects\"))"
+            ))),
             "{bare}"
         );
         // The store gate and the home's write deny are always there.
@@ -948,7 +964,7 @@ mod tests {
     #[test]
     fn f1_the_line_names_the_profiles_parts_never_a_profile_text() {
         let a = vec!["-p".to_string()];
-        let roots = vec![format!("{HOME}/projects/web/home")];
+        let roots = vec![format!("{HOME}/projects/{PID}/home")];
         let mut spec = launch(&a, "/usr/local/lib/derm/bin/derm-macos-account", DIR);
         spec.profile = ProfileArgs {
             write_roots: &roots,
@@ -1007,5 +1023,193 @@ mod tests {
             let e = login_env("derm-max", HOME, STORE, "claude-code", &p).unwrap_err();
             assert!(e.contains(bad.2), "want {:?} in {e}", bad.2);
         }
+    }
+
+    // ---- fix round 1 (plans/parallel/auto_A2B_fix1b.md) ----
+
+    /// p3d review 1, R2, and review 2, finding 3: the chat folder is
+    /// `<home>/chats/<chat>`; the write roots only it and one
+    /// `<home>/projects/<id>/home`.
+    #[test]
+    fn r2_the_chat_folder_is_chats_chat_and_the_write_roots_only_it_and_one_project_home() {
+        let proj = format!("{HOME}/projects/{PID}/home");
+        for roots in [
+            vec![],
+            vec![DIR.to_string()],
+            vec![proj.clone()],
+            vec![DIR.to_string(), proj.clone()],
+            vec![proj.clone(), proj.clone()],
+        ] {
+            let p = ProfileArgs {
+                write_roots: &roots,
+                ..ProfileArgs::default()
+            };
+            if let Err(e) = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p) {
+                panic!("{roots:?}: {e}");
+            }
+        }
+        for dir in [
+            format!("{HOME}/chats"),
+            format!("{HOME}/chats/c2"),
+            format!("{HOME}/chats/c1/sub"),
+            proj.clone(),
+            format!("{HOME}/signin/codex"),
+            format!("{HOME}/c1"),
+        ] {
+            let e = helper_profile("c1", &dir, HOME, STORE, CLAUDE, &ProfileArgs::default())
+                .unwrap_err();
+            assert!(e.contains("chat folder"), "{dir}: {e}");
+        }
+        for (w, what) in [
+            (format!("{HOME}/chats/c2"), "(a) a sibling chat"),
+            (format!("{HOME}/chats"), "(b) every chat"),
+            (
+                format!("{HOME}/projects/fedcba9876543210/home"),
+                "(c) a second project",
+            ),
+            (format!("{HOME}/signin"), "(d) every store"),
+            (format!("{HOME}/signin/codex"), "(d) another store"),
+            (format!("{HOME}/.claude"), "(e) a dotfile folder"),
+            (format!("{HOME}/projects"), "every project"),
+            (format!("{HOME}/projects/{PID}"), "a project, not its home"),
+            (
+                format!("{HOME}/projects/{PID}/home/sub"),
+                "inside a project home",
+            ),
+            (format!("{HOME}/projects/web/home"), "not a project id"),
+        ] {
+            let roots = vec![proj.clone(), w.clone()];
+            let p = ProfileArgs {
+                write_roots: &roots,
+                ..ProfileArgs::default()
+            };
+            let e = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap_err();
+            assert!(e.contains("write root"), "{what}: {e}");
+        }
+    }
+
+    /// p3d review 1, R3: every other sign-in store is closed to the chat's
+    /// reads and writes, after every allow; its own keeps its gate.
+    #[test]
+    fn r3_other_sign_in_stores_are_closed_and_the_chats_own_keeps_its_gate() {
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        let deny = format!(
+            "(deny file-read* file-write* (require-all (subpath \"{HOME}/signin\") (require-not (subpath \"{STORE}\"))))"
+        );
+        let at = text.find(&deny).unwrap_or_else(|| panic!("{text}"));
+        let last_allow = text
+            .rfind("(allow file-read*")
+            .max(text.rfind("(allow file-write*"))
+            .unwrap();
+        assert!(at > last_allow, "{text}");
+        assert!(text.contains(&format!(
+            "(deny file-read* file-write* (require-all (subpath \"{STORE}\") (require-not (process-path \"{CLAUDE}\"))))"
+        )));
+    }
+
+    /// p3d review 2, finding 1: the denied parents of the chat's own
+    /// folders keep their metadata (srt 0.0.81 `macos-sandbox-utils.js:
+    /// 660-667`), those three folders alone, after the denies.
+    #[test]
+    fn r4_the_parents_of_the_chats_own_folders_keep_their_metadata_alone() {
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        let allow = format!(
+            "(allow file-read-metadata (literal \"{HOME}/chats\") (literal \"{HOME}/projects\") (literal \"{HOME}/signin\"))"
+        );
+        let at = text.find(&allow).unwrap_or_else(|| panic!("{text}"));
+        for d in [
+            format!("(deny file-read* (require-all (subpath \"{HOME}/chats\")"),
+            format!("(deny file-read* (subpath \"{HOME}/projects\"))"),
+            format!("(deny file-read* file-write* (require-all (subpath \"{HOME}/signin\")"),
+        ] {
+            assert!(text.find(&d).is_some_and(|i| i < at), "{d}\n{text}");
+        }
+        assert!(!text.contains("vnode-type"), "{text}");
+        assert_eq!(text.matches("file-read-metadata").count(), 1, "{text}");
+    }
+
+    /// The helper's profile applied by `sandbox-exec` on macOS (rust-macos,
+    /// as the runner's own user): the chat's own files read, the denied
+    /// parents `stat` but do not list, a sibling chat's, another project's
+    /// and another store's files are refused (p3d review 2, finding 1;
+    /// Seatbelt's reading of the profile, I until this runs).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_the_helpers_profile_lets_the_chat_stat_its_parents_and_reads_no_sibling() {
+        use std::process::Command;
+        let base = std::env::temp_dir().join(format!("dprof-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let home = std::fs::canonicalize(&base).unwrap().display().to_string();
+        let dir = format!("{home}/chats/c1");
+        let proj = format!("{home}/projects/{PID}/home");
+        let store = format!("{home}/signin/claude-code");
+        for d in [
+            dir.as_str(),
+            &format!("{home}/chats/c2"),
+            &proj,
+            &format!("{home}/projects/fedcba9876543210/home"),
+            &store,
+            &format!("{home}/signin/codex"),
+        ] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let files = [
+            (format!("{dir}/own"), true),
+            (format!("{proj}/own"), true),
+            (format!("{home}/chats/c2/token"), false),
+            (format!("{home}/projects/fedcba9876543210/home/x"), false),
+            (format!("{home}/signin/codex/auth.json"), false),
+        ];
+        for (f, _) in &files {
+            std::fs::write(f, "x").unwrap();
+        }
+        let roots = vec![proj.clone()];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            ..ProfileArgs::default()
+        };
+        let profile = helper_profile("c1", &dir, &home, &store, CLAUDE, &p).unwrap();
+        let run = |argv: &[&str]| {
+            Command::new("/usr/bin/sandbox-exec")
+                .arg("-p")
+                .arg(&profile)
+                .args(argv)
+                .output()
+                .unwrap()
+        };
+        let mut bad = Vec::new();
+        for (f, ok) in &files {
+            let o = run(&["/bin/cat", f]);
+            if o.status.success() != *ok {
+                bad.push(format!(
+                    "cat {f}: {:?} {}",
+                    o.status,
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+            }
+        }
+        for parent in ["chats", "projects", "signin"] {
+            let pth = format!("{home}/{parent}");
+            let o = run(&["/usr/bin/stat", &pth]);
+            if !o.status.success() {
+                bad.push(format!(
+                    "stat {pth}: {}",
+                    String::from_utf8_lossy(&o.stderr)
+                ));
+            }
+            let o = run(&["/bin/ls", &pth]);
+            if o.status.success() {
+                bad.push(format!("ls {pth} listed it"));
+            }
+        }
+        if std::path::Path::new("/bin/realpath").exists() {
+            let o = run(&["/bin/realpath", &proj, &dir]);
+            if !o.status.success() {
+                bad.push(format!("realpath: {}", String::from_utf8_lossy(&o.stderr)));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(bad.is_empty(), "{bad:#?}\n{profile}");
     }
 }
