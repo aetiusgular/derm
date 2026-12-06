@@ -990,21 +990,24 @@ fn over_socket(
         let _ = writer.set_write_timeout(Some(timeout));
         let mut text = line.to_string();
         text.push('\n');
-        if writer.write_all(text.as_bytes()).is_err() {
-            return Err("daemon closed the connection".into());
-        }
+        // A peer with no room says so and closes, maybe before this write:
+        // its line is still there to read.
+        let written = writer.write_all(text.as_bytes()).is_ok();
         let label = if i == 0 {
             "daemon hello timed out"
         } else {
             "daemon reply timed out"
         };
         let reply = read_reply(&mut reader, label)?;
+        if !written && reply.get("ok") != Some(&Value::Bool(false)) {
+            return Err("daemon closed the connection".into());
+        }
         if i == 0 {
             if reply.get("ok") != Some(&Value::Bool(true)) {
                 let why = reply.get("error").map_or("no reason".to_string(), |e| {
                     e.as_str().map_or(e.to_string(), str::to_string)
                 });
-                return Err(format!("daemon refused hello: {why}"));
+                return Err(refused_hello(&why));
             }
             // A gate is never the daemon (finding S3).
             if reply.get("scope").and_then(Value::as_str) != Some("chat") {
@@ -1207,6 +1210,10 @@ pub enum Posted {
     Daemon,
     Light,
     Lost(String),
+    /// An account chat's record that a running daemon, or the chat's bridge,
+    /// had no room for, and why. The light tier's copy is in the account's
+    /// home, which the account writes.
+    Full(String),
 }
 
 impl Posted {
@@ -1274,6 +1281,35 @@ thread_local! {
     pub static UNDER_DERM_RUN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether this gate decides for a chat that runs as an agent account (or
+/// lane V's agents' user): root's files say so for this uid. Where they
+/// cannot be trusted, a path derm handed the gate in the chat's bridge says
+/// it; a chat that runs as the person has none.
+pub fn account_chat() -> bool {
+    #[cfg(test)]
+    if let Some(v) = ACCOUNT_CHAT.with(std::cell::Cell::get) {
+        return v;
+    }
+    #[cfg(unix)]
+    {
+        derm_core::owner::trusted_owners().is_some_and(|o| {
+            o.agent
+                || (o.problem.is_some()
+                    && derm_core::owner::bridge_hints()
+                        .iter()
+                        .any(|p| p.starts_with(derm_core::owner::BRIDGES)))
+        })
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A unit test's answer for [`account_chat`]; `None` reads the real one.
+    pub static ACCOUNT_CHAT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// The reason a pre event's decision becomes a deny after its record was
 /// `posted`, or `None`: only a record neither the daemon nor the light tier
 /// kept, in a hook that is not part of a `derm run` chat
@@ -1285,6 +1321,9 @@ pub fn lost_deny(posted: &Posted, env: &Env, cwd: &Path) -> Option<String> {
         Posted::Lost(why) => {
             super::locallog::denies(&super::locallog::Outcome::Failed(why.clone()), env, cwd)
         }
+        Posted::Full(why) => Some(format!(
+            "derm could not record this call ({why}), and an agent account's call is not run unrecorded while derm's daemon is up; try again"
+        )),
         _ => None,
     }
 }
@@ -1294,6 +1333,27 @@ pub fn lost_deny(posted: &Posted, env: &Env, cwd: &Path) -> Option<String> {
 /// ([`post_event_kept`] says which).
 pub fn post_event(event: &AdapterEvent, env: &Env, cwd: &Path) -> bool {
     post_event_kept(event, env, cwd).by_daemon()
+}
+
+/// Why a daemon that is up, or the chat's bridge, had no room for a record;
+/// `None` for any other answer (a daemon that is down or was restarted,
+/// case 86).
+fn no_room(got: &Result<Vec<Value>, String>) -> Option<String> {
+    use derm_daemon::daemon::{DAY_SPENT, TOO_FAST};
+    use derm_daemon::socket::BUSY;
+    match got {
+        Err(why) => (*why == refused_hello(BUSY)).then(|| BUSY.to_string()),
+        Ok(r) => r
+            .first()?
+            .get("error")?
+            .as_str()
+            .filter(|e| [BUSY, TOO_FAST, DAY_SPENT].contains(e))
+            .map(str::to_string),
+    }
+}
+
+fn refused_hello(why: &str) -> String {
+    format!("daemon refused hello: {why}")
 }
 
 /// [`post_event`], saying where the record went.
@@ -1328,11 +1388,15 @@ pub fn post_event_kept(event: &AdapterEvent, env: &Env, cwd: &Path) -> Posted {
         reply_timeout: Duration::from_millis(1500),
         cwd,
     };
-    let posted = matches!(exchange(&[line], &o), Ok(r) if r.first().and_then(|r| r.get("ok")) == Some(&Value::Bool(true)));
+    let got = exchange(&[line], &o);
+    let posted =
+        matches!(&got, Ok(r) if r.first().and_then(|r| r.get("ok")) == Some(&Value::Bool(true)));
+    let full = if posted { None } else { no_room(&got) };
     // Wave 6's seam (lane 6B, `gate/locallog/`): the light tier's per-chat
     // log keeps what the daemon did not take.
     match super::locallog::after_post(event, env, cwd, posted) {
         _ if posted => Posted::Daemon,
+        _ if full.is_some() && account_chat() => Posted::Full(full.unwrap_or_default()),
         super::locallog::Outcome::Appended { .. } => Posted::Light,
         super::locallog::Outcome::Failed(why) => Posted::Lost(why),
         super::locallog::Outcome::Skipped => Posted::Lost("not recorded".into()),

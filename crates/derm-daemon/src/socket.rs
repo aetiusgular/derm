@@ -18,6 +18,8 @@ use crate::protocol::Request;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Connections served at once. One more gets `busy` and is closed.
 pub const MAX_CONNECTIONS: usize = 64;
+/// What that one is told.
+pub const BUSY: &str = "busy";
 /// Time a new connection has to send its `hello`.
 pub const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -43,7 +45,7 @@ pub fn serve(listener: UnixListener, daemon: Arc<Daemon>) {
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             open.fetch_sub(1, Ordering::SeqCst);
             let mut stream = stream;
-            let _ = write_line(&mut stream, &error("busy"));
+            let _ = write_line(&mut stream, &error(BUSY));
             continue;
         }
         let daemon = daemon.clone();

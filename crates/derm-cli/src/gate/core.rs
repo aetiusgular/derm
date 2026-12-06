@@ -237,6 +237,9 @@ fn full_access(call: &GateCall, env: &Env) -> bool {
 pub const BOUNDARY_NOTE: &str =
     "no one can answer in this chat and it runs inside its boundary, so derm allows what it would ask and records it";
 
+/// What an account chat's unanswered ask tells the person.
+const OPEN_AN_APPROVER: &str = "; this chat runs as an agent account, so only you can answer, in derm: open `derm watch approve` in your own terminal or the Orca panel, then try again";
+
 /// E1-14: `derm run` set `DERM_ASKS=boundary` for this chat. Only a hint
 /// that the daemon is to be asked: `run.start` (the daemon scope's) decides
 /// there, so a value an agent or a project's settings put in the
@@ -554,6 +557,10 @@ pub enum AskResolution {
 /// `harness_can_ask`: no approver or no daemon falls back to the agent's own
 /// prompt; else anything but an approver's yes is a deny
 /// (contracts/policy.md section 5).
+///
+/// In a chat that runs as an agent account ([`super::daemon::account_chat`])
+/// only derm's approver answers an ask: with no answer there it is a deny,
+/// on every harness, and the reason says where the person answers.
 pub fn resolve_ask(
     answer: &GateAnswer,
     call: &GateCall,
@@ -599,13 +606,16 @@ pub fn resolve_ask(
         timeout_seconds: u64::from(answer.ask_timeout_seconds),
         boundary_only: false,
     };
+    let account = super::daemon::account_chat();
+    let harness_can_ask = harness_can_ask && !account;
+    let open = if account { OPEN_AN_APPROVER } else { "" };
     match approve(&request) {
         ApproveOutcome::Unreachable(why) => {
             if harness_can_ask {
                 AskResolution::Harness(format!("{} (derm daemon: {why})", answer.reason))
             } else {
                 AskResolution::Deny(format!(
-                    "{}; ask needs an approver and the derm daemon is not reachable ({why})",
+                    "{}; ask needs an approver and the derm daemon is not reachable ({why}){open}",
                     answer.reason
                 ))
             }
@@ -618,14 +628,14 @@ pub fn resolve_ask(
                 AskResolution::Harness(format!("{} (no derm approver connected)", answer.reason))
             } else {
                 AskResolution::Deny(format!(
-                    "{}; ask needs an approver and none is connected",
+                    "{}; ask needs an approver and none is connected{open}",
                     answer.reason
                 ))
             }
         }
         ApproveOutcome::Answer {
             by: By::Timeout, ..
-        } => AskResolution::Deny(format!("{}; ask timed out", answer.reason)),
+        } => AskResolution::Deny(format!("{}; ask timed out{open}", answer.reason)),
         ApproveOutcome::Answer { .. } => {
             AskResolution::Deny(format!("{}; declined in derm", answer.reason))
         }

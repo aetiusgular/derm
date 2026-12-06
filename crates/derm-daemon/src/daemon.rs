@@ -765,6 +765,9 @@ pub const SOCKET_BURST_PER_CHAT: f64 = 500.0;
 pub const SOCKET_BYTES_PER_CHAT_DAY: usize = 128 * 1024 * 1024;
 /// Chats with a quota at once.
 const MAX_QUOTA_CHATS: usize = 2_048;
+/// Why a chat's record past its share was not taken.
+pub const TOO_FAST: &str = "this chat posts too fast; record dropped";
+pub const DAY_SPENT: &str = "this chat has posted its day's share of records; record dropped";
 
 struct Quota {
     tokens: f64,
@@ -1992,10 +1995,10 @@ impl Daemon {
             q.bytes = 0;
         }
         if q.tokens < 1.0 {
-            return Err("this chat posts too fast; record dropped");
+            return Err(TOO_FAST);
         }
         if q.bytes.saturating_add(bytes) > SOCKET_BYTES_PER_CHAT_DAY {
-            return Err("this chat has posted its day's share of records; record dropped");
+            return Err(DAY_SPENT);
         }
         q.tokens -= 1.0;
         q.bytes += bytes;

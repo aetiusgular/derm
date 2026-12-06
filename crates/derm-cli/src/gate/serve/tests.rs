@@ -659,6 +659,32 @@ fn approve_goes_to_the_daemons_approver_and_records_a_final_answer() {
     assert_eq!(r.posted[0].detail["decision"], "deny");
 }
 
+/// In an agent account's chat Pi's card is never shown for a policy's ask:
+/// with no answer in derm the reply is a deny.
+#[test]
+fn ask_1_an_accounts_unanswered_ask_never_goes_to_the_hosts_prompt() {
+    use crate::gate::daemon::ACCOUNT_CHAT;
+    let se = session(FIXTURE_POLICY, &[]);
+    for agent in ["pi", "openclaw", "amp"] {
+        for o in [
+            ApproveOutcome::Answer {
+                yes: false,
+                by: By::None,
+            },
+            ApproveOutcome::Unreachable("daemon unreachable".into()),
+        ] {
+            let mut lines = vec![hello(agent)];
+            lines.extend(after_decide(&[approve_req(1, true)]));
+            ACCOUNT_CHAT.with(|c| c.set(Some(true)));
+            let r = run_lines(&se, agent, &lines, o);
+            ACCOUNT_CHAT.with(|c| c.set(None));
+            assert_eq!(r.replies[2]["kind"], "deny", "{agent}: {:?}", r.replies);
+            let why = r.replies[2]["reason"].as_str().unwrap();
+            assert!(why.contains("derm watch approve"), "{why}");
+        }
+    }
+}
+
 #[test]
 fn with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when_not() {
     let se = session(FIXTURE_POLICY, &[]);

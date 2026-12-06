@@ -1102,3 +1102,30 @@ fn the_daemon_token_is_refused_by_any_spelling_of_its_name() {
         let _ = std::fs::remove_dir_all(&d);
     }
 }
+
+/// A record a running daemon or the bridge had no room for denies an
+/// account chat's call; any other answer, a daemon that is down or was
+/// restarted among them (case 86), does not.
+#[test]
+fn ask_1_only_a_daemon_with_no_room_refuses_an_accounts_allowed_call() {
+    use derm_daemon::daemon::{DAY_SPENT, TOO_FAST};
+    for why in ["busy", TOO_FAST, DAY_SPENT] {
+        let got = Ok(vec![json!({"ok": false, "error": why})]);
+        assert_eq!(no_room(&got).as_deref(), Some(why));
+        let deny = lost_deny(&Posted::Full(why.into()), &Env::default(), Path::new("/"));
+        assert!(deny.is_some_and(|d| d.contains(why) && d.contains("try again")));
+    }
+    assert!(no_room(&Err(refused_hello("busy"))).is_some());
+    for why in [
+        refused_hello("bad token"),
+        "daemon closed the connection".into(),
+        "daemon unreachable (ECONNREFUSED)".into(),
+        "daemon hello timed out".into(),
+    ] {
+        assert_eq!(no_room(&Err(why)), None);
+    }
+    assert_eq!(
+        no_room(&Ok(vec![json!({"ok": false, "error": "no"})])),
+        None
+    );
+}

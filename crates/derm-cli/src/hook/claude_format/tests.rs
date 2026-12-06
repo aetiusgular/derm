@@ -620,3 +620,72 @@ fn the_printed_reason_names_the_permission() {
         "{r:?}"
     );
 }
+
+/// An agent account's chat: an ask derm's approver did not answer is a
+/// deny, on every harness here and in every mode, and says where to answer.
+/// A chat that runs as the person keeps the harness's prompt.
+#[test]
+fn ask_1_an_accounts_unanswered_ask_is_a_deny() {
+    use crate::gate::daemon::{By, ACCOUNT_CHAT};
+    let outcomes = [
+        ApproveOutcome::Unreachable("no daemon (test)".into()),
+        ApproveOutcome::Unreachable("daemon refused hello: busy".into()),
+        ApproveOutcome::Answer {
+            yes: false,
+            by: By::None,
+        },
+        ApproveOutcome::Answer {
+            yes: false,
+            by: By::Timeout,
+        },
+    ];
+    let run = |agent: &str, event: &str, mode: &str, o: &ApproveOutcome| {
+        let o = o.clone();
+        let deps = Deps {
+            approve: Box::new(move |_, _, _| o.clone()),
+            ..no_daemon(
+                policy(json!({"version": 1, "rules": [{"tool": "bash", "action": "ask"}]})),
+                Env::of(&[("DERM_CHAT_ID", "c1")]),
+            )
+        };
+        let name = if agent == "gemini" {
+            "BeforeTool"
+        } else {
+            "PreToolUse"
+        };
+        let tool = if agent == "gemini" {
+            "run_shell_command"
+        } else {
+            "Bash"
+        };
+        let input = json!({"hook_event_name": name, "session_id": "s", "cwd": "/w",
+            "permission_mode": mode, "tool_name": tool, "tool_use_id": "t1",
+            "tool_input": {"command": "make x"}});
+        let r = answer_with(agent, event, input.to_string().as_bytes(), deps);
+        format!("{}{}", r.stdout, r.stderr)
+    };
+    for o in &outcomes {
+        for (agent, event, mode) in [
+            ("claude-code", "pre", "default"),
+            ("claude-code", "pre", "auto"),
+            ("claude-code", "pre", "acceptEdits"),
+            ("codex", "pre", "default"),
+            ("gemini", "before", "default"),
+            ("qwen-code", "pre", "default"),
+        ] {
+            ACCOUNT_CHAT.with(|c| c.set(Some(true)));
+            let got = run(agent, event, mode, o);
+            ACCOUNT_CHAT.with(|c| c.set(None));
+            assert!(!got.contains("\"ask\""), "{agent} {mode} {o:?}: {got}");
+            assert!(
+                got.contains("derm watch approve"),
+                "{agent} {mode} {o:?}: {got}"
+            );
+        }
+    }
+    ACCOUNT_CHAT.with(|c| c.set(Some(false)));
+    let got = run("claude-code", "pre", "default", &outcomes[2]);
+    ACCOUNT_CHAT.with(|c| c.set(None));
+    assert!(got.contains("\"permissionDecision\":\"ask\""), "{got}");
+    assert!(!got.contains("derm watch approve"), "{got}");
+}

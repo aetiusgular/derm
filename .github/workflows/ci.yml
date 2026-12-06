@@ -209,6 +209,18 @@ jobs:
       # documentation prefix only, through lo, lets the rule be what answers.
       - run: sudo ip -6 route add 2001:db8::/32 dev lo
       - run: sudo DERM_L2_ROOT_TEST=1 packaging/linux/agent-user/tests/root-e2e.sh
+      # The chat bridge with the person and the account as two users. Built
+      # as the runner's user, run as root; the count is checked, so a test
+      # that is renamed or skipped fails the job.
+      - name: the chat bridge with two users
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p derm-cli --bin derm --no-run 2>&1 | tee build.log
+          t="$(sed -n 's/^ *Executable unittests src\/main.rs (\(.*\))$/\1/p' build.log | tail -1)"
+          [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
+          sudo "$t" --ignored --exact run::user::bridge::tests::log_1_twelve_hooks_of_the_accounts_at_once_all_reach_the_daemon | tee root.log
+          grep -q '^test result: ok. 1 passed' root.log
   # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
   # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
   # collector's non-screen tests run in rust-macos. What stays for the Mac

@@ -53,9 +53,21 @@ const UNPLACED_DEADLINE: Duration = Duration::from_secs(2);
 /// LOG-1: connections of one chat passed on to the daemon at once. The
 /// daemon serves 64 for everyone (`derm_daemon::socket::MAX_CONNECTIONS`),
 /// so one chat may not hold them all. A hook past it waits its turn this
-/// long, inside its own 2 s for the hello (`gate::daemon::HELLO_TIMEOUT`).
+/// long, inside its own 2 s for the hello (`gate::daemon::HELLO_TIMEOUT`),
+/// and is then told `busy`.
 const MAX_TO_DAEMON: usize = 8;
 const TURN_WAIT: Duration = Duration::from_millis(1500);
+/// Requests that wait for the person ([`WAITS`]) hold places of their own,
+/// so open asks never keep the chat's records out.
+const MAX_ASKS: usize = 8;
+/// The ops the daemon may put to the approver before it replies: the gate's
+/// ask, and a message to or a screen of another project
+/// (`contracts/project-tools.md`).
+const WAITS: [&str; 3] = ["approve", "msg.send", "screen.read"];
+/// A connection that sends no request for this long gives its place back; in
+/// an ask's place, only once the daemon has replied.
+const IDLE: Duration = Duration::from_secs(5);
+const TICK: Duration = Duration::from_millis(250);
 /// The policy copy is read only up to this size (the gate's own limit is
 /// smaller; this one only stops a runaway file).
 const MAX_POLICY_BYTES: u64 = 4 * 1024 * 1024;
@@ -162,7 +174,8 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
         refused: bridge.refused.clone(),
         open: Arc::new(AtomicUsize::new(0)),
         unplaced: Arc::new(AtomicUsize::new(0)),
-        turns: Turns::default(),
+        turns: Turns::new(MAX_TO_DAEMON),
+        asks: Turns::new(MAX_ASKS),
         root: std::process::id(),
         place,
     };
@@ -285,9 +298,9 @@ fn euid() -> u32 {
     derm_core::platform::effective_user()
 }
 
-/// The chat's [`MAX_TO_DAEMON`] places at the daemon.
-#[derive(Default)]
+/// The chat's places at the daemon, `max` of them.
 struct Turns {
+    max: usize,
     taken: Mutex<usize>,
     freed: Condvar,
 }
@@ -296,14 +309,22 @@ struct Turns {
 struct Turn<'a>(&'a Turns);
 
 impl Turns {
+    fn new(max: usize) -> Turns {
+        Turns {
+            max,
+            taken: Mutex::new(0),
+            freed: Condvar::new(),
+        }
+    }
+
     /// A place, waited for up to [`TURN_WAIT`].
     fn take(&self) -> Option<Turn<'_>> {
         let taken = self.taken.lock().ok()?;
         let (mut taken, _) = self
             .freed
-            .wait_timeout_while(taken, TURN_WAIT, |n| *n >= MAX_TO_DAEMON)
+            .wait_timeout_while(taken, TURN_WAIT, |n| *n >= self.max)
             .ok()?;
-        if *taken >= MAX_TO_DAEMON {
+        if *taken >= self.max {
             return None;
         }
         *taken += 1;
@@ -330,6 +351,7 @@ struct Relay {
     /// Open connections whose peer could not be placed.
     unplaced: Arc<AtomicUsize>,
     turns: Turns,
+    asks: Turns,
     /// This `derm run`'s pid: every process of the chat is below it.
     root: u32,
     place: fn(&UnixStream, u32) -> Place,
@@ -384,7 +406,7 @@ impl Relay {
             let Ok(stream) = stream else { continue };
             if me.open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 me.open.fetch_sub(1, Ordering::SeqCst);
-                me.refused.fetch_add(1, Ordering::SeqCst);
+                me.busy(&stream);
                 continue;
             }
             let relay = me.clone();
@@ -401,6 +423,14 @@ impl Relay {
         }
     }
 
+    /// Turns `client` away: counted, and told so, which is how a hook tells
+    /// a full bridge from a daemon that is down.
+    fn busy(&self, mut client: &UnixStream) {
+        self.refused.fetch_add(1, Ordering::SeqCst);
+        let no = serde_json::json!({"ok": false, "error": derm_daemon::socket::BUSY});
+        let _ = client.write_all(format!("{no}\n").as_bytes());
+    }
+
     /// One hook connection: who it is, its first line, then the copy.
     fn one(&self, client: UnixStream) -> std::io::Result<()> {
         let Some(peer) = derm_core::platform::peer::of(&client) else {
@@ -415,7 +445,7 @@ impl Relay {
             Place::Unplaced => {
                 if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
                     self.unplaced.fetch_sub(1, Ordering::SeqCst);
-                    self.refused.fetch_add(1, Ordering::SeqCst);
+                    self.busy(&client);
                     return Ok(());
                 }
                 let r = self.serve_one(client, UNPLACED_DEADLINE);
@@ -438,31 +468,135 @@ impl Relay {
         if !hello_for(&line, &self.token) {
             return Ok(());
         }
-        let Some(_turn) = self.turns.take() else {
-            self.refused.fetch_add(1, Ordering::SeqCst);
+        let Some(turn) = self.turns.take() else {
+            self.busy(&client);
             return Ok(());
         };
-        client.set_read_timeout(None)?;
         let mut daemon = UnixStream::connect(&self.daemon_socket)?;
-        daemon.write_all(&line)?;
+        // A side that stops reading ends the connection.
+        client.set_write_timeout(Some(IDLE))?;
+        daemon.set_write_timeout(Some(IDLE))?;
         if line.last() != Some(&b'\n') {
-            daemon.write_all(b"\n")?;
+            line.push(b'\n');
         }
-        // What the hook sent after its first line is still in `reader`'s
-        // buffer: it goes first.
-        let ahead = reader.buffer().to_vec();
-        daemon.write_all(&ahead)?;
-        let mut from_daemon = daemon.try_clone()?;
-        let mut to_client = client.try_clone()?;
-        let back = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut from_daemon, &mut to_client);
-            let _ = to_client.shutdown(std::net::Shutdown::Write);
+        // A daemon with no room may close before it reads: its line still
+        // goes back.
+        let _ = daemon.write_all(&line);
+        let back = Arc::new(Back::default());
+        let copy = {
+            let (back, mut from, mut to) = (back.clone(), daemon.try_clone()?, client.try_clone()?);
+            std::thread::spawn(move || {
+                back.copy(&mut from, &mut to);
+                let _ = to.shutdown(std::net::Shutdown::Write);
+            })
+        };
+        let mut turn = turn;
+        let open = self.requests(reader, &client, &mut daemon, &back, &mut turn);
+        let _ = daemon.shutdown(if open {
+            std::net::Shutdown::Write
+        } else {
+            std::net::Shutdown::Both
         });
-        let mut rest = reader.into_inner();
-        let _ = std::io::copy(&mut rest, &mut daemon);
-        let _ = daemon.shutdown(std::net::Shutdown::Write);
-        let _ = back.join();
+        let _ = copy.join();
+        // Only now is the place free.
+        drop(turn);
         Ok(())
+    }
+
+    /// Passes the client's requests on, one line each, until it closes
+    /// (true) or loses its place (false).
+    fn requests<'a>(
+        &'a self,
+        mut reader: BufReader<UnixStream>,
+        client: &UnixStream,
+        daemon: &mut UnixStream,
+        back: &Back,
+        turn: &mut Turn<'a>,
+    ) -> bool {
+        let mut asking = false;
+        // Lines passed on, the hello included; the daemon replies to each.
+        let mut sent = 1;
+        if client.set_read_timeout(Some(TICK)).is_err() {
+            return false;
+        }
+        // The last request, or the wait for its reply.
+        let mut since = std::time::Instant::now();
+        loop {
+            let mut line = Vec::new();
+            loop {
+                let room = (derm_daemon::socket::MAX_LINE_BYTES + 2 - line.len()) as u64;
+                match reader.by_ref().take(room).read_until(b'\n', &mut line) {
+                    Ok(_) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if back.ended.load(Ordering::SeqCst) {
+                            return false;
+                        }
+                        if asking && back.replies.load(Ordering::SeqCst) < sent {
+                            since = std::time::Instant::now();
+                        } else if since.elapsed() >= IDLE {
+                            return false;
+                        }
+                    }
+                    Err(_) => return true,
+                }
+            }
+            let last = line.last() != Some(&b'\n');
+            // The daemon replies to no blank line.
+            if !line.trim_ascii().is_empty() {
+                if !asking && waits(&line) {
+                    let Some(place) = self.asks.take() else {
+                        self.busy(client);
+                        return false;
+                    };
+                    *turn = place;
+                    asking = true;
+                }
+                if daemon.write_all(&line).is_err() {
+                    return true;
+                }
+                sent += 1;
+                since = std::time::Instant::now();
+            } else if since.elapsed() >= IDLE && !asking {
+                return false;
+            }
+            if last {
+                return true;
+            }
+        }
+    }
+}
+
+/// Whether `line` is a request that may wait for the person ([`WAITS`]).
+fn waits(line: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(line)
+        .ok()
+        .and_then(|v| Some(WAITS.contains(&v.get("op")?.as_str()?)))
+        .unwrap_or(false)
+}
+
+/// What came back from the daemon: its lines, and whether it has closed.
+#[derive(Default)]
+struct Back {
+    replies: AtomicUsize,
+    ended: AtomicBool,
+}
+
+impl Back {
+    fn copy(&self, from: &mut UnixStream, to: &mut UnixStream) {
+        let mut buf = [0u8; 8192];
+        while let Ok(n @ 1..) = from.read(&mut buf) {
+            if to.write_all(&buf[..n]).is_err() {
+                break;
+            }
+            let lines = buf[..n].iter().filter(|b| **b == b'\n').count();
+            self.replies.fetch_add(lines, Ordering::SeqCst);
+        }
+        self.ended.store(true, Ordering::SeqCst);
     }
 }
 
@@ -580,6 +714,13 @@ mod tests {
         BufReader::new(s).lines().map_while(Result::ok).collect()
     }
 
+    /// Whether all the bridge sends on `s` before it closes is `busy`.
+    fn told_busy(mut s: &UnixStream) -> bool {
+        let mut got = String::new();
+        let _ = s.read_to_string(&mut got);
+        got == "{\"error\":\"busy\",\"ok\":false}\n"
+    }
+
     fn hello(token: &str) -> String {
         format!(r#"{{"op":"hello","token":"{token}","client":"t"}}"#)
     }
@@ -682,7 +823,7 @@ mod tests {
             .unwrap();
         let mut buf = [0u8; 1];
         let t0 = std::time::Instant::now();
-        assert_eq!((&ninth).read(&mut buf).unwrap_or(0), 0);
+        assert!(told_busy(&ninth), "told, then closed");
         assert!(
             t0.elapsed() < Duration::from_millis(900),
             "the ninth is not held"
@@ -742,12 +883,10 @@ mod tests {
     /// (EPERM) read as "gone". Root only: a thread takes the person's uid.
     #[cfg(target_os = "linux")]
     #[test]
+    #[ignore = "needs root: CI's root-linux job runs it"]
     fn log_1_twelve_hooks_of_the_accounts_at_once_all_reach_the_daemon() {
         use std::os::unix::process::CommandExt;
-        if euid() != 0 {
-            eprintln!("not run: needs root for a second user");
-            return;
-        }
+        assert_eq!(euid(), 0, "needs root for a second user");
         let (t, base, sock, policy, _rx) = setup();
         for p in [&t.0, &base, &sock, &policy] {
             std::os::unix::fs::chown(p, Some(4321), Some(4321)).unwrap();
@@ -770,11 +909,8 @@ mod tests {
             .arg(hello(TOKEN))
             .uid(4322)
             .gid(4322)
-            .output();
-        let Ok(out) = out else {
-            eprintln!("python3 is not here; not run");
-            return;
-        };
+            .output()
+            .expect("python3");
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12", "{err}");
         assert_eq!(b.refused(), 0);
@@ -799,7 +935,7 @@ mod tests {
         }
         let mut buf = [0u8; 4];
         let ninth = start();
-        assert_eq!((&ninth).read(&mut buf).unwrap_or(0), 0, "no place freed");
+        assert!(told_busy(&ninth), "no place freed");
         assert_eq!(b.refused(), 1);
         assert!(rx.try_recv().is_err(), "it never reached the daemon");
         let tenth = start();
@@ -807,6 +943,139 @@ mod tests {
         held.pop();
         assert_eq!((&tenth).read(&mut buf).unwrap(), 4);
         assert_eq!(b.refused(), 1);
+    }
+
+    /// Open asks hold places of their own: with all of those taken, a ninth
+    /// ask is told `busy` and a record still reaches the daemon. A
+    /// connection that sends nothing more gives its place back, an ask's
+    /// only once it has its reply.
+    #[test]
+    fn log_1_open_asks_keep_no_record_out_and_an_idle_connection_ends() {
+        let t = Tmp::new();
+        let base = t.0.join("base");
+        std::fs::DirBuilder::new()
+            .mode(0o711)
+            .create(&base)
+            .unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o711)).unwrap();
+        // A daemon that replies to every line but an ask, as one that waits
+        // for the person does.
+        let sock = t.0.join("d.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let mut w = s.try_clone().unwrap();
+                    for l in BufReader::new(s).lines().map_while(Result::ok) {
+                        if !l.contains("approve") {
+                            let _ = writeln!(w, "ok");
+                        }
+                    }
+                });
+            }
+        });
+        let b = open_placed(&spec(&base, &sock, &sock, euid()), |_, _| Place::Ours).unwrap();
+        let start = |request: &str| {
+            let s = UnixStream::connect(b.socket()).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+            writeln!(&s, "{}", hello(TOKEN)).unwrap();
+            (&s).read_exact(&mut [0u8; 3]).unwrap();
+            if !request.is_empty() {
+                writeln!(&s, "{request}").unwrap();
+            }
+            s
+        };
+        let t0 = std::time::Instant::now();
+        let asks: Vec<_> = (0..MAX_ASKS)
+            .map(|_| start(r#"{"op":"approve"}"#))
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(told_busy(&start(r#"{"op":"approve"}"#)));
+        for _ in 0..2 * MAX_TO_DAEMON {
+            let s = start(r#"{"op":"event"}"#);
+            (&s).read_exact(&mut [0u8; 3]).unwrap();
+        }
+        assert_eq!(b.refused(), 1);
+        // Silent, or sending blank lines, after its hello.
+        let idle = start("");
+        let blank = start("");
+        let t1 = std::time::Instant::now();
+        while t1.elapsed() < IDLE + Duration::from_secs(1) {
+            let _ = writeln!(&blank);
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        assert_eq!((&idle).read(&mut [0u8; 1]).unwrap_or(0), 0);
+        assert!(writeln!(&idle, "x").is_err(), "closed");
+        assert!(writeln!(&blank, "x").is_err(), "closed");
+        // The asks outlive the idle limit: no reply came.
+        assert!(t0.elapsed() > IDLE);
+        for mut a in &asks {
+            writeln!(a, r#"{{"op":"event"}}"#).unwrap();
+            a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            a.read_exact(&mut [0u8; 3]).unwrap();
+        }
+    }
+
+    /// Claude Code's decision for one command, with derm's real hook client
+    /// on the bridge at `sock`, in an agent account's chat.
+    fn decision(t: &Tmp, sock: &Path, action: &str) -> String {
+        use crate::gate::daemon::{Env, ACCOUNT_CHAT, UNDER_DERM_RUN};
+        use crate::hook::claude_format::{answer_with, Deps};
+        let policy =
+            serde_json::json!({"version": 1, "rules": [{"tool": "bash", "action": action}]});
+        let env = Env::of(&[
+            ("DERM_CHAT_ID", CHAT),
+            ("DERM_CHAT_TOKEN", TOKEN),
+            ("DERM_DAEMON_SOCKET", &sock.to_string_lossy()),
+            ("HOME", &t.0.to_string_lossy()),
+        ]);
+        let deps = Deps {
+            load_policy: Box::new(move |_, _| crate::gate::core::LoadedPolicy {
+                policy: serde_json::from_value(policy.clone()).unwrap(),
+                problem: None,
+            }),
+            ..Deps::real(env, t.0.join("w"))
+        };
+        let input = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+            "permission_mode": "default", "tool_name": "Bash", "tool_use_id": "t1",
+            "tool_input": {"command": "make x"}});
+        ACCOUNT_CHAT.with(|c| c.set(Some(true)));
+        UNDER_DERM_RUN.with(|c| c.set(Some(true)));
+        let r = answer_with("claude-code", "pre", input.to_string().as_bytes(), deps);
+        ACCOUNT_CHAT.with(|c| c.set(None));
+        UNDER_DERM_RUN.with(|c| c.set(None));
+        r.stdout + &r.stderr
+    }
+
+    /// With the chat's places taken, an ask is a deny and so is an allowed
+    /// call, whose record was not taken. With no daemon behind the bridge an
+    /// ask is a deny and an allowed call runs (case 86).
+    #[test]
+    fn ask_1_a_full_bridge_denies_and_a_daemon_that_is_down_lets_allowed_calls_run() {
+        let (t, base, sock, policy, _rx) = setup();
+        let deny = |got: &str| got.contains("\"permissionDecision\":\"deny\"");
+        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        for action in ["ask", "allow"] {
+            let held: Vec<_> = (0..MAX_TO_DAEMON)
+                .map(|_| {
+                    let s = UnixStream::connect(b.socket()).unwrap();
+                    writeln!(&s, "{}", hello(TOKEN)).unwrap();
+                    (&s).read_exact(&mut [0u8; 4]).unwrap();
+                    s
+                })
+                .collect();
+            let got = decision(&t, b.socket(), action);
+            assert!(deny(&got) && got.contains("busy"), "{action}: {got}");
+            drop(held);
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        drop(b);
+        let gone = t.0.join("no-daemon.sock");
+        let b = open_placed(&spec(&base, &gone, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let got = decision(&t, b.socket(), "ask");
+        assert!(deny(&got) && got.contains("derm watch approve"), "{got}");
+        let got = decision(&t, b.socket(), "allow");
+        assert!(got.contains("\"permissionDecision\":\"allow\""), "{got}");
     }
 
     #[test]
