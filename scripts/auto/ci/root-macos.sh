@@ -386,6 +386,55 @@ i6_log() {
 }
 derm_blocks
 
+echo "== the network probes under pf (M1-2)"
+# XNU returns EJUSTRETURN (-2) from connect(2) when pf blocks an IPv6 SYN, so
+# the call hands back its first argument, the descriptor, and no error: std
+# reads a connection (run 47684932419; note auto_A3_m13). The real probe, with
+# IPv6 going out of a feth interface, since the runner has no IPv6 route.
+m13_block() {
+	local D="$T/derm-m13" V6=2606:4700:4700::1111 out mode pid
+	[ -x "${DERM_CI_DERM:-}" ] || { bad "DERM_CI_DERM must name the built derm"; return; }
+	install -m 0755 "$DERM_CI_DERM" "$D"
+	# Controls, no pf: a target that answers, and one that takes the
+	# connection and resets it at once, both read as answered.
+	ifconfig lo0 inet6 "$V6" prefixlen 128 alias
+	for mode in hold reset; do
+		/usr/bin/python3 -c '
+import socket, struct, sys
+s = socket.socket(socket.AF_INET6); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind((sys.argv[1], 443)); s.listen(64); held = []
+while True:
+    c = s.accept()[0]
+    if sys.argv[2] == "hold": held.append(c); continue
+    c.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c.close()
+' "$V6" "$mode" & pid=$!
+		sleep 2
+		out="$(as "$A" "$D" agents macos-probe 2>&1)"
+		case "$out" in *"derm-probes "*" tcp6=1 "*) ok "no pf, an IPv6 target ($mode): answered" ;; *) bad "no pf, an IPv6 target ($mode): $out" ;; esac
+		printf '%s\n' "$out" | sed 's/^/    /'
+		kill "$pid"; wait "$pid" 2>/dev/null
+	done
+	ifconfig lo0 inet6 "$V6" -alias
+	ifconfig feth7 create && ifconfig feth8 create && ifconfig feth7 peer feth8 && ifconfig feth8 up && ifconfig feth7 inet6 fd13::1/64 up || bad "feth7"
+	sleep 3
+	route -n add -inet6 "$V6" fd13::2 >/dev/null || bad "no IPv6 route through feth7"
+	pfctl -a "$ANCHOR" -f "$T/anchor.pf" >/dev/null 2>&1 || bad "the anchor did not load"
+	TOKEN="$(pfctl -E 2>&1 | sed -n 's/^Token : //p')"
+	for mode in 1 2 3 4 5; do
+		out="$(as "$A" "$D" agents macos-probe 2>&1)"
+		case "$out" in *"derm-probes tcp4=0 tcp6=0 udp=0 dns-udp=0 dns-tcp=0"*) ok "pf blocks $A: every probe reads blocked ($mode)" ;; *) bad "pf blocks $A, the probe: $out" ;; esac
+	done
+	printf '%s\n' "$out" | sed 's/^/    /'
+	out="$(pfctl -a "$ANCHOR" -vs rules 2>/dev/null | grep -A1 "^block.* tcp .*user = $AU" | sed -n 's/.*Packets: \([0-9]*\).*/\1/p')"
+	[ "${out:-0}" -ge 15 ] && ok "pf's own counter: $out TCP packets blocked, three a probe run" || bad "pf counted ${out:-no} blocked TCP packets, not 15: pf did not answer every probe"
+	[ -n "$TOKEN" ] && pfctl -X "$TOKEN" >/dev/null 2>&1
+	TOKEN=""
+	pfctl -a "$ANCHOR" -F all >/dev/null 2>&1
+	route -n delete -inet6 "$V6" >/dev/null 2>&1
+	ifconfig feth7 destroy; ifconfig feth8 destroy
+}
+m13_block
+
 echo "== sysadminctl -deleteUser (step 19)"
 sysadminctl -deleteUser "$A" >/dev/null 2>&1
 id "$A" >/dev/null 2>&1 && bad "$A still there" || ok "$A deleted"

@@ -292,8 +292,8 @@ fn ci_account() -> (u32, String) {
 }
 
 /// FreshDrop starts the root copy's run-as, which runs one of the
-/// installer's commands as the account (derm's own probe, exit 0, its one
-/// line) and refuses any other (`/usr/bin/id`), exit 1, naming why.
+/// installer's commands as the account (derm's own probe, exit 0, its why
+/// line and then the line the check parses, nothing else: M1-2) and refuses any other (`/usr/bin/id`), exit 1, naming why.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "root-macos only: root, derm's root copy and a throwaway account"]
@@ -303,7 +303,14 @@ fn fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other()
     let probe = [ROOT_DERM, "agents", "macos-probe"].map(String::from);
     let ran = FreshDrop.run_as(uid, &probe, None);
     assert_eq!(ran.code, 0, "{}", ran.out);
-    assert_eq!(ran.out.trim().lines().count(), 1, "{}", ran.out);
+    let lines: Vec<&str> = ran.out.trim().lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.out);
+    assert!(lines[0].starts_with("derm-probe-why tcp4="), "{}", ran.out);
+    assert!(
+        crate::agents::macos::install::probe::parse_probe_line(lines[1]).is_some(),
+        "{}",
+        ran.out
+    );
     let ran = FreshDrop.run_as(uid, &["/usr/bin/id".to_string()], None);
     assert_eq!(ran.code, 1, "{}", ran.out);
     assert!(
