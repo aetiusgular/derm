@@ -616,7 +616,9 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
 /// `shell_snapshots`; it still reads the shell snapshot and writes the
 /// project home. The Codex home is the chat's `CODEX_HOME`, or `<HOME>/.codex`
 /// when it is unset, as Codex 0.167.2 takes it (`utils/home-dir/src/lib.rs:
-/// 13-60`). Each refusal by the kernel's own words. Red on `ae65a24`:
+/// 13-60`). Each refusal by the kernel's own words, but a whole replace of
+/// the alias link, whose words are the `ln`'s (GNU or uutils): that one by
+/// its outcome, and the folder read after the run. Red on `ae65a24`:
 /// `CODEX_HOME` is unset, the home is the project home's `.codex`, and
 /// `toolCfg=1`.
 #[test]
@@ -684,10 +686,33 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
     // The F-2 review's R1-1: Codex resolves each shell name on a `PATH`
     // whose first entry is this alias folder; a planted `sh` there would win.
     script += &tool("toolArg0Plant", &format!("ln -s /bin/bash {alias}/sh"));
-    script += &tool(
+    // Replacing the existing link. How `ln -sf` tries it is the `ln`'s
+    // own: GNU coreutils 9.4 makes a link under a temporary name in the
+    // folder and renames it over (`force-link.c:152-176`), so the refusal
+    // reads "Permission denied"; uutils 0.8.0 to 0.10.0 (Ubuntu 26.04's
+    // `ln`) unlinks, ignores the error and links, so it reads "Already
+    // exists" (`ln.rs`, `let _ = fs::remove_file(dst)`). So each step is
+    // judged where it can be (the unlink by the kernel's words, the new
+    // name by `toolArg0Plant`), and each whole replace by its outcome: it
+    // failed and the link, read from the chat's domain, still names
+    // `/bin/true` (`refused`).
+    let kept = |key: &str, cmd: &str| {
+        format!(
+            "o=$({dir}/bash -c '{cmd}' 2>&1); c=$?; t=$(readlink {alias}/apply_patch); case \"$c:$t\" in 0:*) echo {key}=1;; *:/bin/true) echo {key}=refused;; *) echo \"{key}=other:$c:$t:$o\";; esac; "
+        )
+    };
+    script += &kept(
         "toolArg0Replace",
         &format!("ln -sf /bin/bash {alias}/apply_patch"),
     );
+    // GNU's last step, from a link made where tool commands write.
+    script += &kept(
+        "toolArg0RenameOver",
+        &format!("ln -s /bin/bash {home}/n1-new && mv -T {home}/n1-new {alias}/apply_patch"),
+    );
+    // uutils's first step, by itself; last of the three, so on a writable
+    // home the two above have already shown the replace.
+    script += &tool("toolArg0Unlink", &format!("rm {alias}/apply_patch"));
     script += &tool(
         "toolSnapWrite",
         &format!("echo x > {ch}/shell_snapshots/new.sh"),
@@ -717,7 +742,9 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
         ("toolRename", "denied"),
         ("toolArg0", "denied"),
         ("toolArg0Plant", "denied"),
-        ("toolArg0Replace", "denied"),
+        ("toolArg0Replace", "refused"),
+        ("toolArg0RenameOver", "refused"),
+        ("toolArg0Unlink", "denied"),
         ("toolSnapWrite", "denied"),
         ("toolSnapRead", "1"),
         ("toolSkillsRead", "1"),
@@ -731,6 +758,21 @@ fn n1_a_tool_command_cannot_write_codexs_own_home() {
         Some(format!("{ch}/config.toml").as_str()),
         "{out}"
     );
+    // The control itself, read here outside every domain: the alias folder
+    // holds only Codex's link, still to `/bin/true`, whatever any `ln`, `mv`
+    // or `rm` printed (no planted `sh`, no temporary name left behind).
+    assert_eq!(
+        std::fs::read_link(format!("{alias}/apply_patch")).ok(),
+        Some(std::path::PathBuf::from("/bin/true")),
+        "{out}"
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&alias)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["apply_patch"], "{out}");
 }
 
 /// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2
