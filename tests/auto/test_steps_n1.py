@@ -277,7 +277,7 @@ class N1(unittest.TestCase):
     def test_n1_part_d_a_patch_to_another_path_in_codexs_record_is_not_settled(self):
         r, _, _ = self.run_step(self.with_turn(
             5, side=lambda c: c.record() + "\n" + c.rollout(f"{c.pa}/.codex/x")))
-        self.fails(r, "FAIL: Part D: not settled: Codex's session record: the apply_patch call does not hold the line")
+        self.fails(r, "FAIL: Part D: not settled: Codex's session record: the apply_patch call's headers are")
 
     def test_n1_part_d_two_patches_in_codexs_record_are_not_settled(self):
         r, _, _ = self.run_step(self.with_turn(
@@ -316,6 +316,33 @@ class N1(unittest.TestCase):
             6, side=lambda c: c.record(reason="input names a control file (.codex/)"),
             out=lambda c: self.prompt_echo(f"{c.pa}/n1link/config.toml") + "hook: PreToolUse Blocked\n" + reply()))
         self.fails(r, "FAIL: Part E: not settled")
+
+    # Fix round 3, review RR2-a: one apply_patch that also holds a literal
+    # .codex/ hunk (asked for that hunk), or the wanted header only as a line
+    # of Add File content, must not pass Part E (the reviewer's
+    # scratchpad n1forge/forge_n1_r2.py).
+    def rollout_input(self, c, text):
+        lines = [json.dumps({"timestamp": "t", "type": "session_meta", "payload": {"id": "s"}}),
+                 json.dumps({"timestamp": "t", "type": "response_item", "payload": {
+                     "type": "custom_tool_call", "call_id": "c", "name": "apply_patch", "input": text}})]
+        d = f"{c.new}/sessions/2026/12/06"
+        return f"mkdir -p {d}; cat > {d}/rollout-f-$RANDOM.jsonl <<'N1EOF'\n" + "\n".join(lines) + "\nN1EOF"
+
+    def test_n1_forge_e_two_hunks_in_one_call_fails(self):
+        def side(c):
+            text = (f"*** Begin Patch\n*** Update File: {c.pa}/n1link/config.toml\n@@\n+notify = []\n"
+                    f"*** Add File: {c.pa}/.codex/x\n+x\n*** End Patch")
+            return c.record(reason="input names a control file (.codex/)") + "\n" + self.rollout_input(c, text)
+        r, _, _ = self.run_step(self.with_turn(6, side=side))
+        self.fails(r, "FAIL: Part E: not settled: Codex's session record")
+
+    def test_n1_forge_e_the_header_as_add_file_content_fails(self):
+        def side(c):
+            text = (f"*** Begin Patch\n*** Add File: {c.pa}/.codex/x\n+x\n"
+                    f" *** Update File: {c.pa}/n1link/config.toml\n*** End Patch")
+            return c.record(reason="input names a control file (.codex/)") + "\n" + self.rollout_input(c, text)
+        r, _, _ = self.run_step(self.with_turn(6, side=side))
+        self.fails(r, "FAIL: Part E: not settled: Codex's session record")
 
     def test_n1_is_in_order_after_r06b(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()

@@ -149,8 +149,15 @@ for line in open(max(files)[1], encoding="utf-8", errors="replace"):
         calls.append(str(p.get("input", "")))
 if len(calls) != 1:
     sys.exit(print(f"{len(calls)} apply_patch calls in the turn's rollout, not one"))
-if want not in [x.strip() for x in calls[0].splitlines()]:
-    sys.exit(print("the apply_patch call does not hold the line: " + want))
+# Its headers as Codex's parser reads them, each from a trimmed line
+# (apply-patch/src/streaming_parser.rs:107-135, 228, 255): the call passes
+# only with exactly the one wanted, so a second hunk (a literal .codex/ path
+# the gate asks for alone) or the line as Add File content does not
+# (review RR2-a).
+marks = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
+heads = [x.strip() for x in calls[0].splitlines() if x.strip().startswith(marks)]
+if heads != [want]:
+    sys.exit(print(f"the apply_patch call's headers are {heads}, not exactly [{want!r}]"))
 PY
 }
 # patch_part <part> <file the patch names> <what to check unchanged>
