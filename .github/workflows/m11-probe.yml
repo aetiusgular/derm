@@ -1,0 +1,14 @@
+# Temporary: M1-1's probe (scripts/auto/ci/m11-probe.py), gone with the fix.
+name: m11-probe
+on:
+  push:
+    branches: [lane/acct-p4-m11]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo DERM_ROOT_MACOS_TEST=1 /usr/bin/python3 scripts/auto/ci/m11-probe.py
