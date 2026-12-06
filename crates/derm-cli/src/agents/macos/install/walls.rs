@@ -7,7 +7,7 @@
 //! fails or one that does not answer in time is a wall that is down.
 
 use super::apply::{Ran, ACCOUNT_SHELL, DSCL};
-use super::{PFCTL, PF_ANCHOR, PF_DAEMON_LABEL};
+use super::{PFCTL, PF_ANCHOR, PF_ANCHOR_FILE, PF_DAEMON_LABEL, PF_DAEMON_PLIST};
 
 /// Runs a system tool by absolute path, as root.
 pub(crate) type Run<'a> = &'a mut dyn FnMut(&[&str]) -> Ran;
@@ -34,8 +34,9 @@ fn read(run: &mut dyn FnMut(&[&str]) -> Ran, argv: &[&str]) -> Result<String, St
 /// holds the `-E` reference whose token is in `token_file` (the LaunchDaemon's
 /// file, its whole text: one of before a reboot or a `pfctl -d`, or a file a
 /// failed pfctl left, is not held), so nobody else's release turns pf off;
-/// the main ruleset reaches `com.apple/*` with no `pass ... quick` before it
-/// (a flush of the main ruleset leaves derm's anchor loaded and unused);
+/// the main ruleset reaches `com.apple/*` with nothing before it that could
+/// let a packet out first ([`nothing_passes_first`]; a flush of the main
+/// ruleset leaves derm's anchor loaded and unused);
 /// and derm's anchor blocks the uid and the gid and passes loopback alone.
 /// Not read: a `set skip` on an interface, and another `com.apple/*` anchor
 /// that passes first; both take root to set.
@@ -45,8 +46,11 @@ pub(crate) fn pf_up(
     uid: u32,
     gid: u32,
 ) -> Result<(), String> {
-    let again =
-        format!("start it again with: sudo launchctl kickstart -k system/{PF_DAEMON_LABEL}");
+    let again = format!(
+        "start it again with: sudo launchctl kickstart -k system/{PF_DAEMON_LABEL} (it can take \
+         20 s; if it finds no such service, allow derm's item in System Settings, Login Items, \
+         then: sudo launchctl bootstrap system {PF_DAEMON_PLIST})"
+    );
     let down = |why: &str, mend: &str| Err(format!("pf is not up for uid {uid}: {why}; {mend}"));
     let Some(token) = token_file.and_then(super::pf_token) else {
         return down("derm's LaunchDaemon has left no token", &again);
@@ -68,33 +72,100 @@ pub(crate) fn pf_up(
         return down("it does not hold derm's reference", &again);
     }
     let main = get(&[PFCTL, "-s", "rules"])?;
-    let reached = main
-        .lines()
-        .take_while(|l| !(l.starts_with("pass") && l.contains(" quick")))
-        .any(|l| l.trim_end() == "anchor \"com.apple/*\" all");
-    if !reached {
+    let Some(at) = rule_lines(&main).position(|l| l == APPLE) else {
         return down(
-            "the main ruleset does not reach com.apple/* first, so derm's rules are not used",
-            "load the system's again with: sudo pfctl -f /etc/pf.conf",
+            "pf's main ruleset does not name com.apple/*, so derm's rules are loaded and not \
+             used: another program, such as a VPN, or a flush changed it",
+            "quit that program or disconnect the VPN first, then start again; if this goes on, \
+             with the VPN still disconnected: sudo pfctl -f /etc/pf.conf (it removes other \
+             programs' rules)",
+        );
+    };
+    if let Err(why) = nothing_passes_first(&mut get, rule_lines(&main).take(at)) {
+        return down(
+            &format!(
+                "{why}. Those rules are read before derm's and could let the account out past \
+                 them. Another program put them there; a VPN may have"
+            ),
+            "disconnect the VPN or quit that program, then start again (derm changes none of \
+             its rules)",
         );
     }
     let rules = get(&[PFCTL, "-a", PF_ANCHOR, "-s", "rules"])?;
     if !anchor_holds(&rules, uid, gid) {
-        return down("derm's anchor does not hold its rules", &again);
+        return down(
+            "derm's anchor does not hold its rules",
+            &format!("load them again with: sudo pfctl -a {PF_ANCHOR} -f {PF_ANCHOR_FILE}"),
+        );
+    }
+    Ok(())
+}
+
+/// The main ruleset's line that reaches derm's anchor.
+const APPLE: &str = "anchor \"com.apple/*\" all";
+
+/// `pfctl -s rules`'s lines without pfctl's own two on stderr.
+fn rule_lines(shown: &str) -> impl Iterator<Item = &str> {
+    shown.lines().map(str::trim).filter(|l| {
+        !l.is_empty()
+            && *l != "No ALTQ support in kernel"
+            && *l != "ALTQ related functions disabled"
+    })
+}
+
+/// A rule that cannot let a packet out ahead of derm's: pf takes the last
+/// rule that matches, or the first `quick` one, so a block or a `pass`
+/// with no `quick` leaves derm's `block ... quick` the last word.
+fn harmless(rule: &str) -> bool {
+    let mut words = rule.split_whitespace();
+    match words.next() {
+        Some("pass") => !words.any(|w| w == "quick"),
+        Some(w) => w == "block" || w == "scrub" || w == "scrub-anchor",
+        None => true,
+    }
+}
+
+/// M12-1: a `quick` rule inside an anchor ends the whole evaluation, so each
+/// anchor the main ruleset names before `com.apple/*` is read. One plain
+/// anchor, by name, whose own rules are all [`harmless`], is fine (a VPN's
+/// that only blocks); a `quick` or wildcard anchor, one with no name, one
+/// that holds another anchor or cannot be read, and any line derm does not
+/// know, are not. `Err` names the line, and the rule in it.
+fn nothing_passes_first<'a>(
+    get: &mut dyn FnMut(&[&str]) -> Result<String, String>,
+    before: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
+    for line in before.filter(|l| !harmless(l)) {
+        let name = line
+            .strip_prefix("anchor \"")
+            .and_then(|r| r.split_once('"'))
+            .map(|(n, _)| n)
+            .filter(|n| {
+                !n.is_empty()
+                    && n.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b))
+            });
+        let Some(name) = name else {
+            return Err(format!("pf's main ruleset has `{line}` before com.apple/*"));
+        };
+        let inside = get(&[PFCTL, "-a", name, "-s", "rules"])
+            .map_err(|e| format!("pf's main ruleset has `{line}` before com.apple/*, and {e}"))?;
+        let bad = rule_lines(&inside).find(|l| !harmless(l));
+        if let Some(rule) = bad {
+            return Err(format!(
+                "pf's main ruleset has `{line}` before com.apple/*, and the anchor {name} holds \
+                 `{rule}`"
+            ));
+        }
     }
     Ok(())
 }
 
 /// derm's anchor as `pfctl -s rules` prints it: every rule passes loopback
 /// or blocks, and the uid and the gid are blocked on TCP and UDP. pfctl's
-/// stderr is in `shown` too, so only lines that start as a rule are read,
-/// and anything else there that could be one refuses.
+/// stderr is in `shown` too; any line of it but its usual two refuses.
 fn anchor_holds(shown: &str, uid: u32, gid: u32) -> bool {
-    let rules: Vec<&str> = shown
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.contains("ALTQ"))
-        .collect();
+    let rules: Vec<&str> = rule_lines(shown).collect();
     let known = |l: &str| {
         l.starts_with("block return out quick proto ")
             || ["tcp", "udp"].iter().any(|p| {

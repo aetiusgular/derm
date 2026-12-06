@@ -768,6 +768,7 @@ pub(crate) fn run_install(
         // The daemon takes pf's -E reference. One that is loaded already
         // (an earlier account's; pf went off since) goes first: a second
         // `bootstrap` of it fails (exit 5, V by run, CI run 47683178483).
+        let old = pf_token_now(host);
         let label = format!("system/{}", super::PF_DAEMON_LABEL);
         host.run(&[LAUNCHCTL, "bootout", &label].map(String::from), None);
         step(
@@ -775,7 +776,16 @@ pub(crate) fn run_install(
             &[LAUNCHCTL, "bootstrap", "system", super::PF_DAEMON_PLIST],
             None,
         )?;
-        pf_wait(host, a.uid, a.gid)?;
+        let up = pf_wait(host, a.uid, a.gid);
+        // M12-3: the daemon took a new reference; the old one, if pf still
+        // holds it, would keep pf on after the undo. Its exit says nothing
+        // derm needs: a token pf no longer holds fails here.
+        if let (Some(old), Some(new)) = (old, pf_token_now(host)) {
+            if old != new {
+                host.run(&[super::PFCTL, "-X", &old].map(String::from), None);
+            }
+        }
+        up?;
     }
     // C2: the group and the account, disabled (V by run, B0 phase 2).
     let gid = a.gid.to_string();
@@ -1006,6 +1016,31 @@ fn pf_wait(host: &mut dyn Host, uid: u32, gid: u32) -> Result<(), String> {
 fn pf_read(host: &mut dyn Host, uid: u32, gid: u32) -> Result<(), String> {
     let token = host.read(super::PF_TOKEN_FILE);
     super::walls::pf_up(&mut |a| run_words(host, a), token.as_deref(), uid, gid)
+}
+
+fn pf_token_now(host: &dyn Host) -> Option<String> {
+    host.read(super::PF_TOKEN_FILE)
+        .and_then(|t| super::pf_token(&t))
+}
+
+/// True when everything an install leaves for `a` is there (an upgrade runs
+/// `install.sh` again on such an account): the record, the disable, the
+/// keychain's file, the cron and `at` lines and `person`'s sudoers rule,
+/// the install's last step. Reads only.
+pub(crate) fn account_whole(host: &mut dyn Host, a: &AccountSpec<'_>, person: &str) -> bool {
+    let (Ok(folders), Ok((sudoers, rule))) = (account_folders(a), sudoers_rule(person)) else {
+        return false;
+    };
+    let home = &folders[0];
+    let keychain = host.lstat(&keychain_path(home));
+    let denied = [CRON_DENY, AT_DENY]
+        .iter()
+        .all(|f| host.read(f).is_some_and(|t| t.lines().any(|l| l == a.name)));
+    denied
+        && keychain.is_some_and(|s| !s.link && !s.dir && s.uid == a.uid && s.mode == 0o600)
+        && host.read(&sudoers).as_deref() == Some(rule.as_str())
+        && account_made(host, a, home).is_ok()
+        && super::walls::account_disabled(&mut |argv| run_words(host, argv), a.name).is_ok()
 }
 
 fn run_words(host: &mut dyn Host, argv: &[&str]) -> Ran {

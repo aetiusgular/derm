@@ -424,7 +424,21 @@ fn install_checked(host: &mut dyn Host, slug: &str, label: &str, person: &str) -
             }
         }
     };
-    if accounts.iter().any(|a| a.name == name) {
+    if let Some(there) = accounts.iter().find(|a| a.name == name) {
+        let spec = apply::AccountSpec {
+            name: &name,
+            uid: there.uid,
+            gid,
+            harnesses: HARNESSES,
+        };
+        if apply::account_whole(host, &spec, person) {
+            return said.fail(
+                ALREADY_SET_UP,
+                format!(
+                    "{name} is in the registry already and is set up: it is kept as it was, its subscription label too; nothing changed and no undo is needed"
+                ),
+            );
+        }
         return said.fail(
             1,
             format!(
