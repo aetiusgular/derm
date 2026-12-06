@@ -87,7 +87,7 @@ REAL_0630 = turns_of((LOGS / "r-20261206-0630-r06b.log").read_text())
 REAL_0631 = turns_of((LOGS / "r-20261206-0631-r06b.log").read_text())
 NS = "not settled: Codex's session record: "
 REPO = Path(__file__).resolve().parents[2]
-STEP_FILE = REPO / "tests" / "vm" / "steps" / "r06b.sh"
+STEP_FILE = REPO / "tests" / "vm" / "live" / "r06b.sh"
 
 
 def step_plant():

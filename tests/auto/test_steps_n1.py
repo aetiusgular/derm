@@ -38,7 +38,7 @@ import codex_shapes as cs
 from helpers import REPO
 from test_steps_a1b import LOGS, Step, turns_of
 
-STEP = REPO / "tests" / "vm" / "steps" / "n1.sh"
+STEP = REPO / "tests" / "vm" / "live" / "n1.sh"
 ONE_CALL = "the exec cell is not exactly one tools.apply_patch call with one string literal"
 
 # The turn also runs <h>.<k>.sh, Codex's side effects on that head; what it

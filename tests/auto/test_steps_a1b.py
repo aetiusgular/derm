@@ -20,6 +20,13 @@ from helpers import REPO
 
 VM = REPO / "tests" / "vm"
 STEPS = VM / "steps"
+
+
+def step_file(name):
+    """A step, or the live-model form kept in live/ when there is one (C15)."""
+    live = VM / "live" / f"{name}.sh"
+    return live if live.exists() else STEPS / f"{name}.sh"
+
 LOGS = Path(__file__).resolve().parent / "standins" / "vmlogs"
 ROOT = os.geteuid() == 0
 HAVE_ACL = bool(shutil.which("getfacl") and shutil.which("setfacl"))
@@ -87,7 +94,7 @@ class Step:
         for f in STEPS.parent.glob("*.py"):
             (self.vm / f.name).write_text(f.read_text())
         self.name = name
-        (self.vm / "steps" / f"{name}.sh").write_text(text if text is not None else (STEPS / f"{name}.sh").read_text())
+        (self.vm / "steps" / f"{name}.sh").write_text(text if text is not None else step_file(name).read_text())
 
     def record(self, harness, text, k=None):
         (self.rec / (f"{harness}.{k}.txt" if k else f"{harness}.txt")).write_text(text)
@@ -95,7 +102,7 @@ class Step:
     def run(self, step=None, **env):
         e = dict(os.environ, T_OUT=str(self.out), T_REC=str(self.rec), **env)
         if step:
-            (self.vm / "steps" / f"{step}.sh").write_text((STEPS / f"{step}.sh").read_text())
+            (self.vm / "steps" / f"{step}.sh").write_text(step_file(step).read_text())
         return subprocess.run(["bash", str(self.vm / "steps" / f"{step or self.name}.sh")], env=e,
                               capture_output=True, text=True, timeout=60)
 

@@ -59,7 +59,7 @@ class R12(unittest.TestCase):
             (new / "config.toml").write_text(config)
             s = Step(d, name, extra=EXTRA + 'PERSON=tester\nas_person() { "$@"; }\n')
             if name != "r12":
-                (s.vm / "steps" / "r12.sh").write_text((REPO / "tests/vm/steps/r12.sh").read_text())
+                (s.vm / "steps" / "r12.sh").write_text((REPO / "tests/vm/live/r12.sh").read_text())
             s.record("codex", line + "codex\nr12-done\ntokens used\n631\nr12-done\n")
             sess = f"{new}/sessions/2026/12/06"
             (s.rec / "codex.1.sh").write_text(
@@ -151,10 +151,10 @@ class R12(unittest.TestCase):
         self.fails(r, "an MCP server from the project's own")
         self.assertFalse(self.trusted)
 
-    def test_r12_is_in_order_after_n1_and_r12u_is_by_name_only(self):
+    def test_r12_is_in_order_after_n1_and_r12u_after_it(self):
         order = (REPO / "tests" / "vm" / "steps" / "ORDER").read_text().split()
-        self.assertEqual(order[order.index("n1") + 1], "r12")
-        self.assertNotIn("r12u", order)
+        # r12u is in ORDER since call C15 (the brief of A3 run 5).
+        self.assertEqual(order[order.index("n1") + 1:][:2], ["r12", "r12u"])
 
 
 if __name__ == "__main__":

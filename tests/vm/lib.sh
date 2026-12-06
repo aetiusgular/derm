@@ -313,3 +313,11 @@ need_a4() {
 	h="$(as_person "$DERM" init --help 2>&1)" && grep -q -- '--account' <<<"$h" ||
 		needs "acct-A4: derm init takes no --account in this build"
 }
+
+# scripted <step>: a step of scripted_steps.py, whose model is a scripted
+# stand-in on this VM's loopback (calls C15 (b), C16 (a)). Its exit is the
+# step's.
+scripted() {
+	export PERSON ACCOUNT ACCOUNT_USER ACCOUNT_HOME STORE PA OUT DERM
+	exec python3 -I "$VM_DIR/scripted_steps.py" "$1"
+}

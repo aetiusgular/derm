@@ -275,7 +275,7 @@ class OwnRecords(unittest.TestCase):
         # No step reads `records` or `record_count` but through its mark,
         # except r02's failed-connection check, which reads them all.
         whole = []
-        for f in sorted((VM / "steps").glob("*.sh")):
+        for f in sorted([*(VM / "steps").glob("*.sh"), *(VM / "live").glob("*.sh")]):
             for n, line in enumerate(f.read_text().splitlines(), 1):
                 if line.lstrip().startswith("#"):
                     continue
@@ -361,7 +361,7 @@ class NoEarlyReaderOnAPipe(unittest.TestCase):
 
     def test_sigpipe_no_script_under_tests_vm_pipes_into_a_reader_that_stops_early(self):
         sites = []
-        for f in sorted([*VM.glob("*.sh"), *(VM / "steps").glob("*.sh")]):
+        for f in sorted([*VM.glob("*.sh"), *(VM / "steps").glob("*.sh"), *(VM / "live").glob("*.sh")]):
             sites += [f"{f.relative_to(VM)}:{n}: | {c}" for n, c in early_reader_sites(f.read_text())]
         self.assertEqual(sites, [], "\n" + "\n".join(sites))
 

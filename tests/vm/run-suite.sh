@@ -20,6 +20,11 @@ export DERM_VM_OUT="$OUT" DERM_VM_SRC="$SRC"
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 mkdir -p "$OUT/steps"
+# This run's own name: tapcmp's marker holds it, so a marker of another run
+# counts for nothing (call C16).
+rm -f "$OUT/.tapcmp-ok"
+DERM_VM_RUN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+export DERM_VM_RUN
 
 header() { sed -n "/^# $2: */{s///p;q}" "$1"; }
 

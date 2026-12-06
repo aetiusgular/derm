@@ -79,11 +79,25 @@ steps go last, ba10 then r10. Each one first installs the account again
 (`lib.sh` `install_account`) when the step before it removed it. r11
 (`tony`) comes after them, and only by hand (`sudo auto-tony run --from
 <id> r11 r09`; r09's `after: r11` puts it last).
-r12u is in no order either: a request names it. It is r12 in a project
-Codex does not trust yet, expected red until F-1 covers that.
 
-`codex_record.py` reads Codex's own session record for n1, r06b, r12 and
-r12u.
+## Scripted steps
+
+tapcmp, r06b, n1, r12 and r12u run the real derm and the real Codex with a
+scripted model: `codex_standin.py`, root's, on the VM's loopback for one turn
+(calls C15 (b) and C16 (a)). `scripted_steps.py` holds the steps and their
+judges. Each tool call is sent in both of Codex's tool modes. A verdict rests
+on what root saw: the requests Codex sent, the pipes derm and Codex write to,
+inotify on a canary root made in the store, and derm's records. No file the
+agent account can write decides anything. The scripted turns use no
+subscription, so they print no `TURNS` line, and run with `--no-tap`.
+
+tapcmp must show that `--no-tap` changes no gate, F-1 or N-1 record. The other
+four count only in a run where it passed: a request that names one names
+tapcmp first. tapcmp cannot pass yet. Its log says why.
+
+`live/` holds the live-model forms of n1, r06b, r12 and r12u, with
+`codex_record.py`, which reads Codex's session record. The worker runs none
+of them. Their parsers and tests stay.
 
 ## The harnesses' packages
 

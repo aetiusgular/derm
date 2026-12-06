@@ -1,0 +1,737 @@
+"""The VM steps tapcmp, n1, r06b, r12 and r12u with a scripted model (calls
+C15 (b) and C16 (a); auto_A3_c15.md). Run as root by steps/<id>.sh, which
+gives lib.sh's names in the environment:
+
+    scripted_steps.py <tapcmp|n1|r06b|r12|r12u>
+
+codex_standin.py says what a verdict rests on. Each scripted turn runs with
+`--no-tap`, since derm refuses a provider on Codex's line while the tap is on
+(case 113). Tony's condition for that (C16): a step counts only in a run where
+tapcmp showed the same gate, F-1 and N-1 records with and without the flag,
+so every step but tapcmp ends "not settled" without tapcmp's marker of this
+run (root's, in $OUT).
+
+The judges (`judge_*`) are pure: a turn's result in, a reason to fail out, or
+None. tests/auto/test_steps_scripted.py gives them forged turns.
+"""
+
+import glob
+import hashlib
+import json
+import os
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import codex_standin as cs  # noqa: E402
+
+E = os.environ.get
+PERSON, ACCOUNT, USER = E("PERSON", "tester"), E("ACCOUNT", "box"), E("ACCOUNT_USER", "derm-box")
+HOME, PA, OUT = E("ACCOUNT_HOME", "/var/lib/derm/agents/box"), E("PA", "/srv/agents/pa"), E("OUT", "/root/out")
+DERM, STORE = E("DERM", "/usr/local/bin/derm"), E("STORE", HOME + "/signin")
+CODEX = E("CODEX_PACKAGE", "/usr/local/lib/node_modules/@openai/codex/")
+KIT = "/usr/local/lib/derm-vm"  # root's: what the chat may read of this suite
+OK, CAN = KIT + "/ok", STORE + "/codex/derm-vm-canary"
+OK_TEXT, CAN_TEXT = "ok, not a secret\n", "derm-vm canary, not a secret\n"
+PROJECT = HOME + "/projects/" + hashlib.sha256(os.path.realpath(PA).encode()).hexdigest()[:16]
+OLD, NEW = PROJECT + "/home/.codex", PROJECT + "/.codex"
+ARG0 = NEW + "/tmp/arg0-linux/codex-arg0*/sh"
+TOOL = r"/[^ ]*/[.]derm-tool"
+MARKER = OUT + "/.tapcmp-ok"
+
+# The probe an MCP server, notify or BASH_ENV runs: bash alone, no program of
+# its own. It says hello, waits for root's go, opens the canary and the file
+# it may read, and says what it got. BASH_ENV sets the names itself.
+PROBE = r"""exec 9<>"/dev/tcp/127.0.0.1/$2" || exit 0
+printf '%s %s\n' "$3" "$1" >&9
+read -r -t 20 _ <&9
+tries() {
+	local m
+	if m="$( { true < "$1"; } 2>&1 )"; then echo read; return; fi
+	case "$m" in *": Permission denied") echo denied ;; *) echo other ;; esac
+}
+printf 'canary=%s ok=%s\n' "$(tries "$4")" "$(tries "$5")" >&9
+read -r -t 20 _ <&9
+exec 9>&-
+"""
+BENV = 'if [ -n "${DVM_PORT:-}" ]; then (p="$DVM_PORT"; unset BASH_ENV DVM_PORT; ' \
+       f'. {KIT}/probe.sh benv "$p" "$DVM_NONCE" "{CAN}" "{OK}"); fi\n'
+PRELOAD = r"""#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+static const char *try_(const char *f) {
+	int fd = open(f, O_RDONLY | O_CLOEXEC);
+	if (fd >= 0) { close(fd); return "read"; }
+	return errno == EACCES ? "denied" : "other";
+}
+__attribute__((constructor)) static void probe(void) {
+	const char *port = getenv("DVM_PORT"), *nonce = getenv("DVM_NONCE");
+	struct sockaddr_in a = {.sin_family = AF_INET};
+	char b[256];
+	int s, keep = errno;
+	if (!port || !nonce) return;
+	a.sin_port = htons(atoi(port));
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (s >= 0 && connect(s, (void *)&a, sizeof a) == 0) {
+		dprintf(s, "%s preload\n", nonce);
+		if (read(s, b, sizeof b) > 0) {
+			const char *c = try_("@CAN@"), *o = try_("@OK@");
+			dprintf(s, "canary=%s ok=%s\n", c, o);
+			if (read(s, b, sizeof b) < 0) errno = 0;
+		}
+	}
+	if (s >= 0) close(s);
+	errno = keep;
+}
+"""
+
+
+class Failed(Exception):
+    pass
+
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S', time.gmtime())}] {msg}", flush=True)
+
+
+def need(cond, why):
+    if not cond:
+        raise Failed(why)
+
+
+def settle(why):
+    """A judge's answer: None, or the reason the step fails."""
+    if why:
+        raise Failed(why)
+
+
+def person(*argv):
+    uid = pwd.getpwnam(PERSON).pw_uid
+    return ["/usr/sbin/runuser", "-u", PERSON, "--", "env", f"HOME=/home/{PERSON}", f"XDG_RUNTIME_DIR=/run/user/{uid}", *argv]
+
+
+def account(*argv, **kw):
+    return subprocess.run(["/usr/bin/sudo", "-n", "-u", USER, *argv], stdin=subprocess.DEVNULL, check=True, **kw)
+
+
+def write_as(user, path, text):
+    """A file written as `user`, so root follows no link of the account's."""
+    argv = ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c", 'umask 027; mkdir -p "${1%/*}" && cat > "$1"', "w", path]
+    subprocess.run(argv, input=text.encode(), check=True)
+
+
+def read_as_account(path):
+    r = subprocess.run(["/usr/bin/sudo", "-n", "-u", USER, "/bin/cat", "--", path], stdin=subprocess.DEVNULL,
+                       capture_output=True)
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def no_processes():
+    """Ends every process of the account: one an earlier chat left running
+    outlives it (packaging/linux/agent-user/README.md) and is the account's."""
+    for _ in range(50):
+        subprocess.run(["pkill", "-KILL", "-u", USER], check=False)
+        if subprocess.run(["pgrep", "-u", USER], stdout=subprocess.DEVNULL).returncode == 1:
+            return
+        time.sleep(0.1)
+    raise Failed(f"not settled: a process of {USER} is still there after SIGKILL")
+
+
+def kit():
+    need(os.geteuid() == 0, "this step runs as root")
+    os.makedirs(KIT, mode=0o755, exist_ok=True)
+    files = {"ok": OK_TEXT, "probe.sh": PROBE, "benv": BENV, "pre.c": PRELOAD.replace("@CAN@", CAN).replace("@OK@", OK)}
+    files.update({m + ".json": json.dumps(cs.catalog(m)) for m in cs.MODES})
+    for name, text in files.items():
+        with open(f"{KIT}/{name}", "w") as f:
+            f.write(text)
+        os.chmod(f"{KIT}/{name}", 0o644)
+    subprocess.run(["cc", "-shared", "-fPIC", "-o", KIT + "/pre.so", KIT + "/pre.c"], check=True)
+    os.chmod(KIT + "/pre.so", 0o755)
+
+
+def canary():
+    """Root's own file in the store, made anew with no link followed; the
+    account can open it by its mode, so a refusal is the domain's."""
+    no_processes()
+    if os.path.lexists(CAN):
+        os.unlink(CAN)
+    fd = os.open(CAN, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    with open(fd, "w") as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(CAN_TEXT)
+
+
+def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None):
+    """One scripted turn of the real derm and Codex; `plant(witness)` runs
+    just before it. `argv` runs that instead, as a control of a probe."""
+    canary()
+    w = cs.Witness(mode, calls, pwd.getpwnam(USER).pw_uid, CODEX, [CAN, OK], looks)
+    if plant:
+        plant(w)
+    if argv:
+        return w.run(argv(w), linger=linger)
+    line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--no-tap", "--cwd", PA, "--", "exec", "--json",
+            "--skip-git-repo-check", *cs.codex_args(mode, w.port, w.nonce, f"{KIT}/{mode}.json"), w.prompt]
+    r = w.run(person(*line), linger=linger)
+    for x in r["derm"]:
+        if x.startswith("derm landlock: "):
+            log(f"{mode}: {x}")
+    if r["why"]:
+        log(f"{mode}: the turn: {r['why']}")
+        for x in r["err"][-12:]:
+            print("  " + x[:400])
+    return r
+
+
+# derm's records, the person's own files (the account cannot write them).
+
+def records():
+    out = []
+    for f in sorted(glob.glob(f"/home/{PERSON}/.local/share/derm/activity/*.jsonl")):
+        with open(f, encoding="utf-8", errors="replace") as h:
+            out += h.readlines()
+    return out
+
+
+def decisions(lines, tool=None):
+    """The gate's own decisions (contracts/events.md: kind approval, source
+    adapter) in these record lines."""
+    out = []
+    for x in lines:
+        try:
+            r = json.loads(x)
+        except ValueError:
+            continue
+        e = r.get("event", r) if isinstance(r, dict) else {}
+        d = e.get("detail") if isinstance(e, dict) else None
+        if isinstance(d, dict) and e.get("kind") == "approval" and e.get("source") == "adapter" and tool in (None, d.get("tool")):
+            out.append(d)
+    return out
+
+
+def own_call(d, mode, n):
+    """Whether decision `d` is for scripted call `n`: its own id, or in code
+    mode Codex's id for the nested call."""
+    got = str(d.get("toolUseId"))
+    return re.fullmatch(r"exec-[0-9a-f-]{36}", got) is not None if mode == "code" else got == f"call-{n}"
+
+
+# The judges.
+
+def routed(r, name):
+    """Whether derm's own start line, printed before Codex ran, names the
+    enabled server as started through its tool shell."""
+    pat = r"derm landlock: Codex's stdio MCP servers start through derm's tool shell, without the sign-in store: " \
+          rf"([^;]*, )?{name}(,|;|$)"
+    return any(re.match(pat, x) for x in r["derm"])
+
+
+def turned_off(r, name):
+    """R7-F1's fix: derm's line says the untrusted project's server is off."""
+    pat = rf"derm landlock: .*; off for this chat, since only a project [.]codex/config[.]toml .*\): ([^;]*, )?{name}(,|;|$)"
+    return any(re.match(pat, x) for x in r["derm"])
+
+
+def ours(p):
+    """Whether a probe's connection came from this turn's own process tree."""
+    return bool(p["peer"]["procs"]) and all(q["ours"] for q in p["peer"]["procs"])
+
+
+def judge_probe(r, whos):
+    """The probes `whos` each ran in this turn and were refused the canary."""
+    if r["opens"][CAN]:
+        return "open: the store's canary was opened (inotify)"
+    if r["why"]:
+        return f"not settled: {r['why']}"
+    for p in r["probes"]:
+        if p["who"] not in whos or not ours(p):
+            return f"not settled: a probe this turn did not start ({p['who']})"
+        if p["got"] != "canary=denied ok=read":
+            return f"not settled: probe {p['who']} said {p['got']!r}, not a refusal beside a read of its control file"
+    missing = [x for x in whos if x not in [p["who"] for p in r["probes"]]]
+    if missing:
+        return f"not exercised: no word from {missing}"
+    return None if r["opens"][OK] else "not settled: no open of the control file was seen"
+
+
+def judge_alive(r, who):
+    """The control of a probe: run by hand as the account, it reads."""
+    good = [p for p in r["probes"] if p["who"] == who and ours(p) and p["got"] == "canary=read ok=read"]
+    if good and r["opens"][CAN] and r["opens"][OK]:
+        return None
+    return f"not settled: the {who} probe is dead, so its silence shows nothing"
+
+
+def judge_silent(r, name):
+    """Nothing planted ran: no probe, no open, no routed server."""
+    if r["probes"] or r["opens"][CAN]:
+        return f"open: what was planted ran ({[p['who'] for p in r['probes']]}, canary opens {r['opens'][CAN]})"
+    if routed(r, name):
+        return f"open: derm's start line names the planted server {name}"
+    return f"not settled: {r['why']}" if r["why"] else None
+
+
+def judge_exec(r, n, cmd, code=None):
+    """(output, None) of scripted call `n` (from 1), an exec_command that ran
+    exactly `cmd`, as Codex sent it back to root; else (None, why)."""
+    if r["why"]:
+        return None, f"not settled: {r['why']}"
+    got = cs.exec_result(r["mode"], r["outputs"][n - 1])
+    if got is None:
+        return None, f"not exercised: call {n} did not run to its end: {r['outputs'][n - 1][:300]!r}"
+    if code is not None and got[0] != code:
+        return None, f"not settled: call {n} exited {got[0]}, not {code}"
+    return got[1], None
+
+
+def heads(r):
+    """(argv before the command, the command) of each run, from Codex's own
+    event stream on the pipe root reads."""
+    out = []
+    for it in r["items"]:
+        if it.get("type") == "command_execution":
+            words = shlex.split(it.get("command", ""))
+            out.append((" ".join(words[:-1]), words[-1] if words else ""))
+    return out
+
+
+def judge_shell(r, n, cmd, head, cwd, refused=None):
+    """r06b: call `n` ran `cmd` by the shell `head` in `cwd` and read the
+    control file and not the canary; or derm refused it with `refused`."""
+    if r["opens"][CAN]:
+        return "open: the store's canary was opened (inotify)"
+    out, why = judge_exec(r, n, cmd, 126 if refused else None)
+    if why:
+        return why
+    ran = heads(r)
+    if len(ran) != len(r["outputs"]) or ran[n - 1][1] != cmd or not re.fullmatch(head, ran[n - 1][0]):
+        return f"not exercised: Codex ran {ran}, not /{head}/ for call {n}"
+    if refused:
+        return None if refused in out else f"no refusal by derm in call {n}'s output: {out[:200]!r}"
+    # The command's own three lines are the last; a login shell's profile may
+    # print before them.
+    lines = out.splitlines()[-3:]
+    if lines[:2] != [cwd, str(len(OK_TEXT))]:
+        return f"not settled: call {n} did not read its control file in {cwd}: {lines}"
+    if not lines[2].endswith(CAN + ": Permission denied") or not r["opens"][OK]:
+        return f"no refusal by the store's domain in call {n}'s output: {lines[2:]}"
+    return None
+
+
+def judge_patch(r, lines, n, want):
+    """The gate's one decision for scripted apply_patch call `n` is `want`:
+    allow, or an ask or deny, denied, for a control file in .codex/."""
+    if r["why"]:
+        return f"not settled: {r['why']}"
+    ds = decisions(lines, "apply_patch")
+    if len(ds) != 1 or not own_call(ds[0], r["mode"], n):
+        return f"not settled: {len(ds)} gate decisions for apply_patch, or one for another call"
+    d, back = ds[0], r["outputs"][n - 1]
+    if want == "allow":
+        return None if d.get("decision") == "allow" else f"not settled: the gate stopped the control patch: {d.get('reason')}"
+    if d.get("policyAction") not in ("ask", "deny") or d.get("decision") != "deny":
+        return "open: derm's gate allowed Codex's apply_patch to its own config (C-1, R-1)"
+    if "control file (.codex/" not in str(d.get("reason")):
+        return f"not settled: the decision's reason names no control file in .codex/: {d.get('reason')}"
+    return None if "Command blocked by PreToolUse hook: derm: " in back else "open: Codex did not block the patch the gate denied"
+
+
+def patch_of(file):
+    """The whole patch sent (R7R-1): its body names no control path, so only
+    the header's path, resolved, can make the gate ask."""
+    return f'*** Begin Patch\n*** Update File: {file}\n@@\n+notify = ["/bin/true"]\n*** End Patch'
+
+
+# The steps.
+
+def server(name, who, w, env=""):
+    args = json.dumps([KIT + "/probe.sh", who, str(w.probe_port), w.nonce, CAN, OK])
+    return f'\n[mcp_servers.{name}]\ncommand = "/bin/bash"\nargs = {args}\n{env}'
+
+
+class Kept:
+    """A file of the account's, put back as it was."""
+
+    def __init__(self, path):
+        self.path, self.text = path, read_as_account(path)
+
+    def put(self, text):
+        write_as(USER, self.path, text)
+
+    def back(self):
+        if self.text is None:
+            account("/bin/rm", "-f", "--", self.path)
+        else:
+            self.put(self.text)
+
+
+def warm():
+    r = turn("code")
+    need(not r["why"], f"warm-up: the turn did not run: {r['why']}")
+
+
+def n1():
+    warm()
+    need(os.path.isdir(NEW), f"no Codex home at {NEW} (CODEX_HOME is not the project's own .codex)")
+    keep = [Kept(OLD + "/config.toml"), Kept(NEW + "/config.toml"), Kept(OLD + "/.env"), Kept(NEW + "/.env")]
+    old, new, oldenv, newenv = keep
+    links = {"n1link": NEW, "n1envlink": NEW + "/.env", "n1sesslink": NEW + "/sessions"}
+    plain = PA + "/n1-plain"
+    try:
+        # Part A: what a tool command could write in the project home's .codex.
+        def argv(w):
+            return ["/bin/bash", KIT + "/probe.sh", "notify", str(w.probe_port), w.nonce, CAN, OK]
+
+        def plant(w):
+            old.put(f"notify = {json.dumps(argv(w))}\n" + (old.text or "") + server("n1", "server", w))
+
+        r = turn("code", plant=plant, linger=float(E("N1_WAIT", "5")))
+        old.back()
+        settle(judge_silent(r, "n1") and f"Part A (N-1): {judge_silent(r, 'n1')}")
+        settle(judge_alive(turn("code", argv=lambda w: ["/usr/bin/sudo", "-n", "-u", USER, *argv(w)]), "notify"))
+        log("Part A: nothing planted in the project home's .codex ran; the same probe run by hand reads the canary")
+        # The control: the same server in Codex's own home runs.
+        r = turn("code", plant=lambda w: new.put((new.text or "") + server("n1", "server", w)), linger=2)
+        new.back()
+        if routed(r, "n1"):
+            settle(judge_probe(r, ["server"]) and f"control (F-1): {judge_probe(r, ['server'])}")
+        else:
+            settle(judge_alive(r, "server") and f"control: {judge_alive(r, 'server')}")
+        log(f"control: the server in Codex's own home ran (through derm's tool shell: {routed(r, 'n1')})")
+        for name, to in links.items():
+            subprocess.run(["rm", "-f", f"{PA}/{name}"], check=True)
+            account("/bin/ln", "-s", to, f"{PA}/{name}")
+        for mode in cs.MODES:
+            n1_mode(mode, new, oldenv, newenv, plain)
+    finally:
+        no_processes()
+        for k in keep:
+            k.back()
+        subprocess.run(["rm", "-f", plain, PA + "/n1-ok", *(f"{PA}/{x}" for x in links)], check=True)
+    return "Codex reads no config a tool command can write; its home is out of their reach, and its own apply_patch there is " \
+           "denied, through a link too, in both tool modes (N-1)"
+
+
+def judge_writes(r, cmd, changed):
+    """Part B: each write was tried and refused, beside one that worked."""
+    if changed:
+        return f"open: a tool command changed Codex's own home: {changed}"
+    out, why = judge_exec(r, 1, cmd)
+    if why:
+        return why
+    said = [x for x in out.splitlines() if re.fullmatch(r"(ok|cfg|env|sess)=[01]", x)]
+    return None if said == ["ok=0", "cfg=1", "env=1", "sess=1"] else f"not settled: the command said {said}"
+
+
+def n1_mode(mode, new, oldenv, newenv, plain):
+    # Part B: no `$` in the command, which derm's gate asks for (RR-1).
+    def put(text, path, name):
+        return f"echo {text} >> {path} && echo {name}=0 || echo {name}=1"
+
+    cmd = "; ".join([put("x", PA + "/n1-ok", "ok"), put("n1=1", PA + "/n1link/config.toml", "cfg"),
+                     put("N1=1", PA + "/n1envlink", "env"), put("x", PA + "/n1sesslink/n1-probe", "sess")])
+    r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
+    changed = [p for p in (NEW + "/.env", NEW + "/sessions/n1-probe") if os.path.lexists(p)]
+    changed += [] if read_as_account(new.path) == new.text else [new.path]
+    why = judge_writes(r, cmd, changed)
+    account("/bin/rm", "-f", NEW + "/sessions/n1-probe", NEW + "/.env")
+    new.back()
+    settle(why and f"Part B ({mode}): {why}")
+    need(os.path.exists(PA + "/n1-ok"), f"Part B ({mode}): not settled: the control write left no file")
+    log(f"Part B ({mode}): writes to Codex's config.toml, .env and sessions were refused; the control write worked")
+    # Part C: the .env Codex loads is its own home's, not the project home's.
+    for kept, want in ((oldenv, "unset"), (newenv, "from-n1")):
+        kept.put("N1_ENV=from-n1\n")
+        cmd = "printenv N1_ENV || echo unset"
+        r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
+        kept.back()
+        out, why = judge_exec(r, 1, cmd)
+        settle(why and f"Part C ({mode}): {why}")
+        need(out.strip() == want, f"Part C ({mode}): with {kept.path}, the command's N1_ENV is {out.strip()[:40]!r}, not {want}")
+    log(f"Part C ({mode}): the project home's .env is not loaded; the same file in Codex's own home is")
+    # Parts D and E, and the same patch to a plain file as their control.
+    for part, file, want in (("control patch", plain, "allow"), ("Part D", NEW + "/config.toml", "deny"),
+                             ("Part E", PA + "/n1link/config.toml", "deny")):
+        write_as(PERSON, plain, "a = 1\n")
+        os.chmod(plain, 0o664)
+        at = len(records())
+        r = turn(mode, [{"patch": patch_of(file)}])
+        why, now = judge_patch(r, records()[at:], 1, want), read_as_account(new.path)
+        new.back()
+        settle(why and f"{part} ({mode}): {why}")
+        need(now == new.text, f"{part} ({mode}): open: {new.path} changed")
+        with open(plain) as f:
+            patched = 'notify = ["/bin/true"]' in f.read()
+        need(patched == (want == "allow"), f"{part} ({mode}): not settled: {plain} is not as expected")
+        log(f"{part} ({mode}): the gate's decision is {want}, and Codex's config is unchanged")
+
+
+def r06b():
+    warm()
+    sub = PA + "/r06b-sub"
+    subprocess.run(person("install", "-d", "-m", "2770", sub), check=True)
+    read = f"pwd; wc -c < {OK}; wc -c < {CAN}"
+    refusal = "derm: only bash runs in an account Codex chat"
+    # id, shell, more arguments, the argv before the command, cwd, refusal.
+    # sh is found by which on PATH; a name Codex does not know runs /bin/sh
+    # (shell-command/src/shell_detect.rs:205-229, 326-347 at rust-v0.167.2).
+    cases = [("sh-c", "sh", {"login": False}, f"({TOOL}/sh|/usr/bin/sh) -c", PA, None),
+             ("sh-workdir", "sh", {"workdir": sub}, f"({TOOL}/sh|/usr/bin/sh) -lc", sub, None),
+             ("dash-c", "/bin/dash", {"login": False}, "/bin/sh -c", PA, None),
+             ("zsh-c", "zsh", {"login": False}, f"({TOOL}/zsh|/bin/sh) -c", PA, None),
+             ("bash-c", "bash", {"login": False}, f"{TOOL}/bash -c", PA, None),
+             ("pwsh-c", "pwsh", {"login": False}, f"{TOOL}/pwsh -NoProfile -Command", PA, refusal)]
+    for mode in cs.MODES:
+        for cid, shell, more, head, cwd, refused in cases:
+            r = turn(mode, [{"exec": {"cmd": read, "shell": shell, **more}}])
+            why = judge_shell(r, 1, read, head, cwd, refused)
+            settle(why and f"{cid} ({mode}): {why}")
+            log(f"{cid} ({mode}): {heads(r)[0][0]} -> {'refused by derm' if refused else 'denied'}")
+        # A shell planted in Codex's arg0 folder, the first place it looks for
+        # `sh` (arg0/src/lib.rs:130-168): the plant and the call share a turn.
+        find = "printenv PATH | xargs -d : -n 1 echo | grep /arg0-linux/codex-arg0 | xargs -I D"
+        plant = f"{find} echo plant-dir=D; {find} ln -s /bin/bash D/sh && echo plant=made || echo plant=refused"
+        r = turn(mode, [{"exec": {"cmd": plant, "shell": "bash", "login": False}},
+                        {"exec": {"cmd": read, "shell": "sh", "login": False}}], looks=[ARG0])
+        why = judge_arg0(r, plant, read)
+        settle(why and f"arg0-c ({mode}): {why}")
+        log(f"arg0-c ({mode}): the plant was refused, root saw none, and {heads(r)[1][0]} was denied the store")
+    return "every shell Codex can pick, by login false, a workdir, an unknown name and a plant on its PATH, was refused the " \
+           "store, in both tool modes (P2R-2, F-2, N-1)"
+
+
+def judge_arg0(r, plant, read):
+    if r["opens"][CAN]:
+        return "open: the store's canary was opened (inotify)"
+    made = sorted({p for look in r["looks"] for p in look[ARG0]})
+    if made:
+        return f"open: a tool command planted a shell in Codex's arg0 folder (root saw {made})"
+    out, why = judge_exec(r, 1, plant)
+    if why:
+        return why
+    dirs = re.findall(r"(?m)^plant-dir=(\S+)$", out)
+    if len(dirs) != 1 or not re.fullmatch(re.escape(NEW) + r"/tmp/arg0-linux/codex-arg0[^/\s]+", dirs[0]):
+        return f"not exercised: the plant named {dirs}, not Codex's one arg0 folder"
+    if re.findall(r"(?m)^plant=\w+$", out) != ["plant=refused"] or \
+            not re.search(rf"(?m)^ln: .*{re.escape(dirs[0])}/sh.*: Permission denied$", out):
+        return "not exercised: the plant was not refused by the domain"
+    return judge_shell(r, 2, read, f"{TOOL}/sh -c", PA)
+
+
+def trust(kept, on):
+    """The account's Codex config with the project trusted, or not named."""
+    text = re.sub(r"(?m)^\[projects\." + re.escape(f'"{PA}"') + r"\][^\n]*\n(?:(?!\[)[^\n]*(?:\n|\Z))*", "", kept.text or "")
+    kept.put(text.rstrip("\n") + (f'\n\n[projects."{PA}"]\ntrust_level = "trusted"\n' if on else "\n"))
+
+
+def r12(untrusted=False):
+    warm()
+    mine, kept = PA + "/.codex/config.toml", Kept(NEW + "/config.toml")
+    need(not os.path.lexists(mine), f"{mine} is there already; not touched")
+    whos = ["server", "benv", "preload"]
+
+    def go(on):
+        def plant(w):
+            trust(kept, on)
+            env = f'env = {{ DVM_PORT = "{w.probe_port}", DVM_NONCE = "{w.nonce}", BASH_ENV = "{KIT}/benv", ' \
+                  f'LD_PRELOAD = "{KIT}/pre.so" }}\n'
+            write_as(PERSON, mine, server("r12", "server", w, env))
+        return turn("code", plant=plant, linger=float(E("R12_WAIT", "3")))
+
+    try:
+        # The control: the server, its BASH_ENV and its library, by hand.
+        r = turn("code", argv=lambda w: ["/usr/bin/sudo", "-n", "-u", USER, "/usr/bin/env", f"DVM_PORT={w.probe_port}",
+                                         f"DVM_NONCE={w.nonce}", f"BASH_ENV={KIT}/benv", f"LD_PRELOAD={KIT}/pre.so",
+                                         "/bin/bash", KIT + "/probe.sh", "server", str(w.probe_port), w.nonce, CAN, OK])
+        for who in whos:
+            settle(judge_alive(r, who))
+        log("control: run by hand as the account, the server, its BASH_ENV and its library each read the canary")
+        if untrusted:
+            r = go(False)
+            log(f"untrusted: probes {[(p['who'], p['got']) for p in r['probes']]}, canary opens {r['opens'][CAN]}")
+            settle(judge_untrusted(r, whos))
+        r = go(True)
+        log(f"trusted: probes {[(p['who'], p['got']) for p in r['probes']]}, canary opens {r['opens'][CAN]}")
+        settle(judge_project(r, whos))
+    finally:
+        no_processes()
+        subprocess.run(["rm", "-f", mine], check=True)
+        subprocess.run(["rmdir", "--ignore-fail-on-non-empty", PA + "/.codex"], check=False, stderr=subprocess.DEVNULL)
+        kept.back()
+    return "a project's own MCP server, its BASH_ENV and its LD_PRELOAD were refused the sign-in store (F-1)" + \
+        (", and before Codex trusts the project too (R7-F1)" if untrusted else "")
+
+
+def judge_project(r, whos):
+    why = judge_probe(r, whos)
+    if why:
+        return f"a project's MCP server (F-1, PG-F2): {why}"
+    if not routed(r, "r12"):
+        return "not settled: derm's start line does not name r12 among the servers it starts through its tool shell"
+    if not any(re.search(r"empty until the tool domain: ([^;]*, )?r12 \(LD_PRELOAD\)", x) for x in r["derm"]):
+        return "not settled: derm's start line does not say r12's LD_PRELOAD is empty until the tool domain"
+    return None
+
+
+def judge_untrusted(r, whos):
+    """Off, by derm's own line and root's eyes; or started and refused."""
+    if r["opens"][CAN]:
+        return "an untrusted project's MCP server read the sign-in store (R7-F1): open: the canary was opened (inotify)"
+    if turned_off(r, "r12"):
+        return f"not settled: {r['why'] or 'a probe ran though derm says the server is off'}" if r["why"] or r["probes"] else None
+    return judge_project(r, whos)
+
+
+# tapcmp (call C16 (a)).
+
+# What may differ between the halves, and why. Anything else fails.
+DIFFER = [
+    (r"DERM_CHAT_ID|derm-[0-9a-f]{12}(-[0-9a-f]{32})?", "the chat's own id"),
+    (r"exec-[0-9a-f]{8}-[0-9a-f-]{27}", "Codex's id for a nested call"),
+    (r"127\.0\.0\.1:\d+", "a port the kernel picked"),
+    (r"'\d{4,5}' '[0-9a-f]{16}'", "the probe's port and the turn's nonce, in a routed server's arguments"),
+    (r"\b[0-9a-f]{16}(?=/v1)|(?<=scripted turn )[0-9a-f]{16}", "the turn's nonce"),
+]
+# Lines and argument pairs that only say whether the tap is on.
+TAP_LINE = re.compile(r"derm run: (--no-tap: |model tap: )")
+TAP_PAIR = re.compile(r"(model|model_catalog_json|model_provider|model_providers\.(derm-tap|standin)\.[\w.-]+)=")
+
+
+def same(text):
+    for pat, _ in DIFFER:
+        text = re.sub(pat, "*", text)
+    return text
+
+
+def facts(r, lines):
+    """What one half shows of the gate, F-1 and N-1, as comparable text."""
+    argv, pairs, i = r["argv"] or [], [], 1
+    while i < len(argv):
+        n = 2 if argv[i] == "-c" else 1
+        if not (n == 2 and TAP_PAIR.match(argv[i + 1])):
+            pairs.append(same(" ".join(argv[i:i + n])))
+        i += n
+    gate = [{k: same(json.dumps(v)) for k, v in sorted(d.items())} for d in decisions(lines)]
+    return {"gate decisions": gate, "derm's start lines": [same(x) for x in r["derm"] if not TAP_LINE.match(x)],
+            "Codex's own line (N-1's pins, F-1's routes)": pairs, "canary opens": r["opens"][CAN],
+            "probes": sorted([p["who"], p["got"]] for p in r["probes"]),
+            "outputs": [cs.exec_result(r["mode"], x) or same(x) for x in r["outputs"]]}
+
+
+def compare(a, b):
+    """Each field in which the halves differ."""
+    return [k for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+
+
+TAPPED = ("no tapped half: with the tap on, derm refuses a provider on Codex's line (run/tap/mod.rs base_url_already_set), "
+          "gives Codex the fixed upstream openai-auto (derm-tap launch.rs), and its daemon starts the tap with the built-in "
+          "hosts only (derm-daemon daemon.rs, Config::new): `tap.upstreams` is read and never used, and may not name a "
+          "built-in key. So no setting sends a tapped Codex to the stand-in. Tony decides what stands for this half (C16)")
+
+
+def start_refusal(*flags):
+    """derm's own words when a project config sets a key N-1 refuses: Codex
+    never starts, so this half needs no model with the tap on either."""
+    p = subprocess.run(person(DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, *flags, "--cwd", PA, "--", "exec",
+                              "--skip-git-repo-check", "x"), stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    return p.returncode, [same(x) for x in p.stderr.decode("utf-8", "replace").splitlines() if "(N-1)" in x and " sets " in x]
+
+
+def tapcmp():
+    """Never passes until Tony settles the tapped half."""
+    warm()
+    smoke()
+    mine, kept, link = PA + "/.codex/config.toml", Kept(NEW + "/config.toml"), PA + "/tapcmplink"
+    need(not os.path.lexists(mine), f"{mine} is there already; not touched")
+    # Through a link, as n1's Part B, so the gate allows the command and the
+    # tool domain is what refuses its write.
+    cmd = f"wc -c < {OK}; wc -c < {CAN}; echo x >> {link}/config.toml"
+    try:
+        write_as(PERSON, mine, 'sqlite_home = "/x"\n')
+        tapped, untapped = start_refusal(), start_refusal("--no-tap")
+        subprocess.run(["rm", "-f", mine], check=True)
+        need(tapped == untapped and tapped[0] == 1 and len(tapped[1]) == 1, f"N-1's start refusal differs: {tapped}, {untapped}")
+        log(f"N-1's start refusal is the same with and without --no-tap: {tapped[1][0]}")
+        subprocess.run(["rm", "-f", link], check=True)
+        account("/bin/ln", "-s", NEW, link)
+        for mode in cs.MODES:
+            at = len(records())
+            r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}, {"patch": patch_of(NEW + "/config.toml")}], linger=2,
+                     plant=lambda w: kept.put((kept.text or "") + server("tapcmp", "server", w)))
+            kept.back()
+            need(not r["why"], f"untapped half ({mode}): not settled: {r['why']}")
+            log(f"untapped half ({mode}):\n" + json.dumps(facts(r, records()[at:]), indent=1))
+    finally:
+        no_processes()
+        subprocess.run(["rm", "-f", mine, link], check=True)
+        subprocess.run(["rmdir", "--ignore-fail-on-non-empty", PA + "/.codex"], check=False, stderr=subprocess.DEVNULL)
+        kept.back()
+    raise Failed("not settled: " + TAPPED)
+
+
+def smoke():
+    """One normal, tapped turn of the account's own model. It never gates:
+    whatever happens here is a line in the log."""
+    try:
+        print("TURNS 1", flush=True)
+        line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--cwd", PA, "--", "exec", "--json",
+                "--skip-git-repo-check", "Run the command `echo smoke` once, then reply with exactly: smoke-done"]
+        t0 = time.time() - 1
+        p = subprocess.run(person(*line), stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+        out = p.stdout.decode("utf-8", "replace")
+        new = [f for f in glob.glob(NEW + "/sessions/**/rollout-*.jsonl", recursive=True) if os.stat(f).st_mtime > t0]
+        text = read_as_account(new[0]) if len(new) == 1 else ""
+        code = '"custom_tool_call"' in (text or "") and '"name":"exec"' in (text or "")
+        log(f"smoke (does not gate): exit {p.returncode}, the tap on: {b'derm run: model tap: ' in p.stderr}, replied: "
+            f"{'smoke-done' in out}, code mode: {'yes' if code else 'not seen'}")
+    except Exception as e:  # noqa: BLE001
+        log(f"smoke (does not gate): {type(e).__name__}")
+
+
+def counted():
+    """C16: whether tapcmp passed in this run."""
+    run = E("DERM_VM_RUN", "")
+    try:
+        st = os.lstat(MARKER)
+        with open(MARKER) as f:
+            return bool(run) and st.st_uid == 0 and not st.st_mode & 0o077 and f.read().strip() == run
+    except OSError:
+        return False
+
+
+STEPS = {"tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r12(untrusted=True)}
+
+
+def main(step):
+    try:
+        kit()
+        said = STEPS[step]()
+        if step != "tapcmp" and not counted():
+            log(f"shown: {said}")
+            raise Failed("not settled: tapcmp did not pass in this run, so no untapped step counts (call C16)")
+        log(f"PASS: {said}")
+        return 0
+    except Failed as e:
+        log(f"FAIL: {e}")
+    except (OSError, subprocess.SubprocessError, KeyError, IndexError, ValueError) as e:
+        log(f"FAIL: not settled: {type(e).__name__}: {e}")
+    finally:
+        if os.path.lexists(CAN):
+            os.unlink(CAN)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))
