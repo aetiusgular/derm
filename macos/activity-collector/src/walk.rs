@@ -22,8 +22,12 @@
 //!
 //! Prior art: psutil 7.1.3 `Process.children(recursive=True)` builds the
 //! same walk on macOS from a pid to ppid map of the live table
-//! (`psutil/__init__.py:950-1022, 245-260`) and skips a pid that is gone or
-//! a zombie (`except (NoSuchProcess, ZombieProcess)`).
+//! (`psutil/__init__.py:950-1022, 245-260`). It skips a pid it can no
+//! longer read and guards pid reuse by create time (`:1014-1019`); on macOS
+//! a zombie still answers its reads (`_psosx.py:388-392, 426-428,
+//! 489-492`, sysctl kinfo), so its real guard is the create-time check, not
+//! a zombie skip (inference, not run). Skipping zombies here is stricter
+//! than psutil.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -34,7 +38,8 @@ pub const MAX_DEPTH: usize = 8;
 /// Descendants a walk examines (adopted or skipped), and the pids one
 /// listing holds.
 pub const MAX_PIDS: usize = 256;
-/// Listings per registration: each one scans the kernel's whole process
+/// Listings per registration (a pid at [`MAX_DEPTH`] is listed only to see
+/// whether it has children): each one scans the kernel's whole process
 /// list (xnu `bsd/kern/proc_info.c:407-473`), so they are budgeted.
 pub const MAX_LIST_CALLS: usize = MAX_PIDS;
 
@@ -95,7 +100,8 @@ pub struct Walk {
     pub other_chat: usize,
     /// A listing filled its buffer: there may have been more children.
     pub truncated: bool,
-    /// The depth, pid or listing bound stopped the walk.
+    /// The pid or listing bound stopped the walk, or a pid at the depth
+    /// bound had children that were not walked.
     pub bounded: bool,
     /// Kernel calls made.
     pub list_calls: usize,
@@ -124,7 +130,9 @@ pub fn register_walking(
 ) -> Result<Walk, TrackError> {
     tracker.register(pid, chat_id, kind, at)?;
     let mut walk = Walk::default();
-    let Some(peer_uid) = peer_uid else {
+    // A root peer never starts a walk (review L1): derm-daemon runs as the
+    // person, so a peer uid of 0 is not the shipped shape; the root alone.
+    let Some(peer_uid) = peer_uid.filter(|&u| u != 0) else {
         return Ok(walk);
     };
     if pid <= 1 {
@@ -141,10 +149,6 @@ pub fn register_walking(
     let mut buf = vec![0u32; MAX_PIDS];
     let mut examined = 0usize;
     'walk: while let Some((parent, depth)) = queue.pop_front() {
-        if depth >= MAX_DEPTH {
-            walk.bounded = true;
-            continue;
-        }
         if walk.list_calls >= MAX_LIST_CALLS {
             walk.bounded = true;
             break;
@@ -157,6 +161,14 @@ pub fn register_walking(
             continue;
         };
         let n = n.min(buf.len());
+        if depth >= MAX_DEPTH {
+            // The last level: listed only to learn whether the depth bound
+            // left anything out (review I2).
+            if buf[..n].iter().any(|&c| c > 1 && !seen.contains(&c)) {
+                walk.bounded = true;
+            }
+            continue;
+        }
         if n == buf.len() {
             walk.truncated = true;
         }
