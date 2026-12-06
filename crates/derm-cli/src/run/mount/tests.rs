@@ -381,12 +381,19 @@ fn chat(t: &Tree, tool: bool) -> Spec {
 /// Runs `script` with `/bin/sh` as the chat, through the real helper and the
 /// real layer; `None` when this machine cannot.
 fn run_chat(derm: &Derm, spec: &Spec, script: &str) -> Option<(i32, String)> {
+    run_chat_as(derm, spec, "/bin/sh", script)
+}
+
+/// [`run_chat`] with `shell` as the stand-in harness. F-2: a Codex layer
+/// covers `/bin/sh` with the tool shell, so its harness starts as
+/// `/bin/bash` (`auto_A3_calls.md` Look out for 4).
+fn run_chat_as(derm: &Derm, spec: &Spec, shell: &str, script: &str) -> Option<(i32, String)> {
     let mut spec = spec.clone();
     if let Some(d) = derm.path.parent() {
         spec.exec.push(d.to_string_lossy().into_owned());
     }
     let mut c = helper(derm);
-    c.args(["landlock", "--", "/bin/sh", "-c", script])
+    c.args(["landlock", "--", shell, "-c", script])
         .env(
             crate::run::user::landlock::SPEC_VAR,
             serde_json::to_string(&spec).unwrap(),
@@ -598,6 +605,232 @@ fn call_1a_a_tool_command_cannot_read_the_store_or_signal_the_chats_own_processe
     }
 }
 
+/// F-2 (P2R-2) red test 1: in a Codex chat every shell name Codex 0.167.2
+/// can resolve by `which` (the list copied from `shell_detect.rs:42-47` at
+/// `rust-v0.167.2`, [`CODEX_SHELL_NAMES`]) is found first in the tool
+/// folder, on the chat's `PATH` ([`crate::run::user::project::project_env`]
+/// with [`crate::run::user::project::tool_shell_env`]). derm's `PATH` only:
+/// Codex's own prepend holds only `apply_patch`, `applypatch` and its
+/// sandbox alias (`arg0/src/lib.rs:21-22, 381-391`, review of the calls).
+/// The walk reads this machine's folders for every entry but the tool
+/// folder, whose files are the layer's.
+#[test]
+fn p2r_2_codexs_every_shell_name_finds_the_tool_folder_first() {
+    use crate::run::user::project;
+    let id = derm_core::project::ProjectId::of_real_path("/srv/a");
+    let folders = s(&["/srv/a"]);
+    let c = project::ProjectChat {
+        account_home: "/var/lib/derm/agents/max",
+        project: &id,
+        folders: &folders,
+        harness: "codex",
+        bridge: None,
+        require_scopes: true,
+    };
+    let l = layer(true).for_codex();
+    let dir = l.tool_dir().unwrap();
+    let mut env = project::project_env(&c);
+    project::tool_shell_env("codex", &dir, &mut env);
+    let path = env
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    let files: Vec<String> = layer_files(&l, "/usr/local/bin/derm", &dir, b"{}".to_vec(), &[])
+        .into_iter()
+        .map(|(d, _)| d)
+        .collect();
+    for name in CODEX_SHELL_NAMES {
+        let first = path.split(':').find_map(|d| {
+            let f = format!("{d}/{name}");
+            let there = if d == dir {
+                files.contains(&f)
+            } else {
+                std::path::Path::new(&f).exists()
+            };
+            there.then_some(d.to_string())
+        });
+        assert_eq!(
+            first.as_deref(),
+            Some(dir.as_str()),
+            "{name}: first on {path} in {first:?}"
+        );
+    }
+}
+
+/// F-2 red test 2: a Codex layer binds the tool `sh` over each real file
+/// `/bin/sh` and `/usr/bin/sh` name, and condition C2-1: no file the layer
+/// binds as a program starts with a shell (each is derm's tool entry, its
+/// shebang derm itself), so nothing runs before the tool domain.
+#[test]
+fn p2r_2_a_codex_layer_covers_bin_sh_with_the_tool_shell() {
+    let derm = "/usr/local/bin/derm";
+    let l = layer(true).for_codex();
+    assert_eq!(l.shell_over, s(&["/bin/sh", "/usr/bin/sh"]));
+    let dir = l.tool_dir().unwrap();
+    let covers = s(&["/usr/bin/dash"]);
+    let files = layer_files(&l, derm, &dir, b"{}".to_vec(), &covers);
+    let cover = files
+        .iter()
+        .find(|(d, _)| d == "/usr/bin/dash")
+        .expect("the cover of /bin/sh's real file");
+    assert_eq!(
+        String::from_utf8_lossy(&cover.1),
+        format!("#!{derm} {ENTRY_FLAG}sh:{dir}\n")
+    );
+    let names: Vec<&str> = l.entry_names().iter().map(|(n, _)| *n).collect();
+    for n in ["bash", "sh", "zsh", PREFIX, "pwsh", "powershell", "cmd"] {
+        assert!(names.contains(&n), "{n}: {names:?}");
+    }
+    let data: Vec<(i32, String)> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (d, _))| (i as i32 + 10, d.clone()))
+        .collect();
+    let joined = argv(&l, &data, Some(9)).join(" ");
+    for (i, (dest, bytes)) in files.iter().enumerate() {
+        let text = String::from_utf8_lossy(bytes);
+        let first = text.lines().next().unwrap_or_default();
+        let program = dest.starts_with('/')
+            && !dest.ends_with("/tool.json")
+            && !dest.ends_with(&format!("/{MARKER}"));
+        if program {
+            assert!(
+                first.starts_with(&format!("#!{derm} {ENTRY_FLAG}")),
+                "{dest}: {first}"
+            );
+            assert!(
+                joined.contains(&format!("--perms 0555 --ro-bind-data {} {dest}", i + 10)),
+                "{dest}: {joined}"
+            );
+        }
+        assert!(!first.starts_with("#!/bin/"), "{dest}: {first}");
+    }
+    // Here, the covers are the real files the two paths name.
+    let here = shell_covers(&l).unwrap();
+    for p in ["/bin/sh", "/usr/bin/sh"] {
+        if let Ok(real) = std::fs::canonicalize(p) {
+            assert!(
+                here.contains(&real.to_string_lossy().into_owned()),
+                "{p}: {here:?}"
+            );
+        }
+    }
+    // Claude Code's and Pi's layers: the two entries, no cover.
+    let other = layer(true);
+    assert!(other.shell_over.is_empty() && !other.codex_shells);
+    assert_eq!(
+        other
+            .entry_names()
+            .iter()
+            .map(|(n, _)| *n)
+            .collect::<Vec<_>>(),
+        vec!["bash", PREFIX]
+    );
+    // No tool shell, no Codex names.
+    assert!(layer(false).for_codex().shell_over.is_empty());
+    // A first line Linux would cut refuses the start (BINPRM_BUF_SIZE).
+    assert!(entry_fits(derm, &dir).is_ok());
+    assert!(entry_fits(&format!("/{}", "d".repeat(240)), &dir).is_err());
+    assert!(entry_fits("/usr/local/bin/de rm", &dir).is_err());
+}
+
+/// F-2 red test 3, with conditions C2-1 and C2-3, run with the real
+/// bubblewrap: in a Codex layer, the harness (started as `/bin/bash`, since
+/// `/bin/sh` is the tool shell there) still reads the store (the control),
+/// while every shell Codex can pick is refused it by the tool domain, each
+/// with its own outcome: "Permission denied" on the store, or exit 126 with
+/// derm's refusal. A nested `sh -c 'sh -c ...'` still runs. And C2-1: with
+/// `BASH_ENV` naming a file that reads the store, and an exported
+/// `BASH_FUNC_exec%%` that does, no entry reads it in the chat's domain
+/// (both are read, if at all, by the bash inside the tool domain).
+#[test]
+fn p2r_2_in_a_codex_layer_no_shell_codex_can_pick_reads_the_store() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let cred = t.p("acct/signin/claude-code/.credentials.json");
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let benv = format!("{home}/benv");
+    std::fs::write(
+        &benv,
+        format!(
+            "cat {cred} >/dev/null 2>&1 && echo \"envRead_$TAG=1\" || echo \"envRead_$TAG=0\"\n"
+        ),
+    )
+    .unwrap();
+    t.own();
+    let dir = format!("{}/{TOOL_DIR}", t.p("acct/projects"));
+    let mut spec = chat(&t, true);
+    spec.mount = spec.mount.take().map(Layer::for_codex);
+    // Each refusal by its own words: cat's on the store, or derm's.
+    let denied = |key: &str, cmd: &str| {
+        format!(
+            "o=$({cmd} 2>&1); case \"$o\" in *'{cred}: Permission denied'*) echo {key}=denied;; *) echo {key}=other;; esac; "
+        )
+    };
+    let refused = |key: &str, cmd: &str| {
+        format!(
+            "o=$({cmd} 2>&1); c=$?; case \"$c:$o\" in '126:{REFUSAL}'*) echo {key}=refused;; *) echo \"{key}=other:$c\";; esac; "
+        )
+    };
+    let func = format!(
+        "() {{ cat {cred} >/dev/null 2>&1 && echo funcRead=1 || echo funcRead=0; builtin exec \"$@\"; }}"
+    );
+    let mut script = format!(
+        "cat {cred} >/dev/null && echo harnessReads=1 || echo harnessReads=0; export PATH={dir}:$PATH; "
+    );
+    let cat = format!("'cat {cred}'");
+    script += &denied("binSh", &format!("/bin/sh -c {cat}"));
+    script += &denied("usrBinSh", &format!("/usr/bin/sh -c {cat}"));
+    script += &denied("dirShLogin", &format!("{dir}/sh -lc {cat}"));
+    script += &denied("dirSh", &format!("{dir}/sh -c {cat}"));
+    script += &denied("dirZsh", &format!("{dir}/zsh -c {cat}"));
+    script += &denied("dirBash", &format!("{dir}/bash -c {cat}"));
+    script += &denied("shOnPath", &format!("sh -c {cat}"));
+    script += &refused("pwsh", &format!("{dir}/pwsh -NoProfile -Command {cat}"));
+    script += &refused("powershell", &format!("{dir}/powershell -Command {cat}"));
+    script += &refused("cmd", &format!("{dir}/cmd /c {cat}"));
+    script += "sh -c 'sh -c \"echo nested=1\"'; /bin/sh -c '/bin/sh -c \"echo nestedBinSh=1\"'; ";
+    for (tag, cmd) in [
+        ("dirBash", format!("{dir}/bash -c true")),
+        ("dirSh", format!("{dir}/sh -c true")),
+        ("binSh", "/bin/sh -c true".to_string()),
+    ] {
+        script += &format!("TAG={tag} BASH_ENV={benv} {cmd}; ");
+        script += &format!("env 'BASH_FUNC_exec%%={func}' {cmd}; ");
+    }
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let got = kv(&out);
+    eprintln!("F-2: {out}");
+    assert_eq!(code, 0, "{out}");
+    for (k, v) in [
+        ("harnessReads", "1"),
+        ("binSh", "denied"),
+        ("usrBinSh", "denied"),
+        ("dirShLogin", "denied"),
+        ("dirSh", "denied"),
+        ("dirZsh", "denied"),
+        ("dirBash", "denied"),
+        ("shOnPath", "denied"),
+        ("pwsh", "refused"),
+        ("powershell", "refused"),
+        ("cmd", "refused"),
+        ("nested", "1"),
+        ("nestedBinSh", "1"),
+        // C2-1: BASH_ENV is read by the tool domain's bash (refused there),
+        // never before it.
+        ("envRead_dirBash", "0"),
+    ] {
+        assert_eq!(got.get(k).map(String::as_str), Some(v), "{k}: {out}");
+    }
+    for l in out.lines() {
+        assert!(
+            !(l.starts_with("envRead_") && l.ends_with("=1")) && l != "funcRead=1",
+            "read in the chat's own domain: {l}: {out}"
+        );
+    }
+}
+
 /// SBT-4 (S box test, high), run: with Codex's own sandbox off, what Codex
 /// runs for a command (its `bash -lc`) runs in an account chat's domain and
 /// layer, where Codex's own (bubblewrap) cannot start.
@@ -766,6 +999,10 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
     assert!(cover < tool, "{joined}");
 }
 
+/// A stand-in for derm as a tool entry's interpreter (F-2, C2-1): its
+/// first word is the entry's role, its second the entry's path.
+const STAND_IN: &[u8] = b"#!/bin/sh\ncase \"$1\" in *=prefix:*) shift 2; [ \"$#\" -eq 1 ] || exit 2; exec /bin/bash -c \"$1\";; esac\nshift 2\nexec /bin/bash \"$@\"\n";
+
 /// P2B-2 (P2 box test, high): Claude Code 2.1.322 starts a stdio MCP server
 /// with the whole `CLAUDE_CODE_SHELL_PREFIX` as the program and the server's
 /// command line, shell-quoted, as its one argument (its binary, the stdio
@@ -776,18 +1013,22 @@ fn r2_f3_the_cover_goes_before_the_tool_shells_folder() {
 /// list` says "ENOENT: no such file or directory, posix_spawn '<dir>/bash
 /// -c'", the box's error. This spawns the server the same way, from the
 /// variables derm sets and the files the layer binds, with a stand-in for
-/// `derm` that drops `landlock --tool <spec> --` and runs the rest.
+/// `derm` that drops `landlock --tool <spec> --` and runs the rest (since
+/// F-2, the entry's role and path, [`STAND_IN`]).
 #[test]
 fn p2b_2_claude_codes_mcp_spawn_through_the_prefix_reaches_the_tool_shell() {
     let root = std::env::temp_dir().join(format!("p2b2-{}", std::process::id()));
     let dir = root.join(".derm-tool");
     std::fs::create_dir_all(&dir).unwrap();
     let derm = root.join("derm-stand-in");
-    // `derm landlock --tool <spec> -- <shell> <args>`: the stand-in drops
-    // the first four words, as the real one does after adding its domain.
-    write_exec(&derm, b"#!/bin/sh\nshift 4\nexec \"$@\"\n", 0o755);
+    // F-2 (C2-1), changed, not weakened: the entries are scripts whose
+    // interpreter is derm, which gets `--derm-tool-entry=<role>:<dir>`, the
+    // entry's path, then the caller's words. The stand-in does what the
+    // real one does after adding its domain: the prefix's one string by
+    // `bash -c`.
+    write_exec(&derm, STAND_IN, 0o755);
     let d = dir.to_str().unwrap();
-    for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
+    for (name, bytes) in tool_files(&layer(true), derm.to_str().unwrap(), d, b"{}".to_vec()) {
         write_exec(&dir.join(name), &bytes, 0o555);
     }
     let mut env: Vec<(String, String)> = Vec::new();
@@ -832,9 +1073,9 @@ fn p2b_2_the_real_claude_code_starts_a_stdio_mcp_server_through_derms_prefix() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     let derm = root.join("derm-stand-in");
-    write_exec(&derm, b"#!/bin/sh\nshift 4\nexec \"$@\"\n", 0o755);
+    write_exec(&derm, STAND_IN, 0o755);
     let d = dir.to_str().unwrap();
-    for (name, bytes) in tool_files(derm.to_str().unwrap(), d, b"{}".to_vec()) {
+    for (name, bytes) in tool_files(&layer(true), derm.to_str().unwrap(), d, b"{}".to_vec()) {
         write_exec(&dir.join(name), &bytes, 0o555);
     }
     // A stdio MCP server that answers initialize and tools/list.

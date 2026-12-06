@@ -221,6 +221,16 @@ pub(crate) fn landlock_main(args: &[String]) -> u8 {
     user::landlock::enter_main(args)
 }
 
+/// F-2: a tool entry's first argument (`mount::ENTRY_FLAG`).
+#[cfg(target_os = "linux")]
+pub(crate) const ENTRY_FLAG: &str = mount::ENTRY_FLAG;
+
+/// F-2: derm run as a tool entry's interpreter (`mount::entry_main`).
+#[cfg(target_os = "linux")]
+pub(crate) fn tool_entry_main(args: &[std::ffi::OsString]) -> u8 {
+    mount::entry_main(args)
+}
+
 pub fn main(argv: &[String]) -> u8 {
     match run(argv, &RunEnv::real()) {
         Ok(code) => code,

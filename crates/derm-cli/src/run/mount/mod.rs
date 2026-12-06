@@ -35,8 +35,11 @@
 //!   project bound back, so another project's home, temp and runtime
 //!   folders, and the sockets in them, are not there (BT-18);
 //! - the tool shell (call 1a), in a folder of that tmpfs the domain gives no
-//!   write right to: a script `bash`, its spec, and a marker, each a
-//!   read-only bind of data the helper wrote (`--ro-bind-data`).
+//!   write right to: its entries (`bash`, Claude Code's `prefix`, and in a
+//!   Codex chat `sh`, `zsh`, `pwsh`, `powershell` and `cmd`, each a script
+//!   whose interpreter is derm, F-2), its spec, and a marker, each a
+//!   read-only bind of data the helper wrote (`--ro-bind-data`); in a Codex
+//!   chat the tool `sh` also covers `/bin/sh`'s real file.
 //!
 //! Linux only, as `run/landlock`.
 
@@ -109,6 +112,17 @@ pub(crate) struct Layer {
     /// view. After the project is bound back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cover_dirs: Vec<String>,
+    /// F-2 (P2R-2, wave A3): a Codex chat's tool folder also holds every
+    /// shell name Codex 0.167.2 can resolve by `PATH` ([`CODEX_SHELL_NAMES`]):
+    /// `sh` and `zsh` as the tool shell, `pwsh`, `powershell` and `cmd` as
+    /// derm's refusal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_shells: bool,
+    /// F-2: the system shell paths covered, inside the layer, by the tool
+    /// folder's `sh` (Codex runs the literal `/bin/sh` for a shell name it
+    /// does not know). Each is bound at its real path, outside links read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell_over: Vec<String>,
 }
 
 impl Layer {
@@ -116,6 +130,83 @@ impl Layer {
     pub(crate) fn tool_dir(&self) -> Option<String> {
         let p = self.projects.as_ref()?;
         (!self.tool_hides.is_empty()).then(|| format!("{}/{TOOL_DIR}", p.trim_end_matches('/')))
+    }
+
+    /// F-2 (a′): the layer of a Codex chat, whose model picks the shell of
+    /// each `exec_command` call. Only with a tool shell.
+    pub(crate) fn for_codex(mut self) -> Layer {
+        if self.tool_dir().is_some() {
+            self.codex_shells = true;
+            self.shell_over = CODEX_SHELL_OVER.iter().map(|s| s.to_string()).collect();
+        }
+        self
+    }
+
+    /// The program names the tool folder holds as entries (each derm, by
+    /// its shebang), with their roles.
+    pub(crate) fn entry_names(&self) -> Vec<(&'static str, Role)> {
+        let mut v = vec![("bash", Role::Shell), (PREFIX, Role::Prefix)];
+        if self.codex_shells {
+            v.extend([("sh", Role::Sh), ("zsh", Role::Shell)]);
+            v.extend(CODEX_REFUSED.iter().map(|n| (*n, Role::Refuse)));
+        }
+        v
+    }
+}
+
+/// F-2: the shell names Codex 0.167.2 resolves by `which` on its `PATH`
+/// (`ShellType` by name, `shell-command/src/shell_detect.rs:39-59`, and
+/// `get_shell_path`, `:205-229`, at `rust-v0.167.2`; copied from that
+/// source, rules 9.12). A name it does not know runs the literal `/bin/sh`
+/// (`ultimate_fallback_shell`, `:328-347`), which [`CODEX_SHELL_OVER`] covers.
+#[cfg(test)]
+pub(crate) const CODEX_SHELL_NAMES: &[&str] = &["zsh", "bash", "sh", "pwsh", "powershell", "cmd"];
+/// F-2: the names derm refuses in an account Codex chat on Linux (bash
+/// cannot run PowerShell's `-NoProfile -Command` or cmd's `/c`, `core/src/
+/// shell.rs:24-51` at `rust-v0.167.2`).
+pub(crate) const CODEX_REFUSED: &[&str] = &["pwsh", "powershell", "cmd"];
+/// F-2: the system shell paths a Codex layer covers with the tool `sh`.
+pub(crate) const CODEX_SHELL_OVER: &[&str] = &["/bin/sh", "/usr/bin/sh"];
+/// F-2, condition C2-1: the first argument of every tool entry's shebang
+/// (`#!<derm> --derm-tool-entry=<role>:<dir>`). Linux passes the rest of
+/// the line after the interpreter as one argument, then the script's path,
+/// then the caller's arguments (`load_script`, `fs/binfmt_script.c` at
+/// v6.18), so derm itself is the first program that runs.
+pub(crate) const ENTRY_FLAG: &str = "--derm-tool-entry=";
+/// Linux reads a shebang line from the first `BINPRM_BUF_SIZE` (256) bytes
+/// (`include/uapi/linux/binfmts.h` at v6.18) and may cut the argument, so a
+/// line (with its newline) longer than this refuses the start.
+pub(crate) const SHEBANG_MAX: usize = 255;
+/// F-2: what a refused name prints, before exit 126.
+pub(crate) const REFUSAL: &str = "derm: only bash runs in an account Codex chat";
+
+/// What a tool entry does once derm runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// The tool shell: the tool domain, then `/bin/bash` with the caller's
+    /// arguments.
+    Shell,
+    /// As `Shell`, with bash named `sh` (POSIX mode, as `/bin/sh` is).
+    Sh,
+    /// Claude Code's prefix ([`PREFIX`]): one command string.
+    Prefix,
+    /// A shell derm does not run here: [`REFUSAL`], exit 126.
+    Refuse,
+}
+
+impl Role {
+    fn word(self) -> &'static str {
+        match self {
+            Role::Shell => "shell",
+            Role::Sh => "sh",
+            Role::Prefix => "prefix",
+            Role::Refuse => "refuse",
+        }
+    }
+    fn from_word(w: &str) -> Option<Role> {
+        [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
+            .into_iter()
+            .find(|r| r.word() == w)
     }
 }
 
@@ -144,6 +235,8 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
             "{}/home/{CODEX_APP_SERVER_DIR}",
             p.project_dir.trim_end_matches('/')
         )],
+        codex_shells: false,
+        shell_over: Vec::new(),
     }
 }
 
@@ -206,44 +299,99 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             keep(&mut t.exec);
             keep(&mut t.write);
             keep(&mut t.unix);
-            t.exec.push(format!("{dir}/bash"));
-            t.exec.push(format!("{dir}/{PREFIX}"));
+            for (n, _) in layer.entry_names() {
+                t.exec.push(format!("{dir}/{n}"));
+            }
             Some(t)
         }
     };
     Ok(Stages { inner, tool })
 }
 
-/// The tool shell's script: the harness's shell route runs it with the
-/// shell's own arguments (Codex's `bash` found on `PATH`,
-/// `shell_detect.rs:205-247` at `rust-v0.167.2`; Claude Code reaches it
-/// through [`prefix_script`]), and it runs bash in a further domain without
-/// the store.
-pub(crate) fn tool_script(derm: &str, dir: &str) -> String {
-    format!("#!/bin/sh\nexec '{derm}' landlock --tool '{dir}/tool.json' -- /bin/bash \"$@\"\n")
+/// F-2, condition C2-1: a tool entry, one script whose interpreter is
+/// derm itself, so no shell starts in the chat's own domain before derm has
+/// made the tool domain (review R-1: a `#!/bin/bash` entry read `BASH_ENV`
+/// and `BASH_FUNC_*` there; a `#!/bin/sh` one bound over `/bin/sh` would
+/// loop). The harness's shell route runs it with the shell's own arguments
+/// (Codex's `bash` found on `PATH`, `shell_detect.rs:205-247` at
+/// `rust-v0.167.2`; Claude Code reaches [`Role::Prefix`]).
+pub(crate) fn entry_script(derm: &str, dir: &str, role: Role) -> String {
+    format!("#!{derm} {ENTRY_FLAG}{}:{dir}\n", role.word())
 }
 
-/// P2B-2: Claude Code's prefix ([`PREFIX`]): its one argument is a command
-/// string, run by bash in the tool domain as the tool shell runs `-c`. Any
-/// other count of arguments is not one Claude Code 2.1.322 sends (its MCP
-/// connect, `Gwe`), and stops.
-pub(crate) fn prefix_script(derm: &str, dir: &str) -> String {
-    format!(
-        "#!/bin/sh\n[ \"$#\" -eq 1 ] || {{ echo \"derm's tool shell prefix: one command string expected, got $#\" >&2; exit 2; }}\nexec '{derm}' landlock --tool '{dir}/tool.json' -- /bin/bash -c \"$1\"\n"
-    )
+/// Whether derm's path and the tool folder fit an entry's shebang: no
+/// space or tab in derm's path (the kernel ends the interpreter there), and
+/// the longest line within [`SHEBANG_MAX`].
+pub(crate) fn entry_fits(derm: &str, dir: &str) -> Result<(), String> {
+    if derm.contains([' ', '\t']) || !plain(derm) || !plain(dir) {
+        return Err(format!(
+            "{derm} or {dir} cannot be written in a script's first line"
+        ));
+    }
+    let longest = [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
+        .into_iter()
+        .map(|r| entry_script(derm, dir, r).len())
+        .max()
+        .unwrap_or(0);
+    if longest > SHEBANG_MAX {
+        return Err(format!(
+            "the tool shell's first line would be {longest} bytes, over Linux's {SHEBANG_MAX} (a shorter path for derm or the account's home)"
+        ));
+    }
+    Ok(())
 }
 
 /// The tool shell's files, by name in its folder, as the layer binds them.
-pub(crate) fn tool_files(derm: &str, dir: &str, spec: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
-    vec![
-        ("bash", tool_script(derm, dir).into_bytes()),
-        (PREFIX, prefix_script(derm, dir).into_bytes()),
-        ("tool.json", spec),
-        (
-            MARKER,
-            b"derm's tool shell adds its domain where this can be read\n".to_vec(),
-        ),
-    ]
+pub(crate) fn tool_files(
+    layer: &Layer,
+    derm: &str,
+    dir: &str,
+    spec: Vec<u8>,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let mut v: Vec<(&'static str, Vec<u8>)> = layer
+        .entry_names()
+        .into_iter()
+        .map(|(n, r)| (n, entry_script(derm, dir, r).into_bytes()))
+        .collect();
+    v.push(("tool.json", spec));
+    v.push((
+        MARKER,
+        b"derm's tool shell adds its domain where this can be read\n".to_vec(),
+    ));
+    v
+}
+
+/// F-2: what the layer binds, each destination with its bytes: the tool
+/// folder's files, then the tool `sh` over each of `covers` (the layer's
+/// [`Layer::shell_over`], each made real outside, [`shell_covers`]).
+pub(crate) fn layer_files(
+    layer: &Layer,
+    derm: &str,
+    dir: &str,
+    spec: Vec<u8>,
+    covers: &[String],
+) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<(String, Vec<u8>)> = tool_files(layer, derm, dir, spec)
+        .into_iter()
+        .map(|(n, b)| (format!("{dir}/{n}"), b))
+        .collect();
+    for c in covers {
+        v.push((c.clone(), entry_script(derm, dir, Role::Sh).into_bytes()));
+    }
+    v
+}
+
+/// F-2: the real files [`Layer::shell_over`] names, each checked as a rule
+/// path is (a link on the way must be root's, [`resolve`]) and made real,
+/// so bubblewrap binds the cover on the file itself (`/bin/sh` and
+/// `/usr/bin/sh` are links to `dash` on Ubuntu); one that is not there is
+/// left out.
+pub(crate) fn shell_covers(layer: &Layer) -> Result<Vec<String>, String> {
+    let real = resolve(&layer.shell_over)?;
+    Ok(real
+        .into_iter()
+        .filter(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
+        .collect())
 }
 
 /// Whether `s` can sit inside a single-quoted shell word and a bubblewrap
@@ -354,13 +502,15 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
             ]);
         }
         if let Some(dir) = layer.tool_dir() {
-            a.extend(["--perms".into(), "0755".into(), "--dir".into(), dir]);
+            a.extend(["--perms".into(), "0755".into(), "--dir".into(), dir.clone()]);
+            let names = layer.entry_names();
+            let exec = |dest: &str| {
+                dest.strip_prefix(&format!("{dir}/"))
+                    .is_none_or(|n| names.iter().any(|(e, _)| *e == n))
+            };
             for (fd, dest) in data {
-                let perms = if dest.ends_with("/bash") || dest.ends_with(&format!("/{PREFIX}")) {
-                    "0555"
-                } else {
-                    "0444"
-                };
+                // F-2: an entry, or a cover outside the folder (a shell).
+                let perms = if exec(dest) { "0555" } else { "0444" };
                 a.extend([
                     "--perms".into(),
                     perms.into(),
@@ -571,10 +721,18 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
             Ok(j) => j,
             Err(e) => return fail(e.to_string()),
         };
-        for (n, bytes) in tool_files(&derm, &dir, json) {
-            match memfd(n, &bytes) {
+        if let Err(why) = entry_fits(&derm, &dir) {
+            return fail(why);
+        }
+        let covers = match shell_covers(&layer) {
+            Ok(c) => c,
+            Err(why) => return fail(why),
+        };
+        for (dest, bytes) in layer_files(&layer, &derm, &dir, json, &covers) {
+            let n = dest.rsplit('/').next().unwrap_or("entry").to_string();
+            match memfd(&n, &bytes) {
                 Ok(f) => {
-                    data.push((f.as_raw_fd(), format!("{dir}/{n}")));
+                    data.push((f.as_raw_fd(), dest));
                     held.push(f);
                 }
                 Err(e) => return fail(e),
@@ -800,17 +958,29 @@ pub(crate) fn marker_says(r: std::io::Result<()>) -> Result<bool, String> {
 /// this process is already in one (the marker beside the spec cannot be
 /// read), and execs the shell. Exit codes as [`landlock::enter_main`].
 pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
-    use std::os::unix::process::CommandExt;
     let Some(prog) = argv.first() else {
         return 2;
     };
-    let path = std::path::Path::new(file);
+    let rest: Vec<std::ffi::OsString> = argv[1..].iter().map(Into::into).collect();
+    into_tool_domain_and_exec(std::path::Path::new(file), prog.as_ref(), None, &rest)
+}
+
+/// The tool domain (unless already in one), then `prog` with `args`, its
+/// `argv[0]` as `arg0` when given.
+fn into_tool_domain_and_exec(
+    path: &std::path::Path,
+    prog: &std::ffi::OsStr,
+    arg0: Option<&str>,
+    args: &[std::ffi::OsString],
+) -> u8 {
+    use std::os::unix::process::CommandExt;
+    let shown = prog.to_string_lossy();
     let marker = path.with_file_name(MARKER);
     let outer = match marker_says(std::fs::File::open(&marker).map(drop)) {
         Ok(o) => o,
         Err(why) => {
             eprintln!(
-                "derm {} --tool: {}: {why}; not starting {prog}",
+                "derm {} --tool: {}: {why}; not starting {shown}",
                 landlock::SUBCOMMAND,
                 marker.display()
             );
@@ -822,7 +992,7 @@ pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
             Ok(s) => s,
             Err(why) => {
                 eprintln!(
-                    "derm {} --tool: {why}; not starting {prog}",
+                    "derm {} --tool: {why}; not starting {shown}",
                     landlock::SUBCOMMAND
                 );
                 return 126;
@@ -830,15 +1000,63 @@ pub(crate) fn tool_main(file: &str, argv: &[String]) -> u8 {
         };
         if let Err(why) = landlock::apply(&spec) {
             eprintln!(
-                "derm {} --tool: {why}; not starting {prog}",
+                "derm {} --tool: {why}; not starting {shown}",
                 landlock::SUBCOMMAND
             );
             return 126;
         }
     }
-    let err = std::process::Command::new(prog).args(&argv[1..]).exec();
-    eprintln!("derm {} --tool: {prog}: {err}", landlock::SUBCOMMAND);
+    let mut cmd = std::process::Command::new(prog);
+    if let Some(a) = arg0 {
+        cmd.arg0(a);
+    }
+    let err = cmd.args(args).exec();
+    eprintln!("derm {} --tool: {shown}: {err}", landlock::SUBCOMMAND);
     127
+}
+
+/// F-2, condition C2-1: derm run as a tool entry's interpreter
+/// ([`entry_script`]). `args` are what the kernel gave after derm's own
+/// path: the shebang's one argument, the entry's path, then the caller's
+/// arguments, as bytes (a caller's argument need not be UTF-8). The role
+/// and the folder come from the shebang, never from the caller.
+pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
+    let parsed = args
+        .first()
+        .and_then(|a| a.to_str())
+        .and_then(|a| a.strip_prefix(ENTRY_FLAG))
+        .and_then(|a| a.split_once(':'))
+        .and_then(|(r, d)| Role::from_word(r).map(|r| (r, d)));
+    let Some((role, dir)) = parsed.filter(|(_, d)| plain(d)) else {
+        eprintln!("derm: a tool entry's first line is not one derm wrote");
+        return 2;
+    };
+    let entry = args
+        .get(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let caller = args.get(2..).unwrap_or(&[]);
+    let spec = std::path::Path::new(dir).join("tool.json");
+    match role {
+        Role::Refuse => {
+            let name = entry.rsplit('/').next().unwrap_or(&entry);
+            eprintln!("{REFUSAL} ({name} is refused here)");
+            126
+        }
+        Role::Prefix => {
+            if caller.len() != 1 {
+                eprintln!(
+                    "derm's tool shell prefix: one command string expected, got {}",
+                    caller.len()
+                );
+                return 2;
+            }
+            let rest = [std::ffi::OsString::from("-c"), caller[0].clone()];
+            into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
+        }
+        Role::Shell => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, caller),
+        Role::Sh => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), Some("sh"), caller),
+    }
 }
 
 fn read_spec(path: &std::path::Path) -> Result<Spec, String> {

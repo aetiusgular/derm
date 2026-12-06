@@ -331,14 +331,18 @@ pub(crate) fn wrap(
             } else {
                 Vec::new()
             };
-            Some(landlock::mount::project_layer(
+            let l = landlock::mount::project_layer(
                 &bwrap,
                 &landlock::mount::ProjectLayer {
                     account_home: &acct.home,
                     project_dir: &derm_core::project::layout::project_dir(&acct.home, &project.id),
                     tool_hides,
                 },
-            ))
+            );
+            // F-2 (P2R-2, wave A3): Codex's model picks each command's
+            // shell; every name it can resolve, and `/bin/sh`, is derm's
+            // tool entry in this layer.
+            Some(if harness == "codex" { l.for_codex() } else { l })
         }
         Err(why) => {
             eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");

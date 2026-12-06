@@ -101,6 +101,20 @@ fn main() -> ExitCode {
             return run::user::macos::run_as::main(&rest);
         }
     }
+    // F-2 (P2R-2, condition C2-1): derm as the interpreter of an account
+    // chat's tool entry (`#!<derm> --derm-tool-entry=...`), before any
+    // config, logging or environment read, and with the caller's arguments
+    // as bytes: every `/bin/sh` in a Codex chat's layer comes here.
+    #[cfg(target_os = "linux")]
+    {
+        let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+        if raw
+            .first()
+            .is_some_and(|a| a.as_encoded_bytes().starts_with(run::ENTRY_FLAG.as_bytes()))
+        {
+            return ExitCode::from(run::tool_entry_main(&raw));
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // What an exited harness left running outlives `derm`, as on Unix (case
     // 68); until `derm` returns, or unwinds out of here, a late console close
