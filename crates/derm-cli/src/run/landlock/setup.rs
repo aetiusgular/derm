@@ -16,7 +16,8 @@
 //!
 //! The account home itself is written by none of this beyond `projects/`,
 //! which the installer makes from lane PF on (this makes it when an older
-//! install did not).
+//! install did not), and, for a Pi chat, `pi-chats/<name>` (call F-5 (a′)),
+//! which [`end`] removes when the chat ends.
 
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -159,11 +160,20 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // `shellPath`, `shellCommandPrefix`, `models.json` and its project trust
     // from its agent folder, which in the project home is the chat's to
     // write; each Pi chat gets a folder of its own instead.
+    //
+    // Call F-5 (a′): the folder is `<account home>/pi-chats/<name>`, named
+    // by `derm run` (`Setup::pi_dir`), outside every rule path the tool
+    // domain keeps, so a command Pi runs cannot rewrite what Pi reads again
+    // on `/reload` (P2R-4's rest). Made here, before the layer resolves the
+    // tool domain's hides (review C5-1): `pi-chats` 0700 and the account's,
+    // opened with no link followed, and the chat's folder new under it.
     if s.harness == "pi" {
-        let run_text = format!("{dir_text}/{}", layout::RUN);
+        let name = pi_chat_name(s)?;
+        let chats_text = format!("{}/{}", s.account_home, layout::PI_CHATS);
+        let chats = private_dir(&home_fd, layout::PI_CHATS, me, &chats_text)?;
         return pi_agent_dir(
-            &parts[2],
-            &run_text,
+            &chats,
+            &name,
             &s.account_home,
             &project_home,
             &PiRoot::system(),
@@ -214,16 +224,17 @@ pub(crate) const PI_ROOT_SETTINGS: &str = "/etc/derm/pi-agent";
 /// untrusted, and `-a` on the chat's own command line still wins: run).
 pub(crate) const PI_DEFAULT_SETTINGS: &str = "{\n  \"defaultProjectTrust\": \"never\"\n}\n";
 
-/// Makes the chat's own Pi agent folder under the project's runtime folder
-/// (`run`, open as `run_fd`), fills it from `root`, links its `auth.json` to
+/// Makes the chat's own Pi agent folder `name`, new, under the account's
+/// `pi-chats` (open as `chats_fd`; call F-5 (a′) moved it there from the
+/// project's runtime folder), fills it from `root`, links its `auth.json` to
 /// the account's store, and returns `PI_CODING_AGENT_DIR` and
 /// `PI_CODING_AGENT_SESSION_DIR` (the project home's `.pi/agent/sessions`,
 /// so the project's sessions are kept across chats; Pi 1.6.0 `main.js:
 /// 593-596`).
 #[allow(clippy::too_many_arguments)] // request PG-4 added the shell
 pub(crate) fn pi_agent_dir(
-    run_fd: &OwnedFd,
-    run_text: &str,
+    chats_fd: &OwnedFd,
+    name: &str,
     account_home: &str,
     project_home: &str,
     root: &PiRoot,
@@ -277,15 +288,17 @@ pub(crate) fn pi_agent_dir(
         }
     };
     let models = read_root("models.json")?;
-    let name = format!("pi-agent-{}", uuid::Uuid::new_v4().simple());
-    let shown = format!("{run_text}/{name}");
-    let c = cname(&name)?;
-    // SAFETY: `c` lives across the call; `run_fd` is an open folder. A new
+    let shown = layout::pi_chat_dir(account_home, name);
+    let c = cname(name)?;
+    // SAFETY: `c` lives across the call; `chats_fd` is an open folder. A new
     // name, so nothing a chat left there is reused.
-    if unsafe { libc::mkdirat(run_fd.as_raw_fd(), c.as_ptr(), 0o700) } != 0 {
-        return Err(format!("{shown}: {}", std::io::Error::last_os_error()));
+    if unsafe { libc::mkdirat(chats_fd.as_raw_fd(), c.as_ptr(), 0o700) } != 0 {
+        return Err(format!(
+            "{shown}: {}; each Pi chat's agent folder is made new",
+            std::io::Error::last_os_error()
+        ));
     }
-    let dir = private_dir(run_fd, &name, me, &shown)?;
+    let dir = private_dir(chats_fd, name, me, &shown)?;
     new_file(&dir, "settings.json", &settings, me)?;
     if let Some(m) = models {
         new_file(&dir, "models.json", &m, me)?;
@@ -303,11 +316,184 @@ pub(crate) fn pi_agent_dir(
     ])
 }
 
-/// Call F-5 (a′): at the chat's end, as the account and outside its domain,
-/// the chat's own Pi agent folder goes.
-pub(crate) fn end(_s: Option<&Setup>) -> Result<(), String> {
-    // Red stub (F-5): nothing is removed.
+/// Call F-5 (a′): the name of the Pi chat's folder `derm run` named, which
+/// must be `<account home>/pi-chats/<32 lowercase hex>` exactly.
+fn pi_chat_name(s: &Setup) -> Result<String, String> {
+    let d = s.pi_dir.as_deref().ok_or_else(|| {
+        "a Pi chat on an agent account needs its own agent folder, and derm run named none"
+            .to_string()
+    })?;
+    let prefix = format!(
+        "{}/{}/",
+        s.account_home.trim_end_matches('/'),
+        layout::PI_CHATS
+    );
+    d.strip_prefix(&prefix)
+        .filter(|n| n.len() == 32 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        .map(str::to_string)
+        .ok_or_else(|| format!("{d:?} is not a new Pi chat folder under {prefix}"))
+}
+
+/// How deep [`end`] walks a Pi chat's folder.
+const PI_CHAT_DEPTH: usize = 32;
+
+/// Call F-5 (a′): at the chat's end, as the account and outside its domain
+/// (`mount::run`, after the harness exited), the chat's own Pi agent folder
+/// goes. The account home is opened as a rule path is ([`super::rule_fd`]),
+/// `pi-chats` and every folder below it with no link followed, and each
+/// entry removed by name (`unlinkat` removes a link, never its target), so
+/// nothing outside the folder is touched. `pi-chats` stays. `Ok` when the
+/// setup is not a Pi chat's or the folder is gone already.
+pub(crate) fn end(s: Option<&Setup>) -> Result<(), String> {
+    let Some(s) = s.filter(|s| s.harness == "pi" && s.pi_dir.is_some()) else {
+        return Ok(());
+    };
+    let name = pi_chat_name(s)?;
+    let Some(home) = super::rule_fd(&s.account_home)? else {
+        return Ok(());
+    };
+    let home: OwnedFd = home.into();
+    let chats_text = format!("{}/{}", s.account_home, layout::PI_CHATS);
+    let c = cname(layout::PI_CHATS)?;
+    // SAFETY: `c` lives across the call; `home` is an open folder.
+    let fd = unsafe {
+        libc::openat(
+            home.as_raw_fd(),
+            c.as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(()),
+            _ => Err(format!(
+                "{chats_text}: {e} (a link there is refused, never followed); the chat's Pi agent folder was not removed"
+            )),
+        };
+    }
+    // SAFETY: a new descriptor that nothing else owns.
+    let chats = unsafe { OwnedFd::from_raw_fd(fd) };
+    let shown = layout::pi_chat_dir(&s.account_home, &name);
+    remove_at(chats.as_raw_fd(), &cname(&name)?, &shown, PI_CHAT_DEPTH)
+}
+
+/// Removes the entry `name` of the open folder `at` (shown as `shown`):
+/// anything but a folder by `unlinkat(.., 0)`, which removes the name, never
+/// what a link names; a folder opened from `at` with `O_NOFOLLOW |
+/// O_DIRECTORY`, emptied the same way, then removed (`AT_REMOVEDIR`). Gone
+/// already is fine. The shape of Rust std's `remove_dir_all` since
+/// CVE-2022-21658 and of `macos::helper`'s `Walk::remove`, by descriptor.
+fn remove_at(at: RawFd, name: &std::ffi::CStr, shown: &str, depth: usize) -> Result<(), String> {
+    let gone = |e: &std::io::Error| e.raw_os_error() == Some(libc::ENOENT);
+    // SAFETY: an all-zero stat is a valid out-buffer; `at` is open.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatat(at, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        let e = std::io::Error::last_os_error();
+        return if gone(&e) {
+            Ok(())
+        } else {
+            Err(format!("{shown}: {e}"))
+        };
+    }
+    if st.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        // SAFETY: `at` is open; `name` is NUL-terminated.
+        if unsafe { libc::unlinkat(at, name.as_ptr(), 0) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if !gone(&e) {
+                return Err(format!("{shown}: {e}"));
+            }
+        }
+        return Ok(());
+    }
+    if depth == 0 {
+        return Err(format!(
+            "{shown}: deeper than {PI_CHAT_DEPTH} folders, left"
+        ));
+    }
+    // SAFETY: as above. O_NONBLOCK: an entry swapped for a FIFO since the
+    // fstatat never blocks the open.
+    let fd = unsafe {
+        libc::openat(
+            at,
+            name.as_ptr(),
+            libc::O_RDONLY
+                | libc::O_DIRECTORY
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return if gone(&e) {
+            Ok(())
+        } else {
+            Err(format!("{shown}: not a folder reached without a link: {e}"))
+        };
+    }
+    // SAFETY: a new descriptor that nothing else owns.
+    let dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    for n in names_in(dir.as_raw_fd()).map_err(|e| format!("{shown}: {e}"))? {
+        remove_at(
+            dir.as_raw_fd(),
+            &n,
+            &format!("{shown}/{}", n.to_string_lossy()),
+            depth - 1,
+        )?;
+    }
+    drop(dir);
+    // SAFETY: `at` is open; `name` is NUL-terminated.
+    if unsafe { libc::unlinkat(at, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if !gone(&e) {
+            return Err(format!("{shown}: {e}"));
+        }
+    }
     Ok(())
+}
+
+/// The names in the open folder `fd` (not `.` and `..`), read through a
+/// `dup` of it, since `fdopendir` takes the descriptor it is given. A
+/// `readdir` error is an error, never the folder's end: `errno` is cleared
+/// before each call and read when it gives `NULL` (readdir(3)).
+fn names_in(fd: RawFd) -> Result<Vec<CString>, String> {
+    // SAFETY: `fd` is an open folder; the dup is handed to fdopendir.
+    let dup = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup < 0 {
+        return Err(format!("dup: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: `dup` is an open folder descriptor of ours.
+    let dir = unsafe { libc::fdopendir(dup) };
+    if dir.is_null() {
+        let e = std::io::Error::last_os_error();
+        // SAFETY: fdopendir failed, so `dup` is still ours.
+        unsafe { libc::close(dup) };
+        return Err(format!("fdopendir: {e}"));
+    }
+    let mut out = Vec::new();
+    let done = loop {
+        // SAFETY: errno is this thread's.
+        unsafe { *libc::__errno_location() = 0 };
+        // SAFETY: `dir` is an open DIR*.
+        let ent = unsafe { libc::readdir(dir) };
+        if ent.is_null() {
+            let e = std::io::Error::last_os_error();
+            break match e.raw_os_error() {
+                Some(0) | None => Ok(()),
+                Some(_) => Err(format!("readdir: {e}")),
+            };
+        }
+        // SAFETY: a non-NULL entry from readdir; `d_name` is NUL-terminated
+        // inside it and read before the next call.
+        let n = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if n.to_bytes() != b"." && n.to_bytes() != b".." {
+            out.push(n.to_owned());
+        }
+    };
+    // SAFETY: `dir` is open; closedir closes `dup` with it.
+    unsafe { libc::closedir(dir) };
+    done.map(|()| out)
 }
 
 /// Review R2's rest: an agent account's Claude Code reads its user settings
@@ -1213,10 +1399,10 @@ mod tests {
         let s = setup(&a.0, "pi", Vec::new());
         make(&s).unwrap();
         let proj = a.0.join("projects").join(&s.project);
-        let run_fd = super::super::rule_fd(proj.join("run").to_str().unwrap())
+        let chats_fd = super::super::rule_fd(a.0.join("pi-chats").to_str().unwrap())
             .unwrap()
             .unwrap();
-        let run_fd: OwnedFd = run_fd.into();
+        let chats_fd: OwnedFd = chats_fd.into();
         // SAFETY: getuid has no preconditions.
         let me = unsafe { libc::getuid() };
         let rootdir = a.0.join("etc-pi");
@@ -1237,11 +1423,21 @@ mod tests {
             from: a.0.clone(),
             trusted: me,
         };
-        let run_text = proj.join("run").to_string_lossy().into_owned();
+        // Call F-5 (a′): each folder is a new name under `pi-chats`.
+        let fresh = || uuid::Uuid::new_v4().simple().to_string();
         let home_text = proj.join("home").to_string_lossy().into_owned();
         let acct = a.0.to_string_lossy().into_owned();
-        let env =
-            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap();
+        let env = pi_agent_dir(
+            &chats_fd,
+            &fresh(),
+            &acct,
+            &home_text,
+            &root,
+            me,
+            None,
+            None,
+        )
+        .unwrap();
         let dir = Path::new(var(&env, "PI_CODING_AGENT_DIR").unwrap()).to_path_buf();
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap())
@@ -1261,8 +1457,17 @@ mod tests {
             std::fs::Permissions::from_mode(0o666),
         )
         .unwrap();
-        let e =
-            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap_err();
+        let e = pi_agent_dir(
+            &chats_fd,
+            &fresh(),
+            &acct,
+            &home_text,
+            &root,
+            me,
+            None,
+            None,
+        )
+        .unwrap_err();
         assert!(e.contains("models.json"), "{e}");
     }
 
@@ -1283,10 +1488,10 @@ mod tests {
         let s = setup(&a.0, "pi", Vec::new());
         make(&s).unwrap();
         let proj = a.0.join("projects").join(&s.project);
-        let run_fd = super::super::rule_fd(proj.join("run").to_str().unwrap())
+        let chats_fd = super::super::rule_fd(a.0.join("pi-chats").to_str().unwrap())
             .unwrap()
             .unwrap();
-        let run_fd: OwnedFd = run_fd.into();
+        let chats_fd: OwnedFd = chats_fd.into();
         // SAFETY: getuid has no preconditions.
         let me = unsafe { libc::getuid() };
         let rootdir = a.0.join("pi-root");
@@ -1307,7 +1512,8 @@ mod tests {
             from: a.0.clone(),
             trusted: me,
         };
-        let run_text = proj.join("run").to_string_lossy().into_owned();
+        // Call F-5 (a′): each folder is a new name under `pi-chats`.
+        let fresh = || uuid::Uuid::new_v4().simple().to_string();
         let home_text = proj.join("home").to_string_lossy().into_owned();
         let acct = a.0.to_string_lossy().into_owned();
         let shell = format!("{acct}/projects/.derm-tool/bash");
@@ -1317,8 +1523,8 @@ mod tests {
                 .unwrap()
         };
         let env = pi_agent_dir(
-            &run_fd,
-            &run_text,
+            &chats_fd,
+            &fresh(),
             &acct,
             &home_text,
             &root,
@@ -1339,15 +1545,24 @@ mod tests {
         // is not read (Pi 1.6.0 `settings-manager.js:341-351`).
         assert_eq!(v["defaultProjectTrust"], "never", "{v}");
         // With no tool shell, root's settings stand as written.
-        let env =
-            pi_agent_dir(&run_fd, &run_text, &acct, &home_text, &root, me, None, None).unwrap();
+        let env = pi_agent_dir(
+            &chats_fd,
+            &fresh(),
+            &acct,
+            &home_text,
+            &root,
+            me,
+            None,
+            None,
+        )
+        .unwrap();
         assert_eq!(read(&env)["shellPath"], "/tmp/not-derms");
         assert_eq!(read(&env)["defaultProjectTrust"], "always");
         // derm's own settings, where root wrote none, take it too.
         std::fs::remove_file(rootdir.join("settings.json")).unwrap();
         let env = pi_agent_dir(
-            &run_fd,
-            &run_text,
+            &chats_fd,
+            &fresh(),
             &acct,
             &home_text,
             &root,
@@ -1693,7 +1908,9 @@ mod tests {
             assert!(make(&s).unwrap_err().contains(name));
             std::fs::remove_file(home.join(name)).unwrap();
         }
-        assert!(make(&s).is_ok());
+        // A new chat (call F-5 (a′): each Pi chat's `derm run` names a new
+        // agent folder, and a name already made is refused).
+        assert!(make(&setup(&a.0, "pi", Vec::new())).is_ok());
     }
 
     /// F4R-1 (P fix 4's review, medium; red first): a stale lock that

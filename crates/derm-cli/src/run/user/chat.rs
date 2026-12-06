@@ -354,6 +354,15 @@ pub(crate) fn wrap(
         }
     }
     spec.mount = layer.clone();
+    // Call F-5 (a′; P2R-4's rest): a Pi chat's own agent folder, which Pi
+    // reads again on /reload, /new, /resume or /fork, is a new
+    // `<account home>/pi-chats/<name>`: in the chat's write rights by its
+    // exact path, made by the helper before the domain, and, with the tool
+    // shell, out of the tool domain, so a command Pi runs cannot rewrite it.
+    if harness == "pi" {
+        let dir = project::new_pi_chat_dir(&acct.home);
+        project::grant_pi_chat(&mut spec, &dir);
+    }
     let bwrap_version = layer
         .as_ref()
         .and_then(|l| landlock::mount::version(&l.bwrap));
@@ -635,7 +644,11 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
         v.push("an MCP server Codex starts directly, not by its shell (PG-F2)");
     }
     if harness == "pi" {
-        v.push("Pi itself after a command rewrites its per-chat agent folder (settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork (P2R-4, open)");
+        // Call F-5 (a′): commands through the tool shell cannot write the
+        // folder (P2R-4's rest); Pi's own write and edit tools take any
+        // absolute path (Pi 1.6.0 `core/tools/write.js:31`,
+        // `core/tools/path-utils.js:38-44`) and run inside Pi, so they can.
+        v.push("Pi itself after its own write and edit tools rewrite its per-chat agent folder (pi-chats/<chat>: settings.json's shellPath, or an extension), which Pi reads again on /reload, /new, /resume or /fork; commands through the tool shell cannot write that folder (F-5)");
     }
     v
 }

@@ -166,8 +166,23 @@ pub(crate) fn new_pi_chat_dir(account_home: &str) -> String {
 /// write rights by its exact path, into the helper's setup (which makes it
 /// before the domain and removes it at the chat's end), and, where the
 /// chat's layer has a tool shell, into the paths the tool domain loses.
-pub(crate) fn grant_pi_chat(_spec: &mut Spec, _dir: &str) {
-    // Red stub (F-5): the folder stays under the project's `run`.
+pub(crate) fn grant_pi_chat(spec: &mut Spec, dir: &str) {
+    spec.write.push(dir.to_string());
+    spec.write.sort();
+    spec.write.dedup();
+    if let Some(s) = spec.setup.as_mut() {
+        s.pi_dir = Some(dir.to_string());
+    }
+    // Landlock gives a path the union of the rules above it, and the tool
+    // stage drops rules by exact path (`mount::stages`): the folder sits
+    // under no rule path of the chat's (not the account home, not the
+    // project's folders), so dropping its own rule takes it from the tool
+    // domain whole. Only a layer with a tool shell has a tool domain.
+    if let Some(l) = spec.mount.as_mut() {
+        if !l.tool_hides.is_empty() && !l.tool_hides.iter().any(|h| h == dir) {
+            l.tool_hides.push(dir.to_string());
+        }
+    }
 }
 
 /// derm's gateway entry for `harness`, as the harness's own user config
