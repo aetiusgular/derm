@@ -27,8 +27,8 @@
 //! At the chat's end [`finish`] runs C2 (6)'s end-of-last-chat hygiene
 //! (RCHK6-3, request P3B-R1): under the account's lock, `report.running`
 //! read again, and the helper's `--sweep-only` when no other chat of the
-//! account is listed. The sweep's result in `run.start` (I-6) is Tony's
-//! call: the helper's lines go to the terminal.
+//! account is listed. The sweep's result goes to the terminal and, by the
+//! root helper, to the system log; no record holds it (I-6, call (b)).
 //!
 //! Every step is behind [`Seam`], so the order and each refusal are tested
 //! on Linux; [`RealSeam`] is the person's files and the daemon.
@@ -211,8 +211,8 @@ pub(crate) fn prepare<S: Seam>(
 /// the lock goes. A lock that cannot be taken, an unread list or a sweep
 /// that does not finish is said on the terminal and nothing more is done:
 /// the chat's own exit is not touched, and the account's next idle start
-/// sweeps it (C2 (6)). Where the sweep's result is recorded is I-6
-/// (Tony's): the helper's lines go to the terminal, as at the start. A
+/// sweeps it (C2 (6)). The helper's lines go to the terminal and its
+/// result to the system log, as at the start (I-6, call (b)). A
 /// sweep the helper finished but that left entries in `<home>/chats` is
 /// said as such ([`SweepFail::Left`]), not as one that did not finish; a
 /// sweep still running past its bound ([`SweepFail::Running`]) keeps the

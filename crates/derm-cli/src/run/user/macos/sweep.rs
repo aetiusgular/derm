@@ -163,23 +163,57 @@ fn bootout(uid: u32) -> Option<String> {
         Ok(o) if o.status.success() => None,
         Ok(o) => {
             let said = String::from_utf8_lossy(&o.stderr);
-            let said = said.trim();
-            let said: String = said.chars().take(300).collect();
+            let said = super::sweep_log::clean(said.trim(), 300);
             Some(format!("launchctl bootout {domain}: {}: {said}", o.status))
         }
         Err(e) => Some(format!("launchctl bootout {domain}: not run: {e}")),
     }
 }
 
+/// A sweep that did not pass: the refusal, and what had run before it, for
+/// the system log ([`super::sweep_log`], I-6).
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub why: String,
+    /// The `kill(-1)` rounds sent, 0 when they did not end.
+    pub rounds: u32,
+    /// `launchctl bootout`'s result, `None` when it did not run.
+    pub bootout: Option<Result<(), String>>,
+}
+
 /// The whole of [`super::sweep_and_check`].
-pub(super) fn sweep_and_check(account: &str, uid: u32, gid: u32) -> Result<super::Swept, String> {
-    sweep_target_allowed(uid, gid).map_err(|e| format!("{e} ({account})"))?;
+pub(super) fn run(account: &str, uid: u32, gid: u32) -> Result<super::Swept, Refused> {
+    sweep_target_allowed(uid, gid).map_err(|e| Refused {
+        why: format!("{e} ({account})"),
+        rounds: 0,
+        bootout: None,
+    })?;
     #[cfg(target_os = "macos")]
-    let bootout = bootout(uid);
+    let (bootout, booted) = {
+        let failed = bootout(uid);
+        (failed.clone(), Some(failed.map_or(Ok(()), Err)))
+    };
     #[cfg(not(target_os = "macos"))]
-    let bootout = None;
+    let (bootout, booted) = (None, None);
+    let mut rounds = 0;
+    after_bootout(account, uid, gid, bootout, &mut rounds).map_err(|why| Refused {
+        why,
+        rounds,
+        bootout: booted,
+    })
+}
+
+/// Steps (2) and (3) and RCHK7-2's job check; `sent` is the rounds sent.
+fn after_bootout(
+    account: &str,
+    uid: u32,
+    gid: u32,
+    bootout: Option<String>,
+    sent: &mut u32,
+) -> Result<super::Swept, String> {
     let rounds =
         end_rounds(uid, gid).map_err(|e| format!("{e} ({account}); the chat is refused"))?;
+    *sent = rounds;
     // Step (3): the locked list, read again until empty or the bound.
     let until = Instant::now() + LIST_FOR;
     let pids = loop {
@@ -228,7 +262,7 @@ fn print_domain(uid: u32) -> Result<String, String> {
         Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
         Ok(o) => {
             let said = String::from_utf8_lossy(&o.stderr);
-            let said: String = said.trim().chars().take(300).collect();
+            let said = super::sweep_log::clean(said.trim(), 300);
             Err(format!("launchctl print {domain}: {}: {said}", o.status))
         }
         Err(e) => Err(format!("launchctl print {domain}: not run: {e}")),
@@ -268,7 +302,9 @@ pub(super) fn loaded_jobs_verdict(
             break;
         }
         if !t.is_empty() {
-            listed.push(t.split_whitespace().last().unwrap_or(t).to_string());
+            // A label is the account's own text: cleaned before it is said.
+            let label = t.split_whitespace().last().unwrap_or(t);
+            listed.push(super::sweep_log::clean(label, 100));
         }
     }
     if !closed {
@@ -315,8 +351,8 @@ mod tests {
         }
         let e = end_rounds(47_619, 47_619).unwrap_err();
         assert!(e.contains("drop to uid 47619"), "{e}");
-        let e = sweep_and_check("derm-x", 47_619, 47_619).unwrap_err();
-        assert!(e.contains("refused"), "{e}");
+        let e = run("derm-x", 47_619, 47_619).unwrap_err();
+        assert!(e.why.contains("refused") && e.rounds == 0, "{e:?}");
     }
 
     /// RCHK7-2: after a failed bootout, a listed job, a failed print, no
@@ -338,6 +374,10 @@ mod tests {
         let e =
             loaded_jobs_verdict(Ok("\tservices = {\n\t\t0 - a\n"), "derm-max", 47_611).unwrap_err();
         assert!(e.contains("does not close"), "{e}");
+        // I-6: a label sends the terminal and the log no control character.
+        let esc = "\tservices = {\n\t\t0 - a\u{1b}]0;t\u{7}\"b\n\t}\n";
+        let e = loaded_jobs_verdict(Ok(esc), "derm-max", 47_611).unwrap_err();
+        assert!(e.contains("(a?]0;t?'b)"), "{e:?}");
         let many: String = (0..7)
             .map(|i| format!("\t\t0 - job.{i}\n"))
             .collect::<String>();

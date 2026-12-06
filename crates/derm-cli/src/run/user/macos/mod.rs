@@ -45,6 +45,8 @@ pub(crate) mod run_as;
 pub(crate) mod stage;
 pub(crate) mod start;
 mod sweep;
+/// The sweep's line in the system log (I-6).
+pub(crate) mod sweep_log;
 /// `derm run`'s macOS arm (P3B-R4): the account, the I-3 start, RCHK4-2
 /// and the lock span after `run.start`.
 pub(crate) mod wire;
@@ -379,8 +381,8 @@ pub(crate) fn uid_list_verdict(
     ))
 }
 
-/// What [`sweep_and_check`] did before it let a start go on: for the start
-/// line and `run.start`'s `agentUser` (contract C11).
+/// What [`sweep_and_check`] did before it let a start go on: for the
+/// terminal's line and the system log's ([`sweep_log`]; contract C11, I-6).
 #[derive(Debug)]
 pub(crate) struct Swept {
     /// `launchctl bootout user/<uid>`'s failure, recorded (exit and what it
@@ -436,8 +438,11 @@ pub(crate) fn loaded_jobs_verdict(
 /// during a round, one launchd started) ends in `Err`, naming the account
 /// and the pids. `Err` for uid 0 and for the caller's own real uid, as
 /// [`end_processes_of`].
+// Declared by the base (contract section 2); the helper calls `sweep::run`
+// itself, whose refusal also carries what the log entry needs (I-6).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn sweep_and_check(account: &str, uid: u32, gid: u32) -> Result<Swept, String> {
-    sweep::sweep_and_check(account, uid, gid)
+    sweep::run(account, uid, gid).map_err(|r| r.why)
 }
 
 /// What the start check read about the account's keychain, inside the

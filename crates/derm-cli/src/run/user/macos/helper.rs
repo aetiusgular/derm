@@ -19,8 +19,9 @@
 //!    ([`launch::split_token`]);
 //! 7. `SessionCreate` (C5, B0 R4), and a new session read back;
 //! 8. when the daemon's list showed the account idle (`--idle`),
-//!    [`super::sweep_and_check`] (C2 (6), with RCHK7-2's job check) and the
-//!    sweep's line (C11). It runs here, as root and before the drop: its
+//!    [`super::sweep_and_check`] (C2 (6), with RCHK7-2's job check), its
+//!    result, passed or refused, in the system log ([`sweep_log`], I-6)
+//!    and the sweep's line (C11). It runs here, as root and before the drop: its
 //!    rounds fork children that drop to the account, which the helper
 //!    cannot do once it is the account;
 //! 9. drop to the account for good (groups, gid, uid; ids read back;
@@ -40,6 +41,8 @@
 //! reasons above (Look out in the status doc).
 
 use super::launch::{self, account_name_ok, chat_id_ok, inside, plain_abs, store_ok, PlanFile};
+use super::sweep::Refused;
+use super::sweep_log::{self, SweepLog};
 use super::{ChatEnvSpec, KeychainProbe, Swept};
 
 /// Seatbelt's command-line front end (C7).
@@ -103,7 +106,10 @@ pub(crate) trait Host {
     ) -> Result<String, String>;
     /// `SessionCreate(0, 0)`; `Ok(true)` when a new session was read back.
     fn session_create(&mut self) -> Result<bool, String>;
-    fn sweep(&mut self, account: &str, uid: u32, gid: u32) -> Result<Swept, String>;
+    fn sweep(&mut self, account: &str, uid: u32, gid: u32) -> Result<Swept, Refused>;
+    /// One sweep's result to the system log, as root (I-6). Returns
+    /// nothing: no log failure passes or refuses a sweep.
+    fn log(&mut self, entry: &SweepLog);
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String>;
     /// `security default-keychain -d user`'s path and `security
     /// show-keychain-info <expected>`'s exit, as the account.
@@ -587,6 +593,14 @@ fn caller_and_account(
     Ok((caller, acct))
 }
 
+/// The sweep, as root, and its result, passed or refused, in the system log
+/// before anything is printed (I-6). `what` is the entry's mode.
+fn swept(host: &mut dyn Host, what: &str, account: &str, acct: &Account) -> Result<Swept, String> {
+    let result = host.sweep(account, acct.uid, acct.gid);
+    host.log(&sweep_log::entry(what, account, acct.uid, &result));
+    result.map_err(|r| r.why)
+}
+
 fn same_real_path(host: &mut dyn Host, what: &str, p: &str) -> Result<(), String> {
     let real = host.real_path(p)?;
     if real != p {
@@ -628,7 +642,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     }
     // 8. As root, before the drop.
     if a.idle {
-        let swept = host.sweep(&a.account, acct.uid, acct.gid)?;
+        let swept = swept(host, &format!("start {}", a.chat), &a.account, &acct)?;
         if let Some(line) = super::start::sweep_line(&a.account, acct.uid, Some(&swept)) {
             host.say(&line);
         }
@@ -860,9 +874,9 @@ fn run_present(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
 /// sweep needs no session: `launchctl bootout user/<uid>` names its
 /// domain, `kill` and the process lists go by uid; so no fork follows a
 /// `SessionCreate` here). Its `Swept` is one JSON line on stdout, the
-/// sweep's line on stderr; exit 0, or 1 with the refusal. The caller holds
-/// the per-account lock (`lock.rs`) and read the daemon's list again under
-/// it; where `derm run` records the result is Tony's (I-6).
+/// sweep's line on stderr; exit 0, or 1 with the refusal. The result is in
+/// the system log too, passed or refused (I-6). The caller holds the
+/// per-account lock (`lock.rs`) and read the daemon's list again under it.
 ///
 /// P3B-R1 (C7's open chat folders; p4a review 2 L5): after a clean sweep,
 /// and only then, every entry of `<home>/chats` goes
@@ -880,7 +894,7 @@ fn run_sweep_only(host: &mut dyn Host, argv: &[String]) -> (u8, String) {
         let (account, home) = parse_sweep(argv)?;
         let (_, acct) = caller_and_account(host, &account, &home)?;
         same_real_path(host, "home", &home)?;
-        let swept = host.sweep(&account, acct.uid, acct.gid)?;
+        let swept = swept(host, "sweep-only", &account, &acct)?;
         let line = serde_json::json!({
             "account": account,
             "uid": acct.uid,
@@ -1060,8 +1074,12 @@ impl Host for RealHost {
         super::stage::fresh_session()
     }
 
-    fn sweep(&mut self, account: &str, uid: u32, gid: u32) -> Result<Swept, String> {
-        super::sweep_and_check(account, uid, gid)
+    fn sweep(&mut self, account: &str, uid: u32, gid: u32) -> Result<Swept, Refused> {
+        super::sweep::run(account, uid, gid)
+    }
+
+    fn log(&mut self, entry: &SweepLog) {
+        sweep_log::send(entry);
     }
 
     fn drop_to(&mut self, uid: u32, gid: u32) -> Result<(), String> {
