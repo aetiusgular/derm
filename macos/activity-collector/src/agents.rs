@@ -171,8 +171,14 @@ pub struct RegistryId {
 /// identity, never its target's); `None` when it cannot be read (missing,
 /// or a folder on the way refused), so missing and present differ.
 pub fn registry_identity(file: &Path) -> Option<RegistryId> {
-    let _ = file;
-    None
+    let m = fs::symlink_metadata(file).ok()?;
+    Some(RegistryId {
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        mtime: (m.mtime(), m.mtime_nsec()),
+        ctime: (m.ctime(), m.ctime_nsec()),
+    })
 }
 
 /// `O_NOFOLLOW` where the daemon runs (`libc` is a macOS-only dependency

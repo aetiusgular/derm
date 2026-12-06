@@ -304,8 +304,21 @@ impl Shared {
     /// differs from the one last read: missing to present and back count.
     /// True when it read C1.
     pub fn check_agent_registry(&self, now: Instant) -> bool {
-        let _ = now;
-        false
+        let mut watch = lock(&self.registry_watch);
+        if let Some(last) = watch.checked {
+            // `checked_duration_since`: a clock behind the last check waits.
+            match now.checked_duration_since(last) {
+                Some(gap) if gap >= REGISTRY_CHECK_EVERY => {}
+                _ => return false,
+            }
+        }
+        watch.checked = Some(now);
+        let before = self.registry.identity();
+        if watch.seen == Some(before) {
+            return false;
+        }
+        self.reload_as(&mut watch, before);
+        true
     }
 
     /// The reload, with C1's identity as taken before the read: a swap
@@ -728,6 +741,16 @@ pub fn run(config: &Config, allow: Arc<Allow>) -> io::Result<()> {
         .spawn(move || loop {
             thread::sleep(MAINTENANCE_EVERY);
             s.maintain(timefmt::now_ms());
+        })?;
+    // P4A-R1 (option e): C1 read again within a second of a change, off
+    // the ingest path; the start read, maintenance and registrations still
+    // read it too.
+    let s = Arc::clone(&shared);
+    thread::Builder::new()
+        .name("collector-registry".into())
+        .spawn(move || loop {
+            thread::sleep(REGISTRY_CHECK_EVERY);
+            s.check_agent_registry(Instant::now());
         })?;
     for (listener, kind) in [(register, SocketKind::Register), (read, SocketKind::Read)] {
         let s = Arc::clone(&shared);
