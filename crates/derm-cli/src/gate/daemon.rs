@@ -59,6 +59,21 @@ impl Env {
     }
     /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
     /// says here. Tests' homes are this environment's.
+    /// Where a tool may take `~` to be: the user record's home first, then
+    /// `HOME`, and in an account chat the `HOME` its harness started with (the
+    /// project's). derm's own files are only ever under the first.
+    pub fn homes(&self) -> Vec<PathBuf> {
+        let set = [self.get("HOME"), self.get(super::given::STARTED_HOME)];
+        let set = set.into_iter().flatten().map(PathBuf::from);
+        let mut homes: Vec<PathBuf> = Vec::new();
+        for h in self.home().into_iter().chain(set) {
+            if h.is_absolute() && !homes.contains(&h) {
+                homes.push(h);
+            }
+        }
+        homes
+    }
+
     pub fn home(&self) -> Option<PathBuf> {
         if derm_core::runtime::home_from_env() {
             return self

@@ -81,3 +81,5 @@ A third-party schema, added by the S build (1 Dec 2026), for the test of derm's 
 | packages/derm-orca/test/fixtures/orca-plugin.v2.schema.json | Orca's plugin manifest schema (format 2), copied unchanged (sha256 86d09a577a53c14dc41fc56817cd744ba256eae03186e2d6f545fdb251e5f589) | stablyai/orca at tag v1.4.281 (6d1c1d05c733b7ba27685e586c5b0e9927803654), docs/schemas/plugins/orca-plugin.v2.schema.json | MIT, Copyright (c) 2026 Lovecast Inc., LICENSES/MIT-Orca.txt |
 
 LICENSES/MIT-Orca.txt is that repository's LICENSE at the same tag.
+
+Unicode data in a dependency: the `derm` binary holds Unicode's normalization and general-category tables through the crates unicode-normalization 0.1.26 and unicode-properties 0.1.5 ((MIT OR Apache-2.0) AND Unicode-3.0, https://github.com/unicode-rs). unicode-normalization also brings tinyvec 1.13.3 (Zlib OR Apache-2.0 OR MIT).

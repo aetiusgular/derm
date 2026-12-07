@@ -156,8 +156,11 @@ fn kind_tool(kind: Option<&str>) -> (String, bool) {
 
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]). `changes`: the agent says the call changes files.
-fn really(mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
-    if d.action != Action::Allow || !(changes || super::real::writes(&d.normalized_tool)) {
+fn really(ctx: &Ctx, mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
+    let omp = ctx.harness == super::real::OMP;
+    if d.action != Action::Allow
+        || !(changes || super::real::writes(&d.normalized_tool, &ctx.harness))
+    {
         return d;
     }
     let Some(input) = input else {
@@ -167,8 +170,8 @@ fn really(mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
         return d;
     };
     let folders = super::real::with_own_folder(Vec::new());
-    let homes: Vec<_> = derm_core::runtime::home_dir().into_iter().collect();
-    if let Some(why) = super::real::reason(&d.normalized_tool, input, &folders, &homes) {
+    let homes = super::daemon::Env::process().homes();
+    if let Some(why) = super::real::reason(&d.normalized_tool, input, &folders, &homes, omp) {
         d.action = Action::Ask;
         d.reason = why;
     }
@@ -196,7 +199,7 @@ pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
         },
     );
     let changes = matches!(info.kind.as_deref(), Some("edit" | "delete" | "move"));
-    let d = really(d, changes, info.raw_input.as_ref());
+    let d = really(ctx, d, changes, info.raw_input.as_ref());
     let mut action = d.action;
     let mut reason = d.reason;
     // Case 73: an unnamed call is never allowed by derm alone.
@@ -309,7 +312,8 @@ fn store_refused(path: &str, reason: String) -> ClientCall {
 }
 
 /// M-6's reason when `input` reaches an agent account's sign-in store or Pi
-/// chat folder, from `derm acp`'s own folder and `$HOME`: `<permission>,
+/// chat folder, from `derm acp`'s own folder, `$HOME` and the user
+/// record's home: `<permission>,
 /// <why>`, as the hooks name it. `harness` is set for the agent's own tool
 /// (the `permission` route), which gets `account_store::check_for` and so
 /// its fail-safes, as the hooks do (separate review 4, open item 1); a
@@ -318,10 +322,11 @@ fn store_refused(path: &str, reason: String) -> ClientCall {
 fn store_reason(harness: Option<&str>, tool: &str, input: Option<&Value>) -> Option<String> {
     let home = std::env::var("HOME").ok();
     let input = input?;
-    let (step, why) = match harness {
-        Some(h) => super::account_store::check_for(h, tool, input, None, home.as_deref()),
-        None => super::account_store::check(tool, input, None, home.as_deref()),
-    }?;
+    let record = derm_core::runtime::home_dir();
+    let record = record.as_ref().map(|h| h.to_string_lossy());
+    let homes = [home.as_deref()];
+    let (step, why) =
+        super::account_store::check_homes(harness, tool, input, None, &homes, record.as_deref())?;
     Some(match derm_core::policy::permission_of(step) {
         Some(p) => p.reason(&why),
         None => why,
@@ -416,7 +421,7 @@ fn client_request(ctx: &Ctx, tool: &str, text: String, params: &Value) -> Client
             input_text: text.clone(),
         },
     );
-    let d = really(d, false, Some(params));
+    let d = really(ctx, d, false, Some(params));
     let (action, reason) = match d.action {
         Action::Ask if ctx.full_access => (
             Action::Deny,

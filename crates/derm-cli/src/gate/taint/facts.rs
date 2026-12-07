@@ -207,9 +207,49 @@ pub fn of(normalized: &str, input: &Value, cwd: &Path, home: Option<&Path>) -> F
     f
 }
 
+/// [`of`] with `~` under each of `homes`: what the call writes and runs by
+/// any of them counts.
+pub fn of_each(normalized: &str, input: &Value, cwd: &Path, homes: &[std::path::PathBuf]) -> Facts {
+    let mut facts = of(normalized, input, cwd, homes.first().map(|h| h.as_path()));
+    for home in homes.iter().skip(1) {
+        let more = of(normalized, input, cwd, Some(home));
+        facts.source = facts.source.or(more.source);
+        for w in more.writes {
+            if !facts.writes.contains(&w) {
+                facts.writes.push(w);
+            }
+        }
+        for r in more.runs {
+            if !facts.runs.contains(&r) {
+                facts.runs.push(r);
+            }
+        }
+    }
+    facts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tilde_is_read_under_each_home() {
+        let homes = ["/home/u", "/p/home"].map(std::path::PathBuf::from);
+        let f = of_each(
+            "write",
+            &json!({"file_path": "~/a.sh"}),
+            Path::new("/w"),
+            &homes,
+        );
+        assert_eq!(f.writes, ["/home/u/a.sh", "/p/home/a.sh"]);
+        let f = of_each(
+            "write",
+            &json!({"file_path": "a.sh"}),
+            Path::new("/w"),
+            &homes,
+        );
+        assert_eq!(f.writes, ["/w/a.sh"]);
+    }
     use serde_json::json;
 
     fn facts(tool: &str, input: Value) -> Facts {

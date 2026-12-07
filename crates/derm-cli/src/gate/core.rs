@@ -292,16 +292,17 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]).
 fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
-    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool) {
+    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool, &call.harness)
+    {
         let folders = super::real::with_own_folder(call.folders.clone());
-        // In an account chat the harness's own home is the project's.
-        let set = [env.get("HOME"), env.get(super::given::STARTED_HOME)];
-        let set = set.into_iter().flatten().map(std::path::PathBuf::from);
-        let mut homes: Vec<_> = env.home().into_iter().chain(set).collect();
-        homes.dedup();
-        if let Some(why) =
-            super::real::reason(&answer.normalized_tool, &call.tool_input, &folders, &homes)
-        {
+        let homes = env.homes();
+        if let Some(why) = super::real::reason(
+            &answer.normalized_tool,
+            &call.tool_input,
+            &folders,
+            &homes,
+            call.harness == super::real::OMP,
+        ) {
             // The redacted input stays: a yes runs that one.
             answer.action = Action::Ask;
             answer.reason = why;
@@ -423,18 +424,18 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     // asks whatever the policy allows (`account_store`); the redaction below
     // still applies to the ask.
     if answer.action == Action::Allow {
-        // `~` by the hook's own HOME and by the one the harness started with.
-        let started = env.get(super::given::STARTED_HOME);
-        let mut homes = std::iter::once(env.get("HOME")).chain(started.map(Some));
-        let reached = homes.find_map(|home| {
-            super::account_store::check_for(
-                &call.harness,
-                &answer.normalized_tool,
-                &call.tool_input,
-                call.cwd.as_deref(),
-                home,
-            )
-        });
+        // `~` by the hook's own HOME, by the one the harness started with and
+        // by the user record's.
+        let record = env.home();
+        let record = record.as_ref().map(|h| h.to_string_lossy());
+        let reached = super::account_store::check_homes(
+            Some(&call.harness),
+            &answer.normalized_tool,
+            &call.tool_input,
+            call.cwd.as_deref(),
+            &[env.get("HOME"), env.get(super::given::STARTED_HOME)],
+            record.as_deref(),
+        );
         if let Some((step, why)) = reached {
             answer.action = Action::Ask;
             answer.name_reason(policy::permission_of(step), why);

@@ -302,6 +302,27 @@ pub fn check_for(
     check_with(normalized, input, cwd, home, tries)
 }
 
+/// The first reach by any home `~` may be: each of `homes`, where the tool
+/// looks, by [`check_for`] (with no `harness` by [`check`]), and `record`, the
+/// user record's, by [`check`]: that a file is not there under it says
+/// nothing about the one the tool opens.
+pub fn check_homes(
+    harness: Option<&str>,
+    normalized: &str,
+    input: &Value,
+    cwd: Option<&Path>,
+    homes: &[Option<&str>],
+    record: Option<&str>,
+) -> Option<(Step<'static>, String)> {
+    let by = |home: Option<&str>| match harness {
+        Some(h) => check_for(h, normalized, input, cwd, home),
+        None => check(normalized, input, cwd, home),
+    };
+    by(homes.first().copied().flatten())
+        .or_else(|| homes.iter().skip(1).flatten().find_map(|h| by(Some(h))))
+        .or_else(|| check(normalized, input, cwd, Some(record?)))
+}
+
 /// The step and the reason when `normalized`'s input reaches a store; never
 /// the input's text. With no fail-safe, no unescaped spelling and no path
 /// language: [`check_for`] adds them for the harnesses that need them.
@@ -1473,6 +1494,30 @@ fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `~` is the tool's home, and the user record's too.
+    #[cfg(unix)]
+    #[test]
+    fn a_store_is_reached_by_either_home() {
+        let used = std::env::temp_dir().join(format!("derm-homes-{}", std::process::id()));
+        std::fs::create_dir_all(&used).unwrap();
+        std::fs::write(used.join("there"), "").unwrap();
+        let homes = [used.to_str()];
+        let by = |path: &str, record: &str| {
+            let input = serde_json::json!({ "path": path });
+            check_homes(Some("pi"), "read", &input, None, &homes, Some(record)).is_some()
+        };
+        let record = "/var/lib/derm/agents/box";
+        let got = [
+            by("~/signin/codex/auth.json", record),
+            by("~/there", record),
+        ];
+        std::fs::remove_dir_all(&used).unwrap();
+        assert_eq!(got, [true, false]);
+        let input = serde_json::json!({"path": "~/signin/codex/auth.json"});
+        assert!(check_homes(None, "read", &input, None, &homes, Some(record)).is_some());
+        assert!(check_homes(None, "read", &input, None, &homes, None).is_none());
+    }
 
     #[test]
     fn m6_a_path_is_placed_against_both_roots_by_parts() {
