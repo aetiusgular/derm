@@ -1,0 +1,607 @@
+"""Which installs derm's gate reads in a shell text, and so which
+`install.call` records it must have written: derm's own parser
+(crates/derm-core/src/installs/parse.rs at ff625db), in Python, for tapcmp's
+judge (C22V-1). The lists are that file's. The self-test runs derm's own cases
+(contracts/fixtures/installs) through it, so a change there shows here.
+
+`read(text)` is for text derm has folded: give it ASCII in lower case.
+"""
+
+import functools
+import re
+
+SHELLS = """sh bash zsh dash ksh mksh ash fish""".split()
+WRAPPERS = """
+    sudo doas env command exec builtin nohup time stdbuf chronic unbuffer nice ionice chrt taskset timeout xargs
+    corepack
+""".split()
+MANAGER_HEADS = """npm npx pnpm pn pnpx pnx yarn yarnpkg bun bunx uv uvx poetry pdm pipx cargo go py eval""".split()
+NPM_INSTALL = """install i in ins inst insta instal isnt isnta isntal isntall add install-test it""".split()
+NPM_UPDATE = """update up upgrade udpate""".split()
+NPM_EXEC = """exec x""".split()
+NPM_OTHER = """
+    ci clean-install install-clean isntall-clean install-ci-test cit clean-install-test sit run run-script rum urn
+    test t tst start stop restart ls list la ll view info show v outdated audit uninstall remove rm r un unlink
+    prune dedupe ddp find-dupes rebuild rb init create innit pack publish config c get set cache help explain why
+    query pkg version doctor root prefix bin link ln approve-scripts deny-scripts install-scripts sbom search fund
+    login logout whoami token owner access team org profile star stars unstar repo docs home bugs issues edit
+    explore diff dist-tag deprecate undeprecate unpublish ping completion hook shrinkwrap stage trust patch
+""".split()
+NPM_VALUED = """
+    -w --workspace --prefix -c --call --registry --userconfig --globalconfig --cache --omit --include
+    --install-strategy --cpu --os --libc --before --min-release-age --min-release-age-exclude --allow-scripts
+    --allow-directory --allow-file --allow-git --allow-remote --tag --loglevel --package
+""".split()
+PNPM_ADD = """add install i""".split()
+PNPM_UPDATE = """update up upgrade""".split()
+PNPM_OTHER = """
+    dlx exec run test t start ls list ll why outdated audit remove rm uninstall un prune rebuild rb store init
+    create pack publish config c link ln unlink import fetch patch patch-commit dedupe setup env root bin licenses
+    approve-builds ignored-builds deploy doctor server self-update cat-file cat-index find-hash recursive sbom
+    view info
+""".split()
+PNPM_VALUED = """
+    -c --dir -f --filter --filter-prod --workspace-dir --store-dir --state-dir --virtual-store-dir --global-dir
+    --registry --loglevel --reporter --cpu --os --libc --allow-build --lockfile-dir --save-prefix
+    --save-catalog-name --env-file --npmrc-auth-file --workspace-packages --https-proxy --http-proxy --no-proxy
+    --package --changed-files-ignore-pattern --test-pattern
+""".split()
+YARN_KNOWN = """
+    add dlx global up upgrade install run test remove info why list workspace workspaces exec node npm set config
+    cache init pack plugin constraints dedupe explain patch rebuild unlink link bin outdated audit autoclean check
+    create generate-lock-entry import licenses login logout owner policies publish tag team version versions
+""".split()
+YARN_VALUED = """
+    --cwd --mode --package --use-yarnrc --modules-folder --cache-folder --registry --network-timeout
+    --network-concurrency --mutex --global-folder --link-folder
+""".split()
+BUN_KNOWN = """
+    add a install i x update run test remove rm pm link unlink outdated audit info why publish patch init create c
+    build upgrade repl exec
+""".split()
+BUN_VALUED = """
+    -c --config --cwd --registry --backend --cache-dir --ca --cafile --env-file --concurrent-scripts
+    --network-concurrency --omit --linker --minimum-release-age --minimum-release-age-excludes --cpu --os --libc
+    -f --filter --catalog
+""".split()
+PIP_VALUED = """
+    -r --requirement -c --constraint -e --editable -t --target --config-settings -i --index-url --extra-index-url
+    -f --find-links --platform --python-version --implementation --abi --root --prefix --src --upgrade-strategy
+    --build-constraint --no-binary --only-binary --progress-bar --root-user-action --report --log --proxy
+    --retries --timeout --exists-action --trusted-host --cert --client-cert --cache-dir --use-feature
+    --use-deprecated --keyring-provider --python --resume-retries --uploaded-prior-to --requirements-from-script
+    --refresh-package --all-releases --only-final --group
+""".split()
+PIP_REGISTRY = """-i --index-url --extra-index-url -f --find-links""".split()
+UV_VALUED = """
+    --directory --project --cache-dir --config-file --color --python -p --allow-insecure-host --bounds --branch
+    --rev --tag --config-setting --config-settings-package --constraints -c --default-index --exclude-newer
+    --exclude-newer-package --extra --extra-index-url --find-links -f --fork-strategy --group --index
+    --index-strategy --index-url -i --keyring-provider --link-mode --marker -m --no-binary-package
+    --no-build-isolation-package --no-build-package --no-install-package --no-sources-package --optional --package
+    --prerelease --prerelease-package --refresh-package --reinstall-package --requirements -r --resolution
+    --script --upgrade-group --upgrade-package --build-constraints -b --editable -e --excludes --no-binary
+    --only-binary --output-format --overrides --prefix --python-platform --python-version --target -t
+    --torch-backend --env-file --from --with -w --with-editable --with-requirements --with-executables-from
+    --no-editable-package
+""".split()
+UV_REGISTRY = """--index --index-url -i --default-index --extra-index-url --find-links -f""".split()
+UV_KNOWN = """
+    add pip tool run sync lock remove init tree export venv build publish python cache self version help format
+    auth
+""".split()
+POETRY_VALUED = """
+    -g --group --extras --optional --python --platform --markers --source -p --project -c --directory
+""".split()
+PDM_VALUED = """
+    -p --project -l --lockfile --override --venv -k --skip --group -e --editable -c --config-setting
+""".split()
+PIPX_VALUED = """
+    --spec --python --pip-args --suffix -i --index-url --preinstall --include-resources-from --cooldown --app
+    --python-args --with
+""".split()
+CARGO_VALUED = """
+    --git --branch --tag --rev --path --base --registry --index --rename --features -f --target --manifest-path -p
+    --package --version --vers --root --jobs -j --target-dir --profile --bin --example --color --config -z
+    --message-format --lockfile-path --precise
+""".split()
+GO_VALUED = """
+    -c -o -tags -ldflags -gcflags -asmflags -mod -modfile -p -exec -overlay -pgo -pkgdir -toolexec -buildmode
+    -compiler -gccgoflags -installsuffix
+""".split()
+PIP_KNOWN = """
+    install download wheel uninstall list show freeze check config cache index inspect hash help debug completion
+    lock
+""".split()
+POETRY_KNOWN = """
+    add update install lock sync remove show run build publish init new check config env cache export list search
+    self source version debug about help python
+""".split()
+PDM_KNOWN = """
+    add update install sync lock remove list run build publish init info show search config venv cache export
+    import fix outdated self use python py
+""".split()
+PIPX_KNOWN = """
+    install install-all inject upgrade upgrade-all upgrade-shared uninstall uninstall-all reinstall reinstall-all
+    list interpreter run runpip ensurepath environment completions pin unpin
+""".split()
+CARGO_KNOWN = """
+    add install update build b check c run r test t remove rm uninstall fetch generate-lockfile tree metadata new
+    init clean doc fmt clippy publish search vendor fix bench help login logout owner package pkgid yank info
+    locate-project report rustc rustdoc verify-project version
+""".split()
+GO_KNOWN = """
+    get install run build mod test vet fmt generate list env version work tool clean doc fix help bug telemetry
+""".split()
+NPX_VALUED = """-p --package -c --call -w --workspace --registry --prefix --cache --userconfig --loglevel""".split()
+DLX_VALUED = """--package -p --allow-build --cpu --os --libc --registry --dir""".split()
+STDIN, SPACE = "\0stdin\0", " \t\n\v\f\r"
+MOST = 8  # records for one call (gate/core.rs:32)
+
+
+def commands(text, cut=False):
+    """Simple commands, each a list of words. Of a text cut short, without the
+    last: more of it may follow."""
+    out, words, word, quote, skip, n = [], [], None, None, False, 0
+
+    def end_word():
+        nonlocal word, skip
+        if word is not None:
+            if not skip:
+                words.append(word)
+            skip = False
+        word = None
+
+    def end():
+        nonlocal words, skip
+        end_word()
+        if words:
+            out.append(words)
+        words, skip = [], False
+
+    while n < len(text):
+        c = text[n]
+        if quote:
+            if c == quote:
+                quote = None
+            else:
+                word += c
+        elif c in "'\"":
+            quote, word = c, word or ""
+        elif c == "#" and word is None:
+            while n < len(text) and text[n] != "\n":
+                n += 1
+            if n == len(text) and cut:
+                return out
+            end()
+        elif c in ";&|()\n\r":
+            end()
+        elif c in "<>":
+            if word and re.fullmatch("[0-9]+", word):
+                word = None
+            end_word()
+            while text[n + 1:n + 2] in (">", "<", "&", "|"):
+                n += 1
+            skip = True
+        elif c in " \t\v\f":
+            end_word()
+        else:
+            word = (word or "") + c
+        n += 1
+    if not cut:
+        end()
+    return out
+
+
+def is_assignment(w):
+    return bool(re.match(r"[a-z_][a-z0-9_]*=", w))
+
+
+def base(w):
+    return w.rpartition("/")[2].removesuffix(".exe").removesuffix(".cmd")
+
+
+def versioned(w, stem):
+    return bool(re.fullmatch(stem + r"([0-9]+(\.[0-9]+)?)?", w))
+
+
+def is_head(w):
+    b = base(w)
+    return b in WRAPPERS + MANAGER_HEADS + SHELLS or versioned(b, "pip") or versioned(b, "python")
+
+
+def read(text, cut=False):
+    """Every install in the text, in order: {manager, form, global, packages, unseen}."""
+    out = []
+    for words in commands(text, cut):
+        command(words, 0, out)
+    return out
+
+
+def walk(text, depth, out):
+    for words in commands(text) if depth <= 4 else ():
+        command(words, depth, out)
+
+
+def command(words, depth, out):
+    stdin = False
+    for _ in range(16):
+        while words and is_assignment(words[0]):
+            words = words[1:]
+        if not words:
+            return None
+        head, rest = base(words[0]), words[1:]
+        if head == "env":
+            at = next((n for n, w in enumerate(rest) if w in ("-s", "--split-string") or w.startswith("--split-string=")), None)
+            if at is not None:
+                own = [rest[at].removeprefix("--split-string=")] if "=" in rest[at] else rest[at + 1:at + 2]
+                return walk(own[0], depth + 1, out) if own else None
+        if head == "eval":
+            return walk(" ".join(rest), depth + 1, out)
+        if head in SHELLS:
+            text = shell_string(rest)
+            return None if text is None else walk(text, depth + 1, out)
+        if head not in WRAPPERS:
+            break
+        at = next((n for n, w in enumerate(rest) if not is_assignment(w) and is_head(w)), None)
+        if at is None:
+            return None
+        words = rest[at:] + [STDIN] * (head == "xargs")
+        stdin = stdin or head == "xargs"
+    before = len(out)
+    manager(words, depth, out)
+    for x in out[before:] if stdin else ():
+        x["unseen"] += [] if "stdin" in x["unseen"] else ["stdin"]
+    return None
+
+
+def shell_string(words):
+    n = 0
+    while n < len(words):
+        w = words[n]
+        if w == "--" or not w.startswith("-"):
+            return None
+        if re.fullmatch("-[a-z]*c[a-z]*", w):
+            return words[n + 1] if n + 1 < len(words) else None
+        n += 2 if w == "-o" else 1
+    return None
+
+
+def python_module(words):
+    for n, w in enumerate(words):
+        if w == "-m":
+            return (words[n + 1], words[n + 2:]) if n + 1 < len(words) else None
+        if w.startswith("-m"):
+            return w[2:], words[n + 1:]
+        if w in ("-c", "--"):
+            return None
+        if not w.startswith("-") and not (n and words[n - 1] in ("-w", "-x")):
+            return None
+    return None
+
+
+def manager(words, depth, out):
+    head, rest = base(words[0]), words[1:]
+    if versioned(head, "python") or head == "py":
+        module, rest = python_module(rest) or ("", [])
+        head = module if module in ("uv", "pipx") or versioned(module, "pip") else ""
+    if versioned(head, "pip"):
+        head = "pip"
+    run = {"npm": functools.partial(npm, depth=depth), "npx": functools.partial(npx, depth=depth), "pnpm": pnpm, "pn": pnpm,
+           "pnpx": functools.partial(dlx, "pnpm"), "pnx": functools.partial(dlx, "pnpm"), "yarn": yarn, "yarnpkg": yarn,
+           "bun": bun, "bunx": bunx, "uv": uv, "uvx": uv_run, "poetry": poetry, "pdm": pdm, "pipx": pipx, "cargo": cargo,
+           "go": go, "pip": pip}.get(head)
+    out += run(rest) if run else []
+
+
+# --- Specs: (name, version), or why derm does not name it ---
+
+
+def version_of(v):
+    """The version, None for none, False for what derm does not take for one."""
+    return (bool(re.fullmatch(r"[a-z0-9.^~<>=!*+_, -]{1,64}", v)) and v) if v else None
+
+
+def url(s):
+    return s.startswith("git@") or bool(re.match(r"[a-z][a-z0-9+.-]*://", s))
+
+
+def path(s):
+    return s.startswith((".", "/", "~", "file:")) or s.endswith((".tgz", ".tar.gz", ".tar", ".zip", ".whl"))
+
+
+def npm_spec(s):
+    if s.startswith(("git+", "github:", "gitlab:", "bitbucket:", "gist:")):
+        return "git"
+    if url(s):
+        return "url"
+    if path(s) or s.startswith(("workspace:", "link:", "portal:", "patch:")):
+        return "path"
+    at = s.find("@", 1)
+    name, range_ = (s, "") if at < 0 else (s[:at], s[at + 1:])
+    if range_.startswith("npm:"):
+        return npm_spec(range_[4:])
+    if range_.startswith(("git", "http", "file:")) or "/" in range_:
+        return "path" if range_.startswith("file:") else "git"
+    if not re.fullmatch(r"(@[a-z0-9~][a-z0-9._~-]*/)?[a-z0-9~][a-z0-9._~-]*", name):
+        return "git" if re.fullmatch(r"[a-z0-9._-]+/[a-z0-9._-]+", s.partition("#")[0]) else "spec"
+    version = version_of(range_)
+    return "spec" if version is False else (name[:214], version)
+
+
+def pypi_spec(s, poetry_at=False):
+    if s.startswith(("git+", "hg+", "svn+", "bzr+")):
+        return "git"
+    if url(s) or path(s):
+        return "url" if url(s) else "path"
+    m = re.fullmatch(r"([a-z0-9][a-z0-9._-]*+)(?:\[[a-z0-9._, -]*\]|(?!\[))(.*)", s, re.S)
+    if not m or re.search("[._-]$", m[1]):
+        return "spec"
+    name, rest = re.sub("[-_.]+", "-", m[1]), m[2].strip(SPACE)
+    if rest.startswith("@"):
+        if not poetry_at:
+            return "url"
+        rest = rest[1:].strip(SPACE)
+    if ";" in rest:
+        rest = rest.partition(";")[0].strip(SPACE)
+    version = version_of(rest.removeprefix("===") if rest.startswith("===") else rest.removeprefix("=="))
+    return "spec" if version is False else (name, version)
+
+
+def crate_spec(s):
+    if url(s) or path(s):
+        return "url" if url(s) else "path"
+    name, _, range_ = s.partition("@")
+    version = version_of(range_.removeprefix("="))
+    return (name, version) if re.fullmatch("[a-z0-9_-]{1,64}", name) and version is not False else "spec"
+
+
+def go_spec(s):
+    name, _, range_ = s.partition("@")
+    if s in (".", "all", "...") or s.startswith(("./", "../", "/")) or range_ == "none":
+        return None
+    name, version = name.removesuffix("/..."), version_of(range_)
+    good = re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+(/[a-z0-9._~+-]+)*", name)
+    return (name, version) if good and version is not False else "spec"
+
+
+# --- Words into options and the rest ---
+
+
+class Args:
+    def __init__(self, words, valued, first=False):
+        self.plain, self.values, self.flags, self.after, n = [], [], [], [], 0
+        while n < len(words):
+            w = words[n]
+            n += 1
+            if w == "--" or not w.startswith("-") or w == "-":
+                if w != "--":
+                    self.plain.append(w)
+                if w == "--" or first:
+                    self.after = words[n:]
+                    break
+            elif "=" in w:
+                self.values.append(tuple(w.split("=", 1)))
+            elif w in valued and n < len(words):
+                self.values.append((w, words[n]))
+                n += 1
+            else:
+                self.flags.append(w)
+
+    def of(self, *names):
+        return [v for n in names for k, v in self.values if k == n]
+
+    def has(self, *names):
+        return any(n in self.flags or self.of(n) for n in names)
+
+
+def subcommand(words, known, valued):
+    """The first word that is one of `known`, and the words without it."""
+    n = 0
+    while n < len(words):
+        w = words[n]
+        if w == "--":
+            break
+        if w.startswith("-"):
+            n += w in valued and "=" not in w
+        elif w in known:
+            return w, words[:n] + words[n + 1:]
+        n += 1
+    return None, []
+
+
+def join_at(words):
+    """`name @ url` is one spec."""
+    out, n = [], 0
+    while n < len(words):
+        three = words[n + 1:n + 2] == ["@"] and n + 2 < len(words)
+        out.append(f"{words[n]} @ {words[n + 2]}" if three else words[n])
+        n += 3 if three else 1
+    return out
+
+
+def install(manager_, specs, spec, unseen=(), form="add", everywhere=False):
+    out = {"manager": manager_, "form": form, "global": everywhere, "packages": [], "unseen": list(unseen)}
+    for s in specs:
+        got = "stdin" if s == STDIN else spec(s)
+        if isinstance(got, tuple):
+            out["packages"].append(got)
+        elif got and got not in out["unseen"]:
+            out["unseen"].append(got)
+    return [out]
+
+
+def flagged(a, **names):
+    return [k for k, v in names.items() if a.has(*v)]
+
+
+REGISTRY = ("--registry",)
+
+
+def npm(words, depth):
+    name, rest = subcommand(words, NPM_INSTALL + NPM_UPDATE + NPM_EXEC + NPM_OTHER, NPM_VALUED)
+    if name in NPM_EXEC:
+        return npx(rest, depth)
+    return npm_like("npm", name, rest, NPM_VALUED, NPM_INSTALL, NPM_UPDATE)
+
+
+def npm_like(manager_, name, rest, valued, add, update, registry=REGISTRY, everywhere=False):
+    a = Args(rest, valued)
+    everywhere = everywhere or (manager_ != "yarn" and a.has("-g", "--global"))
+    if name in update or (name in add and a.plain):
+        own = ["update"] * (name in update) + flagged(a, registry=REGISTRY if name in add else registry)
+        return install(manager_, a.plain, npm_spec, own, everywhere=everywhere)
+    return []
+
+
+def npx(words, depth):
+    a, out = Args(words, NPX_VALUED, first=True), []
+    call = a.of("-c", "--call")
+    for c in call:
+        walk(c, depth + 1, out)
+    first = (a.plain + [w for w in a.after if not w.startswith("-")])[:1]
+    specs = a.of("-p", "--package") or (first if not call else [])
+    return out + (install("npm", specs, npm_spec, flagged(a, registry=REGISTRY), "run") if specs else [])
+
+
+def pnpm(words):
+    name, rest = subcommand(words, PNPM_ADD + PNPM_UPDATE + PNPM_OTHER, PNPM_VALUED)
+    return dlx("pnpm", rest) if name == "dlx" else npm_like("pnpm", name, rest, PNPM_VALUED, PNPM_ADD, PNPM_UPDATE)
+
+
+def dlx(manager_, words):
+    a = Args(words, DLX_VALUED, first=True)
+    first = a.plain[:1]
+    if first and a.has("-c", "--shell-mode"):
+        first = [w for c in commands(first[0])[:1] for w in c[:1]]
+    specs = a.of("--package", "-p") or first
+    return install(manager_, specs, npm_spec, flagged(a, registry=REGISTRY), "run") if specs else []
+
+
+def yarn(words, everywhere=False):
+    name, rest = subcommand(words, YARN_KNOWN, YARN_VALUED)
+    if name == "dlx":
+        return dlx("yarn", rest)
+    if name == "workspace":
+        return yarn(Args(rest, YARN_VALUED, first=True).after, everywhere)
+    if name == "global":
+        return yarn(rest, True)
+    return npm_like("yarn", name, rest, YARN_VALUED, ("add",), ("up", "upgrade"), (), everywhere)
+
+
+def bun(words):
+    name, rest = subcommand(words, BUN_KNOWN, BUN_VALUED)
+    return bunx(rest) if name == "x" else npm_like("bun", name, rest, BUN_VALUED, ("add", "a", "install", "i"), ("update",), ())
+
+
+def bunx(words):
+    a = Args(words, BUN_VALUED + ["-p", "--package"], first=True)
+    specs = a.of("-p", "--package") or a.plain[:1]
+    return install("bun", specs, npm_spec, flagged(a, registry=REGISTRY), "run") if specs else []
+
+
+def pypi(manager_, a, registry, requirements, editable=("-e", "--editable")):
+    """An install that names something, or an option that stands for it."""
+    unseen, specs = flagged(a, registry=registry, requirements=requirements, path=editable), join_at(a.plain)
+    return install(manager_, specs, pypi_spec, unseen) if specs or unseen else []
+
+
+def pip(words):
+    name, rest = subcommand(words, PIP_KNOWN, PIP_VALUED)
+    needs = ("-r", "--requirement", "--requirements-from-script", "--group")
+    return pypi("pip", Args(rest, PIP_VALUED), PIP_REGISTRY, needs) if name == "install" else []
+
+
+def uv(words):
+    name, rest = subcommand(words, UV_KNOWN, UV_VALUED)
+    if name == "pip":
+        name, rest = subcommand(rest, "install sync compile uninstall list show freeze check tree".split(), UV_VALUED)
+        return pypi("uv", Args(rest, UV_VALUED), UV_REGISTRY, ("-r", "--requirements")) if name == "install" else []
+    if name == "tool":
+        name, rest = subcommand(rest, "run install upgrade list uninstall update-shell dir".split(), UV_VALUED)
+        if name == "install":
+            a = Args(rest, UV_VALUED)
+            own = flagged(a, registry=UV_REGISTRY, requirements=("--with-requirements",), path=("--with-editable",))
+            specs = join_at(a.plain) + a.of("--with", "-w", "--with-executables-from")
+            return install("uv", specs, pypi_spec, own, everywhere=True)
+        return uv_run(rest) if name == "run" else \
+            install("uv", [], pypi_spec, ["update"], everywhere=True) if name == "upgrade" else []
+    a, out = Args(rest, UV_VALUED), []
+    if name == "add":
+        return pypi("uv", a, UV_REGISTRY, ("-r", "--requirements"))
+    if name in ("sync", "lock", "run") and a.has("-u", "--upgrade", "--upgrade-package"):
+        out += install("uv", [], pypi_spec, ["update"])
+    withs, needs = a.of("--with", "-w"), flagged(a, requirements=("--with-requirements",))
+    if name == "run" and (withs or needs):
+        out += install("uv", withs, pypi_spec, needs + flagged(a, registry=UV_REGISTRY), "run")
+    return out
+
+
+def uv_run(words):
+    a = Args(words, UV_VALUED, first=True)
+    specs = a.of("--from") or [f if " @ " in f else f.replace("@", "==", 1) for f in a.plain[:1]]
+    specs += a.of("--with", "-w")
+    own = flagged(a, registry=UV_REGISTRY, requirements=("--with-requirements",), path=("--with-editable",))
+    return install("uv", specs, pypi_spec, own, "run") if specs else []
+
+
+def poetry(words):
+    name, rest = subcommand(words, POETRY_KNOWN, POETRY_VALUED)
+    a, spec = Args(rest, POETRY_VALUED), functools.partial(pypi_spec, poetry_at=True)
+    source = flagged(a, registry=("--source",))
+    if name == "update" or (name == "add" and a.plain):
+        return install("poetry", a.plain, spec, ["update"] * (name == "update") + source)
+    if name == "self":
+        name, rest = subcommand(rest, ("add", "update", "install"), POETRY_VALUED)
+        return install("poetry", Args(rest, POETRY_VALUED).plain, spec) if name == "add" else []
+    return []
+
+
+def pdm(words):
+    name, rest = subcommand(words, PDM_KNOWN, PDM_VALUED)
+    a = Args(rest, PDM_VALUED)
+    own = flagged(a, path=("-e", "--editable"))
+    if name == "add" and (a.plain or own):
+        return install("pdm", a.plain, pypi_spec, own)
+    return install("pdm", a.plain, pypi_spec, ["update"]) if name == "update" else []
+
+
+def pipx(words):
+    name, rest = subcommand(words, PIPX_KNOWN, PIPX_VALUED)
+    a = Args(rest, PIPX_VALUED, first=name == "run")
+    own = flagged(a, registry=("-i", "--index-url"), spec=("--pip-args",))
+    if name == "install":
+        return install("pipx", a.plain + a.of("--preinstall"), pypi_spec, own, everywhere=True)
+    if name == "inject":
+        return install("pipx", a.plain[1:], pypi_spec, own, everywhere=True)
+    if name == "run":
+        return install("pipx", (a.of("--spec") or a.plain[:1]) + a.of("--with"), pypi_spec, own, "run")
+    return install("pipx", [], pypi_spec, ["update"], everywhere=True) if name in ("upgrade", "upgrade-all") else []
+
+
+def cargo(words):
+    name, rest = subcommand(words, CARGO_KNOWN, CARGO_VALUED)
+    a = Args(rest, CARGO_VALUED)
+    own = flagged(a, git=("--git",), path=("--path",), registry=("--registry", "--index"))
+    if name == "add" and (a.plain or own):
+        return install("cargo", a.plain, crate_spec, own)
+    if name == "install" and (a.plain or own):
+        version = a.of("--version", "--vers")[:1]
+        specs = [f"{p}@{version[0]}" if version and "@" not in p else p for p in a.plain]
+        return install("cargo", specs, crate_spec, own, everywhere=True)
+    if name == "update":
+        named, precise = a.of("-p", "--package"), a.of("--precise")[:1]
+        specs = [f"{n}@{precise[0]}" if precise else n for n in named] + a.plain
+        return install("cargo", specs, crate_spec, [] if precise and named else ["update"])
+    return []
+
+
+def go(words):
+    name, rest = subcommand(words, GO_KNOWN, GO_VALUED + ["-covermode", "-coverpkg"])
+    a, out = Args(rest, GO_VALUED), []
+    if name == "get":
+        out = install("go", a.plain, go_spec, flagged(a, update=("-u",)))
+    if name in ("install", "run"):
+        own = [p for p in (a.plain[:1] if name == "run" else a.plain) if "@" in p]
+        out = install("go", own, go_spec, (), "run" if name == "run" else "add", name == "install") if own else []
+    return [x for x in out if x["packages"] or x["unseen"]]

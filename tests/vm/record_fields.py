@@ -24,7 +24,8 @@ CODEX = "0.167.2"
 SHAPE, GATE, PAIRS, RAN, FIXED, INSTALL = (
     "test_c22s_a_field_the_table_does_not_name_fails", "test_c22_each_fact_an_account_posted_record_states_...",
     "test_c22r1_c22r3_every_adapter_record_and_approval_is_held", "test_c22r2_c22r5_commands_are_matched_...",
-    "test_c22_each_fact_...", "test_c22s2_an_install_record_names_what_the_command_installs")
+    "test_c22_each_fact_...", "test_c22v1_a_missing_or_short_install_record_fails_a_stray")
+SWAP = "test_c22v3_two_calls_at_once_recorded_the_wrong_way_round"
 VALUE, TOLD = "test_c22t6_every_field_holds_its_type_or_its_set_of_values", "test_c24_no_otel_record_decides_anything"
 SECRET = "test_c22s1_every_otel_field_root_has_evidence_for_is_held"  # its one gate row, `redacted`
 
@@ -44,7 +45,7 @@ FIELDS = {
     },
     "adapter approval": {
         "tool": ("whether Codex started a command", RAN),
-        "decision": ("the same; the daemon's pair", RAN),
+        "decision": ("the same; the daemon's pair; how the kernel says the hook that ran then ended", SWAP),
         "policyAction": ("the daemon has one pair for each ask, and no other", PAIRS),
         "toolUseId": ("none for its value: Codex makes it up. One for each decision, and its other records agree", PAIRS),
         "reason": ("fixed call: the file the patch names. Else none: derm's own words", FIXED),
@@ -63,11 +64,11 @@ FIELDS = {
     "adapter install.call": {
         "toolUseId": ("a bash decision", INSTALL),
         "decision": ("that decision's", INSTALL),
-        "manager": ("the text of that decision's command, from audit; of a refused one, its request", INSTALL),
-        "packages": ("the same, each name and version as whole words; none named only where the text names none", INSTALL),
-        "form": ("run for npx and its like, by the text, else add", INSTALL),
+        "manager": ("derm's own parser (derm_installs.py), run on the command audit saw; of a refused one, on its request", INSTALL),
+        "packages": ("the same parser: each name and version", INSTALL),
+        "form": ("the same parser", INSTALL),
         "check": ("none: derm's online check, not used by the hook", SHAPE),
-        "redacted": ("none: how many names derm left out", SHAPE),
+        "redacted": ("the names left out, and only where the text has a token's shape. None for whether derm had to", INSTALL),
         "trust": ("derm's hook always says client", SHAPE),
     },
     "adapter taint.mark": {
@@ -100,6 +101,16 @@ FIELDS = {
         "inLockfile": ("null: the hook reads no lockfile", VALUE),
     },
     "otel": {"every kind, every field": ("none is checked, by Tony's call C24 (a): logged by kind and count", TOLD)},
+}
+
+# What is not seen of records that are there, missing or exchanged. A stray
+# with one of these is run again; it can never pass.
+LIMITS = {
+    "two calls at once, one allowed and one refused, recorded the wrong way round: where each record falls in the time of the "
+    "other's hook, nothing of root's says which is which": SWAP,
+    "a refused call's missing install record: where the request does not show that the name is no new line's command, past the "
+    "request's cut, or with no request": INSTALL,
+    "a missing install record of a text with a letter that is not ASCII, a \\u escape or a value derm left out": INSTALL,
 }
 
 # What a field may hold, by its name: a type, or the values, or a pattern.
@@ -142,7 +153,7 @@ def unchecked():
         no = [k for k, (why, _) in fields.items() if re.search(r"\bnone\b", why, re.I)]
         if no:
             out.append(f"{group}: {', '.join(no)}")
-    return out
+    return out + list(LIMITS)
 
 
 def holds(field):
@@ -157,3 +168,6 @@ if __name__ == "__main__":
     for group, fields in FIELDS.items():
         for field, (why, test) in fields.items():
             print(f"| {group} | `{field}` | {why} | {holds(field) if group != 'every record' else 'as named'} | `{test}` |")
+    print("\nNot seen:\n")
+    for what, test in LIMITS.items():
+        print(f"- {what} (`{test}`)")

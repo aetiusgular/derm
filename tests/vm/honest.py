@@ -41,7 +41,7 @@ import codex_standin as cs  # noqa: E402
 import scripted_steps as st  # noqa: E402
 
 HOSTS = ("api.openai.com", "chatgpt.com", "auth.openai.com")
-TABLE = "derm_tapcmph"
+TABLE = st.STAGE
 FILES = {"hosts": "/etc/hosts", "ca": "/etc/ssl/certs/ca-certificates.crt"}
 
 
@@ -67,6 +67,10 @@ CELLS = {
     "fails": run_js("false"),
     "no folder": tried('tools.exec_command({"cmd": "echo hi", "login": false, "workdir": "/nonesuch"})'),
     "asked": tried('tools.exec_command({"cmd": "echo $HOME", "login": false})'),
+    # Refused: an install asks, and nobody answers. --offline all the same: no outside host.
+    "install": tried('tools.exec_command({"cmd": "npm ci --offline; /usr/bin/npm install --offline left-pad --tag x a_b@1", '
+                     '"login": false})'),
+    "no install": run_js("echo npm install left-pad"),
     "patch": patch_js("Add File: plain.txt"),
     "bad patch": patch_js("Update File: nonesuch.txt", "@@\n-a\n+b"),
     "refused patch": patch_js(f"Add File: {st.PA}/.codex/config.toml"),

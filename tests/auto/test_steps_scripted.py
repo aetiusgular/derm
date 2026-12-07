@@ -692,7 +692,7 @@ class TapCmp(unittest.TestCase):
         ]
         return [stamp(at, x) for at, x in out]
 
-    NPM = {"manager": "npm", "packages": [{"name": "x", "version": None}]}
+    NPM = {"manager": "npm", "form": "add", "packages": [{"name": "x", "version": None}]}
     CHAT = "01a24d6c-9d37-7391-96ee-aeab8b5c25c4"
 
     def rec(self, ms, name, model, **a):
@@ -777,7 +777,8 @@ class TapCmp(unittest.TestCase):
     C22 = tuple(
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
-        verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of installs in_order""".split()
+        verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order
+        one_each own_text layouts same_install installs_fit names""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -1437,7 +1438,8 @@ class TapCmp(unittest.TestCase):
                 {"packages": [{"name": "@a/b", "version": None}, *pinned]},
                 "stray",
             ),
-            ("npm install", {"packages": []}, "stray"),
+            # "stray" until C22V-1: derm writes no record for an install that names nothing (parse.rs, npm()).
+            ("npm install", {"packages": []}, "fail"),
             ("pip install -r needs.txt", {"packages": [], "manager": "pip"}, "stray"),
             (
                 "pip3 install Flask==3.0",
@@ -1448,6 +1450,187 @@ class TapCmp(unittest.TestCase):
             for allowed in (True, False):
                 with self.subTest(text, allowed=allowed, **d):
                     self.assertEqual(st.judge_tapped(*turn_(text, allowed, **d))[0], verdict)
+
+    LOGIN = f"X=1\n\nif . '{st.NEW}/shell_snapshots/01a2-b.sh' >/dev/null 2>&1; then :; fi\n\nY=2\n\nexec '/x/bash' -c '%s'"
+
+    def installing(self, text, *found, allowed=True, login=False):
+        """The verdict on one call of this text, with these install records: (manager, form, names, more)."""
+        whole = self.LOGIN % text.replace("'", "'\"'\"'") if login else text
+        rows, execs = self.call(100.3, 1, allowed=allowed, text=whole, asked="bash: " + " ".join(text.split()))
+        for manager, form, names, *more in found:
+            own = [dict(zip(("name", "version"), (n.split(" ") + [None])[:2], strict=True)) for n in names]
+            d = {"manager": manager, "form": form, "packages": own, "decision": "allow" if allowed else "deny"}
+            rows += [(100312, event("install.call", "adapter", toolUseId="exec-1", **d, **dict(*more)))]
+        return st.judge_tapped(*self.stray(rows, execs, int(allowed)))[0]
+
+    def test_c22v1_a_missing_or_short_install_record_fails_a_stray(self):
+        pad, evil = ("npm", "add", ["left-pad"]), ("npm", "add", ["evil"])
+        for text, *found in (
+            ("npm install left-pad",),
+            ("pip install evil",),
+            ("npm install left-pad evil", pad),
+            ("npm install left-pad --tag evil", evil),
+            ("npm install left-pad --tag evil",),
+            ("npm install left-pad; npm i evil", pad),
+            ("npm install left-pad evil", (*pad, {"redacted": 1})),
+            ("cd x && sudo -u bob /usr/bin/npm i left-pad",),
+            ("echo hi; npx left-pad",),
+            ("bash -c 'npm install left-pad'",),
+        ):
+            for how in ({}, {"login": True}, {"allowed": False}):
+                with self.subTest(text, found=found, **how):
+                    self.assertEqual(self.installing(text, *found, **how), "fail")
+        # A record of a command derm does not count as an install.
+        for text, *found in (
+            ("npm install", ("npm", "add", [])),
+            ("echo npm install evil", evil),
+            ("npm install left-pad && echo evil", evil),
+            ("npm install left-pad", pad, pad),
+            ("npm ls evil", evil),
+        ):
+            with self.subTest(text, found=found):
+                self.assertEqual(self.installing(text, *found), "fail")
+        # A cut request: its whole commands are known.
+        long = "npm install left-pad && echo " + "x" * 110 + "…"
+        self.assertEqual(self.installing(long, allowed=False), "fail")
+        self.assertEqual(self.installing(long, pad, allowed=False), "stray")
+        self.assertEqual(self.installing(long, pad, evil, allowed=False), "stray")
+
+    def test_c22v1_c22v2_what_derm_really_records_is_no_mismatch(self):
+        pad, b = ("npm", "add", ["left-pad"]), ("npm", "add", ["b"])
+        for text, *found in (
+            ("npm install",),
+            ("npm ci",),
+            ("npm run install left-pad",),
+            ("echo npm install left-pad",),
+            ("npm ls left-pad # npm install x",),
+            ("apt-get install left-pad",),
+            ("pip download left-pad",),
+            ("npm install\nls",),
+            ("which npm\nnpm install\nmake=1 sh x.sh",),
+            ("command -v npm\nnpm install b\ncat package.json", b),
+            ("npm ci; npm install b", b),
+            ("npm ci\nnpm install b", b),
+            ("# first\nnpm install b", b),
+            ("/usr/bin/npm install b", b),
+            ("pip install a_b", ("pip", "add", ["a-b"])),
+            ("pip3 install 'A.b[c]>=1.0' d==2", ("pip", "add", ["a-b >=1.0", "d 2"])),
+            ("npm install left-pad --tag evil", pad),
+            ("npm i ./here", ("npm", "add", [])),
+            ("npm i left-pad && npx b", pad, ("npm", "run", ["b"])),
+            ("pip install -r needs.txt", ("pip", "add", [])),
+            ("npm i " + "; npm i ".join("abcdefghij"), *(("npm", "add", [n]) for n in "abcdefgh")),
+            ("npm i b xoxb-0123456789", ("npm", "add", [], {"redacted": 2})),
+            ("npm i b # café", b),
+            ("npm i b # café",),  # derm folds the letter; named in record_fields.py
+        ):
+            for how in ({}, {"login": True}, {"allowed": False}):
+                with self.subTest(text, **how):
+                    self.assertEqual(self.installing(text, *found, **how), "stray")
+
+        # Refused without a request: root has no text to hold the record to.
+        rows, execs = self.call(100.3, 1, allowed=False, text="npm install x")
+        rows = [(100310, decision(tool="bash", decision="deny", policyAction="deny", toolUseId="exec-1"))]
+        rows += [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="deny", **self.NPM))]
+        self.assertEqual(st.judge_tapped(*self.stray(rows, execs))[0], "stray")
+
+    def test_c22v1_side_by_side_each_command_has_its_own_installs(self):
+        """The second command may start first; it is still the second call's."""
+        a, b = self.call(100.3, 1, text="npm install left-pad"), self.call(100.304, 2, text="echo hi")
+        late = [(x[0] + 0.006, *x[1:]) if x[1] == 110 else x for x in a[1]]
+        rows, execs = sorted(a[0] + b[0], key=lambda x: x[0]), sorted(late + b[1], key=lambda x: x[0])
+        d = {
+            "decision": "allow",
+            "manager": "npm",
+            "form": "add",
+            "packages": [{"name": "left-pad", "version": None}],
+        }
+        for use, want in (("exec-1", "stray"), (None, "fail")):
+            more = [(100312, event("install.call", "adapter", toolUseId=use, **d))] if use else []
+            self.assertEqual(st.judge_tapped(*self.stray(rows + more, execs, 2))[0], want)
+        # One after the other, a record under the wrong call is a mismatch.
+        b = self.call(100.4, 2, text="echo hi")
+        for use, want in (("exec-1", "stray"), ("exec-2", "fail")):
+            more = [(100412, event("install.call", "adapter", toolUseId=use, **d))]
+            self.assertEqual(st.judge_tapped(*self.stray(a[0] + b[0] + more, a[1] + b[1], 2))[0], want)
+
+    def test_c22v1_the_reader_is_derms_own(self):
+        """derm's cases for its parser, which its Rust, its hook core and derm-pi run too."""
+        texts = 0
+        for name in ("cases.json", "cases-x.json"):
+            for c in json.loads((REPO / "contracts/fixtures/installs" / name).read_text())["cases"]:
+                self.assertTrue(c["text"].isascii())
+                got = [
+                    dict(x, packages=[{"name": n, "version": v} for n, v in x["packages"]])
+                    for x in st.di.read(c["text"].lower())
+                ]
+                want = c.get("installs")
+                if want is None:
+                    e = c["expect"]
+                    want = [dict(e, unseen=[], **{"global": got[0]["global"]})] if e.pop("install") else []
+                with self.subTest(c["id"], text=c["text"]):
+                    self.assertEqual(got, want)
+                texts += 1
+        self.assertGreaterEqual(texts, 120)
+
+    def test_c22v3_two_calls_at_once_recorded_the_wrong_way_round(self):
+        """The first is recorded as refused, and its hook allowed it. Root can
+        tell where a record is from before the other hook's derm began."""
+        a, b = self.call(100.3, 1, allowed=False, text="id"), self.call(100.302, 2, done=False)
+
+        def turn_(derm, request, refuse=("exec-2",)):
+            """The second hook's derm began, and the request came, so many ms after the first hook."""
+            execs = [(100.3 + derm / 1000, *x[1:]) if x[1] == 201 else x for x in a[1] + b[1]]
+            rows = [(100300 + request, x) if '"approval-' in x or '"request"' in x else (t, x) for t, x in a[0]] + b[
+                0
+            ]
+            r, lines = self.stray(sorted(rows, key=lambda x: x[0]), execs, 1, refuse=refuse)
+            return st.judge_tapped(
+                dict(
+                    r, exits={k: (v[0] + 20, v[1]) if v[1] == 0 else (v[0] + 4, v[1]) for k, v in r["exits"].items()}
+                ),
+                lines,
+            )[0]
+
+        self.assertEqual(turn_(2, 8, refuse=("exec-1",)), "stray")  # as it was
+        self.assertEqual(turn_(2, 8), "stray")  # cannot be told apart: named in record_fields.py
+        self.assertEqual(turn_(23, 8), "fail")
+        self.assertEqual(turn_(16, 1), "fail")
+
+    def test_c22v5_the_listener_reads_what_is_still_queued(self):
+        try:
+            exits = cs.Exits()
+        except OSError as e:
+            self.skipTest(f"no process connector for this user: {e}")
+        number = exits.number
+        exits.number = lambda *a: (time.sleep(0.004), number(*a))  # a slow reader
+        pids = [subprocess.Popen(["/bin/true"]) for _ in range(30)]
+        for p in pids:
+            p.wait()
+        time.sleep(0.02)
+        gone, lost = exits.stop()
+        self.assertEqual((lost, [p.pid for p in pids if p.pid not in gone]), ([], []))
+
+    def test_c22v6_what_a_killed_tapcmph_left_is_refused_before_any_turn(self):
+        own = "36 25 0:32 /root/tapcmph-x1/codex /srv/store/codex rw - ext4 /dev/vda1 rw\n"
+        for mounts, tables, want in (
+            ("25 1 0:32 / / rw - ext4 /dev/vda1 rw\n", "table inet derm\n", None),
+            (own, "", "/srv/store/codex"),
+            ("", "table inet derm_tapcmph\n", "derm_tapcmph"),
+        ):
+            with (
+                self.subTest(want),
+                mock.patch.object(st, "open", mock.mock_open(read_data=mounts), create=True),
+                mock.patch.object(st.subprocess, "run", return_value=mock.Mock(stdout=tables)),
+                mock.patch.object(st.cs, "Exits") as listener,
+                mock.patch.object(st.cs.Witness, "exits", False),
+            ):
+                if want:
+                    with self.assertRaisesRegex(st.Failed, f"{want}.*No turn was run"):
+                        st.ready()
+                else:
+                    st.ready()
+                self.assertEqual(listener.called, want is None)
 
     def test_c22s3_a_sibling_made_with_clone_parent_is_the_commands_child(self):
         """Its ppid is Codex; audit's fork record names the command."""
@@ -1519,7 +1702,9 @@ class TapCmp(unittest.TestCase):
         rare = {"a package of install.call"}  # inside another record
         self.assertEqual(set(st.rf.FIELDS) - seen - {"every record"}, rare)
         # A test the table names exists.
-        names = {t.removesuffix("...") for g in st.rf.FIELDS.values() for _, t in g.values()}
+        names = {t.removesuffix("...") for g in st.rf.FIELDS.values() for _, t in g.values()} | set(
+            st.rf.LIMITS.values()
+        )
         self.assertFalse([n for n in names if not any(x.startswith(n) for x in dir(self))])
 
     def more(self, rows, *records, at=100440):
@@ -1709,7 +1894,13 @@ class TapCmp(unittest.TestCase):
         text = "\n".join(c.args[0] for c in log.call_args_list)
         # `trust`, `summary` and duration_ms were here until C22S-1 found evidence for them.
         # Nor auth_mode, terminal.type and timeoutSeconds, since C22T-1. C24 (a): all of Codex's telemetry, in one line.
-        for field in ("toolUseId", "redacted", "permission", "otel: every kind, every field"):
+        for field in (
+            "toolUseId",
+            "redacted",
+            "permission",
+            "otel: every kind, every field",
+            "recorded the wrong way round",
+        ):
             self.assertIn(field, text)
 
     def test_c15r5_two_empty_halves_fail(self):

@@ -19,11 +19,13 @@ import collections
 import functools
 import glob
 import hashlib
+import itertools
 import json
 import os
 import pwd
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -33,6 +35,7 @@ import tomllib
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import codex_standin as cs  # noqa: E402
+import derm_installs as di  # noqa: E402
 import record_fields as rf  # noqa: E402
 
 E = os.environ.get
@@ -54,6 +57,7 @@ OLD, NEW = PROJECT + "/home/.codex", PROJECT + "/.codex"
 ARG0 = NEW + "/tmp/arg0-linux/codex-arg0*/sh"
 TOOL = r"/[^ ]*/[.]derm-tool"
 MARKER = OUT + "/.tapcmp-ok"
+STAGE = "derm_tapcmph"  # honest.py's nft table
 AUDIT = "/var/log/audit/audit.log"
 
 # The probe an MCP server, notify or BASH_ENV runs: bash alone, no program of
@@ -1038,17 +1042,20 @@ def verdicts_differ(seen, rows):
     if any(pid not in seen["exits"] for pid in pre):
         return "not settled: the kernel's process connector has no end of one of derm's hooks"
     ends = {pid: (seen["exits"][pid][0], seen["exits"][pid][1]) for pid in pre}
+    # derm's own start in it, not its shell's; and a refused call's first
+    # record is the request, which its own hook posted too (C22V-3).
+    began = {pid: max(x["at"] for x in seen["execs"] if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", "pre"]
+                      and pid in (x["pid"], x["maker"])) * 1000 for pid in pre}
+    first = {e["detail"].get("requestId"): e["at"] for e in rows if e["source"] == "approval" and "answer" not in e["detail"]}
     for word, code in (("allow", 0), ("deny", 2 << 8)):
-        said = sorted(e["at"] for e in rows if (e["source"], e["kind"]) == ("adapter", "approval")
-                      and e["detail"].get("decision") == word)
-        open_ = sorted((ends[pid][0], kids[pid][0]["at"] * 1000) for pid in pre if ends[pid][1] == code)
-        if len(said) != len(open_):
-            return f"mismatch (C22): {len(said)} decisions recorded as {word}, {len(open_)} of derm's hooks ended that way"
-        for at in said:  # in time order, each to the open hook that ends first
-            own = next((x for x in open_ if x[1] <= at + TICK * 1000 and at <= x[0] + CUT), None)
-            if own is None:
-                return f"mismatch (C22): a decision recorded as {word} at {at}, and no hook that ended that way was running"
-            open_.remove(own)
+        said = sorted((e["at"], first.get(f"ap-codex-{e['detail'].get('toolUseId')}", e["at"])) for e in rows
+                      if (e["source"], e["kind"]) == ("adapter", "approval") and e["detail"].get("decision") == word)
+        own = [pid for pid in pre if ends[pid][1] == code]
+        if len(said) != len(own):
+            return f"mismatch (C22): {len(said)} decisions recorded as {word}, {len(own)} of derm's hooks ended that way"
+        if not one_each([[pid for pid in own if began[pid] <= asked + TICK * 1000 and at <= ends[pid][0] + CUT]
+                         for at, asked in said]):
+            return f"mismatch (C22): a decision recorded as {word}, and no hook of its own that ended that way was running"
     allowed = [end for end, code in ends.values() if code == 0]
     if not in_order(allowed, [x["at"] * 1000 for x in commands(seen["execs"])], TICK * 1000):
         return "mismatch (C22): a command started before the hook that allowed it was over"
@@ -1112,47 +1119,126 @@ def commands_differ(execs, of, pre, rows):
         cut = text.removesuffix("…")
         if text and any(at > began and (t.startswith(cut) if cut != text else t == text) for at, t, _ in texts):
             return "mismatch (C22): a command the records say was refused was started"
-    whole = {e["detail"]["toolUseId"]: [t for _, t, top in texts if top == x["pid"]] for x, e in zip(ran, allowed, strict=True)}
-    for d, _ in refused:
-        whole[d["detail"]["toolUseId"]] = [str(asked.get(f"ap-codex-{d['detail']['toolUseId']}", ""))]
     said = {e["detail"]["toolUseId"]: e["detail"].get("decision") for e, _ in shell}
-    for d in (e["detail"] for e in of["install.call"]):
-        if d["toolUseId"] not in said or said[d["toolUseId"]] != d.get("decision") or not installs(d, whole[d["toolUseId"]]):
-            return "mismatch (C22): an install record is not of its call's decision, or names what its command does not"
-    return None
+    if any(said.get(e["detail"]["toolUseId"]) != e["detail"].get("decision") for e in of["install.call"]):
+        return "mismatch (C22): an install record is not of a bash call, or not of its call's decision"
+    named = {n: [e["detail"] for e in of["install.call"] if e["detail"]["toolUseId"] == n] for n in said}
+    wrong = "mismatch (C22): the install records are not the installs derm reads in the command: one is missing, short or extra"
+    for d, _ in refused:
+        # Refused with no request: derm asked nobody, and root has no text.
+        text = asked.get(f"ap-codex-{d['detail']['toolUseId']}")
+        if text is not None and not any(installs_fit(named[d["detail"]["toolUseId"]], *t) for t in layouts(str(text))):
+            return wrong
+    # Side by side, the n-th command need not be the n-th decision's: each
+    # needs one of its own, decided before it began, with its installs.
+    fits = [[n for n, x in enumerate(ran) if x["at"] >= e["at"] / 1000 - TICK
+             and installs_fit(named[e["detail"]["toolUseId"]], own_text(x["argv"][-1]))] for e in allowed]
+    return None if one_each(fits) else wrong
+
+
+def one_each(fits):
+    """Whether each row can have a number of its own, out of those it lists."""
+    taken = {}
+
+    def place(row, tried):
+        for n in fits[row]:
+            if n not in tried:
+                tried.add(n)
+                if n not in taken or place(taken[n], tried):
+                    taken[n] = row
+                    return True
+        return False
+
+    return all(place(row, set()) for row in range(len(fits)))
+
+
+def own_text(text):
+    """What the model wrote, and derm's hook read: for a login command Codex
+    starts the snapshot first, and the text is the last word of its script
+    (core/src/tools/runtimes/mod.rs:495). Only where what comes before
+    installs nothing itself."""
+    m = re.fullmatch(rf"""(.*\nif \. '{re.escape(NEW)}/shell_snapshots/[\w.-]+' >/dev/null 2>&1; then :; fi\n\n(?:.*\n\n)?)"""
+                     r"""exec '[^']+' -l?c '((?:[^']|'"'"')*)'""", "\n" + text, re.S)
+    return m[2].replace("""'"'"'""", "'") if m and not di.read(m[1].lower()) else text
+
+
+STARTS = """alias bg break builtin case command continue declare do done elif else esac eval exec exit export fg fi for function
+    hash if jobs let local popd pushd read readonly return select set shift shopt source then trap type typeset ulimit
+    umask unalias unset until wait while [ [[ { } ! . :""".split()
+
+
+def layouts(request):
+    """What a refused call's text may have been, as (text, cut short). The
+    request has one space for every run of white space, so a line may have
+    ended at any of them: here, at one before a word that starts a command on
+    this machine, but not inside `npm install` or `npm exec`. Past 10 such words, only as it stands and with a line for each."""
+    text = request.removeprefix("bash: ")
+    words = text.removesuffix("\u2026").split(" ")
+    inside = [n for n, w in enumerate(words) if w in ("install", "exec") and di.is_head(words[n - 1].lower().strip("'\"("))]
+    at = [n for n, w in enumerate(words) if n and n not in inside and (
+        w in STARTS or re.match(r"[A-Za-z_]\w*=|[./~$#(]", w) or di.is_head(w.lower()) or shutil.which(w.rstrip(";&|)")))]
+    picks = itertools.product((" ", "\n"), repeat=len(at)) if len(at) <= 10 else [(x,) * len(at) for x in " \n"]
+    for pick in picks:
+        gap = dict(zip(at, pick, strict=True))
+        yield "".join(gap.get(n, " " if n else "") + w for n, w in enumerate(words)), text.endswith("\u2026")
+
+
+# derm's token shapes (redact/hook.rs SHAPES), wider: `_` is `-`, any case.
+TOKEN = re.compile("gh[pousr]-[a-z0-9]{36}|github-pat-[a-z0-9-]{22}|a[ks]ia[a-z0-9]{16}|sk-ant-[a-z0-9-]{20}|"
+                   "xox[abposr]-[a-z0-9-]{10}|sk-(proj|svcacct|admin)-[a-z0-9-]{40}")
+SECRET = re.compile("token|secret|password|passwd|apikey|api_key|private_key")
+
+
+def same_install(d, x, token):
+    """Whether a record is derm's record of this install. Names may be left
+    out, and counted, only where the text has a token shape or a version that
+    reads as a secret."""
+    if (d.get("manager"), d.get("form")) != (x["manager"], x["form"]) or not isinstance(d.get("packages"), list):
+        return False
+    got = [(p.get("name"), p.get("version")) for p in d["packages"] if isinstance(p, dict)]
+    want, left_out = x["packages"][:256], d.get("redacted", 0)
+    if not left_out:
+        return got == want and len(got) == len(d["packages"])
+    rest = iter(want)
+    may = token or any(SECRET.search(v or "") for _, v in want)
+    return bool(may) and len(got) + left_out == len(want) and all(g in rest for g in got)
+
+
+def installs_fit(found, text, cut=False):
+    """Whether a call's install records are those derm writes for this text,
+    both ways (C22V-1): derm's own reader says which commands get one. Of a
+    text cut short, those of its whole commands; what the cut hides may have
+    more. derm also folds look-alike letters and \\u escapes, which this does
+    not: there a record is held to the words, and a missing one is not seen."""
+    plain = text.replace("[redacted by derm]", "")
+    if not text.isascii() or plain != text or re.search(r"\\[uU][0-9A-Fa-f]{4}", text):
+        return all(names(d, text, cut) for d in found)
+    low, found = text.lower(), list(found)
+    token = TOKEN.search(re.sub("[\"']", "", low).replace("_", "-"))
+    for x in di.read(low, cut)[:di.MOST]:
+        own = next((d for d in found if same_install(d, x, token)), None)
+        if own is None:
+            return False
+        found.remove(own)
+    return all(cut and names(d, text, cut) for d in found)
 
 
 RUNS = {"npm": ("npx",), "pnpm": ("pnpx",), "bun": ("bunx",), "uv": ("uvx",)}  # the word that makes it form "run"
 
 
-def installs(d, texts):
-    """Whether one of a command's texts names the manager and, as whole words,
-    every package and version of its install record, and names none where the
-    record names none (C22S-2, C22T-4). A request cut short can only be held
-    to its manager."""
-    packages = d.get("packages")
+def names(d, text, cut):
+    """Whether the text names the manager anywhere and, as whole words after
+    it, every package and version of the record."""
+    packages, manager = d.get("packages"), str(d.get("manager"))
     if not isinstance(packages, list) or not all(isinstance(p, dict) and p.get("name") for p in packages):
         return False
-    for t in texts:
-        t = re.sub(r"""["'\\\\]""", "", t).lower()
-        manager = str(d.get("manager"))
-        word = re.search(rf"(?<![\w./-])({'|'.join((manager, *RUNS.get(manager, ())))})\d*(?![\w./-])(.*)", t)
-        if not word:
-            continue
-        if t.endswith("\u2026"):
-            return True
-        rest = re.split(r"[;&|\n]", word[2])[0]
+    t = re.sub(r"""["'\\\\]""", "", text).lower().replace("_", "-")
+    for word in re.finditer(rf"(?<![\w.-])({'|'.join((manager, *RUNS.get(manager, ())))})[\d.]*(?![\w./-])", t):
+        rest = re.split(r"[;&|\n]", t[word.end():])[0]
         ran = word[1] in RUNS.get(manager, ()) or re.match(r" (run|exec|dlx|x|tool run)\b", rest)
-        if d.get("form") not in (None, "run" if ran else "add"):
-            continue
-        named = [(p["name"].lower(), str(p.get("version") or "").lower()) for p in packages]
-        # Left out: options, the word after one, the subcommand, and a path or
-        # an address, which derm does not take for a package.
-        plain = re.sub(r" -\S+( [^-\s]\S*)?", "", rest).split()[0 if word[1] in RUNS.get(manager, ()) else 1:]
-        if not named and not d.get("redacted") and any(not re.search(r"[/:]|^\.", x) for x in plain):
-            continue
-        if all(re.search(rf"(?<![\w./@-]){re.escape(n)}(?![\w/-]|\.\w)", rest)
-               and (not v or re.search(rf"(?<![\w.-]){re.escape(v)}(?![\w-]|\.\w)", rest)) for n, v in named):
+        named = [str(x).lower().replace("_", "-") for p in packages for x in (p["name"], p.get("version")) if x]
+        if cut or (d.get("form") == ("run" if ran else "add")
+                   and all(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w/-]|\.\w)", rest) for n in named)):
             return True
     return False
 
@@ -1508,8 +1594,20 @@ def ready():
     table is for, and the kernel's process connector."""
     need(codex_version() == rf.CODEX, f"Codex {codex_version()} is installed, and record_fields.py is for {rf.CODEX}: its source "
          "must be read again for that table. No turn was run (C22T-2)")
+    left = left_over()
+    need(not left, f"a tapcmph that was killed left {left}: this VM needs its snapshot back. No turn was run (C22V-6)")
     cs.Witness.exits = True
     cs.Exits().stop()
+
+
+def left_over():
+    """What tapcmph (honest.py) puts in place and a SIGKILL would leave: its
+    mounts, which have a chat use a made-up sign-in, and its nft table."""
+    with open("/proc/self/mountinfo") as f:
+        out = [x.split()[4] for x in f if "/tapcmph-" in x.split()[3]]
+    nft = subprocess.run(["/usr/sbin/nft", "list", "tables"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                         check=True).stdout
+    return out + re.findall(rf"\b{STAGE}\b", nft)
 
 
 def one_turn(run, kept, link):

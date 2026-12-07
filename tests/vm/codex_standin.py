@@ -39,6 +39,7 @@ import json
 import os
 import re
 import secrets
+import select
 import signal
 import socket
 import socketserver
@@ -329,7 +330,7 @@ class Exits:
         self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_DGRAM, 11)  # NETLINK_CONNECTOR
         self.sock.setsockopt(socket.SOL_SOCKET, 33, 8 << 20)  # SO_RCVBUFFORCE
         self.sock.bind((0, 1))  # CN_IDX_PROC
-        self.sock.settimeout(0.1)  # so that stop() can end the reader before it closes the socket
+        self.sock.setblocking(False)
         self.gone, self.lost, self.heard, self.over, self.seq = {}, [], threading.Event(), False, {}
         self.offset = time.time() - time.monotonic()
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -343,10 +344,15 @@ class Exits:
         self.sock.send(struct.pack("=IHHII", 16 + len(cn), 3, 0, 0, os.getpid()) + cn)
 
     def read(self):
-        while not self.over:
+        while True:
+            over = self.over  # read first: what came before stop() is in the socket by now
+            if not select.select([self.sock], [], [], 0 if over else 0.1)[0]:
+                if over:
+                    return
+                continue
             try:
                 d = self.sock.recv(4096)
-            except TimeoutError:
+            except BlockingIOError:
                 continue
             except OSError as e:
                 self.lost.append(f"the kernel's process events were lost ({e.strerror})")
@@ -368,9 +374,12 @@ class Exits:
         self.seq[cpu] = seq
 
     def stop(self):
+        """No more events, then the reader empties the socket and ends (C22V-5), then the socket goes."""
+        self.tell(2)  # PROC_CN_MCAST_IGNORE
         self.over = True
         self.reader.join(5)
-        self.tell(2)  # PROC_CN_MCAST_IGNORE
+        if self.reader.is_alive():
+            self.lost.append("the kernel's process events were not all read")
         self.sock.close()
         return dict(self.gone), list(self.lost)
 
