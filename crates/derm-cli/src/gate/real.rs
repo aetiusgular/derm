@@ -525,6 +525,86 @@ fn forms(given: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
+static GATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// The package of the plugin that started this gate, which an agent can read
+/// in place, so a change there is the next start's gate. The plugin's client
+/// or launcher names it in derm's arguments (`--gate-dir`), from its own place
+/// on the disk; no variable does.
+pub fn gate_dir(folder: &str) {
+    let p = PathBuf::from(folder);
+    let p = std::fs::canonicalize(&p).unwrap_or(p);
+    if p.is_absolute() && p.parent().is_some() {
+        let _ = GATE_DIR.set(p);
+    }
+}
+
+/// derm's programs: the one that decides and those beside it, and the ones
+/// installed.
+#[cfg(unix)]
+fn programs(homes: &[PathBuf]) -> Vec<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let beside = exe.iter().filter_map(|e| e.parent()).map(PathBuf::from);
+    let system = [
+        "/usr/bin",
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+    ];
+    let dirs: Vec<PathBuf> = beside
+        .chain(homes.iter().map(|h| h.join(".local/bin")))
+        .chain(system.iter().map(PathBuf::from))
+        .collect();
+    let named = dirs
+        .iter()
+        .flat_map(|d| ["derm", "derm-daemon", "derm-audit-feed"].map(|n| d.join(n)));
+    exe.iter().cloned().chain(named).collect()
+}
+
+/// `to` as a path from `from`, both absolute, by the text.
+#[cfg(unix)]
+fn relative(from: &Path, to: &Path) -> PathBuf {
+    let same = from
+        .components()
+        .zip(to.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = from.components().skip(same).map(|_| "..".as_ref());
+    let down = to.components().skip(same).map(|c| c.as_os_str());
+    up.chain(down).collect()
+}
+
+/// Whether a shell command names derm's own code, whole or from a folder of
+/// the chat's: the package of the plugin that started this gate, or the
+/// program that decides. The installed programs are control files already.
+#[cfg(unix)]
+pub fn names_own_code(command: &str, folders: &[PathBuf]) -> bool {
+    let own = GATE_DIR
+        .get()
+        .cloned()
+        .into_iter()
+        .chain(std::env::current_exe());
+    let own: Vec<PathBuf> = own
+        .flat_map(|p| [std::fs::canonicalize(&p).unwrap_or_default(), p])
+        .filter(|p| p.is_absolute())
+        .collect();
+    let names = own.iter().flat_map(|p| {
+        let from = folders.iter().filter(|f| f.is_absolute());
+        from.map(|f| relative(f, p)).chain([p.clone()])
+    });
+    let text = fold_text(command);
+    let texts = [derm_core::policy::unquote(&text), text];
+    names
+        .map(|n| fold_text(&n.to_string_lossy()))
+        .filter(|n| n.contains(|c| c != '.' && c != '/'))
+        .any(|n| texts.iter().any(|t| names_entry(t, &n)))
+}
+
+#[cfg(not(unix))]
+pub fn names_own_code(_: &str, _: &[PathBuf]) -> bool {
+    false
+}
+
 /// Why an allowed write asks, or `None` when it does not. A relative path is
 /// read from each of `folders`, and `~/` under each of `homes`, the one the
 /// user record names among them: derm's own folder is there, and a tool may go
@@ -681,6 +761,8 @@ fn folders_in(
 struct Guard<'a> {
     own_folders: Vec<Id>,
     own_files: Vec<Id>,
+    gate: Vec<Id>,
+    programs: Vec<Id>,
     /// Where a relative path may start: the chat's folders, and any the call
     /// names.
     folders: Vec<PathBuf>,
@@ -704,6 +786,8 @@ impl<'a> Guard<'a> {
                 .flat_map(|h| [h.join(".derm/policy.json"), h.join(".derm/asks.json")])
                 .filter_map(|f| id(&f))
                 .collect(),
+            gate: GATE_DIR.get().into_iter().filter_map(|f| id(f)).collect(),
+            programs: programs(homes).iter().filter_map(|f| id(f)).collect(),
             bases: chat
                 .iter()
                 .filter_map(|f| leads(f).map(|p| p.path))
@@ -767,6 +851,12 @@ impl<'a> Guard<'a> {
             || place.last.is_some_and(|i| self.own_files.contains(&i))
         {
             return Some("the file is derm's own".into());
+        }
+        if (!text || !place.links.is_empty())
+            && (place.ids.iter().any(|i| self.gate.contains(i))
+                || place.last.is_some_and(|i| self.programs.contains(&i)))
+        {
+            return Some("the file is derm's own code".into());
         }
         // Inside the chat's folder only the part below it counts: an agent's
         // workspace may lie in a folder of the lists (OpenClaw's does).

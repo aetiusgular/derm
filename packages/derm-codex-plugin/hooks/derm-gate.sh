@@ -201,10 +201,14 @@ case "$home" in /?*) local_bin=${home%/}/.local/bin/derm ;; esac
 # shellcheck disable=SC2086
 set -- $brew /usr/bin/derm
 [ -n "$local_bin" ] && set -- "$local_bin" "$@"
+# The plugin this file is in, for derm to ask about a write there: from this
+# file's own place, as the agent ran it.
+gate_dir=
+case "$0" in /*/hooks/derm-gate.sh) gate_dir=${0%/*}/.. ;; esac
 for c in "$@"; do
   res=$(refuse "$c")
   case "$res" in
-    "ok "/*) exec "${res#ok }" hook "$agent" "$event" ;;
+    "ok "/*) exec "${res#ok }" hook "$agent" "$event" ${gate_dir:+--gate-dir "$gate_dir"} ;;
     "not there") ;;
     *) block "no derm this hook can trust: $c is there and not used: $res; derm stops at the first derm it finds rather than run another, so fix that one or remove it (rules case 227)" ;;
   esac

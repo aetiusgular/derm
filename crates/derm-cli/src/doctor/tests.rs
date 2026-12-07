@@ -136,6 +136,13 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
+/// What the plugin's launcher, the `hook` of report `r`, hands derm: its own
+/// plugin's folder too.
+fn launched(words: &str, r: &Value) -> String {
+    let hooks = Path::new(r["hook"].as_str().unwrap()).parent().unwrap();
+    format!("hook {words} --gate-dir {}/..\n", hooks.display())
+}
+
 #[test]
 fn version_tokens_are_read_from_rows_and_programs() {
     assert_eq!(version_token("2.1.311, run").as_deref(), Some("2.1.311"));
@@ -278,7 +285,7 @@ fn the_installed_claude_code_gate_denies_a_denied_call() {
     );
     assert_eq!(
         std::fs::read_to_string(h.root.join("home/derm-argv")).unwrap(),
-        "hook claude-code pre\n"
+        launched("claude-code pre", &r)
     );
     // A plugin from before wave 5b (only bin/derm-hook.mjs) is still run,
     // with node, as before.
@@ -346,7 +353,7 @@ fn the_installed_gemini_gate_denies_a_denied_call() {
     assert_eq!(r["state"], "pass", "{r}");
     assert_eq!(
         std::fs::read_to_string(h.root.join("home/derm-argv")).unwrap(),
-        "hook gemini before\n"
+        launched("gemini before", &r)
     );
 }
 

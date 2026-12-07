@@ -150,7 +150,7 @@ pub fn fail_closed(agent: &str, reason: &str) -> Reply {
 }
 
 pub const USAGE: &str =
-    "usage: derm hook <agent> <event> [--run-chat <chat> | --chat <chat>] [--bridge <folder>]
+    "usage: derm hook <agent> <event> [--run-chat <chat> | --chat <chat>] [--bridge <folder>] [--gate-dir <folder>]
 
   The gate for an agent's command hook: the agent's hook input on stdin, its
   reply on stdout, stderr and the exit code (contracts/hook-dialects.md).
@@ -181,10 +181,12 @@ pub fn main(args: &[String]) -> u8 {
             [flag, folder] if flag == "--bridge" && !folder.trim().is_empty() => {
                 crate::gate::given::bridge_in_arguments(folder);
             }
+            // The plugin whose launcher this is (`gate::real`).
+            [flag, folder] if flag == "--gate-dir" => crate::gate::real::gate_dir(folder),
             _ => {
                 let r = fail_closed(
                     agent,
-                    "derm hook takes <agent> <event> [--run-chat <chat> | --chat <chat>] [--bridge <folder>]",
+                    "derm hook takes <agent> <event> [--run-chat <chat> | --chat <chat>] [--bridge <folder>] [--gate-dir <folder>]",
                 );
                 let _ = std::io::stdout().write_all(r.stdout.as_bytes());
                 let _ = std::io::stderr().write_all(r.stderr.as_bytes());

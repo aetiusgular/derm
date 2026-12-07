@@ -1495,6 +1495,66 @@ fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 mod tests {
     use super::*;
 
+    /// C29: what asked before the user record's home was read too still asks,
+    /// a path that is not there above all. `before` is 852a76f0's rule: each
+    /// of `HOME` and the harness's start `HOME` by [`check_for`].
+    #[cfg(unix)]
+    #[test]
+    fn c29_every_missing_path_that_asked_still_asks() {
+        let there = std::env::temp_dir().join(format!("derm-c29-{}", std::process::id()));
+        std::fs::create_dir_all(&there).unwrap();
+        std::fs::write(there.join("there"), "").unwrap();
+        let there = there.to_str().unwrap();
+        let absolute = format!("{there}/no-such-file");
+        let paths = [
+            "no-such-file",
+            "~/no-such-file",
+            &absolute,
+            "no/such/folder/x",
+            "~/there",
+            "there",
+            "caf\u{e9}-none",
+            "~/signin/codex/auth.json",
+            "/var/lib/derm/agents/box/signin/codex/auth.json",
+        ];
+        let homes = [None, Some(there), Some("/no-such-home")];
+        let (mut asked, mut missing) = (0, 0);
+        for harness in [
+            "pi",
+            "oh-my-pi",
+            "openclaw",
+            "gemini",
+            "claude-code",
+            "codex",
+        ] {
+            for tool in ["read", "view", "write", "edit", "grep", "ls"] {
+                for path in paths {
+                    let input = serde_json::json!({ "path": path });
+                    let cwd = Some(Path::new(there));
+                    for home in homes {
+                        for started in homes {
+                            let by = |h| check_for(harness, tool, &input, cwd, h);
+                            let before = by(home).or_else(|| by(Some(started?)));
+                            for record in [None, Some(there), Some("/no-such-home")] {
+                                let both = [home, started];
+                                let now =
+                                    check_homes(Some(harness), tool, &input, cwd, &both, record);
+                                if before.is_some() {
+                                    assert_eq!(now, before, "{harness} {tool} {path}");
+                                    asked += 1;
+                                    missing += usize::from(path.contains("no-such-file"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(there).unwrap();
+        assert!(asked > 0 && missing > 0, "{asked} {missing}");
+        println!("C29: {asked} calls asked before and now, {missing} of them for a missing path");
+    }
+
     /// `~` is the tool's home, and the user record's too.
     #[cfg(unix)]
     #[test]

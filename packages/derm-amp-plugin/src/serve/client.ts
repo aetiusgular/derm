@@ -31,9 +31,10 @@
 // the copies stay byte-equal; the plugin passes its trusted-owner rule in.
 
 import { spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const PROTOCOL = 1;
 
@@ -421,6 +422,18 @@ export function ownHome(): string {
   }
 }
 
+/** The folder of the package this file is in, which an agent can load in place. */
+export function ownPackage(): string | undefined {
+  try {
+    for (let at = path.dirname(fileURLToPath(import.meta.url)); ; at = path.dirname(at)) {
+      if (existsSync(path.join(at, "package.json"))) return at;
+      if (path.dirname(at) === at) return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export class GateServe {
   readonly options: ServeOptions;
   child: ChildProcess | undefined;
@@ -522,12 +535,16 @@ export class GateServe {
     }
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(o.env)) if (v !== undefined) env[k] = v;
+    // The package this client was loaded from: derm asks about a write there.
+    // As an argument: derm takes it from no variable.
+    const own = ownPackage();
+    const args = ["gate", "serve", "--agent", o.agent, ...(own !== undefined ? ["--gate-dir", own] : [])];
     // Each reason names the program it ran (BW5B-5: two derm builds can
     // print the same version, and the last candidate is a system derm).
     const prog = `${located.path} gate serve`;
     let child: ChildProcess;
     try {
-      child = (o.spawn ?? nodeSpawn)(located.path, ["gate", "serve", "--agent", o.agent], { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
+      child = (o.spawn ?? nodeSpawn)(located.path, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, shell: false });
     } catch (e) {
       throw this.fail(`${prog} did not start: ${(e as Error)?.message ?? String(e)}`);
     }
