@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { asksGoToTheHarness, fromThePerson, NO_POLICY_FILE, notReached, RULE_ONLY, START_WITH_DERM, unansweredAskGoesToTheHarness } from "./asks.ts";
-import { whereItLeads, writtenPaths } from "./later.ts";
+import { plainPath, whereItLeads, writtenPaths } from "./later.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "derm-asks-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -67,6 +67,10 @@ describe("the files a call writes", () => {
     expect(writtenPaths("apply_patch", { command: "*** Begin Patch\n*** Update File: a b.txt  \n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n" })).toEqual(["a b.txt", "c", "d"]);
     expect(writtenPaths("fs/move_file", { source: "a", destination: "b" })).toEqual(["a", "b"]);
     expect(writtenPaths("multi", { edits: [{ path: "a" }, { path: "b" }] })).toEqual(["a", "b"]);
+  });
+  it("on Windows a drive's path is plain, and elsewhere it is not", () => {
+    for (const p of ["C:\\a b\\c.ts", "c:/a/c.ts", "src\\a.ts"]) expect([plainPath(p, true), plainPath(p, false)], p).toEqual([true, false]);
+    for (const p of ["\\\\?\\C:\\a", "\\\\host\\a", "C:a", "xx:\\a", "C:\\a:b"]) expect(plainPath(p, true), p).toBe(false);
   });
   it("a path is walked as the system walks it", () => {
     const d = home();

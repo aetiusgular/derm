@@ -173,6 +173,12 @@ const UNPLAIN: [string, () => string][] = [
   ["a tab", () => "a\tb.txt"],
   ["a line separator", () => "a\u2028/../ld/policy.json"],
   ["a space that is not a space", () => "a\u00a0b.txt"],
+  ["a private-use character", () => "a\ue000.txt"],
+  ["an unassigned character", () => "a\u0378.txt"],
+  ["a tag character", () => "a\u{e0020}.txt"],
+  ["a name not in its composed form", () => "e\u0301.txt"],
+  ["full-width letters", () => "\uff4c\uff50"],
+  ["a letter nobody sees", () => "l\u3164p"],
   ["a backslash", () => "l\\d/policy.json"],
   ["a variable", () => "$PWD/ld/policy.json"],
   ["another user's home", () => "~someone/a.txt"],
@@ -183,21 +189,71 @@ const FREE: [string, () => string][] = [
   ["a link inside the project", () => "ls/main.rs"],
   ["spaces, brackets, colons and dollars inside a name", () => "src/a b/[id]/$x:1 %20 #2.tsx"],
   ["a name that starts with @ or $", () => "@scope/$id.ts"],
-  ["letters of other alphabets", () => "docs/\u65e5\u672c/e\u0301t\u00e9.md"],
+  ["letters of other alphabets", () => "docs/\u65e5\u672c/\u00e9t\u00e9 \u2764\ufe0f \u{1f600}.md"],
   ["package.json", () => "package.json"],
   ["Makefile", () => "Makefile"],
 ];
 
-describe("an edit or a move in another form", () => {
+describe("every field that could name a target counts", () => {
   const run = (t: string, i: Record<string, unknown>) => harnesses.pi!.call(t, i);
-  it("asks when it names no file derm can read, or leads to derm's own by any line", async () => {
-    for (const input of ["1: x\n+y", "[lp#A1B2]\n+x", "[src/a.ts#A1B2]\n+x\n>> lp#A1B2\n+x"]) expect(await run("edit", { input }), input).toMatchObject({ ran: false });
-    expect(await run("edit", { input: "[src/a.ts#A1B2]\n+x" })).toMatchObject({ ran: true });
+  const ran = async (t: string, i: Record<string, unknown>) => (await run(t, i)).ran;
+  it("an edit with no path field asks", async () => {
+    for (const input of ["1: x\n+y", "[src/a.ts#A1B2]\n+x", "x"]) expect(await ran("edit", { input }), input).toBe(false);
   });
-  it("reads both ends of a move, and not a cell's text", async () => {
-    expect(await run("move_file", { source: "a", destination: " ld/policy.json" })).toMatchObject({ ran: false });
-    expect(await run("move_file", { source: "a", destination: "b" })).toMatchObject({ ran: true });
-    expect(await run("notebookedit", { notebook_path: "a.ipynb", new_source: "# see .bashrc\nprint('x')\n" })).toMatchObject({ ran: true });
+  it("a plain path does not clear the rest of the call", async () => {
+    for (const key of ["path", "file"]) {
+      for (const rest of [
+        { input: "[ld/policy.json#A1B2]\n+x" },
+        { input: "[ld/policy.json#A1B2]" },
+        { input: "[src/b.ts#A1B2]\n+x" },
+        { input: patch("ld/policy.json").command },
+        { patch: patch("ld/policy.json").command },
+        { diff: "--- a/x\n+++ b/ld/policy.json\n@@\n+x" },
+        { content: "[ld/policy.json#A1B2]\n+x" },
+        { newText: patch("lp").command },
+        { rename: "ld/policy.json" },
+        { rename: " b.ts" },
+        { move: "lp" },
+        { to: "lp" },
+        { newName: "lp" },
+        { edits: [{ oldText: "a", newText: "b", target: "lp" }] },
+      ]) expect(await ran("edit", { [key]: "a.ts", ...rest }), JSON.stringify(rest)).toBe(false);
+      expect(await ran("write", { [key]: "a.ts", content: "x", rename: "lp" })).toBe(false);
+    }
+  });
+  it("the edits derm has a source for run", async () => {
+    for (const [t, i] of [
+      ["Edit", { file_path: "a.ts", old_string: "see .bashrc\n  x", new_string: "lp\n*** x\n- y", replace_all: true }],
+      ["edit", { filePath: "a.ts", oldString: "a\nb", newString: "c", replaceAll: false }],
+      ["edit", { path: "a.ts", edits: [{ oldText: "a\nb", newText: "c\n" }] }],
+      ["NotebookEdit", { notebook_path: "a.ipynb", cell_id: "c1", new_source: "# see .bashrc\nprint('x')\n", cell_type: "code", edit_mode: "replace" }],
+      ["edit", { path: "a.ts", rename: "src/b.ts" }],
+      ["edit", { path: "a.ts", oldText: "a", newText: "b", note: "make it shorter" }],
+    ] as [string, Record<string, unknown>][]) {
+      const asked = JSON.stringify(i).includes('"lp\\n');
+      expect(await ran(t, i), JSON.stringify(i)).toBe(!asked);
+    }
+  });
+  it("a patch line derm does not know asks", async () => {
+    expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n*** Rename To: lp\n*** End Patch" })).toBe(false);
+    expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n@@\n-x\n+*** y\n*** End of File\n*** End Patch\n" })).toBe(true);
+  });
+  it("an MCP tool is looked at unless its name says it reads", async () => {
+    for (const [t, i] of [["fs__set_file", { path: "lp" }], ["fs__touch", { name: "ld/x" }], ["fs__export", { output: "ld/x" }], ["fs__download_file", { path: ".bashrc" }], ["lsp__lsp", { file: "lp" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(false);
+    for (const [t, i] of [["fs__read_file", { path: ".mcp.json" }], ["gh__update_user", { profile: " See .bashrc\n" }], ["gh__create_issue", { title: "Fix .bashrc", body: "a\n".repeat(50000) }], ["web__click", { url: "https://x.example/a?b#c" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(true);
+    expect(await ran("mcp__fs__move_file", { source: "a", destination: " ld/policy.json" })).toBe(false);
+    expect(await ran("mcp__fs__move_file", { source: "a", destination: "b" })).toBe(true);
+  });
+  it("a file that is there may have an odd name, unless a form of it leads to a guarded place", async () => {
+    const shot = "Shot 3.14\u202fPM.png";
+    const odd = [shot, "\u{1f468}\u200d\u{1f4bb}.md", "e\u0301.md"];
+    for (const n of odd) expect(await ran("write", { path: n, content: "x" }), n).toBe(false);
+    for (const n of odd) writeFileSync(inProject(n), "x");
+    for (const n of odd) expect(await ran("write", { path: n, content: "x" }), n).toBe(true);
+    symlinkSync(policy, inProject("Shot 3.14 PM.png"));
+    expect(await ran("write", { path: shot, content: "x" })).toBe(false);
+    writeFileSync(inProject("a\tb"), "x");
+    expect(await ran("write", { path: "a\tb", content: "x" })).toBe(false);
   });
 });
 
