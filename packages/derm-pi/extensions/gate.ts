@@ -162,6 +162,9 @@ export function memoryIndexText(normalized: string, inputText: string): string |
   return MEMORY_INDEXES.find((i) => text.includes(i));
 }
 
+/** An outcome the co-process recorded itself needs no record of the emitter's. */
+const own = (a: { recorded?: boolean }) => (a.recorded === true ? { recorded: true } : {});
+
 const MEMORY_INDEXES = ["memory/index.md", "research/index.md", "refs/index.md"] as const;
 
 export function createGate(options: GateOptions = {}) {
@@ -225,11 +228,11 @@ export function createGate(options: GateOptions = {}) {
             announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "secrets, secret-like value in input that derm cannot rewrite" });
             return block("secrets, secret-like value in input that derm cannot rewrite");
           }
-          announce({ ...base, toolNameNormalized: normalized, decision: "accept", reason: d.reason });
+          announce({ ...base, toolNameNormalized: normalized, decision: "accept", reason: d.reason, ...own(d) });
           return sealed(event);
         }
         if (d.action === "deny") {
-          announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: d.reason });
+          announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: d.reason, ...own(d) });
           return block(d.reason);
         }
         // Freeze before the card, not after the yes: code that holds the
@@ -246,10 +249,10 @@ export function createGate(options: GateOptions = {}) {
         const r = await approve(s, call, d, true, false);
         if (r.kind !== "harness") {
           if (r.kind === "allow" && inputTextFor(normalized, event.input) === inputText) {
-            announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: r.reason });
+            announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: r.reason, ...own(r) });
             return undefined;
           }
-          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: r.reason });
+          announce({ ...base, toolNameNormalized: normalized, decision: "ask_reject", reason: r.reason, ...(r.kind === "deny" ? own(r) : {}) });
           return block(r.kind === "allow" ? "the input changed while you were asked, so the call is refused" : r.reason);
         }
         const outcome = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);

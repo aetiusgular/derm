@@ -102,6 +102,8 @@ describe("records (contracts/events.md section 2)", () => {
       decision: "accept",
       reason: "rule bash: allow",
     });
+    // One the gate recorded itself (an agent account's chat) is not sent again.
+    s.pi.api.events.emit(DECISION_CHANNEL, { toolName: "bash", toolNameNormalized: "bash", toolCallId: "tc-0", decision: "accept", reason: "rule bash allow", recorded: true });
     s.tick(90);
     await s.pi.emit("tool_execution_end", {
       type: "tool_execution_end",

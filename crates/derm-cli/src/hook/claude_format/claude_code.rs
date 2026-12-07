@@ -109,9 +109,11 @@ pub fn handle_pre(input: &Map<String, Value>, deps: &Deps) -> Reply {
         Some(why) if decision != "deny" => ("deny", why),
         _ => (decision, reason),
     };
-    for e in install_events(&call, &answer, parse_action(decision), &chat_s) {
-        deps.post(&e);
-    }
+    let installs = install_events(&call, &answer, parse_action(decision), &chat_s);
+    let (decision, reason) = match deps.post_installs(installs) {
+        Some(why) if decision != "deny" => ("deny", why),
+        _ => (decision, reason),
+    };
     let updated = if decision == "deny" {
         None
     } else {

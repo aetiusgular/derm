@@ -687,8 +687,10 @@ pub fn handle_pre(d: &Dialect, input: &Map<String, Value>, deps: &Deps) -> Reply
         tool_use_id: Some(read.call_id.clone().unwrap_or_else(|| key.clone())),
         ..GateCall::default()
     };
-    for e in install_events(&install_call, &out.answer, out.decision, &chat) {
-        deps.post(&e);
+    let installs = install_events(&install_call, &out.answer, out.decision, &chat);
+    let lost = deps.post_installs(installs);
+    if let Some(why) = lost.filter(|_| out.decision != Action::Deny) {
+        (out.decision, out.reason) = (Action::Deny, why);
     }
     match out.decision {
         Action::Deny => d.deny(&out.reason),

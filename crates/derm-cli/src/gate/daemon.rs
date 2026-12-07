@@ -995,6 +995,10 @@ pub fn exchange(requests: &[Value], o: &Opts) -> Result<Vec<Value>, String> {
     over_socket(&sock, &token, &o.client, requests, o.reply_timeout)
 }
 
+/// A daemon that took the connection and did not answer in time.
+const HELLO_LATE: &str = "daemon hello timed out";
+const REPLY_LATE: &str = "daemon reply timed out";
+
 fn over_socket(
     sock: &Path,
     token: &str,
@@ -1020,11 +1024,7 @@ fn over_socket(
         // A peer with no room says so and closes, maybe before this write:
         // its line is still there to read.
         let written = writer.write_all(text.as_bytes()).is_ok();
-        let label = if i == 0 {
-            "daemon hello timed out"
-        } else {
-            "daemon reply timed out"
-        };
+        let label = if i == 0 { HELLO_LATE } else { REPLY_LATE };
         let reply = read_reply(&mut reader, label)?;
         if !written && reply.get("ok") != Some(&Value::Bool(false)) {
             return Err("daemon closed the connection".into());
@@ -1355,6 +1355,17 @@ pub fn lost_deny(posted: &Posted, env: &Env, cwd: &Path) -> Option<String> {
     }
 }
 
+/// Posts a call's install records with `post`, which says why a call may not
+/// run when its record was not kept. In an account chat that refuses the call
+/// (the daemon had no room for what it installs).
+pub fn post_installs(
+    events: Vec<AdapterEvent>,
+    post: &dyn Fn(&AdapterEvent) -> Option<String>,
+) -> Option<String> {
+    let lost: Vec<String> = events.iter().filter_map(post).collect();
+    lost.into_iter().next().filter(|_| account_chat())
+}
+
 /// Posts one adapter record (`postEvent`). Best effort; never panics. True
 /// when the daemon took it; a record it did not take goes to the light tier
 /// ([`post_event_kept`] says which).
@@ -1364,11 +1375,13 @@ pub fn post_event(event: &AdapterEvent, env: &Env, cwd: &Path) -> bool {
 
 /// Why a daemon that is up, or the chat's bridge, had no room for a record;
 /// `None` for any other answer (a daemon that is down or was restarted,
-/// case 86).
+/// case 86). One that took the connection and did not answer in time is up,
+/// and may not have the record.
 fn no_room(got: &Result<Vec<Value>, String>) -> Option<String> {
     use derm_daemon::daemon::{DAY_SPENT, TOO_FAST};
     use derm_daemon::socket::BUSY;
     match got {
+        Err(why) if [HELLO_LATE, REPLY_LATE].contains(&why.as_str()) => Some(why.clone()),
         Err(why) => (*why == refused_hello(BUSY)).then(|| BUSY.to_string()),
         Ok(r) => r
             .first()?

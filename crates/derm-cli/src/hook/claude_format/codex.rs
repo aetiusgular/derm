@@ -104,8 +104,12 @@ pub fn handle_pre(input: &Map<String, Value>, deps: &Deps) -> Reply {
     if let Some(why) = lost.filter(|_| action != Action::Deny) {
         (action, reason) = (Action::Deny, why);
     }
-    for e in install_events(&call, &answer, action, &chat_s) {
-        deps.post(&e);
+    let installs = install_events(&call, &answer, action, &chat_s);
+    if let Some(why) = deps
+        .post_installs(installs)
+        .filter(|_| action != Action::Deny)
+    {
+        (action, reason) = (Action::Deny, why);
     }
     if action == Action::Deny {
         return block_pre(&reason);

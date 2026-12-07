@@ -100,6 +100,11 @@ impl<'a> Deps<'a> {
         daemon::lost_deny(&posted, &self.env, &self.cwd)
     }
 
+    /// Posts a call's install records (`daemon::post_installs`).
+    pub fn post_installs(&self, events: Vec<AdapterEvent>) -> Option<String> {
+        daemon::post_installs(events, &|e| self.post_decision(e))
+    }
+
     pub fn approver(&self) -> impl Fn(&ApproveRequest) -> ApproveOutcome + '_ {
         move |r| (self.approve)(r, &self.env, &self.cwd)
     }

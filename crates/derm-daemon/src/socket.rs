@@ -18,7 +18,10 @@ use crate::protocol::Request;
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Connections served at once. One more gets `busy` and is closed.
 pub const MAX_CONNECTIONS: usize = 64;
-/// What that one is told.
+/// Of those, the chats' (every chat token's together): the rest are for the
+/// daemon's own token, so chats never keep the person's approver out.
+pub const MAX_CHAT_CONNECTIONS: usize = 48;
+/// What one past either is told.
 pub const BUSY: &str = "busy";
 /// Time a new connection has to send its `hello`.
 pub const HELLO_DEADLINE: Duration = Duration::from_secs(10);
@@ -168,6 +171,10 @@ fn read_loop(stream: &UnixStream, daemon: &Arc<Daemon>, out: &Outbox) -> std::io
             return Ok(());
         }
         Ok(Line::Closed) | Err(_) => return Ok(()),
+    };
+    let Some(_place) = daemon.chat_place(&who) else {
+        out.send(&error(BUSY));
+        return Ok(());
     };
     out.send(&Daemon::hello_reply(&who));
     stream.set_read_timeout(None)?;

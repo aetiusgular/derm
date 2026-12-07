@@ -188,4 +188,6 @@ export interface DecisionNotice {
   toolCallId: string;
   decision: "accept" | "reject" | "ask_accept" | "ask_reject" | "ask_timeout";
   reason: string;
+  /** The gate's own record of it is with the daemon (an agent account's chat). */
+  recorded?: boolean;
 }

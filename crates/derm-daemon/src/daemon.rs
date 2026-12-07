@@ -787,6 +787,17 @@ struct Quota {
     at: std::time::Instant,
     day: i64,
     bytes: usize,
+    /// The gate's records refused, for the chat's `run.stop`.
+    dropped: u64,
+}
+
+/// One chat connection's place, given back when dropped.
+pub struct ChatPlace(Arc<Daemon>);
+
+impl Drop for ChatPlace {
+    fn drop(&mut self) {
+        self.0.chat_conns.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// How many OS feed records `SeenOs` remembers: more than the two files a
@@ -861,6 +872,8 @@ pub struct Daemon {
     /// Each chat token's share of the socket (re-review W5R-3): its records
     /// a second and its bytes a day.
     chat_quota: Mutex<HashMap<String, Quota>>,
+    /// Connections greeted with a chat token ([`ChatPlace`]).
+    chat_conns: AtomicUsize,
     /// What `derm status` shows for each running chat, from its `run.start`:
     /// harness, boundary, when, full-access flags (box test w2, BW3: the
     /// tail's backlog lost a chat behind a flood of newer events).
@@ -1197,6 +1210,7 @@ impl Daemon {
             runs: Mutex::new(HashMap::new()),
             ran_as_you: std::sync::atomic::AtomicBool::new(false),
             chat_quota: Mutex::new(HashMap::new()),
+            chat_conns: AtomicUsize::new(0),
             run_info: Mutex::new(HashMap::new()),
             minted_at: Mutex::new(HashMap::new()),
             state_file,
@@ -1970,6 +1984,18 @@ impl Daemon {
         }
     }
 
+    /// A place among the chats' connections, or `None` when they hold all of
+    /// [`crate::socket::MAX_CHAT_CONNECTIONS`]. The daemon's own token needs
+    /// none.
+    pub fn chat_place(self: &Arc<Self>, who: &Who) -> Option<Option<ChatPlace>> {
+        if matches!(who, Who::Daemon) {
+            return Some(None);
+        }
+        let place = ChatPlace(self.clone());
+        let before = self.chat_conns.fetch_add(1, Ordering::SeqCst);
+        (before < crate::socket::MAX_CHAT_CONNECTIONS).then_some(Some(place))
+    }
+
     /// Takes one record of `bytes` from a chat's share of the socket.
     fn take_chat_quota(
         &self,
@@ -1999,6 +2025,7 @@ impl Daemon {
             at: now,
             day,
             bytes: 0,
+            dropped: 0,
         });
         q.tokens = (q.tokens
             + now.saturating_duration_since(q.at).as_secs_f64() * SOCKET_RATE_PER_CHAT_SEC)
@@ -2015,11 +2042,18 @@ impl Daemon {
                 SOCKET_BYTES_PER_CHAT_DAY / GATE_PART,
             ),
         };
-        if q.tokens < kept + 1.0 {
-            return Err(TOO_FAST);
-        }
-        if q.bytes.saturating_add(bytes) > SOCKET_BYTES_PER_CHAT_DAY - kept_bytes {
-            return Err(DAY_SPENT);
+        let full = if q.tokens < kept + 1.0 {
+            Some(TOO_FAST)
+        } else if q.bytes.saturating_add(bytes) > SOCKET_BYTES_PER_CHAT_DAY - kept_bytes {
+            Some(DAY_SPENT)
+        } else {
+            None
+        };
+        if let Some(why) = full {
+            if spend == Spend::Gate {
+                q.dropped += 1;
+            }
+            return Err(why);
         }
         q.tokens -= 1.0;
         q.bytes += bytes;
@@ -2120,6 +2154,13 @@ impl Daemon {
                 // (integration w1, lane D's request 2). A connection already
                 // greeted keeps its scope until it closes.
                 if event.source == Source::Run && event.kind == "run.stop" {
+                    // The share itself stays: a greeted connection may live on.
+                    let dropped = self.chat_quota.lock().ok().and_then(|mut q| {
+                        Some(std::mem::take(&mut q.get_mut(&event.chat_id)?.dropped))
+                    });
+                    if let Some(n) = dropped.filter(|n| *n > 0) {
+                        event.detail["gateRecordsDropped"] = json!(n);
+                    }
                     self.receiver.revoke_chat(&event.chat_id);
                     self.project.forget_chat(&event.chat_id);
                     if let Some(tap) = &self.tap {

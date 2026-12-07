@@ -1865,3 +1865,31 @@ fn a_taint_op_over_http_is_the_chat_scoped_socket_op() {
         401
     );
 }
+
+/// Chats' connections never take every place: past their part a chat is told
+/// `busy`, and the daemon's own token (an approver's) is still greeted.
+#[test]
+fn log_6_chats_leave_connections_for_the_persons_own_token() {
+    let f = fixture();
+    let mut d = Client::daemon(&f);
+    let token = mint(&mut d, "chat-many", "codex");
+    let held: Vec<Client> = (0..derm_daemon::socket::MAX_CHAT_CONNECTIONS)
+        .map(|_| {
+            let (c, r) = Client::hello(&f, &token);
+            assert_eq!(r["ok"], true, "{r}");
+            c
+        })
+        .collect();
+    let (mut over, r) = Client::hello(&f, &token);
+    assert_eq!(r["error"], "busy", "{r}");
+    assert!(over.closed());
+    for _ in 0..4 {
+        drop(Client::daemon(&f));
+    }
+    drop(held);
+    let t0 = std::time::Instant::now();
+    while Client::hello(&f, &token).1["ok"] != true {
+        assert!(t0.elapsed() < Duration::from_secs(5), "no place came back");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

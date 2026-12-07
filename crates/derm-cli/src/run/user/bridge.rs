@@ -532,10 +532,25 @@ impl Relay {
         let mut since = std::time::Instant::now();
         loop {
             let mut line = Vec::new();
+            // When this line's first byte came: a line is whole within IDLE.
+            let mut begun = None;
             loop {
-                let room = (derm_daemon::socket::MAX_LINE_BYTES + 2 - line.len()) as u64;
-                match reader.by_ref().take(room).read_until(b'\n', &mut line) {
-                    Ok(_) => break,
+                match reader.fill_buf() {
+                    Ok([]) => break,
+                    Ok(got) => {
+                        let room = derm_daemon::socket::MAX_LINE_BYTES + 2 - line.len();
+                        let got = &got[..got.len().min(room)];
+                        let end = got.iter().position(|b| *b == b'\n');
+                        let n = end.map_or(got.len(), |e| e + 1);
+                        line.extend_from_slice(&got[..n]);
+                        reader.consume(n);
+                        if end.is_some() || n == room {
+                            break;
+                        }
+                        if begun.get_or_insert_with(std::time::Instant::now).elapsed() >= IDLE {
+                            return false;
+                        }
+                    }
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -551,12 +566,14 @@ impl Relay {
                             return false;
                         }
                     }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => return true,
                 }
             }
             let last = line.last() != Some(&b'\n');
-            // The daemon replies to no blank line.
-            if !line.trim_ascii().is_empty() {
+            // The daemon replies to no blank line, by this same test.
+            let blank = std::str::from_utf8(&line).is_ok_and(|t| t.trim().is_empty());
+            if !blank {
                 if !asking && waits(&line) {
                     let Some(place) = self.asks.take() else {
                         self.busy(client);
@@ -570,7 +587,7 @@ impl Relay {
                 }
                 sent += 1;
                 since = std::time::Instant::now();
-            } else if since.elapsed() >= IDLE && !asking {
+            } else if since.elapsed() >= IDLE && back.replies.load(Ordering::SeqCst) >= sent {
                 return false;
             }
             if last {
@@ -1116,6 +1133,84 @@ mod tests {
                 "{reply}: {got}"
             );
         }
+    }
+
+    /// Pi's call, decided by `derm gate serve` with its real daemon client on
+    /// a full bridge, in an agent account's chat: refused, and allowed again
+    /// when a place frees.
+    #[test]
+    fn log_3_pis_allowed_call_on_a_full_bridge_is_refused() {
+        use crate::gate::daemon::{self, Env, ACCOUNT_CHAT, UNDER_DERM_RUN};
+        let (t, base, _sock, policy, _rx) = setup();
+        let sock = t.0.join("ok.sock");
+        let l = UnixListener::bind(&sock).unwrap();
+        std::thread::spawn(move || {
+            for s in l.incoming().flatten() {
+                std::thread::spawn(move || {
+                    for _ in BufReader::new(s.try_clone().unwrap()).lines() {
+                        let _ = writeln!(&s, r#"{{"ok":true,"scope":"chat"}}"#);
+                    }
+                });
+            }
+        });
+        std::fs::write(
+            &policy,
+            r#"{"version":1,"rules":[{"tool":"bash","action":"allow"}]}"#,
+        )
+        .unwrap();
+        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        let env = Env::of(&[
+            ("DERM_CHAT_ID", CHAT),
+            ("DERM_CHAT_TOKEN", TOKEN),
+            ("DERM_DAEMON_SOCKET", &b.socket().to_string_lossy()),
+            ("DERM_POLICY", &policy.to_string_lossy()),
+            ("HOME", &t.0.to_string_lossy()),
+        ]);
+        let cwd = t.0.join("w");
+        let decide = || {
+            let ctx = crate::gate::serve::Ctx {
+                agent: "pi".into(),
+                memory_state: None,
+                env: env.clone(),
+                cwd: cwd.clone(),
+                post: &|e| daemon::post_event_kept(e, &env, &cwd),
+                post_later: &|_| true,
+                approve: &|r| daemon::approve(r, &env, &cwd),
+                daemon_up: &|| true,
+                decisions: Default::default(),
+                send_decision_id: false,
+            };
+            let lines = concat!(
+                r#"{"id":0,"op":"hello","agent":"pi","protocol":1}"#,
+                "\n",
+                r#"{"id":1,"op":"decide","record":false,"call":{"tool":"bash","input":{"command":"ls"}}}"#,
+                "\n"
+            );
+            let mut out = Vec::new();
+            ACCOUNT_CHAT.with(|c| c.set(Some(true)));
+            UNDER_DERM_RUN.with(|c| c.set(Some(true)));
+            crate::gate::serve::run(&ctx, &mut std::io::Cursor::new(lines), &mut out);
+            ACCOUNT_CHAT.with(|c| c.set(None));
+            UNDER_DERM_RUN.with(|c| c.set(None));
+            String::from_utf8(out).unwrap()
+        };
+        let held: Vec<_> = (0..MAX_TO_DAEMON)
+            .map(|_| {
+                let s = UnixStream::connect(b.socket()).unwrap();
+                writeln!(&s, "{}", hello(TOKEN)).unwrap();
+                (&s).read_exact(&mut [0u8; 4]).unwrap();
+                s
+            })
+            .collect();
+        let got = decide();
+        assert!(
+            got.contains(r#""action":"deny""#) && got.contains("busy"),
+            "{got}"
+        );
+        drop(held);
+        std::thread::sleep(Duration::from_millis(400));
+        let got = decide();
+        assert!(got.contains(r#""action":"allow""#), "{got}");
     }
 
     /// With the chat's places taken, an ask is a deny and so is an allowed

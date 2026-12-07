@@ -671,6 +671,8 @@ export type Answer = {
   decisionId?: string;
   /** The person sends an unanswered ask to the host's own prompt (`askFallback` in ~/.derm/asks.json). */
   ownPrompt?: boolean;
+  /** The co-process recorded this outcome itself, though asked not to (an agent account's chat). */
+  recorded?: boolean;
 };
 
 /** The call a request names (contract section 2.1, `gate::core::GateCall`). */
@@ -696,6 +698,7 @@ function answerOf(r: Reply): Answer {
     askTimeoutSeconds: typeof r.askTimeoutSeconds === "number" ? r.askTimeoutSeconds : 60,
     ...(typeof r.decisionId === "string" && /^d-[0-9a-f]{32}$/.test(r.decisionId) ? { decisionId: r.decisionId } : {}),
     ...(r.ownPrompt === true ? { ownPrompt: true } : {}),
+    ...(r.recorded === true ? { recorded: true } : {}),
   };
 }
 
@@ -704,7 +707,7 @@ export async function decide(s: GateServe, call: Call, record = true): Promise<A
   return answerOf(await s.request("decide", { call, ...(record ? {} : { record: false }) }));
 }
 
-export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string };
+export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string; recorded?: boolean };
 
 /** `approve`: an ask through the daemon's approver; anything unreadable is a deny. */
 export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: boolean, record = true): Promise<AskKind> {
@@ -716,7 +719,7 @@ export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: 
     return { kind: "deny", reason: `${typeof r.reason === "string" ? r.reason : "derm asks"}; no one answered in derm, and the derm this plugin runs is older than the plugin: update derm, then answer in \`derm watch --approve\`` };
   }
   const kind = r.kind === "allow" || r.kind === "harness" ? r.kind : "deny";
-  return { kind, reason: typeof r.reason === "string" ? r.reason : "" };
+  return { kind, reason: typeof r.reason === "string" ? r.reason : "", ...(r.recorded === true ? { recorded: true } : {}) };
 }
 
 /** `record`: the outcome a plugin settled on; never throws (records are best effort). */

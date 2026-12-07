@@ -210,7 +210,7 @@ export function createEmitter(options: EmitterOptions = {}): EmitterFactory {
     });
 
     pi.events.on(DECISION_CHANNEL, (data: unknown) => {
-      if (!isNotice(data)) return;
+      if (!isNotice(data) || data.recorded === true) return;
       send("tool_decision", {
         tool_name: data.toolName,
         tool_name_normalized: data.toolNameNormalized,

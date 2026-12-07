@@ -180,8 +180,10 @@ fn pre(input: &Input, io: &dyn Io) -> Result<Reply, String> {
     if let Some(why) = lost.filter(|_| decision != Action::Deny) {
         (decision, reason) = (Action::Deny, why);
     }
-    for e in install_events(&call, &answer, decision, chat.as_deref().unwrap_or("")) {
-        io.post(&e);
+    let installs = install_events(&call, &answer, decision, chat.as_deref().unwrap_or(""));
+    let lost = crate::gate::daemon::post_installs(installs, &|e| io.post_decision(e));
+    if let Some(why) = lost.filter(|_| decision != Action::Deny) {
+        (decision, reason) = (Action::Deny, why);
     }
     let mut out = Map::new();
     out.insert("decision".into(), action_word(decision).into());

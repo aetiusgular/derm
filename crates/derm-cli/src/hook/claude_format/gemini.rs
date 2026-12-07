@@ -252,8 +252,12 @@ pub fn handle_before(input: &Map<String, Value>, deps: &Deps) -> Reply {
         tool_use_id: Some(key.clone()),
         ..call.clone()
     };
-    for e in install_events(&install_call, &answer, shown, &chat_s) {
-        deps.post(&e);
+    let installs = install_events(&install_call, &answer, shown, &chat_s);
+    if let Some(why) = deps
+        .post_installs(installs)
+        .filter(|_| shown != Action::Deny)
+    {
+        (action, gemini_asks, reason) = (Action::Deny, false, why);
     }
     if action == Action::Deny {
         return block(&reason);

@@ -459,8 +459,10 @@ pub fn handle_pre(d: &Dialect, input: &Input, io: &dyn Io) -> Result<Reply, Stri
     if !deferred {
         let call = gate_call(d, &read, false);
         let chat = read.chat.clone().unwrap_or_default();
-        for e in install_events(&call, &out.answer, out.decision, &chat) {
-            io.post(&e);
+        let installs = install_events(&call, &out.answer, out.decision, &chat);
+        let lost = daemon::post_installs(installs, &|e| io.post_decision(e));
+        if let Some(why) = lost.filter(|_| out.decision != Action::Deny) {
+            (out.decision, out.reason) = (Action::Deny, why);
         }
     }
     Ok(match out.decision {

@@ -507,8 +507,9 @@ fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         call.tool = omp_tool_name(&call.tool, &policy.servers);
     }
     let mut answer = gate::decide_call(&LoadedPolicy { policy, problem }, &call, &ctx.env);
+    let recorded = !record && daemon::account_chat();
     if answer.action != Action::Ask {
-        let lost = if record {
+        let lost = if record || recorded {
             post_outcome(ctx, &call, &answer, answer.action, None, true, false).1
         } else {
             keep_light(ctx, &call, &answer, answer.action, None)
@@ -520,6 +521,9 @@ fn op_decide(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     }
     let decision = ctx.decisions.borrow_mut().keep(key, &answer);
     let mut reply = answer_json(id, &answer);
+    if recorded && answer.action != Action::Ask {
+        reply["recorded"] = true.into();
+    }
     if ctx.send_decision_id {
         reply["decisionId"] = json!(decision);
     }
@@ -649,7 +653,8 @@ fn approval_event(
 /// daemon to take this chat, the co-process keeps the light tier's record of
 /// the outcome itself, and the reason to deny when it cannot (case 249; box
 /// test w6, BW6-3: Pi's decisions were kept nowhere and nothing failed
-/// closed). With a daemon, nothing: the plugin's own record goes there.
+/// closed). With a daemon, nothing: the plugin's own record goes there. Not
+/// in an agent account's chat, where the co-process posts the record itself.
 fn keep_light(
     ctx: &Ctx,
     call: &GateCall,
@@ -685,7 +690,8 @@ fn post_outcome(
             (ctx.post_later)(e.clone())
         } else {
             let p = (ctx.post)(e);
-            if approval {
+            // An install's too, in an account chat (`daemon::post_installs`).
+            if approval || (lost.is_none() && daemon::account_chat()) {
                 lost = daemon::lost_deny(&p, &ctx.env, &ctx.cwd);
             }
             p.by_daemon()
@@ -746,7 +752,22 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         AskResolution::Deny(why) => ("deny", why, Some(Action::Deny)),
         AskResolution::Harness(why) => ("harness", why, None),
     };
-    if !record {
+    // In an account chat the gate's own record, whatever the plugin keeps:
+    // the outcome, or the ask before the host's own prompt shows.
+    let recorded = !record && daemon::account_chat();
+    if recorded {
+        let extra = Extra {
+            label: None,
+            via: None,
+            reason: Some(reason.clone()),
+        };
+        let kept = outcome.unwrap_or(Action::Ask);
+        let (_, lost) = post_outcome(ctx, &call, &answer, kept, Some(&extra), true, false);
+        if let Some(why) = lost.filter(|_| kept != Action::Deny) {
+            (kind, reason) = ("deny", why);
+        }
+    }
+    if !record && !recorded {
         // The outcome, or the host's own prompt about to ask (an ask, as the
         // Claude-format hooks record one before the agent's prompt).
         let extra = Extra {
@@ -778,6 +799,8 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
     // the setting sends `harness` for every unanswered ask.
     if kind == "harness" {
         reply["ownPrompt"] = true.into();
+    } else if recorded {
+        reply["recorded"] = true.into();
     }
     reply
 }

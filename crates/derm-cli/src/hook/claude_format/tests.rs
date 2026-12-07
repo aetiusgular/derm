@@ -696,6 +696,41 @@ fn ask_1_an_accounts_unanswered_ask_is_a_deny() {
     assert!(!got.contains("derm watch approve"), "{got}");
 }
 
+/// In an agent account's chat an approved install whose `install.call` the
+/// daemon had no room for does not run; in any other chat it does.
+#[test]
+fn log_5_an_accounts_install_with_no_room_for_its_record_is_refused() {
+    use crate::gate::daemon::{By, Posted, ACCOUNT_CHAT};
+    for (agent, account) in [
+        ("claude-code", true),
+        ("codex", true),
+        ("claude-code", false),
+    ] {
+        let deps = Deps {
+            approve: Box::new(|_, _, _| ApproveOutcome::Answer {
+                yes: true,
+                by: By::Approver,
+            }),
+            post: Box::new(|e, _, _| match e.kind.as_str() {
+                "install.call" => Posted::Full("busy".into()),
+                _ => Posted::Daemon,
+            }),
+            ..no_daemon(
+                policy(json!({"version": 1, "rules": [{"tool": "bash", "action": "allow"}]})),
+                Env::of(&[("DERM_CHAT_ID", "c1")]),
+            )
+        };
+        let input = json!({"hook_event_name": "PreToolUse", "session_id": "s", "cwd": "/w",
+            "permission_mode": "default", "tool_name": "Bash", "tool_use_id": "t1",
+            "tool_input": {"command": "npm install left-pad"}});
+        ACCOUNT_CHAT.with(|c| c.set(Some(account)));
+        let r = answer_with(agent, "pre", input.to_string().as_bytes(), deps);
+        ACCOUNT_CHAT.with(|c| c.set(None));
+        let refused = (r.stdout + &r.stderr).contains("could not record this call");
+        assert_eq!(refused, account, "{agent}");
+    }
+}
+
 /// C25: an ask derm's approver does not answer is a deny on every harness
 /// that has a prompt of its own, in every mode, and the reason says what to
 /// do. `"askFallback": "harness"` in `~/.derm/asks.json` gives the harness's
