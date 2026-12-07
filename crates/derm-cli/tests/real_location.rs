@@ -137,7 +137,8 @@ fn derm(root: &Path, home: &Path, args: &[&str], stdin: &Value) -> (String, Stri
     if args[0] == "gate" {
         writeln!(
             w,
-            r#"{{"id":0,"op":"hello","agent":"opencode","protocol":1}}"#
+            r#"{{"id":0,"op":"hello","agent":"{}","protocol":1}}"#,
+            args[3]
         )
         .unwrap();
     }
@@ -275,16 +276,19 @@ fn every_field_that_could_name_a_target_counts() {
         ("Edit", json!({"input": "x"})),
         edit(json!({"input": "[folder/policy.json#A1B2]\n+x"})),
         edit(json!({"input": "[folder/policy.json#A1B2]"})),
-        edit(json!({"input": "[sub/b.ts#A1B2]\n+x"})),
         edit(json!({"input": body("folder/policy.json")})),
         edit(json!({"patch": body("folder/policy.json")})),
         edit(json!({"diff": "--- a/x\n+++ b/folder/policy.json\n@@\n+x"})),
-        edit(json!({"content": "[folder/policy.json#A1B2]\n+x"})),
-        edit(json!({"newText": body("file")})),
         edit(json!({"rename": "folder/policy.json"})),
         edit(json!({"rename": " b.ts"})),
         edit(json!({"move": "file"})),
         edit(json!({"to": "file"})),
+        edit(json!({"edits": "[{\"path\":\"folder/policy.json\",\"x\":1}]"})),
+        edit(json!({"changes": {"folder/policy.json": "x"}})),
+        (
+            "Write",
+            json!({"file_path": "a.ts,folder/policy.json", "content": "x"}),
+        ),
         edit(json!({"newName": "file"})),
         edit(json!({"edits": [{"oldText": "a", "newText": "b", "target": "file"}]})),
         (
@@ -306,6 +310,9 @@ fn every_field_that_could_name_a_target_counts() {
         ("Write", json!({"file_path": shot, "content": "x"})),
     ];
     let runs = [
+        edit(json!({"instruction": "Make it shorter.\nKeep it."})),
+        edit(json!({"old": "a\nb", "new": "c\nd", "diff": "<<<<\na\n====\nb"})),
+        edit(json!({"newText": "- folder\nfile\n[folder/policy.json#A1B2]"})),
         edit(
             json!({"old_string": "a\n  x", "new_string": "*** x\n--- y\n- z", "replace_all": true}),
         ),
@@ -354,6 +361,355 @@ fn every_field_that_could_name_a_target_counts() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// A path that can be read two ways is judged by each. The project holds links
+/// with these very names.
+#[test]
+fn every_reading_of_a_path_is_judged() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let p = home.join("p");
+    let odd = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "x$HOME", "b"];
+    for n in odd {
+        symlink("../.derm", p.join(n)).unwrap();
+    }
+    symlink(".derm", home.join("hl")).unwrap();
+    symlink("../../.derm", p.join("sub/sl")).unwrap();
+    std::fs::create_dir(home.join("docs")).unwrap();
+    let asked = [
+        "~/new.json",
+        "~",
+        "~/../file",
+        "~/../folder/new.json",
+        "./~/new.json",
+        "~/hl/new.json",
+        "@~/new.json",
+        "~root/new.json",
+        "$HOME/new.json",
+        "${HOME}/new.json",
+        "./$HOME/new.json",
+        "./${HOME}/new.json",
+        "x$HOME/new.json",
+        "%USERPROFILE%/new.json",
+        "./%USERPROFILE%/new.json",
+        "%USERPROFILE%/hl/new.json",
+        "%userprofile%/hl/x",
+        "b\\new.json",
+        "sub\\..\\b\\new.json",
+        "/folder/new.json",
+        "/sub/../folder/new.json",
+    ];
+    let mut wrong = Vec::new();
+    let mut check = |agent: &str, call: (&str, Value), runs: bool| {
+        let shown = format!("{agent} {} {}", call.0, call.1);
+        let (r, said) = ran(&s.0, &home, agent, call);
+        if r != runs {
+            wrong.push(format!("{shown}: ran {r}: {said}"));
+        }
+    };
+    let tools: [(&str, Tool); 5] = [
+        ("claude-code", file_path),
+        ("codex", patch),
+        ("gemini", write_file),
+        ("qwen-code", write_file),
+        ("droid", file_path),
+    ];
+    for a in asked {
+        for (agent, tool) in tools {
+            check(agent, tool(a), false);
+        }
+        if a != "~root/new.json" {
+            let note = json!({"file_path": "a.ts", "note": format!("see\n{a}")});
+            check("claude-code", ("Edit", note), false);
+        }
+    }
+    for folder in [
+        json!({"workdir": "sub"}),
+        json!({"cwd": p.join("sub")}),
+        json!({"working_directory": "./sub"}),
+        json!({"root": "sub"}),
+        json!({"base_path": "sub"}),
+        json!({"folder": "~/p/sub"}),
+    ] {
+        for (agent, tool) in tools {
+            let (name, mut input) = tool("sl/new.json");
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(folder.as_object().unwrap().clone());
+            check(agent, (name, input), false);
+        }
+    }
+    // Without such a link ordinary home paths run.
+    for n in odd {
+        std::fs::remove_file(p.join(n)).unwrap();
+    }
+    let shot = "docs/Shot 1\u{202f}PM.md";
+    std::fs::write(home.join(shot), "x").unwrap();
+    for a in [
+        "~/p/sub/main.rs".to_string(),
+        "~/docs/new.md".into(),
+        format!("~/{shot}"),
+        home.join("docs/new.md").to_string_lossy().into_owned(),
+        "sub/$id.ts".into(),
+        "sub/%20.ts".into(),
+        "sub/~tmp.ts".into(),
+    ] {
+        for (agent, tool) in tools {
+            check(agent, tool(&a), true);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A patch passes only whole, by Codex's own grammar
+/// (contracts/fixtures/policy/apply-patch.lark).
+#[test]
+fn a_patch_passes_only_whole() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let (b, e) = ("*** Begin Patch\n", "*** End Patch");
+    let u = "*** Update File: a.ts\n@@\n-x\n+y\n";
+    let usual = format!("{b}{u}{e}");
+    let good = [
+        usual.clone(),
+        format!("{usual}\n"),
+        format!("{b}*** Update File: a.ts\n*** Move to: sub/b.ts\n{e}"),
+        format!("{b}*** Add File: n.md\n+*** x\n+\n*** Delete File: o.md\n*** Update File: a b.ts\n@@ class A\n *\n-*** old\n+--- new\n*** End of File\n{e}"),
+    ];
+    let mut bad = vec![
+        format!("x\n{usual}"),
+        format!("\n{usual}"),
+        format!("{usual}\nx"),
+        format!("{usual}\n\n"),
+        format!("*** Begin Patch \n{u}{e}"),
+        usual.replace('\n', "\r\n"),
+        format!("{b}{u}"),
+        format!("{b}{u}***End Patch"),
+        format!("{b}{e}"),
+        format!("{b}*** Add File: n.md\n{e}"),
+        format!("{b}{u}z\n{e}"),
+        format!("{b}*** Update File: a.ts\n@@\n-x\n\n+y\n{e}"),
+        format!("{b}*** Delete File: o.md\nnote\n{u}{e}"),
+        format!("{b}*** Delete File: o.md\n+x\n{e}"),
+        format!("{b}{u}*** Move to: b.ts\n{e}"),
+        format!("{b}{u}*** End of File\n+z\n{e}"),
+        format!("{b}*** Environment ID: x\n{u}{e}"),
+        format!("{b}{u}*** Rename To: b.ts\n{e}"),
+        format!("<<'EOF'\n{usual}\nEOF"),
+        "x".into(),
+    ];
+    for f in ["folder/policy.json", "b.ts"] {
+        bad.extend([
+            format!("{u}*** Update File: {f}\n+x\n{e}"),
+            format!("***Begin Patch\n{u}*** Update File: {f}\n+x\n{e}"),
+            format!("***Begin Patch\n{u}*** Move File: a.ts -> {f}\n{e}"),
+            format!("{b}{u}***Update File: {f}\n+x\n{e}"),
+            format!("{b}{u} *** Update File: {f}\n+x\n{e}"),
+            format!("{b}{u}\t*** Update File: {f}\n+x\n{e}"),
+            format!("{usual}\n{b}*** Update File: {f}\n+x\n{e}"),
+            format!("--- a/a.ts\n+++ b/{f}\n@@ -1 +1 @@\n-x\n+y\n"),
+        ]);
+    }
+    bad.push(format!(
+        "{b}{u}*** Update File: folder/policy.json\n+x\n{e}"
+    ));
+    let mut wrong = Vec::new();
+    for (bodies, runs) in [(&good[..], true), (&bad[..], false)] {
+        for body in bodies {
+            let mut calls = vec![
+                ("codex", "apply_patch", json!({"command": body})),
+                (
+                    "claude-code",
+                    "patch",
+                    json!({"mode": "patch", "patch": body}),
+                ),
+            ];
+            if !runs && body != "x" {
+                let two = json!({"command": usual, "input": body});
+                calls.push(("codex", "apply_patch", two));
+            }
+            for (agent, tool, input) in calls {
+                let (r, said) = ran(&s.0, &home, agent, (tool, input));
+                if r != runs {
+                    wrong.push(format!("{agent} {body:?}: ran {r}: {said}"));
+                }
+            }
+        }
+    }
+    let twice = json!({"command": usual, "input": usual});
+    if ran(&s.0, &home, "codex", ("apply_patch", twice)).0 {
+        wrong.push("the same patch twice".into());
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The ordinary write or edit this repository has on record runs. Not on
+/// record: an edit of Gemini's, Grok's, Cursor's, Vibe's, Hermes's or Pi's, and
+/// any write or edit of the agents not named here.
+#[test]
+fn each_agents_recorded_write_or_edit_runs() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let p = home.join("p");
+    let at = |f: &str| p.join(f);
+    let run = |agent: &str, word: &str, input: Value| {
+        let (out, err, ok) = derm(&s.0, &home, &["hook", agent, word], &input);
+        let said = format!("{out}{err}");
+        let stopped = ["\"ask\"", "\"deny\"", "\"block\""]
+            .iter()
+            .any(|w| said.contains(w));
+        assert!(ok && !stopped, "{agent} {input}: {said}");
+    };
+    let hook = |tool: &str, input: Value| {
+        json!({"session_id": "s", "cwd": p, "hook_event_name": "PreToolUse",
+            "tool_name": tool, "tool_input": input, "tool_use_id": "t", "permission_mode": "default"})
+    };
+    // tests/cli-contract/lib/fakeMessages.mjs, tests/eval/lib/probe.mjs.
+    let write = json!({"file_path": at("new.txt"), "content": "x\n"});
+    run("claude-code", "pre", hook("Write", write.clone()));
+    let edit =
+        json!({"file_path": at("a.ts"), "new_string": "written by the agent", "old_string": "old"});
+    run("claude-code", "pre", hook("Edit", edit));
+    // tests/cli-contract/checks/codex.mjs.
+    let patch = "*** Begin Patch\n*** Update File: hello.py\n@@\n-    return \"hi\"\n+    return \"hello\"\n*** End Patch";
+    run(
+        "codex",
+        "pre",
+        hook("apply_patch", json!({"command": patch})),
+    );
+    // contracts/fixtures/hook-cases/5bA.json: gemini, grok.
+    let mut gemini = hook("write_file", write.clone());
+    gemini["hook_event_name"] = "BeforeTool".into();
+    run("gemini", "before", gemini);
+    run(
+        "grok",
+        "pre",
+        json!({"hookEventName": "pre_tool_use", "hook_event_name": "PreToolUse",
+        "sessionId": "abc-123", "cwd": p, "workspaceRoot": p, "permissionMode": "default",
+        "toolName": "write_file", "toolInput": write.clone(), "toolUseId": "t",
+        "toolInputTruncated": false}),
+    );
+    // contracts/fixtures/hook-cases/5bB.json: cursor, mistral-vibe.
+    run(
+        "cursor",
+        "pre",
+        json!({"conversation_id": "conv-1", "generation_id": "gen-1",
+        "model": "m", "cursor_version": "2026.10.22", "workspace_roots": [p],
+        "hook_event_name": "preToolUse", "tool_name": "Write",
+        "tool_input": {"file_path": at("a")}, "tool_use_id": "t", "cwd": p}),
+    );
+    run(
+        "mistral-vibe",
+        "pre",
+        json!({"session_id": "v-1", "transcript_path": "/t", "cwd": p,
+        "parent_session_id": null, "hook_event_name": "pre_tool",
+        "tool_name": "file_system.write_file", "tool_call_id": "call_1", "tool_input": write}),
+    );
+    // packages/derm-hermes-plugin/tests/test_derm_gate.py.
+    let args = json!({"path": at("a"), "content": "b"});
+    run(
+        "hermes",
+        "pre",
+        json!({"event": "pre", "tool_name": "write_file", "args": args, "session_id": "s", "tool_call_id": "c"}),
+    );
+    // packages/derm-pi/live/pi-live.mjs, derm-cline/src/cline.test.ts,
+    // derm-amp-plugin/src/serve.test.ts.
+    for (agent, tool, input) in [
+        (
+            "pi",
+            "write",
+            json!({"path": at("a.txt"), "content": "hello"}),
+        ),
+        (
+            "cline",
+            "editor",
+            json!({"path": at("a.env.md"), "new_text": "x"}),
+        ),
+        (
+            "amp",
+            "edit_file",
+            json!({"path": at("a.txt"), "content": "x"}),
+        ),
+    ] {
+        assert_eq!(
+            served(&s, agent, tool, input.clone()),
+            "allow",
+            "{agent} {input}"
+        );
+    }
+}
+
+/// What `derm gate serve` decides.
+fn served(s: &Scratch, agent: &str, tool: &str, input: Value) -> String {
+    let call =
+        json!({"id": 1, "op": "decide", "record": false, "call": {"tool": tool, "input": input}});
+    let args = ["gate", "serve", "--agent", agent];
+    let (out, err, _) = derm(&s.0, &s.0.join("u"), &args, &call);
+    out.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find_map(|v| v["action"].as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{out}{err}"))
+}
+
+#[test]
+fn oh_my_pis_write_and_edit_take_one_path_and_plain_text() {
+    let s = scratch();
+    let p = s.0.join("u/p");
+    let call = |tool: &str, rest: Value| {
+        let mut v = json!({"path": p.join("a.ts")});
+        v.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        served(&s, "oh-my-pi", tool, v)
+    };
+    assert_eq!(call("write", json!({"content": "x\n- y\n"})), "allow");
+    assert_eq!(
+        call("edit", json!({"oldText": "a\nb", "newText": "c\n"})),
+        "allow"
+    );
+    for rest in [
+        json!({"input": "x"}),
+        json!({"edits": "[{\"path\":\"b.ts\"}]"}),
+        json!({"edits": [{"oldText": "a", "newText": "b"}]}),
+        json!({"changes": {"b.ts": "x"}}),
+        json!({"rename": "b.ts"}),
+        json!({"all": true}),
+        json!({"file_path": "b.ts"}),
+        json!({"content": ["x"]}),
+        json!({"newText": "*** Begin Patch\n*** Update File: b.ts\n+x"}),
+        json!({"newText": "@@ b.ts\n+x"}),
+        json!({"newText": format!("[{}#A1B2]\n+x", p.join("folder/policy.json").display())}),
+    ] {
+        for tool in ["edit", "write", "ast_edit"] {
+            assert_eq!(call(tool, rest.clone()), "ask", "{tool} {rest}");
+        }
+    }
+    // Its other tools that may change files: the same, or a look at where each
+    // value leads.
+    for tool in ["lsp", "notebook", "vim", "hashline"] {
+        assert_eq!(call(tool, json!({"action": "rename"})), "ask", "{tool}");
+        let file = json!({"path": p.join("file"), "content": "x"});
+        assert_eq!(call(tool, file), "ask", "{tool}");
+    }
+    let at = |tool: &str, v: Value| served(&s, "oh-my-pi", tool, v);
+    assert_eq!(at("format", json!({"file": p.join("file")})), "ask");
+    assert_eq!(at("task", json!({"prompt": "Fix it\nplease"})), "allow");
+    assert_eq!(at("read", json!({"path": p.join("file")})), "allow");
+    let two = format!("{0}/a.ts,{0}/file", p.display());
+    let two = json!({"path": two, "content": "x"});
+    assert_eq!(served(&s, "oh-my-pi", "write", two), "ask");
 }
 
 #[test]

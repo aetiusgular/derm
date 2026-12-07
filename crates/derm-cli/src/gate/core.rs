@@ -240,14 +240,17 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]).
 fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
-    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool) {
+    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool, &call.harness)
+    {
         let folders = super::real::with_own_folder(call.folders.clone());
-        let set = env.get("HOME").map(std::path::PathBuf::from);
-        let mut homes: Vec<_> = env.home().into_iter().chain(set).collect();
-        homes.dedup();
-        if let Some(why) =
-            super::real::reason(&answer.normalized_tool, &call.tool_input, &folders, &homes)
-        {
+        let homes = env.homes();
+        if let Some(why) = super::real::reason(
+            &answer.normalized_tool,
+            &call.tool_input,
+            &folders,
+            &homes,
+            call.harness == super::real::OMP,
+        ) {
             // The redacted input stays: a yes runs that one.
             answer.action = Action::Ask;
             answer.reason = why;

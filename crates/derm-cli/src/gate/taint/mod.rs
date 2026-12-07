@@ -391,12 +391,7 @@ pub fn adjust_with(
     if !token && !run_chat && home.is_none() {
         return answer;
     }
-    let facts = facts::of(
-        &answer.normalized_tool,
-        &call.tool_input,
-        cwd,
-        home.as_deref(),
-    );
+    let facts = facts::of_each(&answer.normalized_tool, &call.tool_input, cwd, &env.homes());
     if facts.is_empty() {
         return answer;
     }
