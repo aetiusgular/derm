@@ -247,8 +247,10 @@ host() {
 		if [ "$DRY" = 0 ]; then
 			/usr/bin/curl -fsS https://api.github.com/meta | /usr/bin/python3 -I -c \
 				'import json,sys; [print("github.com " + k) for k in json.load(sys.stdin)["ssh_keys"]]' \
-				>"$VAR/.ssh/known_hosts"
-			chown derm-auto:derm-auto "$VAR/.ssh/known_hosts"
+				>"$ETC/known_hosts.new"
+			# Whole or not at all: a fetch that fails leaves the old one.
+			install -m 0644 -o derm-auto -g derm-auto "$ETC/known_hosts.new" "$VAR/.ssh/known_hosts"
+			rm -f "$ETC/known_hosts.new"
 			echo "  T3: add this public key to aetiusgular/derm-vm-results as a deploy key with write access:"
 			sed 's/^/    /' "$VAR/.ssh/derm-vm-results.pub"
 		fi

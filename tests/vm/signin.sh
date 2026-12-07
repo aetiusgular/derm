@@ -162,70 +162,96 @@ incus exec "$VM" -- mountpoint -q /srv/signin || { echo "/srv/signin is not moun
 incus file push "$VMDIR/old_signin.py" "$VM/root/old_signin.py"
 
 old() { incus exec "$VM" -- python3 -I /root/old_signin.py "$@"; }
-# Nothing is lost by a stop: the store holds the old sign-in as it last was.
+# A stop loses at most a renewal in progress: the store holds the old sign-in
+# as it last was.
+vm_off() {
+	incus exec "$VM" -- sync || true
+	incus stop "$VM" --force
+	incus snapshot restore "$VM" clean
+}
 quit() {
 	echo
 	echo "   STOPPED: $1"
-	echo "   $h was not signed in anew, and nothing after it was touched. The stored $h sign-in is still there: run"
-	echo "   this again to go on, or tell the lead."
-	incus exec "$VM" -- sync
-	incus stop "$VM" --force
-	incus snapshot restore "$VM" clean
+	echo "   $h was not signed in anew, and nothing after it was touched. The stored $h file is still there: run this"
+	echo "   again to go on, or tell the lead."
+	vm_off
 	exit 1
 }
-# What a person can do at the provider (sources: plans, auto_C40.md).
+# What a person can do at the provider: the cost first, then how (sources:
+# auto_C40.md). The script does not know whose account it is.
 at_provider() {
-	case "$1" in
+	case "$h" in
 	claude-code)
-		echo "   You can end it at Anthropic: claude.ai in a browser, signed in as the test account, your initials, Settings,"
-		echo "   Account, \"Log out of all devices\". That ends EVERY Claude sign-in of the account, Claude Code's too. If the"
-		echo "   test account is your own, that is also your own Claude everywhere." ;;
+		echo "   Only \"Log out of all devices\" at Anthropic ends a sign-in that was copied and renewed elsewhere."
+		echo "   WHAT IT COSTS: it signs that Anthropic account out everywhere. If the test sign-in belongs to the account you"
+		echo "   use yourself, that is this rig, the Mac, the phone and the apps too, and you sign in again on each."
+		echo "   Your choice. If you want it: claude.ai in a browser, in the test sign-in's account, your initials, Settings,"
+		echo "   Account, \"Log out of all devices\"." ;;
 	codex)
-		echo "   OpenAI has no page for a single Codex sign-in, and says its sessions page leaves the Codex CLI out. What you can"
-		echo "   do: chatgpt.com, signed in as the test account, Settings, Security and login, Active sessions, \"Log out all\""
-		echo "   (up to 30 minutes), change the password, then OpenAI support. Whether these end a Codex sign-in is not known:"
-		echo "   \"again\" below asks OpenAI. They sign that account out everywhere, you too if it is your own." ;;
+		echo "   No page at OpenAI is known to end a sign-in that was copied and renewed elsewhere: OpenAI says its sessions"
+		echo "   page leaves the Codex CLI out."
+		echo "   WHAT \"Log out all\" COSTS: it signs that ChatGPT account out everywhere. If the test sign-in belongs to the"
+		echo "   account you use yourself, that is this rig, the Mac, the phone and the apps too. It may not end this one."
+		echo "   Your choice. If you want it: chatgpt.com, in the test sign-in's account, Settings, Security and login, Active"
+		echo "   sessions, \"Log out all\" (up to 30 minutes); a new password; then OpenAI support." ;;
 	esac
+}
+# Tony's answer to what is not shown to be ended: 0 again, 1 go on without proof.
+choose() {
+	local answer
+	echo "   $h: $1"
+	at_provider
+	while :; do
+		echo "   again: ask the provider once more.   stop: leave it stored and stop here."
+		echo "   Or, to sign in anew without proof: give up the old $h sign-in unproven"
+		read -r -p "   > " answer || quit "$1"
+		case "$answer" in
+		again) return 0 ;;
+		stop) quit "$1" ;;
+		"give up the old $h sign-in unproven") return 1 ;;
+		*) echo "   not one of the three" ;;
+		esac
+	done
 }
 # The old sign-in ended at its provider, and shown to be, before a new one is
 # made: a new one is written over the old, the last copy anyone can sign out.
+# A refusal alone shows little: a token that somebody else has renewed is
+# refused too, and theirs lives on. ENDED needs all three, in this order and
+# with no unclear answer between: the provider gave this run the newest token
+# (held), the logout of that token succeeded, the provider refuses it.
 end_old() {
-	local rc=0 answer say
-	old keep "$h" || rc=$?
-	case "$rc" in
-	0) ;;
-	10) echo "   $h: no sign-in is stored, so there is none to end"; return 0 ;;
-	*) quit "the old $h sign-in could not be kept (exit $rc). It is NOT KNOWN whether it still works; take it that it does." ;;
-	esac
-	echo "   $h: asking the provider to renew the old sign-in, to show that the check works"
-	rc=0; old renew "$h" || rc=$?
-	case "$rc" in
-	4) echo "   $h: it still works" ;;
-	5) echo "   $h: ENDED. The provider itself refuses to renew it; it was ended before this run"; return 0 ;;
-	*) at_provider "$h"; quit "the old $h sign-in cannot be checked (exit $rc), so it was not signed out. It is NOT KNOWN whether it still works." ;;
-	esac
+	local rc out held=0
+	local maybe="NOT CERTAIN. The provider refuses the stored $h sign-in, but one that was copied and renewed elsewhere could still work."
 	while :; do
-		rc=0; old logout "$h" || rc=$?
-		[ "$rc" = 0 ] || echo "   $h: its own logout did not finish (exit $rc)"
+		if [ "$held" = 0 ]; then
+			rc=0; old keep "$h" || rc=$?
+			case "$rc" in
+			0) ;;
+			10) echo "   $h: no sign-in is stored, so there is none to end"; return 0 ;;
+			11) choose "$maybe" || return 0; continue ;; # emptied by the harness after a refusal
+			*) quit "the old $h sign-in could not be kept (exit $rc). It is NOT KNOWN whether it still works; take it that it does." ;;
+			esac
+			echo "   $h: asking the provider to renew the old sign-in, so that this run holds the newest one"
+			rc=0; old renew "$h" || rc=$?
+			case "$rc" in
+			4) held=1; echo "   $h: it still works" ;;
+			5) choose "$maybe" || return 0; continue ;;
+			*)
+				choose "NOT KNOWN whether the old $h sign-in still works: no clear answer from the provider (exit $rc). It was not signed out." || return 0
+				continue ;;
+			esac
+		fi
+		out=0; old logout "$h" || out=$?
+		[ "$out" = 0 ] || echo "   $h: its own logout did not finish (exit $out)"
 		rc=0; old check "$h" || rc=$?
-		case "$rc" in
-		5)
-			echo "   $h: ENDED. The provider renewed it before the logout and itself refuses to now."
-			echo "   A token it gave out before can work until that expires (Claude Code's: 8 hours)."
+		case "$rc:$out" in
+		5:0)
+			echo "   $h: ENDED. The provider renewed it in this run, its logout succeeded, and the provider refuses it now."
+			echo "   A token given out before can work until it expires (Claude Code's: 8 hours)."
 			return 0 ;;
-		4) say="the old $h sign-in STILL WORKS: the provider renewed it after the logout." ;;
-		*) say="it is NOT KNOWN whether the old $h sign-in still works: no clear answer from the provider (exit $rc)." ;;
-		esac
-		echo "   $h: $say"
-		at_provider "$h"
-		echo "   again: sign it out and ask the provider once more.   stop: leave it stored and stop here."
-		echo "   Or, to write over it without proof: give up the old $h sign-in unproven"
-		read -r -p "   > " answer || quit "$say"
-		case "$answer" in
-		again) ;;
-		"give up the old $h sign-in unproven") return 0 ;;
-		stop) quit "$say" ;;
-		*) echo "   not one of the three: asking the provider once more" ;;
+		5:*) held=0; choose "$maybe" || return 0 ;;
+		4:*) choose "STILL WORKS: the provider renewed the old $h sign-in after the logout." || return 0 ;;
+		*) held=0; choose "NOT KNOWN whether the old $h sign-in still works: no clear answer from the provider (exit $rc)." || return 0 ;;
 		esac
 	done
 }
@@ -253,7 +279,7 @@ for h in "${HARNESSES[@]}"; do
 		until login && old new "$h"; do
 			echo "   $h: the new sign-in did not finish, or no turn ran on it."
 			read -r -p "   Enter: sign in again. stop: stop here. " answer || answer=stop
-			[ "$answer" != stop ] || { echo "   STOPPED: $h has no new sign-in that works; run T4 again" >&2; exit 1; }
+			[ "$answer" != stop ] || { echo "   STOPPED: $h has no new sign-in that works; run T4 again" >&2; vm_off; exit 1; }
 		done
 		old drop "$h"
 		echo "   $h: the new sign-in works"

@@ -428,6 +428,9 @@ class OldSignIn(unittest.TestCase):
             p = Provider(kind, None)
             self.store(kind)
             self.assertEqual(self.do(p, "keep"), [10])
+            if kind == "claude-code":
+                self.store(kind, {"claudeAiOauth": {"refreshToken": "", "accessToken": "", "expiresAt": 0}})
+                self.assertEqual(self.do(p, "keep"), [11])
             for bad in ({}, {"OPENAI_API_KEY": "x"}):
                 self.store(kind, bad)
                 self.assertEqual(self.do(p, "keep"), [1])
@@ -481,23 +484,52 @@ incus() {{
             rc, did, out = self.rotate(codes)
             self.assertEqual(rc, 1, codes)
             self.assertFalse([x for x in did if x.startswith(("LOGIN", "logout")) or "codex" in x], codes)
-            self.assertIn("NOT KNOWN whether it still works", out)
+            self.assertIn("NOT KNOWN whether", out)
+
+    GIVE_UP = "give up the old claude-code sign-in unproven\n"
 
     def test_not_ended_says_which_and_goes_on_only_on_the_words(self):
         for code, word in ((4, "STILL WORKS"), (6, "NOT KNOWN"), (255, "NOT KNOWN")):
-            for answers in ("", "stop\n"):
+            for answers in ("", "stop\n", "go\n", "yes\n", "give up the old codex sign-in unproven\n"):
                 rc, did, out = self.rotate([0, 4, 0, code], answers)
-                self.assertEqual((rc, did[-1]), (1, "check claude-code"))
+                self.assertEqual((rc, did[-1]), (1, "check claude-code"), answers)
                 self.assertIn(word, out)
                 self.assertNotIn("ENDED", out)
-                self.assertIn("Log out of all devices", out)
-        _, did, _ = self.rotate([0, 4, 0, 6, 0, 5, 0, 0, *self.GOOD], "again\n")
-        self.assertEqual(did[2:7], ["logout claude-code", "check claude-code"] * 2 + ["LOGIN claude-code"])
-        _, did, _ = self.rotate([0, 4, 0, 6, 0, 0, *self.GOOD], "give up the old claude-code sign-in unproven\n")
+        _, did, _ = self.rotate([0, 4, 0, 6, 0, 0, *self.GOOD], self.GIVE_UP)
         self.assertEqual(did[3:5], ["check claude-code", "LOGIN claude-code"])
-        for near in ("go\n", "yes\n", "give up the old codex sign-in unproven\n"):
-            _, did, _ = self.rotate([0, 4, 0, 6, 0, 6], near)
-            self.assertNotIn("LOGIN claude-code", did, near)
+        # R3: where the first renewal has no clear answer, the same words go on.
+        _, did, _ = self.rotate([0, 6, 0, 0, *self.GOOD], self.GIVE_UP)
+        self.assertEqual(did[1:3], ["renew claude-code", "LOGIN claude-code"])
+
+    def test_r1_a_refusal_is_ended_only_after_this_runs_renewal_and_logout(self):
+        for codes, answers in (
+            ([11], ""),  # a file Claude Code emptied
+            ([0, 5], ""),  # somebody else renewed it first, or an answer was lost in an earlier run
+            ([0, 4, 1, 5], ""),  # the logout failed
+            ([0, 4, 0, 6, 0, 5], "again\n"),  # an answer lost after the logout
+            ([0, 4, 0, 4, 1, 5], "again\n"),
+        ):
+            rc, did, out = self.rotate(codes, answers)
+            self.assertEqual(rc, 1, codes)
+            self.assertNotIn("ENDED", out, codes)
+            self.assertIn("copied and renewed elsewhere could still work", out, codes)
+            self.assertNotIn("LOGIN claude-code", did, codes)
+        # Renewed after the logout: the newest one is held, so once more is enough.
+        _, did, out = self.rotate([0, 4, 0, 4, 0, 5, 0, 0, *self.GOOD], "again\n")
+        self.assertEqual(did[2:7], ["logout claude-code", "check claude-code"] * 2 + ["LOGIN claude-code"])
+        self.assertIn("claude-code: ENDED", out)
+
+    def test_the_cost_comes_before_the_way(self):
+        _, _, out = self.rotate([0, 5])
+        cost = out.index("it signs that Anthropic account out everywhere")
+        self.assertLess(cost, out.index("claude.ai in a browser"))
+        self.assertIn(
+            "If the test sign-in belongs to the account you\n   use yourself, that is this rig, the Mac, the phone",
+            out,
+        )
+        _, _, out = self.rotate([*self.GOOD, 0, 5])
+        self.assertLess(out.index("it signs that ChatGPT account out everywhere"), out.index("chatgpt.com, in"))
+        self.assertNotIn("codex: ENDED", out)
 
     def test_a_new_sign_in_that_does_not_work_stops_before_the_next(self):
         rc, did, _ = self.rotate([0, 4, 0, 5, 1], "stop\n")

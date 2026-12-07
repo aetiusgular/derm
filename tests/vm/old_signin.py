@@ -4,7 +4,8 @@ signin.sh. It prints words of its own, and nothing a harness or a file says.
 
   python3 -I old_signin.py keep|renew|logout|check|new|drop <claude-code|codex>
 
-keep    a copy of the stored sign-in, on the VM's disk
+keep    a copy of the stored sign-in, on the VM's disk [10: no file; 11: a file Claude
+        Code emptied after a refusal]
 renew   before the logout: the provider must renew the copy. That shows that
         this check works and that the sign-in is live, so a refusal after the
         logout is the logout's, not an old age's
@@ -26,7 +27,10 @@ text counts. Only these count (exit codes in brackets):
   not known [6]  everything else: no network, a timeout, an unread answer, a
                token that expired or was used already, another version
 A renewal uses the old refresh token up, so a renewed file becomes the copy and
-goes back into the store: there is one live sign-in, and a stop loses nothing.
+goes back into the store; a stop loses at most a renewal in progress.
+`refused` is not yet "ended": Claude Code gets `invalid_grant` too for a token
+that somebody else has renewed, and theirs lives on. signin.sh says ENDED only
+for a refusal straight after this run's own renewal and logout.
 """
 
 import base64
@@ -43,7 +47,7 @@ TOP = "/var/lib/derm-old"
 STORE = "/srv/signin"
 ROOT = (0, 0)
 USER, UID = "derm-old", 2101  # not the account: derm's table keeps that off the network
-RENEWED, REFUSED, UNKNOWN, NOTHING, FAILED = 4, 5, 6, 10, 1
+RENEWED, REFUSED, UNKNOWN, NOTHING, EMPTIED, FAILED = 4, 5, 6, 10, 11, 1
 WORD = "derm-old-ok"
 KINDS = {
     "claude-code": {"file": ".credentials.json", "home": "CLAUDE_CONFIG_DIR",
@@ -131,9 +135,9 @@ class Old:
             return NOTHING
         data = read(self.store)
         if not tokens(self.kind, data)[0]:
-            # Emptied by Claude Code for a sign-in that has ended, or not known.
+            # Emptied by Claude Code after a refusal, or not known.
             if self.kind == "claude-code" and data.get("claudeAiOauth", {}).get("expiresAt") == 0:
-                return NOTHING
+                return EMPTIED
             raise Stop("the stored file holds no sign-in this knows")
         try:
             pwd.getpwnam(USER)
