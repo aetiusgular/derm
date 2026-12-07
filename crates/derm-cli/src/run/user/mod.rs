@@ -58,6 +58,8 @@ pub(crate) mod chat;
 /// that reaches an account Codex chat's own domain stops its start.
 #[cfg(target_os = "linux")]
 pub(crate) mod codex_project;
+#[cfg(target_os = "linux")]
+mod codex_words;
 /// The chat's Landlock domain (accounts lane L1). Declared here, not in
 /// `run/mod.rs`, which no lane owns; integration may move the line
 /// (`plans/parallel/acct_L1.md`, request L1-1).
@@ -101,6 +103,9 @@ pub(crate) struct Context<'a> {
     /// Codex session subcommand (request PA-2, case 184).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub harness_args_at: Option<usize>,
+    /// The harness's own words as the person gave them (`codex_words`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub words: &'a [String],
     /// Where an account chat's sign-in tunnel posts its records, as source
     /// `run` (Tony's call 3b); `None` with no daemon.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -110,8 +115,8 @@ pub(crate) struct Context<'a> {
     /// through a refused renewal; `None` renews as before.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub renewal: Option<crate::agents::tunnel::RenewalGate>,
-    /// `derm run --ungated`: a Pi account chat with no root-owned gate
-    /// package runs anyway, with no derm gate (Tony's call 6a).
+    /// `derm run --ungated`: this account chat runs with no derm gate
+    /// (Tony's calls 6a and C33 (a)).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub ungated: bool,
     /// P3B-R4: the macOS agent account `run_io` decided
@@ -156,7 +161,8 @@ pub fn bridge_refused() -> usize {
 /// and the launch (lane L4's request R4: the broker needs it, and the
 /// trust files must be where the account can read them): `--account`, else
 /// `agents.default`, else none when the machine has no accounts, else a
-/// refusal. `None` under a boundary, with `DERM_RUN_AS=you`, and off Linux.
+/// refusal. `None` under a boundary, with `DERM_RUN_AS=you` (refused beside
+/// `--account`), and off Linux.
 /// `wrap_with` takes the result as its `account` and decides the same way.
 #[cfg(target_os = "linux")]
 pub(crate) fn chat_account(
@@ -164,6 +170,14 @@ pub(crate) fn chat_account(
     flag: Option<&str>,
     home: &str,
 ) -> Result<Option<accounts::Account>, (u8, String)> {
+    // C34 (a): the variable does not take a named account's chat off its
+    // account, where it would run with no domain at all.
+    if let (true, Some(slug)) = (run_as_you(), flag) {
+        return Err((
+            1,
+            format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
+        ));
+    }
     if boundary != "none" || run_as_you() {
         return Ok(None);
     }
@@ -244,7 +258,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
             return Err((1, format!("{w}; not starting the harness")));
         }
         if !found.is_empty() || ctx.account.is_some() {
-            return chat::wrap(launch, ctx, &found, &mut chat::RealPerson::new());
+            return chat::wrap(launch, ctx, &found);
         }
     }
     let me = euid();
@@ -1104,6 +1118,7 @@ mod tests {
                 own_prompt: false,
                 account: None,
                 harness_args_at: None,
+                words: &[],
                 sign_in_sink: None,
                 renewal: None,
                 ungated: false,

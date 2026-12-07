@@ -1154,6 +1154,37 @@ fn call_4a_doctor_names_the_store_variables_release() {
     assert!(p.contains("unverified at 2.1.330"), "{p}");
 }
 
+/// C34 (a): a problem only where there are accounts.
+#[test]
+fn c34_doctor_says_why_no_account_chat_starts() {
+    for accounts in [false, true] {
+        let mut r = json!({"problems": []});
+        super::account_landlock_into(&mut r, "no Landlock", accounts);
+        assert_eq!(r["accountLandlock"], "no Landlock");
+        assert_eq!(
+            r["problems"].as_array().unwrap().len(),
+            usize::from(accounts)
+        );
+    }
+}
+
+/// C33 (a): doctor names an agent that account chats refuse.
+#[test]
+fn c33_doctor_names_an_agent_with_no_gate_on_an_account() {
+    let mut r = json!({"problems": []});
+    super::account_gate_into(&mut r, "codex", true);
+    assert_eq!(r, json!({"problems": [], "accountGate": true}));
+    for (id, fix) in [("gemini", "Claude Code, Codex or Pi"), ("pi", "Pi package")] {
+        let mut r = json!({"problems": []});
+        super::account_gate_into(&mut r, id, false);
+        let p = r["problems"][0].as_str().unwrap();
+        assert!(
+            p.contains(id) && p.contains(fix) && p.contains("--ungated"),
+            "{p}"
+        );
+    }
+}
+
 // ---- Step A4's doctor half (Tony's call C-3 (a); A2's integration) ----
 
 /// A home the person owns, for the exposure checks: `mode` on the home

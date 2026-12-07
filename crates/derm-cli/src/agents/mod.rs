@@ -438,7 +438,7 @@ fn login_spec(a: &Account) -> String {
         account_home: &a.home,
         bridge: None,
         path: ACCOUNT_PATH,
-        require_scopes: landlock::abi() >= landlock::SCOPES_ABI,
+        require_scopes: true,
     });
     serde_json::to_string(&spec).unwrap_or_default()
 }
@@ -790,6 +790,11 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             1,
             &format!("refused inside a chat ({why}); run it in your own terminal"),
         );
+    }
+    // C34 (a): said before the account is made.
+    #[cfg(target_os = "linux")]
+    if let Some(why) = crate::run::user::chat::kernel_refusal() {
+        let _ = writeln!(ctx.err, "derm agents: {why}");
     }
     if accounts(ctx).iter().any(|a| &a.slug == slug) {
         return fail(

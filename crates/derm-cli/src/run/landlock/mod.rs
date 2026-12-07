@@ -39,13 +39,14 @@ mod sys;
 pub(crate) use sys::RESOLVE_UNIX_ABI;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The variable that carries a [`Spec`] from `derm run` to [`enter_main`].
 pub(crate) const SPEC_VAR: &str = "DERM_LANDLOCK_SPEC";
 /// The subcommand `sudo` runs as the account (`derm landlock -- <argv>`).
 pub(crate) const SUBCOMMAND: &str = "landlock";
-/// The first ABI with the signal and abstract-socket scopes.
+/// The first ABI with the signal and abstract-socket scopes (Linux 6.12),
+/// and the one every agent account needs (C37 (a)).
 pub(crate) const SCOPES_ABI: i64 = 6;
 
 /// What a chat's domain allows. Every path not under one of these is
@@ -60,8 +61,6 @@ pub(crate) struct Spec {
     pub exec: Vec<String>,
     /// Every filesystem right.
     pub write: Vec<String>,
-    /// Refuse to start when the kernel has no Landlock at all.
-    pub require_landlock: bool,
     /// Refuse to start when the kernel has no signal and abstract-socket
     /// scopes (ABI 6). `derm run` clears it only on the person's yes.
     pub require_scopes: bool,
@@ -237,7 +236,6 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         read,
         exec,
         write,
-        require_landlock: true,
         require_scopes: p.require_scopes,
         check_network: true,
         setup: None,
@@ -288,7 +286,6 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         read,
         exec,
         write,
-        require_landlock: true,
         require_scopes: p.require_scopes,
         check_network: true,
         setup: None,
@@ -306,6 +303,20 @@ pub(crate) fn abi() -> i64 {
     sys::abi()
 }
 
+/// Refuses a Landlock too old for an agent account ([`SCOPES_ABI`]), in the
+/// process that would apply the rules (review U-3).
+fn enough(abi: i64) -> Result<(), String> {
+    if abi >= SCOPES_ABI {
+        Ok(())
+    } else if abi < 1 {
+        Err("this kernel has no Landlock (not built, or not in the lsm= list)".into())
+    } else {
+        Err(format!(
+            "this kernel's Landlock is ABI {abi}; an agent account needs ABI {SCOPES_ABI} (Linux 6.12)"
+        ))
+    }
+}
+
 /// Puts this thread (and every process it later starts) in a new domain
 /// built from `spec`, with no_new_privs set. Best effort per ABI, as the
 /// kernel docs' compatibility example does, except where the spec requires
@@ -314,18 +325,7 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     let abi = abi();
-    if abi < 1 {
-        if spec.require_landlock {
-            return Err("this kernel has no Landlock (not built, or not in the lsm= list)".into());
-        }
-        set_no_new_privs()?;
-        return Ok(Applied {
-            abi,
-            fs: 0,
-            scoped: false,
-            unix: false,
-        });
-    }
+    enough(abi)?;
     let scoped = abi >= SCOPES_ABI;
     if spec.require_scopes && !scoped {
         return Err(format!(

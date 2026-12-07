@@ -269,7 +269,8 @@ pub fn main(args: &[String]) -> u8 {
 }
 
 /// The account step on Linux, read from the real system: offered unless
-/// derm runs as root, `agents.json` is refused, or the slug is set up.
+/// derm runs as root, `agents.json` is refused, the slug is set up, or the
+/// kernel lacks the Landlock an account chat needs.
 #[cfg(target_os = "linux")]
 fn account_step<'a>(
     home: &Path,
@@ -290,7 +291,8 @@ fn account_step<'a>(
             Ok(a) if a.iter().any(|a| a.slug == slug) => Some(format!(
                 "derm-{slug} is set up already (derm agents list); derm project add gives it a project"
             )),
-            Ok(_) => None,
+            // C34 (a): no account where no chat could start on it.
+            Ok(_) => crate::run::user::chat::kernel_refusal(),
         }
     };
     Some(AccountStep {
@@ -452,6 +454,7 @@ fn account_plan(a: &AccountStep) -> Vec<String> {
         "  then sign a harness in: derm agents login <harness> --account {}",
         q(&a.slug)
     ));
+    p.push("  an account runs Claude Code, Codex and Pi, which have derm's gate there; any other agent or command is refused on it, unless you start that one chat with derm run --ungated, which has no derm gate. Its chats need Linux 6.12 or newer with Landlock on (uname -r; landlock in /sys/kernel/security/lsm)".into());
     p
 }
 
