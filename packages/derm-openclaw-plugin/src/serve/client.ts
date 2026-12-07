@@ -597,6 +597,8 @@ export type Answer = {
   updatedInput: unknown;
   redacted: number;
   askTimeoutSeconds: number;
+  /** The person's policy sends an unanswered ask to the host's own prompt (`askFallback`). */
+  ownPrompt?: boolean;
 };
 
 /** The call a request names (contract section 2.1, `gate::core::GateCall`). */
@@ -620,6 +622,7 @@ function answerOf(r: Reply): Answer {
     updatedInput: r.updatedInput ?? undefined,
     redacted: typeof r.redacted === "number" ? r.redacted : 0,
     askTimeoutSeconds: typeof r.askTimeoutSeconds === "number" ? r.askTimeoutSeconds : 60,
+    ...(r.ownPrompt === true ? { ownPrompt: true } : {}),
   };
 }
 

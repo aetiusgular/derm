@@ -556,3 +556,87 @@ fn a_rust_registration_names_this_program_by_its_absolute_path() {
     assert!(!ok(&format!("\"{m}\" hook grok pre; rm -rf /")));
     assert!(!ok("/bin/true hook grok pre"));
 }
+
+/// C25: an ask derm's approver does not answer is a deny on every harness
+/// that has a prompt of its own, in every mode, and the reason says what to
+/// do. `"askFallback": "harness"` in the person's policy gives the harness's
+/// prompt back.
+#[test]
+fn c25_an_unanswered_ask_is_refused_unless_the_policy_opts_in() {
+    let ask = |fallback: Option<&str>| {
+        let mut p = json!({"version": 1, "rules": [{"tool": "bash", "action": "ask"}]});
+        if let Some(f) = fallback {
+            p["askFallback"] = f.into();
+        }
+        p
+    };
+    let run = |agent: &str, mode: &str, p: &Value, o: &ApproveOutcome| {
+        let o = o.clone();
+        let deps = Deps {
+            approve: Box::new(move |_, _, _| o.clone()),
+            ..no_daemon(policy(p.clone()), Env::of(&[("DERM_CHAT_ID", "c1")]))
+        };
+        let (event, name, tool) = match agent {
+            "gemini" => ("before", "BeforeTool", "run_shell_command"),
+            _ => ("pre", "PreToolUse", "Bash"),
+        };
+        let input = match agent {
+            "copilot-cli" => json!({"sessionId": "s", "timestamp": 1, "cwd": "/w",
+                "toolName": "bash", "toolArgs": {"command": "make x"}}),
+            "grok" => json!({"hookEventName": "pre_tool_use", "sessionId": "s", "cwd": "/w",
+                "toolName": "run_terminal_command", "toolUseId": "t1",
+                "toolInput": {"command": "make x"}}),
+            _ => json!({"hook_event_name": name, "session_id": "s", "cwd": "/w",
+                "permission_mode": mode, "tool_name": tool, "tool_use_id": "t1",
+                "tool_input": {"command": "make x"}}),
+        };
+        let r = answer_with(agent, event, input.to_string().as_bytes(), deps);
+        r.stdout + &r.stderr
+    };
+    let none = ApproveOutcome::Answer {
+        yes: false,
+        by: By::None,
+    };
+    let gone =
+        ApproveOutcome::Unreachable("no chat token (start the harness with derm run)".into());
+    let mut wrong = Vec::new();
+    for (agent, mode) in [
+        ("claude-code", "default"),
+        ("claude-code", "auto"),
+        ("claude-code", "acceptEdits"),
+        ("gemini", ""),
+        ("openclaude", "default"),
+        ("qwen-code", "default"),
+        ("copilot-cli", ""),
+        ("grok", ""),
+    ] {
+        for (o, says) in [(&none, "derm watch --approve"), (&gone, "derm run")] {
+            let got = run(agent, mode, &ask(None), o);
+            if got.contains("\"ask\"")
+                || !got.contains("rule bash ask")
+                || !got.contains("ask needs an approver")
+                || !got.contains(says)
+            {
+                wrong.push(format!("{agent} {mode}: {got}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for agent in [
+        "claude-code",
+        "gemini",
+        "openclaude",
+        "qwen-code",
+        "copilot-cli",
+        "grok",
+    ] {
+        let got = run(agent, "default", &ask(Some("harness")), &none);
+        assert!(got.contains("\"ask\""), "{agent}: {got}");
+        // The approver's own no, and a timeout, stay a no.
+        for by in [By::Approver, By::Timeout] {
+            let no = ApproveOutcome::Answer { yes: false, by };
+            let got = run(agent, "default", &ask(Some("harness")), &no);
+            assert!(!got.contains("\"ask\""), "{agent}: {got}");
+        }
+    }
+}

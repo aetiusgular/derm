@@ -607,9 +607,39 @@ fn approve_goes_to_the_daemons_approver_and_records_a_final_answer() {
     assert_eq!(r.posted[0].detail["decision"], "deny");
 }
 
+/// C25: a plugin whose host has a prompt of its own (Pi, oh-my-pi,
+/// OpenClaw, Amp) is told to refuse an ask no approver answered. What the
+/// plugin sends back as the answer cannot opt in.
 #[test]
-fn with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when_not() {
+fn c25_an_unanswered_ask_is_refused_whatever_the_host_can_ask() {
     let se = session(FIXTURE_POLICY, &[]);
+    let mut wrong = Vec::new();
+    for agent in ["pi", "oh-my-pi", "openclaw", "amp"] {
+        for o in [
+            no_approver(),
+            ApproveOutcome::Answer {
+                yes: false,
+                by: By::None,
+            },
+        ] {
+            let mut req = approve_req(1, true);
+            req["answer"]["ownPrompt"] = true.into();
+            req["answer"]["askFallback"] = "harness".into();
+            let r = run_lines(&se, agent, &[hello(agent), req], o);
+            let why = r.replies[1]["reason"].as_str().unwrap_or("").to_string();
+            if r.replies[1]["kind"] != "deny" || !why.contains("derm watch --approve") {
+                wrong.push(format!("{agent}: {}", r.replies[1]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn opted_in_with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when_not() {
+    let mut opted: Value = serde_json::from_str(FIXTURE_POLICY).unwrap();
+    opted["askFallback"] = "harness".into();
+    let se = session(&opted.to_string(), &[]);
     let none = ApproveOutcome::Answer {
         yes: false,
         by: By::None,

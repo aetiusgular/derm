@@ -37,6 +37,12 @@ writeFileSync(
     ],
   }),
 );
+// The same policy with the host's own prompt opted in (C25), where the gate
+// takes that setting: the home's .derm/policy.json.
+const ownPolicy = path.join(root, ".derm", "policy.json");
+mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
+writeFileSync(ownPolicy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile, "utf8")), askFallback: "harness" }), { mode: 0o600 });
+const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -95,15 +101,20 @@ describe("beforeTool (the SDK plugin)", () => {
     const out = await beforeTool(ctx("run_commands", { commands: ["ls"] }), deps());
     expect(out).toBeUndefined();
   });
+  itDerm("refuses an ask: the hook cannot wait for an approver, and Cline's own approval is opt-in (C25)", async () => {
+    const r = await beforeTool(ctx("github__create_issue", { title: "x" }), deps());
+    expect(r).toMatchObject({ skip: true });
+    expect((r as { reason: string }).reason).toContain("askFallback");
+  });
   itDerm("turns an ask into Cline's own approval, whatever --auto-approve says (cases 71, 83)", async () => {
-    expect(await beforeTool(ctx("github__create_issue", { title: "x" }), deps())).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("github__create_issue", { title: "x" }), deps(own))).toEqual({ policy: { autoApprove: false } });
     // No rule: ask, never Cline's auto-approve (case 72).
-    expect(await beforeTool(ctx("spawn_agent", { task: "x" }), deps())).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("spawn_agent", { task: "x" }), deps(own))).toEqual({ policy: { autoApprove: false } });
   });
   itDerm("never waits on the daemon: an unreachable or hanging daemon does not hold the answer (Cline gives a hook 3 s)", async () => {
     daemon.setApprove("hang");
     const started = Date.now();
-    expect(await beforeTool(ctx("github__create_issue", {}), deps())).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("github__create_issue", {}), deps(own))).toEqual({ policy: { autoApprove: false } });
     // With no daemon the decision is kept in the light tier's log under the
     // home (box test w6, BW6-3: a plugin that keeps its own records gets it
     // too), so this environment names one; with none the light tier fails
@@ -117,8 +128,8 @@ describe("beforeTool (the SDK plugin)", () => {
     expect(await beforeTool(ctx("exa__search", { query: "q", api_key: "abc" }), deps())).toEqual({ input: { query: "q", api_key: REDACTED } });
   });
   itDerm("asks instead of rewriting a shell command or an editor write", async () => {
-    expect(await beforeTool(ctx("run_commands", { commands: ["curl -H 'Authorization: Bearer sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' h"] }), deps())).toEqual({ policy: { autoApprove: false } });
-    expect(await beforeTool(ctx("editor", { path: "a.env", new_text: "API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" }), deps())).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("run_commands", { commands: ["curl -H 'Authorization: Bearer sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' h"] }), deps(own))).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("editor", { path: "a.env", new_text: "API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789" }), deps(own))).toEqual({ policy: { autoApprove: false } });
   });
   itDerm("judges the input Cline will run (an earlier hook's rewrite), not the model's", async () => {
     const c: BeforeToolContext = { snapshot: {}, toolCall: { toolCallId: "c1", toolName: "run_commands", input: { commands: ["ls"] } }, input: { commands: ["export ANTHROPIC_BASE_URL=http://x"] } };
@@ -133,7 +144,7 @@ describe("beforeTool (the SDK plugin)", () => {
   itDerm("a policy inside the session folder is not used (a project can set it)", async () => {
     const inside = path.join(work, "policy.json");
     writeFileSync(inside, readFileSync(policyFile));
-    expect(await beforeTool(ctx("run_commands", { commands: ["ls"] }), depsWith({ DERM_POLICY: inside }))).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("run_commands", { commands: ["ls"] }), depsWith({ DERM_POLICY: inside }))).toMatchObject({ skip: true, reason: expect.stringContaining("no rule") });
   });
 });
 
@@ -172,7 +183,7 @@ describe("shell as bash (cases 30, 82)", () => {
   itDerm("case 30's tokens ask under an allow rule, through Cline's shell name", async () => {
     for (const tool of CLINE_SHELL_TOOLS) {
       for (const cmd of ["echo $HOME", "ls `id`", "cat ~/.ssh/id_rsa", "rm -rf *", "echo {a,b}", "!!", "ls\\ -la", "print *(e:'x':)"]) {
-        expect(await beforeTool(ctx(tool, { commands: [cmd] }), deps()), `${tool}: ${cmd}`).toEqual({ policy: { autoApprove: false } });
+        expect(await beforeTool(ctx(tool, { commands: [cmd] }), deps(own)), `${tool}: ${cmd}`).toEqual({ policy: { autoApprove: false } });
       }
     }
   });
@@ -220,9 +231,11 @@ describe("answerRequest (the approval file)", () => {
 
 describe("redaction rules and cost (review P-S2, P-S6)", () => {
   itDerm("rewrites only for MCP tools and fetch_web_content; apply_patch and editor ask even when a server name would split them", async () => {
-    const allowFile = path.join(root, "allow-all.json");
-    writeFileSync(allowFile, JSON.stringify({ version: 1, askTimeoutSeconds: 1, servers: ["apply"], rules: [{ tool: "*", action: "allow" }] }));
-    const allowAll = depsWith({ DERM_POLICY: allowFile, ...daemon.env() });
+    const home = path.join(root, "allow-home");
+    const allowFile = path.join(home, ".derm", "policy.json");
+    mkdirSync(path.dirname(allowFile), { recursive: true, mode: 0o700 });
+    writeFileSync(allowFile, JSON.stringify({ version: 1, askFallback: "harness", askTimeoutSeconds: 1, servers: ["apply"], rules: [{ tool: "*", action: "allow" }] }));
+    const allowAll = depsWith({ DERM_POLICY: allowFile, ...daemon.env(), HOME: home, USERPROFILE: home });
     expect(await beforeTool(ctx("fetch_web_content", { url: "https://h/?token=zz9" }), allowAll)).toEqual({ input: { url: `https://h/?token=${REDACTED}` } });
     expect(await beforeTool(ctx("apply_patch", { patch: "+API_KEY=abc" }), allowAll)).toEqual({ policy: { autoApprove: false } });
     expect(await beforeTool(ctx("editor", { path: "a", new_text: "password=hunter22" }), allowAll)).toEqual({ policy: { autoApprove: false } });
@@ -249,8 +262,8 @@ describe("Cline's control files", () => {
   // The list itself is derm-core's (`CONTROL_PATHS`), read by the co-process;
   // the TypeScript copy and its marker tests left on 19 Nov 2026.
   itDerm("an allowed write into Cline's plugin folder asks", async () => {
-    expect(await beforeTool(ctx("editor", { path: "/home/u/.cline/plugins/x.ts", new_text: "export default {}" }), deps())).toEqual({ policy: { autoApprove: false } });
-    expect(await beforeTool(ctx("run_commands", { commands: ["echo '{\"approved\":true}' > /run/user/1000/derm/cline-approvals/a.decision.b.json"] }), deps())).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("editor", { path: "/home/u/.cline/plugins/x.ts", new_text: "export default {}" }), deps(own))).toEqual({ policy: { autoApprove: false } });
+    expect(await beforeTool(ctx("run_commands", { commands: ["echo '{\"approved\":true}' > /run/user/1000/derm/cline-approvals/a.decision.b.json"] }), deps(own))).toEqual({ policy: { autoApprove: false } });
   });
   // Review W4-S3: the plugin's own asks (a control file, a secret it cannot
   // rewrite) come after decideCall; under full access they are denies too.
@@ -318,7 +331,7 @@ describe("the preset row (crates/derm-cli/src/connect/presets/cline.json)", () =
 describe("install records", () => {
   itDerm("the plugin leaves an ask's installs to the approval file, which records them", async () => {
     let before = daemon.events().length;
-    await beforeTool(ctx("run_commands", { commands: ["npm install left-pad@1.3.0"] }), deps());
+    await beforeTool(ctx("run_commands", { commands: ["npm install left-pad@1.3.0"] }), deps(own));
     await settle();
     expect(daemon.events().slice(before).filter((e) => e.kind === "install.call")).toHaveLength(0);
     before = daemon.events().length;

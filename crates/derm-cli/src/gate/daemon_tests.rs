@@ -429,6 +429,54 @@ mod unix {
             .contains("not an absolute path"));
     }
 
+    /// C25: `askFallback` counts only in `~/.derm/policy.json`, and only when
+    /// that file loads.
+    #[test]
+    fn c25_the_opt_in_is_read_from_the_persons_policy_alone() {
+        let t = tree();
+        let derm = t.safe.join(".derm");
+        std::fs::create_dir(&derm).unwrap();
+        mode(&derm, 0o700);
+        let own = derm.join("policy.json");
+        let other = t.safe.join("other.json");
+        let put = |p: &Path, text: &str, m: u32| {
+            std::fs::write(p, text).unwrap();
+            mode(p, m);
+        };
+        let opted = |extra: &[(&str, &str)]| {
+            let mut env = Env::of(&[("HOME", &t.safe.display().to_string())]);
+            for (k, v) in extra {
+                env = env.with(k, v);
+            }
+            let (policy, problem) = crate::gate::policy::load_for_hook(&env, &t.project);
+            crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
+        };
+        let on = r#"{"version":1,"askFallback":"harness"}"#;
+        let off = r#"{"version":1}"#;
+        assert!(!opted(&[]), "missing");
+        put(&own, on, 0o600);
+        assert!(opted(&[]));
+        assert!(opted(&[("DERM_POLICY", &own.display().to_string())]));
+        put(&own, on, 0o666);
+        assert!(!opted(&[]), "others may write it");
+        for text in [
+            off,
+            "{",
+            r#"{"version":1,"askFallback":"yes"}"#,
+            r#"{"version":1,"askFallback":true}"#,
+            r#"{"version":1,"askfallback":"harness"}"#,
+        ] {
+            put(&own, text, 0o600);
+            assert!(!opted(&[("DERM_ASK_FALLBACK", "harness")]), "{text}");
+        }
+        put(&own, off, 0o600);
+        put(&other, on, 0o600);
+        assert!(
+            !opted(&[("DERM_POLICY", &other.display().to_string())]),
+            "a file DERM_POLICY names elsewhere"
+        );
+    }
+
     fn vm_env(absent: &Path, extra: &[(&str, &str)]) -> Env {
         let mut e = Env::of(&[
             ("DERM_BOUNDARY", "sbx"),

@@ -81,7 +81,8 @@ pub enum Answer {
     Select { option_id: String, allow: bool },
     /// Answer `cancelled`: the agent offered no reject option.
     Cancelled,
-    /// Pass the request on to the client, whose prompt the user sees.
+    /// Pass the request on to the client, whose prompt the user sees: an ask
+    /// only with `askFallback: "harness"` (the proxy settles it first).
     Forward,
 }
 
@@ -89,7 +90,7 @@ pub enum Answer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verdict {
     pub action: Action,
-    /// What derm does: `allow`, `deny` or `ask` (the client's prompt).
+    /// What the policy says: `allow`, `deny` or `ask`.
     pub decision: &'static str,
     pub tool: String,
     pub reason: String,
@@ -230,10 +231,19 @@ pub fn answer(verdict: &Verdict, options: &[Value]) -> Answer {
     }
 }
 
+/// What the policy says about a request the client would carry out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientCall {
+    pub action: Action,
+    pub reason: String,
+    /// What was judged, for the approver to see.
+    pub text: String,
+}
+
 /// `fs/write_text_file`: the policy's `write` rule over the path and the
-/// content. `Some(reason)` refuses it; anything else goes to the client,
-/// which writes or not.
-pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
+/// content. A deny is refused, an ask is the approver's, and an allow goes
+/// to the client, which writes or not.
+pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
     let content = params.get("content").and_then(Value::as_str).unwrap_or("");
     client_request(ctx, "write", format!("{path}\n{content}"))
@@ -241,7 +251,7 @@ pub fn client_write(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
 
 /// `fs/read_text_file`: the policy's `read` rule over the path (security
 /// review L2: a read the agent could not make itself is still one).
-pub fn client_read(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
+pub fn client_read(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
     client_request(ctx, "read", path.to_string())
 }
@@ -299,16 +309,19 @@ pub fn terminal_text(params: &Value) -> Result<String, String> {
 }
 
 /// `terminal/create`: the policy's `bash` rule over `terminal_text`.
-pub fn client_terminal(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
+pub fn client_terminal(ctx: &Ctx, params: &Value) -> ClientCall {
     match terminal_text(params) {
         Ok(text) => client_request(ctx, "bash", text),
-        Err(why) => (Some(why.clone()), why),
+        Err(why) => ClientCall {
+            action: Action::Deny,
+            reason: why,
+            text: String::new(),
+        },
     }
 }
 
-/// Refused on a deny, and on an ask in full access (case 83; security review
-/// L3). Any other ask goes to the client, whose own prompt decides.
-fn client_request(ctx: &Ctx, tool: &str, text: String) -> (Option<String>, String) {
+/// An ask in full access is a deny (case 83; security review L3).
+fn client_request(ctx: &Ctx, tool: &str, text: String) -> ClientCall {
     let d = evaluate(
         &ctx.policy,
         &Call {
@@ -316,16 +329,20 @@ fn client_request(ctx: &Ctx, tool: &str, text: String) -> (Option<String>, Strin
             harness: ctx.harness.clone(),
             chat: Some(ctx.chat.clone()),
             description: None,
-            input_text: text,
+            input_text: text.clone(),
         },
     );
-    match d.action {
-        Action::Deny => (Some(d.reason.clone()), d.reason),
-        Action::Ask if ctx.full_access => {
-            let why = format!("{}; full access, so an ask is a deny", d.reason);
-            (Some(why.clone()), why)
-        }
-        _ => (None, d.reason),
+    let (action, reason) = match d.action {
+        Action::Ask if ctx.full_access => (
+            Action::Deny,
+            format!("{}; full access, so an ask is a deny", d.reason),
+        ),
+        a => (a, d.reason),
+    };
+    ClientCall {
+        action,
+        reason,
+        text,
     }
 }
 
@@ -554,32 +571,31 @@ mod tests {
     #[test]
     fn client_writes_and_terminals_the_policy_denies_are_refused() {
         let c = ctx(r#"[{"tool":"write","action":"deny"},{"tool":"bash","action":"allow"}]"#);
-        let (refuse, _) = client_write(
+        let got = client_write(
             &c,
             &json!({"sessionId": "s", "path": "/w/a.txt", "content": "x"}),
         );
-        assert!(refuse.is_some());
-        let (refuse, _) = client_terminal(
+        assert_eq!(got.action, Action::Deny);
+        let got = client_terminal(
             &c,
             &json!({"sessionId": "s", "command": "ls", "args": ["-la"]}),
         );
-        assert!(refuse.is_none());
-        // An ask is not a refusal: the client decides, as it would without derm.
+        assert_eq!(got.action, Action::Allow);
+        // An ask is the approver's (C25).
         let c = ctx("[]");
-        assert!(client_write(&c, &json!({"path": "/w/a", "content": ""}))
-            .0
-            .is_none());
+        let got = client_write(&c, &json!({"path": "/w/a", "content": ""}));
+        assert_eq!(got.action, Action::Ask);
         // The reject list holds for both.
         let c = ctx(r#"[{"tool":"*","action":"allow"}]"#);
-        let (refuse, why) = client_write(
+        let got = client_write(
             &c,
             &json!({"path": "/p/.claude/settings.local.json", "content": "{}"}),
         );
-        assert!(refuse.is_some(), "{why}");
-        let (refuse, why) = client_terminal(
+        assert_eq!(got.action, Action::Deny, "{got:?}");
+        let got = client_terminal(
             &c,
             &json!({"command": "codex", "args": ["--dangerously-bypass-approvals-and-sandbox"]}),
         );
-        assert!(refuse.is_some(), "{why}");
+        assert_eq!(got.action, Action::Deny, "{got:?}");
     }
 }

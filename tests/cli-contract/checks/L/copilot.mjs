@@ -82,7 +82,7 @@ export const checks = [
   },
   {
     id: "copilot-derm-ask",
-    title: "An ask is the derm approver's yes; a no denies; with no approver Copilot's own ask, which -p cannot show, denies, under --allow-all too (cases 71, 83)",
+    title: "An ask is the derm approver's yes; a no denies; no approver denies, under --allow-all too (cases 71, 83; C25)",
     harness: "copilot-cli",
     async run({ binPath }) {
       const yes = await turn(binPath, { policy: ASK, approve: "yes", command: "echo cp-approved > ran.txt" });

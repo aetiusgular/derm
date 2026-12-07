@@ -91,7 +91,7 @@ export const checks = [
   },
   {
     id: "qwen-derm-ask-own",
-    title: "In Qwen's default mode with no approver, an ask goes to Qwen's own prompt, which -p turns into a deny",
+    title: "In Qwen's default mode an ask with no approver is a deny (C25)",
     harness: "qwen-code",
     async run({ binPath }) {
       const t = await turn(binPath, { policy: ASK, approve: "none", command: "echo qw-own-ask > ran.txt" });

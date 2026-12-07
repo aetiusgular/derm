@@ -56,6 +56,6 @@
     "ask": "own-prompt",
     "shellAliases": [],
     "verifiedAt": "v0.22.5, source",
-    "note": "blocks on a raise and on its 30 s callback timeout (read); an ask goes to Hermes's prompt except under yolo, unattended or approvals off, where derm blocks; Hermes was never run (lane I: its install was refused), so every claim is read in source (lane I, applied by integration w2)"
+    "note": "blocks on a raise and on its 30 s callback timeout (read); with askFallback an ask no approver answered goes to Hermes's prompt, except under yolo, unattended or approvals off, where derm blocks; Hermes was never run (lane I: its install was refused), so every claim is read in source (lane I, applied by integration w2)"
   }
 }

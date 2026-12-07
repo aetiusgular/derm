@@ -9,8 +9,9 @@
 //! The client (Orca's structured chats, Zed) starts `derm acp` in place of
 //! the agent and speaks ACP on its stdin and stdout. derm answers the
 //! permission requests the agent sends from the policy (`decide.rs`),
-//! passes `ask` on to the client's own prompt, refuses client-side writes
-//! and terminals the policy denies, and records every tool call the agent
+//! takes an `ask` to derm's approver and refuses it without a yes (the
+//! client's own prompt only with `askFallback: "harness"`), refuses
+//! client-side writes and terminals the policy denies, and records every tool call the agent
 //! reports in the daemon, under the chat `derm run` minted (`proxy.rs`).
 //!
 //! What it is not: a gate. An agent "MAY request permission" (ACP v1
@@ -35,10 +36,12 @@ pub const USAGE: &str =
        derm acp --boundary sbx|srt|none [derm run options] -- <program> [args...]
 
   Starts the agent as `derm run` would, and sits between your ACP client and
-  it: permission requests are answered from your policy (an ask goes to the
-  client's prompt), client-side writes and terminals your policy denies are
-  refused, and every tool call is recorded in the daemon. Calls the agent
-  does not ask about are logged, not gated.";
+  it: permission requests are answered from your policy, client-side writes
+  and terminals your policy denies are refused, and every tool call is
+  recorded in the daemon. An ask goes to `derm watch --approve` and is
+  refused when nobody answers there, unless askFallback in your policy sends
+  it to the client's prompt. Calls the agent does not ask about are logged,
+  not gated.";
 
 pub fn main(args: &[String]) -> u8 {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
@@ -55,7 +58,7 @@ pub(crate) fn ctx_from(p: &crate::run::Pipes) -> decide::Ctx {
     let policy = p.policy_file.clone();
     if let Some(problem) = &p.policy_problem {
         eprintln!(
-            "derm acp: {}: {problem}; every call the agent asks about goes to your client",
+            "derm acp: {}: {problem}; every call the agent asks about goes to derm's approver, and is refused without a yes",
             p.policy
         );
     }
@@ -75,7 +78,8 @@ fn filter(p: crate::run::Pipes) -> Vec<std::thread::JoinHandle<()>> {
     if log.is_none() {
         eprintln!("derm acp: no daemon token: answers are given, nothing is recorded");
     }
-    let st = Arc::new(proxy::State::new(ctx, tx));
+    let approve = proxy::approver(p.socket.clone(), p.token.clone());
+    let st = Arc::new(proxy::State::new(ctx, tx).asking(approve));
     proxy::start(
         st,
         Box::new(p.stdin),

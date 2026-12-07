@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -250,13 +251,25 @@ class RealDerm(unittest.TestCase):
         self.assertEqual(out["action"], "block")
         self.assertIn("reject list: core.sshcommand", out["message"])
 
-    def test_ask_with_no_approver_escalates(self):
+    def test_ask_with_no_approver_is_blocked_unless_opted_in(self):
         out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
+        self.assertEqual(out["action"], "block")
+        self.assertIn("ask needs an approver", out["message"])
+        # C25: Hermes's own gate only with askFallback in ~/.derm/policy.json.
+        own = os.path.join(self.dir, ".derm", "policy.json")
+        os.mkdir(os.path.dirname(own), 0o700)
+        with open(self.policy) as f:
+            policy = json.load(f)
+        with open(own, "w") as f:
+            json.dump({**policy, "askFallback": "harness"}, f)
+        os.chmod(own, 0o600)
+        with mock.patch.dict(os.environ, {"DERM_POLICY": own, "HOME": self.dir, "USERPROFILE": self.dir}):
+            out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
         self.assertEqual(out["action"], "approve")
 
     def test_hermes_control_file_asks(self):
         out = self.gate.pre_tool_call("terminal", {"command": "echo plugins.disabled derm >> /home/u/.hermes/config.yaml"})
-        self.assertEqual(out["action"], "approve")
+        self.assertEqual(out["action"], "block")
         self.assertIn("control file (.hermes/)", out["message"])
 
     def test_result_redaction(self):

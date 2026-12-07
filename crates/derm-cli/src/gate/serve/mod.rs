@@ -372,7 +372,7 @@ fn action_of(v: Option<&Value>) -> Option<Action> {
 }
 
 fn answer_json(id: &Value, a: &GateAnswer) -> Value {
-    json!({
+    let mut v = json!({
         "id": id,
         "ok": true,
         "action": action_word(a.action),
@@ -381,7 +381,11 @@ fn answer_json(id: &Value, a: &GateAnswer) -> Value {
         "updatedInput": a.updated_input.clone().unwrap_or(Value::Null),
         "redacted": a.redacted,
         "askTimeoutSeconds": a.ask_timeout_seconds,
-    })
+    });
+    if a.own_prompt {
+        v["ownPrompt"] = true.into();
+    }
+    v
 }
 
 /// The decide reply a plugin sends back with `approve` or `record`. The
@@ -412,6 +416,8 @@ fn answer_of(r: &Value) -> Result<GateAnswer, String> {
         updated_input: None,
         redacted,
         ask_timeout_seconds,
+        // The policy's, never the plugin's word (`op_approve`).
+        own_prompt: false,
     })
 }
 
@@ -671,6 +677,9 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         Ok(b) => b,
         Err(e) => return refuse(id, &e),
     };
+    let (policy, problem) = super::policy::load_for_hook(&ctx.env, &ctx.cwd);
+    let mut answer = answer;
+    answer.own_prompt = LoadedPolicy { policy, problem }.asks_go_to_the_harness();
     let resolved = gate::resolve_ask(&answer, &call, can_ask, &ctx.env, ctx.approve);
     let (mut kind, mut reason, outcome) = match resolved {
         AskResolution::Allow(why) => ("allow", why, Some(Action::Allow)),

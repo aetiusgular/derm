@@ -21,6 +21,11 @@
 //!   the client runs outside any boundary: refused under srt or sbx, and
 //!   elsewhere when the policy denies them (or asks, in full access).
 //!
+//! An ask goes to derm's approver and is refused without its yes; only with
+//! `askFallback: "harness"` in the policy does one that no approver answered
+//! go to the client (contracts/policy.md section 5). While an approver is
+//! asked, the agent's later messages wait; the client's still go through.
+//!
 //! Every `tool_call` and `tool_call_update` the agent sends, and every
 //! answer derm gives, is posted to the daemon as an adapter record on the
 //! chat token (`contracts/events.md` section 4), from a thread of its own so
@@ -37,7 +42,11 @@ use std::thread::JoinHandle;
 use derm_core::event::{Event, Source};
 use serde_json::{json, Value};
 
-use super::decide::{self, Answer, Ctx, ToolInfo};
+use derm_core::policy::{Action, AskFallback};
+
+use super::decide::{self, Answer, ClientCall, Ctx, ToolInfo};
+use crate::gate::core::{resolve_ask, AskResolution, GateAnswer, GateCall, HOOK_ASK_CAP_SECONDS};
+use crate::gate::daemon::{self, ApproveOutcome, ApproveRequest, Env};
 
 /// derm's own error code for a request it refused (ACP v1 `error.mdx:37`:
 /// implementation errors use codes outside -32768 to -32000 and -32899 to
@@ -54,9 +63,13 @@ type Shared = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 /// chat token it posts with.
 pub type LogEnd = (Receiver<Event>, PathBuf, String);
 
+/// Asks derm's approver.
+type Approver = Box<dyn Fn(&ApproveRequest) -> ApproveOutcome + Send + Sync>;
+
 /// What both directions share.
 pub struct State {
     pub ctx: Ctx,
+    approve: Approver,
     calls: Mutex<Calls>,
     log: Mutex<Option<Sender<Event>>>,
 }
@@ -74,8 +87,44 @@ impl State {
     pub fn new(ctx: Ctx, log: Option<Sender<Event>>) -> State {
         State {
             ctx,
+            approve: Box::new(|_| ApproveOutcome::Unreachable("no daemon token".into())),
             calls: Mutex::new(Calls::default()),
             log: Mutex::new(log),
+        }
+    }
+
+    /// With the way to derm's approver; without one every ask is unanswered.
+    pub fn asking(mut self, approve: Approver) -> State {
+        self.approve = approve;
+        self
+    }
+
+    /// A policy ask, settled: allow on an approver's yes, deny without one,
+    /// ask (the client's prompt) only where the policy opts in.
+    fn settle(&self, tool: &str, reason: &str, text: String) -> (Action, String) {
+        let policy = &self.ctx.policy;
+        let answer = GateAnswer {
+            action: Action::Ask,
+            normalized_tool: tool.to_string(),
+            reason: reason.to_string(),
+            updated_input: None,
+            redacted: 0,
+            ask_timeout_seconds: policy.ask_timeout_seconds.min(HOOK_ASK_CAP_SECONDS),
+            own_prompt: policy.ask_fallback == AskFallback::Harness,
+        };
+        let call = GateCall {
+            harness: self.ctx.harness.clone(),
+            tool: tool.to_string(),
+            tool_input: json!({ "command": text }),
+            chat: Some(self.ctx.chat.clone()),
+            tool_use_id: None,
+            // In full access the ask is a deny already (`decide`).
+            full_access: Some(false),
+        };
+        match resolve_ask(&answer, &call, true, &Env::default(), &*self.approve) {
+            AskResolution::Allow(why) => (Action::Allow, why),
+            AskResolution::Deny(why) => (Action::Deny, why),
+            AskResolution::Harness(why) => (Action::Ask, why),
         }
     }
 
@@ -362,16 +411,25 @@ fn handle(v: Value, agent: &Shared, st: &State) -> Option<Value> {
         },
         "fs/read_text_file" | "fs/write_text_file" | "terminal/create" => {
             let id = id?;
-            let (tool, (refuse, reason)) = if st.ctx.confined {
-                let why = "the client would run it outside the boundary (srt or sbx); the agent's own tools run inside".to_string();
-                (client_tool(method), (Some(why.clone()), why))
+            let tool = client_tool(method);
+            let (action, reason) = if st.ctx.confined {
+                (Action::Deny, "the client would run it outside the boundary (srt or sbx); the agent's own tools run inside".to_string())
             } else {
-                match method {
-                    "fs/read_text_file" => ("read", decide::client_read(&st.ctx, &params)),
-                    "fs/write_text_file" => ("write", decide::client_write(&st.ctx, &params)),
-                    _ => ("bash", decide::client_terminal(&st.ctx, &params)),
+                let ClientCall {
+                    action,
+                    reason,
+                    text,
+                } = match method {
+                    "fs/read_text_file" => decide::client_read(&st.ctx, &params),
+                    "fs/write_text_file" => decide::client_write(&st.ctx, &params),
+                    _ => decide::client_terminal(&st.ctx, &params),
+                };
+                match action {
+                    Action::Ask => st.settle(tool, &reason, text),
+                    a => (a, reason),
                 }
             };
+            let refuse = (action == Action::Deny).then(|| reason.clone());
             st.post(adapter_event(
                 st,
                 decision_id(&st.ctx.harness, method),
@@ -447,7 +505,8 @@ fn refuse_to(agent: &Shared, id: Value, why: &str) {
     );
 }
 
-/// A `session/request_permission`: answered from the policy, or passed on.
+/// A `session/request_permission`: answered from the policy or by derm's
+/// approver, or passed on.
 fn permission(v: Value, id: Value, params: &Value, agent: &Shared, st: &State) -> Option<Value> {
     let session = params
         .get("sessionId")
@@ -468,13 +527,32 @@ fn permission(v: Value, id: Value, params: &Value, agent: &Shared, st: &State) -
         info.merge(&tc);
         info
     };
-    let verdict = decide::permission(&st.ctx, &info);
+    let mut verdict = decide::permission(&st.ctx, &info);
+    let policy_action = verdict.action;
+    if policy_action == Action::Ask {
+        let text = decide::input_text(&info, true);
+        (verdict.action, verdict.reason) = st.settle(&verdict.tool, &verdict.reason, text);
+        verdict.decision = match verdict.action {
+            Action::Allow => "allow",
+            Action::Deny => "deny",
+            Action::Ask => "ask",
+        };
+    }
     let options: Vec<Value> = params
         .get("options")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let ans = decide::answer(&verdict, &options);
+    let mut ans = decide::answer(&verdict, &options);
+    // An approver's yes is for this call alone: with no `allow_once` offered
+    // it cannot be given.
+    if (policy_action, verdict.action, &ans) == (Action::Ask, Action::Allow, &Answer::Forward) {
+        ans = Answer::Cancelled;
+        verdict.decision = "deny";
+        verdict
+            .reason
+            .push_str("; the agent offered no way to allow it once");
+    }
     let (sent, outcome) = match &ans {
         Answer::Select { option_id, .. } => {
             (true, json!({"outcome": "selected", "optionId": option_id}))
@@ -490,7 +568,7 @@ fn permission(v: Value, id: Value, params: &Value, agent: &Shared, st: &State) -
         json!({
             "tool": verdict.tool,
             "decision": verdict.decision,
-            "policyAction": format!("{:?}", verdict.action).to_lowercase(),
+            "policyAction": format!("{policy_action:?}").to_lowercase(),
             "reason": verdict.reason,
             "named": verdict.named,
             "kind": info.kind,
@@ -628,6 +706,21 @@ pub fn start(
     let confined = st.ctx.confined;
     std::thread::spawn(move || client_to_agent(client_in, agent, confined));
     handles
+}
+
+/// Asks the daemon's approver on the chat token; `derm acp` runs outside the
+/// agent's boundary, so the socket is in reach whatever the boundary is.
+pub fn approver(socket: Option<PathBuf>, token: Option<String>) -> Approver {
+    let mut env = Env::default();
+    if let (Some(s), Some(t)) = (socket, token) {
+        env = env
+            .with("DERM_DAEMON_SOCKET", &s.to_string_lossy())
+            .with("DERM_CHAT_TOKEN", &t);
+    } else {
+        return Box::new(|_| ApproveOutcome::Unreachable("no daemon token".into()));
+    }
+    // The socket is derm's own, not one a project folder set.
+    Box::new(move |r| daemon::approve(r, &env, std::path::Path::new("/dev/null")))
 }
 
 /// A channel for the records, when there is a daemon to post them to.

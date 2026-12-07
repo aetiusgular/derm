@@ -180,6 +180,8 @@ fn set_mode(p: &Path, m: u64) {
 ///   own token, refused by name) still names a `derm run` chat, so its
 ///   taint is the fail-closed state, not the light tier's file: the MCP
 ///   call is denied, where the TypeScript hook asked.
+/// - C25 (Tony's call of 6 Dec): an ask no approver answered is a deny. With
+///   no policy file there is nothing to opt in with ([`OWN_PROMPT`]).
 const CHANGED: &[(&str, usize, &str)] = &[
     (
         "claude_plugin_hook_claude_code_pretooluse_no_approver_connected_or_no_daemon_claude_code_s_own_prompt_contract",
@@ -191,6 +193,54 @@ const CHANGED: &[(&str, usize, &str)] = &[
         1,
         r#"{"exit":2,"stdout":"{\"decision\":\"deny\",\"reason\":\"derm: derm's taint state: no taint state could be read (the daemon gave no answer (the hook was named a chat token it cannot read (a file gone, loosened or replaced))); a call that taints the chat or writes a file is not run with its taint unkept (derm fails closed)\"}","stderr":"derm: derm's taint state: no taint state could be read (the daemon gave no answer (the hook was named a chat token it cannot read (a file gone, loosened or replaced))); a call that taints the chat or writes a file is not run with its taint unkept (derm fails closed)"}"#,
     ),
+    (
+        "claude_plugin_hook_claude_code_pretooluse_without_a_policy_file_every_call_asks_contract_section_1",
+        0,
+        r#"{"stdout":"{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"derm: no rule (no policy file)\"}}","sent":[{"op":"approve","harness":"claude-code","tool":"read"},{"op":"event","kind":"approval","harness":"claude-code","decision":"deny","tool":"read"}]}"#,
+    ),
+];
+
+/// Cases that record the agent's own prompt for an ask no approver answered.
+/// Since C25 (Tony's call of 6 Dec) that takes `"askFallback": "harness"` in
+/// `~/.derm/policy.json`, so each runs with its policy there and that line in
+/// it; the recorded answers stay as they were. The default, a deny, is held
+/// by the `c25_*` tests.
+const OWN_PROMPT: &[&str] = &[
+    "claude_plugin_hook_claude_code_pretooluse_no_approver_connected_or_no_daemon_claude_code_s_own_prompt_contract",
+    "claude_plugin_hook_claude_code_pretooluse_redacts_a_secret_like_value_sent_to_a_network_tool_and_asks_before_a",
+    "claude_plugin_hook_claude_code_pretooluse_with_no_chat_token_the_daemon_is_not_contacted_and_claude_code_s_own",
+    "claude_plugin_hook_install_records_posts_install_call_beside_the_decision_and_none_for_a_plain_command",
+    "gemini_extension_hook_gemini_beforetool_a_secret_in_an_mcp_tool_s_input_is_rewritten_in_a_shell_command_it_ask",
+    "gemini_extension_hook_gemini_beforetool_an_allowed_call_that_names_gemini_s_control_files_asks_settings_json_c",
+    "gemini_extension_hook_gemini_beforetool_an_ask_goes_to_the_derm_approver_first_with_none_gemini_shows_its_own_",
+    "gemini_extension_hook_gemini_beforetool_no_rule_asks_derm_s_default",
+    "gemini_extension_hook_install_records_posts_install_call_under_the_call_key_aftertool_shares",
+    "hermes_plugin_decide_install_records_posts_install_call_beside_the_decision",
+    "hermes_plugin_decide_pre_a_secret_in_an_mcp_tool_s_input_comes_back_as_args_to_merge_in_a_shell_command_it_ask",
+    "hermes_plugin_decide_pre_an_ask_is_the_derm_approver_s_answer_with_none_hermes_s_own_gate_decides_decision_ask",
+    "hermes_plugin_decide_pre_an_ask_waits_at_most_20_seconds_under_hermes_s_30_second_callback_timeout",
+    "hermes_plugin_decide_pre_names_hermes_s_control_files_and_switches",
+    "hooks_claude_compat_hook_copilot_cli_an_allowed_call_that_names_one_of_the_eight_agents_control_files_asks",
+    "hooks_claude_compat_hook_copilot_cli_case_30_s_shell_text_asks_under_an_allowed_shell_through_its_alias_case_8",
+    "hooks_claude_compat_hook_copilot_cli_with_no_approver_an_ask_is_the_agent_s_own_prompt_case_71",
+    "hooks_claude_compat_hook_grok_an_allowed_call_that_names_one_of_the_eight_agents_control_files_asks",
+    "hooks_claude_compat_hook_grok_case_30_s_shell_text_asks_under_an_allowed_shell_through_its_alias_case_82_and_i",
+    "hooks_claude_compat_hook_grok_with_no_approver_an_ask_is_the_agent_s_own_prompt_case_71",
+    "hooks_claude_compat_hook_openclaude_an_allowed_call_that_names_one_of_the_eight_agents_control_files_asks",
+    "hooks_claude_compat_hook_openclaude_case_30_s_shell_text_asks_under_an_allowed_shell_through_its_alias_case_82",
+    "hooks_claude_compat_hook_openclaude_with_no_approver_an_ask_is_the_agent_s_own_prompt_case_71",
+    "hooks_claude_compat_hook_qwen_code_an_allowed_call_that_names_one_of_the_eight_agents_control_files_asks",
+    "hooks_claude_compat_hook_qwen_code_case_30_s_shell_text_asks_under_an_allowed_shell_through_its_alias_case_82_",
+    "hooks_claude_compat_hook_qwen_code_with_no_approver_an_ask_is_the_agent_s_own_prompt_case_71",
+    "hooks_claude_compat_security_l_s1_l_s2_every_shell_tool_and_shell_stdin_tool_is_read_as_bash_a_shell_stdin_cal",
+    "hooks_claude_compat_security_l_s1_l_s2_every_shell_tool_and_shell_stdin_tool_is_read_as_bash_a_write_to_a_shel",
+    "hooks_claude_compat_security_l_s3_grok_s_truncated_input_an_allowed_call_whose_strings_grok_cut_is_not_allowed",
+    "hooks_claude_compat_security_l_s5_grok_s_bare_server_tool_mcp_names_a_server_name_that_holds_is_not_read_as_an",
+    "hooks_native_antigravity_antigravity_pretooluse_an_antigravity_control_file_in_an_allowed_command_asks",
+    "hooks_native_antigravity_antigravity_pretooluse_an_ask_with_no_approver_is_force_ask_so_a_remembered_always_al",
+    "hooks_native_antigravity_antigravity_pretooluse_an_mcp_dispatcher_call_with_no_server_derm_can_read_asks_on_an",
+    "hooks_native_antigravity_antigravity_pretooluse_run_command_and_manage_task_send_input_run_case_30_s_checks_ca",
+    "hooks_native_cursor_cursor_beforemcpexecution_decides_by_server_and_tool_with_cursor_s_own_prompt_for_an_ask",
 ];
 
 /// Cases whose recorded Cursor gate is the wave 4 node launcher with Unix
@@ -259,11 +309,16 @@ pub fn case(cases: &str, id: &str) {
         {
             let patch: Value = serde_json::from_str(want).expect("CHANGED holds JSON");
             for (k, v) in patch.as_object().unwrap() {
-                call["want"][k] = v.clone();
+                // `sent`, the lines to the daemon, sits beside `want`.
+                if k == "sent" {
+                    call["sent"] = v.clone();
+                } else {
+                    call["want"][k] = v.clone();
+                }
             }
         }
         let call = &call;
-        if let Err(why) = one(call) {
+        if let Err(why) = one(call, OWN_PROMPT.contains(&id)) {
             failures.push(format!(
                 "call {i} ({} {}): {why}",
                 call["agent"], call["event"]
@@ -278,7 +333,7 @@ pub fn case(cases: &str, id: &str) {
     );
 }
 
-fn one(call: &Value) -> Result<(), String> {
+fn one(call: &Value, own_prompt: bool) -> Result<(), String> {
     let root = scratch();
     let mut map = BTreeMap::new();
     map.insert(
@@ -362,6 +417,23 @@ fn one(call: &Value) -> Result<(), String> {
     cmd.env("HOME", &home);
     for (k, v) in call["env"].as_object().unwrap() {
         cmd.env(k, subst(v.as_str().unwrap_or(""), &map));
+    }
+    if own_prompt {
+        let env = &call["env"];
+        let from = subst(env["DERM_POLICY"].as_str().unwrap(), &map);
+        let mut p: Value = serde_json::from_slice(&std::fs::read(&from).unwrap()).unwrap();
+        p["askFallback"] = "harness".into();
+        let dir = match env["HOME"].as_str() {
+            Some(h) => PathBuf::from(subst(h, &map)),
+            None => home.clone(),
+        }
+        .join(".derm");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_mode(&dir, 0o700);
+        let to = dir.join("policy.json");
+        std::fs::write(&to, p.to_string()).unwrap();
+        set_mode(&to, 0o600);
+        cmd.env("DERM_POLICY", &to);
     }
     // Windows: the Rust gate reads the home in USERPROFILE, not HOME
     // (`gate/policy.rs`, WB-P1-1); the recordings name HOME. And a process

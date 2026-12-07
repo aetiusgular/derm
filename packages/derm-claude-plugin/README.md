@@ -2,7 +2,7 @@
 
 The derm policy gate for Claude Code (T2.1). Two hooks:
 
-- **PreToolUse** checks every tool call against `~/.derm/policy.json` (or `$DERM_POLICY`), the contract in `contracts/policy.md`. `allow`, `deny` and `ask` become Claude Code's `permissionDecision`. An `ask` goes first to the derm daemon's approver (`derm watch --approve`); with no approver connected, or no daemon, Claude Code shows its own prompt. In `bypassPermissions` and `dontAsk` mode an unanswered `ask` is a deny. Secret-like values in the input of a tool that sends data out (MCP tools, web tools) are redacted through `updatedInput`; in a shell command or a file write they turn `allow` into `ask`.
+- **PreToolUse** checks every tool call against `~/.derm/policy.json` (or `$DERM_POLICY`), the contract in `contracts/policy.md`. `allow`, `deny` and `ask` become Claude Code's `permissionDecision`. An `ask` goes first to the derm daemon's approver (`derm watch --approve`); with no approver connected, or no daemon, it is a deny. With `askFallback: "harness"` in `~/.derm/policy.json` Claude Code shows its own prompt there instead, except in `bypassPermissions` and `dontAsk` mode; read "What an ask becomes" in `docs/install/agents.md` first. Secret-like values in the input of a tool that sends data out (MCP tools, web tools) are redacted through `updatedInput`; in a shell command or a file write they turn `allow` into `ask`.
 - **PostToolUse** hashes the result, records the call in the derm daemon (no content), and replaces output that holds secret-like values through `updatedToolOutput`. Redaction is best effort: it finds secret-named keys and a few token shapes, nothing else.
 
 A hook's `allow` never overrides a deny or ask rule in your Claude Code settings (Claude Code's permissions page: "Claude Code evaluates deny and ask rules regardless of what a PreToolUse hook returns").
@@ -47,6 +47,6 @@ derm does not add it for you: a rule allows a call only where you wrote it (rule
 |---|---|
 | `DERM_POLICY` | Policy file path instead of `~/.derm/policy.json` |
 | `DERM_DAEMON_SOCKET` | Daemon socket path instead of the OS default |
-| `DERM_CHAT_TOKEN` | Chat token from `derm run`. Never the daemon's token: with no chat token the hook gets no approver, posts no record, and an `ask` falls back to Claude Code's own prompt |
+| `DERM_CHAT_TOKEN` | Chat token from `derm run`. Never the daemon's token: with no chat token the hook gets no approver, posts no record, and an `ask` is a deny |
 | `DERM_CHAT_TOKEN_FILE` | A file holding the chat token, which `derm run --boundary none` writes (0600) and names; refused when it is named `daemon.token`, sits inside the session folder, or is not yours and private |
 | `DERM_CHAT_ID` | Chat id for chat-scoped rules; else Claude Code's `session_id` |

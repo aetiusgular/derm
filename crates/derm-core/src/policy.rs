@@ -49,6 +49,9 @@ pub struct PolicyFile {
     pub version: u32,
     #[serde(default = "default_ask_timeout")]
     pub ask_timeout_seconds: u32,
+    /// What becomes of an ask derm's approver did not answer.
+    #[serde(default, skip_serializing_if = "AskFallback::is_refuse")]
+    pub ask_fallback: AskFallback,
     #[serde(default)]
     pub servers: Vec<String>,
     #[serde(default)]
@@ -59,11 +62,30 @@ fn default_ask_timeout() -> u32 {
     60
 }
 
+/// `askFallback` (contract, section 5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AskFallback {
+    /// The ask is a deny.
+    #[default]
+    Refuse,
+    /// The agent's own prompt, where it has one. Safe only where nothing but
+    /// a person can answer that prompt.
+    Harness,
+}
+
+impl AskFallback {
+    fn is_refuse(&self) -> bool {
+        *self == AskFallback::Refuse
+    }
+}
+
 impl Default for PolicyFile {
     fn default() -> Self {
         Self {
             version: 1,
             ask_timeout_seconds: default_ask_timeout(),
+            ask_fallback: AskFallback::Refuse,
             servers: Vec::new(),
             rules: Vec::new(),
         }

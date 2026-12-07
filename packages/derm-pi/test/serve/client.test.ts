@@ -424,7 +424,7 @@ describe.runIf(DERM !== undefined && unix)("against the real derm gate serve", (
   }
 
   it("decides as the core does, and turns an unreachable approver into a deny for a host with no prompt", async () => {
-    const { s } = real("opencode");
+    const { s, home } = real("opencode");
     expect((await decide(s, { tool: "bash", input: { command: "ls" } })).action).toBe("allow");
     const deny = await decide(s, { tool: "my-server_drop", input: {} });
     expect(deny).toMatchObject({ action: "deny", normalizedTool: "my_server/drop" });
@@ -432,6 +432,11 @@ describe.runIf(DERM !== undefined && unix)("against the real derm gate serve", (
     expect(ask.action).toBe("ask");
     const r = await approve(s, { tool: "write", input: { path: "a" }, toolUseId: "t1" }, ask, false);
     expect(r.kind).toBe("deny");
+    // A host with a prompt gets it only when the person's policy opts in (C25).
+    expect((await approve(s, { tool: "write", input: { path: "a" } }, ask, true)).kind).toBe("deny");
+    expect(ask.ownPrompt).toBeUndefined();
+    writeFileSync(path.join(home, ".derm", "policy.json"), JSON.stringify({ ...JSON.parse(readFixture()), askFallback: "harness" }));
+    expect((await decide(s, { tool: "write", input: { path: "a" } })).ownPrompt).toBe(true);
     expect((await approve(s, { tool: "write", input: { path: "a" } }, ask, true)).kind).toBe("harness");
     const red = await redact(s, { out: `ghp_${"A1b2C3d4E5".repeat(4)}` });
     expect(red.count).toBe(1);

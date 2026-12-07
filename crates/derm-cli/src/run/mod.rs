@@ -1607,13 +1607,18 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // A `DERM_POLICY` set but not absolute is refused, as the hook core
     // refuses it ("policy path is not absolute"), never replaced by the
     // default file, which the hook would then not read (review FPWR2-5).
-    let (policy_file, policy_problem) = match env.policy.as_deref() {
+    let (mut policy_file, policy_problem) = match env.policy.as_deref() {
         Some(p) if !args::absolute(p) => (
             derm_core::policy::PolicyFile::default(),
             Some("DERM_POLICY is not an absolute path; not used, so every call asks".to_string()),
         ),
         set => load_policy_checked(&policy_path, set.is_some(), &cwd),
     };
+    crate::gate::policy::keep_ask_fallback(
+        &mut policy_file,
+        Path::new(&policy_path),
+        Path::new(&home),
+    );
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
         eprintln!("derm run: {policy_path}: {why}");
@@ -4486,10 +4491,11 @@ mod end_to_end {
     #[cfg(unix)]
     const DENY_BASH: &str = r#"{"version":1,"rules":[{"tool":"bash","action":"deny"}]}"#;
 
-    /// A scripted ACP agent asks about one bash call; the client answers
-    /// "ok" to any request it is shown. `in_filter` runs once the harness
-    /// started, before `derm acp` builds its context. Returns the option the
-    /// agent got and whether the client was asked.
+    /// A scripted ACP agent asks about one bash call; derm's approver says
+    /// yes to any ask (C25: the client is not asked, and would answer "ok").
+    /// `in_filter` runs once the harness started, before `derm acp` builds
+    /// its context. Returns the option the agent got and whether the approver
+    /// was asked.
     #[cfg(unix)]
     fn acp_scenario(
         name: &str,
@@ -4526,12 +4532,21 @@ mod end_to_end {
             asked
         });
         let ends = std::sync::Mutex::new(Some((client_r, out_w)));
+        let approver_asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let filter = |p: Pipes| {
             in_filter(&st);
             let (cr, ow) = ends.lock().unwrap().take().unwrap();
             let (tx, log) = crate::acp::proxy::log_channel(p.socket.clone(), p.token.clone());
             let ctx = crate::acp::ctx_from(&p);
-            let state = Arc::new(crate::acp::proxy::State::new(ctx, tx));
+            let asked = approver_asked.clone();
+            let yes = move |_: &crate::gate::daemon::ApproveRequest| {
+                asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                crate::gate::daemon::ApproveOutcome::Answer {
+                    yes: true,
+                    by: crate::gate::daemon::By::Approver,
+                }
+            };
+            let state = Arc::new(crate::acp::proxy::State::new(ctx, tx).asking(Box::new(yes)));
             crate::acp::proxy::start(state, Box::new(p.stdin), p.stdout, cr, ow, log)
         };
         let cwd = st.work.to_string_lossy().into_owned();
@@ -4557,13 +4572,15 @@ mod end_to_end {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        (option, client.join().unwrap())
+        assert!(!client.join().unwrap(), "the client was asked");
+        let asked = approver_asked.load(std::sync::atomic::Ordering::SeqCst);
+        (option, asked)
     }
 
     #[cfg(unix)]
     /// FPW-S2 end to end: a deny rule in a policy file others may write.
     /// `derm run` refuses the file, so `derm acp` answers from the empty
-    /// policy: the ask goes to the client, whose answer reaches the agent.
+    /// policy: the ask goes to the approver, whose answer reaches the agent.
     /// On `2ce607d` derm applied the file and the agent got derm's own reject.
     #[test]
     fn fpw_s2_acp_does_not_apply_a_policy_others_may_write() {

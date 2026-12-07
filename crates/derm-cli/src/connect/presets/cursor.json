@@ -48,6 +48,6 @@
       "Shell"
     ],
     "verifiedAt": "docs, 3 Nov 2026 (CLI changelog v2026.10.22); unverified, not run",
-    "note": "needs an account: fixtures only unless call 8 buys a seat. preToolUse names an MCP tool MCP:<tool> with no server and does not enforce ask, so derm decides MCP calls in beforeMCPExecution (own prompt for ask) and other tools in preToolUse (ask to derm's approver, else deny); that beforeMCPExecution fires in the CLI is a forum reading, not run"
+    "note": "needs an account: fixtures only unless call 8 buys a seat. preToolUse names an MCP tool MCP:<tool> with no server and does not enforce ask, so derm decides MCP calls in beforeMCPExecution (own prompt for an ask with askFallback) and other tools in preToolUse (ask to derm's approver, else deny); that beforeMCPExecution fires in the CLI is a forum reading, not run"
   }
 }

@@ -39,7 +39,7 @@ The first line is `hello`:
 {"id":2,"ok":true,"kind":"harness","reason":"rule github/* ask (no derm approver connected)"}
 ```
 
-`gate::core::resolve_ask` through the daemon's approver: `kind` is `allow`, `deny`, or `harness` (show the host's own prompt; only when `canAsk`). The reply comes within the answer's `askTimeoutSeconds` plus 5 s. derm-pi keeps its own `ctx.ui.confirm` and its input freeze (case 88): it asks `approve` with `canAsk: true`, and on `harness` shows its prompt over the frozen input.
+`gate::core::resolve_ask` through the daemon's approver: `kind` is `allow`, `deny`, or `harness` (show the host's own prompt; only when `canAsk` and the person's policy has `askFallback: "harness"`, which the co-process reads itself, never from the plugin's `answer`). The `decide` reply carries `"ownPrompt": true` when that policy opts in, for a plugin that cannot wait for `approve` (Cline). The reply comes within the answer's `askTimeoutSeconds` plus 5 s. derm-pi keeps its own `ctx.ui.confirm` and its input freeze (case 88): it asks `approve` with `canAsk: true`, and on `harness` shows its prompt over the frozen input.
 
 ### 2.3 `event`
 

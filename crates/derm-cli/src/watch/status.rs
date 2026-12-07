@@ -49,17 +49,19 @@ pub fn main(args: &Args) -> u8 {
     };
     let rows = agents(&env, args.flag("--probe"));
     let daemon = daemon_state(&socket);
+    let own_prompt = crate::gate::policy::asks_go_to_the_harness(env.home.as_deref());
     let out = std::io::stdout();
     let mut out = out.lock();
     if args.flag("--json") {
-        let doc = json!({"agents": rows, "daemon": daemon});
+        let fallback = if own_prompt { "harness" } else { "refuse" };
+        let doc = json!({"agents": rows, "daemon": daemon, "askFallback": fallback});
         let _ = writeln!(
             out,
             "{}",
             serde_json::to_string_pretty(&doc).unwrap_or_default()
         );
     } else {
-        let _ = writeln!(out, "{}", render(&rows, &daemon));
+        let _ = writeln!(out, "{}", render(&rows, &daemon, own_prompt));
     }
     0
 }
@@ -650,7 +652,7 @@ fn alive(pid: u32) -> bool {
     derm_core::platform::peer::start_time(pid).is_some()
 }
 
-pub fn render(rows: &[Value], daemon: &Value) -> String {
+pub fn render(rows: &[Value], daemon: &Value, own_prompt: bool) -> String {
     let mut out = String::new();
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     out.push_str(&format!(
@@ -703,7 +705,7 @@ pub fn render(rows: &[Value], daemon: &Value) -> String {
                 &s(r, "failMode"),
                 r.get("failSwitch").and_then(Value::as_str)
             ),
-            ask_text(&s(r, "ask")),
+            ask_text(&s(r, "ask"), own_prompt),
             clean(&s(r, "verifiedAt"), 22),
             installed,
         ));
@@ -763,6 +765,8 @@ pub fn render(rows: &[Value], daemon: &Value) -> String {
         }
     }
     out.push('\n');
+    out.push_str(crate::gate::policy::ask_fallback_line(own_prompt));
+    out.push_str("\n\n");
     out.push_str(&render_daemon(daemon));
     out.trim_end().to_string()
 }
@@ -780,10 +784,12 @@ fn fail_text(mode: &str, switch: Option<&str>) -> String {
     }
 }
 
-fn ask_text(ask: &str) -> String {
+/// The row's `own-prompt` says the agent has a prompt derm can send an ask
+/// to; it is used only when the policy opts in.
+fn ask_text(ask: &str, own_prompt: bool) -> String {
     match ask {
-        "own-prompt" => "its own prompt".into(),
-        "approver-or-deny" => "approver, else deny".into(),
+        "own-prompt" if own_prompt => "approver, else prompt".into(),
+        "own-prompt" | "approver-or-deny" => "approver, else deny".into(),
         _ => "unknown".into(),
     }
 }
@@ -967,7 +973,7 @@ mod tests {
             serde_json::json!({"id": "claude-code", "registered": "yes", "registeredDetail": "derm@derm installed (plain yes)"}),
             serde_json::json!({"id": "pi", "registered": "no", "registeredDetail": "no derm-pi in packages of /home/someone/.pi/agent/settings.json: pi install <folder>/packages/derm-pi, from the release's source archive or a clone (docs/install/agents.md)\u{1b}[2J"}),
         ];
-        let out = render(&rows, &serde_json::json!({}));
+        let out = render(&rows, &serde_json::json!({}), false);
         assert_eq!(out.matches(cmd).count(), 2, "{out}");
         assert!(!out.contains("plain yes"), "{out}");
         assert!(out.contains("(docs/install/agents.md)\\u{1B}[2J"), "{out}");
@@ -1089,7 +1095,7 @@ mod tests {
             "chats": [{"chat": "derm-aaaaaaaaaaaa", "harness": "claude-code", "boundary": "none", "alive": true,
                        "fullAccessFlags": ["--dangerously-skip-permissions"]}]
         });
-        let out = render(&rows, &daemon);
+        let out = render(&rows, &daemon, false);
         assert!(
             out.contains("2.1.318 (Claude Code) (unverified at 2.1.318)"),
             "{out}"
@@ -1129,7 +1135,7 @@ mod tests {
     fn codex_and_gemini_say_they_fail_open_and_planned_rows_say_planned() {
         let dir = std::env::temp_dir().join(format!("derm-status2-{}", std::process::id()));
         let rows = agents(&env(&dir), false);
-        let text = render(&rows, &json!({"running": false, "error": "x"}));
+        let text = render(&rows, &json!({"running": false, "error": "x"}), false);
         let line = |id: &str| {
             text.lines()
                 .find(|l| l.starts_with(&format!("{id} ")))

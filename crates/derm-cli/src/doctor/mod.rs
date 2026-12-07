@@ -1606,7 +1606,8 @@ pub fn render(r: &Value) -> String {
     out.push_str(&format!(
         "  ask goes to: {}\n",
         match s("/ask").as_str() {
-            "own-prompt" => "its own prompt",
+            "own-prompt" =>
+                "derm's approver, else deny (its own prompt with askFallback \"harness\")",
             "approver-or-deny" => "derm's approver, else deny",
             _ => "unknown",
         }

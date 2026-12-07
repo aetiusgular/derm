@@ -9,7 +9,9 @@
 //    - deny is `{skip: true, reason}`: that call is skipped and the reason goes
 //      back to the model; the run goes on (rules case 79). Never `stop`, which
 //      ends the run.
-//    - ask is `{policy: {autoApprove: false}}`: Cline then asks through its own
+//    - ask is a skip as well: the hook cannot wait for derm's approver (C25).
+//      With `askFallback: "harness"` in the person's policy it is
+//      `{policy: {autoApprove: false}}`: Cline then asks through its own
 //      approval route whatever `--auto-approve` says (the override merges over
 //      the configured policy, :2493-2496): its own prompt in the TUI, the
 //      approval files in desktop mode, a deny in a run with no one to ask
@@ -20,7 +22,8 @@
 //    - It fails open: a hook that throws or takes over 3 s is ignored and the
 //      call runs under Cline's own policy (docs/sdk/plugins.mdx, "When a hook
 //      fails"; the CLI sets no `hookErrorMode`). So the hook never waits on the
-//      daemon: the record is sent and not awaited, and an ask is Cline's.
+//      daemon: the record is sent and not awaited, and an ask is
+//      never waited for.
 // 2. The approval-file responder (responder.ts), which answers the request
 //    files Cline writes in desktop mode (`CLINE_TOOL_APPROVAL_MODE=desktop`,
 //    `CLINE_TOOL_APPROVAL_DIR`; sdk/packages/core/src/runtime/tools/
@@ -218,6 +221,9 @@ export type BeforeToolContext = {
 /** The subset of `AgentBeforeToolResult` derm answers with (sdk/packages/shared/src/agent.ts:433-446). */
 export type BeforeToolResult = { skip: true; reason: string } | { policy: { autoApprove: false } } | { input: unknown } | undefined;
 
+/** Cline gives this hook 3 s, so it cannot wait for derm's approver. */
+export const NO_PROMPT = "Cline's plugin cannot wait for derm's approver, so an ask is refused; decide it with a rule in ~/.derm/policy.json (askFallback there can send it to Cline's own approval)";
+
 export async function beforeTool(context: BeforeToolContext, deps: Deps): Promise<BeforeToolResult> {
   let call: GateCall | undefined;
   let answer: Answer | undefined;
@@ -232,7 +238,7 @@ export async function beforeTool(context: BeforeToolContext, deps: Deps): Promis
     call = gateCallOf(toolName, input, { toolCallId: context.toolCall?.toolCallId, conversationId: context.snapshot?.conversationId }, deps.env);
     answer = await decide(call, toolName, deps);
     if (answer.action === "deny") result = { skip: true, reason: `derm: ${answer.reason}` };
-    else if (answer.action === "ask") result = { policy: { autoApprove: false } };
+    else if (answer.action === "ask") result = answer.ownPrompt === true ? { policy: { autoApprove: false } } : { skip: true, reason: `derm: ${answer.reason}; ${NO_PROMPT}` };
     else if (answer.updatedInput !== undefined) result = { input: answer.updatedInput };
     else result = undefined;
   } catch (error) {

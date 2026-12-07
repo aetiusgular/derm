@@ -224,21 +224,61 @@ pub(crate) fn load_for_hook(
             );
         }
     }
+    let home = env
+        .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .or_else(derm_core::runtime::home_dir)
+        .unwrap_or_default();
     let path = match set {
         Some(p) => PathBuf::from(p),
-        None => {
-            let home = env
-                .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(PathBuf::from)
-                .or_else(derm_core::runtime::home_dir)
-                .unwrap_or_default();
-            home.join(".derm").join("policy.json")
-        }
+        None => home.join(".derm").join("policy.json"),
     };
-    load_checked_by(
+    let (mut policy, problem) = load_checked_by(
         &path.to_string_lossy(),
         set.is_some(),
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
-    )
+    );
+    keep_ask_fallback(&mut policy, &path, &home);
+    (policy, problem)
+}
+
+/// `askFallback` counts only in `~/.derm/policy.json` itself, the control
+/// file the person edits: in a file `DERM_POLICY` names elsewhere it is off,
+/// and so it is in derm's sbx VM, whose copy belongs to the agent's user.
+pub(crate) fn keep_ask_fallback(
+    policy: &mut derm_core::policy::PolicyFile,
+    path: &Path,
+    home: &Path,
+) {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let own = real(&home.join(".derm").join("policy.json"));
+    let vm = Path::new(crate::gate::daemon::VM_MARKER);
+    if own.is_none() || real(path) != own || vm.exists() {
+        policy.ask_fallback = derm_core::policy::AskFallback::Refuse;
+    }
+}
+
+/// What becomes of an ask no approver answered, as `derm status`, `derm
+/// init` and `derm doctor` say it.
+pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
+    if on {
+        "an ask derm's approver does not answer: the agent's own prompt, where it has one (askFallback \"harness\" in ~/.derm/policy.json; safe only where nothing but a person can answer that prompt)"
+    } else {
+        "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/policy.json)"
+    }
+}
+
+/// Whether the person's policy opts in, as a gate started here reads it.
+pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
+    let mut env = crate::gate::daemon::Env::process();
+    if let Some(h) = home {
+        env = env.with(
+            if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+            &h.to_string_lossy(),
+        );
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (policy, problem) = load_for_hook(&env, &cwd);
+    crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
 }
