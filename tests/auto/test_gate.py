@@ -315,7 +315,8 @@ class Gate(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            logs = {s: Path(d, "out/steps", s + ".log").read_text() for s in steps}
+            # Without run-suite.sh's own last lines (test_build_user.py).
+            logs = {s: re.sub("(?m)^STORE .*\n", "", Path(d, "out/steps", s + ".log").read_text()) for s in steps}
             return Path(d, "built").exists(), Path(d, "out/setup.log").exists(), logs
 
     def test_run_suite_skips_the_build_and_the_account_only_when_every_step_says_so(self):

@@ -6,7 +6,9 @@ Reads names, types, sizes, modes, owners and times (lstat); opens no file. Logs
 one line a look: the count, a digest of the whole listing, and for a change
 the first two parts of each path, where they are known names. The digest at a run's end and at the next
 run's start are equal unless something changed the volume between them.
-Exit 0: no change, or the first look, whose <what ran> is `start`. 3: a change.
+<state file>.sum gets one line a look with the verdict and the counts and no
+file's name: run-suite.sh ends each step's log with them, which the runner
+publishes. Exit 0: no change, or the first look, whose <what ran> is `start`. 3: a change.
 4: the volume was not read, or there was no first look. It shows no read, and a
 root process can put times back (with the clock) or change the state file.
 """
@@ -72,10 +74,14 @@ def changes(old, new):
 
 def main(top, state, what, meant):
     try:
-        return look(top, state, what, meant)
-    except (OSError, ValueError) as e:  # its text can hold a path
-        print(f"{what}: NOT READ: {getattr(e, 'strerror', None) or type(e).__name__}")
-        return 4
+        rc, verdict = look(top, state, what, meant)
+    except Exception as e:  # its text can hold a path
+        rc, verdict = 4, f"NOT READ: {getattr(e, 'strerror', None) or type(e).__name__}"
+    if rc == 4:
+        print(f"{what}: {verdict}")
+    with open(state + ".sum", "a", encoding="utf-8") as f:
+        f.write(f"STORE {what}: {verdict}\n")
+    return rc
 
 
 def look(top, state, what, meant):
@@ -86,8 +92,7 @@ def look(top, state, what, meant):
         with open(state, encoding="utf-8") as f:
             old = json.load(f)
     elif what != "start":
-        print(f"{what}: NOT READ: no first look")
-        return 4
+        return 4, "NOT READ: no first look"
     with open(state, "w", encoding="utf-8") as f:
         f.write(text)
     diff = changes(old, new) if old is not None else {}
@@ -98,7 +103,7 @@ def look(top, state, what, meant):
         print(f"    {key}" + (f" ({diff[key]})" if diff[key] > 1 else ""))
     if len(diff) > SHOWN:
         print(f"    and {len(diff) - SHOWN} more")
-    return 3 if diff else 0
+    return 3 if diff else 0, f"{word}; {len(new)} entries" + (f", {sum(diff.values())} changed" if diff else "")
 
 
 if __name__ == "__main__":

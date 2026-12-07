@@ -69,21 +69,36 @@ class Runner(unittest.TestCase):
             for f in ("lib.sh", "provision.sh", "store_watch.py"):
                 shutil.copy(VM / f, vm / f)
             text = (VM / "run-suite.sh").read_text()
-            for a, b in (("! setup >", "! true >"), ("trap teardown EXIT", ":"), ("/usr/local/bin/$b", d + "/$b")):
+            for a, b in (
+                ("! setup >", "! true >"),
+                ("trap teardown EXIT", ":"),
+                ("/usr/local/bin/$b", d + "/$b"),
+                (' /srv/signin "$WATCH', f' {d}/v "$WATCH'),
+            ):
                 self.assertEqual(text.count(a), 1, a)
                 text = text.replace(a, b)
             (vm / "run-suite.sh").write_text(text)
             note = f"import sys\nopen({d + '/did'!r}, 'a').write(sys.argv[1] + ' ')\n"
             (vm / "build.py").write_text(note + f"sys.exit({end} if sys.argv[1] == 'end' else 0)\n")
             (vm / "steps/r01.sh").write_text(f"# timeout: 1\necho -n 'r01 ' >>{d}/did\nsleep 30\n")
-            (vm / "steps/r02.sh").write_text(f"echo -n 'r02 ' >>{d}/did\n")
+            Path(d, "v").mkdir()
+            Path(d, "v/sk-made-up").touch()
+            (vm / "steps/r02.sh").write_text(f"echo -n 'r02 ' >>{d}/did\nchmod 600 {d}/v/sk-made-up\n")
             cmd = ["bash", str(vm / "run-suite.sh"), "--src", d, "--out", d + "/out", "r01", "r02"]
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            first = Path(d, "out/steps/r01.log").read_text()
+            looks = ["start: first look; 2 entries"] + [
+                f"{x}: no change; 2 entries" for x in ("the build", "the setup", "step r01")
+            ]
+            self.assertTrue(first.endswith("".join(f"STORE {x}\n" for x in looks)), first)
             self.assertIn('"rc": 124', Path(d, "out/result.json").read_text())
             return Path(d, "did").read_text().split(), Path(d, "out/steps/r02.log").read_text()
 
     def test_the_build_users_processes_end_before_the_next_step(self):
-        self.assertEqual(self.after_a_timeout(0), (["build", "r01", "end", "r02", "end"], ""))
+        self.assertEqual(
+            self.after_a_timeout(0),
+            (["build", "r01", "end", "r02", "end"], "STORE step r02: changed; 2 entries, 1 changed\n"),
+        )
         did, log = self.after_a_timeout(98)
         self.assertEqual(did, ["build", "r01", "end"])
         self.assertIn("not run", log)

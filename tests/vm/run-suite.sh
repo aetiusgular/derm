@@ -52,10 +52,17 @@ done
 # times only (store_watch.py).
 WATCH="$(mktemp -d)" || exit 1
 watch() { python3 -I "$HERE/store_watch.py" /srv/signin "$WATCH/last" "$1" "$2" >>"$OUT/store.log" 2>&1; }
+# The looks since the last step's, as the end of a step's log: the runner
+# publishes that and not store.log. Verdicts and counts, no file's name.
+store_lines() {
+	[ -z "$(tail -c1 "$1")" ] || echo >>"$1"
+	cat "$WATCH/last.sum" >>"$1" 2>/dev/null
+}
 if ! watch start yes; then
 	items=()
 	for s in "${STEPS[@]}"; do
 		echo "the first look at the sign-in volume failed (store.log): nothing was built or run" >"$OUT/steps/$s.log"
+		store_lines "$OUT/steps/$s.log"
 		items+=("$s:1:0:auto")
 	done
 	write_result "${items[@]}"
@@ -76,6 +83,7 @@ if [ "$SETUP" = 1 ] && ! build >"$OUT/build.log" 2>&1; then
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "build failed:"; tail -40 "$OUT/build.log"; } >"$OUT/steps/$s.log"
+		store_lines "$OUT/steps/$s.log"
 		items+=("$s:1:0:auto")
 	done
 	write_result "${items[@]}"
@@ -150,9 +158,11 @@ teardown() {
 }
 [ "$SETUP" = 0 ] || trap teardown EXIT
 if [ "$SETUP" = 1 ] && ! setup >"$OUT/setup.log" 2>&1; then
+	watch "the setup" no
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "setup (R0) failed:"; tail -40 "$OUT/setup.log"; } >"$OUT/steps/$s.log"
+		store_lines "$OUT/steps/$s.log"
 		items+=("$s:1:0:auto")
 	done
 	write_result "${items[@]}"
@@ -191,5 +201,7 @@ for s in "${STEPS[@]}"; do
 	watch "step $s" "$meant"
 	turns="$(grep -c '^TURNS ' "$OUT/steps/$s.log" || true)"
 	items+=("$s:$rc:${turns:-0}:${tag:-auto}")
+	store_lines "$OUT/steps/$s.log"
+	: >"$WATCH/last.sum"
 done
 write_result "${items[@]}"
