@@ -1208,3 +1208,148 @@ fn m6_rv4_1_only_oh_my_pi_gets_its_path_languages_exemptions() {
         );
     }
 }
+
+/// Every harness id outside `CHECKED_READERS` that `derm gate serve` runs
+/// (`--agent`), with its read tool and path key, and Gemini's hook.
+const UNCHECKED_READS: [(&str, &str, &str); 8] = [
+    ("oh-my-pi", "read", "path"),
+    ("pi", "read", "path"),
+    ("openclaw", "read", "path"),
+    ("opencode", "read", "filePath"),
+    ("kilo", "read", "filePath"),
+    ("amp", "read", "path"),
+    ("cline", "read_file", "path"),
+    ("gemini", "read_file", "absolute_path"),
+];
+
+/// Separate review 5, RV5-1: a field counts as existing only when the
+/// harness opens that spelling before any try derm does not compute. Pi
+/// 1.6.0's `resolveReadPathAsync` (`dist/core/tools/path-utils.js:72-98`)
+/// tries the literal, its AM/PM form, its NFD form, its curly-quote form and
+/// NFD with curly quotes, in that order, and never trims or swaps `’` for
+/// `'`; oh-my-pi 18.16.0's (`src/tools/path-utils.ts:1249-1290`) the same
+/// per base. So `é’.md` (missing; the ordinary `é'.md` exists, which only
+/// OpenClaw's quote swap opens) and `ü.md ` (trailing space; only the
+/// trimmed `ü.md` exists) open their NFD forms first: links there into the
+/// store. Each asks, for every unchecked harness, on `read` and on `grep`.
+/// `plain’` (only `plain'` exists) asks too.
+#[test]
+fn m6_rv5_1_a_missing_non_ascii_field_next_to_an_ordinary_look_alike_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("\u{e9}'.md"), "x").unwrap();
+    std::fs::write(cwd.join("\u{fc}.md"), "x").unwrap();
+    std::fs::write(cwd.join("plain'"), "x").unwrap();
+    let link = |name: &str| {
+        std::os::unix::fs::symlink(format!("{ACCT}/signin/codex/auth.json"), cwd.join(name))
+            .unwrap()
+    };
+    // The NFD forms of `é’.md` and `ü.md `.
+    link("e\u{301}\u{2019}.md");
+    link("u\u{308}.md ");
+    let p = tools_allowed();
+    for (agent, tool, key) in UNCHECKED_READS {
+        for path in ["\u{e9}\u{2019}.md", "\u{fc}.md ", "plain\u{2019}"] {
+            let abs = cwd.join(path).to_string_lossy().into_owned();
+            for v in [path.to_string(), abs] {
+                let c = call(agent, tool, json!({ key: v }), Some(cwd));
+                asks_with(&p, &c);
+                asks_everywhere(&c, &env());
+            }
+            asks_with(
+                &p,
+                &call(
+                    agent,
+                    "grep",
+                    json!({"path": path, "pattern": "x"}),
+                    Some(cwd),
+                ),
+            );
+        }
+    }
+}
+
+/// RV5-1b, and the same rule for oh-my-pi's own path language: oh-my-pi's
+/// AM/PM try is `/ (AM|PM)\./g` (`path-utils.ts:37-39`, case-sensitive, a
+/// `.` after), so `oc AM` (only OpenClaw's `oc\u{202F}AM` exists) is missing
+/// to oh-my-pi and its `read` then searches `**/oc AM`. And oh-my-pi's
+/// selector split first probes the whole literal with `resolveReadPath`
+/// (`probeLiteralPathExists`, `path-utils.ts:244-258`), NFD try included,
+/// so `café.md:5` opens an NFD `café.md:5` link before the selector is cut.
+#[test]
+fn m6_rv5_1b_oh_my_pi_opens_only_its_own_spellings_before_a_search_or_nfd_try() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("oc\u{202F}AM"), "x").unwrap();
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    std::os::unix::fs::symlink(
+        format!("{ACCT}/signin/codex/auth.json"),
+        cwd.join("cafe\u{301}.md:5"),
+    )
+    .unwrap();
+    let p = tools_allowed();
+    for path in ["oc AM", "caf\u{e9}.md:5"] {
+        asks_with(
+            &p,
+            &call("oh-my-pi", "read", json!({ "path": path }), Some(cwd)),
+        );
+    }
+    // OpenClaw's own AM/PM try opens `oc\u{202F}AM` (`(?:\b|\.)`, `/gi`).
+    allowed_with(
+        &p,
+        &call("openclaw", "read", json!({"path": "oc AM"}), Some(cwd)),
+    );
+}
+
+/// Found while reading oh-my-pi 18.16.0's `expandPath` for RV5-1
+/// (`src/tools/path-utils.ts:107-133`): it drops a stray leading `:` before
+/// `/`, `~`, `./` or `../`, and reads `~x` as `path.join(home, "x")`. Its
+/// `grep` and `write` resolve with it, so a store path behind either
+/// spelling asks.
+#[test]
+fn m6_rv5_oh_my_pis_stray_colon_and_tilde_spellings_into_the_store_ask() {
+    let home = "/var/lib/derm/agents/box/projects/0123456789abcdef/home";
+    for (tool, path) in [
+        ("grep", ":/var/lib/derm/agents/box/signin/codex"),
+        ("write", ":/var/lib/derm/agents/box/signin/codex/auth.json"),
+        ("grep", "~../../../signin/codex"),
+        ("write", "~../../../signin/codex/auth.json"),
+    ] {
+        let got = super::account_store::check_for(
+            "oh-my-pi",
+            tool,
+            &json!({"path": path, "pattern": "x", "content": "x"}),
+            Some(Path::new("/srv/w")),
+            Some(home),
+        );
+        assert!(
+            got.as_ref().is_some_and(|(_, why)| why.contains("sign-in store")),
+            "{tool} {path}: {got:?}"
+        );
+    }
+}
+
+/// The controls for RV5-1: what each harness really opens stays allowed.
+/// Pi's and oh-my-pi's curly try opens `k’` for `k'`, OpenClaw's quote swap
+/// too; `café.md` exists as written; Pi's AM/PM try opens `shot\u{202F}AM.png`.
+#[test]
+fn m6_rv5_what_each_harness_opens_stays_allowed() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("k\u{2019}"), "x").unwrap();
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    std::fs::write(cwd.join("shot\u{202F}AM.png"), "x").unwrap();
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    let p = tools_allowed();
+    for agent in ["pi", "oh-my-pi", "openclaw"] {
+        for path in ["k'", "caf\u{e9}.md", "shot AM.png", "notes.md"] {
+            allowed_with(&p, &call(agent, "read", json!({ "path": path }), Some(cwd)));
+        }
+    }
+    for (agent, tool, key) in UNCHECKED_READS {
+        for path in ["caf\u{e9}.md", "notes.md"] {
+            let abs = cwd.join(path).to_string_lossy().into_owned();
+            allowed_with(&p, &call(agent, tool, json!({ key: abs }), Some(cwd)));
+        }
+    }
+}
