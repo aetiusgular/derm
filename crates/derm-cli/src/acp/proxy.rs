@@ -122,6 +122,7 @@ impl State {
             // In full access the ask is a deny already (`decide`).
             full_access: Some(false),
             cwd: None,
+            folders: Vec::new(),
         };
         match resolve_ask(&answer, &call, true, &Env::default(), &*self.approve) {
             AskResolution::Allow(why) => (Action::Allow, why),

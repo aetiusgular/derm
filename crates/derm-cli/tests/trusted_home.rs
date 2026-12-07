@@ -121,6 +121,27 @@ fn c27_0_the_persons_policy_decides_with_no_project_environment() {
     assert_eq!(c.hook(&c.project(), &[], "Read"), "allow");
 }
 
+/// Where a write really leads is held against the `.derm` of the home the
+/// user record names, whatever `HOME` says.
+#[test]
+#[ignore = "needs root"]
+fn a_link_to_the_persons_policy_asks_whatever_home_says() {
+    let c = Case::new("link");
+    let policy = c.person().join(".derm/policy.json");
+    private(
+        &policy,
+        r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#,
+    );
+    let home = c.project().join("home");
+    assert_eq!(c.hook(&c.project(), &[], "Write"), "allow");
+    std::os::unix::fs::symlink(&policy, c.project().join("a")).unwrap();
+    for set in [&[][..], &[("HOME", home.as_path())]] {
+        let (said, why) = c.hook_says(&c.project(), set, "Write");
+        assert_eq!(said, "deny", "{why}");
+        assert!(why.contains("the file is derm's own"), "{why}");
+    }
+}
+
 /// A user with no record has no home: a `.derm` in the folder the hook runs
 /// in is not read in its place.
 #[test]
@@ -532,7 +553,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     for (name, text) in [
         (
             "policy.json",
-            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"*","action":"deny"}]}"#,
+            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"write","action":"allow"},{"tool":"*","action":"deny"}]}"#,
         ),
         ("chat.token", token.as_str()),
         ("chat.json", r#"{"DERM_CHAT_ID":"c1"}"#),
@@ -558,6 +579,17 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
         ),
     );
     own(&c.root.join("passwd"), 0, 0o644);
+    // An ordinary write, and one through a link to a control folder.
+    std::fs::create_dir(c.project().join(".claude")).unwrap();
+    std::os::unix::fs::symlink(".claude", c.project().join("l")).unwrap();
+    for (name, to) in [("Plain", "new.txt"), ("Link", "l/settings.json")] {
+        let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+            "cwd": c.project(), "permission_mode": "default", "tool_name": "Write",
+            "tool_use_id": name,
+            "tool_input": {"file_path": c.project().join(to), "content": "x"}});
+        private(&c.root.join(format!("in/{name}")), &call.to_string());
+        own(&c.root.join(format!("in/{name}")), 0, 0o644);
+    }
     for tool in ["Bash", "Read"] {
         let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
             "cwd": c.project(), "permission_mode": "default", "tool_name": tool,
@@ -575,11 +607,11 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
         &script,
         &format!(
             "h() {{ t=$1; shift; env \"$@\" {} hook openclaude pre < {}/$t; echo; }}\n\
-             n() {{ t=$1; b=$2; shift 2; env \"$@\" DERM_LANDLOCK_SPEC=\"$(cat {inner})\" {derm} landlock -- {derm} hook claude-code pre $b < {ins}/$t; echo; }}\n\
+             n() {{ t=$1; a=$2; shift 2; env \"$@\" DERM_LANDLOCK_SPEC=\"$(cat {inner})\" {derm} landlock -- {derm} hook claude-code pre $a < {ins}/$t; echo; }}\n\
              e='DERM_POLICY={evil} DERM_DAEMON_SOCKET=/x/s DERM_CHAT_TOKEN_FILE=/x/t HOME={}'\n\
              h Read; h Bash; h Read $e; h Bash $e; h Read -u DERM_POLICY -u DERM_DAEMON_SOCKET -u DERM_CHAT_TOKEN_FILE\n\
              b='--bridge /run/derm-agent/{PERSON}/c1-x'\n\
-             n Read \"$b\" $e; n Bash \"$b\" $e; n Read ''; n Read '--bridge {theirs}'\ntrue\n",
+             n Read \"$b\" $e; n Bash \"$b\" $e; n Read ''; n Read '--bridge {theirs}'; n Plain \"$b\" $e; n Link \"$b\" $e\ntrue\n",
             derm.display(),
             c.root.join("in").display(),
             c.project().join("home").display(),
@@ -646,6 +678,11 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
             .collect();
         let started = ["allow", "deny", "allow", "deny", "allow"];
         assert_eq!(said[..5.min(said.len())], started, "{text}");
-        assert_eq!(said[5..], ["allow", "deny", "deny", "deny"], "{text}");
+        assert_eq!(
+            said[5..],
+            ["allow", "deny", "deny", "deny", "allow", "deny"],
+            "{text}"
+        );
+        assert!(text.contains("the file really is a control file"), "{text}");
     }
 }

@@ -568,7 +568,12 @@ pub struct Outcome {
 
 /// `decide`: the core's answer, narrowed (control files, an unresolved
 /// name, a rewrite the agent cannot take), then an ask resolved.
-pub fn decide(d: &Dialect, call: &ReadCall, deps: &Deps) -> Outcome {
+pub fn decide(
+    d: &Dialect,
+    call: &ReadCall,
+    folders: Vec<std::path::PathBuf>,
+    deps: &Deps,
+) -> Outcome {
     let chat = chat_of(&deps.env, call.session.as_deref());
     let gate_call = GateCall {
         harness: d.id.into(),
@@ -578,6 +583,7 @@ pub fn decide(d: &Dialect, call: &ReadCall, deps: &Deps) -> Outcome {
         tool_use_id: call.call_id.clone(),
         full_access: None,
         cwd: None,
+        folders,
     };
     let mut answer = decide_call(&deps.policy(), &gate_call, &deps.env);
     // Narrowing only, in this order; each turns an allow into an ask.
@@ -651,7 +657,7 @@ pub fn handle_pre(d: &Dialect, input: &Map<String, Value>, deps: &Deps) -> Reply
         Ok(r) => r,
         Err(why) => return d.deny(&why),
     };
-    let out = decide(d, &read, deps);
+    let out = decide(d, &read, crate::gate::real::folders_of(input), deps);
     let chat = chat_of(&deps.env, read.session.as_deref()).unwrap_or_default();
     let key = call_key(d, &read);
     let decision = super::action_str(out.decision);

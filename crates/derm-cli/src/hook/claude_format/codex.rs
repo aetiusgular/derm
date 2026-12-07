@@ -64,6 +64,7 @@ pub fn handle_pre(input: &Map<String, Value>, deps: &Deps) -> Reply {
             .and_then(Value::as_str)
             .filter(|c| c.starts_with('/'))
             .map(std::path::PathBuf::from),
+        folders: crate::gate::real::folders_of(input),
     };
     let answer = decide_call(&deps.policy(), &call, &deps.env);
     let (mut action, mut reason) = (answer.action, answer.reason.clone());

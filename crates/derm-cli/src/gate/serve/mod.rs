@@ -362,6 +362,7 @@ fn call_of(ctx: &Ctx, r: &Value) -> Result<GateCall, String> {
         tool_use_id,
         full_access,
         cwd: None,
+        folders: vec![ctx.cwd.clone()],
     })
 }
 

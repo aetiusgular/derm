@@ -52,6 +52,9 @@ pub struct GateCall {
     /// 1, review R-1): a patch's paths are then resolved through links
     /// before step 7a (`patch_paths`).
     pub cwd: Option<std::path::PathBuf>,
+    /// The chat's folders, as the agent names them: where a relative path is
+    /// read from, with this process's own folder after them.
+    pub folders: Vec<std::path::PathBuf>,
 }
 
 /// The gate's answer (`GateAnswer`).
@@ -279,10 +282,32 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon
     // asks, before taint reads the answer.
-    let answer = super::daemon_stop::adjust(decide_call_inner(loaded, call, env), call);
+    let answer = really(decide_call_inner(loaded, call, env), call, env);
+    let answer = super::daemon_stop::adjust(answer, call);
     let answer = super::taint::adjust(answer, call, env);
     // P1: whatever an adjuster put first, the permission's name leads.
     deny_ask_in_full_access(answer.named_first(), call, env)
+}
+
+/// An allowed write asks when it really leads to a file the policy would ask
+/// about ([`super::real`]).
+fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
+    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool) {
+        let folders = super::real::with_own_folder(call.folders.clone());
+        // In an account chat the harness's own home is the project's.
+        let set = [env.get("HOME"), env.get(super::given::STARTED_HOME)];
+        let set = set.into_iter().flatten().map(std::path::PathBuf::from);
+        let mut homes: Vec<_> = env.home().into_iter().chain(set).collect();
+        homes.dedup();
+        if let Some(why) =
+            super::real::reason(&answer.normalized_tool, &call.tool_input, &folders, &homes)
+        {
+            // The redacted input stays: a yes runs that one.
+            answer.action = Action::Ask;
+            answer.reason = why;
+        }
+    }
+    answer
 }
 
 /// Under full access an ask becomes a deny (case 83;

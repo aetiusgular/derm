@@ -396,6 +396,7 @@ mod tests {
             tool_use_id: Some("toolu_1".into()),
             full_access: None,
             cwd: None,
+            folders: Vec::new(),
         };
         let r = adjust(answer(Action::Allow), &call("pkill derm-daemon"));
         assert_eq!(r.action, Action::Ask, "{}", r.reason);

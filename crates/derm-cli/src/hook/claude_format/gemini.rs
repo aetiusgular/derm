@@ -179,6 +179,7 @@ pub fn handle_before(input: &Map<String, Value>, deps: &Deps) -> Reply {
         tool_use_id: None,
         full_access: None,
         cwd: None,
+        folders: crate::gate::real::folders_of(input),
     };
     let policy = deps.policy();
     let mut answer = decide_call(&policy, &call, &deps.env);

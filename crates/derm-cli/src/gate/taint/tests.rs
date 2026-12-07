@@ -98,6 +98,7 @@ fn call(tool: &str, input: Value, n: usize) -> GateCall {
         tool_use_id: Some(format!("toolu_{n}")),
         full_access: None,
         cwd: None,
+        folders: Vec::new(),
     }
 }
 

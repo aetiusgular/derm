@@ -508,6 +508,7 @@ fn every_answer_is_the_cores_answer() {
                     tool_use_id: Some(format!("t{}", i + 1)),
                     full_access: None,
                     cwd: None,
+                    folders: Vec::new(),
                 },
                 &se.env,
             );
@@ -1760,6 +1761,7 @@ fn ai_7_the_oldest_decision_goes_past_the_cap() {
         chat: Some("c".into()),
         tool_use_id: Some(format!("t{i}")),
         full_access: None,
+        folders: Vec::new(),
         cwd: None,
     };
     let first = kept.keep(decisions::CallKey::of(&call(0)), &answer);
