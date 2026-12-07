@@ -13,11 +13,18 @@ const MAX_BYTES = 16 * 1024;
 /** The problem both policy loaders give for a file that is not there. */
 export const NO_POLICY_FILE = "no policy file";
 
+/** That problem with the file it is about, when `DERM_POLICY` (`variable`) is set. */
+export function missingPolicy(problem: string, variable: string | undefined): string {
+  if (problem !== NO_POLICY_FILE || variable === undefined) return problem;
+  if (variable.trim() === "") return `${problem} (DERM_POLICY is set, and empty)`;
+  return `${problem} at ${variable.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?").slice(0, 300)}, which DERM_POLICY names`;
+}
+
 /** What a refused ask says to do next, on every harness. */
-export const START_WITH_DERM = "; to answer it yourself, start the agent with `derm run --boundary none` and keep `derm watch --approve` open in your own terminal, or decide it with a rule in ~/.derm/policy.json";
+export const START_WITH_DERM = "; to answer it yourself, start the agent with `derm run --boundary none` and keep `derm watch --approve` open in your own terminal, or decide it with a rule in your policy (~/.derm/policy.json, or the file DERM_POLICY names)";
 export const OPEN_AN_APPROVER = "; to answer it yourself, open `derm watch --approve` in your own terminal, then try again";
 /** Under srt and sbx no approver can be reached. */
-export const RULE_ONLY = "; derm's approver cannot be reached from this sandbox, so decide it with a rule in ~/.derm/policy.json, outside this chat";
+export const RULE_ONLY = "; derm's approver cannot be reached from this sandbox, so decide it with a rule in your policy (~/.derm/policy.json, or the file DERM_POLICY names), outside this chat";
 
 /** The next step when the daemon was not reached. `DERM_BOUNDARY` picks words only. */
 export function notReached(env: Record<string, string | undefined> = process.env): string {
@@ -111,8 +118,9 @@ function noPolicyFile(policy: { home: string; file: string | undefined; problem:
  * - One that is there and cannot be used may hold a deny: no.
  * - None at all: yes. Every call is an ask then, and the person has written
  *   no rule yet. "None" must be plain: not in a sandbox, which can hide the
- *   file; not behind a ~/.derm that leads nowhere; and none in the account's
- *   own home either, since a project can set HOME.
+ *   file; not behind a ~/.derm that leads nowhere; not with `DERM_POLICY` set,
+ *   even to an empty value (the problem then says so, `missingPolicy`); and
+ *   none in the account's own home either. A project can set both variables.
  */
 export function unansweredAskGoesToTheHarness(
   policy: { home: string; file: string | undefined; problem: string | undefined },

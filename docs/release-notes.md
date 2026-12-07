@@ -2,7 +2,7 @@
 
 **Read this before you update.** What changes for you depends on whether you have a policy file, `~/.derm/policy.json`.
 
-- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code have no such prompt, so there every call is refused, as before. Inside `derm run --boundary srt` or `sbx` every call is refused too.
+- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code have no such prompt, so there every call is refused, as before. Every call is refused too inside `derm run --boundary srt` or `sbx`, and when `DERM_POLICY` is set, even to nothing, and no policy is there: the message names the file it looked for.
 - **A policy file, from the moment you write one:** a question derm's approver does not answer is a no, in every agent. That holds for a file derm cannot read as well.
 
 With a policy file, do one of these so that questions do not all end as a no:

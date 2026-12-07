@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { NO_POLICY_FILE, unansweredAskGoesToTheHarness } from "./asks.ts";
+import { missingPolicy, NO_POLICY_FILE, unansweredAskGoesToTheHarness } from "./asks.ts";
 import { decodeEscapes, fold } from "./fold.ts";
 import { insideFolder } from "./paths.ts";
 
@@ -81,6 +81,7 @@ export function loadPolicyFrom(env: NodeJS.ProcessEnv = process.env, cwd: string
   }
   const file = policyPath(env);
   const loaded = loadPolicy(file);
+  if (loaded.problem !== undefined) loaded.problem = missingPolicy(loaded.problem, env.DERM_POLICY);
   return { ...loaded, file, ...(unansweredAskGoesToTheHarness({ home: homedir(), file, problem: loaded.problem }) ? { askFallback: true } : {}) };
 }
 

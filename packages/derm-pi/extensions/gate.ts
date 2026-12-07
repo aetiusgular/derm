@@ -24,7 +24,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { askUser, cardText } from "../src/ask.ts";
-import { unansweredAskGoesToTheHarness, notReached, OPEN_AN_APPROVER } from "../src/asks.ts";
+import { missingPolicy, unansweredAskGoesToTheHarness, notReached, OPEN_AN_APPROVER } from "../src/asks.ts";
 import { approve, type ApproveOutcome, type ApproveRequest } from "../src/daemon.ts";
 import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
 import { harnessId, OMP, ompToolName } from "../src/harness.ts";
@@ -168,7 +168,8 @@ export function createGate(options: GateOptions = {}) {
       const base = { toolName: event.toolName, toolCallId: event.toolCallId };
       let normalized = event.toolName;
       try {
-        const { policy, problem } = await policyStore().get();
+        const { policy, problem: found } = await policyStore().get();
+        const problem = found === undefined ? undefined : missingPolicy(found, environment().DERM_POLICY);
         const toolName = harness === OMP ? ompToolName(event.toolName, policy.servers) : event.toolName;
         normalized = normalizeToolName(toolName, policy.servers, harness);
         const inputText = inputTextFor(normalized, event.input);
