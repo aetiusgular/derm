@@ -48,6 +48,11 @@ pub(crate) const SUBCOMMAND: &str = "landlock";
 /// The first ABI with the signal and abstract-socket scopes.
 pub(crate) const SCOPES_ABI: i64 = 6;
 
+/// The Landlock an account's sign-in stores need: ABI 3 (Linux 6.2), the
+/// first with every file right that keeps a store's contents unchanged (the
+/// kernel's `userspace-api/landlock.rst`, "Previous limitations").
+pub(crate) const STORES_ABI: i64 = 3;
+
 /// What a chat's domain allows. Every path not under one of these is
 /// refused every handled right.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +65,6 @@ pub(crate) struct Spec {
     pub exec: Vec<String>,
     /// Every filesystem right.
     pub write: Vec<String>,
-    /// Refuse to start when the kernel has no Landlock at all.
-    pub require_landlock: bool,
     /// Refuse to start when the kernel has no signal and abstract-socket
     /// scopes (ABI 6). `derm run` clears it only on the person's yes.
     pub require_scopes: bool,
@@ -237,7 +240,6 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         read,
         exec,
         write,
-        require_landlock: true,
         require_scopes: p.require_scopes,
         check_network: true,
         setup: None,
@@ -288,7 +290,6 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         read,
         exec,
         write,
-        require_landlock: true,
         require_scopes: p.require_scopes,
         check_network: true,
         setup: None,
@@ -306,6 +307,20 @@ pub(crate) fn abi() -> i64 {
     sys::abi()
 }
 
+/// Refuses a Landlock too old for an account's stores ([`STORES_ABI`]), in
+/// the process that would apply the rules (review U-3).
+fn enough(abi: i64) -> Result<(), String> {
+    if abi >= STORES_ABI {
+        Ok(())
+    } else if abi < 1 {
+        Err("this kernel has no Landlock (not built, or not in the lsm= list)".into())
+    } else {
+        Err(format!(
+            "this kernel's Landlock is ABI {abi}; an agent account needs ABI {STORES_ABI} (Linux 6.2)"
+        ))
+    }
+}
+
 /// Puts this thread (and every process it later starts) in a new domain
 /// built from `spec`, with no_new_privs set. Best effort per ABI, as the
 /// kernel docs' compatibility example does, except where the spec requires
@@ -314,18 +329,7 @@ pub(crate) fn apply(spec: &Spec) -> Result<Applied, String> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     let abi = abi();
-    if abi < 1 {
-        if spec.require_landlock {
-            return Err("this kernel has no Landlock (not built, or not in the lsm= list)".into());
-        }
-        set_no_new_privs()?;
-        return Ok(Applied {
-            abi,
-            fs: 0,
-            scoped: false,
-            unix: false,
-        });
-    }
+    enough(abi)?;
     let scoped = abi >= SCOPES_ABI;
     if spec.require_scopes && !scoped {
         return Err(format!(

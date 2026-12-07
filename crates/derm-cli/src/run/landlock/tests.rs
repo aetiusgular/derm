@@ -126,13 +126,24 @@ fn role_a() {
     );
 }
 
+/// Review U-3: the process that applies the rules holds the same floor as
+/// `derm run`.
+#[test]
+fn u3_the_applying_process_refuses_below_the_stores_abi() {
+    for abi in [-1, 0, 1, 2] {
+        assert!(enough(abi).unwrap_err().contains("Landlock"), "{abi}");
+    }
+    for abi in [3, 4, 7] {
+        assert_eq!(enough(abi), Ok(()));
+    }
+}
+
 /// Everything under `/`, so only the domain boundary differs (as in the C
 /// check).
 fn spec_all() -> Spec {
     Spec {
         version: 1,
         write: vec!["/".into()],
-        require_landlock: true,
         require_scopes: abi() >= SCOPES_ABI,
         ..Spec::default()
     }
@@ -805,7 +816,7 @@ fn a_chats_spec_holds_no_root_and_no_other_chat() {
         .exec
         .contains(&"/var/lib/derm/agents/max/.local/bin".to_string()));
     assert!(!s.exec.iter().any(|p| p == "relative"));
-    assert!(s.require_landlock && s.require_scopes);
+    assert!(s.require_scopes);
     assert!(
         s.check_network,
         "every chat's helper checks the account's table"

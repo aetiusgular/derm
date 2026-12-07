@@ -236,8 +236,8 @@ fn codex_config_split(rest: &[String]) -> Option<String> {
 /// Codex 0.163.0's subcommands at its root, with their aliases and the
 /// hidden ones (`codex-rs/cli/src/main.rs:147-237`, `codex --help`; the
 /// re-review's R1 added `cloud-tasks`, `responses-api-proxy` and
-/// `stdio-to-uds`).
-const CODEX_ROOT_SUBCOMMANDS: &[&str] = &[
+/// `stdio-to-uds`; `migrate-nfs-db` from 0.167.2, `main.rs:219-220`).
+pub(crate) const CODEX_ROOT_SUBCOMMANDS: &[&str] = &[
     "agents",
     "tcp-tunnel",
     "exec",
@@ -263,6 +263,7 @@ const CODEX_ROOT_SUBCOMMANDS: &[&str] = &[
     "archive",
     "delete",
     "migrate-rollouts",
+    "migrate-nfs-db",
     "unarchive",
     "fork",
     "cloud",
@@ -279,7 +280,7 @@ const CODEX_EXEC_SUBCOMMANDS: &[&str] = &["resume", "fork", "review", "help"];
 
 /// `codex app-server`'s own subcommands (`codex app-server --help`, 0.163.0,
 /// and the hidden `generate-internal-json-schema`, `main.rs:642-643`).
-const CODEX_APP_SERVER_SUBCOMMANDS: &[&str] = &[
+pub(crate) const CODEX_APP_SERVER_SUBCOMMANDS: &[&str] = &[
     "daemon",
     "proxy",
     "generate-ts",

@@ -58,6 +58,8 @@ pub(crate) mod chat;
 /// that reaches an account Codex chat's own domain stops its start.
 #[cfg(target_os = "linux")]
 pub(crate) mod codex_project;
+#[cfg(target_os = "linux")]
+mod codex_words;
 /// The chat's Landlock domain (accounts lane L1). Declared here, not in
 /// `run/mod.rs`, which no lane owns; integration may move the line
 /// (`plans/parallel/acct_L1.md`, request L1-1).
@@ -99,6 +101,9 @@ pub(crate) struct Context<'a> {
     /// Codex session subcommand (request PA-2, case 184).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub harness_args_at: Option<usize>,
+    /// The harness's own words as the person gave them (`codex_words`).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub words: &'a [String],
     /// Where an account chat's sign-in tunnel posts its records, as source
     /// `run` (Tony's call 3b); `None` with no daemon.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -1100,6 +1105,7 @@ mod tests {
                 policy: "/home/tony/.derm/policy.json",
                 account: None,
                 harness_args_at: None,
+                words: &[],
                 sign_in_sink: None,
                 renewal: None,
                 ungated: false,

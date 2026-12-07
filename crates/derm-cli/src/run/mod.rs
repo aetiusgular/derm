@@ -2654,6 +2654,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             policy: &policy_path,
             account: account_slug.as_deref(),
             harness_args_at,
+            words: &a.rest,
             ungated: a.ungated,
             #[cfg(target_os = "macos")]
             mac_account: mac_account.as_ref(),
