@@ -59,13 +59,16 @@
 //! decided). For those others a field is also read as oh-my-pi 18.16.0's
 //! path language ([`readings_of`]: cut before each `:` and `?`, and split on
 //! `;`, `,` and whitespace), paths nested in the input and eval's `%load`
-//! cell are read, and a read-like tool's path that exists in none of
-//! derm's spellings asks (oh-my-pi's `read` then searches the workspace
-//! for `**/<path>`, which derm does not walk; separate review 4, RV4-1, as
-//! the driver decided). For oh-my-pi itself a field passes when what its
-//! `read` opens exists ([`field_ok`]: the selector-stripped path, each
-//! part of a `;` list, or a web URL it fetches); for the others the field
-//! must exist as written. `derm acp`'s client `fs/*` requests get
+//! cell are read, and a read-like tool's path that its harness does not
+//! open asks (oh-my-pi's `read` then searches the workspace for
+//! `**/<path>`, which derm does not walk; separate review 4, RV4-1, as the
+//! driver decided). What a harness opens is its resolver's spellings in its
+//! own order ([`Model`]; separate review 5, RV5-1): the field exists only
+//! in a spelling met before any try derm does not compute, so a missing
+//! path outside ASCII asks wherever the harness's NFD try comes first. For
+//! oh-my-pi itself that is what its `read` opens ([`field_open`]: the
+//! literal through its resolver, else the selector-stripped path, each
+//! part of a `;` list, or a web URL it fetches). `derm acp`'s client `fs/*` requests get
 //! none of this ([`check`]; RV2-1); its `permission` route, the agent's own
 //! tool, gets [`check_for`] (review 4, open item 1). A path
 //! through `/proc/self`,
@@ -186,10 +189,52 @@ struct Tries {
     /// input are read, and eval's `%load` cell is read.
     language: bool,
     /// oh-my-pi itself: its own path language decides which paths its
-    /// `read` opens ([`field_ok`]: a `:<selector>` stripped from a missing
+    /// `read` opens ([`field_open`]: a `:<selector>` stripped from a missing
     /// literal, a `;` list read part by part, a web URL fetched). Any other
     /// harness opens the field as written, so it must exist as written.
     grammar: bool,
+    /// Whose resolver decides which spelling a read opens ([`Model`]).
+    model: Model,
+}
+
+/// The order in which a harness's read tries a field's spellings (separate
+/// review 5, RV5-1): a field counts as existing only when the harness opens
+/// a spelling that exists before any try derm does not compute (an NFC or
+/// NFD form, a search).
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Model {
+    /// Pi 1.6.0's `resolveReadPathAsync` (`dist/core/tools/path-utils.js:
+    /// 72-98`): `resolveToCwd`'s path, its AM/PM form (`/ (AM|PM)\./gi`), its
+    /// NFD form, `'` as `’`, then NFD with `’`. No trim (`utils/paths.js`).
+    Pi,
+    /// oh-my-pi 18.16.0's `resolveReadPathAsync` (`src/tools/path-utils.ts:
+    /// 1249-1290`): `resolveToCwd`'s path ([`omp_spelling`]) and its shell-
+    /// unescaped form, each as written; then for each, its AM/PM form
+    /// (`/ (AM|PM)\./g`, case-sensitive, `:37-39`), its NFD form, `'` as
+    /// `’`, NFD with `’`.
+    OhMyPi,
+    /// OpenClaw 2026.10.8's `resolveReadToolPathFromAbsolute` (`dist/tools-
+    /// i9GF7Q5n.mjs:1396-1418`): its `resolveToCwd`'s path; when missing, the
+    /// one match among `getReadPathVariants` (`dist/path-utils-S10YpSZj.mjs:
+    /// 48-63`), NFC and NFD forms of the last part included.
+    OpenClaw,
+    /// A harness whose read was not read in source: the field must exist in
+    /// each of derm's spellings of it (as written, trimmed, Pi's), any of
+    /// which it may open first.
+    #[default]
+    Unknown,
+}
+
+/// Whether a field's read opens a spelling that exists ([`Model`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Open {
+    /// It opens a spelling that exists, which derm checked for reach.
+    Exists,
+    /// A try derm does not compute (an NFC or NFD form of a name outside
+    /// the characters both leave alone) comes first.
+    Uncomputed,
+    /// Every try is computed and none exists.
+    Missing,
 }
 
 /// [`check`] for a call of `harness`'s: with the fail-safes, the unescaped
@@ -210,6 +255,12 @@ pub fn check_for(
         unescape: unchecked,
         language: unchecked,
         grammar: unchecked && harness == "oh-my-pi",
+        model: match harness {
+            "pi" => Model::Pi,
+            "oh-my-pi" => Model::OhMyPi,
+            "openclaw" => Model::OpenClaw,
+            _ => Model::Unknown,
+        },
     };
     check_with(normalized, input, cwd, home, tries)
 }
@@ -304,18 +355,22 @@ fn check_with(
             probe.get(r);
         }
         let fail_safe = tries.missing || tries.unicode;
-        let ok = |probe: &mut Probe| {
-            if tries.grammar {
-                is_web_url(s) || field_ok(s, probe)
+        if !fail_safe || s.trim().is_empty() {
+            continue;
+        }
+        let open = if tries.grammar {
+            if is_web_url(s) {
+                Open::Exists
             } else {
-                probe.exists(s)
+                field_open(s, &probe)
             }
+        } else {
+            probe.opens(s)
         };
-        if fail_safe && !s.trim().is_empty() && !ok(&mut probe) {
-            let non_ascii = readings.iter().any(|r| probe.get(r).non_ascii);
-            if tries.missing || non_ascii {
-                probe.unresolved = true;
-            }
+        match open {
+            Open::Exists => {}
+            Open::Uncomputed => probe.unresolved = true,
+            Open::Missing => probe.unresolved |= tries.missing,
         }
     }
     match probe.found {
@@ -346,11 +401,6 @@ struct Reading {
     reach: Option<Reach>,
     /// A spelling could not be resolved.
     unresolved: bool,
-    /// A spelling exists (links followed).
-    exists: bool,
-    /// A spelling, joined to the call's folder, has a character outside
-    /// ASCII.
-    non_ascii: bool,
 }
 
 /// Each reading of a call's paths, read once; what any of them reaches.
@@ -382,9 +432,129 @@ impl Probe<'_> {
         r
     }
 
-    fn exists(&mut self, s: &str) -> bool {
-        self.get(s).exists
+    /// `s` joined to the call's folder as Node's `path.resolve` does.
+    fn joined(&self, s: &str) -> Option<String> {
+        let p = if s.starts_with('/') {
+            super::patch_paths::lexical(Path::new("/"), s)
+        } else {
+            super::patch_paths::lexical(self.base?, s)
+        };
+        Some(p.to_string_lossy().into_owned())
     }
+
+    /// What the harness's read of field `s` opens ([`Model`]). Every
+    /// spelling tried here is also one [`reach_of`] checks.
+    fn opens(&self, s: &str) -> Open {
+        match self.tries.model {
+            Model::Pi => match pi_spelling(s, self.home).ok().and_then(|p| self.joined(&p)) {
+                Some(p) => resolver_walk(&[p], pi_am_pm),
+                None => Open::Uncomputed,
+            },
+            Model::OhMyPi => {
+                match omp_spelling(s, self.home)
+                    .ok()
+                    .and_then(|p| self.joined(&p))
+                {
+                    Some(p) => {
+                        let u = shell_unescaped(&p);
+                        let bases = if u != p { vec![p, u] } else { vec![p] };
+                        resolver_walk(&bases, omp_am_pm)
+                    }
+                    None => Open::Uncomputed,
+                }
+            }
+            Model::OpenClaw => {
+                match openclaw_spelling(s, self.home)
+                    .ok()
+                    .and_then(|p| self.joined(&p))
+                {
+                    Some(p) if exists(&p) => Open::Exists,
+                    Some(p) => {
+                        let name = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                        let spaced: String = name.chars().map(unicode_space_as_space).collect();
+                        if !nf_stable(&spaced) {
+                            Open::Uncomputed
+                        } else if openclaw_variants(&p).iter().any(|v| exists(v)) {
+                            Open::Exists
+                        } else {
+                            Open::Missing
+                        }
+                    }
+                    None => Open::Uncomputed,
+                }
+            }
+            Model::Unknown => {
+                let mut out = Open::Exists;
+                let spellings = [
+                    Ok(s.to_string()),
+                    Ok(s.trim().to_string()),
+                    pi_spelling(s, self.home),
+                ];
+                for sp in spellings {
+                    let Some(p) = sp.ok().and_then(|p| self.joined(&p)) else {
+                        return Open::Uncomputed;
+                    };
+                    if !exists(&p) {
+                        if !nf_stable(&p) {
+                            return Open::Uncomputed;
+                        }
+                        out = Open::Missing;
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// oh-my-pi's path as its other readers stat it (an archive, SQLite or
+    /// JSON candidate): only the spelling as written counts.
+    fn plain(&self, s: &str) -> Open {
+        match omp_spelling(s, self.home)
+            .ok()
+            .and_then(|p| self.joined(&p))
+        {
+            Some(p) if exists(&p) => Open::Exists,
+            Some(p) if nf_stable(&p) => Open::Missing,
+            _ => Open::Uncomputed,
+        }
+    }
+}
+
+fn exists(p: &str) -> bool {
+    Path::new(p).exists()
+}
+
+/// Pi's and oh-my-pi's resolver walk over `bases` (each as written first,
+/// then each's AM/PM form, NFD form, `’` form and NFD `’` form): the NFD
+/// form is computed only when it is the path itself ([`nf_stable`]).
+fn resolver_walk(bases: &[String], am_pm: fn(&str) -> String) -> Open {
+    if bases.iter().any(|b| exists(b)) {
+        return Open::Exists;
+    }
+    for b in bases {
+        let a = am_pm(b);
+        if a != *b && exists(&a) {
+            return Open::Exists;
+        }
+        if !nf_stable(b) {
+            return Open::Uncomputed;
+        }
+        let c = b.replace('\'', "\u{2019}");
+        if c != *b && exists(&c) {
+            return Open::Exists;
+        }
+    }
+    Open::Missing
+}
+
+/// Whether derm computes a path's NFC and NFD forms: only when it is ASCII,
+/// which both leave as it is (separate review 3's fail-safe, per spelling,
+/// as fix pass 3 had it). derm has no Unicode table. `‘`, `’` and U+202F
+/// are left alone by both too (no canonical decomposition, combining class
+/// 0; Unicode 15.1 by Python's `unicodedata`), but are counted as outside
+/// ASCII here: separate review 5 asked for `plain’` to ask on `grep` too.
+fn nf_stable(s: &str) -> bool {
+    s.is_ascii()
 }
 
 /// What one named path reaches, in any of its spellings: as written,
@@ -398,7 +568,22 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> R
         Ok(p) => spellings.push(p),
         Err(()) => out.unresolved = true,
     }
+    if tries.language {
+        for sp in [omp_spelling(s, home), openclaw_spelling(s, home)] {
+            match sp {
+                Ok(p) => spellings.push(p),
+                Err(()) => out.unresolved = true,
+            }
+        }
+    }
     spellings.dedup();
+    let mut uniq: Vec<String> = Vec::new();
+    for sp in spellings {
+        if !uniq.contains(&sp) {
+            uniq.push(sp);
+        }
+    }
+    let spellings = uniq;
     let mut note = |r: Option<Reach>| {
         if let Some(r) = r {
             if out
@@ -410,8 +595,6 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> R
         }
     };
     let mut unresolved = false;
-    let mut exists = false;
-    let mut non_ascii = false;
     for sp in spellings.iter().filter(|s| !s.is_empty()) {
         let (lexical, raw) = if sp.starts_with('/') {
             (
@@ -425,7 +608,6 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> R
             continue;
         };
         note(reach(&lexical));
-        non_ascii |= !lexical.as_os_str().is_ascii();
         let mut bases = vec![lexical.to_string_lossy().into_owned()];
         bases.push(raw.to_string_lossy().into_owned());
         if tries.unescape {
@@ -450,12 +632,9 @@ fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> R
                 Ok(real) => note(reach(&real)),
                 Err(_) => unresolved = true,
             }
-            exists = exists || p.exists();
         }
     }
     out.unresolved |= unresolved && out.reach.is_none();
-    out.exists = exists;
-    out.non_ascii = non_ascii;
     out
 }
 
@@ -500,40 +679,60 @@ fn readings_of(s: &str) -> Vec<String> {
     out
 }
 
-/// Whether oh-my-pi's `read` of the field opens only paths that exist in
-/// one of derm's spellings, so it makes no `**/<path>` suffix search
-/// (`read.ts:2040-2195`): [`single_ok`], or a `;` list
-/// (`read.ts:2149-2151`, split unconditionally, `path-utils.ts:760`) whose
-/// parts each are, with the whole field's archive, SQLite and JSON
-/// candidates there (they are tried first, `read.ts:2051-2085`).
-fn field_ok(f: &str, probe: &mut Probe) -> bool {
-    if single_ok(f, probe) {
-        return true;
+/// What oh-my-pi's `read` of the field opens (`read.ts:2040-2195`):
+/// [`single_open`], or for a `;` list (`read.ts:2149-2151`, split
+/// unconditionally, `path-utils.ts:760`) each part's, with the whole field's
+/// archive, SQLite and JSON candidates there (they are tried first,
+/// `read.ts:2051-2085`). An uncomputed try anywhere on the way wins.
+fn field_open(f: &str, probe: &Probe) -> Open {
+    let whole = single_open(f, probe);
+    if whole != Open::Missing || !f.contains(';') {
+        return whole;
     }
-    if !f.contains(';') || !candidates_exist(f, probe) {
-        return false;
+    let c = candidates_open(f, probe);
+    if c != Open::Exists {
+        return c;
     }
     let parts: Vec<String> = f
         .split(';')
         .map(normalize_path_like)
         .filter(|p| !p.is_empty())
         .collect();
-    !parts.is_empty() && parts.iter().all(|p| single_ok(p, probe))
+    if parts.is_empty() {
+        return Open::Missing;
+    }
+    let mut out = Open::Exists;
+    for p in &parts {
+        match single_open(p, probe) {
+            Open::Uncomputed => return Open::Uncomputed,
+            Open::Missing => out = Open::Missing,
+            Open::Exists => {}
+        }
+    }
+    out
 }
 
-/// One path of oh-my-pi's `read`: its archive, SQLite and JSON candidates
-/// exist, and it exists, or its selector-stripped path ([`strip_selector`],
-/// which `splitPathAndSelPreferringLiteral` opens when the literal is
-/// missing, `path-utils.ts:255-276`) does.
-fn single_ok(x: &str, probe: &mut Probe) -> bool {
-    if !candidates_exist(x, probe) {
-        return false;
+/// One path of oh-my-pi's `read`: its archive, SQLite and JSON candidates,
+/// then the path through its resolver ([`Probe::opens`]; the literal probe
+/// of `splitPathAndSelPreferringLiteral` is `resolveReadPath`'s, NFD try
+/// included, `path-utils.ts:244-276`), and only when that is missing its
+/// selector-stripped path ([`strip_selector`]) through the same resolver.
+fn single_open(x: &str, probe: &Probe) -> Open {
+    let c = candidates_open(x, probe);
+    if c != Open::Exists {
+        return c;
     }
-    if probe.exists(x) {
-        return true;
+    match probe.opens(x) {
+        Open::Missing => {
+            let stripped = strip_selector(x);
+            if stripped != x {
+                probe.opens(stripped)
+            } else {
+                Open::Missing
+            }
+        }
+        o => o,
     }
-    let stripped = strip_selector(x);
-    stripped != x && probe.exists(stripped)
 }
 
 /// The prefixes oh-my-pi's `read` stats first, each with its own suffix
@@ -542,8 +741,8 @@ fn single_ok(x: &str, probe: &mut Probe) -> bool {
 /// archive extension before a `:` or the end, `ar/open.ts:73-95`,
 /// `ar/registry.ts:33-70`), a SQLite one (`.sqlite`, `.sqlite3`, `.db`,
 /// `.db3` before a `:`, a `?` or the end, `sqlite-reader.ts:63`), and the
-/// part before the first `?`. All must exist.
-fn candidates_exist(x: &str, probe: &mut Probe) -> bool {
+/// part before the first `?`. All must exist as written ([`Probe::plain`]).
+fn candidates_open(x: &str, probe: &Probe) -> Open {
     let mut ends: Vec<(usize, char)> = x
         .char_indices()
         .filter(|(_, c)| *c == ':' || *c == '?')
@@ -556,14 +755,17 @@ fn candidates_exist(x: &str, probe: &mut Probe) -> bool {
         let sqlite = ["sqlite", "sqlite3", "db", "db3"]
             .iter()
             .any(|e| ends_with_ext(&lower, e));
-        if (archive || sqlite) && !prefix.is_empty() && !probe.exists(prefix) {
-            return false;
+        if (archive || sqlite) && !prefix.is_empty() {
+            let o = probe.plain(prefix);
+            if o != Open::Exists {
+                return o;
+            }
         }
     }
     match x.find('?') {
-        Some(0) => false,
-        Some(i) => probe.exists(&x[..i]),
-        None => true,
+        Some(0) => Open::Missing,
+        Some(i) => probe.plain(&x[..i]),
+        None => Open::Exists,
     }
 }
 
@@ -782,6 +984,7 @@ fn fallbacks(abs: &str) -> Vec<String> {
         }
     };
     add(pi_am_pm(abs));
+    add(omp_am_pm(abs));
     if abs.contains('\'') {
         add(abs.replace('\'', "\u{2019}"));
     }
@@ -960,6 +1163,90 @@ pub fn reach(p: &Path) -> Option<Reach> {
         }
     }
     out
+}
+
+/// oh-my-pi 18.16.0's `tryMacOSScreenshotPath` (`src/tools/path-utils.ts:
+/// 37-39`): `filePath.replace(/ (AM|PM)\./g, "\u202F$1.")`, case-sensitive.
+fn omp_am_pm(s: &str) -> String {
+    let mut out = s.to_string();
+    for m in ["AM.", "PM."] {
+        out = out.replace(&format!(" {m}"), &format!("\u{202F}{m}"));
+    }
+    out
+}
+
+/// The path as oh-my-pi 18.16.0's `resolveToCwd` reads it before joining
+/// it (`expandPath`, `src/tools/path-utils.ts:107-133`): a stray leading `:`
+/// before `/`, `\`, `~`, `./`, `../` or a drive letter dropped; a leading
+/// `@` dropped before `/`, `~`, `~/`, `\`, a drive letter or a `scheme://`
+/// (`normalizeAtPrefix`, `:75-95`; the internal URLs then name no file);
+/// Unicode spaces as spaces; a `file://` URL decoded (`Err` where derm's
+/// decoder refuses it); `~` as `$HOME`, `~/x` and `~x` under it
+/// (`expandTilde`, `:107-117`, `path.join`). `Err` with no `$HOME`.
+fn omp_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
+    let mut p = s;
+    if let Some(r) = p.strip_prefix(':') {
+        let drive =
+            r.len() >= 2 && r.as_bytes()[0].is_ascii_alphabetic() && r.as_bytes()[1] == b':';
+        if r.starts_with(['/', '\\', '~'])
+            || r.starts_with("./")
+            || r.starts_with("../")
+            || r.starts_with(".\\")
+            || r.starts_with("..\\")
+            || drive
+        {
+            p = r;
+        }
+    }
+    if let Some(r) = p.strip_prefix('@') {
+        let b = r.as_bytes();
+        let drive = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\');
+        if r.starts_with(['/', '\\'])
+            || r == "~"
+            || r.starts_with("~/")
+            || drive
+            || r.contains("://")
+        {
+            p = r;
+        }
+    }
+    let p: String = p.chars().map(unicode_space_as_space).collect();
+    if p.get(..7)
+        .is_some_and(|h| h.eq_ignore_ascii_case("file://"))
+    {
+        return file_url_path(&p[7..]);
+    }
+    if let Some(rest) = p.strip_prefix('~') {
+        let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        let home = home.trim_end_matches('/');
+        let rest = rest.strip_prefix(['/', '\\']).unwrap_or(rest);
+        return Ok(if rest.is_empty() {
+            home.to_string()
+        } else {
+            format!("{home}/{rest}")
+        });
+    }
+    Ok(p)
+}
+
+/// The path as OpenClaw 2026.10.8's `resolveToCwd` reads it before joining
+/// it (`dist/path-utils-S10YpSZj.mjs:27-43`, `normalizeFileReferencePrefix`
+/// in `sandbox-paths-B9nRw-P0.mjs:20-23`): one leading `@` dropped (`@@x` is
+/// `./@x`, the same path), a `file://` URL decoded, `~` and `~/` as `$HOME`.
+/// No Unicode-space change and no trim on the path itself.
+fn openclaw_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
+    let p = s.strip_prefix('@').unwrap_or(s);
+    if let Some(rest) = p.strip_prefix("file://") {
+        return file_url_path(rest);
+    }
+    if p == "~" || p.starts_with("~/") {
+        let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
+    }
+    Ok(p.to_string())
 }
 
 /// The path as Pi 1.6.0's `resolveToCwd` reads it before joining it

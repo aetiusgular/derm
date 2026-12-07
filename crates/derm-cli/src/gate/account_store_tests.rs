@@ -848,7 +848,19 @@ fn m6_rv3_ordinary_spellings_stay_allowed_for_openclaw_and_oh_my_pi() {
         for path in ["caf\u{e9}.md", "oc AM", "k'", "a\\ b/n.md"] {
             let c = call(agent, "read", json!({ "path": path }), Some(cwd));
             let a = decide_call(&p, &c, &env());
-            assert_eq!(a.action, Action::Allow, "{agent}: {} for {path}", a.reason);
+            // Was allowed for both until separate review 5 (RV5-1, RV5-1b):
+            // a field exists only in a spelling the harness opens before an
+            // uncomputed try. oh-my-pi's AM/PM try needs `.` after AM/PM
+            // (`path-utils.ts:37-39`), so `oc AM` is missing to it and its
+            // read searches `**/oc AM`; OpenClaw does not unescape and
+            // rewrites only the last part (`path-utils-S10YpSZj.mjs:48-63`),
+            // so `a\ b/n.md` is missing to it. Missing reads ask (RV4-1).
+            // Toward the stricter answer, not a weakening.
+            let want = match (agent, path) {
+                ("oh-my-pi", "oc AM") | ("openclaw", "a\\ b/n.md") => Action::Ask,
+                _ => Action::Allow,
+            };
+            assert_eq!(a.action, want, "{agent}: {} for {path}", a.reason);
         }
         // Was allowed until separate review 4: a missing ASCII path now asks
         // for every harness outside `CHECKED_READERS` (RV4-1, oh-my-pi's
@@ -1112,7 +1124,6 @@ fn m6_rv4_ordinary_reads_stay_allowed_and_checked_readers_are_unchanged() {
         "notes.md:1-40",
         "notes.md:raw",
         "notes.md:1-40:raw",
-        "caf\u{e9}.md:5",
         "notes.md;b.md",
         "src",
         "https://example.com/a b",
@@ -1122,6 +1133,20 @@ fn m6_rv4_ordinary_reads_stay_allowed_and_checked_readers_are_unchanged() {
             &call("oh-my-pi", "read", json!({ "path": path }), Some(cwd)),
         );
     }
+    // Was allowed until separate review 5: oh-my-pi's selector split
+    // first probes the whole literal through `resolveReadPath`
+    // (`probeLiteralPathExists`, `path-utils.ts:244-258`), whose NFD try of
+    // the missing `café.md:5` derm does not compute (RV5-1). Toward the
+    // stricter answer, not a weakening.
+    asks_with(
+        &p,
+        &call(
+            "oh-my-pi",
+            "read",
+            json!({"path": "caf\u{e9}.md:5"}),
+            Some(cwd),
+        ),
+    );
     let abs = cwd.join("notes.md").to_string_lossy().into_owned();
     allowed_with(
         &p,
@@ -1187,12 +1212,15 @@ fn m6_rv4_1_only_oh_my_pi_gets_its_path_languages_exemptions() {
     std::fs::write(cwd.join("b.md"), "x").unwrap();
     std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
     let p = tools_allowed();
-    for path in [
-        "caf\u{e9}.md:5",
-        "notes.md:1-40",
-        "notes.md;b.md",
-        "https://example.com/x",
-    ] {
+    // `café.md:5` was here until separate review 5 (RV5-1): oh-my-pi's
+    // literal probe makes an NFD try first, so it asks for oh-my-pi too.
+    for agent in ["oh-my-pi", "pi", "openclaw", "opencode"] {
+        asks_with(
+            &p,
+            &call(agent, "read", json!({"path": "caf\u{e9}.md:5"}), Some(cwd)),
+        );
+    }
+    for path in ["notes.md:1-40", "notes.md;b.md", "https://example.com/x"] {
         allowed_with(
             &p,
             &call("oh-my-pi", "read", json!({ "path": path }), Some(cwd)),
@@ -1323,7 +1351,8 @@ fn m6_rv5_oh_my_pis_stray_colon_and_tilde_spellings_into_the_store_ask() {
             Some(home),
         );
         assert!(
-            got.as_ref().is_some_and(|(_, why)| why.contains("sign-in store")),
+            got.as_ref()
+                .is_some_and(|(_, why)| why.contains("sign-in store")),
             "{tool} {path}: {got:?}"
         );
     }
