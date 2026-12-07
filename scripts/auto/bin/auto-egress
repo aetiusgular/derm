@@ -1,7 +1,6 @@
 #!/usr/bin/python3 -I
-# derm's root helper for the test VM (scripts/auto/lib/autolib/egress.py).
-# Run as root by derm-auto-vm@.service, one instance per connection to
-# /run/derm-auto-vm.sock; root-owned.
+# The test VM's way out (scripts/auto/lib/autolib/egress.py). Run by
+# derm-auto-egress.service as a throwaway user; `auto-egress seen` by anyone.
 import sys
 from pathlib import Path
 

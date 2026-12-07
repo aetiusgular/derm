@@ -45,8 +45,10 @@ class Route(unittest.TestCase):
     def test_the_store_is_bound_before_the_login_and_released_after(self):
         c = code(SIGNIN)
         bind = c.index('mount --bind "$s" "$STORE/$h"')
-        login = c.index("/usr/local/bin/derm agents login")
-        release = c.index('umount "$STORE/$h"', login)
+        # The sign-in is the function login, called in both of T4's forms.
+        self.assertIn("/usr/local/bin/derm agents login", c[c.index("login() {"):bind])
+        login = c.index("until login &&")
+        release = c.index('umount "$STORE/$h"', c.index("login ||", login))
         self.assertLess(bind, login)
         self.assertLess(login, release)
 

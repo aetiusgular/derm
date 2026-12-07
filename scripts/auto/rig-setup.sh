@@ -6,6 +6,7 @@
 #   sudo bash scripts/auto/rig-setup.sh --dry-run    # prints every step, changes nothing
 #   sudo bash scripts/auto/rig-setup.sh              # host, then the VM
 #   sudo bash scripts/auto/rig-setup.sh --only host  # or --only vm
+#   ... --no-packages                                # no apt at all (rig-upgrade.sh): the packages must be there
 #   sudo bash scripts/auto/rig-setup.sh --rebuild-vm # deletes and rebuilds the VM and its snapshots
 #   sudo bash scripts/auto/rig-setup.sh --start      # T7: the watcher's and worker's timers on
 #   sudo bash scripts/auto/rig-setup.sh --stop       # "auto, stop": those timers off
@@ -45,6 +46,7 @@ export LC_ALL=C
 DRY=0
 ONLY=all
 REBUILD=0
+APT=1
 ACTION=install
 PREFIX=""   # tests only: install files under a prefix
 SYSTEM=1    # tests only: 0 skips every system command
@@ -58,6 +60,7 @@ for a in "$@"; do
 	--stop) ACTION=stop ;;
 	--prefix=*) PREFIX="${a#--prefix=}" ;;
 	--no-system) SYSTEM=0 ;;
+	--no-packages) APT=0 ;;
 	*) echo "unknown argument: $a" >&2; exit 2 ;;
 	esac
 done
@@ -116,7 +119,9 @@ fi
 host() {
 	say "1. packages"
 	[ "$DRY" = 1 ] || mkdir -p "$UNDO"
-	if [ "$SYSTEM" = 1 ]; then
+	if [ "$APT" = 0 ]; then
+		echo "  left alone (--no-packages)"
+	elif [ "$SYSTEM" = 1 ]; then
 		for p in incus util-linux-extra nftables; do
 			if ! /usr/bin/dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
 				record packages "$p"

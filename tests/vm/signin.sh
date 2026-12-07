@@ -6,9 +6,10 @@
 #   sudo /usr/local/lib/derm-auto/vm/signin.sh [--rotate] [--commit <full sha>] <derm branch> [claude-code] [codex] [pi]
 #
 # --commit builds that commit, which must be on the branch, and not its head.
-# --rotate ends the stored sign-in first: the harness's own logout, which asks
-# the vendor to revoke it, then a check that the vendor refuses the old one
-# (old-signin.sh). A plain T4 writes over the old sign-in and leaves it valid
+# --rotate ends each stored sign-in first: the harness's own logout, which asks
+# the provider to revoke it, then the provider's own refusal of the old one
+# (old_signin.py). Anything else stops it before a new sign-in is made. One
+# harness is finished before the next starts. A plain T4 writes over the old sign-in and leaves it valid
 # at the vendor, so an old one can only be ended before that.
 #
 # What it does:
@@ -68,6 +69,11 @@ MIRROR=/var/lib/derm-auto/mirror.git
 for h in "${HARNESSES[@]}"; do
 	case "$h" in claude-code | codex | pi) ;; *) echo "no such harness: $h" >&2; exit 2 ;; esac
 done
+# An auto-tony run holds the VM by a lock on its marker (tony.py).
+if [ -e /run/derm-auto-tony.json ] && ! flock -n -s /run/derm-auto-tony.json true; then
+	echo "an auto-tony run has the VM: run this when it has ended" >&2
+	exit 1
+fi
 # No suite runs while this does: the worker's timer is stopped and its last
 # run waited for, and started again on the way out. Root opens no file of
 # derm-auto's (case 37; the review's finding 5).
@@ -153,33 +159,81 @@ volume on
 up
 incus exec "$VM" -- mountpoint -q /srv/signin || { echo "/srv/signin is not mounted in the VM: stopped" >&2; exit 1; }
 [ "$(incus exec "$VM" -- id -u derm-box)" = "$uid" ] || { echo "derm-box changed its uid: stopped" >&2; exit 1; }
-incus file push "$VMDIR/old-signin.sh" "$VM/root/old-signin.sh"
+incus file push "$VMDIR/old_signin.py" "$VM/root/old_signin.py"
 
-# As the owner; the sign-in tunnel's own loopback credential is not shown.
-agents() {
-	incus exec "$VM" -- runuser -u "$PERSON" -- env HOME="/home/$PERSON" PATH=/usr/local/bin:/usr/bin:/bin \
-		XDG_RUNTIME_DIR="/run/user/$PERSON_UID" /usr/local/bin/derm agents "$@" 2>&1 | sed -E 's|//[^/@ ]*@|//|g'
+old() { incus exec "$VM" -- python3 -I /root/old_signin.py "$@"; }
+# Nothing is lost by a stop: the store holds the old sign-in as it last was.
+quit() {
+	echo
+	echo "   STOPPED: $1"
+	echo "   $h was not signed in anew, and nothing after it was touched. The stored $h sign-in is still there: run"
+	echo "   this again to go on, or tell the lead."
+	incus exec "$VM" -- sync
+	incus stop "$VM" --force
+	incus snapshot restore "$VM" clean
+	exit 1
 }
-# The old sign-in ended at the vendor, and shown to be.
+# What a person can do at the provider (sources: plans, auto_C40.md).
+at_provider() {
+	case "$1" in
+	claude-code)
+		echo "   You can end it at Anthropic: claude.ai in a browser, signed in as the test account, your initials, Settings,"
+		echo "   Account, \"Log out of all devices\". That ends EVERY Claude sign-in of the account, Claude Code's too. If the"
+		echo "   test account is your own, that is also your own Claude everywhere." ;;
+	codex)
+		echo "   OpenAI has no page for a single Codex sign-in, and says its sessions page leaves the Codex CLI out. What you can"
+		echo "   do: chatgpt.com, signed in as the test account, Settings, Security and login, Active sessions, \"Log out all\""
+		echo "   (up to 30 minutes), change the password, then OpenAI support. Whether these end a Codex sign-in is not known:"
+		echo "   \"again\" below asks OpenAI. They sign that account out everywhere, you too if it is your own." ;;
+	esac
+}
+# The old sign-in ended at its provider, and shown to be, before a new one is
+# made: a new one is written over the old, the last copy anyone can sign out.
 end_old() {
-	local h="$1" rc answer
-	incus exec "$VM" -- /bin/bash /root/old-signin.sh keep "$h" || return 0
-	agents logout "$h" --account box || { echo "   $h: the logout did not finish: stopped before a new sign-in" >&2; exit 1; }
+	local rc=0 answer say
+	old keep "$h" || rc=$?
+	case "$rc" in
+	0) ;;
+	10) echo "   $h: no sign-in is stored, so there is none to end"; return 0 ;;
+	*) quit "the old $h sign-in could not be kept (exit $rc). It is NOT KNOWN whether it still works; take it that it does." ;;
+	esac
+	echo "   $h: asking the provider to renew the old sign-in, to show that the check works"
+	rc=0; old renew "$h" || rc=$?
+	case "$rc" in
+	4) echo "   $h: it still works" ;;
+	5) echo "   $h: ENDED. The provider itself refuses to renew it; it was ended before this run"; return 0 ;;
+	*) at_provider "$h"; quit "the old $h sign-in cannot be checked (exit $rc), so it was not signed out. It is NOT KNOWN whether it still works." ;;
+	esac
 	while :; do
-		rc=0
-		incus exec "$VM" -- /bin/bash /root/old-signin.sh check "$h" || rc=$?
-		[ "$rc" != 0 ] || return 0
-		echo "   $h: the old sign-in is not shown to be ended."
-		case "$h" in
-		claude-code)
-			echo "   In a browser, signed in as the test account: claude.ai, your initials, Settings, Account, \"Log out of all"
-			echo "   devices\". It ends every Claude sign-in of that account, Claude Code's too." ;;
-		codex)
-			echo "   OpenAI has no page that ends a Codex sign-in: Codex's own logout, run above, is the one way." ;;
+		rc=0; old logout "$h" || rc=$?
+		[ "$rc" = 0 ] || echo "   $h: its own logout did not finish (exit $rc)"
+		rc=0; old check "$h" || rc=$?
+		case "$rc" in
+		5)
+			echo "   $h: ENDED. The provider renewed it before the logout and itself refuses to now."
+			echo "   A token it gave out before can work until that expires (Claude Code's: 8 hours)."
+			return 0 ;;
+		4) say="the old $h sign-in STILL WORKS: the provider renewed it after the logout." ;;
+		*) say="it is NOT KNOWN whether the old $h sign-in still works: no clear answer from the provider (exit $rc)." ;;
 		esac
-		read -r -p "   Enter: check again. go: sign in anew all the same. " answer
-		[ "$answer" != go ] || return 0
+		echo "   $h: $say"
+		at_provider "$h"
+		echo "   again: sign it out and ask the provider once more.   stop: leave it stored and stop here."
+		echo "   Or, to write over it without proof: give up the old $h sign-in unproven"
+		read -r -p "   > " answer || quit "$say"
+		case "$answer" in
+		again) ;;
+		"give up the old $h sign-in unproven") return 0 ;;
+		stop) quit "$say" ;;
+		*) echo "   not one of the three: asking the provider once more" ;;
+		esac
 	done
+}
+login() {
+	# The owner at a terminal: derm refuses a sign-in without one.
+	incus exec -t "$VM" -- runuser -u "$PERSON" -- env HOME="/home/$PERSON" PATH=/usr/local/bin:/usr/bin:/bin \
+		XDG_RUNTIME_DIR="/run/user/$PERSON_UID" \
+		/usr/local/bin/derm agents login "$h" --account box
 }
 
 for h in "${HARNESSES[@]}"; do
@@ -193,18 +247,25 @@ for h in "${HARNESSES[@]}"; do
 	echo "3. $h: store $s, through derm's sign-in tunnel"
 	incus exec "$VM" -- install -d -o "$uid" -g "$uid" -m 0700 "$s"
 	incus exec "$VM" -- mount --bind "$s" "$STORE/$h"
-	[ "$ROTATE" = 0 ] || end_old "$h"
-	# The owner at a terminal: derm refuses a sign-in without one.
-	incus exec -t "$VM" -- runuser -u "$PERSON" -- env HOME="/home/$PERSON" PATH=/usr/local/bin:/usr/bin:/bin \
-		XDG_RUNTIME_DIR="/run/user/$PERSON_UID" \
-		/usr/local/bin/derm agents login "$h" --account box || echo "   $h: the sign-in did not finish"
+	if [ "$ROTATE" = 1 ]; then
+		end_old
+		# This one is done, the new sign-in seen to work, before the next starts.
+		until login && old new "$h"; do
+			echo "   $h: the new sign-in did not finish, or no turn ran on it."
+			read -r -p "   Enter: sign in again. stop: stop here. " answer || answer=stop
+			[ "$answer" != stop ] || { echo "   STOPPED: $h has no new sign-in that works; run T4 again" >&2; exit 1; }
+		done
+		old drop "$h"
+		echo "   $h: the new sign-in works"
+	else
+		login || echo "   $h: the sign-in did not finish"
+	fi
 	incus exec "$VM" -- umount "$STORE/$h"
 	echo "4. $h: what the store holds (names, sizes, modes only)"
 	incus exec "$VM" -- find "$s" -maxdepth 2 -printf '   %M %u %s %P\n'
 done
 
 echo
-incus exec "$VM" -- /bin/bash /root/old-signin.sh drop
 incus exec "$VM" -- sync
 echo "5. Stop $VM and restore clean; /srv/signin stays."
 incus stop "$VM" --force

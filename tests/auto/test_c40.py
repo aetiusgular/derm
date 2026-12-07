@@ -3,6 +3,7 @@ T4's build without root, the rotation, the upgrade; and setup items S-1 to
 S-4 (auto_setup_todo.md)."""
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -10,9 +11,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 from pathlib import Path
+from unittest import mock
 
 from helpers import REPO
 from test_steps_a1b import Step
@@ -22,6 +25,9 @@ from test_worker import FakeVm, WorkerBase
 from autolib import tony, vmhelper, worker
 
 VM = REPO / "tests/vm"
+sys.path.insert(0, str(VM))
+import old_signin  # noqa: E402
+
 STEPS = VM / "steps"
 
 
@@ -300,60 +306,202 @@ class SignIn(unittest.TestCase):
         at = [c.index(x, c.index('echo "1. Restore')) for x in order]
         self.assertEqual(at, sorted(at))
 
-    def test_the_old_sign_in_ends_before_the_new_one_is_made(self):
-        c = code(VM / "signin.sh")
-        body = c[c.index("end_old() {") :]
-        self.assertLess(body.index('old-signin.sh keep "$h"'), body.index('agents logout "$h"'))
-        self.assertLess(body.index('agents logout "$h"'), body.index('old-signin.sh check "$h"'))
-        self.assertLess(c.index('|| end_old "$h"'), c.index('derm agents login "$h"'))
+
+class Provider:
+    """A provider whose refresh tokens work once, and a harness on it."""
+
+    def __init__(self, kind, live, net=True, revokes=True, code="refresh_token_invalidated", version=None):
+        self.kind, self.live, self.net, self.revokes, self.code, self.n = kind, live, net, revokes, code, 0
+        self.version = version or old_signin.KINDS[kind]["pin"]
+
+    def __call__(self, o, argv):
+        path = f"{o.home}/{o.k['file']}"
+        if "--version" in argv:
+            return 0, self.version
+        d = json.loads(Path(path).read_text())
+        refresh = old_signin.tokens(self.kind, d)[0]
+        if "logout" in argv:
+            if self.revokes and refresh == self.live:
+                self.live = None
+            os.unlink(path)
+            return 0, ""
+        if self.kind == "claude-code":
+            due = d["claudeAiOauth"]["expiresAt"] < time.time() * 1000
+        else:
+            due = d["tokens"]["access_token"].endswith(".x")
+        if not due:
+            return 0, "derm-old-ok\n"
+        if not self.net:
+            return 1, "error: 401? /login network " + refresh
+        if refresh != self.live:
+            if self.kind == "claude-code":
+                d["claudeAiOauth"].update(refreshToken="", accessToken="", expiresAt=0)
+                Path(path).write_text(json.dumps(d))
+            why = {
+                "refresh_token_invalidated": " because your refresh token was revoked",
+                "refresh_token_expired": " because your refresh token has expired",
+            }.get(self.code, "")
+            return 1, f"Your access token could not be refreshed{why}. Please log out and sign in again."
+        self.n += 1
+        self.live = f"R{self.n}"
+        Path(path).write_text(json.dumps(signin(self.kind, self.live, f"A{self.n}")))
+        return 0, "derm-old-ok\n"
+
+
+def signin(kind, refresh, access):
+    if kind == "claude-code":
+        return {
+            "claudeAiOauth": {
+                "refreshToken": refresh,
+                "accessToken": access,
+                "expiresAt": int(time.time() * 1000) + 10**7,
+            }
+        }
+    return {"tokens": {"refresh_token": refresh, "access_token": access}}
 
 
 class OldSignIn(unittest.TestCase):
-    """old-signin.sh's verdicts, the harness a stand-in."""
+    """old_signin.py: only the provider's own answer is a verdict."""
 
-    def check(self, kind, now, later):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        me = mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid())
+        for p in (
+            mock.patch.object(old_signin, "TOP", str(self.d / "old")),
+            mock.patch.object(old_signin, "STORE", str(self.d / "signin")),
+            mock.patch.object(old_signin, "ROOT", (os.getuid(), os.getgid())),
+            mock.patch.object(old_signin.pwd, "getpwnam", return_value=me),
+            mock.patch.object(old_signin.os.path, "ismount", return_value=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def store(self, kind, data=None):
+        f = self.d / "signin" / kind / old_signin.KINDS[kind]["file"]
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if data is not None:
+            f.write_text(json.dumps(data))
+        return f
+
+    def do(self, provider, *verbs):
+        out, rcs = io.StringIO(), []
+        with (
+            mock.patch.object(old_signin.Old, "harness", lambda o, argv: provider(o, argv)),
+            contextlib.redirect_stdout(out),
+        ):
+            rcs = [old_signin.main([v, provider.kind]) for v in verbs]
+        self.assertNotRegex(out.getvalue(), r"\b[RA]\d\b")
+        return rcs
+
+    def test_an_ended_sign_in(self):
+        for kind in old_signin.KINDS:
+            with self.subTest(kind):
+                self.store(kind, signin(kind, "R0", "A0"))
+                self.assertEqual(
+                    self.do(Provider(kind, "R0"), "keep", "renew", "logout", "check", "check"), [0, 4, 0, 5, 5]
+                )
+
+    def test_m1_a_renewed_copy_is_the_one_asked_about_next(self):
+        for kind in old_signin.KINDS:
+            with self.subTest(kind):
+                self.store(kind, signin(kind, "R0", "A0"))
+                p = Provider(kind, "R0", revokes=False)
+                self.assertEqual(self.do(p, "keep", "renew", "logout", "check", "check"), [0, 4, 0, 4, 4])
+                # The last live one is in the store too: a stop loses nothing.
+                self.assertEqual(old_signin.tokens(kind, json.loads(self.store(kind).read_text()))[0], p.live)
+                p.revokes = True
+                self.assertEqual(self.do(p, "logout", "check"), [0, 5])
+
+    def test_m2_a_network_fault_an_expiry_and_another_version_are_not_known(self):
+        for kind in old_signin.KINDS:
+            self.store(kind, signin(kind, "R0", "A0"))
+            for kw in ({"net": False}, {"version": "9.9.9"}):
+                with self.subTest(kind, kw=kw):
+                    self.assertEqual(self.do(Provider(kind, None, **kw), "keep", "check"), [0, 6])
+        for code in ("refresh_token_expired", "refresh_token_reused", "invalid_grant"):
+            self.assertEqual(self.do(Provider("codex", None, code=code), "check"), [6], code)
+
+    def test_h1_nothing_stored_is_its_own_word_and_every_fault_another(self):
+        for kind in old_signin.KINDS:
+            p = Provider(kind, None)
+            self.store(kind)
+            self.assertEqual(self.do(p, "keep"), [10])
+            for bad in ({}, {"OPENAI_API_KEY": "x"}):
+                self.store(kind, bad)
+                self.assertEqual(self.do(p, "keep"), [1])
+            self.store(kind).write_text("{")
+            self.assertEqual(self.do(p, "keep"), [1])
+        with mock.patch.object(old_signin.os.path, "ismount", return_value=False):
+            self.assertEqual(self.do(p, "keep"), [1])
+
+    def test_the_new_sign_in_is_another_one_and_works(self):
+        for kind in old_signin.KINDS:
+            self.store(kind, signin(kind, "R0", "A0"))
+            p = Provider(kind, "R0")
+            self.assertEqual(self.do(p, "keep", "new"), [0, 1])
+            self.store(kind, signin(kind, "R9", "A9"))
+            self.assertEqual(self.do(p, "new", "drop"), [0, 0])
+            self.assertEqual(list((self.d / "old").glob("kept*")), [])
+
+
+class Rotation(unittest.TestCase):
+    """signin.sh's own rotation over a stand-in old_signin.py: `codes` are its
+    exit codes in turn, `answers` what Tony types."""
+
+    def rotate(self, codes, answers=""):
+        text = (VM / "signin.sh").read_text()
+        body = text[text.index("old() { incus exec") : text.index('echo "5. Stop $VM')]
         with tempfile.TemporaryDirectory() as d:
-            text = (VM / "old-signin.sh").read_text()
-            for a, b in (
-                ("/var/lib/derm-old", d + "/old"),
-                ("/usr/sbin/runuser", "runuser_"),
-                ("/srv/signin", d + "/signin"),
-            ):
-                self.assertIn(a, text)
-                text = text.replace(a, b)
-            Path(d, "signin", kind).mkdir(parents=True)
-            for f in ("auth.json", ".credentials.json"):
-                Path(d, "signin", kind, f).write_text("SECRET-TOKEN")
-            pre = f"""
-runuser_() {{ case "$*" in *logout*) touch {d}/out;;
-  *) if [ -e {d}/ahead ]; then echo "$T_LATER"; else echo "$T_NOW"; fi;; esac; }}
-date() {{ case "$1" in -s) if [ -e {d}/ahead ]; then rm {d}/ahead; else touch {d}/ahead; fi;; *) command date "$@";; esac; }}
-id() {{ :; }}
-systemctl() {{ :; }}
-install() {{ local a=() x; while [ $# -gt 0 ];
-  do case "$1" in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done; command install "${{a[@]}}"; }}
+            Path(d, "codes").write_text("\n".join(map(str, codes)) + "\n")
+            pre = f"""set -euo pipefail
+VM=v STORE=/s PERSON=p PERSON_UID=1 uid=1 ROTATE=1 HARNESSES=(claude-code codex)
+incus() {{
+  case "$*" in
+  *old_signin.py*) local rc; echo "${{*: -2:1}} ${{*: -1}}" >>{d}/did
+    rc="$(sed -n 1p {d}/codes)"; sed -i 1d {d}/codes; return "${{rc:-0}}" ;;
+  *"agents login"*) echo "LOGIN $h" >>{d}/did ;;
+  esac
+}}
 """
-            env = dict(os.environ, T_NOW=now, T_LATER=later)
-            p = [
-                subprocess.run(["bash", "-c", pre + text, "x", v, kind], env=env, capture_output=True, text=True)
-                for v in ("keep", "check")
-            ][1]
-            self.assertNotIn("SECRET", p.stdout + p.stderr)
-            self.assertFalse(Path(d, "ahead").exists(), "the clock stayed ahead")
-            self.assertFalse(Path(d, "old/run").exists())
-            return p.returncode, p.stdout.splitlines()[0], Path(d, "out").exists()
+            p = subprocess.run(["bash", "-c", pre + body], input=answers, capture_output=True, text=True, timeout=30)
+            return p.returncode, Path(d, "did").read_text().splitlines(), p.stdout
 
-    def test_the_verdicts(self):
-        login = "Not logged in · Please run /login SECRET"
-        self.assertEqual(
-            self.check("claude-code", "derm-old-ok", login),
-            (0, "claude-code, the old sign-in: its renewal is refused; its last access token is accepted", False),
-        )
-        dead = "Your access token could not be refreshed. Please log out and sign in again."
-        self.assertEqual(self.check("codex", dead, dead)[0], 0)
-        self.assertEqual(self.check("codex", "Reply with exactly: derm-old-ok\nerror: network", "dns error")[0], 3)
-        rc, _, out = self.check("claude-code", "derm-old-ok", "derm-old-ok")
-        self.assertEqual((rc, out), (1, True))  # a renewal that worked is signed out again
+    GOOD = [0, 4, 0, 5, 0, 0]
+
+    def test_each_one_is_finished_before_the_next(self):
+        rc, did, out = self.rotate(self.GOOD * 2)
+        self.assertEqual(rc, 0, out)
+        one = ["keep {}", "renew {}", "logout {}", "check {}", "LOGIN {}", "new {}", "drop {}"]
+        self.assertEqual(did, [x.format(h) for h in ("claude-code", "codex") for x in one])
+
+    def test_h1_a_copy_or_a_check_that_fails_stops_before_any_new_sign_in(self):
+        for codes in ([1], [255], [0, 6], [0, 1], [0, 255]):
+            rc, did, out = self.rotate(codes)
+            self.assertEqual(rc, 1, codes)
+            self.assertFalse([x for x in did if x.startswith(("LOGIN", "logout")) or "codex" in x], codes)
+            self.assertIn("NOT KNOWN whether it still works", out)
+
+    def test_not_ended_says_which_and_goes_on_only_on_the_words(self):
+        for code, word in ((4, "STILL WORKS"), (6, "NOT KNOWN"), (255, "NOT KNOWN")):
+            for answers in ("", "stop\n"):
+                rc, did, out = self.rotate([0, 4, 0, code], answers)
+                self.assertEqual((rc, did[-1]), (1, "check claude-code"))
+                self.assertIn(word, out)
+                self.assertNotIn("ENDED", out)
+                self.assertIn("Log out of all devices", out)
+        _, did, _ = self.rotate([0, 4, 0, 6, 0, 5, 0, 0, *self.GOOD], "again\n")
+        self.assertEqual(did[2:7], ["logout claude-code", "check claude-code"] * 2 + ["LOGIN claude-code"])
+        _, did, _ = self.rotate([0, 4, 0, 6, 0, 0, *self.GOOD], "give up the old claude-code sign-in unproven\n")
+        self.assertEqual(did[3:5], ["check claude-code", "LOGIN claude-code"])
+        for near in ("go\n", "yes\n", "give up the old codex sign-in unproven\n"):
+            _, did, _ = self.rotate([0, 4, 0, 6, 0, 6], near)
+            self.assertNotIn("LOGIN claude-code", did, near)
+
+    def test_a_new_sign_in_that_does_not_work_stops_before_the_next(self):
+        rc, did, _ = self.rotate([0, 4, 0, 5, 1], "stop\n")
+        self.assertEqual((rc, did[-1]), (1, "new claude-code"))
 
 
 class NetReport(unittest.TestCase):
@@ -383,11 +531,12 @@ class Upgrade(unittest.TestCase):
                 ).stdout.strip()
 
             def up(*a):
-                return subprocess.run(
-                    ["bash", str(src / "scripts/auto/rig-upgrade.sh"), "--prefix=" + p, *a],
-                    capture_output=True,
-                    text=True,
-                )
+                cmd = ["bash", str(src / "scripts/auto/rig-upgrade.sh"), "--prefix=" + p, *a]
+                return subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ, DPKG=d + "/dpkg"))
+
+            dpkg = Path(d, "dpkg")
+            dpkg.write_text("#!/bin/sh\necho install ok installed\n")
+            dpkg.chmod(0o755)
 
             git("init", "-q")
             git("add", "-A")
@@ -403,7 +552,8 @@ class Upgrade(unittest.TestCase):
             git("add", "-A")
             git("commit", "-qm", "new")
             r = up("--dry-run")
-            self.assertIn("     vm/new.sh\ndry run: nothing changed", r.stdout, r.stderr)
+            self.assertIn("     vm/new.sh\n", r.stdout, r.stderr)
+            self.assertIn("installs and upgrades no package", r.stdout)
             lib = Path(p, "usr/local/lib/derm-auto")
             self.assertFalse((lib / "vm/new.sh").exists())
             r = up()
@@ -419,6 +569,19 @@ class Upgrade(unittest.TestCase):
             r = subprocess.run(["bash", str(undo)], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stdout), (0, f"back at {old}\n"), r.stderr)
             self.assertFalse((lib / "vm/new.sh").exists())
+            # M4: a missing package is Tony's to decide on.
+            dpkg.write_text('#!/bin/sh\n[ "$4" = nftables ] || echo install ok installed\n')
+            r = up()
+            self.assertEqual(r.returncode, 1)
+            self.assertTrue(r.stderr.endswith("  sudo apt-get install nftables\n"), r.stderr)
+            dpkg.write_text("#!/bin/sh\necho install ok installed\n")
+            # L3: a second upgrade's undo keeps the filter's mode.
+            self.assertEqual(up().returncode, 0)
+            Path(p, "etc/derm-auto/egress-mode").write_text("on\n")
+            self.assertEqual(up().returncode, 0)
+            undo = max(Path(p, "var/lib/derm-auto-root").glob("backup-*/undo.sh"))
+            self.assertEqual(subprocess.run(["bash", str(undo)], capture_output=True).returncode, 0)
+            self.assertEqual(Path(p, "etc/derm-auto/egress-mode").read_text(), "on\n")
             # A file changed by hand: nothing is replaced.
             with open(lib / "vm/lib.sh", "a") as f:
                 f.write("# by hand\n")
