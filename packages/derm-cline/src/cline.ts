@@ -10,7 +10,7 @@
 //      back to the model; the run goes on (rules case 79). Never `stop`, which
 //      ends the run.
 //    - ask is a skip as well: the hook cannot wait for derm's approver (C25).
-//      With `askFallback: "harness"` in the person's policy it is
+//      With `askFallback: "harness"` in ~/.derm/asks.json it is
 //      `{policy: {autoApprove: false}}`: Cline then asks through its own
 //      approval route whatever `--auto-approve` says (the override merges over
 //      the configured policy, :2493-2496): its own prompt in the TUI, the
@@ -222,7 +222,7 @@ export type BeforeToolContext = {
 export type BeforeToolResult = { skip: true; reason: string } | { policy: { autoApprove: false } } | { input: unknown } | undefined;
 
 /** Cline gives this hook 3 s, so it cannot wait for derm's approver. */
-export const NO_PROMPT = "Cline's plugin cannot wait for derm's approver, so an ask is refused; decide it with a rule in ~/.derm/policy.json (askFallback there can send it to Cline's own approval)";
+export const NO_PROMPT = "Cline's plugin cannot wait for derm's approver, so an ask is refused; decide it with a rule in ~/.derm/policy.json (askFallback in ~/.derm/asks.json can send it to Cline's own approval)";
 
 export async function beforeTool(context: BeforeToolContext, deps: Deps): Promise<BeforeToolResult> {
   let call: GateCall | undefined;

@@ -431,8 +431,15 @@ impl Io for Fake {
         &self.env
     }
     fn load_policy(&self) -> LoadedPolicy {
+        // `askFallback` here stands for `~/.derm/asks.json`'s.
+        let mut v = self.policy.clone();
+        let fallback = v.as_object_mut().and_then(|o| o.remove("askFallback"));
+        let mut policy = derm_core::policy::parse(&v.to_string()).unwrap();
+        if let Some(f) = fallback {
+            policy.ask_fallback = serde_json::from_value(f).unwrap();
+        }
         LoadedPolicy {
-            policy: derm_core::policy::parse(&self.policy.to_string()).unwrap(),
+            policy,
             problem: None,
         }
     }
@@ -820,7 +827,7 @@ fn the_native_agents_and_hermess_control_files_ask_through_the_core() {
 
 /// C25: the native agents that have a prompt of their own (Antigravity,
 /// Cursor's MCP calls, Hermes) refuse an ask no approver answered, unless
-/// the person's policy says `"askFallback": "harness"`.
+/// `~/.derm/asks.json` says `askFallback: "harness"`.
 #[test]
 fn c25_an_unanswered_ask_is_refused_unless_the_policy_opts_in() {
     let run = |agent: &str, fallback: Option<&str>| {

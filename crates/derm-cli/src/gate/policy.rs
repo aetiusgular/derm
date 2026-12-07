@@ -42,7 +42,6 @@ pub(crate) fn load_checked_by(
     cwd: &str,
     owner_ok: &dyn Fn(u32) -> bool,
 ) -> (derm_core::policy::PolicyFile, Option<String>) {
-    use std::io::Read;
     let empty = |why: String| (derm_core::policy::PolicyFile::default(), Some(why));
     let p = Path::new(path);
     if from_env {
@@ -58,22 +57,36 @@ pub(crate) fn load_checked_by(
             );
         }
     }
+    let text = match read_checked(p, owner_ok) {
+        Ok(t) => t,
+        Err(why) => return empty(why),
+    };
+    match derm_core::policy::parse(&text) {
+        Ok(policy) => (policy, None),
+        Err(problem) => empty(problem.to_string()),
+    }
+}
+
+/// The text of a regular file only its trusted owner may write, in a folder
+/// no one else may write, read from the handle that was judged; else why not.
+fn read_checked(p: &Path, owner_ok: &dyn Fn(u32) -> bool) -> Result<String, String> {
+    use std::io::Read;
     let file = match open_policy(p) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return empty(derm_core::policy::LoadProblem::Missing.to_string())
+            return Err(derm_core::policy::LoadProblem::Missing.to_string())
         }
-        Err(e) => return empty(format!("policy file unreadable: {}", e.kind())),
+        Err(e) => return Err(format!("policy file unreadable: {}", e.kind())),
     };
     let meta = match file.metadata() {
         Ok(m) => m,
-        Err(e) => return empty(format!("policy file unreadable: {}", e.kind())),
+        Err(e) => return Err(format!("policy file unreadable: {}", e.kind())),
     };
     if !meta.is_file() {
-        return empty("policy file is not a regular file; every call asks".into());
+        return Err("policy file is not a regular file; every call asks".into());
     }
     if !policy_file_private(&file, &meta, owner_ok) {
-        return empty(format!(
+        return Err(format!(
             "someone other than you may write this policy file{}; not used, so every call asks",
             policy_owner_note(&file)
         ));
@@ -86,30 +99,27 @@ pub(crate) fn load_checked_by(
         .flatten()
     {
         if !policy_folder_private(&folder) {
-            return empty(format!(
+            return Err(format!(
                 "someone other than you may write {}, the policy file's folder, and swap the file; not used, so every call asks",
                 folder.display()
             ));
         }
     }
     if meta.len() > derm_core::policy::MAX_POLICY_BYTES {
-        return empty("policy file is over 1 MiB; every call asks".into());
+        return Err("policy file is over 1 MiB; every call asks".into());
     }
     let mut text = String::new();
     if let Err(e) = (&file)
         .take(derm_core::policy::MAX_POLICY_BYTES + 1)
         .read_to_string(&mut text)
     {
-        return empty(format!("policy file unreadable: {}", e.kind()));
+        return Err(format!("policy file unreadable: {}", e.kind()));
     }
     // A file that grew after the size was read (review FPWR2-7).
     if text.len() as u64 > derm_core::policy::MAX_POLICY_BYTES {
-        return empty("policy file is over 1 MiB; every call asks".into());
+        return Err("policy file is over 1 MiB; every call asks".into());
     }
-    match derm_core::policy::parse(&text) {
-        Ok(policy) => (policy, None),
-        Err(problem) => empty(problem.to_string()),
-    }
+    Ok(text)
 }
 
 /// Opens the policy for reading without blocking on what is not a file
@@ -239,23 +249,60 @@ pub(crate) fn load_for_hook(
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );
-    keep_ask_fallback(&mut policy, &path, &home);
+    policy.ask_fallback = ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
     (policy, problem)
 }
 
-/// `askFallback` counts only in `~/.derm/policy.json` itself, the control
-/// file the person edits: in a file `DERM_POLICY` names elsewhere it is off,
-/// and so it is in derm's sbx VM, whose copy belongs to the agent's user.
-pub(crate) fn keep_ask_fallback(
-    policy: &mut derm_core::policy::PolicyFile,
-    path: &Path,
+/// The person's choice in `~/.derm/asks.json`, a control file like the rest
+/// of `~/.derm`. Refuse for a file that is missing, a link, not the person's
+/// alone or not valid. Nothing else is read for it: not the policy, whatever
+/// file that is, and no variable.
+pub(crate) fn ask_fallback(
     home: &Path,
-) {
-    let real = |p: &Path| std::fs::canonicalize(p).ok();
-    let own = real(&home.join(".derm").join("policy.json"));
-    let vm = Path::new(crate::gate::daemon::VM_MARKER);
-    if own.is_none() || real(path) != own || vm.exists() {
-        policy.ask_fallback = derm_core::policy::AskFallback::Refuse;
+    owner_ok: &dyn Fn(u32) -> bool,
+) -> derm_core::policy::AskFallback {
+    let file = home.join(".derm").join("asks.json");
+    if here_the_agent_can_write(home, &file) {
+        return derm_core::policy::AskFallback::Refuse;
+    }
+    read_asks(&file, owner_ok)
+}
+
+fn read_asks(file: &Path, owner_ok: &dyn Fn(u32) -> bool) -> derm_core::policy::AskFallback {
+    let plain = std::fs::symlink_metadata(file).is_ok_and(|m| m.file_type().is_file());
+    plain
+        .then(|| read_checked(file, owner_ok).ok())
+        .flatten()
+        .and_then(|t| derm_core::policy::AsksFile::parse(&t))
+        .map_or(derm_core::policy::AskFallback::Refuse, |f| f.ask_fallback)
+}
+
+/// Whether `~/.derm` here is the agent's to write: derm's sbx VM, and srt on
+/// Linux, where it is a tmpfs of the sandbox and only a file srt bound in
+/// (`run/plan.rs`) is the person's.
+fn here_the_agent_can_write(home: &Path, file: &Path) -> bool {
+    use super::{daemon, locallog};
+    if Path::new(daemon::VM_MARKER).exists() {
+        return true;
+    }
+    let sys = locallog::System::real();
+    locallog::kept_away(home, &sys).is_some() && !bound_in(file, sys.mountinfo.as_deref())
+}
+
+/// Whether `file`'s real path is itself a mount point.
+fn bound_in(file: &Path, mountinfo: Option<&str>) -> bool {
+    #[cfg(unix)]
+    {
+        let real = std::fs::canonicalize(file);
+        real.is_ok_and(|r| {
+            super::locallog::mount_points(mountinfo.unwrap_or(""))
+                .contains(&r.to_string_lossy().into_owned())
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, mountinfo);
+        false
     }
 }
 
@@ -263,13 +310,13 @@ pub(crate) fn keep_ask_fallback(
 /// init` and `derm doctor` say it.
 pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
     if on {
-        "an ask derm's approver does not answer: the agent's own prompt, where it has one (askFallback \"harness\" in ~/.derm/policy.json; safe only where nothing but a person can answer that prompt)"
+        "an ask derm's approver does not answer: the agent's own prompt, where it has one (askFallback \"harness\" in ~/.derm/asks.json; safe only where nothing but a person can answer that prompt)"
     } else {
-        "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/policy.json)"
+        "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/asks.json)"
     }
 }
 
-/// Whether the person's policy opts in, as a gate started here reads it.
+/// Whether the person opted in, as a gate started here reads it.
 pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
     let mut env = crate::gate::daemon::Env::process();
     if let Some(h) = home {
@@ -281,4 +328,18 @@ pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
     let cwd = std::env::current_dir().unwrap_or_default();
     let (policy, problem) = load_for_hook(&env, &cwd);
     crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    /// Inside srt only a file srt bound in is the person's: one the chat
+    /// makes in the sandbox's `~/.derm`, or reaches by a link, is not.
+    #[test]
+    fn c25_only_a_mount_point_is_bound_in() {
+        let proc_ = std::path::Path::new("/proc");
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        assert!(super::bound_in(proc_, Some(&info)));
+        assert!(!super::bound_in(&proc_.join("self/stat"), Some(&info)));
+        assert!(!super::bound_in(proc_, None));
+    }
 }

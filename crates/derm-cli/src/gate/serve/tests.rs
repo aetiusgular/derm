@@ -637,9 +637,9 @@ fn c25_an_unanswered_ask_is_refused_whatever_the_host_can_ask() {
 
 #[test]
 fn opted_in_with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when_not() {
-    let mut opted: Value = serde_json::from_str(FIXTURE_POLICY).unwrap();
-    opted["askFallback"] = "harness".into();
-    let se = session(&opted.to_string(), &[]);
+    let se = session(FIXTURE_POLICY, &[]);
+    let asks = se.s.0.join("home/.derm/asks.json");
+    std::fs::write(&asks, r#"{"version":1,"askFallback":"harness"}"#).unwrap();
     let none = ApproveOutcome::Answer {
         yes: false,
         by: By::None,
@@ -651,6 +651,7 @@ fn opted_in_with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when
         none.clone(),
     );
     assert_eq!(r.replies[1]["kind"], "harness");
+    assert_eq!(r.replies[1]["ownPrompt"], true);
     assert!(
         r.posted.is_empty(),
         "the host's prompt decides; the plugin records it"

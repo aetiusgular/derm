@@ -597,7 +597,7 @@ export type Answer = {
   updatedInput: unknown;
   redacted: number;
   askTimeoutSeconds: number;
-  /** The person's policy sends an unanswered ask to the host's own prompt (`askFallback`). */
+  /** The person sends an unanswered ask to the host's own prompt (`askFallback` in ~/.derm/asks.json). */
   ownPrompt?: boolean;
 };
 
@@ -637,6 +637,11 @@ export type AskKind = { kind: "allow" | "deny" | "harness"; reason: string };
 export async function approve(s: GateServe, call: Call, answer: Answer, canAsk: boolean, record = true): Promise<AskKind> {
   const r = await s.request("approve", { call, answer, canAsk, ...(record ? {} : { record: false }) }, (answer.askTimeoutSeconds + 6) * 1000);
   if (r.ok !== true) return { kind: "deny", reason: `derm gate serve refused the ask: ${String(r.error ?? "no reason")}` };
+  // An older derm says `harness` for every unanswered ask; without
+  // `ownPrompt` it is not the person's choice.
+  if (r.kind === "harness" && r.ownPrompt !== true) {
+    return { kind: "deny", reason: `${typeof r.reason === "string" ? r.reason : "derm asks"}; no one answered in derm, and the derm this plugin runs is older than the plugin: update derm, then answer in \`derm watch --approve\`` };
+  }
   const kind = r.kind === "allow" || r.kind === "harness" ? r.kind : "deny";
   return { kind, reason: typeof r.reason === "string" ? r.reason : "" };
 }

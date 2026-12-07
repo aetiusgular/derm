@@ -19,6 +19,8 @@ rl.on("line", (line) => {
     return;
   }
   if (mode === "hang") return;
+  // derm before askFallback: `harness` for every unanswered ask.
+  if (mode === "old-harness" && r.op === "approve") return say({ id: r.id, ok: true, kind: "harness", reason: "rule write ask (no derm approver connected)" });
   if (mode === "garbage") return process.stdout.write("not json\n");
   if (mode === "wrong-id") return say({ id: 999, ok: true });
   if (mode === "die-on-request") {

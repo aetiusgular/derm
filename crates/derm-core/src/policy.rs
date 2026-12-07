@@ -49,8 +49,9 @@ pub struct PolicyFile {
     pub version: u32,
     #[serde(default = "default_ask_timeout")]
     pub ask_timeout_seconds: u32,
-    /// What becomes of an ask derm's approver did not answer.
-    #[serde(default, skip_serializing_if = "AskFallback::is_refuse")]
+    /// What becomes of an ask derm's approver did not answer. Not a key of
+    /// this file: the gate's loader sets it from `~/.derm/asks.json`.
+    #[serde(skip)]
     pub ask_fallback: AskFallback,
     #[serde(default)]
     pub servers: Vec<String>,
@@ -74,9 +75,22 @@ pub enum AskFallback {
     Harness,
 }
 
-impl AskFallback {
-    fn is_refuse(&self) -> bool {
-        *self == AskFallback::Refuse
+/// `~/.derm/asks.json` (contract, section 5): a file of its own, which a
+/// derm that does not know it never opens, so the policy beside it keeps
+/// every rule there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AsksFile {
+    pub version: u32,
+    pub ask_fallback: AskFallback,
+}
+
+impl AsksFile {
+    /// `None` for anything but a valid version 1 file.
+    pub fn parse(text: &str) -> Option<AsksFile> {
+        serde_json::from_str::<AsksFile>(text)
+            .ok()
+            .filter(|f| f.version == 1)
     }
 }
 

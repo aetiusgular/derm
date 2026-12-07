@@ -80,7 +80,7 @@ Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist 
 
 ## What an ask becomes
 
-Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why.
+Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why and what you can do. That is derm's gate answering. A gate that crashes or runs out of time gives no answer, and some agents then run the call: `derm status` says which fail open.
 
 Some chats can never reach the approver. There every ask is a deny, so give what you want to run an `allow` rule:
 
@@ -91,17 +91,17 @@ Some chats can never reach the approver. There every ask is a deny, so give what
 | Any | Cline CLI: it gives derm's plugin 3 seconds, too short to wait for you |
 | In full access | all, as before ([derm setup](setup.md), "Asks with no one to answer") |
 
-**The agent's own prompt instead.** In `~/.derm/policy.json`:
+**The agent's own prompt instead.** Write `~/.derm/asks.json`, beside your policy and writable by you alone (`chmod 600`):
 
 ```json
-{ "version": 1, "askFallback": "harness", "rules": [] }
+{ "version": 1, "askFallback": "harness" }
 ```
 
-An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only where nothing but a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you.
+An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only where nothing but a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you. The agent can bring that prompt about, for example by keeping derm's daemon too busy to ask you.
 
-Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands. On current versions [Claude Code's docs](https://code.claude.com/docs/en/hooks) say the question normally goes to the prompt, with one exception: a subagent handing back its result runs without one ([changelog](https://code.claude.com/docs/en/changelog)). In tests on 2.1.337 with a stand-in model, auto mode did not answer it. Other versions were not tested, nor was the server-side check auto mode normally uses. Auto mode is not the only thing that can answer that prompt, so turn this setting on only where you know that only a person can.
+Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands ([changelog](https://code.claude.com/docs/en/changelog)). On current versions Claude Code's docs say the question normally goes to the prompt, with exceptions: a subagent handing back its result, for one, runs without it ([hooks](https://code.claude.com/docs/en/hooks)). In tests on 2.1.337 with a stand-in model, auto mode did not answer it. Other versions were not tested, nor was the server-side check auto mode normally uses. Auto mode is not the only thing that can answer that prompt, so turn this setting on only where you know that only a person can.
 
-The setting counts only in `~/.derm/policy.json` itself. It is off when that file is missing, refused or not valid, in a file `DERM_POLICY` names elsewhere (so in a chat under the agents' user, which reads a copy), and in an sbx VM. `derm status` and `derm init` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
+The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, when no usable policy is beside it, in a chat under the agents' user, and in an sbx VM. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did. `derm status` and `derm init` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
 
 ## Before you rely on it
 

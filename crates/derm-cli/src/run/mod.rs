@@ -1614,11 +1614,13 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         ),
         set => load_policy_checked(&policy_path, set.is_some(), &cwd),
     };
-    crate::gate::policy::keep_ask_fallback(
-        &mut policy_file,
-        Path::new(&policy_path),
-        Path::new(&home),
-    );
+    if policy_problem.is_none() {
+        #[cfg(unix)]
+        let mine = |uid: u32| uid == derm_core::platform::real_user();
+        #[cfg(not(unix))]
+        let mine = |_uid: u32| true;
+        policy_file.ask_fallback = crate::gate::policy::ask_fallback(Path::new(&home), &mine);
+    }
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
         eprintln!("derm run: {policy_path}: {why}");
@@ -1654,6 +1656,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         token_file: token_path.to_string_lossy().into_owned(),
         policy: policy_path.clone(),
         policy_regular: false,
+        asks_regular: false,
         policy_asks,
         goose_mode: env.goose_mode.clone(),
         cline_dir,
@@ -1704,6 +1707,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     };
     let inputs = plan::Inputs {
         policy_regular: regular_private_file(Path::new(&inputs.policy)),
+        asks_regular: regular_private_file(&Path::new(&inputs.home).join(".derm/asks.json")),
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;

@@ -429,17 +429,17 @@ mod unix {
             .contains("not an absolute path"));
     }
 
-    /// C25: `askFallback` counts only in `~/.derm/policy.json`, and only when
-    /// that file loads.
+    /// C25: the opt-in is `~/.derm/asks.json`'s alone, and the policy's
+    /// rules do not change with it.
     #[test]
-    fn c25_the_opt_in_is_read_from_the_persons_policy_alone() {
+    fn c25_the_opt_in_is_read_from_the_persons_own_file_alone() {
         let t = tree();
         let derm = t.safe.join(".derm");
         std::fs::create_dir(&derm).unwrap();
         mode(&derm, 0o700);
-        let own = derm.join("policy.json");
-        let other = t.safe.join("other.json");
+        let (policy, asks) = (derm.join("policy.json"), derm.join("asks.json"));
         let put = |p: &Path, text: &str, m: u32| {
+            let _ = std::fs::remove_file(p);
             std::fs::write(p, text).unwrap();
             mode(p, m);
         };
@@ -452,29 +452,40 @@ mod unix {
             crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
         };
         let on = r#"{"version":1,"askFallback":"harness"}"#;
-        let off = r#"{"version":1}"#;
-        assert!(!opted(&[]), "missing");
-        put(&own, on, 0o600);
+        put(&asks, on, 0o600);
+        assert!(!opted(&[]), "no policy");
+        put(&policy, r#"{"version":1}"#, 0o600);
         assert!(opted(&[]));
-        assert!(opted(&[("DERM_POLICY", &own.display().to_string())]));
-        put(&own, on, 0o666);
+        put(&asks, on, 0o666);
         assert!(!opted(&[]), "others may write it");
         for text in [
-            off,
+            "",
             "{",
+            "{}",
+            r#"{"askFallback":"harness"}"#,
+            r#"{"version":2,"askFallback":"harness"}"#,
             r#"{"version":1,"askFallback":"yes"}"#,
             r#"{"version":1,"askFallback":true}"#,
-            r#"{"version":1,"askfallback":"harness"}"#,
+            r#"{"version":1,"askFallback":"refuse"}"#,
+            r#"{"version":1,"askFallback":"harness","x":1}"#,
         ] {
-            put(&own, text, 0o600);
+            put(&asks, text, 0o600);
             assert!(!opted(&[("DERM_ASK_FALLBACK", "harness")]), "{text}");
         }
-        put(&own, off, 0o600);
-        put(&other, on, 0o600);
-        assert!(
-            !opted(&[("DERM_POLICY", &other.display().to_string())]),
-            "a file DERM_POLICY names elsewhere"
-        );
+        // A link, to a project's file say.
+        let planted = t.project.join("asks.json");
+        put(&planted, on, 0o600);
+        std::fs::remove_file(&asks).unwrap();
+        std::os::unix::fs::symlink(&planted, &asks).unwrap();
+        assert!(!opted(&[]), "a link");
+        std::fs::remove_file(&asks).unwrap();
+        // Beside a policy `DERM_POLICY` names, and as a key of the policy.
+        let other = t.safe.join("other.json");
+        put(&other, r#"{"version":1}"#, 0o600);
+        put(&t.safe.join("asks.json"), on, 0o600);
+        assert!(!opted(&[("DERM_POLICY", &other.display().to_string())]));
+        put(&policy, on, 0o600);
+        assert!(!opted(&[]), "a key of the policy");
     }
 
     fn vm_env(absent: &Path, extra: &[(&str, &str)]) -> Env {

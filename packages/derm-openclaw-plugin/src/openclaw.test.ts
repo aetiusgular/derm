@@ -35,11 +35,12 @@ writeFileSync(
     ],
   }),
 );
-// The same policy with the host's own prompt opted in (C25), where the gate
-// takes that setting: the home's .derm/policy.json.
+// The same policy in a home whose .derm/asks.json opts the host's own prompt
+// in (C25).
 const ownPolicy = path.join(root, ".derm", "policy.json");
 mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
-writeFileSync(ownPolicy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile, "utf8")), askFallback: "harness" }), { mode: 0o600 });
+writeFileSync(ownPolicy, readFileSync(policyFile), { mode: 0o600 });
+writeFileSync(path.join(path.dirname(ownPolicy), "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
 const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */

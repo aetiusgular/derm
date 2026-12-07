@@ -632,6 +632,43 @@ pub fn srt_route_with(env: &Env, r: &SrtReads) -> Result<SrtRoute, String> {
     }
 }
 
+/// Whether `socket(AF_UNIX)` is refused with EPERM ([`SrtReads`]).
+#[cfg(unix)]
+fn unix_refused() -> bool {
+    // SAFETY: a plain socket(2) call; the descriptor is closed at once.
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+        if fd >= 0 {
+            libc::close(fd);
+            false
+        } else {
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+    }
+}
+
+/// Whether this gate runs inside srt on Linux, from where no ask reaches
+/// derm's approver (case 270).
+pub fn in_srt() -> bool {
+    #[cfg(test)]
+    if let Some(v) = IN_SRT.with(std::cell::Cell::get) {
+        return v;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        unix_refused()
+            && std::fs::read_to_string("/proc/self/net/dev").is_ok_and(|d| only_loopback_netns(&d))
+    }
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A unit test's answer for [`in_srt`]; `None` reads the real one.
+    pub static IN_SRT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`srt_route_with`] on this system: Linux only.
 pub fn srt_route(env: &Env) -> Option<SrtRoute> {
     if !cfg!(target_os = "linux") {
@@ -647,16 +684,6 @@ pub fn srt_route(env: &Env) -> Option<SrtRoute> {
             std::fs::read_to_string("/proc/self/mountinfo")
                 .is_ok_and(|m| super::locallog::mount_points(&m).contains(&real))
         };
-        // SAFETY: a plain socket(2) call; the descriptor is closed at once.
-        let unix_refused = unsafe {
-            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
-            if fd >= 0 {
-                libc::close(fd);
-                false
-            } else {
-                std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-            }
-        };
         let home = || {
             env.get("HOME")
                 .map(PathBuf::from)
@@ -670,7 +697,7 @@ pub fn srt_route(env: &Env) -> Option<SrtRoute> {
                 home: &home,
                 uid: derm_core::runtime::current_uid(),
                 bound: &bound,
-                unix_refused,
+                unix_refused: unix_refused(),
             },
         )
         .ok()

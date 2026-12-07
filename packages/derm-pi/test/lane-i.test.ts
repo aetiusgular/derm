@@ -5,6 +5,8 @@
 // Wave 5b (lane 5bC): the decision is `derm gate serve`'s, so the cases that
 // decide need a derm build (test/serve/real.ts); omp's MCP names are split
 // by derm-core's normalizer with the policy's servers.
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGate } from "../extensions/gate.ts";
 import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
@@ -19,7 +21,8 @@ afterEach(async () => {
   for (const r of opened.splice(0)) await r.close();
 });
 function realFor(rules: object[], opts: { servers?: string[]; env?: Record<string, string> } = {}): Real {
-  const r = real(JSON.stringify({ version: 1, askTimeoutSeconds: 1, askFallback: "harness", servers: opts.servers ?? [], rules }), opts.env ?? {});
+  const r = real(JSON.stringify({ version: 1, askTimeoutSeconds: 1, servers: opts.servers ?? [], rules }), opts.env ?? {});
+  writeFileSync(path.join(r.home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
   opened.push(r);
   return r;
 }

@@ -39,7 +39,7 @@ pub const USAGE: &str =
   it: permission requests are answered from your policy, client-side writes
   and terminals your policy denies are refused, and every tool call is
   recorded in the daemon. An ask goes to `derm watch --approve` and is
-  refused when nobody answers there, unless askFallback in your policy sends
+  refused when nobody answers there, unless askFallback in ~/.derm/asks.json sends
   it to the client's prompt. Calls the agent does not ask about are logged,
   not gated.";
 

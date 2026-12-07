@@ -26,8 +26,6 @@ const policyText = (over: object = {}) =>
   JSON.stringify({
     version: 1,
     askTimeoutSeconds: 5,
-    // Pi's own card is opt-in (C25); these tests are about the card.
-    askFallback: "harness",
     servers: ["exa", "cu"],
     rules: [
       { tool: "read", action: "allow" },
@@ -49,7 +47,7 @@ afterEach(async () => {
   for (const r of roots.splice(0)) removeRoot(r);
 });
 
-function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[]; policyInProject?: boolean; locateProblem?: string } = {}) {
+function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[]; policyInProject?: boolean; locateProblem?: string } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "derm-pi-gate-")));
   roots.push(root);
   const home = join(root, "home");
@@ -59,6 +57,8 @@ function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?
   mkdirSync(project);
   chmodSync(home, 0o700);
   chmodSync(join(home, ".derm"), 0o700);
+  // Pi's own card is opt-in (C25); most tests here are about the card.
+  if (opts.optIn !== false) writeFileSync(join(home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
   if (opts.policy !== null) {
     writeFileSync(policyPath, opts.policy ?? policyText());
     setMode(policyPath, (opts.mode ?? 0o600) & 0o777);
@@ -213,7 +213,7 @@ describeDerm("decisions", () => {
   });
 
   it("an ask no approver answered is refused, with no card, unless the policy opts in (C25)", async () => {
-    const s = setup({ policy: policyText({ askFallback: "refuse" }) });
+    const s = setup({ optIn: false });
     expect(await s.call("write", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("derm watch --approve") });
     expect(s.client.requests).toHaveLength(0);
   });

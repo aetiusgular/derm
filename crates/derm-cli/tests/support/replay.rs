@@ -201,9 +201,9 @@ const CHANGED: &[(&str, usize, &str)] = &[
 ];
 
 /// Cases that record the agent's own prompt for an ask no approver answered.
-/// Since C25 (Tony's call of 6 Dec) that takes `"askFallback": "harness"` in
-/// `~/.derm/policy.json`, so each runs with its policy there and that line in
-/// it; the recorded answers stay as they were. The default, a deny, is held
+/// Since C25 (Tony's call of 6 Dec) that takes `askFallback: "harness"` in
+/// `~/.derm/asks.json`, so each runs with that file in its home; the recorded
+/// answers stay as they were. The default, a deny, is held
 /// by the `c25_*` tests.
 const OWN_PROMPT: &[&str] = &[
     "claude_plugin_hook_claude_code_pretooluse_no_approver_connected_or_no_daemon_claude_code_s_own_prompt_contract",
@@ -420,9 +420,6 @@ fn one(call: &Value, own_prompt: bool) -> Result<(), String> {
     }
     if own_prompt {
         let env = &call["env"];
-        let from = subst(env["DERM_POLICY"].as_str().unwrap(), &map);
-        let mut p: Value = serde_json::from_slice(&std::fs::read(&from).unwrap()).unwrap();
-        p["askFallback"] = "harness".into();
         let dir = match env["HOME"].as_str() {
             Some(h) => PathBuf::from(subst(h, &map)),
             None => home.clone(),
@@ -430,10 +427,9 @@ fn one(call: &Value, own_prompt: bool) -> Result<(), String> {
         .join(".derm");
         std::fs::create_dir_all(&dir).unwrap();
         set_mode(&dir, 0o700);
-        let to = dir.join("policy.json");
-        std::fs::write(&to, p.to_string()).unwrap();
+        let to = dir.join("asks.json");
+        std::fs::write(&to, r#"{"version":1,"askFallback":"harness"}"#).unwrap();
         set_mode(&to, 0o600);
-        cmd.env("DERM_POLICY", &to);
     }
     // Windows: the Rust gate reads the home in USERPROFILE, not HOME
     // (`gate/policy.rs`, WB-P1-1); the recordings name HOME. And a process
