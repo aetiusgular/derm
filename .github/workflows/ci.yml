@@ -192,6 +192,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
+          command -v rg || brew install ripgrep || exit 1
           cargo build -p derm-cli -p derm-daemon
           npm install --prefix "$RUNNER_TEMP/srt" --no-save --ignore-scripts --no-audit --no-fund @anthropic-ai/sandbox-runtime@0.0.82
           node tests/integration/w7/chat-names.mjs --bin target/debug --srt "$RUNNER_TEMP/srt/node_modules/.bin/srt" 2>&1 | tee chat-names.log || {
