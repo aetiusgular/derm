@@ -77,10 +77,21 @@ impl Case {
 
     /// The hook's answer and its reason.
     fn hook_says(&self, cwd: &Path, set: &[(&str, &Path)], tool: &str) -> (String, String) {
+        self.hook_with("", cwd, set, tool)
+    }
+
+    /// [`Case::hook_says`] with more words for `derm hook`.
+    fn hook_with(
+        &self,
+        words: &str,
+        cwd: &Path,
+        set: &[(&str, &Path)],
+        tool: &str,
+    ) -> (String, String) {
         let hook = std::env::var("DERM_HOOK_UNDER_TEST")
             .unwrap_or_else(|_| format!("{} hook claude-code pre", env!("CARGO_BIN_EXE_derm")));
         let script = format!(
-            "mount --bind {} /etc/passwd && exec {hook}",
+            "mount --bind {} /etc/passwd && exec {hook} {words}",
             self.root.join("passwd").display()
         );
         let mut c = Command::new("unshare");
@@ -139,6 +150,31 @@ fn a_link_to_the_persons_policy_asks_whatever_home_says() {
         let (said, why) = c.hook_says(&c.project(), set, "Write");
         assert_eq!(said, "deny", "{why}");
         assert!(why.contains("the file is derm's own"), "{why}");
+    }
+}
+
+/// F-1: the plugin's folder stays guarded whatever a variable calls a home.
+#[test]
+#[ignore = "needs root"]
+fn no_variable_takes_the_guard_off_the_gates_folder() {
+    let c = Case::new("gatedir");
+    private(
+        &c.person().join(".derm/policy.json"),
+        r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#,
+    );
+    let plugin = c.root.join("clone/derm-pi");
+    let inside = plugin.join("src");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::os::unix::fs::symlink(plugin.join("gate.ts"), c.project().join("a")).unwrap();
+    let words = format!("--gate-dir {}", plugin.display());
+    for set in [
+        &[][..],
+        &[("HOME", inside.as_path())],
+        &[("DERM_STARTED_HOME", inside.as_path())],
+    ] {
+        let (said, why) = c.hook_with(&words, &c.project(), set, "Write");
+        assert_eq!(said, "deny", "{set:?} {why}");
+        assert!(why.contains("derm's own code"), "{set:?} {why}");
     }
 }
 

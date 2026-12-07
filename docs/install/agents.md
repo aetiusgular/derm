@@ -105,6 +105,7 @@ The setting is read from that file and nowhere else. It is off when the file is 
 
 ## Upgrading to this version
 
+- **Update derm before its plugins.** A newer plugin with an older derm refuses every call until derm is updated.
 - **Close every chat first.** A chat an older `derm run` started has no file this version reads. Its calls are refused, with the reason, until you restart it.
 - **`DERM_POLICY` is read by `derm run` only.** If you set it in your shell and start an agent without `derm run`, every call is refused until you move the file into `~/.derm` and name it in `~/.derm/gate.json` (`{ "version": 1, "policy": "strict.json" }`, `chmod 600`), or unset the variable. `derm status` names the policy a gate reads.
 - **A policy of your own lives in `~/.derm`.** `gate.json` names it by its file name, and `DERM_POLICY` for `derm run` by its absolute path. `derm run` does not start with one kept anywhere else, or with a link.

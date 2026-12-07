@@ -57,8 +57,6 @@ impl Env {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect())
     }
-    /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
-    /// says here. Tests' homes are this environment's.
     /// Where a tool may take `~` to be: the user record's home first, then
     /// `HOME`, and in an account chat the `HOME` its harness started with (the
     /// project's). derm's own files are only ever under the first.
@@ -74,6 +72,8 @@ impl Env {
         homes
     }
 
+    /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
+    /// says here. Tests' homes are this environment's.
     pub fn home(&self) -> Option<PathBuf> {
         if derm_core::runtime::home_from_env() {
             return self
