@@ -57,8 +57,6 @@ impl Env {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect())
     }
-    /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
-    /// says here. Tests' homes are this environment's.
     /// Where a tool may take `~` to be: the user record's home first, then
     /// `HOME`. derm's own files are only ever under the first.
     pub fn homes(&self) -> Vec<PathBuf> {
@@ -69,6 +67,8 @@ impl Env {
         homes
     }
 
+    /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
+    /// says here. Tests' homes are this environment's.
     pub fn home(&self) -> Option<PathBuf> {
         if derm_core::runtime::home_from_env() {
             return self
