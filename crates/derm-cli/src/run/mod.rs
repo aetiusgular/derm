@@ -413,6 +413,20 @@ pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// C39 (b): "no policy file" gives the harness's own prompt only to a chat
+/// that runs as the person on this machine, with no boundary or under srt;
+/// `elsewhere` (an agents' user, an agent account, sbx) an unanswered ask is
+/// refused.
+fn no_prompt_elsewhere(
+    policy: &mut derm_core::policy::PolicyFile,
+    no_policy: bool,
+    elsewhere: bool,
+) {
+    if no_policy && elsewhere {
+        policy.ask_fallback = derm_core::policy::AskFallback::Refuse;
+    }
+}
+
 struct Daemon {
     socket: PathBuf,
     token: String,
@@ -2233,6 +2247,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             policy: &policy_path,
         },
     )?;
+    // `derm acp` settles asks with this policy, as the hooks there do.
+    let elsewhere = agent_user.is_some() || a.boundary == Boundary::Sbx;
+    no_prompt_elsewhere(&mut policy_file, no_policy, elsewhere);
     // Who it runs as, once lane V's seam has decided (box test w5, BW5-16:
     // the lines before said "as you" for a chat that then ran as the
     // agents' user).
@@ -4543,6 +4560,21 @@ mod end_to_end {
         prepare: impl FnOnce(&Setup, &mut RunEnv),
         in_filter: impl Fn(&Setup),
     ) -> (String, bool) {
+        let by = crate::gate::daemon::By::Approver;
+        let (option, asked, client) = acp_run(name, prepare, in_filter, by);
+        assert!(!client, "the client was asked");
+        (option, asked)
+    }
+
+    /// The option the agent got, and whether the approver (answering `by`)
+    /// and the client were asked.
+    #[cfg(unix)]
+    fn acp_run(
+        name: &str,
+        prepare: impl FnOnce(&Setup, &mut RunEnv),
+        in_filter: impl Fn(&Setup),
+        by: crate::gate::daemon::By,
+    ) -> (String, bool, bool) {
         use std::io::{BufRead, Write};
         let st = setup(name);
         let seen = st.fake.dir.join("acp-seen");
@@ -4583,8 +4615,8 @@ mod end_to_end {
             let yes = move |_: &crate::gate::daemon::ApproveRequest| {
                 asked.store(true, std::sync::atomic::Ordering::SeqCst);
                 crate::gate::daemon::ApproveOutcome::Answer {
-                    yes: true,
-                    by: crate::gate::daemon::By::Approver,
+                    yes: by == crate::gate::daemon::By::Approver,
+                    by,
                 }
             };
             let state = Arc::new(crate::acp::proxy::State::new(ctx, tx).asking(Box::new(yes)));
@@ -4613,9 +4645,41 @@ mod end_to_end {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        assert!(!client.join().unwrap(), "the client was asked");
+        let client = client.join().unwrap();
         let asked = approver_asked.load(std::sync::atomic::Ordering::SeqCst);
-        (option, asked)
+        (option, asked, client)
+    }
+
+    #[cfg(unix)]
+    /// C39 (b): with no policy file and no approver, `derm acp`'s client is
+    /// asked for a chat that runs as the person, and not for one that runs as
+    /// an agents' user or account.
+    #[test]
+    fn c39_acp_gives_no_prompt_to_a_chat_that_runs_as_another_user() {
+        for (as_agent, client) in [(false, true), (true, false)] {
+            user::AGENT_USER.with(|u| u.set(as_agent));
+            let got = acp_run(
+                &format!("acp-c39-{as_agent}"),
+                |st, _| {
+                    let _ = std::fs::remove_file(st.fake.dir.join(".derm/policy.json"));
+                },
+                |_| {},
+                crate::gate::daemon::By::None,
+            );
+            user::AGENT_USER.with(|u| u.set(false));
+            let option = if client { "ok" } else { "no" };
+            assert_eq!(got, (option.to_string(), true, client), "{as_agent}");
+        }
+        // sbx, and the person's own opt-in beside a policy.
+        use derm_core::policy::{AskFallback, PolicyFile};
+        for (no_policy, says) in [(true, AskFallback::Refuse), (false, AskFallback::Harness)] {
+            let mut p = PolicyFile {
+                ask_fallback: AskFallback::Harness,
+                ..PolicyFile::default()
+            };
+            no_prompt_elsewhere(&mut p, no_policy, true);
+            assert_eq!(p.ask_fallback, says);
+        }
     }
 
     #[cfg(unix)]

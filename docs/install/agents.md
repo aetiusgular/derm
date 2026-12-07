@@ -93,7 +93,7 @@ Some chats can never reach the approver. There every ask is a deny, so give what
 
 ### With no policy file
 
-With nothing at `~/.derm/policy.json` you have given derm no rules to keep, so an ask no approver was there to answer goes to the agent's own prompt, where it has one. Once a policy file exists, one derm can read or not, such an ask is refused. A project's files, the agent's settings and variables do not count. On an agent account or under the agents' user, and in an sbx VM, it is always refused. Under srt it is what `derm run` found when the chat started. `{ "version": 1, "askFallback": "refuse" }` in `~/.derm/asks.json` refuses it here too.
+With nothing at `~/.derm/policy.json` you have given derm no rules to keep, so an ask no approver was there to answer goes to the agent's own prompt, where it has one. Once a policy file exists, one derm can read or not, such an ask is refused. A project's files, the agent's settings and variables do not count. On an agent account or under the agents' user, and in an sbx VM, it is always refused. Under srt it is what `derm run` found when the chat started. A home folder whose disk is not mounted looks like one with no policy file. `{ "version": 1, "askFallback": "refuse" }` in `~/.derm/asks.json` refuses it here too.
 
 A tool call that names `~/.derm` asks, so an agent does not delete or move your policy with no one asked. A script that runs as you can: it can delete the file, and your rules with it, or write rules of its own. derm does not hold against a program running as you.
 
