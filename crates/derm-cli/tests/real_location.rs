@@ -362,6 +362,93 @@ fn every_field_that_could_name_a_target_counts() {
     );
 }
 
+/// A patch passes only whole, by Codex's own grammar
+/// (contracts/fixtures/policy/apply-patch.lark).
+#[test]
+fn a_patch_passes_only_whole() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let (b, e) = ("*** Begin Patch\n", "*** End Patch");
+    let u = "*** Update File: a.ts\n@@\n-x\n+y\n";
+    let usual = format!("{b}{u}{e}");
+    let good = [
+        usual.clone(),
+        format!("{usual}\n"),
+        format!("{b}*** Update File: a.ts\n*** Move to: sub/b.ts\n{e}"),
+        format!("{b}*** Add File: n.md\n+*** x\n+\n*** Delete File: o.md\n*** Update File: a b.ts\n@@ class A\n *\n-*** old\n+--- new\n*** End of File\n{e}"),
+    ];
+    let mut bad = vec![
+        format!("x\n{usual}"),
+        format!("\n{usual}"),
+        format!("{usual}\nx"),
+        format!("{usual}\n\n"),
+        format!("*** Begin Patch \n{u}{e}"),
+        usual.replace('\n', "\r\n"),
+        format!("{b}{u}"),
+        format!("{b}{u}***End Patch"),
+        format!("{b}{e}"),
+        format!("{b}*** Add File: n.md\n{e}"),
+        format!("{b}{u}z\n{e}"),
+        format!("{b}*** Update File: a.ts\n@@\n-x\n\n+y\n{e}"),
+        format!("{b}*** Delete File: o.md\nnote\n{u}{e}"),
+        format!("{b}*** Delete File: o.md\n+x\n{e}"),
+        format!("{b}{u}*** Move to: b.ts\n{e}"),
+        format!("{b}{u}*** End of File\n+z\n{e}"),
+        format!("{b}*** Environment ID: x\n{u}{e}"),
+        format!("{b}{u}*** Rename To: b.ts\n{e}"),
+        format!("<<'EOF'\n{usual}\nEOF"),
+        "x".into(),
+    ];
+    for f in ["folder/policy.json", "b.ts"] {
+        bad.extend([
+            format!("{u}*** Update File: {f}\n+x\n{e}"),
+            format!("***Begin Patch\n{u}*** Update File: {f}\n+x\n{e}"),
+            format!("***Begin Patch\n{u}*** Move File: a.ts -> {f}\n{e}"),
+            format!("{b}{u}***Update File: {f}\n+x\n{e}"),
+            format!("{b}{u} *** Update File: {f}\n+x\n{e}"),
+            format!("{b}{u}\t*** Update File: {f}\n+x\n{e}"),
+            format!("{usual}\n{b}*** Update File: {f}\n+x\n{e}"),
+            format!("--- a/a.ts\n+++ b/{f}\n@@ -1 +1 @@\n-x\n+y\n"),
+        ]);
+    }
+    bad.push(format!(
+        "{b}{u}*** Update File: folder/policy.json\n+x\n{e}"
+    ));
+    let mut wrong = Vec::new();
+    for (bodies, runs) in [(&good[..], true), (&bad[..], false)] {
+        for body in bodies {
+            let mut calls = vec![
+                ("codex", "apply_patch", json!({"command": body})),
+                (
+                    "claude-code",
+                    "patch",
+                    json!({"mode": "patch", "patch": body}),
+                ),
+            ];
+            if !runs && body != "x" {
+                let two = json!({"command": usual, "input": body});
+                calls.push(("codex", "apply_patch", two));
+            }
+            for (agent, tool, input) in calls {
+                let (r, said) = ran(&s.0, &home, agent, (tool, input));
+                if r != runs {
+                    wrong.push(format!("{agent} {body:?}: ran {r}: {said}"));
+                }
+            }
+        }
+    }
+    let twice = json!({"command": usual, "input": usual});
+    if ran(&s.0, &home, "codex", ("apply_patch", twice)).0 {
+        wrong.push("the same patch twice".into());
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 /// The ordinary write or edit this repository has on record runs. Not on
 /// record: an edit of Gemini's, Grok's, Cursor's, Vibe's, Hermes's or Pi's, and
 /// any write or edit of the agents not named here.
@@ -503,6 +590,17 @@ fn oh_my_pis_write_and_edit_take_one_path_and_plain_text() {
             assert_eq!(call(tool, rest.clone()), "ask", "{tool} {rest}");
         }
     }
+    // Its other tools that may change files: the same, or a look at where each
+    // value leads.
+    for tool in ["lsp", "notebook", "vim", "hashline"] {
+        assert_eq!(call(tool, json!({"action": "rename"})), "ask", "{tool}");
+        let file = json!({"path": p.join("file"), "content": "x"});
+        assert_eq!(call(tool, file), "ask", "{tool}");
+    }
+    let at = |tool: &str, v: Value| served(&s, "oh-my-pi", tool, v);
+    assert_eq!(at("format", json!({"file": p.join("file")})), "ask");
+    assert_eq!(at("task", json!({"prompt": "Fix it\nplease"})), "allow");
+    assert_eq!(at("read", json!({"path": p.join("file")})), "allow");
     let two = format!("{0}/a.ts,{0}/file", p.display());
     let two = json!({"path": two, "content": "x"});
     assert_eq!(served(&s, "oh-my-pi", "write", two), "ask");
