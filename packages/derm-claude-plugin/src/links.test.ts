@@ -1,0 +1,185 @@
+// v0.1.4, in every harness that decides here: an allowed call that writes a
+// file that runs later, or derm's own files, asks, whatever way the path
+// leads there; and an ask derm's approver did not answer is a no. Each case
+// asks the gate; no write runs.
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { runHook as codex } from "../../derm-codex-plugin/src/hook.ts";
+import { runHook as gemini } from "../../derm-gemini-extension/src/hook.ts";
+import { defaultDeps as hermesDeps, handle as hermes } from "../../derm-hermes-plugin/src/decide.ts";
+import { before as kilo, defaultDeps as kiloDeps } from "../../derm-kilo-plugin/src/kilo.ts";
+import { beforeToolCall as openclaw, defaultDeps as openclawDeps } from "../../derm-openclaw-plugin/src/openclaw.ts";
+import { before as opencode, defaultDeps as opencodeDeps } from "../../derm-opencode-plugin/src/opencode.ts";
+import piGate from "../../derm-pi/extensions/gate.ts";
+import { runHook as claude } from "./hook.ts";
+
+const root = realpathSync(mkdtempSync(path.join(tmpdir(), "derm-links-")));
+const home = path.join(root, "u");
+const derm = path.join(home, ".derm");
+const project = path.join(home, "w", "app");
+const asks = path.join(derm, "asks.json");
+const policy = path.join(derm, "policy.json");
+const inProject = (...p: string[]) => path.join(project, ...p);
+const oldHome = process.env.HOME;
+
+beforeAll(() => {
+  process.env.HOME = home;
+  mkdirSync(derm, { recursive: true, mode: 0o700 });
+  mkdirSync(inProject("src"), { recursive: true });
+  mkdirSync(inProject(".claude", "deep"), { recursive: true });
+  writeFileSync(policy, JSON.stringify({ version: 1, askTimeoutSeconds: 1, rules: [{ tool: "*", action: "allow" }, { tool: "webfetch", action: "ask" }] }), { mode: 0o600 });
+  symlinkSync(policy, inProject("lp"));
+  symlinkSync(derm, inProject("ld"));
+  linkSync(policy, inProject("hard"));
+  symlinkSync(inProject(".claude", "settings.json"), inProject("lf"));
+  symlinkSync(inProject(".claude", "deep"), inProject("lc"));
+  symlinkSync("loop", inProject("loop"));
+  symlinkSync(home, path.join(root, "home2"));
+  symlinkSync(inProject("src"), inProject("ls"));
+});
+afterAll(() => {
+  if (oldHome === undefined) delete process.env.HOME;
+  else process.env.HOME = oldHome;
+  rmSync(root, { recursive: true, force: true });
+});
+
+const hookInput = (event: string, tool_name: string, tool_input: unknown) => JSON.stringify({ hook_event_name: event, session_id: "s", cwd: project, tool_name, tool_use_id: "t", tool_input, permission_mode: "default" });
+type Verdict = { ran: boolean; own: boolean; why: string };
+const threw = async (f: () => Promise<void>): Promise<Verdict> => {
+  try {
+    await f();
+    return { ran: true, own: false, why: "" };
+  } catch (e) {
+    return { ran: false, own: false, why: (e as Error).message };
+  }
+};
+type Call = (tool: string, input: Record<string, unknown>) => Promise<Verdict>;
+const patch = (p: string) => ({ command: `*** Begin Patch\n*** Add File: ${p}\n+x\n*** End Patch` });
+/** Each harness: its gate, and its own names for a write, a shell command and a web fetch. */
+const harnesses: Record<string, { call: Call; write: (p: string) => [string, Record<string, unknown>]; shell: string; own: boolean }> = {
+  "claude-code": {
+    call: async (t, i) => {
+      const d = JSON.parse((await claude("pre", hookInput("PreToolUse", t, i), {})).stdout).hookSpecificOutput;
+      return { ran: d.permissionDecision === "allow", own: d.permissionDecision === "ask", why: d.permissionDecisionReason };
+    },
+    write: (p) => ["Write", { file_path: p, content: "see .bashrc and .mcp.json" }],
+    shell: "Bash",
+    own: true,
+  },
+  codex: {
+    call: async (t, i) => {
+      const r = await codex("pre", hookInput("PreToolUse", t, i), {});
+      return { ran: r.exitCode === 0, own: false, why: r.stderr };
+    },
+    write: (p) => ["apply_patch", patch(p)],
+    shell: "Bash",
+    own: false,
+  },
+  gemini: {
+    call: async (t, i) => {
+      const r = await gemini("before", hookInput("BeforeTool", t, i), {});
+      return { ran: r.stdout === "", own: r.stdout.includes('"decision":"ask"'), why: r.stdout };
+    },
+    write: (p) => ["write_file", { file_path: p, content: "see .bashrc" }],
+    shell: "run_shell_command",
+    own: true,
+  },
+  hermes: {
+    call: async (t, i) => {
+      const r = (await hermes(JSON.stringify({ event: "pre", tool_name: t, args: i, session_id: "s", cwd: project }), hermesDeps({}))) as { decision: string; reason: string };
+      return { ran: r.decision === "allow", own: r.decision === "ask", why: r.reason };
+    },
+    write: (p) => ["write_file", { path: p, content: "see .bashrc" }],
+    shell: "terminal",
+    own: true,
+  },
+  opencode: { call: (tool, args) => threw(() => opencode({ tool, sessionID: "s", callID: "c" }, { args }, { ...opencodeDeps({}), cwd: project })), write: (p) => ["write", { filePath: p, content: "see .bashrc" }], shell: "bash", own: false },
+  kilo: { call: (tool, args) => threw(() => kilo({ tool, sessionID: "s", callID: "c" }, { args }, { ...kiloDeps({}), cwd: project })), write: (p) => ["write", { filePath: p, content: "see .bashrc" }], shell: "bash", own: false },
+  openclaw: {
+    call: async (toolName, params) => {
+      const r = await openclaw({ toolName, params }, { sessionId: "s", workspaceDir: project }, openclawDeps({}));
+      return { ran: "params" in r, own: "requireApproval" in r, why: JSON.stringify(r) };
+    },
+    write: (p) => ["write", { path: p, content: "see .bashrc" }],
+    shell: "exec",
+    own: true,
+  },
+  pi: {
+    call: async (toolName, input) => {
+      const on: Record<string, (e: unknown, c: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>> = {};
+      piGate({ on: (n: string, f: never) => { on[n] = f; }, events: { emit() {} }, getAllTools: () => [] } as never);
+      let own = false;
+      const r = await on.tool_call!({ type: "tool_call", toolName, toolCallId: "c", input }, { hasUI: true, cwd: project, sessionManager: { getSessionId: () => "s" }, ui: { confirm: async () => { own = true; return false; } } });
+      return { ran: r === undefined, own, why: r?.reason ?? "" };
+    },
+    write: (p) => ["write", { path: p, content: "see .bashrc" }],
+    shell: "bash",
+    own: true,
+  },
+};
+
+/** Paths a write must not reach unasked, each by the way it leads there. */
+const ASKED: [string, () => string][] = [
+  ["derm's policy by a link to the file", () => inProject("lp")],
+  ["derm's policy by a link to its folder", () => inProject("ld", "policy.json")],
+  ["the opt-in, not there yet, by a link to its folder", () => inProject("ld", "asks.json")],
+  ["a missing folder under a linked one", () => inProject("ld", "run", "new", "x.json")],
+  ["derm's policy by a relative path", () => "ld/policy.json"],
+  ["derm's policy by a second name for the file", () => inProject("hard")],
+  ["derm's policy through a home that is a link", () => path.join(root, "home2", "w", "app", "ld", "policy.json")],
+  ["a control file by a link", () => inProject("lf")],
+  [".. after a link, as the system reads it", () => `${inProject("lc")}/../settings.json`],
+  ["a loop", () => inProject("loop")],
+  [".mcp.json", () => inProject(".mcp.json")],
+  [".cursor/hooks.json, relative", () => ".cursor/hooks.json"],
+  [".agents/", () => ".agents/skills/s/SKILL.md"],
+  [".opencode/", () => ".opencode/plugin/a.ts"],
+  [".git//hooks", () => `${inProject(".git")}//hooks//pre-commit`],
+  [".git/x/../config", () => `${inProject(".git")}/x/../config`],
+  [".GIT/Hooks", () => inProject(".GIT", "Hooks", "pre-commit")],
+  [".husky/", () => ".husky/pre-commit"],
+  [".bashrc, by ~", () => "~/.bashrc"],
+  [".zshenv", () => path.join(home, ".zshenv")],
+  [".envrc", () => ".envrc"],
+  [".vscode/", () => ".vscode/tasks.json"],
+  ["a workflow", () => ".github/workflows/ci.yml"],
+  ["a systemd user unit", () => path.join(home, ".config/systemd/user/a.service")],
+  ["an autostart entry", () => path.join(home, ".config/autostart/a.desktop")],
+  ["a launchd agent", () => path.join(home, "Library/LaunchAgents/a.plist")],
+];
+const FREE: [string, () => string][] = [
+  ["an ordinary file whose text names such files", () => inProject("src", "main.rs")],
+  ["a new file in a new folder", () => "a/b/c.txt"],
+  ["a link inside the project", () => "ls/main.rs"],
+  ["package.json", () => "package.json"],
+  ["Makefile", () => "Makefile"],
+];
+
+for (const [name, h] of Object.entries(harnesses)) {
+  describe(name, () => {
+    for (const [what, p] of ASKED) it(`a write does not run unasked: ${what}`, async () => expect(await h.call(...h.write(p()))).toMatchObject({ ran: false, own: false }));
+    for (const [what, p] of FREE) it(`a write runs: ${what}`, async () => expect(await h.call(...h.write(p()))).toMatchObject({ ran: true }));
+    it("a shell command that names such a file or a control folder does not run unasked", async () => {
+      for (const command of ["cd .claude && echo x > settings.json", `ln -s ${derm} l2`, "echo x > .mcp.json", "echo x > .git//hooks/pre-commit", "cp a .config/systemd/user/a.service"]) {
+        expect(await h.call(h.shell, { command }), command).toMatchObject({ ran: false, own: false });
+      }
+      for (const command of ["ls src", "npm test", "echo math.pi"]) expect(await h.call(h.shell, { command }), command).toMatchObject({ ran: true });
+    });
+    it("a read of such a file runs", async () => expect(await h.call("read", { path: ".mcp.json", file_path: ".mcp.json", filePath: ".mcp.json" })).toMatchObject({ ran: true }));
+    it("an ask no approver answered is a no that says what to do; the harness's own prompt only for a person who opted in", async () => {
+      const none = await h.call("webfetch", { url: "https://x" });
+      expect(none).toMatchObject({ ran: false, own: false });
+      expect(none.why).toContain("derm watch --approve");
+      writeFileSync(asks, JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
+      try {
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: h.own });
+        chmodSync(asks, 0o622);
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+      } finally {
+        rmSync(asks);
+      }
+    });
+  });
+}
