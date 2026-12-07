@@ -1528,3 +1528,128 @@ fn m6_rv6_3_an_unread_harness_needs_oh_my_pis_and_openclaws_spellings_too() {
         assert!(got.is_some(), "{path}");
     }
 }
+
+/// Runs `f` with this process an agents' user, or not (`derm_core::owner`).
+fn as_agent<T>(agent: bool, problem: Option<&str>, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            derm_core::owner::set_owners_for_test(None);
+        }
+    }
+    let _lock = derm_core::owner::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _reset = Reset;
+    derm_core::owner::set_owners_for_test(Some(derm_core::owner::Owners {
+        // This user's files stay trusted for the tests running beside this.
+        uids: vec![derm_core::platform::effective_user()],
+        agent,
+        problem: problem.map(str::to_string),
+    }));
+    f()
+}
+
+/// A policy that allows every tool.
+fn allow_all() -> LoadedPolicy {
+    LoadedPolicy {
+        policy: derm_core::policy::parse(
+            r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#,
+        )
+        .expect("policy"),
+        problem: None,
+    }
+}
+
+/// OpenClaw 2026.10.8's tools that write a file at a path the agent names,
+/// each as OpenClaw, an alias, a plugin or another case spells it.
+const OPENCLAW_WRITES: [&str; 18] = [
+    "write",
+    "WRITE",
+    " Write ",
+    "edit",
+    "Edit",
+    "apply_patch",
+    "apply-patch",
+    "APPLY-PATCH",
+    "file_write",
+    "File_Write",
+    "nodes",
+    "NODES",
+    "openclaw/write",
+    "openclaw__edit",
+    "mcp__OpenClaw__Apply_Patch",
+    "mcp_openclaw_write",
+    "file-transfer/file_write",
+    "file-transfer.file_write",
+];
+
+/// C30 (c), Tony, 7 Dec 2026: in an agent account's chat OpenClaw's
+/// file-writing tools are refused, whatever the policy says.
+#[test]
+fn c30_openclaws_file_writes_are_refused_in_an_account_chat() {
+    let d = tmp();
+    let mut policies = vec![allow_all()];
+    policies.extend(PRESETS.iter().map(|n| preset(n)));
+    // A server named so that the policy's own reading splits the name.
+    let mut split = allow_all();
+    split.policy.servers = vec!["apply".into(), "file".into()];
+    policies.push(split);
+    for (agent, problem) in [(true, None), (false, Some("agents.json is a link"))] {
+        as_agent(agent, problem, || {
+            for tool in OPENCLAW_WRITES {
+                let c = call("openclaw", tool, json!({"path": "notes.md"}), Some(&d.0));
+                for p in &policies {
+                    let a = decide_call(p, &c, &env());
+                    assert_eq!(a.action, Action::Deny, "{tool}: {}", a.reason);
+                    assert!(
+                        a.reason.contains("off in agent account chats"),
+                        "{}",
+                        a.reason
+                    );
+                    assert!(
+                        a.reason.contains("Claude Code, Codex or Pi"),
+                        "{}",
+                        a.reason
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// Only those tools, only OpenClaw, only an account's chat.
+#[test]
+fn c30_other_tools_other_harnesses_and_other_chats_are_as_before() {
+    let d = tmp();
+    std::fs::write(d.0.join("notes.md"), "x").unwrap();
+    let answer = |harness: &str, tool: &str| {
+        let c = call(harness, tool, json!({"path": "notes.md"}), Some(&d.0));
+        decide_call(&allow_all(), &c, &env())
+    };
+    as_agent(true, None, || {
+        for tool in [
+            "read",
+            "ls",
+            "web_search",
+            "todo_write",
+            "credit",
+            "memory_get",
+        ] {
+            let a = answer("openclaw", tool);
+            assert_eq!(a.action, Action::Allow, "{tool}: {}", a.reason);
+        }
+        for h in ["claude-code", "codex", "pi", "oh-my-pi", "opencode"] {
+            for tool in ["write", "edit"] {
+                let a = answer(h, tool);
+                assert_eq!(a.action, Action::Allow, "{h} {tool}: {}", a.reason);
+            }
+        }
+    });
+    as_agent(false, None, || {
+        for tool in ["write", "edit", "file_write", "nodes"] {
+            let a = answer("openclaw", tool);
+            assert_eq!(a.action, Action::Allow, "{tool}: {}", a.reason);
+        }
+    });
+}

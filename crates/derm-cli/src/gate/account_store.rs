@@ -120,6 +120,32 @@ const WALKERS: [&str; 4] = ["grep", "glob", "find", "ls"];
 /// Tools whose `pattern` is a path glob.
 const PATH_GLOBS: [&str; 2] = ["glob", "find"];
 
+/// OpenClaw 2026.10.8's tools that write a file at a path the agent names:
+/// its own `write`, `edit` and `apply_patch`, the file-transfer plugin's
+/// `file_write`, and `nodes`, which saves a recording to `outPath`.
+const OPENCLAW_WRITERS: [&str; 5] = ["write", "edit", "apply_patch", "file_write", "nodes"];
+
+/// The answer for them in an agent account's chat.
+pub const OPENCLAW_OFF: &str = "OpenClaw's tools that write files are off in agent account chats \
+     for now; use Claude Code, Codex or Pi there to change files";
+
+/// Tony's C30 (c), 7 Dec 2026: in an agent account's chat OpenClaw's
+/// [`OPENCLAW_WRITERS`] are refused whatever the policy says, until goal G3
+/// closes the store to them in the operating system. `raw` is the name as
+/// OpenClaw gave it and `normalized` the policy's reading of it; a plugin's
+/// or server's name in front is dropped from each. An accounts file that
+/// cannot be read counts as an account's chat (fail safe).
+pub fn openclaw_write_off(harness: &str, raw: &str, normalized: &str) -> bool {
+    let writes = |name: &str| {
+        let name = name.trim().to_lowercase().replace('-', "_");
+        let last = name.rsplit(['/', '.', ':']).next().unwrap_or_default();
+        OPENCLAW_WRITERS.contains(&last.rsplit("__").next().unwrap_or_default())
+    };
+    harness == "openclaw"
+        && (writes(raw) || writes(normalized))
+        && derm_core::owner::trusted_owners().is_some_and(|o| o.agent || o.problem.is_some())
+}
+
 /// What a path reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reach {

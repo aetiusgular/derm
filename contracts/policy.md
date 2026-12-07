@@ -115,6 +115,8 @@ A policy path given in `DERM_POLICY` that lies inside the session's folder is no
 
 A hook reaches the daemon only with a chat token: `DERM_CHAT_TOKEN`, or the file `DERM_CHAT_TOKEN_FILE` names, which `derm run --boundary none` writes. It never reads `daemon.token`, refuses a token file named `daemon.token`, and closes the connection when the daemon's `hello` reply says the token has daemon scope (integration w1; security finding S3). With no chat token, Claude Code's `ask` falls back to its own prompt, and Codex's and OpenCode's are `deny`.
 
+In an agent account's chat OpenClaw cannot change files with its own tools (`write`, `edit`, `apply_patch`, `file_write` and `nodes`): derm's gate refuses them, whatever the policy says. Use Claude Code, Codex or Pi there.
+
 ## 6. Package installs (wave 5, lane X; the wave 5 base, 4 Nov 2026)
 
 Written by the wave 5 base from `plans/toolkit_universal_plan.md` lane X and note AT. Not built: the three matchers call an install check that answers "not an install" for every call (`crates/derm-core/src/installs/`, `packages/derm-claude-plugin/src/core/installs/` and its synced copies, `packages/derm-pi/src/installs/`), and lane X fills it against `fixtures/installs/cases.json`. Each form below is read in the manager's own reference at the version in use before it is built (rule 6; note AT read none of them at a version).

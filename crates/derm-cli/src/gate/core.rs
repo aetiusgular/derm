@@ -288,6 +288,18 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     let p = &loaded.policy;
     let normalized_tool = policy::normalize_tool_name_for(&call.tool, &p.servers, &call.harness);
     let ask_timeout_seconds = p.ask_timeout_seconds.min(HOOK_ASK_CAP_SECONDS);
+    // C30 (c): before the policy, so no rule opens it.
+    if super::account_store::openclaw_write_off(&call.harness, &call.tool, &normalized_tool) {
+        return GateAnswer {
+            action: Action::Deny,
+            normalized_tool,
+            reason: super::account_store::OPENCLAW_OFF.into(),
+            updated_input: None,
+            redacted: 0,
+            ask_timeout_seconds,
+            permission: None,
+        };
+    }
     // N-1 fix round 1, review R-1: a patch's paths, resolved through links
     // against the harness's cwd, are read by step 7a and the secret-path
     // check beside the text (they only add matches); one that cannot be
