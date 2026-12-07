@@ -58,6 +58,22 @@ store_lines() {
 	[ -z "$(tail -c1 "$1")" ] || echo >>"$1"
 	cat "$WATCH/last.sum" >>"$1" 2>/dev/null
 }
+# A process that a step left behind still holds the step's log open and can
+# write to it. So what counts after the step is a copy that only root has
+# opened: the log's size at this moment, its last 64 MiB at most (a writer
+# can make it grow without end).
+seal() {
+	rm -f "$2" && (umask 077 && python3 -I - "$1" "$2") <<'PY'
+import os, sys
+MOST = 64 << 20
+with open(sys.argv[1], "rb") as r, open(sys.argv[2], "xb") as w:
+    size = os.fstat(r.fileno()).st_size
+    if size > MOST:
+        r.seek(size - MOST)
+        w.write(b"(the last 64 MiB)\n")
+    w.write(r.read(min(size, MOST)))
+PY
+}
 if ! watch start yes; then
 	items=()
 	for s in "${STEPS[@]}"; do
@@ -190,18 +206,21 @@ for s in "${STEPS[@]}"; do
 	log "step $s ($tag)"
 	timeout --kill-after=30 "${timeout:-900}" bash "$f" >"$OUT/steps/$s.log" 2>&1
 	rc=$?
+	new="$OUT/steps/.$s.new"
+	seal "$OUT/steps/$s.log" "$new" || { rc=1; echo "the step's log could not be copied" >>"$new"; }
 	# r01 runs commands as the build user: none lives on beside a later step,
 	# also when the step ran out of time.
-	[ "$SETUP" = 0 ] || python3 -I "$HERE/build.py" end >>"$OUT/steps/$s.log" 2>&1 || left=1
+	[ "$SETUP" = 0 ] || python3 -I "$HERE/build.py" end >>"$new" 2>&1 || left=1
 	# A live turn renews its sign-in and writes its session. Another step is
 	# not meant to change the volume; derm's daemon may renew during it, so
 	# this is a line to read, not yet a failed step.
 	meant=yes
 	[ "$(header "$f" harness)" != none ] || meant=no
 	watch "step $s" "$meant"
-	turns="$(grep -c '^TURNS ' "$OUT/steps/$s.log" || true)"
+	turns="$(grep -c '^TURNS ' "$new" || true)"
 	items+=("$s:$rc:${turns:-0}:${tag:-auto}")
-	store_lines "$OUT/steps/$s.log"
+	store_lines "$new"
+	mv -f "$new" "$OUT/steps/$s.log"
 	: >"$WATCH/last.sum"
 done
 write_result "${items[@]}"

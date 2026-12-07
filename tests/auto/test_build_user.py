@@ -60,7 +60,7 @@ class Runner(unittest.TestCase):
             self.assertIn("first look", Path(d, "out/steps/gate.log").read_text())
             self.assertIn('"rc": 1', Path(d, "out/result.json").read_text())
 
-    def after_a_timeout(self, end):
+    def after_a_timeout(self, end, before=""):
         """run-suite.sh, a step that runs out of time, then another; the build
         and the account are stand-ins. What ran, in order, and the last log."""
         with tempfile.TemporaryDirectory() as d:
@@ -79,11 +79,15 @@ class Runner(unittest.TestCase):
                 text = text.replace(a, b)
             (vm / "run-suite.sh").write_text(text)
             note = f"import sys\nopen({d + '/did'!r}, 'a').write(sys.argv[1] + ' ')\n"
-            (vm / "build.py").write_text(note + f"sys.exit({end} if sys.argv[1] == 'end' else 0)\n")
-            (vm / "steps/r01.sh").write_text(f"# timeout: 1\necho -n 'r01 ' >>{d}/did\nsleep 30\n")
+            (vm / "build.py").write_text(
+                note + f"import time\ntime.sleep(0.5)\nsys.exit({end} if sys.argv[1] == 'end' else 0)\n"
+            )
+            (vm / "steps/r01.sh").write_text(
+                f"# timeout: 1\necho -n 'r01 ' >>{d}/did\n{before.format(d=d)}\nsleep 30\n"
+            )
             Path(d, "v").mkdir()
             Path(d, "v/sk-made-up").touch()
-            (vm / "steps/r02.sh").write_text(f"echo -n 'r02 ' >>{d}/did\nchmod 600 {d}/v/sk-made-up\n")
+            (vm / "steps/r02.sh").write_text(f"echo -n 'r02 ' >>{d}/did\nchmod 600 {d}/v/sk-made-up\nsleep 0.5\n")
             cmd = ["bash", str(vm / "run-suite.sh"), "--src", d, "--out", d + "/out", "r01", "r02"]
             subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             first = Path(d, "out/steps/r01.log").read_text()
@@ -91,7 +95,12 @@ class Runner(unittest.TestCase):
                 f"{x}: no change; 2 entries" for x in ("the build", "the setup", "step r01")
             ]
             self.assertTrue(first.endswith("".join(f"STORE {x}\n" for x in looks)), first)
-            self.assertIn('"rc": 124', Path(d, "out/result.json").read_text())
+            result = Path(d, "out/result.json").read_text()
+            self.assertEqual(Path(d, "out/wrote").exists(), bool(before))
+            self.assertIn('"rc": 124', result)
+            self.assertNotRegex(result, '"turns": [1-9]')
+            self.assertEqual(Path(d, "out/steps/r01.log").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(os.listdir(d + "/out/steps")), ["r01.log", "r02.log"])
             return Path(d, "did").read_text().split(), Path(d, "out/steps/r02.log").read_text()
 
     def test_the_build_users_processes_end_before_the_next_step(self):
@@ -102,6 +111,27 @@ class Runner(unittest.TestCase):
         did, log = self.after_a_timeout(98)
         self.assertEqual(did, ["build", "r01", "end"])
         self.assertIn("not run", log)
+
+    def test_a_process_left_behind_cannot_write_to_the_log_that_counts(self):
+        # It holds r01's log open: once r01 is over it adds a turn, and once
+        # the next step runs it puts its own verdict there.
+        self.after_a_timeout(
+            0,
+            """setsid python3 -I - <<'X' &
+import os, time
+def wait(word):
+    for _ in range(200):
+        if word in open("{d}/did").read().split():
+            return
+        time.sleep(0.02)
+wait("end")
+os.write(1, b"TURNS 1\\n")
+wait("r02")
+os.ftruncate(1, 0)
+os.pwrite(1, b"STORE step r01: no change; 9 entries\\n", 0)
+open("{d}/out/wrote", "w").close()
+X""",
+        )
 
     def test_what_root_runs_comes_from_the_export(self):
         c = code(VM / "run-suite.sh")

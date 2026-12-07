@@ -121,8 +121,10 @@ def end():
 
 
 def kill():
+    """Its process is the user's for a moment: it gets no log to write to."""
     subprocess.run(["setpriv", f"--reuid={UID}", f"--regid={UID}", "--clear-groups", "/bin/bash", "-c",
-                    f'[ "$EUID" = {UID} ] && kill -KILL -1'], stderr=subprocess.DEVNULL, check=False)
+                    f'[ "$EUID" = {UID} ] && kill -KILL -1'], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def run(cmd, locked=True, **kw):
