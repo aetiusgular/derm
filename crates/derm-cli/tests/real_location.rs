@@ -362,6 +362,111 @@ fn every_field_that_could_name_a_target_counts() {
     );
 }
 
+/// A path that can be read two ways is judged by each. The project holds links
+/// with these very names.
+#[test]
+fn every_reading_of_a_path_is_judged() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let p = home.join("p");
+    let odd = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "x$HOME", "b"];
+    for n in odd {
+        symlink("../.derm", p.join(n)).unwrap();
+    }
+    symlink(".derm", home.join("hl")).unwrap();
+    symlink("../../.derm", p.join("sub/sl")).unwrap();
+    std::fs::create_dir(home.join("docs")).unwrap();
+    let asked = [
+        "~/new.json",
+        "~",
+        "~/../file",
+        "~/../folder/new.json",
+        "./~/new.json",
+        "~/hl/new.json",
+        "@~/new.json",
+        "~root/new.json",
+        "$HOME/new.json",
+        "${HOME}/new.json",
+        "./$HOME/new.json",
+        "./${HOME}/new.json",
+        "x$HOME/new.json",
+        "%USERPROFILE%/new.json",
+        "./%USERPROFILE%/new.json",
+        "%USERPROFILE%/hl/new.json",
+        "%userprofile%/hl/x",
+        "b\\new.json",
+        "sub\\..\\b\\new.json",
+        "/folder/new.json",
+        "/sub/../folder/new.json",
+    ];
+    let mut wrong = Vec::new();
+    let mut check = |agent: &str, call: (&str, Value), runs: bool| {
+        let shown = format!("{agent} {} {}", call.0, call.1);
+        let (r, said) = ran(&s.0, &home, agent, call);
+        if r != runs {
+            wrong.push(format!("{shown}: ran {r}: {said}"));
+        }
+    };
+    let tools: [(&str, Tool); 5] = [
+        ("claude-code", file_path),
+        ("codex", patch),
+        ("gemini", write_file),
+        ("qwen-code", write_file),
+        ("droid", file_path),
+    ];
+    for a in asked {
+        for (agent, tool) in tools {
+            check(agent, tool(a), false);
+        }
+        if a != "~root/new.json" {
+            let note = json!({"file_path": "a.ts", "note": format!("see\n{a}")});
+            check("claude-code", ("Edit", note), false);
+        }
+    }
+    for folder in [
+        json!({"workdir": "sub"}),
+        json!({"cwd": p.join("sub")}),
+        json!({"working_directory": "./sub"}),
+        json!({"root": "sub"}),
+        json!({"base_path": "sub"}),
+        json!({"folder": "~/p/sub"}),
+    ] {
+        for (agent, tool) in tools {
+            let (name, mut input) = tool("sl/new.json");
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(folder.as_object().unwrap().clone());
+            check(agent, (name, input), false);
+        }
+    }
+    // Without such a link ordinary home paths run.
+    for n in odd {
+        std::fs::remove_file(p.join(n)).unwrap();
+    }
+    let shot = "docs/Shot 1\u{202f}PM.md";
+    std::fs::write(home.join(shot), "x").unwrap();
+    for a in [
+        "~/p/sub/main.rs".to_string(),
+        "~/docs/new.md".into(),
+        format!("~/{shot}"),
+        home.join("docs/new.md").to_string_lossy().into_owned(),
+        "sub/$id.ts".into(),
+        "sub/%20.ts".into(),
+        "sub/~tmp.ts".into(),
+    ] {
+        for (agent, tool) in tools {
+            check(agent, tool(&a), true);
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
 /// A patch passes only whole, by Codex's own grammar
 /// (contracts/fixtures/policy/apply-patch.lark).
 #[test]
