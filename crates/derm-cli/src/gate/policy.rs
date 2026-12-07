@@ -266,6 +266,13 @@ pub(crate) fn load_for_hook(
             Some("no policy file of yours in this sandbox".into()),
         );
     }
+    // With no home the default's path would be one in the hook's own folder.
+    if set.is_none() && !home.is_absolute() {
+        return (
+            derm_core::policy::PolicyFile::default(),
+            Some("your user record names no home folder, so no policy is read".into()),
+        );
+    }
     let path = match &set {
         Some(p) => PathBuf::from(p),
         None => home.join(".derm").join("policy.json"),
@@ -278,25 +285,35 @@ pub(crate) fn load_for_hook(
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );
-    policy.ask_fallback = if super::daemon::account_chat() {
-        #[cfg(unix)]
-        let choice = bridge_fallback(env, cwd, &path, Path::new(derm_core::owner::BRIDGES));
-        #[cfg(not(unix))]
-        let choice = derm_core::policy::AskFallback::Refuse;
-        choice
-    } else {
-        ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid))
-    };
-    policy.own_paths = own_paths(&path, &home);
-    // A bare file name in `~/.derm` is nothing a rule can be held to.
-    if let Ok(derm) = std::fs::canonicalize(home.join(".derm")) {
-        if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
-            use derm_core::policy::Action::{Allow, Ask};
-            let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
-            allowed.for_each(|r| r.action = Ask);
-        }
+    // A bridge with no policy copy may be a policy `derm run` did not copy (a
+    // link), so there the opt-in needs one that loaded.
+    if may_opt_in(problem.as_deref(), &path, set.is_none()) {
+        policy.ask_fallback = if super::daemon::account_chat() {
+            #[cfg(unix)]
+            let choice = bridge_fallback(env, cwd, &path, Path::new(derm_core::owner::BRIDGES));
+            #[cfg(not(unix))]
+            let choice = derm_core::policy::AskFallback::Refuse;
+            choice
+        } else {
+            ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid))
+        };
     }
+    policy.own_paths = own_paths(&path, &home);
+    ask_inside(&mut policy, &home, cwd);
     (policy, problem)
+}
+
+/// In a chat whose folder is `~/.derm`, what a rule allows asks: a bare file
+/// name there is nothing a rule can be held to.
+pub(crate) fn ask_inside(policy: &mut derm_core::policy::PolicyFile, home: &Path, cwd: &Path) {
+    use derm_core::policy::Action::{Allow, Ask};
+    let Ok(derm) = std::fs::canonicalize(home.join(".derm")) else {
+        return;
+    };
+    if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
+        let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
+        allowed.for_each(|r| r.action = Ask);
+    }
 }
 
 /// The paths `policy` is reached by outside `~/.derm`, whose own name is a
@@ -330,6 +347,16 @@ pub(crate) fn own_paths(policy: &Path, home: &Path) -> derm_core::policy::OwnPat
     folders.extend(std::fs::canonicalize(&derm).ok().filter(|d| *d != derm));
     let all = |v: Vec<PathBuf>| v.iter().map(|p| text(p)).collect::<Vec<_>>();
     derm_core::policy::OwnPaths::new(&all(files), &all(folders), &text(home))
+}
+
+/// Whether `asks.json` counts beside the policy at `path`: one that loaded,
+/// or no file at all where the `default` would be. A policy that is named
+/// and gone, or cannot be used, may have been the stricter one.
+pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool) -> bool {
+    problem.is_none()
+        || (default
+            && std::fs::symlink_metadata(path)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
 }
 
 /// The person's choice in `~/.derm/asks.json`, a control file like the rest
