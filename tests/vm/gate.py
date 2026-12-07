@@ -9,6 +9,10 @@ for it: no sudo, no group but its own, no agent account on the machine
 its mount namespace. Its PATH leaves out /usr/local/bin, where the harnesses
 are, as CI's runners have none: 0 harness turns.
 
+Root runs no file that user can write, and so none of its builds: the sign-in
+volume is in the VM, and root can lift the cover over it (C36R-1). A test that
+needs root is CI's, where there is no sign-in.
+
 The commands are ci.yml's: RUST and NODE, AUTO below. `drift` reads the
 commit's own ci.yml and fails the step for a command there that is neither
 run here nor named in NOT_HERE. Each command's whole output stays in the VM;
@@ -49,18 +53,17 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
                   "tests/vm/*.sh"),
         ("plain", "shellcheck -S warning -x -s bash tests/vm/steps/*.sh"),
         ("unittest", "python -m unittest discover -s tests/auto -t tests/auto")]
-# ci.yml's steps these do not run as written, and why. A block is held by its
-# text too: [the start of its sha256, comments left out] (C19R-6).
+# ci.yml's steps these do not run as written: the job each is in, and why. A
+# block is held by its text too: [the start of its sha256, comments left out]
+# (C19R-6). In another of the jobs read here it is drift (C36R-2).
 NOT_HERE = {
-    "cargo test [9b84dcaa4f52]": "run above, with --no-fail-fast",
-    "macOS workspaces [f31b054aec5c]": "run above, one command a line",
-    "cli contract [141a66eb29b5]": "needs the real CLIs; CI has none and skips it",
-    "root tests (R-3) [fa7d50db09ed]": "needs sudo; the gate's user has none. CI runs it",
-    "pip install ruff==0.16.9": "the VM has no pip: the same release's wheel, by its hash",
+    "cargo test [9b84dcaa4f52]": ("rust", "run above, with --no-fail-fast"),
+    "macOS workspaces [f31b054aec5c]": ("rust", "run above, one command a line"),
+    "cli contract [141a66eb29b5]": ("node", "needs the real CLIs; CI has none and skips it"),
+    "root tests (R-3) [fa7d50db09ed]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
+    "trusted home (root) [85c3b6380e96]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
+    "pip install ruff==0.16.9": ("auto", "the VM has no pip: the same release's wheel, by its hash"),
 }
-# ci.yml's one step that runs here as root, where the commit has it: built by
-# the gate's user, then run by `as_root`.
-TRUSTED = "trusted home (root) [85c3b6380e96]"
 USES = {"actions/checkout@v4", "actions/setup-node@v4", "actions/setup-python@v5"}
 RUFF = ("https://files.pythonhosted.org/packages/bc/b8/9c543074918061abbefc3bd139bee22de35abedb00dde0f2d27288838962/"
         "ruff-0.16.9-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
@@ -105,9 +108,9 @@ def ci_steps(text, job):
 
 def drift(text, jobs, plan):
     """ci.yml's steps in `jobs` that the plan does not cover."""
-    have = {c for _, c in plan} | set(NOT_HERE) | {TRUSTED}
     out = []
     for job in jobs:
+        have = {c for _, c in plan} | {s for s, (own, _) in NOT_HERE.items() if own == job}
         steps = ci_steps(text, job)
         out += [f"{job}: {s}" for s in steps if s not in have] if steps else [f"{job}: no steps read from ci.yml"]
     return out
@@ -194,44 +197,6 @@ def as_gate(cmd):
     return p.returncode, p.stdout.decode("utf-8", "replace")
 
 
-def machine():
-    """What a root test must leave as it was: the user records, the sign-in
-    volume (names, sizes and times, no content) and the mounts."""
-    out = []
-    for top in ("/etc/passwd", "/etc/group", "/etc/shadow", "/etc/derm", "/root/.derm", "/srv/signin"):
-        for path in [top, *(os.path.join(d, x) for d, ds, fs in os.walk(top) for x in ds + fs)]:
-            if os.path.lexists(path):
-                s = os.lstat(path)
-                out.append((path, s.st_ino, s.st_mode, s.st_uid, s.st_gid, s.st_size, s.st_mtime_ns, s.st_ctime_ns))
-    with open("/proc/self/mountinfo") as f:
-        return sorted(out), sorted(x for x in f if " /run/user/" not in x)  # logind's come and go by themselves
-
-
-def as_root(exe):
-    """A built test, its ignored tests, as root in mount and process
-    namespaces of its own: the sign-in volume, /root and /tmp are covered
-    there, /proc shows no process outside, and none is left after it."""
-    cover = "if [ -d /srv/signin ]; then mount -t tmpfs -o mode=0755 none /srv/signin || exit 97; fi; " \
-            "mount -t tmpfs -o mode=0700 none /root && mount -t tmpfs -o mode=1777 none /tmp || exit 97; " \
-            f"cd {TREE}/crates/derm-cli && exec env -i HOME=/root LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin " \
-            f"{shlex.quote(exe)} --ignored"
-    p = subprocess.run(["unshare", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", cover],
-                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return p.returncode, p.stdout.decode("utf-8", "replace")
-
-
-def trusted(_):
-    """ci.yml's "trusted home (root)"."""
-    rc, text = as_gate("cargo build --workspace && cargo test -p derm-cli --test trusted_home --no-run --message-format=json")
-    exe = re.findall(rf'"executable":"({TREE}/target/debug/deps/trusted_home-[0-9a-f]+)"', text)
-    if rc or len(set(exe)) != 1:
-        return rc or 1, text + "\nerror: no trusted_home test was built"
-    before = machine()
-    rc, text = as_root(exe[0])
-    changed = "" if machine() == before else "\nerror: the root tests changed the VM's user records, sign-ins or mounts"
-    return (1 if changed else rc), text + changed
-
-
 def sh(*argv):
     subprocess.run(argv, check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 
@@ -311,9 +276,6 @@ def main(step, src):
         log(f"FAIL: not settled: {why}")
         return 1
     bad = run_all(plan, as_gate)
-    if TRUSTED in ci_steps(ci, "rust") and not suite:
-        plan = [*plan, ("cargo", TRUSTED)]
-        bad += run_all(plan[-1:], trusted)
     for x in missing:
         log(f"FAIL: ci.yml runs what this step does not: {x}")
     if bad or missing:
