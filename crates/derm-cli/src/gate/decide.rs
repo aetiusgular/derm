@@ -473,6 +473,8 @@ mod tests {
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         std::fs::create_dir(root.join("p")).unwrap();
         std::os::unix::fs::symlink("../.claude", root.join("p/l")).unwrap();
+        // M-6 asks about a read of a file that is not there (`account_store`).
+        std::fs::write(root.join(".claude/x"), "").unwrap();
         let mut c = ctx(r#"[{"tool":"*","action":"allow"}]"#);
         let at = |p: &str| json!({"path": root.join("p").join(p), "content": "x"});
         let said = |c: &Ctx, name: &str, kind: &str, p: &str| {
