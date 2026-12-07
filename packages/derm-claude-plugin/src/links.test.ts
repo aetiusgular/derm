@@ -12,7 +12,7 @@ import { defaultDeps as hermesDeps, handle as hermes } from "../../derm-hermes-p
 import { before as kilo, defaultDeps as kiloDeps } from "../../derm-kilo-plugin/src/kilo.ts";
 import { beforeToolCall as openclaw, defaultDeps as openclawDeps } from "../../derm-openclaw-plugin/src/openclaw.ts";
 import { before as opencode, defaultDeps as opencodeDeps } from "../../derm-opencode-plugin/src/opencode.ts";
-import piGate from "../../derm-pi/extensions/gate.ts";
+import piGate, { createGate } from "../../derm-pi/extensions/gate.ts";
 import { runHook as claude } from "./hook.ts";
 
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), "derm-links-")));
@@ -194,8 +194,49 @@ const FREE: [string, () => string][] = [
   ["Makefile", () => "Makefile"],
 ];
 
-describe("every field that could name a target counts", () => {
-  const run = (t: string, i: Record<string, unknown>) => harnesses.pi!.call(t, i);
+const asTool = (harness: string): Call => async (toolName, input) => {
+  const on: Record<string, (e: unknown, c: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>> = {};
+  createGate({ harness })({ on: (n: string, f: never) => { on[n] = f; }, events: { emit() {} }, getAllTools: () => [] } as never);
+  const r = await on.tool_call!({ type: "tool_call", toolName, toolCallId: "c", input }, { hasUI: false, cwd: project, sessionManager: { getSessionId: () => "s" } });
+  return { ran: r === undefined, own: false, why: r?.reason ?? "" };
+};
+
+describe("the ordinary write or edit this repository has on record runs", () => {
+  // Not on record: an edit of Gemini's, Hermes's or Pi's; any write or edit of
+  // OpenCode's, Kilo Code's, OpenClaw's or oh-my-pi's.
+  const recorded: [string, string, string, Record<string, unknown>][] = [
+    ["claude-code", "tests/cli-contract/lib/fakeMessages.mjs", "Write", { file_path: "new.txt", content: "x\n" }],
+    ["claude-code", "@anthropic-ai/claude-code sdk-tools.d.ts", "Edit", { file_path: "a.ts", old_string: "a\n  x", new_string: "b\n*** x\n--- y\n- .vscode/", replace_all: true }],
+    ["claude-code", "@anthropic-ai/claude-code sdk-tools.d.ts", "NotebookEdit", { notebook_path: "a.ipynb", cell_id: "c1", new_source: "# see .bashrc\nprint('x')\n", cell_type: "code", edit_mode: "replace" }],
+    ["codex", "tests/cli-contract/checks/codex.mjs", "apply_patch", { command: "*** Begin Patch\n*** Update File: hello.py\n@@\n-    return \"hi\"\n+    return \"hello\"\n*** End Patch" }],
+    ["gemini", "packages/derm-gemini-extension/src/hook.test.ts", "write_file", { file_path: "a.json", content: "{}" }],
+    ["hermes", "packages/derm-hermes-plugin/tests/test_derm_gate.py", "write_file", { path: "a", content: "b" }],
+    ["pi", "packages/derm-pi/live/pi-live.mjs", "write", { path: "a.txt", content: "hello" }],
+  ];
+  it.each(recorded)("%s, %s: %s", async (h, _, tool, input) => expect(await harnesses[h]!.call(tool, input)).toMatchObject({ ran: true }));
+});
+
+describe("oh-my-pi's own write and edit take a path and plain text, and nothing else", () => {
+  const ran = async (t: string, i: Record<string, unknown>) => (await asTool("oh-my-pi")(t, i)).ran;
+  it("runs those", async () => {
+    expect(await ran("write", { path: "a.ts", content: "see .bashrc\n- x\n" })).toBe(true);
+    expect(await ran("edit", { path: "a.ts", oldText: "a\nb", newText: "c\n" })).toBe(true);
+    expect(await ran("edit", { file_path: "a.ts", old_text: "a", new_text: "b" })).toBe(true);
+  });
+  it("asks for every other field or body, whatever it holds", async () => {
+    for (const rest of [
+      { input: "x" }, { input: "[b.ts#A1B2]\n+x" }, { edits: '[{"path":"b.ts"}]' }, { edits: [{ oldText: "a", newText: "b" }] }, { changes: { "b.ts": "x" } },
+      { rename: "b.ts" }, { all: true }, { n: 1 }, { file_path: "b.ts" }, { content: ["x"] }, { content: { path: "b.ts" } },
+      { newText: patch("b.ts").command }, { newText: "@@ b.ts\n+x" }, { newText: "[ld/policy.json#A1B2]\n+x" }, { content: "lp" },
+    ]) for (const t of ["edit", "write", "ast_edit"]) expect(await ran(t, { path: "a.ts", ...rest }), `${t} ${JSON.stringify(rest)}`).toBe(false);
+    for (const path of ["a.ts,ld/policy.json", "a.ts;lp", "a.ts lp", "{a.ts,lp}"]) expect(await ran("write", { path, content: "x" }), path).toBe(false);
+    for (const i of [{ input: "x" }, { content: "x" }, { path: ["a.ts"], content: "x" }]) expect(await ran("edit", i), JSON.stringify(i)).toBe(false);
+    expect(await ran("todo_write", { title: "x y", n: 1 })).toBe(true);
+  });
+});
+
+describe("in the other agents every field that names a path counts", () => {
+  const run = (t: string, i: Record<string, unknown>) => asTool("pi")(t, i);
   const ran = async (t: string, i: Record<string, unknown>) => (await run(t, i)).ran;
   it("an edit with no path field asks", async () => {
     for (const input of ["1: x\n+y", "[src/a.ts#A1B2]\n+x", "x"]) expect(await ran("edit", { input }), input).toBe(false);
@@ -205,37 +246,33 @@ describe("every field that could name a target counts", () => {
       for (const rest of [
         { input: "[ld/policy.json#A1B2]\n+x" },
         { input: "[ld/policy.json#A1B2]" },
-        { input: "[src/b.ts#A1B2]\n+x" },
         { input: patch("ld/policy.json").command },
         { patch: patch("ld/policy.json").command },
         { diff: "--- a/x\n+++ b/ld/policy.json\n@@\n+x" },
-        { content: "[ld/policy.json#A1B2]\n+x" },
-        { newText: patch("lp").command },
         { rename: "ld/policy.json" },
         { rename: " b.ts" },
         { move: "lp" },
         { to: "lp" },
         { newName: "lp" },
         { edits: [{ oldText: "a", newText: "b", target: "lp" }] },
+        { edits: '[{"path":"ld/policy.json","x":1}]' },
+        { changes: { "ld/policy.json": "x" } },
       ]) expect(await ran("edit", { [key]: "a.ts", ...rest }), JSON.stringify(rest)).toBe(false);
       expect(await ran("write", { [key]: "a.ts", content: "x", rename: "lp" })).toBe(false);
+      expect(await ran("write", { [key]: "a.ts,ld/policy.json", content: "x" })).toBe(false);
     }
   });
-  it("the edits derm has a source for run", async () => {
-    for (const [t, i] of [
-      ["Edit", { file_path: "a.ts", old_string: "see .bashrc\n  x", new_string: "lp\n*** x\n- y", replace_all: true }],
-      ["edit", { filePath: "a.ts", oldString: "a\nb", newString: "c", replaceAll: false }],
-      ["edit", { path: "a.ts", edits: [{ oldText: "a\nb", newText: "c\n" }] }],
-      ["NotebookEdit", { notebook_path: "a.ipynb", cell_id: "c1", new_source: "# see .bashrc\nprint('x')\n", cell_type: "code", edit_mode: "replace" }],
-      ["edit", { path: "a.ts", rename: "src/b.ts" }],
-      ["edit", { path: "a.ts", oldText: "a", newText: "b", note: "make it shorter" }],
-    ] as [string, Record<string, unknown>][]) {
-      const asked = JSON.stringify(i).includes('"lp\\n');
-      expect(await ran(t, i), JSON.stringify(i)).toBe(!asked);
-    }
+  it("a field of several lines does not ask by itself, and a file's text is only text", async () => {
+    for (const rest of [{ instruction: "Make it shorter.\nKeep the .npmrc note." }, { code: "a\nb" }, { diff: "<<<<\na\n====\nb\n>>>>" }, { old: "a\nb", new: "c\nd" }, { newText: "- lc\nlp\n[ld/policy.json#A1B2]" }, { rename: "src/b.ts", note: "make it shorter" }])
+      expect(await ran("edit", { path: "a.ts", ...rest }), JSON.stringify(rest)).toBe(true);
+  });
+  it("only a link below the chat's folder counts in a text", async () => {
+    const at = asTool("pi");
+    const linked = path.join(root, "home2", "w", "app");
+    expect((await at("edit", { path: path.join(linked, "a.ts"), note: `${linked}/.vscode/x` })).ran).toBe(true);
   });
   it("a patch line derm does not know asks", async () => {
-    expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n*** Rename To: lp\n*** End Patch" })).toBe(false);
+    for (const l of ["*** Rename To: x", "*** Environment ID: x"]) expect(await ran("apply_patch", { command: `*** Begin Patch\n${l}\n*** Update File: a\n+x\n*** End Patch` }), l).toBe(false);
     expect(await ran("apply_patch", { command: patch("a").command, input: "[ld/policy.json#A1B2]\n+x" })).toBe(false);
     expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n@@\n-x\n+*** y\n*** End of File\n*** End Patch\n" })).toBe(true);
   });
