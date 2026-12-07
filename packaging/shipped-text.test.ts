@@ -109,3 +109,13 @@ describe("the agents page says what happens with no policy (RC8)", () => {
     expect(listed(sentence![2])).toEqual(by("approver-or-deny"));
   });
 });
+
+describe("the release note's policy", () => {
+  it("is one derm reads", async () => {
+    const { parsePolicy } = await import("../packages/derm-claude-plugin/src/core/policy.ts");
+    const note = readFileSync(new URL("../docs/release-notes.md", import.meta.url), "utf8").split("\n# derm v0.1.3")[0] as string;
+    const blocks = [...note.matchAll(/```json\n([^]*?)```/g)].map((m) => m[1] as string);
+    expect(blocks).toHaveLength(1);
+    expect(parsePolicy(JSON.parse(blocks[0] as string))).toBeTypeOf("object");
+  });
+});

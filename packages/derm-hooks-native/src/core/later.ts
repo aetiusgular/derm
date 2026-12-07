@@ -67,8 +67,6 @@ const BROKEN = /[\p{Cc}\p{Cs}]/u;
 const ODD = /(?! )[\p{C}\p{Z}]/u;
 const ODD_ALL = /(?! )[\p{C}\p{Z}]/gu;
 const UNSEEN_ALL = /[\p{C}\p{Default_Ignorable_Code_Point}]/gu;
-/** A patch's own lines at the left edge; another one is not known. */
-const PATCH_LINE = /^\*\*\* (?:(?:Begin|End) Patch|End of File|(?:(?:Add|Update|Delete) File|Move to):.*)\s*$/;
 const QUOTE = "[\"'`\\u2018\\u2019\\u201c\\u201d]";
 const STRAY_END = new RegExp(`^(?:[ <]|${QUOTE})|(?:[ >]|${QUOTE})$`);
 
@@ -136,11 +134,45 @@ type Named = { value: string; sure: boolean; text?: boolean };
 /** What cannot be read as a target: no plain path, so it asks. */
 const UNKNOWN: Named = { value: "\0", sure: true };
 
-/** `strict`: the text is a patch and nothing else. */
-function* patchFiles(text: string, strict: boolean): Generator<Named> {
+/**
+ * The files of a patch that is, whole, Codex's grammar
+ * (contracts/fixtures/policy/apply-patch.lark), or undefined. Nothing is read
+ * leniently: what a looser reader may make of any other text is not known.
+ */
+export function strictPatch(text: string): string[] | undefined {
+  const lines = text.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines[0] !== "*** Begin Patch" || lines.length < 3 || lines.at(-1) !== "*** End Patch") return undefined;
+  const end = lines.length - 1;
+  const files: string[] = [];
+  let i = 1;
+  const run = (ok: (l: string) => boolean): number => {
+    const from = i;
+    while (i < end && ok(lines[i] as string)) i++;
+    return i - from;
+  };
+  while (i < end) {
+    const head = /^\*\*\* (Add|Delete|Update) File: ([^]+)$/.exec(lines[i++] as string);
+    if (!head) return undefined;
+    files.push(head[2] as string);
+    if (head[1] === "Add" && run((l) => l.startsWith("+")) === 0) return undefined;
+    if (head[1] !== "Update") continue;
+    const move = /^\*\*\* Move to: ([^]+)$/.exec(lines[i] as string);
+    if (move) {
+      files.push(move[1] as string);
+      i++;
+    }
+    // A line of context may not look like a header to a reader that trims it.
+    const changed = run((l) => l === "@@" || /^@@ [^]/.test(l) || /^[+-]/.test(l) || (l.startsWith(" ") && !l.trimStart().startsWith("***")));
+    if (changed > 0 && i < end && lines[i] === "*** End of File") i++;
+  }
+  return files;
+}
+
+/** The files some lines of a text name in a patch's way. They only add targets. */
+function* patchFiles(text: string): Generator<Named> {
   // Split as a patch tool does: at the line feed alone.
   for (const line of text.split("\n")) {
-    if (line.startsWith("***") && strict && !PATCH_LINE.test(line)) yield UNKNOWN;
     const own = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): ?([^]+)$/.exec(line);
     if (own) yield { value: (own[1] as string).trimEnd(), sure: true };
     // A removed line of text can look like this too.
@@ -162,11 +194,11 @@ function inText(text: string, words: boolean): Named[] {
 
 /**
  * oh-my-pi's own write and edit are the only tools believed to act on a file
- * named inside a body, in a form derm has no source for. They pass with one
- * path and plain text: every other field, and a body that is no plain text,
- * asks.
+ * named inside a body, in a form derm has no source for. They, and its tools
+ * below that may change files, pass with one path and plain text: every other
+ * field, and a body that is no plain text, asks.
  */
-const BODY_TOOL = /^(?:.*_)?(?:edit|patch)$/;
+const BODY_TOOL = /^(?:.*_)?(?:edit|patch|lsp|notebook|vim|hashline)$/;
 const ONE_PATH = /^(?:path|file_path)$/;
 const PLAIN_TEXT = /^(?:content|(?:old|new)(?:Text|_text|String|_string))$/;
 const PATCH_MARK = /^\s*(?:\*\*\* |@@|\+\+\+ |--- )/m;
@@ -195,10 +227,22 @@ function writtenFiles(tool: string, input: unknown): Named[] {
     if (n.value !== "" && (had === undefined || (n.sure && !had.sure) || (had.text === true && n.text !== true))) out.set(n.value, n);
   };
   const known = FILE_TOOLS.has(tool);
+  let patched = false;
   const writes = WRITES.test(tool.slice(tool.lastIndexOf("/") + 1));
   const value = (v: string, key: string): void => {
-    const patch = tool === "apply_patch" || /patch|diff/i.test(key);
-    const targets = patch || /patch/.test(tool) ? [...patchFiles(v, patch && v.includes("*** Begin Patch"))] : [];
+    const patchKey = /patch|diff/i.test(key);
+    if ((tool === "apply_patch" || tool === "patch") && !PATH_FIELD.test(key) && v !== "") {
+      const marked = /\n|\*\*\*/.test(v) && (tool === "apply_patch" || !TEXT_FIELD.test(key));
+      if (patchKey || marked) {
+        const files = strictPatch(v);
+        // One patch, whole; a second one asks.
+        if (files === undefined || patched) add(UNKNOWN);
+        else for (const f of files) add({ value: f, sure: true });
+        patched = true;
+        return;
+      }
+    }
+    const targets = patchKey || /patch/.test(tool) ? [...patchFiles(v)] : [];
     targets.forEach(add);
     if (PATH_FIELD.test(key)) {
       add({ value: v, sure: writes });
@@ -210,8 +254,6 @@ function writtenFiles(tool: string, input: unknown): Named[] {
       // A file's text is only text.
     } else if (MAYBE_PATH_FIELD.test(key)) add({ value: v, sure: writes && MOVES.test(tool), ...(writes ? {} : { text: true }) });
     else if (targets.length > 0) return;
-    // The whole body of a patch tool, and no target in it.
-    else if (tool === "apply_patch" && v.includes("\n")) add(UNKNOWN);
     else if (known) inText(v, true).forEach(add);
     else add({ value: v, sure: false, text: true });
   };
@@ -356,9 +398,9 @@ export function laterReason(call: LaterCall): string | undefined {
     const what = named(text, call.control);
     return what === undefined ? undefined : `input names ${what}`;
   }
-  // An agent's own tool is judged by its name; an MCP tool is looked at unless its name says it reads.
+  // An agent's own tool is judged by its name; an MCP tool, and any tool of oh-my-pi's, is looked at unless its name says it reads.
   const mcp = call.tool.includes("/");
-  if (!WRITES.test(name) && (!mcp || READS.test(name))) return undefined;
+  if (!WRITES.test(name) && ((!mcp && call.omp !== true) || READS.test(name))) return undefined;
   const files = call.omp === true && !mcp && (FILE_TOOLS.has(name) || BODY_TOOL.test(name)) ? pathAndText(call.input) : writtenFiles(call.tool, call.input);
   if (!files.some((f) => f.sure) && FILE_TOOLS.has(call.tool)) {
     const what = named(JSON.stringify(call.input) ?? "", call.control);

@@ -64,7 +64,7 @@ describe("~/.derm/asks.json", () => {
 describe("the files a call writes", () => {
   it("come from path fields and a patch's headers, never from content", () => {
     expect(writtenPaths("write", { file_path: "a", content: "*** Add File: b\n+++ c" })).toEqual(["a"]);
-    expect(writtenPaths("apply_patch", { command: "*** Begin Patch\n*** Update File: a b.txt  \n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n" })).toEqual(["a b.txt", "c", "d"]);
+    expect(writtenPaths("apply_patch", { command: "*** Begin Patch\n*** Update File: a b.txt\n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n*** End Patch" })).toEqual(["a b.txt", "c", "d"]);
     expect(writtenPaths("fs/move_file", { source: "a", destination: "b" })).toEqual(["a", "b"]);
     expect(writtenPaths("edit", { edits: [{ path: "a" }, { path: "b" }] })).toEqual(["a", "b"]);
   });

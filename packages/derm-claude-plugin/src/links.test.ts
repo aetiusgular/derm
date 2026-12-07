@@ -232,6 +232,59 @@ describe("oh-my-pi's own write and edit take a path and plain text, and nothing 
     for (const path of ["a.ts,ld/policy.json", "a.ts;lp", "a.ts lp", "{a.ts,lp}"]) expect(await ran("write", { path, content: "x" }), path).toBe(false);
     for (const i of [{ input: "x" }, { content: "x" }, { path: ["a.ts"], content: "x" }]) expect(await ran("edit", i), JSON.stringify(i)).toBe(false);
     expect(await ran("todo_write", { title: "x y", n: 1 })).toBe(true);
+    // Other tools of its that may change files: the same, or a look at where each value leads.
+    for (const t of ["lsp", "notebook", "vim", "hashline"]) {
+      expect(await ran(t, { action: "rename", file: "a.ts" }), t).toBe(false);
+      expect(await ran(t, { path: "lp", content: "x" }), t).toBe(false);
+    }
+    expect(await ran("format", { file: "lp" })).toBe(false);
+    expect(await ran("task", { prompt: "Fix .bashrc docs\nplease", agent: "x" })).toBe(true);
+    expect(await ran("read", { path: ".mcp.json" })).toBe(true);
+  });
+});
+
+/** A patch passes only whole, by Codex's own grammar (contracts/fixtures/policy/apply-patch.lark). */
+describe("a patch tool's body", () => {
+  const B = "*** Begin Patch\n", E = "*** End Patch", U = "*** Update File: a.ts\n@@\n-x\n+y\n";
+  const good = {
+    "an update": B + U + E,
+    "a line feed at the end": `${B}${U}${E}\n`,
+    "an update with no change, and a move": `${B}*** Update File: a.ts\n*** Move to: src/b.ts\n${E}`,
+    "each section, marks inside the text": `${B}*** Add File: n.md\n+*** x\n+\n*** Delete File: o.md\n*** Update File: a b.ts\n@@ class A\n *\n-*** old\n+--- new\n*** End of File\n${E}`,
+  };
+  const second = (f: string) => ({
+    "no begin line": `${U}*** Update File: ${f}\n+x\n${E}`,
+    "a tight begin line": `***Begin Patch\n${U}*** Update File: ${f}\n+x\n${E}`,
+    "a tight begin line and a move of another form": `***Begin Patch\n${U}*** Move File: a.ts -> ${f}\n${E}`,
+    "a tight header": `${B}${U}***Update File: ${f}\n+x\n${E}`,
+    "a header after a space": `${B}${U} *** Update File: ${f}\n+x\n${E}`,
+    "a header after a tab": `${B}${U}\t*** Update File: ${f}\n+x\n${E}`,
+    "the usual form": `${B}${U}*** Update File: ${f}\n+x\n${E}`,
+    "a second patch": `${B}${U}${E}\n${B}*** Update File: ${f}\n+x\n${E}`,
+    "a unified diff": `--- a/a.ts\n+++ b/${f}\n@@ -1 +1 @@\n-x\n+y\n`,
+  });
+  const bad = {
+    "text before": `x\n${B}${U}${E}`, "a line before": `\n${B}${U}${E}`, "text after": `${B}${U}${E}\nx`, "two line feeds after": `${B}${U}${E}\n\n`,
+    "a space after the begin line": `*** Begin Patch \n${U}${E}`, "a carriage return": (B + U + E).replaceAll("\n", "\r\n"), "no end line": B + U, "a tight end line": `${B}${U}***End Patch`,
+    "no section": B + E, "an empty add": `${B}*** Add File: n.md\n${E}`, "a bare line in a change": `${B}${U}z\n${E}`, "an empty line in a change": `${B}*** Update File: a.ts\n@@\n-x\n\n+y\n${E}`,
+    "text between sections": `${B}*** Delete File: o.md\nnote\n${U}${E}`, "text under a delete": `${B}*** Delete File: o.md\n+x\n${E}`, "a move after the change": `${B}${U}*** Move to: b.ts\n${E}`,
+    "a change after the end of the file": `${B}${U}*** End of File\n+z\n${E}`, "an environment": `${B}*** Environment ID: x\n${U}${E}`, "an unknown section": `${B}${U}*** Rename To: b.ts\n${E}`,
+    "a heredoc": `<<'EOF'\n${B}${U}${E}\nEOF`, "nothing": "", "one word": "x",
+  };
+  const codexAsks = async (t: string, i: Record<string, unknown>) => !(await harnesses.codex!.call(t, i)).ran;
+  it("runs whole", async () => {
+    for (const [what, body] of Object.entries(good)) {
+      expect(await codexAsks("apply_patch", { command: body }), what).toBe(false);
+      expect((await harnesses.hermes!.call("patch", { mode: "patch", patch: body })).ran, what).toBe(true);
+    }
+  });
+  it("asks in any other form", async () => {
+    for (const [what, body] of [...Object.entries(bad), ...["ld/policy.json", ".bashrc", "b.ts"].flatMap((f) => Object.entries(second(f)).filter(([w]) => f !== "b.ts" || w !== "the usual form"))]) {
+      expect(await codexAsks("apply_patch", { command: body }), what).toBe(true);
+      expect(await codexAsks("apply_patch", { command: good["an update"], input: body }), `beside a good one: ${what}`).toBe(body !== "" && body !== "x");
+      if (body !== "") expect((await harnesses.hermes!.call("patch", { mode: "patch", path: "a.ts", patch: body })).ran, `hermes: ${what}`).toBe(false);
+    }
+    expect(await codexAsks("apply_patch", { command: good["an update"], input: good["an update"] })).toBe(true);
   });
 });
 
@@ -270,11 +323,6 @@ describe("in the other agents every field that names a path counts", () => {
     const at = asTool("pi");
     const linked = path.join(root, "home2", "w", "app");
     expect((await at("edit", { path: path.join(linked, "a.ts"), note: `${linked}/.vscode/x` })).ran).toBe(true);
-  });
-  it("a patch line derm does not know asks", async () => {
-    for (const l of ["*** Rename To: x", "*** Environment ID: x"]) expect(await ran("apply_patch", { command: `*** Begin Patch\n${l}\n*** Update File: a\n+x\n*** End Patch` }), l).toBe(false);
-    expect(await ran("apply_patch", { command: patch("a").command, input: "[ld/policy.json#A1B2]\n+x" })).toBe(false);
-    expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n@@\n-x\n+*** y\n*** End of File\n*** End Patch\n" })).toBe(true);
   });
   it("an MCP tool is looked at unless its name says it reads", async () => {
     for (const [t, i] of [["fs__set_file", { path: "lp" }], ["fs__touch", { name: "ld/x" }], ["fs__export", { output: "ld/x" }], ["fs__download_file", { path: ".bashrc" }], ["lsp__lsp", { file: "lp" }], ["fs__get_or_create", { path: "lp" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(false);

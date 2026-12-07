@@ -212,9 +212,12 @@ fn claude(env: &Env, home: &Path) -> Registered {
             "derm@derm installed ({}); no enabledPlugins entry, which Claude Code reads as on",
             installed.display()
         )),
-        (None, None) => Registered::No(
-            "derm@derm is not installed: claude plugin marketplace add aetiusgular/derm (it follows the repository's default branch), then claude plugin install derm@derm".into(),
-        ),
+        // This release's tag: without `#` the marketplace follows the default
+        // branch (code.claude.com/docs/en/plugins/install, "Add a marketplace").
+        (None, None) => Registered::No(format!(
+            "derm@derm is not installed: claude plugin marketplace add 'aetiusgular/derm#v{}', then claude plugin install derm@derm",
+            env!("CARGO_PKG_VERSION")
+        )),
         // The value is not printed: settings.json is a file an agent can
         // write (release check, fix pass 3 review).
         (Some(other), _) => Registered::Unknown(format!(
@@ -653,7 +656,10 @@ mod tests {
         let (h, env) = home("hints");
         let claude = check("claude-code", &env).detail().unwrap();
         assert!(
-            claude.contains("claude plugin marketplace add aetiusgular/derm"),
+            claude.contains(&format!(
+                "claude plugin marketplace add 'aetiusgular/derm#v{}'",
+                env!("CARGO_PKG_VERSION")
+            )),
             "{claude}"
         );
         let codex = check("codex", &env).detail().unwrap();

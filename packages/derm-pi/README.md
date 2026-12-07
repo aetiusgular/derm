@@ -32,6 +32,7 @@ omp install /absolute/path/to/derm/packages/derm-pi
 What differs in omp:
 
 - **omp's default approval mode is `yolo`: derm's gate is the only check.** Keep `bash`, `edit` and `write` at `ask` or tighter, or set `tools.approvalMode` in `~/.omp/agent/config.yml`.
+- **These omp calls always ask**, whatever your rules allow: `lsp` and `notebook` with any field but one path and plain text, an `edit` with a list of edits or no path field, `ast_edit` with anything but a path and plain text. A `write` or `edit` runs only with one `path` (or `file_path`) and plain text (`content`, `oldText`, `newText`); any other field asks. We could not check what omp sends, so it may ask every time. With no approver open, an ask is a no.
 - omp names an MCP tool `mcp__<server>_<tool>` and drops a tool's own `<server>_` prefix, so server `echo`'s tool `echo_it` arrives as `mcp__echo_it`. With the server in the policy's `servers`, the gate reads `echo/it`; write rules as `echo/it` or `echo/*`.
 - In print mode (`-p`), and in ACP without form elicitation, `ctx.ui.confirm` answers no at once, so there only derm's approver can say yes.
 - A `tool_call` handler that does not answer within 30 seconds blocks the call (omp's own limit); dialogs do not count against it.
