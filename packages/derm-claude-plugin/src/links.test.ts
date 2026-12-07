@@ -244,7 +244,7 @@ describe("oh-my-pi's own write and edit take a path and plain text, and nothing 
 });
 
 /** A project's settings can set DERM_POLICY, to an empty value too. */
-describe("with DERM_POLICY set and no policy there", () => {
+describe("with DERM_POLICY set", () => {
   const read = { path: "a", file_path: "a" };
   const gates: Record<string, (value: string) => Promise<Verdict>> = {
     "claude-code": async (DERM_POLICY) => {
@@ -259,7 +259,7 @@ describe("with DERM_POLICY set and no policy there", () => {
       return { ran: r === undefined, own, why: r?.reason ?? "" };
     },
   };
-  it.each(Object.keys(gates))("%s refuses, opted in or not, and names the file", async (n) => {
+  it.each(Object.keys(gates))("%s: no policy there refuses, opted in or not, and names the file", async (n) => {
     renameSync(policy, `${policy}.away`);
     try {
       for (const opted of [false, true]) {
@@ -277,6 +277,19 @@ describe("with DERM_POLICY set and no policy there", () => {
     } finally {
       rmSync(asks, { force: true });
       renameSync(`${policy}.away`, policy);
+    }
+  });
+  it.each(Object.keys(gates))("%s: a valid file it names, and the opt-in, reach the harness's prompt", async (n) => {
+    const named = path.join(home, "mine", "rules.json");
+    mkdirSync(path.dirname(named), { recursive: true, mode: 0o700 });
+    writeFileSync(named, JSON.stringify({ version: 1, askTimeoutSeconds: 1, rules: [{ tool: "read", action: "ask" }] }), { mode: 0o600 });
+    try {
+      expect(await gates[n]!(named)).toMatchObject({ ran: false, own: false });
+      writeFileSync(asks, JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
+      expect(await gates[n]!(named)).toMatchObject({ ran: false, own: true });
+    } finally {
+      rmSync(asks, { force: true });
+      rmSync(path.dirname(named), { recursive: true });
     }
   });
 });
