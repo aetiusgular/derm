@@ -1,6 +1,7 @@
 # Next release
 
 - **derm's gate reads your policy, daemon and token from your own files, not from variables, on your own account.** Close every chat before you upgrade, and see [Upgrading](install/agents.md#upgrading-to-this-version) if you set `DERM_POLICY`.
+- **One exception, on macOS under `--boundary srt`.** There the gates of agents other than Claude Code find their chat by `DERM_CHAT_ID`. The sandbox opens only that chat's own file, so another chat's name gets every call refused.
 - **With no policy file, an ask nobody answers goes to the agent's own prompt**, where it has one. Once `~/.derm/policy.json` exists it is refused ([With no policy file](install/agents.md#with-no-policy-file)).
 - **derm does not protect you from a project you trust.** Such a project can run commands as you through its own Claude Code hooks, and derm's gate does not see or stop those. `claude -p` does not ask whether you trust a folder, so running it in one you have not checked is unsafe, with derm or without it.
 - **OpenCode, Kilo Code, OpenClaw and oh-my-pi are unverified for edits under a policy file.** Nobody has yet checked, with the real agents, that derm's gate decides their file edits as your policy says.

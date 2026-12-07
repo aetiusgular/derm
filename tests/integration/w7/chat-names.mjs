@@ -11,7 +11,8 @@
 //
 //   node tests/integration/w7/chat-names.mjs --bin target/debug [--srt <srt>]
 //
-// A debug build, for DERM_TEST_HOME. On macOS a missing srt fails the run.
+// A debug build, for DERM_TEST_HOME. On macOS a missing srt or sandbox-exec
+// fails the run.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -28,7 +29,7 @@ if (!MAC && process.platform !== "linux") {
 }
 const BIN = resolve(arg("--bin") ?? "target/debug");
 const SRT = arg("--srt") && resolve(arg("--srt"));
-const missing = [join(BIN, "derm"), join(BIN, "derm-daemon"), ...(MAC ? [SRT ?? "--srt <path>"] : [])].filter((f) => !existsSync(f));
+const missing = [join(BIN, "derm"), join(BIN, "derm-daemon"), ...(MAC ? [SRT ?? "--srt <path>", "/usr/bin/sandbox-exec"] : [])].filter((f) => !existsSync(f));
 if (missing.length) {
   console.log(`FAIL  missing ${missing.join(", ")}`);
   process.exit(1);
