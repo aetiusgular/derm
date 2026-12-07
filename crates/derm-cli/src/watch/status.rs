@@ -71,8 +71,8 @@ pub fn main(args: &Args) -> u8 {
     0
 }
 
-/// What a chat running as you can still do to the modes (case 89).
-pub const SIGNIN_AS_YOU: &str = "derm signin mode refuses inside a chat and the presets deny it; an agent account's chat cannot write ~/.derm and srt keeps it read-only, but a chat under --boundary none runs as you and can still write ~/.derm/settings.json itself (case 89); and the default is a convenience, not a boundary: a process in a chat that runs derm run can leave the chat's token and process tree and take a terminal, and its chat then reads as started at a terminal (auto), so set a mode (derm signin mode <service> ask) where that matters (review SR-5)";
+/// What the modes do not protect against (case 89, review SR-5).
+pub const SIGNIN_AS_YOU: &str = "derm signin mode refuses inside a chat and the presets deny it, but sign-in modes do not hold against a program running as you: it can change what derm reads, and reach your sign-ins without derm; with no agent account, a chat under --boundary none runs as you; the default is a convenience, not a boundary (review SR-5)";
 
 /// Step S6: each sign-in's mode as set (or call 25's default), and each
 /// agent account's last renewal from derm's own `signin.connect` records.
@@ -1546,6 +1546,11 @@ mod signin_status_tests {
         // Review SR-5: call 25's default is said to be no boundary.
         assert!(
             t.contains("the default is a convenience, not a boundary"),
+            "{t}"
+        );
+        // Nor is a mode that is set (Tony's C23).
+        assert!(
+            t.contains("do not hold against a program running as you"),
             "{t}"
         );
         let _ = std::fs::remove_dir_all(&h);

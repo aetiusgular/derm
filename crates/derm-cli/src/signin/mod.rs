@@ -12,19 +12,16 @@
 //!
 //! `mode` refuses inside a chat, as `derm setup` does (case 147): a chat
 //! token in the environment, or a `derm run` among this process's ancestors.
-//! The presets deny it too (`library/presets/*`). An account chat cannot
-//! write `~/.derm` at all; a person's own chat under srt reads it read-only;
-//! a chat under `--boundary none` that runs as the person could still write
-//! the file by hand, and `derm status` says so (case 89).
+//! The presets deny it too (`library/presets/*`). Neither holds against a
+//! program running as the person, and `derm status` says so (case 89, review
+//! SR-5).
 //!
 //! Call 25's default, for a service or secret the file does not name: `auto`
 //! for a chat the person starts at a terminal; `ask` for a chat started with
 //! no terminal (a script, a scheduled run) or from inside another chat (an
 //! agent starting it), and for a renewal in such a chat. The default is a
-//! convenience, not a boundary (review SR-5): a process in a chat that can
-//! run `derm run` can drop the chat's token, leave its process tree and
-//! take a terminal, and its new chat reads as started at a terminal. A mode
-//! that is set holds whatever starts the chat.
+//! convenience, not a boundary, and a mode that is set does not hold against
+//! a program running as the person either: it can change what derm reads.
 
 #[cfg(unix)]
 use std::io::Write;
