@@ -383,9 +383,15 @@ pub(crate) struct Gate {
 /// the chat between two starts; derm puts its gate on the harness's own
 /// command line instead, which the chat cannot edit. `derm` is the
 /// root-owned derm the helper runs (case 227). `pi_package` is a checked
-/// root-owned copy of derm's Pi package, when there is one.
-pub(crate) fn harness_gate(harness: &str, derm: &str, pi_package: Option<&str>) -> Gate {
-    let mut g = harness_gate_only(harness, derm, pi_package);
+/// root-owned copy of derm's Pi package, when there is one. `bridge` is the
+/// chat's bridge folder, which Codex's hooks name in their own arguments.
+pub(crate) fn harness_gate(
+    harness: &str,
+    derm: &str,
+    pi_package: Option<&str>,
+    bridge: Option<&str>,
+) -> Gate {
+    let mut g = harness_gate_only(harness, derm, pi_package, bridge);
     if harness == "codex" {
         // Box research BR-4's Codex half: Codex 0.167.2 checks for a new
         // release at start and writes `$CODEX_HOME/version.json`, the
@@ -522,7 +528,12 @@ fn names_provider(line: &[String]) -> bool {
     })
 }
 
-fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gate {
+fn harness_gate_only(
+    harness: &str,
+    derm: &str,
+    pi_package: Option<&str>,
+    bridge: Option<&str>,
+) -> Gate {
     match harness {
         // Claude Code's gate is derm run's own `--settings` registration,
         // whatever HOME is (`run/claude_gate.rs`); `gate.expected` comes
@@ -531,7 +542,7 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
             how: "settings",
             ..Gate::default()
         },
-        "codex" => match codex_gate_args(derm) {
+        "codex" => match codex_gate_args(derm, bridge) {
             Some(args) => Gate {
                 args,
                 env: Vec::new(),
@@ -614,14 +625,18 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
 /// `config/src/fingerprint.rs:54-66`; the same formula as derm's Codex
 /// plugin contract check, `tests/cli-contract/checks/dermCodex.mjs`, run at
 /// 0.163.0). `None` when `derm` is not a plain absolute path.
-pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
-    if !derm.starts_with('/')
-        || derm.chars().any(|c| {
-            c.is_control() || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '\u{2018}' | '\u{2019}')
-        })
-    {
+pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<String>> {
+    let plain = |p: &str| {
+        p.starts_with('/')
+            && !p.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '\u{2018}' | '\u{2019}')
+            })
+    };
+    if !plain(derm) || !bridge.is_none_or(plain) {
         return None;
     }
+    let bridge = bridge.map_or_else(String::new, |b| format!(" --bridge '{b}'"));
     // A derm that does not start would exit 127, which Codex reads as a
     // non-blocking error and lets the call through. Codex blocks on exit 2
     // only with a reason on stderr; exit 2 with an empty stderr is a failed
@@ -641,9 +656,9 @@ pub(crate) fn codex_gate_args(derm: &str) -> Option<Vec<String>> {
     // still has no status and fails open, which is why `expected` stays
     // false.
     let pre = format!(
-        "'{derm}' hook codex pre; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
+        "'{derm}' hook codex pre{bridge}; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
     );
-    let post = format!("'{derm}' hook codex post");
+    let post = format!("'{derm}' hook codex post{bridge}");
     let events = [
         ("PreToolUse", "pre_tool_use", pre, 120u64),
         ("PostToolUse", "post_tool_use", post, 30u64),
@@ -990,7 +1005,7 @@ mod tests {
         assert!(has(&pi, "PI_OFFLINE", "1"), "{pi:?}");
         assert!(!has(&pi, "DISABLE_UPDATES", "1"));
         for derm in ["/usr/local/bin/derm", "/bad path/derm"] {
-            let g = harness_gate("codex", derm, None);
+            let g = harness_gate("codex", derm, None, None);
             assert!(
                 g.args
                     .windows(2)
@@ -999,7 +1014,7 @@ mod tests {
                 g.args
             );
         }
-        assert!(harness_gate("pi", "/usr/local/bin/derm", None)
+        assert!(harness_gate("pi", "/usr/local/bin/derm", None, None)
             .args
             .is_empty());
     }
@@ -1016,7 +1031,7 @@ mod tests {
     #[test]
     fn bt2_3_an_account_codex_chat_loads_no_plugins() {
         for derm in ["/usr/local/bin/derm", "/bad path/derm"] {
-            let g = harness_gate("codex", derm, None);
+            let g = harness_gate("codex", derm, None, None);
             // Review F6R-4: the ChatGPT account's apps (connectors) too, as
             // Claude Code's claude.ai connectors are off in these chats.
             for key in ["features.plugins=false", "features.apps=false"] {
@@ -1034,7 +1049,7 @@ mod tests {
         }
         for h in ["pi", "claude-code"] {
             assert!(
-                !harness_gate(h, "/usr/local/bin/derm", None)
+                !harness_gate(h, "/usr/local/bin/derm", None, None)
                     .args
                     .iter()
                     .any(|a| a.contains("plugins")),
@@ -1056,7 +1071,7 @@ mod tests {
     #[test]
     fn rr3_3_an_account_codex_chat_installs_no_skill_mcp_dependency() {
         for derm in ["/usr/local/bin/derm", "/bad path/derm"] {
-            let g = harness_gate("codex", derm, None);
+            let g = harness_gate("codex", derm, None, None);
             assert!(
                 g.args
                     .windows(2)
@@ -1072,7 +1087,7 @@ mod tests {
         }
         for h in ["pi", "claude-code"] {
             assert!(
-                !harness_gate(h, "/usr/local/bin/derm", None)
+                !harness_gate(h, "/usr/local/bin/derm", None, None)
                     .args
                     .iter()
                     .any(|a| a.contains("skill_mcp")),
@@ -1117,7 +1132,7 @@ mod tests {
                 .collect()
         };
         let before = list(&[]);
-        let after = list(&harness_gate("codex", "/usr/local/bin/derm", None).args);
+        let after = list(&harness_gate("codex", "/usr/local/bin/derm", None, None).args);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(
             before
@@ -1445,7 +1460,7 @@ mod tests {
             hex,
             "a5e4c8fbdbc75d185b0f2b5291bfb2de10e8c523d6c89248876fd78a97c83176"
         );
-        let args = codex_gate_args("/usr/local/bin/derm").unwrap();
+        let args = codex_gate_args("/usr/local/bin/derm", None).unwrap();
         assert_eq!(args[0], "-c");
         // Lane PG (SBT-4): Codex's own sandbox off after the hooks.
         assert_eq!(
@@ -1512,13 +1527,14 @@ mod tests {
             .get("/<session-flags>/config.toml:post_tool_use:0:0")
             .is_some());
         for bad in ["derm", "/x/'y/derm", "/x/$(y)/derm", "/x/\"y", "/x/`y`"] {
-            assert!(codex_gate_args(bad).is_none(), "{bad}");
+            assert!(codex_gate_args(bad, None).is_none(), "{bad}");
+            assert!(codex_gate_args("/d", Some(bad)).is_none(), "{bad}");
         }
     }
 
     /// The PreToolUse command line `codex_gate_args` gives Codex for `derm`.
     fn codex_pre_command(derm: &str) -> String {
-        let args = codex_gate_args(derm).unwrap();
+        let args = codex_gate_args(derm, None).unwrap();
         let value = args[1].strip_prefix("hooks=").unwrap();
         let doc: toml_edit::DocumentMut = format!("x = {value}").parse().unwrap();
         doc["x"]["PreToolUse"][0]["hooks"][0]["command"]
@@ -1613,13 +1629,13 @@ mod tests {
     #[test]
     fn pa_2_gate_expected_is_true_only_where_derms_gate_runs_and_blocks() {
         let d = "/usr/local/bin/derm";
-        let c = harness_gate("codex", d, None);
+        let c = harness_gate("codex", d, None, None);
         assert_eq!((c.expected, c.how), (false, "session-flags"));
         // The hooks' two `-c` pairs, BR-4's update check off, BT2-3's
         // plugins and apps off, RR3-3's skill MCP-dependency install off
         // (F-1 fix round 4), and Codex's own sandbox off (lane PG, SBT-4).
         assert_eq!(c.args.len(), 14);
-        let p = harness_gate("pi", d, Some(PI_PACKAGE));
+        let p = harness_gate("pi", d, Some(PI_PACKAGE), None);
         assert_eq!((p.expected, p.how), (true, "cli-package"));
         assert_eq!(p.args, vec!["-e".to_string(), PI_PACKAGE.to_string()]);
         // Security review PI-S1: jiti's transform cache, which Pi 1.6.0
@@ -1646,7 +1662,7 @@ mod tests {
         // the project's next Pi chat as it loads Pi and derm's package. Off,
         // with or without derm's package (Node 22.23.5, run: status 3,
         // "Disabled by NODE_DISABLE_COMPILE_CACHE").
-        let none = harness_gate("pi", d, None);
+        let none = harness_gate("pi", d, None, None);
         assert!(
             none.env
                 .contains(&("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string())),
@@ -1662,9 +1678,9 @@ mod tests {
             "{}",
             none.line
         );
-        let other = harness_gate("gemini", d, None);
+        let other = harness_gate("gemini", d, None, None);
         assert!(!other.expected && other.args.is_empty());
-        assert_eq!(harness_gate("claude-code", d, None).how, "settings");
+        assert_eq!(harness_gate("claude-code", d, None, None).how, "settings");
     }
 
     #[test]

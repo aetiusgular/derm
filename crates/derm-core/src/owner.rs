@@ -501,6 +501,20 @@ pub fn trusted_owners() -> Option<Owners> {
     None
 }
 
+/// Whether this process runs as an agent account ([`ACCOUNTS`]) and not as
+/// lane V's agents' user ([`ANCHOR`]).
+#[cfg(unix)]
+pub fn is_account() -> bool {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    let uid = unsafe { libc::getuid() };
+    let agents_user = match read_anchor(std::path::Path::new(ANCHOR), std::path::Path::new("/"), 0)
+    {
+        Anchor::Text(t) => owners_for(uid, Some(&t)).agent,
+        _ => false,
+    };
+    !agents_user && trusted_owners().is_some_and(|o| o.agent)
+}
+
 /// For tests only: what [`trusted_owners`] returns (`None`: read again).
 /// Tests that set it hold [`TEST_LOCK`] for their whole run, since the
 /// answer is process-wide.

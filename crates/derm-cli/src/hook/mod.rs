@@ -149,7 +149,7 @@ pub fn fail_closed(agent: &str, reason: &str) -> Reply {
     }
 }
 
-pub const USAGE: &str = "usage: derm hook <agent> <event> [--run-chat <chat>]
+pub const USAGE: &str = "usage: derm hook <agent> <event> [--run-chat <chat>] [--bridge <folder>]
 
   The gate for an agent's command hook: the agent's hook input on stdin, its
   reply on stdout, stderr and the exit code (contracts/hook-dialects.md).
@@ -167,16 +167,24 @@ pub const RUN_CHAT: &str = "DERM_RUN_CHAT";
 pub fn main(args: &[String]) -> u8 {
     let agent = args.first().map(String::as_str).unwrap_or("");
     let event = args.get(1).map(String::as_str).unwrap_or("");
-    match &args[2.min(args.len())..] {
-        [] => {}
-        [flag, chat] if flag == "--run-chat" && !chat.trim().is_empty() => {
-            crate::gate::given::named_in_arguments(chat);
-        }
-        _ => {
-            let r = fail_closed(agent, "derm hook takes <agent> <event> [--run-chat <chat>]");
-            let _ = std::io::stdout().write_all(r.stdout.as_bytes());
-            let _ = std::io::stderr().write_all(r.stderr.as_bytes());
-            return r.exit;
+    crate::gate::given::hook_of(agent);
+    for pair in args[2.min(args.len())..].chunks(2) {
+        match pair {
+            [flag, chat] if flag == "--run-chat" && !chat.trim().is_empty() => {
+                crate::gate::given::named_in_arguments(chat);
+            }
+            [flag, folder] if flag == "--bridge" && !folder.trim().is_empty() => {
+                crate::gate::given::bridge_in_arguments(folder);
+            }
+            _ => {
+                let r = fail_closed(
+                    agent,
+                    "derm hook takes <agent> <event> [--run-chat <chat>] [--bridge <folder>]",
+                );
+                let _ = std::io::stdout().write_all(r.stdout.as_bytes());
+                let _ = std::io::stderr().write_all(r.stderr.as_bytes());
+                return r.exit;
+            }
         }
     }
     if guards_panics(agent, event) {

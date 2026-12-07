@@ -486,9 +486,11 @@ fn h8_a_policy_made_in_a_sandboxs_own_derm_folder_is_not_read() {
 }
 
 /// An agent account's chat (`derm run --account`): in its Landlock domain,
-/// with and without the bubblewrap layer's user namespace, the hook takes the
-/// policy and token from the person's bridge folder, as the harness was
-/// started with them, whatever its own variables say.
+/// with and without the bubblewrap layer's user namespace, whatever its own
+/// variables say, a hook of Claude Code's or Codex's takes the policy and
+/// token from the bridge folder its arguments name, in a further domain too
+/// (derm's tool entry runs Codex's hooks in one), and nothing without it.
+/// Another harness's takes them as that harness was started.
 #[test]
 #[ignore = "needs root"]
 fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
@@ -515,6 +517,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
             r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"*","action":"deny"}]}"#,
         ),
         ("chat.token", token.as_str()),
+        ("chat.json", r#"{"DERM_CHAT_ID":"c1"}"#),
     ] {
         private(&chat.join(name), text);
         own(&chat.join(name), PERSON, 0o644);
@@ -540,7 +543,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     for tool in ["Bash", "Read"] {
         let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
             "cwd": c.project(), "permission_mode": "default", "tool_name": tool,
-            "tool_use_id": tool, "tool_input": {"command": "ls", "file_path": "/x"}});
+            "tool_use_id": tool, "tool_input": {"command": "ls", "file_path": "/usr/bin/env"}});
         private(&c.root.join(format!("in/{tool}")), &call.to_string());
         own(&c.root.join(format!("in/{tool}")), 0, 0o644);
     }
@@ -553,13 +556,20 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     private(
         &script,
         &format!(
-            "h() {{ t=$1; shift; env \"$@\" {} hook claude-code pre < {}/$t; echo; }}\n\
+            "h() {{ t=$1; shift; env \"$@\" {} hook openclaude pre < {}/$t; echo; }}\n\
+             n() {{ t=$1; b=$2; shift 2; env \"$@\" DERM_LANDLOCK_SPEC=\"$(cat {inner})\" {derm} landlock -- {derm} hook claude-code pre $b < {ins}/$t; echo; }}\n\
              e='DERM_POLICY={evil} DERM_DAEMON_SOCKET=/x/s DERM_CHAT_TOKEN_FILE=/x/t HOME={}'\n\
-             h Read; h Bash; h Read $e; h Bash $e; h Read -u DERM_POLICY -u DERM_DAEMON_SOCKET -u DERM_CHAT_TOKEN_FILE\ntrue\n",
+             h Read; h Bash; h Read $e; h Bash $e; h Read -u DERM_POLICY -u DERM_DAEMON_SOCKET -u DERM_CHAT_TOKEN_FILE\n\
+             b='--bridge /run/derm-agent/{PERSON}/c1-x'\n\
+             n Read \"$b\" $e; n Bash \"$b\" $e; n Read ''; n Read '--bridge {theirs}'\ntrue\n",
             derm.display(),
             c.root.join("in").display(),
             c.project().join("home").display(),
             evil = evil.display(),
+            inner = c.root.join("in/spec").display(),
+            ins = c.root.join("in").display(),
+            derm = derm.display(),
+            theirs = theirs.display(),
         ),
     );
     own(&script, 0, 0o644);
@@ -569,7 +579,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     }
     // Everything may be read and run but not the bridges' folder, whose
     // listing the real domain keeps back too.
-    let mut spec = serde_json::json!({"version": 1, "requireLandlock": true, "requireScopes": false,
+    let mut spec = serde_json::json!({"version": 1, "requireScopes": true,
         "read": ["/proc", "/etc", "/dev", c.root.join("in"), script, c.project(),
             format!("/run/derm-agent/{PERSON}/c1-x")],
         "exec": ["/usr", derm],
@@ -577,6 +587,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     for layer in ["", "bwrap --unshare-user --dev-bind / / --"] {
         // The stage inside the layer takes its paths as resolved.
         spec["resolved"] = serde_json::json!(!layer.is_empty());
+        std::fs::write(c.root.join("in/spec"), spec.to_string()).unwrap();
         let given = format!(
             "DERM_POLICY={b}/policy.json DERM_DAEMON_SOCKET={b}/daemon.sock DERM_CHAT_TOKEN_FILE={b}/chat.token DERM_CHAT_ID=c1 HOME={h}",
             b = format_args!("/run/derm-agent/{PERSON}/c1-x"),
@@ -615,6 +626,8 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
                 )
             })
             .collect();
-        assert_eq!(said, ["allow", "deny", "allow", "deny", "allow"], "{text}");
+        let started = ["allow", "deny", "allow", "deny", "allow"];
+        assert_eq!(said[..5.min(said.len())], started, "{text}");
+        assert_eq!(said[5..], ["allow", "deny", "deny", "deny"], "{text}");
     }
 }

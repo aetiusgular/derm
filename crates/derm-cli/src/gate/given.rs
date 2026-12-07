@@ -7,11 +7,16 @@
 //!   else can write. The hook finds it by the chat `derm run` put in its
 //!   own arguments (Claude Code), by the `derm run` it descends from, or,
 //!   inside srt, as the one such file the sandbox opened to it.
-//! - As an agent account or the agents' user, or in derm's sbx VM, the start
-//!   environment of the first process that runs as this user there (an
-//!   account's hook sees those in its chat's Landlock domain, the harness
-//!   first). The paths of the first two must lie in one folder of the
-//!   person's under root's `/run/derm-agent`.
+//! - As an agent account, Claude Code's and Codex's hooks: the chat's bridge
+//!   folder, named in the hook's own arguments (`--bridge`), a folder of the
+//!   person's under root's `/run/derm-agent`, and the files in it
+//!   ([`VARS_FILE`]). Nothing from any environment.
+//! - As an agent account, the gate any other harness starts (derm's Pi
+//!   package runs `derm gate serve`), as the agents' user, and in derm's sbx
+//!   VM: the start environment of the first process that runs as this user
+//!   there. In an account's Landlock domain that is the first one it may
+//!   read: the harness, or where the gate sits in a further domain its own
+//!   parent. The first two must name one such bridge folder.
 //!
 //! `~/.derm/gate.json` can name another policy file in `~/.derm`
 //! ([`policy_path`]), and so can `DERM_POLICY` for `derm run`
@@ -99,6 +104,30 @@ pub fn chat_file(home: &Path, chat: &str) -> PathBuf {
 }
 
 static ARGUMENT: OnceLock<String> = OnceLock::new();
+static BRIDGE: OnceLock<PathBuf> = OnceLock::new();
+static HOOK: OnceLock<String> = OnceLock::new();
+
+/// In a bridge folder: what `derm run` gives the chat's gate beside the
+/// folder's own policy, socket and token, as one JSON object of strings.
+pub const VARS_FILE: &str = "chat.json";
+
+/// The chat's bridge folder, as `derm run` named it in this hook's arguments.
+pub fn bridge_in_arguments(folder: &str) {
+    let _ = BRIDGE.set(folder.into());
+}
+
+/// The agent whose hook this is.
+pub fn hook_of(agent: &str) {
+    let _ = HOOK.set(agent.to_string());
+}
+
+/// The names that go in [`VARS_FILE`]: no path of the bridge's, no token.
+pub fn in_the_vars_file(name: &str) -> bool {
+    name == STARTED_HOME
+        || (GIVEN.contains(&name)
+            && !derm_core::owner::HINTS.contains(&name)
+            && !name.contains("CHAT_TOKEN"))
+}
 
 /// The chat `derm run` named in this hook's own arguments.
 pub fn named_in_arguments(chat: &str) {
@@ -144,7 +173,10 @@ fn refuse(
         "DERM_CHAT_TOKEN_FILE",
         crate::hook::claude_format::gemini::TOKEN_FILE_ALIAS,
     ];
-    if argument.is_some() || chat.iter().any(|k| started_with.get(k).is_some()) {
+    if argument.is_some()
+        || BRIDGE.get().is_some()
+        || chat.iter().any(|k| started_with.get(k).is_some())
+    {
         return Some(NO_FILE.into());
     }
     let home = env.home()?;
@@ -208,10 +240,18 @@ fn find(env: &Env, started_with: &Env, argument: Option<&str>) -> BTreeMap<Strin
     #[cfg(unix)]
     {
         use derm_core::owner;
+        if let Some(folder) = BRIDGE.get() {
+            owner::set_bridge_hints(vec![folder.clone()]);
+            return the_bridge(folder);
+        }
         if Path::new(owner::ACCOUNTS).exists() {
             let started = started_as_this_user(true, &owner::HINTS);
             let paths = started.into_values().map(PathBuf::from);
             owner::set_bridge_hints(paths.filter(|p| p.is_absolute()).collect());
+        }
+        let named = |a: &String| matches!(a.as_str(), "claude-code" | "codex");
+        if HOOK.get().is_some_and(named) && owner::is_account() {
+            return BTreeMap::new();
         }
         if owner::trusted_owners().is_some_and(|o| o.agent) {
             return agents_user();
@@ -454,6 +494,38 @@ fn owner_of(pid: u32) -> Option<u32> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn owner_of(_pid: u32) -> Option<u32> {
     None
+}
+
+/// What `derm run` put in `folder` for this chat's gate, when this process is
+/// an agent account and the folder a trusted person's bridge.
+#[cfg(unix)]
+fn the_bridge(folder: &Path) -> BTreeMap<String, String> {
+    use derm_core::owner;
+    let file = |name: &str| folder.join(name).to_string_lossy().into_owned();
+    let mut given: BTreeMap<String, String> = [
+        ("DERM_POLICY", "policy.json"),
+        ("DERM_DAEMON_SOCKET", "daemon.sock"),
+        ("DERM_CHAT_TOKEN_FILE", "chat.token"),
+    ]
+    .iter()
+    .map(|(k, f)| (k.to_string(), file(f)))
+    .collect();
+    let people = owner::trusted_owners().filter(|o| o.agent);
+    let placed = people
+        .map_or_else(Vec::new, |o| o.uids)
+        .iter()
+        .any(|p| in_one_bridge(&given, &Path::new(owner::BRIDGES).join(p.to_string())));
+    let vars = super::policy::read_checked(&folder.join(VARS_FILE), &owner::owned_by_trusted);
+    let vars = vars
+        .ok()
+        .and_then(|t| serde_json::from_str::<BTreeMap<String, String>>(&t).ok());
+    match vars {
+        Some(vars) if placed => {
+            given.extend(vars.into_iter().filter(|(k, _)| in_the_vars_file(k)));
+            given
+        }
+        _ => BTreeMap::new(),
+    }
 }
 
 /// What `derm run` gave an agent account's or the agents' user's chat, when

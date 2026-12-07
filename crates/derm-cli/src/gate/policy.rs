@@ -69,7 +69,7 @@ pub(crate) fn load_checked_by(
 
 /// The text of a regular file only its trusted owner may write, in a folder
 /// no one else may write, read from the handle that was judged; else why not.
-fn read_checked(p: &Path, owner_ok: &dyn Fn(u32) -> bool) -> Result<String, String> {
+pub(super) fn read_checked(p: &Path, owner_ok: &dyn Fn(u32) -> bool) -> Result<String, String> {
     use std::io::Read;
     let file = match open_policy(p) {
         Ok(f) => f,

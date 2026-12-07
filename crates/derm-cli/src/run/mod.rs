@@ -3518,7 +3518,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn f6r_1_an_account_codex_chats_gate_route_is_session_flags() {
-        let g = super::user::project::harness_gate("codex", "/usr/local/bin/derm", None);
+        let g = super::user::project::harness_gate("codex", "/usr/local/bin/derm", None, None);
         let au = serde_json::json!({"gate": {"expected": g.expected, "how": g.how}});
         let rec = super::account_gate_record(&au, false);
         assert_eq!(

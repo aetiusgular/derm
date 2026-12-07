@@ -1721,7 +1721,7 @@ fn p2r_4_a_tool_command_cannot_rewrite_pis_agent_folder() {
 /// layer, where Codex's own (bubblewrap) cannot start.
 #[test]
 fn sbt_4_an_account_codex_chat_runs_an_allowed_shell_command() {
-    let gate = crate::run::user::project::harness_gate("codex", "/usr/local/bin/derm", None);
+    let gate = crate::run::user::project::harness_gate("codex", "/usr/local/bin/derm", None, None);
     assert!(
         gate.args
             .windows(2)

@@ -687,6 +687,38 @@ pub fn pin_account_env(
     Ok(())
 }
 
+/// PC-1: names the chat's bridge folder in the arguments of derm's own hooks
+/// in the last `--settings` before any `--`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn name_bridge(args: &mut [String], folder: &str) -> Result<(), String> {
+    let end = args.iter().position(|w| w == "--").unwrap_or(args.len());
+    let at = args[..end].iter().rposition(|w| w == "--settings");
+    let text = at.and_then(|i| args[..end].get_mut(i + 1));
+    let text = text.ok_or("internal: derm's --settings block is not in Claude Code's arguments")?;
+    let mut block: Value = serde_json::from_str(text)
+        .map_err(|e| format!("internal: derm's --settings block: {e}"))?;
+    let mut named = 0;
+    for event in ["PreToolUse", "PostToolUse"] {
+        let groups = block["hooks"][event].as_array_mut();
+        for h in groups.into_iter().flatten().flat_map(|g| {
+            let hooks = g.get_mut("hooks").and_then(Value::as_array_mut);
+            hooks.into_iter().flatten()
+        }) {
+            let words = h.get_mut("args").and_then(Value::as_array_mut);
+            if let Some(w) = words.filter(|w| w.starts_with(&["hook".into(), "claude-code".into()]))
+            {
+                w.extend(["--bridge".into(), folder.into()]);
+                named += 1;
+            }
+        }
+    }
+    if named < 2 {
+        return Err("internal: derm's hooks are not in its --settings block".into());
+    }
+    *text = block.to_string();
+    Ok(())
+}
+
 /// Adds derm's block as the last `--settings` of Claude Code's arguments.
 /// Call it after every other edit of Claude Code's `--settings`: the
 /// Standard tier's and the OTel export's.
@@ -830,6 +862,18 @@ mod tests {
             "/var/lib/derm/agents/box/signin/claude-code".to_string(),
         )];
         pin_account_env(&mut args, &env_set, &assign, &extra, Some(&tok)).unwrap();
+        // PC-1: derm's hooks name the bridge folder in their own arguments.
+        name_bridge(&mut args, "/run/derm-agent/1000/c1-x").unwrap();
+        for event in ["PreToolUse", "PostToolUse"] {
+            let i = args.iter().rposition(|w| w == "--settings").unwrap();
+            let v: Value = serde_json::from_str(&args[i + 1]).unwrap();
+            let words = v["hooks"][event].as_array().unwrap().iter();
+            let mut words = words.map(|g| g["hooks"][0]["args"].to_string());
+            assert!(
+                words.any(|w| w.ends_with(r#""--bridge","/run/derm-agent/1000/c1-x"]"#)),
+                "{v}"
+            );
+        }
         let at = args.iter().position(|w| w == "--").unwrap();
         let i = args[..at].iter().rposition(|w| w == "--settings").unwrap();
         let v: Value = serde_json::from_str(&args[i + 1]).unwrap();

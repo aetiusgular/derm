@@ -129,7 +129,7 @@ pub fn main(args: &[String]) -> u8 {
     if !accounts.is_empty() {
         use crate::run::user::project;
         let pkg = project::pi_package(project::PI_PACKAGE).ok();
-        let gate = project::harness_gate(id_of(&row), "/usr/local/bin/derm", pkg.as_deref());
+        let gate = project::harness_gate(id_of(&row), "/usr/local/bin/derm", pkg.as_deref(), None);
         account_gate_into(&mut report, id_of(&row), gate.how != "none");
     }
     report["at"] = json!(std::time::SystemTime::now()

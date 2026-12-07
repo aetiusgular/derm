@@ -209,7 +209,11 @@ pub(crate) fn wrap(
         None
     };
     // C33 (a): before anything runs as the account.
-    let gated = project::harness_gate(&harness, &helper, pi_pkg.as_deref()).how != "none";
+    let gated = project::harness_gate(&harness, &helper, pi_pkg.as_deref(), None).how != "none";
+    if pi_pkg.is_some() {
+        let trusted = |p: &str| super::trusted_tool(p, false).is_ok();
+        pi_finds(PI_LOOKS, &helper, &trusted).map_err(|e| (1, e))?;
+    }
     let off = (harness == "codex")
         .then(|| super::codex_words::gate_off(ctx.words))
         .flatten();
@@ -467,7 +471,8 @@ pub(crate) fn wrap(
     ));
     // Request PA-2: derm's gate on the harness's own command line, since
     // the project home is the chat's to write (`project::harness_gate`).
-    let mut gate = project::harness_gate(&harness, &helper, pi_pkg.as_deref());
+    let mut gate =
+        project::harness_gate(&harness, &helper, pi_pkg.as_deref(), bridge_dir.as_deref());
     if off.is_some() {
         // `--ungated` let the words through: no gate is claimed.
         gate.expected = false;
@@ -526,6 +531,16 @@ pub(crate) fn wrap(
     if !gate.line.is_empty() {
         eprintln!("{}", gate.line);
     }
+    // PC-1: what a hook reads in the bridge folder its arguments name.
+    if let Ok(slot) = super::BRIDGE.lock() {
+        if let Some(b) = slot.as_ref() {
+            let home = assign.iter().filter(|(k, _)| k == "HOME");
+            let home = home.map(|(_, v)| (crate::gate::given::STARTED_HOME, v.as_str()));
+            let vars = launch.env_set.iter().chain(&set);
+            b.give(vars.map(|(k, v)| (k.as_str(), v.as_str())).chain(home))
+                .map_err(|e| (1, format!("the chat's bridge: {e}")))?;
+        }
+    }
     // Review R1 and R2 (case RV-1): Claude Code reads the project home's
     // settings, whose `env` would outrank argv; every variable derm sets
     // that is not a secret goes into derm's flag block too.
@@ -546,6 +561,9 @@ pub(crate) fn wrap(
             ctx.token,
         )
         .map_err(|e| (1, e))?;
+        if let Some(dir) = &bridge_dir {
+            crate::run::claude_gate::name_bridge(&mut launch.args, dir).map_err(|e| (1, e))?;
+        }
     }
     rewrite(
         launch,
@@ -1358,6 +1376,34 @@ fn everyone_can_run(p: &Path) -> bool {
             .all(|d| std::fs::metadata(d).is_ok_and(|m| m.permissions().mode() & 0o001 != 0))
 }
 
+/// Where derm's Pi package looks for derm, in its order, past the account's
+/// own home, where no chat can put one (`packages/derm-pi/src/serve/
+/// client.ts`, `installCandidates`).
+const PI_LOOKS: &[&str] = &[
+    "/home/linuxbrew/.linuxbrew/bin/derm",
+    "/usr/local/bin/derm",
+    "/usr/bin/derm",
+];
+
+/// PC-2: the package takes the first derm it finds and refuses every call
+/// when that one is not root's, so the start refuses unless it is root's and
+/// the same build as `helper`.
+fn pi_finds(looks: &[&str], helper: &str, trusted: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let fix = format!("install it: sudo install -m 0755 {helper} /usr/local/bin/derm");
+    let there = |p: &&&str| std::fs::symlink_metadata(p).is_ok();
+    let why = match looks.iter().find(there) {
+        None => format!("there is none in {}", looks.join(", ")),
+        Some(p) if !trusted(p) => format!("{p} comes first and is not root's alone"),
+        Some(p) if !same_bytes(Path::new(p), Path::new(helper)) => {
+            format!("{p} comes first and is another build")
+        }
+        Some(_) => return Ok(()),
+    };
+    Err(format!(
+        "derm's Pi package runs the first derm it finds, and {why}, so every call of this chat would be refused or judged by another derm; {fix}. Not starting Pi"
+    ))
+}
+
 fn same_bytes(a: &Path, b: &Path) -> bool {
     let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
         return false;
@@ -1389,6 +1435,25 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PC-2: the first derm there must be root's and this build.
+    #[test]
+    fn pi_starts_only_when_its_package_finds_this_derm() {
+        let d = std::env::temp_dir().join(format!("derm-pifinds-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let at = |n: &str| d.join(n).display().to_string();
+        let (helper, first, second) = (at("helper"), at("first"), at("second"));
+        std::fs::write(&helper, "one").unwrap();
+        let looks = [first.as_str(), second.as_str()];
+        let says = |ok: bool| pi_finds(&looks, &helper, &|_| ok).err().unwrap_or_default();
+        assert!(says(true).contains("there is none in"));
+        std::fs::write(&second, "one").unwrap();
+        assert_eq!(says(true), "");
+        assert!(says(false).contains("not root's"));
+        std::fs::write(&first, "two").unwrap();
+        assert!(says(true).contains("first comes first and is another build"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     /// [`super::admit`] at a Landlock ABI on a kernel of that age, and what
     /// it said.

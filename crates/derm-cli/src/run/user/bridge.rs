@@ -97,6 +97,15 @@ impl Bridge {
     pub fn token_file(&self) -> &Path {
         &self.token_file
     }
+    /// What the chat's hooks read beside the folder's own files
+    /// (`gate::given::VARS_FILE`), written before the harness starts.
+    pub fn give<'a>(&self, vars: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
+        let vars: std::collections::BTreeMap<_, _> = vars
+            .filter(|(k, _)| crate::gate::given::in_the_vars_file(k))
+            .collect();
+        let text = serde_json::to_vec(&vars).map_err(|e| e.to_string())?;
+        write_new(&self.dir.join(crate::gate::given::VARS_FILE), &text, 0o644)
+    }
     /// LOG-1: connections closed unserved because a cap was full. The hook
     /// behind one could not ask, or could not leave its record, so `run.stop`
     /// carries the count, where the chat cannot write it.
