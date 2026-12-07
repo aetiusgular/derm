@@ -1414,11 +1414,14 @@ fn m6_rv6_1_openclaw_keeps_a_literal_at_when_its_first_folder_exists() {
     );
     asks_with(&p, &c);
     asks_everywhere(&c, &env());
-    // Pi 1.6.0 opens the ordinary `sub/é.md`.
-    allowed_with(
-        &p,
-        &call("pi", "read", json!({"path": "@sub/\u{e9}.md"}), Some(cwd)),
-    );
+    // Pi 1.6.0 opens the ordinary `sub/é.md`. macOS takes both forms of `é`
+    // as one name, so there the spelling as written is the link: it asks.
+    let pi = call("pi", "read", json!({"path": "@sub/\u{e9}.md"}), Some(cwd));
+    if cfg!(target_os = "macos") {
+        asks_with(&p, &pi);
+    } else {
+        allowed_with(&p, &pi);
+    }
 }
 
 /// RV6-1, the first branch of `resolveLocalReadPath`: a `media://` field
