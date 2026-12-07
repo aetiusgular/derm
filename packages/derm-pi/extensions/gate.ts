@@ -24,7 +24,7 @@ import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { askUser, cardText } from "../src/ask.ts";
-import { asksGoToTheHarness, notReached, OPEN_AN_APPROVER } from "../src/asks.ts";
+import { unansweredAskGoesToTheHarness, notReached, OPEN_AN_APPROVER } from "../src/asks.ts";
 import { approve, type ApproveOutcome, type ApproveRequest } from "../src/daemon.ts";
 import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
 import { harnessId, OMP, ompToolName } from "../src/harness.ts";
@@ -255,7 +255,8 @@ export function createGate(options: GateOptions = {}) {
         if (!alone) {
           return "by" in answer && answer.by === "timeout" ? refused("ask timed out", `${d.reason}; ask timed out${OPEN_AN_APPROVER}`) : refused("not approved", `${d.reason}; declined in derm`);
         }
-        if (problem !== undefined || !(options.optedIn ?? (() => asksGoToTheHarness(home())))()) {
+        const file = policyPath(environment(), options.home);
+        if (!unansweredAskGoesToTheHarness({ home: home(), file: typeof file === "string" ? file : undefined, problem }, options.optedIn)) {
           const why = "unreachable" in answer ? `the derm daemon is not reachable (${answer.unreachable})${notReached(environment())}` : `none is connected${OPEN_AN_APPROVER}`;
           return refused("no approver", `${d.reason}; ask needs an approver and ${why}`);
         }

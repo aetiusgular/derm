@@ -1,20 +1,32 @@
 # derm v0.1.4
 
-Two changes to what the gates answer. Read the first one before you update: a question derm's approver does not answer is now a no in every agent. No change to the policy's format or the protocol.
+**Read this before you update.** A question derm's approver does not answer is now a no, in every agent. With no policy file every tool call is a question, so for most people without one every tool call is refused until they do one of these:
+
+- **Get the agent's own prompt back**, as in v0.1.3. It is safe only when only a person can answer that prompt. It works with or without a policy file:
+
+  ```sh
+  mkdir -p ~/.derm && chmod 700 ~/.derm
+  echo '{ "version": 1, "askFallback": "harness" }' > ~/.derm/asks.json
+  chmod 600 ~/.derm/asks.json
+  ```
+
+  Codex, OpenCode and Kilo Code have no such prompt, so there the answer stays a no. So it does in Claude Code's `bypassPermissions` and `dontAsk` modes ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
+- **Answer in derm**: start the agent with `derm run <agent> --boundary none` and keep `derm watch --approve` open in your own terminal.
+- **Write rules** in `~/.derm/policy.json` for what may run without a question.
+
+No change to the policy's format or the protocol.
 
 ## Changes since v0.1.3
 
-- **An ask nobody answers is a no, in every agent.** In v0.1.3, Claude Code, Gemini CLI, Hermes Agent and OpenClaw showed their own prompt when derm's approver was not there, and Pi and oh-my-pi always did. Something other than you can answer such a prompt. Now only a yes in `derm watch --approve` runs the call, and Pi and oh-my-pi ask there too. The agent is told why a call was refused and what you can do.
-- **Every question is now a no** in these cases. Give what you want to run an `allow` rule in `~/.derm/policy.json`:
+- **An ask nobody answers is a no, in every agent.** In v0.1.3, Claude Code, Gemini CLI, Hermes Agent and OpenClaw showed their own prompt when derm's approver was not there, and Pi and oh-my-pi always did. Something other than you can answer such a prompt. Now derm's approver is asked first everywhere, Pi and oh-my-pi included, and the agent is told why a call was refused.
+- **Without the setting above, every question is a no** in these cases:
   - a chat not started with `derm run`;
   - a chat under `derm run --boundary srt` or `--boundary sbx`;
   - no daemon running, or `--no-daemon`;
   - no `derm watch --approve` open.
-
-  With no policy file, or one derm cannot use, every call is a question, so in these cases every call is refused.
-- **To keep the agent's own prompt**, write `{ "version": 1, "askFallback": "harness" }` to `~/.derm/asks.json` (`chmod 600`), beside your policy. It is safe only when only a person can answer that prompt. Codex, OpenCode and Kilo Code have no such prompt, so there the answer stays a no ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
-- **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents. This covers file tools, and shell commands that name such a file.
-- **A file tool's write is checked where it really leads**, derm's own folder first. If derm cannot tell, it asks.
+- **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents.
+- **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
+- **A file tool's write is checked where it really leads**, derm's own folder first. If derm cannot read the path as one plain path, or cannot tell where it leads, it asks.
 - **`derm status`** says where an ask goes now.
 
 ## What derm does not do
@@ -23,6 +35,8 @@ Two changes to what the gates answer. Read the first one before you update: a qu
 - `claude -p` in a folder you have not vetted is unsafe.
 - A script an agent runs can still write the files above.
 - Writes by shell commands through existing links are not covered.
+- An MCP tool is read by its name and its fields' names. One that writes under other names is not seen.
+- Some agents run the call when the gate crashes or runs out of time. `derm status` says which.
 - `package.json` and `Makefile` do not ask. They run when someone runs them, and a question on every edit would be answered without reading.
 
 # derm v0.1.3

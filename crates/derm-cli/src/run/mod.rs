@@ -355,10 +355,15 @@ fn run(argv: &[String], env: &RunEnv) -> Result<u8, (u8, String)> {
             .unwrap_or_else(|| format!("{}/.derm/policy.json", home.trim_end_matches('/'))),
         policy_regular: false,
         asks_regular: false,
+        policy_missing: false,
     };
     let inputs = plan::Inputs {
         policy_regular: regular_private_file(Path::new(&inputs.policy)),
         asks_regular: regular_private_file(&Path::new(&inputs.home).join(".derm/asks.json")),
+        policy_missing: Path::new(&inputs.policy)
+            == Path::new(&inputs.home).join(".derm/policy.json")
+            && std::fs::symlink_metadata(&inputs.policy)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;

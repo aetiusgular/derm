@@ -70,6 +70,8 @@ pub struct Inputs<'a> {
     pub policy_regular: bool,
     /// `~/.derm/asks.json` is such a file too.
     pub asks_regular: bool,
+    /// There is no `~/.derm/policy.json`, and no other policy is named.
+    pub policy_missing: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -315,21 +317,21 @@ pub fn build(i: &Inputs) -> Result<Plan, String> {
                 && !i.policy.contains("/../")
                 && !i.policy.contains("/./")
                 && i.policy_regular;
-            let allow_read = if policy_ok {
-                // What an unanswered ask becomes, beside it, the same way.
-                let asks = i
-                    .asks_regular
-                    .then(|| json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
-                std::iter::once(json!({"path": i.policy, "literal": true}))
-                    .chain(asks)
-                    .collect()
+            let mut allow_read = if policy_ok {
+                vec![json!({"path": i.policy, "literal": true})]
             } else {
                 notes.push(format!(
-                    "derm run: {} is not a regular .json file of yours directly in {derm_dir} (no link, one name, not writable by others), so srt keeps it hidden and the gate inside finds no policy: every call will ask, and under srt an ask is a no",
+                    "derm run: {} is not a regular .json file of yours directly in {derm_dir} (no link, one name, not writable by others), so srt keeps it hidden and the gate inside finds no policy: every call will ask, and no approver can be reached under srt",
                     i.policy
                 ));
                 vec![]
             };
+            // What an unanswered ask becomes, the same way: beside the policy,
+            // or alone when there is none. Never beside one srt keeps hidden,
+            // which may hold a deny.
+            if i.asks_regular && (policy_ok || i.policy_missing) {
+                allow_read.push(json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
+            }
             let mut allow_write = vec![i.cwd.clone()];
             allow_write.extend(state_dirs.iter().cloned());
             allow_write.push("/tmp".into());
@@ -506,6 +508,7 @@ mod tests {
             policy: "/home/u/.derm/policy.json".into(),
             policy_regular: true,
             asks_regular: false,
+            policy_missing: false,
         }
     }
 
@@ -780,7 +783,8 @@ mod tests {
             serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
         assert_eq!(s["filesystem"]["allowRead"], json!([]));
         // `asks.json` is opened beside a policy, when it is a file of the
-        // person's alone, and never without one.
+        // person's alone, and alone when there is no policy at all; never
+        // beside one that srt keeps hidden.
         for (policy, expected) in [
             (
                 true,
@@ -798,6 +802,14 @@ mod tests {
                 serde_json::from_str(build(&i).unwrap().srt_settings.as_deref().unwrap()).unwrap();
             assert_eq!(s["filesystem"]["allowRead"], expected);
         }
+        let mut i = inputs(&args);
+        (i.policy_regular, i.policy_missing, i.asks_regular) = (false, true, true);
+        let s: serde_json::Value =
+            serde_json::from_str(build(&i).unwrap().srt_settings.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            s["filesystem"]["allowRead"],
+            json!([{"path": "/home/u/.derm/asks.json", "literal": true}])
+        );
     }
 
     #[test]

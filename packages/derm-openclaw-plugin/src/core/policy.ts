@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { asksGoToTheHarness } from "./asks.ts";
+import { NO_POLICY_FILE, unansweredAskGoesToTheHarness } from "./asks.ts";
 import { decodeEscapes, fold } from "./fold.ts";
 import { insideFolder } from "./paths.ts";
 
@@ -35,7 +35,7 @@ export type LoadedPolicy = {
   problem?: string;
   /** The file it came from. */
   file?: string;
-  /** The person's `askFallback: "harness"` in ~/.derm/asks.json; only beside a policy that loaded. */
+  /** An ask no approver answered goes to the harness's own prompt (asks.ts). */
   askFallback?: boolean;
 };
 
@@ -81,7 +81,7 @@ export function loadPolicyFrom(env: NodeJS.ProcessEnv = process.env, cwd: string
   }
   const file = policyPath(env);
   const loaded = loadPolicy(file);
-  return { ...loaded, file, ...(loaded.problem === undefined && asksGoToTheHarness(homedir()) ? { askFallback: true } : {}) };
+  return { ...loaded, file, ...(unansweredAskGoesToTheHarness({ home: homedir(), file, problem: loaded.problem }) ? { askFallback: true } : {}) };
 }
 
 const TOOL_PATTERN = /^(\*|[a-z0-9_]+\/(\*|[a-z0-9_]+)|[a-z0-9_]+)$/;
@@ -185,7 +185,7 @@ export function loadPolicy(file: string = policyPath()): LoadedPolicy {
     return { policy: result };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
-    return { policy: emptyPolicy(), problem: code === "ENOENT" ? "no policy file" : "policy file unreadable" };
+    return { policy: emptyPolicy(), problem: code === "ENOENT" ? NO_POLICY_FILE : "policy file unreadable" };
   } finally {
     if (fd !== undefined) closeSync(fd);
   }

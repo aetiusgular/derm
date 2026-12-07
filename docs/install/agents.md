@@ -67,10 +67,12 @@ Only a chat started with `derm run --boundary none` can reach the approver. In t
 | With no daemon running, or `--no-daemon` | all |
 | With no `derm watch --approve` open | all |
 
-**The agent's own prompt instead.** Write `~/.derm/asks.json`, beside your policy and writable by you alone (`chmod 600`):
+**The agent's own prompt instead.** Write `~/.derm/asks.json`, with or without a policy, writable by you alone:
 
-```json
-{ "version": 1, "askFallback": "harness" }
+```sh
+mkdir -p ~/.derm && chmod 700 ~/.derm
+echo '{ "version": 1, "askFallback": "harness" }' > ~/.derm/asks.json
+chmod 600 ~/.derm/asks.json
 ```
 
 An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only when only a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you.
@@ -79,11 +81,11 @@ Codex, OpenCode and Kilo Code have no such prompt, so there an ask stays a deny.
 
 Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands ([changelog](https://code.claude.com/docs/en/changelog)). On current versions Claude Code's docs say the question normally goes to the prompt, with exceptions ([hooks](https://code.claude.com/docs/en/hooks)). Turn this setting on only where you know that only a person can answer.
 
-The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, and when no usable policy is beside it. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did.
+The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, and beside a policy derm cannot use, or with a `DERM_POLICY` that is not there. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did.
 
 ## Files that run later
 
-An `allow` rule for a write or a shell tool still asks when the call writes, or a command names, a file that runs later without anyone starting it: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents. A file tool's path is checked where it really leads. `package.json` and `Makefile` do not ask. A script an agent runs can still write any of these files, and so can a shell command through a link that is already there: use a sandbox or keep the shell on `ask`.
+An `allow` rule for a write or a shell tool still asks when the call writes, or a command names, a file that runs later without anyone starting it: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents. A file tool's path is checked where it really leads, and a path derm cannot read as one plain path asks: one longer than 4,096 characters, with quotes or spaces at its ends, with a backslash or an invisible character, with a variable at its start, or an address derm does not know. A shell command that only reads such a file asks too (`cat .npmrc`), and no `allow` rule lifts that. A file tool's reads do not ask. For an MCP tool derm goes by the tool's name and the names of its fields, so a write under other names is not seen. `package.json` and `Makefile` do not ask. A script an agent runs can still write any of these files, and so can a shell command through a link that is already there: use a sandbox or keep the shell on `ask`.
 
 ## Before you rely on it
 

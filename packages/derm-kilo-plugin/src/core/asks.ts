@@ -9,6 +9,9 @@ import path from "node:path";
 
 const MAX_BYTES = 16 * 1024;
 
+/** The problem both policy loaders give for a file that is not there. */
+export const NO_POLICY_FILE = "no policy file";
+
 /** What a refused ask says to do next, on every harness. */
 export const START_WITH_DERM = "; to answer it yourself, start the agent with `derm run --boundary none` and keep `derm watch --approve` open in your own terminal, or decide it with a rule in ~/.derm/policy.json";
 export const OPEN_AN_APPROVER = "; to answer it yourself, open `derm watch --approve` in your own terminal, then try again";
@@ -82,4 +85,31 @@ export function asksGoToTheHarness(home: string, read?: (name: string) => string
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether there is no policy at all: none named elsewhere, and nothing at
+ * ~/.derm/policy.json, not even a link that leads nowhere.
+ */
+function noPolicyFile(policy: { home: string; file: string | undefined; problem: string | undefined }): boolean {
+  const own = path.join(policy.home, ".derm", "policy.json");
+  if (policy.problem !== NO_POLICY_FILE || policy.file !== own) return false;
+  try {
+    lstatSync(own);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/**
+ * The one place that decides whether an ask no approver answered goes to the
+ * agent's own prompt, for every harness. `problem` says why the policy was
+ * not used. With no policy file every call is an ask, and this is what
+ * becomes of it. A policy that is there and cannot be used may hold a deny,
+ * so beside one the answer is no.
+ */
+export function unansweredAskGoesToTheHarness(policy: { home: string; file: string | undefined; problem: string | undefined }, optedIn: () => boolean = () => asksGoToTheHarness(policy.home)): boolean {
+  if (policy.problem !== undefined && !noPolicyFile(policy)) return false;
+  return optedIn();
 }

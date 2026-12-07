@@ -2,7 +2,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { asksGoToTheHarness, fromThePerson, notReached, RULE_ONLY, START_WITH_DERM } from "./asks.ts";
+import { asksGoToTheHarness, fromThePerson, NO_POLICY_FILE, notReached, RULE_ONLY, START_WITH_DERM, unansweredAskGoesToTheHarness } from "./asks.ts";
 import { whereItLeads, writtenPaths } from "./later.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "derm-asks-"));
@@ -41,6 +41,18 @@ describe("~/.derm/asks.json", () => {
     expect(at(lo, "")).toBe(false);
     expect(at(lo, mounts([derm, "tmpfs"], [path.join(derm, "asks.json"), "ext4"]))).toBe(true);
     expect(at(open("net/dev"), mounts(["/", "ext4"], ["/run", "tmpfs"]))).toBe(true);
+  });
+  it("is decided in one place, with no policy file and beside one that cannot be used", () => {
+    const h = home(good);
+    const file = path.join(h, ".derm", "policy.json");
+    const at = (f: string | undefined, problem?: string) => unansweredAskGoesToTheHarness({ home: h, file: f, problem }, () => asksGoToTheHarness(h, open));
+    expect(at(file)).toBe(true);
+    expect(at(file, NO_POLICY_FILE)).toBe(true);
+    // A variable can name a file that is not there.
+    expect(at(path.join(h, "other.json"), NO_POLICY_FILE)).toBe(false);
+    expect(at(file, "policy file is not valid JSON")).toBe(false);
+    symlinkSync("nowhere", file);
+    expect(at(file, NO_POLICY_FILE)).toBe(false);
   });
   it("a refusal names a step that works where the chat runs", () => {
     expect(notReached({ DERM_BOUNDARY: "srt" })).toBe(RULE_ONLY);

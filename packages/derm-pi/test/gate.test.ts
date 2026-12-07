@@ -270,10 +270,10 @@ describe("ask through a fake RPC client (Pi rpc-mode.js:47-85; case 63)", () => 
 });
 
 describe("the policy file (contract section 1; rules section 5, item 4)", () => {
-  it("no file: every call asks, and with no policy to opt in beside it is refused with the reason", async () => {
+  it("no file: every call is ask, and the card of a person who opted in says so", async () => {
     const s = setup({ policy: null, answer: () => ({ confirmed: false }) });
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("no rule (no policy file)") });
-    expect(s.client.requests).toEqual([]);
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
+    expect(s.client.requests[0]?.message).toContain("no rule (no policy file)");
   });
 
   it("a group-writable file is not used", async () => {

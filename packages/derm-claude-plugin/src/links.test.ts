@@ -166,6 +166,7 @@ const UNPLAIN: [string, () => string][] = [
   ["a leading @, absolute", () => `@${inProject("lp")}`],
   ["double quotes around it", () => `"${inProject("lp")}"`],
   ["single quotes around it", () => `'${inProject("lp")}'`],
+  ["angle brackets around it", () => `<${inProject("lp")}>`],
   ["one stray quote", () => 'a.txt"'],
   ["a place in the file", () => "lp:5"],
   ["a NUL", () => "a\0.txt"],

@@ -15,6 +15,7 @@
 // finding S11: a stat by path, then a read by path, left a window in which
 // the path could be swapped).
 
+import { NO_POLICY_FILE } from "./asks.ts";
 import { constants, promises as fsp, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -120,7 +121,7 @@ export class PolicyStore {
     } catch (err) {
       const code = (err as { code?: string }).code;
       this.cached = undefined;
-      if (code === "ENOENT") return { policy: defaultPolicy(), problem: "no policy file" };
+      if (code === "ENOENT") return { policy: defaultPolicy(), problem: NO_POLICY_FILE };
       if (code === "ELOOP" || code === "EMLINK") return { policy: defaultPolicy(), problem: "policy file is a symbolic link" };
       return { policy: defaultPolicy(), problem: "policy file unreadable" };
     }
