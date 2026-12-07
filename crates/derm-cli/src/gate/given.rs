@@ -38,7 +38,13 @@ pub const GIVEN: &[&str] = &[
     "DERM_ASKS",
     "DERM_POLICY",
     "DERM_MEMORY_STATE",
+    NO_POLICY,
 ];
+
+/// `derm run` found no policy file of the person's, and an unanswered ask
+/// goes to the harness's own prompt (`policy::unanswered`): for a gate in a
+/// sandbox that hides `~/.derm`.
+pub const NO_POLICY: &str = "DERM_NO_POLICY";
 
 /// Set in a gate's [`Env`] by [`for_hook`] alone: a live `derm run` that gave
 /// this chat its token is above this process.

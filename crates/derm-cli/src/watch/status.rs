@@ -50,6 +50,7 @@ pub fn main(args: &Args) -> u8 {
     let rows = agents(&env, args.flag("--probe"));
     let daemon = daemon_state(&socket);
     let own_prompt = crate::gate::policy::asks_go_to_the_harness(env.home.as_deref());
+    let ask_line = crate::gate::policy::ask_line(env.home.as_deref());
     let out = std::io::stdout();
     let mut out = out.lock();
     if args.flag("--json") {
@@ -61,7 +62,7 @@ pub fn main(args: &Args) -> u8 {
             serde_json::to_string_pretty(&doc).unwrap_or_default()
         );
     } else {
-        let _ = writeln!(out, "{}", render(&rows, &daemon, own_prompt));
+        let _ = writeln!(out, "{}", render(&rows, &daemon, own_prompt, ask_line));
         let policy = crate::gate::policy::policy_line(env.home.as_deref());
         let _ = writeln!(out, "\n{policy}");
     }
@@ -654,7 +655,7 @@ fn alive(pid: u32) -> bool {
     derm_core::platform::peer::start_time(pid).is_some()
 }
 
-pub fn render(rows: &[Value], daemon: &Value, own_prompt: bool) -> String {
+pub fn render(rows: &[Value], daemon: &Value, own_prompt: bool, ask_line: &str) -> String {
     let mut out = String::new();
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     out.push_str(&format!(
@@ -767,7 +768,7 @@ pub fn render(rows: &[Value], daemon: &Value, own_prompt: bool) -> String {
         }
     }
     out.push('\n');
-    out.push_str(crate::gate::policy::ask_fallback_line(own_prompt));
+    out.push_str(ask_line);
     out.push_str("\n\n");
     out.push_str(&render_daemon(daemon));
     out.trim_end().to_string()
@@ -975,7 +976,12 @@ mod tests {
             serde_json::json!({"id": "claude-code", "registered": "yes", "registeredDetail": "derm@derm installed (plain yes)"}),
             serde_json::json!({"id": "pi", "registered": "no", "registeredDetail": "no derm-pi in packages of /home/someone/.pi/agent/settings.json: pi install <folder>/packages/derm-pi, from the release's source archive or a clone (docs/install/agents.md)\u{1b}[2J"}),
         ];
-        let out = render(&rows, &serde_json::json!({}), false);
+        let out = render(
+            &rows,
+            &serde_json::json!({}),
+            false,
+            crate::gate::policy::ask_fallback_line(false, false),
+        );
         assert_eq!(out.matches(cmd).count(), 2, "{out}");
         assert!(!out.contains("plain yes"), "{out}");
         assert!(out.contains("(docs/install/agents.md)\\u{1B}[2J"), "{out}");
@@ -1097,7 +1103,12 @@ mod tests {
             "chats": [{"chat": "derm-aaaaaaaaaaaa", "harness": "claude-code", "boundary": "none", "alive": true,
                        "fullAccessFlags": ["--dangerously-skip-permissions"]}]
         });
-        let out = render(&rows, &daemon, false);
+        let out = render(
+            &rows,
+            &daemon,
+            false,
+            crate::gate::policy::ask_fallback_line(false, false),
+        );
         assert!(
             out.contains("2.1.318 (Claude Code) (unverified at 2.1.318)"),
             "{out}"
@@ -1137,7 +1148,12 @@ mod tests {
     fn codex_and_gemini_say_they_fail_open_and_planned_rows_say_planned() {
         let dir = std::env::temp_dir().join(format!("derm-status2-{}", std::process::id()));
         let rows = agents(&env(&dir), false);
-        let text = render(&rows, &json!({"running": false, "error": "x"}), false);
+        let text = render(
+            &rows,
+            &json!({"running": false, "error": "x"}),
+            false,
+            crate::gate::policy::ask_fallback_line(false, false),
+        );
         let line = |id: &str| {
             text.lines()
                 .find(|l| l.starts_with(&format!("{id} ")))

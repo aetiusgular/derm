@@ -1606,19 +1606,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // for `derm acp`'s answers (FPW-S2, FPWR-4, FPWR-5).
     let (mut policy_file, policy_problem) = load_policy_checked(&policy_path, false, &cwd);
     crate::gate::policy::ask_inside(&mut policy_file, Path::new(&home), Path::new(&cwd));
-    if crate::gate::policy::may_opt_in(
-        policy_problem.as_deref(),
-        Path::new(&policy_path),
-        named_policy.is_none(),
-    ) {
+    {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
         #[cfg(not(unix))]
         let mine = |_uid: u32| true;
-        policy_file.ask_fallback = crate::gate::policy::ask_fallback(Path::new(&home), &mine);
+        policy_file.ask_fallback = crate::gate::policy::unanswered(
+            policy_problem.as_deref(),
+            named_policy.is_some(),
+            Path::new(&home),
+            false,
+            &mine,
+        );
         policy_file.own_paths =
             crate::gate::policy::own_paths(Path::new(&policy_path), Path::new(&home));
     }
+    let no_policy = policy_problem.is_some()
+        && policy_file.ask_fallback == derm_core::policy::AskFallback::Harness;
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
         eprintln!("derm run: {policy_path}: {why}");
@@ -2045,7 +2049,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .env_set
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)));
+            .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)))
+            .chain(no_policy.then_some((crate::gate::given::NO_POLICY, "1")));
         let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
             .ok_or((1, "this process's start time cannot be read".to_string()))?;
         let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
