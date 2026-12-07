@@ -558,6 +558,15 @@ fn h8_a_policy_made_in_a_sandboxs_own_derm_folder_is_not_read() {
     ));
     assert!(!bound.contains("no policy file of yours"), "{bound}");
     assert!(!bound.contains("no rule"), "{bound}");
+    // The opt-in bound in with no policy beside it: the person's may be one
+    // srt does not open (a link), so it is not "no policy file".
+    let asks = c.project().join("home/.derm/asks.json");
+    private(&asks, r#"{"version":1,"askFallback":"harness"}"#);
+    let opted = says(&format!(
+        "touch {d}/asks.json && mount --bind {t}/asks.json {d}/asks.json"
+    ));
+    assert!(opted.contains("\"permissionDecision\":\"deny\""), "{opted}");
+    assert!(!opted.contains("light tier fails closed"), "{opted}");
 }
 
 /// An agent account's chat (`derm run --account`): in its Landlock domain,

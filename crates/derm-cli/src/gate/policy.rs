@@ -287,7 +287,7 @@ pub(crate) fn load_for_hook(
     );
     // A bridge with no policy copy may be a policy `derm run` did not copy (a
     // link), so there the opt-in needs one that loaded.
-    if may_opt_in(problem.as_deref(), &path, set.is_none()) {
+    if may_opt_in(problem.as_deref(), &path, set.is_none(), &home) {
         policy.ask_fallback = if super::daemon::account_chat() {
             #[cfg(unix)]
             let choice = bridge_fallback(env, cwd, &path, Path::new(derm_core::owner::BRIDGES));
@@ -351,10 +351,13 @@ pub(crate) fn own_paths(policy: &Path, home: &Path) -> derm_core::policy::OwnPat
 
 /// Whether `asks.json` counts beside the policy at `path`: one that loaded,
 /// or no file at all where the `default` would be. A policy that is named
-/// and gone, or cannot be used, may have been the stricter one.
-pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool) -> bool {
+/// and gone, or cannot be used, may have been the stricter one, and so may
+/// one a sandbox hides (srt opens no policy that is a link).
+pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool, home: &Path) -> bool {
+    use super::locallog;
     problem.is_none()
         || (default
+            && locallog::kept_away(home, &locallog::System::real()).is_none()
             && std::fs::symlink_metadata(path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
 }

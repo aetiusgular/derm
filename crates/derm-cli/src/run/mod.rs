@@ -1879,6 +1879,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         policy_problem.as_deref(),
         Path::new(&policy_path),
         named_policy.is_none(),
+        Path::new(&home),
     ) {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
