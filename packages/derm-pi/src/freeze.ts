@@ -33,8 +33,8 @@
 // arguments without touching the frozen object (extensibility/shared-events.ts:
 // 331-379), so this does not cover that route there; recorded in the README.
 //
-// `DERM_PI_FREEZE_INPUT=0`, read from the harness's own environment, turns it
-// off for a tool that changes its own arguments while it runs.
+// `"pi": {"freezeInput": false}` in ~/.derm/settings.json (content-switch.ts)
+// turns it off for a tool that changes its own arguments while it runs.
 
 const MAX_DEPTH = 64;
 
@@ -51,9 +51,4 @@ export function deepFreeze(value: unknown, depth = 0, seen: Set<object> = new Se
   }
   Object.freeze(value);
   return ok;
-}
-
-export function freezeEnabled(env: Record<string, string | undefined>): boolean {
-  const v = env.DERM_PI_FREEZE_INPUT;
-  return !(v === "0" || v === "off" || v === "false");
 }

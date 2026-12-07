@@ -119,7 +119,12 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
     // Drain the rest, so the agent's write never fails on a closed pipe.
     let _ = std::io::copy(stdin, &mut std::io::sink());
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
-    answer_with(agent, event, &buf, Deps::real(Env::process(), cwd))
+    answer_with(
+        agent,
+        event,
+        &buf,
+        Deps::real(crate::gate::given::for_hook(), cwd),
+    )
 }
 
 /// One call with the dependencies passed in.

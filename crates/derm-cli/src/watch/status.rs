@@ -60,8 +60,7 @@ pub fn main(args: &Args) -> u8 {
     let mut out = out.lock();
     if args.flag("--json") {
         let fallback = if own_prompt { "harness" } else { "refuse" };
-        let doc =
-            json!({"agents": rows, "daemon": daemon, "signin": signin, "askFallback": fallback});
+        let doc = json!({"agents": rows, "daemon": daemon, "signin": signin, "askFallback": fallback, "policy": crate::gate::policy::policy_line(env.home.as_deref())});
         let _ = writeln!(
             out,
             "{}",
@@ -70,6 +69,8 @@ pub fn main(args: &Args) -> u8 {
     } else {
         let _ = writeln!(out, "{}", render(&rows, &daemon, own_prompt));
         let _ = writeln!(out, "{}", render_signin(&signin));
+        let policy = crate::gate::policy::policy_line(env.home.as_deref());
+        let _ = writeln!(out, "\n{policy}");
     }
     0
 }

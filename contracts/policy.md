@@ -8,7 +8,7 @@ Schema: `contracts/policy.schema.json`. Fixtures: `fixtures/policy/policy.json` 
 
 ## 1. The file
 
-- Path: `$DERM_POLICY` if set, else `~/.derm/policy.json`. User-level only. `derm` never reads a project-level policy file, because an agent can write one (rules section 5, item 4).
+- Path: the one `derm run` gave the chat, else the one `~/.derm/gate.json` names, else `~/.derm/policy.json` ("What a gate believes", below). User-level only. `derm` never reads a project-level policy file, because an agent can write one (rules section 5, item 4).
 - Read lazily: no reader opens it at load or session start (corner case 46). Lane A reads it on the first `tool_call`.
 - A missing file is the default policy: no rules, so every call is `ask` (section 4, step 4), and `ask` times out to `deny`. A file that does not parse, or fails the schema, is treated as missing and the reason says so. Nothing fails open.
 
@@ -100,7 +100,17 @@ The answer carries `action`, `normalizedTool`, `reason` and `permission`. The re
 
 Codex 0.163.0's hooks see every shell call as `Bash` (lane F, read in `codex-rs` at `rust-v0.163.0` and seen in the contract run), so `shell`, `exec_command` and `local_shell` never reach a Codex hook; they stay in the list for other readers.
 
-A policy path given in `DERM_POLICY` that lies inside the session's folder is not used (the hook core's `loadPolicyFrom`, integration w1): a project's settings file can set the variable there. The default `~/.derm/policy.json` is exempt.
+A policy path from `derm run` or `gate.json` that lies inside the session's folder is not used: a project can write there. The default `~/.derm/policy.json` is exempt.
+
+**What a gate believes** (C27 and C31, Tony's calls of 6 and 7 Dec 2026). `derm hook` and `derm gate serve` read no derm variable they were started with, and find `~` in the system's record of the user, not in `HOME` (`crates/derm-cli/src/gate/given.rs`). A project's settings can set either. What they use instead:
+
+- `~/.derm/gate.json`, `{"version": 1, "policy": "/absolute/path"}`, for a policy kept somewhere else: a plain file with one name, yours, that no one else may write, in a `~/.derm` no one else may write. A file that breaks a rule is not used, and every call asks.
+- `~/.derm/run/chats/<chat>.json`, which `derm run` writes for each chat and removes at its end: the chat's id, token, socket, boundary, port, full access, asks and policy path, and `derm run`'s own pid and start time. It is 0600. A gate finds it by `--run-chat` in its own arguments (Claude Code under `derm run`), by the `derm run` it descends from, or inside srt as the one such file the sandbox opened. On macOS under srt it is opened by the name in `DERM_CHAT_ID`; Seatbelt opens no other chat's.
+- As an agents' user, and in derm's sbx VM, the start environment of the first process that runs as that user. An agents' user's paths must lie in one folder under `/run/derm-agent/<owner uid>`.
+
+A gate that finds none of these has no daemon, so its asks are refused: an agent started without `derm run`, and srt on Windows. It takes nothing from a variable, but two kinds refuse every call by being set where no chat file was found: one that says a `derm run` gave it a chat (a chat of an older derm, or a server of the agent's left from another chat), and a `DERM_POLICY` that names another file than the one the gate reads, which may be the stricter one. A chat file that is gone, or holds another token than the process `derm run` started was given, refuses every call too.
+
+The policy in use is a control file (section 4, step 7) by every path that leads to it: as named, each link, where they end, and each folder above it below your home folder or a top folder. `DERM_POLICY` set for `derm run` itself still names the policy for that chat. A user with no record (some containers) has no home, so no policy, and every ask is refused.
 
 ## 5. Per harness
 
@@ -113,7 +123,7 @@ A policy path given in `DERM_POLICY` that lies inside the session's folder is no
 
 | Any, through the daemon | `approve` in `daemon-protocol.md` | the first approver's answer, else `deny` at the timeout |
 
-A hook reaches the daemon only with a chat token: `DERM_CHAT_TOKEN`, or the file `DERM_CHAT_TOKEN_FILE` names, which `derm run --boundary none` writes. It never reads `daemon.token`, refuses a token file named `daemon.token`, and closes the connection when the daemon's `hello` reply says the token has daemon scope (integration w1; security finding S3). With no chat token an `ask` is `deny` in every harness.
+A hook reaches the daemon only with the chat token `derm run` gave it ("What a gate believes", above). It never reads `daemon.token`, refuses a token file named `daemon.token`, and closes the connection when the daemon's `hello` reply says the token has daemon scope (integration w1; security finding S3). With no chat token an `ask` is `deny` in every harness.
 
 **An ask no approver answered** (C25, Tony's call of 6 Dec 2026). In every harness, `derm gate serve`'s plugins and `derm acp` included, an `ask` runs the call only on an approver's yes. With `{"version": 1, "askFallback": "harness"}` in `~/.derm/asks.json` an ask that found no approver connected, or no daemon, goes to the harness's own prompt where it has one (the rows whose `coverage.ask` is `own-prompt`, Cursor's `beforeMCPExecution`, and the client of `derm acp`); an approver's no and a timeout stay `deny`, and so does every ask in full access. The setting has a file of its own because a derm that does not know a key of the policy refuses the whole policy, and one that does not know this file never opens it. It counts only from a regular file (no link) the person owns and no one else can write, in a folder no one else can write, with those two keys and no other, beside a policy that loaded. Anything else is `refuse`. Inside srt on Linux it counts only where srt bound the file in (`derm run` lists it as it lists the policy), and in derm's sbx VM never. No policy, variable, project file, harness's settings or plugin's message sets it. A plugin takes `harness` from `derm gate serve` only with `ownPrompt: true` beside it. A refusal says what the person can do, on every harness; inside srt on Linux that is a rule in the policy, since no approver can be reached there. Cline's hook cannot wait for an approver, so there every ask is `deny` unless the field opts in. A chat that runs as an agent account or the agents' user reads it from its own bridge folder (`projects.md`, "Asks in an account chat"), and from nowhere else.
 

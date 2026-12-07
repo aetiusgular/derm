@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 const REDACTED = "[redacted by derm]"; // the gate's mark (derm_core::redact)
 import { DermBlocked, after, before, defaultDeps, dermPathFile, type Deps } from "./opencode.ts";
 import * as entry from "./plugin.ts";
@@ -56,7 +57,7 @@ afterAll(async () => {
 // One co-process per environment, with derm by its absolute path (case 227).
 function deps(extra: Record<string, string> = {}, env?: Record<string, string>): Deps {
   const e = env ?? { DERM_POLICY: policyFile, ...daemon.env(), ...extra };
-  const s = new GateServe({ agent: "opencode", env: e, cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "opencode", env: given(e), cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
   live.push(s);
   return { ...defaultDeps(e), serve: () => s };
 }
@@ -174,12 +175,10 @@ function execFileSyncSpawn() {
 }
 
 describe("derm-path (fix pass 6, note BE section 3.2)", () => {
-  it("is beside opencode.json in OpenCode's global folder, where derm connect writes it", () => {
-    expect(dermPathFile({}, "/h")).toBe(path.join("/h", ".config", "opencode", "derm-path"));
-    expect(dermPathFile({ XDG_CONFIG_HOME: "/x" }, "/h")).toBe(path.join("/x", "opencode", "derm-path"));
-    // FP6-R11 (fix pass 7): a relative or padded value is OpenCode's too
-    // (xdg-basedir keeps it as it is); derm connect refuses to write there.
-    expect(dermPathFile({ XDG_CONFIG_HOME: "rel" }, "/h")).toBe(path.join("rel", "opencode", "derm-path"));
-    expect(dermPathFile({ XDG_CONFIG_HOME: "" }, "/h")).toBe(path.join("/h", ".config", "opencode", "derm-path"));
+  // Until C31 it followed XDG_CONFIG_HOME, as OpenCode's own config does
+  // (FP6-R11): a variable then chose the program that runs.
+  it("is in the person's own ~/.config/opencode, whatever XDG_CONFIG_HOME says", () => {
+    expect(dermPathFile("/h")).toBe(path.join("/h", ".config", "opencode", "derm-path"));
+    expect(dermPathFile("")).toBeUndefined();
   });
 });

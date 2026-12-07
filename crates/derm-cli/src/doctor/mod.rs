@@ -430,6 +430,12 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
     let id = s(row, "/id");
     let mut problems: Vec<String> = Vec::new();
     let secrets = secrets_check(env.home.as_deref(), &mut problems);
+    problems.extend(crate::gate::policy::unused_policy_warning(
+        env.home.as_deref(),
+    ));
+    if cfg!(debug_assertions) && !cfg!(test) {
+        problems.push("this derm is a debug build, which takes your home folder from the environment when DERM_TEST_HOME is set: for tests only, so install a release build".into());
+    }
 
     // The program and its version (case 81).
     let cli = row
@@ -1409,6 +1415,13 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
     }
     let scratch =
         std::env::temp_dir().join(format!("derm-doctor-{}", uuid::Uuid::new_v4().simple()));
+    // The hook takes the scratch policy from this process's chat file, as it
+    // takes a chat's from `derm run` (`gate::given`).
+    let chat = format!("doctor-{}", uuid::Uuid::new_v4().simple());
+    let chat_file = env
+        .home
+        .as_deref()
+        .map(|h| crate::gate::given::chat_file(Path::new(h), &chat));
     let result = (|| -> Result<Value, String> {
         let work = scratch.join("work");
         let pol = scratch.join("policy");
@@ -1429,6 +1442,14 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
             br#"{"version":1,"rules":[{"tool":"bash","action":"deny"}]}"#,
         )
         .map_err(|e| e.to_string())?;
+        let given = policy.to_string_lossy();
+        let home = env.home.as_deref().ok_or("no home folder")?;
+        let mine = crate::gate::given::ChatFile::mine(
+            &chat,
+            std::iter::once(("DERM_POLICY", given.as_ref())),
+        )
+        .ok_or("doctor's start time cannot be read")?;
+        crate::gate::given::write_chat(home, &mine).map_err(|e| e.to_string())?;
         // The agent's own input for a shell call (contracts/fixtures/
         // hook-dialects; Gemini's tool is `run_shell_command`).
         let input = if id == "gemini" {
@@ -1497,7 +1518,7 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         };
         cmd.current_dir(&work)
             .env_clear()
-            .env("DERM_POLICY", &policy)
+            .envs(derm_core::runtime::home_from_env().then_some(("DERM_TEST_HOME", "env")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1608,6 +1629,9 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         );
         Ok(json!({"state": state, "hook": hook, "saw": saw}))
     })();
+    if let Some(f) = &chat_file {
+        let _ = std::fs::remove_file(f);
+    }
     let _ = std::fs::remove_dir_all(&scratch);
     result.unwrap_or_else(|why| json!({"state": "not run", "why": why}))
 }

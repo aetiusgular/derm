@@ -35,17 +35,84 @@ pub fn socket_path() -> Option<PathBuf> {
     socket_path_with(home.as_deref(), cfg!(target_os = "macos"))
 }
 
-/// The user's home folder: `HOME` on Unix; `USERPROFILE` on Windows, which
-/// sets no `HOME` (lane Z's request; the daemon's
-/// `socket_path_ends_with_derm_daemon_sock` failed on the Windows runner).
-/// On Windows the socket path is `%USERPROFILE%\.derm\run\derm\daemon.sock`,
-/// the pointer file to the daemon's pipe.
+/// The person's home folder, where derm's policy, settings, tokens and socket
+/// are: from the system's record of this user (the password database; on
+/// Windows the profile folder of this process's token), never from `HOME` or
+/// `USERPROFILE`, which a project's settings can set for a hook. `None` for a
+/// user with no record. On Windows the socket path is `<profile>\.derm\run\
+/// derm\daemon.sock`, the pointer file to the daemon's pipe.
 pub fn home_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let key = "USERPROFILE";
-    #[cfg(not(windows))]
-    let key = "HOME";
-    std::env::var_os(key).map(PathBuf::from)
+    if home_from_env() {
+        return env_home();
+    }
+    record_home().filter(|h| h.is_absolute())
+}
+
+/// `HOME`, or `USERPROFILE` on Windows, as this process was given it: where a
+/// harness it starts keeps its files.
+pub fn env_home() -> Option<PathBuf> {
+    std::env::var_os(HOME_VAR).map(PathBuf::from)
+}
+
+/// The variable that names the home.
+pub const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
+/// For tests, whose homes are scratch folders: a debug build started with
+/// `DERM_TEST_HOME=env` takes the home from the environment. A release build
+/// holds no such code.
+#[cfg(debug_assertions)]
+pub fn home_from_env() -> bool {
+    std::env::var_os("DERM_TEST_HOME").is_some_and(|v| v == "env")
+}
+
+#[cfg(not(debug_assertions))]
+pub const fn home_from_env() -> bool {
+    false
+}
+
+/// The home in the system's record of this user.
+#[cfg(unix)]
+pub fn record_home() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 16 * 1024];
+    // SAFETY: an all-zero passwd is a valid value for getpwuid_r to fill.
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: the buffer and the struct outlive the call; `out` is null or
+    // points at `pw`.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut pw,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut out,
+        )
+    };
+    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: pw_dir is a NUL-terminated string inside `buf`.
+    let dir = unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) };
+    Some(PathBuf::from(OsStr::from_bytes(dir.to_bytes())))
+}
+
+#[cfg(windows)]
+pub fn record_home() -> Option<PathBuf> {
+    crate::platform::windows::profile_dir()
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn record_home() -> Option<PathBuf> {
+    None
+}
+
+/// Both homes when `HOME` names another folder than the person's record:
+/// (`HOME`'s, the record's).
+pub fn moved_home() -> Option<(PathBuf, PathBuf)> {
+    let (env, own) = (env_home()?, home_dir()?);
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (real(&env) != real(&own)).then_some((env, own))
 }
 
 /// `socket_path` from its inputs.

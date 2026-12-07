@@ -39,6 +39,7 @@ pub use acl::{
     only_owner_writes_file, open_private_file, owned_plain_dir, owner_of_file, owner_of_path,
     set_dacl_sddl,
 };
+pub use ident::profile_dir;
 pub use ident::{
     acceptable_owners, effective_user, is_superuser, real_user, trusted_owner, UserId,
 };

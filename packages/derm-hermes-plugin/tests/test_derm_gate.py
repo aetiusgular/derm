@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -210,6 +209,16 @@ def _built_derm():
     return str(built) if built.is_file() else None
 
 
+def _name_policy(home, policy):
+    """Names ``policy`` in ``~/.derm/gate.json``, where a gate reads it (C31)."""
+    derm = os.path.join(home, ".derm")
+    os.makedirs(derm, 0o700, exist_ok=True)
+    named = os.path.join(derm, "gate.json")
+    with open(named, "w") as f:
+        json.dump({"version": 1, "policy": policy}, f)
+    os.chmod(named, 0o600)
+
+
 @unittest.skipIf(_built_derm() is None, "no derm binary built (cargo build -p derm-cli, or DERM_TEST_BIN)")
 class RealDerm(unittest.TestCase):
     """derm hook hermes with a real policy file, no daemon."""
@@ -224,7 +233,8 @@ class RealDerm(unittest.TestCase):
                 {"tool": "write_file", "action": "ask"},
             ]}, f)
         os.chmod(self.policy, 0o600)
-        self.env = {"DERM_POLICY": self.policy, "DERM_DAEMON_SOCKET": os.path.join(self.dir, "absent.sock")}
+        _name_policy(self.dir, self.policy)
+        self.env = {"DERM_TEST_HOME": "env", "HOME": self.dir, "USERPROFILE": self.dir}
         self.saved = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         derm = _built_derm()
@@ -256,19 +266,11 @@ class RealDerm(unittest.TestCase):
         self.assertEqual(out["action"], "block")
         self.assertIn("ask needs an approver", out["message"])
         # C25: Hermes's own gate only with askFallback in ~/.derm/asks.json.
-        own = os.path.join(self.dir, ".derm", "policy.json")
-        os.mkdir(os.path.dirname(own), 0o700)
-        with open(self.policy) as f:
-            policy = json.load(f)
-        with open(own, "w") as f:
-            json.dump(policy, f)
-        os.chmod(own, 0o600)
         asks = os.path.join(self.dir, ".derm", "asks.json")
         with open(asks, "w") as f:
             json.dump({"version": 1, "askFallback": "harness"}, f)
         os.chmod(asks, 0o600)
-        with mock.patch.dict(os.environ, {"DERM_POLICY": own, "HOME": self.dir, "USERPROFILE": self.dir}):
-            out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
+        out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
         self.assertEqual(out["action"], "approve")
 
     def test_hermes_control_file_asks(self):

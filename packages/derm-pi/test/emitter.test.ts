@@ -41,6 +41,7 @@ function setup(env: Record<string, string> = ENV, fetchImpl?: FetchLike, setting
     now: () => t,
     newId: () => "prompt-1",
     intervalMs: 1000,
+    home: "/home/u",
     readSettings: () => settings(),
   });
   const pi = fakePi({ sessionId: "sess-9" });

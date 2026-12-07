@@ -57,9 +57,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function chatOf(ctx: BeforeCtx, env: NodeJS.ProcessEnv): string | undefined {
-  const fromEnv = env.DERM_CHAT_ID?.trim();
-  if (fromEnv) return fromEnv;
+/** The session's own chat; under `derm run` the co-process uses the run's (C31). */
+function chatOf(ctx: BeforeCtx): string | undefined {
   const id = ctx?.sessionId ?? ctx?.sessionKey;
   return typeof id === "string" && id !== "" ? id : undefined;
 }
@@ -85,7 +84,7 @@ export async function beforeToolCall(event: BeforeEvent, ctx: BeforeCtx, deps: D
   try {
     if (typeof event?.toolName !== "string" || event.toolName === "") return block("tool call has no tool name");
     const params = isPlainObject(event.params) ? event.params : {};
-    const chat = chatOf(ctx, deps.env);
+    const chat = chatOf(ctx);
     const id = typeof event.toolCallId === "string" && event.toolCallId !== "" ? event.toolCallId : undefined;
     const call: Call = { tool: toolForGate(event), input: params, ...(chat !== undefined ? { chat } : {}), ...(id !== undefined ? { toolUseId: id } : {}) };
     const s = deps.serve();
@@ -139,7 +138,7 @@ export async function afterToolCall(event: AfterEvent, ctx: BeforeCtx, deps: Dep
     const sha = createHash("sha256").update(serialized, "utf8").digest("hex");
     const s = deps.serve();
     const { count } = await redact(s, event?.result ?? null);
-    const chat = chatOf(ctx, deps.env);
+    const chat = chatOf(ctx);
     const id = typeof event?.toolCallId === "string" ? event.toolCallId : undefined;
     const tool = (await decide(s, { tool: toolForGate(event as BeforeEvent) || "unknown", input: {} }, false)).normalizedTool;
     await event_(s, {

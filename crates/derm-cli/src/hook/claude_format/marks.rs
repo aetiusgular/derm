@@ -248,7 +248,7 @@ pub fn is_derm_compat_node_command(_command: &str, _agent: &str) -> bool {
 /// grok command, and every such entry `failClosed` (Grok 1.0.71 and later
 /// read it).
 pub fn grok_gate_registered(env: &Env) -> bool {
-    let Some(home) = home_in(env, cfg!(windows)) else {
+    let Some(home) = gate_home(env) else {
         return false;
     };
     let Some(v) = read_json(&home.join(".grok").join("hooks").join("derm.json")) else {
@@ -314,10 +314,19 @@ pub fn home_in(env: &Env, windows: bool) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// The home whose harness files say a gate of derm's is registered: the
+/// person's, since a file there can make this hook stand aside.
+fn gate_home(env: &Env) -> Option<PathBuf> {
+    if derm_core::runtime::home_from_env() {
+        return home_in(env, cfg!(windows));
+    }
+    env.home()
+}
+
 /// derm's two Cursor entries (`connect/gates.json`) in
 /// `~/.cursor/hooks.json`, each `failClosed` (`cursorGateRegistered`).
 pub fn cursor_gate_registered(env: &Env) -> bool {
-    let Some(home) = home_in(env, cfg!(windows)) else {
+    let Some(home) = gate_home(env) else {
         return false;
     };
     let Some(v) = read_json(&home.join(".cursor").join("hooks.json")) else {

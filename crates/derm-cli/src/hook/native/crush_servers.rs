@@ -50,10 +50,9 @@ pub fn resolve(p: &Path) -> PathBuf {
     out
 }
 
-/// The home folder a reader uses: `HOME` trimmed, else the OS's.
+/// The home folder a reader uses: the person's.
 pub fn home_of(env: &Env) -> PathBuf {
-    env.get("HOME")
-        .map(PathBuf::from)
+    env.home()
         .or_else(derm_core::runtime::home_dir)
         .unwrap_or_default()
 }
@@ -297,6 +296,12 @@ fn base_name(p: &Path) -> String {
 pub fn crush_server_names(env: &Env, cwd: Option<&str>, home: &Path) -> ServerNames {
     let mut c = Collect::new();
     let dir = config_dir(env, home);
+    // A project may set a hook's variables. One that points away from the
+    // person's own folders can hide a server's name, so the list is not whole.
+    let none = Env::default();
+    if dir != config_dir(&none, home) || data_file(env, home) != data_file(&none, home) {
+        c.fail("a variable names Crush's config folder, and derm does not go by it alone".into());
+    }
     let mut json_files = vec![
         PathBuf::from("/etc/crush/crush.json"),
         dir.join("crush.json"),
@@ -339,4 +344,32 @@ pub fn crush_server_names(env: &Env, cwd: Option<&str>, home: &Path) -> ServerNa
         }
     }
     c.done()
+}
+
+#[cfg(test)]
+mod variable_tests {
+    use super::*;
+
+    /// H-7: a variable that points away from the person's own folders leaves
+    /// the list incomplete, so a split that is not forced asks.
+    #[test]
+    fn a_variable_that_moves_crushs_folders_leaves_the_list_incomplete() {
+        let home = std::env::temp_dir().join(format!("derm-crush-{}", std::process::id()));
+        let cwd = home.join("work");
+        std::fs::create_dir_all(cwd.join(".git")).unwrap();
+        let cwd = cwd.display().to_string();
+        let whole = |set: &[(&str, &str)]| crush_server_names(&Env::of(set), Some(&cwd), &home);
+        assert!(whole(&[]).complete, "{:?}", whole(&[]).why);
+        let own = home.join(".config").display().to_string();
+        assert!(whole(&[("XDG_CONFIG_HOME", &own)]).complete);
+        for k in [
+            "CRUSH_GLOBAL_CONFIG",
+            "CRUSH_GLOBAL_DATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        ] {
+            assert!(!whole(&[(k, "/elsewhere")]).complete, "{k}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

@@ -61,6 +61,10 @@ pub struct PolicyFile {
     /// this file: the gate's loader sets it from `~/.derm/asks.json`.
     #[serde(skip)]
     pub ask_fallback: AskFallback,
+    /// Where this file was loaded from, when that is outside `~/.derm`: its
+    /// paths are control files beside [`CONTROL_PATHS`]. Set by the loader.
+    #[serde(skip)]
+    pub own_paths: OwnPaths,
     #[serde(default)]
     pub servers: Vec<String>,
     #[serde(default)]
@@ -69,6 +73,80 @@ pub struct PolicyFile {
 
 fn default_ask_timeout() -> u32 {
     60
+}
+
+/// The paths a loaded policy is reached by, folded as a call's text is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnPaths {
+    /// The file: as named, each link on the way, and where they end.
+    files: Vec<String>,
+    /// Its folders, which a rename would take it with. Only the folder
+    /// itself counts, not another file in it.
+    folders: Vec<String>,
+}
+
+impl OwnPaths {
+    /// From absolute paths; `home` adds each one's `~` form.
+    pub fn new(files: &[String], folders: &[String], home: &str) -> OwnPaths {
+        let forms = |paths: &[String]| {
+            let mut out: Vec<String> = Vec::new();
+            for p in paths {
+                let p = p.replace('\\', "/");
+                let home = home.replace('\\', "/");
+                let tail = p
+                    .strip_prefix(home.trim_end_matches('/'))
+                    .map(str::to_string);
+                for f in [Some(p), tail.map(|t| format!("~{t}"))]
+                    .into_iter()
+                    .flatten()
+                {
+                    let f = fold_text(&f);
+                    if !out.contains(&f) {
+                        out.push(f);
+                    }
+                }
+            }
+            out
+        };
+        OwnPaths {
+            files: forms(files),
+            folders: forms(folders),
+        }
+    }
+
+    /// The path in `text` that is one of these, if any. A file also counts
+    /// by its last folder and name, as a relative path gives it.
+    fn named_in<'a>(&'a self, text: &str) -> Option<&'a str> {
+        let name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+        let whole = |path: &str, folder: bool| {
+            text.match_indices(path).any(|(i, _)| {
+                let mut rest = text[i + path.len()..].chars();
+                let mut next = rest.next();
+                if folder && next == Some('/') {
+                    next = rest.next();
+                    // `folder/.` is the folder too.
+                    if next == Some('.') {
+                        next = rest.next();
+                    }
+                }
+                let before = text[..i].chars().next_back();
+                next.is_none_or(|c| !name(c) && !(folder && c == '/'))
+                    && (path.starts_with(['/', '~']) || before.is_none_or(|c| !name(c)))
+            })
+        };
+        let file = self.files.iter().find(|f| {
+            let mut parts = f.rsplitn(3, '/');
+            let (last, dir) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            let tail = format!("{dir}/{last}");
+            whole(f, false)
+                || (!dir.is_empty()
+                    && dir != "~"
+                    && parts.next().is_some_and(|p| !p.is_empty())
+                    && whole(&tail, false))
+        });
+        file.or_else(|| self.folders.iter().find(|f| whole(f, true)))
+            .map(String::as_str)
+    }
 }
 
 /// `askFallback` (contract, section 5).
@@ -108,6 +186,7 @@ impl Default for PolicyFile {
             version: 1,
             ask_timeout_seconds: default_ask_timeout(),
             ask_fallback: AskFallback::Refuse,
+            own_paths: OwnPaths::default(),
             servers: Vec::new(),
             rules: Vec::new(),
         }
@@ -1790,6 +1869,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             return asked;
         }
         let d = allow_steps(
+            &policy.own_paths,
             &normalized,
             &folded,
             plain,
@@ -1896,12 +1976,20 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             );
         }
     }
-    allow_steps(&normalized, &folded, plain, escaped, rule_reason(winner))
+    allow_steps(
+        &policy.own_paths,
+        &normalized,
+        &folded,
+        plain,
+        escaped,
+        rule_reason(winner),
+    )
 }
 
 /// Step 7 for an allow that stands so far: control files, shell text the
 /// matcher cannot read, an install of section 6, PowerShell's plain words.
 fn allow_steps(
+    own: &OwnPaths,
     normalized: &str,
     folded: &str,
     plain: bool,
@@ -1924,6 +2012,13 @@ fn allow_steps(
             Action::Ask,
             Step::ControlPath(control),
             format!("input names a control file ({control})"),
+        );
+    }
+    if let Some(path) = texts.iter().find_map(|t| own.named_in(t)) {
+        return decide(
+            Action::Ask,
+            Step::ControlPath(".derm/"),
+            format!("input names a control file (your policy, {path})"),
         );
     }
     // On the folded, escape-decoded text: stricter than the raw input
@@ -2051,15 +2146,6 @@ impl std::fmt::Display for LoadProblem {
 
 /// Largest policy file read, in bytes. A bigger one is treated as invalid.
 pub const MAX_POLICY_BYTES: u64 = 1024 * 1024;
-
-/// `$DERM_POLICY` if set and not empty, else `~/.derm/policy.json`. User-level
-/// only: no project-level file is ever read (contract, section 1).
-pub fn default_path() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("DERM_POLICY").filter(|p| !p.is_empty()) {
-        return Some(std::path::PathBuf::from(p));
-    }
-    crate::runtime::home_dir().map(|h| h.join(".derm").join("policy.json"))
-}
 
 /// Parses and checks a policy file's text against the schema's limits.
 pub fn parse(text: &str) -> Result<PolicyFile, LoadProblem> {

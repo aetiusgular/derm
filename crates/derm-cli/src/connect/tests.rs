@@ -254,6 +254,12 @@ fn go(home: &Path, env: &MapEnv, answer: bool, args: &[&str]) -> Run {
     }
 }
 
+/// Names `policy` in `~/.derm/gate.json`.
+pub(super) fn name_policy(home: &Path, policy: &Path) {
+    let text = serde_json::json!({"version": 1, "policy": policy}).to_string();
+    crate::run::write_private(&crate::gate::given::gate_file(home), &text).unwrap();
+}
+
 fn no_env() -> MapEnv {
     MapEnv(HashMap::new())
 }
@@ -1122,7 +1128,8 @@ fn check_names_lists_the_pairs_in_the_user_project_and_policy_files() {
         fs::read_to_string(proj.join("opencode.json")).unwrap(),
         project_text
     );
-    // The policy's servers are read too, through DERM_POLICY when absolute.
+    // The policy's servers are read too, from the file ~/.derm/gate.json
+    // names.
     let pol = home.join("p.json");
     fs::write(
         &pol,
@@ -1135,11 +1142,8 @@ fn check_names_lists_the_pairs_in_the_user_project_and_policy_files() {
     )
     .unwrap();
     fs::remove_file(proj.join("opencode.json")).unwrap();
-    let env = MapEnv(HashMap::from([(
-        "DERM_POLICY".to_string(),
-        pol.display().to_string(),
-    )]));
-    let r = go(&home, &env, true, &["opencode", "--check-names"]);
+    name_policy(&home, &pol);
+    let r = go(&home, &no_env(), true, &["opencode", "--check-names"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
     assert!(r.out.contains("`search` (policy"), "{}", r.out);
     // A double-underscore agent has nothing to check.

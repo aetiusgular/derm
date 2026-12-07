@@ -14,6 +14,8 @@
 
 #![cfg(unix)]
 
+mod support;
+
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -54,20 +56,40 @@ fn home(name: &str, broken: bool) -> PathBuf {
     p
 }
 
+/// The chat's file with the scratch policy and `more`.
+fn give_policy(dir: &Path, more: &[(&str, &str)]) {
+    let policy = dir.join("policy.json").display().to_string();
+    let vars: Vec<(String, String)> = [("DERM_POLICY", policy.as_str())]
+        .iter()
+        .chain(more)
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    support::given::give(dir, "test", &vars);
+}
+
+/// Runs derm with the scratch policy and, when `token`, a project's own token and socket in its environment.
 fn run(dir: &Path, args: &[&str], stdin: &str, token: bool) -> Output {
+    give_policy(dir, &[]);
+    start(dir, args, stdin, token)
+}
+
+fn run_given(dir: &Path, args: &[&str], stdin: &str, given: &[(&str, &str)]) -> Output {
+    give_policy(dir, given);
+    start(dir, args, stdin, false)
+}
+
+fn start(dir: &Path, args: &[&str], stdin: &str, token: bool) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_derm"));
     c.env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", dir)
-        .env("DERM_POLICY", dir.join("policy.json"))
         .current_dir(dir.join("work"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if token {
-        // A chat token with no daemon behind it: what a `derm run` chat's
-        // hook sees after its daemon went away (case 86).
         c.env("DERM_CHAT_TOKEN", TOKEN)
             .env("DERM_DAEMON_SOCKET", dir.join("no-daemon.sock"));
     }
@@ -161,30 +183,13 @@ fn a_chat_token_with_no_derm_run_above_it_is_still_the_light_tier() {
     assert!(text(&o).contains(MARK), "{}", text(&o));
 }
 
-/// `sh`, or on macOS an ad hoc signed copy of `/bin/bash` in `dir`, which
-/// SIP does not restrict (MW6R5-1).
-fn unrestricted_shell(dir: &Path) -> String {
-    if !cfg!(target_os = "macos") {
-        return "sh".into();
-    }
-    let copy = dir.join("bash-copy");
-    // Copied from a child (rules case 154).
-    exec::copy_exec(Path::new("/bin/bash"), &copy, 0o755);
-    let signed = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&copy)
-        .output()
-        .unwrap();
-    assert!(signed.status.success(), "{signed:?}");
-    copy.display().to_string()
-}
-
 /// Runs `derm hook claude-code pre` as `sh -c <inner>` under a real
 /// `derm run --no-daemon`, its input the Claude Code call.
 fn under_derm_run(broken: &Path, inner: &str) -> Output {
     let derm = env!("CARGO_BIN_EXE_derm");
     let mut child = Command::new(derm)
         .env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", broken)
         .env("XDG_RUNTIME_DIR", broken)
@@ -224,34 +229,25 @@ fn a_project_set_token_under_a_derm_run_that_gave_none_is_still_the_light_tier()
 }
 
 #[test]
-fn a_token_derm_runs_child_was_started_with_keeps_a_lost_record_from_denying() {
-    // Case 86: a `derm run` chat whose daemon went away. The process `derm
-    // run` started (here `sh`, through `env`, which execs it in its own pid)
-    // was started with the token, as a harness is when the daemon gives one,
-    // so the record was the daemon's and its loss denies nothing.
+fn the_token_derm_run_gave_keeps_a_lost_record_from_denying() {
+    // Case 86: a `derm run` chat whose daemon went away. The run above the
+    // hook (this process) gave the token in the chat's file, so the record
+    // was the daemon's and its loss denies nothing. Until C31 the token came
+    // from the start environment of the process `derm run` started.
     let broken = home("ccgave", true);
-    // `; true` keeps `sh` from exec'ing the hook in its own pid (bash, as
-    // macOS's `/bin/sh`, does that for a lone command), so the hook stays a
-    // child of the process `derm run` started, as a harness's hooks are.
-    let inner = format!("{} hook claude-code pre; true", env!("CARGO_BIN_EXE_derm"));
-    // The stand-in harness is a shell macOS does not restrict: SIP hides a
-    // platform binary's start environment (`/bin/sh` here), and a harness is
-    // none (fix pass 11 (Mac), MW6R5-1; Claude Code's binary and node read
-    // in full on the Mac).
-    let sh = unrestricted_shell(&broken);
-    let o = under_derm_run(
+    let sock = broken.join("no-daemon.sock").display().to_string();
+    let o = run_given(
         &broken,
-        &format!(
-            "exec env DERM_CHAT_TOKEN={TOKEN} DERM_DAEMON_SOCKET={} {sh} -c '{inner}'",
-            broken.join("no-daemon.sock").display()
-        ),
+        &["hook", "claude-code", "pre"],
+        &claude_pre(&broken),
+        &[("DERM_CHAT_TOKEN", TOKEN), ("DERM_DAEMON_SOCKET", &sock)],
     );
     assert_eq!(claude_decision(&o), "allow", "{}", text(&o));
     assert!(!text(&o).contains(MARK), "{}", text(&o));
 }
 
 #[test]
-fn a_token_other_than_the_one_derm_run_gave_is_still_the_light_tier() {
+fn a_token_other_than_the_one_derm_run_gave_refuses_the_call() {
     // W6C-R6: a project's settings replace the token in a real `derm run`
     // chat (case 227). The hook's token is not the one the run gave.
     let broken = home("ccother", true);
@@ -268,7 +264,9 @@ fn a_token_other_than_the_one_derm_run_gave_is_still_the_light_tier() {
         ),
     );
     assert_eq!(claude_decision(&o), "deny", "{}", text(&o));
-    assert!(text(&o).contains(MARK), "{}", text(&o));
+    // The chat's file holds no such token, so nothing in it counts and
+    // every call is refused, not the lost record alone (H-3).
+    assert!(text(&o).contains("restart the chat"), "{}", text(&o));
 }
 
 #[test]

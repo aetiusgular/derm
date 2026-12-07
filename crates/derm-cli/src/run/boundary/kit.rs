@@ -261,7 +261,7 @@ pub(crate) enum Kit {
 }
 
 /// The kit for `harness`, with the policy at `policy` (the person's,
-/// `derm_core::policy::default_path`), in a new private folder under
+/// `sbx::start`), in a new private folder under
 /// `parent`. `switch` is [`SWITCH`]'s value.
 ///
 /// No kit when derm has none for the harness, when the switch is `off`, or
@@ -461,9 +461,7 @@ fn vm_derm() -> Result<PathBuf, String> {
             exe.map_err(|e| format!("derm cannot read its own path for the kit ({})", e.kind()))?;
         return checked_vm_derm(&exe);
     }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|h| h.is_absolute());
+    let home = derm_core::runtime::home_dir().filter(|h| h.is_absolute());
     vm_derm_off_linux(home.as_deref(), exe.ok().as_deref(), std::env::consts::ARCH)
 }
 

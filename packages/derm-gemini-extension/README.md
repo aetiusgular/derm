@@ -4,7 +4,7 @@ The derm policy gate for Gemini CLI (T2.4, wave 2 lane I). Written against Gemin
 
 ## What it does
 
-- **BeforeTool** (`hooks/hooks.json`, hook `derm-gate`) checks every built-in and MCP tool call against `~/.derm/policy.json` (or `$DERM_POLICY`): `hooks/derm-gate.sh` runs `derm hook gemini before` from derm's install folders, so the gate is derm itself. The extension holds no TypeScript of its own since 19 Nov 2026.
+- **BeforeTool** (`hooks/hooks.json`, hook `derm-gate`) checks every built-in and MCP tool call against `~/.derm/policy.json` (or the file `~/.derm/gate.json` names): `hooks/derm-gate.sh` runs `derm hook gemini before` from derm's install folders, so the gate is derm itself. The extension holds no TypeScript of its own since 19 Nov 2026.
   - **deny** stops the call: Gemini sends `derm: <reason>` to the model as the tool's error. Works under `--yolo`.
   - **ask** goes to the derm daemon's approver first (`derm watch --approve`). With no approver, or no daemon, it is a deny; with `askFallback: "harness"` in `~/.derm/asks.json` Gemini shows its own prompt instead. A headless run (`gemini -p`) does not pass that prompt: the call does not run. An approver's no, or a timeout, is a deny.
   - **allow** prints nothing. A Gemini hook cannot approve a call, only deny or ask; Gemini's own policy then decides. Under `--yolo` that is a run.
@@ -42,7 +42,7 @@ Rules name Gemini's own tools: `run_shell_command`, `read_file`, `write_file`, `
 
 ## Environment
 
-As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else Gemini's `session_id`). With Gemini's `security.environmentVariableRedaction.enabled`, or under GitHub Actions, Gemini drops every variable whose name holds `TOKEN` from the hook's environment; the hook then reads the token file's path from `GEMINI_CLI_DERM_CHAT_TOKEN_FILE`, which Gemini always keeps. Only the path is aliased, never a token.
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else Gemini's `session_id`. With Gemini's `security.environmentVariableRedaction.enabled`, or under GitHub Actions, Gemini drops every variable whose name holds `TOKEN` from the hook's environment; the hook then reads the token file's path from `GEMINI_CLI_DERM_CHAT_TOKEN_FILE`, which Gemini always keeps. Only the path is aliased, never a token.
 
 ## Known limits
 

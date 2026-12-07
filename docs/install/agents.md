@@ -97,11 +97,20 @@ Some chats can never reach the approver. There every ask is a deny, so give what
 { "version": 1, "askFallback": "harness" }
 ```
 
-An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only where nothing but a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you. The agent can bring that prompt about, for example by keeping derm's daemon too busy to ask you.
+An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only where nothing but a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you.
 
 Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands ([changelog](https://code.claude.com/docs/en/changelog)). On current versions Claude Code's docs say the question normally goes to the prompt, with exceptions: a subagent handing back its result, for one, runs without it ([hooks](https://code.claude.com/docs/en/hooks)). In tests on 2.1.337 with a stand-in model, auto mode did not answer it. Other versions were not tested, nor was the server-side check auto mode normally uses. Auto mode is not the only thing that can answer that prompt, so turn this setting on only where you know that only a person can.
 
 The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, when no usable policy is beside it, and in an sbx VM. A chat on an agent account, or under the agents' user, reads your choice from a file derm writes when the chat starts, which the account cannot change: a change of yours counts from the next chat. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did. `derm status` and `derm init` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
+
+## Upgrading to this version
+
+- **Close every chat first.** A chat an older `derm run` started has no file this version reads. Its calls are refused, with the reason, until you restart it.
+- **`DERM_POLICY` is read by `derm run` only.** If you set it in your shell and start an agent without `derm run`, every call is refused until you name the file in `~/.derm/gate.json` (`{ "version": 1, "policy": "/absolute/path" }`, `chmod 600`) or unset the variable. `derm status` names the policy a gate reads.
+- **An older derm does not know `gate.json`** and reads `~/.derm/policy.json`. While one is still in use, keep your strictest rules there.
+- **The policy file is protected wherever it is.** A call that names it, a link to it or a folder above it asks, as for `~/.derm`. Listing such a folder by name asks too.
+- **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns.
+- **`HOME` must be your account's home folder** for `derm run`, `acp`, `connect`, `init` and `setup`. They stop and say so when it is not.
 
 ## Before you rely on it
 

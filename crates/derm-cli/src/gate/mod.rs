@@ -26,6 +26,7 @@ pub mod core;
 pub mod daemon;
 pub mod daemon_stop;
 pub mod decide;
+pub mod given;
 pub mod locallog;
 pub mod patch_paths;
 pub mod policy;

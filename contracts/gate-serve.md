@@ -4,7 +4,7 @@ Written by the wave 5b base on 10 Nov 2026 (`plans/toolkit_wave5b_plan.md` secti
 
 ## 1. Who starts it, and when
 
-Pi and oh-my-pi (through derm-pi), OpenCode, Kilo, OpenClaw, Amp and Cline load JavaScript plugins only. Each plugin starts `derm gate serve --agent <id>` once per session, with the session's environment (`DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN` or `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID`, `DERM_FULL_ACCESS`), and keeps it for the session's life.
+Pi and oh-my-pi (through derm-pi), OpenCode, Kilo, OpenClaw, Amp and Cline load JavaScript plugins only. Each plugin starts `derm gate serve --agent <id>` once per session, which takes nothing of derm's from the session's environment (`contracts/policy.md`, "What a gate believes"; under `derm run` its chat replaces the one a request names), and keeps it for the session's life.
 
 - Spawning a child works from a plugin in Pi, OpenCode, Kilo and Hermes (V); oh-my-pi and OpenClaw likely (I); Amp and Cline already run each plugin in a separate process, and a spawn from there is not run (BC 4).
 - **derm is found by its absolute path, never on PATH** (case 227): the plugin runs the launcher its package ships, which runs derm from its fixed per-user install folder after case 109's file check (a regular file of the user's, writable by no one else). How the launcher learns that folder is lane 5bC's and 5bF's (I).
@@ -58,7 +58,7 @@ For a record only the plugin knows (an ask the host's own prompt answered, a too
 
 ### 2.4 `memory.check` and `memory.approve` (derm-pi's index record, case 48)
 
-The record is derm-pi's `~/.derm/memory-index.json` (`DERM_MEMORY_STATE` when absolute): `{"version":1,"projects":{<real path>:{<folder>/INDEX.md:{"sha256","lines"}}}}` (`packages/derm-pi/extensions/memory.ts:360-470` at `e29ce27`). The co-process judges it **by handle on every OS** (Windows by its access list, the rule `gate::policy` applies; wave 5b plan call 3), so Windows keeps approvals.
+The record is derm-pi's `~/.derm/memory-index.json`: `{"version":1,"projects":{<real path>:{<folder>/INDEX.md:{"sha256","lines"}}}}` (`packages/derm-pi/extensions/memory.ts:360-470` at `e29ce27`). The co-process judges it **by handle on every OS** (Windows by its access list, the rule `gate::policy` applies; wave 5b plan call 3), so Windows keeps approvals.
 
 ```
 {"id":4,"op":"memory.check","project":"/home/u/p","rel":"memory/INDEX.md","sha256":"<64 hex>"}

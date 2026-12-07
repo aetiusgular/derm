@@ -2,7 +2,7 @@
 
 The derm policy gate for OpenCode (T2.3), written against OpenCode 1.19.4's source. Not run against a real OpenCode yet (box test).
 
-- **tool.execute.before** checks every built-in and MCP tool call against `~/.derm/policy.json` (or `$DERM_POLICY`). A deny throws, which stops the call before the tool runs; OpenCode shows `derm: <reason>` as the tool's error.
+- **tool.execute.before** checks every built-in and MCP tool call against `~/.derm/policy.json` (or the file `~/.derm/gate.json` names). A deny throws, which stops the call before the tool runs; OpenCode shows `derm: <reason>` as the tool's error.
 - OpenCode has no ask a plugin can raise, so a policy `ask` goes to the derm daemon's approver (`derm watch --approve`). Only an approver's yes lets the call through.
 - Secret-like values in a tool's input are redacted in the very object the tool runs with. In a shell command or a write they make the call an ask.
 - **tool.execute.after** redacts secret-like values in the output (a built-in tool's `output` and `metadata`, an MCP result's text content) in place, hashes the result and records the call in the derm daemon (no content).
@@ -16,4 +16,4 @@ Add it to `~/.config/opencode/opencode.json` by path, `"plugin": ["file:///abs/p
 
 ## Environment
 
-As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else OpenCode's `sessionID`).
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else OpenCode's `sessionID`.

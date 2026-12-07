@@ -38,4 +38,4 @@ Needs derm (with `derm hook`, wave 5b). No Node, no Python dependencies.
 
 ## Environment
 
-As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else Hermes's `session_id`), read from Hermes's own environment.
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else Hermes's `session_id`.

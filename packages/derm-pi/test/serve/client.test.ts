@@ -2,6 +2,7 @@
 // failing closed and starting again (case 228), and the real `derm gate
 // serve` when a build is there (target/debug/derm, or DERM_BIN).
 
+import { given } from "../../../derm-claude-plugin/src/testing/given.ts";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
@@ -300,9 +301,12 @@ describe("the route to derm (case 227)", () => {
     else expect(r.problem).not.toContain(t.bin);
   });
 
-  it.runIf(unix)("takes DERM_BIN, else derm's install folder, each by case 109's rule", () => {
+  it.runIf(unix)("takes derm's install folder by case 109's rule, and no variable names another (C31)", () => {
     const t = binTree();
-    expect(locateDerm(t.deps({ DERM_BIN: t.derm }))).toEqual({ path: t.derm });
+    const other = path.join(t.root, "other", "derm");
+    mkdirSync(path.dirname(other), { mode: 0o755 });
+    writeFileSync(other, "#!/bin/sh\n", { mode: 0o755 });
+    expect(locateDerm(t.deps({ DERM_BIN: other }))).toEqual({ path: t.derm });
     expect(locateDerm(t.deps())).toEqual({ path: t.derm });
     expect(installCandidates("linux", "/h")[0]).toBe("/h/.local/bin/derm");
   });
@@ -339,10 +343,10 @@ describe("the route to derm (case 227)", () => {
     expect(refuseCandidate(t.derm, t.deps())).toBe("not executable");
   });
 
-  it("on Windows takes only DERM_BIN, never a guessed folder", () => {
+  it("on Windows takes only a derm-path, never a guessed folder", () => {
     expect(installCandidates("win32", "C:\\Users\\u")).toEqual([]);
     const r = locateDerm({ env: {}, cwd: "C:\\p", platform: "win32", home: "C:\\Users\\u", trusted: () => true });
-    expect("problem" in r && r.problem).toMatch(/DERM_BIN/);
+    expect("problem" in r && r.problem).toMatch(/derm-path/);
   });
 
   // Fix pass 6 (note BE section 3.2): outside derm run on Windows the
@@ -374,10 +378,11 @@ describe("the route to derm (case 227)", () => {
       expect(locateDerm(win(`${exe}\r\n`))).toEqual({ path: exe });
     });
 
-    it("comes after DERM_BIN, which derm run sets", () => {
+    it("comes after the one derm run writes", () => {
       const other = "C:\\Users\\u\\.local\\bin\\derm-run\\derm.exe";
-      const d = win(`${exe}\n`, { DERM_BIN: other }, [exe, other]);
+      const d = win(`${exe}\n`, {}, [exe, other]);
       d.realpath = (p) => p;
+      d.readPathFile = (p) => (p === "C:\\Users\\u\\.derm\\run\\derm-path" ? `${other}\n` : `${exe}\n`);
       expect(locateDerm(d)).toEqual({ path: other });
     });
 
@@ -398,7 +403,7 @@ describe("the route to derm (case 227)", () => {
 
     it("with no file there, says that derm connect has written none", () => {
       const r = locateDerm(win(undefined));
-      expect("problem" in r && r.problem).toMatch(/DERM_BIN is not set.*no derm-path/);
+      expect("problem" in r && r.problem).toMatch(/neither derm run nor derm connect has written a derm-path/);
     });
   });
 });
@@ -420,7 +425,7 @@ describe.runIf(DERM !== undefined && unix)("against the real derm gate serve", (
     writeFileSync(policy, readFixture(), { mode: 0o600 });
     const s = new GateServe({
       agent,
-      env: { HOME: home, DERM_POLICY: policy, DERM_DAEMON_SOCKET: path.join(root, "no-daemon.sock"), ...extra },
+      env: given({ DERM_TEST_HOME: "env", HOME: home, DERM_POLICY: policy, DERM_DAEMON_SOCKET: path.join(root, "no-daemon.sock"), ...extra }),
       cwd: () => cwd,
       trusted: () => true,
       locate: () => ({ path: DERM as string }),
@@ -654,7 +659,7 @@ describe("the first install folder's derm decides (MW5B-5)", () => {
     // Put right, the first folder's derm runs.
     const ok: LocateDeps = { ...d, stat: (p) => (p === localBin ? { uid: 501, gid: 20, mode: 0o40755, isFile: false, isDir: true } : d.stat!(p)) };
     expect(locateDerm(ok)).toEqual({ path: local });
-    // A refused DERM_BIN still gives way to the install folders.
+    // A variable that names another changes nothing.
     expect(locateDerm({ ...base, env: { DERM_BIN: "/Users/u/proj/derm" }, stat: (p) => (p === "/Users/u/proj/derm" ? { uid: 501, gid: 20, mode: 0o100755, isFile: true, isDir: false } : base.stat!(p)) })).toEqual({ path: "/opt/homebrew/Cellar/derm/0.1.3/bin/derm" });
   });
 

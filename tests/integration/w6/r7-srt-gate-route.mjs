@@ -9,8 +9,11 @@
 // on a Claude Code PreToolUse input for an allowed Bash call:
 //   route     the record reaches the daemon; nothing is left in a light log;
 //             the route file is gone after the chat
-//   token     a token the daemon does not know: denied
-//   chat      another DERM_CHAT_ID (no route file of that name): denied
+//   token     another token in DERM_CHAT_TOKEN: not read (C31), so the
+//             record reaches the daemon
+//   chat      another DERM_CHAT_ID: the same
+//   file      a second chat file of the agent's own beside the run's: no
+//             mount, so the run's still decides
 //   proxy     a proxy at another port than srt's: denied
 //   planted   the route folder moved away and a file of the agent's own put
 //             in its place on srt's tmpfs: denied
@@ -99,7 +102,9 @@ if (process.env.DERM_BWRAP_DIR && !bwrapDir()) {
 }
 const PATH = [TOOLS, bwrapDir(), dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].filter(Boolean).join(":");
 if (bwrapDir()) console.log(`bwrap: ${bwrapDir()}/bwrap first on PATH`);
-const env = { PATH, HOME, XDG_RUNTIME_DIR: RUN, XDG_DATA_HOME: DATA, LANG: "C.UTF-8" };
+// A debug build takes this scratch home (C27); a release build never does,
+// so --bin names a debug one.
+const env = { PATH, DERM_TEST_HOME: "env", HOME, XDG_RUNTIME_DIR: RUN, XDG_DATA_HOME: DATA, LANG: "C.UTF-8" };
 writeFileSync(
   join(HOME, ".derm", "policy.json"),
   JSON.stringify({ version: 1, rules: [{ tool: "bash", action: "allow" }, { tool: "webfetch", action: "allow" }] }),
@@ -138,6 +143,9 @@ hook toolu_r7_route A=1
 hook toolu_r7_token DERM_CHAT_TOKEN=${"0".repeat(64)}
 hook toolu_r7_chat DERM_CHAT_ID=derm-000000000000
 hook toolu_r7_proxy HTTPS_PROXY=http://localhost:4444 HTTP_PROXY=http://localhost:4444 ALL_PROXY= https_proxy= http_proxy= all_proxy=
+c="$HOME/.derm/run/chats"
+printf '{"version":1,"chat":"a","pid":1,"start":0,"vars":{"DERM_POLICY":"/x","DERM_CHAT_TOKEN":""}}' > "$c/a.json" && chmod 600 "$c/a.json" && echo PLANTED
+hook toolu_r7_file DERM_CHAT_ID=a
 r="$HOME/.derm/run/routes"
 mv "$r" "$HOME/.derm/run/moved" && mkdir -p "$r" && printf '{"daemonPort":1,"proxyPort":3128}' > "$r/$DERM_CHAT_ID.json" && chmod 600 "$r/$DERM_CHAT_ID.json"
 hook toolu_r7_planted A=1
@@ -199,7 +207,12 @@ try {
     run.err.split("\n").find((l) => /srt/.test(l))?.slice(0, 120),
   );
   check("route: the record reaches the daemon, the call runs", decision("toolu_r7_route") === "allow" && kept("toolu_r7_route"), `${decision("toolu_r7_route")}, kept ${kept("toolu_r7_route")}`);
-  for (const id of ["token", "chat", "proxy", "planted", "symlink"]) {
+  check("the agent's own chat file was there", /PLANTED/.test(run.out));
+  for (const id of ["token", "chat", "file"]) {
+    const d = decision(`toolu_r7_${id}`);
+    check(`${id}: the run's own chat file decides, the record reaches the daemon`, d === "allow" && kept(`toolu_r7_${id}`), `${d}, kept ${kept(`toolu_r7_${id}`)}`);
+  }
+  for (const id of ["proxy", "planted", "symlink"]) {
     const d = decision(`toolu_r7_${id}`);
     check(`${id}: a record not posted denies the call`, d === "deny", `${d}: ${answer(`toolu_r7_${id}`).slice(0, 160)}`);
   }

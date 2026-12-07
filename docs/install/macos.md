@@ -39,7 +39,7 @@ The plist is `crates/derm-daemon/units/io.github.aetiusgular.derm.daemon.plist` 
 
 | What | Where |
 |---|---|
-| Your policy | `~/.derm/policy.json` (`DERM_POLICY` moves it) |
+| Your policy | `~/.derm/policy.json` (`~/.derm/gate.json` names another) |
 | The daemon's socket, token, OTLP port and activity log | `~/Library/Application Support/derm/` (0700; the files 0600) |
 | The daemon's own log, under launchd | `~/Library/Logs/derm-daemon.log` |
 

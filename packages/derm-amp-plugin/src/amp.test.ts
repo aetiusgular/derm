@@ -63,7 +63,8 @@ describe("shell tools as bash (cases 30, 82)", () => {
   });
   it("another tool keeps its name and input, with the chat and the call's id", () => {
     expect(gateCallOf(ev("mcp__github__create_issue", { title: "x" }), deps)).toMatchObject({ harness: "amp", tool: "mcp__github__create_issue", toolInput: { title: "x" }, chat: "T-test" });
-    expect(gateCallOf(ev("read", {}), { env: { DERM_CHAT_ID: "chat-from-derm-run" } }).chat).toBe("chat-from-derm-run");
+    // The run's chat is the co-process's to know (C31).
+    expect(gateCallOf(ev("read", {}), { env: { DERM_CHAT_ID: "chat-a-variable-names" } }).chat).toBe("T-test");
   });
 });
 

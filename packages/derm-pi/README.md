@@ -51,20 +51,20 @@ Pi shows that a package has extensions, not what they do, so here is all of it. 
 
 ## The input that runs is the input the gate allowed
 
-Pi runs every extension's `tool_call` handler in load order on one event, and a handler that runs after derm's can change the call's input after derm allowed it (Pi 1.4.0 `docs/extensions.md`, "Events and concurrency"); no handler can run after all others. The order is by rank, not the `[Extensions]` line Pi prints (`core/package-manager.js:55-70`): a trusted project's own files, then `~/.pi/agent/extensions/` (where Orca puts its three), then packages in the order `settings.json` lists them, then Pi's built-ins. So Orca's extensions run before the gate, and the gate judges what they leave; the card shows the input "as it will run". What can run after the gate is a package listed after derm-pi, or a built-in. So when the gate allows a call it freezes the input, and when it asks, it freezes the input before the card, so the text you read is the text a yes runs (fix pass 1's review, FP1-S6; with the freeze off, a yes for text that changed while you read is refused). A later extension that tries to change it throws, and Pi fails the call with that error instead of running input derm never saw ("Cannot assign to read only property", run on Pi 1.4.0 and omp 18.13.3). An extension that only reads the input, as Orca's status extension does, is unaffected. `DERM_PI_FREEZE_INPUT=0` in the harness's environment turns this off, for a tool that changes its own arguments while it runs (none of Pi's built-ins does).
+Pi runs every extension's `tool_call` handler in load order on one event, and a handler that runs after derm's can change the call's input after derm allowed it (Pi 1.4.0 `docs/extensions.md`, "Events and concurrency"); no handler can run after all others. The order is by rank, not the `[Extensions]` line Pi prints (`core/package-manager.js:55-70`): a trusted project's own files, then `~/.pi/agent/extensions/` (where Orca puts its three), then packages in the order `settings.json` lists them, then Pi's built-ins. So Orca's extensions run before the gate, and the gate judges what they leave; the card shows the input "as it will run". What can run after the gate is a package listed after derm-pi, or a built-in. So when the gate allows a call it freezes the input, and when it asks, it freezes the input before the card, so the text you read is the text a yes runs (fix pass 1's review, FP1-S6; with the freeze off, a yes for text that changed while you read is refused). A later extension that tries to change it throws, and Pi fails the call with that error instead of running input derm never saw ("Cannot assign to read only property", run on Pi 1.4.0 and omp 18.13.3). An extension that only reads the input, as Orca's status extension does, is unaffected. `"pi": {"freezeInput": false}` in `~/.derm/settings.json` turns this off (`DERM_PI_FREEZE_INPUT` is gone), for a tool that changes its own arguments while it runs (none of Pi's built-ins does).
 
 Not covered: in omp, a later extension can also return `{ input }`, which replaces the arguments without touching the frozen object (omp's documented rewrite). Only the extensions you install can do that.
 
 ## The policy file
 
-`~/.derm/policy.json`, or the absolute path in `DERM_POLICY`. The format is `contracts/policy.md` in the derm repository. Make it yours alone:
+`~/.derm/policy.json`, or the absolute path in `~/.derm/gate.json`. The format is `contracts/policy.md` in the derm repository. Make it yours alone:
 
 ```bash
 mkdir -p ~/.derm && chmod 700 ~/.derm
 $EDITOR ~/.derm/policy.json && chmod 600 ~/.derm/policy.json
 ```
 
-The gate does not use a file that another user owns or that group or others can write, a symbolic link, a FIFO or anything else that is not a regular file, a relative `DERM_POLICY` or one inside the project folder, or a file over 1 MiB. It opens the file once per check and reads from that same handle, so the file it checked is the file it reads. With no usable file every call is asked about, and an unanswered question is a no.
+The gate does not use a file that another user owns or that group or others can write, a symbolic link, a FIFO or anything else that is not a regular file, a relative path or one inside the project folder, or a file over 1 MiB. It opens the file once per check and reads from that same handle, so the file it checked is the file it reads. With no usable file every call is asked about, and an unanswered question is a no.
 
 An example for Pi on the box:
 
@@ -115,15 +115,13 @@ An index reaches the model only as you approved it. derm keeps the SHA-256 of ea
 
 ## Environment
 
+The gate reads none of derm's variables: its policy, daemon, token and chat come from files of yours (`contracts/policy.md`, "What a gate believes"), and the chat is `derm run`'s, else Pi's session. `"pi": {"redactResults": false}` in `~/.derm/settings.json` (`"version": 1`) turns the result redactor off; `DERM_REDACT` is gone. The emitter decides nothing and reads two:
+
 | Variable | Read by | Meaning |
 |---|---|---|
-| `DERM_POLICY` | gate | Absolute path of the policy file |
-| `DERM_CHAT_ID` | gate | The chat id rules match; else Pi's session id |
-| `DERM_REDACT` | gate | `0` or `off` turns the result redactor off |
 | `DERM_CHAT_TOKEN` | emitter | The chat token for `x-derm-token`; nothing is sent without it |
 | `DERM_OTLP_ENDPOINT` | emitter | The daemon's receiver, `http://127.0.0.1:<port>`; anything not loopback is refused |
 | (none) | emitter | Prompt, reply and tool input text (redacted, cut to 4 KiB) is sent only when `~/.derm/settings.json` turns content on (`"content": {"on": true, "retentionDays": N}`); `DERM_LOG_CONTENT` is gone |
-| `DERM_MEMORY_STATE` | memory | Absolute path of the approved-index record instead of `~/.derm/memory-index.json` |
 
 ## What it does not do
 

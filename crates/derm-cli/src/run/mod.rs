@@ -304,7 +304,7 @@ pub(crate) fn start_env_hidden(pid: u32, token: &str, wait: Duration) -> bool {
 /// The start line for MW6R5-1.
 pub(crate) fn start_env_note(program: &str) -> String {
     format!(
-        "derm run: macOS hides the start environment of the program this chat started ({program} runs as a system program that SIP restricts), so derm's hooks cannot tell this chat is derm run's: they keep the light tier's rules, and a call whose record nothing kept is denied. Start the harness's own program rather than a shell script that forks it"
+        "derm run: macOS hides the start environment of the program this chat started ({program} runs as a system program that SIP restricts), so derm's hooks take this chat's token from its file in ~/.derm/run/chats with nothing to check it against. Start the harness's own program rather than a shell script that forks it"
     )
 }
 
@@ -445,7 +445,7 @@ fn srt_route_path(
     ))
 }
 
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
         derm_core::platform::set_private_dir(dir)?;
@@ -1727,10 +1727,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         .to_string();
     let home = env.home.clone().filter(|h| args::absolute(h)).ok_or((
         2,
-        format!(
-            "{} is not set to an absolute path",
-            if cfg!(windows) { "USERPROFILE" } else { "HOME" }
-        ),
+        "your user record names no home folder (an absolute path)".to_string(),
     ))?;
     let chat = a.chat.clone().unwrap_or_else(new_chat_id);
     // The agent account, decided once (the accounts build; lane L4's R4),
@@ -1844,8 +1841,16 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     let token_path = state_root.join("chats").join(format!("{chat}.token"));
     // The policy the gate will read, loaded only to know whether it can ask
     // (goose's mode, T2.9). A missing or bad file asks for everything.
-    let policy_path = env
-        .policy
+    // `DERM_POLICY` as the person set it for this command, else the one
+    // `~/.derm/gate.json` names; the chat's gate gets the path in its file.
+    let (named_policy, gate_problem) = match env.policy.clone() {
+        Some(p) => (Some(p), None),
+        None => match crate::gate::given::policy_path(Path::new(&home)) {
+            Ok(p) => (p.map(|p| p.to_string_lossy().into_owned()), None),
+            Err(why) => (None, Some(why)),
+        },
+    };
+    let policy_path = named_policy
         .clone()
         .filter(|p| args::absolute(p))
         .unwrap_or_else(|| format!("{}/.derm/policy.json", home.trim_end_matches('/')));
@@ -1854,7 +1859,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // A `DERM_POLICY` set but not absolute is refused, as the hook core
     // refuses it ("policy path is not absolute"), never replaced by the
     // default file, which the hook would then not read (review FPWR2-5).
-    let (mut policy_file, policy_problem) = match env.policy.as_deref() {
+    let (mut policy_file, policy_problem) = match named_policy.as_deref() {
+        _ if gate_problem.is_some() => (
+            derm_core::policy::PolicyFile::default(),
+            gate_problem.map(|why| format!("{why}; not used, so every call asks")),
+        ),
         Some(p) if !args::absolute(p) => (
             derm_core::policy::PolicyFile::default(),
             Some("DERM_POLICY is not an absolute path; not used, so every call asks".to_string()),
@@ -1867,6 +1876,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         #[cfg(not(unix))]
         let mine = |_uid: u32| true;
         policy_file.ask_fallback = crate::gate::policy::ask_fallback(Path::new(&home), &mine);
+        policy_file.own_paths =
+            crate::gate::policy::own_paths(Path::new(&policy_path), Path::new(&home));
     }
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
@@ -1940,6 +1951,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             &chat,
         )
         .map(|(path, _)| path.to_string_lossy().into_owned()),
+        chat_file: crate::gate::given::chat_file(Path::new(&home), &chat)
+            .to_string_lossy()
+            .into_owned(),
         // FP5R-5: read only for Codex under srt, where it decides.
         codex_store: if a.harness.id == "codex" && a.boundary == Boundary::Srt {
             codex_store::read(
@@ -2473,6 +2487,34 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
+    if a.boundary != Boundary::Sbx {
+        if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
+            eprintln!("derm run: {why}");
+        }
+    }
+    // What this chat's gate takes from `derm run` (`gate::given`). In derm's
+    // VM the host's files do not exist.
+    if a.boundary != Boundary::Sbx {
+        let given = p
+            .env_set
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)));
+        let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
+            .ok_or((1, "this process's start time cannot be read".to_string()))?;
+        let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
+            .map_err(|e| (1, format!("the chat's file in ~/.derm/run/chats: {e}")))?;
+        cleanup.files.push(file);
+    }
+    // On Windows the in-process plugins find derm by this file alone
+    // (`packages/derm-pi/src/serve/client.ts`, `runPathFile`).
+    #[cfg(windows)]
+    if let Some(exe) = derm_exe() {
+        let file = Path::new(&home).join(".derm").join("run").join("derm-path");
+        let exe = exe.trim_start_matches(r"\\?\");
+        write_private(&file, &format!("{exe}\n"))
+            .map_err(|e| (1, format!("{}: {e}", file.display())))?;
+    }
     let token_file_named = p.env_set.iter().any(|(k, _)| k == "DERM_CHAT_TOKEN_FILE");
     if let (true, Some(t)) = (token_file_named, &token) {
         write_private(&token_path, &format!("{t}\n"))
@@ -2737,16 +2779,15 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             );
         }
     }
-    // Fix pass 11 (Mac), MW6R5-1: a hook binds its chat token to the start
-    // environment of the process this `derm run` started (`gate::daemon::
-    // run_gave`, case 268). macOS hides another program's environment when
-    // that program is code-signing restricted (`CS_RESTRICT`), which every
+    // Fix pass 11 (Mac), MW6R5-1: a hook holds its chat's file to the token
+    // in the start environment of the process this `derm run` started
+    // (`gate::given`). macOS hides another program's environment when that
+    // program is code-signing restricted (`CS_RESTRICT`), which every
     // platform binary is under SIP (xnu `bsd/kern/kern_sysctl.c`,
     // `sysctl_procargsx`'s `omit_env_vars`, at `f6217f8`; run on the Mac:
     // `/bin/sh` and `/usr/bin/env` 28 bytes, Claude Code's binary and node in
     // full). A harness started as a shell script that forks its program
-    // leaves `/bin/sh` there, and its hooks then keep the light tier's rules.
-    // That fails safe; this says so.
+    // leaves `/bin/sh` there, and its hooks have the file alone. This says so.
     let start_env_hidden = {
         #[cfg(target_os = "macos")]
         {
@@ -4961,14 +5002,17 @@ mod end_to_end {
             .unwrap();
             // The policy's entry only: on macOS the daemon socket is
             // re-opened beside it (MW5-5's gate half), and on Linux the
-            // gate's route file (R7, option 1), whatever the policy.
+            // gate's route file (R7, option 1), and the chat's own file
+            // (C31), whatever the policy.
             let read: Vec<serde_json::Value> = c["filesystem"]["allowRead"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .filter(|e| {
                     let p = e["path"].as_str().unwrap_or("");
-                    !p.ends_with("/daemon.sock") && !p.contains("/.derm/run/routes/")
+                    !p.ends_with("/daemon.sock")
+                        && !p.contains("/.derm/run/routes/")
+                        && !p.contains("/.derm/run/chats/")
                 })
                 .cloned()
                 .collect();
@@ -6594,6 +6638,6 @@ mod mw6r5_1 {
             Duration::from_millis(50)
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(start_env_note("/bin/sh").contains("light tier's rules"));
+        assert!(start_env_note("/bin/sh").contains("from its file"));
     }
 }

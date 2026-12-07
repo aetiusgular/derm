@@ -3,17 +3,18 @@
 // serve/client.ts; the other five plugins carry the same bytes (each has a
 // test that says so).
 //
-// - derm is found by an absolute path, never on PATH (case 227): `DERM_BIN`
-//   (which `derm run` sets to itself), else the places derm's own install
-//   puts it (docs/install/linux.md, macos.md, Homebrew). Each candidate is
+// - derm is found by an absolute path, never on PATH and never by a variable
+//   (case 227; C31): the places derm's own install puts it
+//   (docs/install/linux.md, macos.md, Homebrew). Each candidate is
 //   used only when its real path is a regular, executable file whose owner is
 //   trusted, that no one else may write, in a folder no one else may write
 //   (case 109's rule; "no one else" as `refuseCandidate` reads it: a group
 //   write bit only for macOS's admin group when you are in it, and on macOS
 //   no access list that lets anyone write; MW5B-1, MW5B-2), and outside the
 //   session's folder, which a project controls. On Windows Node cannot read who may write a file (libuv
-//   v1.52.1 src/win/fs.c:1956-1960; WW5-3), so only `DERM_BIN` is taken
-//   there, and it is not checked: an open item (tk_lane_5bC.md).
+//   v1.52.1 src/win/fs.c:1956-1960; WW5-3), so only a derm.exe named in a
+//   file of derm's under your home is taken there, and it is not checked: an
+//   open item (tk_lane_5bC.md).
 // - The co-process starts at the first request, once per session, and is
 //   asked to say hello within the start budget. Replies come in request
 //   order (contract section 2); each is matched to its request's id.
@@ -74,8 +75,8 @@ export interface LocateDeps {
   /**
    * Windows: a file `derm connect <agent> --gate --write` wrote, holding
    * derm's absolute path (OpenCode's `derm-path`, fix pass 6; note BE
-   * section 3.2), read after DERM_BIN. Elsewhere the install folders are
-   * the route.
+   * section 3.2), read after the one `derm run` writes (`runPathFile`).
+   * Elsewhere the install folders are the route.
    */
   pathFile?: string;
   /** Tests replace this: the path file's text, or undefined when it is not there. */
@@ -141,7 +142,12 @@ export function installCandidates(platform: NodeJS.Platform, home: string): stri
   if (platform === "win32") return [];
   const local = path.posix.join(home, ".local", "bin", "derm");
   const brew = platform === "darwin" ? ["/opt/homebrew/bin/derm", "/usr/local/bin/derm"] : ["/home/linuxbrew/.linuxbrew/bin/derm", "/usr/local/bin/derm"];
-  return [local, ...brew, "/usr/bin/derm"];
+  return [...(path.posix.isAbsolute(home) ? [local] : []), ...brew, "/usr/bin/derm"];
+}
+
+/** Windows: where `derm run` writes its own path, under the person's home. */
+export function runPathFile(home: string): string | undefined {
+  return path.win32.isAbsolute(home) ? path.win32.join(home, ".derm", "run", "derm-path") : undefined;
 }
 
 /** A small file's text (at most 4 KiB), or undefined when it is not there or larger. */
@@ -336,8 +342,7 @@ function examine(candidate: string, d: LocateDeps): { file: string } | { why: st
 
 /**
  * The derm to start, by its real path, or why none (case 227: never PATH).
- * `DERM_BIN` is a hint (`derm run` sets it): refused, it gives way to the
- * install folders. In the install folders the first derm that is there
+ * In the install folders the first derm that is there
  * decides: one that is there and refused stops the search with its reason,
  * as the launcher stops (`hooks/derm-gate.sh`); going on to the next
  * folder's derm hid the refusal and ran a derm you did not mean (MW5B-5,
@@ -346,27 +351,21 @@ function examine(candidate: string, d: LocateDeps): { file: string } | { why: st
  */
 export function locateDerm(d: LocateDeps): Located {
   const tried: string[] = [];
-  const fromEnv = d.env.DERM_BIN?.trim();
-  if (fromEnv) {
-    const r = examine(fromEnv, d);
-    if ("file" in r) return { path: r.file };
-    tried.push(`DERM_BIN ${fromEnv}: ${r.why}`);
-  }
   if (d.platform === "win32") {
-    if (d.pathFile !== undefined) {
-      const text = (d.readPathFile ?? readSmall)(d.pathFile);
-      if (text !== undefined) {
-        const named = text.trim();
-        // One absolute drive path to derm.exe, as derm connect writes it.
-        if (!/^[A-Za-z]:\\[^\r\n]*$/.test(named) || path.win32.basename(named).toLowerCase() !== "derm.exe") {
-          return { problem: `no derm this gate can trust: ${d.pathFile} does not hold one absolute path to derm.exe` };
-        }
-        const r = examine(named, d);
-        if ("file" in r) return { path: r.file };
-        tried.push(`${d.pathFile} names ${named}: ${r.why}`);
+    for (const file of [runPathFile(d.home), d.pathFile]) {
+      if (file === undefined) continue;
+      const text = (d.readPathFile ?? readSmall)(file);
+      if (text === undefined) continue;
+      const named = text.trim();
+      // One absolute drive path to derm.exe, as derm writes it.
+      if (!/^[A-Za-z]:\\[^\r\n]*$/.test(named) || path.win32.basename(named).toLowerCase() !== "derm.exe") {
+        return { problem: `no derm this gate can trust: ${file} does not hold one absolute path to derm.exe` };
       }
+      const r = examine(named, d);
+      if ("file" in r) return { path: r.file };
+      tried.push(`${file} names ${named}: ${r.why}`);
     }
-    if (tried.length === 0) return { problem: "no derm to run: DERM_BIN is not set (derm run sets it), and derm connect has written no derm-path" };
+    if (tried.length === 0) return { problem: "no derm to run: neither derm run nor derm connect has written a derm-path" };
     return { problem: `no derm this gate can trust: ${tried.join("; ")}` };
   }
   const candidates = installCandidates(d.platform, d.home);
@@ -408,6 +407,19 @@ const MAX_LINE = 1024 * 1024;
 /** How long an input error waits for the exit, and the exit for `close` (BW5B-R2). */
 const INPUT_WAIT_MS = 1000;
 const CLOSE_WAIT_MS = 250;
+
+/**
+ * The person's home, from the system's record of the user, never from HOME,
+ * which a project's settings can set for what a harness starts. Empty for a
+ * user with no record: no derm is looked for under it.
+ */
+export function ownHome(): string {
+  try {
+    return os.userInfo().homedir;
+  } catch {
+    return "";
+  }
+}
 
 export class GateServe {
   readonly options: ServeOptions;
@@ -503,7 +515,7 @@ export class GateServe {
     const o = this.options;
     const platform = o.platform ?? process.platform;
     const cwd = o.cwd();
-    const located = (o.locate ?? locateDerm)({ env: o.env, cwd, platform, home: o.home ? o.home() : os.homedir(), trusted: o.trusted, ...(o.pathFile !== undefined ? { pathFile: o.pathFile } : {}) });
+    const located = (o.locate ?? locateDerm)({ env: o.env, cwd, platform, home: o.home ? o.home() : ownHome(), trusted: o.trusted, ...(o.pathFile !== undefined ? { pathFile: o.pathFile } : {}) });
     if ("problem" in located) {
       this.lastProblem = located.problem;
       throw new ServeUnavailable(located.problem);

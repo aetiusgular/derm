@@ -675,6 +675,9 @@ pub fn run(ctx: &mut Ctx) -> u8 {
         (None, false) => plan.push(format!("  none written: {NO_POLICY}")),
     }
     let own_prompt = have_policy && crate::gate::policy::asks_go_to_the_harness(Some(&ctx.home));
+    for line in crate::gate::policy::policy_line(Some(&ctx.home)).lines() {
+        plan.push(format!("  {line}"));
+    }
     plan.push(format!(
         "  {}",
         crate::gate::policy::ask_fallback_line(own_prompt)

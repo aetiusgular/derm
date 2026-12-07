@@ -1031,6 +1031,33 @@ pub fn install_candidates(home: &Path, macos: bool) -> Vec<PathBuf> {
     out
 }
 
+/// For `derm run`: what `harness`'s gate does when the derm it finds is not
+/// this one. Claude Code's is registered by `derm run` itself.
+pub fn another_derm(harness: &str, home: &Path) -> Option<String> {
+    if cfg!(windows) || harness == "claude-code" || !FINDS_DERM.contains(&harness) {
+        return None;
+    }
+    let me = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let candidates = install_candidates(home, cfg!(target_os = "macos"));
+    let first = candidates
+        .iter()
+        .find(|c| std::fs::symlink_metadata(c).is_ok());
+    match first {
+        Some(c) if std::fs::canonicalize(c).is_ok_and(|c| c == me) => None,
+        Some(c) => Some(format!(
+            "{harness}'s gate runs {}, not this derm ({})",
+            c.display(),
+            me.display()
+        )),
+        None => Some(format!(
+            "{harness}'s gate looks for derm only in its install folders, finds none there and refuses every call: install this derm ({}) as ~/.local/bin/derm",
+            me.display()
+        )),
+    }
+}
+
 /// The agents whose gate finds derm in its install folders, not from a
 /// line `derm connect` writes: the plugins' launcher and the in-process
 /// plugins (lane 5bC).
@@ -1055,7 +1082,7 @@ const FINDS_DERM: &[&str] = &[
 /// that cannot start (case 70: some let the call through). So on Windows
 /// `--gate` refuses those three with the reason, as it refuses the `{derm}`
 /// rows ([`checked_self`]); the in-process plugins take only the derm
-/// `DERM_BIN` names there (`src/serve/client.ts`, `locateDerm`), so their
+/// a `derm-path` file names there (`src/serve/client.ts`, `locateDerm`), so their
 /// note says that. `None` for every other agent.
 pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
     match agent {
@@ -1066,10 +1093,10 @@ pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
             "on Windows derm's {agent} gate cannot run in this build: the plugin's hooks file starts /bin/sh on hooks/derm-gate.sh, which Windows does not have, and an agent may run a call whose hook cannot start (rules case 70); nothing is registered (lane 5bF's Windows half, contracts/hook-dialects.md 9.1)"
         ))),
         "opencode" => Some(Ok(
-            "on Windows OpenCode's gate runs the derm DERM_BIN names (`derm run` sets it to itself), else the derm.exe named in derm-path beside opencode.json, by that absolute path, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); derm connect wrote derm-path only after checking that only its owner can write this derm.exe and its folder".into(),
+            "on Windows OpenCode's gate runs the derm named in ~/.derm/run/derm-path (`derm run` writes itself there), else the derm.exe named in derm-path beside opencode.json, by that absolute path, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); derm connect wrote derm-path only after checking that only its owner can write this derm.exe and its folder".into(),
         )),
         "pi" | "oh-my-pi" | "kilo" | "openclaw" => Some(Ok(format!(
-            "on Windows {agent}'s gate runs only the derm DERM_BIN names, which `derm run` sets to itself, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); with no DERM_BIN it refuses every call (rules case 227)"
+            "on Windows {agent}'s gate runs only the derm named in ~/.derm/run/derm-path, where `derm run` writes itself, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); with no such file it refuses every call (rules case 227)"
         ))),
         _ => None,
     }
@@ -1080,6 +1107,7 @@ pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
 /// (integration w5b's \"Look out for\": a plugin with no derm it can trust
 /// refuses every call).
 fn route_note(agent: &Agent, ctx: &mut Ctx) {
+    // The same question as `derm run`'s warning ([`another_derm`]), in full.
     if !FINDS_DERM.contains(&agent.agent.as_str()) {
         return;
     }

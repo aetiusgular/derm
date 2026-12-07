@@ -20,6 +20,8 @@
 
 #![cfg(unix)]
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -44,7 +46,7 @@ fn scratch(name: &str) -> PathBuf {
 
 fn derm() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_derm"));
-    c.env_clear();
+    c.env_clear().env("DERM_TEST_HOME", "env");
     c.env("PATH", "/usr/bin:/bin");
     c
 }
@@ -63,10 +65,10 @@ fn preset_policy(dir: &Path, preset: &str) -> PathBuf {
 
 fn hook(dir: &Path, policy: &Path, agent: &str, event: &str, input: &Value) -> Output {
     use std::io::Write;
+    support::given::policy(dir, policy);
     let mut child = derm()
         .args(["hook", agent, event])
         .env("HOME", dir)
-        .env("DERM_POLICY", policy)
         .current_dir(dir.join("work"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

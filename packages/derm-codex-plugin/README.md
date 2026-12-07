@@ -2,7 +2,7 @@
 
 The derm policy gate for Codex (T2.2), contract-checked on Codex 0.163.0.
 
-- **PreToolUse** checks every tool call against `~/.derm/policy.json` (or `$DERM_POLICY`), the contract in `contracts/policy.md`. A deny exits 2 with the reason on stderr, which Codex shows as "Command blocked by PreToolUse hook: derm: <reason>". An allow says nothing, so Codex's own approvals still run as configured.
+- **PreToolUse** checks every tool call against `~/.derm/policy.json` (or the file `~/.derm/gate.json` names), the contract in `contracts/policy.md`. A deny exits 2 with the reason on stderr, which Codex shows as "Command blocked by PreToolUse hook: derm: <reason>". An allow says nothing, so Codex's own approvals still run as configured.
 - **ask is not supported by Codex hooks** ("parsed but not supported yet": Codex marks the hook failed and runs the call). So a policy `ask` goes to the derm daemon's approver (`derm watch --approve`). Only an approver's yes lets the call through; no approver, no daemon, a no or a timeout is a deny, and the reason says which.
 - Secret-like values in an MCP tool's input are redacted through `updatedInput`. In a shell command or a patch they make the call an ask, so a deny unless approved.
 - **PostToolUse** hashes the result and records the call in the derm daemon (no content). Codex cannot rewrite a tool's output from a hook, so output that holds secret-like values is replaced through `decision: "block"`: the model sees derm's redacted copy as the result.
@@ -33,4 +33,4 @@ Then trust the two hooks in Codex (`/hooks` in the TUI). Codex skips an untruste
 
 ## Environment
 
-As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else Codex's `session_id`).
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else Codex's `session_id`.

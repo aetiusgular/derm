@@ -78,9 +78,7 @@ pub const SERVER_NAME: &str = "derm_cu";
 fn system_launcher(data: Option<PathBuf>) -> Box<dyn HelperLauncher> {
     #[cfg(target_os = "linux")]
     {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = derm_core::runtime::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let uid = derm_core::platform::real_user();
         let driver = direct::debug_driver(uid)
             .or_else(|| direct::find_driver(&direct::driver_candidates(Some(&home)), uid));

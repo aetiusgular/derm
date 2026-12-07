@@ -201,7 +201,7 @@ pub fn run(o: &Opts, ctx: &mut Ctx) -> Result<u8, String> {
                 o.agent
             ));
         }
-        let (policy, problem) = derm_core::policy::load(&names::policy_path(&ctx.home, ctx.env));
+        let (policy, problem) = derm_core::policy::load(&names::policy_path(&ctx.home));
         ctx.out.push_str(&gemini_toml_full(
             &policy,
             problem.map(|p| p.to_string()).as_deref(),
@@ -229,7 +229,7 @@ pub fn run(o: &Opts, ctx: &mut Ctx) -> Result<u8, String> {
             ids.join(", ")
         ));
     };
-    let policy_path = names::policy_path(&ctx.home, ctx.env);
+    let policy_path = names::policy_path(&ctx.home);
     let (policy, problem) = derm_core::policy::load(&policy_path);
     let (want, skipped) = if o.clear {
         (Vec::new(), Vec::new())
@@ -503,7 +503,7 @@ pub fn gemini_toml(policy: &derm_core::policy::PolicyFile) -> (String, Vec<Strin
 }
 
 fn run_gemini(o: &Opts, ctx: &mut Ctx) -> Result<u8, String> {
-    let policy_path = names::policy_path(&ctx.home, ctx.env);
+    let policy_path = names::policy_path(&ctx.home);
     let (policy, problem) = derm_core::policy::load(&policy_path);
     let (text, skipped) = if o.clear {
         gemini_toml(&derm_core::policy::PolicyFile::default())
@@ -833,7 +833,7 @@ pub fn codex_plan(
 }
 
 fn run_codex(o: &Opts, ctx: &mut Ctx) -> Result<u8, String> {
-    let policy_path = names::policy_path(&ctx.home, ctx.env);
+    let policy_path = names::policy_path(&ctx.home);
     let (policy, problem) = derm_core::policy::load(&policy_path);
     let policy = if o.clear {
         derm_core::policy::PolicyFile::default()

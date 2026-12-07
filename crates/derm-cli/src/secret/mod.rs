@@ -59,15 +59,9 @@ pub(crate) struct Ctx<'a> {
 }
 
 pub fn main(args: &[String]) -> u8 {
-    let home = match std::env::var("HOME") {
-        Ok(h) if h.starts_with('/') => PathBuf::from(h),
-        _ => match std::env::var("USERPROFILE") {
-            Ok(h) if Path::new(&h).is_absolute() => PathBuf::from(h),
-            _ => {
-                eprintln!("derm secret: no home folder (HOME)");
-                return 2;
-            }
-        },
+    let Some(home) = derm_core::runtime::home_dir().filter(|h| h.is_absolute()) else {
+        eprintln!("derm secret: no home folder in your user record");
+        return 2;
     };
     let env = |k: &str| std::env::var(k).ok();
     let mut out = std::io::stdout();

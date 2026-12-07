@@ -2,7 +2,7 @@
 
 The derm policy gate for the Kilo Code CLI (T2.4, wave 2 lane I). Lane F's OpenCode plugin with Kilo's id, paths and control files: Kilo is a fork of OpenCode. Written against Kilo's source at v7.8.18 and run against Kilo 7.8.18 with a fake chat-completions server (`tests/cli-contract/checks/I/kiloGate.mjs`). Not on your machines yet.
 
-- **tool.execute.before** checks every built-in and MCP call against `~/.derm/policy.json` (or `$DERM_POLICY`). A deny throws, which stops the call; Kilo gives the model `derm: <reason>` as the tool's error.
+- **tool.execute.before** checks every built-in and MCP call against `~/.derm/policy.json` (or the file `~/.derm/gate.json` names). A deny throws, which stops the call; Kilo gives the model `derm: <reason>` as the tool's error.
 - Kilo never asks a plugin's `permission.ask`, so a policy `ask` goes to the derm daemon's approver (`derm watch --approve`). Only an approver's yes lets the call through; no approver, or no daemon, is a deny.
 - An allowed call whose input names Kilo's config or plugin folders (`~/.config/kilo/`, `.kilo/`, `.kilocode/`, `kilo.json`) or `KILO_CONFIG*` / `KILO_PURE` asks: a `.ts` file there is a plugin Kilo loads, with no trust prompt for a project's.
 - Secret-like values in a tool's input are redacted in the very object the tool runs with; in a shell command or a write they make the call an ask. **tool.execute.after** redacts the output in place and records the call in the derm daemon (a hash, no content).
@@ -33,4 +33,4 @@ Both routes ran. derm never writes a project-level `kilo.json` or `.kilo/plugin/
 
 ## Environment
 
-As the OpenCode plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else Kilo's `sessionID`).
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else Kilo's `sessionID`.

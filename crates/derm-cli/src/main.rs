@@ -136,7 +136,29 @@ impl Drop for Release {
     }
 }
 
+/// What derm says when `HOME` is not the home of the person's user record.
+/// derm's files are in the record's home and a harness's under `HOME`, so a
+/// verb that writes or guards both stops; the others go on.
+fn home_moved(verb: Option<&str>) -> Option<u8> {
+    let verb = verb?;
+    let stops = ["run", "acp", "connect", "init", "setup"].contains(&verb);
+    if !stops && !["status", "watch", "doctor"].contains(&verb) {
+        return None;
+    }
+    let (env, own) = derm_core::runtime::moved_home()?;
+    eprintln!(
+        "derm {verb}: HOME is {}, but your user record says {}: derm keeps its policy, settings and daemon there and never goes by HOME{}",
+        env.display(),
+        own.display(),
+        if stops { "; unset HOME or set it to that folder" } else { "" }
+    );
+    stops.then_some(2)
+}
+
 fn dispatch(args: &[String]) -> u8 {
+    if let Some(code) = home_moved(args.first().map(String::as_str)) {
+        return code;
+    }
     match args.first().map(String::as_str) {
         Some("connect") => connect::main(&args[1..]),
         Some("run") => run::main(&args[1..]),

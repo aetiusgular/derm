@@ -156,8 +156,8 @@ pub const USAGE: &str = "usage: derm hook <agent> <event> [--run-chat <chat>]
   The agent's registration names the event (`derm connect <agent> --gate`).";
 
 /// Runs one hook call: reads stdin, answers, writes the reply.
-/// Set by `derm hook` itself from `--run-chat <chat>`, never read from the
-/// environment it was started with: the chat `derm run` registered this
+/// Set by `gate::given::for_hook` from `--run-chat <chat>`, never read from
+/// the environment it was started with: the chat `derm run` registered this
 /// hook for (fix pass 6's review). Then the chat is that one, and its
 /// taint is the daemon's or the fail-closed state, never the light tier's
 /// file, even when a project's or the agent's settings `env` unset the chat
@@ -167,13 +167,10 @@ pub const RUN_CHAT: &str = "DERM_RUN_CHAT";
 pub fn main(args: &[String]) -> u8 {
     let agent = args.first().map(String::as_str).unwrap_or("");
     let event = args.get(1).map(String::as_str).unwrap_or("");
-    // Whatever the hook inherited is not derm run's word.
-    std::env::remove_var(RUN_CHAT);
     match &args[2.min(args.len())..] {
         [] => {}
         [flag, chat] if flag == "--run-chat" && !chat.trim().is_empty() => {
-            std::env::set_var(RUN_CHAT, chat);
-            std::env::set_var("DERM_CHAT_ID", chat);
+            crate::gate::given::named_in_arguments(chat);
         }
         _ => {
             let r = fail_closed(agent, "derm hook takes <agent> <event> [--run-chat <chat>]");

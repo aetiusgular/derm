@@ -57,6 +57,17 @@ impl Env {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect())
     }
+    /// The person's home (`derm_core::runtime::home_dir`), whatever `HOME`
+    /// says here. Tests' homes are this environment's.
+    pub fn home(&self) -> Option<PathBuf> {
+        if derm_core::runtime::home_from_env() {
+            return self
+                .get(derm_core::runtime::HOME_VAR)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute());
+        }
+        derm_core::runtime::home_dir()
+    }
     /// The variable as set (empty included).
     pub fn raw(&self, k: &str) -> Option<&str> {
         self.0.get(k).map(String::as_str)
@@ -128,8 +139,7 @@ pub fn socket_path(env: &Env) -> PathBuf {
         return PathBuf::from(env.raw("DERM_DAEMON_SOCKET").unwrap_or(s));
     }
     let home = env
-        .get(home_key())
-        .map(PathBuf::from)
+        .home()
         .or_else(derm_core::runtime::home_dir)
         .unwrap_or_default();
     if cfg!(target_os = "macos") {
@@ -145,14 +155,6 @@ pub fn socket_path(env: &Env) -> PathBuf {
         .join("run")
         .join("derm")
         .join("daemon.sock")
-}
-
-fn home_key() -> &'static str {
-    if cfg!(windows) {
-        "USERPROFILE"
-    } else {
-        "HOME"
-    }
 }
 
 /// Why the socket cannot be trusted, or `None` when it can
@@ -368,7 +370,7 @@ pub fn socket_candidates(env: &Env) -> Vec<PathBuf> {
     // HOME can be moved by a project's env; the password database's home
     // cannot (re-review W5R-7).
     #[cfg(unix)]
-    if let Some(home) = passwd_home() {
+    if let Some(home) = derm_core::runtime::record_home() {
         out.push(
             home.join(".derm")
                 .join("run")
@@ -385,32 +387,6 @@ pub fn socket_candidates(env: &Env) -> Vec<PathBuf> {
     );
     out.dedup();
     out
-}
-
-#[cfg(unix)]
-pub(crate) fn passwd_home() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0u8; 16 * 1024];
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: the buffer and the struct outlive the call; `out` is null or
-    // points at `pw`.
-    let rc = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            &mut pw,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            &mut out,
-        )
-    };
-    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string inside `buf`.
-    let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
 }
 
 /// A `http://host.docker.internal:<port>` endpoint.
@@ -519,8 +495,7 @@ pub struct SrtRoute {
 pub struct SrtReads<'a> {
     /// `/proc/self/net/dev`.
     pub netdev: &'a dyn Fn() -> Option<String>,
-    /// The hook's home: `HOME` when it is an absolute path, else the one the
-    /// password database names.
+    /// The person's home ([`Env::home`]).
     pub home: &'a dyn Fn() -> Option<PathBuf>,
     /// This process's uid.
     pub uid: u32,
@@ -552,8 +527,7 @@ pub fn only_loopback_netns(dev: &str) -> bool {
     !names.is_empty() && names.iter().all(|n| *n == "lo")
 }
 
-#[cfg(unix)]
-fn chat_id_ok(c: &str) -> bool {
+pub(crate) fn chat_id_ok(c: &str) -> bool {
     !c.is_empty()
         && c.len() <= 128
         && !c.starts_with('.')
@@ -684,12 +658,7 @@ pub fn srt_route(env: &Env) -> Option<SrtRoute> {
             std::fs::read_to_string("/proc/self/mountinfo")
                 .is_ok_and(|m| super::locallog::mount_points(&m).contains(&real))
         };
-        let home = || {
-            env.get("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .or_else(passwd_home)
-        };
+        let home = || env.home();
         srt_route_with(
             env,
             &SrtReads {
@@ -1251,53 +1220,16 @@ impl Posted {
 }
 
 /// Is this hook part of a `derm run` chat, whose records are the daemon's?
-/// Only when its chat token is the one a `derm run` of this same program
-/// gave the chain the hook runs in: a project's settings can set
-/// `DERM_CHAT_TOKEN` in a hook's environment (case 227), never the start
-/// environment of the process `derm run` started, so neither a token alone
-/// (integration w6's review, W6C-S4) nor a token under a `derm run` that gave
-/// none (`--no-daemon`) or gave another (re-review W6C-R6) turns the light
-/// tier's fail-closed rules off. Where the hook cannot see that `derm run`
-/// (srt's PID namespace on Linux; srt's Seatbelt profile on macOS, read and
-/// not run, W6C-R8) or cannot read another process's start environment
-/// (Windows), the answer is no, and a record nothing kept denies the call.
-/// Under srt on Linux that is not what holds today: srt refuses a Unix
-/// socket, so no hook reaches the daemon, and srt's `denyRead` of `~/.derm`
-/// is a writable tmpfs, so the light log's append succeeds into a folder
-/// that goes with the sandbox and nothing denies (re-review W6C-R7, run;
-/// open).
+/// Only with a chat token from the file of a live `derm run` this process
+/// descends from (`gate::given`, [`super::given::RUN_ABOVE`]). Inside srt,
+/// where that process is out of sight, the answer is no, and a record
+/// nothing kept denies the call (W6C-R8).
 pub fn derm_run_chat(env: &Env, cwd: &Path) -> bool {
-    chat_token(env, cwd).is_some_and(|t| run_gave(&t))
-}
-
-/// Whether a process running this same program (by its real path) is one of
-/// this process's ancestors, and the process it started on the way down to
-/// this one (itself an ancestor) was started with `DERM_CHAT_TOKEN` equal to
-/// `token`.
-pub fn run_gave(token: &str) -> bool {
     #[cfg(test)]
     if let Some(v) = UNDER_DERM_RUN.with(std::cell::Cell::get) {
-        return v;
+        return v && chat_token(env, cwd).is_some();
     }
-    use derm_core::platform::peer;
-    let Some(me) = std::env::current_exe()
-        .ok()
-        .and_then(|p| std::fs::canonicalize(p).ok())
-    else {
-        return false;
-    };
-    // The hook itself never counts as the process `derm run` started: a
-    // shell that execs the hook hands it whatever start environment its
-    // line set, a project's token included. A harness starts its hooks as
-    // children, so the process below `derm run` is an ancestor.
-    let chain = peer::ancestors(std::process::id());
-    chain.windows(2).any(|w| {
-        let (below, p) = (w[0], w[1]);
-        peer::program(p)
-            .and_then(|x| std::fs::canonicalize(x).ok())
-            .is_some_and(|x| x == me)
-            && peer::environ_var(below, "DERM_CHAT_TOKEN").as_deref() == Some(token)
-    })
+    env.get(super::given::RUN_ABOVE).is_some() && chat_token(env, cwd).is_some()
 }
 
 #[cfg(test)]

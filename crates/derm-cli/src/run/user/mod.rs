@@ -74,6 +74,8 @@ pub(crate) mod macos;
 #[cfg(target_os = "linux")]
 pub(crate) mod project;
 pub(crate) mod slug;
+#[cfg(unix)]
+pub(crate) use bridge::BASE_ROOT as BRIDGES;
 
 /// What `wrap_with` needs from `run_io` (lane V's request V-1).
 #[cfg_attr(not(unix), allow(dead_code))]

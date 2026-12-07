@@ -69,7 +69,7 @@ import path from "node:path";
 import { askUser, cardText } from "../src/ask.ts";
 import { harnessId } from "../src/harness.ts";
 import { ownedByTrusted } from "../src/owner.ts";
-import { GateServe, sharedServe } from "../src/serve/client.ts";
+import { GateServe, ownHome, sharedServe } from "../src/serve/client.ts";
 
 // ---- The part of Pi's 1.4.0 API this file uses (Pi supplies the real one;
 // derm-pi imports nothing from Pi, as src/pi-api.ts explains). ----
@@ -429,9 +429,8 @@ interface StateRead {
 
 function statePathOf(option: string | undefined): string | undefined {
   if (option !== undefined) return option;
-  const fromEnv = process.env.DERM_MEMORY_STATE;
-  if (fromEnv !== undefined && fromEnv !== "") return path.isAbsolute(fromEnv) ? fromEnv : undefined;
-  return path.join(os.homedir(), ".derm", "memory-index.json");
+  const home = ownHome();
+  return home === "" ? undefined : path.join(home, ".derm", "memory-index.json");
 }
 
 function cleanState(raw: unknown): Record<string, Record<string, Approved>> {
@@ -649,19 +648,10 @@ export function createMemory(options: MemoryOptions = {}) {
   /** After a card's own append to `rel`: the new text is approved when the
    * text before it was (or there was none), else the record stays as it
    * was and the next run asks (review W2-R3). */
-  // The co-process that keeps the record (contract section 2.4). A record
-  // path given here goes to its own co-process, so it never reaches the one
+  // The co-process that keeps the record (contract section 2.4), the one
   // the gate shares.
-  const own = new Map<string, GateServe>();
   function serveFor(cwd: string): GateServe {
-    if (options.serve) return options.serve(cwd);
-    if (options.statePath === undefined) return sharedServe({ agent: harnessId(), env: process.env, cwd: () => cwd, trusted: ownedByTrusted });
-    let s = own.get(cwd);
-    if (s === undefined || s.closed) {
-      s = new GateServe({ agent: harnessId(), env: { ...process.env, DERM_MEMORY_STATE: options.statePath }, cwd: () => cwd, trusted: ownedByTrusted });
-      own.set(cwd, s);
-    }
-    return s;
+    return options.serve ? options.serve(cwd) : sharedServe({ agent: harnessId(), env: process.env, cwd: () => cwd, trusted: ownedByTrusted });
   }
 
   /** `memory.check`; undefined when the co-process cannot answer (nothing is approved then). */

@@ -152,8 +152,8 @@ fn qwen_home_moves_the_file_and_a_bad_policy_writes_nothing() {
     )
     .unwrap();
     let qs = q.display().to_string();
-    let ps = home.join("p.json").display().to_string();
-    let env = [("QWEN_HOME", qs.as_str()), ("DERM_POLICY", ps.as_str())];
+    super::tests::name_policy(&home, &home.join("p.json"));
+    let env = [("QWEN_HOME", qs.as_str())];
     let (code, out, err) = go(&home, &env, &["qwen-code", "--rules", "--write"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(deny(&home, "q/settings.json"), ["mcp__x__y"]);

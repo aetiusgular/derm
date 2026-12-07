@@ -10,6 +10,7 @@ fn approve_with(var: &str) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_derm"))
         .args(["watch", "--approve"])
         .env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", &dir)
         .env("XDG_RUNTIME_DIR", &dir)

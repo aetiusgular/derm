@@ -818,6 +818,7 @@ fn real_plan(harness: &str, token: &str) -> crate::run::plan::Plan {
         daemon_socket: Some("/Users/p/Library/Application Support/derm/daemon.sock".into()),
         settings_path: "/Users/p/Library/Application Support/derm/srt/c1.json".into(),
         token_file: "/Users/p/Library/Application Support/derm/chats/c1.token".into(),
+        chat_file: "/Users/p/.derm/run/chats/c1.json".into(),
         policy: "/Users/p/.derm/policy.json".into(),
         policy_regular: true,
         asks_regular: false,

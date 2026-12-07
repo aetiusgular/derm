@@ -111,7 +111,7 @@ pub struct Real {
 impl Real {
     pub fn process() -> Real {
         Real {
-            env: Env::process(),
+            env: crate::gate::given::for_hook(),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         }
     }

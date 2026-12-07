@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 const REDACTED = "[redacted by derm]"; // the gate's mark (derm_core::redact)
 import { DermBlocked, after, before, defaultDeps, type Deps } from "./kilo.ts";
 import * as entry from "./plugin.ts";
@@ -56,7 +57,7 @@ afterAll(async () => {
 // One co-process per environment, with derm by its absolute path (case 227).
 function deps(extra: Record<string, string> = {}, env?: Record<string, string>): Deps {
   const e = env ?? { DERM_POLICY: policyFile, ...daemon.env(), ...extra };
-  const s = new GateServe({ agent: "kilo", env: e, cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "kilo", env: given(e), cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
   live.push(s);
   return { ...defaultDeps(e), serve: () => s };
 }

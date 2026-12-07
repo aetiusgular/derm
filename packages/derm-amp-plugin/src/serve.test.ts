@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import type { HandlerContext, ToolCallEvent } from "./amp.ts";
 import { REDACTED } from "./core/redact.ts";
 import { onToolCallServe, onToolResultServe, type ServeDeps } from "./serve.ts";
@@ -45,7 +46,7 @@ const ownPolicy = path.join(root, ".derm", "policy.json");
 mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
 writeFileSync(ownPolicy, readFileSync(policyFile), { mode: 0o600 });
 writeFileSync(path.join(path.dirname(ownPolicy), "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
-const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
+const own = { DERM_TEST_HOME: "env", HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -68,7 +69,7 @@ afterAll(() => {
 });
 function deps(extra: Record<string, string> = {}, env?: Record<string, string>, more: Partial<ServeDeps> = {}): ServeDeps {
   const e = env ?? { DERM_POLICY: policyFile, ...daemon.env(), ...extra };
-  const s = new GateServe({ agent: "amp", env: e, cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "amp", env: given(e), cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
   live.push(s);
   made.push(s);
   return { env: e, serve: () => s, ...more };

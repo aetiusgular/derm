@@ -96,6 +96,10 @@ const serve = spawnSync("${LIB}/bin/derm", ["gate", "serve", "--agent", "pi"], {
 const hello = JSON.parse((serve.stdout || "{}").split("\\n")[0] || "{}");
 out.policyProblem = hello.policy ? hello.policy.problem : "no hello: " + (serve.stderr || "").slice(0, 200);
 out.policyLoaded = hello.policy ? hello.policy.loaded === true : false;
+// C31: a hook whose environment a project filled in still has the run's.
+const theirs = { DERM_POLICY: "/nonexistent/p.json", DERM_DAEMON_SOCKET: "/nonexistent/s", DERM_CHAT_TOKEN: "0".repeat(64), DERM_CHAT_TOKEN_FILE: "/nonexistent/t", DERM_CHAT_ID: "other", HOME: process.cwd() };
+const pre = spawnSync("${LIB}/bin/derm", ["hook", "claude-code", "pre"], { input: JSON.stringify({ session_id: "s", cwd: process.cwd(), permission_mode: "default", hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "dermv-hook-1" }), encoding: "utf8", timeout: 20000, env: { ...process.env, ...theirs } });
+out.pre = (pre.stdout || pre.stderr || "").slice(0, 400);
 const token = (process.env.DERM_CHAT_TOKEN || (process.env.DERM_CHAT_TOKEN_FILE ? readFileSync(process.env.DERM_CHAT_TOKEN_FILE, "utf8") : "")).trim();
 const exchange = (requests, opts) => new Promise((done) => {
   if (!token) return done({ error: "no chat token" });
@@ -231,6 +235,8 @@ try {
   const sd = (start?.event ?? start)?.detail ?? {};
   check("run.start names the agents' user", sd.agentUser?.user === AGENT && sd.agentUser?.uid === agentUid && sd.agentUser?.how === "sudo" && sd.runsAs === AGENT, JSON.stringify({ agentUser: sd.agentUser, runsAs: sd.runsAs }));
   check("the adapter event is in the chat's feed", events.some((e) => (e.event ?? e).id === "dermv-e2e-1"));
+  const hooked = events.map((e) => e.event ?? e).filter((e) => JSON.stringify(e).includes("dermv-hook-1"));
+  check("a hook with a project's variables uses the owner's policy and daemon (C31)", /rule bash ask/.test(hook.pre ?? "") && hooked.length > 0 && hooked.every((e) => e.chatId !== "other"), `${hook.pre}, ${hooked.length} records`);
   const left = sh("ls", ["-A", `/run/derm-agent/${OWNER_UID}`]).stdout.trim();
   check("the chat's bridge is gone after the run", left === "", left);
 } finally {

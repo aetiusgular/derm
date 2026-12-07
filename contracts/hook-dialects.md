@@ -14,7 +14,7 @@ Common to all sixteen, from section 7a and the corner cases:
 4. **Deny one call, never the run** (case 79): each agent's per-call form; the run-ending forms are listed per agent and never used.
 5. **Fail closed where the agent allows it** (case 70): set the switch in column "Fail switch" in the registration; where there is none the row says "fails open" and `derm status` shows it. Keep the gate fast: a timeout is the failure most agents let through.
 6. **Output** (case 77): print only the agent's decision. Where stdout on success reaches the model (Kiro), print nothing on allow. Never echo the tool input.
-7. **Token** (case 76): the chat token from `DERM_CHAT_TOKEN` or the 0600 file `DERM_CHAT_TOKEN_FILE` names, never `daemon.token`. Where an agent strips variables by name, the row says whether `DERM_CHAT_TOKEN_FILE` survives.
+7. **Token** (case 76): the chat token from the chat's file (`contracts/policy.md`, "What a gate believes"), never `daemon.token`, so a variable an agent strips is not missed (C31). Where an agent strips variables by name, the row says whether `DERM_CHAT_TOKEN_FILE` survives.
 8. **Shell tools** (case 82): the agent's shell tool names map to `bash` in its preset file (`coverage.shellAliases`), so case 30's checks run.
 9. **Beside Orca** (case 75): registered next to Orca's own status hook in the same file where Orca writes one, never replacing it; tests run with Orca's entry installed.
 10. **Full access** (case 83): tests also run under Orca's full-access flag for that agent.

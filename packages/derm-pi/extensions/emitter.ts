@@ -21,6 +21,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { arch, platform } from "node:os";
+import { ownHome } from "../src/serve/client.ts";
 import { contentSwitchOn, type SettingsReader } from "../src/content-switch.ts";
 import { Sender, TOKEN_PATTERN, logsUrl, record, type AttrValue, type FetchLike, type SenderCounts } from "../src/otlp.ts";
 import {
@@ -47,6 +48,8 @@ export interface EmitterOptions {
   now?: () => number;
   newId?: () => string;
   intervalMs?: number;
+  /** The person's home; tests give their own. */
+  home?: string;
   /** Reads `~/.derm/settings.json`; tests give their own. */
   readSettings?: SettingsReader;
 }
@@ -113,7 +116,7 @@ export function createEmitter(options: EmitterOptions = {}): EmitterFactory {
     if (configured) return;
     configured = true;
     const env = options.env ? options.env() : process.env;
-    content = contentSwitchOn(env.HOME, options.readSettings);
+    content = contentSwitchOn(options.home ?? ownHome(), options.readSettings);
     const token = env.DERM_CHAT_TOKEN;
     if (token === undefined || token === "") {
       refused = "no DERM_CHAT_TOKEN";

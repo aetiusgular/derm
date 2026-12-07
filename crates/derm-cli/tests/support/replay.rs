@@ -446,12 +446,20 @@ fn one(call: &Value, own_prompt: bool) -> Result<(), String> {
     // with them: the recordings are what holds derm now.
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_derm"));
     cmd.args(["hook", agent, event]);
-    cmd.env_clear();
+    cmd.env_clear().env("DERM_TEST_HOME", "env");
     // The TypeScript hook read os.homedir() when the case set no HOME; an
     // empty home of its own stands for it here.
     cmd.env("HOME", &home);
+    // What the recordings gave the hook in derm's variables comes from its
+    // chat's file now (C31).
+    let mut given = Vec::new();
     for (k, v) in call["env"].as_object().unwrap() {
-        cmd.env(k, subst(v.as_str().unwrap_or(""), &map));
+        let v = subst(v.as_str().unwrap_or(""), &map);
+        if super::given::is_given(k) {
+            given.push((k.clone(), v));
+        } else {
+            cmd.env(k, v);
+        }
     }
     if own_prompt {
         let env = &call["env"];
@@ -500,8 +508,15 @@ fn one(call: &Value, own_prompt: bool) -> Result<(), String> {
         .iter()
         .any(|k| env.contains_key(*k));
         if daemon.is_some() && token && !env.contains_key("DERM_CHAT_ID") {
-            cmd.env("DERM_CHAT_ID", "chat-fake");
+            given.push(("DERM_CHAT_ID".into(), "chat-fake".into()));
         }
+    }
+    if !given.is_empty() {
+        let dir = match call["env"]["HOME"].as_str() {
+            Some(h) => PathBuf::from(subst(h, &map)),
+            None => home.clone(),
+        };
+        super::given::give(&dir, "replay", &given);
     }
     cmd.current_dir(subst(call["cwd"].as_str().unwrap(), &map));
     cmd.stdin(Stdio::piped())

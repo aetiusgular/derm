@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use derm_core::policy::lower_name;
 
 use super::json;
-use super::presets::{Env, Format, Preset};
+use super::presets::{Format, Preset};
 
 /// Where the single `_` sits, per agent id. Read from each row's
 /// `toolNameForm` (presets/*.json at 824ae83): OpenCode and Kilo
@@ -127,19 +127,15 @@ pub fn cli_on_path(path_var: &str, cli: &str) -> bool {
     }
 }
 
-/// The policy file the gate reads: `DERM_POLICY` when it is an absolute
-/// path, else `~/.derm/policy.json` (derm-core's `default_path`, through the
-/// caller's environment so tests never read the real one).
-pub fn policy_path(home: &Path, env: &dyn Env) -> PathBuf {
-    match env.var("DERM_POLICY").filter(|p| absolute(p)) {
-        Some(p) => PathBuf::from(p),
-        None => home.join(".derm/policy.json"),
-    }
+/// The policy file the gate reads: the one `~/.derm/gate.json` names, else
+/// `~/.derm/policy.json`.
+pub fn policy_path(home: &Path) -> PathBuf {
+    crate::gate::given::policy_in_use(home)
 }
 
 /// The policy's `servers`; none when the file is missing or invalid.
-pub fn policy_servers(home: &Path, env: &dyn Env) -> Vec<String> {
-    let (policy, _) = derm_core::policy::load(&policy_path(home, env));
+pub fn policy_servers(home: &Path) -> Vec<String> {
+    let (policy, _) = derm_core::policy::load(&policy_path(home));
     policy.servers
 }
 

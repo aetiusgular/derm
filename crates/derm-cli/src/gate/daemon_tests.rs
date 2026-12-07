@@ -219,10 +219,10 @@ mod unix {
                 &opts(&env, &t.project),
             )
             .unwrap_err();
-            assert!(
-                e.contains("inside the session folder") || e.contains("not an absolute path"),
-                "{runtime}: {e}"
-            );
+            // C27: a relative home is no home, so the socket is the one
+            // under this process's own, which takes no test's token.
+            let inside = e.contains("inside the session folder");
+            assert_eq!(inside, runtime.starts_with('/'), "{runtime}: {e}");
         }
     }
 

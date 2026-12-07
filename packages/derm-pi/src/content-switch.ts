@@ -28,19 +28,33 @@ export function readSettingsFile(file: string): string | undefined {
   }
 }
 
-/** True when the user's settings turn content capture on. */
-export function contentSwitchOn(home: string | undefined, read: SettingsReader = readSettingsFile): boolean {
-  if (!home || !path.isAbsolute(home)) return false;
+/** The user's settings, or undefined when there are none to trust. */
+function settingsOf(home: string | undefined, read: SettingsReader): Record<string, unknown> | undefined {
+  if (!home || !path.isAbsolute(home)) return undefined;
   const text = read(path.join(home, ".derm", "settings.json"));
-  if (text === undefined) return false;
+  if (text === undefined) return undefined;
   try {
     const v = JSON.parse(text) as Record<string, unknown>;
-    if (typeof v !== "object" || v === null || Array.isArray(v) || v.version !== 1) return false;
-    const c = v.content as Record<string, unknown> | undefined;
-    if (typeof c !== "object" || c === null || Array.isArray(c)) return false;
-    const days = c.retentionDays;
-    return c.on === true && typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 7;
+    return typeof v === "object" && v !== null && !Array.isArray(v) && v.version === 1 ? v : undefined;
   } catch {
-    return false;
+    return undefined;
   }
+}
+
+/** True when the user's settings turn content capture on. */
+export function contentSwitchOn(home: string | undefined, read: SettingsReader = readSettingsFile): boolean {
+  const c = settingsOf(home, read)?.content as Record<string, unknown> | undefined;
+  if (typeof c !== "object" || c === null || Array.isArray(c)) return false;
+  const days = c.retentionDays;
+  return c.on === true && typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 7;
+}
+
+/**
+ * Whether derm-pi holds an allowed input still (`freezeInput`) or redacts a
+ * tool's result (`redactResults`): yes, unless the user's settings say
+ * `"pi": {"<name>": false}`. No variable turns either off (C31).
+ */
+export function piSwitch(name: "freezeInput" | "redactResults", home: string | undefined, read: SettingsReader = readSettingsFile): boolean {
+  const pi = settingsOf(home, read)?.pi as Record<string, unknown> | undefined;
+  return !(typeof pi === "object" && pi !== null && pi[name] === false);
 }

@@ -477,9 +477,12 @@ fn clear_endpoint(dir: &std::path::Path) {
     }
 }
 
-/// `$HOME/.derm/settings.json`, the file lane W's `derm setup` writes.
+/// `~/.derm/settings.json`, the file lane W's `derm setup` writes.
 fn settings_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'))?;
+    let home = derm_core::runtime::home_dir()?
+        .into_os_string()
+        .into_string();
+    let home = home.ok().filter(|h| h.starts_with('/'))?;
     Some(derm_tap::settings::path_for(&home))
 }
 

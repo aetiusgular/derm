@@ -35,7 +35,7 @@
 //! exits. It never reads a file a request names (the memory record's path
 //! comes from its own environment) and writes nothing but that record.
 
-mod approvals;
+pub(crate) mod approvals;
 mod decisions;
 mod memory;
 
@@ -74,7 +74,7 @@ pub fn main(args: &[String]) -> u8 {
             return 2;
         }
     };
-    let env = Env::process();
+    let env = crate::gate::given::for_hook();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let post = |e: &AdapterEvent| daemon::post_event_kept(e, &env, &cwd);
     let approve = |r: &ApproveRequest| daemon::approve(r, &env, &cwd);
@@ -342,15 +342,9 @@ fn call_of(ctx: &Ctx, r: &Value) -> Result<GateCall, String> {
         Some(Value::String(s)) if !s.is_empty() => s.clone(),
         _ => return Err("call.tool must be a tool name".into()),
     };
-    let chat = opt_str(c.get("chat"), "call.chat")?
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            ctx.env
-                .get("DERM_CHAT_ID")
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-        });
+    // The chat `derm run` gave, else the host's own (C31).
+    let hosts = opt_str(c.get("chat"), "call.chat")?.filter(|s| !s.is_empty());
+    let chat = ctx.env.get("DERM_CHAT_ID").map(str::to_string).or(hosts);
     let tool_use_id = opt_str(c.get("toolUseId"), "call.toolUseId")?.filter(|s| !s.is_empty());
     let full_access = match c.get("fullAccess") {
         None | Some(Value::Null) => None,
@@ -880,9 +874,11 @@ fn op_event(ctx: &Ctx, id: &Value, r: &Value) -> Value {
         Some(_) => return refuse(id, "event.detail must be an object"),
     };
     detail.remove("trust");
-    let chat = text("chatId")
-        .filter(|s| !s.is_empty())
-        .or_else(|| ctx.env.get("DERM_CHAT_ID").map(str::to_string))
+    let chat = ctx
+        .env
+        .get("DERM_CHAT_ID")
+        .map(str::to_string)
+        .or_else(|| text("chatId").filter(|s| !s.is_empty()))
         .unwrap_or_default();
     let event = AdapterEvent {
         id: eid,
