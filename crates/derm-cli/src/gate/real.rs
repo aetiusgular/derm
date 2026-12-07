@@ -530,11 +530,14 @@ static GATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// The package of the plugin that started this gate, which an agent can read
 /// in place, so a change there is the next start's gate. The plugin's client
 /// or launcher names it in derm's arguments (`--gate-dir`), from its own place
-/// on the disk; no variable does.
+/// on the disk; no variable does. Never a home or a folder above one, where
+/// every write would ask.
 pub fn gate_dir(folder: &str) {
     let p = PathBuf::from(folder);
-    let p = std::fs::canonicalize(&p).unwrap_or(p);
-    if p.is_absolute() && p.parent().is_some() {
+    let real = |p: PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let p = real(p);
+    let mut homes = super::daemon::Env::process().homes().into_iter();
+    if p.is_absolute() && !homes.any(|h| real(h).starts_with(&p)) {
         let _ = GATE_DIR.set(p);
     }
 }
