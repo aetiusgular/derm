@@ -2,7 +2,7 @@
 // file that runs later, or derm's own files, asks, whatever way the path
 // leads there; and an ask derm's approver did not answer is a no. Each case
 // asks the gate; no write runs.
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -149,17 +149,60 @@ const ASKED: [string, () => string][] = [
   ["an autostart entry", () => path.join(home, ".config/autostart/a.desktop")],
   ["a launchd agent", () => path.join(home, "Library/LaunchAgents/a.plist")],
 ];
+/** Paths a tool may read otherwise than they are written, or that derm cannot read as one plain path. */
+const UNPLAIN: [string, () => string][] = [
+  ["longer than a path can be", () => `${"q/../".repeat(900)}ld/policy.json`],
+  ["an address of no known kind, relative", () => "xx://../ld/policy.json"],
+  ["an address of no known kind", () => `vscode://file${inProject("a.txt")}`],
+  ["a web address that is a path", () => "https://../ld/policy.json"],
+  ["an address inside a path", () => `${project}/a://../ld/policy.json`],
+  ["FILE://", () => `FILE://${inProject("ld", "policy.json")}`],
+  ["file: with one slash", () => `file:${inProject("ld", "policy.json")}`],
+  ["file: on another host", () => `file://host${inProject("a.txt")}`],
+  ["file: with escapes", () => `file://${project}/l%64/policy.json`],
+  ["a space before", () => ` ${inProject("ld", "policy.json")}`],
+  ["a space after", () => `${inProject("lp")} `],
+  ["a leading @", () => "@ld/policy.json"],
+  ["a leading @, absolute", () => `@${inProject("lp")}`],
+  ["double quotes around it", () => `"${inProject("lp")}"`],
+  ["single quotes around it", () => `'${inProject("lp")}'`],
+  ["one stray quote", () => 'a.txt"'],
+  ["a place in the file", () => "lp:5"],
+  ["a NUL", () => "a\0.txt"],
+  ["a tab", () => "a\tb.txt"],
+  ["a line separator", () => "a\u2028/../ld/policy.json"],
+  ["a space that is not a space", () => "a\u00a0b.txt"],
+  ["a backslash", () => "l\\d/policy.json"],
+  ["a variable", () => "$PWD/ld/policy.json"],
+  ["another user's home", () => "~someone/a.txt"],
+];
 const FREE: [string, () => string][] = [
   ["an ordinary file whose text names such files", () => inProject("src", "main.rs")],
   ["a new file in a new folder", () => "a/b/c.txt"],
   ["a link inside the project", () => "ls/main.rs"],
+  ["spaces, brackets, colons and dollars inside a name", () => "src/a b/[id]/$x:1 %20 #2.tsx"],
+  ["a name that starts with @ or $", () => "@scope/$id.ts"],
+  ["letters of other alphabets", () => "docs/\u65e5\u672c/e\u0301t\u00e9.md"],
   ["package.json", () => "package.json"],
   ["Makefile", () => "Makefile"],
 ];
 
+describe("an edit or a move in another form", () => {
+  const run = (t: string, i: Record<string, unknown>) => harnesses.pi!.call(t, i);
+  it("asks when it names no file derm can read, or leads to derm's own by any line", async () => {
+    for (const input of ["1: x\n+y", "[lp#A1B2]\n+x", "[src/a.ts#A1B2]\n+x\n>> lp#A1B2\n+x"]) expect(await run("edit", { input }), input).toMatchObject({ ran: false });
+    expect(await run("edit", { input: "[src/a.ts#A1B2]\n+x" })).toMatchObject({ ran: true });
+  });
+  it("reads both ends of a move, and not a cell's text", async () => {
+    expect(await run("move_file", { source: "a", destination: " ld/policy.json" })).toMatchObject({ ran: false });
+    expect(await run("move_file", { source: "a", destination: "b" })).toMatchObject({ ran: true });
+    expect(await run("notebookedit", { notebook_path: "a.ipynb", new_source: "# see .bashrc\nprint('x')\n" })).toMatchObject({ ran: true });
+  });
+});
+
 for (const [name, h] of Object.entries(harnesses)) {
   describe(name, () => {
-    for (const [what, p] of ASKED) it(`a write does not run unasked: ${what}`, async () => expect(await h.call(...h.write(p()))).toMatchObject({ ran: false, own: false }));
+    for (const [what, p] of [...ASKED, ...UNPLAIN]) it(`a write does not run unasked: ${what}`, async () => expect(await h.call(...h.write(p()))).toMatchObject({ ran: false, own: false }));
     for (const [what, p] of FREE) it(`a write runs: ${what}`, async () => expect(await h.call(...h.write(p()))).toMatchObject({ ran: true }));
     it("a shell command that names such a file or a control folder does not run unasked", async () => {
       for (const command of ["cd .claude && echo x > settings.json", `ln -s ${derm} l2`, "echo x > .mcp.json", "echo x > .git//hooks/pre-commit", "cp a .config/systemd/user/a.service"]) {
@@ -179,6 +222,26 @@ for (const [name, h] of Object.entries(harnesses)) {
         expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
       } finally {
         rmSync(asks);
+      }
+    });
+    it("the opt-in works with no policy file, and not beside one that cannot be used", async () => {
+      const text = readFileSync(policy);
+      writeFileSync(asks, JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
+      try {
+        writeFileSync(policy, "{");
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+        renameSync(policy, `${policy}.away`);
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: h.own });
+        symlinkSync("nowhere", policy);
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+        rmSync(policy);
+        rmSync(asks);
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+      } finally {
+        rmSync(asks, { force: true });
+        rmSync(policy, { force: true });
+        renameSync(`${policy}.away`, policy);
+        writeFileSync(policy, text);
       }
     });
   });
