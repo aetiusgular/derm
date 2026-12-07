@@ -182,6 +182,22 @@ jobs:
       # A CLI's whole process group ends with its check (Mac test w2, MW6,
       # seen on macOS only); the macOS runner has Node.
       - run: node tests/cli-contract/lib/procs.selftest.mjs
+      # C35: under the real srt and Seatbelt, with the settings `derm run`
+      # writes, a hook that names another live chat in DERM_CHAT_ID never asks
+      # in that chat's name. It fails, never skips, without sandbox-exec.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: chat names under Seatbelt
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo build -p derm-cli -p derm-daemon
+          npm install --prefix "$RUNNER_TEMP/srt" --no-save --ignore-scripts --no-audit --no-fund @anthropic-ai/sandbox-runtime@0.0.82
+          node tests/integration/w7/chat-names.mjs --bin target/debug --srt "$RUNNER_TEMP/srt/node_modules/.bin/srt" 2>&1 | tee chat-names.log || {
+            grep "^FAIL" chat-names.log | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
       # As in `rust`, plus the macOS-only hopper test (request R-3). The
       # cross-user tests are not here: they run in `cargo test --workspace`
       # above as the runner's own user, never under sudo (RCHK5-4).

@@ -4228,10 +4228,24 @@ mod tests {
             json!({"cwd": "/tmp", "boundary": "srt"}),
         );
         assert!(first.op_event(&Who::Daemon, begin).ok);
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+        let left = std::fs::read_to_string(&state).unwrap();
+        let saved: Value = serde_json::from_str(&left).unwrap();
         assert_eq!(saved["tapPort"], port, "{saved}");
         drop(first);
-        let second = start();
+        // In this process the port may be free only a moment later: the first
+        // daemon's thread that reads the log can still hold it, and so can a
+        // child another test is starting, until its exec. Each try starts
+        // from the state the first daemon left.
+        let mut second = start();
+        for _ in 0..100 {
+            if second.tap.as_ref().map(derm_tap::Tap::port) == Some(port) {
+                break;
+            }
+            drop(second);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::fs::write(&state, &left).unwrap();
+            second = start();
+        }
         assert_eq!(
             second.tap.as_ref().map(derm_tap::Tap::port),
             Some(port),
