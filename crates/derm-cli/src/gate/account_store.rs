@@ -56,7 +56,18 @@
 //! by source to make no such try ([`CHECKED_READERS`]: Claude Code and
 //! Codex), and those others' paths are also read shell-unescaped (separate
 //! review 3, RV3-1 and RV3-2, the list turned around as the driver
-//! decided). `derm acp`'s requests get neither ([`check`]; RV2-1). A path
+//! decided). For those others a field is also read as oh-my-pi 18.16.0's
+//! path language ([`readings_of`]: cut before each `:` and `?`, and split on
+//! `;`, `,` and whitespace), paths nested in the input and eval's `%load`
+//! cell are read, and a read-like tool's path that exists in none of
+//! derm's spellings asks (oh-my-pi's `read` then searches the workspace
+//! for `**/<path>`, which derm does not walk; separate review 4, RV4-1, as
+//! the driver decided). For oh-my-pi itself a field passes when what its
+//! `read` opens exists ([`field_ok`]: the selector-stripped path, each
+//! part of a `;` list, or a web URL it fetches); for the others the field
+//! must exist as written. `derm acp`'s client `fs/*` requests get
+//! none of this ([`check`]; RV2-1); its `permission` route, the agent's own
+//! tool, gets [`check_for`] (review 4, open item 1). A path
 //! through `/proc/self`,
 //! `/proc/thread-self`, `/proc/<pid>` or `/dev/fd` names the process that
 //! opens it, so it cannot be resolved here and asks (RV2-2,
@@ -127,8 +138,9 @@ pub enum Reach {
 ///   (`PathUri::join`) and fails on a miss (`core/src/tools/handlers/
 ///   view_image.rs:144-175` at `ce21072`); it has no other read tool.
 ///
-/// `derm acp`'s requests are opened by the client as written and use
-/// [`check`] (separate review 2, RV2-1).
+/// `derm acp`'s client `fs/*` requests are opened by the client as written
+/// and use [`check`] (separate review 2, RV2-1); its `permission` route
+/// uses [`check_for`] with the agent's id.
 pub const CHECKED_READERS: [&str; 2] = ["claude-code", "codex"];
 
 /// Read-like tools (normalized names): every harness's name for a tool
@@ -146,20 +158,43 @@ pub const READ_TOOLS: [&str; 10] = [
     "open",
 ];
 
+/// oh-my-pi 18.16.0's other tools that open a path through
+/// `resolveReadPath`, with its NFD try, but no suffix search (separate
+/// review 4, RV4-1): `grep` (`src/tools/grep.ts:764`), `generate_image`'s
+/// input images (`image-gen.ts:92`) and eval's `%load <path>` cell
+/// (`eval/input.ts:76`).
+const RESOLVER_TOOLS: [&str; 3] = ["grep", "generate_image", "eval"];
+
 /// What a harness's tool also opens that derm cannot always compute.
 #[derive(Clone, Copy, Default)]
 struct Tries {
-    /// A read-like tool of a harness outside [`CHECKED_READERS`]: a missing
-    /// path with a character outside ASCII asks (its NFC or NFD form, as
-    /// Pi's, oh-my-pi's and OpenClaw's `read` open it, is not computed).
+    /// A read-like tool ([`READ_TOOLS`], [`RESOLVER_TOOLS`]) of a harness
+    /// outside [`CHECKED_READERS`]: a path missing in every reading, with
+    /// a character outside ASCII, asks (its NFC or NFD form, as Pi's,
+    /// oh-my-pi's and OpenClaw's `read` open it, is not computed).
     unicode: bool,
+    /// A [`READ_TOOLS`] tool of a harness outside [`CHECKED_READERS`]: a
+    /// path missing in every reading asks (oh-my-pi's `read` then opens
+    /// the one `**/<path>` match in the workspace, which derm does not
+    /// walk; separate review 4, RV4-1, as the driver decided).
+    missing: bool,
     /// A harness outside [`CHECKED_READERS`]: the path is also read
     /// shell-unescaped, as oh-my-pi's `read` opens it.
     unescape: bool,
+    /// A harness outside [`CHECKED_READERS`]: the field is also read as
+    /// oh-my-pi's path language ([`readings_of`]), paths nested in the
+    /// input are read, and eval's `%load` cell is read.
+    language: bool,
+    /// oh-my-pi itself: its own path language decides which paths its
+    /// `read` opens ([`field_ok`]: a `:<selector>` stripped from a missing
+    /// literal, a `;` list read part by part, a web URL fetched). Any other
+    /// harness opens the field as written, so it must exist as written.
+    grammar: bool,
 }
 
-/// [`check`] for a call of `harness`'s: with the fail-safe and the
-/// unescaped spelling unless `harness` is one of [`CHECKED_READERS`].
+/// [`check`] for a call of `harness`'s: with the fail-safes, the unescaped
+/// spelling and oh-my-pi's path language unless `harness` is one of
+/// [`CHECKED_READERS`].
 pub fn check_for(
     harness: &str,
     normalized: &str,
@@ -168,16 +203,20 @@ pub fn check_for(
     home: Option<&str>,
 ) -> Option<(Step<'static>, String)> {
     let unchecked = !CHECKED_READERS.contains(&harness);
+    let read = READ_TOOLS.contains(&normalized);
     let tries = Tries {
-        unicode: unchecked && READ_TOOLS.contains(&normalized),
+        unicode: unchecked && (read || RESOLVER_TOOLS.contains(&normalized)),
+        missing: unchecked && read,
         unescape: unchecked,
+        language: unchecked,
+        grammar: unchecked && harness == "oh-my-pi",
     };
     check_with(normalized, input, cwd, home, tries)
 }
 
 /// The step and the reason when `normalized`'s input reaches a store; never
-/// the input's text. With no fail-safe and no unescaped spelling:
-/// [`check_for`] adds them for the harnesses that need them.
+/// the input's text. With no fail-safe, no unescaped spelling and no path
+/// language: [`check_for`] adds them for the harnesses that need them.
 pub fn check(
     normalized: &str,
     input: &Value,
@@ -222,6 +261,16 @@ fn check_with(
                 });
             }
         }
+        if tries.language {
+            for v in fields.values() {
+                nested_paths(v, &mut named, 1);
+            }
+            if normalized == "eval" {
+                if let Some(code) = fields.get("code").and_then(Value::as_str) {
+                    named.extend(load_args(code));
+                }
+            }
+        }
     }
     if matches!(normalized, "apply_patch" | "patch") {
         let mut texts = Vec::new();
@@ -237,22 +286,39 @@ fn check_with(
         Some(c) => Some(c.to_path_buf()),
         None => std::env::current_dir().ok(),
     };
-    let mut unresolved = false;
-    let mut found: Option<Reach> = None;
+    let mut probe = Probe {
+        base: base.as_deref(),
+        home,
+        tries,
+        seen: Vec::new(),
+        found: None,
+        unresolved: false,
+    };
     for s in &named {
-        match reach_of(s, base.as_deref(), home, tries) {
-            Ok(Some(r)) => {
-                found = Some(match (found, r) {
-                    (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
-                    (Some(Reach::PiChats), _) | (_, Reach::PiChats) => Reach::PiChats,
-                    _ => Reach::Above,
-                })
+        let readings = if tries.language {
+            readings_of(s)
+        } else {
+            vec![s.clone()]
+        };
+        for r in &readings {
+            probe.get(r);
+        }
+        let fail_safe = tries.missing || tries.unicode;
+        let ok = |probe: &mut Probe| {
+            if tries.grammar {
+                is_web_url(s) || field_ok(s, probe)
+            } else {
+                probe.exists(s)
             }
-            Ok(None) => {}
-            Err(()) => unresolved = true,
+        };
+        if fail_safe && !s.trim().is_empty() && !ok(&mut probe) {
+            let non_ascii = readings.iter().any(|r| probe.get(r).non_ascii);
+            if tries.missing || non_ascii {
+                probe.unresolved = true;
+            }
         }
     }
-    match found {
+    match probe.found {
         Some(Reach::Signin) => Some((
             Step::SecretPath,
             "input names an agent account's sign-in store (signin/)".into(),
@@ -266,7 +332,7 @@ fn check_with(
             Step::SecretPath,
             "input names a folder that holds agent accounts' sign-in stores".into(),
         )),
-        None if unresolved => Some((
+        None if probe.unresolved => Some((
             Step::SecretPath,
             "a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store".into(),
         )),
@@ -274,32 +340,78 @@ fn check_with(
     }
 }
 
-/// What one named path reaches, in any of its readings; `Err` when one of
-/// them cannot be resolved and none reaches a store. With `tries.unicode`,
-/// a missing path with any character outside ASCII in any reading is taken
-/// as unresolved (asks): its NFC and NFD forms are not computed. With
-/// `tries.unescape`, each reading is also read shell-unescaped.
-fn reach_of(
-    s: &str,
-    base: Option<&Path>,
-    home: Option<&str>,
+/// One reading of a named path, in all its spellings.
+#[derive(Clone, Copy, Default)]
+struct Reading {
+    reach: Option<Reach>,
+    /// A spelling could not be resolved.
+    unresolved: bool,
+    /// A spelling exists (links followed).
+    exists: bool,
+    /// A spelling, joined to the call's folder, has a character outside
+    /// ASCII.
+    non_ascii: bool,
+}
+
+/// Each reading of a call's paths, read once; what any of them reaches.
+struct Probe<'a> {
+    base: Option<&'a Path>,
+    home: Option<&'a str>,
     tries: Tries,
-) -> Result<Option<Reach>, ()> {
+    seen: Vec<(String, Reading)>,
+    found: Option<Reach>,
+    unresolved: bool,
+}
+
+impl Probe<'_> {
+    /// `s`'s reading; what it reaches is noted for the call.
+    fn get(&mut self, s: &str) -> Reading {
+        if let Some((_, r)) = self.seen.iter().find(|(k, _)| k == s) {
+            return *r;
+        }
+        let r = reach_of(s, self.base, self.home, self.tries);
+        if let Some(x) = r.reach {
+            self.found = Some(match (self.found, x) {
+                (Some(Reach::Signin), _) | (_, Reach::Signin) => Reach::Signin,
+                (Some(Reach::PiChats), _) | (_, Reach::PiChats) => Reach::PiChats,
+                _ => Reach::Above,
+            });
+        }
+        self.unresolved |= r.unresolved;
+        self.seen.push((s.to_string(), r));
+        r
+    }
+
+    fn exists(&mut self, s: &str) -> bool {
+        self.get(s).exists
+    }
+}
+
+/// What one named path reaches, in any of its spellings: as written,
+/// trimmed and as Pi's `resolveToCwd` reads it, each joined lexically and
+/// as the kernel walks it, each also shell-unescaped with `tries.unescape`,
+/// and each with [`fallbacks`].
+fn reach_of(s: &str, base: Option<&Path>, home: Option<&str>, tries: Tries) -> Reading {
+    let mut out = Reading::default();
     let mut spellings = vec![s.to_string(), s.trim().to_string()];
-    let mut unresolved = false;
     match pi_spelling(s, home) {
         Ok(p) => spellings.push(p),
-        Err(()) => unresolved = true,
+        Err(()) => out.unresolved = true,
     }
     spellings.dedup();
-    let mut best: Option<Reach> = None;
     let mut note = |r: Option<Reach>| {
         if let Some(r) = r {
-            if best.is_none_or(|b| b == Reach::Above && r != Reach::Above) {
-                best = Some(r);
+            if out
+                .reach
+                .is_none_or(|b| b == Reach::Above && r != Reach::Above)
+            {
+                out.reach = Some(r);
             }
         }
     };
+    let mut unresolved = false;
+    let mut exists = false;
+    let mut non_ascii = false;
     for sp in spellings.iter().filter(|s| !s.is_empty()) {
         let (lexical, raw) = if sp.starts_with('/') {
             (
@@ -313,12 +425,7 @@ fn reach_of(
             continue;
         };
         note(reach(&lexical));
-        // The NFC and NFD tries (Pi `path-utils.js:83-86, 93-96`; oh-my-pi
-        // `path-utils.ts:1267-1271`; OpenClaw `path-utils-S10YpSZj.mjs:
-        // 57-58`): fail safe, with no Unicode table in derm.
-        if tries.unicode && !lexical.as_os_str().is_ascii() && !lexical.exists() {
-            unresolved = true;
-        }
+        non_ascii |= !lexical.as_os_str().is_ascii();
         let mut bases = vec![lexical.to_string_lossy().into_owned()];
         bases.push(raw.to_string_lossy().into_owned());
         if tries.unescape {
@@ -343,13 +450,315 @@ fn reach_of(
                 Ok(real) => note(reach(&real)),
                 Err(_) => unresolved = true,
             }
+            exists = exists || p.exists();
         }
     }
-    match best {
-        Some(r) => Ok(Some(r)),
-        None if unresolved => Err(()),
-        None => Ok(None),
+    out.unresolved |= unresolved && out.reach.is_none();
+    out.exists = exists;
+    out.non_ascii = non_ascii;
+    out
+}
+
+/// oh-my-pi 18.16.0's readings of one path field, each checked as a path
+/// (separate review 4, RV4-1; as oh-my-pi's own approval targets name "the
+/// entry itself plus its list parts", `src/tools/search-approval-
+/// targets.ts:22-33`): the field; it cut before each `:` and `?` (the
+/// selector split, pi-tui `src/tools/read.ts:147-185`; archive and SQLite
+/// members, `@oh-my-pi/pi-utils` `src/ar/open.ts:73-95` and
+/// `sqlite-reader.ts:63, 547-569`; a JSON or image question,
+/// `read-json.ts:94-99`); and, when it splits, each part on `;`, `,` and
+/// whitespace (`path-utils.ts:589-598, 659-764`), trimmed and stripped of
+/// outer double quotes (`normalizePathLikeInput`, `:577-579`), each cut
+/// the same way. More readings only add asks.
+fn readings_of(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |x: &str| {
+        if !x.is_empty() && !out.iter().any(|o| o == x) {
+            out.push(x.to_string());
+        }
+    };
+    let with_cuts = |x: &str, add: &mut dyn FnMut(&str)| {
+        add(x);
+        for (i, c) in x.char_indices() {
+            if c == ':' || c == '?' {
+                add(&x[..i]);
+            }
+        }
+    };
+    with_cuts(s, &mut add);
+    with_cuts(&normalize_path_like(s), &mut add);
+    let parts: Vec<&str> = s
+        .split(|c: char| c == ';' || c == ',' || is_js_space(c))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() > 1 || parts.first().is_some_and(|p| *p != s) {
+        for p in parts {
+            with_cuts(p, &mut add);
+            with_cuts(&normalize_path_like(p), &mut add);
+        }
     }
+    out
+}
+
+/// Whether oh-my-pi's `read` of the field opens only paths that exist in
+/// one of derm's spellings, so it makes no `**/<path>` suffix search
+/// (`read.ts:2040-2195`): [`single_ok`], or a `;` list
+/// (`read.ts:2149-2151`, split unconditionally, `path-utils.ts:760`) whose
+/// parts each are, with the whole field's archive, SQLite and JSON
+/// candidates there (they are tried first, `read.ts:2051-2085`).
+fn field_ok(f: &str, probe: &mut Probe) -> bool {
+    if single_ok(f, probe) {
+        return true;
+    }
+    if !f.contains(';') || !candidates_exist(f, probe) {
+        return false;
+    }
+    let parts: Vec<String> = f
+        .split(';')
+        .map(normalize_path_like)
+        .filter(|p| !p.is_empty())
+        .collect();
+    !parts.is_empty() && parts.iter().all(|p| single_ok(p, probe))
+}
+
+/// One path of oh-my-pi's `read`: its archive, SQLite and JSON candidates
+/// exist, and it exists, or its selector-stripped path ([`strip_selector`],
+/// which `splitPathAndSelPreferringLiteral` opens when the literal is
+/// missing, `path-utils.ts:255-276`) does.
+fn single_ok(x: &str, probe: &mut Probe) -> bool {
+    if !candidates_exist(x, probe) {
+        return false;
+    }
+    if probe.exists(x) {
+        return true;
+    }
+    let stripped = strip_selector(x);
+    stripped != x && probe.exists(stripped)
+}
+
+/// The prefixes oh-my-pi's `read` stats first, each with its own suffix
+/// search when missing (`read-archive.ts:110-150`, `read-sqlite.ts:43-90`,
+/// `read-json.ts:403-445`): an archive candidate (a prefix ending in an
+/// archive extension before a `:` or the end, `ar/open.ts:73-95`,
+/// `ar/registry.ts:33-70`), a SQLite one (`.sqlite`, `.sqlite3`, `.db`,
+/// `.db3` before a `:`, a `?` or the end, `sqlite-reader.ts:63`), and the
+/// part before the first `?`. All must exist.
+fn candidates_exist(x: &str, probe: &mut Probe) -> bool {
+    let mut ends: Vec<(usize, char)> = x
+        .char_indices()
+        .filter(|(_, c)| *c == ':' || *c == '?')
+        .collect();
+    ends.push((x.len(), '\0'));
+    for (i, c) in ends {
+        let prefix = &x[..i];
+        let lower = prefix.to_ascii_lowercase();
+        let archive = c != '?' && ARCHIVE_EXTS.iter().any(|e| ends_with_ext(&lower, e));
+        let sqlite = ["sqlite", "sqlite3", "db", "db3"]
+            .iter()
+            .any(|e| ends_with_ext(&lower, e));
+        if (archive || sqlite) && !prefix.is_empty() && !probe.exists(prefix) {
+            return false;
+        }
+    }
+    match x.find('?') {
+        Some(0) => false,
+        Some(i) => probe.exists(&x[..i]),
+        None => true,
+    }
+}
+
+fn ends_with_ext(lower: &str, ext: &str) -> bool {
+    lower.len() > ext.len() + 1
+        && lower.ends_with(ext)
+        && lower.as_bytes()[lower.len() - ext.len() - 1] == b'.'
+}
+
+/// `@oh-my-pi/pi-utils@18.16.0` `src/ar/registry.ts:33-58`, every
+/// format's extensions.
+const ARCHIVE_EXTS: [&str; 41] = [
+    "zip", "jar", "war", "ear", "apk", "whl", "ipa", "xpi", "vsix", "nupkg", "cbz", "tar",
+    "tar.gz", "tgz", "tar.bz2", "tbz2", "tbz", "tar.xz", "txz", "tar.zst", "tzst", "tar.z", "asar",
+    "rar", "cbr", "7z", "iso", "cab", "cpio", "rpm", "ar", "a", "lib", "deb", "lzh", "lha", "arj",
+    "gz", "bz2", "xz", "zst",
+];
+
+/// pi-tui 18.16.0's `splitPathAndSel` (`src/tools/read.ts:147-185`)
+/// path, without the folding of a list's repeated colon (that only keeps a
+/// longer path, which then asks): the part before a last `:<selector>`,
+/// where the selector is a line list, `raw`, `conflicts` or `img`, and a
+/// `:raw` with a line list in either order.
+fn strip_selector(x: &str) -> &str {
+    let Some(colon) = x.rfind(':').filter(|c| *c > 0) else {
+        return x;
+    };
+    let cand = &x[colon + 1..];
+    let base = &x[..colon];
+    let inner = base.rfind(':').filter(|c| *c > 0);
+    if is_line_list(cand) {
+        match inner {
+            Some(i) if base[i + 1..].eq_ignore_ascii_case("raw") => &base[..i],
+            _ => base,
+        }
+    } else if cand.eq_ignore_ascii_case("raw") {
+        match inner {
+            Some(i) if is_line_list(&base[i + 1..]) => &base[..i],
+            _ => base,
+        }
+    } else if cand.eq_ignore_ascii_case("conflicts") || cand.eq_ignore_ascii_case("img") {
+        base
+    } else {
+        x
+    }
+}
+
+/// pi-tui's `RANGE_LIST_SRC`: chunks joined by `,`, each a tail `-N` or a
+/// range `L?N((..|-|+)L?N?)?` (`line-ranges.ts:13`) whose last character
+/// is a digit, `.` or `-`.
+fn is_line_list(s: &str) -> bool {
+    !s.is_empty()
+        && s.split(',').all(|c| {
+            let tail = c
+                .strip_prefix('-')
+                .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+            tail || is_range_chunk(c)
+        })
+}
+
+fn is_range_chunk(c: &str) -> bool {
+    let b = c.as_bytes();
+    let mut i = 0;
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i > s
+    };
+    if i < b.len() && (b[i] == b'L' || b[i] == b'l') {
+        i += 1;
+    }
+    if !digits(&mut i) {
+        return false;
+    }
+    if i < b.len() {
+        if b[i..].starts_with(b"..") {
+            i += 2;
+        } else if b[i] == b'-' || b[i] == b'+' {
+            i += 1;
+        } else {
+            return false;
+        }
+        if i < b.len() && (b[i] == b'L' || b[i] == b'l') {
+            i += 1;
+        }
+        digits(&mut i);
+    }
+    i == b.len() && matches!(b.last(), Some(b'0'..=b'9' | b'.' | b'-'))
+}
+
+/// oh-my-pi's `normalizePathLikeInput`: trimmed, and outer double quotes
+/// dropped (`path-utils.ts:541-543, 577-579`).
+fn normalize_path_like(s: &str) -> String {
+    let t = s.trim_matches(is_js_space);
+    match t.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+        Some(inner) if t.len() > 1 => inner.to_string(),
+        _ => t.to_string(),
+    }
+}
+
+/// JavaScript's `\s` and `trim()` set: Unicode white space and U+FEFF.
+fn is_js_space(c: char) -> bool {
+    c.is_whitespace() || c == '\u{FEFF}'
+}
+
+/// A field oh-my-pi's `read` fetches and never opens: pi-tui's
+/// `isReadableUrlPath` (`/^https?:\/\/?/i` or `/^www\./i`, `src/tools/
+/// read.ts:260-262`), taken by `parseReadUrlTarget` before any file is
+/// resolved (`read.ts:1880-1897`); not a `;` list, which is split first
+/// (`splitMixedUrlPathList`, `:1864-1869`).
+fn is_web_url(s: &str) -> bool {
+    let t = s.trim().to_ascii_lowercase();
+    !t.contains(';')
+        && (t.starts_with("http:/") || t.starts_with("https:/") || t.starts_with("www."))
+}
+
+/// Strings under a [`PATH_KEYS`] key below the input's top level (oh-my-pi's
+/// `generate_image` takes `input: [{ path }]`, `image-gen.ts:32-49, 110`).
+fn nested_paths(v: &Value, out: &mut Vec<String>, depth: usize) {
+    if depth > 16 {
+        return;
+    }
+    match v {
+        Value::Array(a) => a.iter().for_each(|x| nested_paths(x, out, depth + 1)),
+        Value::Object(o) => {
+            for (k, x) in o {
+                match x {
+                    Value::String(s) if PATH_KEYS.contains(&k.as_str()) => out.push(s.clone()),
+                    _ => nested_paths(x, out, depth + 1),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// oh-my-pi's eval `%load <path>` cell (`eval/input.ts:36-76`): the trimmed
+/// cell is `/^%load(?:[ \t]+([\s\S]*))?$/` with no line break in its
+/// arguments, which `parseCommandArgs(_, { strict: true })` splits
+/// (`utils/command-args.ts:2-47`); each argument is a path. A cell the
+/// parser refuses opens nothing.
+fn load_args(code: &str) -> Vec<String> {
+    let t = code.trim_matches(is_js_space);
+    let Some(rest) = t.strip_prefix("%load") else {
+        return Vec::new();
+    };
+    if !(rest.is_empty() || rest.starts_with([' ', '\t'])) || rest.contains(['\r', '\n']) {
+        return Vec::new();
+    }
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && quote != Some('\'') {
+            let Some(&n) = chars.peek() else {
+                return Vec::new();
+            };
+            if quote.is_none() || matches!(n, '"' | '\\' | '$' | '`') {
+                cur.push(n);
+                started = true;
+                chars.next();
+                continue;
+            }
+        }
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+            started = true;
+        } else if c == ' ' || c == '\t' {
+            if started {
+                args.push(std::mem::take(&mut cur));
+                started = false;
+            }
+        } else {
+            cur.push(c);
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        return Vec::new();
+    }
+    if started {
+        args.push(cur);
+    }
+    args
 }
 
 /// The other spellings of an absolute path that a harness's own file tool
@@ -783,6 +1192,67 @@ mod tests {
         );
         assert_eq!(shell_unescaped("/w/a\\\\(b"), "/w/a\\(b");
         assert_eq!(shell_unescaped("a\\ b"), "a\\ b");
+    }
+
+    /// Separate review 4, RV4-1: oh-my-pi 18.16.0's path language, as its
+    /// TypeScript gives it (pi-tui `splitPathAndSel` and `line-ranges.ts:13`;
+    /// `normalizePathLikeInput`; `parseCommandArgs` strict).
+    #[test]
+    fn m6_rv4_oh_my_pis_selectors_lists_and_load_args() {
+        for (x, want) in [
+            ("a:1-40", "a"),
+            ("a:raw", "a"),
+            ("a:RAW", "a"),
+            ("a:1-40:raw", "a"),
+            ("a:raw:1-40", "a"),
+            ("a:-20", "a"),
+            ("a:5", "a"),
+            ("a:L5-L9", "a"),
+            ("a:5..", "a"),
+            ("a:5-", "a"),
+            ("a:1-5,10-12,-3", "a"),
+            ("a:conflicts", "a"),
+            ("a:img", "a"),
+            ("a:b:raw", "a:b"),
+            ("a:5+", "a:5+"),
+            ("a:foo", "a:foo"),
+            ("a:", "a:"),
+            (":1-5", ":1-5"),
+            ("a", "a"),
+            ("x.zip:inner", "x.zip:inner"),
+        ] {
+            assert_eq!(strip_selector(x), want, "{x}");
+        }
+        assert_eq!(
+            readings_of("n.md; \"lnk\":1-4"),
+            vec![
+                "n.md; \"lnk\":1-4",
+                "n.md; \"lnk\"",
+                "n.md",
+                "\"lnk\":1-4",
+                "\"lnk\"",
+            ]
+        );
+        assert_eq!(readings_of("a?q=1"), vec!["a?q=1", "a"]);
+        assert_eq!(normalize_path_like(" \"a b\" "), "a b");
+        assert_eq!(normalize_path_like("\""), "\"");
+        assert_eq!(load_args("%load lnk"), vec!["lnk"]);
+        assert_eq!(
+            load_args("  %load \"my lnk\" 'b c' d\\ e "),
+            vec!["my lnk", "b c", "d e"]
+        );
+        assert_eq!(load_args("%loadx a"), Vec::<String>::new());
+        assert_eq!(load_args("%load a\nprint(1)"), Vec::<String>::new());
+        assert_eq!(load_args("%load \"a"), Vec::<String>::new());
+        assert_eq!(load_args("print(1)"), Vec::<String>::new());
+        assert!(is_web_url(" HTTPS://x/a b"));
+        assert!(is_web_url("www.x.com"));
+        assert!(!is_web_url("https://x;lnk"));
+        assert!(!is_web_url("file:///etc"));
+        assert!(ends_with_ext("a/x.tar.gz", "gz"));
+        assert!(ends_with_ext("a/x.tar.gz", "tar.gz"));
+        assert!(!ends_with_ext("a/xgz", "gz"));
+        assert!(!ends_with_ext(".gz", "gz"));
     }
 
     #[test]

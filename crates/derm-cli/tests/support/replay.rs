@@ -185,6 +185,13 @@ fn set_mode(p: &Path, m: u64) {
 ///   token and no daemon answer, a call that taints the chat (an MCP
 ///   result) is not run with its mark unkept, since the daemon is the only
 ///   store a `derm run` chat's taint has. The TypeScript hook had no taint.
+/// - M-6 fix pass 4 (separate review 4's RV4-1, as the driver decided, with
+///   review 4's fix (b)): a read-like tool's path that exists in none of
+///   derm's spellings asks for every harness outside `CHECKED_READERS`
+///   (oh-my-pi's `read` then opens a `**/<path>` match). Gemini's
+///   `read_file` and Hermes's `read_file` of the recorded missing `/w/a`
+///   and `a` now ask; the daemon is asked first (`sent`, which a change here
+///   may also give). The TypeScript hooks had no M-6.
 /// - Fix pass 7 (FP6-R2's rest, Tony's "fix/build these" of 15 Nov): a
 ///   token file named to the hook that cannot be read (here the daemon's
 ///   own token, refused by name) still names a `derm run` chat, so its
@@ -200,6 +207,21 @@ const CHANGED: &[(&str, usize, &str)] = &[
         "gemini_extension_hook_the_hook_s_environment_reaches_the_daemon_through_the_alias_with_the_same_file_checks",
         1,
         r#"{"exit":2,"stdout":"{\"decision\":\"deny\",\"reason\":\"derm: derm's taint state: no taint state could be read (the daemon gave no answer (the hook was named a chat token it cannot read (a file gone, loosened or replaced))); a call that taints the chat or writes a file is not run with its taint unkept (derm fails closed)\"}","stderr":"derm: derm's taint state: no taint state could be read (the daemon gave no answer (the hook was named a chat token it cannot read (a file gone, loosened or replaced))); a call that taints the chat or writes a file is not run with its taint unkept (derm fails closed)"}"#,
+    ),
+    (
+        "gemini_extension_hook_gemini_beforetool_records_the_decision_under_a_key_aftertool_shares_with_ids_that_never_",
+        0,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"derm: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\",\"systemMessage\":\"derm asks: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"gemini","tool":"read_file"},{"op":"event","kind":"approval","harness":"gemini","decision":"ask","tool":"read_file"}]}"#,
+    ),
+    (
+        "gemini_extension_hook_gemini_beforetool_records_the_decision_under_a_key_aftertool_shares_with_ids_that_never_",
+        1,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"derm: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\",\"systemMessage\":\"derm asks: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"gemini","tool":"read_file"},{"op":"event","kind":"approval","harness":"gemini","decision":"ask","tool":"read_file"}]}"#,
+    ),
+    (
+        "hermes_plugin_decide_pre_records_the_decision_under_the_call_id",
+        0,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"hermes","tool":"read_file"},{"op":"event","kind":"approval","harness":"hermes","decision":"ask","tool":"read_file"}]}"#,
     ),
 ];
 
@@ -269,7 +291,11 @@ pub fn case(cases: &str, id: &str) {
         {
             let patch: Value = serde_json::from_str(want).expect("CHANGED holds JSON");
             for (k, v) in patch.as_object().unwrap() {
-                call["want"][k] = v.clone();
+                if k == "sent" {
+                    call["sent"] = v.clone();
+                } else {
+                    call["want"][k] = v.clone();
+                }
             }
         }
         let call = &call;

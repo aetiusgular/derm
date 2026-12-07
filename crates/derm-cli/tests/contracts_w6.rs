@@ -227,6 +227,9 @@ fn e0_gemini_tool_names_meet_the_presets_rules() {
     let dir = scratch("gemini");
     let policy = preset_policy(&dir, "workspace-write");
     let work = dir.join("work");
+    // The file exists: since separate review 4 (RV4-1) Gemini's read of a
+    // missing path asks (Gemini is outside `CHECKED_READERS`).
+    std::fs::write(work.join("README.md"), "x").unwrap();
     for (tool, input) in [
         ("run_shell_command", json!({"command": "git status"})),
         (

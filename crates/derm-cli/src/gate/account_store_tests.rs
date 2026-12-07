@@ -552,12 +552,7 @@ fn m6_rv1_1_ordinary_fallback_spellings_stay_allowed() {
             c.tool_input
         );
     };
-    for p in [
-        "caf\u{e9}.md",
-        "it's.md",
-        "shot AM.png",
-        "y'/a.rs",
-    ] {
+    for p in ["caf\u{e9}.md", "it's.md", "shot AM.png", "y'/a.rs"] {
         allowed(call("pi", "read", json!({"path": p}), Some(cwd)));
     }
     // Was allowed until separate review 4: Pi is outside `CHECKED_READERS`,
@@ -1174,5 +1169,42 @@ fn m6_rv4_ordinary_reads_stay_allowed_and_checked_readers_are_unchanged() {
             );
             assert_eq!(got, None, "{agent} {tool}: {name}");
         }
+    }
+}
+
+/// RV4-1's exemptions are oh-my-pi's own path language: only its `read`
+/// strips a selector or reads a `;` list (pi-tui `splitPathAndSel`,
+/// `#tryReadDelimitedPaths`). Pi 1.6.0's `read` opens the field as written
+/// (`resolveReadPathAsync`, `dist/core/tools/read.js:197`) and makes its NFD
+/// try on that, so for Pi, and every other harness outside
+/// `CHECKED_READERS`, `café.md:5` (a missing non-ASCII literal) and
+/// `notes.md:1-40` (a missing literal) ask while oh-my-pi's are allowed.
+#[test]
+fn m6_rv4_1_only_oh_my_pi_gets_its_path_languages_exemptions() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("notes.md"), "x").unwrap();
+    std::fs::write(cwd.join("b.md"), "x").unwrap();
+    std::fs::write(cwd.join("caf\u{e9}.md"), "x").unwrap();
+    let p = tools_allowed();
+    for path in [
+        "caf\u{e9}.md:5",
+        "notes.md:1-40",
+        "notes.md;b.md",
+        "https://example.com/x",
+    ] {
+        allowed_with(
+            &p,
+            &call("oh-my-pi", "read", json!({ "path": path }), Some(cwd)),
+        );
+        for agent in ["pi", "openclaw", "opencode"] {
+            asks_with(&p, &call(agent, "read", json!({ "path": path }), Some(cwd)));
+        }
+    }
+    for agent in ["pi", "openclaw", "opencode"] {
+        allowed_with(
+            &p,
+            &call(agent, "read", json!({"path": "notes.md"}), Some(cwd)),
+        );
     }
 }

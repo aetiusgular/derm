@@ -183,7 +183,11 @@ pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
     // M-6 (RV1-4): a call whose input reaches an agent account's sign-in
     // store or Pi chat folder asks, as `gate::core` does for the hooks.
     if action == Action::Allow {
-        if let Some(why) = store_reason(&d.normalized_tool, info.raw_input.as_ref()) {
+        if let Some(why) = store_reason(
+            Some(&ctx.harness),
+            &d.normalized_tool,
+            info.raw_input.as_ref(),
+        ) {
             action = Action::Ask;
             reason = why;
         }
@@ -263,11 +267,19 @@ pub fn client_read(ctx: &Ctx, params: &Value) -> (Option<String>, String) {
 }
 
 /// M-6's reason when `input` reaches an agent account's sign-in store or Pi
-/// chat folder (`super::account_store::check`, from `derm acp`'s own folder
-/// and `$HOME`): `<permission>, <why>`, as the hooks name it.
-fn store_reason(tool: &str, input: Option<&Value>) -> Option<String> {
+/// chat folder, from `derm acp`'s own folder and `$HOME`: `<permission>,
+/// <why>`, as the hooks name it. `harness` is set for the agent's own tool
+/// (the `permission` route), which gets `account_store::check_for` and so
+/// its fail-safes, as the hooks do (separate review 4, open item 1); a
+/// client `fs/*` request (`None`) is opened by the client as written and
+/// gets `account_store::check` (RV2-1).
+fn store_reason(harness: Option<&str>, tool: &str, input: Option<&Value>) -> Option<String> {
     let home = std::env::var("HOME").ok();
-    let (step, why) = super::account_store::check(tool, input?, None, home.as_deref())?;
+    let input = input?;
+    let (step, why) = match harness {
+        Some(h) => super::account_store::check_for(h, tool, input, None, home.as_deref()),
+        None => super::account_store::check(tool, input, None, home.as_deref()),
+    }?;
     Some(match derm_core::policy::permission_of(step) {
         Some(p) => p.reason(&why),
         None => why,
@@ -282,7 +294,7 @@ fn store_reason(tool: &str, input: Option<&Value>) -> Option<String> {
 /// 2, RV2-1).
 fn client_store(tool: &str, params: &Value) -> Option<String> {
     let path = params.get("path").and_then(Value::as_str)?;
-    store_reason(tool, Some(&serde_json::json!({ "path": path })))
+    store_reason(None, tool, Some(&serde_json::json!({ "path": path })))
         .map(|why| format!("{why}; derm refuses a client request into it"))
 }
 
@@ -405,7 +417,13 @@ mod tests {
     #[test]
     fn a_named_call_is_matched_by_its_name() {
         let c = ctx(r#"[{"tool":"read_file","action":"allow"},{"tool":"bash","action":"deny"}]"#);
-        let v = permission(&c, &info(Some("read_file"), "read", json!({"path": "/x"})));
+        // A file that exists: since separate review 4 (open item 1) the
+        // agent's own read of a missing path asks (`check_for`).
+        let file = std::env::current_exe().unwrap();
+        let v = permission(
+            &c,
+            &info(Some("read_file"), "read", json!({ "path": file })),
+        );
         assert_eq!((v.decision, v.named), ("allow", true));
         assert_eq!(
             answer(&v, &options()),
@@ -571,7 +589,10 @@ mod tests {
         // A named call's allow survives a plain title, and a title naming a
         // control file asks.
         let c = ctx(r#"[{"tool":"read_file","action":"allow"}]"#);
-        let mut i = info(Some("read_file"), "read", json!({"path": "/w/a"}));
+        // A file that exists (separate review 4, open item 1: a missing one
+        // asks).
+        let file = std::env::current_exe().unwrap();
+        let mut i = info(Some("read_file"), "read", json!({ "path": file }));
         i.title = Some("Reading a".into());
         assert_eq!(permission(&c, &i).decision, "allow");
         i.title = Some("Reading ~/.codex/config.toml".into());
@@ -612,12 +633,33 @@ mod tests {
             &json!({"sessionId": "s", "path": "/var/lib/derm/agents/box/pi-chats/abc/settings.json", "content": "{}"}),
         );
         assert!(refuse.is_some(), "{why}");
-        // The control: an ordinary path stays allowed on every route.
+        // The control: an ordinary path stays allowed on every route. The
+        // agent's own read is of a file that exists: since separate review
+        // 4 (open item 1, agreed there), the `permission` route gets
+        // `check_for(ctx.harness)`, so gemini's read of the missing `/w/a`
+        // asks (forwarded to the client's prompt); the client requests for
+        // it below are still not refused.
+        let existing = std::env::temp_dir().join(format!(
+            "dm6rv14-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::write(&existing, "x").unwrap();
+        let v = permission(
+            &c,
+            &info(
+                Some("read_file"),
+                "read",
+                json!({"path": existing.to_string_lossy()}),
+            ),
+        );
+        let _ = std::fs::remove_file(&existing);
+        assert_eq!(v.decision, "allow", "{v:?}");
         let v = permission(
             &c,
             &info(Some("read_file"), "read", json!({"path": "/w/a"})),
         );
-        assert_eq!(v.decision, "allow", "{v:?}");
+        assert_eq!(v.decision, "ask", "{v:?}");
+        assert_eq!(answer(&v, &options()), Answer::Forward);
         assert!(client_read(&c, &json!({"path": "/w/a"})).0.is_none());
         assert!(client_write(&c, &json!({"path": "/w/a", "content": "x"}))
             .0

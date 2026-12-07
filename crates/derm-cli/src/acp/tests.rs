@@ -221,7 +221,11 @@ fn a_permission_request_with_its_own_tool_call_fields_is_judged_on_them() {
     // No earlier update: the request's `toolCall` names the tool.
     let mut r = rig(r#"[{"tool":"read_file","action":"allow"}]"#, false);
     let mut req = ask(5, "t5");
-    req["params"]["toolCall"] = json!({"toolCallId": "t5", "name": "read_file", "kind": "read", "rawInput": {"path": "/w/a"}});
+    // A file that exists: since separate review 4 (open item 1) the agent's
+    // own read of a missing path asks for every harness outside
+    // `CHECKED_READERS`, gemini among them (`account_store::check_for`).
+    let file = std::env::current_exe().unwrap();
+    req["params"]["toolCall"] = json!({"toolCallId": "t5", "name": "read_file", "kind": "read", "rawInput": {"path": file}});
     send(&mut r.agent, &req);
     let reply: Value = serde_json::from_str(&read(&mut r.to_agent)).unwrap();
     assert_eq!(reply["result"]["outcome"]["optionId"], "allow-once");

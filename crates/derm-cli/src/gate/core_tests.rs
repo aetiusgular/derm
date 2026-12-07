@@ -111,10 +111,13 @@ fn full_access_turns_an_ask_into_a_deny() {
         ..c.clone()
     };
     assert_eq!(decide_call(&ask_bash(), &not, &env).action, Action::Ask);
+    // A file that exists: since separate review 4 (RV4-1) a read of a
+    // missing path asks for every harness outside `CHECKED_READERS`.
+    let file = std::env::current_exe().unwrap();
     assert_eq!(
         decide_call(
             &ask_bash(),
-            &call("copilot-cli", "read", json!({"path": "a"})),
+            &call("copilot-cli", "read", json!({ "path": file })),
             &env
         )
         .action,
