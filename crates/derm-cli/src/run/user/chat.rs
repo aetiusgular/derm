@@ -83,8 +83,10 @@ fn ungated_decision(
                 "{why}. An agent account starts {harness} only with derm's gate: leave that out, or start this one chat with {UNGATED_FLAG}, which has no derm gate; not starting the harness"
             ));
         }
-    } else if gated {
+    } else if gated && recorded {
         return Ok(false);
+    } else if gated {
+        return Err("a chat on an agent account needs derm's daemon: its gate finds your policy and its token in a folder derm run makes with it, and without that folder refuses every call (leave out --no-daemon); not starting the harness".into());
     } else if harness == "pi" {
         pi_gate_decision(None, flag)?;
     } else if !flag {
@@ -1470,6 +1472,19 @@ mod tests {
         super::admit(kernel, harness, gated, off, flag, recorded, &mut |l| {
             said.push(l.into())
         })
+    }
+
+    /// J-1: with no daemon there is no bridge, so the gate would refuse every
+    /// call of the chat.
+    #[test]
+    fn a_gated_account_chat_needs_the_daemon() {
+        let said = &mut Vec::new();
+        for harness in ["claude-code", "codex", "pi"] {
+            let (code, why) = admit(6, harness, true, None, false, false, said).unwrap_err();
+            assert_eq!(code, 1, "{why}");
+            assert!(why.contains("leave out --no-daemon"), "{why}");
+            assert_eq!(admit(6, harness, true, None, false, true, said), Ok(false));
+        }
     }
 
     /// Case 283 (red first): the chat's own sign-in tunnel, by credential,
