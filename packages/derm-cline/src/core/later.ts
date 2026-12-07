@@ -11,8 +11,9 @@
 // looked up. Canonical copy: packages/derm-claude-plugin/src/core/; derm-pi
 // carries the same bytes in src/.
 
-import { lstatSync, readlinkSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { fold } from "./fold.ts";
 
 /**
@@ -34,6 +35,8 @@ export const RUNS_LATER_PATHS = [
   ".kiro/", ".config/amp/", ".amp/", ".cline/", "documents/cline/", ".clinerules",
   // systemd user units, desktop autostart entries, launchd agents.
   ".config/systemd/", ".local/share/systemd/", ".config/autostart/", "library/launchagents/",
+  // derm's own programs, where its packages, its archive and Homebrew put them.
+  "bin/derm", "bin/derm-daemon", "bin/derm-audit-feed", "cellar/derm/", "opt/derm/",
 ] as const;
 
 /** Tools besides the shell tools whose input is commands or code. */
@@ -390,12 +393,41 @@ export type LaterCall = {
   omp?: boolean;
 };
 
+/**
+ * The package this gate was loaded from, as loaded and where it really is. An
+ * agent can read a folder in place, so a change there is the next start's
+ * gate. The package imports nothing outside itself when it runs.
+ */
+const GATE: readonly string[] = (() => {
+  try {
+    let at = path.dirname(fileURLToPath(import.meta.url));
+    while (!existsSync(path.join(at, "package.json"))) {
+      if (path.dirname(at) === at) return [];
+      at = path.dirname(at);
+    }
+    return [...new Set([at, realpathSync(at)])];
+  } catch {
+    return [];
+  }
+})();
+
+/** Where derm's programs are installed. */
+const PROGRAMS = ["derm", "derm-daemon", "derm-audit-feed"].flatMap((n) => ["/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin"].map((d) => `${d}/${n}`));
+const inHome = (home: string) => ["derm", "derm-daemon", "derm-audit-feed"].map((n) => path.join(home, ".local", "bin", n));
+
+/** Whether a command names the gate's package, whole or from a folder of the chat's. */
+function namesGate(text: string, folders: readonly (string | undefined)[]): boolean {
+  const names = GATE.flatMap((g) => [g, ...folders.flatMap((f) => (f !== undefined && path.isAbsolute(f) ? [path.relative(f, g)] : []))]).filter((n) => /[^./]/.test(n));
+  const texts = forms(text);
+  return names.some((n) => texts.some((t) => standsAlone(t, fold(n), true)));
+}
+
 /** Why an allowed call asks, or undefined when it does not. */
 export function laterReason(call: LaterCall): string | undefined {
   const name = call.tool.slice(call.tool.lastIndexOf("/") + 1);
   const text = call.shellText ?? (RUNS_TEXT.has(call.tool) ? (JSON.stringify(call.input) ?? "") : undefined);
   if (text !== undefined) {
-    const what = named(text, call.control);
+    const what = named(text, call.control) ?? (namesGate(text, call.folders) ? "derm's own gate" : undefined);
     return what === undefined ? undefined : `input names ${what}`;
   }
   // An agent's own tool is judged by its name; an MCP tool, and any tool of oh-my-pi's, is looked at unless its name says it reads.
@@ -464,6 +496,8 @@ function guarded(call: LaterCall): (f: Named) => string | undefined {
   // By identity, so another letter case, a linked home and a second name for
   // the file itself count too.
   const own = [call.policyFile, path.join(call.home, ".derm", "policy.json"), path.join(call.home, ".derm", "asks.json")].flatMap((f) => (f === undefined ? [] : (id(f) ?? [])));
+  const gate = GATE.flatMap((g) => id(g) ?? []);
+  const programs = [...PROGRAMS, ...inHome(call.home)].flatMap((f) => id(f) ?? []);
   const chat = [...new Set(call.folders.filter((f): f is string => f !== undefined && path.isAbsolute(f)))];
   const bases = chat.map((f) => whereItLeads(f)?.path ?? f).filter((b) => b !== "/");
   // Only the chat's own folders count as bases: a call can name any other.
@@ -494,6 +528,7 @@ function guarded(call: LaterCall): (f: Named) => string | undefined {
           const real = whereItLeads(a);
           if (real === undefined) return "where the file really is cannot be read";
           if ((dermFolder !== undefined && real.ids.includes(dermFolder)) || (real.last !== undefined && own.includes(real.last))) return "the file is derm's own";
+          if ((!text || real.links.length > 0) && (real.ids.some((i) => gate.includes(i)) || (real.last !== undefined && programs.includes(real.last)))) return "the file is derm's own code";
           // Inside the chat's folder only the part below it counts: an agent's
           // own workspace may lie in a folder of the list (OpenClaw's does).
           const base = bases.find((b) => real.path.startsWith(`${b}/`));

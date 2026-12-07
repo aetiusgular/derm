@@ -68,7 +68,7 @@ Below, "asks" means refused where nobody can answer.
   - a chat under `derm run --boundary srt` or `--boundary sbx`;
   - no daemon running, or `--no-daemon`;
   - no `derm watch --approve` open.
-- **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents.
+- **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries, LaunchAgents, and derm's own code (the running gate's package and derm's installed programs).
 - **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
 - **A file tool's write is checked where it really leads**, derm's own folder first, and by every way its path can be read. If the path is not plain (for example, with quotes or spaces at its ends), or derm cannot tell where it leads, it asks. Every field of an edit that names a path counts, and every file in a patch. A patch runs only when the whole of it is in Codex's own format; any other form asks, a unified diff and Codex's `Environment ID` line included.
 - **oh-my-pi's own write and edit tools, `lsp` and `notebook` pass only with one path and plain text.** Every other field or body asks. We could not check what they send, so they may ask every time. With no approver and without the setting above, they are then refused.
