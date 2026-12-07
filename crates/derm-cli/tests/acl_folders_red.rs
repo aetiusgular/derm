@@ -262,6 +262,7 @@ fn a4_project_remove_takes_back_the_recorded_grants_and_nothing_else() {
     let add = run(Command::new(DERM)
         .args(["project", "add", proj.to_str().unwrap()])
         .env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin"));
     assert_eq!(add.status.code(), Some(0), "{}", text(&add));
@@ -321,6 +322,7 @@ fn a4_project_remove_takes_back_the_recorded_grants_and_nothing_else() {
     let rm = run(Command::new(DERM)
         .args(["project", "remove", real_proj.to_str().unwrap()])
         .env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", &home)
         .env("PATH", "/usr/bin:/bin"));
     assert_eq!(rm.status.code(), Some(0), "{}", text(&rm));

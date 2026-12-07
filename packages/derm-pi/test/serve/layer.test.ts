@@ -7,7 +7,7 @@ import { idsFrom, locateDerm, seenUidIn, type LocateDeps } from "../../src/serve
 // uid_map reads "<account> 0 1"; bubblewrap.c:3285-3297, 3450-3489 at
 // v0.11.1), every owner but the account shows the overflow uid
 // (user_namespaces(7)), root's /usr/local/bin/derm included, so this copy
-// of the client refused DERM_BIN ("owned by someone derm does not trust")
+// of the client refused it ("owned by someone derm does not trust")
 // and the gate denied every call. derm-core's owner.rs reads the map
 // (`seen_uid_in`, P2R-1 and the second review's F1); this copy reads it the
 // same way. The account's own files are never trusted there (review R2's
@@ -19,14 +19,17 @@ const IDENTITY = { me: ACCOUNT, map: "         0          0 4294967295\n", overf
 
 function deps(owner: number, ids: { me: number; map?: string; overflow: number } | undefined, trusted: (u: number) => boolean): LocateDeps {
   return {
-    env: { DERM_BIN: "/usr/local/bin/derm" },
+    env: {},
     cwd: "/srv/agents/pa",
     platform: "linux",
     home: "/var/lib/derm/agents/box/projects/0123456789abcdef/home",
     trusted,
     ids: () => ids,
     realpath: (p: string) => p,
-    lstat: () => ({ isLink: false }),
+    lstat: (p: string) => {
+      if (p !== "/usr/local/bin/derm") throw new Error("not there");
+      return { isLink: false };
+    },
     readlink: () => {
       throw new Error("no link");
     },

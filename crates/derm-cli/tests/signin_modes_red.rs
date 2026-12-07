@@ -98,6 +98,7 @@ fn derm(root: &Path, args: &[&str], extra: &[(&str, &str)], limit: Duration) -> 
     let mut c = Command::new(DERM);
     c.args(args)
         .env_clear()
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", root.join("home"))
         .env(
             "PATH",

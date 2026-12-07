@@ -51,6 +51,7 @@ fn signal_derm_alone(sig: libc::c_int, name: &str) {
         .arg(&dir)
         .env("PATH", path)
         .env("OUT", &out)
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", signin_auto_home(&dir))
         // Its own process group, so nothing but this test's kill reaches it.
         .process_group(0)

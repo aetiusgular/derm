@@ -153,6 +153,7 @@ fn pd_2_without_a_terminal_derm_says_there_is_no_screen() {
         .arg(&dir)
         .env("PATH", path)
         .env("OUT", &out)
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", signin_auto_home(&dir))
         .stdin(Stdio::null())
         .output()

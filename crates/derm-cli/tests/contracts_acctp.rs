@@ -39,7 +39,10 @@ fn scratch(name: &str) -> PathBuf {
 fn pf_gate_serve_records_its_own_decisions_permission_on_approve() {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch("ai7");
-    let policy = dir.join("policy.json");
+    let derm = dir.join(".derm");
+    std::fs::create_dir_all(&derm).unwrap();
+    std::fs::set_permissions(&derm, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = derm.join("policy.json");
     std::fs::copy(
         repo().join("contracts/fixtures/gate-serve/policy.json"),
         &policy,
@@ -49,8 +52,8 @@ fn pf_gate_serve_records_its_own_decisions_permission_on_approve() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_derm"))
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .env("DERM_TEST_HOME", "env")
         .env("HOME", &dir)
-        .env("DERM_POLICY", &policy)
         .args(["gate", "serve", "--agent", "pi"])
         .current_dir(dir.join("work"))
         .stdin(Stdio::piped())
