@@ -397,13 +397,19 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     // asks whatever the policy allows (`account_store`); the redaction below
     // still applies to the ask.
     if answer.action == Action::Allow {
-        if let Some((step, why)) = super::account_store::check_for(
-            &call.harness,
-            &answer.normalized_tool,
-            &call.tool_input,
-            call.cwd.as_deref(),
-            env.get("HOME"),
-        ) {
+        // `~` by the hook's own HOME and by the one the harness started with.
+        let started = env.get(super::given::STARTED_HOME);
+        let mut homes = std::iter::once(env.get("HOME")).chain(started.map(Some));
+        let reached = homes.find_map(|home| {
+            super::account_store::check_for(
+                &call.harness,
+                &answer.normalized_tool,
+                &call.tool_input,
+                call.cwd.as_deref(),
+                home,
+            )
+        });
+        if let Some((step, why)) = reached {
             answer.action = Action::Ask;
             answer.name_reason(policy::permission_of(step), why);
         }

@@ -571,7 +571,6 @@ fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gat
                 // 1.6.0 turns on (`dist/bundle/cli.js:4`) in the same TMPDIR
                 // and the next chat reads, off too.
                 env: vec![
-                    ("DERM_BIN".into(), derm.to_string()),
                     ("JITI_FS_CACHE".into(), "false".into()),
                     (NODE_CACHE_OFF.0.into(), NODE_CACHE_OFF.1.into()),
                     (WS_OFF[0].0.into(), WS_OFF[0].1.into()),
@@ -1634,7 +1633,6 @@ mod tests {
         assert_eq!(
             p.env,
             vec![
-                ("DERM_BIN".to_string(), d.to_string()),
                 ("JITI_FS_CACHE".to_string(), "false".to_string()),
                 ("NODE_DISABLE_COMPILE_CACHE".to_string(), "1".to_string()),
                 // F4R-4 (red first): ws's optional native helpers off.

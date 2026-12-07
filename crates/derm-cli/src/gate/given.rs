@@ -7,9 +7,11 @@
 //!   else can write. The hook finds it by the chat `derm run` put in its
 //!   own arguments (Claude Code), by the `derm run` it descends from, or,
 //!   inside srt, as the one such file the sandbox opened to it.
-//! - As an agents' user, or in derm's sbx VM, the start environment of the
-//!   first process that runs as this user there. An agents' user's paths
-//!   must lie in one folder of its owner's under root's `/run/derm-agent`.
+//! - As an agent account or the agents' user, or in derm's sbx VM, the start
+//!   environment of the first process that runs as this user there (an
+//!   account's hook sees those in its chat's Landlock domain, the harness
+//!   first). The paths of the first two must lie in one folder of the
+//!   person's under root's `/run/derm-agent`.
 //!
 //! A policy kept elsewhere is named in `~/.derm/gate.json` ([`policy_path`]).
 
@@ -40,6 +42,10 @@ pub const GIVEN: &[&str] = &[
 /// Set in a gate's [`Env`] by [`for_hook`] alone: a live `derm run` that gave
 /// this chat its token is above this process.
 pub const RUN_ABOVE: &str = "DERM_RUN_ABOVE";
+
+/// Set by [`for_hook`] alone, in an agent account's or the agents' user's
+/// chat: the `HOME` the harness was started with.
+pub const STARTED_HOME: &str = "DERM_STARTED_HOME";
 
 /// Set by [`for_hook`] alone: why every call here is refused.
 pub const REFUSED: &str = "DERM_REFUSED";
@@ -192,7 +198,13 @@ pub fn without_derm(env: &Env) -> Env {
 fn find(env: &Env, started_with: &Env, argument: Option<&str>) -> BTreeMap<String, String> {
     #[cfg(unix)]
     {
-        if derm_core::owner::trusted_owners().is_some_and(|o| o.agent) {
+        use derm_core::owner;
+        if Path::new(owner::ACCOUNTS).exists() {
+            let started = started_as_this_user(true, &owner::HINTS);
+            let paths = started.into_values().map(PathBuf::from);
+            owner::set_bridge_hints(paths.filter(|p| p.is_absolute()).collect());
+        }
+        if owner::trusted_owners().is_some_and(|o| o.agent) {
             return agents_user();
         }
         let vm = daemon::vm_marker(
@@ -201,7 +213,7 @@ fn find(env: &Env, started_with: &Env, argument: Option<&str>) -> BTreeMap<Strin
             &daemon::lstat,
         );
         if vm.is_none() && derm_core::runtime::current_uid() != 0 {
-            return started_as_this_user();
+            return started_as_this_user(false, GIVEN);
         }
     }
     let Some(home) = env.home() else {
@@ -394,19 +406,22 @@ fn read_own(home: &Path, file: &Path, private: bool) -> Result<String, String> {
     Ok(text)
 }
 
-/// The given names in the start environment of the first process, from the
-/// top, of the unbroken line of this user's processes above this one.
+/// `names` in the start environment of the first process, from the top, of
+/// the unbroken line of this user's processes above this one; with
+/// `in_a_domain`, of those whose environment this process may read. A chat's
+/// Landlock domain hides the processes that made it and not the harness.
 #[cfg(unix)]
-fn started_as_this_user() -> BTreeMap<String, String> {
+fn started_as_this_user(in_a_domain: bool, names: &[&str]) -> BTreeMap<String, String> {
     let me = derm_core::runtime::current_uid();
     let first = peer::ancestors(std::process::id())
         .into_iter()
         .take_while(|p| owner_of(*p) == Some(me))
+        .filter(|p| !in_a_domain || peer::environ_var(*p, "PATH").is_some())
         .last();
     let Some(first) = first else {
         return BTreeMap::new();
     };
-    GIVEN
+    names
         .iter()
         .filter_map(|k| Some((k.to_string(), peer::environ_var(first, k)?)))
         .collect()
@@ -426,17 +441,23 @@ fn owner_of(_pid: u32) -> Option<u32> {
     None
 }
 
-/// What `derm run` gave an agents' user's chat, when every path in it lies in
-/// one folder of the owner's under `/run/derm-agent/<owner uid>`.
+/// What `derm run` gave an agent account's or the agents' user's chat, when
+/// every path in it lies in one folder of a trusted person's under
+/// `/run/derm-agent/<the person's uid>`.
 #[cfg(unix)]
 fn agents_user() -> BTreeMap<String, String> {
-    let given = started_as_this_user();
-    let owner = derm_core::owner::trusted_owners().and_then(|o| o.uids.first().copied());
-    let base = owner.map(|o| Path::new(crate::run::user::BRIDGES).join(o.to_string()));
-    match base {
-        Some(base) if in_one_bridge(&given, &base) => given,
-        _ => BTreeMap::new(),
+    let mut given = started_as_this_user(true, GIVEN);
+    let people = derm_core::owner::trusted_owners().map_or_else(Vec::new, |o| o.uids);
+    let bridges = Path::new(derm_core::owner::BRIDGES);
+    if !people
+        .iter()
+        .any(|p| in_one_bridge(&given, &bridges.join(p.to_string())))
+    {
+        return BTreeMap::new();
     }
+    let home = started_as_this_user(true, &["HOME"]).remove("HOME");
+    given.extend(home.map(|h| (STARTED_HOME.to_string(), h)));
+    given
 }
 
 #[cfg(unix)]

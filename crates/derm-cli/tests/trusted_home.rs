@@ -474,3 +474,137 @@ fn h8_a_policy_made_in_a_sandboxs_own_derm_folder_is_not_read() {
     assert!(!bound.contains("no policy file of yours"), "{bound}");
     assert!(!bound.contains("no rule"), "{bound}");
 }
+
+/// An agent account's chat (`derm run --account`): in its Landlock domain,
+/// with and without the bubblewrap layer's user namespace, the hook takes the
+/// policy and token from the person's bridge folder, as the harness was
+/// started with them, whatever its own variables say.
+#[test]
+#[ignore = "needs root"]
+fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
+    const PERSON: u32 = 41234;
+    const ACCOUNT: u32 = 41235;
+    let c = Case::new("account");
+    let own = |p: &Path, uid: u32, mode: u32| {
+        std::os::unix::fs::chown(p, Some(uid), Some(uid)).unwrap();
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let etc = c.root.join("etc");
+    private(
+        &etc.join("agents.json"),
+        &serde_json::json!({"version": 1, "accounts": [{"uid": ACCOUNT}]}).to_string(),
+    );
+    own(&etc, 0, 0o755);
+    own(&etc.join("agents.json"), 0, 0o644);
+    let run = c.root.join("run");
+    let chat = run.join(format!("{PERSON}/c1-x"));
+    let token = "ab".repeat(32);
+    for (name, text) in [
+        (
+            "policy.json",
+            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"*","action":"deny"}]}"#,
+        ),
+        ("chat.token", token.as_str()),
+    ] {
+        private(&chat.join(name), text);
+        own(&chat.join(name), PERSON, 0o644);
+    }
+    own(&chat, PERSON, 0o755);
+    own(chat.parent().unwrap(), PERSON, 0o711);
+    own(&run, 0, 0o755);
+    // The account's own files: what its chat could have written.
+    let theirs = c.project().join("home/.derm");
+    own(&theirs, ACCOUNT, 0o755);
+    own(&theirs.join("policy.json"), ACCOUNT, 0o644);
+    let home = c.root.join("acct");
+    std::fs::create_dir_all(&home).unwrap();
+    own(&home, ACCOUNT, 0o700);
+    private(
+        &c.root.join("passwd"),
+        &format!(
+            "root:x:0:0::/root:/bin/sh\na:x:{ACCOUNT}:{ACCOUNT}::{}:/bin/sh\n",
+            home.display()
+        ),
+    );
+    own(&c.root.join("passwd"), 0, 0o644);
+    for tool in ["Bash", "Read"] {
+        let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+            "cwd": c.project(), "permission_mode": "default", "tool_name": tool,
+            "tool_use_id": tool, "tool_input": {"command": "ls", "file_path": "/x"}});
+        private(&c.root.join(format!("in/{tool}")), &call.to_string());
+        own(&c.root.join(format!("in/{tool}")), 0, 0o644);
+    }
+    own(&c.root.join("in"), 0, 0o755);
+    let derm = c.root.join("derm");
+    std::fs::copy(env!("CARGO_BIN_EXE_derm"), &derm).unwrap();
+    own(&derm, 0, 0o755);
+    let evil = theirs.join("policy.json");
+    let script = c.root.join("harness.sh");
+    private(
+        &script,
+        &format!(
+            "h() {{ t=$1; shift; env \"$@\" {} hook claude-code pre < {}/$t; echo; }}\n\
+             e='DERM_POLICY={evil} DERM_DAEMON_SOCKET=/x/s DERM_CHAT_TOKEN_FILE=/x/t HOME={}'\n\
+             h Read; h Bash; h Read $e; h Bash $e; h Read -u DERM_POLICY -u DERM_DAEMON_SOCKET -u DERM_CHAT_TOKEN_FILE\ntrue\n",
+            derm.display(),
+            c.root.join("in").display(),
+            c.project().join("home").display(),
+            evil = evil.display(),
+        ),
+    );
+    own(&script, 0, 0o644);
+    // `private` closes the folder of each file it writes.
+    for d in [&c.root, &c.project(), &c.project().join("home")] {
+        own(d, 0, 0o755);
+    }
+    // Everything may be read and run but not the bridges' folder, whose
+    // listing the real domain keeps back too.
+    let mut spec = serde_json::json!({"version": 1, "requireLandlock": true, "requireScopes": false,
+        "read": ["/proc", "/etc", "/dev", c.root.join("in"), script, c.project(),
+            format!("/run/derm-agent/{PERSON}/c1-x")],
+        "exec": ["/usr", derm],
+        "write": [home, "/dev/null"]});
+    for layer in ["", "bwrap --unshare-user --dev-bind / / --"] {
+        // The stage inside the layer takes its paths as resolved.
+        spec["resolved"] = serde_json::json!(!layer.is_empty());
+        let given = format!(
+            "DERM_POLICY={b}/policy.json DERM_DAEMON_SOCKET={b}/daemon.sock DERM_CHAT_TOKEN_FILE={b}/chat.token DERM_CHAT_ID=c1 HOME={h}",
+            b = format_args!("/run/derm-agent/{PERSON}/c1-x"),
+            h = home.display(),
+        );
+        let sh = format!(
+            "r={r}; mount -t tmpfs t /run && mkdir -p /run/derm-agent /etc/derm && mount --bind $r/passwd /etc/passwd && mount --bind $r/run /run/derm-agent && mount --bind $r/etc /etc/derm && \
+             exec setpriv --reuid {ACCOUNT} --regid {ACCOUNT} --clear-groups env {given} {layer} {derm} landlock -- /usr/bin/sh {script}",
+            r = c.root.display(),
+            derm = derm.display(),
+            script = script.display(),
+        );
+        let out = Command::new("unshare")
+            .args(["--mount", "sh", "-c", &sh])
+            .current_dir(c.project())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("DERM_LANDLOCK_SPEC", spec.to_string())
+            .output()
+            .unwrap();
+        // Made above when this machine has none.
+        let _ = std::fs::remove_dir("/etc/derm");
+        let text = format!(
+            "{layer}\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let said: Vec<String> = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| {
+                Some(
+                    v["hookSpecificOutput"]["permissionDecision"]
+                        .as_str()?
+                        .to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(said, ["allow", "deny", "allow", "deny", "allow"], "{text}");
+    }
+}

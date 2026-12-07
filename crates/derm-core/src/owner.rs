@@ -349,12 +349,26 @@ pub fn bridge_owners_for(
     out
 }
 
-/// The paths a gate was handed that sit in a bridge folder (BT-11): the
-/// three variables derm's flag block pins for an account chat
-/// (`run/claude_gate.rs` `ACCOUNT_GATE_VARS`).
+/// The variables whose paths name the chat's bridge folder.
+pub const HINTS: [&str; 3] = ["DERM_POLICY", "DERM_DAEMON_SOCKET", "DERM_CHAT_TOKEN_FILE"];
+
+#[cfg(unix)]
+static STARTED_WITH: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// What [`bridge_hints`] gives from now on: a gate sets the [`HINTS`] its
+/// harness was started with, before it asks for [`trusted_owners`].
+#[cfg(unix)]
+pub fn set_bridge_hints(paths: Vec<std::path::PathBuf>) {
+    let _ = STARTED_WITH.set(paths);
+}
+
+/// The paths a gate was handed that sit in a bridge folder (BT-11).
 #[cfg(unix)]
 pub fn bridge_hints() -> Vec<std::path::PathBuf> {
-    ["DERM_POLICY", "DERM_DAEMON_SOCKET", "DERM_CHAT_TOKEN_FILE"]
+    if let Some(p) = STARTED_WITH.get() {
+        return p.clone();
+    }
+    HINTS
         .iter()
         .filter_map(std::env::var_os)
         .map(std::path::PathBuf::from)
