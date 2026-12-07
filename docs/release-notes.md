@@ -28,11 +28,13 @@
   }
   ```
 
-  A rule names the tool as the agent does, in small letters: Codex edits with `apply_patch`, Gemini CLI writes with `write_file`. `bash` on `allow` lets the agent do what you can do ([the policy contract](../contracts/policy.md)).
+  A tool with no rule stays a question, so add the others you use (`todowrite`, `task`, `webfetch`). A rule names the tool as the agent does, in small letters: Codex edits with `apply_patch`, Gemini CLI writes with `write_file`. `bash` on `allow` lets the agent do what you can do ([the policy contract](../contracts/policy.md)).
 
 No change to the policy's format or the protocol.
 
 ## How to update
+
+**Updating derm alone is not enough if you already have a plugin.** Until you update the plugin too, the old gate stays in place, with the old answers, and `derm status` still says that it is installed. For Claude Code that means the three lines below.
 
 First derm itself: on Linux `sudo apt install ./derm_0.1.4_amd64.deb`, on a Mac `brew update && brew upgrade aetiusgular/tap/derm`, or the new archive over the old one ([Linux](install/linux.md), [macOS](install/macos.md)). Then the plugin, by the way you installed it, and start the agent again:
 
@@ -68,7 +70,7 @@ Below, "asks" means refused where nobody can answer.
   - no `derm watch --approve` open.
 - **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents.
 - **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
-- **A file tool's write is checked where it really leads**, derm's own folder first. If the path is not plain (for example, with quotes or spaces at its ends), or derm cannot tell where it leads, it asks. Every field of an edit that names a path counts, and every file in a patch. A patch runs only when the whole of it is in Codex's own format; any other form asks, a unified diff and Codex's `Environment ID` line included.
+- **A file tool's write is checked where it really leads**, derm's own folder first, and by every way its path can be read. If the path is not plain (for example, with quotes or spaces at its ends), or derm cannot tell where it leads, it asks. Every field of an edit that names a path counts, and every file in a patch. A patch runs only when the whole of it is in Codex's own format; any other form asks, a unified diff and Codex's `Environment ID` line included.
 - **oh-my-pi's own write and edit tools, `lsp` and `notebook` pass only with one path and plain text.** Every other field or body asks. We could not check what they send, so they may ask every time. With no approver and without the setting above, they are then refused.
 - **`derm status`** says where an ask goes now, and its Claude Code install line takes this release's tag.
 

@@ -174,10 +174,10 @@ function* patchFiles(text: string): Generator<Named> {
   // Split as a patch tool does: at the line feed alone.
   for (const line of text.split("\n")) {
     const own = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): ?([^]+)$/.exec(line);
-    if (own) yield { value: (own[1] as string).trimEnd(), sure: true };
+    if (own) yield { value: own[1] as string, sure: true };
     // A removed line of text can look like this too.
-    const diff = /^(?:\+\+\+|---|rename to|copy to) (?:[ab]\/)?([^\t]+)/.exec(line);
-    if (diff) yield { value: (diff[1] as string).replace(/\r$/, ""), sure: false };
+    const diff = /^(?:\+\+\+|---|rename to|copy to) ([^\t]+)/.exec(line)?.[1];
+    if (diff !== undefined) for (const value of new Set([diff, diff.replace(/^[ab]\//, "")])) yield { value, sure: false };
   }
 }
 
@@ -185,7 +185,7 @@ function* patchFiles(text: string): Generator<Named> {
 function inText(text: string, words: boolean): Named[] {
   const out = new Set<string>();
   for (const line of text.split("\n")) {
-    for (const w of words ? [line, ...line.split(/\s+/), ...line.split(/[\s"'`,;|{}()[\]=]+/)] : [line]) out.add(w.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd());
+    for (const w of words ? [line, ...line.split(/\s+/), ...line.split(/[\s"'`,;|{}()[\]=]+/)] : [line]) for (const v of [w, w.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd()]) out.add(v);
     if (words && out.size > MAX_WORDS) break;
   }
   out.delete("");
@@ -415,16 +415,61 @@ export function laterReason(call: LaterCall): string | undefined {
   return undefined;
 }
 
+/** `$HOME`, `${HOME}`, `%USERPROFILE%`: a tool may expand them, or take them for a name. */
+const HOME_NAME = /\$(?:HOME(?![A-Za-z0-9_])|\{HOME\})|%(?:USERPROFILE|HOME)%/gi;
+
+/** A call's fields that may say where a relative path starts. */
+const FOLDER_FIELD = /(?:cwd|dir|directory|folder|root|workspace|base|base_?path)$/i;
+
+/** A place a path may be, and whether only a link on the way there counts. */
+type Reading = { at: string; linkOnly: boolean };
+
+/**
+ * Every place one spelling may mean. No reading replaces another: the name as
+ * it stands is always among them. `~`, another user's home and the home's
+ * variables are a name and what they expand to; a backslash is part of a
+ * name, a separator and an escape; a relative path starts in each folder; an
+ * absolute one may be taken from a folder too.
+ */
+function readings(p: string, home: string, folders: readonly string[]): Reading[] {
+  const spelled = new Set([p]);
+  if (p.includes("\\")) for (const to of ["/", ""]) spelled.add(p.replaceAll("\\", to));
+  for (const t of [...spelled]) {
+    if (/^~(?:\/|$)/.test(t)) spelled.add(home + t.slice(1));
+    else if (t.startsWith("~")) spelled.add(`${path.dirname(home)}/${t.slice(1)}`);
+    const full = t.replace(HOME_NAME, () => home);
+    if (full !== t) spelled.add(full).add(full.slice(full.lastIndexOf(home)));
+  }
+  return [...spelled].flatMap((t) =>
+    path.isAbsolute(t) ? [{ at: t, linkOnly: false }, ...folders.map((f) => ({ at: `${f}/${t}`, linkOnly: true }))] : folders.map((f) => ({ at: `${f}/${t}`, linkOnly: false })),
+  );
+}
+
+/** The folders a call names for its relative paths, each in every reading. */
+function foldersIn(input: unknown, home: string, folders: readonly string[]): string[] {
+  const out = new Set<string>();
+  const walk = (v: unknown, key: string, depth: number): void => {
+    if (depth > 64 || out.size > MAX_FORMS) return;
+    if (typeof v === "string") {
+      if (FOLDER_FIELD.test(key) && v !== "" && v.length <= MAX_PATH && !v.includes("\0")) for (const r of readings(v, home, folders)) out.add(r.at);
+    } else if (typeof v === "object" && v !== null) for (const [k, x] of Object.entries(v)) walk(x, Array.isArray(v) ? key : k, depth + 1);
+  };
+  walk(input, "", 0);
+  return [...out];
+}
+
 /** Why a write to a file asks, for the files of one call. */
 function guarded(call: LaterCall): (f: Named) => string | undefined {
   const dermFolder = id(path.join(call.home, ".derm"));
   // By identity, so another letter case, a linked home and a second name for
   // the file itself count too.
   const own = [call.policyFile, path.join(call.home, ".derm", "policy.json"), path.join(call.home, ".derm", "asks.json")].flatMap((f) => (f === undefined ? [] : (id(f) ?? [])));
-  const folders = [...new Set(call.folders.filter((f): f is string => f !== undefined && path.isAbsolute(f)))];
-  const bases = new Map(folders.map((f) => [f, whereItLeads(f)?.path ?? f]));
+  const chat = [...new Set(call.folders.filter((f): f is string => f !== undefined && path.isAbsolute(f)))];
+  const bases = chat.map((f) => whereItLeads(f)?.path ?? f).filter((b) => b !== "/");
+  // Only the chat's own folders count as bases: a call can name any other.
+  const folders = [...new Set([...chat, ...foldersIn(call.input, call.home, chat)])];
 
-  const there = (p: string) => (path.isAbsolute(p) ? [p] : folders.map((f) => `${f}/${p}`)).some((a) => whereItLeads(a)?.last !== undefined);
+  const there = (p: string) => readings(p, call.home, folders).some((r) => whereItLeads(r.at)?.last !== undefined);
 
   return ({ value: given, sure, text: line }) => {
     if (sure && !plainPath(given) && !(!BROKEN.test(given) && oddName(given) && plainPath(given, undefined, true) && there(given))) return "a path derm cannot read as one plain path";
@@ -443,21 +488,18 @@ function guarded(call: LaterCall): (f: Named) => string | undefined {
         if (sure) return "a path derm cannot read as one plain path";
         continue;
       }
-      const full = /^~(?:\/|$)/.test(p) ? call.home + p.slice(1) : p;
-      for (const folder of path.isAbsolute(full) ? [folders[0] ?? "/"] : folders) {
-        const abs = path.isAbsolute(full) ? full : `${folder}/${full}`;
+      for (const { at, linkOnly } of readings(p, call.home, folders)) {
         // A tool may read `..` before it opens the path, or leave it to the system.
-        for (const a of new Set([abs, path.normalize(abs)])) {
+        for (const a of new Set([at, path.normalize(at)])) {
           const real = whereItLeads(a);
           if (real === undefined) return "where the file really is cannot be read";
           if ((dermFolder !== undefined && real.ids.includes(dermFolder)) || (real.last !== undefined && own.includes(real.last))) return "the file is derm's own";
           // Inside the chat's folder only the part below it counts: an agent's
           // own workspace may lie in a folder of the list (OpenClaw's does).
-          const base = bases.get(folder) ?? folder;
-          const inside = base !== "/" && real.path.startsWith(`${base}/`);
-          const below = inside ? real.path.slice(base.length + 1) : real.path;
+          const base = bases.find((b) => real.path.startsWith(`${b}/`));
+          const below = base === undefined ? real.path : real.path.slice(base.length + 1);
           // In a text only a link counts, and inside the chat's folder only one below it.
-          if (text && !real.links.some((l) => !inside || l.startsWith(`${base}/`))) continue;
+          if ((text || linkOnly) && !real.links.some((l) => base === undefined || l.startsWith(`${base}/`))) continue;
           const really = named(below, call.control);
           if (really !== undefined) return `the file really is ${really}`;
         }
