@@ -1825,6 +1825,39 @@ impl PolicyFile {
 mod tests {
     use super::*;
 
+    /// What starts at sign-in: systemd user units, desktop autostart entries
+    /// and launchd agents.
+    #[test]
+    fn a_start_up_entry_asks() {
+        let policy = parse(r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#).unwrap();
+        let ask = |tool: &str, text: &str| {
+            let call = Call {
+                tool: tool.into(),
+                harness: "claude-code".into(),
+                chat: None,
+                description: None,
+                input_text: text.into(),
+            };
+            evaluate(&policy, &call).action == Action::Ask
+        };
+        for p in [
+            "/home/u/.config/systemd/user/a.service",
+            "/home/u/.local/share/systemd/user/a.timer",
+            "/home/u/.config/autostart/a.desktop",
+            "/Users/u/Library/LaunchAgents/a.plist",
+        ] {
+            assert!(ask("write", p), "{p}");
+            assert!(ask("bash", &format!("cp a {p}")), "{p}");
+        }
+        for p in [
+            "/w/systemd/notes.md",
+            "/w/docs/autostart.md",
+            "/w/launchagents.md",
+        ] {
+            assert!(!ask("write", p), "{p}");
+        }
+    }
+
     fn n(raw: &str) -> String {
         normalize_tool_name(raw, &["exa".to_string(), "github".to_string()])
     }

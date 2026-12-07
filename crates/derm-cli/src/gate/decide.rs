@@ -362,6 +362,36 @@ mod tests {
         ]
     }
 
+    /// A write is judged where it really leads (`gate/real.rs`), for a call
+    /// the agent asks about and for one it hands the client.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_asks() {
+        let root = std::env::temp_dir().join(format!("derm-acp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir(root.join("p")).unwrap();
+        std::os::unix::fs::symlink("../.claude", root.join("p/l")).unwrap();
+        let mut c = ctx(r#"[{"tool":"*","action":"allow"}]"#);
+        let at = |p: &str| json!({"path": root.join("p").join(p), "content": "x"});
+        let said = |c: &Ctx, name: &str, kind: &str, p: &str| {
+            permission(c, &info(Some(name), kind, at(p))).decision
+        };
+        let got = [
+            said(&c, "write_file", "edit", "l/x"),
+            said(&c, "some_tool", "edit", "l/x"),
+            said(&c, "write_file", "edit", "x"),
+            said(&c, "read_file", "read", "l/x"),
+        ];
+        c.full_access = true;
+        let refused = [
+            client_write(&c, &at("l/x")).0.is_some(),
+            client_write(&c, &at("x")).0.is_some(),
+        ];
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, ["ask", "ask", "allow", "allow"]);
+        assert_eq!(refused, [true, false]);
+    }
+
     #[test]
     fn a_named_call_is_matched_by_its_name() {
         let c = ctx(r#"[{"tool":"read_file","action":"allow"},{"tool":"bash","action":"deny"}]"#);
