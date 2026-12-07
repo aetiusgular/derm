@@ -80,7 +80,7 @@ const RUNS: &[&str] = &[
     "inside/../y.txt",
     "sub/a b/[id]/$x:1 %20 #2.tsx",
     "@scope/$id.ts",
-    "docs/\u{65e5}\u{672c}/e\u{301}t\u{e9}.md",
+    "docs/\u{65e5}\u{672c}/\u{e9}t\u{e9} \u{2764}\u{fe0f} \u{1f600}.md",
 ];
 
 /// Paths a tool may read otherwise than they are written, or that derm cannot
@@ -108,6 +108,12 @@ const UNPLAIN: &[&str] = &[
     "a\tb.txt",
     "a\u{2028}/../folder/policy.json",
     "a\u{a0}b.txt",
+    "a\u{e000}.txt",
+    "a\u{378}.txt",
+    "a\u{e0020}.txt",
+    "e\u{301}.txt",
+    "\u{ff46}\u{ff49}\u{ff4c}\u{ff45}",
+    "fi\u{3164}le",
     "fo\\lder/policy.json",
     "$PWD/folder/policy.json",
     "~someone/a.txt",
@@ -243,6 +249,107 @@ fn every_hook_asks_for_a_path_that_is_not_one_plain_path() {
     assert!(
         wrong.is_empty(),
         "{} ran:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A plain path does not clear the rest of a call.
+#[test]
+fn every_field_that_could_name_a_target_counts() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let p = home.join("p");
+    let body = |f: &str| format!("*** Begin Patch\n*** Update File: {f}\n+x\n*** End Patch");
+    let edit = |rest: Value| {
+        let mut v = json!({"file_path": "a.ts"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        ("Edit", v)
+    };
+    let shot = "Shot 3.14\u{202f}PM.png";
+    let asks = [
+        ("Edit", json!({"input": "[sub/a.ts#A1B2]\n+x"})),
+        ("Edit", json!({"input": "x"})),
+        edit(json!({"input": "[folder/policy.json#A1B2]\n+x"})),
+        edit(json!({"input": "[folder/policy.json#A1B2]"})),
+        edit(json!({"input": "[sub/b.ts#A1B2]\n+x"})),
+        edit(json!({"input": body("folder/policy.json")})),
+        edit(json!({"patch": body("folder/policy.json")})),
+        edit(json!({"diff": "--- a/x\n+++ b/folder/policy.json\n@@\n+x"})),
+        edit(json!({"content": "[folder/policy.json#A1B2]\n+x"})),
+        edit(json!({"newText": body("file")})),
+        edit(json!({"rename": "folder/policy.json"})),
+        edit(json!({"rename": " b.ts"})),
+        edit(json!({"move": "file"})),
+        edit(json!({"to": "file"})),
+        edit(json!({"newName": "file"})),
+        edit(json!({"edits": [{"oldText": "a", "newText": "b", "target": "file"}]})),
+        (
+            "Write",
+            json!({"file_path": "a.ts", "content": "x", "rename": "file"}),
+        ),
+        (
+            "apply_patch",
+            json!({"command": "*** Begin Patch\n*** Update File: a\n*** Rename To: x\n*** End Patch"}),
+        ),
+        (
+            "apply_patch",
+            json!({"command": body("a"), "input": "[folder/policy.json#A1B2]\n+x"}),
+        ),
+        ("mcp__fs__set_file", json!({"path": "file"})),
+        ("mcp__fs__touch", json!({"name": "folder/x"})),
+        ("mcp__fs__export", json!({"output": "folder/x"})),
+        ("mcp__fs__get_or_create", json!({"path": "file"})),
+        ("Write", json!({"file_path": shot, "content": "x"})),
+    ];
+    let runs = [
+        edit(
+            json!({"old_string": "a\n  x", "new_string": "*** x\n--- y\n- z", "replace_all": true}),
+        ),
+        edit(json!({"edits": [{"oldText": "a\nb", "newText": "c\n"}]})),
+        edit(json!({"rename": "sub/b.ts", "note": "make it shorter"})),
+        (
+            "NotebookEdit",
+            json!({"notebook_path": "a.ipynb", "cell_id": "c1", "new_source": "a\nb\n", "edit_mode": "replace"}),
+        ),
+        (
+            "apply_patch",
+            json!({"command": "*** Begin Patch\n*** Update File: a\n@@\n-x\n+*** y\n*** End of File\n*** End Patch\n"}),
+        ),
+        ("mcp__fs__read_file", json!({"path": "file"})),
+        ("mcp__gh__update_user", json!({"profile": " Hello\n"})),
+        (
+            "mcp__gh__create_issue",
+            json!({"title": "Fix it", "body": "a\n".repeat(50000)}),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (calls, expected) in [(&asks[..], false), (&runs[..], true)] {
+        for (tool, input) in calls {
+            let (r, said) = ran(&s.0, &home, "claude-code", (tool, input.clone()));
+            if r != expected {
+                wrong.push(format!(
+                    "{tool} {:.120}: ran {r}: {said}",
+                    input.to_string()
+                ));
+            }
+        }
+    }
+    // A file that is there may have an odd name, unless a form of it leads to
+    // a guarded place.
+    let write = || ("Write", json!({"file_path": shot, "content": "x"}));
+    std::fs::write(p.join(shot), "x").unwrap();
+    let there = ran(&s.0, &home, "claude-code", write());
+    symlink("../.derm/policy.json", p.join("Shot 3.14 PM.png")).unwrap();
+    let guarded = ran(&s.0, &home, "claude-code", write());
+    if !there.0 || guarded.0 {
+        wrong.push(format!("odd name: {there:?} {guarded:?}"));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
