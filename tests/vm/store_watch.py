@@ -4,22 +4,24 @@
 
 Reads names, types, sizes, modes, owners and times (lstat); opens no file. Logs
 one line a look: the count, a digest of the whole listing, and for a change
-the first two parts of each path. The digest at a run's end and at the next
+the first two parts of each path, where they are known names. The digest at a run's end and at the next
 run's start are equal unless something changed the volume between them.
-Exit 0: no change (or the first look). 3: a change. It shows no read, and a
+Exit 0: no change, or the first look, whose <what ran> is `start`. 3: a change.
+4: the volume was not read, or there was no first look. It shows no read, and a
 root process can put times back (with the clock) or change the state file.
 """
 
 import hashlib
 import json
 import os
-import re
 import stat
 import sys
 import time
 
 FIELDS = ("type", "size", "mode", "owner", "group", "mtime", "ctime")
 SHOWN = 20
+KNOWN = {"claude-code", "codex", "pi", "lost+found", ".credentials.json", ".claude.json", "settings.json", "projects", "sessions",
+         "auth.json", "config.toml", "history.jsonl", "log", "agent"}
 
 
 def listing(top):
@@ -46,8 +48,9 @@ def listing(top):
 
 
 def shown(rel):
-    """At most two parts, each only if it is a plain name."""
-    parts = [p if re.fullmatch(r"[A-Za-z0-9._-]{1,40}", p) else "(name)" for p in rel.split("/")[:2]]
+    """At most two parts, each only if it is a name the harnesses are known
+    to use: a name can be made to hold anything."""
+    parts = [p if p in KNOWN else "(name)" for p in rel.split("/")[:2]]
     return "/".join(parts) + ("/..." if rel.count("/") > 1 else "") if rel else "."
 
 
@@ -68,12 +71,23 @@ def changes(old, new):
 
 
 def main(top, state, what, meant):
+    try:
+        return look(top, state, what, meant)
+    except (OSError, ValueError) as e:  # its text can hold a path
+        print(f"{what}: NOT READ: {getattr(e, 'strerror', None) or type(e).__name__}")
+        return 4
+
+
+def look(top, state, what, meant):
     new = listing(top)
     text = json.dumps(new, sort_keys=True)
     old = None
     if os.path.exists(state):
         with open(state, encoding="utf-8") as f:
             old = json.load(f)
+    elif what != "start":
+        print(f"{what}: NOT READ: no first look")
+        return 4
     with open(state, "w", encoding="utf-8") as f:
         f.write(text)
     diff = changes(old, new) if old is not None else {}

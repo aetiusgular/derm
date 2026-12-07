@@ -24,6 +24,7 @@ USER = "build"
 # Fixed and out of the system range: install.sh's `useradd --system` must give
 # derm-box the uid and gid the sign-in stores were made with.
 UID = 2100
+SCRATCH = "/home/build.tmp"  # root's, closed; t in it is the user's /tmp
 HOME = "/home/build"  # short: r01's sockets must fit sun_path (P2B-1)
 TREE = HOME + "/d"
 SIGNIN = "/srv/signin"
@@ -34,15 +35,38 @@ BINARIES = ("derm", "derm-daemon", "derm-audit-feed")
 CARGO = "cargo build --locked -q -p derm-cli -p derm-daemon -p derm-audit-linux"
 MOST = 2 << 30
 
-# As root, in a mount namespace of its own (unshare makes it private, so the
-# VM's own mounts stay). $1: the mounts to take off, the volume first; $2: the
-# folders to give it empty and private; the rest is what to run.
+# As root, process 1 of a process namespace and in a mount namespace of its own
+# (unshare makes it private, so the VM's own mounts stay). $1: the mounts to
+# take off, the volume first; $2: the user's home; $3: the folder that is its
+# /tmp; the rest is what to run.
 OFF = """
-all=$1 own=$2 v=${1%% *}; shift 2
+all=$1 v=${1%% *} home=$2 tmp=$3; shift 3
 for m in $all; do while mountpoint -q "$m"; do umount "$m" || exit 97; done; done
 [ -z "$(ls -A "$v" 2>/dev/null)" ] || { echo "$v is not empty with the volume off" >&2; exit 97; }
-for t in $own; do mount -t tmpfs -o mode=1777,nosuid,nodev none "$t" || exit 97; done
-cd / && exec "$@"
+"""
+# Then an empty folder over each one in / that a build does not need: /run (the
+# system bus, the user managers), /var (cron's and at's spools, derm's
+# accounts), /srv, /root, and /home but for its own. The name servers' file
+# is put back where /etc/resolv.conf links into /run. Bash stays as process 1:
+# it reaps what a test leaves, and the kernel ends all the rest with it.
+COVER = """
+die() { echo "build.py: no cover: $1" >&2; exit 97; }
+dns=$(readlink -f /etc/resolv.conf) && servers=$(cat "$dns") || dns=
+empty() { mount -t tmpfs -o "nosuid,nodev,mode=$1" none "$2"; }
+own() { mount --bind "$1" "$2"; }
+own_tmp() { mount -o bind,nosuid,nodev "$1" "$2"; }
+{ empty 0755 /mnt && mkdir /mnt/home /mnt/tmp && own "$home" /mnt/home && own_tmp "$tmp" /mnt/tmp; } || die /mnt
+for d in /* /.[!.]*; do
+	[ -d "$d" ] && [ ! -L "$d" ] || continue
+	case "$d" in /usr | /etc | /bin | /sbin | /lib* | /dev | /proc | /sys | /tmp | /mnt) continue ;; esac
+	empty 0755 "$d" || die "$d"
+done
+{ mkdir -p "$home" /var/tmp && chmod 1777 /var/tmp && own /mnt/home "$home" && own_tmp /mnt/tmp /tmp; } || die "$home"
+{ umount /mnt/home /mnt/tmp && empty 1777 /dev/shm && rm -rf /run/mount; } || die /dev/shm
+case "$dns" in /run/*) mkdir -p "${dns%/*}" && printf '%s\\n' "$servers" >"$dns" || die "$dns" ;; esac
+cd /
+"$@"
+exit $?
 """
 
 
@@ -52,28 +76,37 @@ class Refused(Exception):
 
 def command(cmd, locked=True):
     """The argv that runs `cmd` as the user. `locked`: no program it starts
-    can gain a privilege, and /tmp is its own. Off for r01, whose tests run
-    bubblewrap and make their folders in the VM's /tmp."""
+    can gain a privilege. Off for r01, whose tests run bubblewrap."""
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TERM": "dumb",
            "PATH": HOME + "/.cargo/bin:/usr/bin:/bin", "RUSTUP_TOOLCHAIN": TOOLCHAIN}
     drop = ["setpriv", f"--reuid={UID}", f"--regid={UID}", "--clear-groups", "--inh-caps=-all"]
-    own = ""
     if locked:
         drop += ["--bounding-set=-all", "--no-new-privs"]
-        own = "/tmp /var/tmp /dev/shm"
         env["TMPDIR"] = HOME + "/tmp"
-    return ["unshare", "--mount", "/bin/bash", "-c", OFF, "off", " ".join(MOUNTS), own, *drop, "env", "-i",
+    return ["unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", OFF + COVER,
+            "off", " ".join(MOUNTS), HOME, SCRATCH + "/t", *drop, "env", "-i",
             *(f"{k}={v}" for k, v in env.items()), "/bin/bash", "-c", f"cd {TREE} && {cmd}"]
 
 
+def left():
+    """Whether a process of the user's is there, in twenty looks: one that
+    keeps forking can slip by a single look."""
+    for _ in range(20):
+        if subprocess.run(["pgrep", "-U", str(UID)], stdout=subprocess.DEVNULL, check=False).returncode != 1:
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def stop():
-    """No process of the user is left: none can change a file later."""
-    for _ in range(50):
-        subprocess.run(["pkill", "-KILL", "-U", str(UID)], check=False)
-        if subprocess.run(["pgrep", "-U", str(UID)], stdout=subprocess.DEVNULL, check=False).returncode == 1:
-            return
-        time.sleep(0.1)
-    raise Refused("processes of the build user are left")
+    """The namespace has ended every process of the user's. One that is there
+    all the same got out of it: it is killed, and the request fails. The kill
+    is the user's own, of all it may signal: one call, so no fork slips by."""
+    was = left()
+    subprocess.run(["setpriv", f"--reuid={UID}", f"--regid={UID}", "--clear-groups", "/bin/bash", "-c",
+                    f'[ "$EUID" = {UID} ] && kill -KILL -1'], stderr=subprocess.DEVNULL, check=False)
+    if was:
+        raise Refused("a process of the build user was left after its command")
 
 
 def run(cmd, locked=True, **kw):
@@ -96,7 +129,14 @@ def prepare(src):
         subprocess.run(argv, check=True, stdin=subprocess.DEVNULL)
 
     sh("groupadd", "--gid", str(UID), USER)
+    os.mkdir(SCRATCH, 0o700)
+    os.mkdir(SCRATCH + "/t")
+    os.chmod(SCRATCH + "/t", 0o1777)
     sh("useradd", "--uid", str(UID), "--gid", str(UID), "--no-create-home", "--home-dir", HOME, "--shell", "/bin/bash", USER)
+    # No second range of ids: their processes would not count as its own.
+    for f in ("/etc/subuid", "/etc/subgid"):
+        if os.path.exists(f):
+            sh("sed", "-i", f"/^{USER}:/d;/^{UID}:/d", f)
     for d in (HOME, HOME + "/tmp", HOME + "/.cargo", HOME + "/.rustup", HOME + "/.rustup/toolchains"):
         os.mkdir(d, 0o700)
     sh("cp", "-a", root, HOME + "/.rustup/toolchains/")
@@ -106,7 +146,9 @@ def prepare(src):
     sh("chown", "-R", f"{UID}:{UID}", HOME)
     # What it must not have, each tried as it, with nothing locked.
     p = run(f"id -Gn; ls -A {SIGNIN} 2>/dev/null; ls /root 2>/dev/null; sudo -n -l >/dev/null 2>&1 && echo sudo; "
-            '[ -w "$(command -v bash)" ] && echo writes; true', locked=False, stdout=subprocess.PIPE)
+            '[ -w "$(command -v bash)" ] && echo writes; '
+            f"grep -E '^({USER}|{UID}):' /etc/subuid /etc/subgid; "
+            "ls -d /run/dbus /run/user /run/systemd/private /var/spool 2>/dev/null; true", locked=False, stdout=subprocess.PIPE)
     if p.returncode or p.stdout.split() != [USER.encode()]:
         raise Refused(f"the build user is not alone (exit {p.returncode}, {len(p.stdout.split())} words)")
 

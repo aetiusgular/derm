@@ -6,8 +6,10 @@ import importlib.util
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -44,6 +46,19 @@ class Runner(unittest.TestCase):
         self.assertIn('build.py" build "$SRC" "$BIN" || return 1', c)
         self.assertIn('watch "the build" no || {', c)
 
+    def test_a_first_look_that_fails_fails_the_request(self):
+        with tempfile.TemporaryDirectory() as d:
+            vm = Path(d, "vm")
+            (vm / "steps").mkdir(parents=True)
+            for f in ("run-suite.sh", "lib.sh", "provision.sh"):
+                shutil.copy(VM / f, vm / f)
+            (vm / "steps/gate.sh").write_text("# tag: auto\n# setup: none\necho ran\n")
+            (vm / "store_watch.py").write_text("raise SystemExit(4)\n")
+            cmd = ["bash", str(vm / "run-suite.sh"), "--src", d, "--out", d + "/out", "gate"]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+            self.assertIn("first look", Path(d, "out/steps/gate.log").read_text())
+            self.assertIn('"rc": 1', Path(d, "out/result.json").read_text())
+
     def test_what_root_runs_comes_from_the_export(self):
         c = code(VM / "run-suite.sh")
         for x in (
@@ -60,7 +75,7 @@ class Command(unittest.TestCase):
 
     def test_locked_offline_of_the_volume_and_no_way_up(self):
         a = self.b.command(self.b.CARGO)
-        self.assertEqual(a[:2], ["unshare", "--mount"])
+        self.assertEqual(a[:7], ["unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc"])
         self.assertIn("--locked", a[-1])
         drop, sh = a.index("setpriv"), len(a) - 3
         self.assertEqual(a[sh : sh + 2], ["/bin/bash", "-c"])
@@ -91,7 +106,9 @@ class Command(unittest.TestCase):
                 "mount() { echo mount; }\n"
             )
             p = subprocess.run(
-                ["bash", "-c", pre + self.b.OFF, "off", d + "/v", "/a", "echo", "ran"], capture_output=True, text=True
+                ["bash", "-c", pre + self.b.OFF + 'mount; "$@"', "off", d + "/v", "/h", "/t", "echo", "ran"],
+                capture_output=True,
+                text=True,
             )
             return p.returncode, p.stdout.split()
 
@@ -109,7 +126,9 @@ class Command(unittest.TestCase):
             ):
                 with self.assertRaises(want) if want else contextlib.nullcontext():
                     self.b.run("true")
-                self.assertEqual(run.call_args_list[1].args[0][:2], ["pkill", "-KILL"])
+                did = [c.args[0] for c in run.call_args_list]
+                self.assertEqual((did[0][0], did[1][0], did[-1][0]), ("unshare", "pgrep", "setpriv"))
+                self.assertIn('[ "$EUID" = 2100 ] && kill -KILL -1', did[-1])
 
     def test_a_failed_build_takes_nothing(self):
         with (
@@ -120,6 +139,64 @@ class Command(unittest.TestCase):
         ):
             self.b.build("/x", "/y")
         take.assert_not_called()
+
+
+def can_unshare():
+    return (
+        os.getuid() == 0
+        and subprocess.run(["unshare", "--mount", "--pid", "--fork", "true"], check=False).returncode == 0
+    )
+
+
+@unittest.skipUnless(can_unshare(), "needs root and namespaces")
+class Real(unittest.TestCase):
+    """The real command, as uid 2100, in a made-up home."""
+
+    def setUp(self):
+        self.b = load("build")
+        t = tempfile.TemporaryDirectory(dir="/home")
+        self.addCleanup(t.cleanup)
+        os.chmod(t.name, 0o755)
+        self.b.HOME, self.b.SCRATCH = t.name + "/h", t.name + "/s"
+        self.b.TREE = self.b.HOME
+        for d in (self.b.HOME, self.b.SCRATCH, self.b.SCRATCH + "/t"):
+            os.mkdir(d)
+        os.chmod(self.b.SCRATCH + "/t", 0o1777)
+        os.chown(self.b.HOME, 2100, 2100)
+
+    def test_what_is_there(self):
+        top = self.b.HOME.split("/")[2]
+        for locked in (True, False):
+            with self.subTest(locked=locked):
+                p = self.b.run(
+                    "ls -A /run /var /srv /root | grep -v resol; ls /home; "
+                    f"touch /tmp/bu-{top} /var/tmp/a /dev/shm/a ~/a && cat /etc/resolv.conf"
+                    " >/dev/null && echo $(ps -e -o uid= | sort -u) && exit 7",
+                    locked,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(p.returncode, 7)
+                self.assertEqual(p.stdout.split(), ["/root:", "/run:", "/srv:", "/var:", "tmp", top, "0", "2100"])
+                self.assertFalse(os.path.exists("/tmp/bu-" + top))
+
+    def test_a_chain_of_forks_ends_with_the_command(self):
+        # Review 12's C37R-1: each process starts the next and leaves.
+        chain = "import os\nwhile True:\n    if os.fork(): os._exit(0)\n    open('beat', 'w').close()\n"
+        Path(self.b.HOME, "c.py").write_text(chain)
+        for _ in range(5):
+            self.b.run("(setsid python3 -I c.py >/dev/null 2>&1 &); sleep 0.3; [ -e beat ]")
+            Path(self.b.HOME, "beat").unlink()
+            time.sleep(0.2)
+            self.assertFalse(Path(self.b.HOME, "beat").exists(), "the chain still runs")
+
+    def test_one_that_got_out_is_killed_and_fails_the_request(self):
+        out = subprocess.Popen(["setpriv", "--reuid=2100", "--regid=2100", "--clear-groups", "sleep", "60"])
+        time.sleep(0.2)
+        with self.assertRaises(self.b.Refused):
+            self.b.run("true")
+        self.assertEqual(out.wait(5), -9)
+        self.b.run("true")
 
 
 class Take(unittest.TestCase):
@@ -187,14 +264,14 @@ class Watch(unittest.TestCase):
         self.f = self.d / "v/codex/auth.json"
         self.f.write_text("CONTENT-1")
 
-    def look(self, meant="no"):
+    def look(self, meant="no", what="x"):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = self.w.main(str(self.d / "v"), str(self.d / "last"), "x", meant)
+            rc = self.w.main(str(self.d / "v"), str(self.d / "last"), what, meant)
         return rc, out.getvalue()
 
     def test_each_kind_of_change_and_no_content(self):
-        self.assertEqual(self.look()[0], 0)
+        self.assertEqual(self.look(what="start")[0], 0)
         self.assertEqual(self.look()[0], 0)
         st = self.f.stat()
         self.f.write_text("CONTENT-2")  # the same size, the time put back: ctime tells
@@ -214,6 +291,22 @@ class Watch(unittest.TestCase):
         self.assertNotIn("sk-x", out)
         self.f.unlink()
         self.assertIn("codex/auth.json gone", self.look()[1])
+
+    def test_a_look_with_no_first_look_is_no_pass(self):
+        self.assertEqual(self.look(what="the build")[0], 4)
+
+    def test_a_volume_that_cannot_be_read_says_no_name(self):
+        with mock.patch.object(self.w.os, "lstat", side_effect=PermissionError(13, "Permission denied", "/v/sk-x")):
+            rc, out = self.look(what="start")
+        self.assertEqual((rc, out), (4, "start: NOT READ: Permission denied\n"))
+
+    def test_only_known_names_are_shown(self):
+        self.look(what="start")
+        (self.d / "v/codex/sk-ant-oat01-made-up").touch()
+        (self.d / "v/sk-made-up").touch()
+        out = self.look()[1]
+        self.assertIn("codex/(name) new", out)
+        self.assertNotIn("sk-", out)
 
     def test_no_file_is_opened(self):
         self.f.chmod(0)

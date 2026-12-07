@@ -52,7 +52,15 @@ done
 # times only (store_watch.py).
 WATCH="$(mktemp -d)" || exit 1
 watch() { python3 -I "$HERE/store_watch.py" /srv/signin "$WATCH/last" "$1" "$2" >>"$OUT/store.log" 2>&1; }
-watch start yes
+if ! watch start yes; then
+	items=()
+	for s in "${STEPS[@]}"; do
+		echo "the first look at the sign-in volume failed (store.log): nothing was built or run" >"$OUT/steps/$s.log"
+		items+=("$s:1:0:auto")
+	done
+	write_result "${items[@]}"
+	exit 0
+fi
 
 # 1. Build and install the build under test (the P2 box test's step 0). The
 # crates' build scripts run as a user that has nothing, the volume off; root
