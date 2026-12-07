@@ -126,6 +126,44 @@ fn role_a() {
     );
 }
 
+/// Set where a kernel below ABI 6 is a failure and not a reason to skip
+/// (CI's root-linux job).
+const REQUIRED: &str = "DERM_TEST_LANDLOCK_REQUIRED";
+
+/// Whether this kernel's Landlock is too old for a test that applies a
+/// domain: said, so the test stops, or a failure under [`REQUIRED`].
+pub(crate) fn too_old() -> bool {
+    too_old_at(abi(), std::env::var_os(REQUIRED).is_some())
+}
+
+fn too_old_at(abi: i64, required: bool) -> bool {
+    if abi >= SCOPES_ABI {
+        return false;
+    }
+    assert!(
+        !required,
+        "{REQUIRED}: this kernel's Landlock is ABI {abi}, below {SCOPES_ABI}"
+    );
+    eprintln!("not run: this kernel's Landlock is below ABI {SCOPES_ABI} (ABI {abi})");
+    true
+}
+
+#[test]
+fn c37_an_old_kernel_skips_these_tests_only_where_it_may() {
+    assert!(!too_old_at(6, true) && too_old_at(5, false));
+    for abi in [0, 5] {
+        assert!(std::panic::catch_unwind(|| too_old_at(abi, true)).is_err());
+    }
+}
+
+/// CI's root-linux job prints this line and fails below ABI 6.
+#[test]
+fn c37_this_kernels_landlock() {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    println!("kernel {}, Landlock ABI {}", release.trim(), abi());
+    too_old();
+}
+
 /// Review U-3: the process that applies the rules holds the same floor as
 /// `derm run`.
 #[test]
@@ -292,8 +330,7 @@ fn yama() -> u32 {
 fn llcheck_two_chats_as_one_uid_reach_nothing_of_each_other() {
     role("llcheck_two_chats_as_one_uid_reach_nothing_of_each_other");
     let abi = abi();
-    if abi < SCOPES_ABI {
-        eprintln!("not run: this kernel's Landlock is below ABI 6 (ABI {abi})");
+    if too_old() {
         return;
     }
     let scoped = abi >= SCOPES_ABI;
@@ -434,8 +471,7 @@ fn bwrap_here() -> bool {
 fn call_1a_premise_no_mount_inside_an_account_chats_domain() {
     const T: &str = "call_1a_premise_no_mount_inside_an_account_chats_domain";
     role(T);
-    if abi() < SCOPES_ABI {
-        eprintln!("not run: this kernel's Landlock is below ABI 6");
+    if too_old() {
         return;
     }
     let exe = Exe::new();
@@ -573,8 +609,7 @@ fn call_1a_a_tool_command_in_an_account_chat_cannot_read_the_sign_in_store() {
 fn a_chats_domain_reaches_its_own_folders_and_no_other_chats() {
     const T: &str = "a_chats_domain_reaches_its_own_folders_and_no_other_chats";
     role(T);
-    if abi() < SCOPES_ABI {
-        eprintln!("not run: this kernel's Landlock is below ABI 6");
+    if too_old() {
         return;
     }
     // Outside /tmp, which every chat's domain may write; as root under
@@ -673,8 +708,7 @@ fn bt_11_inside_a_chats_domain_the_gate_finds_the_person_from_its_bridge() {
     use std::os::unix::fs::PermissionsExt;
     const T: &str = "bt_11_inside_a_chats_domain_the_gate_finds_the_person_from_its_bridge";
     role(T);
-    if abi() < SCOPES_ABI {
-        eprintln!("not run: this kernel's Landlock is below ABI 6");
+    if too_old() {
         return;
     }
     let me = derm_core::platform::effective_user();

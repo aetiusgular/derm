@@ -209,6 +209,26 @@ jobs:
       # documentation prefix only, through lo, lets the rule be what answers.
       - run: sudo ip -6 route add 2001:db8::/32 dev lo
       - run: sudo DERM_L2_ROOT_TEST=1 packaging/linux/agent-user/tests/root-e2e.sh
+      # C37 (a): agent accounts need Landlock ABI 6. On an older kernel the
+      # Landlock tests say "not run" and pass, so here they fail instead, and
+      # the job prints the kernel and its ABI. A runner below 6 is red: the
+      # floor stays.
+      - name: Landlock tests as root, none skipped for an old kernel
+        shell: bash
+        run: |
+          set -o pipefail
+          uname -r
+          log="${RUNNER_TEMP:-/tmp}/landlock-test.log"
+          cargo test -p derm-cli --bin derm --no-run
+          sudo -n env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+            DERM_TEST_LANDLOCK_REQUIRED=1 \
+            cargo test -p derm-cli --bin derm -- --nocapture run::user::landlock::tests:: 2>&1 | tee "$log" || {
+              grep -E -A4 "^test .* FAILED|panicked at" "$log" | head -60 | sed 's/^/::error::/'
+              exit 1
+            }
+          # A filter that matches nothing passes: the kernel's line must be there.
+          grep -Eo 'kernel .*, Landlock ABI [0-9]+' "$log" | sed 's/^/::notice::/' \
+            || { echo "::error::the Landlock tests did not run"; exit 1; }
   # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
   # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
   # collector's non-screen tests run in rust-macos. What stays for the Mac

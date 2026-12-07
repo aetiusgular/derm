@@ -39,7 +39,7 @@ mod sys;
 pub(crate) use sys::RESOLVE_UNIX_ABI;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The variable that carries a [`Spec`] from `derm run` to [`enter_main`].
 pub(crate) const SPEC_VAR: &str = "DERM_LANDLOCK_SPEC";

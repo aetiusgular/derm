@@ -11,7 +11,8 @@
 //! overrides.rs:18-72`). So derm's pins cannot simply go last: a `--disable`
 //! still wins over them where no subcommand takes pairs (V by run, the TUI's
 //! case by read), and Codex's `features list` neither takes a profile nor
-//! shows the hooks. The words are refused instead, by key and not by value.
+//! shows the hooks. The words are refused instead, by key, unless
+//! they repeat derm's own `false`.
 //! A profile is a layer below `-c` (`config/src/loader/README.md`), and a
 //! `profile=` key is refused by Codex (`core/src/config/mod.rs:3541-3547`),
 //! so neither turns the pins off.
@@ -34,6 +35,24 @@ const PINNED: &[&str] = &[
     "connectors",
     "skill_mcp_dependency_install",
 ];
+
+/// Those derm pins `false`. A word that sets one `false` again changes
+/// nothing; the hooks are never taken from outside.
+const PINNED_OFF: &[&str] = &["plugins", "apps", "skill_mcp_dependency_install"];
+
+/// Whether a `-c` pair only repeats derm's own value: the key exactly as
+/// Codex reads it, the value as Codex parses it (`parse_toml_value`,
+/// `utils/cli/src/config_override.rs:90-97`).
+fn repeats(pair: &str) -> bool {
+    pair.split_once('=').is_some_and(|(k, v)| {
+        k.trim()
+            .strip_prefix("features.")
+            .is_some_and(|f| PINNED_OFF.contains(&f))
+            && format!("_x_ = {}", v.trim())
+                .parse::<toml_edit::DocumentMut>()
+                .is_ok_and(|d| d.get("_x_").and_then(toml_edit::Item::as_bool) == Some(false))
+    })
+}
 
 /// The root's options that take one value (`cli/src/main.rs:958-980`,
 /// `utils/cli/src/shared_options.rs`, `tui/src/cli.rs`): the word after one
@@ -58,8 +77,12 @@ const ONE_VALUE: &[&str] = &[
     "--ask-for-approval",
 ];
 
-/// Whether a `-c` pair's key is one of derm's, or a table that holds one.
+/// Whether a `-c` pair's key is one of derm's, or a table that holds one,
+/// and the pair does more than repeat derm's value.
 fn pins(pair: &str) -> bool {
+    if repeats(pair) {
+        return false;
+    }
     let key = pair.split_once('=').map_or(pair, |(k, _)| k);
     // Codex splits on `.` and unquotes nothing; a quoted or spaced part is
     // read here as what it looks like.
@@ -96,6 +119,8 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
                     "--remote runs the chat in another Codex server, without derm's gate".into(),
                 )
             }
+            // "Equivalent to `-c features.<name>=false`" (`main.rs:963`).
+            "--disable" if PINNED_OFF.contains(&value) => {}
             "--enable" | "--disable" if PINNED.contains(&value.trim()) => {
                 return pinned(format!("{flag} {value}"))
             }
@@ -210,6 +235,56 @@ mod tests {
             let why = off(line).unwrap_or_else(|| panic!("{line:?} passed"));
             assert!(!why.is_empty());
         }
+    }
+
+    /// A pair that only repeats derm's own value changes nothing (Orca's
+    /// commit text passes two); by Codex's own parse, never for the hooks.
+    #[test]
+    fn u1_a_pair_that_repeats_derms_value_passes() {
+        for line in [
+            &[
+                "exec",
+                "-c",
+                "features.plugins=false",
+                "-c",
+                "features.apps=false",
+            ][..],
+            &["-cfeatures.apps=false"],
+            &["-c=features.plugins = false # off"],
+            &["--config= features.skill_mcp_dependency_install =false"],
+            &["--disable", "apps"],
+            &["--disable=plugins"],
+        ] {
+            assert_eq!(off(line), None, "{line:?}");
+        }
+        for pair in [
+            "features.plugins=true",
+            "features.plugins=False",
+            "features.plugins=\"false\"",
+            "features.plugins='false'",
+            "features.plugins=0",
+            "features.plugins=",
+            "features.plugins",
+            "features.plugins={enabled=false}",
+            "features.plugins.enabled=false",
+            "features.\"plugins\"=false",
+            "features={plugins=false}",
+            "features.connectors=false",
+            "features.hooks=true",
+            "features.hooks=false",
+            "features.codex_hooks=true",
+        ] {
+            assert!(off(&["-c", pair]).is_some(), "{pair}");
+        }
+        for line in [
+            ["--enable", "hooks"],
+            ["--disable", "hooks"],
+            ["--disable", "connectors"],
+        ] {
+            assert!(off(&line).is_some(), "{line:?}");
+        }
+        // One that repeats does not cover one that does not.
+        assert!(off(&["-c", "features.apps=false", "-c", "features.apps=true"]).is_some());
     }
 
     /// What people write stays as it was.
