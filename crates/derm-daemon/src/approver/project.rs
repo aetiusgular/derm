@@ -78,8 +78,14 @@ impl Host for Daemon {
     }
 
     fn quota(&self, chat: &str, bytes: usize) -> Result<(), String> {
-        self.take_chat_quota(chat, bytes, now_ms(), std::time::Instant::now())
-            .map_err(str::to_string)
+        self.take_chat_quota(
+            chat,
+            crate::daemon::Spend::Other,
+            bytes,
+            now_ms(),
+            std::time::Instant::now(),
+        )
+        .map_err(str::to_string)
     }
 }
 

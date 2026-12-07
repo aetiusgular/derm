@@ -763,6 +763,19 @@ pub const SOCKET_RATE_PER_CHAT_SEC: f64 = 50.0;
 pub const SOCKET_BURST_PER_CHAT: f64 = 500.0;
 /// A chat token's bytes of records a day over the socket (W5R-3).
 pub const SOCKET_BYTES_PER_CHAT_DAY: usize = 128 * 1024 * 1024;
+/// The part of both (one in this many) only the chat's gate may spend: its
+/// decisions, installs, results and taint. The chat's `otel` records and its
+/// project tools stop short of it, so they never push a gate's record out.
+/// Part of the share, not added to it.
+const GATE_PART: usize = 2;
+
+/// What a chat spends its share on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Spend {
+    Gate,
+    Other,
+}
+
 /// Chats with a quota at once.
 const MAX_QUOTA_CHATS: usize = 2_048;
 /// Why a chat's record past its share was not taken.
@@ -1961,6 +1974,7 @@ impl Daemon {
     fn take_chat_quota(
         &self,
         chat: &str,
+        spend: Spend,
         bytes: usize,
         now_ms: i64,
         now: std::time::Instant,
@@ -1994,10 +2008,17 @@ impl Daemon {
             q.day = day;
             q.bytes = 0;
         }
-        if q.tokens < 1.0 {
+        let (kept, kept_bytes) = match spend {
+            Spend::Gate => (0.0, 0),
+            Spend::Other => (
+                SOCKET_BURST_PER_CHAT / GATE_PART as f64,
+                SOCKET_BYTES_PER_CHAT_DAY / GATE_PART,
+            ),
+        };
+        if q.tokens < kept + 1.0 {
             return Err(TOO_FAST);
         }
-        if q.bytes.saturating_add(bytes) > SOCKET_BYTES_PER_CHAT_DAY {
+        if q.bytes.saturating_add(bytes) > SOCKET_BYTES_PER_CHAT_DAY - kept_bytes {
             return Err(DAY_SPENT);
         }
         q.tokens -= 1.0;
@@ -2043,8 +2064,12 @@ impl Daemon {
                 // bounded per chat: the reviewer's agent wrote 1.3 GB in
                 // 22 s over the socket (re-review W5R-3).
                 let bytes = serde_json::to_vec(&event).map(|v| v.len()).unwrap_or(0);
+                let spend = match event.source {
+                    Source::Adapter => Spend::Gate,
+                    _ => Spend::Other,
+                };
                 if let Err(why) =
-                    self.take_chat_quota(chat, bytes, now_ms(), std::time::Instant::now())
+                    self.take_chat_quota(chat, spend, bytes, now_ms(), std::time::Instant::now())
                 {
                     self.counters.refused_events.fetch_add(1, Ordering::Relaxed);
                     return error(why);
@@ -2872,9 +2897,13 @@ impl Daemon {
             Who::Daemon => None,
             Who::Chat { chat: own, .. } => {
                 let bytes = serde_json::to_vec(&line).map(|v| v.len()).unwrap_or(0);
-                if let Err(why) =
-                    self.take_chat_quota(own, bytes, now_ms(), std::time::Instant::now())
-                {
+                if let Err(why) = self.take_chat_quota(
+                    own,
+                    Spend::Gate,
+                    bytes,
+                    now_ms(),
+                    std::time::Instant::now(),
+                ) {
                     self.counters.refused_events.fetch_add(1, Ordering::Relaxed);
                     return json!({"ok": false, "error": why});
                 }
@@ -4603,11 +4632,60 @@ mod tests {
         // The day's bytes: one more record past the allowance is refused.
         let now = std::time::Instant::now();
         assert!(d
-            .take_chat_quota("chat-qc", SOCKET_BYTES_PER_CHAT_DAY - 10, 0, now)
+            .take_chat_quota(
+                "chat-qc",
+                Spend::Gate,
+                SOCKET_BYTES_PER_CHAT_DAY - 10,
+                0,
+                now
+            )
             .is_ok());
-        assert!(d.take_chat_quota("chat-qc", 100, 1, now).is_err());
+        assert!(d
+            .take_chat_quota("chat-qc", Spend::Gate, 100, 1, now)
+            .is_err());
+        // Half of the day's bytes are the gate's alone.
+        let half = SOCKET_BYTES_PER_CHAT_DAY / 2;
+        let take = |spend, n| d.take_chat_quota("chat-qd", spend, n, 0, now).is_ok();
+        assert!(take(Spend::Other, half) && !take(Spend::Other, 1));
+        assert!(take(Spend::Gate, half) && !take(Spend::Gate, 1));
         // The next day starts again.
-        assert!(d.take_chat_quota("chat-qc", 100, 86_400_000, now).is_ok());
+        assert!(d
+            .take_chat_quota("chat-qc", Spend::Gate, 100, 86_400_000, now)
+            .is_ok());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A chat's `otel` records leave room for its gate's: after a flood of
+    /// them a decision, an install, a result and a taint mark are still
+    /// taken, and the chat's share is no larger than it was.
+    #[test]
+    fn log_2_a_chats_otel_records_leave_room_for_its_gates() {
+        let (d, root) = daemon();
+        let a = Who::Chat {
+            chat: "chat-ra".into(),
+            harness: "codex".into(),
+        };
+        let post = |source: Source, kind: &str, n: usize| {
+            let mut e = ev_of("", source, kind, None, json!({"n": n}));
+            e.id = format!("{kind}-{n}");
+            d.op_event(&a, e).ok
+        };
+        let t0 = std::time::Instant::now();
+        let flood = 2 * SOCKET_BURST_PER_CHAT as usize;
+        let mut taken = (0..flood)
+            .filter(|i| post(Source::Otel, "codex.tool_result", *i))
+            .count();
+        assert!(taken < flood, "the flood was never limited");
+        for kind in ["approval", "install.call", "tool.call"] {
+            assert!(post(Source::Adapter, kind, 0), "{kind} was dropped");
+            taken += 1;
+        }
+        assert!(d.op_taint(&a, "chat-ra".into(), None, None)["ok"] == true);
+        taken += (0..flood)
+            .filter(|i| post(Source::Adapter, "tool.call", i + 1))
+            .count();
+        let most = SOCKET_BURST_PER_CHAT + t0.elapsed().as_secs_f64() * SOCKET_RATE_PER_CHAT_SEC;
+        assert!(taken as f64 <= most + 1.0, "{taken} taken, {most} allowed");
         let _ = std::fs::remove_dir_all(root);
     }
 
