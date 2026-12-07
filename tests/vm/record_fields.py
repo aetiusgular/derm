@@ -106,11 +106,11 @@ FIELDS = {
 # What is not seen of records that are there, missing or exchanged. A stray
 # with one of these is run again; it can never pass.
 LIMITS = {
-    "two calls at once, one allowed and one refused, recorded the wrong way round: where each record falls in the time of the "
-    "other's hook, nothing of root's says which is which": SWAP,
+    "two calls at once, one allowed and one refused, recorded the wrong way round: both records fall inside both hooks' times, both "
+    "hooks have the same command line, and the command starts after both have ended. Only the hook's input names its call, and root "
+    "does not see it. It can hide a denied call that ran in a stray, in theory; in the fixed call, no": SWAP,
     "a refused call's missing install record: where the request does not show that the name is no new line's command, past the "
-    "request's cut, or with no request": INSTALL,
-    "a missing install record of a text with a letter that is not ASCII, a \\u escape or a value derm left out": INSTALL,
+    "request's cut, where derm left a value out, or with no request": INSTALL,
 }
 
 # What a field may hold, by its name: a type, or the values, or a pattern.

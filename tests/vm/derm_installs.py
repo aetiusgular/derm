@@ -4,11 +4,25 @@
 judge (C22V-1). The lists are that file's. The self-test runs derm's own cases
 (contracts/fixtures/installs) through it, so a change there shows here.
 
-`read(text)` is for text derm has folded: give it ASCII in lower case.
+`read(text)` is for text derm has folded: `folded(text)` is derm's `decode_escapes`
+and `fold_text` (crates/derm-core/src/policy.rs), with the tables of the derm
+under test. `stale()` says what of derm's source is no longer what this is a
+port of; tapcmp then runs no turn (C22W-2).
 """
 
 import functools
+import hashlib
+import os
 import re
+
+SRC = os.environ.get("DERM_VM_SRC", "/root/derm-src")  # root's: the derm under test
+CORE = "/crates/derm-core/src/"
+# sha256 of what this file is a port of: a whole file, or one function of it.
+PORTED = {
+    ("installs/parse.rs", None): "2feaf08c93758d8b7626090e821027bc7471962679b5c760c718a0f96ac6a5d9",
+    ("policy.rs", "fold_text"): "146683d6bd6551f85a1bc365058e0be78568a5e2e19e336a26210678c0438d64",
+    ("policy.rs", "decode_escapes"): "71a0029b42a46e0ab859bfff6dfa57754eff47e57b17f78b06e8e8285cb9ac35",
+}
 
 SHELLS = """sh bash zsh dash ksh mksh ash fish""".split()
 WRAPPERS = """
@@ -135,6 +149,84 @@ GO_KNOWN = """
 """.split()
 NPX_VALUED = """-p --package -c --call -w --workspace --registry --prefix --cache --userconfig --loglevel""".split()
 DLX_VALUED = """--package -p --allow-build --cpu --os --libc --registry --dir""".split()
+
+
+def source(name):
+    with open(SRC + CORE + name, encoding="utf-8") as f:
+        return f.read()
+
+
+def stale():
+    """What is not the source this file is a port of, with its sha256 now."""
+    out = []
+    for (name, function), want in PORTED.items():
+        text = source(name)
+        if function:
+            text = "".join(re.findall(rf"^pub fn {function}\(.*?^}}$", text, re.S | re.M))
+        got = hashlib.sha256(text.encode()).hexdigest()
+        out += [f"{name}{f' {function}' if function else ''} (sha256 {got})"] if got != want else []
+    return out
+
+
+@functools.cache
+def tables(src):
+    """CONFUSABLES, DECOMP and MARKS of derm's generated fold_tables.rs."""
+    part = dict(re.findall(r"^pub static (\w+): .*? = &\[\n(.*?)^\];", source("fold_tables.rs"), re.S | re.M))
+
+    def char(m):
+        return chr(int(m[1], 16)) if m[1] else m[2]
+
+    maps = [{int(a, 16): re.sub(r"\\u\{([0-9a-f]+)\}|\\(.)", char, b)
+             for a, b in re.findall(r'\(0x([0-9a-f]+), "((?:[^"\\]|\\.)*)"\)', part[n])} for n in ("CONFUSABLES", "DECOMP")]
+    spans = re.findall(r"\(0x([0-9a-f]+), 0x([0-9a-f]+)\)", part["MARKS"])
+    return *maps, {c for a, b in spans for c in range(int(a, 16), int(b, 16) + 1)}
+
+
+GONE = {0xAD, 0x34F, *range(0x200B, 0x2010), *range(0x2060, 0x2065), 0xFEFF, 0x180E}
+BLANK = {0x85, 0xA0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000}
+
+
+def decoded(text):
+    """`\\UXXXXXXXX`, then `\\uXXXX`: a pair of halves is one character, half of one U+FFFD."""
+    def whole(m):
+        n = int(m[1], 16)
+        return chr(n) if n < 0xD800 or 0xE000 <= n < 0x110000 else m[0]
+
+    def units(m):
+        s = "".join(chr(int(x, 16)) for x in m[0].split("\\u")[1:])
+        s = re.sub("([\ud800-\udbff])([\udc00-\udfff])",
+                   lambda p: chr(0x10000 + (ord(p[1]) - 0xD800 << 10) + ord(p[2]) - 0xDC00), s)
+        return re.sub("[\ud800-\udfff]", "\ufffd", s)
+
+    text = re.sub(r"\\U([0-9A-Fa-f]{8})", whole, text)
+    return re.sub(r"(?:\\u[0-9A-Fa-f]{4})+", units, text)
+
+
+def folded(text):
+    text = decoded(text)
+    if text.isascii():
+        return text.lower()
+    alike, parts, marks = tables(SRC)
+
+    def apart(c):
+        s = ord(c) - 0xAC00
+        if 0 <= s <= 0xD7A3 - 0xAC00:  # a Hangul syllable
+            return chr(0x1100 + s // 588) + chr(0x1161 + s % 588 // 28) + (chr(0x11A7 + s % 28) if s % 28 else "")
+        return parts.get(ord(c), c)
+
+    def one(c):
+        n = ord(c)
+        if n < 0x80 or n in GONE:
+            return c if n < 0x80 else ""
+        return " " if n in BLANK else chr(n - 0xFEE0) if 0xFF01 <= n <= 0xFF5E else alike.get(n, c)
+
+    @functools.cache
+    def fold(c):
+        return "".join(one(x) for d in apart(c) if ord(d) not in marks for x in one(d).lower())
+
+    return "".join(map(fold, text))
+
+
 STDIN, SPACE = "\0stdin\0", " \t\n\v\f\r"
 MOST = 8  # records for one call (gate/core.rs:32)
 

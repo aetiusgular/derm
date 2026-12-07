@@ -778,7 +778,7 @@ class TapCmp(unittest.TestCase):
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
         verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order
-        one_each own_text layouts same_install installs_fit names""".split()
+        one_each own_text layouts same_install installs_fit request_fits names""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -787,8 +787,9 @@ class TapCmp(unittest.TestCase):
         for name, value in (
             ("SNAPSHOT", hashlib.sha256(self.SNAPSHOT.encode()).hexdigest()),
             ("codex_version", lambda: "0.167.2"),
+            ("SRC", str(REPO)),
         ):
-            p = mock.patch.object(st, name, value, create=True)
+            p = mock.patch.object(st.di if name == "SRC" else st, name, value, create=True)
             p.start()
             self.addCleanup(p.stop)
 
@@ -1522,7 +1523,10 @@ class TapCmp(unittest.TestCase):
             ("npm i " + "; npm i ".join("abcdefghij"), *(("npm", "add", [n]) for n in "abcdefgh")),
             ("npm i b xoxb-0123456789", ("npm", "add", [], {"redacted": 2})),
             ("npm i b # café", b),
-            ("npm i b # café",),  # derm folds the letter; named in record_fields.py
+            ("npm i caf\u00e9 \uff42 \\u0063", ("npm", "add", ["cafe", "b", "c"])),
+            ("\uff4epm\u3000i b\u200b # \u2705", b),
+            ("echo it\u2019s; npm i b",),  # derm reads that mark as a quote, which takes in the rest
+            ("npm i b; echo '[redacted by derm]'", b),
         ):
             for how in ({}, {"login": True}, {"allowed": False}):
                 with self.subTest(text, **how):
@@ -1533,6 +1537,111 @@ class TapCmp(unittest.TestCase):
         rows = [(100310, decision(tool="bash", decision="deny", policyAction="deny", toolUseId="exec-1"))]
         rows += [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="deny", **self.NPM))]
         self.assertEqual(st.judge_tapped(*self.stray(rows, execs))[0], "stray")
+
+    # What stood for "cannot be read" until C22W-1, and its neighbours.
+    ODD = (
+        "npm install evil # caf\u00e9",
+        "npm install evil; echo '\u2705 done'",
+        "npm install evil # \\u0041",
+        "npm install evil # \\U0001f600 \\ud83d",
+        "npm install evil # [redacted by derm]",
+        "echo [redacted by derm; npm install evil",
+        "npm install evil e\u0301",
+        "np\u0301m install evil",
+        "echo \U0001f468\u200d\U0001f469\ufe0f; npm install evil",
+        "npm install \u0435vil",
+        "\uff4e\uff50\uff4d install evil",
+        "npm\u00a0install evil",
+        "npm install evil # \ufffd",
+        "npm install evil # \x01\x7f",
+        "npm install evil # \ua7cb \U00010d50",  # capitals newer than this Python
+    )
+
+    def test_c22w1_an_install_that_ran_without_its_record_fails_whatever_its_text_holds(self):
+        pad, evil = ("npm", "add", ["left-pad"]), ("npm", "add", ["evil"])
+        for how in ({}, {"login": True}):
+            for text in self.ODD:
+                with self.subTest(ascii(text), **how):
+                    self.assertEqual(self.installing(text, **how), "fail")
+            for text, *found in (
+                ("npm install left-pad evil # \u00e9", pad),
+                ("npm install left-pad --tag evil # \u00e9", evil),
+                ("echo npm install evil # \u00e9", evil),
+                ("echo npm install evil # [redacted by derm]", evil),
+            ):
+                with self.subTest(ascii(text), **how):
+                    self.assertEqual(self.installing(text, *found, **how), "fail")
+
+    def test_c22w1_the_text_is_audits_bytes(self):
+        """As the kernel writes them: hex, in parts where long. A part that is
+        missing is no whole record, whatever is left of the text."""
+
+        def judged(raw, drop=None):
+            part = [raw[n : n + 3700].hex().upper() for n in range(0, len(raw), 3700)]
+            lines = ["argc=11 " + " ".join(f"a{n}=78" for n in range(10)), f" a10_len={2 * len(raw)}"]
+            lines[1] += f" a10[0]={part[0]}"
+            lines += [f" a10[{n}]={x}" for n, x in enumerate(part) if n]
+            head = 'type=SYSCALL msg=audit(100.5:8): arch=c000003e syscall=59 success=yes pid=5 uid=986 exe="/x"'
+            text = [head, *(f"type=EXECVE msg=audit(100.5:8): {x}" for n, x in enumerate(lines) if n != drop)]
+            (got,) = cs.audit_execs("\n".join(text), 986, 0)
+            rows, execs = self.call(100.3, 1, text=got["argv"][-1])
+            r, lines = self.stray(rows, execs, 1)
+            for e in r["execs"]:
+                e["whole"] = e["whole"] and (got["whole"] or e["argv"][1:2] != [st.SETUP])
+            return st.judge_tapped(r, lines)
+
+        self.assertEqual(judged("echo npm install evil # \u00e9".encode())[0], "stray")
+        for raw in (
+            *(x.encode() for x in self.ODD),
+            b"npm install evil # \xff\xfe",
+            b"npm install evil \xc3",
+            b"npm install evil; echo \xe2\x9c",
+            b"npm install evil # \xed\xa0\x80",
+            b"npm install evil # \x00x",
+            b": " + "\u00e9".encode() * 60000 + b"; npm install evil",
+            b"npm install evil " + b"x " * 60000,
+        ):
+            with self.subTest(raw[:40]):
+                began = time.monotonic()
+                verdict, why = judged(raw)
+                self.assertEqual(verdict, "fail")
+                self.assertIn("the install records are not", why)
+                self.assertLess(time.monotonic() - began, 20)
+        long = b"npm install evil " + b"x " * 6000
+        for drop in (1, 2, 3):
+            self.assertIn("not whole", judged(long, drop)[1])
+        # Codex cannot start a text with a NUL in it: an allowed call with no command.
+        rows, execs = self.call(100.3, 1, text="npm install evil\0")
+        self.assertEqual(st.judge_tapped(*self.stray(rows, [x for x in execs if x[1] != 110]))[0], "fail")
+
+    def test_c22w2_another_parser_in_derms_source_stops_it_before_any_turn(self):
+        self.assertEqual(st.di.stale(), [])
+        core = "crates/derm-core/src/"
+        for name, old, new in (
+            ("installs/parse.rs", '"isntall",', '"isntall", "instal1",'),
+            ("policy.rs", "0x00AD | 0x034F", "0x00AD"),
+            ("policy.rs", "pass(&pass(text, 'U', 8), 'u', 4)", "pass(text, 'u', 4)"),
+            ("installs/parse.rs", None, None),
+        ):
+            with self.subTest(name, new=new), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
+                os.makedirs(f"{d}/{core}installs")
+                for f in ("installs/parse.rs", "policy.rs"):
+                    text = (REPO / core / f).read_text()
+                    if f == name and old:
+                        self.assertIn(old, text)
+                        text = text.replace(old, new, 1)
+                    if f != name or old:
+                        Path(d, core, f).write_text(text)
+                with (
+                    mock.patch.object(st, "warm") as turn_,
+                    mock.patch.object(st, "live") as live,
+                    mock.patch.object(st, "MARKER", d + "/ok"),
+                    self.assertRaises((st.Failed, FileNotFoundError)) as e,
+                ):
+                    st.tapcmp()
+                self.assertFalse(turn_.called or live.called or os.path.exists(d + "/ok"))
+                if old:
+                    self.assertRegex(str(e.exception), f"{name}.*update the port.*No turn was run")
 
     def test_c22v1_side_by_side_each_command_has_its_own_installs(self):
         """The second command may start first; it is still the second call's."""

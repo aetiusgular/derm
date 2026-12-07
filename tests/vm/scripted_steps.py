@@ -1127,7 +1127,7 @@ def commands_differ(execs, of, pre, rows):
     for d, _ in refused:
         # Refused with no request: derm asked nobody, and root has no text.
         text = asked.get(f"ap-codex-{d['detail']['toolUseId']}")
-        if text is not None and not any(installs_fit(named[d["detail"]["toolUseId"]], *t) for t in layouts(str(text))):
+        if text is not None and not any(request_fits(named[d["detail"]["toolUseId"]], *t) for t in layouts(str(text))):
             return wrong
     # Side by side, the n-th command need not be the n-th decision's: each
     # needs one of its own, decided before it began, with its installs.
@@ -1159,7 +1159,7 @@ def own_text(text):
     installs nothing itself."""
     m = re.fullmatch(rf"""(.*\nif \. '{re.escape(NEW)}/shell_snapshots/[\w.-]+' >/dev/null 2>&1; then :; fi\n\n(?:.*\n\n)?)"""
                      r"""exec '[^']+' -l?c '((?:[^']|'"'"')*)'""", "\n" + text, re.S)
-    return m[2].replace("""'"'"'""", "'") if m and not di.read(m[1].lower()) else text
+    return m[2].replace("""'"'"'""", "'") if m and not di.read(di.folded(m[1])) else text
 
 
 STARTS = """alias bg break builtin case command continue declare do done elif else esac eval exec exit export fg fi for function
@@ -1204,16 +1204,20 @@ def same_install(d, x, token):
     return bool(may) and len(got) + left_out == len(want) and all(g in rest for g in got)
 
 
+def request_fits(found, text, cut):
+    """The same for a refused call's request. derm takes values that look
+    like secrets out of that: there a record is held to the words only."""
+    if "[redacted by derm]" in text:
+        return all(names(d, text, cut) for d in found)
+    return installs_fit(found, text, cut)
+
+
 def installs_fit(found, text, cut=False):
     """Whether a call's install records are those derm writes for this text,
-    both ways (C22V-1): derm's own reader says which commands get one. Of a
-    text cut short, those of its whole commands; what the cut hides may have
-    more. derm also folds look-alike letters and \\u escapes, which this does
-    not: there a record is held to the words, and a missing one is not seen."""
-    plain = text.replace("[redacted by derm]", "")
-    if not text.isascii() or plain != text or re.search(r"\\[uU][0-9A-Fa-f]{4}", text):
-        return all(names(d, text, cut) for d in found)
-    low, found = text.lower(), list(found)
+    both ways (C22V-1), whatever letters it holds (C22W-1): derm's own reader
+    says which commands get one. Of a text cut short, those of its whole
+    commands; what the cut hides may have more."""
+    low, found = di.folded(text), list(found)
     token = TOKEN.search(re.sub("[\"']", "", low).replace("_", "-"))
     for x in di.read(low, cut)[:di.MOST]:
         own = next((d for d in found if same_install(d, x, token)), None)
@@ -1594,6 +1598,9 @@ def ready():
     table is for, and the kernel's process connector."""
     need(codex_version() == rf.CODEX, f"Codex {codex_version()} is installed, and record_fields.py is for {rf.CODEX}: its source "
          "must be read again for that table. No turn was run (C22T-2)")
+    old = di.stale()
+    need(not old, f"derm's {' and '.join(old)} changed, and tests/vm/derm_installs.py is a port of what was there before: "
+         "update the port, then its sha256 in PORTED. No turn was run (C22W-2)")
     left = left_over()
     need(not left, f"a tapcmph that was killed left {left}: this VM needs its snapshot back. No turn was run (C22V-6)")
     cs.Witness.exits = True
