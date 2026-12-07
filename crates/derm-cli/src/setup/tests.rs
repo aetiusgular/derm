@@ -720,6 +720,24 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
         "{}",
         script.said
     );
+    // C38 (b): what that override means on an agent account, beside it, and
+    // the same words in the docs.
+    for w in [
+        "can turn derm's gate off",
+        "Codex hooks are on",
+        "commit text",
+    ] {
+        assert!(shims::ORCA_DRIVEN.contains(w), "{w}");
+    }
+    assert!(
+        script
+            .said
+            .contains(&format!("derm run pi --\n{}", shims::ORCA_DRIVEN)),
+        "{}",
+        script.said
+    );
+    let docs = include_str!("../../../../docs/install/setup.md");
+    assert!(docs.contains(shims::ORCA_DRIVEN));
 }
 
 #[test]

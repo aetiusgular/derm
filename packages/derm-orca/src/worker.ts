@@ -12,6 +12,15 @@
 // to answer one with the card's key; the worker also posts `derm.changed`
 // when the asks change, and keeps the status bar item's count.
 //
+// C38 (b): while a chat runs whose driving program can turn derm's gate off,
+// the item and the panel say so, from the daemon's count, asked every 5 s.
+// Orca draws nothing a chat's start prints on stderr, so this is where a
+// person using Orca sees it. The item's text holds 64 characters and its
+// tooltip 256 (Orca 1.4.281, `src/shared/plugins/contributions/plugin-status-
+// bar-item-contribution.ts:12-13`), so the whole sentence is in the tooltip
+// and the panel. Every field an update leaves out keeps its old value
+// (`plugin-status-bar-state.ts`), so each update sends text, tone and tooltip.
+//
 // Review SR-1: Orca 1.4.281's `orca plugin dev request` calls a development
 // plugin's handlers through the same bridge a panel uses, with any panel id
 // (`src/main/plugins/development/plugin-dev-panel-request.ts:46-100`), so a
@@ -47,6 +56,10 @@ export type OrcaWorker = {
 export type AsksView = {
   connected: boolean;
   problem: string | null;
+  /** Running chats whose driving program can turn derm's gate off. */
+  driven: number;
+  /** The sentence for them, or null. */
+  drivenText: string | null;
   asks: (Ask & { secondsLeft: number })[];
 };
 
@@ -67,24 +80,37 @@ export function view(a: Approver, now: number): AsksView {
   return {
     connected: a.connected(),
     problem: a.problem() ? cardText(a.problem(), 300) : null,
+    driven: a.driven(),
+    drivenText: a.driven() > 0 ? drivenText(a.driven()) : null,
     asks: a.list().map((x) => ({ ...x, secondsLeft: Math.max(0, Math.round((x.until - now) / 1000)) })),
   };
 }
 
-/** The status bar item's text and tone for `n` open asks. */
-export function statusItem(n: number, connected: boolean): { text: string; tone: string; tooltip: string } {
+const driverGate = (n: number) => `${n} chat${n === 1 ? "'s" : "s'"} gate can be turned off`;
+
+/** C38 (b): the sentence for `n` chats a program drives. */
+export function drivenText(n: number): string {
+  return `derm: ${driverGate(n)} by the program driving ${n === 1 ? "it" : "them"}`;
+}
+
+/** The status bar item for `n` open asks and `driven` chats a program drives. */
+export function statusItem(n: number, connected: boolean, driven = 0): { text: string; tone: string; tooltip: string } {
   if (!connected) {
     return { text: "derm: not connected", tone: "neutral", tooltip: "derm's daemon is not running, or refused this approver" };
   }
-  if (n === 0) return { text: "derm", tone: "neutral", tooltip: "derm's approver: no ask is waiting" };
+  if (n === 0 && driven === 0) return { text: "derm", tone: "neutral", tooltip: "derm's approver: no ask is waiting" };
+  const asks = n > 0 ? [`${n} ask${n === 1 ? "" : "s"}`] : [];
   return {
-    text: `derm: ${n} ask${n === 1 ? "" : "s"}`,
+    text: `derm: ${[...asks, ...(driven > 0 ? [driverGate(driven)] : [])].join(", ")}`,
     tone: "warning",
-    tooltip: "Open the derm panel to answer; no answer in time is a no",
+    tooltip: [
+      ...(n > 0 ? ["Open the derm panel to answer; no answer in time is a no"] : []),
+      ...(driven > 0 ? [`${drivenText(driven)}. Use only a program you trust`] : []),
+    ].join(". "),
   };
 }
 
-export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env): Approver | undefined {
+export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env, tickMs = 5000): Approver | undefined {
   const sock = socketPath(env.HOME ?? os.homedir(), process.platform);
   const log = (s: string) => orca.log?.(s);
   if (!sock) {
@@ -98,7 +124,7 @@ export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env)
     const v = view(a, Date.now());
     orca.panels.post("derm.changed", v);
     void orca.host
-      .call("statusBar.update", { id: "asks", ...statusItem(v.asks.length, v.connected) })
+      .call("statusBar.update", { id: "asks", ...statusItem(v.asks.length, v.connected, v.driven) })
       .catch(() => undefined);
   };
   a = new Approver({
@@ -135,7 +161,10 @@ export function activate(orca: OrcaWorker, env: NodeJS.ProcessEnv = process.env)
     return ap.answer(q.id, q.chat, false);
   });
   // Cards expire on the daemon's clock; a tick keeps the panel's count true.
-  setInterval(changed, 5000).unref();
+  setInterval(() => {
+    ap.askDriven();
+    changed();
+  }, tickMs).unref();
   ap.start();
   return ap;
 }

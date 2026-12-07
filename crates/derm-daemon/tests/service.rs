@@ -361,6 +361,39 @@ fn report_running_carries_the_wave_5_marks_across_a_restart() {
     stop(daemon);
 }
 
+/// C38 (b): `driven` counts the running chats a program drives, for derm's
+/// Orca panel, without a report's cost; daemon scope only.
+#[test]
+fn c38_driven_counts_running_chats_a_program_drives() {
+    let d = Dirs::new();
+    let daemon = start(&d);
+    let (mut w, mut r) = session(&d);
+    let mut harness = Command::new("sleep").arg("60").spawn().unwrap();
+    let count =
+        |w: &mut _, r: &mut _| ask(w, r, json!({"op": "driven"}))["report"]["driven"].clone();
+    assert_eq!(count(&mut w, &mut r), 0);
+    for (chat, driven) in [("chat-d", true), ("chat-p", false)] {
+        let started = ask(
+            &mut w,
+            &mut r,
+            json!({"op": "event", "event": {
+                "id": format!("start-{chat}"), "at": 0, "chatId": chat, "harness": "codex",
+                "source": "run", "kind": "run.start", "summary": "",
+                "detail": {"cwd": "/tmp", "boundary": "none",
+                    "agentUser": {"user": "derm-max", "drivenByProgram": driven}},
+                "pid": harness.id()
+            }}),
+        );
+        assert_eq!(started["ok"], true, "{started}");
+    }
+    assert_eq!(count(&mut w, &mut r), 1);
+    // A harness that has gone counts no more, with or without its run.stop.
+    let _ = harness.kill();
+    let _ = harness.wait();
+    assert_eq!(count(&mut w, &mut r), 0);
+    stop(daemon);
+}
+
 /// Box test w2, BW3: `derm status` lost a running chat behind newer events
 /// because it read run starts from the tail's backlog. `report` now carries
 /// the daemon's own list of running chats, and it survives a restart with

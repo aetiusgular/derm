@@ -56,7 +56,7 @@ export PATH="$HOME/.derm/bin:$PATH"
 
 Remove a shim, or the folder from `PATH`, to run the agent without derm. A file in `~/.derm/bin` that derm did not write is left alone.
 
-In Orca, set each agent's command override to `derm run <agent> --` in Orca's settings (derm prints the line per agent; it does not write Orca's settings).
+In Orca, set each agent's command override to `derm run <agent> --` in Orca's settings (derm prints the line per agent; it does not write Orca's settings). On a Linux agent account, the program that drives a chat outside a terminal (Orca's own chats, an editor) can turn derm's gate off, so use only a program you trust; from reading Orca's code, not a test, Orca's Codex chats outside a terminal are refused there while Orca's own Codex hooks are on, and so is its commit text. While such a chat runs, derm's Orca panel and status bar item say so, and `derm status` marks it.
 
 ## What it never does
 

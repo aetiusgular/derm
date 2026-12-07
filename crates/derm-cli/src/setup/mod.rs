@@ -723,6 +723,9 @@ fn ask_shims(ctx: &mut Ctx, plan: &[(String, String)]) -> bool {
     for id in &ids {
         orca.push_str(&format!("\n  {id}: {}", shims::orca_override(id)));
     }
+    if ids.iter().any(|id| *id == "codex" || *id == "claude-code") {
+        orca.push_str(&format!("\n{}", shims::ORCA_DRIVEN));
+    }
     ctx.ask.say(&format!(
         "\nAn agent started from a plain terminal is not seen by derm's tap, gate records or boundary. A shim in {} runs each through `derm run`: {}.\n{orca}",
         shims::folder(&ctx.home).display(),

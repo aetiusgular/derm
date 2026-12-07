@@ -20,6 +20,7 @@ Orca's command line can reach a plugin's panel in two ways that are not a person
 - Its worker (`src/worker.ts`) reads `daemon.token` beside derm's socket (`~/.derm/run/derm/` on Linux, `~/Library/Application Support/derm/` on macOS), only when the file is yours with no group or other bits, and registers as an approver, as `derm watch approve` does. The daemon refuses an approver that runs inside a chat's process tree (case 97).
 - Each card shows what the daemon sent: the chat, the harness, the tool (or **sign-in**), the request's text and how long is left. Text is shown as text, with control and format characters (zero-width spaces, joiners, bidi controls) made visible.
 - A card ends when you answer it, when the daemon stops waiting (no answer in time is a no), or when the connection drops. A card another approver answered first stays until then, and goes when an answer here finds it gone.
+- While a chat runs on an agent account and a program drives it outside a terminal (Orca's own chats, an editor), the panel says "derm: 1 chat's gate can be turned off by the program driving it", and the status bar item says it in short. The worker asks the daemon every 5 seconds. An older daemon does not know the question, and then nothing is shown.
 
 ## What it does not do
 
