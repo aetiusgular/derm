@@ -4,10 +4,10 @@
 //! files first, then the lists of step 7 (`contracts/policy.md` section 4).
 //! It only ever turns an allow into an ask.
 //!
-//! The path is looked up as given and in each form a tool may turn it into.
-//! What cannot be read as one plain path asks, so a spelling nobody thought of
-//! asks. Which tools write and which fields name a file is read from their
-//! names, so an MCP tool that writes under other names is not seen.
+//! In an agent's own file tool every field that could name a target counts,
+//! and none clears another. A path is looked up as given and in each form a
+//! tool may turn it into, and one that is not plain ([`plain`]) asks. An MCP
+//! tool is looked at unless its name says it reads.
 //!
 //! The check runs before the write, so a link swapped in between is not seen.
 //! A shell command is text: where its paths lead is not looked up. Unix only:
@@ -27,6 +27,17 @@ const WRITES: &[&str] = &[
     "write", "edit", "patch", "replace", "create", "append", "insert", "update", "save", "move",
     "rename", "copy", "delete", "remove", "link", "upload", "put",
 ];
+
+/// An MCP tool whose name starts with one of these words reads.
+const READS: &[&str] = &[
+    "cat", "check", "count", "describe", "diff", "explain", "fetch", "find", "get", "glob", "grep",
+    "hover", "inspect", "list", "log", "lookup", "ls", "query", "read", "search", "show", "stat",
+    "status", "tree", "view",
+];
+
+/// The agents' own tools that take nothing but a path and the whole text.
+#[cfg(unix)]
+const WHOLE_FILE: &[&str] = &["write", "write_file", "create", "write_to_file"];
 
 /// Tools whose every field that may name a file does.
 #[cfg(unix)]
@@ -78,70 +89,176 @@ const MAX_LINKS: usize = 40;
 #[cfg(unix)]
 const NOT_PLAIN: &str = "a path derm cannot read as one plain path";
 
-/// Whether a tool the policy calls `normalized` changes files.
-pub fn writes(normalized: &str) -> bool {
+fn changes(normalized: &str) -> bool {
     let name = normalized.rsplit('/').next().unwrap_or(normalized);
-    !super::core::is_shell_tool(normalized) && WRITES.iter().any(|w| name.contains(w))
+    WRITES.iter().any(|w| name.contains(w))
 }
 
-/// A value that names a file.
+/// Whether a tool the policy calls `normalized` may change files.
+pub fn writes(normalized: &str) -> bool {
+    if super::core::is_shell_tool(normalized) {
+        return false;
+    }
+    let reads = normalized
+        .rsplit_once('/')
+        .is_none_or(|(_, n)| READS.contains(&n.split('_').next().unwrap_or(n)));
+    changes(normalized) || !reads
+}
+
+/// A value that could name a file.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     /// It can be nothing else.
     Sure,
     Maybe,
-    /// A line of text that may.
+    /// A text that may.
     Text,
 }
 
+/// What cannot be read as a target: no plain path, so it asks.
 #[cfg(unix)]
-fn maybe_path_field(key: &str) -> bool {
+fn unknown() -> (String, Kind) {
+    ("\0".into(), Kind::Sure)
+}
+
+/// Whether `word` is the last word of a field's name: `image_url`, `imageUrl`.
+#[cfg(unix)]
+fn last_word(key: &str, word: &str) -> bool {
     let low = key.to_ascii_lowercase();
-    if matches!(
-        low.as_str(),
-        "new_source" | "newsource" | "old_source" | "oldsource"
-    ) {
-        return false;
-    }
-    MAYBE_PATH_FIELDS.iter().any(|f| {
-        let Some(head) = low.strip_suffix(f) else {
-            return false;
-        };
-        // The whole name, or its last word: `image_url`, `imageUrl`.
+    low.strip_suffix(word).is_some_and(|head| {
         head.is_empty()
             || head.ends_with('_')
             || key[head.len()..].starts_with(|c: char| c.is_ascii_uppercase())
     })
 }
 
-/// The files a call would write, by the fields that name them and a patch's
-/// own headers.
+/// A field that holds a file's text: the last word says so.
+#[cfg(unix)]
+fn text_field(key: &str) -> bool {
+    const WORDS: &[&str] = &["content", "contents", "text", "string", "str"];
+    let low = key.to_ascii_lowercase();
+    let rest = low.strip_prefix("old").or_else(|| low.strip_prefix("new"));
+    let rest = rest.map(|r| r.trim_start_matches('_'));
+    WORDS.iter().any(|w| last_word(key, w))
+        || rest.is_some_and(|r| r == "source" || WORDS.contains(&r))
+}
+
+/// A field of a file tool that gives the file another name.
+#[cfg(unix)]
+fn move_field(key: &str) -> bool {
+    let low = key.to_ascii_lowercase();
+    low == "to"
+        || ["rename", "move", "newname", "new_name"]
+            .iter()
+            .any(|w| low.contains(w))
+}
+
+/// The lines of a text that may hold a target, and with `words` each word,
+/// without the marks before it.
+#[cfg(unix)]
+fn in_text(text: &str, words: bool) -> Vec<(String, Kind)> {
+    let lines: std::collections::BTreeSet<&str> = text.split('\n').collect();
+    if lines.len() > MAX_LINES {
+        return vec![unknown()];
+    }
+    let bare = |w: &str| {
+        w.trim_start_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '_' | '~' | '/'))
+            .trim_end()
+            .to_string()
+    };
+    lines
+        .iter()
+        .flat_map(|l| {
+            let each = l.split_whitespace().filter(|_| words);
+            std::iter::once(*l)
+                .chain(each)
+                .map(bare)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .map(|v| (v, Kind::Text))
+        .collect()
+}
+
+/// A patch's own lines at the left edge; another one is not known.
+#[cfg(unix)]
+fn patch_line(line: &str) -> bool {
+    matches!(
+        line.trim_end(),
+        "*** Begin Patch" | "*** End Patch" | "*** End of File"
+    ) || header(line).is_some()
+}
+
+/// Every value of a call that could name a file it writes.
 #[cfg(unix)]
 fn written(v: &Value, key: &str, tool: &str, depth: usize, out: &mut Vec<(String, Kind)>) {
     if depth > 64 {
-        // Too deep to read: no path, so it asks.
-        out.push(("\0".into(), Kind::Sure));
+        out.push(unknown());
         return;
     }
     match v {
-        Value::String(s) => {
-            let low = key.to_ascii_lowercase();
-            if PATH_FIELDS.iter().any(|f| low.ends_with(f)) {
-                out.push((s.clone(), Kind::Sure));
-            } else if maybe_path_field(key) {
-                let moves = MOVES.iter().any(|m| tool.contains(m));
-                out.push((s.clone(), if moves { Kind::Sure } else { Kind::Maybe }));
-            }
-            if tool.contains("patch") || low.contains("patch") || low.contains("diff") {
-                out.extend(s.split('\n').filter_map(header));
-            }
-        }
+        Value::String(s) => named_in(s, key, tool, out),
         Value::Array(a) => a.iter().for_each(|x| written(x, key, tool, depth + 1, out)),
         Value::Object(o) => o
             .iter()
             .for_each(|(k, x)| written(x, k, tool, depth + 1, out)),
         _ => {}
+    }
+}
+
+#[cfg(unix)]
+fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
+    let known = super::taint::facts::WRITERS.contains(&tool);
+    let edits = known && !WHOLE_FILE.contains(&tool);
+    // An MCP tool not known to write may only read the file it names.
+    let sure = changes(tool) || !tool.contains('/');
+    let low = key.to_ascii_lowercase();
+    let patch = tool == "apply_patch" || low.contains("patch") || low.contains("diff");
+    let mut targets = Vec::new();
+    if patch || tool.contains("patch") {
+        // Split as a patch tool does: at the line feed alone.
+        targets.extend(s.split('\n').filter_map(header));
+        if patch
+            && s.contains("*** Begin Patch")
+            && s.split('\n')
+                .any(|l| l.starts_with("***") && !patch_line(l))
+        {
+            targets.push(unknown());
+        }
+    }
+    let has_targets = !targets.is_empty();
+    out.append(&mut targets);
+    let profile = low.ends_with("profile") || low.ends_with("profiles");
+    if !profile && PATH_FIELDS.iter().any(|f| low.ends_with(f)) {
+        out.push((s.into(), if sure { Kind::Sure } else { Kind::Maybe }));
+    } else if known && move_field(key) {
+        out.push((s.into(), Kind::Sure));
+    } else if text_field(key) {
+        // A target may be written into an edit's text too; a file's whole
+        // text is only text.
+        if edits {
+            let headers = s.split('\n').filter_map(header);
+            out.extend(headers.map(|(v, _)| (v, Kind::Text)));
+            out.extend(in_text(s, false));
+        }
+    } else if MAYBE_PATH_FIELDS.iter().any(|f| last_word(key, f)) {
+        let moves = MOVES.iter().any(|m| tool.contains(m));
+        let kind = match (sure, moves) {
+            (true, true) => Kind::Sure,
+            (true, false) => Kind::Maybe,
+            _ => Kind::Text,
+        };
+        out.push((s.into(), kind));
+    } else if has_targets {
+    } else if edits && s.contains('\n') {
+        // A field derm has no source for, with room for a target of its own
+        // form.
+        out.push(unknown());
+    } else if known {
+        out.extend(in_text(s, true));
+    } else {
+        out.push((s.into(), Kind::Text));
     }
 }
 
@@ -174,28 +291,6 @@ fn header(line: &str) -> Option<(String, Kind)> {
     None
 }
 
-/// The file a line of oh-my-pi's own edit form names: `[path#tag]`, `¶path#tag`.
-#[cfg(unix)]
-fn edit_header(line: &str) -> Option<String> {
-    let l = line.trim();
-    let inner = match l.strip_prefix('[') {
-        Some(r) => r.strip_suffix(']').filter(|r| !r.contains(']'))?,
-        None => l.strip_prefix('\u{b6}')?,
-    };
-    let (path, _) = inner.split_once('#')?;
-    (!path.is_empty()).then(|| path.to_string())
-}
-
-#[cfg(unix)]
-fn text_lines(v: &Value, out: &mut Vec<String>) {
-    match v {
-        Value::String(s) => out.extend(s.split('\n').map(str::to_string)),
-        Value::Array(a) => a.iter().for_each(|x| text_lines(x, out)),
-        Value::Object(o) => o.values().for_each(|x| text_lines(x, out)),
-        _ => {}
-    }
-}
-
 #[cfg(unix)]
 fn quote(c: char) -> bool {
     matches!(
@@ -204,14 +299,29 @@ fn quote(c: char) -> bool {
     )
 }
 
-/// A control character, a backslash, a space other than the plain one, or an
-/// invisible character.
+/// Unicode's format, private-use and unassigned characters, and every space
+/// but the plain one.
 #[cfg(unix)]
-fn unreadable(c: char) -> bool {
-    c == '\\'
-        || matches!(c, '\0'..='\x1f' | '\x7f'..='\u{a0}' | '\u{ad}' | '\u{61c}' | '\u{1680}'
-            | '\u{180e}' | '\u{2000}'..='\u{200f}' | '\u{2028}'..='\u{202f}'
-            | '\u{205f}'..='\u{206f}' | '\u{3000}' | '\u{feff}')
+fn odd(c: char) -> bool {
+    use unicode_properties::{GeneralCategoryGroup as G, UnicodeGeneralCategory};
+    c != ' ' && matches!(c.general_category_group(), G::Other | G::Separator)
+}
+
+/// Characters nobody sees: `odd` ones that are no space, and the marks and
+/// letters of Unicode 17.0's Default_Ignorable_Code_Point.
+#[cfg(unix)]
+fn unseen(c: char) -> bool {
+    (odd(c) && !c.is_whitespace())
+        || matches!(c, '\u{34f}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180d}' | '\u{180f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether a name is odd only in ways a real file's can be: macOS puts U+202F
+/// in a screenshot's, joined emoji hold U+200D.
+#[cfg(unix)]
+fn odd_name(p: &str) -> bool {
+    p.contains(odd) || !unicode_normalization::is_nfc(p)
 }
 
 /// `name` of `name:rest`, when it can be an address's scheme.
@@ -224,14 +334,17 @@ fn scheme(p: &str) -> Option<String> {
     ok.then(|| s.to_ascii_lowercase())
 }
 
-/// Whether a tool can only take `given` for the one path it spells (after an
-/// `@` some tools drop).
+/// Whether `given` is spelled as a plain path, after an `@` some tools drop: in
+/// Unicode's composed form (NFC), of letters, marks, numbers, punctuation,
+/// symbols and the plain space, with none of the rest below. `there`: the file
+/// exists by this exact name, so an odd name is its own.
 #[cfg(unix)]
-fn plain(given: &str) -> bool {
+fn plain(given: &str, there: bool) -> bool {
     let p = given.strip_prefix('@').unwrap_or(given);
     if p.is_empty()
         || given.len() > MAX_PATH
-        || p.contains(unreadable)
+        || p.contains(|c: char| c.is_control() || c == '\\')
+        || (!there && odd_name(p))
         || p.starts_with(|c| quote(c) || matches!(c, ' ' | '<'))
         || p.ends_with(|c| quote(c) || matches!(c, ' ' | '>'))
     {
@@ -299,6 +412,12 @@ fn forms(given: &str) -> Option<Vec<String>> {
             }
         }
         if f.len() <= MAX_PATH {
+            if !f.is_ascii() {
+                use unicode_normalization::UnicodeNormalization;
+                next.extend([f.nfc().collect(), f.nfd().collect(), f.nfkc().collect()]);
+                next.push(f.replace(odd, " "));
+                next.push(f.replace(unseen, ""));
+            }
             next.push(percent_decoded(&f));
             // `a.ts:12`, `a.ts#L1`, `a?x`: a place in the file.
             next.extend(f.match_indices([':', '?', '#']).map(|(i, _)| f[..i].into()));
@@ -330,29 +449,13 @@ pub fn reason(
     let mut files = Vec::new();
     written(input, "", normalized, 0, &mut files);
     files.retain(|(v, _)| !v.is_empty());
-    if matches!(normalized, "apply_patch" | "patch" | "edit")
+    if super::taint::facts::WRITERS.contains(&normalized)
         && !files.iter().any(|(_, k)| *k == Kind::Sure)
     {
-        // An edit in a form of the agent's own: its lines are all there is.
-        let mut lines = Vec::new();
-        text_lines(input, &mut lines);
-        let headers: Vec<_> = lines.iter().filter_map(|l| edit_header(l)).collect();
-        if headers.is_empty() || lines.len() > MAX_LINES {
-            return Some("an edit that names no file derm can read".into());
-        }
-        files.extend(headers.into_iter().map(|h| (h, Kind::Sure)));
-        let mut seen = std::collections::BTreeSet::new();
-        for l in &lines {
-            let l = l
-                .trim_start_matches(|c: char| {
-                    !c.is_alphanumeric() && !matches!(c, '.' | '_' | '~' | '/')
-                })
-                .trim_end();
-            if !l.is_empty() && seen.insert(l) {
-                files.push((l.to_string(), Kind::Text));
-            }
-        }
+        return Some("a write that names no file derm can read".into());
     }
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|(v, k)| *k != Kind::Text || seen.insert(v.clone()));
     let guard = Guard::new(folders, homes);
     files.iter().find_map(|(v, k)| guard.reason(v, *k))
 }
@@ -393,16 +496,25 @@ impl<'a> Guard<'a> {
         }
     }
 
+    /// Whether the file exists by this exact name.
+    fn there(&self, p: &str) -> bool {
+        let p = Path::new(p);
+        let at = |a: &Path| leads(a).is_some_and(|x| x.last.is_some());
+        if p.is_absolute() {
+            at(p)
+        } else {
+            self.folders.iter().any(|f| at(&f.join(p)))
+        }
+    }
+
     /// Why a write to `value` asks.
     fn reason(&self, value: &str, kind: Kind) -> Option<String> {
         let sure = kind == Kind::Sure;
-        // What derm cannot read as one plain path asks: a tool may read it as
-        // another.
-        if sure && !plain(value) {
+        if sure && !plain(value, false) && !(plain(value, true) && self.there(value)) {
             return Some(NOT_PLAIN.into());
         }
         if value.len() > MAX_TEXT {
-            return Some("a text too long to look for a path in".into());
+            return (kind != Kind::Text).then(|| "a text too long to look for a path in".into());
         }
         let forms = match forms(value) {
             Some(f) => f,
@@ -635,7 +747,10 @@ mod tests {
         let of = |tool: &str, v: Value| {
             let mut out = Vec::new();
             written(&v, "", tool, 0, &mut out);
-            out.into_iter().map(|(v, _)| v).collect::<Vec<_>>()
+            out.into_iter()
+                .filter(|(_, k)| *k == Kind::Sure)
+                .map(|(v, _)| v)
+                .collect::<Vec<_>>()
         };
         assert_eq!(
             of(
@@ -688,7 +803,14 @@ mod tests {
 
     #[test]
     fn shells_and_readers_are_not_looked_at() {
-        for t in ["bash", "terminal", "read", "grep", "exa/search"] {
+        for t in [
+            "bash",
+            "terminal",
+            "read",
+            "grep",
+            "exa/search",
+            "fs/get_file",
+        ] {
             assert!(!writes(t), "{t}");
         }
         for t in [
@@ -703,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_in_another_form_asks_unless_its_file_is_read() {
+    fn an_edit_in_another_form_asks() {
         let root =
             std::env::temp_dir().join(format!("derm-edit-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join(".claude")).unwrap();
@@ -711,23 +833,18 @@ mod tests {
         let asks =
             |tool: &str, v: Value| reason(tool, &v, std::slice::from_ref(&root), &[]).is_some();
         let got = [
-            asks("edit", json!({"input": "1: x\n+y"})),
-            asks("edit", json!({"input": "[l/x#A1B2]\n+x"})),
-            asks("edit", json!({"input": "[a.ts#A1B2]\n+x\n>> l/x#A1B2\n+x"})),
-            asks("edit", json!({"input": "[a.ts#A1B2]\n+see .bashrc"})),
+            asks("edit", json!({"input": "[a.ts#A1B2]\n+x"})),
+            asks("edit", json!({"path": "a.ts", "input": "[l/x#A1B2]"})),
+            asks("edit", json!({"path": "a.ts", "newText": "x\nsee .bashrc"})),
             asks("fs/move_file", json!({"source": "a", "destination": " b"})),
             asks("fs/move_file", json!({"source": "a", "destination": "b"})),
-            asks(
-                "notebookedit",
-                json!({"notebook_path": "a.ipynb", "new_source": "# .bashrc\nx"}),
-            ),
             asks(
                 "gh/update_issue",
                 json!({"url": "https://example.com/a?b#c", "to": " Bob "}),
             ),
         ];
         std::fs::remove_dir_all(&root).unwrap();
-        assert_eq!(got, [true, true, true, false, true, false, false, false]);
+        assert_eq!(got, [true, true, false, true, false, false]);
     }
 
     #[test]

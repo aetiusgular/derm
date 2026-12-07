@@ -46,7 +46,7 @@ impl Facts {
 /// `WRITE_TOOLS` and the other agents' file writers (Gemini CLI 0.68.0's
 /// `write_file` and `replace`, Copilot's `create`, Antigravity's
 /// `write_to_file` and `replace_file_content`).
-const WRITERS: &[&str] = &[
+pub(in crate::gate) const WRITERS: &[&str] = &[
     "write",
     "edit",
     "multiedit",
