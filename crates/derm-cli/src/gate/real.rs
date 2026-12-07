@@ -173,10 +173,11 @@ fn in_text(text: &str, words: bool) -> Vec<(String, Kind)> {
     let apart = |c: char| c.is_whitespace() || "\"'`,;|{}()[]=".contains(c);
     let mut out = std::collections::BTreeSet::new();
     for line in text.split('\n') {
-        out.insert(bare(line));
+        out.extend([line.to_string(), bare(line)]);
         if words {
-            out.extend(line.split_whitespace().map(bare));
-            out.extend(line.split(apart).map(bare));
+            for w in line.split_whitespace().chain(line.split(apart)) {
+                out.extend([w.to_string(), bare(w)]);
+            }
             if out.len() > MAX_WORDS {
                 break;
             }
@@ -326,7 +327,7 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
     let mut targets = Vec::new();
     if patch || tool.contains("patch") {
         // Split as a patch tool does: at the line feed alone.
-        targets.extend(s.split('\n').filter_map(header));
+        targets.extend(s.split('\n').flat_map(header));
     }
     let has_targets = !targets.is_empty();
     out.append(&mut targets);
@@ -358,7 +359,7 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
 /// The file a line of a patch names: Codex's form, or a unified diff's, which
 /// a removed line of text can look like too.
 #[cfg(unix)]
-fn header(line: &str) -> Option<(String, Kind)> {
+fn header(line: &str) -> Vec<(String, Kind)> {
     let l = line.trim_start_matches([' ', '\t']);
     for p in [
         "*** Add File:",
@@ -368,20 +369,20 @@ fn header(line: &str) -> Option<(String, Kind)> {
     ] {
         if let Some(f) = l.strip_prefix(p) {
             let f = f.strip_prefix(' ').unwrap_or(f);
-            return Some((f.trim_end().to_string(), Kind::Sure));
+            return vec![(f.to_string(), Kind::Sure)];
         }
     }
     for p in ["+++ ", "--- ", "rename to ", "copy to "] {
         if let Some(f) = line.strip_prefix(p) {
-            let f = f.split('\t').next().unwrap_or(f).trim_end_matches('\r');
-            let f = f
-                .strip_prefix("a/")
-                .or_else(|| f.strip_prefix("b/"))
-                .unwrap_or(f);
-            return Some((f.to_string(), Kind::Maybe));
+            let f = f.split('\t').next().unwrap_or(f);
+            let bare = f.strip_prefix("a/").or_else(|| f.strip_prefix("b/"));
+            return std::iter::once(f)
+                .chain(bare)
+                .map(|f| (f.to_string(), Kind::Maybe))
+                .collect();
         }
     }
-    None
+    Vec::new()
 }
 
 #[cfg(unix)]
@@ -531,7 +532,7 @@ fn policy_in_use(_home: &Path) -> Option<PathBuf> {
 }
 
 /// Why an allowed write asks, or `None` when it does not. A relative path is
-/// read from each of `folders`; `~/` under the first of `homes`. `omp`: the
+/// read from each of `folders`; `~/` under each of `homes`. `omp`: the
 /// agent is [`OMP`].
 #[cfg(unix)]
 pub fn reason(
@@ -562,8 +563,121 @@ pub fn reason(
     }
     let mut seen = std::collections::HashSet::new();
     files.retain(|(v, k)| *k != Kind::Text || seen.insert(v.clone()));
-    let guard = Guard::new(folders, homes);
+    let guard = Guard::new(input, folders, homes);
     files.iter().find_map(|(v, k)| guard.reason(v, *k))
+}
+
+/// The text with the home's variables (`$HOME`, `${HOME}`, `%USERPROFILE%`)
+/// replaced, and where the last of them started. A tool may expand them, or
+/// take them for a name.
+#[cfg(unix)]
+fn home_expanded(t: &str, home: &str) -> Option<(String, usize)> {
+    let low = t.to_ascii_lowercase();
+    let (mut out, mut last, mut i) = (String::new(), None, 0);
+    while let Some(c) = t[i..].chars().next() {
+        let hit = ["$home", "${home}", "%userprofile%", "%home%"]
+            .iter()
+            .find(|n| {
+                low[i..].strip_prefix(**n).is_some_and(|rest| {
+                    **n != "$home"
+                        || !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            });
+        match hit {
+            Some(n) => {
+                last = Some(out.len());
+                out.push_str(home);
+                i += n.len();
+            }
+            None => {
+                out.push(c);
+                i += c.len_utf8();
+            }
+        }
+    }
+    last.map(|l| (out, l))
+}
+
+/// Every place one spelling may mean, and whether only a link on the way there
+/// counts. No reading replaces another: the name as it stands is always among
+/// them. `~`, another user's home and the home's variables are a name and what
+/// they expand to; a backslash is part of a name, a separator and an escape; a
+/// relative path starts in each folder; an absolute one may be taken from a
+/// folder too.
+#[cfg(unix)]
+fn readings(p: &str, homes: &[PathBuf], folders: &[PathBuf]) -> Vec<(PathBuf, bool)> {
+    let mut spelled = vec![p.to_string()];
+    if p.contains('\\') {
+        spelled.extend([p.replace('\\', "/"), p.replace('\\', "")]);
+    }
+    for t in spelled.clone() {
+        for h in homes {
+            let home = h.to_string_lossy();
+            if let Some(rest) = t.strip_prefix('~') {
+                if rest.is_empty() || rest.starts_with('/') {
+                    spelled.push(format!("{home}{rest}"));
+                } else if let Some(all) = h.parent() {
+                    spelled.push(format!("{}/{rest}", all.display()));
+                }
+            }
+            if let Some((full, last)) = home_expanded(&t, &home) {
+                spelled.push(full[last..].to_string());
+                spelled.push(full);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for t in spelled {
+        let absolute = t.starts_with('/');
+        let below = t.trim_start_matches('/');
+        out.extend(folders.iter().map(|f| (f.join(below), absolute)));
+        if absolute {
+            out.push((PathBuf::from(t), false));
+        }
+    }
+    out
+}
+
+/// The folders a call names for its relative paths, each in every reading.
+#[cfg(unix)]
+fn folders_in(
+    v: &Value,
+    key: &str,
+    depth: usize,
+    homes: &[PathBuf],
+    chat: &[PathBuf],
+    out: &mut Vec<PathBuf>,
+) {
+    const FIELDS: &[&str] = &[
+        "cwd",
+        "dir",
+        "directory",
+        "folder",
+        "root",
+        "workspace",
+        "base",
+        "basepath",
+        "base_path",
+    ];
+    if depth > 64 || out.len() > MAX_FORMS {
+        return;
+    }
+    match v {
+        Value::String(s) => {
+            let low = key.to_ascii_lowercase();
+            let names = FIELDS.iter().any(|f| low.ends_with(f));
+            if names && !s.is_empty() && s.len() <= MAX_PATH && !s.contains('\0') {
+                out.extend(readings(s, homes, chat).into_iter().map(|(at, _)| at));
+            }
+        }
+        Value::Array(a) => a
+            .iter()
+            .for_each(|x| folders_in(x, key, depth + 1, homes, chat, out)),
+        Value::Object(o) => o
+            .iter()
+            .for_each(|(k, x)| folders_in(x, k, depth + 1, homes, chat, out)),
+        _ => {}
+    }
 }
 
 /// What a write must not reach unasked, for the files of one call.
@@ -571,16 +685,22 @@ pub fn reason(
 struct Guard<'a> {
     own_folders: Vec<Id>,
     own_files: Vec<Id>,
-    folders: Vec<&'a PathBuf>,
-    /// Where the chat's folders really are.
+    /// Where a relative path may start: the chat's folders, and any the call
+    /// names.
+    folders: Vec<PathBuf>,
+    /// Where the chat's own folders really are. A call can name any other.
     bases: Vec<PathBuf>,
-    home: Option<&'a PathBuf>,
+    homes: &'a [PathBuf],
 }
 
 #[cfg(unix)]
 impl<'a> Guard<'a> {
-    fn new(folders: &'a [PathBuf], homes: &'a [PathBuf]) -> Guard<'a> {
-        let folders: Vec<&PathBuf> = folders.iter().filter(|f| f.is_absolute()).collect();
+    fn new(input: &Value, folders: &[PathBuf], homes: &'a [PathBuf]) -> Guard<'a> {
+        let absolute = folders.iter().filter(|f| f.is_absolute());
+        let chat: Vec<PathBuf> = absolute.cloned().collect();
+        let mut folders = chat.clone();
+        folders_in(input, "", 0, homes, &chat, &mut folders);
+        folders.dedup();
         Guard {
             own_folders: homes.iter().filter_map(|h| id(&h.join(".derm"))).collect(),
             own_files: homes
@@ -592,25 +712,21 @@ impl<'a> Guard<'a> {
                 })
                 .filter_map(|f| id(&f))
                 .collect(),
-            bases: folders
+            bases: chat
                 .iter()
                 .filter_map(|f| leads(f).map(|p| p.path))
                 .filter(|b| b != Path::new("/"))
                 .collect(),
             folders,
-            home: homes.first(),
+            homes,
         }
     }
 
     /// Whether the file exists by this exact name.
     fn there(&self, p: &str) -> bool {
-        let p = Path::new(p);
-        let at = |a: &Path| leads(a).is_some_and(|x| x.last.is_some());
-        if p.is_absolute() {
-            at(p)
-        } else {
-            self.folders.iter().any(|f| at(&f.join(p)))
-        }
+        readings(p, self.homes, &self.folders)
+            .iter()
+            .any(|(a, _)| leads(a).is_some_and(|x| x.last.is_some()))
     }
 
     /// Why a write to `value` asks.
@@ -636,22 +752,11 @@ impl<'a> Guard<'a> {
                 }
                 continue;
             }
-            let p = match (p.strip_prefix('~'), self.home) {
-                (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => {
-                    h.join(rest.trim_start_matches('/'))
-                }
-                _ => PathBuf::from(p),
-            };
-            let full: Vec<PathBuf> = if p.is_absolute() {
-                vec![p]
-            } else {
-                self.folders.iter().map(|f| f.join(&p)).collect()
-            };
-            for abs in full {
+            for (abs, link_only) in readings(&p, self.homes, &self.folders) {
                 // A tool may read `..` before it opens the path, or leave it
                 // to the system, which takes it after the link before it.
                 for a in [without_dot_dot(&abs), abs] {
-                    if let Some(why) = self.at(&a, text) {
+                    if let Some(why) = self.at(&a, text || link_only) {
                         return Some(why);
                     }
                 }
