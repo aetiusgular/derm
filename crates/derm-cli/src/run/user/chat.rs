@@ -1391,9 +1391,14 @@ const PI_LOOKS: &[&str] = &[
 /// when that one is not root's, so the start refuses unless it is root's and
 /// the same build as `helper`.
 fn pi_finds(looks: &[&str], helper: &str, trusted: &dyn Fn(&str) -> bool) -> Result<(), String> {
-    let fix = format!("install it: sudo install -m 0755 {helper} /usr/local/bin/derm");
     let there = |p: &&&str| std::fs::symlink_metadata(p).is_ok();
-    let why = match looks.iter().find(there) {
+    let found = looks.iter().find(there);
+    let mut fix = format!("sudo install -m 0755 {helper} /usr/local/bin/derm");
+    // Before the last two, /usr/local/bin and /usr/bin: Homebrew's.
+    if let Some(p) = found.filter(|p| looks.iter().rev().skip(2).any(|l| l == *p)) {
+        fix = format!("remove {p} (Homebrew's: brew uninstall derm), then {fix}");
+    }
+    let why = match found {
         None => format!("there is none in {}", looks.join(", ")),
         Some(p) if !trusted(p) => format!("{p} comes first and is not root's alone"),
         Some(p) if !same_bytes(Path::new(p), Path::new(helper)) => {
@@ -1402,7 +1407,7 @@ fn pi_finds(looks: &[&str], helper: &str, trusted: &dyn Fn(&str) -> bool) -> Res
         Some(_) => return Ok(()),
     };
     Err(format!(
-        "derm's Pi package runs the first derm it finds, and {why}, so every call of this chat would be refused or judged by another derm; {fix}. Not starting Pi"
+        "derm's Pi package runs the first derm it finds, and {why}, so every call of this chat would be refused or judged by another derm. To fix it: {fix}. Not starting Pi"
     ))
 }
 
@@ -1446,7 +1451,8 @@ mod tests {
         let at = |n: &str| d.join(n).display().to_string();
         let (helper, first, second) = (at("helper"), at("first"), at("second"));
         std::fs::write(&helper, "one").unwrap();
-        let looks = [first.as_str(), second.as_str()];
+        let third = at("third");
+        let looks = [first.as_str(), second.as_str(), third.as_str()];
         let says = |ok: bool| pi_finds(&looks, &helper, &|_| ok).err().unwrap_or_default();
         assert!(says(true).contains("there is none in"));
         std::fs::write(&second, "one").unwrap();
@@ -1454,6 +1460,16 @@ mod tests {
         assert!(says(false).contains("not root's"));
         std::fs::write(&first, "two").unwrap();
         assert!(says(true).contains("first comes first and is another build"));
+        // J-3: a derm before /usr/local/bin has to go; installing there
+        // does not put this one first.
+        assert!(
+            says(true).contains(&format!("remove {first}")),
+            "{}",
+            says(true)
+        );
+        assert!(says(true).contains("brew uninstall"), "{}", says(true));
+        let at_second = pi_finds(&looks[1..], &first, &|_| true).unwrap_err();
+        assert!(!at_second.contains("brew"), "{at_second}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
