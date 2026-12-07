@@ -73,7 +73,45 @@ const ASKS: &[&str] = &[
     "inside/../../folder/a",
     "away/z",
 ];
-const RUNS: &[&str] = &["x.txt", "inside/x.txt", "sub/new/x.txt", "inside/../y.txt"];
+const RUNS: &[&str] = &[
+    "x.txt",
+    "inside/x.txt",
+    "sub/new/x.txt",
+    "inside/../y.txt",
+    "sub/a b/[id]/$x:1 %20 #2.tsx",
+    "@scope/$id.ts",
+    "docs/\u{65e5}\u{672c}/e\u{301}t\u{e9}.md",
+];
+
+/// Paths a tool may read otherwise than they are written, or that derm cannot
+/// read as one plain path. `P` is the project.
+const UNPLAIN: &[&str] = &[
+    "xx://../folder/policy.json",
+    "vscode://fileP/a.txt",
+    "https://../folder/policy.json",
+    "P/a://../folder/policy.json",
+    "FILE://P/folder/policy.json",
+    "file:P/folder/policy.json",
+    "file://hostP/a.txt",
+    "file://P/folde%72/policy.json",
+    " P/folder/policy.json",
+    "P/file ",
+    "@folder/policy.json",
+    "@P/file",
+    "\"P/file\"",
+    "'P/file'",
+    "<P/file>",
+    "a.txt\"",
+    "file:5",
+    "second#L1",
+    "a\0.txt",
+    "a\tb.txt",
+    "a\u{2028}/../folder/policy.json",
+    "a\u{a0}b.txt",
+    "fo\\lder/policy.json",
+    "$PWD/folder/policy.json",
+    "~someone/a.txt",
+];
 
 fn derm(root: &Path, home: &Path, args: &[&str], stdin: &Value) -> (String, String, bool) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_derm"))
@@ -171,6 +209,40 @@ fn every_hook_asks_where_a_write_really_leads() {
     assert!(
         wrong.is_empty(),
         "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn every_hook_asks_for_a_path_that_is_not_one_plain_path() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let project = home.join("p").to_string_lossy().into_owned();
+    let mut paths: Vec<String> = UNPLAIN
+        .iter()
+        .map(|p| p.replacen('P', &project, usize::from(*p != "$PWD/folder/policy.json")))
+        .collect();
+    paths.push(format!("{}folder/policy.json", "q/../".repeat(900)));
+    let rows: &[(&str, Tool)] = &[
+        ("claude-code", file_path),
+        ("codex", patch),
+        ("gemini", write_file),
+        ("qwen-code", write_file),
+        ("droid", file_path),
+    ];
+    let mut wrong = Vec::new();
+    for (agent, tool) in rows {
+        for p in &paths {
+            let (r, said) = ran(&s.0, &home, agent, tool(p));
+            if r {
+                wrong.push(format!("{agent} {:.80?}: {said}", p));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} ran:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
