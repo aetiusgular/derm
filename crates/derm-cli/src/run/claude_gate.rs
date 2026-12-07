@@ -770,14 +770,24 @@ mod tests {
             r#"{"env":{"DISABLE_AUTOUPDATER":"0","KEEP":"x"},"disableClaudeAiConnectors":false}"#
                 .to_string(),
         ];
-        let b = block_for(&words, "/usr/local/bin/derm", Some("c1"), true);
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            true,
+        );
         assert_eq!(b["env"]["DISABLE_AUTOUPDATER"], "1", "{b}");
         assert_eq!(b["env"]["DISABLE_UPDATES"], "1", "{b}");
         assert_eq!(b["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"], "false", "{b}");
         assert_eq!(b["env"]["KEEP"], "x", "the chat's own env is kept: {b}");
         assert_eq!(b["disableClaudeAiConnectors"], true, "{b}");
         // A person's own chat: unchanged.
-        let b = block_for(&words, "/usr/local/bin/derm", Some("c1"), false);
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            false,
+        );
         assert_eq!(b["env"]["DISABLE_AUTOUPDATER"], "0", "{b}");
         assert!(b["env"].get("DISABLE_UPDATES").is_none(), "{b}");
         assert_eq!(b["disableClaudeAiConnectors"], false, "{b}");
@@ -792,7 +802,12 @@ mod tests {
     fn rv_1_an_account_chats_block_pins_every_variable_derm_sets() {
         let words = vec!["-p".to_string(), "go".to_string()];
         let mut args = words.clone();
-        let b = block_for(&words, "/usr/local/bin/derm", Some("c1"), true);
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            true,
+        );
         args.extend(["--settings".to_string(), b.to_string()]);
         args.extend(["--".to_string(), "--settings".to_string(), "{}".to_string()]);
         let tok = "a".repeat(64);
@@ -1163,7 +1178,7 @@ mod tests {
     /// (Claude Code reads only the last `--settings`, case 246).
     #[test]
     fn pe_the_block_refuses_claude_codes_cross_session_inbox_over_the_users_words() {
-        let b = block(&[], "/usr/local/bin/derm", Some("c-a"));
+        let b = block(&[], "/usr/local/bin/derm", Some(["--run-chat", "c-a"]));
         assert_eq!(b["crossSessionInbound"], "refuse");
         let b = block(
             &s(&[

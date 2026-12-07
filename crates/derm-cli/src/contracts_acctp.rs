@@ -442,6 +442,7 @@ fn pd_clean_removes_control_and_format_characters_and_counts_them() {
 /// base: derm's block does not carry the key.
 #[test]
 fn pe_a_claude_code_chat_refuses_other_sessions_messages() {
-    let block = crate::run::claude_gate::block(&[], "/usr/local/bin/derm", Some("c-a"));
+    let block =
+        crate::run::claude_gate::block(&[], "/usr/local/bin/derm", Some(["--run-chat", "c-a"]));
     assert_eq!(block["crossSessionInbound"], "refuse", "{block}");
 }
