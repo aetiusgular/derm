@@ -553,7 +553,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
     for (name, text) in [
         (
             "policy.json",
-            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"write","action":"allow"},{"tool":"*","action":"deny"}]}"#,
+            r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"todowrite","action":"allow"},{"tool":"*","action":"deny"}]}"#,
         ),
         ("chat.token", token.as_str()),
         ("chat.json", r#"{"DERM_CHAT_ID":"c1"}"#),
@@ -579,12 +579,13 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
         ),
     );
     own(&c.root.join("passwd"), 0, 0o644);
-    // An ordinary write, and one through a link to a control folder.
+    // An ordinary write, and one through a link to a control folder: by a tool
+    // taint does not hold back with no daemon, as it does a known writer.
     std::fs::create_dir(c.project().join(".claude")).unwrap();
     std::os::unix::fs::symlink(".claude", c.project().join("l")).unwrap();
     for (name, to) in [("Plain", "new.txt"), ("Link", "l/settings.json")] {
         let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
-            "cwd": c.project(), "permission_mode": "default", "tool_name": "Write",
+            "cwd": c.project(), "permission_mode": "default", "tool_name": "TodoWrite",
             "tool_use_id": name,
             "tool_input": {"file_path": c.project().join(to), "content": "x"}});
         private(&c.root.join(format!("in/{name}")), &call.to_string());
