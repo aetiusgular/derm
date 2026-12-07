@@ -2,8 +2,12 @@
 
 **Read this before you update.** What changes for you depends on whether you have a policy file, `~/.derm/policy.json`.
 
-- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code have no such prompt, so there every call is refused, as before. Every call is refused too inside `derm run --boundary srt` or `sbx`, and when `DERM_POLICY` is set, even to nothing, and no policy is there: the message names the file it looked for.
+- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code are different: see below. Every call is refused too inside `derm run --boundary srt` or `sbx`, and when `DERM_POLICY` is set, even to nothing, and no policy is there: the message names the file it looked for.
 - **A policy file, from the moment you write one:** a question derm's approver does not answer is a no, in every agent. That holds for a file derm cannot read as well.
+
+**Codex, OpenCode and Kilo Code.** Before: with no policy file, v0.1.3 refused every tool call its gate was asked about, reads included, with the daemon running or not. After: v0.1.4 does the same, because these three have no prompt derm can use. What to do: open the approver, or write rules (both below). For Codex the rules are `bash`, which it also reads files with, and `apply_patch`. Even then a command with `$`, `*` or `~` in it is refused unless the approver is open. If your Codex runs everything, its derm hooks are not trusted yet: trust them in `/hooks`.
+
+**Not verified: edits by OpenCode, Kilo Code, OpenClaw and oh-my-pi under a policy file.** We have not checked how their ordinary edits fare with v0.1.4's rules, so an edit you allowed may still be refused.
 
 With a policy file, do one of these so that questions do not all end as a no:
 
@@ -16,7 +20,7 @@ With a policy file, do one of these so that questions do not all end as a no:
   chmod 600 ~/.derm/asks.json
   ```
 
-  In Claude Code's `bypassPermissions` and `dontAsk` modes the answer stays a no ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
+  It does nothing for Codex, OpenCode and Kilo Code, and in Claude Code's `bypassPermissions` and `dontAsk` modes the answer stays a no ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
 - **Write rules** for what may run without a question, in `~/.derm/policy.json` (`chmod 600`). This one lets Claude Code read, search, write and edit, and leaves the shell a question:
 
   ```json
