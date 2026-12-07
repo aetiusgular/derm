@@ -303,19 +303,17 @@ class Gate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             vm, src = Path(d, "vm"), Path(d, "src")
             (vm / "steps").mkdir(parents=True)
-            for f in ("run-suite.sh", "lib.sh", "provision.sh"):
+            for f in ("run-suite.sh", "lib.sh", "provision.sh", "store_watch.py"):
                 shutil.copy(REPO / "tests/vm" / f, vm / f)
             for s, head in steps.items():
                 (vm / "steps" / f"{s}.sh").write_text(f"# tag: auto\n{head}\necho ran\n")
             src.mkdir()
-            Path(d, "bin").mkdir()
-            Path(d, "bin/cargo").write_text(f"#!/bin/sh\ntouch {d}/built\nexit 1\n")
-            Path(d, "bin/cargo").chmod(0o755)
+            # The build is build.py's since the build user: a stand-in for it.
+            (vm / "build.py").write_text(f"open({d + '/built'!r}, 'w').close()\nraise SystemExit(1)\n")
             subprocess.run(
                 ["bash", str(vm / "run-suite.sh"), "--src", str(src), "--out", d + "/out", *steps],
                 check=True,
                 stdout=subprocess.DEVNULL,
-                env=dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}"),
             )
             logs = {s: Path(d, "out/steps", s + ".log").read_text() for s in steps}
             return Path(d, "built").exists(), Path(d, "out/setup.log").exists(), logs

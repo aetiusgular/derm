@@ -37,6 +37,9 @@ tony_only() { [ "${DERM_VM_TONY:-0}" = 1 ] || { log "TONY: $*"; exit 77; }; }
 needs() { log "NEEDS: $*"; exit 78; }
 
 as_person() { /usr/sbin/runuser -u "$PERSON" -- env HOME=/home/$PERSON "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" "$@"; }
+# As the build user, in the tree derm was built in (build.py): no sudo, no
+# group, the sign-in volume off.
+as_build() { python3 -I "$(dirname "${BASH_SOURCE[0]}")/build.py" run "$1"; }
 as_account() { /usr/bin/sudo -n -u "$ACCOUNT_USER" "$@"; }
 
 # One harness turn as the account, in project pa unless told otherwise.

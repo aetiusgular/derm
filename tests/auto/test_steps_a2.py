@@ -283,8 +283,7 @@ class R01NoTestRan(unittest.TestCase):
 
     def run_r01(self, out, rc=0):
         with tempfile.TemporaryDirectory() as d:
-            s = Step(d, "r01", 'cd() { :; }\ninstall() { :; }\ncp() { :; }\nchown() { :; }\n'
-                     'as_person() { printf "%s" "$T_CARGO"; return "$T_RC"; }\n')
+            s = Step(d, "r01", 'as_build() { printf "%s" "$T_CARGO"; return "$T_RC"; }\n')
             return s.run(T_CARGO=out, T_RC=str(rc))
 
     def test_a2_3_r01_the_recorded_run_passes(self):

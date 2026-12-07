@@ -4,11 +4,10 @@
 # timeout: 3600
 # source: acctP2_fix.md, box step R1 (P2B-1, P2B-5, review F1): the run tests on the box's kernel
 . "$(dirname "$0")/../lib.sh"
-cd /root/derm-src || fail "no source"
-# Run as the person, from a short path (P2B-1: the deepest socket must fit sun_path).
-install -d -o "$PERSON" /home/$PERSON/p2
-cp -a /root/derm-src/. /home/$PERSON/p2/ && chown -R "$PERSON" /home/$PERSON/p2
-out="$(as_person bash -lc 'cd ~/p2 && cargo test -q -p derm-cli --bin derm -- mount:: p2b_ review_f1 --nocapture 2>&1')"
+# As the build user, from a short path (P2B-1: the deepest socket must fit
+# sun_path). It ran as the person, who may start any program as the account
+# that owns the sign-ins, and so could every crate's build script.
+out="$(as_build 'cargo test --locked -q -p derm-cli --bin derm -- mount:: p2b_ review_f1 --nocapture 2>&1')"
 rc=$?
 printf '%s\n' "$out" | tail -60
 # Evidence for triage, not a verdict (S0-5's 0504: p2b_5 failed in the VM,
@@ -17,9 +16,9 @@ printf '%s\n' "$out" | tail -60
 if [ $rc != 0 ]; then
 	for t in $(printf '%s\n' "$out" | sed -n 's/^\([A-Za-z0-9_:]*\) --- FAILED$/\1/p' | sort -u); do
 		log "again alone: $t"
-		as_person bash -lc "cd ~/p2 && cargo test -q -p derm-cli --bin derm -- --exact $t --test-threads=1 2>&1" | tail -8
+		as_build "cargo test --locked -q -p derm-cli --bin derm -- --exact $t --test-threads=1 2>&1" | tail -8
 		log "again alone in a terminal: $t"
-		as_person bash -lc "cd ~/p2 && script -qec 'cargo test -q -p derm-cli --bin derm -- --exact $t --test-threads=1' /dev/null 2>&1" | tail -8
+		as_build "script -qec 'cargo test --locked -q -p derm-cli --bin derm -- --exact $t --test-threads=1' /dev/null 2>&1" | tail -8
 	done
 fi
 grep -q "not run" <<<"$out" && fail "a run test says not run on this kernel"

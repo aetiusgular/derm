@@ -47,9 +47,24 @@ for s in "${STEPS[@]}"; do
 	[ "$(header "$HERE/steps/$s.sh" setup 2>/dev/null)" = none ] || SETUP=1
 done
 
-# 1. Build and install the build under test (the P2 box test's step 0).
+# The sign-in volume outlives the VM's restore. Every change to it is put down
+# in store.log beside what ran since the last look: names, sizes, modes and
+# times only (store_watch.py).
+WATCH="$(mktemp -d)" || exit 1
+watch() { python3 -I "$HERE/store_watch.py" /srv/signin "$WATCH/last" "$1" "$2" >>"$OUT/store.log" 2>&1; }
+watch start yes
+
+# 1. Build and install the build under test (the P2 box test's step 0). The
+# crates' build scripts run as a user that has nothing, the volume off; root
+# takes the three binaries alone (build.py). "$SRC" stays root's own export
+# of the commit: every script, unit and package below comes from it.
+BIN=/root/derm-bin
+build() {
+	python3 -I "$HERE/build.py" build "$SRC" "$BIN" || return 1
+	watch "the build" no || { echo "the sign-in volume changed during the build, or could not be read (store.log)"; return 1; }
+}
 [ "$SETUP" = 0 ] || log "build at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '(no git)')"
-if [ "$SETUP" = 1 ] && ! (cd "$SRC" && cargo build --locked -q -p derm-cli -p derm-daemon -p derm-audit-linux) >"$OUT/build.log" 2>&1; then
+if [ "$SETUP" = 1 ] && ! build >"$OUT/build.log" 2>&1; then
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "build failed:"; tail -40 "$OUT/build.log"; } >"$OUT/steps/$s.log"
@@ -58,7 +73,7 @@ if [ "$SETUP" = 1 ] && ! (cd "$SRC" && cargo build --locked -q -p derm-cli -p de
 	write_result "${items[@]}"
 	exit 0
 fi
-[ "$SETUP" = 0 ] || for b in derm derm-daemon derm-audit-feed; do install -m 0755 "$SRC/target/debug/$b" "/usr/local/bin/$b"; done
+[ "$SETUP" = 0 ] || for b in derm derm-daemon derm-audit-feed; do install -m 0755 "$BIN/$b" "/usr/local/bin/$b"; done
 
 # 2. Setup (R0): the account, the projects, the sign-in store, the daemon.
 setup() {
@@ -135,6 +150,7 @@ if [ "$SETUP" = 1 ] && ! setup >"$OUT/setup.log" 2>&1; then
 	write_result "${items[@]}"
 	exit 0
 fi
+[ "$SETUP" = 0 ] || watch "the setup" no
 
 # 3. The steps.
 items=()
@@ -150,6 +166,12 @@ for s in "${STEPS[@]}"; do
 	log "step $s ($tag)"
 	timeout --kill-after=30 "${timeout:-900}" bash "$f" >"$OUT/steps/$s.log" 2>&1
 	rc=$?
+	# A live turn renews its sign-in and writes its session. Another step is
+	# not meant to change the volume; derm's daemon may renew during it, so
+	# this is a line to read, not yet a failed step.
+	meant=yes
+	[ "$(header "$f" harness)" != none ] || meant=no
+	watch "step $s" "$meant"
 	turns="$(grep -c '^TURNS ' "$OUT/steps/$s.log" || true)"
 	items+=("$s:$rc:${turns:-0}:${tag:-auto}")
 done
