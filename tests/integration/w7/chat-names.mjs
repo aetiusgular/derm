@@ -11,8 +11,8 @@
 //
 //   node tests/integration/w7/chat-names.mjs --bin target/debug [--srt <srt>]
 //
-// A debug build, for DERM_TEST_HOME. On macOS a missing srt or sandbox-exec
-// fails the run.
+// A debug build, for DERM_TEST_HOME. On macOS a missing srt, sandbox-exec or
+// rg fails the run.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -29,7 +29,9 @@ if (!MAC && process.platform !== "linux") {
 }
 const BIN = resolve(arg("--bin") ?? "target/debug");
 const SRT = arg("--srt") && resolve(arg("--srt"));
-const missing = [join(BIN, "derm"), join(BIN, "derm-daemon"), ...(MAC ? [SRT ?? "--srt <path>", "/usr/bin/sandbox-exec"] : [])].filter((f) => !existsSync(f));
+// srt needs rg, and Homebrew's folder is not on the fixed PATH below.
+const RG = (process.env.PATH ?? "").split(":").find((d) => d.startsWith("/") && existsSync(join(d, "rg")));
+const missing = [join(BIN, "derm"), join(BIN, "derm-daemon"), ...(MAC ? [SRT ?? "--srt <path>", "/usr/bin/sandbox-exec", RG ? join(RG, "rg") : "rg (ripgrep) on PATH"] : [])].filter((f) => !existsSync(f));
 if (missing.length) {
   console.log(`FAIL  missing ${missing.join(", ")}`);
   process.exit(1);
@@ -61,7 +63,7 @@ for (const [name, target] of [["derm", join(BIN, "derm")], ...(SRT ? [["srt", SR
   chmodSync(join(TOOLS, name), 0o755);
 }
 writeFileSync(join(DERM_DIR, "policy.json"), JSON.stringify({ version: 1, askTimeoutSeconds: 5, rules: [{ tool: "bash", action: "ask" }] }), { mode: 0o600 });
-const PATH = [TOOLS, dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
+const PATH = [TOOLS, dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin", ...(RG ? [RG] : [])].join(":");
 const RUN_AS = existsSync("/etc/derm/agent-users.json") ? { DERM_RUN_AS: "you" } : {};
 const env = { PATH, DERM_TEST_HOME: "env", HOME, XDG_DATA_HOME: join(top, "data"), LANG: "en_US.UTF-8", ...RUN_AS };
 const DAEMON_DIR = MAC ? join(HOME, "Library", "Application Support", "derm") : join(DERM_DIR, "run", "derm");
