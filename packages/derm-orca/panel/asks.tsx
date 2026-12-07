@@ -29,9 +29,9 @@ type Ask = {
   key: string
   secondsLeft: number
 }
-type View = { connected: boolean; problem: string | null; asks: Ask[] }
+type View = { connected: boolean; problem: string | null; drivenText: string | null; asks: Ask[] }
 
-const state = atom<View>({ connected: false, problem: null, asks: [] })
+const state = atom<View>({ connected: false, problem: null, drivenText: null, asks: [] })
 const busy = atom<string | null>(null)
 
 // The worker answers `derm.asks` by posting the asks as `derm.changed`
@@ -96,6 +96,7 @@ export default function Panel() {
         </Badge>
       </Row>
       {v.problem ? <Text muted size="xs">{v.problem}</Text> : null}
+      {v.drivenText ? <Text tone="warning">{v.drivenText}. Use only a program you trust.</Text> : null}
       {v.asks.length === 0 ? (
         <EmptyState
           icon="check"

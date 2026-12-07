@@ -89,6 +89,9 @@ pub fn path_line(dir: &Path) -> String {
     format!("export PATH=\"{}:$PATH\"", dir.display())
 }
 
+/// C38 (b): beside that override, here and in `docs/install/setup.md`.
+pub const ORCA_DRIVEN: &str = "On a Linux agent account, the program that drives a chat outside a terminal (Orca's own chats, an editor) can turn derm's gate off, so use only a program you trust; from reading Orca's code, not a test, Orca's Codex chats outside a terminal are refused there while Orca's own Codex hooks are on, and so is its commit text.";
+
 /// What Orca's per-agent command override (`agentCmdOverrides`, note AQ
 /// section 8) would hold for an agent: derm prints it, and you set it in
 /// Orca's settings. Orca appends its own arguments after it.

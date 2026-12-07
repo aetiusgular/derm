@@ -43,6 +43,8 @@ pub enum Request {
     /// Become an approver: the daemon then sends `approve` lines on this
     /// connection and reads `answer` lines back.
     Approver {},
+    /// C38 (b): how many running chats a program drives (daemon scope).
+    Driven {},
     /// An approver's answer to one request. `chat` names the request's chat;
     /// it may be left out while only one chat waits on that id (integration
     /// w2, security finding S8).

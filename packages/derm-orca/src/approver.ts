@@ -133,7 +133,7 @@ export function refusedText(error: string): string {
   return cardText(error, 300);
 }
 
-type Reply = { ok: boolean; error?: string };
+type Reply = { ok: boolean; error?: string; report?: { driven?: unknown } };
 
 export type ApproverOptions = {
   socket: string;
@@ -157,6 +157,8 @@ export class Approver {
   private backoff: number;
   private timer: NodeJS.Timeout | undefined;
   private lastError: string | undefined;
+  private drivenChats = 0;
+  private askingDriven = false;
 
   constructor(private readonly o: ApproverOptions) {
     this.backoff = o.backoffMs ?? 1000;
@@ -180,6 +182,30 @@ export class Approver {
   /** Why the last connection failed or ended, when it did. */
   problem(): string | undefined {
     return this.lastError;
+  }
+
+  /** Running chats whose driving program can turn derm's gate off (C38 (b)). */
+  driven(): number {
+    return this.drivenChats;
+  }
+
+  /**
+   * Asks the daemon for that count, on the same connection, one question at
+   * a time. A daemon that does not know the question answers with an error:
+   * then nothing is claimed.
+   */
+  askDriven(): void {
+    if (!this.registered || this.askingDriven) return;
+    this.askingDriven = true;
+    this.send({ op: "driven" });
+    this.waiting.push((r) => {
+      this.askingDriven = false;
+      const n = r.ok ? r.report?.driven : 0;
+      const now = typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? Math.min(n, 99_999) : 0;
+      if (now === this.drivenChats) return;
+      this.drivenChats = now;
+      this.o.onChange();
+    });
   }
 
   start(): void {
@@ -243,6 +269,7 @@ export class Approver {
     for (const w of this.waiting.splice(0)) w({ ok: false, error: why });
     // Asks were the daemon's on that connection: they are gone with it.
     this.asks.clear();
+    this.drivenChats = 0;
     this.sock = undefined;
     if (was || this.timer === undefined) this.o.onChange();
     if (this.stopped || this.timer) return;

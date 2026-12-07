@@ -1870,6 +1870,9 @@ impl Daemon {
             Request::Report { chat, since, until } => {
                 out.send(&self.op_report(who, chat, since, until));
             }
+            Request::Driven {} => {
+                out.send(&self.op_driven(who));
+            }
             Request::Approve { request } => {
                 out.send(&self.op_approve(who, request));
             }
@@ -2619,6 +2622,24 @@ impl Daemon {
 
     /// The `report` object (contract, section 5: lane B defines it, lane J
     /// renders it): counts over the window, and the check's flags.
+    /// C38 (b): the running chats with the `driven` mark, counted for derm's
+    /// Orca panel, which asks every few seconds: no log is read, as a report
+    /// would.
+    fn op_driven(&self, who: &Who) -> Reply {
+        if *who != Who::Daemon {
+            return error("driven needs daemon scope");
+        }
+        let n = self
+            .running()
+            .iter()
+            .filter(|r| r["driven"] == true && r["alive"] == true)
+            .count();
+        Reply {
+            report: Some(json!({"driven": n})),
+            ..ok()
+        }
+    }
+
     fn op_report(&self, who: &Who, chat: Option<String>, since: i64, until: i64) -> Reply {
         if *who != Who::Daemon {
             return error("report needs daemon scope");

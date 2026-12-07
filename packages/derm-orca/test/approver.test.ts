@@ -32,12 +32,13 @@ function tmp(): string {
   return d;
 }
 
-type Daemon = { lines: unknown[]; push: (v: unknown) => void; reply: (r: unknown) => void; close: () => void };
+type Daemon = { lines: unknown[]; driven: { reply: unknown }; push: (v: unknown) => void; reply: (r: unknown) => void; close: () => void };
 
 /** A daemon stand-in: answers hello and approver, records every line, and
  * lets the test push `approve` lines and reply to answers. */
 function daemon(sock: string, refuseHello = false): Promise<Daemon> {
   const lines: unknown[] = [];
+  const driven: { reply: unknown } = { reply: { ok: true, report: { driven: 0 } } };
   let conn: net.Socket | undefined;
   const replies: unknown[] = [];
   const server = net.createServer((c) => {
@@ -57,6 +58,8 @@ function daemon(sock: string, refuseHello = false): Promise<Daemon> {
           );
         } else if (v.op === "approver") {
           c.write(`${JSON.stringify({ ok: true })}\n`);
+        } else if (v.op === "driven") {
+          c.write(`${JSON.stringify(driven.reply)}\n`);
         } else if (v.op === "answer") {
           const r = replies.shift() ?? { ok: true };
           c.write(`${JSON.stringify(r)}\n`);
@@ -68,6 +71,7 @@ function daemon(sock: string, refuseHello = false): Promise<Daemon> {
     server.listen(sock, () =>
       resolve({
         lines,
+        driven,
         push: (v) => conn?.write(`${JSON.stringify(v)}\n`),
         reply: (r) => replies.push(r),
         close: () => {
@@ -276,6 +280,66 @@ describe("derm-orca (step S5)", () => {
     await until(() => (a.problem() ?? "").includes("hello refused"));
     expect(a.connected()).toBe(false);
     expect(dm.lines.filter((l) => (l as { op: string }).op === "approver")).toEqual([]);
+  });
+
+  it("c38 the status bar says a chat's gate can be turned off, within Orca's limits", () => {
+    expect(statusItem(0, true, 0).text).toBe("derm");
+    expect(statusItem(2, true, 0).text).toBe("derm: 2 asks");
+    const one = statusItem(0, true, 1);
+    expect(one.text).toBe("derm: 1 chat's gate can be turned off");
+    expect(one.tone).toBe("warning");
+    expect(one.tooltip).toContain("derm: 1 chat's gate can be turned off by the program driving it");
+    const both = statusItem(2, true, 3);
+    expect(both.text).toBe("derm: 2 asks, 3 chats' gate can be turned off");
+    expect(both.tooltip).toContain("derm: 3 chats' gate can be turned off by the program driving them");
+    expect(both.tooltip).toContain("Open the derm panel to answer");
+    // Not connected: nothing is known of any chat.
+    expect(statusItem(0, false, 3).text).toBe("derm: not connected");
+    // Orca 1.4.281 refuses a longer text or tooltip
+    // (`plugin-status-bar-item-contribution.ts:12-13`), and the item would
+    // then keep its old words.
+    for (const [n, d] of [[0, 1], [1, 1], [256, 9999], [99999, 99999]] as const) {
+      const i = statusItem(n, true, d);
+      expect(i.text.length).toBeLessThanOrEqual(64);
+      expect(i.tooltip.length).toBeLessThanOrEqual(256);
+    }
+  });
+
+  unixIt("c38 the worker shows the daemon's count of driven chats while one runs", async () => {
+    if (process.platform === "darwin") return;
+    const home = tmp();
+    const dir = path.join(home, ".derm", "run", "derm");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dir, "daemon.token"), `${TOKEN}\n`, { mode: 0o600 });
+    const dm = await daemon(path.join(dir, "daemon.sock"));
+    cleanups.push(dm.close);
+    dm.driven.reply = { ok: true, report: { driven: 1 } };
+    const posts: { driven: number; asks: unknown[] }[] = [];
+    const bar: { text: string }[] = [];
+    const orca: OrcaWorker = {
+      host: { call: async (_m, p) => void bar.push(p as { text: string }) },
+      panels: { handle: () => undefined, post: (_n, v) => void posts.push(v as (typeof posts)[number]) },
+    };
+    const a = activate(orca, { HOME: home }, 30)!;
+    cleanups.push(() => a.stop());
+    await until(() => bar.at(-1)?.text === "derm: 1 chat's gate can be turned off");
+    expect(posts.at(-1)?.driven).toBe(1);
+    // An ask still comes and is still answered in order.
+    dm.push(signinPush);
+    await until(() => bar.at(-1)?.text === "derm: 1 ask, 1 chat's gate can be turned off");
+    dm.reply({ ok: false, error: "no such request, or it was answered or timed out" });
+    expect((await a.answer("signin-1", "derm-c1", false)).error).toContain("no such request");
+    // The chat ends.
+    dm.driven.reply = { ok: true, report: { driven: 0 } };
+    await until(() => bar.at(-1)?.text === "derm");
+    // A daemon that does not know the question, or an odd answer: no claim.
+    for (const reply of [{ ok: false, error: "bad line: unknown variant" }, { ok: true, report: { driven: "x" } }, { ok: true }]) {
+      dm.driven.reply = { ok: true, report: { driven: 2 } };
+      await until(() => posts.at(-1)?.driven === 2);
+      dm.driven.reply = reply;
+      await until(() => posts.at(-1)?.driven === 0);
+    }
+    expect(a.connected()).toBe(true);
   });
 
   unixIt("s5 the worker serves the panel and keeps the status bar's count", async () => {
