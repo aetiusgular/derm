@@ -243,6 +243,44 @@ describe("oh-my-pi's own write and edit take a path and plain text, and nothing 
   });
 });
 
+/** A project's settings can set DERM_POLICY, to an empty value too. */
+describe("with DERM_POLICY set and no policy there", () => {
+  const read = { path: "a", file_path: "a" };
+  const gates: Record<string, (value: string) => Promise<Verdict>> = {
+    "claude-code": async (DERM_POLICY) => {
+      const d = JSON.parse((await claude("pre", hookInput("PreToolUse", "Read", read), { DERM_POLICY })).stdout).hookSpecificOutput;
+      return { ran: d.permissionDecision === "allow", own: d.permissionDecision === "ask", why: d.permissionDecisionReason };
+    },
+    pi: async (DERM_POLICY) => {
+      const on: Record<string, (e: unknown, c: unknown) => Promise<{ reason?: string } | undefined>> = {};
+      createGate({ env: () => ({ DERM_POLICY }) })({ on: (n: string, f: never) => { on[n] = f; }, events: { emit() {} }, getAllTools: () => [] } as never);
+      let own = false;
+      const r = await on.tool_call!({ type: "tool_call", toolName: "read", toolCallId: "c", input: read }, { hasUI: true, cwd: project, sessionManager: { getSessionId: () => "s" }, ui: { confirm: async () => { own = true; return false; } } });
+      return { ran: r === undefined, own, why: r?.reason ?? "" };
+    },
+  };
+  it.each(Object.keys(gates))("%s refuses, opted in or not, and names the file", async (n) => {
+    renameSync(policy, `${policy}.away`);
+    try {
+      for (const opted of [false, true]) {
+        if (opted) writeFileSync(asks, JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
+        const named = path.join(home, "mine", "rules.json");
+        const missing = await gates[n]!(named);
+        expect(missing).toMatchObject({ ran: false, own: false });
+        expect(missing.why).toContain(`no policy file at ${named}, which DERM_POLICY names`);
+        for (const empty of ["", " "]) {
+          const r = await gates[n]!(empty);
+          expect(r, JSON.stringify(empty)).toMatchObject({ ran: false, own: false });
+          if (empty === "") expect(r.why).toContain("no policy file (DERM_POLICY is set, and empty)");
+        }
+      }
+    } finally {
+      rmSync(asks, { force: true });
+      renameSync(`${policy}.away`, policy);
+    }
+  });
+});
+
 /** derm's own code is a file that runs later: the running gate's package, and derm's installed programs. */
 describe("derm's own code", () => {
   const repo = realpathSync(path.join(import.meta.dirname, "..", "..", ".."));
