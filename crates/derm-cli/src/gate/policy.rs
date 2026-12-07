@@ -285,7 +285,7 @@ pub(crate) fn load_for_hook(
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );
-    if may_opt_in(problem.as_deref(), &path, set.is_none()) {
+    if may_opt_in(problem.as_deref(), &path, set.is_none(), &home) {
         policy.ask_fallback = ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
     }
     policy.own_paths = own_paths(&path, &home);
@@ -341,10 +341,13 @@ pub(crate) fn own_paths(policy: &Path, home: &Path) -> derm_core::policy::OwnPat
 
 /// Whether `asks.json` counts beside the policy at `path`: one that loaded,
 /// or no file at all where the `default` would be. A policy that is named
-/// and gone, or cannot be used, may have been the stricter one.
-pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool) -> bool {
+/// and gone, or cannot be used, may have been the stricter one, and so may
+/// one a sandbox hides (srt opens no policy that is a link).
+pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool, home: &Path) -> bool {
+    use super::locallog;
     problem.is_none()
         || (default
+            && locallog::kept_away(home, &locallog::System::real()).is_none()
             && std::fs::symlink_metadata(path)
                 .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
 }
