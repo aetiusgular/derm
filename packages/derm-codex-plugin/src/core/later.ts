@@ -42,8 +42,6 @@ const RUNS_TEXT = new Set(["exec", "execute_code", "code_exec", "write_stdin", "
 const WRITES = /write|edit|patch|replace|create|append|insert|update|save|move|rename|copy|delete|remove|link|upload|put/;
 /** The agents' own file tools (main's `WRITERS`, gate/taint/facts.rs). */
 const FILE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "patch", "write_file", "replace", "create", "edit_file", "write_to_file", "replace_file_content", "str_replace_editor"]);
-/** Of those, the ones that take nothing but a path and the whole text. */
-const WHOLE_FILE = new Set(["write", "write_file", "create", "write_to_file"]);
 /** A tool whose name starts with one of these reads. */
 const READS = /^(?:cat|check|count|describe|diff|explain|fetch|find|get|glob|grep|hover|inspect|list|log|lookup|ls|query|read|search|show|stat|status|tree|view)(?:_|$)/;
 /** Input fields that name a file or folder; a `profile` does not. */
@@ -58,6 +56,7 @@ const MOVES = /move|rename|copy|link/;
 const MAX_PATH = 4096;
 const MAX_TEXT = 65536;
 const MAX_LINES = 5000;
+const MAX_WORDS = 4000;
 const MAX_FORMS = 64;
 /** Addresses of other machines. A tool may still take one for a path, so where it would lead is looked up too. */
 const REMOTE = /^(?:https?|wss?|ftps?|sftp|ssh|git|s3|gs|mailto|data):/i;
@@ -150,16 +149,42 @@ function* patchFiles(text: string, strict: boolean): Generator<Named> {
   }
 }
 
-/** A text that may hold a target: the whole, and each line and word without the marks before it. */
-function* inText(text: string, words: boolean): Generator<Named> {
-  const lines = new Set(text.split("\n"));
-  if (lines.size > MAX_LINES) yield UNKNOWN;
-  else
-    for (const line of lines)
-      for (const w of words ? [line, ...line.split(/\s+/)] : [line]) {
-        const value = w.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd();
-        if (value !== "") yield { value, sure: false, text: true };
-      }
+/** The lines of a text that may hold a target, and with `words` their words, without the marks before them. */
+function inText(text: string, words: boolean): Named[] {
+  const out = new Set<string>();
+  for (const line of text.split("\n")) {
+    for (const w of words ? [line, ...line.split(/\s+/), ...line.split(/[\s"'`,;|{}()[\]=]+/)] : [line]) out.add(w.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd());
+    if (words && out.size > MAX_WORDS) break;
+  }
+  out.delete("");
+  return [...out].map((value) => ({ value, sure: false, text: true }));
+}
+
+/**
+ * oh-my-pi's own write and edit are the only tools believed to act on a file
+ * named inside a body, in a form derm has no source for. They pass with one
+ * path and plain text: every other field, and a body that is no plain text,
+ * asks.
+ */
+const BODY_TOOL = /^(?:.*_)?(?:edit|patch)$/;
+const ONE_PATH = /^(?:path|file_path)$/;
+const PLAIN_TEXT = /^(?:content|(?:old|new)(?:Text|_text|String|_string))$/;
+const PATCH_MARK = /^\s*(?:\*\*\* |@@|\+\+\+ |--- )/m;
+
+function pathAndText(input: unknown): Named[] {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return [UNKNOWN];
+  const fields = Object.entries(input);
+  const paths = fields.filter(([k]) => ONE_PATH.test(k));
+  const texts = fields.filter(([k]) => PLAIN_TEXT.test(k));
+  if (paths.length !== 1 || paths.length + texts.length !== fields.length) return [UNKNOWN];
+  const out: Named[] = [];
+  for (const [k, v] of fields) {
+    if (typeof v !== "string") return [UNKNOWN];
+    if (ONE_PATH.test(k)) out.push({ value: v, sure: true }, ...inText(v, true));
+    else if (PATCH_MARK.test(v) || v.split("\n").length > MAX_LINES) return [UNKNOWN];
+    else out.push(...inText(v, false));
+  }
+  return out;
 }
 
 /** Every value of a call that could name a file it writes. No field clears another. */
@@ -170,29 +195,36 @@ function writtenFiles(tool: string, input: unknown): Named[] {
     if (n.value !== "" && (had === undefined || (n.sure && !had.sure) || (had.text === true && n.text !== true))) out.set(n.value, n);
   };
   const known = FILE_TOOLS.has(tool);
-  const edits = known && !WHOLE_FILE.has(tool);
   const writes = WRITES.test(tool.slice(tool.lastIndexOf("/") + 1));
   const value = (v: string, key: string): void => {
     const patch = tool === "apply_patch" || /patch|diff/i.test(key);
     const targets = patch || /patch/.test(tool) ? [...patchFiles(v, patch && v.includes("*** Begin Patch"))] : [];
     targets.forEach(add);
-    if (PATH_FIELD.test(key)) add({ value: v, sure: writes });
+    if (PATH_FIELD.test(key)) {
+      add({ value: v, sure: writes });
+      // `a.ts,b.ts`: a tool may take it for two.
+      if (known && /[\s,;|{}]/.test(v)) inText(v, true).forEach(add);
+    }
     else if (known && MOVE_FIELD.test(key)) add({ value: v, sure: true });
     else if (TEXT_FIELD.test(key)) {
-      // A target may be written into an edit's text too; a file's whole text is only text.
-      if (edits) for (const n of [...patchFiles(v, false), ...inText(v, false)]) add({ value: n.value, sure: n === UNKNOWN, text: true });
+      // A file's text is only text.
     } else if (MAYBE_PATH_FIELD.test(key)) add({ value: v, sure: writes && MOVES.test(tool), ...(writes ? {} : { text: true }) });
     else if (targets.length > 0) return;
-    // A field derm has no source for, with room for a target of its own form.
-    else if (edits && v.includes("\n")) add(UNKNOWN);
-    else if (known) for (const n of inText(v, true)) add(n);
+    // The whole body of a patch tool, and no target in it.
+    else if (tool === "apply_patch" && v.includes("\n")) add(UNKNOWN);
+    else if (known) inText(v, true).forEach(add);
     else add({ value: v, sure: false, text: true });
   };
   const walk = (v: unknown, key: string, depth: number): void => {
     if (depth > 64) add(UNKNOWN);
     else if (typeof v === "string") value(v, key);
     else if (Array.isArray(v)) for (const x of v) walk(x, key, depth + 1);
-    else if (typeof v === "object" && v !== null) for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
+    else if (typeof v === "object" && v !== null) 
+      for (const [k, x] of Object.entries(v)) {
+        // A file can be a key: `{"a.ts": "text"}`.
+        if (known) inText(k, true).forEach(add);
+        walk(x, k, depth + 1);
+      }
   };
   walk(input, "", 0);
   return [...out.values()];
@@ -248,7 +280,7 @@ function formsOf(given: string): string[] | undefined {
   return [...out];
 }
 
-type Place = { path: string; ids: string[]; last?: string; linked: boolean };
+type Place = { path: string; ids: string[]; last?: string; links: string[] };
 
 /**
  * Where an absolute path leads, the way the system walks it: each link
@@ -259,7 +291,7 @@ export function whereItLeads(p: string): Place | undefined {
   const root = path.parse(p).root;
   const todo = p.slice(root.length).split("/").reverse();
   const at: { name: string; id?: string }[] = [];
-  let links = 0;
+  const links: string[] = [];
   while (todo.length > 0) {
     const part = todo.pop() as string;
     if (part === "" || part === ".") continue;
@@ -272,7 +304,7 @@ export function whereItLeads(p: string): Place | undefined {
       try {
         const s = lstatSync(here);
         if (s.isSymbolicLink()) {
-          if (++links > 40) return undefined;
+          if (links.push(here) > 40) return undefined;
           const to = readlinkSync(here);
           if (path.isAbsolute(to)) at.length = 0;
           todo.push(...to.split("/").reverse());
@@ -288,7 +320,7 @@ export function whereItLeads(p: string): Place | undefined {
     at.push({ name: part });
   }
   const last = at.at(-1)?.id;
-  return { path: root + at.map((a) => a.name).join("/"), ids: at.flatMap((a) => (a.id === undefined ? [] : [a.id])), ...(last === undefined ? {} : { last }), linked: links > 0 };
+  return { path: root + at.map((a) => a.name).join("/"), ids: at.flatMap((a) => (a.id === undefined ? [] : [a.id])), ...(last === undefined ? {} : { last }), links };
 }
 
 function id(p: string): string | undefined {
@@ -312,6 +344,8 @@ export type LaterCall = {
   /** The policy file in use. */
   policyFile?: string;
   control: readonly string[];
+  /** The agent is oh-my-pi. */
+  omp?: boolean;
 };
 
 /** Why an allowed call asks, or undefined when it does not. */
@@ -325,7 +359,7 @@ export function laterReason(call: LaterCall): string | undefined {
   // An agent's own tool is judged by its name; an MCP tool is looked at unless its name says it reads.
   const mcp = call.tool.includes("/");
   if (!WRITES.test(name) && (!mcp || READS.test(name))) return undefined;
-  const files = writtenFiles(call.tool, call.input);
+  const files = call.omp === true && !mcp && (FILE_TOOLS.has(name) || BODY_TOOL.test(name)) ? pathAndText(call.input) : writtenFiles(call.tool, call.input);
   if (!files.some((f) => f.sure) && FILE_TOOLS.has(call.tool)) {
     const what = named(JSON.stringify(call.input) ?? "", call.control);
     return what === undefined ? "a write that names no file derm can read" : `input names ${what}`;
@@ -375,11 +409,13 @@ function guarded(call: LaterCall): (f: Named) => string | undefined {
           const real = whereItLeads(a);
           if (real === undefined) return "where the file really is cannot be read";
           if ((dermFolder !== undefined && real.ids.includes(dermFolder)) || (real.last !== undefined && own.includes(real.last))) return "the file is derm's own";
-          if (text && !real.linked) continue;
           // Inside the chat's folder only the part below it counts: an agent's
           // own workspace may lie in a folder of the list (OpenClaw's does).
           const base = bases.get(folder) ?? folder;
-          const below = base !== "/" && real.path.startsWith(`${base}/`) ? real.path.slice(base.length + 1) : real.path;
+          const inside = base !== "/" && real.path.startsWith(`${base}/`);
+          const below = inside ? real.path.slice(base.length + 1) : real.path;
+          // In a text only a link counts, and inside the chat's folder only one below it.
+          if (text && !real.links.some((l) => !inside || l.startsWith(`${base}/`))) continue;
           const really = named(below, call.control);
           if (really !== undefined) return `the file really is ${really}`;
         }

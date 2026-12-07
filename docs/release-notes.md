@@ -26,8 +26,8 @@ No change to the policy's format or the protocol.
   - no `derm watch --approve` open.
 - **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents.
 - **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
-- **A file tool's write is checked where it really leads**, derm's own folder first. If the path is not plain, or derm cannot tell where it leads, it asks. Every field of an edit that could name a file counts.
-- **oh-my-pi's edits without a path field always ask.** derm has no source for their format. With no approver and without the setting above, oh-my-pi cannot edit that way.
+- **A file tool's write is checked where it really leads**, derm's own folder first. If the path is not plain, or derm cannot tell where it leads, it asks. Every field of an edit that names a path counts, and every file in a patch. A Codex patch with an `Environment ID` line always asks.
+- **oh-my-pi's own write and edit tools pass only with one path and plain text.** Every other field or body asks: derm has no source for what those tools do with one. No ordinary call of theirs is on record here, so they may ask every time. With no approver and without the setting above, they are then refused.
 - **`derm status`** says where an ask goes now.
 
 ## What derm does not do

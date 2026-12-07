@@ -117,6 +117,7 @@ export function decideCall(loaded: LoadedPolicy, call: GateCall): GateAnswer {
       home: homedir(),
       ...(loaded.file !== undefined ? { policyFile: loaded.file } : {}),
       control: CONTROL_PATHS,
+      omp: call.harness === "oh-my-pi",
     });
     if (why !== undefined) {
       decision.action = "ask";

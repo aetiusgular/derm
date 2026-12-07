@@ -202,6 +202,7 @@ export function createGate(options: GateOptions = {}) {
             home: home(),
             ...(typeof file === "string" ? { policyFile: file } : {}),
             control: CONTROL_PATH_MARKERS,
+            omp: harness === OMP,
           });
           if (why !== undefined) d = { ...d, action: "ask", reason: why };
         }
