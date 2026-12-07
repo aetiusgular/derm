@@ -1382,3 +1382,149 @@ fn m6_rv5_what_each_harness_opens_stays_allowed() {
         }
     }
 }
+
+/// Separate review 6, RV6-1: OpenClaw 2026.10.8's `read` resolves its path
+/// with its default operations' own `resolvePath`, `resolveLocalReadPath`
+/// (`dist/tools-i9GF7Q5n.mjs:1342-1346, 1388-1395`). That keeps a literal
+/// leading `@` (`./@x`) when `cwd/@x` or its first folder exists
+/// (`preserveAtPrefixedRelativePath`, `dist/path-policy-BaXoyN15.mjs:67-90`,
+/// through `resolveLocalPathToCwd`, `dist/path-utils-S10YpSZj.mjs:45-47`),
+/// and only then, on a miss, tries the last part's NFC and NFD forms
+/// (`:1396-1418`). So with a folder `@sub`, `@sub/é.md` opens the NFD link
+/// `@sub/é.md`, not the ordinary `sub/é.md`: it asks. Pi strips the `@`
+/// always (`utils/paths.js`), so Pi's read of it stays allowed.
+#[test]
+fn m6_rv6_1_openclaw_keeps_a_literal_at_when_its_first_folder_exists() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    std::fs::write(cwd.join("sub/\u{e9}.md"), "x").unwrap();
+    std::fs::create_dir(cwd.join("@sub")).unwrap();
+    std::os::unix::fs::symlink(
+        format!("{ACCT}/signin/codex/auth.json"),
+        cwd.join("@sub/e\u{301}.md"),
+    )
+    .unwrap();
+    let p = tools_allowed();
+    let c = call(
+        "openclaw",
+        "read",
+        json!({"path": "@sub/\u{e9}.md"}),
+        Some(cwd),
+    );
+    asks_with(&p, &c);
+    asks_everywhere(&c, &env());
+    // Pi 1.6.0 opens the ordinary `sub/é.md`.
+    allowed_with(
+        &p,
+        &call("pi", "read", json!({"path": "@sub/\u{e9}.md"}), Some(cwd)),
+    );
+}
+
+/// RV6-1, the first branch of `resolveLocalReadPath`: a `media://` field
+/// (trimmed, a `MEDIA:` prefix dropped; `inbound-media-uri-Bc4RWtcM.mjs:
+/// 11-15`, `media-reference-U_ywDsOl.mjs:11-18`) opens a file in OpenClaw's
+/// own media store, which derm does not model. It asks even when a file of
+/// that name exists under the call's folder.
+#[test]
+fn m6_rv6_1_openclaws_media_store_reference_asks() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::create_dir_all(cwd.join("media:/inbound")).unwrap();
+    std::fs::write(cwd.join("media:/inbound/x"), "x").unwrap();
+    let p = tools_allowed();
+    for path in ["media://inbound/x", " MEDIA: media://inbound/x"] {
+        asks_with(
+            &p,
+            &call("openclaw", "read", json!({ "path": path }), Some(cwd)),
+        );
+    }
+}
+
+/// RV6-1's controls: OpenClaw strips the `@` when neither `cwd/@x` nor its
+/// first folder exists, so `@a b` (U+00A0) with only `a b` present opens it
+/// (separate review 6, "Safe as such"); and when the `@` spelling exists,
+/// OpenClaw opens it as written, so `@sub/é2.md` (present) is allowed
+/// though `sub/é2.md` is missing. The latter asked before this pass (derm
+/// read the `@`-dropped spelling): a narrowing to what OpenClaw opens, by
+/// its source.
+#[test]
+fn m6_rv6_1_what_openclaw_opens_with_an_at_stays_allowed() {
+    let t = tmp();
+    let cwd = &t.0;
+    std::fs::write(cwd.join("a\u{a0}b"), "x").unwrap();
+    std::fs::create_dir(cwd.join("@sub")).unwrap();
+    std::fs::write(cwd.join("@sub/\u{e9}2.md"), "x").unwrap();
+    let p = tools_allowed();
+    for path in ["@a\u{a0}b", "@sub/\u{e9}2.md"] {
+        allowed_with(
+            &p,
+            &call("openclaw", "read", json!({ "path": path }), Some(cwd)),
+        );
+    }
+}
+
+/// Separate review 6, RV6-2: oh-my-pi 18.16.0's `expandTilde`
+/// (`src/tools/path-utils.ts:107-117`) reads `~\x` as `home + "\x"`, one
+/// name beside `$HOME`'s own (not `$HOME/x`). With `$HOME/hx.txt` present and
+/// no `<home>\hx.txt`, oh-my-pi's literal is missing and its `read` then
+/// searches, so it asks; so does `:~\hx.txt` (the stray `:` dropped). When
+/// `<home>\hx.txt` exists, oh-my-pi opens it: allowed. `~hx.txt` and
+/// `~/hx.txt` stay `$HOME/hx.txt`.
+#[test]
+fn m6_rv6_2_oh_my_pis_tilde_backslash_is_one_name_beside_home() {
+    let t = tmp();
+    let home = t.0.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("hx.txt"), "x").unwrap();
+    std::fs::create_dir(t.0.join("w")).unwrap();
+    let cwd = t.0.join("w");
+    let home_s = home.to_string_lossy().into_owned();
+    let ask = |path: &str| {
+        super::account_store::check_for(
+            "oh-my-pi",
+            "read",
+            &json!({ "path": path }),
+            Some(&cwd),
+            Some(&home_s),
+        )
+    };
+    for path in ["~\\hx.txt", ":~\\hx.txt"] {
+        assert!(ask(path).is_some(), "{path}");
+    }
+    for path in ["~hx.txt", "~/hx.txt"] {
+        assert_eq!(ask(path), None, "{path}");
+    }
+    std::fs::write(t.0.join("home\\hx.txt"), "x").unwrap();
+    for path in ["~\\hx.txt", ":~\\hx.txt"] {
+        assert_eq!(ask(path), None, "{path}");
+    }
+}
+
+/// Separate review 6, RV6-3: a harness whose read is unread must find the
+/// field in each of derm's spellings, oh-my-pi's and OpenClaw's included.
+/// `~é.md` exists as written, but oh-my-pi's spelling `$HOME/é.md` is
+/// missing and outside ASCII; `@é\u{a0}.md` and Pi's `é .md` exist, but
+/// OpenClaw's `é\u{a0}.md` is missing. Both ask.
+#[test]
+fn m6_rv6_3_an_unread_harness_needs_oh_my_pis_and_openclaws_spellings_too() {
+    let t = tmp();
+    let home = t.0.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(t.0.join("w")).unwrap();
+    let cwd = t.0.join("w");
+    std::fs::write(cwd.join("~\u{e9}.md"), "x").unwrap();
+    std::fs::write(cwd.join("@\u{e9}\u{a0}.md"), "x").unwrap();
+    std::fs::write(cwd.join("\u{e9} .md"), "x").unwrap();
+    let home_s = home.to_string_lossy().into_owned();
+    for path in ["~\u{e9}.md", "@\u{e9}\u{a0}.md"] {
+        let got = super::account_store::check_for(
+            "opencode",
+            "read",
+            &json!({ "filePath": path }),
+            Some(&cwd),
+            Some(&home_s),
+        );
+        assert!(got.is_some(), "{path}");
+    }
+}
