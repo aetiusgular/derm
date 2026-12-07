@@ -193,6 +193,9 @@ struct Tries {
     /// literal, a `;` list read part by part, a web URL fetched). Any other
     /// harness opens the field as written, so it must exist as written.
     grammar: bool,
+    /// The tool is `read` itself, the one tool whose resolver derm models
+    /// exactly for OpenClaw ([`Model::OpenClaw`]).
+    read_tool: bool,
     /// Whose resolver decides which spelling a read opens ([`Model`]).
     model: Model,
 }
@@ -213,13 +216,20 @@ enum Model {
     /// (`/ (AM|PM)\./g`, case-sensitive, `:37-39`), its NFD form, `'` as
     /// `’`, NFD with `’`.
     OhMyPi,
-    /// OpenClaw 2026.10.8's `resolveReadToolPathFromAbsolute` (`dist/tools-
-    /// i9GF7Q5n.mjs:1396-1418`): its `resolveToCwd`'s path; when missing, the
-    /// one match among `getReadPathVariants` (`dist/path-utils-S10YpSZj.mjs:
-    /// 48-63`), NFC and NFD forms of the last part included.
+    /// OpenClaw 2026.10.8's `read` with its default operations (`dist/tools-
+    /// i9GF7Q5n.mjs:1342-1346, 1393-1395`): `resolveLocalReadPath`
+    /// (`:1388-1392`, [`openclaw_read_spelling`]: a `media://` reference opens
+    /// OpenClaw's own media store, uncomputed; else a leading `@` is kept when
+    /// `cwd/@x` or its first folder exists, then `resolveToCwd`); then
+    /// `resolveReadToolPathFromAbsolute` (`:1396-1418`): that path; when
+    /// missing, the one match among `getReadPathVariants` (`dist/path-utils-
+    /// S10YpSZj.mjs:48-63`), NFC and NFD forms of the last part included.
+    /// Another OpenClaw tool's resolver is unread: the field must open under
+    /// both the `@`-kept and the `@`-dropped reading.
     OpenClaw,
     /// A harness whose read was not read in source: the field must exist in
-    /// each of derm's spellings of it (as written, trimmed, Pi's), any of
+    /// each of derm's spellings of it (as written, trimmed, Pi's, oh-my-pi's
+    /// and OpenClaw's `resolveToCwd`'s; separate review 6, RV6-3), any of
     /// which it may open first.
     #[default]
     Unknown,
@@ -255,6 +265,7 @@ pub fn check_for(
         unescape: unchecked,
         language: unchecked,
         grammar: unchecked && harness == "oh-my-pi",
+        read_tool: normalized == "read",
         model: match harness {
             "pi" => Model::Pi,
             "oh-my-pi" => Model::OhMyPi,
@@ -464,23 +475,11 @@ impl Probe<'_> {
                 }
             }
             Model::OpenClaw => {
-                match openclaw_spelling(s, self.home)
-                    .ok()
-                    .and_then(|p| self.joined(&p))
-                {
-                    Some(p) if exists(&p) => Open::Exists,
-                    Some(p) => {
-                        let name = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                        let spaced: String = name.chars().map(unicode_space_as_space).collect();
-                        if !nf_stable(&spaced) {
-                            Open::Uncomputed
-                        } else if openclaw_variants(&p).iter().any(|v| exists(v)) {
-                            Open::Exists
-                        } else {
-                            Open::Missing
-                        }
-                    }
-                    None => Open::Uncomputed,
+                let read = self.openclaw_open(openclaw_read_spelling(s, self.base, self.home));
+                if self.tries.read_tool {
+                    read
+                } else {
+                    worst(read, self.openclaw_open(openclaw_spelling(s, self.home)))
                 }
             }
             Model::Unknown => {
@@ -489,6 +488,8 @@ impl Probe<'_> {
                     Ok(s.to_string()),
                     Ok(s.trim().to_string()),
                     pi_spelling(s, self.home),
+                    omp_spelling(s, self.home),
+                    openclaw_spelling(s, self.home),
                 ];
                 for sp in spellings {
                     let Some(p) = sp.ok().and_then(|p| self.joined(&p)) else {
@@ -503,6 +504,28 @@ impl Probe<'_> {
                 }
                 out
             }
+        }
+    }
+
+    /// OpenClaw's `resolveReadToolPathFromAbsolute` (`dist/tools-
+    /// i9GF7Q5n.mjs:1396-1418`) on the path `sp` names before joining: the
+    /// path; when missing, its last part's variants, whose NFC and NFD forms
+    /// derm computes only in ASCII.
+    fn openclaw_open(&self, sp: Result<String, ()>) -> Open {
+        match sp.ok().and_then(|p| self.joined(&p)) {
+            Some(p) if exists(&p) => Open::Exists,
+            Some(p) => {
+                let name = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+                let spaced: String = name.chars().map(unicode_space_as_space).collect();
+                if !nf_stable(&spaced) {
+                    Open::Uncomputed
+                } else if openclaw_variants(&p).iter().any(|v| exists(v)) {
+                    Open::Exists
+                } else {
+                    Open::Missing
+                }
+            }
+            None => Open::Uncomputed,
         }
     }
 
@@ -522,6 +545,15 @@ impl Probe<'_> {
 
 fn exists(p: &str) -> bool {
     Path::new(p).exists()
+}
+
+/// The less certain of two answers: an uncomputed try, then a miss.
+fn worst(a: Open, b: Open) -> Open {
+    match (a, b) {
+        (Open::Uncomputed, _) | (_, Open::Uncomputed) => Open::Uncomputed,
+        (Open::Missing, _) | (_, Open::Missing) => Open::Missing,
+        _ => Open::Exists,
+    }
 }
 
 /// Pi's and oh-my-pi's resolver walk over `bases` (each as written first,
@@ -1182,7 +1214,9 @@ fn omp_am_pm(s: &str) -> String {
 /// (`normalizeAtPrefix`, `:75-95`; the internal URLs then name no file);
 /// Unicode spaces as spaces; a `file://` URL decoded (`Err` where derm's
 /// decoder refuses it); `~` as `$HOME`, `~/x` and `~x` under it
-/// (`expandTilde`, `:107-117`, `path.join`). `Err` with no `$HOME`.
+/// (`expandTilde`, `:107-117`, `path.join`), and `~\x` as `home + "\x"`,
+/// one name beside `$HOME`'s own (`:110-111`; separate review 6, RV6-2).
+/// `Err` with no `$HOME`.
 fn omp_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
     let mut p = s;
     if let Some(r) = p.strip_prefix(':') {
@@ -1221,8 +1255,11 @@ fn omp_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
     }
     if let Some(rest) = p.strip_prefix('~') {
         let home = home.filter(|h| h.starts_with('/')).ok_or(())?;
+        if rest.starts_with('\\') {
+            return Ok(format!("{home}{rest}"));
+        }
         let home = home.trim_end_matches('/');
-        let rest = rest.strip_prefix(['/', '\\']).unwrap_or(rest);
+        let rest = rest.strip_prefix('/').unwrap_or(rest);
         return Ok(if rest.is_empty() {
             home.to_string()
         } else {
@@ -1236,7 +1273,9 @@ fn omp_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
 /// it (`dist/path-utils-S10YpSZj.mjs:27-43`, `normalizeFileReferencePrefix`
 /// in `sandbox-paths-B9nRw-P0.mjs:20-23`): one leading `@` dropped (`@@x` is
 /// `./@x`, the same path), a `file://` URL decoded, `~` and `~/` as `$HOME`.
-/// No Unicode-space change and no trim on the path itself.
+/// No Unicode-space change and no trim on the path itself. Its `read` first
+/// keeps a literal `@` when that exists ([`openclaw_read_spelling`]); that
+/// spelling is the field as written, which [`reach_of`] checks too.
 fn openclaw_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
     let p = s.strip_prefix('@').unwrap_or(s);
     if let Some(rest) = p.strip_prefix("file://") {
@@ -1247,6 +1286,71 @@ fn openclaw_spelling(s: &str, home: Option<&str>) -> Result<String, ()> {
         return Ok(format!("{}{}", home.trim_end_matches('/'), &p[1..]));
     }
     Ok(p.to_string())
+}
+
+/// The path OpenClaw 2026.10.8's `read` resolves with its default
+/// operations (`resolveLocalReadPath`, `dist/tools-i9GF7Q5n.mjs:1388-1392`),
+/// before joining it: `Err` for a `media://` reference, which opens a file in
+/// OpenClaw's own media store ([`openclaw_media_ref`]); else
+/// `resolveLocalPathToCwd` (`dist/path-utils-S10YpSZj.mjs:45-47`):
+/// `preserveAtPrefixedRelativePath` (`dist/path-policy-BaXoyN15.mjs:67-90`)
+/// keeps a leading `@` as `./@x` when the rest is not empty, `~`, `~/`,
+/// `~\`, a `file://` URL (any case) or absolute (POSIX or Windows), and
+/// `cwd/@x` or `cwd/<its first folder>` exists (`pathExistsSync`, a `stat`
+/// that follows links, `@openclaw/fs-safe@0.26.0` `dist/fs.js:14-22`, of
+/// `path.resolve`, lexical); then [`openclaw_spelling`].
+fn openclaw_read_spelling(s: &str, base: Option<&Path>, home: Option<&str>) -> Result<String, ()> {
+    if openclaw_media_ref(s) {
+        return Err(());
+    }
+    let Some(rest) = s.strip_prefix('@') else {
+        return openclaw_spelling(s, home);
+    };
+    let b = rest.as_bytes();
+    let win_drive =
+        b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\');
+    let kept_never = rest.is_empty()
+        || rest == "~"
+        || rest.starts_with("~/")
+        || rest.starts_with("~\\")
+        || rest
+            .get(..7)
+            .is_some_and(|h| h.eq_ignore_ascii_case("file://"))
+        || rest.starts_with(['/', '\\'])
+        || win_drive;
+    if kept_never {
+        return openclaw_spelling(s, home);
+    }
+    let base = base.ok_or(())?;
+    let first = s.split('/').next().unwrap_or(s);
+    let kept = [s, first]
+        .iter()
+        .any(|x| super::patch_paths::lexical(base, x).exists());
+    if kept {
+        openclaw_spelling(&format!("./{s}"), home)
+    } else {
+        openclaw_spelling(s, home)
+    }
+}
+
+/// OpenClaw's media-store test in `resolveLocalReadPath`:
+/// `normalizeMediaReferenceSource` (`dist/inbound-media-uri-Bc4RWtcM.mjs:
+/// 11-15`: trimmed; kept when it starts `media://`, else a leading
+/// `/^\s*MEDIA\s*:\s*/i` dropped and trimmed again), then
+/// `/^media:\/\//i` (`dist/media-reference-U_ywDsOl.mjs:18`).
+fn openclaw_media_ref(s: &str) -> bool {
+    let media = |x: &str| {
+        x.get(..8)
+            .is_some_and(|h| h.eq_ignore_ascii_case("media://"))
+    };
+    let t = s.trim_matches(is_js_space);
+    if media(t) {
+        return true;
+    }
+    t.get(..5)
+        .filter(|h| h.eq_ignore_ascii_case("media"))
+        .and_then(|_| t[5..].trim_start_matches(is_js_space).strip_prefix(':'))
+        .is_some_and(|r| media(r.trim_matches(is_js_space)))
 }
 
 /// The path as Pi 1.6.0's `resolveToCwd` reads it before joining it
