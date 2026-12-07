@@ -309,11 +309,16 @@ def has(root, rev, rel):
     return git(root, "cat-file", "-e", f"{rev}:{rel}", ok=(0, 1, 128)).returncode == 0
 
 
+def integration_refs(root):
+    """The fetched main and integration branches, armed or not. `arm` takes no other name (fifth review, L5)."""
+    out = git(root, "for-each-ref", "--format=%(refname)", "refs/remotes/*/main", "refs/remotes/*/integration/**").stdout
+    return out.decode(errors="replace").split()
+
+
 @functools.lru_cache(None)
 def armed_refs(root):
     """The fetched main and integration branches that carry the marker."""
-    out = git(root, "for-each-ref", "--format=%(refname)", "refs/remotes/*/main", "refs/remotes/*/integration/**").stdout
-    return [r for r in out.decode(errors="replace").split() if has(root, r, MARKER)]
+    return [r for r in integration_refs(root) if has(root, r, MARKER)]
 
 
 @functools.lru_cache(None)

@@ -450,6 +450,12 @@ def cmd_arm(root, a):
         raise Refused("already armed, or not a ref")
     # Fourth review, L4: the same full-name check as BASE, so no tag or branch can stand in for it.
     tip = one_ref(root, a.ref, "the integration branch")
+    # Fifth review, L5: the hook counts a fetched branch as armed only by these names (core.armed_refs).
+    if a.ref not in core.integration_refs(root):
+        raise Refused(
+            f"{a.ref!r}: arm takes refs/remotes/<remote>/main or refs/remotes/<remote>/integration/<name>,"
+            " the names the hook counts as armed"
+        )
     old = core.git(root, "rev-list", "--remotes", "--not", tip).stdout.decode()
     write(root, core.MARKER, f"on {a.ref}\n")
     write(root, PREGATE, old)
@@ -501,6 +507,16 @@ def one_ref(root, name, what):
 EMPTY = 5  # `commits`: the range holds no commits
 
 
+def marked(root):
+    """(ref, marker bytes) for each fetched branch that holds a marker; symbolic refs are skipped."""
+    out = core.git(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/").stdout
+    for line in out.decode("utf-8", "surrogateescape").splitlines():
+        ref, _, sym = line.partition(" ")
+        raw = None if sym else blob(root, ref, core.MARKER)
+        if raw is not None:
+            yield ref, raw
+
+
 def pinned(root, base_name, marker):
     """Fourth review, L3: BASE must be the branch `arm` named, and no fetched branch may name another.
     A worker can push a branch whose marker names itself; the integration branch's own marker then
@@ -513,11 +529,15 @@ def pinned(root, base_name, marker):
         )
     if pin != base_name:
         raise Refused(f"{base_name} is not the integration branch: the gate was armed on {pin}")
-    out = core.git(root, "for-each-ref", "--format=%(refname) %(symref)", "refs/remotes/").stdout
-    for line in out.decode("utf-8", "surrogateescape").splitlines():
-        ref, _, sym = line.partition(" ")
-        other = None if sym else pin_of(blob(root, ref, core.MARKER) or b"")
-        if other not in (None, pin):
+    for ref, raw in marked(root):
+        other = pin_of(raw)
+        # Fifth review, L6: a marker that exists but names no branch disagrees too; skipping it let a
+        # self-named worker branch pass while the integration branch kept a marker from before fix round 4.
+        if other is None:
+            raise Refused(
+                f"{ref}'s {core.MARKER} names no integration branch, and {base_name}'s names {pin}: the markers disagree"
+            )
+        if other != pin:
             raise Refused(f"{ref}'s {core.MARKER} names {other}, not {pin}: two branches claim to be the integration branch")
 
 
@@ -528,8 +548,14 @@ def cmd_commits(root, a):
     base, tip = one_ref(root, base_name, "BASE"), one_ref(root, tip_name, "tip")
     marker, bad = blob(root, base, core.MARKER), 0
     armed = marker is not None
-    if not armed and core.armed_refs(root):
-        raise Refused(f"{base_name} is older than the gate; BASE is the integration branch as just fetched")
+    if not armed:
+        # Fifth review, L5: any fetched branch with a marker, not only main and integration/**, so an
+        # unmarked worker branch typed as BASE is refused whatever the integration branch is called.
+        carrier = next((ref for ref, _ in marked(root)), None) or next(iter(core.armed_refs(root)), None)
+        if carrier:
+            raise Refused(
+                f"{base_name} is older than the gate ({carrier} carries it); BASE is the integration branch as just fetched"
+            )
     if armed:
         pinned(root, base_name, marker)
     waived = set((blob(root, base, PREGATE) or b"").decode().split())
