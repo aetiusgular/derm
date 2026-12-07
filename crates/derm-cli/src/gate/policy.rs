@@ -270,9 +270,11 @@ pub(crate) fn load_for_hook(
         Some(p) => PathBuf::from(p),
         None => home.join(".derm").join("policy.json"),
     };
+    // One in `~/.derm` is guarded there, wherever the chat started.
+    let elsewhere = path.parent() != Some(home.join(".derm").as_path());
     let (mut policy, problem) = load_checked_by(
         &path.to_string_lossy(),
-        set.is_some(),
+        elsewhere,
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );

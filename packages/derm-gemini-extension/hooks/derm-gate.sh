@@ -9,7 +9,7 @@
 # (contracts/hook-dialects.md 9.1; rules case 227). Until wave 5b the hooks
 # file ran `node` found on PATH, and a project's settings `env.PATH` chose
 # which node ran derm's gate (note BC, BC-3, run). Nothing here looks a
-# program up on PATH, and nothing here reads a variable a project can set:
+# program up on PATH, and nothing here finds derm by a variable:
 # the home is the one in the system's record of your user, not HOME.
 #
 # The folders are the ones derm's installs use, in the order the in-process

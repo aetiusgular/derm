@@ -1841,35 +1841,17 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     let token_path = state_root.join("chats").join(format!("{chat}.token"));
     // The policy the gate will read, loaded only to know whether it can ask
     // (goose's mode, T2.9). A missing or bad file asks for everything.
-    // `DERM_POLICY` as the person set it for this command, else the one
-    // `~/.derm/gate.json` names; the chat's gate gets the path in its file.
-    let (named_policy, gate_problem) = match env.policy.clone() {
-        Some(p) => (Some(p), None),
-        None => match crate::gate::given::policy_path(Path::new(&home)) {
-            Ok(p) => (p.map(|p| p.to_string_lossy().into_owned()), None),
-            Err(why) => (None, Some(why)),
-        },
-    };
+    // The chat's gate gets a named one's path in its file. One that cannot
+    // be used stops the start: the default may be looser (FPWR2-5).
+    let named_policy = crate::gate::given::run_policy(env.policy.as_deref(), Path::new(&home))
+        .map_err(|why| (2, why))?
+        .map(|p| p.to_string_lossy().into_owned());
     let policy_path = named_policy
         .clone()
-        .filter(|p| args::absolute(p))
         .unwrap_or_else(|| format!("{}/.derm/policy.json", home.trim_end_matches('/')));
     // Loaded once, by the hook core's rules, for goose's ask mode here and
     // for `derm acp`'s answers (FPW-S2, FPWR-4, FPWR-5).
-    // A `DERM_POLICY` set but not absolute is refused, as the hook core
-    // refuses it ("policy path is not absolute"), never replaced by the
-    // default file, which the hook would then not read (review FPWR2-5).
-    let (mut policy_file, policy_problem) = match named_policy.as_deref() {
-        _ if gate_problem.is_some() => (
-            derm_core::policy::PolicyFile::default(),
-            gate_problem.map(|why| format!("{why}; not used, so every call asks")),
-        ),
-        Some(p) if !args::absolute(p) => (
-            derm_core::policy::PolicyFile::default(),
-            Some("DERM_POLICY is not an absolute path; not used, so every call asks".to_string()),
-        ),
-        set => load_policy_checked(&policy_path, set.is_some(), &cwd),
-    };
+    let (mut policy_file, policy_problem) = load_policy_checked(&policy_path, false, &cwd);
     if policy_problem.is_none() {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
@@ -5712,8 +5694,8 @@ mod end_to_end {
                 seen.display()
             ),
         );
-        let policy = st.fake.dir.join("policy.json");
-        std::fs::write(
+        let policy = st.fake.dir.join(".derm/mine.json");
+        write_private(
             &policy,
             r#"{"version":1,"rules":[{"tool":"bash","action":"deny"}]}"#,
         )
@@ -5881,11 +5863,10 @@ mod end_to_end {
         use std::os::unix::fs::PermissionsExt;
         let got = acp_scenario(
             "acp-s2",
-            |st, env| {
-                let policy = st.fake.dir.join("policy.json");
-                std::fs::write(&policy, DENY_BASH).unwrap();
+            |st, _env| {
+                let policy = st.fake.dir.join(".derm/policy.json");
+                write_private(&policy, DENY_BASH).unwrap();
                 std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o666)).unwrap();
-                env.policy = Some(policy.to_string_lossy().into_owned());
             },
             |_| {},
         );
@@ -5902,8 +5883,8 @@ mod end_to_end {
         let got = acp_scenario(
             "acp-r5",
             |st, env| {
-                let policy = st.fake.dir.join("policy.json");
-                std::fs::write(&policy, DENY_BASH).unwrap();
+                let policy = st.fake.dir.join(".derm/mine.json");
+                write_private(&policy, DENY_BASH).unwrap();
                 env.policy = Some(policy.to_string_lossy().into_owned());
             },
             |st| {
@@ -5913,34 +5894,34 @@ mod end_to_end {
                     r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#,
                 )
                 .unwrap();
-                std::fs::rename(&swapped, st.fake.dir.join("policy.json")).unwrap();
+                std::fs::rename(&swapped, st.fake.dir.join(".derm/mine.json")).unwrap();
             },
         );
         assert_eq!(got, ("no".to_string(), false), "acp read the swapped file");
     }
 
     #[cfg(unix)]
-    /// FPWR2-5: a relative `DERM_POLICY` is refused, as the hook core refuses
-    /// it, never replaced by the default file the hook would not read. Here
-    /// the default file denies bash; with the relative path set, the call
-    /// asks. Fails on `5cbdf05`, which fell back to the default and denied.
+    /// FPWR2-5 and H-1b: a `DERM_POLICY` that is not a file directly in
+    /// `~/.derm` stops the start, never replaced by the default file, whose
+    /// rules may be looser. Before H-1b a relative one asked for every call.
     #[test]
-    fn fpwr2_5_a_relative_derm_policy_is_refused_not_replaced_by_the_default() {
-        let got = acp_scenario(
-            "acp-r25",
-            |_st, env| {
-                let home = std::path::PathBuf::from(env.home.clone().unwrap());
-                std::fs::create_dir_all(home.join(".derm")).unwrap();
-                std::fs::write(home.join(".derm").join("policy.json"), DENY_BASH).unwrap();
-                env.policy = Some("policy.json".into());
-            },
-            |_| {},
-        );
-        assert_eq!(
-            got,
-            ("ok".to_string(), true),
-            "the default policy was applied"
-        );
+    fn fpwr2_5_a_derm_policy_outside_the_derm_folder_stops_the_start() {
+        let st = setup("policy-out");
+        let ran = st.fake.dir.join("ran");
+        let harness = script(&st.fake.dir, "h", &format!("touch '{}'", ran.display()));
+        write_private(&st.fake.dir.join(".derm/policy.json"), DENY_BASH).unwrap();
+        write_private(&st.fake.dir.join("mine.json"), DENY_BASH).unwrap();
+        let outside = st.fake.dir.join("mine.json").display().to_string();
+        for p in ["policy.json", &outside] {
+            let mut env = clone_env(&st.env);
+            env.policy = Some(p.into());
+            let cwd = st.work.to_string_lossy().into_owned();
+            let args = s(&["--boundary", "none", "--cwd", &cwd, "--", &harness]);
+            let (code, why) = run_io(&args, &env, None).unwrap_err();
+            assert_eq!(code, 2, "{why}");
+            assert!(why.contains("move it there"), "{why}");
+            assert!(!ran.exists(), "{p}");
+        }
     }
 
     #[cfg(unix)]

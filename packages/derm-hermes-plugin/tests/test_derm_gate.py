@@ -210,12 +210,14 @@ def _built_derm():
 
 
 def _name_policy(home, policy):
-    """Names ``policy`` in ``~/.derm/gate.json``, where a gate reads it (C31)."""
+    """Moves ``policy`` into ``~/.derm`` and names it in ``gate.json`` (C31)."""
     derm = os.path.join(home, ".derm")
     os.makedirs(derm, 0o700, exist_ok=True)
+    os.chmod(policy, 0o600)
+    os.rename(policy, os.path.join(derm, "named.json"))
     named = os.path.join(derm, "gate.json")
     with open(named, "w") as f:
-        json.dump({"version": 1, "policy": policy}, f)
+        json.dump({"version": 1, "policy": "named.json"}, f)
     os.chmod(named, 0o600)
 
 

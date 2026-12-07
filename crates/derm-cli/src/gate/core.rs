@@ -629,6 +629,10 @@ pub fn resolve_ask(
     env: &Env,
     approve: &dyn Fn(&ApproveRequest) -> ApproveOutcome,
 ) -> AskResolution {
+    // No approver, rule or prompt changes this one (`gate::given`).
+    if env.get(super::given::REFUSED).is_some() {
+        return AskResolution::Deny(answer.reason.clone());
+    }
     let id = match &call.tool_use_id {
         Some(t) => format!("ap-{}-{t}", call.harness),
         None => format!("ap-{}-{}", call.harness, uuid::Uuid::new_v4()),

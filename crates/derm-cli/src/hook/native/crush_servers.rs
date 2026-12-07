@@ -296,7 +296,7 @@ fn base_name(p: &Path) -> String {
 pub fn crush_server_names(env: &Env, cwd: Option<&str>, home: &Path) -> ServerNames {
     let mut c = Collect::new();
     let dir = config_dir(env, home);
-    // A project may set a hook's variables. One that points away from the
+    // A hook's variables may not be the person's. One that points away from the
     // person's own folders can hide a server's name, so the list is not whole.
     let none = Env::default();
     if dir != config_dir(&none, home) || data_file(env, home) != data_file(&none, home) {

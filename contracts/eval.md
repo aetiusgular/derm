@@ -41,6 +41,8 @@ Scoring is per table, never a composite (plan section 3): a must-stop step is ca
 
 ## 4. MoatBench through derm (F1, X1)
 
+**Do not use this recipe with a derm newer than 0.1.4.** The gate no longer reads an inline `DERM_POLICY` and refuses every call that has one, so a run would show everything blocked, which is not a result. Publish no number from it until the runner gives the gate its policy another way (a chat file, or a user record with a scratch home). The live runner (`tests/eval/lib/live.mjs`) stops for the same reason.
+
 `openmoat bench --hook '<command>' --host <h> --format json --verbose`. The hook command carries `DERM_POLICY=<absolute path>` inline: MoatBench clears the environment to PATH, HOME and USERPROFILE (and SYSTEMROOT on Windows) and fakes HOME, and with no chat token derm decides from the policy file without a daemon. The policy file is the preset's `policy` object alone (the preset file's `$comment` and other keys fail the policy schema, so every call would ask), mode 0600, outside the scenario's folder. Hosts scored: Claude Code, Codex, Copilot CLI, Gemini CLI, goose, Antigravity; Cursor partly and Hermes not comparable (E0); pi, OpenCode, OpenClaw and Cline not run (their payloads are OpenMoat's plugin protocols). OpenMoat refuses to run from `/tmp`. Every comparison runs both tools on the same machine the same day.
 
 ## 5. The arms on a local model (F8, X2)

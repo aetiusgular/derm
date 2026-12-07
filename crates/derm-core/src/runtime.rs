@@ -38,7 +38,7 @@ pub fn socket_path() -> Option<PathBuf> {
 /// The person's home folder, where derm's policy, settings, tokens and socket
 /// are: from the system's record of this user (the password database; on
 /// Windows the profile folder of this process's token), never from `HOME` or
-/// `USERPROFILE`, which a project's settings can set for a hook. `None` for a
+/// `USERPROFILE`, which may not be the person's own home. `None` for a
 /// user with no record. On Windows the socket path is `<profile>\.derm\run\
 /// derm\daemon.sock`, the pointer file to the daemon's pipe.
 pub fn home_dir() -> Option<PathBuf> {

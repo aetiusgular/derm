@@ -146,19 +146,23 @@ fn qwen_home_moves_the_file_and_a_bad_policy_writes_nothing() {
     let q = home.join("q");
     fs::create_dir_all(&q).unwrap();
     fs::create_dir_all(home.join(".qwen")).unwrap();
-    fs::write(
-        home.join("p.json"),
-        r#"{"version": 1, "rules": [{"tool": "x/y", "action": "deny"}]}"#,
-    )
-    .unwrap();
     let qs = q.display().to_string();
-    super::tests::name_policy(&home, &home.join("p.json"));
+    super::tests::name_policy(
+        &home,
+        r#"{"version": 1, "rules": [{"tool": "x/y", "action": "deny"}]}"#,
+    );
     let env = [("QWEN_HOME", qs.as_str())];
     let (code, out, err) = go(&home, &env, &["qwen-code", "--rules", "--write"]);
     assert_eq!(code, 0, "{out}{err}");
     assert_eq!(deny(&home, "q/settings.json"), ["mcp__x__y"]);
     assert!(!home.join(".qwen/settings.json").exists());
-    fs::write(home.join("p.json"), "{not json").unwrap();
+    super::tests::name_policy(&home, "{not json");
+    let (code, _, err) = go(&home, &env, &["qwen-code", "--rules", "--write"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("cannot read"), "{err}");
+    // A gate.json the gate cannot use is not replaced by policy.json.
+    fs::write(home.join(".derm/policy.json"), POLICY).unwrap();
+    fs::remove_file(home.join(".derm/p.json")).unwrap();
     let (code, _, err) = go(&home, &env, &["qwen-code", "--rules", "--write"]);
     assert_eq!(code, 1);
     assert!(err.contains("cannot read"), "{err}");

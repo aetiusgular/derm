@@ -41,7 +41,9 @@ fn home(name: &str, broken: bool) -> PathBuf {
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(p.join("work")).unwrap();
     std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let policy = p.join("policy.json");
+    std::fs::create_dir_all(p.join(".derm")).unwrap();
+    std::fs::set_permissions(p.join(".derm"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let policy = p.join(".derm/policy.json");
     std::fs::write(
         &policy,
         r#"{"version":1,"askTimeoutSeconds":1,"rules":[{"tool":"*","action":"allow"}]}"#,
@@ -49,8 +51,6 @@ fn home(name: &str, broken: bool) -> PathBuf {
     .unwrap();
     std::fs::set_permissions(&policy, std::fs::Permissions::from_mode(0o600)).unwrap();
     if broken {
-        std::fs::create_dir_all(p.join(".derm")).unwrap();
-        std::fs::set_permissions(p.join(".derm"), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(p.join(".derm/local"), "not a folder").unwrap();
     }
     p
@@ -58,7 +58,7 @@ fn home(name: &str, broken: bool) -> PathBuf {
 
 /// The chat's file with the scratch policy and `more`.
 fn give_policy(dir: &Path, more: &[(&str, &str)]) {
-    let policy = dir.join("policy.json").display().to_string();
+    let policy = dir.join(".derm/policy.json").display().to_string();
     let vars: Vec<(String, String)> = [("DERM_POLICY", policy.as_str())]
         .iter()
         .chain(more)
@@ -193,7 +193,7 @@ fn under_derm_run(broken: &Path, inner: &str) -> Output {
         .env("PATH", "/usr/bin:/bin")
         .env("HOME", broken)
         .env("XDG_RUNTIME_DIR", broken)
-        .env("DERM_POLICY", broken.join("policy.json"))
+        .env("DERM_POLICY", broken.join(".derm/policy.json"))
         .current_dir(broken.join("work"))
         .args(["run", "--boundary", "none", "--no-daemon", "--no-tap", "--"])
         .args(["sh", "-c", inner])

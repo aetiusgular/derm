@@ -254,10 +254,11 @@ fn go(home: &Path, env: &MapEnv, answer: bool, args: &[&str]) -> Run {
     }
 }
 
-/// Names `policy` in `~/.derm/gate.json`.
-pub(super) fn name_policy(home: &Path, policy: &Path) {
-    let text = serde_json::json!({"version": 1, "policy": policy}).to_string();
-    crate::run::write_private(&crate::gate::given::gate_file(home), &text).unwrap();
+/// Writes `~/.derm/p.json` and names it in `~/.derm/gate.json`.
+pub(super) fn name_policy(home: &Path, policy: &str) {
+    crate::run::write_private(&home.join(".derm/p.json"), policy).unwrap();
+    let text = r#"{"version": 1, "policy": "p.json"}"#;
+    crate::run::write_private(&crate::gate::given::gate_file(home), text).unwrap();
 }
 
 fn no_env() -> MapEnv {
@@ -1130,19 +1131,16 @@ fn check_names_lists_the_pairs_in_the_user_project_and_policy_files() {
     );
     // The policy's servers are read too, from the file ~/.derm/gate.json
     // names.
-    let pol = home.join("p.json");
-    fs::write(
-        &pol,
-        "{\"version\": 1, \"servers\": [\"search\"], \"rules\": []}",
-    )
-    .unwrap();
     fs::write(
         &user,
         "{\"mcp\": {\"search-x\": {\"type\": \"remote\", \"url\": \"https://h.example/mcp\"}}}\n",
     )
     .unwrap();
     fs::remove_file(proj.join("opencode.json")).unwrap();
-    name_policy(&home, &pol);
+    name_policy(
+        &home,
+        "{\"version\": 1, \"servers\": [\"search\"], \"rules\": []}",
+    );
     let r = go(&home, &no_env(), true, &["opencode", "--check-names"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
     assert!(r.out.contains("`search` (policy"), "{}", r.out);

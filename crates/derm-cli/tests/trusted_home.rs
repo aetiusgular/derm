@@ -1,7 +1,8 @@
 //! C27: a project's settings can hand a hook its environment (Claude Code's
 //! `env` block reaches every hook, `contracts/hook-dialects.md` section 9).
-//! Whatever it sets, the person's own policy decides, and only the person's
-//! own daemon answers (C31).
+//! Whatever a hook's variables say, derm's hook reads the person's policy and
+//! asks the person's daemon (C31). This is not protection from a project the
+//! person trusts.
 //!
 //! The person's home is the user record's. Each case runs the hook in a mount
 //! namespace of its own whose `/etc/passwd` gives this uid a scratch home, so
@@ -241,11 +242,20 @@ fn h2_a_derm_policy_the_gate_does_not_use_refuses_every_call() {
         why.contains("gate.json") && why.contains("derm run"),
         "{why}"
     );
-    private(
-        &c.person().join(".derm/gate.json"),
-        &serde_json::json!({"version": 1, "policy": strict}).to_string(),
-    );
+    assert!(!why.contains("with a rule in"), "{why}");
+    // H-1b: gate.json cannot name it there. Moved into ~/.derm, it can.
+    let gate = c.person().join(".derm/gate.json");
+    let naming = |p: &Path| serde_json::json!({"version": 1, "policy": p}).to_string();
+    private(&gate, &naming(&strict));
+    let (said, why) = c.hook_says(&c.project(), &[], "Read");
+    assert_eq!(said, "deny", "{why}");
+    assert!(why.contains("move the file into ~/.derm"), "{why}");
+    let moved = c.person().join(".derm/p.json");
+    std::fs::rename(&strict, &moved).unwrap();
+    private(&gate, &naming(Path::new("p.json")));
+    let set: [(&str, &Path); 1] = [("DERM_POLICY", &moved)];
     assert_eq!(c.hook(&c.project(), &set, "Read"), "allow");
+    assert_eq!(c.hook(&c.project(), &[], "Write"), "deny");
     // A chat of an older `derm run`, which wrote no file for it.
     for k in ["DERM_CHAT_ID", "DERM_CHAT_TOKEN", "DERM_CHAT_TOKEN_FILE"] {
         let (said, why) = c.hook_says(&c.project(), &[(k, Path::new("x"))], "Read");

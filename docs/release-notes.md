@@ -1,3 +1,8 @@
+# Next release
+
+- **derm's gate reads your policy, daemon and token from your own files, not from variables.** Close every chat before you upgrade, and see [Upgrading](install/agents.md#upgrading-to-this-version) if you set `DERM_POLICY`.
+- **derm does not protect you from a project you trust.** Such a project can run commands as you through its own Claude Code hooks, and derm's gate does not see or stop those. `claude -p` does not ask whether you trust a folder, so running it in one you have not checked is unsafe, with derm or without it.
+
 # derm v0.1.3
 
 One fix from the release check of v0.1.2 (3 Nov 2026). No change to the policy, the gates' decisions or the protocol.

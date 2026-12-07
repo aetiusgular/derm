@@ -410,8 +410,8 @@ const CLOSE_WAIT_MS = 250;
 
 /**
  * The person's home, from the system's record of the user, never from HOME,
- * which a project's settings can set for what a harness starts. Empty for a
- * user with no record: no derm is looked for under it.
+ * which may not be the person's own home. Empty for a user with no record:
+ * no derm is looked for under it.
  */
 export function ownHome(): string {
   try {
