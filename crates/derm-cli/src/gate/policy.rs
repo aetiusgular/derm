@@ -285,9 +285,13 @@ pub(crate) fn load_for_hook(
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );
-    if may_opt_in(problem.as_deref(), &path, set.is_none(), &home) {
-        policy.ask_fallback = ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
-    }
+    policy.ask_fallback = unanswered(
+        problem.as_deref(),
+        set.is_some(),
+        &home,
+        env.get(super::given::NO_POLICY).is_some(),
+        &|uid| derm_core::owner::owned_by_trusted(uid),
+    );
     policy.own_paths = own_paths(&path, &home);
     ask_inside(&mut policy, &home, cwd);
     (policy, problem)
@@ -339,17 +343,63 @@ pub(crate) fn own_paths(policy: &Path, home: &Path) -> derm_core::policy::OwnPat
     derm_core::policy::OwnPaths::new(&all(files), &all(folders), &text(home))
 }
 
-/// Whether `asks.json` counts beside the policy at `path`: one that loaded,
-/// or no file at all where the `default` would be. A policy that is named
-/// and gone, or cannot be used, may have been the stricter one, and so may
-/// one a sandbox hides (srt opens no policy that is a link).
-pub(crate) fn may_opt_in(problem: Option<&str>, path: &Path, default: bool, home: &Path) -> bool {
-    use super::locallog;
-    problem.is_none()
-        || (default
-            && locallog::kept_away(home, &locallog::System::real()).is_none()
-            && std::fs::symlink_metadata(path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+/// Nothing at `p`, not even a link. Any other error is not an answer.
+fn gone(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// C39 (b): the person has no policy file: nothing at `~/.derm/policy.json`
+/// or `~/.derm/gate.json`, in a home that is there and a `~/.derm` that is a
+/// folder or not there at all.
+pub(crate) fn no_policy_file(home: &Path) -> bool {
+    let derm = home.join(".derm");
+    let folder = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_dir());
+    home.is_absolute()
+        && folder(home)
+        && gone(&derm.join("policy.json"))
+        && gone(&derm.join("gate.json"))
+        && (gone(&derm) || folder(&derm))
+}
+
+/// What becomes of an ask no approver answered. Beside a policy that loaded,
+/// `asks.json` decides ([`ask_fallback`]). With no policy file at all it is
+/// the harness's own prompt, unless an `asks.json` is there and does not say
+/// so (C39 (b)). A policy that is `named` and gone, or there and cannot be
+/// used, may hold a deny, so it is refused; an agents' user is always
+/// refused, whose home is the agent's. Where a sandbox hides `~/.derm`, only
+/// `derm run` can tell: `told` is its word, from the chat's file.
+pub(crate) fn unanswered(
+    problem: Option<&str>,
+    named: bool,
+    home: &Path,
+    told: bool,
+    owner_ok: &dyn Fn(u32) -> bool,
+) -> derm_core::policy::AskFallback {
+    use super::{daemon, locallog};
+    use derm_core::policy::AskFallback::{Harness, Refuse};
+    if problem.is_none() {
+        return ask_fallback(home, owner_ok);
+    }
+    #[cfg(unix)]
+    let agent = derm_core::owner::trusted_owners().is_some_and(|o| o.agent || o.problem.is_some());
+    #[cfg(not(unix))]
+    let agent = false;
+    if named || agent || Path::new(daemon::VM_MARKER).exists() {
+        return Refuse;
+    }
+    let policy = home.join(".derm").join("policy.json");
+    // Seatbelt gives EPERM where a file it hides is looked up.
+    let hidden = locallog::kept_away(home, &locallog::System::real()).is_some()
+        || std::fs::symlink_metadata(policy)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    let asks = home.join(".derm").join("asks.json");
+    match (hidden, told) {
+        (true, true) => Harness,
+        (true, false) => Refuse,
+        _ if !no_policy_file(home) => Refuse,
+        _ if gone(&asks) => Harness,
+        _ => read_asks(&asks, owner_ok),
+    }
 }
 
 /// The person's choice in `~/.derm/asks.json`, a control file like the rest
@@ -418,9 +468,13 @@ fn bound_in(file: &Path, mountinfo: Option<&str>) -> bool {
 }
 
 /// What becomes of an ask no approver answered, as `derm status`, `derm
-/// init` and `derm doctor` say it.
-pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
-    if on {
+/// init` and `derm doctor` say it. `none`: there is no policy file.
+pub(crate) fn ask_fallback_line(on: bool, none: bool) -> &'static str {
+    if on && none {
+        "an ask derm's approver does not answer: the agent's own prompt, where it has one (you have no policy file; once ~/.derm/policy.json exists such an ask is refused, unless ~/.derm/asks.json says otherwise)"
+    } else if none {
+        "an ask derm's approver does not answer: refused (you have no policy file, and ~/.derm/asks.json or this machine keeps the agent's own prompt off)"
+    } else if on {
         "an ask derm's approver does not answer: the agent's own prompt, where it has one (askFallback \"harness\" in ~/.derm/asks.json; safe only where nothing but a person can answer that prompt)"
     } else {
         "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/asks.json)"
@@ -451,7 +505,16 @@ pub(crate) fn unused_policy_warning(home: Option<&Path>) -> Option<String> {
     super::given::unused_policy(Path::new(&named), home?)
 }
 
-/// Whether the person opted in, as a gate started here reads it.
+/// [`ask_fallback_line`] for the person at `home`.
+pub(crate) fn ask_line(home: Option<&Path>) -> &'static str {
+    ask_fallback_line(
+        asks_go_to_the_harness(home),
+        home.is_some_and(no_policy_file),
+    )
+}
+
+/// Whether such an ask goes to the agent's prompt, as a gate started here
+/// reads it.
 pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
     let mut env = crate::gate::daemon::Env::process();
     if let Some(h) = home {

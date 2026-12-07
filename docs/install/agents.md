@@ -4,7 +4,7 @@
 
 Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the daemon's approver (`derm watch --approve`) and is a deny when nobody answers there ([What an ask becomes](#what-an-ask-becomes)). The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
 
-Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks, and every agent then denies every tool call unless `derm watch --approve` is running and you answer yes. Some agents have a prompt of their own that `askFallback` can use: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent, OpenClaw, OpenClaude, Qwen Code, GitHub Copilot CLI, Grok Build, Antigravity CLI, Amp and Cline CLI. The others have none: Codex, OpenCode, Kilo Code, Droid, Command Code, Kimi Code, Auggie, Cursor, goose, Mistral Vibe, Crush and Kiro CLI. (Cursor has one for an MCP call, which it decides in `beforeMCPExecution`, and none for its other tools.) The format is in [the policy contract](../../contracts/policy.md).
+Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks. With no approver open, an agent that has a prompt of its own then shows that, and the others deny every tool call ([With no policy file](#with-no-policy-file)). These have one, which `askFallback` can use too: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent, OpenClaw, OpenClaude, Qwen Code, GitHub Copilot CLI, Grok Build, Antigravity CLI, Amp and Cline CLI. The others have none: Codex, OpenCode, Kilo Code, Droid, Command Code, Kimi Code, Auggie, Cursor, goose, Mistral Vibe, Crush and Kiro CLI. (Cursor has one for an MCP call, which it decides in `beforeMCPExecution`, and none for its other tools.) The format is in [the policy contract](../../contracts/policy.md).
 
 Claude Code and Codex take the published repository as a plugin marketplace by name. The other agents install from a folder: the source of a release, or a clone.
 
@@ -91,6 +91,12 @@ Some chats can never reach the approver. There every ask is a deny, so give what
 | Any | Cline CLI: it gives derm's plugin 3 seconds, too short to wait for you |
 | In full access | all, as before ([derm setup](setup.md), "Asks with no one to answer") |
 
+### With no policy file
+
+With nothing at `~/.derm/policy.json` you have given derm no rules to keep, so an ask no approver was there to answer goes to the agent's own prompt, where it has one. Once a policy file exists, one derm can read or not, such an ask is refused. A project's files, the agent's settings and variables do not count. On an agent account or under the agents' user, and in an sbx VM, it is always refused. Under srt it is what `derm run` found when the chat started. A home folder whose disk is not mounted looks like one with no policy file. `{ "version": 1, "askFallback": "refuse" }` in `~/.derm/asks.json` refuses it here too.
+
+A tool call that names `~/.derm` asks, so an agent does not delete or move your policy with no one asked. A script that runs as you can: it can delete the file, and your rules with it, or write rules of its own. derm does not hold against a program running as you.
+
 **The agent's own prompt instead.** Write `~/.derm/asks.json`, beside your policy and writable by you alone (`chmod 600`):
 
 ```json
@@ -101,7 +107,7 @@ An ask no approver was there to answer then goes to the agent's own prompt, wher
 
 Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands ([changelog](https://code.claude.com/docs/en/changelog)). On current versions Claude Code's docs say the question normally goes to the prompt, with exceptions: a subagent handing back its result, for one, runs without it ([hooks](https://code.claude.com/docs/en/hooks)). In tests on 2.1.337 with a stand-in model, auto mode did not answer it. Other versions were not tested, nor was the server-side check auto mode normally uses. Auto mode is not the only thing that can answer that prompt, so turn this setting on only where you know that only a person can.
 
-The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, when your policy file cannot be used (having none is fine, but not under srt on Linux), in a chat under the agents' user, and in an sbx VM. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did. `derm status` and `derm init` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
+The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, when your policy file cannot be used (having none is fine), in a chat under the agents' user, and in an sbx VM. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did. `derm status`, `derm init` and `derm doctor` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
 
 ## Upgrading to this version
 
