@@ -865,7 +865,8 @@ mod tests {
         // PC-1: derm's hooks name the bridge folder in their own arguments.
         name_bridge(&mut args, "/run/derm-agent/1000/c1-x").unwrap();
         for event in ["PreToolUse", "PostToolUse"] {
-            let i = args.iter().rposition(|w| w == "--settings").unwrap();
+            let end = args.iter().position(|w| w == "--").unwrap();
+            let i = args[..end].iter().rposition(|w| w == "--settings").unwrap();
             let v: Value = serde_json::from_str(&args[i + 1]).unwrap();
             let words = v["hooks"][event].as_array().unwrap().iter();
             let mut words = words.map(|g| g["hooks"][0]["args"].to_string());
