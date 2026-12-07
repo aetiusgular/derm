@@ -5,8 +5,8 @@
 // into an ask, and runs after the control-file check, which is unchanged.
 //
 // A file tool's path is read as given, in each form a tool may turn it into,
-// and where each really leads, with every link followed. What cannot be read
-// as one plain path asks, so a spelling nobody thought of asks. The check runs before the write, so a link swapped in
+// and where each really leads, with every link followed. A path that is
+// not plain by `plainPath` asks. The check runs before the write, so a link swapped in
 // between is not seen. A shell command is text: where its paths lead is not
 // looked up. Canonical copy: packages/derm-claude-plugin/src/core/; derm-pi
 // carries the same bytes in src/.
@@ -40,12 +40,20 @@ export const RUNS_LATER_PATHS = [
 const RUNS_TEXT = new Set(["exec", "execute_code", "code_exec", "write_stdin", "monitor", "shell_command", "run_command", "run_commands", "process"]);
 /** Built-in or MCP, a tool with one of these in its name changes files. */
 const WRITES = /write|edit|patch|replace|create|append|insert|update|save|move|rename|copy|delete|remove|link|upload|put/;
-/** Input fields that name a file or folder. */
-const PATH_FIELD = /(?:paths?|files?|file_?names?|folders?|dir|directory|targets?|dest|destination|uri)$/i;
+/** The agents' own file tools (main's `WRITERS`, gate/taint/facts.rs). */
+const FILE_TOOLS = new Set(["write", "edit", "multiedit", "notebookedit", "apply_patch", "patch", "write_file", "replace", "create", "edit_file", "write_to_file", "replace_file_content", "str_replace_editor"]);
+/** Of those, the ones that take nothing but a path and the whole text. */
+const WHOLE_FILE = new Set(["write", "write_file", "create", "write_to_file"]);
+/** A tool whose name starts with one of these reads. */
+const READS = /^(?:cat|check|count|describe|diff|explain|fetch|find|get|glob|grep|hover|inspect|list|log|lookup|ls|query|read|search|show|stat|status|tree|view)(?:_|$)/;
+/** Input fields that name a file or folder; a `profile` does not. */
+const PATH_FIELD = /(?:paths?|(?<!pro)files?|file_?names?|folders?|dir|directory|targets?|dest|destination|uri)$/i;
 /** Fields that name a file in some tools and something else in others. */
 const MAYBE_PATH_FIELD = /(?:^|[a-z]_|[a-z](?=[A-Z]))(?:source|src|url|to|from)$/i;
-const CELL_TEXT = /^(?:new|old)_?source$/i;
-/** Tools whose every such field is a file. */
+const MOVE_FIELD = /rename|move|new_?name|^to$/i;
+/** Fields that hold a file's text: the last word says so. */
+const TEXT_FIELD = /(?:^|_|[a-z](?=[A-Z])|^(?:old|new))(?:contents?|text|string|str)$|^(?:new|old)_?source$/i;
+/** Tools whose every field that may name a file does. */
 const MOVES = /move|rename|copy|link/;
 const MAX_PATH = 4096;
 const MAX_TEXT = 65536;
@@ -54,8 +62,14 @@ const MAX_FORMS = 64;
 /** Addresses of other machines. A tool may still take one for a path, so where it would lead is looked up too. */
 const REMOTE = /^(?:https?|wss?|ftps?|sftp|ssh|git|s3|gs|mailto|data):/i;
 const SCHEME = /^([a-z][a-z0-9+.-]*):/i;
-/** Control characters, a backslash, spaces other than the plain one, invisible characters, half a character. */
-const UNREADABLE = /[\u0000-\u001f\u007f-\u00a0\\\u00ad\u061c\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]|\p{Cs}/u;
+/** Never in a plain path: a control character, half a character. */
+const BROKEN = /[\p{Cc}\p{Cs}]/u;
+/** Unicode's other characters (format, private use, unassigned) and every space but the plain one. */
+const ODD = /(?! )[\p{C}\p{Z}]/u;
+const ODD_ALL = /(?! )[\p{C}\p{Z}]/gu;
+const UNSEEN_ALL = /[\p{C}\p{Default_Ignorable_Code_Point}]/gu;
+/** A patch's own lines at the left edge; another one is not known. */
+const PATCH_LINE = /^\*\*\* (?:(?:Begin|End) Patch|End of File|(?:(?:Add|Update|Delete) File|Move to):.*)\s*$/;
 const QUOTE = "[\"'`\\u2018\\u2019\\u201c\\u201d]";
 const STRAY_END = new RegExp(`^(?:[ <]|${QUOTE})|(?:[ >]|${QUOTE})$`);
 
@@ -117,12 +131,17 @@ function named(text: string, control: readonly string[]): string | undefined {
   return l === undefined ? undefined : `a file that runs later (${l})`;
 }
 
-/** A value that names a file; `sure` when it can be nothing else, `text` when it is a line of text that may. */
+/** A value that names a file: `sure` when it can be nothing else, `text` when it is a text that may. */
 type Named = { value: string; sure: boolean; text?: boolean };
 
-function* patchFiles(text: string): Generator<Named> {
+/** What cannot be read as a target: no plain path, so it asks. */
+const UNKNOWN: Named = { value: "\0", sure: true };
+
+/** `strict`: the text is a patch and nothing else. */
+function* patchFiles(text: string, strict: boolean): Generator<Named> {
   // Split as a patch tool does: at the line feed alone.
   for (const line of text.split("\n")) {
+    if (line.startsWith("***") && strict && !PATCH_LINE.test(line)) yield UNKNOWN;
     const own = /^[ \t]*\*\*\* (?:(?:Add|Update|Delete) File|Move to): ?([^]+)$/.exec(line);
     if (own) yield { value: (own[1] as string).trimEnd(), sure: true };
     // A removed line of text can look like this too.
@@ -131,32 +150,78 @@ function* patchFiles(text: string): Generator<Named> {
   }
 }
 
-/** The files a call would write, by the fields that name them and a patch's own headers. */
+/** A text that may hold a target: the whole, and each line and word without the marks before it. */
+function* inText(text: string, words: boolean): Generator<Named> {
+  const lines = new Set(text.split("\n"));
+  if (lines.size > MAX_LINES) yield UNKNOWN;
+  else
+    for (const line of lines)
+      for (const w of words ? [line, ...line.split(/\s+/)] : [line]) {
+        const value = w.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd();
+        if (value !== "") yield { value, sure: false, text: true };
+      }
+}
+
+/** Every value of a call that could name a file it writes. No field clears another. */
 function writtenFiles(tool: string, input: unknown): Named[] {
-  const out = new Map<string, boolean>();
-  const add = (n: Named) => n.value !== "" && out.set(n.value, n.sure || out.get(n.value) === true);
+  const out = new Map<string, Named>();
+  const add = (n: Named) => {
+    const had = out.get(n.value);
+    if (n.value !== "" && (had === undefined || (n.sure && !had.sure) || (had.text === true && n.text !== true))) out.set(n.value, n);
+  };
+  const known = FILE_TOOLS.has(tool);
+  const edits = known && !WHOLE_FILE.has(tool);
+  const writes = WRITES.test(tool.slice(tool.lastIndexOf("/") + 1));
+  const value = (v: string, key: string): void => {
+    const patch = tool === "apply_patch" || /patch|diff/i.test(key);
+    const targets = patch || /patch/.test(tool) ? [...patchFiles(v, patch && v.includes("*** Begin Patch"))] : [];
+    targets.forEach(add);
+    if (PATH_FIELD.test(key)) add({ value: v, sure: writes });
+    else if (known && MOVE_FIELD.test(key)) add({ value: v, sure: true });
+    else if (TEXT_FIELD.test(key)) {
+      // A target may be written into an edit's text too; a file's whole text is only text.
+      if (edits) for (const n of [...patchFiles(v, false), ...inText(v, false)]) add({ value: n.value, sure: n === UNKNOWN, text: true });
+    } else if (MAYBE_PATH_FIELD.test(key)) add({ value: v, sure: writes && MOVES.test(tool), ...(writes ? {} : { text: true }) });
+    else if (targets.length > 0) return;
+    // A field derm has no source for, with room for a target of its own form.
+    else if (edits && v.includes("\n")) add(UNKNOWN);
+    else if (known) for (const n of inText(v, true)) add(n);
+    else add({ value: v, sure: false, text: true });
+  };
   const walk = (v: unknown, key: string, depth: number): void => {
-    // Too deep to read: no path, so it asks.
-    if (depth > 64) add({ value: "\0", sure: true });
-    else if (typeof v === "string") {
-      if (PATH_FIELD.test(key)) add({ value: v, sure: true });
-      else if (MAYBE_PATH_FIELD.test(key) && !CELL_TEXT.test(key)) add({ value: v, sure: MOVES.test(tool) });
-      if (/patch/.test(tool) || /patch|diff/i.test(key)) for (const n of patchFiles(v)) add(n);
-    } else if (Array.isArray(v)) for (const x of v) walk(x, key, depth + 1);
+    if (depth > 64) add(UNKNOWN);
+    else if (typeof v === "string") value(v, key);
+    else if (Array.isArray(v)) for (const x of v) walk(x, key, depth + 1);
     else if (typeof v === "object" && v !== null) for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
   };
   walk(input, "", 0);
-  return [...out].map(([value, sure]) => ({ value, sure }));
+  return [...out.values()];
 }
 
 export function writtenPaths(tool: string, input: unknown): string[] {
-  return writtenFiles(tool, input).map((n) => n.value);
+  return writtenFiles(tool, input).flatMap((n) => (n.sure ? [n.value] : []));
 }
 
-/** Whether a tool can only take `given` for the one path it spells (after an `@` some tools drop). */
-export function plainPath(given: string): boolean {
-  const p = given.startsWith("@") ? given.slice(1) : given;
-  if (p === "" || given.length > MAX_PATH || UNREADABLE.test(p) || STRAY_END.test(p)) return false;
+/** Whether a name is odd only in ways a real file's can be: macOS puts U+202F in a screenshot's, joined emoji hold U+200D. */
+function oddName(p: string): boolean {
+  return ODD.test(p) || p !== p.normalize("NFC");
+}
+
+/**
+ * Whether `given` is spelled as a plain path, after an `@` some tools drop:
+ * in Unicode's composed form (NFC), of letters, marks, numbers, punctuation,
+ * symbols and the plain space, with none of the rest below. `there`: the file
+ * exists by this exact name, so an odd name is its own.
+ */
+export function plainPath(given: string, windows = process.platform === "win32", there = false): boolean {
+  let p = given.startsWith("@") ? given.slice(1) : given;
+  if (p === "" || given.length > MAX_PATH || BROKEN.test(p) || STRAY_END.test(p) || (!there && oddName(p))) return false;
+  if (windows) {
+    p = p.replaceAll("\\", "/");
+    if (p.startsWith("//")) return false;
+    if (/^[a-z]:\//i.test(p)) return !p.slice(2).includes(":");
+  }
+  if (p.includes("\\")) return false;
   // Another user's home, or a variable.
   if (/^~[^/]/.test(p) || /^\$[A-Z_{]/.test(p)) return false;
   const scheme = SCHEME.exec(p)?.[1]?.toLowerCase();
@@ -173,6 +238,7 @@ function formsOf(given: string): string[] | undefined {
     const next = [f.trim(), f.replace(/^@/, ""), f.replace(new RegExp(`^${QUOTE}([^]*)${QUOTE}$`), "$1")];
     next.push(f.replace(/^file:(?:\/\/(?:localhost(?=\/))?)?/i, ""));
     if (f.length <= MAX_PATH) {
+      if (/[^ -~]/.test(f)) next.push(f.normalize("NFC"), f.normalize("NFD"), f.normalize("NFKC"), f.replace(ODD_ALL, " "), f.replace(UNSEEN_ALL, ""));
       next.push(decoded(f));
       // `a.ts:12`, `a.ts#L1`, `a?x`: a place in the file.
       for (const m of f.matchAll(/[:?#]/g)) next.push(f.slice(0, m.index));
@@ -256,18 +322,13 @@ export function laterReason(call: LaterCall): string | undefined {
     const what = named(text, call.control);
     return what === undefined ? undefined : `input names ${what}`;
   }
-  if (!WRITES.test(name)) return undefined;
+  // An agent's own tool is judged by its name; an MCP tool is looked at unless its name says it reads.
+  const mcp = call.tool.includes("/");
+  if (!WRITES.test(name) && (!mcp || READS.test(name))) return undefined;
   const files = writtenFiles(call.tool, call.input);
-  if (!files.some((f) => f.sure) && (name === "apply_patch" || name === "patch" || name === "edit") && !call.tool.includes("/")) {
-    // An edit in a form of the agent's own: its whole text is all there is.
+  if (!files.some((f) => f.sure) && FILE_TOOLS.has(call.tool)) {
     const what = named(JSON.stringify(call.input) ?? "", call.control);
-    if (what !== undefined) return `input names ${what}`;
-    const lines = textLines(call.input);
-    // oh-my-pi's headers, `[path#tag]` and `\u00b6path#tag`.
-    const headers = lines.flatMap((l) => /^(?:\[([^\]#]+)#[^\]]*\]|\u00b6([^#]+)#.*)$/.exec(l.trim())?.slice(1) ?? []).filter((h) => h !== undefined);
-    if (headers.length === 0 || lines.length > MAX_LINES) return "an edit that names no file derm can read";
-    files.push(...headers.map((value) => ({ value, sure: true })));
-    for (const value of new Set(lines.map((l) => l.replace(/^[^\p{L}\p{N}._~/]+/u, "").trimEnd()))) if (value !== "") files.push({ value, sure: false, text: true });
+    return what === undefined ? "a write that names no file derm can read" : `input names ${what}`;
   }
 
   const where = guarded(call);
@@ -276,11 +337,6 @@ export function laterReason(call: LaterCall): string | undefined {
     if (why !== undefined) return why;
   }
   return undefined;
-}
-
-function textLines(v: unknown): string[] {
-  if (typeof v === "string") return v.split("\n");
-  return typeof v === "object" && v !== null ? Object.values(v).flatMap(textLines) : [];
 }
 
 /** Why a write to a file asks, for the files of one call. */
@@ -292,10 +348,12 @@ function guarded(call: LaterCall): (f: Named) => string | undefined {
   const folders = [...new Set(call.folders.filter((f): f is string => f !== undefined && path.isAbsolute(f)))];
   const bases = new Map(folders.map((f) => [f, whereItLeads(f)?.path ?? f]));
 
-  return ({ value, sure, text: line }) => {
-    // What derm cannot read as one plain path asks: a tool may read it as another.
-    if (sure && !plainPath(value)) return "a path derm cannot read as one plain path";
-    if (value.length > MAX_TEXT) return "a text too long to look for a path in";
+  const there = (p: string) => (path.isAbsolute(p) ? [p] : folders.map((f) => `${f}/${p}`)).some((a) => whereItLeads(a)?.last !== undefined);
+
+  return ({ value: given, sure, text: line }) => {
+    if (sure && !plainPath(given) && !(!BROKEN.test(given) && oddName(given) && plainPath(given, undefined, true) && there(given))) return "a path derm cannot read as one plain path";
+    if (given.length > MAX_TEXT) return line === true ? undefined : "a text too long to look for a path in";
+    const value = process.platform === "win32" ? given.replaceAll("\\", "/") : given;
     const forms = formsOf(value);
     if (forms === undefined) {
       if (sure) return "a path derm cannot read as one plain path";

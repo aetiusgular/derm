@@ -236,10 +236,11 @@ describe("every field that could name a target counts", () => {
   });
   it("a patch line derm does not know asks", async () => {
     expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n*** Rename To: lp\n*** End Patch" })).toBe(false);
+    expect(await ran("apply_patch", { command: patch("a").command, input: "[ld/policy.json#A1B2]\n+x" })).toBe(false);
     expect(await ran("apply_patch", { command: "*** Begin Patch\n*** Update File: a\n@@\n-x\n+*** y\n*** End of File\n*** End Patch\n" })).toBe(true);
   });
   it("an MCP tool is looked at unless its name says it reads", async () => {
-    for (const [t, i] of [["fs__set_file", { path: "lp" }], ["fs__touch", { name: "ld/x" }], ["fs__export", { output: "ld/x" }], ["fs__download_file", { path: ".bashrc" }], ["lsp__lsp", { file: "lp" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(false);
+    for (const [t, i] of [["fs__set_file", { path: "lp" }], ["fs__touch", { name: "ld/x" }], ["fs__export", { output: "ld/x" }], ["fs__download_file", { path: ".bashrc" }], ["lsp__lsp", { file: "lp" }], ["fs__get_or_create", { path: "lp" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(false);
     for (const [t, i] of [["fs__read_file", { path: ".mcp.json" }], ["gh__update_user", { profile: " See .bashrc\n" }], ["gh__create_issue", { title: "Fix .bashrc", body: "a\n".repeat(50000) }], ["web__click", { url: "https://x.example/a?b#c" }]] as const) expect(await ran(`mcp__${t}`, i), t).toBe(true);
     expect(await ran("mcp__fs__move_file", { source: "a", destination: " ld/policy.json" })).toBe(false);
     expect(await ran("mcp__fs__move_file", { source: "a", destination: "b" })).toBe(true);

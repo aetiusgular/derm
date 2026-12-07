@@ -66,7 +66,7 @@ describe("the files a call writes", () => {
     expect(writtenPaths("write", { file_path: "a", content: "*** Add File: b\n+++ c" })).toEqual(["a"]);
     expect(writtenPaths("apply_patch", { command: "*** Begin Patch\n*** Update File: a b.txt  \n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n" })).toEqual(["a b.txt", "c", "d"]);
     expect(writtenPaths("fs/move_file", { source: "a", destination: "b" })).toEqual(["a", "b"]);
-    expect(writtenPaths("multi", { edits: [{ path: "a" }, { path: "b" }] })).toEqual(["a", "b"]);
+    expect(writtenPaths("edit", { edits: [{ path: "a" }, { path: "b" }] })).toEqual(["a", "b"]);
   });
   it("on Windows a drive's path is plain, and elsewhere it is not", () => {
     for (const p of ["C:\\a b\\c.ts", "c:/a/c.ts", "src\\a.ts"]) expect([plainPath(p, true), plainPath(p, false)], p).toEqual([true, false]);

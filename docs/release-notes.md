@@ -26,7 +26,8 @@ No change to the policy's format or the protocol.
   - no `derm watch --approve` open.
 - **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents.
 - **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
-- **A file tool's write is checked where it really leads**, derm's own folder first. If derm cannot read the path as one plain path, or cannot tell where it leads, it asks.
+- **A file tool's write is checked where it really leads**, derm's own folder first. If the path is not plain, or derm cannot tell where it leads, it asks. Every field of an edit that could name a file counts.
+- **oh-my-pi's edits without a path field always ask.** derm has no source for their format. With no approver and without the setting above, oh-my-pi cannot edit that way.
 - **`derm status`** says where an ask goes now.
 
 ## What derm does not do
@@ -35,7 +36,7 @@ No change to the policy's format or the protocol.
 - `claude -p` in a folder you have not vetted is unsafe.
 - A script an agent runs can still write the files above.
 - Writes by shell commands through existing links are not covered.
-- An MCP tool is read by its name and its fields' names. One that writes under other names is not seen.
+- An MCP tool whose name says it reads (`get_`, `read_`, `list_`) is not looked at, so one that writes under such a name may not be seen.
 - Some agents run the call when the gate crashes or runs out of time. `derm status` says which.
 - `package.json` and `Makefile` do not ask. They run when someone runs them, and a question on every edit would be answered without reading.
 
