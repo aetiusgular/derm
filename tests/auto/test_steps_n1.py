@@ -895,7 +895,7 @@ class N1GateAllows(unittest.TestCase):
     installs the workspace-write preset's `policy`). Each runs through derm's
     own Codex dialect, `derm hook codex pre`, with a Codex PreToolUse input
     (hooks/src/schema.rs:280-296 at rust-v0.167.2): exit 0 allows, exit 2
-    blocks (hook/claude_format/codex.rs). Needs a derm build and its source:
+    blocks (hook/claude_format/codex.rs). Needs a debug build of derm and its source:
     N1_DERM (the binary) and N1_DERM_SRC (its checkout); "not run" without."""
 
     PA = "/srv/agents/pa"
@@ -918,7 +918,7 @@ class N1GateAllows(unittest.TestCase):
     def test_n1_parts_b_and_c_get_allow_from_derms_codex_hook(self):
         derm, src = os.environ.get("N1_DERM"), os.environ.get("N1_DERM_SRC")
         if not (derm and src):
-            self.skipTest("not run: set N1_DERM and N1_DERM_SRC to a derm build and its checkout")
+            self.skipTest("not run: set N1_DERM and N1_DERM_SRC to a debug build of derm and its checkout")
         preset = Path(src) / "crates" / "derm-cli" / "src" / "setup" / "presets" / "workspace-write.json"
         with tempfile.TemporaryDirectory() as d:
             policy = Path(d) / ".derm" / "policy.json"

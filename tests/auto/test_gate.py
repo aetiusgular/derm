@@ -99,6 +99,73 @@ class Gate(unittest.TestCase):
         self.assertEqual(gate.drift(more, ["node"], gate.NODE), ["node: node new.mjs"])
         self.assertEqual(gate.drift("", ["rust"], gate.RUST), ["rust: no steps read from ci.yml"])
 
+    def test_the_trusted_home_step_runs_as_root_only_where_ci_yml_has_it(self):
+        ci = (REPO / ".github/workflows/ci.yml").read_text()
+        step = """      - name: trusted home (root)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --workspace
+          t=$(cargo test -p derm-cli --test trusted_home --no-run --message-format=json | jq -r 'select(.target.name == "trusted_home" and .executable != null) | .executable')
+          cd crates/derm-cli && sudo env "PATH=$PATH" "$t" --ignored
+"""  # noqa: E501
+        at, plan = "      - name: macOS workspaces\n", gate.RUST + gate.NODE
+        self.assertIn(at, ci)
+        built = f'{{"executable":"{gate.TREE}/target/debug/deps/trusted_home-0a1b"}}'
+        good = "test result: ok. 14 passed; 0 failed; 0 ignored"
+        for name, text, build, ran, moved, want, runs in (
+            ("no such step", ci, built, (0, good), False, 0, 0),
+            ("there", ci.replace(at, step + at), built, (0, good), False, 0, 1),
+            ("changed", ci.replace(at, step.replace(" --ignored", "") + at), built, (0, good), False, 1, 0),
+            (
+                "one fails",
+                ci.replace(at, step + at),
+                built,
+                (101, "test result: FAILED. 13 passed; 1 failed;"),
+                False,
+                1,
+                1,
+            ),
+            ("none ran", ci.replace(at, step + at), built, (0, "test result: ok. 0 passed; 0 failed;"), False, 1, 1),
+            ("not built", ci.replace(at, step + at), "", (0, good), False, 1, 0),
+            ("the machine changed", ci.replace(at, step + at), built, (0, good), True, 1, 1),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                os.makedirs(d + "/.github/workflows")
+                Path(d, ".github/workflows/ci.yml").write_text(text)
+                with (
+                    mock.patch.object(gate, "prepare", return_value=None),
+                    mock.patch.object(gate, "RUST", []),
+                    mock.patch.object(gate, "NODE", []),
+                    mock.patch.object(gate, "drift", lambda t, jobs, _, f=gate.drift: f(t, jobs, plan)),
+                    mock.patch.object(gate, "as_gate", return_value=(0, build)),
+                    mock.patch.object(gate, "as_root", return_value=ran) as root,
+                    mock.patch.object(gate, "machine", side_effect=[1, 2 if moved else 1]),
+                    mock.patch.object(gate, "log"),
+                    mock.patch("builtins.print"),
+                ):
+                    self.assertEqual(gate.main("gate", d), want)
+                self.assertEqual(root.call_count, runs)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root for its namespaces")
+    def test_the_root_step_reaches_no_sign_in_and_leaves_the_machine_as_it_was(self):
+        with tempfile.TemporaryDirectory(dir="/var/lib") as d:
+            os.makedirs(d + "/crates/derm-cli")
+            exe = Path(d, "t")
+            exe.write_text(
+                "#!/bin/sh\necho x > /tmp/p; mount --bind /tmp/p /etc/passwd && cat /etc/passwd\n"
+                "ls -A /root /srv/signin 2>/dev/null; ls -d /proc/[0-9]* | wc -l; echo $1; sleep 600 &\n"
+            )
+            exe.chmod(0o755)
+            before = gate.machine()
+            with mock.patch.object(gate, "TREE", d):
+                rc, text = gate.as_root(str(exe))
+            if "Operation not permitted" in text or "unshare failed" in text:
+                self.skipTest(text.strip()[:200])
+            self.assertEqual((rc, text.split()[0], text.split()[-1]), (0, "x", "--ignored"), text)
+            self.assertLess(int(text.split()[-2]), 6, text)
+            self.assertEqual(gate.machine(), before)
+
     def test_a_tests_own_text_never_reads_as_a_usage_limit_or_a_sign_in(self):
         for words in (
             "You’ve hit your usage limit.",

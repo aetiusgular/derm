@@ -744,16 +744,17 @@ def nobody_of(src):
 @functools.cache
 def gate_source(src):
     """(derm's line for the gate hook, for the result hook, what it puts for
-    {bridge} or None) as project.rs `codex_gate_args` writes them."""
+    {bridge} or None, the two timeouts) as project.rs `codex_gate_args` writes them."""
     body = re.search(r"^pub\(crate\) fn codex_gate_args\(.*?^}$", source(CLI + "run/user/project.rs"), re.S | re.M)
     quoted = r'"((?:[^"\\]|\\.)*)"'
     code = re.sub(r"^\s*//.*$", "", body[0], flags=re.M) if body else ""
     pre, post = (re.findall(rf"let {n} = format!\(\s*{quoted}\s*,?\s*\);", code, re.S) for n in ("pre", "post"))
     own = re.findall(rf"let bridge = bridge\.map_or_else\(String::new, \|b\| format!\({quoted}\)\);", code)
-    form = [x.count("{bridge}") for x in (*pre, *post)], len(own), "bridge" in code
-    if form not in (([0, 0], 0, False), ([1, 1], 1, True)):
+    waits = [int(x) for x in re.findall(r"_tool_use\", (?:pre|post), (\d+)u64\)", code)]
+    form = len(waits), [x.count("{bridge}") for x in (*pre, *post)], len(own), "bridge" in code
+    if form not in ((2, [0, 0], 0, False), (2, [1, 1], 1, True)):
         raise ValueError("derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source")
-    return *(re.sub(r"\\(.)", r"\1", x) for x in (*pre, *post)), own[0] if own else None
+    return *(re.sub(r"\\(.)", r"\1", x) for x in (*pre, *post)), own[0] if own else None, waits
 
 
 def bridged():
@@ -763,7 +764,7 @@ def bridged():
 
 def gate_lines(derm, bridge):
     """The two command lines derm gives Codex for its hooks, whole."""
-    *lines, own = gate_source(SRC)
+    *lines, own, _ = gate_source(SRC)
     more = own.replace("{b}", bridge) if own else ""
     return [re.sub(r"\{\{|\}\}", lambda m: m[0][0], x.replace("{derm}", derm).replace("{bridge}", more)) for x in lines]
 

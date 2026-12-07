@@ -2218,7 +2218,7 @@ class TapCmp(unittest.TestCase):
         self.assertIsNone(st.root_check(self.result(), good))
         own = self.bridged()
         self.assertIn("mismatch (C22)", st.root_check(self.result(execs=self.execs(self.named_line())), good) or "")
-        with mock.patch.object(st.di, "gate_source", lambda src: (*new, self.NAMED)):
+        with mock.patch.object(st.di, "gate_source", lambda src: (*new, self.NAMED, [120, 30])):
             honest = self.execs(self.named_line())
             self.assertIsNone(st.root_check(self.result(execs=honest), good))
             self.assertEqual(st.judge_tapped(self.result(execs=honest), good)[0], "ok")
@@ -2263,6 +2263,16 @@ class TapCmp(unittest.TestCase):
                     self.assertIn("mismatch (C22)", st.root_check(self.result(execs=honest), rows) or "")
             with mock.patch.object(st, "owner", lambda: 2):
                 self.assertIn("no bridge folder", st.root_check(self.result(execs=honest), good))
+            for pin in (hooks_pin(), "hooks={}"):  # another spelling of `-c` is a second pair (C35R-1)
+                for more in (["--config", pin], ["--config=" + pin], ["-c" + pin], ["-c=" + pin]):
+                    with self.subTest(more[0][:12]):
+                        execs = [
+                            dict(x, argv=[*x["argv"], *more]) if x["argv"] == self.named_line() else x for x in honest
+                        ]
+                        self.assertIn("Codex's line", st.root_check(self.result(execs=execs), good) or "")
+            # Another timeout, with its own hash (C35R-2).
+            with mock.patch.object(st.di, "gate_source", lambda src: (*new, self.NAMED, [1, 30])):
+                self.assertIn("hooks on Codex's line", st.root_check(self.result(execs=honest), good) or "")
             # The old form, every part of it, under a derm that names the folder.
             self.PRE, self.POST, self.MORE = GATE_PRE, GATE_POST, ()
             self.assertIn("hooks on Codex's line", st.root_check(self.result(), good))

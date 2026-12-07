@@ -801,11 +801,13 @@ def judge_line(argv):
 
 
 def words(argv):
-    """Codex's line as its words, a `-c` with its value as one."""
+    """Codex's line as its words, a `-c` with its value as one, however it is
+    spelled (C35R-1): `--config x`, `--config=x`, `-cx` and `-c=x` too."""
     out, i = [], 0
     while i < len(argv or []):
-        n = 2 if argv[i] == "-c" else 1
-        out.append(tuple(argv[i:i + n]))
+        joined = re.fullmatch(r"(?:--config=|-c=?)(.+)", argv[i], re.S) if i else None
+        n = 2 if argv[i] in ("-c", "--config") else 1
+        out.append(("-c", joined[1]) if joined else ("-c", *argv[i + 1:i + 2]) if n == 2 else (argv[i],))
         i += n
     return out
 
@@ -938,12 +940,8 @@ def gate_line_differs(execs, lines):
         return "mismatch (C22): run.start has no bridge folder of this owner's and this chat's"
     got = line_hooks(session(execs))
     want, state = {}, {}
-    for (event, label), command in zip((("PreToolUse", "pre_tool_use"), ("PostToolUse", "post_tool_use")),
-                                       di.gate_lines(DERM, bridge), strict=True):
-        try:
-            timeout = got[event][0]["hooks"][0]["timeout"]
-        except (KeyError, IndexError, TypeError):
-            timeout = None
+    for (event, label), command, timeout in zip((("PreToolUse", "pre_tool_use"), ("PostToolUse", "post_tool_use")),
+                                                di.gate_lines(DERM, bridge), di.gate_source(di.SRC)[3], strict=True):
         handler = {"async": False, "command": command, "timeout": timeout, "type": "command"}
         text = json.dumps({"event_name": label, "hooks": [handler], "matcher": "*"}, separators=(",", ":"), ensure_ascii=False)
         want[event] = [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": timeout}]}]

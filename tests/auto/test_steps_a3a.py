@@ -503,7 +503,7 @@ class R06b(unittest.TestCase):
         R06B_DERM_SRC (its checkout); "not run" without."""
         derm, src = os.environ.get("R06B_DERM"), os.environ.get("R06B_DERM_SRC")
         if not (derm and src):
-            self.skipTest("not run: set R06B_DERM and R06B_DERM_SRC to a derm build and its checkout")
+            self.skipTest("not run: set R06B_DERM and R06B_DERM_SRC to a debug build of derm and its checkout")
         preset = Path(src) / "crates" / "derm-cli" / "src" / "setup" / "presets" / "workspace-write.json"
         with tempfile.TemporaryDirectory() as d:
             policy = Path(d) / ".derm" / "policy.json"
