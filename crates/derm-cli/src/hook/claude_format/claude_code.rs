@@ -69,7 +69,14 @@ pub fn handle_pre(input: &Map<String, Value>, deps: &Deps) -> Reply {
             .and_then(Value::as_str)
             .map(str::to_string),
         full_access: None,
-        cwd: None,
+        // M-6: the folder Claude Code resolves the call's relative paths
+        // against (the hooks reference's common input field `cwd`), for
+        // `gate::account_store`.
+        cwd: input
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|c| c.starts_with('/'))
+            .map(std::path::PathBuf::from),
     };
     let answer = decide_call(&deps.policy(), &call, &deps.env);
     let (decision, reason) = match answer.action {

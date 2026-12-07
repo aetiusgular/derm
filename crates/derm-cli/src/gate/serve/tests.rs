@@ -1661,8 +1661,13 @@ fn ai_7_with_a_decision_id_the_approve_names_that_decision() {
 #[test]
 fn ai_7_a_plugins_narrowing_keeps_the_decisions_name_and_a_widening_is_refused() {
     let se = session(FIXTURE_POLICY, &[]);
+    // The index exists: since separate review 4 (RV4-1) Pi's read of a
+    // missing path asks (Pi is outside `CHECKED_READERS`).
+    std::fs::create_dir_all(se.cwd.join("memory")).unwrap();
+    std::fs::write(se.cwd.join("memory/INDEX.md"), "x").unwrap();
     // Pi's memory index: an allow narrowed to an ask, in the plugin's words.
-    let call = json!({"tool": "read", "input": {"path": "memory/INDEX.md"}, "chat": "c-1", "toolUseId": "t1"});
+    let index = se.cwd.join("memory/INDEX.md");
+    let call = json!({"tool": "read", "input": {"path": index}, "chat": "c-1", "toolUseId": "t1"});
     let d = json!({"id": 1, "op": "decide", "call": call});
     let first = run_lines(&se, "pi", &[hello("pi"), d.clone()], yes());
     let mut narrowed = without_id(&first.replies[1]);

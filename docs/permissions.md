@@ -30,8 +30,8 @@ Destructive commands (`rm -rf ~`, `dd` to a disk, `kill -9 -1`) ask in every set
 |---|---|---|
 | Project folder | the default preset, `crates/derm-cli/src/setup/presets/workspace-write.json` | write roots, `crates/derm-cli/src/run/plan.rs` |
 | Other folders | the preset's `read` rule; shell text step 7b in `crates/derm-core/src/policy.rs` (`allow_steps`) | `denyRead` and `allowWrite`, `run/plan.rs` |
-| Secrets | `SECRET_PATHS`, step 7d, `crates/derm-core/src/policy.rs` | `denyRead`, `run/plan.rs` |
-| Files that run later | `RUNS_LATER_PATHS` and `CONTROL_PATHS`, steps 7a and 7d | srt's own read-only list |
+| Secrets | `SECRET_PATHS`, step 7d, `crates/derm-core/src/policy.rs`; an agent account's sign-in store, by the path a file tool names, the other spellings it opens when that path is missing, and where its links lead (also in `derm acp`), `crates/derm-cli/src/gate/account_store.rs` | `denyRead`, `run/plan.rs` |
+| Files that run later | `RUNS_LATER_PATHS` and `CONTROL_PATHS`, steps 7a and 7d; an agent account's Pi chat folders, `gate/account_store.rs` | srt's own read-only list |
 | Network | `METADATA_ADDRESSES`, step 7d | `network.allowedDomains`, `run/plan.rs` |
 | Running downloaded code | `command::stdin_program` (step 7d); package installs, `crates/derm-core/src/installs/` | the same allow list |
 | Computer use | `computerUse.on` in `~/.derm/settings.json`, off by default (`crates/derm-cli/src/setup/mod.rs`) | `derm cu` ([docs](verbs/cu.md)) |
@@ -47,12 +47,14 @@ An ask or a deny that one of the eight covers starts with its name, so the agent
 |---|---|
 | project folder | a `git push` after the chat was tainted |
 | other folders | a shell command that names `~` |
-| secrets | a secret path; a secret-like value in a command or a write |
-| files that run later | a harness's or git's own hook and settings files; git config that names a program; a file that runs later; a protected write after taint |
+| secrets | a secret path; a secret-like value in a command or a write; a file tool's path in an agent account's sign-in store, or a search from a folder above one |
+| files that run later | a harness's or git's own hook and settings files; git config that names a program; a file that runs later; a protected write after taint; a file tool's path in an agent account's Pi chat folders |
 | network | `ANTHROPIC_BASE_URL` or `CHATGPT_BASE_URL`; a cloud metadata address; a new host after taint |
 | running downloaded code | a program read from a pipe; a package install |
 | computer use | none yet: it is off unless you turn it on |
 | derm itself | derm's own files and program; the preset's `derm` command rules; a command that stops derm's daemon |
+
+In an agent account's chat, where derm's OpenClaw plugin is loaded, the gate refuses OpenClaw's tools that change files (`write`, `edit`, `apply_patch`, `file_write` and `nodes`), whatever the policy says. `derm run` does not load the plugin in an account chat, and says so at the start: OpenClaw's calls run ungated there. Use Claude Code, Codex or Pi on an account.
 
 ## Step P's records (agent accounts, Linux)
 

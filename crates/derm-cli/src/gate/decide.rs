@@ -1,6 +1,8 @@
-//! What `derm acp` decides, with no I/O: the policy against an ACP tool
-//! call, and against the client-side requests an agent sends (toolkit plan
-//! T2.9; note AQ section 7; corner cases 71, 73, 83).
+//! What `derm acp` decides: the policy against an ACP tool call, and against
+//! the client-side requests an agent sends (toolkit plan T2.9; note AQ
+//! section 7; corner cases 71, 73, 83). The only I/O is M-6's account-store
+//! check (`super::account_store`, added by fix pass 1 for separate review
+//! 1's RV1-4), which resolves a named path through links.
 //!
 //! ACP v1 (schema 1.29.1, `agentclientprotocol/agent-client-protocol` at
 //! `0e486bc`, read 3 Nov 2026):
@@ -179,6 +181,18 @@ pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
         action = Action::Ask;
         reason = format!("unnamed ACP call ({}), {reason}: ask", d.normalized_tool);
     }
+    // M-6 (RV1-4): a call whose input reaches an agent account's sign-in
+    // store or Pi chat folder asks, as `gate::core` does for the hooks.
+    if action == Action::Allow {
+        if let Some(why) = store_reason(
+            Some(&ctx.harness),
+            &d.normalized_tool,
+            info.raw_input.as_ref(),
+        ) {
+            action = Action::Ask;
+            reason = why;
+        }
+    }
     // Case 83: in full access nobody is asked.
     if ctx.full_access && action == Action::Ask {
         action = Action::Deny;
@@ -245,6 +259,9 @@ pub struct ClientCall {
 /// to the client, which writes or not.
 pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+    if let Some(why) = client_store("write", params) {
+        return store_refused(path, why);
+    }
     let content = params.get("content").and_then(Value::as_str).unwrap_or("");
     client_request(ctx, "write", format!("{path}\n{content}"))
 }
@@ -253,7 +270,51 @@ pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
 /// review L2: a read the agent could not make itself is still one).
 pub fn client_read(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+    if let Some(why) = client_store("read", params) {
+        return store_refused(path, why);
+    }
     client_request(ctx, "read", path.to_string())
+}
+
+/// M-6's refusal as a client call: no approver is asked about it.
+fn store_refused(path: &str, reason: String) -> ClientCall {
+    ClientCall {
+        action: Action::Deny,
+        reason,
+        text: path.to_string(),
+    }
+}
+
+/// M-6's reason when `input` reaches an agent account's sign-in store or Pi
+/// chat folder, from `derm acp`'s own folder and `$HOME`: `<permission>,
+/// <why>`, as the hooks name it. `harness` is set for the agent's own tool
+/// (the `permission` route), which gets `account_store::check_for` and so
+/// its fail-safes, as the hooks do (separate review 4, open item 1); a
+/// client `fs/*` request (`None`) is opened by the client as written and
+/// gets `account_store::check` (RV2-1).
+fn store_reason(harness: Option<&str>, tool: &str, input: Option<&Value>) -> Option<String> {
+    let home = std::env::var("HOME").ok();
+    let input = input?;
+    let (step, why) = match harness {
+        Some(h) => super::account_store::check_for(h, tool, input, None, home.as_deref()),
+        None => super::account_store::check(tool, input, None, home.as_deref()),
+    }?;
+    Some(match derm_core::policy::permission_of(step) {
+        Some(p) => p.reason(&why),
+        None => why,
+    })
+}
+
+/// An `fs/*` request whose `path` reaches an agent account's store: refused.
+/// The client runs it with its own rights and derm has no ask to offer for
+/// it, so the safe side of M-6's ask is a refusal. `tool` is the request's
+/// own (`read` or `write`); `account_store::check` gives no request Pi's NFD
+/// fail-safe, since the client opens the path as written (separate review
+/// 2, RV2-1).
+fn client_store(tool: &str, params: &Value) -> Option<String> {
+    let path = params.get("path").and_then(Value::as_str)?;
+    store_reason(None, tool, Some(&serde_json::json!({ "path": path })))
+        .map(|why| format!("{why}; derm refuses a client request into it"))
 }
 
 /// The text a `terminal/create` runs: `NAME=value` for each variable, the
@@ -382,7 +443,13 @@ mod tests {
     #[test]
     fn a_named_call_is_matched_by_its_name() {
         let c = ctx(r#"[{"tool":"read_file","action":"allow"},{"tool":"bash","action":"deny"}]"#);
-        let v = permission(&c, &info(Some("read_file"), "read", json!({"path": "/x"})));
+        // A file that exists: since separate review 4 (open item 1) the
+        // agent's own read of a missing path asks (`check_for`).
+        let file = std::env::current_exe().unwrap();
+        let v = permission(
+            &c,
+            &info(Some("read_file"), "read", json!({ "path": file })),
+        );
         assert_eq!((v.decision, v.named), ("allow", true));
         assert_eq!(
             answer(&v, &options()),
@@ -548,11 +615,122 @@ mod tests {
         // A named call's allow survives a plain title, and a title naming a
         // control file asks.
         let c = ctx(r#"[{"tool":"read_file","action":"allow"}]"#);
-        let mut i = info(Some("read_file"), "read", json!({"path": "/w/a"}));
+        // A file that exists (separate review 4, open item 1: a missing one
+        // asks).
+        let file = std::env::current_exe().unwrap();
+        let mut i = info(Some("read_file"), "read", json!({ "path": file }));
         i.title = Some("Reading a".into());
         assert_eq!(permission(&c, &i).decision, "allow");
         i.title = Some("Reading ~/.codex/config.toml".into());
         assert_eq!(permission(&c, &i).decision, "ask");
+    }
+
+    /// Separate review 1, RV1-4: `derm acp` decides here, not through
+    /// `gate::core::decide_call`, so M-6's account-store check is run here
+    /// too. A tool call that names an agent account's store asks whatever
+    /// the policy allows (a deny in full access); a client `fs/*` request
+    /// that names one is refused, since derm cannot ask about it.
+    #[test]
+    fn m6_rv1_4_an_acp_call_or_client_request_into_an_accounts_store_is_not_allowed() {
+        let store = "/var/lib/derm/agents/box/signin/codex/auth.json";
+        let c = ctx(
+            r#"[{"tool":"read_file","action":"allow"},{"tool":"read","action":"allow"},{"tool":"write","action":"allow"}]"#,
+        );
+        for raw in [
+            json!({"path": store}),
+            json!({"file_path": "/var/lib/derm/agents/box/projects/0123456789abcdef/home/../../../signin/codex/auth.json"}),
+            json!({"absolute_path": "/var/lib/derm/agents/box/pi-chats/abc/settings.json"}),
+        ] {
+            let v = permission(&c, &info(Some("read_file"), "read", raw.clone()));
+            assert_eq!(v.decision, "ask", "{raw}: {v:?}");
+            assert_eq!(answer(&v, &options()), Answer::Forward);
+        }
+        let mut full = ctx(r#"[{"tool":"read_file","action":"allow"}]"#);
+        full.full_access = true;
+        let v = permission(
+            &full,
+            &info(Some("read_file"), "read", json!({"path": store})),
+        );
+        assert_eq!(v.decision, "deny", "{v:?}");
+        let call = client_read(&c, &json!({"sessionId": "s", "path": store}));
+        assert_eq!(call.action, Action::Deny, "{call:?}");
+        let call = client_write(
+            &c,
+            &json!({"sessionId": "s", "path": "/var/lib/derm/agents/box/pi-chats/abc/settings.json", "content": "{}"}),
+        );
+        assert_eq!(call.action, Action::Deny, "{call:?}");
+        // The control: an ordinary path stays allowed on every route. The
+        // agent's own read is of a file that exists: since separate review
+        // 4 (open item 1, agreed there), the `permission` route gets
+        // `check_for(ctx.harness)`, so gemini's read of the missing `/w/a`
+        // asks (forwarded to the client's prompt); the client requests for
+        // it below are still not refused.
+        let existing = std::env::temp_dir().join(format!(
+            "dm6rv14-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        std::fs::write(&existing, "x").unwrap();
+        let v = permission(
+            &c,
+            &info(
+                Some("read_file"),
+                "read",
+                json!({"path": existing.to_string_lossy()}),
+            ),
+        );
+        let _ = std::fs::remove_file(&existing);
+        assert_eq!(v.decision, "allow", "{v:?}");
+        let v = permission(
+            &c,
+            &info(Some("read_file"), "read", json!({"path": "/w/a"})),
+        );
+        assert_eq!(v.decision, "ask", "{v:?}");
+        assert_eq!(answer(&v, &options()), Answer::Forward);
+        assert_eq!(
+            client_read(&c, &json!({"path": "/w/a"})).action,
+            Action::Allow
+        );
+        assert_eq!(
+            client_write(&c, &json!({"path": "/w/a", "content": "x"})).action,
+            Action::Allow
+        );
+    }
+
+    /// Separate review 2, RV2-1: the NFD fail-safe is the Pi family's
+    /// `read` only (design call (a), decided by the driver). A client
+    /// `fs/write_text_file` or `fs/read_text_file` of a new file with a
+    /// character outside ASCII in its path, outside any store, goes to the
+    /// client; one into a store is still refused (call (b)).
+    #[test]
+    fn m6_rv2_1_an_acp_client_request_for_a_new_non_ascii_file_is_not_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "dm6rv2-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
+        let c = ctx(
+            r#"[{"tool":"read_file","action":"allow"},{"tool":"read","action":"allow"},{"tool":"write","action":"allow"}]"#,
+        );
+        for name in ["caf\u{e9}.md", "\u{6587}\u{4ef6}.md", "jos\u{e9}/new.md"] {
+            let path = dir.join(name).to_string_lossy().into_owned();
+            let call = client_write(&c, &json!({"sessionId": "s", "path": path, "content": "x"}));
+            assert_eq!(call.action, Action::Allow, "{path}: {call:?}");
+            let call = client_read(&c, &json!({"sessionId": "s", "path": path}));
+            assert_eq!(call.action, Action::Allow, "{path}: {call:?}");
+            // Separate review 4, open item 1 (agreed there; the driver's
+            // decision): the `permission` route judges the agent's own tool,
+            // so it gets `check_for(ctx.harness)`, and gemini's `read_file`
+            // of a missing path asks. It was allow; the ask is forwarded to
+            // the client's own prompt (`answer`: `Ask => Forward`), which is
+            // not the no-ask refusal RV2-1 fixed. The client `fs/*` requests
+            // above stay on `check` and are not refused.
+            let v = permission(&c, &info(Some("read_file"), "read", json!({"path": path})));
+            assert_eq!(v.decision, "ask", "{path}: {v:?}");
+        }
+        let call = client_write(
+            &c,
+            &json!({"sessionId": "s", "path": "/var/lib/derm/agents/box/signin/caf\u{e9}.json", "content": "x"}),
+        );
+        assert_eq!(call.action, Action::Deny, "{call:?}");
     }
 
     #[test]

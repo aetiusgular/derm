@@ -182,6 +182,17 @@ pub fn main(args: &[String]) -> u8 {
             return r.exit;
         }
     }
+    if guards_panics(agent, event) {
+        // A panic's own message can quote the tool input; the reply's
+        // reason says what happened, so the hook prints only where.
+        std::panic::set_hook(Box::new(|info| {
+            let at = info
+                .location()
+                .map(|l| format!(" at {}:{}", l.file(), l.line()))
+                .unwrap_or_default();
+            let _ = writeln!(std::io::stderr(), "derm: panicked{at}");
+        }));
+    }
     let reply = answer(agent, event, &mut std::io::stdin().lock());
     let _ = std::io::stdout().write_all(reply.stdout.as_bytes());
     let _ = std::io::stderr().write_all(reply.stderr.as_bytes());
@@ -216,10 +227,53 @@ pub fn answer(agent: &str, event: &str, stdin: &mut dyn std::io::Read) -> Reply 
             ),
         );
     }
-    match family {
-        Family::ClaudeFormat => claude_format::answer(agent, event, stdin),
-        Family::Native => native::answer(agent, event, stdin),
+    let family = *family;
+    let mut run = || {
+        #[cfg(test)]
+        if PANIC_FOR_TEST.with(std::cell::Cell::get) {
+            panic!("a panic forced by a test");
+        }
+        match family {
+            Family::ClaudeFormat => claude_format::answer(agent, event, stdin),
+            Family::Native => native::answer(agent, event, stdin),
+        }
+    };
+    if !guards_panics(agent, event) {
+        return run();
     }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(reply) => reply,
+        Err(_) => fail_closed(agent, PANICKED),
+    }
+}
+
+/// The reason a call is blocked when derm's gate panicked on it.
+pub const PANICKED: &str =
+    "derm's gate panicked on this call (a bug in derm), so it blocks the call";
+
+/// Where a panic is caught and answered with the agent's own deny
+/// ([`fail_closed`]) instead of exit 101 (separate review 2, RV2-3): Codex
+/// 0.167.2's `PreToolUse` blocks only on exit 0 with a block or exit 2 with
+/// a reason on stderr, and runs the call on any other exit
+/// (`codex-rs/hooks/src/events/pre_tool_use.rs:266-291` at `ce21072`).
+/// The release profile unwinds (no `panic = "abort"` in `Cargo.toml`).
+/// Separate review 3, RV3-3: also `claude-code pre` and `gemini before`,
+/// where a panic exited 101 with its own message, which can quote the tool
+/// input, on stderr; [`fail_closed`] is each one's deny there (exit 2 with
+/// the reason on stderr, Gemini's `decision: "deny"` on stdout), the reply
+/// derm already gives both for a bad call.
+fn guards_panics(agent: &str, event: &str) -> bool {
+    matches!(
+        (agent, event),
+        ("codex", "pre") | ("claude-code", "pre") | ("gemini", "before")
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: makes [`answer`] panic once the agent and event are read,
+    /// standing in for a bug in a dialect (separate review 2, RV2-3).
+    static PANIC_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn agent_list() -> String {
@@ -232,6 +286,53 @@ fn agent_list() -> String {
 
 #[cfg(test)]
 mod tests {
+    /// Separate review 2, RV2-3: Codex 0.167.2 blocks a call only on exit 0
+    /// with a block or exit 2 with a reason on stderr; any other exit,
+    /// a panic's 101 among them, is `Failed` and the call runs
+    /// (`hooks/src/events/pre_tool_use.rs:266-291` at `ce21072`). So a
+    /// panic in `derm hook codex pre` is that exit 2, with a reason.
+    #[test]
+    fn m6_rv2_3_a_panic_in_derm_hook_codex_pre_blocks_the_call() {
+        super::PANIC_FOR_TEST.with(|p| p.set(true));
+        let input = br#"{"hook_event_name":"PreToolUse","tool_name":"apply_patch","tool_input":{"command":"x"}}"#;
+        let r = super::answer("codex", "pre", &mut &input[..]);
+        super::PANIC_FOR_TEST.with(|p| p.set(false));
+        assert_eq!(r.exit, 2, "{r:?}");
+        assert!(r.stdout.is_empty(), "{r:?}");
+        assert!(r.stderr.starts_with("derm: "), "{r:?}");
+        assert!(r.stderr.contains("panic"), "{r:?}");
+        assert!(!r.stderr.contains("forced by a test"), "{r:?}");
+    }
+
+    /// Separate review 3, RV3-3: a panic in `derm hook claude-code pre` or
+    /// `derm hook gemini before` exited 101 with the panic's message, which
+    /// can quote the tool input, on stderr. Now it is the agent's own
+    /// fail-closed deny (`fail_closed`: exit 2 with `derm: <reason>` on
+    /// stderr), and the panic's message is not echoed.
+    #[test]
+    fn m6_rv3_3_a_panic_in_derm_hook_claude_code_pre_or_gemini_before_blocks_the_call() {
+        let claude = br#"{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{"file_path":"x"}}"#;
+        let gemini = br#"{"hook_event_name":"BeforeTool","tool_name":"read_file","tool_input":{"absolute_path":"x"}}"#;
+        for (agent, event, input) in [
+            ("claude-code", "pre", &claude[..]),
+            ("gemini", "before", &gemini[..]),
+        ] {
+            super::PANIC_FOR_TEST.with(|p| p.set(true));
+            let r = std::panic::catch_unwind(|| super::answer(agent, event, &mut &input[..]));
+            super::PANIC_FOR_TEST.with(|p| p.set(false));
+            let r = r.unwrap_or_else(|_| panic!("{agent} {event}: the panic was not caught"));
+            assert_eq!(
+                r,
+                super::fail_closed(agent, super::PANICKED),
+                "{agent} {event}"
+            );
+            assert_eq!(r.exit, 2, "{agent} {event}: {r:?}");
+            assert!(r.stderr.starts_with("derm: "), "{r:?}");
+            assert!(!r.stderr.contains("forced by a test"), "{r:?}");
+            assert!(!r.stdout.contains("forced by a test"), "{r:?}");
+        }
+    }
+
     /// Fix pass 9 (note BG section 1): a leading UTF-8 BOM, as Windows
     /// PowerShell 5.1 can put on a hook's stdin, is not a reason to deny.
     #[test]

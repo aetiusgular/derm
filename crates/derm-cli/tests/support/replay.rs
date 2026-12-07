@@ -185,6 +185,13 @@ fn set_mode(p: &Path, m: u64) {
 ///   token and no daemon answer, a call that taints the chat (an MCP
 ///   result) is not run with its mark unkept, since the daemon is the only
 ///   store a `derm run` chat's taint has. The TypeScript hook had no taint.
+/// - M-6 fix pass 4 (separate review 4's RV4-1, as the driver decided, with
+///   review 4's fix (b)): a read-like tool's path that exists in none of
+///   derm's spellings asks for every harness outside `CHECKED_READERS`
+///   (oh-my-pi's `read` then opens a `**/<path>` match). Gemini's
+///   `read_file` and Hermes's `read_file` of the recorded missing `/w/a`
+///   and `a` now ask; the daemon is asked first (`sent`, which a change here
+///   may also give). The TypeScript hooks had no M-6.
 /// - Fix pass 7 (FP6-R2's rest, Tony's "fix/build these" of 15 Nov): a
 ///   token file named to the hook that cannot be read (here the daemon's
 ///   own token, refused by name) still names a `derm run` chat, so its
@@ -207,6 +214,21 @@ const CHANGED: &[(&str, usize, &str)] = &[
         "claude_plugin_hook_claude_code_pretooluse_without_a_policy_file_every_call_asks_contract_section_1",
         0,
         r#"{"stdout":"{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"derm: no rule (no policy file)\"}}","sent":[{"op":"approve","harness":"claude-code","tool":"read"},{"op":"event","kind":"approval","harness":"claude-code","decision":"deny","tool":"read"}]}"#,
+    ),
+    (
+        "gemini_extension_hook_gemini_beforetool_records_the_decision_under_a_key_aftertool_shares_with_ids_that_never_",
+        0,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"derm: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\",\"systemMessage\":\"derm asks: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"gemini","tool":"read_file"},{"op":"event","kind":"approval","harness":"gemini","decision":"ask","tool":"read_file"}]}"#,
+    ),
+    (
+        "gemini_extension_hook_gemini_beforetool_records_the_decision_under_a_key_aftertool_shares_with_ids_that_never_",
+        1,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"derm: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\",\"systemMessage\":\"derm asks: secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"gemini","tool":"read_file"},{"op":"event","kind":"approval","harness":"gemini","decision":"ask","tool":"read_file"}]}"#,
+    ),
+    (
+        "hermes_plugin_decide_pre_records_the_decision_under_the_call_id",
+        0,
+        r#"{"stdout":"{\"decision\":\"ask\",\"reason\":\"secrets, a path the tool names cannot be resolved, so derm cannot tell whether it reaches an agent account's sign-in store (no derm approver connected)\"}\n","sent":[{"op":"approve","harness":"hermes","tool":"read_file"},{"op":"event","kind":"approval","harness":"hermes","decision":"ask","tool":"read_file"}]}"#,
     ),
 ];
 
@@ -251,6 +273,9 @@ const OWN_PROMPT: &[&str] = &[
     "hooks_native_antigravity_antigravity_pretooluse_an_mcp_dispatcher_call_with_no_server_derm_can_read_asks_on_an",
     "hooks_native_antigravity_antigravity_pretooluse_run_command_and_manage_task_send_input_run_case_30_s_checks_ca",
     "hooks_native_cursor_cursor_beforemcpexecution_decides_by_server_and_tool_with_cursor_s_own_prompt_for_an_ask",
+    // M-6's ask on a path that cannot be resolved, as recorded in `CHANGED`.
+    "gemini_extension_hook_gemini_beforetool_records_the_decision_under_a_key_aftertool_shares_with_ids_that_never_",
+    "hermes_plugin_decide_pre_records_the_decision_under_the_call_id",
 ];
 
 /// Cases whose recorded Cursor gate is the wave 4 node launcher with Unix

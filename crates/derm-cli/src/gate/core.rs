@@ -303,6 +303,19 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     let normalized_tool = policy::normalize_tool_name_for(&call.tool, &p.servers, &call.harness);
     let ask_timeout_seconds = p.ask_timeout_seconds.min(HOOK_ASK_CAP_SECONDS);
     let own_prompt = loaded.asks_go_to_the_harness();
+    // C30 (c): before the policy, so no rule opens it.
+    if super::account_store::openclaw_write_off(&call.harness, &call.tool, &normalized_tool) {
+        return GateAnswer {
+            action: Action::Deny,
+            normalized_tool,
+            reason: super::account_store::OPENCLAW_OFF.into(),
+            updated_input: None,
+            redacted: 0,
+            ask_timeout_seconds,
+            own_prompt: false,
+            permission: None,
+        };
+    }
     // N-1 fix round 1, review R-1: a patch's paths, resolved through links
     // against the harness's cwd, are read by step 7a and the secret-path
     // check beside the text (they only add matches); one that cannot be
@@ -378,6 +391,22 @@ fn decide_call_inner(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateA
     };
     if answer.action == Action::Deny {
         return answer;
+    }
+    // M-6 (F5R-9's `signin.read` half, P2R-4's rest): a tool that reaches an
+    // agent account's sign-in store or Pi chat folder, its path resolved,
+    // asks whatever the policy allows (`account_store`); the redaction below
+    // still applies to the ask.
+    if answer.action == Action::Allow {
+        if let Some((step, why)) = super::account_store::check_for(
+            &call.harness,
+            &answer.normalized_tool,
+            &call.tool_input,
+            call.cwd.as_deref(),
+            env.get("HOME"),
+        ) {
+            answer.action = Action::Ask;
+            answer.name_reason(policy::permission_of(step), why);
+        }
     }
     // N-1 fix round 1, review R-1 fix 2: a write that lands in the chat's
     // own Codex home (the hook's `CODEX_HOME`, when Codex passes it on) asks,

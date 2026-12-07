@@ -80,8 +80,52 @@ fn push(parts: &mut Vec<String>, c: &str) {
 /// followed by `lstat` and `readlink`, as the kernel follows it (a `..` in
 /// a link's target leaves the folder the link resolved to); a missing part
 /// and what follows it kept as written; a dangling last link resolved to its
-/// target. `Err` when a part cannot be looked at, or after 40 links.
+/// target. `Err` when a part cannot be looked at, after 40 links, or when
+/// the walk passes through a folder that names the process opening it
+/// ([`names_a_process`]).
 pub fn resolve(path: &Path) -> Result<PathBuf, String> {
+    resolve_with(path, false)
+}
+
+/// [`resolve`], with a part the caller may not look at (`EACCES`) taken as
+/// missing: what follows it is kept as written. For a check run as the
+/// harness's own uid (M-6, `account_store`): a folder the check cannot
+/// search, the harness cannot open through either.
+pub fn resolve_past_unsearchable(path: &Path) -> Result<PathBuf, String> {
+    resolve_with(path, true)
+}
+
+/// `/proc/self`, `/proc/thread-self`, `/proc/<pid>` and `/dev/fd`, or a
+/// path under one: each names the process (or thread) that opens it, so
+/// derm, in its own process, cannot resolve it as the harness's process
+/// will (separate review 2, RV2-2). `/dev/fd` is a link to `/proc/self/fd`
+/// on Linux and a file system of its own on macOS, so it is named too.
+pub fn names_a_process(p: &Path) -> bool {
+    let mut parts = p.iter().filter(|c| *c != "/");
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) if a == "proc" => {
+            b == "self"
+                || b == "thread-self"
+                || b.to_str()
+                    .is_some_and(|b| !b.is_empty() && b.bytes().all(|c| c.is_ascii_digit()))
+        }
+        (Some(a), Some(b)) => a == "dev" && b == "fd",
+        _ => false,
+    }
+}
+
+fn resolve_with(path: &Path, unsearchable_as_missing: bool) -> Result<PathBuf, String> {
+    let done = resolve_walk(path, unsearchable_as_missing)?;
+    if names_a_process(&done) {
+        return Err(format!(
+            "{}: names the process that opens it (/proc/self, /dev/fd)",
+            path.display()
+        ));
+    }
+    Ok(done)
+}
+
+fn resolve_walk(path: &Path, unsearchable_as_missing: bool) -> Result<PathBuf, String> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
     let parts = |p: &Path| -> Vec<OsString> {
@@ -102,6 +146,13 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
             continue;
         }
         let next = done.join(&c);
+        if names_a_process(&next) {
+            return Err(format!(
+                "{}: passes through {}, which names the process that opens it",
+                path.display(),
+                next.display()
+            ));
+        }
         match std::fs::symlink_metadata(&next) {
             Ok(m) if m.file_type().is_symlink() => {
                 links += 1;
@@ -120,7 +171,9 @@ pub fn resolve(path: &Path) -> Result<PathBuf, String> {
             Ok(_) => done = next,
             Err(e)
                 if e.kind() == std::io::ErrorKind::NotFound
-                    || e.raw_os_error() == Some(libc::ENOTDIR) =>
+                    || e.raw_os_error() == Some(libc::ENOTDIR)
+                    || (unsearchable_as_missing
+                        && e.kind() == std::io::ErrorKind::PermissionDenied) =>
             {
                 // Missing: what follows is made as written (`..` still
                 // drops a part, as the kernel would once it exists).
