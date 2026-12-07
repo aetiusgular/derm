@@ -3,8 +3,11 @@
 // harness's output. Canonical copy: packages/derm-claude-plugin/src/core/.
 
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { notReached, OPEN_AN_APPROVER } from "./asks.ts";
 import { approve, type ApproveOutcome, type ApproveRequest } from "./daemon.ts";
-import { evaluate, isShellTool, normalizeToolName, type Action, type LoadedPolicy } from "./policy.ts";
+import { laterReason } from "./later.ts";
+import { CONTROL_PATHS, evaluate, isShellTool, normalizeToolName, type Action, type LoadedPolicy } from "./policy.ts";
 import { redactText, redactValue } from "./redact.ts";
 
 /** An ask never waits longer than this inside a hook, whatever the policy says, so the harness's own hook timeout (120 s in our hooks.json) is never reached. */
@@ -20,6 +23,8 @@ export type GateCall = {
   toolInput: unknown;
   chat?: string;
   toolUseId?: string;
+  /** The chat's folder, where the harness says it. */
+  cwd?: string;
 };
 
 export type GateAnswer = {
@@ -30,6 +35,8 @@ export type GateAnswer = {
   updatedInput?: unknown;
   redacted: number;
   askTimeoutSeconds: number;
+  /** The person sends an ask no approver answered to the harness's own prompt. */
+  ownPrompt?: boolean;
 };
 
 /** Every string, number and boolean value under `v`, in order (keys left out). */
@@ -101,7 +108,22 @@ export function decideCall(loaded: LoadedPolicy, call: GateCall): GateAnswer {
     inputText: inputTextFor(normalizedTool, call.toolInput),
   });
   const askTimeoutSeconds = Math.min(loaded.policy.askTimeoutSeconds, HOOK_ASK_CAP_SECONDS);
-  const answer: GateAnswer = { ...decision, redacted: 0, askTimeoutSeconds };
+  if (decision.action === "allow") {
+    const why = laterReason({
+      tool: normalizedTool,
+      input: call.toolInput,
+      ...(isShellTool(normalizedTool) ? { shellText: inputTextFor(normalizedTool, call.toolInput) } : {}),
+      folders: [call.cwd, process.cwd()],
+      home: homedir(),
+      ...(loaded.file !== undefined ? { policyFile: loaded.file } : {}),
+      control: CONTROL_PATHS,
+    });
+    if (why !== undefined) {
+      decision.action = "ask";
+      decision.reason = why;
+    }
+  }
+  const answer: GateAnswer = { ...decision, redacted: 0, askTimeoutSeconds, ...(loaded.askFallback === true ? { ownPrompt: true } : {}) };
   if (decision.action === "deny") return answer;
 
   const { value, count } = redactValue(call.toolInput);
@@ -131,14 +153,15 @@ export function approvalSummary(answer: GateAnswer, toolInput: unknown): string 
 export type AskResolution =
   | { kind: "allow"; reason: string }
   | { kind: "deny"; reason: string }
-  /** Let the harness show its own prompt (Claude Code only). */
+  /** Let the harness show its own prompt: only for a person who opted in. */
   | { kind: "harness"; reason: string };
 
 /**
- * Resolves a policy `ask` through the daemon's `approve`.
- * `harnessCanAsk` true (Claude Code): no approver connected, or no daemon,
- * falls back to the harness's own prompt. False (Codex, OpenCode): anything
- * but an approver's yes is a deny (contracts/policy.md section 5).
+ * Resolves a policy `ask` through the daemon's `approve`. Anything but an
+ * approver's yes is a deny, in every harness (contracts/policy.md section 5).
+ * Only where the harness can ask (`harnessCanAsk`) and the person opted in
+ * (`answer.ownPrompt`) does an ask with no approver connected, or no daemon,
+ * go to the harness's own prompt.
  */
 export async function resolveAsk(
   answer: GateAnswer,
@@ -154,6 +177,7 @@ export async function resolveAsk(
     summary: approvalSummary(answer, call.toolInput),
     timeoutSeconds: answer.askTimeoutSeconds,
   };
+  const prompt = harnessCanAsk && answer.ownPrompt === true;
   let outcome: ApproveOutcome;
   try {
     outcome = await approveFn(request);
@@ -161,16 +185,16 @@ export async function resolveAsk(
     outcome = { unreachable: `approve failed: ${(error as Error)?.message ?? String(error)}` };
   }
   if ("unreachable" in outcome) {
-    return harnessCanAsk
+    return prompt
       ? { kind: "harness", reason: `${answer.reason} (derm daemon: ${outcome.unreachable})` }
-      : { kind: "deny", reason: `${answer.reason}; ask needs an approver and the derm daemon is not reachable (${outcome.unreachable})` };
+      : { kind: "deny", reason: `${answer.reason}; ask needs an approver and the derm daemon is not reachable (${outcome.unreachable})${notReached()}` };
   }
   if (outcome.answer === "yes") return { kind: "allow", reason: `${answer.reason}; approved in derm` };
   if (outcome.by === "none") {
-    return harnessCanAsk
+    return prompt
       ? { kind: "harness", reason: `${answer.reason} (no derm approver connected)` }
-      : { kind: "deny", reason: `${answer.reason}; ask needs an approver and none is connected` };
+      : { kind: "deny", reason: `${answer.reason}; ask needs an approver and none is connected${OPEN_AN_APPROVER}` };
   }
-  if (outcome.by === "timeout") return { kind: "deny", reason: `${answer.reason}; ask timed out` };
+  if (outcome.by === "timeout") return { kind: "deny", reason: `${answer.reason}; ask timed out${OPEN_AN_APPROVER}` };
   return { kind: "deny", reason: `${answer.reason}; declined in derm` };
 }

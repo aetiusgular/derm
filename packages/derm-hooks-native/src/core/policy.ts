@@ -3,10 +3,14 @@
 // contracts/fixtures/policy/. Canonical copy: packages/derm-claude-plugin/src/core/.
 
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { asksGoToTheHarness } from "./asks.ts";
 import { decodeEscapes, fold } from "./fold.ts";
+import { insideFolder } from "./paths.ts";
+
+export { insideFolder };
 
 export type Action = "allow" | "ask" | "deny";
 
@@ -29,6 +33,10 @@ export type LoadedPolicy = {
   policy: PolicyFile;
   /** Set when the file was missing or bad; the reason of a `no rule` answer names it. */
   problem?: string;
+  /** The file it came from. */
+  file?: string;
+  /** The person's `askFallback: "harness"` in ~/.derm/asks.json; only beside a policy that loaded. */
+  askFallback?: boolean;
 };
 
 export type Call = {
@@ -59,29 +67,6 @@ export function policyPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(homedir(), ".derm", "policy.json");
 }
 
-/** The real path of `p`, following links on every part that exists; a missing tail is appended as written. */
-function realish(p: string): string {
-  const abs = path.resolve(p);
-  let head = abs;
-  const tail: string[] = [];
-  for (;;) {
-    try {
-      return path.join(realpathSync(head), ...tail.reverse());
-    } catch {
-      const parent = path.dirname(head);
-      if (parent === head) return abs;
-      tail.push(path.basename(head));
-      head = parent;
-    }
-  }
-}
-
-/** True when `file` is `folder` or lies under it, after links are followed. */
-export function insideFolder(file: string, folder: string): boolean {
-  const rel = path.relative(realish(folder), realish(file));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
 /**
  * Loads the policy for a hook. A `DERM_POLICY` that points inside the session
  * folder is refused: a project's settings file (Claude Code's
@@ -94,7 +79,9 @@ export function loadPolicyFrom(env: NodeJS.ProcessEnv = process.env, cwd: string
   if (fromEnv && path.isAbsolute(fromEnv) && insideFolder(fromEnv, cwd)) {
     return { policy: emptyPolicy(), problem: "DERM_POLICY is inside the session folder, which a project can set; not used" };
   }
-  return loadPolicy(policyPath(env));
+  const file = policyPath(env);
+  const loaded = loadPolicy(file);
+  return { ...loaded, file, ...(loaded.problem === undefined && asksGoToTheHarness(homedir()) ? { askFallback: true } : {}) };
 }
 
 const TOOL_PATTERN = /^(\*|[a-z0-9_]+\/(\*|[a-z0-9_]+)|[a-z0-9_]+)$/;

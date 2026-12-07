@@ -2,7 +2,9 @@
 //
 // - `tool_call`: every call, nested codemode calls included (Pi
 //   docs/extensions.md:261), is matched against ~/.derm/policy.json: `deny`
-//   blocks, `ask` shows `ctx.ui.confirm` and times out to deny, `allow` runs.
+//   blocks, `ask` goes to derm's approver and is a deny without its yes,
+//   `allow` runs. `ctx.ui.confirm` is for a person who opted in
+//   (~/.derm/asks.json), when no approver was there to answer.
 //   Any error blocks (Pi blocks on a handler error as well:
 //   docs/extensions.md:375, agent-session.js:325-345).
 // - `tool_result`: secret-like text is redacted before the model reads it
@@ -17,12 +19,17 @@
 // harness id, omp's MCP names), and an allowed call's input is frozen so a
 // later extension cannot change it after the gate (src/freeze.ts, BX9).
 
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { askUser, cardText } from "../src/ask.ts";
+import { asksGoToTheHarness, notReached, OPEN_AN_APPROVER } from "../src/asks.ts";
+import { approve, type ApproveOutcome, type ApproveRequest } from "../src/daemon.ts";
 import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
 import { harnessId, OMP, ompToolName } from "../src/harness.ts";
 import { inputTextFor } from "../src/input-text.ts";
+import { laterReason } from "../src/later.ts";
 import {
   DECISION_CHANNEL,
   type DecisionNotice,
@@ -36,7 +43,7 @@ import {
   type UserBashEvent,
   type UserBashResult,
 } from "../src/pi-api.ts";
-import { evaluate, normalizeToolName, rejectKey, unquote, type PolicyFile } from "../src/policy.ts";
+import { CONTROL_PATH_MARKERS, evaluate, normalizeToolName, rejectKey, SHELL_TOOLS, unquote, type PolicyFile } from "../src/policy.ts";
 import { PolicyStore, policyPath, type FsLike, realFs } from "../src/policy-store.ts";
 import { redactDeep, redactText } from "../src/redact.ts";
 
@@ -52,6 +59,10 @@ export interface GateOptions {
   uid?: number;
   /** The harness id; defaults to the one detected at load. Tests set it. */
   harness?: string;
+  /** Asks derm's approver. Tests set it. */
+  approve?: (request: ApproveRequest, env: Record<string, string | undefined>) => Promise<ApproveOutcome>;
+  /** Whether the person opted in to Pi's own card. Tests set it. */
+  optedIn?: () => boolean;
 }
 
 function chatFor(env: Record<string, string | undefined>, ctx: PiContext): string | undefined {
@@ -145,6 +156,7 @@ export function createGate(options: GateOptions = {}) {
     };
 
     const harness = options.harness ?? HARNESS;
+    const home = options.home ?? homedir;
 
     /** After an allow: freeze the input the gate saw, so it is the input that runs (BX9). */
     const sealed = (event: ToolCallEvent): ToolCallResult | undefined => {
@@ -181,6 +193,19 @@ export function createGate(options: GateOptions = {}) {
           d.action === "allow" ? (memoryIndexPath(normalized, event.input, cwdOf(ctx)) ?? memoryIndexText(normalized, inputText)) : undefined;
         if (index !== undefined) d = { ...d, action: "ask", reason: `${index} is the memory index: memory_propose writes it` };
         if (d.action === "allow") {
+          const file = policyPath(environment(), options.home);
+          const why = laterReason({
+            tool: normalized,
+            input: event.input,
+            ...(SHELL_TOOLS.has(normalized) ? { shellText: inputText } : {}),
+            folders: [cwdOf(ctx), process.cwd()],
+            home: home(),
+            ...(typeof file === "string" ? { policyFile: file } : {}),
+            control: CONTROL_PATH_MARKERS,
+          });
+          if (why !== undefined) d = { ...d, action: "ask", reason: why };
+        }
+        if (d.action === "allow") {
           announce({ ...base, toolNameNormalized: normalized, decision: "accept", reason: d.reason });
           return sealed(event);
         }
@@ -197,17 +222,51 @@ export function createGate(options: GateOptions = {}) {
           announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input could not be held still" });
           return held;
         }
+        const changed = () => {
+          // With the freeze off (DERM_PI_FREEZE_INPUT=0) the input could still
+          // change; a yes counts only for the text that was shown.
+          if (inputTextFor(normalized, event.input) === inputText) return undefined;
+          announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input changed while asking" });
+          return block("the input changed while you were asked, so the call is refused");
+        };
+        const refused = (short: string, why: string) => {
+          announce({ ...base, toolNameNormalized: normalized, decision: short === "ask timed out" ? "ask_timeout" : "ask_reject", reason: short });
+          return block(why);
+        };
+        const preview = redactText(inputText).text.replace(/\s+/g, " ").trim();
+        const request: ApproveRequest = {
+          id: `ap-${harness}-${event.toolCallId || randomUUID()}`,
+          chat: chat ?? "",
+          harness,
+          tool: normalized,
+          summary: `${normalized}: ${preview}`.slice(0, 160),
+          timeoutSeconds: Math.min(policy.askTimeoutSeconds, 90),
+        };
+        const stopped = new Promise<ApproveOutcome>((resolve) => ctx.signal?.addEventListener("abort", () => resolve({ unreachable: "turn stopped" }), { once: true }));
+        const answer = await Promise.race([(options.approve ?? ((r, e) => approve(r, e as NodeJS.ProcessEnv)))(request, environment()), stopped]);
+        if (ctx.signal?.aborted) return refused("turn stopped", "turn stopped while asking");
+        const alone = "unreachable" in answer || answer.by === "none";
+        if (!("unreachable" in answer) && answer.answer === "yes") {
+          const now = changed();
+          if (now !== undefined) return now;
+          announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: d.reason });
+          return undefined;
+        }
+        if (!alone) {
+          return "by" in answer && answer.by === "timeout" ? refused("ask timed out", `${d.reason}; ask timed out${OPEN_AN_APPROVER}`) : refused("not approved", `${d.reason}; declined in derm`);
+        }
+        if (problem !== undefined || !(options.optedIn ?? (() => asksGoToTheHarness(home())))()) {
+          const why = "unreachable" in answer ? `the derm daemon is not reachable (${answer.unreachable})${notReached(environment())}` : `none is connected${OPEN_AN_APPROVER}`;
+          return refused("no approver", `${d.reason}; ask needs an approver and ${why}`);
+        }
         const outcome = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, policy, inputText), policy.askTimeoutSeconds * 1000);
         switch (outcome) {
-          case "yes":
-            // With the freeze off (DERM_PI_FREEZE_INPUT=0) the input could still
-            // change; a yes counts only for the text the card showed.
-            if (inputTextFor(normalized, event.input) !== inputText) {
-              announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input changed while asking" });
-              return block("the input changed while you were asked, so the call is refused");
-            }
+          case "yes": {
+            const now = changed();
+            if (now !== undefined) return now;
             announce({ ...base, toolNameNormalized: normalized, decision: "ask_accept", reason: d.reason });
             return undefined;
+          }
           case "timeout":
             announce({ ...base, toolNameNormalized: normalized, decision: "ask_timeout", reason: "ask timed out" });
             return block("ask timed out");

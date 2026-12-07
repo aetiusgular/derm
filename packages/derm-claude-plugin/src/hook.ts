@@ -68,6 +68,7 @@ export async function handlePre(input: Record<string, unknown>, deps: Deps): Pro
     harness: HARNESS,
     tool: input.tool_name,
     toolInput: input.tool_input ?? {},
+    ...(typeof input.cwd === "string" ? { cwd: input.cwd } : {}),
     ...(chat !== undefined ? { chat } : {}),
     ...(typeof input.tool_use_id === "string" ? { toolUseId: input.tool_use_id } : {}),
   };

@@ -1,0 +1,71 @@
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { asksGoToTheHarness, fromThePerson, notReached, RULE_ONLY, START_WITH_DERM } from "./asks.ts";
+import { whereItLeads, writtenPaths } from "./later.ts";
+
+const root = mkdtempSync(path.join(tmpdir(), "derm-asks-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+const good = { version: 1, askFallback: "harness" };
+function home(value?: unknown, mode = 0o600, folder = 0o700): string {
+  const h = mkdtempSync(path.join(root, "h-"));
+  mkdirSync(path.join(h, ".derm"), { mode: folder });
+  if (value !== undefined) writeFileSync(path.join(h, ".derm", "asks.json"), typeof value === "string" ? value : JSON.stringify(value), { mode });
+  return h;
+}
+/** This process's /proc, with a network and no tmpfs over ~/.derm. */
+const open = (n: string) => (n === "net/dev" ? "a\nb\n    lo: 0\n  eth0: 0\n" : "");
+
+describe("~/.derm/asks.json", () => {
+  it("opts in only when it is valid, plain and the person's alone", () => {
+    expect(asksGoToTheHarness(home(good), open)).toBe(true);
+    for (const bad of [undefined, { version: 1, askFallback: "refuse" }, { version: 2, askFallback: "harness" }, { ...good, x: 1 }, { askFallback: "harness" }, [], "", "null", "{"]) {
+      expect(asksGoToTheHarness(home(bad), open), JSON.stringify(bad)).toBe(false);
+    }
+    expect(asksGoToTheHarness("", open)).toBe(false);
+    const linked = home(good);
+    const h = home();
+    symlinkSync(path.join(linked, ".derm", "asks.json"), path.join(h, ".derm", "asks.json"));
+    expect(asksGoToTheHarness(h, open)).toBe(false);
+    linkSync(path.join(linked, ".derm", "asks.json"), path.join(root, "second"));
+    expect(asksGoToTheHarness(linked, open)).toBe(false);
+  });
+  it.runIf(process.platform === "linux")("inside srt counts only where srt bound the file in", () => {
+    const h = home(good);
+    const derm = path.join(h, ".derm");
+    const mounts = (...m: [string, string][]) => m.map(([at, type]) => `1 1 0:1 / ${at} rw - ${type} x rw`).join("\n");
+    const at = (net: string, info: string) => fromThePerson(h, path.join(derm, "asks.json"), (n) => (n === "net/dev" ? net : info));
+    const lo = "a\nb\n    lo: 0\n";
+    expect(at(open("net/dev"), mounts([derm, "tmpfs"]))).toBe(false);
+    expect(at(lo, "")).toBe(false);
+    expect(at(lo, mounts([derm, "tmpfs"], [path.join(derm, "asks.json"), "ext4"]))).toBe(true);
+    expect(at(open("net/dev"), mounts(["/", "ext4"], ["/run", "tmpfs"]))).toBe(true);
+  });
+  it("a refusal names a step that works where the chat runs", () => {
+    expect(notReached({ DERM_BOUNDARY: "srt" })).toBe(RULE_ONLY);
+    expect(notReached({ DERM_BOUNDARY: "none" })).toBe(START_WITH_DERM);
+    expect(notReached({})).toBe(START_WITH_DERM);
+  });
+});
+
+describe("the files a call writes", () => {
+  it("come from path fields and a patch's headers, never from content", () => {
+    expect(writtenPaths("write", { file_path: "a", content: "*** Add File: b\n+++ c" })).toEqual(["a"]);
+    expect(writtenPaths("apply_patch", { command: "*** Begin Patch\n*** Update File: a b.txt  \n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n" })).toEqual(["a b.txt", "c", "d"]);
+    expect(writtenPaths("fs/move_file", { source: "a", destination: "b" })).toEqual(["a", "b"]);
+    expect(writtenPaths("multi", { edits: [{ path: "a" }, { path: "b" }] })).toEqual(["a", "b"]);
+  });
+  it("a path is walked as the system walks it", () => {
+    const d = home();
+    mkdirSync(path.join(d, "x", "y"), { recursive: true });
+    symlinkSync("x/y", path.join(d, "l"));
+    const real = whereItLeads(d)?.path as string;
+    expect(whereItLeads(`${d}/l/../new/f`)?.path).toBe(`${real}/x/new/f`);
+    expect(whereItLeads(`${d}/none/../x/y`)?.path).toBe(`${real}/x/y`);
+    symlinkSync("q2", path.join(d, "q1"));
+    symlinkSync("q1", path.join(d, "q2"));
+    expect(whereItLeads(`${d}/q1`)).toBeUndefined();
+    expect(whereItLeads("/")?.path).toBe("/");
+  });
+});

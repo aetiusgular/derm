@@ -52,6 +52,15 @@ for (const target of targets) {
     else writeFileSync(dest, want);
   }
 }
+// derm-pi has its own matcher and carries these files of the core (v0.1.4).
+for (const f of ["asks.ts", "daemon.ts", "later.ts", "paths.ts"]) {
+  const want = readFileSync(path.join(source, f));
+  const dest = path.join(here, "..", "..", "derm-pi", "src", f);
+  if (existsSync(dest) && readFileSync(dest).equals(want)) continue;
+  differences++;
+  if (check) console.error(`differs: ${dest}`);
+  else writeFileSync(dest, want);
+}
 if (check) {
   if (differences) process.exit(1);
   console.log(`core copies match (${files.length} files x ${targets.length} plugins)`);

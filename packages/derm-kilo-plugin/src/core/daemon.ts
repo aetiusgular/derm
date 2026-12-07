@@ -9,7 +9,7 @@ import { constants, lstatSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { homedir, platform } from "node:os";
 import path from "node:path";
-import { insideFolder } from "./policy.ts";
+import { insideFolder } from "./paths.ts";
 
 export const CONNECT_TIMEOUT_MS = 800;
 const MAX_LINE_BYTES = 1024 * 1024;

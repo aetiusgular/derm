@@ -29,6 +29,8 @@ export type AfterInput = { tool: string; sessionID: string; callID: string; args
 
 export type Deps = {
   env: NodeJS.ProcessEnv;
+  /** The folder the host opened the chat in. */
+  cwd?: string;
   loadPolicy: () => LoadedPolicy;
   resolveAsk: typeof resolveAsk;
   postEvent: typeof postEvent;
@@ -79,6 +81,7 @@ export async function before(input: BeforeInput, output: BeforeOutput, deps: Dep
       harness: HARNESS,
       tool: input.tool,
       toolInput: output?.args ?? {},
+      ...(deps.cwd !== undefined ? { cwd: deps.cwd } : {}),
       ...(chat !== undefined ? { chat } : {}),
       ...(typeof input.callID === "string" ? { toolUseId: input.callID } : {}),
     };

@@ -109,3 +109,6 @@ export function decodeEscapes(text: string): string {
     })
     .replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
 }
+
+/** The hook core's name for it, for the files derm-pi carries from there. */
+export { foldText as fold };

@@ -5,8 +5,8 @@
 // run time, and Kilo would have to install the package.
 import { after, before, defaultDeps, type AfterInput, type BeforeInput, type BeforeOutput } from "./kilo.ts";
 
-async function server(): Promise<Record<string, (input: never, output: never) => Promise<void>>> {
-  const deps = defaultDeps(process.env);
+async function server(host?: { directory?: unknown }): Promise<Record<string, (input: never, output: never) => Promise<void>>> {
+  const deps = { ...defaultDeps(process.env), ...(typeof host?.directory === "string" ? { cwd: host.directory } : {}) };
   return {
     "tool.execute.before": (input: BeforeInput, output: BeforeOutput) => before(input, output, deps),
     "tool.execute.after": (input: AfterInput, output: unknown) => after(input, output, deps),

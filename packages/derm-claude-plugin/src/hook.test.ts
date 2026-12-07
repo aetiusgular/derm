@@ -1,3 +1,4 @@
+import "./testing/optIn.ts";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, writeFileSync, mkdirSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -142,10 +143,10 @@ describe("Claude Code PreToolUse", () => {
     }
   });
 
-  it("without a policy file every call asks (contract section 1)", async () => {
+  it("without a policy file every call asks, and with no approver that is a no (contract section 1)", async () => {
     daemon.setApprove("none");
     const r = decision((await runHook("pre", pre("Read", { file_path: "a" }), { DERM_POLICY: path.join(root, "none.json"), ...daemon.env() })).stdout);
-    expect(r.permissionDecision).toBe("ask");
+    expect(r.permissionDecision).toBe("deny");
     expect(r.permissionDecisionReason).toContain("no policy file");
   });
 });

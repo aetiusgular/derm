@@ -127,6 +127,7 @@ export async function handleBefore(input: Record<string, unknown>, deps: Deps): 
     harness: HARNESS,
     tool: toolForGate(input),
     toolInput,
+    ...(typeof input.cwd === "string" ? { cwd: input.cwd } : {}),
     ...(chat !== undefined ? { chat } : {}),
   };
   const answer = decideCall(deps.loadPolicy(), call);
@@ -139,8 +140,8 @@ export async function handleBefore(input: Record<string, unknown>, deps: Deps): 
   let reason = answer.reason;
   let geminiAsks = false;
   if (action === "ask") {
-    // Gemini can show its own prompt, so with no derm approver the ask goes to
-    // Gemini (as Claude Code's does); an approver's no, or a timeout, denies.
+    // Only an approver's yes runs it. Gemini's own prompt is for a person who
+    // opted in (~/.derm/asks.json), when no approver was there to answer.
     const r = await deps.resolveAsk(answer, call, true);
     if (r.kind === "allow") action = "allow";
     else if (r.kind === "deny") action = "deny";

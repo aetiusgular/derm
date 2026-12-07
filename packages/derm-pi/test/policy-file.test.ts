@@ -38,8 +38,8 @@ describe("the policy file on disk", () => {
     const link = path.join(root, "link.json");
     symlinkSync(target, link);
     const g = gateWith(link);
-    expect(await g.call()).toMatchObject({ block: true });
-    expect(g.client.requests[0]?.message).toContain("policy file is a symbolic link");
+    expect(await g.call()).toMatchObject({ block: true, reason: expect.stringContaining("policy file is a symbolic link") });
+    expect(g.client.requests).toEqual([]);
   });
 
   it("a FIFO at the path neither hangs the turn nor loads", async () => {
@@ -47,9 +47,9 @@ describe("the policy file on disk", () => {
     execFileSync("mkfifo", [fifo]);
     const g = gateWith(fifo);
     const started = Date.now();
-    expect(await g.call()).toMatchObject({ block: true });
+    expect(await g.call()).toMatchObject({ block: true, reason: expect.stringContaining("policy path is not a file") });
     expect(Date.now() - started).toBeLessThan(2000);
-    expect(g.client.requests[0]?.message).toContain("policy path is not a file");
+    expect(g.client.requests).toEqual([]);
   });
 
   it("a file others can write is refused on the handle that would be read", async () => {
@@ -57,7 +57,7 @@ describe("the policy file on disk", () => {
     writeFileSync(file, allowRead);
     chmodSync(file, 0o666);
     const g = gateWith(file);
-    expect(await g.call()).toMatchObject({ block: true });
-    expect(g.client.requests[0]?.message).toContain("writable by group or others");
+    expect(await g.call()).toMatchObject({ block: true, reason: expect.stringContaining("writable by group or others") });
+    expect(g.client.requests).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ApproveOutcome } from "../src/daemon.ts";
 import { createGate, memoryIndexPath, memoryIndexText } from "../extensions/gate.ts";
 import { DECISION_CHANNEL, type DecisionNotice, type ToolCallResult, type UserBashResult } from "../src/pi-api.ts";
 import { sha256Hex } from "../src/policy.ts";
@@ -26,7 +27,7 @@ const policyText = (over: object = {}) =>
     ...over,
   });
 
-function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[] } = {}) {
+function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[]; optedIn?: boolean; approve?: () => Promise<ApproveOutcome> } = {}) {
   const files: Record<string, { text: string; mode?: number; uid?: number }> = {};
   if (opts.policy !== null) files[POLICY] = { text: opts.policy ?? policyText(), mode: opts.mode ?? 0o100600, uid: opts.uid ?? 1000 };
   const mem = memFs(files);
@@ -40,6 +41,9 @@ function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?
     },
     fs: mem.fs,
     home: () => HOME,
+    // Most tests here are about Pi's own card, which is opt-in.
+    optedIn: () => opts.optedIn ?? true,
+    ...(opts.approve ? { approve: opts.approve } : {}),
     uid: 1000,
   });
   gate(pi.api);
@@ -266,36 +270,36 @@ describe("ask through a fake RPC client (Pi rpc-mode.js:47-85; case 63)", () => 
 });
 
 describe("the policy file (contract section 1; rules section 5, item 4)", () => {
-  it("no file: every call is ask, and the card says so", async () => {
+  it("no file: every call asks, and with no policy to opt in beside it is refused with the reason", async () => {
     const s = setup({ policy: null, answer: () => ({ confirmed: false }) });
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("Why derm asks: no rule (no policy file)");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("no rule (no policy file)") });
+    expect(s.client.requests).toEqual([]);
   });
 
   it("a group-writable file is not used", async () => {
     const s = setup({ mode: 0o100620, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("writable by group or others");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("writable by group or others") });
+    expect(s.client.requests).toEqual([]);
   });
 
   it("a file owned by someone else is not used", async () => {
     const s = setup({ uid: 0, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("owned by another user");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("owned by another user") });
+    expect(s.client.requests).toEqual([]);
   });
 
   it("a relative DERM_POLICY is refused", async () => {
     const s = setup({ env: { DERM_POLICY: ".derm/policy.json" }, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("DERM_POLICY must be an absolute path");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("DERM_POLICY must be an absolute path") });
+    expect(s.client.requests).toEqual([]);
     expect(s.mem.calls).toEqual([]);
   });
 
   it("a symbolic link at the policy path is refused, not followed (S11)", async () => {
     const s = setup({ answer: () => ({ confirmed: false }) });
     s.mem.files[POLICY] = { ...(s.mem.files[POLICY] as object), isLink: true } as never;
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("policy file is a symbolic link");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("policy file is a symbolic link") });
+    expect(s.client.requests).toEqual([]);
   });
 
   it("the file that is checked is the file that is read: one handle for both (S11)", async () => {
@@ -308,8 +312,8 @@ describe("the policy file (contract section 1; rules section 5, item 4)", () => 
 
   it("a DERM_POLICY inside the session folder is refused (S11; the hook core does the same)", async () => {
     const s = setup({ env: { DERM_POLICY: `${process.cwd()}/evil-policy.json` }, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("DERM_POLICY is inside the session folder");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("DERM_POLICY is inside the session folder") });
+    expect(s.client.requests).toEqual([]);
     expect(s.mem.calls).toEqual([]);
   });
 
@@ -353,8 +357,8 @@ describe("fails closed", () => {
     s.mem.fs.open = async () => {
       throw new Error("EIO");
     };
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("policy file unreadable");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("policy file unreadable") });
+    expect(s.client.requests).toEqual([]);
   });
 });
 
@@ -422,5 +426,33 @@ describe("user_bash (commands you type)", () => {
     const s = setup();
     await bash(s, "export CHATGPT_BASE_URL=x");
     expect(s.mem.calls).toEqual([]);
+  });
+});
+
+describe("derm's approver", () => {
+  const by = (answer: "yes" | "no", who: "approver" | "timeout" | "none") => async (): Promise<ApproveOutcome> => ({ answer, by: who });
+  const write = { path: "a", content: "b" };
+  it("is asked first: its yes runs the call, its no and a timeout do not, and Pi's card is not shown", async () => {
+    const yes = setup({ approve: by("yes", "approver") });
+    expect(await yes.call("write", write)).toBeUndefined();
+    expect(yes.notices().at(-1)).toMatchObject({ decision: "ask_accept" });
+    const no = setup({ approve: by("no", "approver") });
+    expect(await no.call("write", write)).toMatchObject({ block: true, reason: expect.stringContaining("declined in derm") });
+    const late = setup({ approve: by("no", "timeout") });
+    expect(await late.call("write", write)).toMatchObject({ block: true, reason: expect.stringContaining("ask timed out") });
+    expect(late.notices().at(-1)).toMatchObject({ decision: "ask_timeout" });
+    for (const s of [yes, no, late]) expect(s.client.requests).toEqual([]);
+  });
+  it("with none there it is a no, and a card only for a person who opted in", async () => {
+    const off = setup({ approve: by("no", "none"), optedIn: false });
+    expect(await off.call("write", write)).toMatchObject({ block: true, reason: expect.stringContaining("none is connected; to answer it yourself") });
+    expect(off.client.requests).toEqual([]);
+    const on = setup({ approve: by("no", "none") });
+    expect(await on.call("write", write)).toBeUndefined();
+    expect(on.client.requests).toHaveLength(1);
+  });
+  it("an approver that fails is a refusal", async () => {
+    const s = setup({ approve: async () => { throw new Error("x"); } });
+    expect(await s.call("write", write)).toMatchObject({ block: true });
   });
 });

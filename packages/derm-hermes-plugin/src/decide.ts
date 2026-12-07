@@ -74,6 +74,7 @@ export async function pre(input: Record<string, unknown>, deps: Deps): Promise<P
     harness: HARNESS,
     tool: input.tool_name,
     toolInput: input.args ?? {},
+    ...(typeof input.cwd === "string" ? { cwd: input.cwd } : {}),
     ...(chat !== undefined ? { chat } : {}),
     ...(id !== undefined ? { toolUseId: id } : {}),
   };
@@ -87,9 +88,9 @@ export async function pre(input: Record<string, unknown>, deps: Deps): Promise<P
   let decision: PreAnswer["decision"] = answer.action;
   let reason = answer.reason;
   if (decision === "ask") {
-    // Hermes has its own human gate, so with no derm approver the ask goes
-    // there (derm_gate.py refuses that under yolo, where Hermes's gate approves
-    // everything); an approver's no or a timeout is a deny.
+    // Only an approver's yes runs it. Hermes's own gate is for a person who
+    // opted in (~/.derm/asks.json), when no approver was there to answer
+    // (derm_gate.py refuses that under yolo, where it approves everything).
     const r = await deps.resolveAsk(answer, call, true);
     decision = r.kind === "allow" ? "allow" : r.kind === "deny" ? "deny" : "ask";
     reason = r.reason;

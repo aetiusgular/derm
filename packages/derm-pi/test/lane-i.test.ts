@@ -15,7 +15,7 @@ function setup(rules: object[], opts: { harness?: string; servers?: string[]; en
   const mem = memFs({ [POLICY]: { text: JSON.stringify({ version: 1, askTimeoutSeconds: 1, servers: opts.servers ?? [], rules }), mode: 0o100600, uid: 1000 } });
   const client = new FakeRpcClient(() => ({ confirmed: false }));
   const pi = fakePi({ client });
-  createGate({ env: () => opts.env ?? {}, fs: mem.fs, home: () => HOME, uid: 1000, ...(opts.harness ? { harness: opts.harness } : {}) })(pi.api);
+  createGate({ env: () => opts.env ?? {}, fs: mem.fs, home: () => HOME, optedIn: () => true, uid: 1000, ...(opts.harness ? { harness: opts.harness } : {}) })(pi.api);
   const event = (toolName: string, input: Record<string, unknown>) => ({ type: "tool_call" as const, toolName, toolCallId: "c1", input });
   const call = (e: ReturnType<typeof event>) => pi.emit("tool_call", e) as Promise<ToolCallResult | undefined>;
   return { pi, call, event, client };
@@ -121,7 +121,7 @@ describe("the allowed input is the input that runs (BX9)", () => {
           return { confirmed: true };
         }),
       });
-      createGate({ env: () => env, fs: mem.fs, home: () => HOME, uid: 1000 })(pi.api);
+      createGate({ env: () => env, fs: mem.fs, home: () => HOME, optedIn: () => true, uid: 1000 })(pi.api);
       const out = await pi.emit("tool_call", e);
       expect(shown).toContain("ls");
       if ("DERM_PI_FREEZE_INPUT" in env) {
@@ -136,7 +136,7 @@ describe("the allowed input is the input that runs (BX9)", () => {
   it("an approved ask is frozen too", async () => {
     const mem = memFs({ [POLICY]: { text: JSON.stringify({ version: 1, askTimeoutSeconds: 1, rules: [{ tool: "write", action: "ask" }] }), mode: 0o100600, uid: 1000 } });
     const pi = fakePi({ client: new FakeRpcClient(() => ({ confirmed: true })) });
-    createGate({ env: () => ({}), fs: mem.fs, home: () => HOME, uid: 1000 })(pi.api);
+    createGate({ env: () => ({}), fs: mem.fs, home: () => HOME, optedIn: () => true, uid: 1000 })(pi.api);
     const e = { type: "tool_call" as const, toolName: "write", toolCallId: "c1", input: { path: "a", content: "b" } };
     expect(await pi.emit("tool_call", e)).toBeUndefined();
     expect(Object.isFrozen(e.input)).toBe(true);

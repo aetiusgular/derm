@@ -51,7 +51,7 @@ export function defaultDeps(env: NodeJS.ProcessEnv = process.env): Deps {
 }
 
 export type BeforeEvent = { toolName?: unknown; params?: unknown; toolKind?: unknown; toolCallId?: unknown; runId?: unknown };
-export type BeforeCtx = { sessionKey?: unknown; sessionId?: unknown } | undefined;
+export type BeforeCtx = { sessionKey?: unknown; sessionId?: unknown; workspaceDir?: unknown } | undefined;
 export type BeforeResult =
   | { block: true; blockReason: string }
   | { params: Record<string, unknown> }
@@ -91,7 +91,7 @@ export async function beforeToolCall(event: BeforeEvent, ctx: BeforeCtx, deps: D
     const params = isPlainObject(event.params) ? event.params : {};
     const chat = chatOf(ctx, deps.env);
     const id = typeof event.toolCallId === "string" && event.toolCallId !== "" ? event.toolCallId : undefined;
-    const call: GateCall = { harness: HARNESS, tool: toolForGate(event), toolInput: params, ...(chat !== undefined ? { chat } : {}), ...(id !== undefined ? { toolUseId: id } : {}) };
+    const call: GateCall = { harness: HARNESS, tool: toolForGate(event), toolInput: params, ...(typeof ctx?.workspaceDir === "string" ? { cwd: ctx.workspaceDir } : {}), ...(chat !== undefined ? { chat } : {}), ...(id !== undefined ? { toolUseId: id } : {}) };
     const answer = decideCall(deps.loadPolicy(), call);
     const narrowed = narrowForControl(answer.action, inputTextFor(answer.normalizedTool, params));
     if (narrowed.control) {

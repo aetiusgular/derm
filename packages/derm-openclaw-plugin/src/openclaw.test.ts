@@ -1,3 +1,4 @@
+import "../../derm-claude-plugin/src/testing/optIn.ts";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
