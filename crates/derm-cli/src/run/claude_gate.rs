@@ -227,25 +227,21 @@ pub(crate) fn check_settings_files_in(
 /// redacts its result (the plugin's `hooks/hooks.json`, with the plugin's
 /// launcher replaced by derm's own absolute path).
 ///
-/// With a daemon, each names the chat (`--run-chat <chat>`, fix pass 6's
-/// review; with `--no-daemon` there is no daemon to hold its taint, and the
-/// light tier keeps it, as before): the hook
+/// Under `derm run` each names the chat (`chat`: the flag and the id), whose file the hook then reads: with a daemon as
+/// `--run-chat <chat>` (fix pass 6's review), with `--no-daemon` as `--chat
+/// <chat>`, since the light tier keeps its taint. With the first the hook
 /// then knows `derm run` registered it, from its own arguments, which a
 /// project's or the agent's settings `env` cannot change, so a hook whose
 /// chat token was unset gets no light-tier file but the fail-closed state
 /// (`gate::taint`). The post timeout is the Windows settings row's, so the
 /// two registrations read alike.
-pub fn hooks(derm: &str, chat: Option<&str>) -> Value {
+pub fn hooks(derm: &str, chat: Option<[&str; 2]>) -> Value {
     let words = |event: &str| -> Vec<String> {
-        let mut w = vec![
-            "hook".to_string(),
-            "claude-code".to_string(),
-            event.to_string(),
-        ];
-        if let Some(c) = chat {
-            w.extend(["--run-chat".to_string(), c.to_string()]);
-        }
-        w
+        let words = ["hook", "claude-code", event].into_iter();
+        words
+            .chain(chat.into_iter().flatten())
+            .map(String::from)
+            .collect()
     };
     json!({
         "PreToolUse": [{
@@ -308,12 +304,12 @@ fn merge(into: &mut Map<String, Value>, add: &Map<String, Value>) {
 /// The block derm adds last: every `--settings` JSON object Claude Code's
 /// arguments hold, in order, then derm's hooks and its plugin off.
 #[cfg(test)]
-pub fn block(words: &[String], derm: &str, chat: Option<&str>) -> Value {
+pub fn block(words: &[String], derm: &str, chat: Option<[&str; 2]>) -> Value {
     block_for(words, derm, chat, false)
 }
 
 /// [`block`], for a chat on an agent account when `account` is true.
-pub fn block_for(words: &[String], derm: &str, chat: Option<&str>, account: bool) -> Value {
+pub fn block_for(words: &[String], derm: &str, chat: Option<[&str; 2]>, account: bool) -> Value {
     let mut out = Map::new();
     for v in settings_values(words) {
         if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(v) {
@@ -725,7 +721,7 @@ pub fn name_bridge(args: &mut [String], folder: &str) -> Result<(), String> {
 pub fn register(
     plan: &mut Plan,
     derm: &str,
-    chat: Option<&str>,
+    chat: Option<[&str; 2]>,
     account: bool,
 ) -> Result<(), String> {
     let at = start(plan);
@@ -938,7 +934,11 @@ mod tests {
 
     #[test]
     fn the_block_holds_derms_gate_and_turns_the_plugin_off() {
-        let b = block(&s(&["-p", "go"]), "/opt/derm/bin/derm", Some("c1"));
+        let b = block(
+            &s(&["-p", "go"]),
+            "/opt/derm/bin/derm",
+            Some(["--run-chat", "c1"]),
+        );
         let pre = &b["hooks"]["PreToolUse"][0]["hooks"][0];
         assert_eq!(pre["command"], "/opt/derm/bin/derm");
         assert_eq!(
@@ -977,7 +977,7 @@ mod tests {
             "--settings",
             standard,
         ]);
-        let b = block(&words, "/d/derm", Some("c1"));
+        let b = block(&words, "/d/derm", Some(["--run-chat", "c1"]));
         assert_eq!(b["model"], "x");
         assert_eq!(b["otelHeadersHelper"], "/h/helper");
         assert_eq!(b["sandbox"]["enabled"], true);
@@ -1029,7 +1029,7 @@ mod tests {
             args: s(&["--settings", "/srt/s.json", "--", "claude", "-p", "go"]),
             ..Plan::default()
         };
-        register(&mut p, "/d/derm", Some("c1"), false).unwrap();
+        register(&mut p, "/d/derm", Some(["--run-chat", "c1"]), false).unwrap();
         assert_eq!(p.args[p.args.len() - 2], "--settings");
         let b: Value = serde_json::from_str(p.args.last().unwrap()).unwrap();
         assert_eq!(
@@ -1063,7 +1063,7 @@ mod tests {
             args: s(&["-p", "--", "-x"]),
             ..Plan::default()
         };
-        register(&mut p, "/d/derm", Some("c1"), false).unwrap();
+        register(&mut p, "/d/derm", Some(["--run-chat", "c1"]), false).unwrap();
         assert_eq!(p.args[1], "--settings");
         assert_eq!(&p.args[3..], &["--", "-x"]);
     }

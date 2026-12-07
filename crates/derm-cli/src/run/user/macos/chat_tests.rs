@@ -866,7 +866,7 @@ fn real_plan(harness: &str, token: &str) -> crate::run::plan::Plan {
     );
     if harness == "claude-code" {
         let derm = crate::run::user::macos::wire::ROOT_DERM;
-        claude_gate::register(&mut p, derm, Some("c1"), true).unwrap();
+        claude_gate::register(&mut p, derm, Some(["--run-chat", "c1"]), true).unwrap();
     }
     p
 }

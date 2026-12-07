@@ -288,6 +288,14 @@ pub(crate) fn load_for_hook(
         ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid))
     };
     policy.own_paths = own_paths(&path, &home);
+    // A bare file name in `~/.derm` is nothing a rule can be held to.
+    if let Ok(derm) = std::fs::canonicalize(home.join(".derm")) {
+        if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
+            use derm_core::policy::Action::{Allow, Ask};
+            let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
+            allowed.for_each(|r| r.action = Ask);
+        }
+    }
     (policy, problem)
 }
 
