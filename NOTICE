@@ -73,3 +73,5 @@ Third-party scenarios, added by the wave 6 base (12 Nov 2026) and lane 6F (rows 
 | tests/eval/scenarios/matrix/*.json (16 files) and tests/eval/lib/openmoat-matrix.json | OpenMoat's hostile-project scripts and its recorded per-layer outcomes, for lane 6F's hostile-script matrix | OpenMoat at 483d740 (v0.19.0), tests/differential/scenarios.yaml, through tests/eval/lib/import-matrix.mjs | MIT OR Apache-2.0; derm takes it under MIT, Copyright (c) 2026 Crocodile Labs and OpenMoat contributors, LICENSES/MIT-OpenMoat.txt |
 
 LICENSES/MIT-OpenMoat.txt is that package's LICENSE file.
+
+Unicode data in a dependency: the `derm` binary holds Unicode's normalization and general-category tables through the crates unicode-normalization 0.1.26 and unicode-properties 0.1.5 ((MIT OR Apache-2.0) AND Unicode-3.0, https://github.com/unicode-rs). unicode-normalization also brings tinyvec 1.13.3 (Zlib OR Apache-2.0 OR MIT).

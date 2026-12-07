@@ -424,8 +424,15 @@ fn each_agents_recorded_write_or_edit_runs() {
         "parent_session_id": null, "hook_event_name": "pre_tool",
         "tool_name": "file_system.write_file", "tool_call_id": "call_1", "tool_input": write}),
     );
+    // packages/derm-hermes-plugin/tests/test_derm_gate.py.
+    let args = json!({"path": at("a"), "content": "b"});
+    run(
+        "hermes",
+        "pre",
+        json!({"event": "pre", "tool_name": "write_file", "args": args, "session_id": "s", "tool_call_id": "c"}),
+    );
     // packages/derm-pi/live/pi-live.mjs, derm-cline/src/cline.test.ts,
-    // derm-amp-plugin/src/serve.test.ts, derm-hermes-plugin/tests.
+    // derm-amp-plugin/src/serve.test.ts.
     for (agent, tool, input) in [
         (
             "pi",
@@ -441,11 +448,6 @@ fn each_agents_recorded_write_or_edit_runs() {
             "amp",
             "edit_file",
             json!({"path": at("a.txt"), "content": "x"}),
-        ),
-        (
-            "hermes",
-            "write_file",
-            json!({"path": at("a"), "content": "b"}),
         ),
     ] {
         assert_eq!(

@@ -236,9 +236,13 @@ fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
             .into_iter()
             .chain(derm_core::runtime::home_dir())
             .collect();
-        if let Some(why) =
-            super::real::reason(&answer.normalized_tool, &call.tool_input, &folders, &homes)
-        {
+        if let Some(why) = super::real::reason(
+            &answer.normalized_tool,
+            &call.tool_input,
+            &folders,
+            &homes,
+            call.harness == super::real::OMP,
+        ) {
             // The redacted input stays: a yes runs that one.
             answer.action = Action::Ask;
             answer.reason = why;

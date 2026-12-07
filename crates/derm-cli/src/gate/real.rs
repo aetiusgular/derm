@@ -4,7 +4,7 @@
 //! files first, then the lists of step 7 (`contracts/policy.md` section 4).
 //! It only ever turns an allow into an ask.
 //!
-//! In an agent's own file tool every field that could name a target counts,
+//! In an agent's own file tool every field that names a path counts,
 //! and none clears another. A path is looked up as given and in each form a
 //! tool may turn it into, and one that is not plain ([`plain`]) asks. An MCP
 //! tool is looked at unless its name says it reads.
@@ -35,9 +35,9 @@ const READS: &[&str] = &[
     "status", "tree", "view",
 ];
 
-/// The agents' own tools that take nothing but a path and the whole text.
+/// The most words of one field that are looked up.
 #[cfg(unix)]
-const WHOLE_FILE: &[&str] = &["write", "write_file", "create", "write_to_file"];
+const MAX_WORDS: usize = 4000;
 
 /// Tools whose every field that may name a file does.
 #[cfg(unix)]
@@ -154,31 +154,77 @@ fn move_field(key: &str) -> bool {
             .any(|w| low.contains(w))
 }
 
-/// The lines of a text that may hold a target, and with `words` each word,
-/// without the marks before it.
+/// The lines of a text that may hold a target, and with `words` their words,
+/// without the marks before them.
 #[cfg(unix)]
 fn in_text(text: &str, words: bool) -> Vec<(String, Kind)> {
-    let lines: std::collections::BTreeSet<&str> = text.split('\n').collect();
-    if lines.len() > MAX_LINES {
-        return vec![unknown()];
-    }
     let bare = |w: &str| {
         w.trim_start_matches(|c: char| !c.is_alphanumeric() && !matches!(c, '.' | '_' | '~' | '/'))
             .trim_end()
             .to_string()
     };
-    lines
-        .iter()
-        .flat_map(|l| {
-            let each = l.split_whitespace().filter(|_| words);
-            std::iter::once(*l)
-                .chain(each)
-                .map(bare)
-                .collect::<Vec<_>>()
-        })
-        .filter(|v| !v.is_empty())
-        .map(|v| (v, Kind::Text))
-        .collect()
+    let apart = |c: char| c.is_whitespace() || "\"'`,;|{}()[]=".contains(c);
+    let mut out = std::collections::BTreeSet::new();
+    for line in text.split('\n') {
+        out.insert(bare(line));
+        if words {
+            out.extend(line.split_whitespace().map(bare));
+            out.extend(line.split(apart).map(bare));
+            if out.len() > MAX_WORDS {
+                break;
+            }
+        }
+    }
+    out.remove("");
+    out.into_iter().map(|v| (v, Kind::Text)).collect()
+}
+
+/// The harness whose own write and edit are the only tools believed to act on
+/// a file named inside a body, in a form derm has no source for.
+pub const OMP: &str = "oh-my-pi";
+
+/// What oh-my-pi's write or edit passes with: one path and plain text. Every
+/// other field, and a body that is no plain text, asks.
+#[cfg(unix)]
+fn path_and_text(input: &Value) -> Vec<(String, Kind)> {
+    const TEXTS: &[&str] = &[
+        "content",
+        "oldText",
+        "newText",
+        "old_text",
+        "new_text",
+        "oldString",
+        "newString",
+        "old_string",
+        "new_string",
+    ];
+    const MARKS: &[&str] = &["*** ", "@@", "+++ ", "--- "];
+    let mut out = Vec::new();
+    let mut paths = 0;
+    for (k, v) in input.as_object().into_iter().flatten() {
+        let Some(v) = v.as_str() else {
+            return vec![unknown()];
+        };
+        if k == "path" || k == "file_path" {
+            paths += 1;
+            out.push((v.to_string(), Kind::Sure));
+            out.extend(in_text(v, true));
+        } else if TEXTS.contains(&k.as_str())
+            && v.split('\n').count() <= MAX_LINES
+            && !v
+                .split('\n')
+                .any(|l| MARKS.iter().any(|m| l.trim_start().starts_with(m)))
+        {
+            out.extend(in_text(v, false));
+        } else {
+            return vec![unknown()];
+        }
+    }
+    if paths == 1 {
+        out
+    } else {
+        vec![unknown()]
+    }
 }
 
 /// A patch's own lines at the left edge; another one is not known.
@@ -200,9 +246,13 @@ fn written(v: &Value, key: &str, tool: &str, depth: usize, out: &mut Vec<(String
     match v {
         Value::String(s) => named_in(s, key, tool, out),
         Value::Array(a) => a.iter().for_each(|x| written(x, key, tool, depth + 1, out)),
-        Value::Object(o) => o
-            .iter()
-            .for_each(|(k, x)| written(x, k, tool, depth + 1, out)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| {
+            // A file can be a key: `{"a.ts": "text"}`.
+            if super::taint::facts::WRITERS.contains(&tool) {
+                out.extend(in_text(k, true));
+            }
+            written(x, k, tool, depth + 1, out)
+        }),
         _ => {}
     }
 }
@@ -210,7 +260,6 @@ fn written(v: &Value, key: &str, tool: &str, depth: usize, out: &mut Vec<(String
 #[cfg(unix)]
 fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
     let known = super::taint::facts::WRITERS.contains(&tool);
-    let edits = known && !WHOLE_FILE.contains(&tool);
     // An MCP tool not known to write may only read the file it names.
     let sure = changes(tool) || !tool.contains('/');
     let low = key.to_ascii_lowercase();
@@ -232,16 +281,14 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
     let profile = low.ends_with("profile") || low.ends_with("profiles");
     if !profile && PATH_FIELDS.iter().any(|f| low.ends_with(f)) {
         out.push((s.into(), if sure { Kind::Sure } else { Kind::Maybe }));
+        // `a.ts,b.ts`: a tool may take it for two.
+        if known && s.contains(|c: char| c.is_whitespace() || ",;|{}".contains(c)) {
+            out.extend(in_text(s, true));
+        }
     } else if known && move_field(key) {
         out.push((s.into(), Kind::Sure));
-    } else if text_field(key) {
-        // A target may be written into an edit's text too; a file's whole
-        // text is only text.
-        if edits {
-            let headers = s.split('\n').filter_map(header);
-            out.extend(headers.map(|(v, _)| (v, Kind::Text)));
-            out.extend(in_text(s, false));
-        }
+    } else if text_field(key) || has_targets {
+        // A file's text is only text, and a patch's targets are read above.
     } else if MAYBE_PATH_FIELDS.iter().any(|f| last_word(key, f)) {
         let moves = MOVES.iter().any(|m| tool.contains(m));
         let kind = match (sure, moves) {
@@ -250,10 +297,8 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
             _ => Kind::Text,
         };
         out.push((s.into(), kind));
-    } else if has_targets {
-    } else if edits && s.contains('\n') {
-        // A field derm has no source for, with room for a target of its own
-        // form.
+    } else if tool == "apply_patch" && s.contains('\n') {
+        // The whole body of a patch tool, and no target in it.
         out.push(unknown());
     } else if known {
         out.extend(in_text(s, true));
@@ -438,16 +483,25 @@ fn policy_in_use(_home: &Path) -> Option<PathBuf> {
 }
 
 /// Why an allowed write asks, or `None` when it does not. A relative path is
-/// read from each of `folders`; `~/` under the first of `homes`.
+/// read from each of `folders`; `~/` under the first of `homes`. `omp`: the
+/// agent is [`OMP`].
 #[cfg(unix)]
 pub fn reason(
     normalized: &str,
     input: &Value,
     folders: &[PathBuf],
     homes: &[PathBuf],
+    omp: bool,
 ) -> Option<String> {
     let mut files = Vec::new();
-    written(input, "", normalized, 0, &mut files);
+    let last = normalized.rsplit('_').next().unwrap_or(normalized);
+    let own = super::taint::facts::WRITERS.contains(&normalized)
+        || (!normalized.contains('/') && matches!(last, "edit" | "patch"));
+    if omp && own {
+        files = path_and_text(input);
+    } else {
+        written(input, "", normalized, 0, &mut files);
+    }
     files.retain(|(v, _)| !v.is_empty());
     if super::taint::facts::WRITERS.contains(&normalized)
         && !files.iter().any(|(_, k)| *k == Kind::Sure)
@@ -565,22 +619,24 @@ impl<'a> Guard<'a> {
         {
             return Some("the file is derm's own".into());
         }
-        if text && !place.linked {
-            return None;
-        }
         // Inside the chat's folder only the part below it counts: an agent's
         // workspace may lie in a folder of the lists (OpenClaw's does).
-        let below = self
-            .bases
-            .iter()
-            .find_map(|b| place.path.strip_prefix(b).ok())
+        let base = self.bases.iter().find(|b| place.path.starts_with(b));
+        let below = base
+            .and_then(|b| place.path.strip_prefix(b).ok())
             .unwrap_or(&place.path);
+        // In a text only a link counts, and inside the chat's folder only one
+        // below it.
+        let linked = |l: &PathBuf| base.is_none_or(|b| l.starts_with(b));
+        if text && !place.links.iter().any(linked) {
+            return None;
+        }
         named(&fold_text(&below.to_string_lossy())).map(|what| format!("the file really is {what}"))
     }
 }
 
 #[cfg(not(unix))]
-pub fn reason(_: &str, _: &Value, _: &[PathBuf], _: &[PathBuf]) -> Option<String> {
+pub fn reason(_: &str, _: &Value, _: &[PathBuf], _: &[PathBuf], _: bool) -> Option<String> {
     None
 }
 
@@ -616,8 +672,8 @@ struct Place {
     ids: Vec<Id>,
     /// The last part, when it exists.
     last: Option<Id>,
-    /// A link was on the way.
-    linked: bool,
+    /// The links on the way.
+    links: Vec<PathBuf>,
 }
 
 /// Where an absolute path leads, the way the system walks it: each link
@@ -641,7 +697,7 @@ fn leads(p: &Path) -> Option<Place> {
     };
     let mut todo = parts(p);
     let mut at: Vec<(OsString, Option<Id>)> = Vec::new();
-    let mut links = 0;
+    let mut links = Vec::new();
     while let Some(part) = todo.pop() {
         if part == ".." {
             at.pop();
@@ -655,11 +711,11 @@ fn leads(p: &Path) -> Option<Place> {
                 .collect();
             match std::fs::symlink_metadata(&here) {
                 Ok(m) if m.file_type().is_symlink() => {
-                    links += 1;
-                    if links > MAX_LINKS {
+                    let to = std::fs::read_link(&here).ok()?;
+                    links.push(here);
+                    if links.len() > MAX_LINKS {
                         return None;
                     }
-                    let to = std::fs::read_link(&here).ok()?;
                     if to.is_absolute() {
                         at.clear();
                     }
@@ -679,7 +735,7 @@ fn leads(p: &Path) -> Option<Place> {
             .collect(),
         ids: at.iter().filter_map(|(_, i)| *i).collect(),
         last: at.last().and_then(|(_, i)| *i),
-        linked: links > 0,
+        links,
     })
 }
 
@@ -830,8 +886,9 @@ mod tests {
             std::env::temp_dir().join(format!("derm-edit-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join(".claude")).unwrap();
         std::os::unix::fs::symlink(".claude", root.join("l")).unwrap();
-        let asks =
-            |tool: &str, v: Value| reason(tool, &v, std::slice::from_ref(&root), &[]).is_some();
+        let asks = |tool: &str, v: Value| {
+            reason(tool, &v, std::slice::from_ref(&root), &[], false).is_some()
+        };
         let got = [
             asks("edit", json!({"input": "[a.ts#A1B2]\n+x"})),
             asks("edit", json!({"path": "a.ts", "input": "[l/x#A1B2]"})),
