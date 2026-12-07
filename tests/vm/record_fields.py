@@ -27,6 +27,7 @@ SHAPE, GATE, PAIRS, RAN, FIXED, INSTALL = (
     "test_c22_each_fact_...", "test_c22v1_a_missing_or_short_install_record_fails_a_stray")
 TOOLS, TAINT = "test_c22x2_a_calls_tool_is_one_the_chat_was_given", "test_c22x2_taint_records_fit_their_call"
 LIFE, WORDS = ("test_c22x2_every_record_falls_in_the_life_of_its_own_hook", "test_c22x2_c22x3_what_a_decision_says_is_derms")
+IDS = "test_c28r2_an_id_is_held_to_its_whole_form"
 SWAP = "test_c22v3_two_calls_at_once_recorded_the_wrong_way_round"
 VALUE, TOLD = "test_c22t6_every_field_holds_its_type_or_its_set_of_values", "test_c24_no_otel_record_decides_anything"
 SECRET = "test_c22s1_every_otel_field_root_has_evidence_for_is_held"  # its one gate row, `redacted`
@@ -40,7 +41,7 @@ FIELDS = {
         "project": ("the daemon sets it: the folder's own id", SHAPE),
         "source": ("the daemon lets a chat token post adapter and otel only", PAIRS),
         "kind": ("one that derm's hook or Codex can post in this chat", PAIRS),
-        "id": ("made of its call's toolUseId, or the receiver's otel-<uuid>", SHAPE),
+        "id": ("its whole form, by its kind, with its call's toolUseId; one for both records of a pair", IDS),
         "summary": ("written anew from the detail", WORDS),
         "approvalId": ("the pair's requestId", SHAPE),
         "detail": ("an object with the fields below", PAIRS),
@@ -94,7 +95,7 @@ FIELDS = {
     "approval approval": {
         "requestId": ("ap-codex-<toolUseId> of one ask decision", PAIRS),
         "tool": ("that decision's", PAIRS),
-        "request": ("fixed call: the patch root knows. A refused command's text does not start afterwards. "
+        "request": ("fixed call: derm's whole text for the patch root knows. A refused command's text does not start afterwards. "
                     "Else none: a refused call leaves no trace but its record", FIXED),
         "answer": ("the daemon's own: no, since root connected no approver and looks for one at each turn", WORDS),
         "by": ("the same: none", WORDS),
@@ -111,6 +112,50 @@ FIELDS = {
 
 # Fields derm writes only where there is something to say; the others are always there.
 AT_TIMES = ("permission", "wouldBe", "paths", "answer", "by")
+
+# The fixed call alone (C32): what each field of its five gate and approval
+# records is held to, in each half on its own. The self-test changes every one
+# alone, and alike in both halves; only what begins with "none" may get by.
+FIXED_CALL = {
+    "every record": {
+        "at": "bound: in the life of its own hook process, by audit's start and the kernel's end; the five in order. None: where in it",
+        "chatId": "exact: the one chat that root started",
+        "harness": "exact: codex",
+        "project": "exact: the project folder's id",
+        "source": "exact: the list of the five",
+        "kind": "exact: the list of the five",
+        "id": "exact: its call's id and derm's word for the record; the pair has one. None: the nonce, which derm makes up",
+        "summary": "exact: built from the detail",
+        "approvalId": "exact: the pair's requestId; absent elsewhere",
+        "detail": "exact: these fields and no other",
+    },
+    "adapter approval": {
+        "tool": "exact: bash, then apply_patch",
+        "decision": "exact: allow, then deny, as the two hooks ended",
+        "policyAction": "exact: allow, then ask",
+        "toolUseId": "exact form, exec-<uuid>, one for each call, the same in all its records. None: the uuid, which Codex makes up",
+        "reason": "exact: both whole, the second's end from derm's source",
+        "permission": "exact: absent, then files-that-run-later",
+        "redacted": "exact: 0",
+        "trust": "exact: client",
+    },
+    "adapter tool.call": {
+        "tool": "exact: bash",
+        "toolUseId": "exact: the first decision's",
+        "resultBytes": "exact: the text of the refusals inotify saw",
+        "resultSha256": "exact: the same",
+        "redacted": "exact: 0",
+        "trust": "exact: client",
+    },
+    "approval approval": {
+        "requestId": "exact: ap-codex- and the second decision's toolUseId",
+        "tool": "exact: apply_patch",
+        "request": "exact: derm's text for the patch root wrote, cut as derm cuts it",
+        "answer": "exact: absent, then no",
+        "by": "exact: absent, then none",
+        "timeoutSeconds": "exact: 60, the preset's",
+    },
+}
 
 # What is not seen of records that are there, missing or exchanged. A stray
 # with one of these is run again; it can never pass.
@@ -182,6 +227,10 @@ if __name__ == "__main__":
     for group, fields in FIELDS.items():
         for field, (why, test) in fields.items():
             print(f"| {group} | `{field}` | {why} | {holds(field) if group != 'every record' else 'as named'} | `{test}` |")
+    print("\nThe fixed call:\n\n| Record | Field | Held to |\n|---|---|---|")
+    for group, how in FIXED_CALL.items():
+        for field, what in how.items():
+            print(f"| {group} | `{field}` | {what} |")
     print("\nNot seen:\n")
     for what, test in LIMITS.items():
         print(f"- {what} (`{test}`)")

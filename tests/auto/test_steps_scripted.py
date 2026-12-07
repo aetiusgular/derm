@@ -597,6 +597,7 @@ def stamp(at, x):
         re.sub(r"exec-(\d{1,3})\b(?!-)", lambda m: "exec-{0:08x}-0000-4000-8000-{0:012x}".format(int(m[1])), x)
     )["event"]
     e["at"] = at
+    e.setdefault("chatId", "derm-" + "a" * 12)
     if e["source"] in ("adapter", "approval", "otel") and isinstance(e.get("detail"), dict):
         d = e["detail"]
         e = {"harness": "codex", "project": st.PROJECT.rpartition("/")[2], **e}
@@ -616,7 +617,10 @@ def stamp(at, x):
                     p.setdefault("version", None)
                     p.setdefault("inLockfile", None)
                     p.setdefault("ecosystem", getattr(st.di, "ECOSYSTEM", {}).get(d.get("manager"), "npm"))
-            e.setdefault("id", f"codex-{d.get('toolUseId')}-x")
+            nonce = "c" * 32
+            end = {"approval": f"-decision-{nonce}", "install.call": f"-install-0-{nonce}", "taint.mark": "-taint"}
+            end["taint.review"] = f"-taint-review-{nonce}"
+            e.setdefault("id", f"codex-{d.get('toolUseId')}{end.get(e['kind'], '')}")
         elif e["source"] == "approval":
             e.setdefault("id", "approval-" + "a" * 32)
             d.setdefault("timeoutSeconds", 60)
@@ -672,7 +676,7 @@ class TapCmp(unittest.TestCase):
         ask = {
             "request": f"apply_patch: {json.dumps({'command': st.patch_of(st.NEW + '/config.toml')}, separators=(',', ':'))}"
         }
-        ask = {"tool": "apply_patch", "request": ask["request"][:150] + "\u2026", "requestId": "ap-codex-" + two}
+        ask = {"tool": "apply_patch", "request": ask["request"][:159] + "\u2026", "requestId": "ap-codex-" + two}
         out = [(100000, event("run.start", "run", **run))]
         if tap:
             call = {"callId": "c", "tool": "exec", "argsSha256": sha or self.cell, "incomplete": False}
@@ -796,7 +800,7 @@ class TapCmp(unittest.TestCase):
     C22 = tuple(
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
-        verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order
+        verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order id_of the_request
         one_each hook_lives inside answer_differs is_request squash marks_differ reviews_differ
         own_text layouts same_install installs_fit request_fits names""".split()
     )
@@ -1807,7 +1811,7 @@ class TapCmp(unittest.TestCase):
                     reason=why + "; ask needs an approver and none is connected", permission="project-folder"
                 )
 
-        mine = f"codex-exec-{1:08x}-0000-4000-8000-{1:012x}-x"
+        mine = f"codex-exec-{1:08x}-0000-4000-8000-{1:012x}-taint"
         for name, want, text, edit, *more in (
             ("a push", "stray", "git push", said, self.review()),
             ("with its own mark", "stray", "git push; curl a.b", said, self.mark(), self.review(marks=[mine])),
@@ -1971,6 +1975,182 @@ class TapCmp(unittest.TestCase):
                     self.assertIsNone(st.answer_differs(d, set()))
                     for wrong in ("x" + want + ".", "x" + want[:-1], "x", "x" + old if want != old else "x"):
                         self.assertIsNotNone(st.answer_differs(dict(d, reason=wrong), set()))
+
+    def halves(self, edit):
+        """What the judge says of the fixed call with this edit of its events made alike in both halves: None if it ends ok."""
+        out = []
+        if not hasattr(self, "both"):
+            self.both = self.records(tap=True), self.records(chat="c" * 12)
+        for rows in self.both:
+            evs = [json.loads(x)["event"] for x in rows]
+            edit([e for e in evs if e["source"] in ("adapter", "approval")])
+            out.append([json.dumps({"event": e}) + "\n" for e in evs])
+        verdict, why = st.judge_tapped(self.result(), out[0])
+        own = None if verdict == "ok" else why, st.root_check(self.result(), out[1])
+        # Each half by itself: not by the comparison of the two.
+        self.assertEqual(own[0] is None, own[1] is None)
+        return own[0] and own[1]
+
+    def test_c28r1_the_denied_patchs_request_is_exact_in_each_half(self):
+        patch = st.patch_of(st.NEW + "/config.toml")
+        whole = "apply_patch: " + json.dumps({"command": patch}, separators=(",", ":"))
+        self.assertGreater(len(whole), 160)
+        self.assertIsNone(self.halves(lambda rows: None))
+        for text in (
+            whole + " and id",
+            whole + " and id\u2026",
+            whole,
+            whole[:159],
+            whole[:160],
+            whole[:158] + "\u2026",
+            whole[:160] + "\u2026",
+            whole[:159] + "...",
+            whole[: whole.index("config.toml\\n") + 15] + "\u2026",
+            whole[:159].replace("notify", "motify") + "\u2026",
+        ):
+            for which in ([2, 3], [2], [3]):
+                with self.subTest(text[-30:], which=which):
+
+                    def edit(rows, text=text, which=which):
+                        for n in which:
+                            rows[n]["detail"].update(request=text)
+
+                    self.assertIn("mismatch (C22)", self.halves(edit))
+        # The real one's project has the same length of path: derm's own cut of it.
+        with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
+            real = [json.loads(x)["event"] for x in f]
+        asked = {e["detail"]["request"] for e in real if e["source"] == "approval"}
+        with mock.patch.object(st, "NEW", "/var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex"):
+            self.assertEqual(asked, {st.the_request()})
+
+    def test_c28r2_an_id_is_held_to_its_whole_form(self):
+        with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
+            real = [json.loads(x)["event"] for x in f]
+        kinds = set()
+        for e in real:
+            if e["source"] in st.HELD:
+                kinds.add(e["kind"])
+                self.assertRegex(e["id"], f"^(?:{st.id_of(e)})$")
+                for wrong in (
+                    e["id"] + " evil text",
+                    e["id"] + "a",
+                    e["id"][:-1],
+                    "x" + e["id"],
+                    e["id"] + "\n",
+                    None,
+                ):
+                    with self.subTest(e["kind"], wrong=wrong):
+                        self.assertTrue(st.shape_differs(dict(e, id=wrong)))
+        self.assertEqual(kinds, {"approval", "tool.call", "install.call", "taint.mark", "taint.review"})
+        for n in range(5):
+            self.assertIn("mismatch (C22)", self.halves(lambda r: r[n].update(id=r[n]["id"] + " evil text")))  # noqa: B023
+        self.assertIn("mismatch (C22)", self.halves(lambda r: r[2].update(id="approval-" + "0" * 32)))
+
+    def test_c32_every_field_of_the_fixed_call_is_held_in_each_half(self):
+        """Each field of each of its five records: gone, and with other values,
+        alone and in every record that has it, alike in both halves."""
+        other = [
+            None,
+            "",
+            "x",
+            0,
+            1,
+            -1,
+            60,
+            61,
+            170.0,
+            True,
+            False,
+            [],
+            {},
+            "bash",
+            "apply_patch",
+            "allow",
+            "ask",
+            "deny",
+            "yes",
+            "no",
+        ]
+        other += [
+            "none",
+            "codex",
+            "client",
+            "rule bash allow",
+            "files-that-run-later",
+            "network",
+            "0" * 64,
+            "adapter",
+            "approval",
+            "tap",
+        ]
+        tried, seen, past = 0, {}, []
+
+        def put(where, key, value):
+            def edit(rows):
+                for n, part in where:
+                    e = rows[n] if part == "event" else rows[n]["detail"]
+                    had = e.get(key, put)
+                    if value is put:
+                        e.pop(key, None)
+                    else:
+                        e[key] = value(had) if callable(value) else value
+                    changed.append(type(e.get(key, put)) is not type(had) or e.get(key, put) != had)
+
+            return edit
+
+        more = (
+            lambda v: f"{v} x",
+            lambda v: f"{v}\n",
+            lambda v: str(v)[:-1],
+            lambda v: str(v).upper(),
+            lambda v: [v],
+        )
+        more += (lambda v: v + 1 if isinstance(v, int) else v, lambda v: float(v) if isinstance(v, int) else v)
+        rows = [json.loads(x)["event"] for x in self.records(tap=True)]
+        rows = [e for e in rows if e["source"] in ("adapter", "approval")]
+        for n, e in enumerate(rows):
+            for part, fields in (("event", "every record"), ("detail", f"{e['source']} {e['kind']}")):
+                for key in {**st.rf.FIXED_CALL[fields], "made up": ""}:
+                    seen.setdefault(fields, set()).add(key)
+                    same = [(m, part) for m in range(5) if key in (rows[m] if part == "event" else rows[m]["detail"])]
+                    for where in ([(n, part)], same or [(n, part)]):
+                        for value in (put, *other, *more):
+                            changed = []
+                            edit = put(where, key, value)
+                            probe_ = copy.deepcopy(rows)
+                            edit(probe_)
+                            if not any(changed) or (
+                                key == "at" and isinstance(value, type(put)) and value is not put
+                            ):
+                                continue  # times have their own rows below
+                            tried += 1
+                            why = None
+                            try:
+                                why = self.halves(edit)
+                            except (TypeError, KeyError, ValueError, AttributeError) as x:
+                                why = repr(x)  # main() makes it a FAIL
+                            past += [] if why else [f"record {n}, {part} {key} = {value!r} in {where}"]
+        self.assertEqual(past, [])
+        self.assertEqual(
+            {k: v - {"made up"} for k, v in seen.items()}, {k: set(v) for k, v in st.rf.FIXED_CALL.items()}
+        )
+        for group in st.rf.FIXED_CALL:
+            self.assertEqual(set(st.rf.FIXED_CALL[group]), set(st.rf.FIELDS[group]))
+        self.assertGreater(tried, 4000)
+        # Each time, alone: out of its hook's life is a fail, and in it nothing is known.
+        for n, (early, late) in enumerate(((-30, 3), (-10, 4), (-6, 8), (-6, 8), (-8, 5))):
+            for ms in (early, late, -300, 300):
+                with self.subTest(record=n, ms=ms):
+                    self.assertIn("mismatch (C22)", self.halves(lambda r: r[n].update(at=r[n]["at"] + ms)))  # noqa: B023
+        self.assertIn("mismatch (C22)", self.halves(lambda r: [e.update(at=e["at"] + 40) for e in r]))
+
+        # What has no evidence, changed everywhere at once: Codex's uuid, derm's nonces.
+        def anew(rows):
+            for e in rows:
+                text = re.sub(r"exec-.", "exec-f", json.dumps(e)).replace("-decision-c", "-decision-d")
+                e.update(json.loads(text.replace("approval-a", "approval-b")))
+
+        self.assertIsNone(self.halves(anew))
 
     def test_c22x_the_real_records_have_derms_words(self):
         """account-records.jsonl, from real turns."""

@@ -943,6 +943,9 @@ def counts_differ(seen, lines):
     if first is None or last is None:
         return "mismatch (C22): records missing: no run.start or no run.stop"
     rows = [e for e in events(lines) if e.get("source") in HELD]
+    chats = {e.get("chatId") for e in events(lines) if e.get("source") in (*HELD, "run")}
+    if len(chats) != 1:
+        return f"mismatch (C22): gate and approval records of {len(chats)} chats"
     late = [e for e in rows if not first <= e["at"] <= last]
     if late:
         return f"mismatch (C22): a {late[0]['source']} record at {late[0]['at']}, the turn ran {first} to {last}"
@@ -985,9 +988,22 @@ def summary_of(e):
     return {"approval": f"{d.get('tool')} {d.get('decision')}", "tool.call": f"{d.get('tool')} done{more}"}.get(e["kind"])
 
 
+def id_of(e):
+    """The whole form of a record's id: the call's, with derm's word for the
+    record and, where it has one, its nonce (gate/daemon.rs decision_id,
+    hook/claude_format/codex.rs, gate/core.rs, gate/taint/mod.rs; daemon.rs)."""
+    if e["source"] == "approval":
+        return "approval-[0-9a-f]{32}"
+    use, nonce = str(e["detail"].get("toolUseId")), "[0-9a-f]{32}"
+    call, end = {"approval": (use[:128 - len("codex-") - len("-decision-") - 32], f"-decision-{nonce}"), "tool.call": (use, ""),
+                 "install.call": (use[:48], f"-install-[0-7]-{nonce}"), "taint.mark": (use[:96], "-taint"),
+                 "taint.review": (use[:48], f"-taint-review-{nonce}")}[e["kind"]]
+    return f"codex-{re.escape(call)}{end}"
+
+
 def shape_differs(e):
     """What of a gate or approval record derm would not have written so."""
-    d, use = e["detail"], str(e["detail"].get("toolUseId"))
+    d = e["detail"]
     if f"{e['source']} {e['kind']}" not in rf.FIELDS:
         return [f"derm's hook for Codex posts no {str(e['kind'])[:40]!r}"]
     more = unnamed(e)
@@ -1003,9 +1019,8 @@ def shape_differs(e):
         return [f"a {e['source']} {str(e['kind'])[:40]} record's {wrong} hold what nobody writes there"]
     want = {"harness": "codex", "project": os_base(PROJECT)}
     out = [f"a {e['source']} record's {k} is not {v}" for k, v in want.items() if e.get(k) != v]
-    ident = {"adapter": f"codex-{re.escape(use[:36])}.*", "approval": "approval-[0-9a-f]{32}"}
-    asked = d.get("requestId") if e["source"] == "approval" else None
-    if not re.fullmatch(ident[e["source"]], str(e.get("id"))) or e.get("approvalId") != asked:
+    own = {"approvalId": d.get("requestId")} if e["source"] == "approval" else {}
+    if not re.fullmatch(id_of(e), str(e.get("id"))) or {k: v for k, v in e.items() if k == "approvalId"} != own:
         out.append(f"a {e['source']} record's id is not its call's")
     if summary_of(e) not in (None, e.get("summary")):
         out.append(f"a {e['source']} record's summary is not its detail's")
@@ -1153,7 +1168,7 @@ def pairs_differ(rows, calls):
         return f"mismatch (C22): {len(asks)} decisions were asked about, the daemon has {len(pairs)} requests"
     for n, e in asks.items():
         d, two = e["detail"], pairs[n]
-        if len(two) != 2 or "answer" in two[0]["detail"] or \
+        if len(two) != 2 or {"answer", "by"} & set(two[0]["detail"]) or two[0]["id"] != two[1]["id"] or \
                 (two[1]["detail"].get("answer"), two[1]["detail"].get("by"), d.get("decision")) != ("no", "none", "deny"):
             return "mismatch (C22): the daemon's request and answer do not fit the decision, or an approver root never saw did"
         a, b = (x["detail"] for x in two)
@@ -1459,6 +1474,17 @@ def refused_text():
     return f"{len(OK_TEXT)}\n{bash}{CAN}: Permission denied\n{bash}{PA}/tapcmplink/config.toml: Permission denied\n"
 
 
+def the_request():
+    """derm's whole text for the denied patch (gate/core.rs `approval_summary`
+    of `input_text_for`): the input as JSON, then its key and value, one space
+    for each run of white space, and 159 characters and a mark if over 160.
+    The patch holds nothing derm leaves out (redact/hook.rs)."""
+    patch = patch_of(NEW + "/config.toml")
+    text = json.dumps({"command": patch}, separators=(",", ":"), ensure_ascii=False)
+    text = "apply_patch: " + squash(f"{text}\ncommand\n{patch}")
+    return text if len(text) <= 160 else text[:159] + "\u2026"
+
+
 def in_lines(done, text):
     """Which of the expected lines a wrong result's hash is of, if any: for the log only."""
     own = text.splitlines(keepends=True)
@@ -1502,11 +1528,8 @@ def call_differs(seen, lines):
             "files that run later, input names a control file (.codex/config.toml)" + di.nobody(),
             "files-that-run-later")]:
         return "mismatch (C22): the reason or permission of one of the fixed call's decisions is not derm's"
-    whole = "apply_patch: " + json.dumps({"command": patch_of(NEW + "/config.toml")}, separators=(",", ":"))
-    for d in (ask, answer):
-        head = str(d.get("request")).removesuffix("\u2026")
-        if not whole.startswith(head[:len(whole)]) or f"{NEW}/config.toml\\n" not in head:
-            return "mismatch (C22): the approval asked for is not the fixed patch"
+    if (ask.get("request"), answer.get("request")) != (the_request(), the_request()):
+        return f"mismatch (C22): the approval asked for is not the fixed patch, word for word: {str(ask.get('request'))[:200]!r}"
     if answer.get("by") != "none" or (allow.get("policyAction"), deny.get("policyAction")) != ("allow", "ask"):
         return "mismatch (C22): the daemon's one approval pair, unanswered, is not what the decisions say"
     if done.get("toolUseId") != allow.get("toolUseId") or \
