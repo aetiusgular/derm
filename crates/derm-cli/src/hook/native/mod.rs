@@ -280,7 +280,7 @@ pub struct Outcome {
     pub answer: GateAnswer,
 }
 
-fn gate_call(d: &Dialect, read: &ReadCall, with_chat: bool) -> GateCall {
+fn gate_call(d: &Dialect, input: &Input, read: &ReadCall, with_chat: bool) -> GateCall {
     GateCall {
         harness: d.id.to_string(),
         tool: read.tool.clone(),
@@ -288,13 +288,14 @@ fn gate_call(d: &Dialect, read: &ReadCall, with_chat: bool) -> GateCall {
         chat: if with_chat { read.chat.clone() } else { None },
         tool_use_id: read.call_id.clone(),
         full_access: None,
+        folders: crate::gate::real::folders_of(input),
     }
 }
 
 /// Decides one read call: the core (the agents' control files included), then the ask
 /// (`decide`).
 pub fn decide(d: &Dialect, input: &Input, read: &ReadCall, io: &dyn Io) -> Result<Outcome, String> {
-    let call = gate_call(d, read, true);
+    let call = gate_call(d, input, read, true);
     let mut answer = decide_call(&io.load_policy(), &call, io.env());
     if answer.updated_input.is_some() && !answer.normalized_tool.contains('/') {
         // The core redacts the input of any tool it does not know writes or
@@ -389,7 +390,11 @@ pub fn handle_pre(d: &Dialect, input: &Input, io: &dyn Io) -> Result<Reply, Stri
     };
     let out = match &read.defer_unless_deny {
         Some(defer) => {
-            let mut answer = decide_call(&io.load_policy(), &gate_call(d, &read, true), io.env());
+            let mut answer = decide_call(
+                &io.load_policy(),
+                &gate_call(d, input, &read, true),
+                io.env(),
+            );
             answer.updated_input = None;
             if answer.action == Action::Deny {
                 Outcome {
@@ -447,7 +452,7 @@ pub fn handle_pre(d: &Dialect, input: &Input, io: &dyn Io) -> Result<Reply, Stri
     // A deferral decides nothing (Cursor's preToolUse for an MCP call), so it
     // records no install; the hook that decides does.
     if !deferred {
-        let call = gate_call(d, &read, false);
+        let call = gate_call(d, input, &read, false);
         let chat = read.chat.clone().unwrap_or_default();
         for e in install_events(&call, &out.answer, out.decision, &chat) {
             io.post(&e);

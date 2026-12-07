@@ -9,6 +9,7 @@
 //! - [`core`]: the harness-neutral gate (`gate.ts`): input text, the
 //!   policy's answer, redaction, install records, the ask's resolution.
 //! - [`daemon`]: the daemon client (`daemon.ts`): `approve` and `event`.
+//! - [`real`]: where a file tool's write really leads.
 //! - [`decide`]: `derm acp`'s decide path, moved unchanged from `acp/`.
 //! - `serve/`: `derm gate serve`, lane 5bC's (a stub on the base).
 //! - `locallog/`: the light tier's per-chat log, lane 6B's; `taint/`: taint
@@ -28,6 +29,7 @@ pub mod decide;
 pub mod given;
 pub mod locallog;
 pub mod policy;
+pub mod real;
 pub mod serve;
 pub mod taint;
 

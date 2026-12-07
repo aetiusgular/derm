@@ -121,6 +121,27 @@ fn c27_0_the_persons_policy_decides_with_no_project_environment() {
     assert_eq!(c.hook(&c.project(), &[], "Read"), "allow");
 }
 
+/// Where a write really leads is held against the `.derm` of the home the
+/// user record names, whatever `HOME` says.
+#[test]
+#[ignore = "needs root"]
+fn a_link_to_the_persons_policy_asks_whatever_home_says() {
+    let c = Case::new("link");
+    let policy = c.person().join(".derm/policy.json");
+    private(
+        &policy,
+        r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#,
+    );
+    let home = c.project().join("home");
+    assert_eq!(c.hook(&c.project(), &[], "Write"), "allow");
+    std::os::unix::fs::symlink(&policy, c.project().join("a")).unwrap();
+    for set in [&[][..], &[("HOME", home.as_path())]] {
+        let (said, why) = c.hook_says(&c.project(), set, "Write");
+        assert_eq!(said, "deny", "{why}");
+        assert!(why.contains("the file is derm's own"), "{why}");
+    }
+}
+
 /// A user with no record has no home: a `.derm` in the folder the hook runs
 /// in is not read in its place.
 #[test]

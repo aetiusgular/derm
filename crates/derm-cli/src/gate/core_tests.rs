@@ -722,6 +722,7 @@ fn the_gate_serve_fixture_is_what_the_core_answers() {
             chat: c["chat"].as_str().map(str::to_string),
             tool_use_id: c["toolUseId"].as_str().map(str::to_string),
             full_access: c["fullAccess"].as_bool(),
+            folders: Vec::new(),
         };
         let a = decide_call(&policy, &call, &no_env());
         let action = match a.action {

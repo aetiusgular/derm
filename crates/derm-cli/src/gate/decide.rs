@@ -24,7 +24,7 @@
 //!   `CreateTerminalRequest`). The client runs them with its own rights,
 //!   outside any boundary derm put the agent in.
 
-use derm_core::policy::{evaluate, Action, Call, PolicyFile};
+use derm_core::policy::{evaluate, Action, Call, Decision, PolicyFile};
 use serde_json::Value;
 
 /// What `derm acp` knows when it answers.
@@ -152,6 +152,27 @@ fn kind_tool(kind: Option<&str>) -> (String, bool) {
     }
 }
 
+/// An allowed write asks when it really leads to a file the policy would ask
+/// about ([`super::real`]). `changes`: the agent says the call changes files.
+fn really(mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
+    if d.action != Action::Allow || !(changes || super::real::writes(&d.normalized_tool)) {
+        return d;
+    }
+    let Some(input) = input else {
+        // Gemini CLI's form (`ToolInfo::title`): no path to look up.
+        d.action = Action::Ask;
+        d.reason = "a write that names no file derm can read".into();
+        return d;
+    };
+    let folders = super::real::with_own_folder(Vec::new());
+    let homes: Vec<_> = derm_core::runtime::home_dir().into_iter().collect();
+    if let Some(why) = super::real::reason(&d.normalized_tool, input, &folders, &homes) {
+        d.action = Action::Ask;
+        d.reason = why;
+    }
+    d
+}
+
 /// The policy against one tool call the agent asks about.
 pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
     let named = info.name.as_deref().is_some_and(|n| !n.trim().is_empty());
@@ -172,6 +193,8 @@ pub fn permission(ctx: &Ctx, info: &ToolInfo) -> Verdict {
             input_text: input_text(info, shell),
         },
     );
+    let changes = matches!(info.kind.as_deref(), Some("edit" | "delete" | "move"));
+    let d = really(d, changes, info.raw_input.as_ref());
     let mut action = d.action;
     let mut reason = d.reason;
     // Case 73: an unnamed call is never allowed by derm alone.
@@ -246,14 +269,14 @@ pub struct ClientCall {
 pub fn client_write(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
     let content = params.get("content").and_then(Value::as_str).unwrap_or("");
-    client_request(ctx, "write", format!("{path}\n{content}"))
+    client_request(ctx, "write", format!("{path}\n{content}"), params)
 }
 
 /// `fs/read_text_file`: the policy's `read` rule over the path (security
 /// review L2: a read the agent could not make itself is still one).
 pub fn client_read(ctx: &Ctx, params: &Value) -> ClientCall {
     let path = params.get("path").and_then(Value::as_str).unwrap_or("");
-    client_request(ctx, "read", path.to_string())
+    client_request(ctx, "read", path.to_string(), params)
 }
 
 /// The text a `terminal/create` runs: `NAME=value` for each variable, the
@@ -311,7 +334,7 @@ pub fn terminal_text(params: &Value) -> Result<String, String> {
 /// `terminal/create`: the policy's `bash` rule over `terminal_text`.
 pub fn client_terminal(ctx: &Ctx, params: &Value) -> ClientCall {
     match terminal_text(params) {
-        Ok(text) => client_request(ctx, "bash", text),
+        Ok(text) => client_request(ctx, "bash", text, params),
         Err(why) => ClientCall {
             action: Action::Deny,
             reason: why,
@@ -321,7 +344,7 @@ pub fn client_terminal(ctx: &Ctx, params: &Value) -> ClientCall {
 }
 
 /// An ask in full access is a deny (case 83; security review L3).
-fn client_request(ctx: &Ctx, tool: &str, text: String) -> ClientCall {
+fn client_request(ctx: &Ctx, tool: &str, text: String, params: &Value) -> ClientCall {
     let d = evaluate(
         &ctx.policy,
         &Call {
@@ -332,6 +355,7 @@ fn client_request(ctx: &Ctx, tool: &str, text: String) -> ClientCall {
             input_text: text.clone(),
         },
     );
+    let d = really(d, false, Some(params));
     let (action, reason) = match d.action {
         Action::Ask if ctx.full_access => (
             Action::Deny,
@@ -377,6 +401,38 @@ mod tests {
             json!({"optionId": "a2", "name": "Always", "kind": "allow_always"}),
             json!({"optionId": "r1", "name": "Reject", "kind": "reject_once"}),
         ]
+    }
+
+    /// A write is judged where it really leads (`gate/real.rs`), for a call
+    /// the agent asks about and for one it hands the client.
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_asks() {
+        let root = std::env::temp_dir().join(format!("derm-acp-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(root.join(".claude")).unwrap();
+        std::fs::create_dir(root.join("p")).unwrap();
+        std::os::unix::fs::symlink("../.claude", root.join("p/l")).unwrap();
+        let mut c = ctx(r#"[{"tool":"*","action":"allow"}]"#);
+        let at = |p: &str| json!({"path": root.join("p").join(p), "content": "x"});
+        let said = |c: &Ctx, name: &str, kind: &str, p: &str| {
+            permission(c, &info(Some(name), kind, at(p))).decision
+        };
+        let got = [
+            said(&c, "write_file", "edit", "l/x"),
+            said(&c, "some_tool", "edit", "l/x"),
+            said(&c, "write_file", "edit", "x"),
+            said(&c, "read_file", "read", "l/x"),
+        ];
+        let mut no_input = info(Some("write_file"), "edit", json!({}));
+        (no_input.raw_input, no_input.title) = (None, Some("Writing to l/x".into()));
+        let no_input = permission(&c, &no_input).decision;
+        let asked = client_write(&c, &at("l/x")).action;
+        c.full_access = true;
+        let refused = ["l/x", "x"].map(|p| client_write(&c, &at(p)).action == Action::Deny);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, ["ask", "ask", "allow", "allow"]);
+        assert_eq!((asked, refused), (Action::Ask, [true, false]));
+        assert_eq!(no_input, "ask");
     }
 
     #[test]
