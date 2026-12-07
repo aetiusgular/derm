@@ -444,6 +444,32 @@ fn derms_own_code_asks() {
     assert!(!r, "{said}");
 }
 
+/// The gate's folder is never the home or a folder above it, however named.
+#[test]
+fn the_home_is_not_the_gates_folder() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let plugin = home.join(".config/amp/plugins/derm");
+    std::fs::create_dir_all(&plugin).unwrap();
+    let says = |dir: &Path, path: &Path| {
+        let input = json!({"path": path, "content": "x"});
+        let call = json!({"id": 1, "op": "decide", "record": false, "call": {"tool": "edit_file", "input": input}});
+        let dir = dir.to_str().unwrap();
+        let args = ["gate", "serve", "--agent", "amp", "--gate-dir", dir];
+        let (out, err, _) = derm(&s.0, &home, &args, &call);
+        out.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|v| v["action"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("{out}{err}"))
+    };
+    let file = home.join("p/x.txt");
+    for dir in [&home, &s.0, &s.0.join("home-link"), &home.join("p/..")] {
+        assert_eq!(says(dir, &file), "allow", "{dir:?}");
+    }
+    assert_eq!(says(&plugin, &file), "allow");
+    assert_eq!(says(&home.join("p"), &file), "ask");
+}
+
 /// A path that can be read two ways is judged by each. The project holds links
 /// with these very names.
 #[test]

@@ -31,7 +31,7 @@
 // the copies stay byte-equal; the plugin passes its trusted-owner rule in.
 
 import { spawn as nodeSpawn, spawnSync, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -422,13 +422,24 @@ export function ownHome(): string {
   }
 }
 
-/** The folder of the package this file is in, which an agent can load in place. */
-export function ownPackage(): string | undefined {
+/**
+ * The folder of the package this file is in, which an agent can load in place:
+ * this file is `<package>/src/serve/client.ts`. Where that package.json is not
+ * derm's (Amp's install copies `src` alone), the copied `src` itself. Nothing
+ * further up is looked at.
+ */
+export function ownPackage(url: string = import.meta.url): string | undefined {
   try {
-    for (let at = path.dirname(fileURLToPath(import.meta.url)); ; at = path.dirname(at)) {
-      if (existsSync(path.join(at, "package.json"))) return at;
-      if (path.dirname(at) === at) return undefined;
+    const dir = path.dirname(fileURLToPath(url));
+    if (path.basename(dir) !== "serve") return dir;
+    const src = path.dirname(dir);
+    try {
+      const { name } = JSON.parse(readFileSync(path.join(src, "..", "package.json"), "utf8")) as { name?: unknown };
+      if (typeof name === "string" && name.startsWith("@aetiusgular/derm-")) return path.dirname(src);
+    } catch {
+      // No package.json there, or none that can be read.
     }
+    return src;
   } catch {
     return undefined;
   }

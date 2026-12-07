@@ -9,9 +9,9 @@ import { PassThrough, Writable } from "node:stream";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { aclGrantsWrite, ACL_WRITE_PERMS, approve, decide, GateServe, installCandidates, locateDerm, MACOS_ADMIN_GID, parseGroups, record, redact, refuseCandidate, ServeUnavailable, sharedServe, type Answer, type LocateDeps } from "../../src/serve/client.ts";
+import { aclGrantsWrite, ACL_WRITE_PERMS, approve, decide, GateServe, installCandidates, locateDerm, MACOS_ADMIN_GID, ownPackage, parseGroups, record, redact, refuseCandidate, ServeUnavailable, sharedServe, type Answer, type LocateDeps } from "../../src/serve/client.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(here, "fake-serve.mjs");
@@ -709,4 +709,24 @@ it("the co-process is told which package started it, in its arguments and by no 
   await decide(s, { tool: "read", input: {} }).catch(() => undefined);
   s.close();
   expect(args).toEqual(["gate", "serve", "--agent", "pi", "--gate-dir", path.join(ROOT, "packages", "derm-pi")]);
+});
+
+it("the plugin's folder is its own, never one above it that has a package.json", () => {
+  const home = mkdtempSync(path.join(tmpdir(), "derm-own-"));
+  try {
+    writeFileSync(path.join(home, "package.json"), JSON.stringify({ name: "mine" }));
+    const at = (dir: string) => {
+      mkdirSync(path.join(home, dir, "serve"), { recursive: true });
+      return ownPackage(pathToFileURL(path.join(home, dir, "serve", "client.ts")).href);
+    };
+    // Amp's install: `src` copied with no package.json.
+    expect(at(".config/amp/plugins/derm")).toBe(path.join(home, ".config/amp/plugins/derm"));
+    // A clone: the package `src` is in, when its package.json is derm's.
+    expect(at("src")).toBe(path.join(home, "src"));
+    mkdirSync(path.join(home, "clone/src"), { recursive: true });
+    writeFileSync(path.join(home, "clone/package.json"), JSON.stringify({ name: "@aetiusgular/derm-pi" }));
+    expect(at("clone/src")).toBe(path.join(home, "clone"));
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
