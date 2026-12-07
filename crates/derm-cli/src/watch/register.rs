@@ -669,7 +669,7 @@ mod tests {
             env!("CARGO_PKG_VERSION")
         );
         assert!(codex.contains(&pinned), "{codex}");
-        assert!(claude.contains("default branch"), "{claude}");
+        assert!(!claude.contains("default branch"), "{claude}");
         let pi = check("pi", &env).detail().unwrap();
         put(&h.0.join(".pi/agent/settings.json"), r#"{"packages":[]}"#);
         let pi_listed = check("pi", &env).detail().unwrap();
