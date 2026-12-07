@@ -54,6 +54,29 @@ describe("~/.derm/asks.json", () => {
     symlinkSync("nowhere", file);
     expect(at(file, NO_POLICY_FILE)).toBe(false);
   });
+  it("with no policy file at all it is the harness's own prompt, where that can be told", () => {
+    const h = home();
+    const real = home();
+    const file = path.join(h, ".derm", "policy.json");
+    const at = (o: { f?: string; problem?: string; read?: (n: string) => string; boundary?: string; home?: string } = {}) =>
+      unansweredAskGoesToTheHarness({ home: o.home ?? h, file: o.f ?? file, problem: "problem" in o ? o.problem : NO_POLICY_FILE }, () => false, { read: o.read ?? open, account: real, ...(o.boundary ? { boundary: o.boundary } : {}) });
+    expect(at()).toBe(true);
+    expect(at({ problem: undefined })).toBe(false);
+    expect(at({ problem: "policy file unreadable" })).toBe(false);
+    expect(at({ f: path.join(h, "other.json") })).toBe(false);
+    // A sandbox can hide a policy that is there.
+    for (const boundary of ["srt", "sbx"]) expect(at({ boundary })).toBe(false);
+    expect(at({ boundary: "none" })).toBe(true);
+    if (process.platform === "linux") expect(at({ read: (n) => (n === "net/dev" ? "a\nb\n    lo: 0\n" : "") })).toBe(false);
+    // ~/.derm itself is a link to a place that is not there now.
+    const away = mkdtempSync(path.join(root, "a-"));
+    expect(at({ home: away, f: path.join(away, ".derm", "policy.json") })).toBe(true);
+    symlinkSync("nowhere", path.join(away, ".derm"));
+    expect(at({ home: away, f: path.join(away, ".derm", "policy.json") })).toBe(false);
+    // HOME can be set to a place with none; the account's own home counts too.
+    writeFileSync(path.join(real, ".derm", "policy.json"), "{");
+    expect(at()).toBe(false);
+  });
   it("a refusal names a step that works where the chat runs", () => {
     expect(notReached({ DERM_BOUNDARY: "srt" })).toBe(RULE_ONLY);
     expect(notReached({ DERM_BOUNDARY: "none" })).toBe(START_WITH_DERM);

@@ -2,8 +2,8 @@
 // file that runs later, or derm's own files, asks, whatever way the path
 // leads there; and an ask derm's approver did not answer is a no. Each case
 // asks the gate; no write runs.
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runHook as codex } from "../../derm-codex-plugin/src/hook.ts";
@@ -469,8 +469,22 @@ for (const [name, h] of Object.entries(harnesses)) {
         expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: h.own });
         symlinkSync("nowhere", policy);
         expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+        // No policy at all: the harness's own prompt, opted in or not. Once a
+        // file is there, whatever it holds, a refusal. (A policy in the real
+        // account's home counts too.)
         rmSync(policy);
         rmSync(asks);
+        const none = !existsSync(path.join(userInfo().homedir, ".derm", "policy.json"));
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: h.own && none });
+        for (const text of ["", "{", '{"version":1,"rules":[]}']) {
+          writeFileSync(policy, text, { mode: 0o600 });
+          expect(await h.call("webfetch", { url: "https://x" }), text).toMatchObject({ ran: false, own: false });
+        }
+        rmSync(policy);
+        mkdirSync(policy);
+        expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
+        rmSync(policy, { recursive: true });
+        symlinkSync("nowhere", policy);
         expect(await h.call("webfetch", { url: "https://x" })).toMatchObject({ ran: false, own: false });
       } finally {
         rmSync(asks, { force: true });
