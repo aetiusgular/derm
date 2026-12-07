@@ -720,6 +720,35 @@ def preset():
 
 
 @functools.cache
+def nobody_of(src):
+    text, quoted = source(CLI + "gate/core.rs"), r'"((?:[^"\\]|\\.)*)"'
+    body = re.search(r"^pub fn resolve_ask\(.*?^}$", text, re.S | re.M)
+    deny = body and re.search(r"by: By::None, \.\. } => {(?:(?!=>).)*?"
+                              rf"AskResolution::Deny\(format!\(\s*{quoted},\s*answer\.reason",
+                              body[0], re.S)
+    if not deny or not deny[1].startswith("{}"):
+        raise ValueError("derm's gate/core.rs does not say in one place how a refused ask's reason ends: update nobody_of")
+    pick = re.search(r"let \(([\w, ]+)\) = if super::daemon::account_chat\(\) {\s*\(([\w, ]+)\)", body[0])
+    account = dict(zip(pick[1].split(", "), pick[2].split(", "), strict=True)) if pick else {}
+
+    def const(m):
+        own = re.findall(rf"^(?:pub )?const {account.get(m[1], m[1])}: &str =\s*{quoted};", text, re.S | re.M)
+        if len(own) != 1:
+            raise ValueError(f"derm's gate/core.rs ends a refused ask's reason with {m[0]}, not one text: update nobody_of")
+        return own[0]
+
+    out = re.sub(r"\{(\w*)\}", const, deny[1][2:])
+    return re.sub(r"\\(?:\n\s*|(.))", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]) or "", out)
+
+
+def nobody():
+    """What derm puts after the reason of an ask that nobody could answer, in
+    an account chat: read from the derm under test, whole, since its words
+    still change. Text this cannot read stops tapcmp; it is never left open."""
+    return nobody_of(SRC)
+
+
+@functools.cache
 def lists_of(src):
     """The lists of names derm goes by, from its source."""
     out = {}
@@ -755,7 +784,25 @@ def may_mark(text, kind):
                for w in re.split(r"[\s;&|()<>=:]+", t) if w)
 
 
-def fetches(text):
-    """Whether derm surely takes it for a fetch: a plain curl or wget of a web address."""
-    web = re.compile(r"https?://([a-z0-9-]+[.])+(?!localhost)[a-z]{2,}(/[a-z0-9./_-]*)?")
-    return "<<" not in text and any(c[0] in ("curl", "wget") and any(map(web.fullmatch, c[1:])) for c in commands(folded(text)))
+SEARCHES = ("cat", "echo", "grep", "ls", "man", "printf", "rg", "which")  # run nothing that their words name
+
+
+def marked(text):
+    """(the kind of mark derm makes for this command, or None; whether that is
+    sure). Sure without derm's whole reader (gate/taint/shell.rs): no text
+    that could be one; a fetch by a command's own name of a web address; a
+    plain path under a secret's name; a fetching program that is only a word
+    of a search. Anything else that could be one is not sure (C22Y-1)."""
+    x, t = lists_of(SRC), folded(text)
+    own = [c for c in commands(t) if c] if not re.search(r"<<|[$`\\]", t) else []
+    web = re.compile(r"https?://(?!127\.|0\.|localhost)([a-z0-9-]+[.])+(?!localhost)[a-z0-9]+(:[0-9]+)?(/[a-z0-9./_-]*)?")
+    if any(base(c[0]) in x["FETCHERS"] and any(map(web.fullmatch, c[1:])) for c in own):
+        return "web", True
+    if may_mark(text, "web") and not (own and all(c[0] in SEARCHES or not may_mark(" ".join(c), "web") for c in own)):
+        return "web", False
+    if not may_mark(text, "secret"):
+        return None, True
+    for w in (w for c in own for w in c if re.fullmatch("(~?/[a-z0-9._-]+)+", w) and "/../" not in w + "/"):
+        if w.rpartition("/")[2] in [*x["SECRET_NAMES"], ".env"] or any(f"/{d}/" in w + "/" for d in x["SECRET_DIRS"]):
+            return "secret", True
+    return "secret", False

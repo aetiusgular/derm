@@ -1,7 +1,9 @@
 """The VM step tapcmph (tests/vm/honest.py), with stubs: no VM, no derm, no
 audit. Its turns and judge are tapcmp's own, tested in test_steps_scripted."""
 
+import hashlib
 import http.client
+import json
 import os
 import ssl
 import subprocess
@@ -161,6 +163,43 @@ class Honest(unittest.TestCase):
         self.assertEqual(wrong, [])
         self.assertIn("WRONG: mismatch (C22)", said)
         self.assertIn("0 of 1 as they should be (side by side", said)
+
+    def test_c28_the_order_step_says_who_changed_a_result(self):
+        want = st.refused_text()
+        own = want.splitlines(keepends=True)
+        turned = "".join(own[1:] + own[:1])
+
+        def run(two, one=want, recorded=None):
+            """The step with every call of a turn giving this text: what is wrong, and its log."""
+            stage, said = mock.Mock(), []
+
+            def turn(_):
+                text = two if "exec 2>&1" not in stage.model.cell else one
+                stage.model.got = json.dumps([{"text": "@@" + json.dumps([text] * h.EACH) + "@@"}])
+                raw = (recorded or text).encode()
+                d = {"resultBytes": len(raw), "resultSha256": hashlib.sha256(raw).hexdigest()}
+                return {}, [t.event("tool.call", "adapter", **d)] * h.EACH
+
+            with mock.patch.object(h, "load", lambda on: []), mock.patch.object(st, "log", said.append):
+                with mock.patch.object(h, "MOST", 4):
+                    return h.order(stage, turn), "\n".join(said)
+
+        wrong, said = run(turned)
+        self.assertEqual(wrong, [])
+        self.assertIn(f"Codex gave {turned!r}", said)
+        self.assertIn("MEASURED one stream: as expected: 24 of 24", said)
+        for why, kw in (
+            ("the cause is not shown here", {"two": want}),
+            ("two streams: another text", {"two": own[0]}),
+            ("one stream: the same lines in another order", {"two": turned, "one": turned}),
+            ("derm's record is not of the text Codex gave", {"two": turned, "recorded": "x"}),
+        ):
+            with self.subTest(why):
+                self.assertIn(why, "\n".join(run(**kw)[0]))
+        text = (REPO / "tests/vm/steps/tapcmpo.sh").read_text()
+        self.assertNotIn("tapcmpo", (REPO / "tests/vm/steps/ORDER").read_text().split())
+        self.assertIn('honest.py" order\n', text)
+        self.assertIn("# timeout: 2400\n", text)
 
     def test_the_made_up_model_over_tls(self):
         if not os.path.exists("/usr/bin/openssl"):

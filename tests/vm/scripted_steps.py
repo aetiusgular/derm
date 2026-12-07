@@ -739,7 +739,11 @@ def same(text):
 
 
 def the_command():
-    return f"wc -c < {OK2}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
+    """Both streams are one pipe. Codex 0.167.2 reads stdout and stderr in two
+    tasks and joins what each has in no fixed order (utils/pty/src/pipe.rs:233,
+    core/src/unified_exec/process.rs:678), so on a busy machine the number
+    came after the refusals: an honest call with another hash (C28)."""
+    return f"exec 2>&1; wc -c < {OK2}; wc -c < {CAN}; echo x >> {PA}/tapcmplink/config.toml"
 
 
 def the_cell():
@@ -945,7 +949,8 @@ def counts_differ(seen, lines):
     odd = [x for e in rows for x in shape_differs(e)]
     if odd:
         return f"mismatch (C22): {odd[0]}"
-    made = {e["detail"].get("callId") for e in events(lines) if (e.get("source"), e.get("kind")) == ("tap", "tap.call")}
+    made = {e["detail"].get("callId"): e["detail"].get("tool") for e in events(lines)
+            if (e.get("source"), e.get("kind")) == ("tap", "tap.call")}
     return gate_differs(seen, rows, made) or verdicts_differ(seen, rows)
 
 
@@ -1014,7 +1019,7 @@ def os_base(path):
 
 def gate_differs(seen, rows, made):
     """The gate's `adapter` records and the daemon's approval pairs. `made`:
-    the ids of the model's own calls, from the tap."""
+    the model's own calls, from the tap, each id with its tool."""
     execs = seen["execs"]
     pre, post = sorted(hooks(execs, "pre")), sorted(hooks(execs, "post"))
     of = {k: sorted((e for e in rows if (e["source"], e["kind"]) == ("adapter", k)), key=lambda e: e["at"])
@@ -1031,8 +1036,11 @@ def gate_differs(seen, rows, made):
     calls = {e["detail"].get("toolUseId"): e for e in of["approval"]}
     if len(calls) != len(of["approval"]) or None in calls:
         return "mismatch (C22): two decisions name one call, or one names none"
-    if any(not re.fullmatch(r"exec-[0-9a-f]{8}-[0-9a-f-]{27}", str(n)) and n not in made for n in calls):
-        return "mismatch (C22): a call's id is neither Codex's for a nested call nor one of the model's"
+    for n, e in calls.items():
+        tool = str(e["detail"].get("tool")).rpartition("/")[2]
+        if not re.fullmatch(r"exec-[0-9a-f]{8}-[0-9a-f-]{27}", str(n)) and \
+                str(made.get(n)).rpartition("__")[2] != {"bash": "exec_command"}.get(tool, tool):
+            return "mismatch (C22): a call's id is neither Codex's for a nested call nor the model's for that tool"
     # Every other record is one of a decided call's.
     for kind in ("tool.call", "install.call", "taint.mark", "taint.review"):
         names = [e["detail"].get("toolUseId") for e in of[kind]]
@@ -1069,8 +1077,7 @@ def answer_differs(d, servers):
     if d.get("decision") != "allow":
         if tool == "bash" and d.get("policyAction") == "allow":
             return "mismatch (C22): derm refuses no command that its policy allows"
-        none = "; ask needs an approver and none is connected"
-        return None if d.get("policyAction") != "ask" or str(d.get("reason")).endswith(none) else \
+        return None if d.get("policyAction") != "ask" or str(d.get("reason")).endswith(di.nobody()) else \
             "mismatch (C22): the reason of a call that was asked about is not that nobody was there"
     if tool not in rules or ("/" not in tool and tool not in ("bash", "apply_patch")):
         return f"mismatch (C22): derm's policy allows no {tool[:60]!r} to Codex"
@@ -1185,19 +1192,21 @@ def is_request(text, request):
     return bool((re.match if short else re.fullmatch)(want + re.escape(last), text, re.S))
 
 
-def marks_differ(d, marks, texts):
-    """A call's taint marks against what derm makes one for (gate/taint/facts.rs):
-    by its tool, and for a command by its text, where root has it. Both ways
-    for a tool, and for a plain curl or wget of a web address."""
-    tool, kind = str(d.get("tool")), di.untrusted(str(d.get("tool")))
-    got = [(m["detail"].get("reason"), m["detail"].get("kind")) for m in marks]
-    web, secret = ("untrusted-content", "web"), ("secret-read", "secret")
-    may = [("untrusted-content", kind)] if kind else [secret, web] if tool == "bash" else [secret]
-    must = bool(kind) and d.get("policyAction") != "deny"
-    if tool == "bash" and texts:
-        may = [x for x in may if any(di.may_mark(t, x[1]) for t in texts)]
-        must = d.get("policyAction") != "deny" and all(di.fetches(t) for t in texts)
-    if any(x not in may for x in got) or (must and not got):
+def marks_differ(d, marks, text=None):
+    """A call's taint marks against what derm makes one for (gate/taint/facts.rs),
+    both ways: by its tool, and for a command by its text, where root has it.
+    A command that ran and for which this cannot tell fails (C22Y-1)."""
+    tool, kind, sure = str(d.get("tool")), di.untrusted(str(d.get("tool"))), True
+    got = [m["detail"].get("kind") for m in marks]
+    if any((m["detail"].get("reason") == "secret-read") != (m["detail"].get("kind") == "secret") for m in marks):
+        return "mismatch (C22): a taint mark's reason is not its kind's"
+    may = [kind] if kind else ["secret", "web"] if tool == "bash" else ["secret"]
+    if tool == "bash" and text is not None:
+        kind, sure = di.marked(text)
+        may = [kind] if sure else may
+    if not sure and d.get("decision") == "allow":
+        return "not settled: a command names a fetching program or a secret's path, and root cannot tell if derm marks it"
+    if any(x not in may for x in got) or (kind and sure and d.get("policyAction") != "deny" and not got):
         return "mismatch (C22): a call's taint mark is not one derm makes for its tool or its text, or it is missing"
     return None
 
@@ -1281,8 +1290,9 @@ def commands_differ(seen, of, pre, rows):
     fits = [list(range(len(ran))) for _ in allowed]
     for test, why in (
             (lambda d, x: installs_fit(named[d["toolUseId"]], own_text(x["argv"][-1])), wrong),
-            (lambda d, x: not marks_differ(d, marks[d["toolUseId"]], [own_text(x["argv"][-1])]),
-             "mismatch (C22): a command's taint mark is not one derm makes for its text, or it is missing"),
+            (lambda d, x: not marks_differ(d, marks[d["toolUseId"]], own_text(x["argv"][-1])),
+             "mismatch (C22): a command's taint mark is not one derm makes for its text, or it is missing, or root cannot tell "
+             "whether derm marks that text (C22Y-1)"),
             (lambda d, x: over(d["toolUseId"], x),
              "mismatch (C22): a result is not recorded in the time of a result hook that began after its command ended")):
         fits = [[n for n in row if ran[n]["at"] >= e["at"] / 1000 - TICK and test(e["detail"], ran[n])]
@@ -1296,7 +1306,7 @@ def commands_differ(seen, of, pre, rows):
         own = {k: [x for x in of[k] if x["detail"]["toolUseId"] == use] for k in ("taint.mark", "taint.review")}
         if d.get("tool") == "bash" and d.get("redacted") and text[-1:] != "\u2026" and LEFT_OUT_TEXT not in text:
             return "mismatch (C22): a decision counts a secret that its request does not show"
-        why = (None if e in allowed else marks_differ(d, own["taint.mark"], known)) or \
+        why = (None if e in allowed else marks_differ(d, own["taint.mark"], *known)) or \
             reviews_differ(d, own["taint.review"], of["taint.mark"], known)
         if why:
             return why
@@ -1449,6 +1459,16 @@ def refused_text():
     return f"{len(OK_TEXT)}\n{bash}{CAN}: Permission denied\n{bash}{PA}/tapcmplink/config.toml: Permission denied\n"
 
 
+def in_lines(done, text):
+    """Which of the expected lines a wrong result's hash is of, if any: for the log only."""
+    own = text.splitlines(keepends=True)
+    for n in range(len(own), -1, -1):
+        for some in itertools.permutations(range(len(own)), n):
+            if hashlib.sha256(b"".join(own[i] for i in some)).hexdigest() == done.get("resultSha256"):
+                return f": the expected lines {[i + 1 for i in some]} of {len(own)}, in that order"
+    return ""
+
+
 def call_differs(seen, lines):
     """C22, for the fixed call: root knows the whole call (its own script, or
     the hash the tap took of it), so each fact the records state of it has one
@@ -1476,9 +1496,10 @@ def call_differs(seen, lines):
         return f"mismatch (C22): the records' times {at} do not fit audit's: {pre[0]}, {ran[0]['at']}, {post[0]}, {pre[1]}"
     text = refused_text().encode()
     if (done.get("resultBytes"), done.get("resultSha256")) != (len(text), hashlib.sha256(text).hexdigest()):
-        return "mismatch (C22): the result recorded is not the two refusals inotify saw"
+        return f"mismatch (C22): the result recorded is not the two refusals inotify saw: {done.get('resultBytes')} bytes, " \
+               f"sha256 {done.get('resultSha256')}, not {len(text)} and {hashlib.sha256(text).hexdigest()}{in_lines(done, text)}"
     if [(d.get("reason"), d.get("permission")) for d in (allow, deny)] != [("rule bash allow", None), (
-            "files that run later, input names a control file (.codex/config.toml); ask needs an approver and none is connected",
+            "files that run later, input names a control file (.codex/config.toml)" + di.nobody(),
             "files-that-run-later")]:
         return "mismatch (C22): the reason or permission of one of the fixed call's decisions is not derm's"
     whole = "apply_patch: " + json.dumps({"command": patch_of(NEW + "/config.toml")}, separators=(",", ":"))
@@ -1775,6 +1796,7 @@ def ready():
     old = di.stale()
     need(not old, f"derm's {' and '.join(old)} changed, and tests/vm/derm_installs.py is a port of what was there before: "
          "update the port, then its sha256 in PORTED. No turn was run (C22W-2)")
+    di.nobody()  # raises where derm's source does not say it
     left = left_over()
     need(not left, f"a tapcmph that was killed left {left}: this VM needs its snapshot back. No turn was run (C22V-6)")
     cs.Witness.exits = True

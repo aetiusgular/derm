@@ -125,6 +125,11 @@ made-up sign-ins: 0 live turns, nothing leaves the VM, no audit rule added, no
 tapcmp marker. By name only, and alone in its request. Its `MEASURED` lines are
 for the judge's slacks (call C22; `honest.py`).
 
+`tapcmpo` is the same stage for one question (call C28): it runs the fixed command
+of run r-20261207-0047 under load until Codex joins its two streams in another
+order, beside the command of now, and logs each output that differs. By name only,
+with no other step than `tapcmph`.
+
 `gate` runs ci.yml's `rust` and `node` jobs and `gate-suite` its `auto` job, in
 the VM (D8: repository code never runs on the rig's host). Both are by name
 only, use no harness turn, and are queued one gate step a

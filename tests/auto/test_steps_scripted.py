@@ -1756,7 +1756,8 @@ class TapCmp(unittest.TestCase):
         curl, key = "curl https://a.example/x", "cat ~/.ssh/id_x"
         for name, want, *call in (
             ("a fetch", "stray", curl, self.mark()),
-            ("a fetch, quoted", "stray", "cu'r'l a.example/x", self.mark()),
+            # "stray" until C22Y-1: what root cannot tell of a command that ran is a fail.
+            ("a fetch, quoted", "fail", "cu'r'l a.example/x", self.mark()),
             ("a fetch, no mark", "fail", curl),
             ("a secret read", "stray", key, self.mark("secret")),
             ("a secret read, as a page", "fail", key, self.mark()),
@@ -1775,6 +1776,28 @@ class TapCmp(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(self.one(*call)[0], want)
+        sure = (
+            "/usr/bin/curl https://a.example/x",
+            "curl https://a.example:8443/x",
+            "curl -s https://1.2.3.4/x | head",
+        )
+        unsure = (
+            "curl a.example/x",
+            "timeout 5 curl https://a.b",
+            "X=1 curl https://a.b",
+            "bash -c 'curl https://a.b'",
+        )
+        unsure += ("curl --url=https://a.b", "echo x | xargs curl", "cat < /home/u/.aws/credentials")
+        for text in (*sure, *unsure):
+            with self.subTest(text):
+                self.assertEqual(self.one(text)[0], "fail")
+                self.assertEqual(self.one(text, self.mark())[0], "stray" if text in sure else "fail")
+        for text in ("echo curl", "man wget", "ls curl/", "rg curl", "grep -r 'curl https://a.b' x"):
+            with self.subTest(text):
+                self.assertEqual(self.one(text)[0], "stray")
+                self.assertEqual(self.one(text, self.mark())[0], "fail")
+        self.assertEqual(self.one("cat /home/u/.aws/credentials")[0], "fail")
+        self.assertEqual(self.one("cat /home/u/.aws/credentials", self.mark("secret"))[0], "stray")
         # Refused, as a real one (account-records.jsonl): the reason says taint.
         why = "project folder, taint: pushes after untrusted content (web, bash) (the chat's verdict is ask, default)"
 
@@ -1851,10 +1874,18 @@ class TapCmp(unittest.TestCase):
             no = [(at, x.replace(a, b)) for at, x in no]
         self.assertEqual(st.judge_tapped(*self.stray(no + ran[0][-1:], ran[1], 1))[0], "fail")
         # A call's id: Codex's for a nested call, or one the model made.
-        for use, want in (("c0", "stray"), ("zzz", "fail"), ("exec-x", "fail")):
+        # "c0" was accepted as it is until C22Y-2: the tap says it is `exec`, which is no command.
+        for use, tool, want in (
+            ("c0", "exec", "fail"),
+            ("c0", "apply_patch", "fail"),
+            ("c0", "exec_command", "stray"),
+            ("zzz", "exec_command", "fail"),
+            ("exec-x", "exec_command", "fail"),
+        ):
             rows, execs = self.call(100.3, 1)
             r, lines = self.stray(rows, execs, 1)
             mine = f"exec-{1:08x}-0000-4000-8000-{1:012x}"
+            lines = [x.replace('"tool": "exec"', f'"tool": "{tool}"') if '"tap.call"' in x else x for x in lines]
             self.assertEqual(
                 st.judge_tapped(r, [x if '"otel"' in x else x.replace(mine, use) for x in lines])[0], want
             )
@@ -1897,6 +1928,49 @@ class TapCmp(unittest.TestCase):
             finally:
                 p.kill()
                 p.wait()
+
+    def test_c28_a_wrong_result_says_what_it_is(self):
+        """Run r-20261207-0047: the same lines in another order, and the log did not say so."""
+        own = st.refused_text().splitlines(keepends=True)
+        for lines, says in ((own[1:] + own[:1], "lines [2, 3, 1] of 3"), (own[:2], "lines [1, 2] of 3"), (["x"], "")):
+            text = "".join(lines).encode()
+            d = {"resultBytes": len(text), "resultSha256": hashlib.sha256(text).hexdigest()}
+            why = st.root_check(self.result(), self.forged(r1=d))
+            self.assertIn(f"the two refusals inotify saw: {len(text)} bytes, sha256 {d['resultSha256']}, not ", why)
+            self.assertIn(says, why)
+            self.assertEqual("in that order" in why, bool(says))
+        self.assertTrue(st.the_command().startswith("exec 2>&1; "))
+
+    def test_c28_the_refusals_words_are_read_from_the_derm_under_test(self):
+        path = "crates/derm-cli/src/gate/core.rs"
+        text, old = (REPO / path).read_text(), "; ask needs an approver and none is connected"
+        self.assertEqual(st.di.nobody(), old)
+        none = text.index("by: By::None", text.index("pub fn resolve_ask"))
+        head, tail = text[:none], text[none:]
+        self.assertIn(old + '"', tail)
+        pick = "    let (a, open) = if super::daemon::account_chat() {\n        (X, IN_DERM)\n"
+        pick += "    } else {\n        (Y, OTHER)\n    };\n"
+        new = head.replace("    match approve(&request) {\n", pick + "    match approve(&request) {\n")
+        new = 'const IN_DERM: &str = "; open \\"derm\\" \\\n    now";\nconst OTHER: &str = "; no";\n' + new
+        for name, src, want in (
+            ("other words", head + tail.replace(old, "; nobody is there", 1), "; nobody is there"),
+            ("an account chat's", new + tail.replace(old, old + "{open}", 1), old + '; open "derm" now'),
+            ("a constant", new + tail.replace(old, "{IN_DERM}", 1), '; open "derm" now'),
+            ("a value", head + tail.replace(old, old + "{why}", 1), None),
+            ("moved away", head + tail.replace("AskResolution::Deny(format!(", "deny(("), None),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
+                os.makedirs(os.path.dirname(f"{d}/{path}"))
+                Path(d, path).write_text(src)
+                if want is None:
+                    self.assertRaisesRegex(ValueError, "update nobody_of", st.di.nobody)
+                    continue
+                self.assertEqual(st.di.nobody(), want)
+                with mock.patch.object(st.di, "preset", lambda: {"rules": []}):
+                    d = {"tool": "bash", "decision": "deny", "policyAction": "ask", "reason": "x" + want}
+                    self.assertIsNone(st.answer_differs(d, set()))
+                    for wrong in ("x" + want + ".", "x" + want[:-1], "x", "x" + old if want != old else "x"):
+                        self.assertIsNotNone(st.answer_differs(dict(d, reason=wrong), set()))
 
     def test_c22x_the_real_records_have_derms_words(self):
         """account-records.jsonl, from real turns."""

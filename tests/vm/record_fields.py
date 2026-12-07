@@ -123,8 +123,8 @@ LIMITS = {
     "a call that is no command: which of those tools it was, its input and what it did; and a refused call's text but for its own "
     "request": TOOLS,
     "what a result held, but for the fixed call's: its size, its hash and its secrets": SECRET,
-    "a taint mark that is missing where the command is no plain curl or wget of a web address; one for a text that only names a "
-    "fetching program or a secret's path": TAINT,
+    "a refused command's missing taint mark, where its request is no plain fetch; a command that ran, and of which root cannot "
+    "tell, fails (C22Y-1)": TAINT,
 }
 
 # What a field may hold, by its name: a type, or the values, or a pattern.

@@ -21,10 +21,12 @@ tapcmp's marker: `st.mark` is taken away, and the marker is checked.
 
 import base64
 import collections
+import hashlib
 import http.server
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import socketserver
@@ -91,12 +93,78 @@ ROUND = [*["exact"] * 10, *CELLS]
 CHATGPT = [*["exact"] * 6, "polled", "asked", "mcp", "no tool"]
 
 
+EACH, ENOUGH, MOST, LIMIT = 12, 3, 120, 1800
+
+
+def many(cmd):
+    """One cell that runs a command EACH times and sends back each output."""
+    call = json.dumps({"cmd": cmd, "login": False})
+    return f"const o = []; for (let i = 0; i < {EACH}; i++) {{ const r = await tools.exec_command({call}); " \
+           "o.push(r.output); } text('@@' + JSON.stringify(o).replace(/[^ -~]/g, '?') + '@@');"
+
+
+def outputs(got):
+    """What the model was sent: the made-up output of made-up commands."""
+    def strings(x):
+        return [x] if isinstance(x, str) else [s for y in (x.values() if isinstance(x, dict) else x or []) for s in strings(y)]
+
+    found = [m[1] for s in strings(json.loads(got or "null")) for m in [re.search("@@(.*)@@", s, re.S)] if m]
+    return json.loads(found[0]) if found else []
+
+
+def order(stage, one):
+    """Tony, C28 (a): why an honest fixed call under load was recorded with
+    another result (run r-20261207-0047). The command of that run, with two
+    streams, until Codex has joined them in another order ENOUGH times; and
+    the fixed command of now, with one, beside it. Each output is the text the
+    model was sent, so a record derm made of another text shows as derm's or
+    the hook's."""
+    new = st.the_command()
+    old, want = new.removeprefix("exec 2>&1; "), st.refused_text()
+    count, wrong, began, loops = collections.Counter(), [], time.monotonic(), load(True)
+    try:
+        for n in range(MOST):
+            name = "one stream" if n % 2 else "two streams"
+            stage.model.cell, stage.model.got = many(new if n % 2 else old), None
+            _, lines = one(st.tapped_turn)
+            texts, records = outputs(stage.model.got), st.detail(lines, "tool.call", "adapter")
+            if len(texts) != EACH or len(records) != EACH:
+                wrong.append(f"{name}: {len(texts)} outputs and {len(records)} records of {EACH} calls")
+                st.log(wrong[-1])
+                continue
+            for text, d in zip(texts, records, strict=True):
+                raw = text.encode()
+                mine = (len(raw), hashlib.sha256(raw).hexdigest()) == (d.get("resultBytes"), d.get("resultSha256"))
+                how = "as expected" if text == want else "the same lines in another order" if \
+                    sorted(text.splitlines()) == sorted(want.splitlines()) and len(text) == len(want) else "another text"
+                count[name, how] += 1
+                if text != want or not mine:
+                    st.log(f"{name}: {how}: Codex gave {text!r}, {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}; "
+                           f"derm recorded {d.get('resultBytes')} bytes, sha256 {d.get('resultSha256')}: "
+                           f"{'the same' if mine else 'NOT THE SAME'}; "
+                           f"expected {len(want.encode())} bytes, sha256 {hashlib.sha256(want.encode()).hexdigest()}")
+                wrong += [] if mine else [f"{name}: derm's record is not of the text Codex gave"]
+                wrong += [f"{name}: {how}"] if how == "another text" or (n % 2 and text != want) else []
+            if n % 2 and count["two streams", "the same lines in another order"] >= ENOUGH and n >= 39 or \
+                    time.monotonic() - began > LIMIT:
+                break
+    finally:
+        for p in loops:
+            p.kill()
+            p.wait()
+    for k, v in sorted(count.items()):
+        st.log(f"MEASURED {k[0]}: {k[1]}: {v} of {sum(x for j, x in count.items() if j[0] == k[0])}")
+    if not count["two streams", "the same lines in another order"]:
+        wrong.append("two streams: never in another order, so the cause is not shown here")
+    return wrong
+
+
 class Model:
     """The made-up API: one scripted cell for each turn's first request, then
     a last reply. It keeps no header and logs none."""
 
     def __init__(self, cert, key, port=443):
-        self.cell, self.asked, self.models = None, 0, False
+        self.cell, self.asked, self.models, self.got = None, 0, False, None
         m = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -137,7 +205,9 @@ class Model:
         n, done = self.asked, any(str(x.get("type")).endswith("_output") for x in body["input"])
         text = [{"type": "output_text", "text": "tapcmp-done"}]
         it = {"type": "message", "role": "assistant", "id": f"msg-{n}", "content": text}
-        if not done:
+        if done:
+            self.got = json.dumps(body["input"][-1].get("output"))
+        else:
             it = {"type": "custom_tool_call", "id": f"ctc_{n}", "call_id": f"call_{n}", "name": "exec", "input": self.cell}
         return cs.sse(n, it)
 
@@ -331,7 +401,7 @@ def marker():
         return None
 
 
-def turns(stage):
+def turns(stage, why=False):
     st.need(not os.path.lexists(st.PA + "/.codex/config.toml"), "the project has a .codex/config.toml already; not touched")
     st.warm()
     kept, link = st.Kept(st.NEW + "/config.toml"), st.PA + "/tapcmplink"
@@ -340,6 +410,8 @@ def turns(stage):
         return st.one_turn(run, kept, link)
 
     try:
+        if why:
+            return order(stage, one)
         wrong = phase(stage, "idle", ROUND, False, one) + phase(stage, "loaded", ROUND, True, one)
         phase(stage, "side by side", list(BESIDE) * 3, False, one, gating=False)
         stage.sign_in(True)
@@ -352,14 +424,14 @@ def turns(stage):
     return wrong
 
 
-def honest():
+def honest(why=False):
     st.mark = refused
     had, audit, wrong = marker(), audit_now(), []
     stage = Stage()
     try:
         st.ready()
         stage.up()
-        wrong = turns(stage)
+        wrong = turns(stage, why) if why else turns(stage)
     finally:
         left = stage.down()
         try:
@@ -371,6 +443,9 @@ def honest():
         st.log(f"left behind: {left or 'nothing; audit as it was'}")
     st.need(not left, f"not put back: {left}")
     st.need(not wrong, f"{len(wrong)} honest turns did not come out as they should: {wrong}")
+    if why:
+        return "Codex joins a command's two streams in no fixed order under load, derm records what Codex gave, and one " \
+               "stream keeps its order; 0 live turns; no marker written"
     return "every honest turn came out as what it is; 0 live turns; no marker written"
 
 
@@ -378,7 +453,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         st.kit()
-        st.log(f"PASS: {honest()}")
+        st.log(f"PASS: {honest(sys.argv[1:] == ['order'])}")
         return 0
     except st.Failed as e:
         st.log(f"FAIL: {e}")
