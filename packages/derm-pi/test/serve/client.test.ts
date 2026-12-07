@@ -681,3 +681,11 @@ function brewDeps(): LocateDeps {
     acl: (p) => `d 1 501 80 0 Nov 11 16:00 ${p}\n`,
   };
 }
+
+it("the co-process is told which package started it, whatever the environment says", async () => {
+  let env: NodeJS.ProcessEnv | undefined;
+  const s = new GateServe({ agent: "pi", env: { DERM_GATE_DIR: "/elsewhere" }, cwd: () => tmpdir(), trusted: () => true, startMs: 5000, locate: () => ({ path: "/usr/bin/derm" }), spawn: (_c: string, args: string[], o: SpawnOptions) => { env = o.env; return track(spawn(process.execPath, [FAKE, ...args], o)); } });
+  await decide(s, { tool: "read", input: {} }).catch(() => undefined);
+  s.close();
+  expect(env?.DERM_GATE_DIR).toBe(path.join(ROOT, "packages", "derm-pi"));
+});

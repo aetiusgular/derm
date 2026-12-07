@@ -228,6 +228,15 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]).
 fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
+    if answer.action == Action::Allow && is_shell_tool(&answer.normalized_tool) {
+        let folders = super::real::with_own_folder(call.folders.clone());
+        let text = input_text_for(&answer.normalized_tool, &call.tool_input).unwrap_or_default();
+        if super::real::names_own_code(&text, &folders) {
+            answer.action = Action::Ask;
+            answer.reason = "input names derm's own code".into();
+        }
+        return answer;
+    }
     if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool, &call.harness)
     {
         let folders = super::real::with_own_folder(call.folders.clone());

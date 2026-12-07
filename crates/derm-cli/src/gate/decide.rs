@@ -155,6 +155,14 @@ fn kind_tool(kind: Option<&str>) -> (String, bool) {
 /// about ([`super::real`]). `changes`: the agent says the call changes files.
 fn really(ctx: &Ctx, mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
     let omp = ctx.harness == super::real::OMP;
+    if d.action == Action::Allow && super::core::is_shell_tool(&d.normalized_tool) {
+        let text = input.map(Value::to_string).unwrap_or_default();
+        if super::real::names_own_code(&text, &super::real::with_own_folder(Vec::new())) {
+            d.action = Action::Ask;
+            d.reason = "input names derm's own code".into();
+        }
+        return d;
+    }
     if d.action != Action::Allow
         || !(changes || super::real::writes(&d.normalized_tool, &ctx.harness))
     {
