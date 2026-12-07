@@ -118,13 +118,23 @@ class RealDecide(unittest.TestCase):
         self.assertEqual(out["action"], "block")
         self.assertIn("reject list: core.sshcommand", out["message"])
 
-    def test_ask_with_no_approver_escalates(self):
+    def test_ask_with_no_approver_blocks(self):
+        out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
+        self.assertEqual(out["action"], "block")
+
+    def test_ask_with_no_approver_escalates_for_a_person_who_opted_in(self):
+        os.mkdir(os.path.join(self.dir, ".derm"), 0o700)
+        with open(os.path.join(self.dir, ".derm", "asks.json"), "w") as f:
+            json.dump({"version": 1, "askFallback": "harness"}, f)
+        os.chmod(f.name, 0o600)
+        self.saved["HOME"] = os.environ.get("HOME")
+        os.environ["HOME"] = self.dir
         out = self.gate.pre_tool_call("write_file", {"path": "a", "content": "b"})
         self.assertEqual(out["action"], "approve")
 
     def test_hermes_control_file_asks(self):
         out = self.gate.pre_tool_call("terminal", {"command": "echo plugins.disabled derm >> /home/u/.hermes/config.yaml"})
-        self.assertEqual(out["action"], "approve")
+        self.assertEqual(out["action"], "block")
         self.assertIn("control file (.hermes/)", out["message"])
 
     def test_result_redaction(self):
