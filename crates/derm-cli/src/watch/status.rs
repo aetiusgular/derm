@@ -603,6 +603,7 @@ fn tail_row(e: &Value) -> Value {
         "fullAccessFlags": d.get("dangerousFlags"),
         "agentUser": user,
         "ungated": d.pointer("/agentUser/ungatedByFlag"),
+        "driven": d.pointer("/agentUser/drivenByProgram"),
         "boundaryChoice": d.get("boundaryChoice"),
         "ioUring": d.get("ioUring"),
         "sbxKit": d.get("sbxKit"),
@@ -625,6 +626,7 @@ fn running_row(r: &Value) -> Value {
         // Wave 5 (integration w5's close): what the chat's run.start said.
         "agentUser": r.get("agentUser"),
         "ungated": r.get("ungated"),
+        "driven": r.get("driven"),
         "boundaryChoice": r.get("boundaryChoice"),
         "ioUring": r.get("ioUring"),
         "sbxKit": r.get("sbxKit"),
@@ -653,6 +655,9 @@ fn chat_marks(c: &Value) -> Vec<String> {
         out.push(format!("as the agent account {}", clean(user, 32)));
         if c.get("ungated").and_then(Value::as_bool) == Some(true) {
             out.push("NO DERM GATE (--ungated)".into());
+        }
+        if c.get("driven").and_then(Value::as_bool) == Some(true) {
+            out.push("driven by a program, which can turn derm's gate off".into());
         }
         out.push(format!(
             "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
@@ -1334,6 +1339,11 @@ mod tests {
         }
         // A row from the daemon keeps it.
         assert_eq!(running_row(&json!({"ungated": true}))["ungated"], true);
+        // C38 (b): a chat a program drives.
+        let c = json!({"boundary": "none", "agentUser": "derm-max", "driven": true});
+        let marks = chat_marks(&c).join("; ");
+        assert!(marks.contains("can turn derm's gate off"), "{marks}");
+        assert_eq!(running_row(&json!({"driven": true}))["driven"], true);
     }
 
     /// Step P (lane PC): an agent account's chat says what is not blocked

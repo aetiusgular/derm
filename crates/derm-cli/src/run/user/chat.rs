@@ -107,6 +107,9 @@ fn ungated_decision(
     Ok(true)
 }
 
+/// C38 (b): the one line for a chat a program drives.
+const DRIVEN: &str = "derm run: a program drives this chat, and that program can turn derm's gate off: start it only with a program you trust.";
+
 /// What an ungated account chat leaves open, said before it starts.
 fn ungated_lines(harness: &str) -> [String; 3] {
     let what = if harness == "other" {
@@ -228,6 +231,11 @@ pub(crate) fn wrap(
         ctx.token.is_some(),
         &mut |line| eprintln!("{line}"),
     )?;
+    // C38 (b): said and recorded, not refused.
+    let driven = !ungated_by_flag && super::codex_words::driven(&harness, ctx.words);
+    if driven {
+        eprintln!("{DRIVEN}");
+    }
     let sudo = super::trusted_tool(super::SUDO, true).map_err(|e| (1, e))?;
     let env_tool = super::trusted_tool(super::ENV, false).map_err(|e| (1, e))?;
     let sh = super::trusted_tool(super::SH, false).map_err(|e| (1, e))?;
@@ -679,6 +687,8 @@ pub(crate) fn wrap(
         })),
         // Calls 6a and C33 (a): started with `--ungated`, with no derm gate.
         "ungatedByFlag": ungated_by_flag,
+        // C38 (b): a program drives the chat, and can turn the gate off.
+        "drivenByProgram": driven,
         // Case 283: the chat's own sign-in tunnel's hosts, or null (a
         // brokered chat's derm-egress, or a harness with none).
         "signInTunnel": route_hosts,
