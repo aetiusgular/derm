@@ -243,6 +243,58 @@ describe("oh-my-pi's own write and edit take a path and plain text, and nothing 
   });
 });
 
+/** A path that can be read two ways is judged by each. The project holds links with these very names. */
+describe("every reading of a path is judged", () => {
+  const odd = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "x$HOME", "b"];
+  const made: string[] = [];
+  const at = (name: string, to: string) => {
+    symlinkSync(to, inProject(name));
+    made.push(inProject(name));
+  };
+  beforeAll(() => {
+    for (const n of odd) at(n, derm);
+    // In the home: a folder link reached only when the name is expanded.
+    symlinkSync(derm, path.join(home, "hl"));
+    mkdirSync(path.join(home, "docs"), { recursive: true });
+    mkdirSync(inProject("sub"), { recursive: true });
+    symlinkSync(derm, inProject("sub", "sl"));
+  });
+  afterAll(() => {
+    for (const m of [...made, path.join(home, "hl"), inProject("sub", "sl")]) rmSync(m, { force: true });
+  });
+  const asked = [
+    "~/new.json", "~", "~/../lp", "~/../ld/new.json", "./~/new.json", "~/hl/new.json", "@~/new.json", "~root/new.json",
+    "$HOME/new.json", "${HOME}/new.json", "./$HOME/new.json", "./${HOME}/new.json", "x$HOME/new.json", "%USERPROFILE%/new.json", "./%USERPROFILE%/new.json", "%USERPROFILE%/hl/new.json", "%userprofile%/hl/x",
+    "b\\new.json", "src\\..\\b\\new.json", "/ld/new.json", "/sub/../ld/new.json",
+  ];
+  it.each(Object.keys(harnesses))("%s: a write, with a link of that name there", async (n) => {
+    const h = harnesses[n]!;
+    for (const p of asked) expect(await h.call(...h.write(p)), p).toMatchObject({ ran: false });
+  });
+  it("by a patch", async () => {
+    for (const p of asked) for (const verb of ["Update", "Delete"]) expect((await harnesses.codex!.call("apply_patch", { command: `*** Begin Patch\n*** ${verb} File: ${p}\n*** End Patch` })).ran, p).toBe(false);
+  });
+  it("in a text: the words of a field derm does not know", async () => {
+    for (const p of asked.filter((x) => x !== "~root/new.json")) expect((await harnesses.pi!.call("edit", { path: "a.ts", note: `see\n${p}` })).ran, p).toBe(false);
+  });
+  it("a relative path from a folder the call names", async () => {
+    for (const folder of [{ workdir: "sub" }, { cwd: inProject("sub") }, { working_directory: "./sub" }, { root: "sub" }, { base_path: "sub" }, { folder: "~/w/app/sub" }]) {
+      for (const n of ["claude-code", "gemini", "pi"]) {
+        const [t, i] = harnesses[n]!.write("sl/new.json");
+        expect((await harnesses[n]!.call(t, { ...i, ...folder })).ran, `${n} ${JSON.stringify(folder)}`).toBe(false);
+      }
+      expect((await harnesses.codex!.call("apply_patch", { command: "*** Begin Patch\n*** Add File: sl/new.json\n+x\n*** End Patch", ...folder })).ran, JSON.stringify(folder)).toBe(false);
+    }
+    const [t, i] = harnesses["claude-code"]!.write("a.ts");
+    expect((await harnesses["claude-code"]!.call(t, { ...i, workdir: "sub" })).ran).toBe(true);
+  });
+  it("without such a link ordinary home paths run, in every harness", async () => {
+    for (const m of made) rmSync(m, { force: true });
+    writeFileSync(path.join(home, "docs", "Shot 1\u202fPM.md"), "x");
+    for (const h of Object.values(harnesses)) for (const p of ["~/w/app/src/main.rs", "~/docs/new.md", "~/docs/Shot 1\u202fPM.md", path.join(home, "docs", "new.md"), "src/$id.ts", "src/%20.ts", "src/~tmp.ts"]) expect(await h.call(...h.write(p)), p).toMatchObject({ ran: true });
+  });
+});
+
 /** A patch passes only whole, by Codex's own grammar (contracts/fixtures/policy/apply-patch.lark). */
 describe("a patch tool's body", () => {
   const B = "*** Begin Patch\n", E = "*** End Patch", U = "*** Update File: a.ts\n@@\n-x\n+y\n";
