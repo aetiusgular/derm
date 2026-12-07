@@ -16,9 +16,15 @@ fn presets() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/connect/presets")
 }
 
-fn policy(v: Value) -> LoadedPolicy {
+/// `askFallback` in `v` stands for `~/.derm/asks.json`'s.
+pub(super) fn policy(mut v: Value) -> LoadedPolicy {
+    let fallback = v.as_object_mut().and_then(|o| o.remove("askFallback"));
+    let mut policy: derm_core::policy::PolicyFile = serde_json::from_value(v).unwrap();
+    if let Some(f) = fallback {
+        policy.ask_fallback = serde_json::from_value(f).unwrap();
+    }
     LoadedPolicy {
-        policy: serde_json::from_value(v).unwrap(),
+        policy,
         problem: None,
     }
 }
@@ -692,7 +698,7 @@ fn ask_1_an_accounts_unanswered_ask_is_a_deny() {
 
 /// C25: an ask derm's approver does not answer is a deny on every harness
 /// that has a prompt of its own, in every mode, and the reason says what to
-/// do. `"askFallback": "harness"` in the person's policy gives the harness's
+/// do. `"askFallback": "harness"` in `~/.derm/asks.json` gives the harness's
 /// prompt back.
 #[test]
 fn c25_an_unanswered_ask_is_refused_unless_the_policy_opts_in() {

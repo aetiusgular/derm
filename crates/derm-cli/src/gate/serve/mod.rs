@@ -773,7 +773,13 @@ fn op_approve(ctx: &Ctx, id: &Value, r: &Value) -> Value {
             (kind, reason) = ("deny", why);
         }
     }
-    json!({"id": id, "ok": true, "kind": kind, "reason": reason})
+    let mut reply = json!({"id": id, "ok": true, "kind": kind, "reason": reason});
+    // A plugin takes `harness` only with this beside it: a derm from before
+    // the setting sends `harness` for every unanswered ask.
+    if kind == "harness" {
+        reply["ownPrompt"] = true.into();
+    }
+    reply
 }
 
 fn op_record(ctx: &Ctx, id: &Value, r: &Value) -> Value {

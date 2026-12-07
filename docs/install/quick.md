@@ -58,9 +58,9 @@ A file whose last line is torn or not chain v2 takes no more lines. Move it away
 
 ## What an ask becomes
 
-With no daemon there is no approver, so every ask is a deny, in every agent. Give what you want to run an `allow` rule in `~/.derm/policy.json`, or run [derm setup](setup.md), start the agent with `derm run` and answer in `derm watch --approve`. A setting in the policy, `askFallback`, can send an ask to the agent's own prompt where it has one; it is safe only where nothing but a person can answer that prompt ([What an ask becomes](agents.md#what-an-ask-becomes)). `derm init` says which is on.
+With no daemon there is no approver, so every ask is a deny, in every agent. Give what you want to run an `allow` rule in `~/.derm/policy.json`, or run [derm setup](setup.md), start the agent with `derm run` and answer in `derm watch --approve`. A setting of yours, `askFallback` in `~/.derm/asks.json`, can send an ask to the agent's own prompt where it has one; it is safe only where nothing but a person can answer that prompt ([What an ask becomes](agents.md#what-an-ask-becomes)). `derm init` says which is on.
 
-The same holds for a chat on an agent account (`derm run --account`): keep `derm watch approve` or the Orca panel open while it works. It reads `askFallback` from a copy of your policy that the account cannot change. If derm's daemon is up but has no room for a call's record, the call is refused as busy; try it again.
+The same holds for a chat on an agent account (`derm run --account`): keep `derm watch approve` or the Orca panel open while it works. It reads `askFallback` from a file derm writes for the chat, which the account cannot change. If derm's daemon is up but has no room for a call's record, the call is refused as busy; try it again.
 
 ## Not covered
 

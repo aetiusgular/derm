@@ -820,6 +820,7 @@ fn real_plan(harness: &str, token: &str) -> crate::run::plan::Plan {
         token_file: "/Users/p/Library/Application Support/derm/chats/c1.token".into(),
         policy: "/Users/p/.derm/policy.json".into(),
         policy_regular: true,
+        asks_regular: false,
         policy_asks: true,
         goose_mode: None,
         cline_dir: "/Users/p/.cline/derm-approval/c1".into(),

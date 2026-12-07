@@ -1,7 +1,7 @@
 // A real `derm gate serve` for derm-pi's tests (wave 5b lane 5bC): a derm
 // build (DERM_BIN, else target/debug or target/release), a temp home with a
 // private policy, a session folder apart from it, and no daemon, so an ask
-// is Pi's own card where the policy opts in (askFallback).
+// is Pi's own card where the home opts in (askFallback).
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";

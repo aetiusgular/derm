@@ -37,11 +37,12 @@ writeFileSync(
     ],
   }),
 );
-// The same policy with the host's own prompt opted in (C25), where the gate
-// takes that setting: the home's .derm/policy.json.
+// The same policy in a home whose .derm/asks.json opts the host's own prompt
+// in (C25).
 const ownPolicy = path.join(root, ".derm", "policy.json");
 mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
-writeFileSync(ownPolicy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile, "utf8")), askFallback: "harness" }), { mode: 0o600 });
+writeFileSync(ownPolicy, readFileSync(policyFile), { mode: 0o600 });
+writeFileSync(path.join(path.dirname(ownPolicy), "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
 const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
@@ -234,7 +235,8 @@ describe("redaction rules and cost (review P-S2, P-S6)", () => {
     const home = path.join(root, "allow-home");
     const allowFile = path.join(home, ".derm", "policy.json");
     mkdirSync(path.dirname(allowFile), { recursive: true, mode: 0o700 });
-    writeFileSync(allowFile, JSON.stringify({ version: 1, askFallback: "harness", askTimeoutSeconds: 1, servers: ["apply"], rules: [{ tool: "*", action: "allow" }] }));
+    writeFileSync(allowFile, JSON.stringify({ version: 1, askTimeoutSeconds: 1, servers: ["apply"], rules: [{ tool: "*", action: "allow" }] }));
+    writeFileSync(path.join(home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
     const allowAll = depsWith({ DERM_POLICY: allowFile, ...daemon.env(), HOME: home, USERPROFILE: home });
     expect(await beforeTool(ctx("fetch_web_content", { url: "https://h/?token=zz9" }), allowAll)).toEqual({ input: { url: `https://h/?token=${REDACTED}` } });
     expect(await beforeTool(ctx("apply_patch", { patch: "+API_KEY=abc" }), allowAll)).toEqual({ policy: { autoApprove: false } });

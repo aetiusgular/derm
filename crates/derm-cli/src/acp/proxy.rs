@@ -22,7 +22,7 @@
 //!   elsewhere when the policy denies them (or asks, in full access).
 //!
 //! An ask goes to derm's approver and is refused without its yes; only with
-//! `askFallback: "harness"` in the policy does one that no approver answered
+//! `askFallback: "harness"` in `~/.derm/asks.json` does one that no approver answered
 //! go to the client (contracts/policy.md section 5). While an approver is
 //! asked, the agent's later messages wait; the client's still go through.
 //!

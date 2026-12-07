@@ -685,6 +685,72 @@ fn ask_1_an_accounts_unanswered_ask_never_goes_to_the_hosts_prompt() {
     }
 }
 
+/// In an agent account's chat Pi's decisions are the gate's own records, as
+/// every other harness's are: the co-process posts them whatever the plugin
+/// says about records, says so, and refuses a call it has no room to record.
+/// The records are the real hook client's, over a real bridge's socket.
+#[cfg(unix)]
+#[test]
+fn log_3_pis_allowed_call_in_an_account_chat_is_recorded_or_refused() {
+    use crate::gate::daemon::{Posted, ACCOUNT_CHAT};
+    let se = session(FIXTURE_POLICY, &[]);
+    let install = json!({"id": 1, "op": "decide", "record": false, "call":
+        {"tool": "bash", "input": {"command": "npm install left-pad"}, "toolUseId": "t1"}});
+    let ls = json!({"id": 1, "op": "decide", "record": false, "call":
+        {"tool": "bash", "input": {"command": "ls"}, "toolUseId": "t1"}});
+    let run_with = |account: bool, line: &Value, full: &dyn Fn(&AdapterEvent) -> bool| {
+        let posted = RefCell::new(Vec::new());
+        let post = |e: &AdapterEvent| {
+            posted.borrow_mut().push(e.kind.clone());
+            if full(e) {
+                Posted::Full("busy".into())
+            } else {
+                Posted::Daemon
+            }
+        };
+        let ctx = Ctx {
+            agent: "pi".into(),
+            memory_state: None,
+            env: se.env.clone(),
+            cwd: se.cwd.clone(),
+            post: &post,
+            post_later: &|_| true,
+            approve: &|_| ApproveOutcome::Answer {
+                yes: true,
+                by: By::Approver,
+            },
+            daemon_up: &|| true,
+            decisions: Default::default(),
+            send_decision_id: false,
+        };
+        let mut out = Vec::new();
+        ACCOUNT_CHAT.with(|c| c.set(Some(account)));
+        let text = format!("{}\n{line}\n", hello("pi"));
+        run(&ctx, &mut Cursor::new(text.into_bytes()), &mut out);
+        ACCOUNT_CHAT.with(|c| c.set(None));
+        let last = String::from_utf8(out).unwrap();
+        let reply: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+        (reply, posted.into_inner())
+    };
+    let (r, posted) = run_with(true, &ls, &|_| false);
+    assert_eq!(
+        (&r["action"], &r["recorded"]),
+        (&json!("allow"), &json!(true))
+    );
+    assert_eq!(posted, ["approval"]);
+    let (r, _) = run_with(true, &ls, &|_| true);
+    assert_eq!(r["action"], "deny", "{r}");
+    assert!(r["reason"].as_str().unwrap().contains("busy"), "{r}");
+    // A chat that runs as the person keeps the plugin's own records.
+    let (r, posted) = run_with(false, &ls, &|_| false);
+    assert_eq!((&r["action"], r.get("recorded")), (&json!("allow"), None));
+    assert!(posted.is_empty());
+    // An install it has no room to record is refused too.
+    let (r, posted) = run_with(true, &install, &|e| e.kind == "install.call");
+    assert!(posted.contains(&"install.call".into()), "{posted:?}");
+    assert_eq!(r["action"], "deny", "{r}");
+}
+
 /// C25: a plugin whose host has a prompt of its own (Pi, oh-my-pi,
 /// OpenClaw, Amp) is told to refuse an ask no approver answered. What the
 /// plugin sends back as the answer cannot opt in.
@@ -717,9 +783,9 @@ fn c25_an_unanswered_ask_is_refused_whatever_the_host_can_ask() {
 
 #[test]
 fn opted_in_with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when_not() {
-    let mut opted: Value = serde_json::from_str(FIXTURE_POLICY).unwrap();
-    opted["askFallback"] = "harness".into();
-    let se = session(&opted.to_string(), &[]);
+    let se = session(FIXTURE_POLICY, &[]);
+    let asks = se.s.0.join("home/.derm/asks.json");
+    std::fs::write(&asks, r#"{"version":1,"askFallback":"harness"}"#).unwrap();
     let none = ApproveOutcome::Answer {
         yes: false,
         by: By::None,
@@ -731,6 +797,7 @@ fn opted_in_with_no_approver_an_ask_is_the_hosts_when_it_can_ask_and_a_deny_when
     };
     let r = run_lines(&se, "pi", &session(true), none.clone());
     assert_eq!(r.replies[2]["kind"], "harness");
+    assert_eq!(r.replies[2]["ownPrompt"], true);
     assert!(
         r.posted.is_empty(),
         "the host's prompt decides; the plugin records it"

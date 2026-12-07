@@ -40,12 +40,12 @@ The first line is `hello`:
 
 ```
 {"id":2,"op":"approve","call":{...},"answer":{...the decide reply...},"canAsk":true}
-{"id":2,"ok":true,"kind":"harness","reason":"rule github/* ask (no derm approver connected)"}
+{"id":2,"ok":true,"kind":"harness","ownPrompt":true,"reason":"rule github/* ask (no derm approver connected)"}
 ```
 
 The co-process goes on its own decision, never on the plugin's text (review AI-7): the one `answer.decisionId` names, which must be a decision for the same call (harness, tool as named, chat, full access, the input's SHA-256; not `toolUseId`), or with no id the newest decision for the call. A call it never decided, an id it does not hold, and an answer that allows more than its decision (an `allow` or `ask` for its `deny`, an `allow` for its `ask`) are `ok: false`, and the plugin denies (case 228). A narrowing keeps the plugin's reason; the tool, the timeout, the redaction count and the permission are always the decision's own. `record` follows the same rule.
 
-`gate::core::resolve_ask` through the daemon's approver: `kind` is `allow`, `deny`, or `harness` (show the host's own prompt; only when `canAsk` and the person's policy has `askFallback: "harness"`, which the co-process reads itself, never from the plugin's `answer`). The `decide` reply carries `"ownPrompt": true` when that policy opts in, for a plugin that cannot wait for `approve` (Cline). The reply comes within the answer's `askTimeoutSeconds` plus 5 s. derm-pi keeps its own `ctx.ui.confirm` and its input freeze (case 88): it asks `approve` with `canAsk: true`, and on `harness` shows its prompt over the frozen input.
+`gate::core::resolve_ask` through the daemon's approver: `kind` is `allow`, `deny`, or `harness` (show the host's own prompt; only when `canAsk` and the person's `~/.derm/asks.json` has `askFallback: "harness"`, which the co-process reads itself, never from the plugin's `answer`; the reply then has `"ownPrompt": true`, and a plugin takes a `harness` without it, an older derm's, as a deny). The `decide` reply carries `"ownPrompt": true` when that file opts in, for a plugin that cannot wait for `approve` (Cline). The reply comes within the answer's `askTimeoutSeconds` plus 5 s. derm-pi keeps its own `ctx.ui.confirm` and its input freeze (case 88): it asks `approve` with `canAsk: true`, and on `harness` shows its prompt over the frozen input.
 
 ### 2.3 `event`
 

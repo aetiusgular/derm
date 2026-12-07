@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { aclGrantsWrite, ACL_WRITE_PERMS, approve, decide, GateServe, installCandidates, locateDerm, MACOS_ADMIN_GID, parseGroups, record, redact, refuseCandidate, ServeUnavailable, sharedServe, type LocateDeps } from "../../src/serve/client.ts";
+import { aclGrantsWrite, ACL_WRITE_PERMS, approve, decide, GateServe, installCandidates, locateDerm, MACOS_ADMIN_GID, parseGroups, record, redact, refuseCandidate, ServeUnavailable, sharedServe, type Answer, type LocateDeps } from "../../src/serve/client.ts";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FAKE = path.join(here, "fake-serve.mjs");
@@ -90,6 +90,14 @@ describe("closeAndWait (fix pass 7)", () => {
 });
 
 describe("failing closed (case 228)", () => {
+  it("takes an older derm's `harness`, which names no choice of the person's, as a deny", async () => {
+    const s = fake("old-harness");
+    const answer = { action: "ask", normalizedTool: "write", reason: "rule write ask", updatedInput: undefined, redacted: 0, askTimeoutSeconds: 1 } as Answer;
+    const r = await approve(s, { tool: "write", input: { path: "a" } }, answer, true);
+    expect(r).toMatchObject({ kind: "deny", reason: expect.stringContaining("update derm") });
+    s.close();
+  });
+
   it("answers through a co-process that says hello", async () => {
     const s = fake("ok");
     const a = await decide(s, { tool: "bash", input: { command: "ls" } });
@@ -435,7 +443,7 @@ describe.runIf(DERM !== undefined && unix)("against the real derm gate serve", (
     // A host with a prompt gets it only when the person's policy opts in (C25).
     expect((await approve(s, { tool: "write", input: { path: "a" } }, ask, true)).kind).toBe("deny");
     expect(ask.ownPrompt).toBeUndefined();
-    writeFileSync(path.join(home, ".derm", "policy.json"), JSON.stringify({ ...JSON.parse(readFixture()), askFallback: "harness" }));
+    writeFileSync(path.join(home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
     expect((await decide(s, { tool: "write", input: { path: "a" } })).ownPrompt).toBe(true);
     expect((await approve(s, { tool: "write", input: { path: "a" } }, ask, true)).kind).toBe("harness");
     const red = await redact(s, { out: `ghp_${"A1b2C3d4E5".repeat(4)}` });

@@ -69,9 +69,9 @@ pub struct GateAnswer {
     /// (`derm_core::policy::Permission`), or `None`. When set, `reason`
     /// starts with its name and a comma ([`GateAnswer::name_reason`]).
     pub permission: Option<Permission>,
-    /// The person's policy sends an ask no approver answered to the agent's
-    /// own prompt (`askFallback: "harness"`); never with a policy that did
-    /// not load.
+    /// The person sends an ask no approver answered to the agent's own
+    /// prompt (`askFallback: "harness"` in `~/.derm/asks.json`); never with
+    /// a policy that did not load.
     pub own_prompt: bool,
 }
 
@@ -122,7 +122,7 @@ pub struct LoadedPolicy {
 }
 
 impl LoadedPolicy {
-    /// `askFallback: "harness"`, in a policy that loaded.
+    /// `askFallback: "harness"`, beside a policy that loaded.
     pub fn asks_go_to_the_harness(&self) -> bool {
         self.problem.is_none() && self.policy.ask_fallback == policy::AskFallback::Harness
     }
@@ -559,11 +559,16 @@ pub fn approval_summary(answer: &GateAnswer, tool_input: &Value) -> String {
     }
 }
 
-/// What a refused ask tells the person when the daemon cannot be reached
-/// from the gate, and when no approver is open.
+/// What a refused ask tells the person, on every harness: when the daemon
+/// cannot be reached from the gate, when it never can be (srt on Linux), when
+/// no approver is open, and when no answer came in time.
 const START_WITH_DERM: &str = "; to answer it yourself, start the agent with `derm run` (or `derm acp`) and keep `derm watch --approve` open in your own terminal, or decide it with a rule in ~/.derm/policy.json";
 const OPEN_AN_APPROVER: &str =
     "; to answer it yourself, open `derm watch --approve` in your own terminal, then try again";
+
+const RULE_ONLY: &str = "; derm's approver cannot be reached from this sandbox, so decide it with a rule in ~/.derm/policy.json, outside this chat";
+const ANSWER_SOONER: &str =
+    "; to answer it yourself, try again with `derm watch --approve` in view";
 
 /// How an ask ended (`AskResolution`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -577,7 +582,7 @@ pub enum AskResolution {
 /// Resolves a policy `ask` through the daemon's `approve` (`resolveAsk`).
 /// Anything but an approver's yes is a deny (contracts/policy.md section 5).
 /// Only where the agent has a prompt of its own (`harness_can_ask`) and the
-/// person's policy opts in ([`GateAnswer::own_prompt`]) does an ask with no
+/// person opted in ([`GateAnswer::own_prompt`]) does an ask with no
 /// approver or no daemon go to that prompt.
 /// This holds in a chat that runs as an agent account
 /// ([`super::daemon::account_chat`]) too, where the reason says where the
@@ -628,18 +633,21 @@ pub fn resolve_ask(
         boundary_only: false,
     };
     let prompt = harness_can_ask && answer.own_prompt;
-    // What the person does, where the agent's prompt might be expected.
+    // What the person does next, on every harness.
     let (start, open, late) = if super::daemon::account_chat() {
         (ANSWER_IN_DERM, ANSWER_IN_DERM, ANSWER_IN_DERM)
-    } else if harness_can_ask {
-        (START_WITH_DERM, OPEN_AN_APPROVER, "")
     } else {
-        ("", "", "")
+        (START_WITH_DERM, OPEN_AN_APPROVER, ANSWER_SOONER)
     };
     match approve(&request) {
         ApproveOutcome::Unreachable(why) => {
             if prompt {
                 AskResolution::Harness(format!("{} (derm daemon: {why})", answer.reason))
+            } else if super::daemon::in_srt() && !super::daemon::account_chat() {
+                AskResolution::Deny(format!(
+                    "{}; ask needs an approver{RULE_ONLY}",
+                    answer.reason
+                ))
             } else {
                 AskResolution::Deny(format!(
                     "{}; ask needs an approver and the derm daemon is not reachable ({why}){start}",

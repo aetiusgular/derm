@@ -77,6 +77,7 @@ pub struct Bridge {
     dir: PathBuf,
     socket: PathBuf,
     policy: PathBuf,
+    asks: PathBuf,
     token_file: PathBuf,
     stop: Arc<AtomicBool>,
     refused: Arc<AtomicUsize>,
@@ -118,8 +119,8 @@ pub struct Spec<'a> {
     /// The person's policy file; `None` or unreadable leaves no copy, so the
     /// gate finds no policy and asks for every call.
     pub policy: Option<&'a Path>,
-    /// `askFallback: "harness"` counts for the person (`keep_ask_fallback`);
-    /// else the copy carries no such line.
+    /// `askFallback: "harness"` counts for the person: the folder then holds
+    /// an `asks.json` that says so (`gate/policy.rs` `bridge_fallback`).
     pub own_prompt: bool,
 }
 
@@ -147,6 +148,7 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
     let bridge = Bridge {
         socket: dir.join("daemon.sock"),
         policy: dir.join("policy.json"),
+        asks: dir.join("asks.json"),
         token_file: dir.join("chat.token"),
         dir,
         stop: Arc::new(AtomicBool::new(false)),
@@ -154,12 +156,13 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
     };
     // Files first, then the folder opens to others, then the socket.
     if let Some(src) = spec.policy {
-        if let Some(mut text) = read_policy(src, me) {
-            if !spec.own_prompt {
-                text = crate::gate::policy::without_ask_fallback(text);
-            }
+        if let Some(text) = read_policy(src, me) {
             write_new(&bridge.policy, &text, 0o644)?;
         }
+    }
+    if spec.own_prompt {
+        let text = br#"{"version":1,"askFallback":"harness"}"#;
+        write_new(&bridge.asks, text, 0o644)?;
     }
     write_new(
         &bridge.token_file,
@@ -197,7 +200,7 @@ impl Drop for Bridge {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so it sees `stop`.
         let _ = UnixStream::connect(&self.socket);
-        for f in [&self.socket, &self.policy, &self.token_file] {
+        for f in [&self.socket, &self.policy, &self.asks, &self.token_file] {
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir(&self.dir);
@@ -904,7 +907,12 @@ mod tests {
                 // threads it starts, run as 4321.
                 let r = unsafe { libc::syscall(libc::SYS_setresuid, 4321, 4321, 4321) };
                 assert_eq!(r, 0);
-                open(&spec(&base, &sock, &policy, 4322)).unwrap()
+                let own_prompt = true;
+                open(&Spec {
+                    own_prompt,
+                    ..spec(&base, &sock, &policy, 4322)
+                })
+                .unwrap()
             })
             .join()
             .unwrap()
@@ -921,18 +929,20 @@ mod tests {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12", "{err}");
         assert_eq!(b.refused(), 0);
-        // C25: the account reads the person's policy, `askFallback` with it,
-        // and cannot change, replace or remove the copy.
+        // C25: the account reads the person's policy and their choice, and
+        // cannot change, replace or remove either.
         let script = "import os,sys\np=sys.argv[1]; d=os.path.dirname(p)\nopen(p).read()\nn=0\nfor f in (lambda: open(p,'a'), lambda: os.chmod(p,0o666), lambda: os.remove(p), lambda: os.rename(p,p+'x'), lambda: open(d+'/new','w'), lambda: os.mkdir(os.path.dirname(d)+'/mine')):\n  try: f()\n  except PermissionError: n+=1\nprint(n)";
-        let out = std::process::Command::new("python3")
-            .args(["-I", "-c", script])
-            .arg(b.policy())
-            .uid(4322)
-            .gid(4322)
-            .output()
-            .expect("python3");
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "6", "{err}");
+        for f in ["policy.json", "asks.json"] {
+            let out = std::process::Command::new("python3")
+                .args(["-I", "-c", script])
+                .arg(b.dir().join(f))
+                .uid(4322)
+                .gid(4322)
+                .output()
+                .expect("python3");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "6", "{err}");
+        }
     }
 
     /// LOG-1: one chat holds at most eight of the daemon's connections. The
@@ -1066,6 +1076,48 @@ mod tests {
         r.stdout + &r.stderr
     }
 
+    /// The daemon's answer to an ask in an account's chat that is no answer:
+    /// not JSON, not an object, no `ok`, a yes from no approver. Each is a
+    /// deny. The real hook client, through a real bridge.
+    #[test]
+    fn ask_2_a_malformed_reply_to_an_accounts_ask_is_a_deny() {
+        let (t, base, _sock, policy, _rx) = setup();
+        for (i, reply) in [
+            "not json",
+            "[1]",
+            "{}",
+            r#"{"ok":"true","answer":"yes","by":"approver"}"#,
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"answer":true,"by":"approver"}"#,
+            r#"{"ok":true,"answer":"yes","by":"none"}"#,
+            r#"{"ok":true,"answer":"yes","by":"timeout"}"#,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sock = t.0.join(format!("bad{i}.sock"));
+            let l = UnixListener::bind(&sock).unwrap();
+            std::thread::spawn(move || {
+                for s in l.incoming().flatten() {
+                    let mut r = BufReader::new(s.try_clone().unwrap());
+                    let (mut line, mut n) = (String::new(), 0);
+                    while r.read_line(&mut line).unwrap_or(0) > 0 {
+                        let hello = r#"{"ok":true,"scope":"chat"}"#;
+                        let _ = writeln!(&s, "{}", if n == 0 { hello } else { reply });
+                        n += 1;
+                        line.clear();
+                    }
+                }
+            });
+            let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+            let got = decision(&t, b.socket(), "ask");
+            assert!(
+                got.contains("\"permissionDecision\":\"deny\""),
+                "{reply}: {got}"
+            );
+        }
+    }
+
     /// With the chat's places taken, an ask is a deny and so is an allowed
     /// call, whose record was not taken. With no daemon behind the bridge an
     /// ask is a deny and an allowed call runs (case 86).
@@ -1097,30 +1149,46 @@ mod tests {
         assert!(got.contains("\"permissionDecision\":\"allow\""), "{got}");
     }
 
-    /// C25: the chat's copy says `askFallback` only where it counts for the
-    /// person, and is otherwise the same policy.
+    /// C25: the chat's folder says `askFallback` only where it counts for the
+    /// person, and the folder goes with the chat either way.
     #[test]
-    fn c25_the_copy_carries_the_opt_in_only_where_it_counts_for_the_person() {
+    fn c25_the_bridge_carries_the_opt_in_only_where_it_counts_for_the_person() {
         let (_t, base, sock, policy, _rx) = setup();
-        let rules = r#""rules":[{"tool":"bash","action":"ask"}]"#;
-        let on = format!(r#"{{"version":1,"askFallback":"harness",{rules}}}"#);
-        std::fs::write(&policy, &on).unwrap();
         for own_prompt in [true, false] {
             let b = open(&Spec {
                 own_prompt,
                 ..spec(&base, &sock, &policy, euid())
             })
             .unwrap();
-            let got =
-                derm_core::policy::parse(&std::fs::read_to_string(b.policy()).unwrap()).unwrap();
-            let mut want = derm_core::policy::parse(&on).unwrap();
-            if !own_prompt {
-                want.ask_fallback = derm_core::policy::AskFallback::Refuse;
+            let got = std::fs::read_to_string(b.dir().join("asks.json")).ok();
+            let harness = got
+                .and_then(|t| derm_core::policy::AsksFile::parse(&t))
+                .is_some_and(|f| f.ask_fallback == derm_core::policy::AskFallback::Harness);
+            assert_eq!(harness, own_prompt);
+            let dir = b.dir().to_path_buf();
+            drop(b);
+            assert!(!dir.exists());
+        }
+    }
+
+    /// A line the daemon answers nothing to, and one that comes a byte at a
+    /// time, hold a place no longer than silence does.
+    #[test]
+    fn log_4_blank_and_dripping_lines_do_not_hold_a_place() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let b = open_placed(&spec(&base, &sock, &policy, euid()), |_, _| Place::Ours).unwrap();
+        for drip in [&b"\x0b\n"[..], &b"x"[..]] {
+            let mut s = UnixStream::connect(b.socket()).unwrap();
+            writeln!(s, "{}", hello(TOKEN)).unwrap();
+            if drip[0] == 0x0b {
+                // An ask, answered; then lines with no reply of their own.
+                writeln!(s, r#"{{"op":"approve"}}"#).unwrap();
             }
-            assert_eq!(
-                serde_json::to_value(got).unwrap(),
-                serde_json::to_value(want).unwrap()
-            );
+            let t0 = std::time::Instant::now();
+            while s.write_all(drip).is_ok() && t0.elapsed() < 3 * IDLE {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            assert!(t0.elapsed() < 2 * IDLE, "{drip:?}: {:?}", t0.elapsed());
         }
     }
 

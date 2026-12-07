@@ -225,6 +225,8 @@ pub struct Inputs<'a> {
     /// reads no file). Only then is it re-opened (fix pass review R1: a
     /// link at that name re-opened what it pointed at, `~/.derm/backups`).
     pub policy_regular: bool,
+    /// `~/.derm/asks.json` is such a file too.
+    pub asks_regular: bool,
     /// `policy_asks` of the policy the gate will read (the caller loads it).
     pub policy_asks: bool,
     /// `GOOSE_MODE` as `derm run` inherited it, if set and not empty.
@@ -1112,6 +1114,10 @@ pub fn build(i: &Inputs) -> Result<Plan, String> {
                 ));
                 vec![]
             };
+            // What an unanswered ask becomes, beside it, the same way.
+            if i.asks_regular {
+                allow_read.push(json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
+            }
             // MW5-5's gate half, macOS: the daemon's folder stays hidden, and
             // its socket alone is re-opened, so the gate inside can check the
             // socket's owner and connect, and still read no token beside it
@@ -1664,6 +1670,7 @@ mod tests {
             token_file: "/run/user/1000/derm/chats/chat-b.token".into(),
             policy: "/home/u/.derm/policy.json".into(),
             policy_regular: true,
+            asks_regular: false,
             policy_asks: true,
             goose_mode: None,
             cline_dir: "/home/u/.cline/derm-approval/chat-b".into(),
@@ -2558,6 +2565,15 @@ mod tests {
             .unwrap()
             .iter()
             .any(|w| w.as_str().unwrap_or("").contains(".derm")));
+        // `asks.json` beside it, when it is a file of the person's alone.
+        let mut i = inputs(&args);
+        i.asks_regular = true;
+        let s: serde_json::Value =
+            serde_json::from_str(build(&i).unwrap().srt_settings.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            s["filesystem"]["allowRead"][1],
+            json!({"path": "/home/u/.derm/asks.json", "literal": true})
+        );
         // A DERM_POLICY anywhere but derm's own folder is not re-opened: it could
         // name a file srt hides on purpose.
         for elsewhere in [

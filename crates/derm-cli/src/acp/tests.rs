@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use derm_core::event::Event;
-use derm_core::policy::parse;
+use derm_core::policy::{parse, AskFallback, PolicyFile};
 use serde_json::{json, Value};
 
 use super::decide::Ctx;
@@ -35,13 +35,22 @@ fn rig_with(rules: &str, full_access: bool, confined: bool) -> Rig {
     rig_of(&policy, full_access, confined, None)
 }
 
-/// The policy sends an unanswered ask to the client (`askFallback`).
+/// The person sends an unanswered ask to the client (`askFallback`).
 fn rig_own_prompt(rules: &str) -> Rig {
-    let policy = format!(r#"{{"version":1,"askFallback":"harness","rules":{rules}}}"#);
-    rig_of(&policy, false, false, None)
+    rig_for(opted_in(rules), false, false, None)
+}
+
+fn opted_in(rules: &str) -> PolicyFile {
+    let mut p = parse(&format!(r#"{{"version":1,"rules":{rules}}}"#)).unwrap();
+    p.ask_fallback = AskFallback::Harness;
+    p
 }
 
 fn rig_of(policy: &str, full_access: bool, confined: bool, approver: Option<By>) -> Rig {
+    rig_for(parse(policy).unwrap(), full_access, confined, approver)
+}
+
+fn rig_for(policy: PolicyFile, full_access: bool, confined: bool, approver: Option<By>) -> Rig {
     let (client_r, client_w) = std::io::pipe().unwrap();
     let (out_r, out_w) = std::io::pipe().unwrap();
     let (agent_in_r, agent_in_w) = std::io::pipe().unwrap();
@@ -49,7 +58,7 @@ fn rig_of(policy: &str, full_access: bool, confined: bool, approver: Option<By>)
     let (tx, rx) = mpsc::channel();
     let mut st = State::new(
         Ctx {
-            policy: parse(policy).unwrap(),
+            policy,
             harness: "gemini".into(),
             chat: "derm-acpchat0001".into(),
             full_access,
@@ -614,9 +623,8 @@ fn c25_an_unanswered_ask_never_reaches_the_client() {
 /// is given only as `allow_once`.
 #[test]
 fn c25_an_approvers_answer_settles_an_ask() {
-    let policy = r#"{"version":1,"askFallback":"harness","rules":[]}"#;
     for (by, option) in [(By::Approver, "allow-once"), (By::Timeout, "reject-once")] {
-        let mut r = rig_of(policy, false, false, Some(by));
+        let mut r = rig_for(opted_in("[]"), false, false, Some(by));
         send(&mut r.agent, &ask(90, "t1"));
         let reply: Value = serde_json::from_str(&read(&mut r.to_agent)).unwrap();
         assert_eq!(reply["result"]["outcome"]["optionId"], option, "{by:?}");
@@ -625,7 +633,7 @@ fn c25_an_approvers_answer_settles_an_ask() {
         assert_eq!(rec.detail["policyAction"], "ask");
         assert_eq!(rec.detail["answeredBy"], "derm");
     }
-    let mut r = rig_of(policy, false, false, Some(By::Approver));
+    let mut r = rig_for(opted_in("[]"), false, false, Some(By::Approver));
     let mut always = ask(91, "t1");
     always["params"]["options"] =
         json!([{"optionId": "a", "name": "Always", "kind": "allow_always"}]);

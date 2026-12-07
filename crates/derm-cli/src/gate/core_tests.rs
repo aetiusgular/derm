@@ -306,7 +306,9 @@ fn an_ask_resolves_by_the_approvers_answer() {
     );
     assert_eq!(
         r,
-        AskResolution::Deny("rule bash ask; ask needs an approver and none is connected".into())
+        AskResolution::Deny(format!(
+            "rule bash ask; ask needs an approver and none is connected{OPEN_AN_APPROVER}"
+        ))
     );
     let r = resolve_ask(
         &answer,
@@ -320,7 +322,7 @@ fn an_ask_resolves_by_the_approvers_answer() {
     );
     assert_eq!(
         r,
-        AskResolution::Deny("rule bash ask; ask timed out".into())
+        AskResolution::Deny("rule bash ask; ask timed out; to answer it yourself, try again with `derm watch --approve` in view".into())
     );
     let r = resolve_ask(
         &answer,
@@ -346,10 +348,28 @@ fn an_ask_resolves_by_the_approvers_answer() {
     assert_eq!(
         r,
         AskResolution::Deny(
-            "rule bash ask; ask needs an approver and the derm daemon is not reachable (x)".into()
+            "rule bash ask; ask needs an approver and the derm daemon is not reachable (x); to answer it yourself, start the agent with `derm run` (or `derm acp`) and keep `derm watch --approve` open in your own terminal, or decide it with a rule in ~/.derm/policy.json".into()
         )
     );
-    // The agent's own prompt only when the person's policy opts in (C25).
+    // Inside srt on Linux the approver is out of reach: only the rule works.
+    crate::gate::daemon::IN_SRT.with(|c| c.set(Some(true)));
+    let r = resolve_ask(
+        &answer,
+        &c,
+        false,
+        &no_env(),
+        &by(ApproveOutcome::Unreachable("x".into())),
+    );
+    crate::gate::daemon::IN_SRT.with(|c| c.set(None));
+    let AskResolution::Deny(why) = r else {
+        panic!("{r:?}")
+    };
+    assert!(why.contains("a rule in ~/.derm/policy.json"), "{why}");
+    assert!(
+        !why.contains("derm run") && !why.contains("--approve"),
+        "{why}"
+    );
+    // The agent's own prompt only when the person opted in (C25).
     let opted = GateAnswer {
         own_prompt: true,
         ..answer

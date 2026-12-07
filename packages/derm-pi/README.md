@@ -92,7 +92,7 @@ Pi names an MCP tool `mcp__<server>__<tool>` (Pi `docs/mcp.md`); the gate reads 
 What each answer does:
 
 - `allow`: the call runs. Even so, it is asked about when it is a shell command with text the matcher cannot read (`$`, a backtick, `!`, braces, `~`, `\`), when it names a derm, Pi or omp control file (`~/.derm/`, the daemon's token, `~/.pi/`, `~/.omp/`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), or when the tool's description no longer matches a pinned `descriptionSha256`.
-- `ask`: a question in `derm watch --approve`; with no approver there it is a no. With `"askFallback": "harness"` in `~/.derm/policy.json` an ask no approver was there to answer is a confirm dialog: in the TUI, in Orca as a card, in MonoCode's host as a card, through Pi's RPC protocol to any client. No answer within `askTimeoutSeconds` is a no. Where there is no UI (`--mode json`, `--print`) it is a no at once.
+- `ask`: a question in `derm watch --approve`; with no approver there it is a no. With `"askFallback": "harness"` in `~/.derm/asks.json` an ask no approver was there to answer is a confirm dialog: in the TUI, in Orca as a card, in MonoCode's host as a card, through Pi's RPC protocol to any client. No answer within `askTimeoutSeconds` is a no. Where there is no UI (`--mode json`, `--print`) it is a no at once.
 - `deny`: blocked; the model reads `Blocked by derm: <reason>`.
 - Whatever the rules say, a call whose input names an endpoint, sandbox or approval key (`ANTHROPIC_BASE_URL`, `chatgpt_base_url`, `dangerouslyDisableSandbox`, `approval_policy`, `--dangerously-`, `settings.local.json`), or a git setting that runs a program inside a git command, is denied, in any letter case and in look-alike spellings.
 

@@ -4689,6 +4689,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// What a chat's gate could not record is counted, and the chat's
+    /// `run.stop` says how many.
+    #[test]
+    fn log_5_a_chats_dropped_gate_records_are_in_its_run_stop() {
+        let (d, root) = daemon();
+        let a = Who::Chat {
+            chat: "chat-rs".into(),
+            harness: "codex".into(),
+        };
+        let dropped = (0..SOCKET_BURST_PER_CHAT as usize + 100)
+            .filter(|i| {
+                let mut e = ev_of("", Source::Adapter, "tool.call", None, json!({}));
+                e.id = format!("g{i}");
+                !d.op_event(&a, e).ok
+            })
+            .count();
+        assert!(dropped > 0);
+        for (chat, want) in [("chat-rs", json!(dropped)), ("chat-other", Value::Null)] {
+            let stop = ev_of(chat, Source::Run, "run.stop", None, json!({"exit": 0}));
+            assert!(d.op_event(&Who::Daemon, stop).ok);
+            let ring = d.order.lock().unwrap();
+            let got = ring.iter().rev().find(|e| e.kind == "run.stop").unwrap();
+            assert_eq!(got.detail["gateRecordsDropped"], want, "{chat}");
+            assert_eq!(got.detail["exit"], 0);
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     /// Box test w5, BW5-12: a tail's backlog past MAX_BACKLOG was cut with
     /// no word; merge_backlog now says it cut.
     #[test]
