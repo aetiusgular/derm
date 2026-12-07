@@ -81,6 +81,7 @@ async function checkGate({ claudePath }) {
     "deny-bash": { name: "Bash", input: { command: "echo hi", description: "say hi" } },
     "ask-yes": { name: "Read", input: { file_path: note } },
     "ask-none": { name: "Read", input: { file_path: note } },
+    "ask-opted": { name: "Read", input: { file_path: note } },
     "redact-in": { name: "mcp__stub__fetch_url", input: { url: `https://example.test/?api_key=${SECRET_IN}` } },
     "redact-out": { name: "Read", input: { file_path: secretFile } },
   };
@@ -116,6 +117,14 @@ async function checkGate({ claudePath }) {
     seen.askNone = toolResult(fake, used["ask-none"]);
     seen.promptsAfterNone = prompts.slice(before);
 
+    // The same with the person's opt-in to Claude Code's own prompt (v0.1.4).
+    mkdirSync(path.join(dirs.home, ".derm"), { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dirs.home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
+    const beforeOpted = prompts.length;
+    await s.send("ask-opted");
+    seen.askOpted = toolResult(fake, used["ask-opted"]);
+    seen.promptsAfterOpted = prompts.slice(beforeOpted);
+
     await s.send("redact-in");
     seen.redactIn = toolResult(fake, used["redact-in"]);
     seen.stubLog = existsSync(stubLog) ? readFileSync(stubLog, "utf8").split("\n").filter((l) => l.includes("tools/call")) : [];
@@ -137,7 +146,8 @@ async function checkGate({ claudePath }) {
     denyReasonReachesModel: !!seen.denyBash && seen.denyBash.text.includes("derm: rule bash"),
     askReachedDaemon: (seen.approvalsAfterYes ?? []).some((a) => a.tool === "read" && a.harness === "claude-code"),
     approvedReadRan: !!seen.askYes && seen.askYes.text.includes("plain note"),
-    noApproverFallsBackToPrompt: (seen.promptsAfterNone ?? []).length > 0 && !!seen.askNone && !seen.askNone.text.includes("plain note"),
+    noApproverIsRefused: (seen.promptsAfterNone ?? []).length === 0 && !!seen.askNone && !seen.askNone.text.includes("plain note") && seen.askNone.text.includes("derm watch --approve"),
+    optInGoesToThePrompt: (seen.promptsAfterOpted ?? []).length > 0 && !!seen.askOpted && !seen.askOpted.text.includes("plain note"),
     mcpInputRedactedAtTool: (seen.stubLog ?? []).length > 0 && seen.stubLog.every((l) => !l.includes(SECRET_IN)) && seen.stubLog.some((l) => l.includes("[redacted by derm]")),
     outputRedactedForModel: !!seen.redactOut && !seen.redactOut.text.includes(SECRET_OUT) && seen.redactOut.text.includes("[redacted by derm]"),
     daemonRecordedPreAndPost: (seen.events ?? []).some((e) => e.kind === "approval") && (seen.events ?? []).some((e) => e.kind === "tool.call" && e.sha),
@@ -149,7 +159,7 @@ async function checkGate({ claudePath }) {
       ? `error: ${seen.error}`
       : failed.length
         ? `failed: ${failed.join(", ")}. Deny result: ${JSON.stringify(seen.denyBash)?.slice(0, 200)}`
-        : "With the plugin loaded by --plugin-dir: a denied Bash returns the hook's reason to the model; a policy ask reached the fake daemon and the approver's yes ran Read; with no approver Claude Code raised its own permission prompt (can_use_tool to the host); an MCP call's api_key reached the stub server redacted; a token in a file read reached the model redacted; the daemon got the decision and the result records.",
+        : "With the plugin loaded by --plugin-dir: a denied Bash returns the hook's reason to the model; a policy ask reached the fake daemon and the approver's yes ran Read; with no approver the call was refused with no prompt, and with askFallback in ~/.derm/asks.json Claude Code raised its own permission prompt (can_use_tool to the host); an MCP call's api_key reached the stub server redacted; a token in a file read reached the model redacted; the daemon got the decision and the result records.",
     checks,
     seen,
   };

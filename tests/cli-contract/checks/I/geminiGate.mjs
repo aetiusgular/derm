@@ -175,7 +175,7 @@ export const checks = [
   },
   {
     id: "gemini-derm-ask-headless",
-    title: "An ask with no approver goes to Gemini's own prompt, which a headless run does not pass",
+    title: "An ask with no approver does not run in a headless run",
     harness: "gemini",
     run: ({ binPath }) =>
       withRun(binPath, { approve: "none", policy: { version: 1, askTimeoutSeconds: 5, rules: [{ tool: "run_shell_command", action: "ask" }] } }, oneCall("run_shell_command", { command: "echo derm-unapproved-ran" }), ({ r, responses }) => {
