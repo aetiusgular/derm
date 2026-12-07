@@ -741,6 +741,33 @@ def nobody_of(src):
     return re.sub(r"\\(?:\n\s*|(.))", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]) or "", out)
 
 
+@functools.cache
+def gate_source(src):
+    """(derm's line for the gate hook, for the result hook, what it puts for
+    {bridge} or None) as project.rs `codex_gate_args` writes them."""
+    body = re.search(r"^pub\(crate\) fn codex_gate_args\(.*?^}$", source(CLI + "run/user/project.rs"), re.S | re.M)
+    quoted = r'"((?:[^"\\]|\\.)*)"'
+    code = re.sub(r"^\s*//.*$", "", body[0], flags=re.M) if body else ""
+    pre, post = (re.findall(rf"let {n} = format!\(\s*{quoted}\s*,?\s*\);", code, re.S) for n in ("pre", "post"))
+    own = re.findall(rf"let bridge = bridge\.map_or_else\(String::new, \|b\| format!\({quoted}\)\);", code)
+    form = [x.count("{bridge}") for x in (*pre, *post)], len(own), "bridge" in code
+    if form not in (([0, 0], 0, False), ([1, 1], 1, True)):
+        raise ValueError("derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source")
+    return *(re.sub(r"\\(.)", r"\1", x) for x in (*pre, *post)), own[0] if own else None
+
+
+def bridged():
+    """Whether the derm under test names the chat's bridge folder in its Codex hooks' arguments."""
+    return gate_source(SRC)[2] is not None
+
+
+def gate_lines(derm, bridge):
+    """The two command lines derm gives Codex for its hooks, whole."""
+    *lines, own = gate_source(SRC)
+    more = own.replace("{b}", bridge) if own else ""
+    return [re.sub(r"\{\{|\}\}", lambda m: m[0][0], x.replace("{derm}", derm).replace("{bridge}", more)) for x in lines]
+
+
 def nobody():
     """What derm puts after the reason of an ask that nobody could answer, in
     an account chat: read from the derm under test, whole, since its words

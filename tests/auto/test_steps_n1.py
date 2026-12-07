@@ -911,7 +911,7 @@ class N1GateAllows(unittest.TestCase):
                "model": "m", "permission_mode": "default", "tool_name": "Bash",
                "tool_input": {"command": command}, "tool_use_id": "u1", "transcript_path": None}
         env = {k: v for k, v in os.environ.items() if not k.startswith("DERM_")}
-        env.update(DERM_POLICY=policy, HOME=home)
+        env.update(HOME=home, DERM_TEST_HOME="env")  # a debug build takes HOME
         return subprocess.run([derm, "hook", "codex", "pre"], input=json.dumps(inp), capture_output=True,
                               text=True, env=env, cwd=cwd, timeout=60)
 
@@ -921,7 +921,8 @@ class N1GateAllows(unittest.TestCase):
             self.skipTest("not run: set N1_DERM and N1_DERM_SRC to a derm build and its checkout")
         preset = Path(src) / "crates" / "derm-cli" / "src" / "setup" / "presets" / "workspace-write.json"
         with tempfile.TemporaryDirectory() as d:
-            policy = Path(d) / "policy.json"
+            policy = Path(d) / ".derm" / "policy.json"
+            policy.parent.mkdir(mode=0o700)
             policy.write_text(json.dumps(json.loads(preset.read_text())["policy"]))
             policy.chmod(0o600)
             cwd = Path(d) / "cwd"

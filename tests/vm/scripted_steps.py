@@ -819,6 +819,12 @@ LINE_DIFFER = [
 ]
 
 
+# Only for a derm that names the chat's bridge folder in its hooks: each
+# half's are held whole, the hash too, by gate_line_differs.
+HOOKS_DIFFER = [(r"/run/derm-agent/\d+/derm-[0-9a-f]{12}-[0-9a-f]{32}", "the chat's bridge folder"),
+                (r'trusted_hash = "sha256:[0-9a-f]{64}"', "Codex's hash of a hook, which holds that folder")]
+
+
 def is_prompt(word):
     return word == the_prompt() or re.fullmatch(r"derm scripted turn [0-9a-f]{16}", word) is not None
 
@@ -835,7 +841,7 @@ def line_differs(a, b):
             if x[0] == "-c" and LINE_LEFT_OUT.match(x[-1]):
                 continue
             t = " ".join(x)
-            for pat, _ in LINE_DIFFER:
+            for pat, _ in LINE_DIFFER + HOOKS_DIFFER * (di.bridged() and x[-1].startswith("hooks=")):
                 t = re.sub(pat, "*", t)
             out.append(t)
         return out
@@ -897,28 +903,88 @@ def commands(execs):
     return [p[0] for p in children(execs)[0].values() if is_command(p)]
 
 
+def bridge_of(lines):
+    """The chat's own bridge folder: what the person's `derm run` recorded at
+    the start, which no chat token can post, in the form derm makes it, for
+    this owner and this chat. None where it is not that."""
+    starts = [e for e in events(lines) if (e.get("source"), e.get("kind")) == ("run", "run.start")]
+    agent = starts[0]["detail"].get("agentUser") if len(starts) == 1 else None
+    path = str(agent.get("bridge")) if isinstance(agent, dict) else ""
+    good = starts and re.fullmatch(rf"/run/derm-agent/{owner()}/{re.escape(str(starts[0].get('chatId')))}-[0-9a-f]{{32}}", path)
+    return path if good else None
+
+
+def owner():
+    return pwd.getpwnam(PERSON).pw_uid
+
+
+def line_hooks(line):
+    """Codex's own `hooks` value, from its line, as TOML; {} where there is not one."""
+    own = [x[1] for x in words(line) if x[0] == "-c" and re.match(r"""["'\s]*hooks["'\s]*[.=]""", x[-1])]
+    try:
+        return tomllib.loads(own[0])["hooks"] if len(own) == 1 else {}
+    except (tomllib.TOMLDecodeError, KeyError):
+        return {}
+
+
+def gate_line_differs(execs, lines):
+    """derm's two hooks on Codex's line are the ones the derm under test
+    writes, whole: its command lines, for this chat's bridge folder if that
+    derm names one, and the hash by which Codex trusts each (codex_hook_hash;
+    a real line's are in the self-test). So what a hook process shows decides
+    nothing about which form is right."""
+    bridge = bridge_of(lines) if di.bridged() else ""
+    if bridge is None:
+        return "mismatch (C22): run.start has no bridge folder of this owner's and this chat's"
+    got = line_hooks(session(execs))
+    want, state = {}, {}
+    for (event, label), command in zip((("PreToolUse", "pre_tool_use"), ("PostToolUse", "post_tool_use")),
+                                       di.gate_lines(DERM, bridge), strict=True):
+        try:
+            timeout = got[event][0]["hooks"][0]["timeout"]
+        except (KeyError, IndexError, TypeError):
+            timeout = None
+        handler = {"async": False, "command": command, "timeout": timeout, "type": "command"}
+        text = json.dumps({"event_name": label, "hooks": [handler], "matcher": "*"}, separators=(",", ":"), ensure_ascii=False)
+        want[event] = [{"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
+        state[f"/<session-flags>/config.toml:{label}:0:0"] = {
+            "enabled": True, "trusted_hash": "sha256:" + hashlib.sha256(text.encode()).hexdigest()}
+    if got != {**want, "state": state}:
+        return "mismatch (C22): the hooks on Codex's line are not the ones this derm writes for this chat"
+    return None
+
+
+def hook_argv(execs, what):
+    """The arguments of derm's hook as Codex's line gives them (`gate_line_differs` holds that line)."""
+    try:
+        line = line_hooks(session(execs))[{"pre": "PreToolUse", "post": "PostToolUse"}[what]][0]["hooks"][0]["command"]
+        return shlex.split(line.partition(";")[0])[1:]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return ["hook", "codex", what]
+
+
 def hooks(execs, what):
     """When each of Codex's own calls of derm's hook started: in a process of
     Codex's that is no tool's command, or in that process's child."""
     kids, since_ = children(execs)
-    own = {pid for pid, p in kids.items() if not is_command(p)}
+    own, argv = {pid for pid, p in kids.items() if not is_command(p)}, hook_argv(execs, what)
     return [x["at"] for x in since_
-            if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", what] and {x["pid"], x["maker"]} & own]
+            if x["exe"] == DERM and x["argv"][1:] == argv and {x["pid"], x["maker"]} & own]
 
 
 def strangers(execs):
     """What Codex sent to derm's tool shell that is neither a tool's command
     nor, by its whole text, Codex's own: derm's hooks as Codex's line has
     them, the snapshot and its test, lsb_release."""
-    line = [x[1] for x in words(session(execs)) if x[-1].startswith("hooks=")]
+    own = line_hooks(session(execs))
+    gate = [g[0]["hooks"][0]["command"] for g in (own.get("PreToolUse"), own.get("PostToolUse")) if g]
     out = []
     for p in children(execs)[0].values():
         for a in [] if is_command(p) else [x["argv"] for x in p if x["exe"] == DERM]:
             if not re.match("--derm-tool-entry=(sh|shell):", (a + ["", ""])[1]):
                 continue
             digest = hashlib.sha256(a[-1].encode("utf-8", "surrogateescape")).hexdigest()
-            hook = re.fullmatch(rf"'{DERM}' hook codex (pre|post)(;.*)?", a[-1], re.S) and line and a[-1] in line[-1]
-            if not (hook or digest == SNAPSHOT or a[3:] == ["/usr/bin/lsb_release", "-a"]
+            if not (a[-1] in gate or digest == SNAPSHOT or a[3:] == ["/usr/bin/lsb_release", "-a"]
                     or re.fullmatch(rf'set -e; \. "{NEW}/shell_snapshots/[0-9a-f-]+\.tmp-\d+"', a[-1])):
                 out.append(digest)
     return out
@@ -931,6 +997,9 @@ def counts_differ(seen, lines):
     """C22, for every attempt, whatever the model did: every account-posted
     record is held to what the kernel saw, and the other way round. The
     daemon stamps a record's time itself. None, or the mismatch."""
+    off = gate_line_differs(seen["execs"], lines)
+    if off:
+        return off
     # The daemon stores an event posted with no detail as {"value": null}, and
     # one with a list as {"value": [..]} (derm ff625db, run with a chat token).
     # Codex's otel records decide nothing (C24 (a)): `telemetry` logs them.
@@ -1109,8 +1178,9 @@ def hook_lives(seen, what):
     derm's hook: derm's own start in it, not its shell's, and the end of the
     process Codex made, by the kernel. An end that is not there is None."""
     kids, out = {pid for pid, p in children(seen["execs"])[0].items() if not is_command(p)}, {}
+    argv = hook_argv(seen["execs"], what)
     for x in seen["execs"]:
-        if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", what]:
+        if x["exe"] == DERM and x["argv"][1:] == argv:
             for pid in kids & {x["pid"], x["maker"]}:
                 out[pid] = (x["at"] * 1000, *seen["exits"].get(pid, (None, None))[:2])
     return out
@@ -1819,7 +1889,7 @@ def ready():
     old = di.stale()
     need(not old, f"derm's {' and '.join(old)} changed, and tests/vm/derm_installs.py is a port of what was there before: "
          "update the port, then its sha256 in PORTED. No turn was run (C22W-2)")
-    di.nobody()  # raises where derm's source does not say it
+    di.nobody(), di.bridged()  # each raises where derm's source does not say it
     left = left_over()
     need(not left, f"a tapcmph that was killed left {left}: this VM needs its snapshot back. No turn was run (C22V-6)")
     cs.Witness.exits = True

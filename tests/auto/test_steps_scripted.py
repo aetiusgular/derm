@@ -635,8 +635,33 @@ def event(kind, source, /, **kw):
     return json.dumps({"event": {"kind": kind, "source": source, "detail": kw}}) + "\n"
 
 
+# derm's hooks on a real Codex line, with the hashes Codex trusts them by (ps in r04 of VM run r-20261206-2112).
+GATE_PRE, GATE_POST = (
+    '\'/usr/local/bin/derm\' hook codex pre; s=$?; [ "$s" -eq 0 ] || [ "$s" -eq 2 ] || '
+    "{ echo 'derm gate: no decision, blocked' >&2; s=2; }; exit \"$s\"",
+    "'/usr/local/bin/derm' hook codex post",
+)
+TRUST = (
+    "2a44f72ef09159ba058e5aa2d09e490b51802346f8643681bf5fcbb9edb845e2",
+    "ef00dcc5d30c4bc67cc77ae9902e68d11d51d66b856bc98409e5458aff196236",
+)
+
+
+def hooks_pin(pre=GATE_PRE, post=GATE_POST, trust=TRUST):
+    """The pair as toml_edit writes it."""
+    keys = [f'"/<session-flags>/config.toml:{x}_tool_use:0:0"' for x in ("pre", "post")]
+    state = ", ".join(
+        f'{k} = {{ enabled = true, trusted_hash = "sha256:{h}" }}' for k, h in zip(keys, trust, strict=True)
+    )
+    return (
+        f'hooks={{ PreToolUse = [{{ matcher = "*", hooks = [{{ type = "command", command = """{pre}""", timeout = 120 }}] }}], '
+        f'PostToolUse = [{{ matcher = "*", hooks = [{{ type = "command", command = "{post}", timeout = 30 }}] }}], '
+        f"state = {{ {state} }} }}"
+    )
+
+
 PINS = [
-    "hooks={ PreToolUse = \"'/usr/local/bin/derm' hook codex pre\", PostToolUse = \"'/usr/local/bin/derm' hook codex post\" }",
+    hooks_pin(),
     "features.hooks=true",
     "check_for_update_on_startup=false",
     "features.plugins=false",
@@ -713,7 +738,8 @@ class TapCmp(unittest.TestCase):
             *((100440, x) for x in self.otel(tap, calls, status, one)),
             (100456, event("run.stop", "run", exitCode=0, durationMs=len(out), **run)),
         ]
-        return [stamp(at, x) for at, x in out]
+        lines = [stamp(at, x) for at, x in out]
+        return [x.replace('"chatId": "derm-' + "a" * 12, '"chatId": "derm-' + chat) for x in lines]
 
     NPM = {"manager": "npm", "form": "add", "packages": [{"name": "x", "version": None}]}
     CHAT = "01a24d6c-9d37-7391-96ee-aeab8b5c25c4"
@@ -801,10 +827,12 @@ class TapCmp(unittest.TestCase):
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
         verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order id_of the_request
+        bridge_of line_hooks gate_line_differs hook_argv
         one_each hook_lives inside answer_differs is_request squash marks_differ reviews_differ
         own_text layouts same_install installs_fit request_fits names""".split()
     )
     CODEX_PID = 10
+    PRE, POST, MORE = GATE_PRE, GATE_POST, ()  # derm's two hook lines, and what it adds to their arguments
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
 
     def setUp(self):
@@ -812,6 +840,7 @@ class TapCmp(unittest.TestCase):
             ("SNAPSHOT", hashlib.sha256(self.SNAPSHOT.encode()).hexdigest()),
             ("codex_version", lambda: "0.167.2"),
             ("SRC", str(REPO)),
+            ("owner", lambda: 1),
         ):
             p = mock.patch.object(st.di if name == "SRC" else st, name, value, create=True)
             p.start()
@@ -845,8 +874,8 @@ class TapCmp(unittest.TestCase):
         """The pre hook is a child of its shell, the post hook takes its place."""
         own = (at, pid + 1, pid) if what == "pre" else (at, pid, ppid)
         return [
-            *self.entry(at, pid, f"'{st.DERM}' hook codex {what}", ppid),
-            (*own, st.DERM, [st.DERM, "hook", "codex", what]),
+            *self.entry(at, pid, {"pre": self.PRE, "post": self.POST}[what], ppid),
+            (*own, st.DERM, [st.DERM, "hook", "codex", what, *self.MORE]),
         ]
 
     def started(self, *rows):
@@ -2151,6 +2180,130 @@ class TapCmp(unittest.TestCase):
                 e.update(json.loads(text.replace("approval-a", "approval-b")))
 
         self.assertIsNone(self.halves(anew))
+
+    NAMED = " --bridge '{b}'"
+
+    def bridged(self, chat="a" * 12):
+        """The fixtures as a derm writes them that names the chat's bridge folder in its hooks."""
+        own = f"/run/derm-agent/1/derm-{chat}-{'b' * 32}"
+        more = self.NAMED.replace("{b}", own)
+        self.PRE, self.POST, self.MORE = (
+            GATE_PRE.replace(" pre;", f" pre{more};"),
+            GATE_POST + more,
+            ("--bridge", own),
+        )
+        return own
+
+    def named_line(self, pre=None, post=None):
+        """Codex's line with these two hook lines, and the hashes it would trust them by."""
+        trust = []
+        for label, text, s in (("pre", pre or self.PRE, 120), ("post", post or self.POST, 30)):
+            one = {"async": False, "command": text, "timeout": s, "type": "command"}
+            whole = {"event_name": f"{label}_tool_use", "hooks": [one], "matcher": "*"}
+            trust.append(hashlib.sha256(json.dumps(whole, separators=(",", ":")).encode()).hexdigest())
+        return line([hooks_pin(pre or self.PRE, post or self.POST, trust), *PINS[1:]])
+
+    def test_the_gate_hooks_arguments_are_the_chats_own(self):
+        old = [x.replace("{derm}", "/usr/local/bin/derm") for x in st.di.gate_source(str(REPO))[:2]]
+        self.assertEqual(st.di.gate_lines("/usr/local/bin/derm", "/x"), [GATE_PRE, GATE_POST])
+        self.assertEqual(old[1], GATE_POST)
+        new = [
+            x.replace("hook codex pre", "hook codex pre{bridge}").replace(
+                "hook codex post", "hook codex post{bridge}"
+            )
+            for x in old
+        ]
+        good = self.records(tap=True)
+        # This derm names no folder: one that is shown all the same is a mismatch.
+        self.assertIsNone(st.root_check(self.result(), good))
+        own = self.bridged()
+        self.assertIn("mismatch (C22)", st.root_check(self.result(execs=self.execs(self.named_line())), good) or "")
+        with mock.patch.object(st.di, "gate_source", lambda src: (*new, self.NAMED)):
+            honest = self.execs(self.named_line())
+            self.assertIsNone(st.root_check(self.result(execs=honest), good))
+            self.assertEqual(st.judge_tapped(self.result(execs=honest), good)[0], "ok")
+            other = own.replace("b" * 32, "c" * 32)
+            gone = [x.replace(f'"bridge": "{own}"', '"bridge": null') for x in good]
+            swapped = [x.replace(f'"bridge": "{own}"', f'"bridge": "{other}"') for x in good]
+            for name, more in (
+                ("another folder", ("--bridge", other)),
+                ("another owner's", ("--bridge", own.replace("/1/", "/0/"))),
+                ("the folder above", ("--bridge", own.rpartition("/")[0])),
+                ("a tail", ("--bridge", own + "/x")),
+                ("two", ("--bridge", own, "--bridge", own)),
+                ("a second, another", ("--bridge", own, "--bridge", other)),
+                ("none", ()),
+                ("joined", (f"--bridge={own}",)),
+                ("no folder", ("--bridge",)),
+                ("one more word", ("--bridge", own, "x")),
+            ):
+                for what in ("pre", "post"):
+                    wrong = [
+                        dict(x, argv=[*x["argv"][:4], *more]) if x["argv"][1:4] == ["hook", "codex", what] else x
+                        for x in honest
+                    ]
+                    with self.subTest(name, process=what):
+                        self.assertIn("mismatch (C22)", st.root_check(self.result(execs=wrong), good) or "")
+                    # On Codex's line, with the processes to match, as if derm had written it so.
+                    words = "".join(f" '{w}'" if w.startswith("/") else f" {w}" for w in more)
+                    text = {"pre": self.PRE, "post": self.POST}
+                    text[what] = text[what].replace(self.NAMED.replace("{b}", own), words)
+                    with self.subTest(name, line=what):
+                        execs = [
+                            dict(x, argv=[*x["argv"][:-1], text[what]])
+                            if x["argv"][-1] == getattr(self, what.upper())
+                            else x
+                            for x in wrong
+                        ]
+                        at = next(n for n, x in enumerate(execs) if x["argv"] == self.named_line())
+                        execs[at] = dict(execs[at], argv=self.named_line(**text))
+                        self.assertIn("hooks on Codex's line", st.root_check(self.result(execs=execs), good) or "")
+            for name, rows in (("no folder in run.start", gone), ("another in run.start", swapped)):
+                with self.subTest(name):
+                    self.assertIn("mismatch (C22)", st.root_check(self.result(execs=honest), rows) or "")
+            with mock.patch.object(st, "owner", lambda: 2):
+                self.assertIn("no bridge folder", st.root_check(self.result(execs=honest), good))
+            # The old form, every part of it, under a derm that names the folder.
+            self.PRE, self.POST, self.MORE = GATE_PRE, GATE_POST, ()
+            self.assertIn("hooks on Codex's line", st.root_check(self.result(), good))
+            # The halves' lines differ in the folder and its hash, and in nothing else.
+            lines = []
+            for chat in ("a" * 12, "c" * 12):
+                self.bridged(chat)
+                lines.append(self.named_line())
+            self.assertEqual(st.line_differs(*lines), [])
+            self.assertNotEqual(st.line_differs(lines[0], self.named_line(post=self.POST + " x")), [])
+        self.assertNotEqual(st.line_differs(*lines), [])
+
+    def test_the_hook_line_is_read_from_the_derm_under_test(self):
+        path = "crates/derm-cli/src/run/user/project.rs"
+        text = (REPO / path).read_text()
+        one = "    let pre = format!(\n"
+        self.assertIn(one, text)
+        new = text.replace(" hook codex pre; s=$?", " hook codex pre{bridge}; s=$?", 1).replace(
+            'hook codex post");', 'hook codex post{bridge}");', 1
+        )
+        own = "    let bridge = bridge.map_or_else(String::new, |b| format!(\" --bridge '{b}'\"));\n"
+        for name, src, want in (
+            ("without", text, [GATE_PRE, GATE_POST]),
+            (
+                "with",
+                new.replace(one, own + one),
+                [GATE_PRE.replace(" pre;", " pre --bridge '/b';"), GATE_POST + " --bridge '/b'"],
+            ),
+            ("in one only", text.replace(" hook codex pre; s=$?", " hook codex pre{bridge}; s=$?", 1), None),
+            ("no text for it", new, None),
+            ("gone", text.replace("fn codex_gate_args", "fn codex_args"), None),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
+                os.makedirs(os.path.dirname(f"{d}/{path}"))
+                Path(d, path).write_text(src)
+                if want is None:
+                    self.assertRaisesRegex(ValueError, "update gate_source", st.di.bridged)
+                else:
+                    self.assertEqual(
+                        (st.di.bridged(), st.di.gate_lines("/usr/local/bin/derm", "/b")), (name == "with", want)
+                    )
 
     def test_c22x_the_real_records_have_derms_words(self):
         """account-records.jsonl, from real turns."""

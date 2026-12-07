@@ -56,6 +56,7 @@ NOT_HERE = {
     "macOS workspaces [f31b054aec5c]": "run above, one command a line",
     "cli contract [141a66eb29b5]": "needs the real CLIs; CI has none and skips it",
     "root tests (R-3) [fa7d50db09ed]": "needs sudo; the gate's user has none. CI runs it",
+    "trusted home (root) [85c3b6380e96]": "needs sudo; the gate's user has none. CI runs it",
     "pip install ruff==0.16.9": "the VM has no pip: the same release's wheel, by its hash",
 }
 USES = {"actions/checkout@v4", "actions/setup-node@v4", "actions/setup-python@v5"}
