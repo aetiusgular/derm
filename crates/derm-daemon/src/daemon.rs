@@ -3197,6 +3197,8 @@ fn run_info_of(event: &Event, received: i64) -> Value {
         "agentUser": cut(event.detail.get("agentUser").and_then(|u| u.get("user")), 32),
         // C33 (a): an account chat started with `--ungated`.
         "ungated": event.detail.pointer("/agentUser/ungatedByFlag") == Some(&Value::Bool(true)),
+        // C38 (b): a program drives the chat.
+        "driven": event.detail.pointer("/agentUser/drivenByProgram") == Some(&Value::Bool(true)),
     });
     if let Value::Object(m) = &mut out {
         m.extend(wave5_marks(&event.detail));
@@ -3282,6 +3284,7 @@ fn run_info_restored(v: &Value) -> Value {
         "fullAccessFlags": flags,
         "agentUser": cut("agentUser", 32),
         "ungated": v.get("ungated") == Some(&Value::Bool(true)),
+        "driven": v.get("driven") == Some(&Value::Bool(true)),
     });
     if let Value::Object(m) = &mut out {
         m.extend(wave5_marks(v));

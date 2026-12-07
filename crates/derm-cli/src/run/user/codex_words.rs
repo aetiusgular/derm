@@ -137,6 +137,38 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
     subcommand(words).map(|w| format!("codex {w} is not a chat, so derm's gate is not in it"))
 }
 
+/// C38 (b): whether a program drives the chat `words` (the person's own)
+/// start, by messages: `codex app-server` and Claude Code's stream input. Such
+/// a program can change the chat's settings.
+pub(crate) fn driven(harness: &str, words: &[String]) -> bool {
+    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    let words = &words[..end];
+    match harness {
+        "codex" => session(words).is_some_and(|i| words[i] == "app-server"),
+        "claude-code" => {
+            words.iter().any(|w| w == "--input-format=stream-json")
+                || words
+                    .windows(2)
+                    .any(|w| w[0] == "--input-format" && w[1] == "stream-json")
+        }
+        _ => false,
+    }
+}
+
+/// Where the line's session subcommand is, when that comes first.
+fn session(words: &[String]) -> Option<usize> {
+    let mut images = false;
+    for (i, w) in words.iter().enumerate() {
+        if w.starts_with('-') {
+            images = w == "-i" || w == "--image";
+        } else if i > 0 && ONE_VALUE.contains(&words[i - 1].as_str()) || images {
+        } else {
+            return CODEX_SESSION_SUBCOMMANDS.contains(&w.as_str()).then_some(i);
+        }
+    }
+    None
+}
+
 /// The subcommand on the line that starts no session, or `None`.
 fn subcommand(words: &[String]) -> Option<String> {
     let mut images = false;
@@ -229,6 +261,38 @@ mod tests {
     ];
 
     /// Review U-1 (red first).
+    /// C38 (b): the two ways a program drives the chat by messages.
+    #[test]
+    fn c38_a_chat_a_program_drives_is_named() {
+        let by = |h: &str, line: &[&str]| {
+            let words: Vec<String> = line.iter().map(|w| w.to_string()).collect();
+            driven(h, &words)
+        };
+        for (h, line) in [
+            ("codex", &["app-server"][..]),
+            ("codex", &["-m", "x", "app-server", "--listen", "stdio://"]),
+            ("claude-code", &["-p", "--input-format", "stream-json"]),
+            ("claude-code", &["--input-format=stream-json", "-p"]),
+        ] {
+            assert!(by(h, line), "{h} {line:?}");
+        }
+        for (h, line) in [
+            ("codex", &[][..]),
+            ("codex", &["exec", "app-server"]),
+            ("codex", &["-m", "app-server"]),
+            ("codex", &["--", "app-server"]),
+            (
+                "claude-code",
+                &["-p", "hi", "--output-format", "stream-json"],
+            ),
+            ("claude-code", &["--input-format", "text"]),
+            ("claude-code", &["--", "--input-format", "stream-json"]),
+            ("pi", &["--mode", "rpc"]),
+        ] {
+            assert!(!by(h, line), "{h} {line:?}");
+        }
+    }
+
     #[test]
     fn u1_codex_words_that_turn_derms_gate_off_are_named() {
         for line in OFF {
