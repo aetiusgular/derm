@@ -47,6 +47,9 @@ pub struct GateCall {
     /// The chat runs in full access; `None`: `DERM_FULL_ACCESS=1` in the
     /// environment says so.
     pub full_access: Option<bool>,
+    /// The chat's folders, as the agent names them: where a relative path is
+    /// read from, with this process's own folder after them.
+    pub folders: Vec<std::path::PathBuf>,
 }
 
 /// The gate's answer (`GateAnswer`).
@@ -216,9 +219,32 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
     // never lower it; the base's stub returns it unchanged.
     // Fix pass 6 (note BE section 2.3): a call that stops derm's daemon
     // asks, before taint reads the answer.
-    let answer = super::daemon_stop::adjust(decide_call_inner(loaded, call), call);
+    let answer = really(decide_call_inner(loaded, call), call, env);
+    let answer = super::daemon_stop::adjust(answer, call);
     let answer = super::taint::adjust(answer, call, env);
     deny_ask_in_full_access(answer, call, env)
+}
+
+/// An allowed write asks when it really leads to a file the policy would ask
+/// about ([`super::real`]).
+fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
+    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool) {
+        let folders = super::real::with_own_folder(call.folders.clone());
+        let homes: Vec<_> = env
+            .get("HOME")
+            .map(std::path::PathBuf::from)
+            .into_iter()
+            .chain(derm_core::runtime::home_dir())
+            .collect();
+        if let Some(why) =
+            super::real::reason(&answer.normalized_tool, &call.tool_input, &folders, &homes)
+        {
+            // The redacted input stays: a yes runs that one.
+            answer.action = Action::Ask;
+            answer.reason = why;
+        }
+    }
+    answer
 }
 
 /// Under full access an ask becomes a deny (case 83;

@@ -95,6 +95,7 @@ fn call(tool: &str, input: Value, n: usize) -> GateCall {
         chat: Some("c-1".into()),
         tool_use_id: Some(format!("toolu_{n}")),
         full_access: None,
+        folders: Vec::new(),
     }
 }
 

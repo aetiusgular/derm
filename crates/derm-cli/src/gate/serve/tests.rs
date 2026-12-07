@@ -466,6 +466,7 @@ fn every_answer_is_the_cores_answer() {
                     chat: Some("c-1".into()),
                     tool_use_id: Some(format!("t{}", i + 1)),
                     full_access: None,
+                    folders: Vec::new(),
                 },
                 &se.env,
             );

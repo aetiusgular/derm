@@ -856,6 +856,12 @@ pub const RUNS_LATER_PATHS: &[&str] = &[
     "documents/windowspowershell/",
     ".config/powershell/",
     "start menu/programs/startup/",
+    // What starts at sign-in elsewhere: systemd user units, desktop autostart
+    // entries, launchd agents.
+    ".config/systemd/",
+    ".local/share/systemd/",
+    ".config/autostart/",
+    "library/launchagents/",
 ];
 
 /// Cloud instance metadata and link-local addresses, which hand out the
