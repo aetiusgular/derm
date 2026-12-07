@@ -677,13 +677,21 @@ pub fn run(ctx: &mut Ctx) -> u8 {
         )),
         (None, false) => plan.push(format!("  none written: {NO_POLICY}")),
     }
-    let own_prompt = have_policy && crate::gate::policy::asks_go_to_the_harness(Some(&ctx.home));
+    // With a policy to be written, what holds once it is.
+    let none = crate::gate::policy::no_policy_file(&ctx.home);
+    let own_prompt = if none && preset.is_some() {
+        let mine = |uid: u32| derm_core::owner::owned_by_trusted(uid);
+        crate::gate::policy::ask_fallback(&ctx.home, &mine)
+            == derm_core::policy::AskFallback::Harness
+    } else {
+        crate::gate::policy::asks_go_to_the_harness(Some(&ctx.home))
+    };
     for line in crate::gate::policy::policy_line(Some(&ctx.home)).lines() {
         plan.push(format!("  {line}"));
     }
     plan.push(format!(
         "  {}",
-        crate::gate::policy::ask_fallback_line(own_prompt)
+        crate::gate::policy::ask_fallback_line(own_prompt, none && preset.is_none())
     ));
     plan.push(String::new());
     let mut gates: Vec<(String, Gate)> = Vec::new();

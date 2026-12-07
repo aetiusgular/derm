@@ -376,7 +376,7 @@ fn status_sees_the_daemon_its_server_and_an_open_chat() {
     assert_eq!(chats[0]["chat"], "derm-chat-s");
     assert_eq!(chats[0]["alive"], true);
     assert_eq!(chats[0]["boundary"], "none");
-    let text = status::render(&[], &d, false);
+    let text = status::render(&[], &d, false, "");
     assert!(text.contains("daemon: running"), "{text}");
     assert!(
         text.contains("derm-chat-s") && !text.contains("derm-chat-t"),

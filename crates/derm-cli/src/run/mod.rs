@@ -468,6 +468,20 @@ pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     f.sync_all()
 }
 
+/// C39 (b): "no policy file" gives the harness's own prompt only to a chat
+/// that runs as the person on this machine, with no boundary or under srt;
+/// `elsewhere` (an agents' user, an agent account, sbx) an unanswered ask is
+/// refused.
+fn no_prompt_elsewhere(
+    policy: &mut derm_core::policy::PolicyFile,
+    no_policy: bool,
+    elsewhere: bool,
+) {
+    if no_policy && elsewhere {
+        policy.ask_fallback = derm_core::policy::AskFallback::Refuse;
+    }
+}
+
 struct Daemon {
     socket: PathBuf,
     token: String,
@@ -1875,20 +1889,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // for `derm acp`'s answers (FPW-S2, FPWR-4, FPWR-5).
     let (mut policy_file, policy_problem) = load_policy_checked(&policy_path, false, &cwd);
     crate::gate::policy::ask_inside(&mut policy_file, Path::new(&home), Path::new(&cwd));
-    if crate::gate::policy::may_opt_in(
-        policy_problem.as_deref(),
-        Path::new(&policy_path),
-        named_policy.is_none(),
-        Path::new(&home),
-    ) {
+    {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
         #[cfg(not(unix))]
         let mine = |_uid: u32| true;
-        policy_file.ask_fallback = crate::gate::policy::ask_fallback(Path::new(&home), &mine);
+        policy_file.ask_fallback = crate::gate::policy::unanswered(
+            policy_problem.as_deref(),
+            named_policy.is_some(),
+            Path::new(&home),
+            false,
+            &mine,
+        );
         policy_file.own_paths =
             crate::gate::policy::own_paths(Path::new(&policy_path), Path::new(&home));
     }
+    let no_policy = policy_problem.is_some()
+        && policy_file.ask_fallback == derm_core::policy::AskFallback::Harness;
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
         eprintln!("derm run: {policy_path}: {why}");
@@ -2509,7 +2526,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .env_set
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)));
+            .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)))
+            .chain(no_policy.then_some((crate::gate::given::NO_POLICY, "1")));
         let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
             .ok_or((1, "this process's start time cannot be read".to_string()))?;
         let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
@@ -2691,7 +2709,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             daemon_socket: daemon_socket_text.as_deref(),
             token: token.as_deref(),
             policy: &policy_path,
-            own_prompt: policy_file.ask_fallback == derm_core::policy::AskFallback::Harness,
+            // The person's own opt-in, not "no policy file" (C39 (b)).
+            own_prompt: !no_policy
+                && policy_file.ask_fallback == derm_core::policy::AskFallback::Harness,
             account: account_slug.as_deref(),
             harness_args_at,
             words: &a.rest,
@@ -2728,6 +2748,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     if let Some(au) = &agent_user {
         gate_record = Some(account_gate_record(au, claude_gate_by.is_some()));
     }
+    // `derm acp` settles asks with this policy, as the hooks there do.
+    let elsewhere = agent_user.is_some() || a.boundary == Boundary::Sbx;
+    no_prompt_elsewhere(&mut policy_file, no_policy, elsewhere);
     // Who it runs as, once lane V's seam has decided (box test w5, BW5-16:
     // the lines before said "as you" for a chat that then ran as the
     // agents' user).
@@ -5807,6 +5830,21 @@ mod end_to_end {
         prepare: impl FnOnce(&Setup, &mut RunEnv),
         in_filter: impl Fn(&Setup),
     ) -> (String, bool) {
+        let by = crate::gate::daemon::By::Approver;
+        let (option, asked, client) = acp_run(name, prepare, in_filter, by);
+        assert!(!client, "the client was asked");
+        (option, asked)
+    }
+
+    /// The option the agent got, and whether the approver (answering `by`)
+    /// and the client were asked.
+    #[cfg(unix)]
+    fn acp_run(
+        name: &str,
+        prepare: impl FnOnce(&Setup, &mut RunEnv),
+        in_filter: impl Fn(&Setup),
+        by: crate::gate::daemon::By,
+    ) -> (String, bool, bool) {
         use std::io::{BufRead, Write};
         let st = setup(name);
         let seen = st.fake.dir.join("acp-seen");
@@ -5847,8 +5885,8 @@ mod end_to_end {
             let yes = move |_: &crate::gate::daemon::ApproveRequest| {
                 asked.store(true, std::sync::atomic::Ordering::SeqCst);
                 crate::gate::daemon::ApproveOutcome::Answer {
-                    yes: true,
-                    by: crate::gate::daemon::By::Approver,
+                    yes: by == crate::gate::daemon::By::Approver,
+                    by,
                 }
             };
             let state = Arc::new(crate::acp::proxy::State::new(ctx, tx).asking(Box::new(yes)));
@@ -5877,9 +5915,41 @@ mod end_to_end {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        assert!(!client.join().unwrap(), "the client was asked");
+        let client = client.join().unwrap();
         let asked = approver_asked.load(std::sync::atomic::Ordering::SeqCst);
-        (option, asked)
+        (option, asked, client)
+    }
+
+    #[cfg(unix)]
+    /// C39 (b): with no policy file and no approver, `derm acp`'s client is
+    /// asked for a chat that runs as the person, and not for one that runs as
+    /// an agents' user or account.
+    #[test]
+    fn c39_acp_gives_no_prompt_to_a_chat_that_runs_as_another_user() {
+        for (as_agent, client) in [(false, true), (true, false)] {
+            user::AGENT_USER.with(|u| u.set(as_agent));
+            let got = acp_run(
+                &format!("acp-c39-{as_agent}"),
+                |st, _| {
+                    let _ = std::fs::remove_file(st.fake.dir.join(".derm/policy.json"));
+                },
+                |_| {},
+                crate::gate::daemon::By::None,
+            );
+            user::AGENT_USER.with(|u| u.set(false));
+            let option = if client { "ok" } else { "no" };
+            assert_eq!(got, (option.to_string(), true, client), "{as_agent}");
+        }
+        // sbx, and the person's own opt-in beside a policy.
+        use derm_core::policy::{AskFallback, PolicyFile};
+        for (no_policy, says) in [(true, AskFallback::Refuse), (false, AskFallback::Harness)] {
+            let mut p = PolicyFile {
+                ask_fallback: AskFallback::Harness,
+                ..PolicyFile::default()
+            };
+            no_prompt_elsewhere(&mut p, no_policy, true);
+            assert_eq!(p.ask_fallback, says);
+        }
     }
 
     #[cfg(unix)]

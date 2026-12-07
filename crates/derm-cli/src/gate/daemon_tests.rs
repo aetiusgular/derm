@@ -431,6 +431,68 @@ mod unix {
 
     /// C25: the opt-in is `~/.derm/asks.json`'s alone, and the policy's
     /// rules do not change with it.
+    /// C39 (b): with no policy file at all an unanswered ask is the harness's
+    /// own prompt; anything where one is or might be refuses it.
+    #[test]
+    fn c39_only_no_policy_file_at_all_gives_the_harnesss_own_prompt() {
+        use derm_core::owner::{set_owners_for_test, Owners};
+        let t = tree();
+        let (home, derm) = (t.safe.clone(), t.safe.join(".derm"));
+        let says = |extra: &[(&str, &str)]| {
+            let mut env = Env::of(&[("HOME", &home.display().to_string())]);
+            for (k, v) in extra {
+                env = env.with(k, v);
+            }
+            let (policy, problem) = crate::gate::policy::load_for_hook(&env, &t.project);
+            crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
+        };
+        assert!(says(&[]), "no ~/.derm");
+        // A project's policy, and variables, make no difference.
+        std::fs::create_dir(t.project.join(".derm")).unwrap();
+        std::fs::write(t.project.join(".derm/policy.json"), "{}").unwrap();
+        assert!(says(&[("DERM_NO_POLICY", "")]));
+        let gone = t.safe.join("gone.json").display().to_string();
+        assert!(!says(&[("DERM_POLICY", &gone)]), "a named one that is gone");
+        // A ~/.derm that leads nowhere is not "no policy".
+        std::os::unix::fs::symlink(t.safe.join("nowhere"), &derm).unwrap();
+        assert!(!says(&[]), "a link to nothing");
+        std::fs::remove_file(&derm).unwrap();
+        std::fs::create_dir(&derm).unwrap();
+        mode(&derm, 0o700);
+        assert!(says(&[]), "an empty ~/.derm");
+        let policy = derm.join("policy.json");
+        for (text, m) in [("{", 0o600), (r#"{"version":1}"#, 0o600), ("{}", 0o666)] {
+            std::fs::write(&policy, text).unwrap();
+            mode(&policy, m);
+            assert!(!says(&[("DERM_NO_POLICY", "1")]), "{text} {m:o}");
+            std::fs::remove_file(&policy).unwrap();
+        }
+        std::os::unix::fs::symlink(t.safe.join("gone"), &policy).unwrap();
+        assert!(!says(&[]), "a policy that is a link to nothing");
+        std::fs::remove_file(&policy).unwrap();
+        // asks.json, where there is one, decides.
+        std::fs::write(
+            derm.join("asks.json"),
+            r#"{"version":1,"askFallback":"refuse"}"#,
+        )
+        .unwrap();
+        mode(&derm.join("asks.json"), 0o600);
+        assert!(!says(&[]), "asks.json says refuse");
+        std::fs::remove_file(derm.join("asks.json")).unwrap();
+        std::fs::write(derm.join("gate.json"), "{").unwrap();
+        assert!(!says(&[]), "a gate.json that names one");
+        std::fs::remove_file(derm.join("gate.json")).unwrap();
+        // An agents' user or account: always refused.
+        set_owners_for_test(Some(Owners {
+            uids: vec![derm_core::runtime::current_uid()],
+            agent: true,
+            problem: None,
+        }));
+        let agent = says(&[]);
+        set_owners_for_test(None);
+        assert!(!agent, "an agent's own home");
+    }
+
     #[test]
     fn c25_the_opt_in_is_read_from_the_persons_own_file_alone() {
         let t = tree();

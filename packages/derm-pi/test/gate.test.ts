@@ -316,14 +316,13 @@ describeDerm("ask through a fake RPC client (Pi rpc-mode.js:47-85; case 63)", ()
 });
 
 describeDerm("the policy file (contract section 1; rules section 5, item 4)", () => {
-  it("no file: every call is ask, refused with no approver, and the block says so", async () => {
-    const s = setup({ policy: null, optIn: false, answer: () => ({ confirmed: false }) });
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("no rule (no policy file)") });
-    expect(s.client.requests).toHaveLength(0);
-    // asks.json alone brings Pi's own prompt back: no empty policy is needed.
-    const own = setup({ policy: null, answer: () => ({ confirmed: false }) });
-    expect(await own.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(own.client.requests).toHaveLength(1);
+  it("no file: every call is ask, and with no approver Pi's own prompt, asks.json or not (C39)", async () => {
+    for (const optIn of [false, true]) {
+      const s = setup({ policy: null, optIn, answer: () => ({ confirmed: false }) });
+      expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
+      expect(s.client.requests).toHaveLength(1);
+      expect(s.client.requests[0]?.message).toContain("no rule (no policy file)");
+    }
   });
 
   it("a group-writable file is not used", async () => {

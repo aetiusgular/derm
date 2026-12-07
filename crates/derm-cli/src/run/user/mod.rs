@@ -217,9 +217,19 @@ pub(crate) fn decide_account(
         .map_err(|e| (1, format!("{e}; not starting the harness")))
 }
 
+#[cfg(all(test, unix))]
+thread_local! {
+    /// A unit test's chat that counts as another user's, run as this one.
+    pub static AGENT_USER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Starts the harness as the agents' user when one is set up (module text).
 #[cfg(unix)]
 pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value>, (u8, String)> {
+    #[cfg(test)]
+    if AGENT_USER.with(std::cell::Cell::get) {
+        return Ok(Some(json!({"user": "derm-test"})));
+    }
     // P3B-R4: a macOS agent account's chat starts through the root helper
     // (contract C5), by I-3's steps (`macos::chat::prepare`).
     #[cfg(target_os = "macos")]

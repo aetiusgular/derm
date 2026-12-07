@@ -601,6 +601,7 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
         "failMode": s(row, "/coverage/failMode"),
         "failSwitch": row.pointer("/coverage/failSwitch").cloned().unwrap_or(Value::Null),
         "ask": s(row, "/coverage/ask"),
+        "unansweredAsk": crate::gate::policy::ask_line(env.home.as_deref()),
         "gateRun": gate_run,
         "onPath": stale,
         "live": if live {
@@ -1899,6 +1900,7 @@ pub fn render(r: &Value) -> String {
             paths.join(", ")
         ));
     }
+    out.push_str(&format!("  {}\n", s("/unansweredAsk")));
     let problems = r
         .get("problems")
         .and_then(Value::as_array)
