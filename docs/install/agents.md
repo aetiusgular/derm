@@ -2,7 +2,7 @@
 
 Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the daemon's approver (`derm watch --approve`) and is a deny when nobody answers there ([What an ask becomes](#what-an-ask-becomes)). The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
 
-Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks, and every agent then denies every tool call unless the chat can reach `derm watch --approve` and you answer yes. Some agents have a prompt of their own that `askFallback` can use: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. The others have none: Codex, OpenCode and Kilo Code. The format is in [the policy contract](../../contracts/policy.md).
+Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks, and goes to the agent's own prompt when no approver is there. Once the file exists, readable or not, such an ask is a deny. Some agents have a prompt of their own that this and `askFallback` can use: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. The others have none: Codex, OpenCode and Kilo Code. There every call is denied until you write a policy or answer in derm. The format is in [the policy contract](../../contracts/policy.md).
 
 Claude Code and Codex take the published repository as a plugin marketplace by name. The other agents install from a folder: the source of a release, or a clone.
 
@@ -56,9 +56,9 @@ Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist 
 
 ## What an ask becomes
 
-Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why and what you can do. That is derm's gate answering. A gate that crashes or runs out of time gives no answer, and some agents then run the call: `derm status` says which fail open.
+Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why and what you can do. The one exception: with no `~/.derm/policy.json` at all, an ask no approver was there to answer goes to the agent's own prompt, outside srt and sbx. Whatever else can answer that prompt can then say yes to anything. That is derm's gate answering. A gate that crashes or runs out of time gives no answer, and some agents then run the call: `derm status` says which fail open.
 
-Only a chat started with `derm run --boundary none` can reach the approver. In these every ask is a deny, so give what you want to run an `allow` rule:
+Only a chat started with `derm run --boundary none` can reach the approver. In these every ask is a deny once you have a policy, so give what you want to run an `allow` rule:
 
 | Chat | Agents |
 |---|---|

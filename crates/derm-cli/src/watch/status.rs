@@ -524,7 +524,7 @@ pub fn render(rows: &[Value], daemon: &Value) -> String {
         }
     }
     out.push_str(
-        "\nask: an ask your approver (`derm watch --approve`) does not answer is a deny, unless ~/.derm/asks.json sends it to the agent's own prompt (docs/install/agents.md, \"What an ask becomes\")\n\n",
+        "\nask: an ask your approver (`derm watch --approve`) does not answer is a deny, unless you have no policy file yet or ~/.derm/asks.json sends it to the agent's own prompt (docs/install/agents.md, \"What an ask becomes\")\n\n",
     );
     out.push_str(&render_daemon(daemon));
     out.trim_end().to_string()

@@ -58,7 +58,7 @@ describe("~/.derm/asks.json", () => {
     const h = home();
     const real = home();
     const file = path.join(h, ".derm", "policy.json");
-    const at = (o: { f?: string; problem?: string; read?: (n: string) => string; boundary?: string; home?: string } = {}) =>
+    const at = (o: { f?: string; problem?: string | undefined; read?: (n: string) => string; boundary?: string; home?: string } = {}) =>
       unansweredAskGoesToTheHarness({ home: o.home ?? h, file: o.f ?? file, problem: "problem" in o ? o.problem : NO_POLICY_FILE }, () => false, { read: o.read ?? open, account: real, ...(o.boundary ? { boundary: o.boundary } : {}) });
     expect(at()).toBe(true);
     expect(at({ problem: undefined })).toBe(false);

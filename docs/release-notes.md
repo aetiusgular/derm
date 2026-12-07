@@ -1,8 +1,14 @@
 # derm v0.1.4
 
-**Read this before you update.** A question derm's approver does not answer is now a no, in every agent. If you have no policy file, every tool call is refused until you do one of these, unless you already run with derm's approver open:
+**Read this before you update.** What changes for you depends on whether you have a policy file, `~/.derm/policy.json`.
 
-- **Get the agent's own prompt back**, as in v0.1.3. It is safe only when only a person can answer that prompt. It works with or without a policy file:
+- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code have no such prompt, so there every call is refused, as before. Inside `derm run --boundary srt` or `sbx` every call is refused too.
+- **A policy file, from the moment you write one:** a question derm's approver does not answer is a no, in every agent. That holds for a file derm cannot read as well.
+
+With a policy file, do one of these so that questions do not all end as a no:
+
+- **Open the approver**: start the agent with `derm run <agent> --boundary none` and keep `derm watch --approve` open in your own terminal. Answer `y` or `n` there.
+- **Get the agent's own prompt back.** It is safe only when only a person can answer that prompt:
 
   ```sh
   mkdir -p ~/.derm && chmod 700 ~/.derm
@@ -10,8 +16,7 @@
   chmod 600 ~/.derm/asks.json
   ```
 
-  Codex, OpenCode and Kilo Code have no such prompt, so there the answer stays a no. So it does in Claude Code's `bypassPermissions` and `dontAsk` modes ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
-- **Answer in derm**: start the agent with `derm run <agent> --boundary none` and keep `derm watch --approve` open in your own terminal.
+  In Claude Code's `bypassPermissions` and `dontAsk` modes the answer stays a no ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
 - **Write rules** for what may run without a question, in `~/.derm/policy.json` (`chmod 600`). This one lets Claude Code read, search, write and edit, and leaves the shell a question:
 
   ```json
@@ -62,8 +67,8 @@ First derm itself: on Linux `sudo apt install ./derm_0.1.4_amd64.deb`, on a Mac 
 
 Below, "asks" means refused where nobody can answer.
 
-- **An ask nobody answers is a no, in every agent.** In v0.1.3, Claude Code, Gemini CLI, Hermes Agent and OpenClaw showed their own prompt when derm's approver was not there, and Pi and oh-my-pi always did. Something other than you can answer such a prompt. Now derm's approver is asked first everywhere, Pi and oh-my-pi included, and the agent is told why a call was refused.
-- **Without the setting above, every question is a no** in these cases:
+- **Once you have a policy file, an ask nobody answers is a no, in every agent.** In v0.1.3, Claude Code, Gemini CLI, Hermes Agent and OpenClaw showed their own prompt when derm's approver was not there, and Pi and oh-my-pi always did. Something other than you can answer such a prompt. Now derm's approver is asked first everywhere, Pi and oh-my-pi included, and the agent is told why a call was refused.
+- **With a policy file and without the setting above, every question is a no** in these cases:
   - a chat not started with `derm run`;
   - a chat under `derm run --boundary srt` or `--boundary sbx`;
   - no daemon running, or `--no-daemon`;

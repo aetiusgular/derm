@@ -65,7 +65,7 @@ mkdir -p ~/.derm && chmod 700 ~/.derm
 $EDITOR ~/.derm/policy.json && chmod 600 ~/.derm/policy.json
 ```
 
-The gate does not use a file that another user owns or that group or others can write, a symbolic link, a FIFO or anything else that is not a regular file, a relative `DERM_POLICY` or one inside the project folder, or a file over 1 MiB. It opens the file once per check and reads from that same handle, so the file it checked is the file it reads. With no usable file every call is asked about, and an unanswered question is a no.
+The gate does not use a file that another user owns or that group or others can write, a symbolic link, a FIFO or anything else that is not a regular file, a relative `DERM_POLICY` or one inside the project folder, or a file over 1 MiB. It opens the file once per check and reads from that same handle, so the file it checked is the file it reads. With no usable file every call is asked about. An unanswered question is a no, unless there is no policy file at all: then it goes to Pi's own card.
 
 An example for Pi on the box:
 

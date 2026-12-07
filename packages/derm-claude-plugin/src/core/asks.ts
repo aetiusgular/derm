@@ -5,6 +5,7 @@
 // copy: packages/derm-claude-plugin/src/core/; derm-pi carries the same bytes.
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 
 const MAX_BYTES = 16 * 1024;
@@ -105,11 +106,32 @@ function noPolicyFile(policy: { home: string; file: string | undefined; problem:
 /**
  * The one place that decides whether an ask no approver answered goes to the
  * agent's own prompt, for every harness. `problem` says why the policy was
- * not used. With no policy file every call is an ask, and this is what
- * becomes of it. A policy that is there and cannot be used may hold a deny,
- * so beside one the answer is no.
+ * not used.
+ * - A policy that loaded: only for a person who opted in (~/.derm/asks.json).
+ * - One that is there and cannot be used may hold a deny: no.
+ * - None at all: yes. Every call is an ask then, and the person has written
+ *   no rule yet. "None" must be plain: not in a sandbox, which can hide the
+ *   file; not behind a ~/.derm that leads nowhere; and none in the account's
+ *   own home either, since a project can set HOME.
  */
-export function unansweredAskGoesToTheHarness(policy: { home: string; file: string | undefined; problem: string | undefined }, optedIn: () => boolean = () => asksGoToTheHarness(policy.home)): boolean {
-  if (policy.problem !== undefined && !noPolicyFile(policy)) return false;
-  return optedIn();
+export function unansweredAskGoesToTheHarness(
+  policy: { home: string; file: string | undefined; problem: string | undefined },
+  optedIn: () => boolean = () => asksGoToTheHarness(policy.home),
+  here: { read?: (name: string) => string; account?: string; boundary?: string | undefined } = { boundary: process.env.DERM_BOUNDARY },
+): boolean {
+  if (policy.problem === undefined) return optedIn();
+  if (!noPolicyFile(policy)) return false;
+  if (optedIn()) return true;
+  if (here.boundary === "srt" || here.boundary === "sbx") return false;
+  try {
+    return [policy.home, here.account ?? userInfo().homedir].every((home) => {
+      const derm = path.join(home, ".derm");
+      const file = path.join(derm, "policy.json");
+      const link = lstatSync(derm, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+      if (link) statSync(derm);
+      return lstatSync(file, { throwIfNoEntry: false }) === undefined && fromThePerson(home, file, here.read);
+    });
+  } catch {
+    return false;
+  }
 }
