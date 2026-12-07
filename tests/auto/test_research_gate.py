@@ -1072,6 +1072,57 @@ class BaseByFullName(Case):
         self.git("fetch", "-q", "--no-tags", "origin")
         self.assertEqual(run_tool(self, "commits", "refs/remotes/origin/w..refs/remotes/origin/w")[0], 2)
 
+    def test_a_worker_branch_with_no_marker_typed_as_base_is_refused(self):
+        """Fifth review, L5: the worker deletes the marker on a branch at its forged approval and types
+        that branch as BASE. An unmarked BASE is refused once any fetched branch carries the gate,
+        whatever the integration branch is called."""
+        self.g(self.worker, "rm", "-q", "research/.gate")
+        self.g(self.worker, "commit", "-qm", "no gate")
+        self.forge("refs/heads/evil")
+        code, out = run_tool(self, "commits", "refs/remotes/origin/evil..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn("older than the gate", out)
+        self.assertNotIn("not judged", out)
+
+    def test_an_older_integration_marker_does_not_let_a_self_named_branch_pass(self):
+        """Fifth review, L6: the integration branch still carries the marker from before fix round 4
+        ("on" alone). A worker branch whose marker names itself, typed as BASE, must not pass: a marker
+        that names no branch disagrees with one that names a branch."""
+        self.put("research/.gate", "on\n")
+        self.git("commit", "-qam", "the old marker")
+        self.git("push", "-q", "origin", f"HEAD:refs/heads/{self.INT}")
+        (self.worker / "research/.gate").write_text(f"on refs/remotes/origin/{self.INT}-approved\n")
+        self.g(self.worker, "commit", "-qam", "marker")
+        self.forge(f"refs/heads/{self.INT}-approved")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}-approved..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"refs/remotes/origin/{self.INT}'s", out)
+        self.assertNotIn("task T1 approved", out)
+
+    def test_a_fetched_marker_that_names_no_branch_is_a_second_claim(self):
+        """L6: with the real BASE, a worker branch whose marker exists but names no branch is counted,
+        not skipped. It blocks as a self-named marker already does, and the refusal names it."""
+        (self.worker / "research/.gate").write_text("on\n")
+        self.g(self.worker, "commit", "-qam", "marker")
+        self.g(self.worker, "push", "-q", "origin", "w")
+        self.git("fetch", "-q", "--no-tags", "origin")
+        code, out = run_tool(self, "commits", f"refs/remotes/origin/{self.INT}..refs/remotes/origin/w")
+        self.assertEqual(code, 2, out)
+        self.assertIn("refs/remotes/origin/w's", out)
+
+
+class BaseByFullNameDev(BaseByFullName):
+    """Fifth review, L5: every check above, with an integration branch named outside `main` and
+    `integration/**`, as a marker written by hand (not by `arm`, which now refuses such names) would name."""
+
+    INT = "dev"
+
+
+class BaseByFullNameMain(BaseByFullName):
+    """L5's control: the same with the integration branch on `main`."""
+
+    INT = "main"
+
 
 class ArmPins(Case):
     """Fourth review, L3 and L4: `arm` takes the integration branch's full remote-tracking name
@@ -1091,6 +1142,23 @@ class ArmPins(Case):
                 code, out = run_tool(self, "arm", ref)
                 self.assertEqual(code, 2, out)
                 self.assertFalse((self.r / ".gate").exists())
+
+    def test_arm_refuses_a_branch_the_hook_would_not_count(self):
+        """Fifth review, L5: the hook counts a fetched branch as armed only under `main` and
+        `integration/**` (core.armed_refs), so `arm` takes no other name."""
+        for name in ("dev", "integrations/x", "mainline", "release/main-x"):
+            with self.subTest(name=name):
+                self.git("update-ref", f"refs/remotes/origin/{name}", "HEAD")
+                code, out = run_tool(self, "arm", f"refs/remotes/origin/{name}")
+                self.assertEqual(code, 2, out)
+                self.assertIn("integration/", out)
+                self.assertFalse((self.r / ".gate").exists())
+
+    def test_arm_takes_main(self):
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        code, out = run_tool(self, "arm", "refs/remotes/origin/main")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.r / ".gate").read_text(), "on refs/remotes/origin/main\n")
 
     def test_arm_refuses_a_name_a_tag_shadows(self):
         self.git("tag", "refs/remotes/origin/integration/x", "HEAD")
