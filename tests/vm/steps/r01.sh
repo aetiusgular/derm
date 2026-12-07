@@ -1,5 +1,6 @@
 # tag: auto
 # harness: none
+# signin: no
 # qwen: no
 # timeout: 3600
 # source: acctP2_fix.md, box step R1 (P2B-1, P2B-5, review F1): the run tests on the box's kernel

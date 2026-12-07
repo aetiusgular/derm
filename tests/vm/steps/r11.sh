@@ -1,5 +1,6 @@
 # tag: tony
 # harness: claude-code,codex
+# signin: yes
 # qwen: no
 # timeout: 600
 # ends-signin: yes

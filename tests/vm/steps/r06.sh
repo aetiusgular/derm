@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 900
 # source: acctP2_fix.md, box step R6 (P2B-4): exec_command with shell sh and /bin/sh

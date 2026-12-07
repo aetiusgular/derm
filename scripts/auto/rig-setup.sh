@@ -174,7 +174,8 @@ host() {
 	run install -d -m 0755 "$LIB/bin" "$LIB/lib/autolib" "$LIB/net" "$LIB/vm"
 	for f in "$SRC"/scripts/auto/bin/auto-*; do run install -m 0755 "$f" "$LIB/bin/"; done
 	for f in "$SRC"/scripts/auto/lib/autolib/*.py; do run install -m 0644 "$f" "$LIB/lib/autolib/"; done
-	run install -m 0644 "$SRC/scripts/auto/net/derm_auto.nft" "$LIB/net/"
+	run install -m 0644 "$SRC/scripts/auto/net/derm_auto.nft" "$SRC/scripts/auto/net/derm_egress.nft" \
+		"$SRC/scripts/auto/net/egress-hosts" "$LIB/net/"
 	run install -m 0755 "$SRC/scripts/auto/net/net-up.sh" "$SRC/scripts/auto/net/net-down.sh" "$LIB/net/"
 	for f in "$SRC"/tests/vm/*; do
 		case "$f" in *.sh) m=0755 ;; *) m=0644 ;; esac
@@ -222,6 +223,13 @@ host() {
 		chmod 0640 "$ETC/secrets/ntfy-topic"
 		[ "$SYSTEM" = 1 ] && chown root:derm-auto "$ETC/secrets/ntfy-topic"
 		echo "  derm's ntfy topic written to /etc/derm-auto/secrets/ntfy-topic (not printed; T9 reads it)"
+	fi
+
+	# The VM's outbound filter starts in log-only mode: it blocks nothing until
+	# Tony has read what it would block (sudo net-up.sh on; C40).
+	if [ "$DRY" = 0 ] && [ ! -e "$ETC/egress-mode" ]; then
+		echo log >"$ETC/egress-mode"
+		chmod 0644 "$ETC/egress-mode"
 	fi
 
 	say "6. deploy key for derm-vm-results (T3) and GitHub's host keys"
@@ -290,6 +298,9 @@ host() {
 		for rule in "allow in on $NET to any port 67 proto udp" \
 			"allow in on $NET to 10.211.77.1 port 53" \
 			"allow in on $NET to 10.211.77.1 port 8080 proto tcp" \
+			"allow in on $NET to 10.211.77.1 port 1053" \
+			"allow in on $NET to 10.211.77.1 port 1054 proto tcp" \
+			"allow in on $NET to 10.211.77.1 port 1443 proto tcp" \
 			"route allow in on $NET out on $out_if"; do
 			# Recorded for the undo only when ufw added it: a rule Tony already had
 			# stays his (the review's finding 20).
@@ -321,6 +332,10 @@ host() {
 	for u in "$SRC"/scripts/auto/units/*; do run install -m 0644 "$u" "$UNITS/"; done
 	sys /usr/bin/systemctl daemon-reload
 	sys /usr/bin/systemctl enable --now derm-auto-net.service derm-auto-watchdog.service
+	# Both again, for this install's rules and filter: a oneshot that is already
+	# up is not run again by --now.
+	sys /usr/bin/systemctl enable derm-auto-egress.service
+	sys /usr/bin/systemctl restart derm-auto-egress.service derm-auto-net.service
 	sys /usr/bin/systemctl enable derm-auto-boot.service
 	sys /usr/bin/systemctl enable --now derm-auto-recover.timer
 	# The root helper: one root instance per connection, group derm-auto only.
@@ -406,7 +421,9 @@ vm() {
 			-c limits.cpu=8 -c limits.memory=16GiB -c boot.autostart=true \
 			-d root,size=40GiB
 		grep -qx "vm $VM" "$UNDO/incus" 2>/dev/null || record incus "vm $VM"
-		run "$INCUS" config device add "$VM" signin disk pool="$POOL" source=signin path=/srv/signin
+		# Provisioned without the sign-in volume, so with the wider list of
+		# hosts (net/egress-hosts, no-signin).
+		[ "$DRY" = 1 ] || echo no-signin >/run/derm-auto-egress.class
 		run "$INCUS" start "$VM"
 		[ "$DRY" = 1 ] || for _ in $(seq 90); do "$INCUS" exec "$VM" -- true 2>/dev/null && break; sleep 2; done
 		run "$INCUS" file push "$SRC/tests/vm/provision.sh" "$VM/root/provision.sh"
@@ -425,6 +442,7 @@ vm() {
 			chmod 0644 "$ETC/vm-kernel"
 		fi
 		run "$INCUS" stop "$VM"
+		run "$INCUS" config device add "$VM" signin disk pool="$POOL" source=signin path=/srv/signin
 	fi
 	# Snapshots only of a VM built in this run (the review's finding 2): a
 	# re-run never turns a VM a suite left dirty into `clean`, and a dry run

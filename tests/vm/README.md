@@ -15,6 +15,7 @@ One file in `steps/`, `<id>.sh`, run by `bash`, with a header:
 
     # tag: auto | tony
     # harness: claude-code,codex,pi,none
+    # signin: yes | no             (no: the rig does not attach the sign-in volume when every step of the request says so)
     # qwen: yes | no
     # timeout: <seconds>
     # needs: <feature>            (optional)

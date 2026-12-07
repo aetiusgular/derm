@@ -1,5 +1,6 @@
 # tag: auto
 # harness: claude-code
+# signin: yes
 # qwen: no
 # timeout: 900
 # source: acctP2_fix.md, box step R2 (P2B-2): derm_project starts in an account Claude Code chat; call 1a through the new prefix

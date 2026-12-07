@@ -233,8 +233,8 @@ class HelperVm:
     def restore(self, snap):
         self._helper("restore", snap)
 
-    def start(self):
-        self._helper("start")
+    def start(self, signin=True):
+        self._helper("start", *([] if signin else ["--no-signin"]))
 
     def stop(self):
         try:
@@ -403,6 +403,12 @@ def _suite_harnesses(cfg, ref, steps):
         if (_step_header(cfg, ref, st, "qwen") or "no").lower() == "yes":
             out.add("qwen")  # a step that turns on Qwen (tests/vm/README.md)
     return out
+
+
+def needs_signin(cfg, ref, steps):
+    """Whether the VM gets the sign-in volume: not when every step's header
+    says `# signin: no`. A step that does not say keeps it."""
+    return any((_step_header(cfg, ref, st, "signin") or "yes").lower() != "no" for st in steps)
 
 
 def _kernel_steps(cfg, ref, steps):
@@ -681,7 +687,10 @@ def _run(cfg, vm, req, qp, orig):
         out.mkdir()
         try:
             _restore(vm, root)
-            vm.start()
+            if needs_signin(cfg, req["suiteRef"], req["steps"]):
+                vm.start()
+            else:
+                vm.start(signin=False)
         except Exception as e:  # noqa: BLE001 - the machine's, not the request's
             raise MachineError(str(e)) from e
         mp = root / "machine.json"

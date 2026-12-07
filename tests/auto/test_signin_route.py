@@ -74,7 +74,9 @@ class Audit(unittest.TestCase):
     def test_signin_builds_derm_from_the_whole_tree(self):
         c = code(SIGNIN)
         self.assertNotRegex(c, r'git archive --format=tar "refs/check/\$BRANCH" packaging')
-        self.assertIn("cargo build --locked", c)
+        # build.py runs cargo, as a user that has nothing (C40).
+        self.assertIn("build.py build /root/derm-src /root/derm-bin", c)
+        self.assertIn("cargo build --locked", (REPO / "tests/vm/build.py").read_text())
 
 
 if __name__ == "__main__":

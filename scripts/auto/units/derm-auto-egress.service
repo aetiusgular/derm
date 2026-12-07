@@ -1,0 +1,32 @@
+# The test VM's way out (autolib/egress.py; Tony's call C40). It reads bytes the
+# VM sends, so it is a user of its own with nothing: no secret, no file of
+# derm-auto's, no address of the LAN, the tailnet or the host but the bridge
+# and the resolver.
+[Unit]
+Description=derm auto: the test VM's outbound filter
+After=network.target incus.service
+
+[Service]
+ExecStart=/usr/local/lib/derm-auto/bin/auto-egress
+Restart=always
+RestartSec=5
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/etc/derm-auto/secrets -/var/lib/derm-auto
+IPAddressAllow=10.211.77.0/24 127.0.0.0/8
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

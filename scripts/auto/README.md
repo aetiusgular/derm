@@ -113,3 +113,17 @@ terminal but through `Clean`. Patterns end in `\Z` (a trailing newline never
 passes). The root helper `auto-vm` is unchanged. Open: a password typed at
 the approver would show on Tony's screen (his terminal echoes); the banner
 says not to type one, and r07 wants only No.
+
+## The VM's way out and the sign-in volume (Tony's call C40)
+
+- `auto-egress` (`lib/autolib/egress.py`, its own throwaway user) is the test
+  VM's only way out: names in `net/egress-hosts`, and nothing else. DNS
+  questions for other names do not leave the host. What was blocked is in the
+  step's log (`NET blocked <name>`), in `journalctl -u derm-auto-egress`, and
+  in `/usr/local/lib/derm-auto/bin/auto-egress seen`.
+- `sudo /usr/local/lib/derm-auto/net/net-up.sh log|on|off` sets the mode.
+  `log`, the first install's, blocks nothing and writes "would block".
+- A request whose every step says `# signin: no` gets no sign-in volume. Only
+  then do GitHub, npm, PyPI and the package mirrors open.
+- `rig-upgrade.sh` installs over an older version, with a backup and its
+  `undo.sh`.

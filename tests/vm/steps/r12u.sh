@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 600
 # source: auto_A3_r7.md R7-F1: r12 in a project Codex does not trust yet, with a scripted model

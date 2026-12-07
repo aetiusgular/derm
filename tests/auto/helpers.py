@@ -2,8 +2,10 @@
 points every path and program there, and a results repository with a bare
 remote, so nothing touches the real machine or the network."""
 
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +18,12 @@ REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "auto" / "lib"))
 STANDIN_BIN = HERE / "standins" / "bin"
 LIMITS = HERE / "standins" / "limits"
+
+from autolib import vmhelper  # noqa: E402
+
+# auto-egress's class file, which each start of the VM writes: never /run's.
+vmhelper.EGRESS_CLASS = str(Path(tempfile.mkdtemp(prefix="derm-auto-test-")) / "class")
+atexit.register(shutil.rmtree, str(Path(vmhelper.EGRESS_CLASS).parent), ignore_errors=True)
 
 
 def git(cwd, *args):

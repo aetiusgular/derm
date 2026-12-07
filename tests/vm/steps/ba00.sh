@@ -1,5 +1,6 @@
 # tag: auto
 # harness: none
+# signin: no
 # qwen: no
 # timeout: 300
 # needs: acct-A4

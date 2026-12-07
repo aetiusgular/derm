@@ -1,0 +1,22 @@
+# The VM's way out goes through auto-egress (autolib/egress.py; Tony's call
+# C40). net-up.sh loads this table in the modes `on` and `log`, with the
+# forward rule's last word put in: a reject, or in log mode a log line.
+# DNS to any address goes to its DNS port, every other TCP connection that is
+# not for a private range to its TCP port. The host itself then has the
+# connection, so nothing of the VM's is forwarded but, in log mode, UDP and ICMP.
+# IPv6: the bridge has none, and derm_auto.nft drops it.
+table inet derm_egress {
+	chain pre {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		iifname != "dermvm" return
+		meta nfproto ipv6 return
+		udp dport 53 redirect to :1053
+		tcp dport 53 redirect to :1053
+		ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8, 224.0.0.0/4 } return
+		meta l4proto tcp redirect to :1443
+	}
+	chain forward {
+		type filter hook forward priority filter - 2; policy accept;
+		iifname "dermvm" counter @MODE@
+	}
+}

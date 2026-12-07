@@ -466,7 +466,9 @@ except FileNotFoundError:
     pass
 with open(log, "a") as f:
     f.write(json.dumps({"args": args, "stdin": len(data), "lockHeld": held}) + "\n")
-if args[:1] == ["list"]:
+if args[:3] == ["config", "device", "list"]:
+    print("root\nsignin")
+elif args[:1] == ["list"]:
     print(json.dumps([{"name": "derm-vm", "status": "Running"}]))
 elif "run-suite.sh" in " ".join(args):
     print("[10:00:00] step r07 (tony)\x1b]0;title\x07")

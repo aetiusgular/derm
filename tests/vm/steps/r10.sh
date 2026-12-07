@@ -1,5 +1,6 @@
 # tag: auto
 # harness: none
+# signin: no
 # qwen: no
 # timeout: 600
 # source: acctP2_fix.md, box step R10 (P2B-10, N3): the uninstaller names every folder with the group

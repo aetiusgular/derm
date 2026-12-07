@@ -1,5 +1,6 @@
 # tag: auto
 # harness: claude-code,codex
+# signin: yes
 # qwen: no
 # timeout: 1500
 # needs: acct-A4

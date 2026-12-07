@@ -1,5 +1,6 @@
 # tag: auto
 # harness: pi
+# signin: yes
 # qwen: yes
 # timeout: 1800
 # source: acctP2_fix.md, box step R5 (P2B-6), second half: the tool's refusal of Pi's store, unattended. The model is

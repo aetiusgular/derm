@@ -1,5 +1,6 @@
 # tag: auto
 # harness: pi
+# signin: no
 # qwen: yes
 # timeout: 1800
 # source: acctP2_fix.md, box step R5 (P2B-6), first half: an account Pi chat's gate runs a bash call inside the layer. The model is Qwen.

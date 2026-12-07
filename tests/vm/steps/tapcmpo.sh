@@ -1,5 +1,6 @@
 # tag: auto
 # harness: none
+# signin: no
 # qwen: no
 # timeout: 2400
 # source: call C28 (a): why an honest fixed call under load was recorded with another result (run r-20261207-0047)

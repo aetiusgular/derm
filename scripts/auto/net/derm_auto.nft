@@ -3,6 +3,8 @@
 # host only for DHCP and DNS (Incus's dnsmasq) and llama-swap's port 8080 on
 # the bridge address; it may not reach the LAN, the tailnet, link-local or
 # the host's other services. A drop here holds whatever other tables accept.
+# Ports 1053, 1054 and 1443 are auto-egress's: DNS, its report, and TCP
+# (derm_egress.nft).
 table inet derm_auto {
 	chain input {
 		type filter hook input priority filter - 1; policy accept;
@@ -10,6 +12,8 @@ table inet derm_auto {
 		iifname "dermvm" ip daddr 10.211.77.1 udp dport 53 accept
 		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 53 accept
 		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 8080 accept
+		iifname "dermvm" ip daddr 10.211.77.1 udp dport 1053 accept
+		iifname "dermvm" ip daddr 10.211.77.1 tcp dport { 1053, 1054, 1443 } accept
 		iifname "dermvm" counter drop
 	}
 	chain forward {

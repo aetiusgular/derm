@@ -1,5 +1,6 @@
 # tag: auto
 # harness: claude-code,codex
+# signin: yes
 # qwen: no
 # timeout: 1200
 # source: acctP2_fix.md, box step R4 (P2B-5, review F1, F5): Ctrl-Z and fg through the whole chain

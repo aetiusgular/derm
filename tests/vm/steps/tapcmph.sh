@@ -1,5 +1,6 @@
 # tag: auto
 # harness: none
+# signin: no
 # qwen: no
 # timeout: 2400
 # source: call C22, fix round 3: honest turns for tapcmp's judge, with a made-up model and made-up sign-ins

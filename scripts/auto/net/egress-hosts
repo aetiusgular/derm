@@ -1,0 +1,24 @@
+# The hosts the test VM may reach (Tony's call C40). Every other name, address
+# and port is blocked and named in the step's log ("NET").
+# host  port  when  # the steps that need it; why; how known
+# `always`: with the sign-in volume attached too. `no-signin`: only while it is
+# not attached, since anyone can upload to these under an account of their own.
+#
+# Model providers: the requests with live turns, the limit probe, and T4.
+api.anthropic.com    443 always     # r02 r03 r04 ba04 ba11 r07 r11, probe, T4: Claude Code's model calls, its sign-in. Measured: step logs
+platform.claude.com  443 always     # the same: the sign-in, its renewal, its revoke. Measured: step logs
+chatgpt.com          443 always     # r04 r06 ba04 tapcmp, probe: Codex's model calls on a ChatGPT sign-in. Measured: step logs
+auth.openai.com      443 always     # the same, r11, T4: the sign-in, its renewal, its revoke. Measured: step logs
+# derm's build, in every request but gate-suite, and in T4.
+index.crates.io      443 always     # Cargo's index for the locked crates (178, all from crates.io). Source: Cargo.lock, Cargo
+static.crates.io     443 always     # the crates themselves. Source: "dl" in index.crates.io/config.json
+# The gates, which run with no sign-in.
+registry.npmjs.org   443 no-signin  # gate: the pinned Node, npm ci; also the VM's provisioning. Source: gate.py, package-lock.json
+files.pythonhosted.org 443 no-signin # gate-suite: the pinned ruff wheel. Source: gate.py
+github.com           443 no-signin  # gate-suite: the pinned shellcheck. Source: gate.py
+release-assets.githubusercontent.com 443 no-signin # gate-suite: where github.com sends that download. Measured 7 Dec 2026
+# Only rig-setup.sh --rebuild-vm (provision.sh).
+archive.ubuntu.com   80  no-signin  # apt. Source: Ubuntu's default sources, not measured in the VM
+security.ubuntu.com  80  no-signin  # apt. The same
+sh.rustup.rs         443 no-signin  # the Rust installer. Source: provision.sh
+static.rust-lang.org 443 no-signin  # the toolchain rustup fetches. Source: rustup's default dist server, not measured

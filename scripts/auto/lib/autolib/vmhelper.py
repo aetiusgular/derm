@@ -15,7 +15,7 @@ The verbs:
 
     status
     restore clean|clean-prev
-    start
+    start [--no-signin]
     stop
     run-suite <step>... [--timeout <seconds>]
     probe claude-code|codex
@@ -57,6 +57,9 @@ INCUS = "/usr/bin/incus"
 SUITE_DIR = "/usr/local/lib/derm-auto/vm"
 LOCK = "/run/derm-auto-vm.lock"
 STATE = "/var/lib/derm-auto-root"
+EGRESS_CLASS = "/run/derm-auto-egress.class"  # read by auto-egress
+# The sign-in volume, as rig-setup.sh attaches it.
+SIGNIN = ["signin", "disk", "pool=derm", "source=signin", "path=/srv/signin"]
 PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 
 VM_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
@@ -83,7 +86,7 @@ MAX_FRAME = 1 << 20         # FrameSink's chunk; the client refuses more
 # Each incus step's own timeout (Helper below), in one place for budget().
 T_STOP, T_RESTORE, T_START, T_READY = 180, 900, 300, 240
 T_CLEAN, T_TAR_IN, T_TAR_OUT = 300, 1800, 1800
-T_LIST, T_PUSH, T_PROBE = 60, 120, 600
+T_LIST, T_PUSH, T_PROBE, T_DEVICE = 60, 120, 600, 60
 
 
 def budget(verb, timeout=MAX_TIMEOUT):
@@ -94,7 +97,7 @@ def budget(verb, timeout=MAX_TIMEOUT):
         "status": [T_LIST],
         "stop": [T_STOP],
         "restore": [T_STOP, T_RESTORE],
-        "start": [T_START, T_READY + 20],
+        "start": [T_DEVICE, T_DEVICE, T_DEVICE, T_START, T_READY + 20],
         "probe": [T_PUSH, T_PROBE],
         "run-suite": [T_CLEAN, T_TAR_IN, timeout, T_TAR_OUT, T_STOP],
     }[verb]
@@ -117,6 +120,8 @@ def parse(argv):
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
         raise Refused("no verb")
     verb, rest = argv[0], argv[1:]
+    if verb == "start" and rest in ([], ["--no-signin"]):
+        return verb, {"signin": not rest}
     if verb in ("status", "start", "stop"):
         if rest:
             raise Refused("%s takes no arguments" % verb)
@@ -174,8 +179,9 @@ class Capped:
 
 class Helper:
     def __init__(self, cfg, incus=INCUS, suite_dir=SUITE_DIR, out=None, err=None, stdin=None, state=STATE,
-                 gone=None):
+                 gone=None, egress_class=None):
         self.vm = vm_name(cfg)
+        self.egress_class = egress_class or EGRESS_CLASS
         self.incus = incus
         self.suite_dir = suite_dir
         self.out = out if out is not None else io.BytesIO()
@@ -277,7 +283,25 @@ class Helper:
         self._call(["snapshot", "restore", self.vm, snap], timeout=T_RESTORE)
         return 0
 
-    def start(self):
+    def devices(self):
+        buf = io.BytesIO()
+        self._call(["config", "device", "list", self.vm], timeout=T_DEVICE, out=buf, out_cap=MAX_LINE)
+        return buf.getvalue().decode("utf-8", "replace").split()
+
+    def start(self, signin=True):
+        """The stopped VM, with the sign-in volume or without it. A restore
+        puts the snapshot's own devices back (incus 6.0.5, driver_qemu.go
+        Restore: Devices from the source), so each start says which. A volume
+        that does not go stops the start."""
+        if signin != ("signin" in self.devices()):
+            self._call(["config", "device", "add", self.vm, *SIGNIN] if signin else
+                       ["config", "device", "remove", self.vm, "signin"], timeout=T_DEVICE)
+            if signin != ("signin" in self.devices()):
+                raise RuntimeError("the sign-in volume is %s" % ("not attached" if signin else "still attached"))
+        fd = os.open(self.egress_class, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        with open(fd, "w") as f:
+            os.fchmod(fd, 0o644)
+            f.write("signin\n" if signin else "no-signin\n")
         self._call(["start", self.vm], timeout=T_START)
         end = time.monotonic() + T_READY
         while time.monotonic() < end:
@@ -326,7 +350,7 @@ class Helper:
                           timeout=T_PROBE, out=self.out, out_cap=MAX_ERR, check=False)
 
     def do(self, verb, args):
-        return {"status": self.status, "stop": self.stop, "start": self.start,
+        return {"status": self.status, "stop": self.stop, "start": lambda: self.start(**args),
                 "restore": lambda: self.restore(args["snap"]),
                 "run-suite": lambda: self.run_suite(args["steps"], args["timeout"]),
                 "probe": lambda: self.probe(args["kind"])}[verb]()

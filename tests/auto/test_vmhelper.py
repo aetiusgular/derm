@@ -34,7 +34,9 @@ if "-x" in args:
     data = sys.stdin.buffer.read()
 with open(log, "a") as f:
     f.write(json.dumps({"args": args, "stdin": len(data), "env": sorted(os.environ)}) + "\n")
-if args[:1] == ["list"]:
+if args[:3] == ["config", "device", "list"]:
+    print("root\nsignin")
+elif args[:1] == ["list"]:
     print(json.dumps([{"name": "derm-vm", "status": "Stopped"}]))
 elif "run-suite.sh" in " ".join(args):
     print("SUITE TALKS ON STDOUT")
@@ -171,7 +173,9 @@ if "-x" in args:
         names = sorted(m.name for m in t.getmembers())
 with open(log, "a") as f:
     f.write(json.dumps({"args": args, "names": names}) + "\n")
-if args[:1] == ["list"]:
+if args[:3] == ["config", "device", "list"]:
+    print("root\nsignin")
+elif args[:1] == ["list"]:
     print(json.dumps([{"name": "derm-vm", "status": "Running"}]))
 elif "run-suite.sh" in " ".join(args):
     print("suite log line")
@@ -774,8 +778,8 @@ class WorkerThroughTheHelper(AutoCase):
         vm.run_suite(["r02"], out, 600)
         vm.stop()
         args = [c["args"] for c in self.calls()]
-        self.assertEqual(args[:3], [["stop", "derm-vm", "--force"], ["snapshot", "restore", "derm-vm", "clean"],
-                                    ["start", "derm-vm"]])
+        self.assertEqual(args[:4], [["stop", "derm-vm", "--force"], ["snapshot", "restore", "derm-vm", "clean"],
+                                    ["config", "device", "list", "derm-vm"], ["start", "derm-vm"]])
         run = [a for a in args if "run-suite.sh" in " ".join(a)][0]
         self.assertEqual(run[-1], "r02")
         self.assertEqual(args[-1], ["stop", "derm-vm", "--force"])

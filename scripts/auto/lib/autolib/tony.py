@@ -87,24 +87,44 @@ def _step_id(s):
 
 # ---- which tony steps wait ----------------------------------------------------
 
+UNWRITTEN = re.compile(r"^\[[0-9:]+\] FAIL: not written", re.M)
+
+
 def load_results(repo):
-    """results/<id>/result.json of a clone of derm-vm-results, by id."""
+    """results/<id>/result.json of a clone of derm-vm-results, by id. An
+    auto-tony run's step that its own log calls not written, or that needs
+    something (78), is named in `cannot`."""
     out = {}
     for p in sorted(Path(repo).glob("results/*/result.json")):
         r = read_json(p)
         if isinstance(r, dict):
             out[p.parent.name] = r
+            if r.get("tony") is True and isinstance(r.get("steps"), dict):
+                r["cannot"] = [s for s, v in r["steps"].items() if _step_id(s) and isinstance(v, dict) and (
+                    v.get("result") == "needs" or UNWRITTEN.search(_read(p.parent / "steps" / (s + ".log"))))]
     return out
+
+
+def _read(p):
+    try:
+        return p.read_text(errors="replace")[-200000:]
+    except OSError:
+        return ""
 
 
 def _done(r):
     return isinstance(r, dict) and r.get("status") == "done" and isinstance(r.get("steps"), dict)
 
 
-def waiting(results):
+def waiting(results, cannot=None):
     """The `tony` steps that wait for Tony: a step waits when the newest
     worker result that has it recorded it `tony` (exit 77), unless auto-tony
-    has run it on that result's commit since (any outcome but 77)."""
+    has run it on that result's commit since (any outcome but 77), or it
+    cannot run (S-4): auto-tony's last run of it, from the same suite, said
+    "not written" or "needs". `cannot(step, the suite now, the suite then)`
+    says more where there is a mirror to read the step in (`Steps`)."""
+    cannot = cannot or (lambda s, ref, then: then is not None and then == ref)
+    last = {}
     runs = sorted((r for r in results.values() if _done(r)),
                   key=lambda r: (str(r.get("finished") or ""), str(r.get("id") or "")))
     ran = set()
@@ -116,16 +136,40 @@ def waiting(results):
             if r.get("tony") is True:
                 if v.get("result") != "tony":
                     ran.add((r.get("commit"), s))
+                    last[s] = r.get("suiteRef") if s in r.get("cannot", ()) else None
             else:
                 newest[s] = (r, v.get("result"))
     out = []
     for s in sorted(newest):
         r, res = newest[s]
-        if res != "tony" or (r.get("commit"), s) in ran:
+        if res != "tony" or (r.get("commit"), s) in ran or cannot(s, r.get("suiteRef"), last.get(s)):
             continue
         out.append({"step": s, "id": r.get("id"), "branch": r.get("branch"), "commit": r.get("commit"),
                     "suiteRef": r.get("suiteRef"), "suiteBranch": r.get("suiteBranch")})
     return out
+
+
+class Steps:
+    """Whether a step can run, read in derm-auto's mirror: not when its file
+    says `not written` in its last word, nor when auto-tony's last run of the same file
+    could not."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+
+    def _show(self, ref, step):
+        if not worker.SHA.match(ref or ""):
+            return None
+        p = subprocess.run(["git", "show", "%s:tests/vm/steps/%s.sh" % (ref, step)], cwd=worker._mirror(self.cfg),
+                           capture_output=True)
+        return p.stdout if p.returncode == 0 else None
+
+    def __call__(self, step, ref, then):
+        text = self._show(ref, step)
+        if text is None:
+            return then is not None and then == ref
+        return re.search(rb'(?m)^(fail|needs) "not written', text) is not None or (
+            then is not None and (then == ref or self._show(then, step) == text))
 
 
 def alert_line(steps):
@@ -148,7 +192,7 @@ def alert_line(steps):
 def alert_waiting(cfg, repo, alert):
     """For the watcher: one alert while steps wait, rate-limited by the
     alerter (one per 6 hours per key), and one when none wait any more."""
-    line = alert_line([e["step"] for e in waiting(load_results(repo))])
+    line = alert_line([e["step"] for e in waiting(load_results(repo), Steps(cfg))])
     if line:
         return alert(ALERT_KEY, line, priority="default")
     return alert(ALERT_KEY, "derm: no tony steps wait", clear=True)
@@ -269,6 +313,10 @@ def resolve(cfg, repo, results, steps, from_rid=None):
     if mm and worker._kernel_steps(cfg, suite, steps):
         raise TonyError("the VM's kernel is %s, the rig's %s; first: sudo bash scripts/auto/rig-setup.sh "
                         "--rebuild-vm" % (mm[1], mm[0]))
+    can = Steps(cfg)
+    no = [s for s in steps if can(s, suite, None)]
+    if no:
+        raise TonyError("%s: not written yet; nothing to run" % " ".join(no))
     order = _order(cfg, suite, steps)
     req = {"id": _new_id(repo), "tony": True, "branch": branch, "commit": commit, "suiteRef": suite,
            "suiteBranch": suite_branch, "steps": order, "from": rid,
@@ -407,7 +455,8 @@ def session(cfg, argv, inp, out, err, lock_wait=None):
             send({"ok": False, "why": "%s: %s" % (type(e).__name__, str(e)[:300])})
             return 1
         started = iso(now())
-        send({"ok": True, "req": req, "tar": len(data), "endsSignin": ends, "approver": appr})
+        send({"ok": True, "req": req, "tar": len(data), "endsSignin": ends, "approver": appr,
+              "signin": worker.needs_signin(cfg, req["suiteRef"], req["steps"])})
         out.write(data)
         out.flush()
         line = inp.readline(MAX_HEADER)
@@ -473,7 +522,7 @@ def list_text(cfg, out):
     with results_lock(cfg):
         ensure_results(cfg)
         sync(repo, cfg)
-        entries = waiting(load_results(repo))
+        entries = waiting(load_results(repo), Steps(cfg))
         sb = {e["id"]: e.get("suiteBranch") or _queued_suite_branch(repo, e["id"]) for e in entries}
     lines = []
     if not entries:
@@ -833,7 +882,7 @@ def _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, tmpd):
     if not h.get("ok"):
         p("not run: %s" % _printable(h.get("why")))
         return 1
-    req, n = h.get("req"), h.get("tar")
+    req, n, signin = h.get("req"), h.get("tar"), h.get("signin") is not False
     errs = worker.validate(req, tony=True)
     if errs or not isinstance(n, int) or not 0 < n <= vmhelper.MAX_IN:
         p("refused: derm-auto's half sent a request that is not a tony request (%s); nothing ran"
@@ -879,7 +928,7 @@ def _root_run(cfg, proc, incus, lock, marker, ask, p, say, lock_wait, tmpd):
                 except (RuntimeError, OSError) as e:
                     p("snapshot clean would not restore (%s); using clean-prev" % _printable(e))
                     helper.restore("clean-prev")
-                helper.start()
+                helper.start(signin=signin)
                 p("the VM is up; building derm and running the steps (the log follows)")
                 helper.run_suite(req["steps"], timeout)
             outcome = {"outcome": "ran", "bytes": out_tar.stat().st_size}

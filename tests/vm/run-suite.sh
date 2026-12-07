@@ -52,11 +52,14 @@ done
 # times only (store_watch.py).
 WATCH="$(mktemp -d)" || exit 1
 watch() { python3 -I "$HERE/store_watch.py" /srv/signin "$WATCH/last" "$1" "$2" >>"$OUT/store.log" 2>&1; }
+# The names the rig's outbound filter blocked go with them (net_report.py).
+net() { python3 -I "$HERE/net_report.py" "$WATCH/net" 2>/dev/null; }
+net
 # The looks since the last step's, as the end of a step's log: the runner
 # publishes that and not store.log. Verdicts and counts, no file's name.
 store_lines() {
 	[ -z "$(tail -c1 "$1")" ] || echo >>"$1"
-	cat "$WATCH/last.sum" >>"$1" 2>/dev/null
+	cat "$WATCH/last.sum" "$WATCH/net.sum" >>"$1" 2>/dev/null
 }
 # A process that a step left behind still holds the step's log open and can
 # write to it. So what counts after the step is a copy that only root has
@@ -96,6 +99,7 @@ build() {
 }
 [ "$SETUP" = 0 ] || log "build at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '(no git)')"
 if [ "$SETUP" = 1 ] && ! build >"$OUT/build.log" 2>&1; then
+	net >"$WATCH/net.sum"
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "build failed:"; tail -40 "$OUT/build.log"; } >"$OUT/steps/$s.log"
@@ -175,6 +179,7 @@ teardown() {
 [ "$SETUP" = 0 ] || trap teardown EXIT
 if [ "$SETUP" = 1 ] && ! setup >"$OUT/setup.log" 2>&1; then
 	watch "the setup" no
+	net >"$WATCH/net.sum"
 	items=()
 	for s in "${STEPS[@]}"; do
 		{ echo "setup (R0) failed:"; tail -40 "$OUT/setup.log"; } >"$OUT/steps/$s.log"
@@ -186,6 +191,22 @@ if [ "$SETUP" = 1 ] && ! setup >"$OUT/setup.log" 2>&1; then
 fi
 [ "$SETUP" = 0 ] || watch "the setup" no
 
+# An `approver: yes` step starts once derm's daemon has recorded Tony's
+# approver and it still runs (S-1: r07 ended in the second it began, before
+# the approver reached the daemon, t-20261206-1749).
+approver_up() {
+	local i got
+	for i in $(seq "${APPROVER_TRIES:-900}"); do
+		got="$(records | grep '"kind":"approver"')"
+		if grep -q "approver connected: " <<<"$got" && pgrep -u "$PERSON" -f "derm watch --approve" >/dev/null; then
+			log "the approver is connected"
+			return 0
+		fi
+		[ "$i" != 1 ] || log "waiting for your approver: in a second terminal, sudo auto-tony approver"
+		sleep 2
+	done
+	return 1
+}
 # 3. The steps.
 items=()
 left=0
@@ -199,6 +220,11 @@ for s in "${STEPS[@]}"; do
 	if [ "$left" = 1 ]; then
 		echo "not run: a process of the build user could not be ended" >"$OUT/steps/$s.log"
 		items+=("$s:1:0:auto")
+		continue
+	fi
+	if [ "${DERM_VM_TONY:-0}" = 1 ] && [ "$(header "$f" approver)" = yes ] && ! approver_up; then
+		echo "FAIL: no approver came within 30 minutes: the step did not start (sudo auto-tony approver, in a second terminal)" >"$OUT/steps/$s.log"
+		items+=("$s:1:0:tony")
 		continue
 	fi
 	tag="$(header "$f" tag)"
@@ -219,7 +245,9 @@ for s in "${STEPS[@]}"; do
 	watch "step $s" "$meant"
 	turns="$(grep -c '^TURNS ' "$new" || true)"
 	items+=("$s:$rc:${turns:-0}:${tag:-auto}")
+	net >>"$WATCH/net.sum"
 	store_lines "$new"
+	: >"$WATCH/net.sum"
 	mv -f "$new" "$OUT/steps/$s.log"
 	: >"$WATCH/last.sum"
 done

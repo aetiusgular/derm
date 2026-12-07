@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 1200
 # source: auto_A3_calls.md F-2 red test 4 (r06b), with a scripted model (calls C15 (b), C16 (a); auto_A3_r7_review.md R7R-4)

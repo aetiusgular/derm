@@ -1,5 +1,6 @@
 # tag: auto
 # harness: claude-code
+# signin: yes
 # qwen: no
 # timeout: 600
 # source: acctP2_fix.md, box step R3 (P2B-3, PG-2 corrected)

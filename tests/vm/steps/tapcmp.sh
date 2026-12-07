@@ -1,5 +1,6 @@
 # tag: auto
 # harness: codex
+# signin: yes
 # qwen: no
 # timeout: 1500
 # source: call C16 (a): one scripted call with and without --no-tap gives the same gate, F-1 and N-1 records; its tapped half by call C17 (a)

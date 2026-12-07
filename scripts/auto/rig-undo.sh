@@ -47,7 +47,7 @@ fi
 
 say "1. timers and units"
 for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-recover.timer derm-auto-boot.service \
-	derm-auto-net.service derm-auto-watchdog.service derm-auto-vm.socket; do
+	derm-auto-net.service derm-auto-egress.service derm-auto-watchdog.service derm-auto-vm.socket; do
 	sys /usr/bin/systemctl disable --now "$u"
 done
 # What already runs: a helper instance, a worker or a watcher mid-run.
