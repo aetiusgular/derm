@@ -669,6 +669,8 @@ export type Answer = {
    * lane PF's request 3): handed back with `approve` and `record`, so serve
    * goes on that decision and no other. Absent from an older derm. */
   decisionId?: string;
+  /** The person's policy sends an unanswered ask to the host's own prompt (`askFallback`). */
+  ownPrompt?: boolean;
 };
 
 /** The call a request names (contract section 2.1, `gate::core::GateCall`). */
@@ -693,6 +695,7 @@ function answerOf(r: Reply): Answer {
     redacted: typeof r.redacted === "number" ? r.redacted : 0,
     askTimeoutSeconds: typeof r.askTimeoutSeconds === "number" ? r.askTimeoutSeconds : 60,
     ...(typeof r.decisionId === "string" && /^d-[0-9a-f]{32}$/.test(r.decisionId) ? { decisionId: r.decisionId } : {}),
+    ...(r.ownPrompt === true ? { ownPrompt: true } : {}),
   };
 }
 

@@ -29,6 +29,7 @@ Schema: `contracts/policy.schema.json`. Fixtures: `fixtures/policy/policy.json` 
 |---|---|
 | `version` | `1` |
 | `askTimeoutSeconds` | How long an `ask` waits before it becomes `deny`. 1 to 3600, default 60 |
+| `askFallback` | Optional. `"refuse"` (the default): an `ask` no approver answered is `deny`. `"harness"`: it goes to the harness's own prompt where it has one (section 5) |
 | `servers` | MCP server names the user connected, normalized by section 2, step 1 before use (so `my-server` matches `my-server_fetch`). Used only to split `{server}_{tool}` names (section 2, step 6) |
 | `rules[].tool` | A normalized name (`server/tool` or a bare built-in), `server/*`, or `*` |
 | `rules[].harness` | Optional. A harness id from the preset table (`crates/derm-cli/src/connect/presets/`) |
@@ -106,14 +107,16 @@ A policy path given in `DERM_POLICY` that lies inside the session's folder is no
 
 | Harness | Where it runs | `ask` becomes |
 |---|---|---|
-| Pi | lane A's `tool_call` handler | `ctx.ui.confirm` with the timeout |
-| Claude Code | lane F's `PreToolUse` hook | `permissionDecision: "ask"` |
+| Pi | lane A's `tool_call` handler | the daemon's `approve`, else `deny`; with `askFallback: "harness"`, `ctx.ui.confirm` with the timeout |
+| Claude Code | lane F's `PreToolUse` hook | the daemon's `approve`, else `deny`; with `askFallback: "harness"`, `permissionDecision: "ask"` |
 | Codex | lane F's `PreToolUse` hook | the daemon's `approve`, else `deny` with the reason (Codex hooks have no ask; note AP section 4) |
 | OpenCode | lane F's `tool.execute.before` | the daemon's `approve` when it runs, else `deny` |
 
 | Any, through the daemon | `approve` in `daemon-protocol.md` | the first approver's answer, else `deny` at the timeout |
 
-A hook reaches the daemon only with a chat token: `DERM_CHAT_TOKEN`, or the file `DERM_CHAT_TOKEN_FILE` names, which `derm run --boundary none` writes. It never reads `daemon.token`, refuses a token file named `daemon.token`, and closes the connection when the daemon's `hello` reply says the token has daemon scope (integration w1; security finding S3). With no chat token, Claude Code's `ask` falls back to its own prompt, and Codex's and OpenCode's are `deny`.
+A hook reaches the daemon only with a chat token: `DERM_CHAT_TOKEN`, or the file `DERM_CHAT_TOKEN_FILE` names, which `derm run --boundary none` writes. It never reads `daemon.token`, refuses a token file named `daemon.token`, and closes the connection when the daemon's `hello` reply says the token has daemon scope (integration w1; security finding S3). With no chat token an `ask` is `deny` in every harness.
+
+**An ask no approver answered** (C25, Tony's call of 6 Dec 2026). In every harness, `derm gate serve`'s plugins and `derm acp` included, an `ask` runs the call only on an approver's yes. With `"askFallback": "harness"` an ask that found no approver connected, or no daemon, goes to the harness's own prompt where it has one (the rows whose `coverage.ask` is `own-prompt`, Cursor's `beforeMCPExecution`, and the client of `derm acp`); an approver's no and a timeout stay `deny`, and so does every ask in full access. The field counts only in `~/.derm/policy.json`, loaded by section 1's rules: not in a file `DERM_POLICY` names elsewhere, not in derm's sbx VM, and never from a variable, a project file, a harness's settings or a plugin's message. A chat that runs as an agent account or the agents' user reads it from its bridge's copy of that file (`projects.md`, "Asks in an account chat"), and from nowhere else. Cline's hook cannot wait for an approver, so there every ask is `deny` unless the field opts in.
 
 ## 6. Package installs (wave 5, lane X; the wave 5 base, 4 Nov 2026)
 

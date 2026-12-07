@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use super::decide::Ctx;
 use super::proxy::{self, State, REFUSED};
+use crate::gate::daemon::{ApproveOutcome, By};
 
 struct Rig {
     /// What the test writes as the client.
@@ -30,21 +31,39 @@ fn rig(rules: &str, full_access: bool) -> Rig {
 }
 
 fn rig_with(rules: &str, full_access: bool, confined: bool) -> Rig {
+    let policy = format!(r#"{{"version":1,"rules":{rules}}}"#);
+    rig_of(&policy, full_access, confined, None)
+}
+
+/// The policy sends an unanswered ask to the client (`askFallback`).
+fn rig_own_prompt(rules: &str) -> Rig {
+    let policy = format!(r#"{{"version":1,"askFallback":"harness","rules":{rules}}}"#);
+    rig_of(&policy, false, false, None)
+}
+
+fn rig_of(policy: &str, full_access: bool, confined: bool, approver: Option<By>) -> Rig {
     let (client_r, client_w) = std::io::pipe().unwrap();
     let (out_r, out_w) = std::io::pipe().unwrap();
     let (agent_in_r, agent_in_w) = std::io::pipe().unwrap();
     let (agent_out_r, agent_out_w) = std::io::pipe().unwrap();
     let (tx, rx) = mpsc::channel();
-    let st = Arc::new(State::new(
+    let mut st = State::new(
         Ctx {
-            policy: parse(&format!(r#"{{"version":1,"rules":{rules}}}"#)).unwrap(),
+            policy: parse(policy).unwrap(),
             harness: "gemini".into(),
             chat: "derm-acpchat0001".into(),
             full_access,
             confined,
         },
         Some(tx),
-    ));
+    );
+    if let Some(by) = approver {
+        st = st.asking(Box::new(move |_| ApproveOutcome::Answer {
+            yes: by == By::Approver,
+            by,
+        }));
+    }
+    let st = Arc::new(st);
     proxy::start(st, Box::new(agent_in_w), agent_out_r, client_r, out_w, None);
     Rig {
         client: client_w,
@@ -142,11 +161,9 @@ fn an_allowed_call_is_answered_once_and_the_client_never_sees_the_request() {
 }
 
 #[test]
-fn a_denied_call_is_rejected_and_an_ask_goes_to_the_clients_prompt() {
-    let mut r = rig(
-        r#"[{"tool":"bash","action":"deny"},{"tool":"edit_file","action":"ask"}]"#,
-        false,
-    );
+fn a_denied_call_is_rejected_and_an_ask_goes_to_the_clients_prompt_when_opted_in() {
+    let mut r =
+        rig_own_prompt(r#"[{"tool":"bash","action":"deny"},{"tool":"edit_file","action":"ask"}]"#);
     send(
         &mut r.agent,
         &tool_call(
@@ -192,7 +209,7 @@ fn a_denied_call_is_rejected_and_an_ask_goes_to_the_clients_prompt() {
 #[test]
 fn an_unnamed_call_asks_even_under_a_catch_all_allow() {
     // Case 73.
-    let mut r = rig(r#"[{"tool":"*","action":"allow"}]"#, false);
+    let mut r = rig_own_prompt(r#"[{"tool":"*","action":"allow"}]"#);
     send(
         &mut r.agent,
         &tool_call("t9", None, "edit", json!({"path": "/w/x"})),
@@ -559,4 +576,68 @@ fn a_calls_record_id_cannot_be_guessed_and_joins_its_updates() {
     let b = id_of("[]");
     assert_ne!(a, b, "the same call in two runs: {a}");
     assert!(a.starts_with("gemini-acp-s1-t1-"), "{a}");
+}
+
+/// C25: an ask derm's approver does not answer is refused, on a permission
+/// request and on what the client would do for the agent.
+#[test]
+fn c25_an_unanswered_ask_never_reaches_the_client() {
+    let mut r = rig("[]", false);
+    send(
+        &mut r.agent,
+        &tool_call("t1", Some("edit_file"), "edit", json!({"path": "/w/a.rs"})),
+    );
+    read(&mut r.from_proxy);
+    send(&mut r.agent, &ask(80, "t1"));
+    marker(&mut r);
+    let reply: Value = serde_json::from_str(&read(&mut r.to_agent)).unwrap();
+    assert_eq!(reply["result"]["outcome"]["optionId"], "reject-once");
+    for (id, method, params) in [
+        (81, "fs/read_text_file", json!({"path": "/w/a"})),
+        (
+            82,
+            "fs/write_text_file",
+            json!({"path": "/w/a", "content": "x"}),
+        ),
+        (83, "terminal/create", json!({"command": "ls"})),
+    ] {
+        send(
+            &mut r.agent,
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+        marker(&mut r);
+        refused(&mut r, id);
+    }
+}
+
+/// C25: derm's approver answers an ask; its yes is for the one call, so it
+/// is given only as `allow_once`.
+#[test]
+fn c25_an_approvers_answer_settles_an_ask() {
+    let policy = r#"{"version":1,"askFallback":"harness","rules":[]}"#;
+    for (by, option) in [(By::Approver, "allow-once"), (By::Timeout, "reject-once")] {
+        let mut r = rig_of(policy, false, false, Some(by));
+        send(&mut r.agent, &ask(90, "t1"));
+        let reply: Value = serde_json::from_str(&read(&mut r.to_agent)).unwrap();
+        assert_eq!(reply["result"]["outcome"]["optionId"], option, "{by:?}");
+        marker(&mut r);
+        let rec = &records(&r.records, 1)[0];
+        assert_eq!(rec.detail["policyAction"], "ask");
+        assert_eq!(rec.detail["answeredBy"], "derm");
+    }
+    let mut r = rig_of(policy, false, false, Some(By::Approver));
+    let mut always = ask(91, "t1");
+    always["params"]["options"] =
+        json!([{"optionId": "a", "name": "Always", "kind": "allow_always"}]);
+    send(&mut r.agent, &always);
+    let reply: Value = serde_json::from_str(&read(&mut r.to_agent)).unwrap();
+    assert_eq!(reply["result"]["outcome"]["outcome"], "cancelled");
+    marker(&mut r);
+    assert_eq!(records(&r.records, 1)[0].detail["decision"], "deny");
+    // What the client runs for the agent goes on after a yes.
+    let term = send(
+        &mut r.agent,
+        &json!({"jsonrpc": "2.0", "id": 92, "method": "terminal/create", "params": {"command": "ls"}}),
+    );
+    assert_eq!(read(&mut r.from_proxy), term);
 }

@@ -241,7 +241,8 @@ export function createGate(options: GateOptions = {}) {
           announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input could not be held still" });
           return held;
         }
-        // The derm daemon's approver first; with none, Pi's own card.
+        // The derm daemon's approver; with none a deny, or Pi's own card where
+        // the person's policy opts in (`harness`).
         const r = await approve(s, call, d, true, false);
         if (r.kind !== "harness") {
           if (r.kind === "allow" && inputTextFor(normalized, event.input) === inputText) {

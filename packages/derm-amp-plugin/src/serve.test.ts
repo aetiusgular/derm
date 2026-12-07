@@ -39,6 +39,12 @@ writeFileSync(
     ],
   }),
 );
+// The same policy with the host's own prompt opted in (C25), where the gate
+// takes that setting: the home's .derm/policy.json.
+const ownPolicy = path.join(root, ".derm", "policy.json");
+mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
+writeFileSync(ownPolicy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile, "utf8")), askFallback: "harness" }), { mode: 0o600 });
+const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -117,19 +123,23 @@ describe.runIf(DERM !== undefined)("tool.call on derm gate serve (needs a derm b
     expect(await onToolCallServe(ev("Bash", { cmd: "cp x ~/.config/amp/plugins/y.ts" }), ui(false), deps())).toMatchObject({ action: "reject-and-continue" });
     expect(daemon.approvals().at(-1)).toMatchObject({ harness: "amp", tool: "bash" });
   });
-  it("an ask goes to the approver, then, with none, to Amp's own dialog", async () => {
+  it("an ask goes to the approver, then, with none, is refused, or goes to Amp's own dialog when opted in", async () => {
     daemon.setApprove("yes");
     expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui(false), deps())).toEqual({ action: "allow" });
     expect(daemon.approvals().at(-1)).toMatchObject({ harness: "amp", tool: "github/create_issue", chat: "T-serve" });
     daemon.setApprove("no");
     expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui(true), deps())).toMatchObject({ action: "reject-and-continue" });
     daemon.setApprove("none");
+    // Only where the person's policy opts in (C25).
+    const off = ui(true);
+    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), off, deps())).toMatchObject({ action: "reject-and-continue", message: expect.stringMatching(/derm watch --approve/) });
+    expect(off.asked).toHaveLength(0);
     const yes = ui(true);
-    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), yes, deps())).toEqual({ action: "allow" });
+    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), yes, deps(own))).toEqual({ action: "allow" });
     expect(yes.asked).toHaveLength(1);
     expect(yes.asked[0]).toMatchObject({ title: "derm: allow github/create_issue?" });
-    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui(false), deps())).toMatchObject({ action: "reject-and-continue", message: expect.stringMatching(/declined in Amp/) });
-    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui("unavailable"), deps({}, undefined, { uiUnavailable: () => true }))).toMatchObject({ message: expect.stringMatching(/no one to ask/) });
+    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui(false), deps(own))).toMatchObject({ action: "reject-and-continue", message: expect.stringMatching(/declined in Amp/) });
+    expect(await onToolCallServe(ev("mcp__github__create_issue", {}), ui("unavailable"), deps(own, undefined, { uiUnavailable: () => true }))).toMatchObject({ message: expect.stringMatching(/no one to ask/) });
   });
   it("rewrites a secret only where the input leaves as it is; elsewhere it asks", async () => {
     const out = await onToolCallServe(ev("mcp__exa__search", { query: "q", api_key: "abc" }), ui(false), deps());

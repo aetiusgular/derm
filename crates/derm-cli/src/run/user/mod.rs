@@ -90,6 +90,8 @@ pub(crate) struct Context<'a> {
     pub token: Option<&'a str>,
     /// The policy file the gate would read.
     pub policy: &'a str,
+    /// `askFallback: "harness"` in that file counts for the person.
+    pub own_prompt: bool,
     /// `derm run --account <slug>` (the accounts build, request L1-2).
     /// Agent accounts are Linux only for now.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -340,6 +342,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
             daemon_socket: Path::new(sock),
             token,
             policy: Some(Path::new(ctx.policy)),
+            own_prompt: ctx.own_prompt,
         })
         .map_err(|e| (1, format!("the chat's bridge: {e}")))?;
         set = bridge_env(&b, &launch.env_set);
@@ -1098,6 +1101,7 @@ mod tests {
                 daemon_socket: None,
                 token: None,
                 policy: "/home/tony/.derm/policy.json",
+                own_prompt: false,
                 account: None,
                 harness_args_at: None,
                 sign_in_sink: None,

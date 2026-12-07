@@ -238,6 +238,15 @@ fn full_access_denies_an_ask_that_reaches_resolve_ask_without_asking() {
     };
     assert!(matches!(
         resolve_ask(&answer, &c, true, &no_env(), &none),
+        AskResolution::Deny(_)
+    ));
+    assert_eq!(asked.get(), 1);
+    let answer = GateAnswer {
+        own_prompt: true,
+        ..answer
+    };
+    assert!(matches!(
+        resolve_ask(&answer, &c, true, &no_env(), &none),
         AskResolution::Harness(_)
     ));
     asked.set(0);
@@ -340,8 +349,13 @@ fn an_ask_resolves_by_the_approvers_answer() {
             "rule bash ask; ask needs an approver and the derm daemon is not reachable (x)".into()
         )
     );
+    // The agent's own prompt only when the person's policy opts in (C25).
+    let opted = GateAnswer {
+        own_prompt: true,
+        ..answer
+    };
     let r = resolve_ask(
-        &answer,
+        &opted,
         &c,
         true,
         &no_env(),
@@ -639,6 +653,7 @@ fn the_approval_summary_is_redacted_and_cut_at_160() {
         redacted: 0,
         ask_timeout_seconds: 1,
         permission: None,
+        own_prompt: false,
     };
     let s = approval_summary(&a, &json!({"command": "curl --password=hunter2   x"}));
     assert_eq!(
@@ -785,6 +800,7 @@ fn the_name_is_moved_to_the_front_once() {
         redacted: 0,
         ask_timeout_seconds: 1,
         permission: Some(Permission::Secrets),
+        own_prompt: false,
     };
     a = a.named_first();
     assert_eq!(

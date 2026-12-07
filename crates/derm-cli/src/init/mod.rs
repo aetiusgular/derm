@@ -590,10 +590,10 @@ fn standard_line(id: &str, rows: &[Value]) -> Option<String> {
 
 /// What an ask becomes with no daemon to answer it, by the preset row's
 /// `ask` (note AZ B2).
-fn ask_word(agent: &Value) -> &'static str {
+fn ask_word(agent: &Value, own_prompt: bool) -> &'static str {
     match s(agent, "ask") {
-        "own-prompt" => "an ask is the agent's own prompt",
-        "approver-or-deny" => "an ask is a deny (no daemon to answer it)",
+        "own-prompt" if own_prompt => "an ask is the agent's own prompt",
+        "own-prompt" | "approver-or-deny" => "an ask is a deny (no daemon to answer it)",
         _ => "what an ask becomes is not known",
     }
 }
@@ -674,6 +674,11 @@ pub fn run(ctx: &mut Ctx) -> u8 {
         )),
         (None, false) => plan.push(format!("  none written: {NO_POLICY}")),
     }
+    let own_prompt = have_policy && crate::gate::policy::asks_go_to_the_harness(Some(&ctx.home));
+    plan.push(format!(
+        "  {}",
+        crate::gate::policy::ask_fallback_line(own_prompt)
+    ));
     plan.push(String::new());
     let mut gates: Vec<(String, Gate)> = Vec::new();
     let mut not_covered: Vec<String> = Vec::new();
@@ -705,7 +710,7 @@ pub fn run(ctx: &mut Ctx) -> u8 {
                 "  {:<14} {}: {what}; {}{fail}",
                 id,
                 s(a, "name"),
-                ask_word(a)
+                ask_word(a, own_prompt)
             ));
             // Note AZ, S1: these decide outside derm's Rust gate, so their
             // calls reach neither the light tier's log nor taint.

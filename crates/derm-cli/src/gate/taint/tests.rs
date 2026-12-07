@@ -85,6 +85,7 @@ fn allow(tool: &str) -> GateAnswer {
         redacted: 0,
         ask_timeout_seconds: 60,
         permission: None,
+        own_prompt: false,
     }
 }
 

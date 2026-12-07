@@ -247,6 +247,7 @@ pub(crate) fn wrap(
             daemon_socket: Path::new(sock),
             token,
             policy: Some(Path::new(ctx.policy)),
+            own_prompt: ctx.own_prompt,
         })
         .map_err(|e| (1, format!("the chat's bridge: {e}")))?;
         set = super::bridge_env(&b, &launch.env_set);

@@ -214,7 +214,8 @@ fn a_dry_run_says_the_plan_and_writes_nothing() {
         r.said
     );
     assert!(
-        r.said.contains("an ask is the agent's own prompt"),
+        r.said.contains("does not answer: refused (the default")
+            && !r.said.contains("an ask is the agent's own prompt"),
         "{}",
         r.said
     );

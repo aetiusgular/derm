@@ -146,16 +146,17 @@ export const checks = [
       check(deny.statuses.includes("failed") && !deny.statuses.includes("completed"), `deny: the call failed, never completed (${deny.statuses.join(",")})`);
 
       // 2. A catch-all allow: Gemini's call carries no name, so derm does
-      // not allow it alone (case 73); the client's prompt decides.
+      // not allow it alone (case 73): an ask, refused with no approver. The
+      // client, which would allow it, is not asked (C25).
       const ask = await turn({
         gemini: binPath,
         derm,
         command: "touch derm-acp-ask",
         rules: [{ tool: "*", action: "allow" }],
-        clientAnswer: "reject_once",
+        clientAnswer: "allow_once",
       });
-      check(ask.seen.requests.length === 1, `ask: the request reached the client (${ask.seen.requests.length})`);
-      check(!ask.statuses.includes("completed"), `ask: the client's reject held (${ask.statuses.join(",")})`);
+      check(ask.seen.requests.length === 0, `ask: no request reached the client (${ask.seen.requests.length})`);
+      check(!ask.statuses.includes("completed"), `ask: the call never ran (${ask.statuses.join(",")})`);
 
       // 3. The reject list over the title: denied by derm whatever the rules
       // and whatever the client would say.

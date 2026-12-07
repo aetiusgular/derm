@@ -60,6 +60,6 @@
       "shell_command"
     ],
     "verifiedAt": "@ampcode/plugin 0.0.0-20261104001221-gc8c68be, types (not run)",
-    "note": "needs an account: fixtures only unless call 8 buys a seat. Every failure inside derm's handler is reject-and-continue; what Amp does when a handler throws, hangs or its Bun process dies is not documented (NF). An ask goes to the derm approver, else Amp's own dialog (ctx.ui.confirm), which throws under amp -x: a deny. How Amp merges two plugins' tool.call answers (Orca's own plugin answers allow) is not documented (NF)."
+    "note": "needs an account: fixtures only unless call 8 buys a seat. Every failure inside derm's handler is reject-and-continue; what Amp does when a handler throws, hangs or its Bun process dies is not documented (NF). An ask goes to the derm approver, else it is a deny; with askFallback, Amp's own dialog (ctx.ui.confirm), which throws under amp -x: a deny. How Amp merges two plugins' tool.call answers (Orca's own plugin answers allow) is not documented (NF)."
   }
 }

@@ -827,3 +827,50 @@ fn the_native_agents_and_hermess_control_files_ask_through_the_core() {
         );
     }
 }
+
+/// C25: the native agents that have a prompt of their own (Antigravity,
+/// Cursor's MCP calls, Hermes) refuse an ask no approver answered, unless
+/// the person's policy says `"askFallback": "harness"`.
+#[test]
+fn c25_an_unanswered_ask_is_refused_unless_the_policy_opts_in() {
+    let run = |agent: &str, fallback: Option<&str>| {
+        let mut p = json!({"version": 1, "askTimeoutSeconds": 1, "rules": [
+            {"tool": "bash", "action": "ask"}, {"tool": "terminal", "action": "ask"},
+            {"tool": "github/*", "action": "ask"}]});
+        if let Some(f) = fallback {
+            p["askFallback"] = f.into();
+        }
+        let f = Fake::new(p);
+        match agent {
+            "antigravity" => run_pre(
+                &antigravity::ANTIGRAVITY,
+                r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"make x"}},"stepIdx":3,"conversationId":"c-1"}"#,
+                &f,
+            ),
+            "cursor" => run_pre(
+                &cursor::CURSOR,
+                r#"{"conversation_id":"c","generation_id":"g","cursor_version":"2026.11.10","hook_event_name":"beforeMCPExecution","mcp_server_name":"github","tool_name":"create_issue","tool_input":"{}","url":"https://x"}"#,
+                &f,
+            ),
+            _ => hermes::answer(
+                "pre",
+                Ok(r#"{"event":"pre","tool_name":"terminal","args":{"command":"make x"}}"#.into()),
+                &f,
+            ),
+        }
+        .stdout
+    };
+    let asks = |got: &str| got.contains("\"ask\"") || got.contains("force_ask");
+    let mut wrong = Vec::new();
+    for agent in ["antigravity", "cursor", "hermes"] {
+        let got = run(agent, None);
+        if asks(&got) || !got.contains("deny") || !got.contains("derm watch --approve") {
+            wrong.push(format!("{agent}: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for agent in ["antigravity", "cursor", "hermes"] {
+        let got = run(agent, Some("harness"));
+        assert!(asks(&got), "{agent}: {got}");
+    }
+}

@@ -116,7 +116,7 @@ export const checks = [
   },
   {
     id: "openclaude-derm-ask",
-    title: "An ask is the derm approver's yes; with no approver in -p it goes to OpenClaude's own prompt, which -p cannot show (the call does not run)",
+    title: "An ask is the derm approver's yes; with no approver it is a deny (C25)",
     harness: "openclaude",
     async run({ binPath }) {
       const yes = await turn(binPath, { policy: ASK, approve: "yes", command: "echo oc-approved > ran.txt" });

@@ -224,21 +224,135 @@ pub(crate) fn load_for_hook(
             );
         }
     }
+    let home = env
+        .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .or_else(derm_core::runtime::home_dir)
+        .unwrap_or_default();
     let path = match set {
         Some(p) => PathBuf::from(p),
-        None => {
-            let home = env
-                .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(PathBuf::from)
-                .or_else(derm_core::runtime::home_dir)
-                .unwrap_or_default();
-            home.join(".derm").join("policy.json")
-        }
+        None => home.join(".derm").join("policy.json"),
     };
-    load_checked_by(
+    let (mut policy, problem) = load_checked_by(
         &path.to_string_lossy(),
         set.is_some(),
         &cwd.to_string_lossy(),
         &|uid| derm_core::owner::owned_by_trusted(uid),
-    )
+    );
+    keep_ask_fallback(&mut policy, &path, &home);
+    (policy, problem)
+}
+
+/// `askFallback` counts only in `~/.derm/policy.json` itself, the control
+/// file the person edits: in a file `DERM_POLICY` names elsewhere it is off,
+/// and so it is in derm's sbx VM, whose copy belongs to the agent's user. A
+/// chat that runs as an agent account (or the agents' user) reads it only
+/// from its bridge's copy, which is the person's file and not the account's
+/// to write, and which `derm run` gives the line only where it counts for
+/// the person ([`without_ask_fallback`]).
+pub(crate) fn keep_ask_fallback(
+    policy: &mut derm_core::policy::PolicyFile,
+    path: &Path,
+    home: &Path,
+) {
+    let vm = Path::new(crate::gate::daemon::VM_MARKER);
+    let counts = if crate::gate::daemon::account_chat() {
+        #[cfg(unix)]
+        let there = in_a_bridge(path, Path::new(derm_core::owner::BRIDGES));
+        #[cfg(not(unix))]
+        let there = false;
+        there
+    } else {
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        let own = real(&home.join(".derm").join("policy.json"));
+        own.is_some() && real(path) == own
+    };
+    if !counts || vm.exists() {
+        policy.ask_fallback = derm_core::policy::AskFallback::Refuse;
+    }
+}
+
+/// Whether `path` is a chat bridge's policy copy,
+/// `<bridges>/<owner uid>/<chat>/policy.json`, with no link on the way out.
+/// Only the person can make a file there; whose it is, the load checked.
+#[cfg(unix)]
+fn in_a_bridge(path: &Path, bridges: &Path) -> bool {
+    let (Ok(real), Ok(bridges)) = (std::fs::canonicalize(path), std::fs::canonicalize(bridges))
+    else {
+        return false;
+    };
+    real.strip_prefix(bridges)
+        .is_ok_and(|r| r.components().count() == 3 && r.ends_with("policy.json"))
+}
+
+/// A policy's text for a chat's bridge where `askFallback` does not count for
+/// the person: the same policy with no such line. Text that is not JSON stays
+/// as it is, and the gate refuses it.
+#[cfg(unix)]
+pub(crate) fn without_ask_fallback(text: Vec<u8>) -> Vec<u8> {
+    match serde_json::from_slice::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(mut o)) if o.contains_key("askFallback") => {
+            o.remove("askFallback");
+            serde_json::Value::Object(o).to_string().into_bytes()
+        }
+        _ => text,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c25_only_a_bridges_own_copy_is_in_a_bridge() {
+        let t = std::env::temp_dir().join(format!("derm-c25-{}", uuid::Uuid::new_v4().simple()));
+        let bridges = t.join("derm-agent");
+        let chat = bridges.join("1000/c1-x");
+        std::fs::create_dir_all(&chat).unwrap();
+        for p in [
+            chat.join("policy.json"),
+            chat.join("other.json"),
+            bridges.join("1000/policy.json"),
+            t.join("policy.json"),
+        ] {
+            std::fs::write(p, "{}").unwrap();
+        }
+        std::os::unix::fs::symlink(t.join("policy.json"), bridges.join("1000/l.json")).unwrap();
+        assert!(in_a_bridge(&chat.join("policy.json"), &bridges));
+        for p in [
+            chat.join("other.json"),
+            chat.join("gone/policy.json"),
+            chat.join("../../../policy.json"),
+            bridges.join("1000/policy.json"),
+            bridges.join("1000/l.json"),
+            t.join("policy.json"),
+        ] {
+            assert!(!in_a_bridge(&p, &bridges), "{}", p.display());
+        }
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+}
+
+/// What becomes of an ask no approver answered, as `derm status`, `derm
+/// init` and `derm doctor` say it.
+pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
+    if on {
+        "an ask derm's approver does not answer: the agent's own prompt, where it has one (askFallback \"harness\" in ~/.derm/policy.json; safe only where nothing but a person can answer that prompt)"
+    } else {
+        "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/policy.json)"
+    }
+}
+
+/// Whether the person's policy opts in, as a gate started here reads it.
+pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
+    let mut env = crate::gate::daemon::Env::process();
+    if let Some(h) = home {
+        env = env.with(
+            if cfg!(windows) { "USERPROFILE" } else { "HOME" },
+            &h.to_string_lossy(),
+        );
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let (policy, problem) = load_for_hook(&env, &cwd);
+    crate::gate::core::LoadedPolicy { policy, problem }.asks_go_to_the_harness()
 }

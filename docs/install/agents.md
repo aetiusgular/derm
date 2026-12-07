@@ -2,9 +2,9 @@
 
 `derm setup` registers each installed agent's gate for you, through `derm connect`, one question each, after writing a policy from a preset ([derm setup](setup.md)). The table below is the same by hand.
 
-Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the agent's own prompt where the agent has one, else to the daemon's approver (`derm watch --approve`), else it becomes a deny. The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
+Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the daemon's approver (`derm watch --approve`) and is a deny when nobody answers there ([What an ask becomes](#what-an-ask-becomes)). The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
 
-Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent, OpenClaw, OpenClaude, Qwen Code, GitHub Copilot CLI, Grok Build, Antigravity CLI, Amp and Cline CLI then prompt before every tool call, and Codex, OpenCode, Kilo Code, Droid, Command Code, Kimi Code, Auggie, Cursor, goose, Mistral Vibe, Crush and Kiro CLI deny every tool call unless `derm watch --approve` is running and you answer yes. (Cursor prompts for an MCP call, which it decides in `beforeMCPExecution`; its other tools go to the approver.) The format is in [the policy contract](../../contracts/policy.md).
+Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks, and every agent then denies every tool call unless `derm watch --approve` is running and you answer yes. Some agents have a prompt of their own that `askFallback` can use: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent, OpenClaw, OpenClaude, Qwen Code, GitHub Copilot CLI, Grok Build, Antigravity CLI, Amp and Cline CLI. The others have none: Codex, OpenCode, Kilo Code, Droid, Command Code, Kimi Code, Auggie, Cursor, goose, Mistral Vibe, Crush and Kiro CLI. (Cursor has one for an MCP call, which it decides in `beforeMCPExecution`, and none for its other tools.) The format is in [the policy contract](../../contracts/policy.md).
 
 Claude Code and Codex take the published repository as a plugin marketplace by name. The other agents install from a folder: the source of a release, or a clone.
 
@@ -77,6 +77,31 @@ Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI,
 Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist blocks every source it does not name, the official marketplace included). For a clone on disk, use `{ "source": "directory", "path": "/abs/path/derm" }` in both places. Set `"disableSideloadFlags": true` as well, or `claude --plugin-dir` can still load another copy for a session. Not yet run on a managed machine.
 
 `derm status` lists each agent it knows, whether its gate is registered, and whether that agent fails open. The full coverage, built and planned, is in the [README](../../README.md#harness-coverage); each agent's hook contract in [`contracts/hook-dialects.md`](../../contracts/hook-dialects.md).
+
+## What an ask becomes
+
+Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why.
+
+Some chats can never reach the approver. There every ask is a deny, so give what you want to run an `allow` rule:
+
+| Chat | Agents |
+|---|---|
+| Not started by `derm run` or `derm acp` (no chat token), or with no daemon running (the light tier) | all |
+| Under `derm run --boundary srt` on Linux | all: the way out of srt carries records, not questions. `derm acp` itself runs outside srt, so what the agent asks it does reach the approver |
+| Any | Cline CLI: it gives derm's plugin 3 seconds, too short to wait for you |
+| In full access | all, as before ([derm setup](setup.md), "Asks with no one to answer") |
+
+**The agent's own prompt instead.** In `~/.derm/policy.json`:
+
+```json
+{ "version": 1, "askFallback": "harness", "rules": [] }
+```
+
+An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only where nothing but a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you.
+
+Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands. On current versions [Claude Code's docs](https://code.claude.com/docs/en/hooks) say the question normally goes to the prompt, with one exception: a subagent handing back its result runs without one ([changelog](https://code.claude.com/docs/en/changelog)). In tests on 2.1.337 with a stand-in model, auto mode did not answer it. Other versions were not tested, nor was the server-side check auto mode normally uses. Auto mode is not the only thing that can answer that prompt, so turn this setting on only where you know that only a person can.
+
+The setting counts only in `~/.derm/policy.json` itself. It is off when that file is missing, refused or not valid, in a file `DERM_POLICY` names elsewhere, and in an sbx VM. A chat on an agent account, or under the agents' user, reads your setting from a copy derm makes when the chat starts, which the account cannot change: a change of yours counts from the next chat. `derm status` and `derm init` say which is on. Cline's plugin is installed as a copy: install it again to get this behaviour.
 
 ## Before you rely on it
 

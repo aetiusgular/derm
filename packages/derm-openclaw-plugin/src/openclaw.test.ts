@@ -35,6 +35,12 @@ writeFileSync(
     ],
   }),
 );
+// The same policy with the host's own prompt opted in (C25), where the gate
+// takes that setting: the home's .derm/policy.json.
+const ownPolicy = path.join(root, ".derm", "policy.json");
+mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
+writeFileSync(ownPolicy, JSON.stringify({ ...JSON.parse(readFileSync(policyFile, "utf8")), askFallback: "harness" }), { mode: 0o600 });
+const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -77,15 +83,15 @@ describe.runIf(DERM !== undefined)("before_tool_call (needs a derm build)", () =
     expect(toolForGate({ toolName: "exec" })).toBe("bash");
     expect(toolForGate({ toolName: "exec", toolKind: "code_mode_exec" })).toBe("exec");
     daemon.setApprove("none");
-    const r = await beforeToolCall({ toolName: "exec", params: { command: "cat $HOME/x" } }, ctx, deps());
+    const r = await beforeToolCall({ toolName: "exec", params: { command: "cat $HOME/x" } }, ctx, deps(own));
     expect(r).toMatchObject({ requireApproval: { title: "derm: allow bash?" } });
     // Code Mode has no rule: derm asks.
-    expect(await beforeToolCall({ toolName: "exec", toolKind: "code_mode_exec", params: { code: "1" } }, ctx, deps())).toMatchObject({ requireApproval: {} });
+    expect(await beforeToolCall({ toolName: "exec", toolKind: "code_mode_exec", params: { code: "1" } }, ctx, deps(own))).toMatchObject({ requireApproval: {} });
   });
 
   it("MCP names <server>__<tool> with - in the server split right", async () => {
     daemon.setApprove("none");
-    expect(await beforeToolCall({ toolName: "my-srv__do-it", params: {} }, ctx, deps())).toMatchObject({ requireApproval: { title: "derm: allow my_srv/do_it?" } });
+    expect(await beforeToolCall({ toolName: "my-srv__do-it", params: {} }, ctx, deps(own))).toMatchObject({ requireApproval: { title: "derm: allow my_srv/do_it?" } });
     expect(await beforeToolCall({ toolName: "exa__search", params: { q: "x" } }, ctx, deps())).toEqual({ params: { q: "x" } });
   });
 
@@ -93,7 +99,9 @@ describe.runIf(DERM !== undefined)("before_tool_call (needs a derm build)", () =
     daemon.setApprove("yes");
     expect(await beforeToolCall({ toolName: "my-srv__x", params: { a: 1 } }, ctx, deps())).toEqual({ params: { a: 1 } });
     daemon.setApprove("none");
-    expect(await beforeToolCall({ toolName: "my-srv__x", params: {} }, ctx, deps())).toMatchObject({ requireApproval: { severity: "warning", timeoutMs: 1000, allowedDecisions: ["allow-once", "deny"] } });
+    // OpenClaw's own approval only where the person's policy opts in (C25).
+    expect(await beforeToolCall({ toolName: "my-srv__x", params: {} }, ctx, deps())).toMatchObject({ block: true, blockReason: expect.stringContaining("derm watch --approve") });
+    expect(await beforeToolCall({ toolName: "my-srv__x", params: {} }, ctx, deps(own))).toMatchObject({ requireApproval: { severity: "warning", timeoutMs: 1000, allowedDecisions: ["allow-once", "deny"] } });
     daemon.setApprove("no");
     expect(await beforeToolCall({ toolName: "my-srv__x", params: {} }, ctx, deps())).toMatchObject({ block: true });
     daemon.setApprove("none");
@@ -108,7 +116,7 @@ describe.runIf(DERM !== undefined)("before_tool_call (needs a derm build)", () =
   it("OpenClaw's control files ask", async () => {
     daemon.setApprove("none");
     for (const command of ["cat /home/u/.openclaw/openclaw.json", "export OPENCLAW_CONFIG_PATH=/tmp/c.json", "echo x > openclaw.json"]) {
-      expect(await beforeToolCall({ toolName: "exec", params: { command } }, ctx, deps()), command).toMatchObject({ requireApproval: { description: expect.stringContaining("control file") } });
+      expect(await beforeToolCall({ toolName: "exec", params: { command } }, ctx, deps(own)), command).toMatchObject({ requireApproval: { description: expect.stringContaining("control file") } });
     }
   });
 

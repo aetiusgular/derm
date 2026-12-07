@@ -189,7 +189,7 @@ export const checks = [
   },
   {
     id: "cline-derm-ask-auto-approve",
-    title: "Under --auto-approve true (Orca's full access), an ask forces Cline's own approval; with no one to ask the call does not run (cases 71, 83)",
+    title: "Under --auto-approve true (Orca's full access), an ask does not run (cases 71, 83; C25)",
     harness: "cline",
     async run({ binPath }) {
       const t = await clineTurn(binPath, { policy: ASK, flags: ["--auto-approve", "true"], args: sh("echo x > cline-asked.txt") });

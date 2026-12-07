@@ -118,6 +118,9 @@ pub struct Spec<'a> {
     /// The person's policy file; `None` or unreadable leaves no copy, so the
     /// gate finds no policy and asks for every call.
     pub policy: Option<&'a Path>,
+    /// `askFallback: "harness"` counts for the person (`keep_ask_fallback`);
+    /// else the copy carries no such line.
+    pub own_prompt: bool,
 }
 
 /// Makes the folder, its files and the relay.
@@ -151,7 +154,10 @@ fn open_placed(spec: &Spec, place: fn(&UnixStream, u32) -> Place) -> Result<Brid
     };
     // Files first, then the folder opens to others, then the socket.
     if let Some(src) = spec.policy {
-        if let Some(text) = read_policy(src, me) {
+        if let Some(mut text) = read_policy(src, me) {
+            if !spec.own_prompt {
+                text = crate::gate::policy::without_ask_fallback(text);
+            }
             write_new(&bridge.policy, &text, 0o644)?;
         }
     }
@@ -694,6 +700,7 @@ mod tests {
             daemon_socket: sock,
             token: TOKEN,
             policy: Some(policy),
+            own_prompt: false,
         }
     }
 
@@ -914,6 +921,18 @@ mod tests {
         let err = String::from_utf8_lossy(&out.stderr);
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "12", "{err}");
         assert_eq!(b.refused(), 0);
+        // C25: the account reads the person's policy, `askFallback` with it,
+        // and cannot change, replace or remove the copy.
+        let script = "import os,sys\np=sys.argv[1]; d=os.path.dirname(p)\nopen(p).read()\nn=0\nfor f in (lambda: open(p,'a'), lambda: os.chmod(p,0o666), lambda: os.remove(p), lambda: os.rename(p,p+'x'), lambda: open(d+'/new','w'), lambda: os.mkdir(os.path.dirname(d)+'/mine')):\n  try: f()\n  except PermissionError: n+=1\nprint(n)";
+        let out = std::process::Command::new("python3")
+            .args(["-I", "-c", script])
+            .arg(b.policy())
+            .uid(4322)
+            .gid(4322)
+            .output()
+            .expect("python3");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "6", "{err}");
     }
 
     /// LOG-1: one chat holds at most eight of the daemon's connections. The
@@ -1076,6 +1095,33 @@ mod tests {
         assert!(deny(&got) && got.contains("derm watch approve"), "{got}");
         let got = decision(&t, b.socket(), "allow");
         assert!(got.contains("\"permissionDecision\":\"allow\""), "{got}");
+    }
+
+    /// C25: the chat's copy says `askFallback` only where it counts for the
+    /// person, and is otherwise the same policy.
+    #[test]
+    fn c25_the_copy_carries_the_opt_in_only_where_it_counts_for_the_person() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let rules = r#""rules":[{"tool":"bash","action":"ask"}]"#;
+        let on = format!(r#"{{"version":1,"askFallback":"harness",{rules}}}"#);
+        std::fs::write(&policy, &on).unwrap();
+        for own_prompt in [true, false] {
+            let b = open(&Spec {
+                own_prompt,
+                ..spec(&base, &sock, &policy, euid())
+            })
+            .unwrap();
+            let got =
+                derm_core::policy::parse(&std::fs::read_to_string(b.policy()).unwrap()).unwrap();
+            let mut want = derm_core::policy::parse(&on).unwrap();
+            if !own_prompt {
+                want.ask_fallback = derm_core::policy::AskFallback::Refuse;
+            }
+            assert_eq!(
+                serde_json::to_value(got).unwrap(),
+                serde_json::to_value(want).unwrap()
+            );
+        }
     }
 
     #[test]

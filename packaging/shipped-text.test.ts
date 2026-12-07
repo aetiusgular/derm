@@ -104,7 +104,7 @@ describe("the agents page says what happens with no policy (RC8)", () => {
     cline: "Cline CLI",
   };
   const sentence = page.match(
-    /With no `~\/\.derm\/policy\.json` every call not on the reject list asks: (.*?) then prompt before every tool call, and (.*?) deny every tool call unless/,
+    /With no `~\/\.derm\/policy\.json` every call not on the reject list asks, and every agent then denies every tool call unless `derm watch --approve` is running and you answer yes\. Some agents have a prompt of their own that `askFallback` can use: (.*?)\. The others have none: (.*?)\. \(/,
   );
   const listed = (clause: string) => clause.split(/, | and /).map((s) => s.trim()).sort();
   const rows = ids.map((id) => JSON.parse(readFileSync(new URL(`${id}.json`, presets), "utf8")));

@@ -58,9 +58,9 @@ A file whose last line is torn or not chain v2 takes no more lines. Move it away
 
 ## What an ask becomes
 
-With no daemon there is no approver. An agent that has its own prompt (Claude Code, Gemini CLI, Pi and others) shows a derm ask there. For the others (Codex, OpenCode, Cursor and others) an ask is a deny. `derm init` says which per agent.
+With no daemon there is no approver, so every ask is a deny, in every agent. Give what you want to run an `allow` rule in `~/.derm/policy.json`, or run [derm setup](setup.md), start the agent with `derm run` and answer in `derm watch --approve`. A setting in the policy, `askFallback`, can send an ask to the agent's own prompt where it has one; it is safe only where nothing but a person can answer that prompt ([What an ask becomes](agents.md#what-an-ask-becomes)). `derm init` says which is on.
 
-Chats on an agent account (`derm run --account`) are different: in a chat that runs as an agent account, only derm's approver answers an ask. With no approver connected, no answer in time or no daemon it is a deny on every harness, and the reason tells you to open `derm watch approve` or the Orca panel; the harness's own prompt (Pi's card too) is never used for it. So keep one open while such a chat works. If derm's daemon is up but has no room for a call's record, the call is refused as busy; try it again.
+The same holds for a chat on an agent account (`derm run --account`): keep `derm watch approve` or the Orca panel open while it works. It reads `askFallback` from a copy of your policy that the account cannot change. If derm's daemon is up but has no room for a call's record, the call is refused as busy; try it again.
 
 ## Not covered
 

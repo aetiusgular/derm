@@ -7,7 +7,7 @@ Two setups decide how strong each permission is:
 - **Gate only** (`derm init`, the light tier). derm checks each tool call before it runs. It does not stop a program the agent starts from doing something the call did not show: a script the agent wrote can still read a file the gate would ask about.
 - **Gate and sandbox** (`derm setup`, then `derm run <agent> --boundary srt`). The operating system also refuses what the sandbox does not allow, whatever program asks. This is the setup that works like macOS.
 
-"Ask" means the agent's own prompt shows derm's question. Where an agent has no prompt (Codex, OpenCode, Cursor and others), or no one is there to answer, an ask is a deny ([quick start](install/quick.md#what-an-ask-becomes)). In a chat on an agent account only derm's approver answers (`derm watch approve` or the Orca panel).
+"Ask" means derm's approver shows you the question (`derm watch approve` or the Orca panel). With no answer there an ask is a deny, in every agent and on an agent account too ([what an ask becomes](install/agents.md#what-an-ask-becomes)).
 
 ## The eight permissions today
 

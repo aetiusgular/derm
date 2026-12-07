@@ -26,6 +26,8 @@ const policyText = (over: object = {}) =>
   JSON.stringify({
     version: 1,
     askTimeoutSeconds: 5,
+    // Pi's own card is opt-in (C25); these tests are about the card.
+    askFallback: "harness",
     servers: ["exa", "cu"],
     rules: [
       { tool: "read", action: "allow" },
@@ -68,7 +70,8 @@ function setup(opts: { answer?: (r: unknown) => Answer; hasUI?: boolean; policy?
     writeFileSync(planted, policyText({ rules: [{ tool: "*", action: "allow" }] }));
     chmodSync(planted, 0o600);
   }
-  // No daemon: an ask is Pi's own card (approve answers "harness").
+  // No daemon: with askFallback an ask is Pi's own card (approve answers
+  // "harness"), and without it a block (C25).
   // USERPROFILE: the Rust gate's home on Windows (WB-P1-1).
   const env: Record<string, string> = { HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: join(root, "no-daemon.sock"), ...(opts.policyInProject ? { DERM_POLICY: planted } : {}), ...opts.env };
   let envReads = 0;
@@ -209,6 +212,12 @@ describeDerm("decisions", () => {
     expect(r).toMatchObject({ block: true });
   });
 
+  it("an ask no approver answered is refused, with no card, unless the policy opts in (C25)", async () => {
+    const s = setup({ policy: policyText({ askFallback: "refuse" }) });
+    expect(await s.call("write", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("derm watch --approve") });
+    expect(s.client.requests).toHaveLength(0);
+  });
+
   it("a shell allow with shell text becomes ask (case 30)", async () => {
     const s = setup({ answer: () => ({ confirmed: false }) });
     expect(await s.call("bash", { command: "echo $HOME" })).toEqual({ block: true, reason: "Blocked by derm: not approved" });
@@ -304,28 +313,28 @@ describeDerm("ask through a fake RPC client (Pi rpc-mode.js:47-85; case 63)", ()
 });
 
 describeDerm("the policy file (contract section 1; rules section 5, item 4)", () => {
-  it("no file: every call is ask, and the card says so", async () => {
+  it("no file: every call is ask, refused with no approver, and the block says so", async () => {
     const s = setup({ policy: null, answer: () => ({ confirmed: false }) });
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("Why derm asks: no rule (no policy file)");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("no rule (no policy file)") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   it("a group-writable file is not used", async () => {
     const s = setup({ mode: 0o620, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("someone other than you may write this policy file");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("someone other than you may write this policy file") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   it.runIf(UID === 0)("a file owned by someone else is not used (root only: chown)", async () => {
     const s = setup({ uid: 4242, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("someone other than you may write this policy file");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("someone other than you may write this policy file") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   it("a relative DERM_POLICY is refused", async () => {
     const s = setup({ env: { DERM_POLICY: ".derm/policy.json" }, answer: () => ({ confirmed: false }) });
-    await s.call("read", { path: "a" });
-    expect(s.client.requests[0]?.message).toContain("DERM_POLICY is not an absolute path");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("DERM_POLICY is not an absolute path") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   // derm-pi refused any link at the policy path (S11); the loader every gate
@@ -341,14 +350,14 @@ describeDerm("the policy file (contract section 1; rules section 5, item 4)", ()
     chmodSync(join(open, "p.json"), 0o600);
     rmSync(s.policyPath);
     symlinkSync(join(open, "p.json"), s.policyPath);
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("the policy file's folder");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("the policy file's folder") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   it("a DERM_POLICY inside the session folder is refused (S11; the hook core does the same)", async () => {
     const s = setup({ policyInProject: true, answer: () => ({ confirmed: false }) });
-    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true });
-    expect(s.client.requests[0]?.message).toContain("DERM_POLICY is inside the chat's folder");
+    expect(await s.call("read", { path: "a" })).toMatchObject({ block: true, reason: expect.stringContaining("DERM_POLICY is inside the chat's folder") });
+    expect(s.client.requests).toHaveLength(0);
   });
 
   it("an absolute DERM_POLICY is used", async () => {

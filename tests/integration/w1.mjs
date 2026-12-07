@@ -266,11 +266,11 @@ try {
   check("hook's adapter record lands in the token's chat", Boolean(rec), rec ? `${rec.id} by ${rec.harness}` : `post exit ${h.code}`);
 
   // No chat token: the hook must not borrow the daemon's own token (rules
-  // section 5, item 7: an adapter is not the daemon). Claude Code's own
-  // prompt answers instead, and no approver is asked.
+  // section 5, item 7: an adapter is not the daemon). The ask is
+  // refused, and no approver is asked (C25).
   const before2 = asked.length;
   h = await runCmd(process.execPath, ["--no-warnings", hookBin, "pre"], hookEnv({}), pre("toolu_int2"));
-  check("hook without a chat token does not use the daemon's token", asked.length === before2 && decision(h.out) === "ask", `decision ${decision(h.out)}; approver asked ${asked.length - before2} time(s); ${reason(h.out)}`);
+  check("hook without a chat token does not use the daemon's token", asked.length === before2 && decision(h.out) === "deny", `decision ${decision(h.out)}; approver asked ${asked.length - before2} time(s); ${reason(h.out)}`);
 
   // A chat token in a file that `derm run` wrote (DERM_CHAT_TOKEN_FILE), for
   // harnesses that strip secret-named variables (rules case 76).
