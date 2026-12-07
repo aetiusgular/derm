@@ -411,8 +411,8 @@ fn run_chat_as(derm: &Derm, spec: &Spec, shell: &str, script: &str) -> Option<(i
 }
 
 fn ready() -> Option<Derm> {
-    if crate::run::user::landlock::abi() < 1 {
-        eprintln!("not run: this kernel has no Landlock");
+    if crate::run::user::landlock::abi() < crate::run::user::landlock::SCOPES_ABI {
+        eprintln!("not run: this kernel's Landlock is below ABI 6");
         return None;
     }
     let Some(b) = bwrap_here() else {

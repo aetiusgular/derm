@@ -129,11 +129,11 @@ fn role_a() {
 /// Review U-3: the process that applies the rules holds the same floor as
 /// `derm run`.
 #[test]
-fn u3_the_applying_process_refuses_below_the_stores_abi() {
-    for abi in [-1, 0, 1, 2] {
+fn u3_the_applying_process_refuses_below_abi_6() {
+    for abi in [-1, 0, 1, 2, 3, 4, 5] {
         assert!(enough(abi).unwrap_err().contains("Landlock"), "{abi}");
     }
-    for abi in [3, 4, 7] {
+    for abi in [6, 7, 9] {
         assert_eq!(enough(abi), Ok(()));
     }
 }
@@ -292,8 +292,8 @@ fn yama() -> u32 {
 fn llcheck_two_chats_as_one_uid_reach_nothing_of_each_other() {
     role("llcheck_two_chats_as_one_uid_reach_nothing_of_each_other");
     let abi = abi();
-    if abi < 1 {
-        eprintln!("not run: this kernel has no Landlock (ABI {abi})");
+    if abi < SCOPES_ABI {
+        eprintln!("not run: this kernel's Landlock is below ABI 6 (ABI {abi})");
         return;
     }
     let scoped = abi >= SCOPES_ABI;
@@ -434,8 +434,8 @@ fn bwrap_here() -> bool {
 fn call_1a_premise_no_mount_inside_an_account_chats_domain() {
     const T: &str = "call_1a_premise_no_mount_inside_an_account_chats_domain";
     role(T);
-    if abi() < 1 {
-        eprintln!("not run: this kernel has no Landlock");
+    if abi() < SCOPES_ABI {
+        eprintln!("not run: this kernel's Landlock is below ABI 6");
         return;
     }
     let exe = Exe::new();
@@ -573,8 +573,8 @@ fn call_1a_a_tool_command_in_an_account_chat_cannot_read_the_sign_in_store() {
 fn a_chats_domain_reaches_its_own_folders_and_no_other_chats() {
     const T: &str = "a_chats_domain_reaches_its_own_folders_and_no_other_chats";
     role(T);
-    if abi() < 1 {
-        eprintln!("not run: this kernel has no Landlock");
+    if abi() < SCOPES_ABI {
+        eprintln!("not run: this kernel's Landlock is below ABI 6");
         return;
     }
     // Outside /tmp, which every chat's domain may write; as root under
@@ -673,8 +673,8 @@ fn bt_11_inside_a_chats_domain_the_gate_finds_the_person_from_its_bridge() {
     use std::os::unix::fs::PermissionsExt;
     const T: &str = "bt_11_inside_a_chats_domain_the_gate_finds_the_person_from_its_bridge";
     role(T);
-    if abi() < 1 {
-        eprintln!("not run: this kernel has no Landlock");
+    if abi() < SCOPES_ABI {
+        eprintln!("not run: this kernel's Landlock is below ABI 6");
         return;
     }
     let me = derm_core::platform::effective_user();

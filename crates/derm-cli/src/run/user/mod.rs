@@ -247,7 +247,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
             return Err((1, format!("{w}; not starting the harness")));
         }
         if !found.is_empty() || ctx.account.is_some() {
-            return chat::wrap(launch, ctx, &found, &mut chat::RealPerson::new());
+            return chat::wrap(launch, ctx, &found);
         }
     }
     let me = euid();

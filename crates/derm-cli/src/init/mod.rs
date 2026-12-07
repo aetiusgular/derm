@@ -292,7 +292,7 @@ fn account_step<'a>(
                 "derm-{slug} is set up already (derm agents list); derm project add gives it a project"
             )),
             // C34 (a): no account where no chat could start on it.
-            Ok(_) => crate::run::user::chat::no_account_chats(crate::run::user::landlock::abi()),
+            Ok(_) => crate::run::user::chat::kernel_refusal(),
         }
     };
     Some(AccountStep {
@@ -454,7 +454,7 @@ fn account_plan(a: &AccountStep) -> Vec<String> {
         "  then sign a harness in: derm agents login <harness> --account {}",
         q(&a.slug)
     ));
-    p.push("  an account runs Claude Code, Codex and Pi, which have derm's gate there; any other agent or command is refused on it, unless you start that one chat with derm run --ungated, which has no derm gate. No chat starts on it without Landlock (landlock in /sys/kernel/security/lsm, Linux 6.2 or later)".into());
+    p.push("  an account runs Claude Code, Codex and Pi, which have derm's gate there; any other agent or command is refused on it, unless you start that one chat with derm run --ungated, which has no derm gate. Its chats need Linux 6.12 or newer with Landlock on (uname -r; landlock in /sys/kernel/security/lsm)".into());
     p
 }
 

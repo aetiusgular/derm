@@ -121,7 +121,7 @@ pub fn main(args: &[String]) -> u8 {
     }
     // C34 (a): said with no account yet too, before one is set up.
     #[cfg(target_os = "linux")]
-    if let Some(why) = crate::run::user::chat::no_account_chats(crate::run::user::landlock::abi()) {
+    if let Some(why) = crate::run::user::chat::kernel_refusal() {
         account_landlock_into(&mut report, &why, !accounts.is_empty());
     }
     // C33 (a): whether an agent account starts this agent.

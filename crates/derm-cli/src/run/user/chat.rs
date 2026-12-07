@@ -8,8 +8,8 @@
 //!    `derm-agents` (the group the outbound block matches by `skgid`, which
 //!    is the socket owner's group), in no group that leads to root or to the
 //!    person (`anchor::refusal`);
-//! 2. reads the kernel's Landlock ABI; below 6 it says what will not hold
-//!    and asks, as case 129 does; with no one at a terminal it stops;
+//! 2. reads the kernel's Landlock ABI; below 6 (Linux 6.12) it refuses, and
+//!    nothing is asked (C37 (a));
 //! 3. checks, as the account, what lane V's probe checks (it cannot reach
 //!    the daemon's folder, the token, `~/.derm`, the policy or the person's
 //!    logins; it can write the chat's folders; it has the harness);
@@ -30,96 +30,41 @@ use super::super::plan::Plan;
 use super::accounts::{self, Account};
 use super::{anchor, bridge, landlock, project, Context};
 
-/// Exit code for a start the person or the missing terminal stopped (the
-/// same as case 129's).
+/// Exit code for a start the kernel stops (the same as case 129's).
 const STOPPED: u8 = super::super::boundary::STOPPED;
 
-/// Who answers a question at the start.
-pub(crate) trait Person {
-    fn terminal(&self) -> bool;
-    fn ask(&mut self, question: &str) -> Option<String>;
-    fn say(&mut self, line: &str);
+/// Why no chat starts on an agent account with this kernel, or `None`.
+pub(crate) fn kernel_refusal() -> Option<String> {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    no_account_chats(landlock::abi(), release.trim())
 }
 
-/// The terminal, through the same reads case 129's question uses.
-pub(crate) struct RealPerson(super::super::boundary::probe::Real);
-
-impl RealPerson {
-    pub(crate) fn new() -> Self {
-        RealPerson(super::super::boundary::probe::Real::new())
-    }
-}
-
-impl Person for RealPerson {
-    fn terminal(&self) -> bool {
-        use super::super::boundary::Probe;
-        self.0.terminal()
-    }
-    fn ask(&mut self, question: &str) -> Option<String> {
-        use super::super::boundary::Probe;
-        self.0.ask(question)
-    }
-    fn say(&mut self, line: &str) {
-        use super::super::boundary::Probe;
-        self.0.say(line)
-    }
-}
-
-/// What the domain will require, and who decided.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Scope {
-    pub require_scopes: bool,
-    /// `kernel` (ABI 6 or later, nothing to ask) or `person`.
-    pub answered_by: &'static str,
-}
-
-/// ABI 6 and later: everything holds. 3 to 5: say what does not, and ask.
-/// `admit` refuses an older one first.
-fn decide(abi: i64, person: &mut dyn Person) -> Result<Scope, (u8, String)> {
-    if abi >= landlock::SCOPES_ABI {
-        return Ok(Scope {
-            require_scopes: true,
-            answered_by: "kernel",
-        });
-    }
-    let what = format!("this kernel's Landlock (ABI {abi}) keeps chats on one agent account out of each other's /proc/<pid>/environ and ptrace, and not out of each other's signals or abstract Unix sockets (ABI 6, Linux 6.12)");
-    person.say(&format!("derm run: {what}."));
-    person.say("derm run: Linux 6.12 or later keeps them apart fully; so does running one chat per account at a time.");
-    if !person.terminal() {
-        return Err((
-            STOPPED,
-            format!("{what}; no one is at a terminal to say run anyway, so not starting (case 129). Start it from a terminal to answer"),
-        ));
-    }
-    let yes = person
-        .ask("Run this chat anyway? [y/N] ")
-        .is_some_and(|a| matches!(a.trim().to_ascii_lowercase().as_str(), "y" | "yes"));
-    if !yes {
-        return Err((STOPPED, "stopped: not run without the scopes".into()));
-    }
-    Ok(Scope {
-        require_scopes: false,
-        answered_by: "person",
-    })
-}
-
-/// Why no chat starts on an agent account with Landlock `abi` (Tony's C34
-/// (a)), gated or not; `None` when it can. `derm init`, `derm agents add` and
+/// [`kernel_refusal`] for a Landlock ABI and a kernel release. An account
+/// chat needs ABI 6 (Linux 6.12; Tony's C34 (a) and C37 (a)): below it one
+/// process of the account can signal another, and an agent could reach the
+/// sign-ins. The ABI decides, since a distribution may carry a newer Landlock
+/// on an older kernel; the release only picks the text. derm prints the
+/// upgrade command and never runs it. `derm init`, `derm agents add` and
 /// `derm doctor` say the same before an account is set up.
-pub(crate) fn no_account_chats(abi: i64) -> Option<String> {
-    if abi >= landlock::STORES_ABI {
+fn no_account_chats(abi: i64, release: &str) -> Option<String> {
+    if abi >= landlock::SCOPES_ABI {
         return None;
     }
-    let has = if abi < 1 {
-        "this kernel has no Landlock".to_string()
+    let mut n = release
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|x| x.parse::<u32>().unwrap_or(0));
+    let version = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+    Some(if abi < 1 && version >= (6, 12) {
+        format!("an agent account cannot keep the agent from its sign-ins without Landlock, and it is switched off in this kernel ({release}), so no chat starts on one here. Check: there must be landlock in /sys/kernel/security/lsm (if that file is missing, derm doctor <agent> says). To switch it on, add landlock to the lsm= list on the kernel's command line, then reboot")
     } else {
-        format!("this kernel's Landlock is ABI {abi}, too old for that")
-    };
-    Some(format!(
-        "an agent account cannot keep the agent from its sign-ins without Landlock, and {has}, so no chat starts on one here. Check: there must be landlock in /sys/kernel/security/lsm, on Linux 6.2 or later (6.12 for all of it); if that file is missing, derm doctor <agent> says"
-    ))
+        let has = if abi < 1 {
+            "has no Landlock".to_string()
+        } else {
+            format!("has Landlock ABI {abi}, and ABI 6 is needed")
+        };
+        format!("an agent account cannot keep the agent from its sign-ins on this kernel ({release}), which {has}, so no chat starts on one here. It needs Linux 6.12 or newer with Landlock on. Check: uname -r. Upgrade: on Ubuntu 24.04, sudo apt install --install-recommends linux-generic-hwe-24.04 (a newer kernel), then reboot. Ubuntu 22.04 has no kernel new enough: move to 24.04 with that kernel, or to 26.04. Elsewhere: any kernel from 6.12 with Landlock on")
+    })
 }
-
 /// C33 (a): whether this account chat starts with no derm gate, by its own
 /// `--ungated`. A harness derm does not gate on an account, and a plain
 /// command (`other`), is refused without it; Pi with no root-owned package
@@ -174,19 +119,19 @@ fn ungated_lines(harness: &str) -> [String; 3] {
     ]
 }
 
-/// Whether the account chat starts, and how: Landlock first, then derm's
-/// gate, and only then a question to the person. The `bool` is whether it
-/// runs ungated by its flag.
-pub(crate) fn admit(
-    abi: i64,
+/// Whether the account chat starts: the kernel first (`kernel`, why not, from
+/// [`kernel_refusal`]), then derm's gate. Nothing is asked. The `bool` is
+/// whether it runs ungated by its flag.
+fn admit(
+    kernel: Option<String>,
     harness: &str,
     gated: bool,
     off: Option<&str>,
     ungated_flag: bool,
     recorded: bool,
-    person: &mut dyn Person,
-) -> Result<(Scope, bool), (u8, String)> {
-    if let Some(why) = no_account_chats(abi) {
+    say: &mut dyn FnMut(&str),
+) -> Result<bool, (u8, String)> {
+    if let Some(why) = kernel {
         return Err((
             STOPPED,
             format!("{why}. No flag, setting or earlier answer changes this ({UNGATED_FLAG} and boundary.preAnswer among them); not starting the harness"),
@@ -196,14 +141,14 @@ pub(crate) fn admit(
         ungated_decision(harness, gated, off, ungated_flag, recorded).map_err(|e| (1, e))?;
     if by_flag {
         for line in ungated_lines(harness) {
-            person.say(&line);
+            say(&line);
         }
     } else if ungated_flag {
-        person.say(&format!(
+        say(&format!(
             "derm run: {UNGATED_FLAG} changes nothing here: this chat has derm's gate."
         ));
     }
-    Ok((decide(abi, person)?, by_flag))
+    Ok(by_flag)
 }
 
 /// The chat as `account` (module text). `found` is the file's accounts.
@@ -211,7 +156,6 @@ pub(crate) fn wrap(
     launch: &mut Plan,
     ctx: &Context,
     found: &[Account],
-    person: &mut dyn Person,
 ) -> Result<Option<Value>, (u8, String)> {
     let fail = |why: String| -> Result<Option<Value>, (u8, String)> {
         Err((1, format!("{why}; not starting the harness")))
@@ -269,14 +213,14 @@ pub(crate) fn wrap(
     let off = (harness == "codex")
         .then(|| super::codex_words::gate_off(ctx.words))
         .flatten();
-    let (scope, ungated_by_flag) = admit(
-        landlock::abi(),
+    let ungated_by_flag = admit(
+        kernel_refusal(),
         &harness,
         gated,
         off.as_deref(),
         ctx.ungated,
         ctx.token.is_some(),
-        person,
+        &mut |line| eprintln!("{line}"),
     )?;
     let sudo = super::trusted_tool(super::SUDO, true).map_err(|e| (1, e))?;
     let env_tool = super::trusted_tool(super::ENV, false).map_err(|e| (1, e))?;
@@ -432,7 +376,7 @@ pub(crate) fn wrap(
         folders: &writable,
         harness: &harness,
         bridge: bridge_dir.as_deref(),
-        require_scopes: scope.require_scopes,
+        require_scopes: true,
     };
     let daemon = gateway_daemon(&helper);
     let entry = daemon
@@ -615,17 +559,11 @@ pub(crate) fn wrap(
         &set,
     );
     eprintln!(
-        "derm run: {program} starts as {} ({}) in project {} ({}), in its own Landlock domain{}: other chats on the account cannot read its token, trace it{}; it writes its project's own home, temp and runtime folders, not the account home or another project's",
+        "derm run: {program} starts as {} ({}) in project {} ({}), in its own Landlock domain: other chats on the account cannot read its token, trace it, signal it or reach its abstract sockets; it writes its project's own home, temp and runtime folders, not the account home or another project's",
         acct.name,
         acct.subscription,
         project.id,
         project.folder.display(),
-        if scope.require_scopes { "" } else { " without scopes" },
-        if scope.require_scopes {
-            ", signal it or reach its abstract sockets"
-        } else {
-            ""
-        }
     );
     eprintln!("{}", sockets_line(layer.is_some(), landlock::abi()));
     if harness == "codex" {
@@ -649,13 +587,8 @@ pub(crate) fn wrap(
         }
     );
     eprintln!(
-        "derm run: the account's firewall table is checked again every {}s while the chat runs, from outside its domain; the chat is stopped if it no longer holds{}",
+        "derm run: the account's firewall table is checked again every {}s while the chat runs, from outside its domain; the chat is stopped if it no longer holds",
         landlock::reprobe::INTERVAL_SECS,
-        if scope.require_scopes {
-            ""
-        } else {
-            " (without scopes the chat can signal that check and stop it)"
-        }
     );
     if entry_rel.is_none() {
         eprintln!(
@@ -686,8 +619,8 @@ pub(crate) fn wrap(
             // Lane PG (P8, P-C8): ABI 9's pathname-socket right in use.
             "socketRight": landlock::abi() >= landlock::RESOLVE_UNIX_ABI,
             "abi": landlock::abi(),
-            "scoped": scope.require_scopes,
-            "answeredBy": scope.answered_by,
+            "scoped": true,
+            "answeredBy": "kernel",
             "pts": pts,
             "reprobeSeconds": landlock::reprobe::INTERVAL_SECS,
         },
@@ -1456,31 +1389,21 @@ fn same_bytes(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
 
-    struct Fake {
-        terminal: bool,
-        answer: Option<&'static str>,
-        said: Vec<String>,
-        asked: Vec<String>,
-    }
-    impl Person for Fake {
-        fn terminal(&self) -> bool {
-            self.terminal
-        }
-        fn ask(&mut self, q: &str) -> Option<String> {
-            self.asked.push(q.into());
-            self.answer.map(str::to_string)
-        }
-        fn say(&mut self, l: &str) {
-            self.said.push(l.into());
-        }
-    }
-    fn fake(terminal: bool, answer: Option<&'static str>) -> Fake {
-        Fake {
-            terminal,
-            answer,
-            said: Vec::new(),
-            asked: Vec::new(),
-        }
+    /// [`super::admit`] at a Landlock ABI on a kernel of that age, and what
+    /// it said.
+    fn admit(
+        abi: i64,
+        harness: &str,
+        gated: bool,
+        off: Option<&str>,
+        flag: bool,
+        recorded: bool,
+        said: &mut Vec<String>,
+    ) -> Result<bool, (u8, String)> {
+        let kernel = no_account_chats(abi, "6.8.0-90-generic");
+        super::admit(kernel, harness, gated, off, flag, recorded, &mut |l| {
+            said.push(l.into())
+        })
     }
 
     /// Case 283 (red first): the chat's own sign-in tunnel, by credential,
@@ -2300,42 +2223,43 @@ mod tests {
     #[test]
     fn c33_an_account_chat_with_no_derm_gate_is_refused_unless_ungated() {
         for h in ["opencode", "gemini", "openclaw", "other"] {
-            let mut p = fake(true, Some("y"));
+            let mut p = Vec::new();
             let (code, why) = admit(7, h, false, None, false, true, &mut p).unwrap_err();
             assert_eq!(code, 1, "{h}");
             for w in ["Claude Code, Codex", "Pi", UNGATED_FLAG] {
                 assert!(why.contains(w), "{h}, {w}: {why}");
             }
             assert_eq!(h == "other", why.contains("a plain command"), "{why}");
-            assert!(p.asked.is_empty() && p.said.is_empty(), "{h}");
+            assert!(p.is_empty(), "{h}");
             // The flag, on this chat: it starts, and says what is not
             // protected before it does.
-            let (scope, by_flag) = admit(7, h, false, None, true, true, &mut p).unwrap();
-            assert!(by_flag && scope.require_scopes, "{h}");
-            let said = p.said.join("\n");
+            assert_eq!(
+                admit(7, h, false, None, true, true, &mut p),
+                Ok(true),
+                "{h}"
+            );
+            let said = p.join("\n");
             for w in ["NO DERM GATE", "Not protected", "records none", "sign-in"] {
                 assert!(said.contains(w), "{h}, {w}: {said}");
             }
-            assert!(p.asked.is_empty(), "{h}");
             // Nothing would record it: refused.
-            let why = admit(7, h, false, None, true, false, &mut fake(true, Some("y")))
+            let why = admit(7, h, false, None, true, false, &mut Vec::new())
                 .unwrap_err()
                 .1;
             assert!(why.contains("run.start"), "{why}");
         }
         // Pi with no root-owned package keeps call 6a's install line.
-        let why = admit(7, "pi", false, None, false, true, &mut fake(true, None))
+        let why = admit(7, "pi", false, None, false, true, &mut Vec::new())
             .unwrap_err()
             .1;
         assert!(why.contains(super::super::project::PI_PACKAGE), "{why}");
-        let mut p = fake(true, None);
-        assert!(admit(7, "pi", false, None, true, true, &mut p).unwrap().1);
-        assert!(p.said.join("\n").contains("Not protected"));
+        let mut p = Vec::new();
+        assert!(admit(7, "pi", false, None, true, true, &mut p).unwrap());
+        assert!(p.join("\n").contains("Not protected"));
         // A gated chat: nothing new, and the flag takes no gate away.
         for flag in [false, true] {
-            let mut p = fake(false, None);
-            assert!(!admit(7, "codex", true, None, flag, true, &mut p).unwrap().1);
-            assert!(p.asked.is_empty());
+            let mut p = Vec::new();
+            assert!(!admit(7, "codex", true, None, flag, true, &mut p).unwrap());
         }
     }
 
@@ -2344,25 +2268,25 @@ mod tests {
     #[test]
     fn u1_words_that_turn_the_gate_off_need_ungated() {
         let off = Some("--disable hooks changes it");
-        let mut p = fake(true, Some("y"));
+        let mut p = Vec::new();
         let (code, why) = admit(7, "codex", true, off, false, true, &mut p).unwrap_err();
         assert!(
             code == 1 && why.contains("--disable hooks") && why.contains(UNGATED_FLAG),
             "{why}"
         );
-        assert!(p.said.is_empty() && p.asked.is_empty());
-        assert!(admit(7, "codex", true, off, true, true, &mut p).unwrap().1);
-        assert!(p.said.join(" ").contains("NO DERM GATE"));
+        assert!(p.is_empty());
+        assert!(admit(7, "codex", true, off, true, true, &mut p).unwrap());
+        assert!(p.join(" ").contains("NO DERM GATE"));
         assert!(admit(7, "codex", true, off, true, false, &mut p).is_err());
     }
 
-    /// C34 (a) (red first): an account chat without Landlock is refused and
-    /// nothing is asked, gated or not, `--ungated` or not. ABI 1 and 2 count
-    /// as without it: they cannot keep a store from being changed. The text
-    /// says what Tony named: the sign-ins, and where to look.
+    /// C34 (a) and C37 (a) (red first): below Landlock ABI 6 every account
+    /// chat is refused and nothing is asked, gated or not, `--ungated` or
+    /// not. (Until C37, ABI 3 to 5 asked "run anyway", case 129's way; those
+    /// assertions went with the question.)
     #[test]
-    fn c34_without_landlock_every_account_chat_is_refused_with_no_question() {
-        for abi in [-1, 0, 1, 2] {
+    fn c37_below_abi_6_every_account_chat_is_refused_with_no_question() {
+        for abi in [-1, 0, 1, 2, 3, 4, 5] {
             for (h, gated) in [
                 ("claude-code", true),
                 ("codex", true),
@@ -2372,84 +2296,74 @@ mod tests {
                 ("other", false),
             ] {
                 for flag in [false, true] {
-                    let mut p = fake(true, Some("y"));
-                    let (code, why) = admit(abi, h, gated, None, flag, true, &mut p).unwrap_err();
+                    let mut said = Vec::new();
+                    let (code, why) =
+                        admit(abi, h, gated, None, flag, true, &mut said).unwrap_err();
                     assert_eq!(code, STOPPED, "{abi} {h} {flag}");
                     for w in [
-                        "cannot keep the agent from its sign-ins without Landlock",
-                        "landlock in /sys/kernel/security/lsm",
+                        "cannot keep the agent from its sign-ins",
                         "No flag, setting or earlier answer changes this",
                         "--ungated",
                         "boundary.preAnswer",
                     ] {
                         assert!(why.contains(w), "{abi} {h}, {w}: {why}");
                     }
-                    assert_eq!(abi > 0, why.contains(&format!("ABI {abi},")), "{why}");
-                    assert!(p.asked.is_empty() && p.said.is_empty(), "{abi} {h} {flag}");
+                    assert!(said.is_empty(), "{abi} {h} {flag}");
                 }
             }
         }
-        // ABI 3 to 5 hold the stores' rules and keep case 129's question.
-        for abi in [3, 4, 5] {
-            let mut p = fake(true, Some("y"));
-            let (scope, _) = admit(abi, "codex", true, None, false, true, &mut p).unwrap();
-            assert!(!scope.require_scopes);
-            assert_eq!(p.asked.len(), 1);
-        }
-    }
-
-    #[test]
-    fn abi_6_and_later_asks_nothing() {
         for abi in [6, 7, 9] {
-            let mut p = fake(false, None);
+            let mut said = Vec::new();
             assert_eq!(
-                decide(abi, &mut p),
-                Ok(Scope {
-                    require_scopes: true,
-                    answered_by: "kernel"
-                })
+                admit(abi, "codex", true, None, false, true, &mut said),
+                Ok(false)
             );
-            assert!(p.said.is_empty() && p.asked.is_empty());
+            assert!(said.is_empty());
         }
     }
 
+    /// C37 (a) (red first): the text names the kernel found, what is needed,
+    /// how to check and how to upgrade. The ABI decides, never the version:
+    /// it picks the text only.
     #[test]
-    fn an_older_abi_says_what_does_not_hold_and_asks_as_case_129_does() {
-        // Ubuntu 24.04's 6.8 kernel: ABI 4.
-        let mut p = fake(true, Some("y"));
-        let s = decide(4, &mut p).unwrap();
-        assert_eq!(
-            s,
-            Scope {
-                require_scopes: false,
-                answered_by: "person"
+    fn c37_the_refusal_names_the_kernel_and_the_upgrade() {
+        for (abi, release) in [
+            (4, "6.8.0-90-generic"),
+            (0, "5.15.0-1-generic"),
+            (-1, "6.11.9"),
+            (5, "6.12.1"),
+            (0, "odd"),
+        ] {
+            let why = no_account_chats(abi, release).unwrap();
+            for w in [
+                release,
+                "Linux 6.12 or newer",
+                "uname -r",
+                "sudo apt install --install-recommends linux-generic-hwe-24.04",
+                "reboot",
+                "Ubuntu 22.04",
+                "26.04",
+            ] {
+                assert!(why.contains(w), "{abi} {release}, {w}: {why}");
             }
-        );
-        assert!(
-            p.said[0].contains("ABI 4") && p.said[0].contains("signals"),
-            "{:?}",
-            p.said
-        );
-        assert_eq!(p.asked.len(), 1);
-        for no in [Some(""), Some("n"), Some("no"), None] {
-            let mut p = fake(true, no);
-            assert_eq!(decide(4, &mut p).unwrap_err().0, STOPPED);
+            assert_eq!(abi > 0, why.contains(&format!("ABI {abi}")), "{why}");
         }
-        // No one at a terminal: stop, never a default yes.
-        let mut p = fake(false, Some("y"));
-        let (code, why) = decide(4, &mut p).unwrap_err();
-        assert_eq!(code, STOPPED);
-        assert!(
-            why.contains("no one is at a terminal") && why.contains("case 129"),
-            "{why}"
-        );
-        assert!(p.asked.is_empty());
-        // No Landlock at all: C34 (a) took the question away (it was asked
-        // here, and a yes ran the chat with no domain).
-        let mut p = fake(true, Some("yes"));
-        let (code, why) = admit(0, "codex", true, None, false, true, &mut p).unwrap_err();
-        assert!(code == STOPPED && why.contains("no Landlock"), "{why}");
-        assert!(p.asked.is_empty());
+        // New enough, with Landlock off: no upgrade, the switch.
+        for release in ["6.12.0", "6.12", "7.0.0-44-generic", "10.1.2"] {
+            let why = no_account_chats(0, release).unwrap();
+            for w in [
+                release,
+                "switched off",
+                "landlock in /sys/kernel/security/lsm",
+                "lsm=",
+                "derm doctor",
+            ] {
+                assert!(why.contains(w), "{release}, {w}: {why}");
+            }
+            assert!(!why.contains("apt install"), "{why}");
+        }
+        // A distribution's backport counts.
+        assert_eq!(no_account_chats(6, "5.14.0-600.el9"), None);
     }
 
     fn plan() -> Plan {

@@ -18,9 +18,13 @@ other agent, and a plain command (`derm run -- <cmd>`), is refused unless you
 start that one chat with `--ungated`: it has no derm gate, the start says what
 is not protected, and `run.start` records it.
 
-No chat starts on an account without Landlock, gated or not: the account
-could not keep the agent from its sign-ins. Check for `landlock` in
-`/sys/kernel/security/lsm`, on Linux 6.2 or later.
+An account's chats and sign-ins need Linux 6.12 or newer with Landlock on
+(`uname -r`; `landlock` in `/sys/kernel/security/lsm`). On an older kernel the
+account could not keep the agent from its sign-ins, so none starts. On Ubuntu
+24.04: `sudo apt install --install-recommends linux-generic-hwe-24.04`, then
+reboot (Linux 7.0 as of 7 Dec 2026; a server stays on 6.8 until you do this).
+Ubuntu 22.04 has no kernel new enough (6.8 at most): move to 24.04 with that
+kernel, or to 26.04 (7.0).
 
 ## Agent accounts, one per subscription
 
