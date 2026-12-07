@@ -121,6 +121,24 @@ fn c27_0_the_persons_policy_decides_with_no_project_environment() {
     assert_eq!(c.hook(&c.project(), &[], "Read"), "allow");
 }
 
+/// A user with no record has no home: a `.derm` in the folder the hook runs
+/// in is not read in its place.
+#[test]
+#[ignore = "needs root"]
+fn a_user_with_no_record_has_no_policy() {
+    let c = Case::new("norecord");
+    private(&c.root.join("passwd"), "other:x:4242:4242::/:/bin/sh\n");
+    private(
+        &c.project().join("home/.derm/asks.json"),
+        r#"{"version":1,"askFallback":"harness"}"#,
+    );
+    for tool in ["Bash", "Read"] {
+        let (said, why) = c.hook_says(&c.project().join("home"), &[], tool);
+        assert_eq!(said, "deny", "{why}");
+        assert!(why.contains("no policy is read"), "{why}");
+    }
+}
+
 #[test]
 #[ignore = "needs root"]
 fn c27_1_a_projects_home_does_not_change_the_policy() {
