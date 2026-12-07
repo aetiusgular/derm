@@ -1720,15 +1720,6 @@ impl std::fmt::Display for LoadProblem {
 /// Largest policy file read, in bytes. A bigger one is treated as invalid.
 pub const MAX_POLICY_BYTES: u64 = 1024 * 1024;
 
-/// `$DERM_POLICY` if set and not empty, else `~/.derm/policy.json`. User-level
-/// only: no project-level file is ever read (contract, section 1).
-pub fn default_path() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("DERM_POLICY").filter(|p| !p.is_empty()) {
-        return Some(std::path::PathBuf::from(p));
-    }
-    crate::runtime::home_dir().map(|h| h.join(".derm").join("policy.json"))
-}
-
 /// Parses and checks a policy file's text against the schema's limits.
 pub fn parse(text: &str) -> Result<PolicyFile, LoadProblem> {
     let policy: PolicyFile =

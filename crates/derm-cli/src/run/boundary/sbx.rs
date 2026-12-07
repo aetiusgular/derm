@@ -38,7 +38,7 @@
 //! SB2: the chat id already starts with `derm-`, so the sandbox is named
 //! after the chat as it is, not `derm-derm-<id>`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -321,7 +321,8 @@ pub(crate) fn start(
     plan: &mut Plan,
     interactive: bool,
 ) -> Result<Sandbox, (u8, String)> {
-    let policy = derm_core::policy::default_path();
+    let set = std::env::var_os("DERM_POLICY").filter(|p| !p.is_empty());
+    let policy = kit_policy(set, derm_core::runtime::home_dir().as_deref()).map_err(|e| (2, e))?;
     let switch = std::env::var(super::kit::SWITCH).ok();
     start_with(
         sbx,
@@ -333,6 +334,25 @@ pub(crate) fn start(
             switch: switch.as_deref(),
         },
     )
+}
+
+/// The policy the kit carries: `DERM_POLICY` as set for `derm run`, else the
+/// one `~/.derm/gate.json` names, else `~/.derm/policy.json`. A gate.json
+/// that cannot be used stops the start: without a policy there is no kit.
+fn kit_policy(
+    set: Option<std::ffi::OsString>,
+    home: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(p) = set {
+        return Ok(Some(p.into()));
+    }
+    let Some(home) = home else {
+        return Ok(None);
+    };
+    let named = crate::gate::given::policy_path(home)?;
+    Ok(Some(
+        named.unwrap_or_else(|| home.join(".derm").join("policy.json")),
+    ))
 }
 
 /// Where [`start`] finds what derm's kit needs; tests give their own.
@@ -1457,5 +1477,27 @@ mod tests {
             s(&["run", "--name", "n", "-e", "A", "--", "-p", "x"])
         );
         assert_eq!(st.workload, "claude");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod kit_policy_tests {
+    use super::*;
+
+    #[test]
+    fn the_kit_carries_the_policy_gate_json_names_and_no_chat_starts_on_a_bad_one() {
+        let home = std::env::temp_dir().join(format!("derm-kitpol-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        derm_core::platform::set_private_dir(&home).unwrap();
+        let of = |set: Option<&str>| kit_policy(set.map(Into::into), Some(&home));
+        assert_eq!(of(None), Ok(Some(home.join(".derm/policy.json"))));
+        let file = crate::gate::given::gate_file(&home);
+        crate::run::write_private(&file, r#"{"version":1,"policy":"/srv/p.json"}"#).unwrap();
+        assert_eq!(of(None), Ok(Some("/srv/p.json".into())));
+        assert_eq!(of(Some("/mine.json")), Ok(Some("/mine.json".into())));
+        crate::run::write_private(&file, "{}").unwrap();
+        assert!(of(None).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

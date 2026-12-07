@@ -261,7 +261,7 @@ pub(crate) enum Kit {
 }
 
 /// The kit for `harness`, with the policy at `policy` (the person's,
-/// `derm_core::policy::default_path`), in a new private folder under
+/// `sbx::start`), in a new private folder under
 /// `parent`. `switch` is [`SWITCH`]'s value.
 ///
 /// No kit when derm has none for the harness, when the switch is `off`, or
