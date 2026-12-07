@@ -200,6 +200,8 @@ try {
   mkdirSync(`${OWNER_HOME}/.derm`, { recursive: true, mode: 0o700 });
   writeFileSync(`${OWNER_HOME}/.derm/policy.json`, JSON.stringify({ version: 1, rules: [{ tool: "bash", action: "ask" }] }));
   chmodSync(`${OWNER_HOME}/.derm/policy.json`, 0o600);
+  // No approver here to ask about the sign-in at the start (step S).
+  writeFileSync(`${OWNER_HOME}/.derm/settings.json`, JSON.stringify({ version: 1, signin: { pi: "auto" } }), { mode: 0o600 });
   sh("chown", ["-R", `${OWNER}:${OWNER}`, `${OWNER_HOME}/.derm`]);
   mkdirSync(RUNTIME, { recursive: true, mode: 0o700 });
   sh("chown", ["-R", `${OWNER}:${OWNER}`, `${OWNER_HOME}/.derm`]);
