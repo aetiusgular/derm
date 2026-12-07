@@ -74,9 +74,10 @@ pub struct LoadedPolicy {
 }
 
 impl LoadedPolicy {
-    /// `askFallback: "harness"`, beside a policy that loaded.
+    /// `askFallback: "harness"`, which a loader sets only beside a policy that
+    /// loaded, or with no policy file (`policy::may_opt_in`).
     pub fn asks_go_to_the_harness(&self) -> bool {
-        self.problem.is_none() && self.policy.ask_fallback == policy::AskFallback::Harness
+        self.policy.ask_fallback == policy::AskFallback::Harness
     }
 }
 

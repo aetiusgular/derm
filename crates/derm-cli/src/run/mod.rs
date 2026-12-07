@@ -1606,7 +1606,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // for `derm acp`'s answers (FPW-S2, FPWR-4, FPWR-5).
     let (mut policy_file, policy_problem) = load_policy_checked(&policy_path, false, &cwd);
     crate::gate::policy::ask_inside(&mut policy_file, Path::new(&home), Path::new(&cwd));
-    if policy_problem.is_none() {
+    if crate::gate::policy::may_opt_in(
+        policy_problem.as_deref(),
+        Path::new(&policy_path),
+        named_policy.is_none(),
+    ) {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
         #[cfg(not(unix))]

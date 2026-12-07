@@ -453,7 +453,11 @@ mod unix {
         };
         let on = r#"{"version":1,"askFallback":"harness"}"#;
         put(&asks, on, 0o600);
-        assert!(!opted(&[]), "no policy");
+        assert!(opted(&[]), "no policy file is needed");
+        std::os::unix::fs::symlink(t.safe.join("gone"), &policy).unwrap();
+        assert!(!opted(&[]), "a policy that is a link to nothing");
+        put(&policy, "{", 0o600);
+        assert!(!opted(&[]), "a policy that cannot be used");
         put(&policy, r#"{"version":1}"#, 0o600);
         assert!(opted(&[]));
         put(&asks, on, 0o666);
