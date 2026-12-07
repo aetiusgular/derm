@@ -57,7 +57,7 @@ Not covered: in omp, a later extension can also return `{ input }`, which replac
 
 ## The policy file
 
-`~/.derm/policy.json`, or the absolute path in `~/.derm/gate.json`. The format is `contracts/policy.md` in the derm repository. Make it yours alone:
+`~/.derm/policy.json`, or the file in `~/.derm` that `~/.derm/gate.json` names. The format is `contracts/policy.md` in the derm repository. Make it yours alone:
 
 ```bash
 mkdir -p ~/.derm && chmod 700 ~/.derm

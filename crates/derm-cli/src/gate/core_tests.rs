@@ -351,6 +351,11 @@ fn an_ask_resolves_by_the_approvers_answer() {
             "rule bash ask; ask needs an approver and the derm daemon is not reachable (x); to answer it yourself, start the agent with `derm run` (or `derm acp`) and keep `derm watch --approve` open in your own terminal, or decide it with a rule in ~/.derm/policy.json".into()
         )
     );
+    // Refused before any rule is read (`gate::given`): no such advice, and
+    // no one is asked.
+    let refused = Env::of(&[(crate::gate::given::REFUSED, "why")]);
+    let r = resolve_ask(&answer, &c, true, &refused, &|_| panic!("asked"));
+    assert_eq!(r, AskResolution::Deny("rule bash ask".into()));
     // Inside srt on Linux the approver is out of reach: only the rule works.
     crate::gate::daemon::IN_SRT.with(|c| c.set(Some(true)));
     let r = resolve_ask(

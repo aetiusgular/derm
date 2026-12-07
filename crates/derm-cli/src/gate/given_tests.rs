@@ -86,28 +86,130 @@ fn a_chat_file_is_a_plain_file_of_the_persons_alone() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// H-1b: a policy is named by its file name in `~/.derm`, where it is a plain
+/// file of the person's, so the guard on `~/.derm` covers it.
 #[cfg(unix)]
 #[test]
-fn gate_json_names_an_absolute_policy_and_is_the_persons() {
-    use std::os::unix::fs::PermissionsExt;
+fn gate_json_names_a_file_in_the_derm_folder_and_is_the_persons() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
     let home = home("gatejson");
     assert_eq!(policy_path(&home), Ok(None));
-    let file = gate_file(&home);
+    let (file, derm) = (gate_file(&home), home.join(".derm"));
     let put = |t: &str| crate::run::write_private(&file, t).unwrap();
-    put(r#"{"version":1,"policy":"/srv/p.json"}"#);
-    assert_eq!(policy_path(&home), Ok(Some("/srv/p.json".into())));
+    let outside = home.join("mypol.json");
+    crate::run::write_private(&outside, "{}").unwrap();
+    crate::run::write_private(&derm.join("strict.json"), "{}").unwrap();
+    symlink(&outside, derm.join("link.json")).unwrap();
+    crate::run::write_private(&derm.join("twice.json"), "{}").unwrap();
+    std::fs::hard_link(derm.join("twice.json"), home.join("second.json")).unwrap();
+    crate::run::write_private(&derm.join("open.json"), "{}").unwrap();
+    std::fs::set_permissions(derm.join("open.json"), PermissionsExt::from_mode(0o666)).unwrap();
+    let named = |p: &str| {
+        put(&serde_json::json!({"version": 1, "policy": p}).to_string());
+        policy_path(&home)
+    };
+    assert_eq!(named("strict.json"), Ok(Some(derm.join("strict.json"))));
+    for elsewhere in [
+        outside.to_str().unwrap(),
+        "../mypol.json",
+        "run/p.json",
+        "~/mypol.json",
+        "..",
+        "",
+    ] {
+        let why = named(elsewhere).unwrap_err();
+        assert!(why.contains("move"), "{elsewhere}: {why}");
+    }
     for bad in [
-        r#"{"version":1,"policy":"p.json"}"#,
-        r#"{"version":2,"policy":"/p"}"#,
-        r#"{"version":1,"policy":"/p","x":1}"#,
+        "link.json",
+        "twice.json",
+        "open.json",
+        "missing.json",
+        "run",
+    ] {
+        assert!(named(bad).is_err(), "{bad}");
+    }
+    for bad in [
+        r#"{"version":2,"policy":"strict.json"}"#,
+        r#"{"version":1,"policy":"strict.json","x":1}"#,
         "",
     ] {
         put(bad);
         assert!(policy_path(&home).is_err(), "{bad}");
     }
-    put(r#"{"version":1,"policy":"/srv/p.json"}"#);
+    named("strict.json").unwrap();
     std::fs::set_permissions(&file, PermissionsExt::from_mode(0o666)).unwrap();
     assert!(policy_path(&home).is_err());
+    named("strict.json").unwrap();
+    // A `~/.derm` that is a link: the folder it leads to has another name.
+    std::fs::rename(&derm, home.join("dots")).unwrap();
+    symlink(home.join("dots"), &derm).unwrap();
+    assert!(policy_path(&home).unwrap_err().contains("link"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The same rule for `DERM_POLICY` as the person sets it for `derm run`.
+#[cfg(unix)]
+#[test]
+fn derm_run_takes_a_derm_policy_only_from_the_derm_folder() {
+    let home = home("runpolicy");
+    let derm = home.join(".derm");
+    crate::run::write_private(&derm.join("strict.json"), "{}").unwrap();
+    crate::run::write_private(&home.join("mypol.json"), "{}").unwrap();
+    let of = |p: &str| run_policy(Some(p), &home);
+    let strict = Ok(Some(derm.join("strict.json")));
+    assert_eq!(of(derm.join("strict.json").to_str().unwrap()), strict);
+    assert_eq!(of(""), Ok(None));
+    assert_eq!(run_policy(None, &home), Ok(None));
+    for elsewhere in [
+        home.join("mypol.json"),
+        derm.join("../mypol.json"),
+        derm.join("run/p.json"),
+        "strict.json".into(),
+    ] {
+        let why = of(elsewhere.to_str().unwrap()).unwrap_err();
+        assert!(why.contains("DERM_POLICY") && why.contains("move"), "{why}");
+    }
+    crate::run::write_private(&gate_file(&home), r#"{"version":1,"policy":"strict.json"}"#)
+        .unwrap();
+    assert_eq!(run_policy(None, &home), strict);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// H-1b: the ordinary ways to a named policy from the project's folder ask.
+#[cfg(unix)]
+#[test]
+fn a_policy_gate_json_names_is_behind_the_guard_on_the_derm_folder() {
+    use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
+    let home = std::fs::canonicalize(home("guard")).unwrap();
+    let all = r#"{"version":1,"rules":[{"tool":"*","action":"allow"}]}"#;
+    crate::run::write_private(&home.join(".derm/mypol.json"), all).unwrap();
+    crate::run::write_private(&gate_file(&home), r#"{"version":1,"policy":"mypol.json"}"#).unwrap();
+    let env = Env::of(&[("HOME", &home.display().to_string())]);
+    let says = |tool: &str, input: serde_json::Value| {
+        // The chat started in the home folder: the policy is still used.
+        let (policy, problem) = crate::gate::policy::load_for_hook(&env, &home);
+        assert_eq!(problem, None);
+        let call = GateCall {
+            harness: "codex".into(),
+            tool: tool.into(),
+            tool_input: input,
+            ..GateCall::default()
+        };
+        decide_call(&LoadedPolicy { policy, problem }, &call, &env).action
+    };
+    use derm_core::policy::Action;
+    let write = serde_json::json!({"file_path": "../.derm/mypol.json", "content": "x"});
+    assert_eq!(says("Write", write), Action::Ask);
+    for c in [
+        "cp x ../.derm/mypol.json",
+        "cd ../.derm && cp x mypol.json",
+        "cd .. && cd .derm",
+        "mv ../.derm y",
+    ] {
+        let got = says("Bash", serde_json::json!({"command": c}));
+        assert_eq!(got, Action::Ask, "{c}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -184,10 +286,11 @@ fn a_hook_with_no_chat_file_refuses_on_what_a_run_or_a_person_set() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// H-1: the policy in use is a control file wherever it is.
+/// H-1: a `~/.derm/policy.json` that is a link: the file it leads to asks by
+/// these paths.
 #[cfg(unix)]
 #[test]
-fn the_policy_in_use_is_a_control_file_by_every_path_that_leads_to_it() {
+fn a_linked_policy_is_a_control_file_by_the_paths_that_lead_to_it() {
     use crate::gate::core::{decide_call, GateCall, LoadedPolicy};
     use derm_core::policy::Action;
     let home = std::fs::canonicalize(home("control")).unwrap();
@@ -248,11 +351,8 @@ fn the_policy_in_use_is_a_control_file_by_every_path_that_leads_to_it() {
             assert_eq!(action, Action::Allow, "{p}: {why}");
         }
     };
-    let named = serde_json::json!({"version": 1, "policy": link}).to_string();
-    crate::run::write_private(&gate_file(&home), &named).unwrap();
-    check();
-    // The same for a linked ~/.derm/policy.json.
-    std::fs::remove_file(gate_file(&home)).unwrap();
+    std::fs::create_dir_all(home.join(".derm")).unwrap();
+    derm_core::platform::set_private_dir(&home.join(".derm")).unwrap();
     std::os::unix::fs::symlink(&link, home.join(".derm/policy.json")).unwrap();
     check();
     let _ = std::fs::remove_dir_all(&home);

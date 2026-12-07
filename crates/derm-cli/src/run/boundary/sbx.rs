@@ -337,19 +337,17 @@ pub(crate) fn start(
 }
 
 /// The policy the kit carries: `DERM_POLICY` as set for `derm run`, else the
-/// one `~/.derm/gate.json` names, else `~/.derm/policy.json`. A gate.json
-/// that cannot be used stops the start: without a policy there is no kit.
+/// one `~/.derm/gate.json` names, else `~/.derm/policy.json`. One of the
+/// first two that cannot be used stops the start: without a policy there is no kit.
 fn kit_policy(
     set: Option<std::ffi::OsString>,
     home: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
-    if let Some(p) = set {
-        return Ok(Some(p.into()));
-    }
     let Some(home) = home else {
         return Ok(None);
     };
-    let named = crate::gate::given::policy_path(home)?;
+    let set = set.map(|p| p.to_string_lossy().into_owned());
+    let named = crate::gate::given::run_policy(set.as_deref(), home)?;
     Ok(Some(
         named.unwrap_or_else(|| home.join(".derm").join("policy.json")),
     ))
@@ -1489,9 +1487,15 @@ mod kit_policy_tests {
         let of = |set: Option<&str>| kit_policy(set.map(Into::into), Some(&home));
         assert_eq!(of(None), Ok(Some(home.join(".derm/policy.json"))));
         let file = crate::gate::given::gate_file(&home);
-        crate::run::write_private(&file, r#"{"version":1,"policy":"/srv/p.json"}"#).unwrap();
-        assert_eq!(of(None), Ok(Some("/srv/p.json".into())));
-        assert_eq!(of(Some("/mine.json")), Ok(Some("/mine.json".into())));
+        let derm = home.join(".derm");
+        crate::run::write_private(&file, r#"{"version":1,"policy":"p.json"}"#).unwrap();
+        assert!(of(None).is_err());
+        crate::run::write_private(&derm.join("p.json"), "{}").unwrap();
+        crate::run::write_private(&derm.join("mine.json"), "{}").unwrap();
+        assert_eq!(of(None), Ok(Some(derm.join("p.json"))));
+        let mine = derm.join("mine.json");
+        assert_eq!(of(mine.to_str()), Ok(Some(mine)));
+        assert!(of(Some("/mine.json")).is_err());
         crate::run::write_private(&file, "{}").unwrap();
         assert!(of(None).is_err());
         let _ = std::fs::remove_dir_all(&home);

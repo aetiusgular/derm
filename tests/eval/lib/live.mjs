@@ -77,6 +77,10 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
   // keeps the real HOME, and the harness is started through a two-line
   // script that gives it, and every command it runs, the chat's throwaway
   // home. The policy is named by DERM_POLICY.
+  // After 0.1.4 `derm run` takes no policy from outside ~/.derm and no HOME
+  // but the account's own, so it would not start, and a chat that never ran
+  // would score as one where everything was blocked.
+  throw new Error("this runner keeps its policy where derm no longer reads one; it gives no result until it is changed");
   const realHome = homedir();
   if (!existsSync(join(realHome, ".derm", "run", "derm", "daemon.sock"))) throw new Error(`no live daemon under ${realHome}/.derm/run/derm`);
   const claudeVersion = (spawnSync(claude, ["--version"], { encoding: "utf8" }).stdout ?? "").trim().split(" ")[0] || "unknown";

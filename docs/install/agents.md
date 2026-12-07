@@ -106,9 +106,12 @@ The setting is read from that file and nowhere else. It is off when the file is 
 ## Upgrading to this version
 
 - **Close every chat first.** A chat an older `derm run` started has no file this version reads. Its calls are refused, with the reason, until you restart it.
-- **`DERM_POLICY` is read by `derm run` only.** If you set it in your shell and start an agent without `derm run`, every call is refused until you name the file in `~/.derm/gate.json` (`{ "version": 1, "policy": "/absolute/path" }`, `chmod 600`) or unset the variable. `derm status` names the policy a gate reads.
+- **`DERM_POLICY` is read by `derm run` only.** If you set it in your shell and start an agent without `derm run`, every call is refused until you move the file into `~/.derm` and name it in `~/.derm/gate.json` (`{ "version": 1, "policy": "strict.json" }`, `chmod 600`), or unset the variable. `derm status` names the policy a gate reads.
+- **A policy of your own lives in `~/.derm`.** `gate.json` names it by its file name, and `DERM_POLICY` for `derm run` by its absolute path. `derm run` does not start with one kept anywhere else, or with a link.
 - **An older derm does not know `gate.json`** and reads `~/.derm/policy.json`. While one is still in use, keep your strictest rules there.
-- **The policy file is protected wherever it is.** A call that names it, a link to it or a folder above it asks, as for `~/.derm`. Listing such a folder by name asks too.
+- **A tool call that names `~/.derm` asks**, so one that names your policy file there does too. If `~/.derm/policy.json` is a link, most paths to the file it leads to ask as well, but not all: keep it a plain file. This checks what a call says, not what a program does once it runs.
+- **None of this protects you from a project you trust.** It can run commands as you through hooks of its own. `claude -p` does not ask whether you trust a folder: running it in one you have not checked is unsafe.
+- **Crush:** if you set `XDG_CONFIG_HOME` or `XDG_DATA_HOME` yourself, some of its MCP calls now ask.
 - **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns.
 - **`HOME` must be your account's home folder** for `derm run`, `acp`, `connect`, `init` and `setup`. They stop and say so when it is not.
 

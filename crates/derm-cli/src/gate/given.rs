@@ -11,7 +11,10 @@
 //!   first process that runs as this user there. An agents' user's paths
 //!   must lie in one folder of its owner's under root's `/run/derm-agent`.
 //!
-//! A policy kept elsewhere is named in `~/.derm/gate.json` ([`policy_path`]).
+//! `~/.derm/gate.json` can name another policy file in `~/.derm`
+//! ([`policy_path`]), and so can `DERM_POLICY` for `derm run`
+//! ([`run_policy`]). One anywhere else is not used: tool calls are judged by
+//! their text, and only `~/.derm` has a name that text can be held to.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -118,7 +121,8 @@ pub fn for_hook() -> Env {
 
 /// Why no call is allowed in a hook that has no chat file: its variables say
 /// a `derm run` gave it a chat, or a `DERM_POLICY` the person may have set
-/// for stricter rules. Nothing is taken from either; being there refuses.
+/// for stricter rules. Nothing is taken from either; being there refuses. A
+/// `gate.json` that cannot be used refuses too.
 fn refuse(
     env: &Env,
     started_with: &Env,
@@ -137,15 +141,20 @@ fn refuse(
     if argument.is_some() || chat.iter().any(|k| started_with.get(k).is_some()) {
         return Some(NO_FILE.into());
     }
-    let named = started_with.get("DERM_POLICY")?;
-    unused_policy(Path::new(named), &env.home()?)
+    let home = env.home()?;
+    if let Err(why) = policy_path(&home) {
+        return Some(format!("{why}; until then every call is refused"));
+    }
+    unused_policy(Path::new(started_with.get("DERM_POLICY")?), &home)
 }
 
-/// The policy a gate outside a `derm run` chat reads.
+/// The policy a gate outside a `derm run` chat reads. For a `gate.json` that
+/// cannot be used, that file, which is no policy: never the default.
 pub fn policy_in_use(home: &Path) -> PathBuf {
     match policy_path(home) {
         Ok(Some(p)) => p,
-        _ => home.join(".derm").join("policy.json"),
+        Ok(None) => home.join(".derm").join("policy.json"),
+        Err(_) => gate_file(home),
     }
 }
 
@@ -155,7 +164,7 @@ pub fn unused_policy(named: &Path, home: &Path) -> Option<String> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     (real(named) != real(&used)).then(|| {
         format!(
-            "DERM_POLICY is set, and a gate outside a `derm run` chat does not read it (it reads {}), so every call is refused: name your file in ~/.derm/gate.json ({{\"version\": 1, \"policy\": \"/absolute/path\"}}), or start the agent with `derm run`; or unset DERM_POLICY",
+            "DERM_POLICY is set, and a gate outside a `derm run` chat does not read it (it reads {}), so every call is refused: move your file into ~/.derm and name it in ~/.derm/gate.json ({{\"version\": 1, \"policy\": \"its-name.json\"}}), or start the agent with `derm run`; or unset DERM_POLICY",
             used.display()
         )
     })
@@ -333,6 +342,19 @@ fn hidden_by_the_sandbox(home: &Path) -> bool {
 fn read_own(home: &Path, file: &Path, private: bool) -> Result<String, String> {
     use std::io::Read;
     let shown = file.display();
+    let mut text = String::new();
+    open_own(home, file, private)?
+        .take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err(format!("{shown} is over {MAX_BYTES} bytes"));
+    }
+    Ok(text)
+}
+
+fn open_own(home: &Path, file: &Path, private: bool) -> Result<std::fs::File, String> {
+    let shown = file.display();
     #[cfg(unix)]
     let f = {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -384,14 +406,7 @@ fn read_own(home: &Path, file: &Path, private: bool) -> Result<String, String> {
         derm_core::platform::windows::open_private_file(file)
             .map_err(|e| format!("{shown}: {e}"))?
     };
-    let mut text = String::new();
-    (&f).take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{shown}: {e}"))?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err(format!("{shown} is over {MAX_BYTES} bytes"));
-    }
-    Ok(text)
+    Ok(f)
 }
 
 /// The given names in the start environment of the first process, from the
@@ -490,14 +505,52 @@ pub fn policy_path(home: &Path) -> Result<Option<PathBuf>, String> {
     let text = read_own(home, &file, false)?;
     let g: GateFile =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let policy = PathBuf::from(&g.policy);
-    if g.version != 1 || !policy.is_absolute() {
+    if g.version != 1 {
+        return Err(format!("{} is not version 1", file.display()));
+    }
+    if g.policy.contains(['/', '\\', ':']) || matches!(g.policy.as_str(), "" | "." | "..") {
         return Err(format!(
-            "{} must hold version 1 and an absolute policy path",
-            file.display()
+            "{} names \"{}\", and a policy is named by its file name in ~/.derm: move the file into ~/.derm and put its name alone in gate.json",
+            file.display(),
+            g.policy
         ));
     }
-    Ok(Some(policy))
+    in_the_derm_folder(home, g.policy.as_ref()).map(Some)
+}
+
+/// `name` in `~/.derm`: a plain file of the person's with one name, and no
+/// link on the way from the home folder.
+fn in_the_derm_folder(home: &Path, name: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    let derm = home.join(".derm");
+    if !std::fs::symlink_metadata(&derm).is_ok_and(|m| m.is_dir()) {
+        return Err(format!(
+            "{} is a link or no folder, so only its policy.json is read: make it a folder of its own to name another policy",
+            derm.display()
+        ));
+    }
+    let file = derm.join(name);
+    open_own(home, &file, false).map(|_| file)
+}
+
+/// The policy file `derm run` gives a chat's gate: `DERM_POLICY` as the
+/// person `set` it, else the one gate.json names, else `None`, the default.
+pub fn run_policy(set: Option<&str>, home: &Path) -> Result<Option<PathBuf>, String> {
+    let Some(set) = set.filter(|p| !p.trim().is_empty()) else {
+        return policy_path(home);
+    };
+    let p = Path::new(set);
+    let real = |d: &Path| std::fs::canonicalize(d).ok();
+    let here = p.is_absolute()
+        && p.parent().and_then(real).is_some()
+        && p.parent().and_then(real) == real(&home.join(".derm"));
+    match p.file_name() {
+        Some(name) if here => in_the_derm_folder(home, name)
+            .map(Some)
+            .map_err(|why| format!("DERM_POLICY: {why}")),
+        _ => Err(format!(
+            "DERM_POLICY names {set}, which is not a file directly in ~/.derm: move it there and set DERM_POLICY to its absolute path, or unset DERM_POLICY"
+        )),
+    }
 }
 
 #[cfg(test)]
