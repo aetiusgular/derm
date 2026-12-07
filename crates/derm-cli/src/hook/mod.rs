@@ -149,7 +149,8 @@ pub fn fail_closed(agent: &str, reason: &str) -> Reply {
     }
 }
 
-pub const USAGE: &str = "usage: derm hook <agent> <event> [--run-chat <chat> | --chat <chat>]
+pub const USAGE: &str =
+    "usage: derm hook <agent> <event> [--run-chat <chat> | --chat <chat>] [--gate-dir <folder>]
 
   The gate for an agent's command hook: the agent's hook input on stdin, its
   reply on stdout, stderr and the exit code (contracts/hook-dialects.md).
@@ -167,23 +168,26 @@ pub const RUN_CHAT: &str = "DERM_RUN_CHAT";
 pub fn main(args: &[String]) -> u8 {
     let agent = args.first().map(String::as_str).unwrap_or("");
     let event = args.get(1).map(String::as_str).unwrap_or("");
-    match &args[2.min(args.len())..] {
-        [] => {}
-        [flag, chat] if flag == "--run-chat" && !chat.trim().is_empty() => {
-            crate::gate::given::named_in_arguments(chat, true);
-        }
-        // The same chat file, for a chat with no daemon to hold its taint.
-        [flag, chat] if flag == "--chat" && !chat.trim().is_empty() => {
-            crate::gate::given::named_in_arguments(chat, false);
-        }
-        _ => {
-            let r = fail_closed(
-                agent,
-                "derm hook takes <agent> <event> [--run-chat <chat> | --chat <chat>]",
-            );
-            let _ = std::io::stdout().write_all(r.stdout.as_bytes());
-            let _ = std::io::stderr().write_all(r.stderr.as_bytes());
-            return r.exit;
+    for pair in args[2.min(args.len())..].chunks(2) {
+        match pair {
+            [flag, chat] if flag == "--run-chat" && !chat.trim().is_empty() => {
+                crate::gate::given::named_in_arguments(chat, true);
+            }
+            // The same chat file, for a chat with no daemon to hold its taint.
+            [flag, chat] if flag == "--chat" && !chat.trim().is_empty() => {
+                crate::gate::given::named_in_arguments(chat, false);
+            }
+            // The plugin whose launcher this is (`gate::real`).
+            [flag, folder] if flag == "--gate-dir" => crate::gate::real::gate_dir(folder),
+            _ => {
+                let r = fail_closed(
+                    agent,
+                    "derm hook takes <agent> <event> [--run-chat <chat> | --chat <chat>] [--gate-dir <folder>]",
+                );
+                let _ = std::io::stdout().write_all(r.stdout.as_bytes());
+                let _ = std::io::stderr().write_all(r.stderr.as_bytes());
+                return r.exit;
+            }
         }
     }
     let reply = answer(agent, event, &mut std::io::stdin().lock());

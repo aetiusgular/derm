@@ -56,7 +56,7 @@ pub const AGENTS: [&str; 7] = [
     "pi", "oh-my-pi", "opencode", "kilo", "openclaw", "amp", "cline",
 ];
 
-const USAGE: &str = "usage: derm gate serve --agent <pi|oh-my-pi|opencode|kilo|openclaw|amp|cline>";
+const USAGE: &str = "usage: derm gate serve --agent <pi|oh-my-pi|opencode|kilo|openclaw|amp|cline> [--gate-dir <folder>]";
 
 /// What one request may name, at most (a plugin's id, a label).
 const MAX_ID_CHARS: usize = 128;
@@ -135,6 +135,12 @@ fn parse_args(args: &[String]) -> Result<String, String> {
             "--agent" => {
                 let v = args.get(i + 1).ok_or("--agent needs a value")?;
                 agent = Some(v.clone());
+                i += 2;
+            }
+            // The plugin's own package (`gate::real`).
+            "--gate-dir" => {
+                let v = args.get(i + 1).ok_or("--gate-dir needs a value")?;
+                super::real::gate_dir(v);
                 i += 2;
             }
             a => {

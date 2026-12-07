@@ -120,6 +120,16 @@ const UNPLAIN: &[&str] = &[
 ];
 
 fn derm(root: &Path, home: &Path, args: &[&str], stdin: &Value) -> (String, String, bool) {
+    derm_with(root, home, args, stdin, &[])
+}
+
+fn derm_with(
+    root: &Path,
+    home: &Path,
+    args: &[&str],
+    stdin: &Value,
+    env: &[(&str, &Path)],
+) -> (String, String, bool) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_derm"))
         .args(args)
         // Not the project: a relative path is the chat's.
@@ -128,6 +138,7 @@ fn derm(root: &Path, home: &Path, args: &[&str], stdin: &Value) -> (String, Stri
         .env("PATH", "/usr/bin:/bin")
         .env("DERM_TEST_HOME", "env")
         .env("HOME", home)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -361,6 +372,76 @@ fn every_field_that_could_name_a_target_counts() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// derm's own code is a file that runs later: the program that decides, and
+/// the package of the plugin that started it.
+#[test]
+fn derms_own_code_asks() {
+    let s = scratch();
+    let home = s.0.join("u");
+    let clone = home.join("clone");
+    let own = clone.join("packages/derm-pi");
+    std::fs::create_dir_all(own.join("src")).unwrap();
+    std::fs::create_dir_all(clone.join("docs")).unwrap();
+    symlink(&own, home.join("p/own")).unwrap();
+    let exe = std::fs::canonicalize(env!("CARGO_BIN_EXE_derm")).unwrap();
+    symlink(&exe, home.join("p/exe")).unwrap();
+    let beside = exe.with_file_name("derm-real-location-test.txt");
+    // As the plugin's client names it (packages/derm-pi/src/serve/client.ts),
+    // with the variables that once did or might set to another folder.
+    let other = clone.join("packages/derm-pi-x");
+    std::fs::create_dir(&other).unwrap();
+    let set = ["DERM_GATE_DIR", "CLAUDE_PLUGIN_ROOT"].map(|k| (k, other.as_path()));
+    let serve = |tool: &str, input: Value| {
+        let call = json!({"id": 1, "op": "decide", "record": false, "call": {"tool": tool, "input": input}});
+        let own = own.to_str().unwrap();
+        let args = ["gate", "serve", "--agent", "pi", "--gate-dir", own];
+        let (out, err, _) = derm_with(&clone, &home, &args, &call, &set);
+        out.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .find_map(|v| v["action"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("{out}{err}"))
+    };
+    for (path, said) in [
+        (own.join("package.json"), "ask"),
+        (own.join("src/new/x.ts"), "ask"),
+        (home.join("p/own/README.md"), "ask"),
+        (exe.clone(), "ask"),
+        (home.join("p/exe"), "ask"),
+        (clone.join("docs/x.md"), "allow"),
+        (clone.join("packages/derm-pi-x/a.ts"), "allow"),
+        (beside.clone(), "allow"),
+    ] {
+        let input = json!({"path": path, "content": "x"});
+        assert_eq!(serve("write", input), said, "{path:?}");
+        let command = format!("cp a {}", path.display());
+        if !path.starts_with(home.join("p")) {
+            assert_eq!(
+                serve("bash", json!({"command": command})),
+                said,
+                "{command}"
+            );
+        }
+    }
+    for (command, said) in [
+        ("cp a packages/derm-pi/src/x.ts", "ask"),
+        ("cp a packages/derm-amp-plugin/x.ts", "allow"),
+        ("ls docs", "allow"),
+    ] {
+        assert_eq!(
+            serve("bash", json!({"command": command})),
+            said,
+            "{command}"
+        );
+    }
+    let (r, said) = ran(
+        &s.0,
+        &home,
+        "claude-code",
+        file_path(&exe.to_string_lossy()),
+    );
+    assert!(!r, "{said}");
 }
 
 /// A path that can be read two ways is judged by each. The project holds links
