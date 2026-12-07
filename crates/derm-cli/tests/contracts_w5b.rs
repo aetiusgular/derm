@@ -33,7 +33,7 @@ fn scratch(name: &str) -> PathBuf {
 
 fn derm() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_derm"));
-    c.env_clear();
+    c.env_clear().env("DERM_TEST_HOME", "env");
     c
 }
 
@@ -65,6 +65,7 @@ fn gate_serve_answers_the_fixture_exchange() {
     // which the base's first form of this test ran into (lane 5bC's request 3).
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
+    support::given::policy(&dir, &policy);
     let mut child = derm()
         .args(["gate", "serve", "--agent", "pi"])
         .env("HOME", &dir)
@@ -72,7 +73,6 @@ fn gate_serve_answers_the_fixture_exchange() {
         // folder its record is lost, and since the wave 6 phase 1 merge a
         // lost decision record denies in a hook with no chat token.
         .env("USERPROFILE", &dir)
-        .env("DERM_POLICY", &policy)
         .current_dir(&work)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

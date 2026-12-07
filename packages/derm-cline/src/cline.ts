@@ -95,9 +95,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function chatOf(conversationId: unknown, env: NodeJS.ProcessEnv): string | undefined {
-  const fromEnv = env.DERM_CHAT_ID?.trim();
-  if (fromEnv) return fromEnv;
+/** The session's own chat; under `derm run` the co-process uses the run's (C31). */
+function chatOf(conversationId: unknown): string | undefined {
   return typeof conversationId === "string" && conversationId !== "" ? conversationId : undefined;
 }
 
@@ -164,12 +163,12 @@ export function shellCommandsOf(input: unknown): string {
 
 /**
  * The tool name and input the gate checks for one Cline call. The chat is
- * `DERM_CHAT_ID`, else Cline's conversation id from the plugin's snapshot;
+ * Cline's conversation id from the plugin's snapshot;
  * the responder passes none from a request file, which the agent can write
  * (P-S5).
  */
 export function gateCallOf(toolName: string, input: unknown, ids: { toolCallId?: unknown; conversationId?: unknown }, env: NodeJS.ProcessEnv): GateCall {
-  const chat = chatOf(ids.conversationId, env);
+  const chat = chatOf(ids.conversationId);
   const base = {
     harness: HARNESS,
     ...(chat !== undefined ? { chat } : {}),

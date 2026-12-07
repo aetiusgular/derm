@@ -39,6 +39,8 @@ pub(crate) mod gate;
 // Windows twin yet).
 #[cfg(all(test, unix))]
 mod gate_tests;
+#[cfg(all(test, unix))]
+pub(crate) use gate_tests::launcher_for_tests;
 // The Windows half (fix pass 10, WW6R4-2): drive paths, junctions.
 #[cfg(all(test, windows))]
 mod gate_tests_windows;
@@ -766,7 +768,7 @@ fn connect(args: &[String], o: &Opts, preset: &Preset, ctx: &mut Ctx) -> Result<
             })
             .collect();
         known.extend(
-            names::policy_servers(&ctx.home, ctx.env)
+            names::policy_servers(&ctx.home)
                 .into_iter()
                 .map(|n| names::Named {
                     name: n,
@@ -953,9 +955,9 @@ fn check_names(preset: &Preset, user: &Path, ctx: &mut Ctx) -> u8 {
             );
         }
     }
-    let policy = names::policy_path(&ctx.home, ctx.env);
+    let policy = names::policy_path(&ctx.home);
     add(
-        names::policy_servers(&ctx.home, ctx.env),
+        names::policy_servers(&ctx.home),
         format!("policy {}", policy.display()),
     );
     let pairs = names::pairs(&all, form);

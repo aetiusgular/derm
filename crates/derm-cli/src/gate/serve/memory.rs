@@ -59,10 +59,7 @@ pub fn state_path(env: &Env) -> Option<PathBuf> {
             p.is_absolute().then(|| p.to_path_buf())
         }
         _ => {
-            let home = env
-                .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(PathBuf::from)
-                .or_else(derm_core::runtime::home_dir)?;
+            let home = env.home().or_else(derm_core::runtime::home_dir)?;
             Some(home.join(".derm").join("memory-index.json"))
         }
     }

@@ -1,3 +1,4 @@
+import { given } from "../../packages/derm-claude-plugin/src/testing/given.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -38,7 +39,7 @@ function gateServe(policyValue: unknown, agent: string, calls: Record<string, un
       input: `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`,
       encoding: "utf8",
       cwd: home,
-      env: { PATH: process.env.PATH ?? "", HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: join(home, "no-daemon.sock"), SystemRoot: process.env.SystemRoot ?? "" },
+      env: given({ PATH: process.env.PATH ?? "", DERM_TEST_HOME: "env", HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: join(home, "no-daemon.sock"), SystemRoot: process.env.SystemRoot ?? "" }) as NodeJS.ProcessEnv,
       timeout: 30_000,
     });
     return r.stdout.split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l) as Reply);

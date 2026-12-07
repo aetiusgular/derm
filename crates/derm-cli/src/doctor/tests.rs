@@ -77,6 +77,12 @@ fn copy_dir(from: &Path, to: &Path) {
             }
         } else if t.is_file() {
             std::fs::copy(e.path(), &dest).unwrap();
+            // The launcher finds the user record's home (C27); here a test's.
+            #[cfg(unix)]
+            if dest.ends_with("hooks/derm-gate.sh") {
+                let text = crate::connect::launcher_for_tests();
+                std::fs::write(&dest, text).unwrap();
+            }
         }
     }
 }

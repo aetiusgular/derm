@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import { defaultDeps, type Deps } from "./cline.ts";
 import { GateServe } from "./serve/client.ts";
 import { accessEntries } from "../../derm-pi/test/modes.ts";
@@ -77,7 +78,7 @@ function responder(dir: string, opts: { now?: () => number; log?: string[]; serv
   const log = opts.log ?? [];
   // The co-process is told the folder, as `main` tells it (approvals.check).
   const env = { DERM_POLICY: policyFile, ...daemon.env(), [APPROVAL_DIR_VAR]: opts.serveDir ?? dir };
-  const s = new GateServe({ agent: "cline", env, cwd: () => work, trusted: () => true, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "cline", env: given(env), cwd: () => work, trusted: () => true, locate: () => ({ path: DERM as string }) });
   live.push(s);
   const deps: Deps = { ...defaultDeps(env, () => work), serve: () => s };
   return new Responder({ dir, cwd: work, deps, log: (l) => log.push(l), ...(opts.now ? { now: opts.now } : {}), ...(opts.serveJudges !== undefined ? { serveJudges: opts.serveJudges } : {}) });
@@ -325,9 +326,9 @@ describe("the command", () => {
   });
   it.runIf(DERM !== undefined)("runs from its launcher, answers, and stops on SIGTERM with 0 (needs a derm build)", async () => {
     const dir = folder();
-    const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work], {
+    const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work, "--derm", DERM ?? ""], {
       // derm by its absolute path: the responder never looks it up on PATH (case 227).
-      env: { ...process.env, DERM_POLICY: policyFile, ...daemon.env(), DERM_BIN: DERM ?? "" },
+      env: given({ ...process.env, DERM_POLICY: policyFile, ...daemon.env() }) as NodeJS.ProcessEnv,
       stdio: ["ignore", "ignore", "pipe"],
     });
     let err = "";
@@ -349,8 +350,9 @@ describe("the command", () => {
   it.runIf(DERM !== undefined || !SERVE_JUDGES_FOLDER)("stops by itself when the agent it was started for exits", async () => {
     const dir = folder();
     const agent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 300)"]);
-    const env = SERVE_JUDGES_FOLDER ? { ...process.env, DERM_POLICY: policyFile, DERM_BIN: DERM ?? "" } : process.env;
-    const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work, "--until-pid", String(agent.pid)], { stdio: "ignore", env });
+    const env = SERVE_JUDGES_FOLDER ? (given({ ...process.env, DERM_POLICY: policyFile }) as NodeJS.ProcessEnv) : process.env;
+    const named = SERVE_JUDGES_FOLDER ? ["--derm", DERM ?? ""] : [];
+    const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work, "--until-pid", String(agent.pid), ...named], { stdio: "ignore", env });
     const code = await new Promise<number | null>((r) => child.on("exit", r));
     expect(code).toBe(0);
   });

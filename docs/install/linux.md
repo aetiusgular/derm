@@ -73,7 +73,7 @@ derm changes none of this. Without a root change, use `--boundary sbx` (Claude C
 
 | What | Where |
 |---|---|
-| Your policy | `~/.derm/policy.json` (`DERM_POLICY` moves it) |
+| Your policy | `~/.derm/policy.json` (`~/.derm/gate.json` names another) |
 | The daemon's socket, token and OTLP port | `~/.derm/run/derm/` (0700; the files 0600). Until eval pass 1 (E1-10) it was `$XDG_RUNTIME_DIR/derm/`; restart the daemon and the feed after an upgrade, and install the audit rules again |
 | The activity log | `$XDG_DATA_HOME/derm` or `~/.local/share/derm` |
 | Backups of configs `derm connect` changed | `~/.derm/backups/` |

@@ -1055,7 +1055,7 @@ const FINDS_DERM: &[&str] = &[
 /// that cannot start (case 70: some let the call through). So on Windows
 /// `--gate` refuses those three with the reason, as it refuses the `{derm}`
 /// rows ([`checked_self`]); the in-process plugins take only the derm
-/// `DERM_BIN` names there (`src/serve/client.ts`, `locateDerm`), so their
+/// a `derm-path` file names there (`src/serve/client.ts`, `locateDerm`), so their
 /// note says that. `None` for every other agent.
 pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
     match agent {
@@ -1066,10 +1066,10 @@ pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
             "on Windows derm's {agent} gate cannot run in this build: the plugin's hooks file starts /bin/sh on hooks/derm-gate.sh, which Windows does not have, and an agent may run a call whose hook cannot start (rules case 70); nothing is registered (lane 5bF's Windows half, contracts/hook-dialects.md 9.1)"
         ))),
         "opencode" => Some(Ok(
-            "on Windows OpenCode's gate runs the derm DERM_BIN names (`derm run` sets it to itself), else the derm.exe named in derm-path beside opencode.json, by that absolute path, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); derm connect wrote derm-path only after checking that only its owner can write this derm.exe and its folder".into(),
+            "on Windows OpenCode's gate runs the derm named in ~/.derm/run/derm-path (`derm run` writes itself there), else the derm.exe named in derm-path beside opencode.json, by that absolute path, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); derm connect wrote derm-path only after checking that only its owner can write this derm.exe and its folder".into(),
         )),
         "pi" | "oh-my-pi" | "kilo" | "openclaw" => Some(Ok(format!(
-            "on Windows {agent}'s gate runs only the derm DERM_BIN names, which `derm run` sets to itself, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); with no DERM_BIN it refuses every call (rules case 227)"
+            "on Windows {agent}'s gate runs only the derm named in ~/.derm/run/derm-path, where `derm run` writes itself, and runs it without checking who may write it (Node cannot read that there; case 109 does not hold on Windows yet, FP2-S10); with no such file it refuses every call (rules case 227)"
         ))),
         _ => None,
     }

@@ -1,3 +1,4 @@
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,7 +48,7 @@ afterEach(async () => {
   for (const r of roots.splice(0)) removeRoot(r);
 });
 
-function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[]; policyInProject?: boolean; locateProblem?: string } = {}) {
+function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?: boolean; policy?: string | null; mode?: number; uid?: number; env?: Record<string, string>; tools?: { name: string; description?: string }[]; policyInProject?: boolean; locateProblem?: string; settings?: object } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "derm-pi-gate-")));
   roots.push(root);
   const home = join(root, "home");
@@ -64,6 +65,7 @@ function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?:
     setMode(policyPath, (opts.mode ?? 0o600) & 0o777);
     if (opts.uid !== undefined) chownSync(policyPath, opts.uid, opts.uid);
   }
+  if (opts.settings !== undefined) writeFileSync(join(home, ".derm", "settings.json"), JSON.stringify(opts.settings), { mode: 0o600 });
   // A project can plant a policy in its own folder and name it.
   const planted = join(project, "evil-policy.json");
   if (opts.policyInProject) {
@@ -73,13 +75,14 @@ function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?:
   // No daemon: with askFallback an ask is Pi's own card (approve answers
   // "harness"), and without it a block (C25).
   // USERPROFILE: the Rust gate's home on Windows (WB-P1-1).
-  const env: Record<string, string> = { HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: join(root, "no-daemon.sock"), ...(opts.policyInProject ? { DERM_POLICY: planted } : {}), ...opts.env };
+  const env: Record<string, string> = { DERM_TEST_HOME: "env", HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: join(root, "no-daemon.sock"), ...(opts.policyInProject ? { DERM_POLICY: planted } : {}), ...opts.env };
   let envReads = 0;
   let starts = 0;
   let serve: GateServe | undefined;
   const client = new FakeRpcClient((r) => (opts.answer ? opts.answer(r) : { confirmed: true }));
   const pi = fakePi({ client, ...(opts.hasUI !== undefined ? { hasUI: opts.hasUI } : {}), ...(opts.tools ? { tools: opts.tools } : {}) });
   const gate = createGate({
+    home,
     env: () => {
       envReads++;
       return env;
@@ -87,7 +90,7 @@ function setup(opts: { optIn?: boolean; answer?: (r: unknown) => Answer; hasUI?:
     serve: () => {
       starts++;
       if (serve === undefined) {
-        serve = new GateServe({ agent: "pi", env, cwd: () => project, trusted: (u) => u === UID, locate: () => (opts.locateProblem !== undefined ? { problem: opts.locateProblem } : { path: DERM as string }) });
+        serve = new GateServe({ agent: "pi", env: given(env), cwd: () => project, trusted: (u) => u === UID, locate: () => (opts.locateProblem !== undefined ? { problem: opts.locateProblem } : { path: DERM as string }) });
         serves.push(serve);
       }
       return serve;
@@ -369,7 +372,7 @@ describeDerm("the policy file (contract section 1; rules section 5, item 4)", ()
     expect(await t.call("read", { path: "a" })).toEqual({ block: true, reason: "Blocked by derm: rule read deny" });
   });
 
-  it("a chat rule matches DERM_CHAT_ID, else the Pi session id", async () => {
+  it("a chat rule matches the chat derm run gave, else the Pi session id", async () => {
     const policy = policyText({ rules: [{ tool: "*", chat: "chat-locked", action: "deny" }, { tool: "read", action: "allow" }] });
     const a = setup({ policy, env: { DERM_CHAT_ID: "chat-locked" } });
     expect(await a.call("read", { path: "x" })).toMatchObject({ block: true });
@@ -436,8 +439,10 @@ describe("tool_result redaction", () => {
     expect(await s.pi.emit("tool_result", result([{ type: "text", text: "hello" }]))).toBeUndefined();
   });
 
-  it("DERM_REDACT=0 turns it off", async () => {
-    const s = setup({ env: { DERM_REDACT: "0" } });
+  it("redactResults false in the person's settings turns it off, and no variable does (C31)", async () => {
+    const left = setup({ env: { DERM_REDACT: "0" } });
+    expect(await left.pi.emit("tool_result", result([{ type: "text", text: "password: hunter22" }]))).toBeDefined();
+    const s = setup({ settings: { version: 1, pi: { redactResults: false } } });
     expect(await s.pi.emit("tool_result", result([{ type: "text", text: "password: hunter22" }]))).toBeUndefined();
   });
 });

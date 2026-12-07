@@ -76,7 +76,9 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, S
 }
 
 fn home() -> Option<String> {
-    std::env::var("HOME").ok().filter(|h| h.starts_with('/'))
+    let home = derm_core::runtime::home_dir()?;
+    let home = home.into_os_string().into_string().ok();
+    home.filter(|h| h.starts_with('/'))
 }
 
 /// The runtime folder for `uid` as a string, the way `socket_path` finds

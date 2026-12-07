@@ -45,14 +45,9 @@ pub const DEADLINE: Duration = super::super::locallog::DEADLINE;
 pub use derm_tap::results::state::{Mark, State};
 const MAX_FILE: u64 = 1 << 20;
 
-/// The hook's home folder (lane 6B's rule: `HOME`, `USERPROFILE` on
-/// Windows, absolute only).
+/// The person's home folder.
 pub fn home(env: &Env) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let k = "USERPROFILE";
-    #[cfg(not(windows))]
-    let k = "HOME";
-    env.get(k).map(PathBuf::from).filter(|p| p.is_absolute())
+    env.home()
 }
 
 /// `~/.derm/local/<chat>.taint.json`.

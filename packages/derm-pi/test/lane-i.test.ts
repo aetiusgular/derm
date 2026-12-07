@@ -9,7 +9,8 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createGate } from "../extensions/gate.ts";
-import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
+import { piSwitch } from "../src/content-switch.ts";
+import { deepFreeze } from "../src/freeze.ts";
 import { harnessId, OMP, ompToolName } from "../src/harness.ts";
 import type { ToolCallResult } from "../src/pi-api.ts";
 import { FakeRpcClient, fakePi } from "./fake-pi.ts";
@@ -27,11 +28,16 @@ function realFor(rules: object[], opts: { servers?: string[]; env?: Record<strin
   return r;
 }
 
-function setup(rules: object[], opts: { harness?: string; servers?: string[]; env?: Record<string, string> } = {}) {
+function freezeOff(home: string): void {
+  writeFileSync(path.join(home, ".derm", "settings.json"), JSON.stringify({ version: 1, pi: { freezeInput: false } }), { mode: 0o600 });
+}
+
+function setup(rules: object[], opts: { harness?: string; servers?: string[]; env?: Record<string, string>; freezeOff?: boolean } = {}) {
   const r = realFor(rules, opts);
+  if (opts.freezeOff) freezeOff(r.home);
   const client = new FakeRpcClient(() => ({ confirmed: false }));
   const pi = fakePi({ client });
-  createGate({ env: () => r.env, serve: r.serve, ...(opts.harness ? { harness: opts.harness } : {}) })(pi.api);
+  createGate({ env: () => r.env, serve: r.serve, home: r.home, ...(opts.harness ? { harness: opts.harness } : {}) })(pi.api);
   const event = (toolName: string, input: Record<string, unknown>) => ({ type: "tool_call" as const, toolName, toolCallId: "c1", input });
   const call = (e: ReturnType<typeof event>) => pi.emit("tool_call", e) as Promise<ToolCallResult | undefined>;
   return { pi, call, event, client };
@@ -121,8 +127,9 @@ describe("the allowed input is the input that runs (BX9)", () => {
 
   itDerm("code that changes the input while the card is open cannot change what a yes runs (FP1-S6)", async () => {
     const policy = { version: 1, askTimeoutSeconds: 1, rules: [{ tool: "bash", action: "ask" }] };
-    for (const env of [{}, { DERM_PI_FREEZE_INPUT: "0" }]) {
+    for (const off of [false, true]) {
       const r = realFor(policy.rules);
+      if (off) freezeOff(r.home);
       const e = { type: "tool_call" as const, toolName: "bash", toolCallId: "c1", input: { command: "ls" } as Record<string, unknown> };
       let shown = "";
       const pi = fakePi({
@@ -137,10 +144,10 @@ describe("the allowed input is the input that runs (BX9)", () => {
           return { confirmed: true };
         }),
       });
-      createGate({ env: () => ({ ...r.env, ...env }), serve: r.serve })(pi.api);
+      createGate({ env: () => r.env, serve: r.serve, home: r.home })(pi.api);
       const out = await pi.emit("tool_call", e);
       expect(shown).toContain("ls");
-      if ("DERM_PI_FREEZE_INPUT" in env) {
+      if (off) {
         expect(out).toMatchObject({ block: true, reason: expect.stringContaining("input changed while you were asked") });
       } else {
         expect(out).toBeUndefined();
@@ -158,10 +165,13 @@ describe("the allowed input is the input that runs (BX9)", () => {
     expect(Object.isFrozen(e.input)).toBe(true);
   });
 
-  itDerm("DERM_PI_FREEZE_INPUT=0 turns it off", async () => {
-    expect(freezeEnabled({ DERM_PI_FREEZE_INPUT: "0" })).toBe(false);
-    expect(freezeEnabled({})).toBe(true);
-    const s = setup([{ tool: "bash", action: "allow" }], { env: { DERM_PI_FREEZE_INPUT: "0" } });
+  itDerm("freezeInput false in the person's settings turns it off, and no variable does (C31)", async () => {
+    const left = setup([{ tool: "bash", action: "allow" }], { env: { DERM_PI_FREEZE_INPUT: "0" } });
+    const held = left.event("bash", { command: "ls" });
+    expect(await left.call(held)).toBeUndefined();
+    expect(Object.isFrozen(held.input)).toBe(true);
+    const s = setup([{ tool: "bash", action: "allow" }], { freezeOff: true });
+    expect(piSwitch("freezeInput", "/h", () => "{}")).toBe(true);
     const e = s.event("bash", { command: "ls" });
     expect(await s.call(e)).toBeUndefined();
     expect(Object.isFrozen(e.input)).toBe(false);

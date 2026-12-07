@@ -1,0 +1,6 @@
+# The tests' homes are scratch folders. derm finds a person's home in the
+# system's record of the user; a debug build started with this variable takes
+# it from HOME instead (crates/derm-core/src/runtime.rs, home_from_env). A
+# release build has no such switch.
+[env]
+DERM_TEST_HOME = "env"

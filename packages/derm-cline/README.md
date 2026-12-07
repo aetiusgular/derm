@@ -50,4 +50,4 @@ or `cline plugin install /abs/path/derm/packages/derm-cline`, which copies a loc
 
 ## Environment
 
-`DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else Cline's conversation id). The plugin reads them in Cline's process (run: the plugin ran in the CLI's process with the run's environment); the responder in its own.
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else Cline's conversation id.

@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import entry from "../index.ts";
 const REDACTED = "[redacted by derm]"; // the gate's mark (derm_core::redact)
 import { DERM_PRIORITY, afterToolCall, beforeToolCall, defaultDeps, toolForGate, type Deps } from "./openclaw.ts";
@@ -41,7 +42,7 @@ const ownPolicy = path.join(root, ".derm", "policy.json");
 mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
 writeFileSync(ownPolicy, readFileSync(policyFile), { mode: 0o600 });
 writeFileSync(path.join(path.dirname(ownPolicy), "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
-const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
+const own = { DERM_TEST_HOME: "env", HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -63,7 +64,7 @@ afterAll(async () => {
 // One co-process per environment, with derm by its absolute path (case 227).
 function deps(extra: Record<string, string> = {}): Deps {
   const e = { DERM_POLICY: policyFile, ...daemon.env(), ...extra };
-  const s = new GateServe({ agent: "openclaw", env: e, cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "openclaw", env: given(e), cwd: () => project, trusted: () => true, locate: () => ({ path: DERM as string }) });
   live.push(s);
   return { ...defaultDeps(e), serve: () => s };
 }

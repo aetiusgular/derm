@@ -9,9 +9,8 @@
 # (contracts/hook-dialects.md 9.1; rules case 227). Until wave 5b the hooks
 # file ran `node` found on PATH, and a project's settings `env.PATH` chose
 # which node ran derm's gate (note BC, BC-3, run). Nothing here looks a
-# program up on PATH, and nothing here reads a variable a project can set,
-# except HOME, which no project setting reaches in Claude Code (note BC
-# section 3, run) and which is used only when it is absolute.
+# program up on PATH, and nothing here reads a variable a project can set:
+# the home is the one in the system's record of your user, not HOME.
 #
 # The folders are the ones derm's installs use, in the order the in-process
 # plugins try them (packages/*/src/serve/client.ts, installCandidates; a
@@ -182,14 +181,22 @@ if [ "$sys" = Darwin ] && [ -x /usr/bin/id ] && groups=$(/usr/bin/id -G 2>/dev/n
   esac
 fi
 local_bin=
-case "${HOME-}" in /?*) local_bin=${HOME%/}/.local/bin/derm ;; esac
+# `~name` is read from the user record (POSIX sh, tilde expansion). Only a
+# plain name is given to eval.
+home=
+name=$(/usr/bin/id -un 2>/dev/null) || name=
+case "$name" in
+  "" | [!A-Za-z0-9_]* | *[!A-Za-z0-9._-]*) ;;
+  *) eval "home=~$name" ;;
+esac
+case "$home" in /?*) local_bin=${home%/}/.local/bin/derm ;; esac
 
 # The first derm that is there decides. One that is there and refused stops
 # the call with its reason; the launcher never goes on to the next folder's
 # derm, which hid the refusal and ran a derm you did not mean (MW5B-5,
 # BW5B-R3), as ssh stops at a ~/.ssh/config with bad permissions and passes
 # over a missing one (OpenSSH readconf.c, read_config_file).
-# The candidates as whole words: HOME may hold a space or a glob character
+# The candidates as whole words: the home may hold a space or a glob character
 # (FP2-S2), and $brew is fixed text with none.
 # shellcheck disable=SC2086
 set -- $brew /usr/bin/derm

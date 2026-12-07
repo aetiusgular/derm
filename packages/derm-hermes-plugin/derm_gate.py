@@ -38,6 +38,11 @@ import os
 import stat
 import subprocess
 import sys
+
+try:
+    import pwd
+except ImportError:
+    pwd = None
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -165,6 +170,16 @@ def trusted_file(path: Path, derm: bool = False) -> Optional[str]:
     return None
 
 
+def own_home() -> Path:
+    """The person's home, from the system's record of the user, never from HOME."""
+    if pwd is None:  # Windows: this plugin finds no derm by folder there.
+        return Path(os.path.expanduser("~"))
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError as exc:
+        raise RuntimeError("your user record names no home folder") from exc
+
+
 def install_candidates(home: Path, macos: bool) -> list:
     """Where derm's own installs put it, in the order the plugins' launcher,
     the in-process clients and derm connect try them (one list, case 112;
@@ -199,7 +214,7 @@ def find_derm(plugin_dir: Path = HERE, home: Optional[Path] = None, candidates: 
         if why is not None:
             raise RuntimeError(f"the derm {DERM_PATH_FILE} names is not used: {why}")
         return str(derm)
-    home = home if home is not None else Path(os.path.expanduser("~"))
+    home = home if home is not None else own_home()
     if candidates is None:
         candidates = install_candidates(home, sys.platform == "darwin")
     for derm in candidates:

@@ -230,6 +230,25 @@ fn own_token() -> Option<OwnedHandle> {
     process_token(unsafe { GetCurrentProcess() })
 }
 
+/// This user's profile folder, from the token and the system's profile list
+/// (`GetUserProfileDirectoryW`), not from `USERPROFILE`.
+pub fn profile_dir() -> Option<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
+    let token = own_token()?;
+    let mut len = 0u32;
+    // SAFETY: with no buffer the call only writes the length it needs.
+    unsafe { GetUserProfileDirectoryW(sys::raw(&token), std::ptr::null_mut(), &mut len) };
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` UTF-16 units.
+    let ok = unsafe { GetUserProfileDirectoryW(sys::raw(&token), buf.as_mut_ptr(), &mut len) };
+    if ok == 0 {
+        return None;
+    }
+    let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    (end > 0).then(|| std::ffi::OsString::from_wide(&buf[..end]).into())
+}
+
 /// The user a running process belongs to, read from its token. `None` when
 /// the process is gone or we may not query it.
 pub fn user_of_process(pid: u32) -> Option<UserId> {

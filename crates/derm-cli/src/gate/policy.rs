@@ -215,8 +215,10 @@ fn policy_folder_private(folder: &Path) -> bool {
         .is_ok_and(|real| derm_core::platform::windows::only_owner_writes(&real))
 }
 
-/// The policy a gate reads (`loadPolicyFrom` in the hook core): `DERM_POLICY`
-/// when set, else `~/.derm/policy.json`, by [`load_policy_checked`]'s rules,
+/// The policy a gate reads (`loadPolicyFrom` in the hook core): the one
+/// `derm run` gave the chat (`DERM_POLICY` in [`super::given::for_hook`]'s
+/// environment), else the one `~/.derm/gate.json` names, else
+/// `~/.derm/policy.json`, by [`load_policy_checked`]'s rules,
 /// with a relative `DERM_POLICY` refused (FPWR2-5). On Unix the file's owner
 /// is judged by the trusted owners (`derm_core::owner`; under an agents' user,
 /// the person it works for, note BB BBR-4) and not by the real uid alone; on
@@ -225,8 +227,26 @@ pub(crate) fn load_for_hook(
     env: &crate::gate::daemon::Env,
     cwd: &Path,
 ) -> (derm_core::policy::PolicyFile, Option<String>) {
-    let set = env.raw("DERM_POLICY").filter(|p| !p.trim().is_empty());
-    if let Some(p) = set {
+    let home = env
+        .home()
+        .or_else(derm_core::runtime::home_dir)
+        .unwrap_or_default();
+    let mut set = env
+        .raw("DERM_POLICY")
+        .filter(|p| !p.trim().is_empty())
+        .map(str::to_string);
+    if set.is_none() && !here_the_agent_can_write(&home, &super::given::gate_file(&home)) {
+        match super::given::policy_path(&home) {
+            Ok(named) => set = named.map(|p| p.to_string_lossy().into_owned()),
+            Err(why) => {
+                return (
+                    derm_core::policy::PolicyFile::default(),
+                    Some(format!("{why}; not used, so every call asks")),
+                )
+            }
+        }
+    }
+    if let Some(p) = &set {
         if !Path::new(p).is_absolute() {
             return (
                 derm_core::policy::PolicyFile::default(),
@@ -234,12 +254,7 @@ pub(crate) fn load_for_hook(
             );
         }
     }
-    let home = env
-        .get(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .or_else(derm_core::runtime::home_dir)
-        .unwrap_or_default();
-    let path = match set {
+    let path = match &set {
         Some(p) => PathBuf::from(p),
         None => home.join(".derm").join("policy.json"),
     };
@@ -320,10 +335,7 @@ pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
 pub(crate) fn asks_go_to_the_harness(home: Option<&Path>) -> bool {
     let mut env = crate::gate::daemon::Env::process();
     if let Some(h) = home {
-        env = env.with(
-            if cfg!(windows) { "USERPROFILE" } else { "HOME" },
-            &h.to_string_lossy(),
-        );
+        env = env.with(derm_core::runtime::HOME_VAR, &h.to_string_lossy());
     }
     let cwd = std::env::current_dir().unwrap_or_default();
     let (policy, problem) = load_for_hook(&env, &cwd);

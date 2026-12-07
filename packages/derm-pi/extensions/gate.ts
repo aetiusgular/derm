@@ -6,7 +6,8 @@
 //   Any error blocks (Pi blocks on a handler error as well:
 //   docs/extensions.md:375, agent-session.js:325-345).
 // - `tool_result`: secret-like text is redacted before the model reads it
-//   (src/redact.ts). `DERM_REDACT=0` turns it off.
+//   (src/redact.ts). `"pi": {"redactResults": false}` in
+//   ~/.derm/settings.json turns it off.
 // - `user_bash` (`!` and `!!` commands you type): the reject list only, the
 //   gate's own (`reject`, contracts/gate-serve.md 2.6); a hit returns a
 //   refusal instead of running (types.d.ts:1100-1108; runner.js:51-75), and
@@ -43,11 +44,12 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { askUser, cardText } from "../src/ask.ts";
-import { deepFreeze, freezeEnabled } from "../src/freeze.ts";
+import { piSwitch } from "../src/content-switch.ts";
+import { deepFreeze } from "../src/freeze.ts";
 import { harnessId } from "../src/harness.ts";
 import { inputTextFor } from "../src/input-text.ts";
 import { ownedByTrusted } from "../src/owner.ts";
-import { approve, decide, rejected, ServeUnavailable, sharedServe, unavailable, type Call, type GateServe } from "../src/serve/client.ts";
+import { approve, decide, ownHome, rejected, ServeUnavailable, sharedServe, unavailable, type Call, type GateServe } from "../src/serve/client.ts";
 import {
   DECISION_CHANNEL,
   type DecisionNotice,
@@ -74,6 +76,8 @@ export interface GateOptions {
   harness?: string;
   /** The co-process for a folder; tests pass their own. */
   serve?: (env: Record<string, string | undefined>, cwd: string, harness: string) => GateServe;
+  /** The person's home, for ~/.derm/settings.json; tests set it. */
+  home?: string;
 }
 
 /** The co-process this host process shares for `cwd` (src/serve/client.ts). */
@@ -99,9 +103,8 @@ function replaceInPlace(target: unknown, source: unknown): boolean {
   return true;
 }
 
-function chatFor(env: Record<string, string | undefined>, ctx: PiContext): string | undefined {
-  const fromEnv = env.DERM_CHAT_ID;
-  if (fromEnv !== undefined && fromEnv !== "") return fromEnv;
+/** Pi's own session; under `derm run` the co-process uses the run's chat (C31). */
+function chatFor(ctx: PiContext): string | undefined {
   try {
     return ctx.sessionManager.getSessionId();
   } catch {
@@ -187,11 +190,12 @@ export function createGate(options: GateOptions = {}) {
     };
 
     const harness = options.harness ?? HARNESS;
+    const home = () => options.home ?? ownHome();
     const serveFor = options.serve ?? defaultServe;
 
     /** After an allow: freeze the input the gate saw, so it is the input that runs (BX9). */
     const sealed = (event: ToolCallEvent): ToolCallResult | undefined => {
-      if (!freezeEnabled(environment())) return undefined;
+      if (!piSwitch("freezeInput", home())) return undefined;
       return deepFreeze(event.input) ? undefined : block("tool input nested too deep to hold still");
     };
 
@@ -201,7 +205,7 @@ export function createGate(options: GateOptions = {}) {
       try {
         const e = environment();
         const s = serveFor(e, cwdOf(ctx) ?? process.cwd(), harness);
-        const chat = chatFor(e, ctx);
+        const chat = chatFor(ctx);
         const description = describeTool(event.toolName);
         const call: Call = {
           tool: event.toolName,
@@ -255,7 +259,7 @@ export function createGate(options: GateOptions = {}) {
         const outcome = await askUser(ctx, `derm: allow ${normalized}?`, cardMessage(event.toolName, d.reason, d.askTimeoutSeconds, inputText), d.askTimeoutSeconds * 1000);
         switch (outcome) {
           case "yes":
-            // With the freeze off (DERM_PI_FREEZE_INPUT=0) the input could still
+            // With the freeze off (`pi.freezeInput`) the input could still
             // change; a yes counts only for the text the card showed.
             if (inputTextFor(normalized, event.input) !== inputText) {
               announce({ ...base, toolNameNormalized: normalized, decision: "reject", reason: "input changed while asking" });
@@ -287,8 +291,7 @@ export function createGate(options: GateOptions = {}) {
     });
 
     pi.on("tool_result", (event: ToolResultEvent): ToolResultResult | undefined => {
-      const off = environment().DERM_REDACT;
-      if (off === "0" || off === "off") return undefined;
+      if (!piSwitch("redactResults", home())) return undefined;
       const kinds = new Set<string>();
       let changed = false;
       const content = event.content.map((item) => {

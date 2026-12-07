@@ -203,7 +203,7 @@
       "os": "windows",
       "name": "OpenCode",
       "package": "@aetiusgular/derm-opencode-plugin",
-      "source": "fix pass 6 (note BE section 3.2, Tony's call of 15 Nov 2026): the opencode row's steps, and derm-path beside opencode.json, which the plugin's serve client reads on Windows after DERM_BIN (packages/derm-pi/src/serve/client.ts locateDerm); OpenCode 1.19.4's global folder is $XDG_CONFIG_HOME/opencode or ~/.config/opencode on every system (packages/core/src/global.ts:3,13; xdg-basedir 5.1.0 index.js:10-11)",
+      "source": "fix pass 6 (note BE section 3.2, Tony's call of 15 Nov 2026): the opencode row's steps, and derm-path beside opencode.json, which the plugin's serve client reads on Windows after ~/.derm/run/derm-path, which derm run writes (packages/derm-pi/src/serve/client.ts locateDerm); OpenCode 1.19.4's global folder is $XDG_CONFIG_HOME/opencode or ~/.config/opencode on every system (packages/core/src/global.ts:3,13; xdg-basedir 5.1.0 index.js:10-11)",
       "marker": "derm-opencode-plugin",
       "installedIf": ["~/.config/opencode"],
       "cli": "opencode",
@@ -247,7 +247,7 @@
         }
       ],
       "notes": [
-        "derm-path names this derm.exe by its absolute path; the plugin runs it when DERM_BIN is not set (outside derm run), and refuses every call when neither names a derm it can run.",
+        "derm-path names this derm.exe by its absolute path; the plugin runs it when derm run has not written ~/.derm/run/derm-path, and refuses every call when neither names a derm it can run; it looks in ~/.config/opencode whatever XDG_CONFIG_HOME says.",
         "derm writes the last of config.json, opencode.json and opencode.jsonc that exists: OpenCode merges them in that order and a later `plugin` list replaces an earlier one.",
         "The `permission` keys keep OpenCode's own prompts as a second layer. They only narrow: an allow becomes ask, a key is added only beside allows and asks, and a deny, a pattern list or a `tools` switch set to false is left as it is.",
         "A project's own opencode.json, OPENCODE_PERMISSION, OPENCODE_CONFIG_DIR's files and an agent's own `permission` are read after these files and can override them; derm does not see them."

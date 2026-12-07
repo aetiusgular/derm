@@ -729,6 +729,13 @@ impl Paths {
     }
 }
 
+/// The person's home as text, an absolute path.
+fn own_home() -> Option<String> {
+    let home = derm_core::runtime::home_dir()?;
+    let home = home.into_os_string().into_string().ok();
+    home.filter(|h| h.starts_with('/'))
+}
+
 /// The daemon's data folder per OS: macOS
 /// `~/Library/Application Support/derm`, else `$XDG_DATA_HOME/derm`, else
 /// `~/.local/share/derm`. The socket folder on Linux is `$XDG_RUNTIME_DIR`,
@@ -1117,14 +1124,14 @@ impl Daemon {
         // while the content switch is on, never into a record (lane S's
         // request 3's rest: the switch replaces DERM_LOG_CONTENT).
         {
-            let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
+            let home = own_home();
             let data = data_dir.to_path_buf();
             receiver.set_content(Arc::new(move |_| content_target(home.as_deref(), &data)));
         }
         let tap = {
             let routes = receiver.clone();
             let resolve: derm_tap::Resolver = Arc::new(move |route| chat_for_route(&routes, route));
-            let home = std::env::var("HOME").ok().filter(|h| h.starts_with('/'));
+            let home = own_home();
             let data = data_dir.to_path_buf();
             let content: derm_tap::ContentPolicy =
                 Arc::new(move |_| content_target(home.as_deref(), &data));

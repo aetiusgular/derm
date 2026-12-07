@@ -50,10 +50,9 @@ pub fn resolve(p: &Path) -> PathBuf {
     out
 }
 
-/// The home folder a reader uses: `HOME` trimmed, else the OS's.
+/// The home folder a reader uses: the person's.
 pub fn home_of(env: &Env) -> PathBuf {
-    env.get("HOME")
-        .map(PathBuf::from)
+    env.home()
         .or_else(derm_core::runtime::home_dir)
         .unwrap_or_default()
 }

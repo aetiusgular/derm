@@ -33,7 +33,7 @@ pub fn default_socket_dirs() -> Vec<PathBuf> {
     if cfg!(windows) {
         return Vec::new();
     }
-    let home = passwd_home();
+    let home = derm_core::runtime::record_home();
     let mut dirs = Vec::new();
     if cfg!(target_os = "macos") {
         if let Some(h) = home {
@@ -51,39 +51,6 @@ pub fn default_socket_dirs() -> Vec<PathBuf> {
         dirs.push(h.join(".derm").join("run").join("derm"));
     }
     dirs
-}
-
-/// This process's home in the password database (`os.userInfo().homedir`).
-#[cfg(unix)]
-pub fn passwd_home() -> Option<PathBuf> {
-    use std::ffi::CStr;
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0u8; 16 * 1024];
-    // SAFETY: an all-zero passwd is a valid value for getpwuid_r to fill.
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: the buffer and the struct outlive the call; `out` is null or
-    // points at `pw`.
-    let rc = unsafe {
-        libc::getpwuid_r(
-            libc::getuid(),
-            &mut pw,
-            buf.as_mut_ptr().cast(),
-            buf.len(),
-            &mut out,
-        )
-    };
-    if rc != 0 || out.is_null() || pw.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string inside `buf`.
-    let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())))
-}
-
-#[cfg(not(unix))]
-pub fn passwd_home() -> Option<PathBuf> {
-    None
 }
 
 /// A chat id as `derm run` mints it (`derm-` and 12 hex) or as a test names

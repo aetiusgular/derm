@@ -1246,6 +1246,13 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
     }
     let scratch =
         std::env::temp_dir().join(format!("derm-doctor-{}", uuid::Uuid::new_v4().simple()));
+    // The hook takes the scratch policy from this process's chat file, as it
+    // takes a chat's from `derm run` (`gate::given`).
+    let chat = format!("doctor-{}", uuid::Uuid::new_v4().simple());
+    let chat_file = env
+        .home
+        .as_deref()
+        .map(|h| crate::gate::given::chat_file(Path::new(h), &chat));
     let result = (|| -> Result<Value, String> {
         let work = scratch.join("work");
         let pol = scratch.join("policy");
@@ -1266,6 +1273,15 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
             br#"{"version":1,"rules":[{"tool":"bash","action":"deny"}]}"#,
         )
         .map_err(|e| e.to_string())?;
+        let given = policy.to_string_lossy();
+        let file = chat_file.as_deref().ok_or("no home folder")?;
+        let text = crate::gate::given::ChatFile::mine(
+            &chat,
+            std::iter::once(("DERM_POLICY", given.as_ref())),
+        )
+        .and_then(|f| serde_json::to_string(&f).ok())
+        .ok_or("doctor's start time cannot be read")?;
+        crate::run::write_private(file, &text).map_err(|e| e.to_string())?;
         // The agent's own input for a shell call (contracts/fixtures/
         // hook-dialects; Gemini's tool is `run_shell_command`).
         let input = if id == "gemini" {
@@ -1334,7 +1350,7 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         };
         cmd.current_dir(&work)
             .env_clear()
-            .env("DERM_POLICY", &policy)
+            .envs(derm_core::runtime::home_from_env().then_some(("DERM_TEST_HOME", "env")))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1445,6 +1461,9 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         );
         Ok(json!({"state": state, "hook": hook, "saw": saw}))
     })();
+    if let Some(f) = &chat_file {
+        let _ = std::fs::remove_file(f);
+    }
     let _ = std::fs::remove_dir_all(&scratch);
     result.unwrap_or_else(|why| json!({"state": "not run", "why": why}))
 }

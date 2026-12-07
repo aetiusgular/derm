@@ -50,9 +50,8 @@ export class DermBlocked extends Error {
   }
 }
 
-function chatOf(sessionID: unknown, env: NodeJS.ProcessEnv): string | undefined {
-  const fromEnv = env.DERM_CHAT_ID?.trim();
-  if (fromEnv) return fromEnv;
+/** The session's own chat; under `derm run` the co-process uses the run's (C31). */
+function chatOf(sessionID: unknown): string | undefined {
   return typeof sessionID === "string" && sessionID !== "" ? sessionID : undefined;
 }
 
@@ -75,7 +74,7 @@ function replaceInPlace(target: unknown, source: unknown): boolean {
 }
 
 function callOf(harness: string, input: BeforeInput, args: unknown, env: NodeJS.ProcessEnv): Call {
-  const chat = chatOf(input.sessionID, env);
+  const chat = chatOf(input.sessionID);
   return {
     tool: input.tool,
     input: args ?? {},
@@ -136,7 +135,7 @@ export async function after(input: AfterInput, output: unknown, deps: Deps): Pro
         count = r.count;
       }
     }
-    const chat = chatOf(input?.sessionID, deps.env);
+    const chat = chatOf(input?.sessionID);
     const callId = typeof input?.callID === "string" ? input.callID : undefined;
     const tool = (await decide(s, { tool: String(input?.tool ?? "") || "unknown", input: {} }, false)).normalizedTool;
     await event(s, {

@@ -4,4 +4,5 @@
 #![allow(dead_code)]
 
 pub mod fake_daemon;
+pub mod given;
 pub mod replay;

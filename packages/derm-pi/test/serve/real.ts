@@ -2,6 +2,7 @@
 // build (DERM_BIN, else target/debug or target/release), a temp home with a
 // private policy, a session folder apart from it, and no daemon, so an ask
 // is Pi's own card where the home opts in (askFallback).
+import { given } from "../../../derm-claude-plugin/src/testing/given.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -59,7 +60,7 @@ export function real(policy: string | undefined, env: Record<string, string> = {
   }
   // USERPROFILE: the Rust gate reads Windows' home there (`gate/policy.rs`,
   // `load_for_hook`), not HOME (WB-P1-1).
-  const full = { HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: path.join(root, "no-daemon.sock"), ...env };
+  const full = { DERM_TEST_HOME: "env", HOME: home, USERPROFILE: home, DERM_DAEMON_SOCKET: path.join(root, "no-daemon.sock"), ...env };
   const made = new Map<string, GateServe>();
   return {
     root,
@@ -70,7 +71,7 @@ export function real(policy: string | undefined, env: Record<string, string> = {
     serve: (_env, _cwd, harness) => {
       let s = made.get(harness);
       if (s === undefined) {
-        s = new GateServe({ agent: harness, env: full, cwd: () => project, trusted: (u) => u === UID, locate: () => ({ path: DERM as string }) });
+        s = new GateServe({ agent: harness, env: given(full), cwd: () => project, trusted: (u) => u === UID, locate: () => ({ path: DERM as string }) });
         made.set(harness, s);
       }
       return s;

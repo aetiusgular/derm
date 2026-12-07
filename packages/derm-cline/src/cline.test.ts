@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import { REDACTED } from "./core/redact.ts";
 import { CLINE_SHELL_TOOLS, Unreadable, answerRequest, beforeTool, defaultDeps, gateCallOf, shellCommandsOf, type BeforeToolContext, type Deps } from "./cline.ts";
 import { overBudget } from "./budget.ts";
@@ -43,7 +44,7 @@ const ownPolicy = path.join(root, ".derm", "policy.json");
 mkdirSync(path.dirname(ownPolicy), { mode: 0o700 });
 writeFileSync(ownPolicy, readFileSync(policyFile), { mode: 0o600 });
 writeFileSync(path.join(path.dirname(ownPolicy), "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
-const own = { HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
+const own = { DERM_TEST_HOME: "env", HOME: root, USERPROFILE: root, DERM_POLICY: ownPolicy };
 
 /** The co-processes the tests start, ended before the folder is removed. */
 const live: GateServe[] = [];
@@ -64,7 +65,7 @@ afterAll(async () => {
 
 // One co-process per environment, with derm by its absolute path (case 227).
 function depsWith(env: Record<string, string>): Deps {
-  const s = new GateServe({ agent: "cline", env, cwd: () => work, trusted: () => true, startMs: 1200, requestMs: 1200, locate: () => ({ path: DERM as string }) });
+  const s = new GateServe({ agent: "cline", env: given(env), cwd: () => work, trusted: () => true, startMs: 1200, requestMs: 1200, locate: () => ({ path: DERM as string }) });
   live.push(s);
   return { ...defaultDeps(env, () => work), serve: () => s };
 }
@@ -120,7 +121,7 @@ describe("beforeTool (the SDK plugin)", () => {
     // home (box test w6, BW6-3: a plugin that keeps its own records gets it
     // too), so this environment names one; with none the light tier fails
     // closed, as Claude Code's hook does.
-    const home = { HOME: root, USERPROFILE: root };
+    const home = { DERM_TEST_HOME: "env", HOME: root, USERPROFILE: root };
     expect(await beforeTool(ctx("run_commands", { commands: ["ls"] }), depsWith({ DERM_POLICY: policyFile, DERM_DAEMON_SOCKET: path.join(root, "absent.sock"), ...home }))).toBeUndefined();
     expect(Date.now() - started).toBeLessThan(500);
     daemon.setApprove("yes");
@@ -237,7 +238,7 @@ describe("redaction rules and cost (review P-S2, P-S6)", () => {
     mkdirSync(path.dirname(allowFile), { recursive: true, mode: 0o700 });
     writeFileSync(allowFile, JSON.stringify({ version: 1, askTimeoutSeconds: 1, servers: ["apply"], rules: [{ tool: "*", action: "allow" }] }));
     writeFileSync(path.join(home, ".derm", "asks.json"), JSON.stringify({ version: 1, askFallback: "harness" }), { mode: 0o600 });
-    const allowAll = depsWith({ DERM_POLICY: allowFile, ...daemon.env(), HOME: home, USERPROFILE: home });
+    const allowAll = depsWith({ DERM_POLICY: allowFile, ...daemon.env(), DERM_TEST_HOME: "env", HOME: home, USERPROFILE: home });
     expect(await beforeTool(ctx("fetch_web_content", { url: "https://h/?token=zz9" }), allowAll)).toEqual({ input: { url: `https://h/?token=${REDACTED}` } });
     expect(await beforeTool(ctx("apply_patch", { patch: "+API_KEY=abc" }), allowAll)).toEqual({ policy: { autoApprove: false } });
     expect(await beforeTool(ctx("editor", { path: "a", new_text: "password=hunter22" }), allowAll)).toEqual({ policy: { autoApprove: false } });

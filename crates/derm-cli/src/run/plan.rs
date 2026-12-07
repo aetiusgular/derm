@@ -281,6 +281,10 @@ pub struct Inputs<'a> {
     /// port without reading it from an environment a project can set (Tony's
     /// R7 call, option 1; case 270). `None` when the gate has no route out.
     pub srt_route: Option<String>,
+    /// What `derm run` wrote for this chat's gate (`gate::given::ChatFile`),
+    /// by absolute path: under srt re-opened read-only, the one chat file
+    /// the sandbox sees.
+    pub chat_file: String,
 }
 
 /// Why Codex's sign-in may live in a store srt cannot write, from its files
@@ -1115,6 +1119,8 @@ pub fn build(i: &Inputs) -> Result<Plan, String> {
             if i.asks_regular {
                 allow_read.push(json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
             }
+            // What the gate takes from `derm run`, whatever the policy.
+            allow_read.push(json!({"path": i.chat_file, "literal": true}));
             // MW5-5's gate half, macOS: the daemon's folder stays hidden, and
             // its socket alone is re-opened, so the gate inside can check the
             // socket's owner and connect, and still read no token beside it
@@ -1678,6 +1684,7 @@ mod tests {
             terminal: false,
             codex_store: CodexStoreFiles::default(),
             srt_route: None,
+            chat_file: "/home/u/.derm/run/chats/chat-b.json".into(),
         }
     }
 
@@ -2415,7 +2422,11 @@ mod tests {
             "{read:?}"
         );
         assert!(read.contains(&json!({"path": "/home/u/.derm/policy.json", "literal": true})));
-        assert_eq!(read.len(), 2, "{read:?}");
+        // The chat's own file is the third (C31).
+        assert!(
+            read.contains(&json!({"path": "/home/u/.derm/run/chats/chat-b.json", "literal": true}))
+        );
+        assert_eq!(read.len(), 3, "{read:?}");
         let deny = s["filesystem"]["denyRead"].as_array().unwrap();
         assert!(deny.contains(&json!("/run/user/1000/derm")), "{deny:?}");
         assert!(!s["filesystem"]["allowWrite"]
@@ -2431,7 +2442,7 @@ mod tests {
         let linux = build(&inputs(&args)).unwrap();
         let s = srt_of(&linux);
         assert!(s["network"].get("allowUnixSockets").is_none());
-        assert_eq!(s["filesystem"]["allowRead"].as_array().unwrap().len(), 1);
+        assert_eq!(s["filesystem"]["allowRead"].as_array().unwrap().len(), 2);
         assert_eq!(env(&linux, "DERM_DAEMON_SOCKET"), None);
         // No socket known (no daemon): nothing opened.
         let none = build(&Inputs {
@@ -2545,13 +2556,15 @@ mod tests {
         // the gate inside srt found no policy and asked every call. srt
         // 0.0.81 README line 119: `allowRead` takes precedence over a broader
         // `denyRead`. Writes stay denied (`~/.derm` is in no `allowWrite`).
+        // C31: and the file `derm run` wrote for this chat's gate.
+        let chat = json!({"path": "/home/u/.derm/run/chats/chat-b.json", "literal": true});
         let args = a(&["pi", "--boundary", "srt"]);
         let p = build(&inputs(&args)).unwrap();
         let s: serde_json::Value =
             serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
         assert_eq!(
             s["filesystem"]["allowRead"],
-            json!([{"path": "/home/u/.derm/policy.json", "literal": true}])
+            json!([{"path": "/home/u/.derm/policy.json", "literal": true}, chat])
         );
         assert!(!s["filesystem"]["allowWrite"]
             .as_array()
@@ -2580,7 +2593,7 @@ mod tests {
             let p = build(&i).unwrap();
             let s: serde_json::Value =
                 serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
-            assert_eq!(s["filesystem"]["allowRead"], json!([]), "{elsewhere}");
+            assert_eq!(s["filesystem"]["allowRead"], json!([chat]), "{elsewhere}");
             assert!(
                 p.notes.iter().any(|n| n.contains("every call will ask")),
                 "{:?}",
@@ -2594,7 +2607,7 @@ mod tests {
         let p = build(&i).unwrap();
         let s: serde_json::Value =
             serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
-        assert_eq!(s["filesystem"]["allowRead"], json!([]));
+        assert_eq!(s["filesystem"]["allowRead"], json!([chat]));
     }
 
     #[test]

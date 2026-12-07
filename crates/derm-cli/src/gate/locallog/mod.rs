@@ -238,15 +238,8 @@ pub fn log_path(home: &Path, chat: &str) -> PathBuf {
     folder(home).join(file_name(chat))
 }
 
-/// The hook's home: `HOME` on Unix, `USERPROFILE` on Windows, from the
-/// hook's own environment (as `derm_core::runtime::home_dir` reads the
-/// process's), and only an absolute path.
 fn home(env: &Env) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let key = "USERPROFILE";
-    #[cfg(not(windows))]
-    let key = "HOME";
-    env.get(key).map(PathBuf::from).filter(|p| p.is_absolute())
+    env.home()
 }
 
 fn now_ms() -> u64 {

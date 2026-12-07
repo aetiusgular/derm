@@ -72,9 +72,8 @@ export type Deps = {
   uiUnavailable?: (error: Error) => boolean;
 };
 
-function chatOf(threadId: unknown, env: NodeJS.ProcessEnv): string | undefined {
-  const fromEnv = env.DERM_CHAT_ID?.trim();
-  if (fromEnv) return fromEnv;
+/** The session's own chat; under `derm run` the co-process uses the run's (C31). */
+function chatOf(threadId: unknown): string | undefined {
   return typeof threadId === "string" && threadId !== "" ? threadId : undefined;
 }
 
@@ -118,7 +117,7 @@ export class Unreadable extends Error {}
 
 /** The tool name and input the gate checks for one Amp call. */
 export function gateCallOf(event: ToolCallEvent, deps: Pick<Deps, "env" | "shellCommand">): GateCall {
-  const chat = chatOf(event.thread?.id, deps.env);
+  const chat = chatOf(event.thread?.id);
   const base = {
     harness: HARNESS,
     ...(chat !== undefined ? { chat } : {}),

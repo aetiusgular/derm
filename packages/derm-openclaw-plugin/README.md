@@ -33,4 +33,4 @@ The plugin imports nothing from OpenClaw or npm and reads nothing until the firs
 
 ## Environment
 
-As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN`, `DERM_CHAT_TOKEN_FILE`, `DERM_CHAT_ID` (else OpenClaw's `sessionId`).
+None of derm's: the gate takes its policy, daemon and token from files of yours (`contracts/policy.md`, "What a gate believes"). The chat is `derm run`'s, else OpenClaw's `sessionId`.

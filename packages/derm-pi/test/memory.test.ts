@@ -2,6 +2,7 @@
 // scratch project folder; Pi's side is a recording fake with the confirm
 // dialog of fake-pi.ts (Pi 1.4.0 RPC semantics).
 
+import { given } from "../../derm-claude-plugin/src/testing/given.ts";
 import { mkdtempSync, mkdirSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync, existsSync, readdirSync, promises as fsp } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
@@ -53,7 +54,7 @@ function host(answer: Answer | ((n: number) => Answer) = { confirmed: true }, op
   const serve = (cwd: string) => {
     let s = serves.get(cwd);
     if (s === undefined) {
-      s = new GateServe({ agent: "pi", env: { HOME: root, USERPROFILE: root, DERM_MEMORY_STATE: statePath }, cwd: () => cwd, trusted: (u) => u === UID, locate: () => (DERM ? { path: DERM } : { problem: "no derm build" }) });
+      s = new GateServe({ agent: "pi", env: given({ DERM_TEST_HOME: "env", HOME: root, USERPROFILE: root, DERM_MEMORY_STATE: statePath }), cwd: () => cwd, trusted: (u) => u === UID, locate: () => (DERM ? { path: DERM } : { problem: "no derm build" }) });
       serves.set(cwd, s);
       started.push(s);
     }

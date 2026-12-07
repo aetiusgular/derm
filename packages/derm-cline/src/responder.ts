@@ -30,8 +30,9 @@ import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { insideFolder } from "./core/text.ts";
+import { ownedByTrusted } from "./core/owner.ts";
 import { answerRequest, defaultDeps, HARNESS, type ApprovalAnswer, type ApprovalRequest, type Deps } from "./cline.ts";
-import { event } from "./serve/client.ts";
+import { event, GateServe, refuseCandidate, type LocateDeps, type Located } from "./serve/client.ts";
 
 /** The folder name `derm run cline` gives the approval folder; a control path in control.ts. */
 export const APPROVAL_FOLDER_NAME = "cline-approvals";
@@ -416,11 +417,11 @@ export class Responder {
     this.pending.push(work);
   }
 
-  /** A conflict record. The chat is `DERM_CHAT_ID` only, never the request file's (P-S5). */
+  /** A conflict record. The chat is the one the co-process has from `derm run`, never the request file's (P-S5). */
   private async recordConflict(req: ApprovalRequest | undefined, reason: string): Promise<void> {
     await event(this.deps.serve(), {
       id: `${HARNESS}-approval-file-conflict-${randomUUID().replace(/-/g, "")}`,
-      chatId: this.deps.env.DERM_CHAT_ID?.trim() ?? "",
+      chatId: "",
       kind: "approval",
       summary: "approval file conflict",
       detail: {
@@ -433,7 +434,7 @@ export class Responder {
   }
 }
 
-type Args = { dir?: string; cwd?: string; untilPid?: number; error?: string };
+type Args = { dir?: string; cwd?: string; derm?: string; untilPid?: number; error?: string };
 
 export function parseArgs(argv: readonly string[]): Args {
   const out: Args = {};
@@ -445,6 +446,9 @@ export function parseArgs(argv: readonly string[]): Args {
       i++;
     } else if (a === "--cwd" && v !== undefined) {
       out.cwd = v;
+      i++;
+    } else if (a === "--derm" && v !== undefined) {
+      out.derm = v;
       i++;
     } else if (a === "--until-pid" && v !== undefined && /^[1-9][0-9]{0,9}$/.test(v)) {
       out.untilPid = Number(v);
@@ -480,7 +484,18 @@ export async function main(argv: readonly string[], env: NodeJS.ProcessEnv = pro
   // The co-process is told the folder, so on Windows it can judge it
   // (`approvals.check`); it reads no path a request names.
   const serveEnv = { ...env, [APPROVAL_DIR_VAR]: path.resolve(dir) };
-  const responder = new Responder({ dir, cwd, deps: defaultDeps(serveEnv, () => cwd), log });
+  const deps = defaultDeps(serveEnv, () => cwd);
+  const derm = args.derm;
+  if (derm !== undefined) {
+    // A derm named in this command's own arguments, held to the same rules.
+    const locate = (d: LocateDeps): Located => {
+      const why = refuseCandidate(derm, d);
+      return why === undefined ? { path: derm } : { problem: `no derm this gate can trust: ${derm}: ${why}` };
+    };
+    const own = new GateServe({ agent: HARNESS, env: serveEnv, cwd: () => cwd, trusted: ownedByTrusted, locate });
+    deps.serve = () => own;
+  }
+  const responder = new Responder({ dir, cwd, deps, log });
   const problem = await responder.begin();
   if (problem) {
     log(`derm-cline-approvals: ${problem}`);

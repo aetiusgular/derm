@@ -1371,7 +1371,7 @@ fn the_launcher_tries_the_folders_the_in_process_plugins_try() {
         let want = gate::install_candidates(Path::new("/h"), macos);
         let want: Vec<String> = want.iter().map(|p| p.display().to_string()).collect();
         assert_eq!(want[0], "/h/.local/bin/derm");
-        // The shell's list: ${HOME%/}/.local/bin/derm, then the brew line,
+        // The shell's list: ${home%/}/.local/bin/derm, then the brew line,
         // then /usr/bin/derm.
         let line = sh
             .lines()
@@ -1379,7 +1379,7 @@ fn the_launcher_tries_the_folders_the_in_process_plugins_try() {
             .unwrap_or_else(|| panic!("{darwin_sh}"));
         let brew: Vec<&str> = line.split('"').nth(1).unwrap().split(' ').collect();
         assert_eq!(&want[1..3], brew.as_slice(), "{line}");
-        assert!(sh.contains("local_bin=${HOME%/}/.local/bin/derm"));
+        assert!(sh.contains("local_bin=${home%/}/.local/bin/derm"));
         // The order: ~/.local/bin first, then the brew line, then /usr/bin,
         // each a whole word (FP2-S2).
         assert!(sh.contains("set -- $brew /usr/bin/derm\n"));
@@ -1397,7 +1397,10 @@ fn the_launcher_tries_the_folders_the_in_process_plugins_try() {
             "[\"/home/linuxbrew/.linuxbrew/bin/derm\", \"/usr/local/bin/derm\"]"
         };
         assert!(ts.contains(order), "{order}");
-        assert!(ts.contains("return [local, ...brew, \"/usr/bin/derm\"];"));
+        // Both leave `~/.local/bin` out when the record names no home (C27).
+        assert!(ts.contains(
+            "return [...(path.posix.isAbsolute(home) ? [local] : []), ...brew, \"/usr/bin/derm\"];"
+        ));
     }
 }
 
@@ -1492,11 +1495,23 @@ struct Launched {
 }
 
 #[cfg(unix)]
+/// The launcher's text with its one home lookup, the user record's, taken
+/// from `HOME`: a test's home is a scratch folder.
+pub(crate) fn launcher_for_tests() -> String {
+    let text = read(&repo().join(PLUGINS[0]).join("hooks/derm-gate.sh"));
+    let record = "*) eval \"home=~$name\" ;;";
+    assert_eq!(text.matches(record).count(), 1);
+    assert!(!text.contains("$HOME") && !text.contains("${HOME"));
+    text.replace(record, "*) home=${HOME-} ;;")
+}
+
+#[cfg(unix)]
 /// Runs the launcher as the hooks files do, `/bin/sh <file> <agent>
 /// <event>`, from `cwd`, with only `env`.
 fn launch(cwd: &Path, env: &[(&str, &str)], args: &[&str], input: &str) -> Launched {
     use std::io::Write;
-    let file = repo().join(PLUGINS[0]).join("hooks/derm-gate.sh");
+    let file = scratch("launcher").join("derm-gate.sh");
+    fs::write(&file, launcher_for_tests()).unwrap();
     let mut c = std::process::Command::new("/bin/sh");
     c.arg(&file)
         .args(args)
@@ -1681,7 +1696,7 @@ fn the_launcher_blocks_without_a_derm_it_can_trust() {
 
 /// WW5B-2 (Windows test w5b, step 3): on Windows the launcher plugins'
 /// `--gate` is refused with the reason, and the in-process plugins' note
-/// names DERM_BIN, not Unix folders.
+/// names derm-path, not Unix folders.
 #[test]
 fn ww5b_2_on_windows_the_launcher_plugins_are_refused_with_the_reason() {
     // Claude Code's has its own Windows row since fix pass 6 (a settings
@@ -1712,7 +1727,7 @@ fn ww5b_2_on_windows_the_launcher_plugins_are_refused_with_the_reason() {
         let Some(Ok(note)) = gate::windows_gate(a) else {
             panic!("{a}: no note");
         };
-        assert!(note.contains("DERM_BIN"), "{note}");
+        assert!(note.contains("derm-path"), "{note}");
         assert!(!note.contains("/usr/bin"), "{note}");
     }
     for a in ["crush", "goose", "hermes", "cursor"] {
@@ -1789,7 +1804,7 @@ fn mw5b_6_a_homebrew_derm_registers_by_its_opt_link() {
 /// test can make. The real file's paths are the ones `install_candidates`
 /// holds equal (case 112).
 fn launch_with_brew(brew: &str, cwd: &Path, home: &str, args: &[&str]) -> Launched {
-    let text = read(&repo().join(PLUGINS[0]).join("hooks/derm-gate.sh"));
+    let text = launcher_for_tests();
     let linux = "brew=\"/home/linuxbrew/.linuxbrew/bin/derm /usr/local/bin/derm\"";
     let mac = "brew=\"/opt/homebrew/bin/derm /usr/local/bin/derm\"";
     assert!(text.contains(linux) && text.contains(mac));
@@ -3056,7 +3071,7 @@ fn fp7_codex_plugin_on_reads_config_toml() {
 
 /// Fix pass 6 (note BE section 3.2): on Windows OpenCode's row is the
 /// general one plus derm-path beside opencode.json, which the plugin reads
-/// after DERM_BIN; elsewhere the row is unchanged.
+/// after the one derm run writes; elsewhere the row is unchanged.
 #[test]
 fn fp6_opencodes_windows_row_adds_derm_path_beside_its_config() {
     let win = gate::table_for("windows").unwrap();

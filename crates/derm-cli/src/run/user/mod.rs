@@ -50,6 +50,8 @@ use super::plan::Plan;
 pub(crate) mod anchor;
 #[cfg(unix)]
 pub(crate) mod bridge;
+#[cfg(unix)]
+pub(crate) use bridge::BASE_ROOT as BRIDGES;
 
 /// What `wrap_with` needs from `run_io` (lane V's request V-1).
 #[cfg_attr(not(unix), allow(dead_code))]
