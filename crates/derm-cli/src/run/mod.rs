@@ -3701,11 +3701,11 @@ mod end_to_end {
         let dir = fake.dir.clone();
         let writer = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(80));
-            std::fs::write(
-                dir.join("daemon.token"),
-                format!("{}\n", fake::RESTARTED_TOKEN),
-            )
-            .unwrap();
+            // Whole at once, as the daemon does (`service::write_private`): a
+            // read between a truncate and a write found no token here.
+            let new = dir.join("daemon.token.new");
+            write_private(&new, &format!("{}\n", fake::RESTARTED_TOKEN)).unwrap();
+            std::fs::rename(new, dir.join("daemon.token")).unwrap();
         });
         let p3 = RunPoster::new(&d);
         p3.post(&rec(5)).unwrap();
