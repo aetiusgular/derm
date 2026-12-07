@@ -5,7 +5,7 @@
 - **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code are different: see below. Every call is refused too inside `derm run --boundary srt` or `sbx`, and when `DERM_POLICY` is set, even to nothing, and no policy is there: the message names the file it looked for.
 - **A policy file, from the moment you write one:** a question derm's approver does not answer is a no, in every agent. That holds for a file derm cannot read as well.
 
-**Codex, OpenCode and Kilo Code.** Before: with no policy file, v0.1.3 refused every tool call its gate was asked about, reads included, with the daemon running or not. After: v0.1.4 does the same, because these three have no prompt derm can use. What to do: open the approver, or write rules (both below). For Codex the rules are `bash`, which it also reads files with, and `apply_patch`. Even then a command with `$`, `*` or `~` in it is refused unless the approver is open. If your Codex runs everything, its derm hooks are not trusted yet: trust them in `/hooks`.
+**Codex, OpenCode and Kilo Code.** Before: with no policy file, v0.1.3 refused every tool call its gate was asked about, reads included, with the daemon running or not. After: v0.1.4 does the same, because these three have no prompt derm can use. What to do: open the approver, or write rules (both below). For Codex the rules are `bash`, which it also reads files with, and `apply_patch`. Even then a command with `$`, `*` or `~` in it is refused unless the approver is open. If your Codex runs everything, its derm hooks are not trusted yet: trust them in `/hooks`. Until you trust them, Codex runs everything without asking derm.
 
 **Not verified: edits by OpenCode, Kilo Code, OpenClaw and oh-my-pi under a policy file.** We have not checked how their ordinary edits fare with v0.1.4's rules, so an edit you allowed may still be refused.
 
@@ -88,6 +88,7 @@ Below, "asks" means refused where nobody can answer.
 - derm does not protect you from a project you trust.
 - `claude -p` in a folder you have not vetted is unsafe.
 - A script an agent runs can still write the files above.
+- Text typed into a program that is already running in Codex's shell (`write_stdin`) never reaches derm. So allowing or approving an interactive `bash` or `python3` allows whatever is typed into it later.
 - Writes by shell commands through existing links are not covered.
 - An MCP tool whose name says it reads (`get_`, `read_`, `list_`) is not looked at, so one that writes under such a name may not be seen.
 - Some agents run the call when the gate crashes or runs out of time. `derm status` says which.

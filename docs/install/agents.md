@@ -91,6 +91,7 @@ An `allow` rule for a write or a shell tool still asks when the call writes, or 
 
 - derm does not protect you from a project you trust.
 - `claude -p` in a folder you have not vetted is unsafe.
+- Text typed into a program that is already running in Codex's shell (`write_stdin`) never reaches derm. So allowing or approving an interactive `bash` or `python3` allows whatever is typed into it later.
 
 - A gate inside an agent runs with the agent's rights and in the agent's environment. It stops calls; it is not a sandbox. Use `derm run --boundary srt` or `sbx` for one.
 - The chat token `derm run` gives an agent is in the agent's environment, so the agent's own shell can read it (by design: it can only post into its own chat).
