@@ -1,4 +1,4 @@
-// Files that run later (contracts/policy.md section 4, step 7b): an allowed
+// Files that run later (contracts/policy.md section 4, step 7c): an allowed
 // call that writes one, or a shell command that names one, asks. It looks at
 // where a file tool writes and at a shell command's text, never at what a
 // file tool reads or at what a file will contain. It only ever turns an allow

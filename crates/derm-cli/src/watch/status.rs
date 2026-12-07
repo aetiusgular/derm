@@ -523,7 +523,9 @@ pub fn render(rows: &[Value], daemon: &Value) -> String {
             out.push('\n');
         }
     }
-    out.push('\n');
+    out.push_str(
+        "\nask: an ask your approver (`derm watch --approve`) does not answer is a deny, unless ~/.derm/asks.json sends it to the agent's own prompt (docs/install/agents.md, \"What an ask becomes\")\n\n",
+    );
     out.push_str(&render_daemon(daemon));
     out.trim_end().to_string()
 }
@@ -541,10 +543,11 @@ fn fail_text(mode: &str, switch: Option<&str>) -> String {
     }
 }
 
+/// The row's `own-prompt` says the agent has a prompt an ask can go to, for a
+/// person who chose that in `~/.derm/asks.json`.
 fn ask_text(ask: &str) -> String {
     match ask {
-        "own-prompt" => "its own prompt".into(),
-        "approver-or-deny" => "approver, else deny".into(),
+        "own-prompt" | "approver-or-deny" => "approver, else deny".into(),
         _ => "unknown".into(),
     }
 }
@@ -671,6 +674,19 @@ mod tests {
     /// Release recheck 2, RC9: the plain output carries the command a
     /// registration note gives, whole, for "no" and for a "yes" that has one;
     /// a plain "yes" adds no note, and a control character is still escaped.
+    /// v0.1.4: no agent's own prompt answers an ask unless the person chose it.
+    #[test]
+    fn an_ask_goes_to_the_approver_in_every_row() {
+        let rows = [
+            serde_json::json!({"id": "a", "ask": "own-prompt"}),
+            serde_json::json!({"id": "b", "ask": "approver-or-deny"}),
+        ];
+        let out = render(&rows, &serde_json::json!({}));
+        assert_eq!(out.matches("approver, else deny").count(), 2, "{out}");
+        assert!(!out.contains("its own prompt"), "{out}");
+        assert!(out.contains("~/.derm/asks.json"), "{out}");
+    }
+
     #[test]
     fn registration_commands_are_not_cut() {
         let cmd = "codex plugin marketplace remove derm, then codex plugin marketplace add aetiusgular/derm --ref v0.1.2, then codex plugin add derm@derm";

@@ -85,7 +85,7 @@ describe("the agents page says what happens with no policy (RC8)", () => {
     openclaw: "OpenClaw",
   };
   const sentence = page.match(
-    /With no `~\/\.derm\/policy\.json` every call not on the reject list asks: (.*?) then prompt before every tool call, and (.*?) deny every tool call unless/,
+    /With no `~\/\.derm\/policy\.json` every call not on the reject list asks, and every agent then denies every tool call unless .*? `askFallback` can use: (.*?)\. The others have none: (.*?)\. /,
   );
   const listed = (clause: string) => clause.split(/, | and /).map((s) => s.trim()).sort();
   const rows = ids.map((id) => JSON.parse(readFileSync(new URL(`${id}.json`, presets), "utf8")));

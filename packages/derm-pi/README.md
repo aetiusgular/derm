@@ -33,7 +33,7 @@ What differs in omp:
 
 - **omp's default approval mode is `yolo`: derm's gate is the only check.** Keep `bash`, `edit` and `write` at `ask` or tighter, or set `tools.approvalMode` in `~/.omp/agent/config.yml`.
 - omp names an MCP tool `mcp__<server>_<tool>` and drops a tool's own `<server>_` prefix, so server `echo`'s tool `echo_it` arrives as `mcp__echo_it`. With the server in the policy's `servers`, the gate reads `echo/it`; write rules as `echo/it` or `echo/*`.
-- In print mode (`-p`), and in ACP without form elicitation, `ctx.ui.confirm` answers no at once, so every ask is a no.
+- In print mode (`-p`), and in ACP without form elicitation, `ctx.ui.confirm` answers no at once, so there only derm's approver can say yes.
 - A `tool_call` handler that does not answer within 30 seconds blocks the call (omp's own limit); dialogs do not count against it.
 - `~/.omp/` is a control path: `agent/config.yml` holds the approval mode and the extensions list, and the plugin lock file can switch this package off.
 
@@ -43,7 +43,7 @@ Pi shows that a package has extensions, not what they do, so here is all of it. 
 
 | File | Pi event | What it does |
 |---|---|---|
-| `extensions/gate.ts` | `tool_call` | Reads `~/.derm/policy.json` (first call, then again only when it changes), matches the call, and blocks, asks (`ctx.ui.confirm`) or lets it run. Any error blocks. |
+| `extensions/gate.ts` | `tool_call` | Reads `~/.derm/policy.json` (first call, then again only when it changes), matches the call, and blocks, asks (derm's approver; `ctx.ui.confirm` only with `askFallback`) or lets it run. Any error blocks. |
 | | `tool_result` | Replaces secret-like text in the result with `[REDACTED by derm]` before the model reads it. |
 | | `user_bash` | Refuses a `!` or `!!` command you type that hits the reject list. |
 | `extensions/emitter.ts` | `before_agent_start`, `tool_execution_start`, `tool_execution_end`, `message_end`, `session_start`, `session_shutdown`, and the gate's decisions | Sends OTLP log records to `DERM_OTLP_ENDPOINT` (loopback only), once a second. Sends nothing without `DERM_CHAT_TOKEN`. |
@@ -91,8 +91,8 @@ Pi names an MCP tool `mcp__<server>__<tool>` (Pi `docs/mcp.md`); the gate reads 
 
 What each answer does:
 
-- `allow`: the call runs. Even so, it is asked about when it is a shell command with text the matcher cannot read (`$`, a backtick, `!`, braces, `~`, `\`), when it names a derm, Pi or omp control file (`~/.derm/`, the daemon's token, `~/.pi/`, `~/.omp/`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), or when the tool's description no longer matches a pinned `descriptionSha256`.
-- `ask`: a confirm dialog: in the TUI, in Orca as a card, in MonoCode's host as a card, through Pi's RPC protocol to any client. No answer within `askTimeoutSeconds` is a no. Where there is no UI (`--mode json`, `--print`) it is a no at once.
+- `allow`: the call runs. Even so, it is asked about when it is a shell command with text the matcher cannot read (`$`, a backtick, `!`, braces, `~`, `\`), when it names a derm, Pi or omp control file (`~/.derm/`, the daemon's token, `~/.pi/`, `~/.omp/`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`), when it writes a file that runs later (`contracts/policy.md` section 4, step 7c), or when the tool's description no longer matches a pinned `descriptionSha256`.
+- `ask`: a question in `derm watch --approve`; with no approver there it is a no. With `"askFallback": "harness"` in `~/.derm/asks.json` (read "What an ask becomes" in `docs/install/agents.md` first) an ask no approver was there to answer is a confirm dialog: in the TUI, in Orca as a card, in MonoCode's host as a card, through Pi's RPC protocol to any client. No answer within `askTimeoutSeconds` is a no. Where there is no UI (`--mode json`, `--print`) it is a no at once.
 - `deny`: blocked; the model reads `Blocked by derm: <reason>`.
 - Whatever the rules say, a call whose input names an endpoint, sandbox or approval key (`ANTHROPIC_BASE_URL`, `chatgpt_base_url`, `dangerouslyDisableSandbox`, `approval_policy`, `--dangerously-`, `settings.local.json`), or a git setting that runs a program inside a git command, is denied, in any letter case and in look-alike spellings.
 

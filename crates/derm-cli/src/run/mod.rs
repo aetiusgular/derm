@@ -354,9 +354,11 @@ fn run(argv: &[String], env: &RunEnv) -> Result<u8, (u8, String)> {
             .filter(|p| p.starts_with('/'))
             .unwrap_or_else(|| format!("{}/.derm/policy.json", home.trim_end_matches('/'))),
         policy_regular: false,
+        asks_regular: false,
     };
     let inputs = plan::Inputs {
         policy_regular: regular_private_file(Path::new(&inputs.policy)),
+        asks_regular: regular_private_file(&Path::new(&inputs.home).join(".derm/asks.json")),
         ..inputs
     };
     let mut p = plan::build(&inputs).map_err(|e| (2, e))?;

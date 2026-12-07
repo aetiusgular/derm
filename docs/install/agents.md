@@ -1,8 +1,8 @@
 # The agent adapters
 
-Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the agent's own prompt where the agent has one, else to the daemon's approver (`derm watch --approve`), else it becomes a deny. The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
+Each adapter is the gate inside one agent: it reads `~/.derm/policy.json` before every tool call and answers allow, ask or deny in that agent's own terms. An `ask` goes to the daemon's approver (`derm watch --approve`) and is a deny when nobody answers there ([What an ask becomes](#what-an-ask-becomes)). The adapters live in `packages/` of this repository; none is on npm yet (`@aetiusgular/derm-*` when they are).
 
-Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw then prompt before every tool call, and Codex, OpenCode and Kilo Code deny every tool call unless `derm watch --approve` is running and you answer yes. The format is in [the policy contract](../../contracts/policy.md).
+Write the policy before you register an adapter. With no `~/.derm/policy.json` every call not on the reject list asks, and every agent then denies every tool call unless the chat can reach `derm watch --approve` and you answer yes. Some agents have a prompt of their own that `askFallback` can use: Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. The others have none: Codex, OpenCode and Kilo Code. The format is in [the policy contract](../../contracts/policy.md).
 
 Claude Code and Codex take the published repository as a plugin marketplace by name. The other agents install from a folder: the source of a release, or a clone.
 
@@ -54,7 +54,41 @@ Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist 
 
 `derm status` lists each agent it knows, whether its gate is registered, and whether that agent fails open. The full coverage, built and planned, is in the [README](../../README.md#harness-coverage); each agent's hook contract in [`contracts/hook-dialects.md`](../../contracts/hook-dialects.md).
 
+## What an ask becomes
+
+Your policy's `ask` is a question for you. derm puts it to `derm watch --approve`, which you keep open in a terminal of your own. A yes there runs the call. A no, no answer in time, no approver open or no way to reach one is a deny, in every agent, and the agent is told why and what you can do. That is derm's gate answering. A gate that crashes or runs out of time gives no answer, and some agents then run the call: `derm status` says which fail open.
+
+Only a chat started with `derm run --boundary none` can reach the approver. In these every ask is a deny, so give what you want to run an `allow` rule:
+
+| Chat | Agents |
+|---|---|
+| Started without `derm run` | all |
+| Under `derm run --boundary srt` or `sbx` | all |
+| With no daemon running, or `--no-daemon` | all |
+| With no `derm watch --approve` open | all |
+
+**The agent's own prompt instead.** Write `~/.derm/asks.json`, beside your policy and writable by you alone (`chmod 600`):
+
+```json
+{ "version": 1, "askFallback": "harness" }
+```
+
+An ask no approver was there to answer then goes to the agent's own prompt, where it has one. An approver's no, and a question that timed out there, stay a deny. This is safe only when only a person can answer that prompt: whatever else can answer it can say yes to what your policy wanted to ask you.
+
+Codex, OpenCode and Kilo Code have no such prompt, so there an ask stays a deny. So it does in Claude Code's `bypassPermissions` and `dontAsk` modes, under Hermes's `--yolo`, and where no prompt can be shown (`pi -p`, `gemini -p`, `openclaw agent exec`).
+
+Claude Code's auto mode: before 2.1.211 it could answer derm's question for you for some shell commands ([changelog](https://code.claude.com/docs/en/changelog)). On current versions Claude Code's docs say the question normally goes to the prompt, with exceptions ([hooks](https://code.claude.com/docs/en/hooks)). Turn this setting on only where you know that only a person can answer.
+
+The setting is read from that file and nowhere else. It is off when the file is missing, a link, not yours alone or not valid, and when no usable policy is beside it. An older derm does not read the file: it keeps your policy and shows the agent's prompt as it always did.
+
+## Files that run later
+
+An `allow` rule for a write or a shell tool still asks when the call writes, or a command names, a file that runs later without anyone starting it: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents. A file tool's path is checked where it really leads. `package.json` and `Makefile` do not ask. A script an agent runs can still write any of these files, and so can a shell command through a link that is already there: use a sandbox or keep the shell on `ask`.
+
 ## Before you rely on it
+
+- derm does not protect you from a project you trust.
+- `claude -p` in a folder you have not vetted is unsafe.
 
 - A gate inside an agent runs with the agent's rights and in the agent's environment. It stops calls; it is not a sandbox. Use `derm run --boundary srt` or `sbx` for one.
 - The chat token `derm run` gives an agent is in the agent's environment, so the agent's own shell can read it (by design: it can only post into its own chat).

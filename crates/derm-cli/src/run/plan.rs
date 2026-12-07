@@ -68,6 +68,8 @@ pub struct Inputs<'a> {
     /// reads no file). Only then is it re-opened (fix pass review R1: a
     /// link at that name re-opened what it pointed at, `~/.derm/backups`).
     pub policy_regular: bool,
+    /// `~/.derm/asks.json` is such a file too.
+    pub asks_regular: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -314,10 +316,16 @@ pub fn build(i: &Inputs) -> Result<Plan, String> {
                 && !i.policy.contains("/./")
                 && i.policy_regular;
             let allow_read = if policy_ok {
-                vec![json!({"path": i.policy, "literal": true})]
+                // What an unanswered ask becomes, beside it, the same way.
+                let asks = i
+                    .asks_regular
+                    .then(|| json!({"path": format!("{derm_dir}/asks.json"), "literal": true}));
+                std::iter::once(json!({"path": i.policy, "literal": true}))
+                    .chain(asks)
+                    .collect()
             } else {
                 notes.push(format!(
-                    "derm run: {} is not a regular .json file of yours directly in {derm_dir} (no link, one name, not writable by others), so srt keeps it hidden and the gate inside finds no policy: every call will ask",
+                    "derm run: {} is not a regular .json file of yours directly in {derm_dir} (no link, one name, not writable by others), so srt keeps it hidden and the gate inside finds no policy: every call will ask, and under srt an ask is a no",
                     i.policy
                 ));
                 vec![]
@@ -497,6 +505,7 @@ mod tests {
             token_file: "/run/user/1000/derm/chats/chat-b.token".into(),
             policy: "/home/u/.derm/policy.json".into(),
             policy_regular: true,
+            asks_regular: false,
         }
     }
 
@@ -770,6 +779,25 @@ mod tests {
         let s: serde_json::Value =
             serde_json::from_str(p.srt_settings.as_deref().unwrap()).unwrap();
         assert_eq!(s["filesystem"]["allowRead"], json!([]));
+        // `asks.json` is opened beside a policy, when it is a file of the
+        // person's alone, and never without one.
+        for (policy, expected) in [
+            (
+                true,
+                json!([
+                    {"path": "/home/u/.derm/policy.json", "literal": true},
+                    {"path": "/home/u/.derm/asks.json", "literal": true}
+                ]),
+            ),
+            (false, json!([])),
+        ] {
+            let mut i = inputs(&args);
+            i.policy_regular = policy;
+            i.asks_regular = true;
+            let s: serde_json::Value =
+                serde_json::from_str(build(&i).unwrap().srt_settings.as_deref().unwrap()).unwrap();
+            assert_eq!(s["filesystem"]["allowRead"], expected);
+        }
     }
 
     #[test]

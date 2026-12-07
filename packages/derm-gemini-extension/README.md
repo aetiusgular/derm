@@ -6,7 +6,7 @@ The derm policy gate for Gemini CLI (T2.4, wave 2 lane I). Written against Gemin
 
 - **BeforeTool** (`hooks/hooks.json`, hook `derm-gate`) checks every built-in and MCP tool call against `~/.derm/policy.json` (or `$DERM_POLICY`) with derm's shared gate core (`src/core/`, a copy of `packages/derm-claude-plugin/src/core/`; do not edit it here).
   - **deny** stops the call: Gemini sends `derm: <reason>` to the model as the tool's error. Works under `--yolo`.
-  - **ask** goes to the derm daemon's approver first (`derm watch --approve`). With no approver, or no daemon, Gemini shows its own prompt. A headless run (`gemini -p`) does not pass that prompt: the call does not run. An approver's no, or a timeout, is a deny.
+  - **ask** goes to the derm daemon's approver first (`derm watch --approve`). With no approver, or no daemon, it is a deny; with `askFallback: "harness"` in `~/.derm/asks.json` Gemini shows its own prompt instead. A headless run (`gemini -p`) does not pass that prompt: the call does not run. An approver's no, or a timeout, is a deny.
   - **allow** prints nothing. A Gemini hook cannot approve a call, only deny or ask; Gemini's own policy then decides. Under `--yolo` that is a run.
   - Secret-like values in an MCP tool's input are rewritten before the call. In a shell command or a file write they make the call an ask.
   - A call whose input names Gemini's control files (`.gemini/`, `/etc/gemini-cli/`, the macOS managed folder) asks, the way the core asks about derm's and other harnesses' files. `~/.gemini/settings.json` can switch every hook off (`hooksConfig.enabled: false`) or this one by name (`hooksConfig.disabled: ["derm-gate"]`).
@@ -47,5 +47,5 @@ As the Claude Code plugin: `DERM_POLICY`, `DERM_DAEMON_SOCKET`, `DERM_CHAT_TOKEN
 ## Known limits
 
 - Another BeforeTool hook can rewrite a call's input after derm decided: Gemini merges every hook's `tool_input` and runs the result. Orca's Gemini hook only observes.
-- A derm ask turns a deny in your own Gemini policy into Gemini's prompt (Gemini applies a hook's ask over its policy).
+- With `askFallback: "harness"`, a derm ask turns a deny in your own Gemini policy into Gemini's prompt (Gemini applies a hook's ask over its policy).
 - Gemini gives a hook no call id; the decision and result records share a key made from the session, the tool and its arguments.
