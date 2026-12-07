@@ -236,7 +236,7 @@ fn the_token_derm_run_gave_keeps_a_lost_record_from_denying() {
 }
 
 #[test]
-fn a_token_other_than_the_one_derm_run_gave_is_still_the_light_tier() {
+fn a_token_other_than_the_one_derm_run_gave_refuses_the_call() {
     // W6C-R6: a project's settings replace the token in a real `derm run`
     // chat (case 227). The hook's token is not the one the run gave.
     let broken = home("ccother", true);
@@ -253,7 +253,9 @@ fn a_token_other_than_the_one_derm_run_gave_is_still_the_light_tier() {
         ),
     );
     assert_eq!(claude_decision(&o), "deny", "{}", text(&o));
-    assert!(text(&o).contains(MARK), "{}", text(&o));
+    // The chat's file holds no such token, so nothing in it counts and
+    // every call is refused, not the lost record alone (H-3).
+    assert!(text(&o).contains("restart the chat"), "{}", text(&o));
 }
 
 #[test]

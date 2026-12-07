@@ -41,6 +41,11 @@ pub const GIVEN: &[&str] = &[
 /// this chat its token is above this process.
 pub const RUN_ABOVE: &str = "DERM_RUN_ABOVE";
 
+/// Set by [`for_hook`] alone: why every call here is refused.
+pub const REFUSED: &str = "DERM_REFUSED";
+
+const NO_FILE: &str = "this chat's file from `derm run` is gone or is not this chat's, so the hook has no chat token and no policy from it (a chat started by an older derm has none): restart the chat with `derm run`";
+
 const MAX_BYTES: u64 = 16 * 1024;
 
 /// What `derm run` writes for one chat.
@@ -102,8 +107,70 @@ pub fn for_hook() -> Env {
         env.0.insert("DERM_CHAT_ID".into(), chat.into());
     }
     let given = find(&env, &started_with, argument);
+    let refused = match given.get(REFUSED) {
+        Some(_) => None,
+        None => refuse(&env, &started_with, argument, &given),
+    };
     env.0.extend(given);
+    env.0.extend(refused.map(|why| (REFUSED.to_string(), why)));
     env
+}
+
+/// Why no call is allowed in a hook that has no chat file: its variables say
+/// a `derm run` gave it a chat, or a `DERM_POLICY` the person may have set
+/// for stricter rules. Nothing is taken from either; being there refuses.
+fn refuse(
+    env: &Env,
+    started_with: &Env,
+    argument: Option<&str>,
+    given: &BTreeMap<String, String>,
+) -> Option<String> {
+    if !given.is_empty() {
+        return None;
+    }
+    let chat = [
+        "DERM_CHAT_ID",
+        "DERM_CHAT_TOKEN",
+        "DERM_CHAT_TOKEN_FILE",
+        crate::hook::claude_format::gemini::TOKEN_FILE_ALIAS,
+    ];
+    if argument.is_some() || chat.iter().any(|k| started_with.get(k).is_some()) {
+        return Some(NO_FILE.into());
+    }
+    let named = started_with.get("DERM_POLICY")?;
+    unused_policy(Path::new(named), &env.home()?)
+}
+
+/// The policy a gate outside a `derm run` chat reads.
+pub fn policy_in_use(home: &Path) -> PathBuf {
+    match policy_path(home) {
+        Ok(Some(p)) => p,
+        _ => home.join(".derm").join("policy.json"),
+    }
+}
+
+/// What to say when `DERM_POLICY` names `named` and gates read another file.
+pub fn unused_policy(named: &Path, home: &Path) -> Option<String> {
+    let used = policy_in_use(home);
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    (real(named) != real(&used)).then(|| {
+        format!(
+            "DERM_POLICY is set, and a gate outside a `derm run` chat does not read it (it reads {}), so every call is refused: name your file in ~/.derm/gate.json ({{\"version\": 1, \"policy\": \"/absolute/path\"}}), or start the agent with `derm run`; or unset DERM_POLICY",
+            used.display()
+        )
+    })
+}
+
+/// Writes a chat's file in folders only the person can enter: every folder
+/// it may have to make, since a umask can leave one open to a group.
+pub fn write_chat(home: &Path, f: &ChatFile) -> std::io::Result<PathBuf> {
+    let file = chat_file(home, &f.chat);
+    let run = home.join(".derm").join("run");
+    std::fs::create_dir_all(&run)?;
+    derm_core::platform::set_private_dir(&run)?;
+    let text = serde_json::to_string(f).map_err(std::io::Error::other)?;
+    crate::run::write_private(&file, &format!("{text}\n"))?;
+    Ok(file)
 }
 
 /// `env` without a name of derm's, in any case (Windows reads a variable's
@@ -168,9 +235,10 @@ fn find(env: &Env, started_with: &Env, argument: Option<&str>) -> BTreeMap<Strin
     if let Some(token) = token_of_the_run_above(&chain) {
         if given.get("DERM_CHAT_TOKEN") != Some(&token) {
             // A `derm run` gave this chat a token and its file is gone or
-            // says otherwise: no daemon, and no light tier either.
-            given.retain(|k, _| k == "DERM_CHAT_ID" || k == "DERM_POLICY");
+            // says otherwise: nothing in it counts, and no light tier.
+            given.clear();
             given.insert(crate::hook::RUN_CHAT.into(), "unknown".into());
+            given.insert(REFUSED.into(), NO_FILE.into());
         }
     }
     given
@@ -208,10 +276,15 @@ fn above(home: &Path, chain: &[u32]) -> Option<ChatFile> {
 /// started, where the system shows it (not on Windows).
 fn token_of_the_run_above(chain: &[u32]) -> Option<String> {
     let me = std::fs::canonicalize(std::env::current_exe().ok()?).ok()?;
-    let below = chain.windows(2).find_map(|w| {
-        let same = peer::program(w[1]).and_then(|x| std::fs::canonicalize(x).ok())? == me;
-        same.then_some(w[0])
-    })?;
+    // By name too: an upgrade replaces the file an open chat's derm runs.
+    let is_derm = |x: &Path| {
+        let name = x.file_name().map(|n| n.to_string_lossy().into_owned());
+        name.is_some_and(|n| n.trim_end_matches(" (deleted)") == "derm")
+            || std::fs::canonicalize(x).is_ok_and(|x| x == me)
+    };
+    let below = chain
+        .windows(2)
+        .find_map(|w| is_derm(&peer::program(w[1])?).then_some(w[0]))?;
     peer::environ_var(below, "DERM_CHAT_TOKEN").filter(|t| !t.is_empty())
 }
 

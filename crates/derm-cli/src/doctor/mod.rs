@@ -279,6 +279,12 @@ pub fn doctor(row: &Value, env: &Env, probes: &Probes, live: bool, run_gate: boo
     let id = s(row, "/id");
     let mut problems: Vec<String> = Vec::new();
     let secrets = secrets_check(env.home.as_deref(), &mut problems);
+    problems.extend(crate::gate::policy::unused_policy_warning(
+        env.home.as_deref(),
+    ));
+    if cfg!(debug_assertions) && !cfg!(test) {
+        problems.push("this derm is a debug build, which takes your home folder from the environment when DERM_TEST_HOME is set: for tests only, so install a release build".into());
+    }
 
     // The program and its version (case 81).
     let cli = row
@@ -1274,14 +1280,13 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         )
         .map_err(|e| e.to_string())?;
         let given = policy.to_string_lossy();
-        let file = chat_file.as_deref().ok_or("no home folder")?;
-        let text = crate::gate::given::ChatFile::mine(
+        let home = env.home.as_deref().ok_or("no home folder")?;
+        let mine = crate::gate::given::ChatFile::mine(
             &chat,
             std::iter::once(("DERM_POLICY", given.as_ref())),
         )
-        .and_then(|f| serde_json::to_string(&f).ok())
         .ok_or("doctor's start time cannot be read")?;
-        crate::run::write_private(file, &text).map_err(|e| e.to_string())?;
+        crate::gate::given::write_chat(home, &mine).map_err(|e| e.to_string())?;
         // The agent's own input for a shell call (contracts/fixtures/
         // hook-dialects; Gemini's tool is `run_shell_command`).
         let input = if id == "gemini" {

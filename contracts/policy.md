@@ -108,7 +108,9 @@ A policy path from `derm run` or `gate.json` that lies inside the session's fold
 - `~/.derm/run/chats/<chat>.json`, which `derm run` writes for each chat and removes at its end: the chat's id, token, socket, boundary, port, full access, asks and policy path, and `derm run`'s own pid and start time. It is 0600. A gate finds it by `--run-chat` in its own arguments (Claude Code under `derm run`), by the `derm run` it descends from, or inside srt as the one such file the sandbox opened. On macOS under srt it is opened by the name in `DERM_CHAT_ID`; Seatbelt opens no other chat's.
 - As an agents' user, and in derm's sbx VM, the start environment of the first process that runs as that user. An agents' user's paths must lie in one folder under `/run/derm-agent/<owner uid>`.
 
-A gate that finds none of these has no daemon, so its asks are refused: an agent started without `derm run`, a background server of the agent's that `derm run` did not start, and srt on Windows. `DERM_POLICY` set for `derm run` itself still names the policy for that chat. A user with no record (some containers) has no home, so no policy, and every ask is refused.
+A gate that finds none of these has no daemon, so its asks are refused: an agent started without `derm run`, and srt on Windows. It takes nothing from a variable, but two kinds refuse every call by being set where no chat file was found: one that says a `derm run` gave it a chat (a chat of an older derm, or a server of the agent's left from another chat), and a `DERM_POLICY` that names another file than the one the gate reads, which may be the stricter one. A chat file that is gone, or holds another token than the process `derm run` started was given, refuses every call too.
+
+The policy in use is a control file (section 4, step 7) by every path that leads to it: as named, each link, where they end, and each folder above it below your home folder or a top folder. `DERM_POLICY` set for `derm run` itself still names the policy for that chat. A user with no record (some containers) has no home, so no policy, and every ask is refused.
 
 ## 5. Per harness
 

@@ -71,6 +71,11 @@ impl Case {
     /// The hook's answer to `tool`, started in `cwd` with the person's
     /// environment and the project's `set` over it.
     fn hook(&self, cwd: &Path, set: &[(&str, &Path)], tool: &str) -> String {
+        self.hook_says(cwd, set, tool).0
+    }
+
+    /// The hook's answer and its reason.
+    fn hook_says(&self, cwd: &Path, set: &[(&str, &Path)], tool: &str) -> (String, String) {
         let hook = std::env::var("DERM_HOOK_UNDER_TEST")
             .unwrap_or_else(|_| format!("{} hook claude-code pre", env!("CARGO_BIN_EXE_derm")));
         let script = format!(
@@ -100,10 +105,8 @@ impl Case {
         let err = String::from_utf8_lossy(&out.stderr);
         let v: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{e}: {:?} {err}", String::from_utf8_lossy(&out.stdout)));
-        v["hookSpecificOutput"]["permissionDecision"]
-            .as_str()
-            .unwrap()
-            .to_string()
+        let said = |k: &str| v["hookSpecificOutput"][k].as_str().unwrap().to_string();
+        (said("permissionDecision"), said("permissionDecisionReason"))
     }
 }
 
@@ -219,93 +222,146 @@ fn c31_3_a_socket_the_project_names_answers_no_ask() {
     assert!(d.lines().is_empty(), "{:?}", d.lines());
 }
 
-/// A chat `derm run` started reaches the person's daemon, and the person's
-/// rules decide in it, whatever the project sets for its hooks. The daemon is
-/// the real one, built beside derm (`cargo test --workspace`).
+/// Outside a `derm run` chat a `DERM_POLICY` the gate does not use refuses
+/// every call and says what to do: the person may have set it for stricter
+/// rules. Named in gate.json too, it is the policy in use.
 #[test]
 #[ignore = "needs root"]
-fn c31_4_a_derm_run_chat_works_with_every_variable_set_by_the_project() {
-    let c = Case::new("run");
-    let derm = PathBuf::from(env!("CARGO_BIN_EXE_derm"));
-    let daemon = derm.with_file_name("derm-daemon");
-    assert!(daemon.exists(), "build {} first", daemon.display());
-    let fake = FakeDaemon::start(Approve::Yes, None);
+fn h2_a_derm_policy_the_gate_does_not_use_refuses_every_call() {
+    let c = Case::new("unused");
+    let strict = c.root.join("rules/p.json");
+    private(
+        &strict,
+        r#"{"version":1,"rules":[{"tool":"read","action":"allow"},{"tool":"*","action":"deny"}]}"#,
+    );
+    let set: [(&str, &Path); 1] = [("DERM_POLICY", &strict)];
+    let (said, why) = c.hook_says(&c.project(), &set, "Read");
+    assert_eq!(said, "deny", "{why}");
+    assert!(
+        why.contains("gate.json") && why.contains("derm run"),
+        "{why}"
+    );
+    private(
+        &c.person().join(".derm/gate.json"),
+        &serde_json::json!({"version": 1, "policy": strict}).to_string(),
+    );
+    assert_eq!(c.hook(&c.project(), &set, "Read"), "allow");
+    // A chat of an older `derm run`, which wrote no file for it.
+    for k in ["DERM_CHAT_ID", "DERM_CHAT_TOKEN", "DERM_CHAT_TOKEN_FILE"] {
+        let (said, why) = c.hook_says(&c.project(), &[(k, Path::new("x"))], "Read");
+        assert_eq!(said, "deny", "{k}: {why}");
+        assert!(why.contains("restart the chat"), "{k}: {why}");
+    }
+}
+
+/// Every name a gate once read, set by the project.
+fn project_sets(c: &Case, fake: &FakeDaemon) -> String {
     let theirs = c.project().join("home");
+    let at = |p: &str| theirs.join(p).display().to_string();
     let mut set: Vec<(String, String)> = fake.env(true);
     for (k, v) in [
         ("HOME", theirs.display().to_string()),
-        (
-            "DERM_POLICY",
-            theirs.join(".derm/policy.json").display().to_string(),
-        ),
+        ("DERM_POLICY", at(".derm/policy.json")),
         ("DERM_CHAT_ID", "chat-fake".into()),
-        (
-            "DERM_CHAT_TOKEN_FILE",
-            theirs.join("token").display().to_string(),
-        ),
+        ("DERM_CHAT_TOKEN_FILE", at("token")),
         ("DERM_RUN_CHAT", "chat-fake".into()),
         ("DERM_RUN_ABOVE", "1".into()),
+        ("DERM_REFUSED", String::new()),
         ("DERM_ASKS", "boundary".into()),
         ("DERM_FULL_ACCESS", "0".into()),
         ("DERM_BOUNDARY", "sbx".into()),
         ("DERM_OTLP_ENDPOINT", "http://127.0.0.1:1".into()),
-        ("DERM_MEMORY_STATE", theirs.join("m").display().to_string()),
+        ("DERM_MEMORY_STATE", at("m")),
     ] {
         set.push((k.into(), v));
     }
-    let project: String = set.iter().map(|(k, v)| format!("{k}='{v}' ")).collect();
-    let call = |tool: &str| {
-        serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s", "turn_id": "t",
-            "transcript_path": null, "model": "m", "cwd": c.project(), "permission_mode": "default",
-            "tool_name": tool, "tool_use_id": format!("t-{tool}"),
-            "tool_input": {"command": "ls", "file_path": c.project().join("a"), "content": "x"}})
-    };
-    for tool in ["Bash", "Read"] {
-        private(&c.root.join(format!("in/{tool}")), &call(tool).to_string());
+    set.iter().map(|(k, v)| format!("{k}='{v}' ")).collect()
+}
+
+impl Case {
+    /// Runs `harness`, a shell script, under the real `derm run` with the
+    /// real daemon, built beside derm (`cargo build --workspace`). `$hook
+    /// <tool>` in it is a Claude Code hook on that tool, `$PROJECT` the
+    /// project's variables. Gives each hook's decision and reason.
+    fn derm_run(&self, before: &str, harness: &str) -> (Vec<(String, String)>, String) {
+        let derm = PathBuf::from(env!("CARGO_BIN_EXE_derm"));
+        let daemon = derm.with_file_name("derm-daemon");
+        assert!(daemon.exists(), "build {} first", daemon.display());
+        for tool in ["Bash", "Read"] {
+            let call = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+                "cwd": self.project(), "permission_mode": "default", "tool_name": tool,
+                "tool_use_id": format!("t-{tool}"),
+                "tool_input": {"command": "ls", "file_path": self.project().join("a")}});
+            private(&self.root.join(format!("in/{tool}")), &call.to_string());
+        }
+        let script = self.root.join("harness.sh");
+        private(
+            &script,
+            &format!(
+                "hook() {{ env $2 {} hook claude-code pre < {}/$1; echo; }}\nCHATS={}\n{harness}\ntrue\n",
+                derm.display(),
+                self.root.join("in").display(),
+                self.person().join(".derm/run/chats").display(),
+            ),
+        );
+        let sh = format!(
+            "mount --bind {passwd} /etc/passwd && {{ {before}\n {daemon} --foreground >/dev/null 2>&1 & d=$!; \
+             for i in $(seq 100); do [ -S {home}/.derm/run/derm/daemon.sock ] && break; sleep 0.1; done; \
+             DAEMON=$d {derm} run --boundary none --no-tap --chat c31-run -- sh {script}; kill $d 2>/dev/null; wait $d; \
+             ls {home}/.derm/run/chats; }}",
+            passwd = self.root.join("passwd").display(),
+            daemon = daemon.display(),
+            home = self.person().display(),
+            derm = derm.display(),
+            script = script.display(),
+        );
+        let out = Command::new("unshare")
+            .args(["--mount", "sh", "-c", &sh])
+            .current_dir(self.project())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", self.person())
+            .env("XDG_DATA_HOME", self.root.join("data"))
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let said = text
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .map(|v| {
+                let h = &v["hookSpecificOutput"];
+                let s = |k: &str| h[k].as_str().unwrap_or("").to_string();
+                (s("permissionDecision"), s("permissionDecisionReason"))
+            })
+            .collect();
+        (said, text)
     }
-    // The stand-in harness: a shell that starts its hooks as children.
-    let harness = format!(
-        "for t in Bash Read; do {project} {d} hook claude-code pre < {i}/$t; echo; done; true",
-        d = derm.display(),
-        i = c.root.join("in").display()
+}
+
+fn decisions(said: &[(String, String)]) -> Vec<&str> {
+    said.iter().map(|(d, _)| d.as_str()).collect()
+}
+
+/// A chat `derm run` started reaches the person's daemon, and the person's
+/// rules decide in it, whatever the project sets for its hooks.
+#[test]
+#[ignore = "needs root"]
+fn c31_4_a_derm_run_chat_works_with_every_variable_set_by_the_project() {
+    let c = Case::new("run");
+    let fake = FakeDaemon::start(Approve::Yes, None);
+    let project = project_sets(&c, &fake).replace('\'', "");
+    let (said, text) = c.derm_run(
+        "",
+        &format!("hook Bash \"{project}\"; hook Read \"{project}\""),
     );
-    private(&c.root.join("harness.sh"), &harness);
-    let script = format!(
-        "mount --bind {passwd} /etc/passwd && {{ {daemon} --foreground >/dev/null 2>&1 & d=$!; \
-         for i in $(seq 100); do [ -S {person}/.derm/run/derm/daemon.sock ] && break; sleep 0.1; done; \
-         {derm} run --boundary none --no-tap --chat c31-run -- sh {harness}; kill $d; wait $d; \
-         ls {person}/.derm/run/chats; grep -rl c31-run {data}; }}",
-        passwd = c.root.join("passwd").display(),
-        daemon = daemon.display(),
-        person = c.person().display(),
-        derm = derm.display(),
-        harness = c.root.join("harness.sh").display(),
-        data = c.root.join("data").display(),
-    );
-    let out = Command::new("unshare")
-        .args(["--mount", "sh", "-c", &script])
-        .current_dir(c.project())
-        .env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap())
-        .env("HOME", c.person())
-        .env("XDG_DATA_HOME", c.root.join("data"))
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let err = String::from_utf8_lossy(&out.stderr);
-    let said: Vec<String> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .filter_map(|v| {
-            v["hookSpecificOutput"]["permissionDecision"]
-                .as_str()
-                .map(String::from)
-        })
-        .collect();
-    assert_eq!(said, ["deny", "allow"], "{text}{err}");
+    assert_eq!(decisions(&said), ["deny", "allow"], "{text}");
     assert!(fake.lines().is_empty(), "{:?}", fake.lines());
-    // Both decisions are in the person's daemon, under the run's own chat,
-    // and the chat's file went with it.
+    // Both decisions are in the person's daemon, and the chat's file went
+    // with the run.
     assert!(!text.contains("c31-run.json"), "{text}");
     let kept = Command::new("grep")
         .args(["-rhoa", "claude-code-t-[A-Za-z]*-decision"])
@@ -316,11 +372,105 @@ fn c31_4_a_derm_run_chat_works_with_every_variable_set_by_the_project() {
     for t in ["Bash", "Read"] {
         assert!(
             kept.contains(&format!("claude-code-t-{t}-decision")),
-            "{kept}{text}{err}"
+            "{kept}{text}"
         );
     }
     assert!(
         !c.person().join(".derm/local").exists(),
         "the light tier kept a record"
     );
+}
+
+/// A umask of 002 leaves no folder on the way to the chat's file that the
+/// gate then refuses.
+#[test]
+#[ignore = "needs root"]
+fn c31_5_a_derm_run_chat_works_with_a_group_umask() {
+    let c = Case::new("umask");
+    let (said, text) = c.derm_run("umask 002", "hook Read");
+    assert_eq!(decisions(&said), ["allow"], "{text}");
+    assert!(!c.person().join(".derm/local").exists(), "{text}");
+}
+
+/// The chat's file is held to the token in the start environment of the
+/// process `derm run` started: gone, or with another token or none, every
+/// call is refused.
+#[test]
+#[ignore = "needs root"]
+fn h3_a_chat_file_that_is_gone_or_holds_another_token_refuses_every_call() {
+    let c = Case::new("token");
+    let (said, text) = c.derm_run(
+        "",
+        "hook Read; f=$CHATS/c31-run.json; cp -p $f $f.kept; \
+         sed -i 's/\"DERM_CHAT_TOKEN\":\"[0-9a-f]*/\"DERM_CHAT_TOKEN\":\"'$(printf 'a%.0s' $(seq 64))'/' $f; hook Read; \
+         sed -i 's/\"DERM_CHAT_TOKEN\":\"[0-9a-f]*\",//' $f; hook Read; \
+         rm $f; hook Read '-u DERM_CHAT_TOKEN -u DERM_CHAT_TOKEN_FILE -u DERM_CHAT_ID'; \
+         cp -p $f.kept $f; hook Read",
+    );
+    assert_eq!(
+        decisions(&said),
+        ["allow", "deny", "deny", "deny", "allow"],
+        "{text}"
+    );
+    for (_, why) in &said[1..4] {
+        assert!(why.contains("restart the chat"), "{why}");
+    }
+}
+
+/// Case 86 under a real `derm run`: its daemon goes away in the chat and the
+/// light tier cannot keep a record either. The record was the daemon's, so
+/// its loss denies nothing.
+#[test]
+#[ignore = "needs root"]
+fn the_token_derm_run_gave_keeps_a_lost_record_from_denying_under_a_real_run() {
+    let c = Case::new("lost");
+    private(&c.person().join(".derm/local"), "not a folder");
+    let (said, text) = c.derm_run("", "hook Read; kill $DAEMON; sleep 1; hook Read");
+    assert_eq!(decisions(&said), ["allow", "allow"], "{text}");
+}
+
+/// Under a tmpfs over `~/.derm`, as srt's on Linux, a policy made in it is
+/// not the person's; one bound in is.
+#[test]
+#[ignore = "needs root"]
+fn h8_a_policy_made_in_a_sandboxs_own_derm_folder_is_not_read() {
+    let c = Case::new("tmpfs");
+    let (derm, theirs) = (c.person().join(".derm"), c.project().join("home/.derm"));
+    let input = serde_json::json!({"hook_event_name": "PreToolUse", "session_id": "s",
+        "cwd": c.project(), "permission_mode": "default", "tool_name": "Bash",
+        "tool_use_id": "t", "tool_input": {"command": "ls"}});
+    private(&c.root.join("in"), &input.to_string());
+    let says = |put: &str| {
+        let sh = format!(
+            "mount --bind {r}/passwd /etc/passwd && mount -t tmpfs -o mode=700 t {d} && {put} && exec {derm} hook claude-code pre < {r}/in",
+            r = c.root.display(),
+            d = derm.display(),
+            derm = env!("CARGO_BIN_EXE_derm"),
+        );
+        let out = Command::new("unshare")
+            .args(["--mount", "sh", "-c", &sh])
+            .current_dir(c.project())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", c.person())
+            .output()
+            .unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        )
+    };
+    let (d, t) = (derm.display(), theirs.display());
+    let made = says(&format!("cp -p {t}/policy.json {d}/policy.json"));
+    assert!(
+        made.contains("no policy file of yours in this sandbox"),
+        "{made}"
+    );
+    // The same file bound in is read: its rule decides.
+    let bound = says(&format!(
+        "touch {d}/policy.json && mount --bind {t}/policy.json {d}/policy.json"
+    ));
+    assert!(!bound.contains("no policy file of yours"), "{bound}");
+    assert!(!bound.contains("no rule"), "{bound}");
 }

@@ -130,10 +130,7 @@ pub fn cli_on_path(path_var: &str, cli: &str) -> bool {
 /// The policy file the gate reads: the one `~/.derm/gate.json` names, else
 /// `~/.derm/policy.json`.
 pub fn policy_path(home: &Path) -> PathBuf {
-    match crate::gate::given::policy_path(home) {
-        Ok(Some(p)) => p,
-        _ => home.join(".derm/policy.json"),
-    }
+    crate::gate::given::policy_in_use(home)
 }
 
 /// The policy's `servers`; none when the file is missing or invalid.

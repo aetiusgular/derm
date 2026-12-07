@@ -1629,6 +1629,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         #[cfg(not(unix))]
         let mine = |_uid: u32| true;
         policy_file.ask_fallback = crate::gate::policy::ask_fallback(Path::new(&home), &mine);
+        policy_file.own_paths =
+            crate::gate::policy::own_paths(Path::new(&policy_path), Path::new(&home));
     }
     let missing = derm_core::policy::LoadProblem::Missing.to_string();
     if let Some(why) = policy_problem.as_ref().filter(|w| **w != missing) {
@@ -2043,6 +2045,11 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .map_err(|e| (1, format!("{}: {e}", route.display())))?;
         cleanup.files.push(route);
     }
+    if a.boundary != Boundary::Sbx {
+        if let Some(why) = crate::connect::gate::another_derm(a.harness.id, Path::new(&home)) {
+            eprintln!("derm run: {why}");
+        }
+    }
     // What this chat's gate takes from `derm run` (`gate::given`). In derm's
     // VM the host's files do not exist.
     if a.boundary != Boundary::Sbx {
@@ -2051,12 +2058,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .chain(named_policy.as_deref().map(|p| ("DERM_POLICY", p)));
-        let file = crate::gate::given::chat_file(Path::new(&home), &chat);
-        let text = crate::gate::given::ChatFile::mine(&chat, given)
-            .and_then(|f| serde_json::to_string(&f).ok())
+        let chat_file = crate::gate::given::ChatFile::mine(&chat, given)
             .ok_or((1, "this process's start time cannot be read".to_string()))?;
-        write_private(&file, &format!("{text}\n"))
-            .map_err(|e| (1, format!("{}: {e}", file.display())))?;
+        let file = crate::gate::given::write_chat(Path::new(&home), &chat_file)
+            .map_err(|e| (1, format!("the chat's file in ~/.derm/run/chats: {e}")))?;
         cleanup.files.push(file);
     }
     // On Windows the in-process plugins find derm by this file alone

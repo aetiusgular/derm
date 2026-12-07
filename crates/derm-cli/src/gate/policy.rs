@@ -231,6 +231,10 @@ pub(crate) fn load_for_hook(
         .home()
         .or_else(derm_core::runtime::home_dir)
         .unwrap_or_default();
+    // `given::for_hook` found a reason to trust no policy here.
+    if let Some(why) = env.get(super::given::REFUSED) {
+        return (derm_core::policy::PolicyFile::default(), Some(why.into()));
+    }
     let mut set = env
         .raw("DERM_POLICY")
         .filter(|p| !p.trim().is_empty())
@@ -254,6 +258,14 @@ pub(crate) fn load_for_hook(
             );
         }
     }
+    // srt's tmpfs over ~/.derm is the agent's to write: only a policy srt
+    // bound in is the person's.
+    if set.is_none() && made_in_srts_folder(&home, &home.join(".derm").join("policy.json")) {
+        return (
+            derm_core::policy::PolicyFile::default(),
+            Some("no policy file of yours in this sandbox".into()),
+        );
+    }
     let path = match &set {
         Some(p) => PathBuf::from(p),
         None => home.join(".derm").join("policy.json"),
@@ -265,7 +277,41 @@ pub(crate) fn load_for_hook(
         &|uid| derm_core::owner::owned_by_trusted(uid),
     );
     policy.ask_fallback = ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
+    policy.own_paths = own_paths(&path, &home);
     (policy, problem)
+}
+
+/// The paths `policy` is reached by outside `~/.derm`, whose own name is a
+/// control file already: the file as named, every link on the way and where
+/// they end; its folders below the home folder or below a top folder; and
+/// the folder a linked `~/.derm` leads to.
+pub(crate) fn own_paths(policy: &Path, home: &Path) -> derm_core::policy::OwnPaths {
+    let derm = home.join(".derm");
+    let text = |p: &Path| p.to_string_lossy().into_owned();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut at = policy.to_path_buf();
+    for _ in 0..40 {
+        files.push(at.clone());
+        // The same file by its folder's real path.
+        if let (Some(dir), Some(name)) = (at.parent(), at.file_name()) {
+            files.extend(std::fs::canonicalize(dir).ok().map(|d| d.join(name)));
+        }
+        match std::fs::read_link(&at) {
+            Ok(to) => at = at.parent().unwrap_or(Path::new("/")).join(to),
+            Err(_) => break,
+        }
+    }
+    files.extend(std::fs::canonicalize(policy));
+    files.retain(|f| !f.starts_with(&derm));
+    let mut folders: Vec<PathBuf> = files
+        .iter()
+        .flat_map(|f| f.ancestors().skip(1))
+        .filter(|d| !home.starts_with(d) && d.components().count() > 2)
+        .map(Path::to_path_buf)
+        .collect();
+    folders.extend(std::fs::canonicalize(&derm).ok().filter(|d| *d != derm));
+    let all = |v: Vec<PathBuf>| v.iter().map(|p| text(p)).collect::<Vec<_>>();
+    derm_core::policy::OwnPaths::new(&all(files), &all(folders), &text(home))
 }
 
 /// The person's choice in `~/.derm/asks.json`, a control file like the rest
@@ -304,6 +350,18 @@ fn here_the_agent_can_write(home: &Path, file: &Path) -> bool {
     locallog::kept_away(home, &sys).is_some() && !bound_in(file, sys.mountinfo.as_deref())
 }
 
+/// Whether `file` is in a tmpfs over `~/.derm` and no mount of its own.
+fn made_in_srts_folder(home: &Path, file: &Path) -> bool {
+    use super::locallog;
+    let sys = locallog::System {
+        netdev: None,
+        ..locallog::System::real()
+    };
+    file.exists()
+        && locallog::kept_away(home, &sys).is_some()
+        && !bound_in(file, sys.mountinfo.as_deref())
+}
+
 /// Whether `file`'s real path is itself a mount point.
 fn bound_in(file: &Path, mountinfo: Option<&str>) -> bool {
     #[cfg(unix)]
@@ -329,6 +387,30 @@ pub(crate) fn ask_fallback_line(on: bool) -> &'static str {
     } else {
         "an ask derm's approver does not answer: refused (the default; askFallback in ~/.derm/asks.json)"
     }
+}
+
+/// Which policy file a gate reads, as `derm status` and `derm init` say it.
+pub(crate) fn policy_line(home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return "policy a gate reads: none (your user record names no home folder)".into();
+    };
+    let mut out = match super::given::policy_path(home) {
+        Err(why) => format!("policy a gate reads: none, so every call asks ({why})"),
+        Ok(_) => format!(
+            "policy a gate reads: {}",
+            super::given::policy_in_use(home).display()
+        ),
+    };
+    if let Some(w) = unused_policy_warning(Some(home)) {
+        out.push_str(&format!("\nWARNING: {w}"));
+    }
+    out
+}
+
+/// A `DERM_POLICY` in this shell that gates outside `derm run` refuse on.
+pub(crate) fn unused_policy_warning(home: Option<&Path>) -> Option<String> {
+    let named = std::env::var_os("DERM_POLICY").filter(|p| !p.is_empty())?;
+    super::given::unused_policy(Path::new(&named), home?)
 }
 
 /// Whether the person opted in, as a gate started here reads it.

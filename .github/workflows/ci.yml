@@ -28,6 +28,15 @@ jobs:
             grep -E -A4 "^test .* FAILED|panicked at" test.log | head -60 | sed 's/^/::error::/'
             exit 1
           }
+      # What a hook trusts, with a scratch home in the user record: each test
+      # runs in a mount namespace of its own, so as root.
+      - name: trusted home (root)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --workspace
+          t=$(cargo test -p derm-cli --test trusted_home --no-run --message-format=json | jq -r 'select(.target.name == "trusted_home" and .executable != null) | .executable')
+          cd crates/derm-cli && sudo env "PATH=$PATH" "$t" --ignored
       # The two macOS workspaces are their own Cargo workspaces, so the steps
       # above never reach them (lane Y's request 1, integration w5 phase 1).
       # On Linux their Unix code runs; on macos-26 their Apple-only code

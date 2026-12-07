@@ -1031,6 +1031,33 @@ pub fn install_candidates(home: &Path, macos: bool) -> Vec<PathBuf> {
     out
 }
 
+/// For `derm run`: what `harness`'s gate does when the derm it finds is not
+/// this one. Claude Code's is registered by `derm run` itself.
+pub fn another_derm(harness: &str, home: &Path) -> Option<String> {
+    if cfg!(windows) || harness == "claude-code" || !FINDS_DERM.contains(&harness) {
+        return None;
+    }
+    let me = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let candidates = install_candidates(home, cfg!(target_os = "macos"));
+    let first = candidates
+        .iter()
+        .find(|c| std::fs::symlink_metadata(c).is_ok());
+    match first {
+        Some(c) if std::fs::canonicalize(c).is_ok_and(|c| c == me) => None,
+        Some(c) => Some(format!(
+            "{harness}'s gate runs {}, not this derm ({})",
+            c.display(),
+            me.display()
+        )),
+        None => Some(format!(
+            "{harness}'s gate looks for derm only in its install folders, finds none there and refuses every call: install this derm ({}) as ~/.local/bin/derm",
+            me.display()
+        )),
+    }
+}
+
 /// The agents whose gate finds derm in its install folders, not from a
 /// line `derm connect` writes: the plugins' launcher and the in-process
 /// plugins (lane 5bC).
@@ -1080,6 +1107,7 @@ pub fn windows_gate(agent: &str) -> Option<Result<String, String>> {
 /// (integration w5b's \"Look out for\": a plugin with no derm it can trust
 /// refuses every call).
 fn route_note(agent: &Agent, ctx: &mut Ctx) {
+    // The same question as `derm run`'s warning ([`another_derm`]), in full.
     if !FINDS_DERM.contains(&agent.agent.as_str()) {
         return;
     }
