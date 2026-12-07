@@ -94,15 +94,16 @@ fn changes(normalized: &str) -> bool {
     WRITES.iter().any(|w| name.contains(w))
 }
 
-/// Whether a tool the policy calls `normalized` may change files.
-pub fn writes(normalized: &str) -> bool {
+/// Whether a tool the policy calls `normalized` may change files: an agent's
+/// own by its name; an MCP tool, and any of [`OMP`]'s, unless its name says it
+/// reads.
+pub fn writes(normalized: &str, harness: &str) -> bool {
     if super::core::is_shell_tool(normalized) {
         return false;
     }
-    let reads = normalized
-        .rsplit_once('/')
-        .is_none_or(|(_, n)| READS.contains(&n.split('_').next().unwrap_or(n)));
-    changes(normalized) || !reads
+    let name = normalized.rsplit('/').next().unwrap_or(normalized);
+    let reads = READS.contains(&name.split('_').next().unwrap_or(name));
+    changes(normalized) || ((normalized.contains('/') || harness == OMP) && !reads)
 }
 
 /// A value that could name a file.
@@ -120,6 +121,12 @@ enum Kind {
 #[cfg(unix)]
 fn unknown() -> (String, Kind) {
     ("\0".into(), Kind::Sure)
+}
+
+/// Marks a call whose patch was read. An empty value names no file.
+#[cfg(unix)]
+fn patched() -> (String, Kind) {
+    (String::new(), Kind::Text)
 }
 
 /// Whether `word` is the last word of a field's name: `image_url`, `imageUrl`.
@@ -183,7 +190,8 @@ fn in_text(text: &str, words: bool) -> Vec<(String, Kind)> {
 /// a file named inside a body, in a form derm has no source for.
 pub const OMP: &str = "oh-my-pi";
 
-/// What oh-my-pi's write or edit passes with: one path and plain text. Every
+/// What oh-my-pi's write or edit, and its tools below that may change files,
+/// pass with: one path and plain text. Every
 /// other field, and a body that is no plain text, asks.
 #[cfg(unix)]
 fn path_and_text(input: &Value) -> Vec<(String, Kind)> {
@@ -227,13 +235,47 @@ fn path_and_text(input: &Value) -> Vec<(String, Kind)> {
     }
 }
 
-/// A patch's own lines at the left edge; another one is not known.
+/// The files of a patch that is, whole, Codex's grammar
+/// (contracts/fixtures/policy/apply-patch.lark). Nothing is read leniently:
+/// what a looser reader may make of any other text is not known.
 #[cfg(unix)]
-fn patch_line(line: &str) -> bool {
-    matches!(
-        line.trim_end(),
-        "*** Begin Patch" | "*** End Patch" | "*** End of File"
-    ) || header(line).is_some()
+fn strict_patch(text: &str) -> Option<Vec<&str>> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    let body = text
+        .strip_prefix("*** Begin Patch\n")?
+        .strip_suffix("\n*** End Patch")?;
+    let mut files = Vec::new();
+    let named = |l: &'_ str, p: &str| l.strip_prefix(p).is_some_and(|f| !f.is_empty());
+    let mut lines = body.split('\n').peekable();
+    while let Some(l) = lines.next() {
+        if named(l, "*** Add File: ") {
+            files.push(&l["*** Add File: ".len()..]);
+            lines.next_if(|l| l.starts_with('+'))?;
+            while lines.next_if(|l| l.starts_with('+')).is_some() {}
+        } else if named(l, "*** Delete File: ") {
+            files.push(&l["*** Delete File: ".len()..]);
+        } else if named(l, "*** Update File: ") {
+            files.push(&l["*** Update File: ".len()..]);
+            if let Some(m) = lines.next_if(|l| named(l, "*** Move to: ")) {
+                files.push(&m["*** Move to: ".len()..]);
+            }
+            // A line of context may not look like a header to a reader that
+            // trims it.
+            let change = |l: &&str| {
+                *l == "@@"
+                    || named(l, "@@ ")
+                    || l.starts_with(['+', '-'])
+                    || (l.starts_with(' ') && !l.trim_start().starts_with("***"))
+            };
+            if lines.next_if(change).is_some() {
+                while lines.next_if(change).is_some() {}
+                lines.next_if(|l| *l == "*** End of File");
+            }
+        } else {
+            return None;
+        }
+    }
+    Some(files)
 }
 
 /// Every value of a call that could name a file it writes.
@@ -263,23 +305,32 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
     // An MCP tool not known to write may only read the file it names.
     let sure = changes(tool) || !tool.contains('/');
     let low = key.to_ascii_lowercase();
-    let patch = tool == "apply_patch" || low.contains("patch") || low.contains("diff");
+    let profile = low.ends_with("profile") || low.ends_with("profiles");
+    let path = !profile && PATH_FIELDS.iter().any(|f| low.ends_with(f));
+    let patch = low.contains("patch") || low.contains("diff");
+    if matches!(tool, "apply_patch" | "patch") && !path && !s.is_empty() {
+        let marked =
+            (s.contains('\n') || s.contains("***")) && (tool == "apply_patch" || !text_field(key));
+        if patch || marked {
+            // One patch, whole; a second one asks.
+            match strict_patch(s) {
+                Some(f) if !out.contains(&patched()) => {
+                    out.extend(f.into_iter().map(|f| (f.to_string(), Kind::Sure)));
+                }
+                _ => out.push(unknown()),
+            }
+            out.push(patched());
+            return;
+        }
+    }
     let mut targets = Vec::new();
     if patch || tool.contains("patch") {
         // Split as a patch tool does: at the line feed alone.
         targets.extend(s.split('\n').filter_map(header));
-        if patch
-            && s.contains("*** Begin Patch")
-            && s.split('\n')
-                .any(|l| l.starts_with("***") && !patch_line(l))
-        {
-            targets.push(unknown());
-        }
     }
     let has_targets = !targets.is_empty();
     out.append(&mut targets);
-    let profile = low.ends_with("profile") || low.ends_with("profiles");
-    if !profile && PATH_FIELDS.iter().any(|f| low.ends_with(f)) {
+    if path {
         out.push((s.into(), if sure { Kind::Sure } else { Kind::Maybe }));
         // `a.ts,b.ts`: a tool may take it for two.
         if known && s.contains(|c: char| c.is_whitespace() || ",;|{}".contains(c)) {
@@ -297,9 +348,6 @@ fn named_in(s: &str, key: &str, tool: &str, out: &mut Vec<(String, Kind)>) {
             _ => Kind::Text,
         };
         out.push((s.into(), kind));
-    } else if tool == "apply_patch" && s.contains('\n') {
-        // The whole body of a patch tool, and no target in it.
-        out.push(unknown());
     } else if known {
         out.extend(in_text(s, true));
     } else {
@@ -496,7 +544,11 @@ pub fn reason(
     let mut files = Vec::new();
     let last = normalized.rsplit('_').next().unwrap_or(normalized);
     let own = super::taint::facts::WRITERS.contains(&normalized)
-        || (!normalized.contains('/') && matches!(last, "edit" | "patch"));
+        || (!normalized.contains('/')
+            && matches!(
+                last,
+                "edit" | "patch" | "lsp" | "notebook" | "vim" | "hashline"
+            ));
     if omp && own {
         files = path_and_text(input);
     } else {
@@ -818,7 +870,7 @@ mod tests {
         assert_eq!(
             of(
                 "apply_patch",
-                json!({"command": "*** Begin Patch\n*** Update File: a b.txt  \n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n"})
+                json!({"command": "*** Begin Patch\n*** Update File: a b.txt\n*** Move to: c\n@@\n-x\n+y\n*** Delete File: d\n*** End Patch"})
             ),
             ["a b.txt", "c", "d"]
         );
@@ -867,7 +919,7 @@ mod tests {
             "exa/search",
             "fs/get_file",
         ] {
-            assert!(!writes(t), "{t}");
+            assert!(!writes(t, "pi"), "{t}");
         }
         for t in [
             "write",
@@ -876,7 +928,7 @@ mod tests {
             "replace",
             "fs/move_file",
         ] {
-            assert!(writes(t), "{t}");
+            assert!(writes(t, "pi"), "{t}");
         }
     }
 

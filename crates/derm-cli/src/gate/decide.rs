@@ -155,7 +155,9 @@ fn kind_tool(kind: Option<&str>) -> (String, bool) {
 /// about ([`super::real`]). `changes`: the agent says the call changes files.
 fn really(ctx: &Ctx, mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
     let omp = ctx.harness == super::real::OMP;
-    if d.action != Action::Allow || !(changes || super::real::writes(&d.normalized_tool)) {
+    if d.action != Action::Allow
+        || !(changes || super::real::writes(&d.normalized_tool, &ctx.harness))
+    {
         return d;
     }
     let Some(input) = input else {

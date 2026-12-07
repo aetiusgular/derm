@@ -228,7 +228,8 @@ pub fn decide_call(loaded: &LoadedPolicy, call: &GateCall, env: &Env) -> GateAns
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]).
 fn really(mut answer: GateAnswer, call: &GateCall, env: &Env) -> GateAnswer {
-    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool) {
+    if answer.action == Action::Allow && super::real::writes(&answer.normalized_tool, &call.harness)
+    {
         let folders = super::real::with_own_folder(call.folders.clone());
         let homes: Vec<_> = env
             .get("HOME")
