@@ -176,6 +176,30 @@ fn derm_run_takes_a_derm_policy_only_from_the_derm_folder() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A gate that works in `~/.derm` asks where a rule allows, since a bare name
+/// there says nothing to match; a deny stays one.
+#[cfg(unix)]
+#[test]
+fn a_chat_inside_the_derm_folder_asks_where_a_rule_allows() {
+    use derm_core::policy::Action;
+    let home = home("inside");
+    let rules = r#"{"version":1,"rules":[{"tool":"bash","action":"deny"},{"tool":"*","action":"allow"}]}"#;
+    crate::run::write_private(&home.join(".derm/policy.json"), rules).unwrap();
+    crate::run::write_private(&home.join(".derm/sub/x"), "").unwrap();
+    std::os::unix::fs::symlink(home.join(".derm"), home.join("alias")).unwrap();
+    let env = Env::of(&[("HOME", &home.display().to_string())]);
+    let actions = |cwd: &str| {
+        let (p, problem) = crate::gate::policy::load_for_hook(&env, &home.join(cwd));
+        assert_eq!(problem, None);
+        p.rules.iter().map(|r| r.action).collect::<Vec<_>>()
+    };
+    for cwd in [".derm", ".derm/sub", "alias"] {
+        assert_eq!(actions(cwd), [Action::Deny, Action::Ask], "{cwd}");
+    }
+    assert_eq!(actions(""), [Action::Deny, Action::Allow]);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// H-1b: the ordinary ways to a named policy from the project's folder ask.
 #[cfg(unix)]
 #[test]
