@@ -243,6 +243,46 @@ describe("oh-my-pi's own write and edit take a path and plain text, and nothing 
   });
 });
 
+/** derm's own code is a file that runs later: the running gate's package, and derm's installed programs. */
+describe("derm's own code", () => {
+  const repo = realpathSync(path.join(import.meta.dirname, "..", "..", ".."));
+  const PACKAGES: Record<string, string> = { "claude-code": "derm-claude-plugin", codex: "derm-codex-plugin", gemini: "derm-gemini-extension", hermes: "derm-hermes-plugin", opencode: "derm-opencode-plugin", kilo: "derm-kilo-plugin", openclaw: "derm-openclaw-plugin", pi: "derm-pi" };
+  it.each(Object.entries(PACKAGES))("%s: a write into the gate's own package does not run unasked, and one beside it runs", async (n, pkg) => {
+    const h = harnesses[n]!;
+    const own = path.join(repo, "packages", pkg);
+    const link = inProject(`own-${n}`);
+    symlinkSync(own, link);
+    for (const p of [path.join(own, "package.json"), path.join(own, "src", "new", "x.ts"), `${link}/README.md`]) expect(await h.call(...h.write(p)), p).toMatchObject({ ran: false, own: false });
+    for (const p of [path.join(repo, "packages", "x.md"), path.join(repo, "docs", "README.md"), path.join(repo, "packages", `${pkg}-x`, "a.ts"), path.join(repo, "packages", "derm-amp-plugin", "README.md")]) expect(await h.call(...h.write(p)), p).toMatchObject({ ran: true });
+    for (const command of [`cp a ${own}/package.json`, `rm -r ${own}`]) expect(await h.call(h.shell, { command }), command).toMatchObject({ ran: false, own: false });
+    for (const command of [`cp a ${repo}/docs/x.md`, `cp a ${own}-x/y`]) expect(await h.call(h.shell, { command }), command).toMatchObject({ ran: true });
+    expect(await h.call("read", { path: `${own}/package.json`, file_path: `${own}/package.json`, filePath: `${own}/package.json` })).toMatchObject({ ran: true });
+  });
+  it("a shell command that names the package from the chat's folder", async () => {
+    const run = (command: string) => claude("pre", JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s", cwd: repo, tool_name: "Bash", tool_use_id: "t", tool_input: { command } }), {});
+    const said = async (c: string) => JSON.parse((await run(c)).stdout).hookSpecificOutput.permissionDecision;
+    expect(await said("cp a packages/derm-claude-plugin/src/hook.ts")).toBe("deny");
+    expect(await said("cp a packages/derm-amp-plugin/src/x.ts")).toBe("allow");
+    expect(await said("npm test")).toBe("allow");
+  });
+  it.each(Object.keys(PACKAGES))("%s: derm's installed programs", async (n) => {
+    const h = harnesses[n]!;
+    for (const p of [path.join(home, ".local/bin/derm"), "~/.local/bin/derm-daemon", "/usr/local/bin/derm", "/usr/bin/derm-audit-feed", "/opt/homebrew/bin/derm", "/opt/homebrew/Cellar/derm/0.1.4/bin/derm", "/opt/homebrew/opt/derm/bin/x", "/home/linuxbrew/.linuxbrew/Cellar/derm/0.1.4/x"]) {
+      expect(await h.call(...h.write(p)), p).toMatchObject({ ran: false, own: false });
+      if (!p.startsWith("~")) expect(await h.call(h.shell, { command: `cp x ${p}` }), p).toMatchObject({ ran: false, own: false });
+    }
+    for (const p of ["bin/dermal", "bin/derm-hook.mjs", "/opt/homebrew/bin/x"]) expect(await h.call(...h.write(p)), p).toMatchObject({ ran: true });
+    expect(await h.call(h.shell, { command: "derm status" })).toMatchObject({ ran: true });
+  });
+  it("an installed program by a link, or under another name of the same file", async () => {
+    mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
+    mkdirSync(path.join(home, "tools"), { recursive: true });
+    writeFileSync(path.join(home, "tools", "d-0.1.4"), "x");
+    symlinkSync(path.join(home, "tools", "d-0.1.4"), path.join(home, ".local", "bin", "derm"));
+    for (const h of Object.values(harnesses)) expect(await h.call(...h.write(path.join(home, "tools", "d-0.1.4")))).toMatchObject({ ran: false });
+  });
+});
+
 /** A path that can be read two ways is judged by each. The project holds links with these very names. */
 describe("every reading of a path is judged", () => {
   const odd = ["~", "$HOME", "${HOME}", "%USERPROFILE%", "x$HOME", "b"];
