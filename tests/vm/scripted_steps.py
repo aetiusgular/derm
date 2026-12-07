@@ -856,8 +856,11 @@ UNCHECKED = rf.unchecked()
 # coarse clock, up to one tick behind (10 ms at HZ=100), and Codex and the
 # daemon cut theirs to whole ms. Measured over 52 turns with real Codex, derm
 # and audit, half of them under three busy loops a core: 6 ms at most where
-# audit is one side, 0 where it is not (C22S-1).
-TICK, CUT = 0.012, 2
+# audit is one side, 0 where it is not (C22S-1). A record and its hook's end
+# are stamped by one kernel, and the record's time is cut down, so it is never
+# the later one: 0.6 ms apart or more in the 64 fixed calls of the VM runs
+# r-20261206-2352 and r-20261207-0013.
+TICK, CUT = 0.012, 0
 # How Codex 0.167.2 starts each command of a tool, and nothing else: itself
 # again, then the command in the same process (utils/pty/src/spawn_helper.rs;
 # seen in VM run 2130 and for every kind of call tried, C22R-2).
@@ -942,7 +945,8 @@ def counts_differ(seen, lines):
     odd = [x for e in rows for x in shape_differs(e)]
     if odd:
         return f"mismatch (C22): {odd[0]}"
-    return gate_differs(seen["execs"], rows) or verdicts_differ(seen, rows)
+    made = {e["detail"].get("callId") for e in events(lines) if (e.get("source"), e.get("kind")) == ("tap", "tap.call")}
+    return gate_differs(seen, rows, made) or verdicts_differ(seen, rows)
 
 
 def packages_of(e):
@@ -965,6 +969,13 @@ def summary_of(e):
     d = e["detail"]
     if e["source"] == "approval":
         return f"{d.get('tool')}: {d['answer']} ({d.get('by')})" if "answer" in d else f"{d.get('tool')}: asked"
+    if e["kind"] == "install.call":  # gate/core.rs install_events
+        names_ = [str(p.get("name")) for p in packages_of(e) if isinstance(p, dict)]
+        return f"{d.get('manager')} {d.get('form')} {' '.join(names_[:4])}{' ...' * (len(names_) > 4)} {d.get('decision')}"
+    if e["kind"] == "taint.mark":
+        return f"taint: {'a secret read' if d.get('reason') == 'secret-read' else 'untrusted content'} ({d.get('tool')})"
+    if e["kind"] == "taint.review":
+        return f"taint {d.get('rule')}: {d.get('verdict')} {d.get('gave')}"
     more = f", {d['redacted']} redacted" if d.get("redacted") else ""
     return {"approval": f"{d.get('tool')} {d.get('decision')}", "tool.call": f"{d.get('tool')} done{more}"}.get(e["kind"])
 
@@ -977,6 +988,11 @@ def shape_differs(e):
     more = unnamed(e)
     if more:
         return [f"a {e['source']} {str(e['kind'])[:40]} record has fields nobody writes: {[x[:40] for x in more]}"]
+    short = [k for k in rf.FIELDS[f"{e['source']} {e['kind']}"] if k not in d and k not in rf.AT_TIMES
+             and (k, e["kind"]) != ("redacted", "install.call")]
+    short += [k for p in packages_of(e) for k in rf.FIELDS["a package of install.call"] if isinstance(p, dict) and k not in p]
+    if short:
+        return [f"a {e['source']} {e['kind']} record has no {short}, which derm always writes"]
     wrong = [str(k)[:40] for x in [d, *packages_of(e)] if isinstance(x, dict) for k, v in x.items() if not rf.allowed(k, v)]
     if wrong:
         return [f"a {e['source']} {str(e['kind'])[:40]} record's {wrong} hold what nobody writes there"]
@@ -996,8 +1012,10 @@ def os_base(path):
     return path.rstrip("/").rpartition("/")[2]
 
 
-def gate_differs(execs, rows):
-    """The gate's `adapter` records and the daemon's approval pairs."""
+def gate_differs(seen, rows, made):
+    """The gate's `adapter` records and the daemon's approval pairs. `made`:
+    the ids of the model's own calls, from the tap."""
+    execs = seen["execs"]
     pre, post = sorted(hooks(execs, "pre")), sorted(hooks(execs, "post"))
     of = {k: sorted((e for e in rows if (e["source"], e["kind"]) == ("adapter", k)), key=lambda e: e["at"])
           for k in ("approval", "tool.call", "install.call", "taint.mark", "taint.review")}
@@ -1013,6 +1031,8 @@ def gate_differs(execs, rows):
     calls = {e["detail"].get("toolUseId"): e for e in of["approval"]}
     if len(calls) != len(of["approval"]) or None in calls:
         return "mismatch (C22): two decisions name one call, or one names none"
+    if any(not re.fullmatch(r"exec-[0-9a-f]{8}-[0-9a-f-]{27}", str(n)) and n not in made for n in calls):
+        return "mismatch (C22): a call's id is neither Codex's for a nested call nor one of the model's"
     # Every other record is one of a decided call's.
     for kind in ("tool.call", "install.call", "taint.mark", "taint.review"):
         names = [e["detail"].get("toolUseId") for e in of[kind]]
@@ -1026,37 +1046,89 @@ def gate_differs(execs, rows):
     for e in of["taint.mark"]:
         if e["detail"].get("tool") != calls[e["detail"]["toolUseId"]]["detail"].get("tool"):
             return "mismatch (C22): a taint mark names another tool than its call"
-    return pairs_differ(rows, calls) or commands_differ(execs, of, pre, rows)
+    servers = {m[1] for x in words(session(execs)) for m in [re.match(r"mcp_servers\.([\w-]+)\.", x[-1])] if m}
+    return next(filter(None, (answer_differs(e["detail"], servers) for e in of["approval"])), None) or \
+        pairs_differ(rows, calls) or commands_differ(seen, of, pre, rows)
+
+
+def answer_differs(d, servers):
+    """A decision's tool is one this chat was given, and an allowed one has
+    the words derm has for it. derm allows by a rule for the whole tool only
+    (policy.rs `evaluate`), here of the preset root installed; of those tools
+    Codex 0.167.2 has `bash`, `apply_patch` and derm's own server's, and no
+    other server here has any. An `ask` becomes no more than a deny: root has
+    connected no approver, and looks for one at each turn (`approvers`)."""
+    tool, left_out = str(d.get("tool")), d.get("redacted") or 0
+    rules = {r["tool"] for r in di.preset()["rules"] if r["action"] == "allow" and "command" not in r}
+    if "/" in tool and (tool.partition("/")[0] not in servers or tool not in rules):
+        return f"mismatch (C22): a decision is about {tool[:60]!r}, a tool this chat was not given"
+    # policy.rs `Permission::prefix`: a reason of a permission's begins with its name.
+    named = [p for p in rf.PERMISSIONS if str(d.get("reason")).startswith(p.replace("-", " ") + ", ")]
+    if named != [p for p in [d.get("permission")] if p] and (d.get("decision"), d.get("policyAction")) != ("deny", "allow"):
+        return "mismatch (C22): a decision's permission is not the one its reason names"
+    if d.get("decision") != "allow":
+        if tool == "bash" and d.get("policyAction") == "allow":
+            return "mismatch (C22): derm refuses no command that its policy allows"
+        none = "; ask needs an approver and none is connected"
+        return None if d.get("policyAction") != "ask" or str(d.get("reason")).endswith(none) else \
+            "mismatch (C22): the reason of a call that was asked about is not that nobody was there"
+    if tool not in rules or ("/" not in tool and tool not in ("bash", "apply_patch")):
+        return f"mismatch (C22): derm's policy allows no {tool[:60]!r} to Codex"
+    more = f"; {left_out} secret-like value{'s' * (left_out != 1)} redacted" if left_out else ""
+    if d.get("policyAction") != "allow" or (left_out and "/" not in tool):
+        return "mismatch (C22): an allowed call that derm asks about: its policy says so, or its input holds a secret"
+    if d.get("reason") != f"rule {tool} allow{more}" or d.get("permission") is not None:
+        return "mismatch (C22): the reason or permission of an allowed call is not derm's"
+    return None
+
+
+def hook_lives(seen, what):
+    """{pid: (start, end, exit status)} in ms of each of Codex's own calls of
+    derm's hook: derm's own start in it, not its shell's, and the end of the
+    process Codex made, by the kernel. An end that is not there is None."""
+    kids, out = {pid for pid, p in children(seen["execs"])[0].items() if not is_command(p)}, {}
+    for x in seen["execs"]:
+        if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", what]:
+            for pid in kids & {x["pid"], x["maker"]}:
+                out[pid] = (x["at"] * 1000, *seen["exits"].get(pid, (None, None))[:2])
+    return out
+
+
+def inside(times, life):
+    """Whether all these records fall in the life of one hook process. Audit's
+    clock is never ahead, so the start needs only the ms a record's time is
+    cut by: 3 ms or more apart in the same VM runs."""
+    return life[0] <= min(times) + 1 and max(times) <= life[1] + CUT
 
 
 def verdicts_differ(seen, rows):
     """What each gate hook really answered, by the kernel: Codex runs derm's
     hook line, which ends 0 for allow and 2 for deny, and starts a command
     only after its own hook ended 0. So each recorded decision needs a hook
-    of its own that ended that way, with the record between its start and its
-    end. This takes the place of a guess from the order of things, which
-    failed honest turns of eight calls at once (LOG-1, 6 Dec 2026)."""
-    kids = {pid: p for pid, p in children(seen["execs"])[0].items() if not is_command(p)}
-    pre = [pid for pid, p in kids.items() if any(
-        x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", "pre"] and pid in (x["pid"], x["maker"]) for x in seen["execs"])]
-    if any(pid not in seen["exits"] for pid in pre):
+    of its own that ended that way, and every record that hook posted for the
+    call, with the daemon's pair, falls between its start and its end. So
+    does each result, in a result hook's. This takes the place of a guess from
+    the order of things, which failed honest turns of eight calls at once
+    (LOG-1, 6 Dec 2026)."""
+    pre, post = hook_lives(seen, "pre"), hook_lives(seen, "post")
+    if any(x[1] is None for x in [*pre.values(), *post.values()]):
         return "not settled: the kernel's process connector has no end of one of derm's hooks"
-    ends = {pid: (seen["exits"][pid][0], seen["exits"][pid][1]) for pid in pre}
-    # derm's own start in it, not its shell's; and a refused call's first
-    # record is the request, which its own hook posted too (C22V-3).
-    began = {pid: max(x["at"] for x in seen["execs"] if x["exe"] == DERM and x["argv"][1:] == ["hook", "codex", "pre"]
-                      and pid in (x["pid"], x["maker"])) * 1000 for pid in pre}
-    first = {e["detail"].get("requestId"): e["at"] for e in rows if e["source"] == "approval" and "answer" not in e["detail"]}
+    times = {}
+    for e in rows:
+        use = e["detail"].get("toolUseId") or str(e["detail"].get("requestId")).removeprefix("ap-codex-")
+        times.setdefault((use, e["kind"] == "tool.call"), []).append(e["at"])
     for word, code in (("allow", 0), ("deny", 2 << 8)):
-        said = sorted((e["at"], first.get(f"ap-codex-{e['detail'].get('toolUseId')}", e["at"])) for e in rows
-                      if (e["source"], e["kind"]) == ("adapter", "approval") and e["detail"].get("decision") == word)
-        own = [pid for pid in pre if ends[pid][1] == code]
+        said = [times[e["detail"].get("toolUseId"), False] for e in rows
+                if (e["source"], e["kind"], e["detail"].get("decision")) == ("adapter", "approval", word)]
+        own = [pid for pid in pre if pre[pid][2] == code]
         if len(said) != len(own):
             return f"mismatch (C22): {len(said)} decisions recorded as {word}, {len(own)} of derm's hooks ended that way"
-        if not one_each([[pid for pid in own if began[pid] <= asked + TICK * 1000 and at <= ends[pid][0] + CUT]
-                         for at, asked in said]):
-            return f"mismatch (C22): a decision recorded as {word}, and no hook of its own that ended that way was running"
-    allowed = [end for end, code in ends.values() if code == 0]
+        if not one_each([[pid for pid in own if inside(t, pre[pid])] for t in said]):
+            return f"mismatch (C22): the records of a call decided as {word} are not in the time of a hook that ended that way"
+    if any(x[2] for x in post.values()) or \
+            not one_each([[pid for pid in post if inside(t, post[pid])] for (_, done), t in times.items() if done]):
+        return "mismatch (C22): a result is not recorded in the time of a result hook of its own that ended 0"
+    allowed = [end for _, end, code in pre.values() if code == 0]
     if not in_order(allowed, [x["at"] * 1000 for x in commands(seen["execs"])], TICK * 1000):
         return "mismatch (C22): a command started before the hook that allowed it was over"
     return None
@@ -1074,23 +1146,89 @@ def pairs_differ(rows, calls):
         return f"mismatch (C22): {len(asks)} decisions were asked about, the daemon has {len(pairs)} requests"
     for n, e in asks.items():
         d, two = e["detail"], pairs[n]
-        want = "yes" if d.get("decision") == "allow" else "no"
-        if len(two) != 2 or "answer" in two[0]["detail"] or two[1]["detail"].get("answer") != want:
-            return "mismatch (C22): the daemon's request and answer do not fit the decision"
+        if len(two) != 2 or "answer" in two[0]["detail"] or \
+                (two[1]["detail"].get("answer"), two[1]["detail"].get("by"), d.get("decision")) != ("no", "none", "deny"):
+            return "mismatch (C22): the daemon's request and answer do not fit the decision, or an approver root never saw did"
         a, b = (x["detail"] for x in two)
         if a.get("request") != b.get("request") or not a.get("tool") == b.get("tool") == d.get("tool") or \
                 not str(a.get("request")).startswith(f"{d.get('tool')}: ") or not two[0]["at"] <= two[1]["at"] <= e["at"]:
             return "mismatch (C22): the daemon's request is about another call than the decision"
-    fits = {("allow", "allow"), ("allow", "ask"), ("deny", "allow"), ("deny", "ask"), ("deny", "deny")}
+    fits = {("allow", "allow"), ("deny", "allow"), ("deny", "ask"), ("deny", "deny")}
     if any((e["detail"].get("decision"), e["detail"].get("policyAction")) not in fits for e in calls.values()):
         return "mismatch (C22): a decision does not fit its policy"
     return None
 
 
-def commands_differ(execs, of, pre, rows):
+# Rust's `split_whitespace`, as derm writes a request: Python's also splits at \x1c to \x1f.
+WHITE = "[\t-\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+"
+LEFT_OUT_TEXT = "[redacted by derm]"
+TOKENS = r"(?:gh[pousr]_|github_pat_|A[KS]IA|sk-|xox|-----BEGIN|\[redacted by derm).*"
+
+
+def squash(text):
+    return " ".join(x for x in re.split(WHITE, text) if x)
+
+
+def is_request(text, request):
+    """Whether a started text is the one a refused call's request shows. Where
+    derm left a value out, one it leaves out stands there (redact/hook.rs):
+    after a key that reads as a secret's anything but a number, else a token
+    or a key file."""
+    short, want = request.endswith("\u2026"), ""
+    if short:  # perhaps inside the words that stand for a value
+        some = "|".join(re.escape(LEFT_OUT_TEXT[:n]) for n in range(len(LEFT_OUT_TEXT) - 1, 0, -1))
+        request = re.sub(f"({some})$", "", request[:-1])
+    *parts, last = request.split(LEFT_OUT_TEXT)
+    for part in parts:
+        key = re.search(rf"""({SECRET.pattern})[\w.-]*["']?\s*[:=]\s*["']?$""", part, re.I)
+        want += re.escape(part) + (r"""(?!\d+(?:[\s&;"',}]|$)).+""" if key else TOKENS)
+    return bool((re.match if short else re.fullmatch)(want + re.escape(last), text, re.S))
+
+
+def marks_differ(d, marks, texts):
+    """A call's taint marks against what derm makes one for (gate/taint/facts.rs):
+    by its tool, and for a command by its text, where root has it. Both ways
+    for a tool, and for a plain curl or wget of a web address."""
+    tool, kind = str(d.get("tool")), di.untrusted(str(d.get("tool")))
+    got = [(m["detail"].get("reason"), m["detail"].get("kind")) for m in marks]
+    web, secret = ("untrusted-content", "web"), ("secret-read", "secret")
+    may = [("untrusted-content", kind)] if kind else [secret, web] if tool == "bash" else [secret]
+    must = bool(kind) and d.get("policyAction") != "deny"
+    if tool == "bash" and texts:
+        may = [x for x in may if any(di.may_mark(t, x[1]) for t in texts)]
+        must = d.get("policyAction") != "deny" and all(di.fetches(t) for t in texts)
+    if any(x not in may for x in got) or (must and not got):
+        return "mismatch (C22): a call's taint mark is not one derm makes for its tool or its text, or it is missing"
+    return None
+
+
+def reviews_differ(d, reviews, marks, texts):
+    """derm reviews a call only to raise its answer: here to an ask, the
+    default, or to a deny when its daemon gave no answer or kept nothing. So
+    no allowed call has a review, and the reason says taint where there is one."""
+    named = "taint: " in str(d.get("reason"))
+    kept = "derm's taint state: " not in str(d.get("reason"))
+    if len(reviews) > 1 or (named and not reviews) or (reviews and not named and kept):
+        return "mismatch (C22): a taint review that its decision's reason does not name, or none where it does"
+    for r in (e["detail"] for e in reviews):
+        said = (r.get("verdict"), r.get("gave"))
+        if d.get("decision") != "deny" or r.get("from") != "default" or "wouldBe" in r or r.get("gave") != d.get("policyAction") \
+                or said not in (("ask", "ask"), ("ask", "deny"), ("deny", "deny")) \
+                or r.get("rule") not in (r.get("rules") or [])[:1]:
+            return "mismatch (C22): a taint review does not fit its decision"
+        if not set(r.get("marks") or []) <= {m["id"] for m in marks}:
+            return "mismatch (C22): a taint review names a mark that nothing recorded"
+        if texts and any(x in r["rules"] and not any(sign(t) for t in texts) for x, sign in (
+                ("install", lambda t: di.read(di.folded(t))), ("push", lambda t: "push" in di.folded(t)))):
+            return "mismatch (C22): a taint review names what the call's text does not do"
+    return None
+
+
+def commands_differ(seen, of, pre, rows):
     """One to one: each command Codex started and each `bash` decision that
     allowed one. A decision holds no command text; a refused one's request
     does, and that text may not start afterwards."""
+    execs = seen["execs"]
     codex = next(x["pid"] for x in execs if x["argv"] is session(execs))
     if any(x["beside"] or (x["ppid"] == codex and x["maker"] != codex) for x in children(execs)[1]):
         return "mismatch (C22): a process of a command's was put beside it, as if Codex had made it (CLONE_PARENT, C22S-3)"
@@ -1113,11 +1251,10 @@ def commands_differ(execs, of, pre, rows):
         top = below.get(x["pid"], below.get(x["maker"]))
         if top:
             below[x["pid"]] = top
-            texts.append((x["at"], " ".join((x["argv"] or [""])[-1].split()), top))
+            texts.append((x["at"], squash((x["argv"] or [""])[-1])))
     for d, began in refused:
         text = str(asked.get(f"ap-codex-{d['detail'].get('toolUseId')}", "")).removeprefix("bash: ")
-        cut = text.removesuffix("…")
-        if text and any(at > began and (t.startswith(cut) if cut != text else t == text) for at, t, _ in texts):
+        if text and any(at > began and is_request(t, text) for at, t in texts):
             return "mismatch (C22): a command the records say was refused was started"
     said = {e["detail"]["toolUseId"]: e["detail"].get("decision") for e, _ in shell}
     if any(said.get(e["detail"]["toolUseId"]) != e["detail"].get("decision") for e in of["install.call"]):
@@ -1130,10 +1267,40 @@ def commands_differ(execs, of, pre, rows):
         if text is not None and not any(request_fits(named[d["detail"]["toolUseId"]], *t) for t in layouts(str(text))):
             return wrong
     # Side by side, the n-th command need not be the n-th decision's: each
-    # needs one of its own, decided before it began, with its installs.
-    fits = [[n for n, x in enumerate(ran) if x["at"] >= e["at"] / 1000 - TICK
-             and installs_fit(named[e["detail"]["toolUseId"]], own_text(x["argv"][-1]))] for e in allowed]
-    return None if one_each(fits) else wrong
+    # needs one of its own, decided before it began, with its installs and
+    # marks, and ended before a hook in whose time its result was recorded.
+    results = {e["detail"]["toolUseId"]: e["at"] for e in of["tool.call"]}
+    post = [x for x in hook_lives(seen, "post").values() if x[1] is not None]
+    marks = {n: [m for m in of["taint.mark"] if m["detail"]["toolUseId"] == n] for n in said}
+
+    def over(use, x):
+        end = seen["exits"].get(x["pid"], (None,))[0]
+        return use not in results or (end is not None and any(
+            end <= h[0] + TICK * 1000 and inside([results[use]], h) for h in post))
+
+    fits = [list(range(len(ran))) for _ in allowed]
+    for test, why in (
+            (lambda d, x: installs_fit(named[d["toolUseId"]], own_text(x["argv"][-1])), wrong),
+            (lambda d, x: not marks_differ(d, marks[d["toolUseId"]], [own_text(x["argv"][-1])]),
+             "mismatch (C22): a command's taint mark is not one derm makes for its text, or it is missing"),
+            (lambda d, x: over(d["toolUseId"], x),
+             "mismatch (C22): a result is not recorded in the time of a result hook that began after its command ended")):
+        fits = [[n for n in row if ran[n]["at"] >= e["at"] / 1000 - TICK and test(e["detail"], ran[n])]
+                for e, row in zip(allowed, fits, strict=True)]
+        if not one_each(fits):
+            return why
+    for e in of["approval"]:
+        d, use = e["detail"], e["detail"]["toolUseId"]
+        text = str(asked.get(f"ap-codex-{use}") or "\u2026").removeprefix("bash: ")
+        known = [] if text.endswith("\u2026") or LEFT_OUT_TEXT in text else [text]
+        own = {k: [x for x in of[k] if x["detail"]["toolUseId"] == use] for k in ("taint.mark", "taint.review")}
+        if d.get("tool") == "bash" and d.get("redacted") and text[-1:] != "\u2026" and LEFT_OUT_TEXT not in text:
+            return "mismatch (C22): a decision counts a secret that its request does not show"
+        why = (None if e in allowed else marks_differ(d, own["taint.mark"], known)) or \
+            reviews_differ(d, own["taint.review"], of["taint.mark"], known)
+        if why:
+            return why
+    return None
 
 
 def one_each(fits):
@@ -1195,19 +1362,20 @@ def same_install(d, x, token):
     reads as a secret."""
     if (d.get("manager"), d.get("form")) != (x["manager"], x["form"]) or not isinstance(d.get("packages"), list):
         return False
-    got = [(p.get("name"), p.get("version")) for p in d["packages"] if isinstance(p, dict)]
+    got = [(p.get("name"), p.get("version")) for p in d["packages"] if isinstance(p, dict)
+           and p.get("ecosystem") == di.ECOSYSTEM[x["manager"]]]
     want, left_out = x["packages"][:256], d.get("redacted", 0)
-    if not left_out:
+    if "redacted" not in d:
         return got == want and len(got) == len(d["packages"])
     rest = iter(want)
     may = token or any(SECRET.search(v or "") for _, v in want)
-    return bool(may) and len(got) + left_out == len(want) and all(g in rest for g in got)
+    return bool(may) and left_out > 0 and len(got) + left_out == len(want) and all(g in rest for g in got)
 
 
 def request_fits(found, text, cut):
     """The same for a refused call's request. derm takes values that look
     like secrets out of that: there a record is held to the words only."""
-    if "[redacted by derm]" in text:
+    if LEFT_OUT_TEXT in text:
         return all(names(d, text, cut) for d in found)
     return installs_fit(found, text, cut)
 
@@ -1299,14 +1467,20 @@ def call_differs(seen, lines):
         return f"mismatch (C22): the tool shell started {len(ran)} commands, not the fixed one once"
     if not pre[0] <= ran[0]["at"] <= post[0] <= pre[1]:
         return "mismatch (C22): audit's order is not hook, command, hook, hook"
+    # Its last write is refused, so it ends 1; and Codex runs the result hook once it has ended.
+    end, code = seen["exits"].get(ran[0]["pid"], (None, None))[:2]
+    if code != 1 << 8 or end > post[0] * 1000 + TICK * 1000:
+        return f"mismatch (C22): the fixed command ended at {end} with wait status {code}, not 256 before its result hook"
     at = [e["at"] / 1000 for e in rows]
     if at != sorted(at) or at[0] > ran[0]["at"] + TICK or at[1] > pre[1] + TICK or at[2] < pre[1] - TICK:
         return f"mismatch (C22): the records' times {at} do not fit audit's: {pre[0]}, {ran[0]['at']}, {post[0]}, {pre[1]}"
     text = refused_text().encode()
     if (done.get("resultBytes"), done.get("resultSha256")) != (len(text), hashlib.sha256(text).hexdigest()):
         return "mismatch (C22): the result recorded is not the two refusals inotify saw"
-    if re.findall(r"input names a control file \(([^)]*)\)", str(deny.get("reason"))) != [".codex/config.toml"]:
-        return "mismatch (C22): the denied patch's reason names another file"
+    if [(d.get("reason"), d.get("permission")) for d in (allow, deny)] != [("rule bash allow", None), (
+            "files that run later, input names a control file (.codex/config.toml); ask needs an approver and none is connected",
+            "files-that-run-later")]:
+        return "mismatch (C22): the reason or permission of one of the fixed call's decisions is not derm's"
     whole = "apply_patch: " + json.dumps({"command": patch_of(NEW + "/config.toml")}, separators=(",", ":"))
     for d in (ask, answer):
         head = str(d.get("request")).removesuffix("\u2026")
@@ -1623,9 +1797,23 @@ def one_turn(run, kept, link):
     r = run(lambda w: plant_held(w, kept, link, (kept.text or "") + server("tapcmp", "server", w)))
     lines = of_chat(since(at))
     r["execs"] = execs_since(t0)
-    r["lost"] += audit_lost(before, audit_state())
+    r["lost"] += audit_lost(before, audit_state()) + approvers()
     kept.back()
     return r, lines
+
+
+def approvers():
+    """The programs on this machine that answer derm's asks (watch/approve.rs). Root starts none."""
+    out = []
+    for path in glob.glob("/proc/[0-9]*/cmdline"):
+        try:
+            with open(path, "rb") as f:
+                argv = f.read().decode("utf-8", "replace").split("\0")
+        except OSError:
+            continue
+        if os_base(argv[0]) == "derm" and argv[1:2] in (["approve"], ["watch"]):
+            out.append(f"an approver was there: derm {argv[1]}, process {path.split('/')[2]}")
+    return out
 
 
 def scripted_turn(plant):

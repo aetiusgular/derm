@@ -9,6 +9,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -251,8 +252,13 @@ def decision(**kw):
         "toolUseId": "call-1",
         "policyAction": "ask",
         "decision": "deny",
-        "reason": "files that run later, input names a control file (.codex/config.toml); ask needs an approver",
+        "reason": "files that run later, input names a control file (.codex/config.toml); "
+        "ask needs an approver and none is connected",
+        "permission": "files-that-run-later",
     }
+    if kw.get("decision") == "allow":  # derm's words for it
+        d = {**d, "reason": f"rule {kw.get('tool', d['tool'])} allow"}
+        del d["permission"]
     d.update(kw)
     return json.dumps({"event": {"kind": "approval", "source": "adapter", "detail": d}}) + "\n"
 
@@ -586,7 +592,10 @@ class Review(unittest.TestCase):
 def stamp(at, x):
     """A record line as the daemon stores it: its time, and what derm's hook,
     the receiver and the daemon write around a detail."""
-    e = json.loads(x)["event"]
+    # "exec-1" stands for an id of Codex's.
+    e = json.loads(
+        re.sub(r"exec-(\d{1,3})\b(?!-)", lambda m: "exec-{0:08x}-0000-4000-8000-{0:012x}".format(int(m[1])), x)
+    )["event"]
     e["at"] = at
     if e["source"] in ("adapter", "approval", "otel") and isinstance(e.get("detail"), dict):
         d = e["detail"]
@@ -595,9 +604,22 @@ def stamp(at, x):
             d.setdefault("trust", "client")
             d.setdefault("redacted", 0) if e["kind"] in ("approval", "tool.call") else None
             d.setdefault("via", "hook") if e["kind"] == "taint.mark" else None
+            also = {
+                "taint.mark": {"kind": "mcp", "reason": "untrusted-content"},
+                "tool.call": {"resultBytes": 3, "resultSha256": "0" * 64},
+                "install.call": {"check": None},
+            }
+            for k, v in also.get(e["kind"], {}).items():
+                d.setdefault(k, v)
+            for p in d.get("packages") or []:
+                if isinstance(p, dict):
+                    p.setdefault("version", None)
+                    p.setdefault("inLockfile", None)
+                    p.setdefault("ecosystem", getattr(st.di, "ECOSYSTEM", {}).get(d.get("manager"), "npm"))
             e.setdefault("id", f"codex-{d.get('toolUseId')}-x")
         elif e["source"] == "approval":
             e.setdefault("id", "approval-" + "a" * 32)
+            d.setdefault("timeoutSeconds", 60)
             e.setdefault("approvalId", d.get("requestId"))
         else:
             e.setdefault("id", "otel-" + "b" * 32)
@@ -605,7 +627,7 @@ def stamp(at, x):
     return json.dumps({"event": e}) + "\n"
 
 
-def event(kind, source, **kw):
+def event(kind, source, /, **kw):
     return json.dumps({"event": {"kind": kind, "source": source, "detail": kw}}) + "\n"
 
 
@@ -681,10 +703,7 @@ class TapCmp(unittest.TestCase):
             (100319, event("approval", "approval", answer="no", by="none", **ask)),
             (
                 100321,
-                decision(
-                    toolUseId=two,
-                    reason="files that run later, input names a control file (.codex/config.toml); ask needs an approver",
-                ),
+                decision(toolUseId=two),
             ),
             *((100330, x) for x in extra),
             *((100440, x) for x in self.otel(tap, calls, status, one)),
@@ -778,7 +797,8 @@ class TapCmp(unittest.TestCase):
         getattr(st, x)
         for x in """evidence counts_differ call_differs hooks commands children is_command strangers gate_differs
         verdicts_differ pairs_differ commands_differ unnamed summary_of shape_differs packages_of in_order
-        one_each own_text layouts same_install installs_fit request_fits names""".split()
+        one_each hook_lives inside answer_differs is_request squash marks_differ reviews_differ
+        own_text layouts same_install installs_fit request_fits names""".split()
     )
     CODEX_PID = 10
     SNAPSHOT = "if [ -z \"${BASH_ENV-}\" ]; then\n  x\nfi\necho '# Snapshot file'\n"
@@ -878,7 +898,7 @@ class TapCmp(unittest.TestCase):
     def result(self, **kw):
         """Both halves' evidence: where there are tap records, they count."""
         seen = {"opens": {st.CAN: 0, st.OK: 1, st.OK2: 1}, "execs": self.execs(), "out": []}
-        return turn(**dict(seen, exits=self.EXITS, **kw))
+        return turn(**{**seen, "exits": self.EXITS, **kw})
 
     def forged(self, **changes):
         """The records with the n-th adapter or approval record's detail changed."""
@@ -1007,6 +1027,8 @@ class TapCmp(unittest.TestCase):
         for x in got["execs"]:
             if " hook codex pre" in x["argv"][-1] and x["exe"] == st.DERM and x["ppid"] == self.CODEX_PID:
                 over[x["pid"]] = (x["at"] * 1000 + 12, 512 if x["pid"] in real else 0)
+            elif " hook codex post" in x["argv"][-1] and x["exe"] == st.DERM and x["ppid"] == self.CODEX_PID:
+                over[x["pid"]] = (x["at"] * 1000 + 12, 0)
         return dict(got, exits=over), lines
 
     def call(self, at, n, tool="bash", allowed=True, done=True, asked=None, text="echo hi"):
@@ -1034,7 +1056,18 @@ class TapCmp(unittest.TestCase):
         a, b = self.call(100.3, 1), self.call(100.4, 2)
         near, wrapped = self.call(100.305, 2), self.call(100.3, 1, text="X=1\nexec '/x/bash' -c 'echo hi'")
         mcp = self.call(100.3, 1, tool="derm_project/derm_message", done=False)
-        mark = [(100305, event("taint.mark", "adapter", tool="derm_project/derm_message", toolUseId="exec-1"))]
+        mark = [
+            (
+                100305,
+                event(
+                    "taint.mark",
+                    "adapter",
+                    tool="derm_project/derm_message",
+                    toolUseId="exec-1",
+                    reason="untrusted-content",
+                ),
+            )
+        ]
         no = self.call(100.3, 1, allowed=False, text="npm install x")
         install = [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="deny", **self.NPM))]
         for name, rows, execs, commands in (
@@ -1614,6 +1647,267 @@ class TapCmp(unittest.TestCase):
         rows, execs = self.call(100.3, 1, text="npm install evil\0")
         self.assertEqual(st.judge_tapped(*self.stray(rows, [x for x in execs if x[1] != 110]))[0], "fail")
 
+    def test_c22x1_the_fixed_commands_end_and_its_results_time_are_the_kernels(self):
+        good = self.records(tap=True)
+        for name, rows, exits in (
+            ("ended 0", good, {30: (100290.5, 0)}),
+            ("ended 2", good, {30: (100290.5, 512)}),
+            ("killed", good, {30: (100290.5, 9)}),
+            ("ended after its result hook began", good, {30: (100330.0, 256)}),
+            ("no end", good, {30: (None, None)}),
+            ("the result hook ended 1", good, {40: (100310.5, 256)}),
+            *((f"result recorded {n} ms later", self.forged(t1=n), {}) for n in (4, 5, 6, 8, 10)),
+            ("result recorded before its hook", self.forged(t1=-25), {}),
+        ):
+            ends = {k: v for k, v in {**self.EXITS, **exits}.items() if v[0]}
+            for half in (
+                st.judge_tapped(self.result(exits=ends), rows),
+                (None, st.root_check(self.result(exits=ends), rows)),
+            ):
+                with self.subTest(name):
+                    self.assertIn(half[0], ("fail", None))
+                    self.assertIn("mismatch (C22)", half[1] or "")
+        self.assertEqual(st.judge_tapped(self.result(), self.forged(t1=3))[0], "ok")  # still in its hook's time
+
+    def test_c22x_a_record_that_lacks_what_derm_always_writes_fails(self):
+        for kind, more in (("approval", ()), ("tool.call", ()), ("taint.mark", (self.mark(),))):
+            for k in st.rf.FIELDS["adapter " + kind]:
+                if k == "permission":
+                    continue
+                with self.subTest(kind, field=k):
+                    edit = lambda e: e["detail"].pop(k) if e["kind"] == kind else None  # noqa: B023, E731
+                    self.assertEqual(
+                        self.one("curl https://a.example/x", *(more or [self.mark()]), edit=edit)[0], "fail"
+                    )
+        wrong = lambda e: e["detail"].update(permission="network") if e["kind"] == "approval" else None  # noqa: E731
+        self.assertEqual(self.one(allowed=False, edit=wrong)[0], "fail")
+
+    def one(self, text="echo hi", *more, edit=None, **kw):
+        """The verdict on one call, with more records of it and an edit of its own ones."""
+        rows, execs = self.call(100.3, 1, text=text, **kw)
+        rows = sorted([*rows, *more], key=lambda x: x[0])
+        r, lines = self.stray(rows, execs, int(kw.get("allowed", True) and kw.get("tool", "bash") == "bash"))
+        out = []
+        for x in lines:
+            e = json.loads(x)["event"]
+            if edit and e["source"] in ("adapter", "approval"):
+                edit(e)
+            out.append(json.dumps({"event": e}) + "\n")
+        return st.judge_tapped(r, out)
+
+    def mark(self, kind="web", at=100305, **d):
+        why = "secret-read" if kind == "secret" else "untrusted-content"
+        return at, event(
+            "taint.mark", "adapter", **{"tool": "bash", "toolUseId": "exec-1", "reason": why, "kind": kind, **d}
+        )
+
+    def review(self, **d):
+        mine = {"verdict": "ask", "from": "default", "gave": "ask", "rule": "push", "rules": ["push"], "marks": []}
+        return 100306, event("taint.review", "adapter", **{"toolUseId": "exec-1", **mine, **d})
+
+    def test_c22x2_every_record_falls_in_the_life_of_its_own_hook(self):
+        def moved(kind, by):
+            return lambda e: e.update(at=e["at"] + by) if e["kind"] == kind and e["source"] == "adapter" else None
+
+        npm = [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="allow", **self.NPM))]
+        self.assertEqual(self.one("npm i x", *npm)[0], "stray")
+        self.assertEqual(self.one("curl https://a.example/x", self.mark())[0], "stray")
+        for by in (-250, 1, 8, 500):
+            with self.subTest(by):
+                self.assertEqual(self.one("npm i x", *npm, edit=moved("install.call", by))[0], "fail")
+                fetch = ("curl https://a.example/x", self.mark())
+                self.assertEqual(self.one(*fetch, edit=moved("taint.mark", by if by != 1 else 9))[0], "fail")
+                self.assertEqual(self.one(edit=moved("tool.call", by if by != 1 else 3))[0], "fail")
+        pair = [
+            (100050, x) if '"approval"' in x and "requestId" in x else (at, x)
+            for at, x in self.call(100.3, 1, allowed=False)[0]
+        ]
+        self.assertEqual(st.judge_tapped(*self.stray(pair, self.call(100.3, 1, allowed=False)[1]))[0], "fail")
+
+    def test_c22x2_a_result_is_of_a_command_that_had_ended(self):
+        a, b = self.call(100.3, 1, done=False), self.call(100.4, 2)
+        for use, want in (("exec-2", "stray"), ("exec-1", "fail")):
+            rows = [(at, x.replace("exec-2", use) if '"tool.call"' in x else x) for at, x in b[0]]
+            r, lines = self.stray(a[0] + rows, a[1] + b[1], 2)
+            r["exits"].update({110: (100900.0, 9), 210: (100430.0, 0)})
+            self.assertEqual(st.judge_tapped(r, lines)[0], want)
+        del r["exits"][210]
+        self.assertEqual(st.judge_tapped(r, lines)[0], "fail")
+
+    def test_c22x2_a_calls_tool_is_one_the_chat_was_given(self):
+        own = "derm_project/derm_terminal_read"
+        for tool, want in (
+            (own, "stray"),
+            ("evil/run", "fail"),
+            ("derm_project/run", "fail"),
+            ("tapcmp/run", "fail"),
+            ("read", "fail"),
+            ("evil", "fail"),
+        ):
+            for allowed in (True, False):
+                marks = [self.mark({"evil": "unknown-tool"}.get(tool, "mcp"), tool=tool)] if tool != "read" else []
+                # What a tool with no server is, where derm refused it, root cannot tell.
+                with self.subTest(tool, allowed=allowed):
+                    want_ = "stray" if not allowed and "/" not in tool else want
+                    self.assertEqual(self.one("x", *marks, tool=tool, allowed=allowed)[0], want_)
+        self.assertEqual(self.one("x", tool=own)[0], "fail")  # derm marks every call of a server
+
+    def test_c22x2_taint_records_fit_their_call(self):
+        curl, key = "curl https://a.example/x", "cat ~/.ssh/id_x"
+        for name, want, *call in (
+            ("a fetch", "stray", curl, self.mark()),
+            ("a fetch, quoted", "stray", "cu'r'l a.example/x", self.mark()),
+            ("a fetch, no mark", "fail", curl),
+            ("a secret read", "stray", key, self.mark("secret")),
+            ("a secret read, as a page", "fail", key, self.mark()),
+            ("a page for echo", "fail", "echo hi", self.mark()),
+            ("a secret for echo", "fail", "echo hi", self.mark("secret")),
+            ("a page for an address", "fail", "echo https://a.example", self.mark()),
+            ("a server's for a command", "fail", curl, self.mark("mcp")),
+            ("a review of a push", "fail", "echo hi", self.review()),
+            ("recorded only", "fail", "git push", self.review(verdict="record", gave="allow", wouldBe="ask")),
+            (
+                "a review of a file",
+                "fail",
+                "echo hi",
+                self.review(rule="protected-write", rules=["protected-write"], paths=["/etc/passwd"]),
+            ),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.one(*call)[0], want)
+        # Refused, as a real one (account-records.jsonl): the reason says taint.
+        why = "project folder, taint: pushes after untrusted content (web, bash) (the chat's verdict is ask, default)"
+
+        def said(e):
+            if e["source"] == "adapter" and e["kind"] == "approval":
+                e["detail"].update(
+                    reason=why + "; ask needs an approver and none is connected", permission="project-folder"
+                )
+
+        mine = f"codex-exec-{1:08x}-0000-4000-8000-{1:012x}-x"
+        for name, want, text, edit, *more in (
+            ("a push", "stray", "git push", said, self.review()),
+            ("with its own mark", "stray", "git push; curl a.b", said, self.mark(), self.review(marks=[mine])),
+            ("no review", "fail", "git push", said),
+            ("two", "fail", "git push", said, self.review(), self.review()),
+            ("a reason that names none", "fail", "git push", None, self.review()),
+            ("a mark nothing recorded", "fail", "git push", said, self.review(marks=["codex-x-taint"])),
+            ("no push in it", "fail", "echo hi", said, self.review()),
+            ("no install in it", "fail", "git push", said, self.review(rule="install", rules=["install"])),
+            ("another verdict", "fail", "git push", said, self.review(verdict="deny")),
+            ("another source", "fail", "git push", said, self.review(**{"from": "setting"})),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.one(text, *more, edit=edit, allowed=False)[0], want)
+
+    def test_c22x2_c22x3_what_a_decision_says_is_derms(self):
+        def put(source, kind, **d):
+            def edit(e):
+                if (e["source"], e["kind"]) == (source, kind) and (source == "adapter" or "answer" in e["detail"]):
+                    e["detail"].update({k: v for k, v in d.items() if k != "summary"})
+                    e["summary"] = d.get("summary") or st.summary_of(e)
+
+            return edit
+
+        npm = [(100312, event("install.call", "adapter", toolUseId="exec-1", decision="allow", **self.NPM))]
+        worse = [dict(self.NPM["packages"][0], ecosystem="evil", inLockfile=None)]
+        for name, edit, *call in (
+            ("a secret in an allowed command", put("adapter", "approval", redacted=7), "echo hi"),
+            (
+                "another reason",
+                put("adapter", "approval", reason="input names a secret path (/etc/shadow)"),
+                "echo hi",
+            ),
+            ("a permission", put("adapter", "approval", permission="secrets"), "echo hi"),
+            ("asked, and allowed", put("adapter", "approval", policyAction="ask"), "echo hi"),
+            (
+                "a summary of another package",
+                put("adapter", "install.call", summary="npm add evil allow"),
+                "npm i x",
+                *npm,
+            ),
+            ("another registry", put("adapter", "install.call", packages=worse), "npm i x", *npm),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.one(*call, edit=edit)[0], "fail")
+        for name, edit in (
+            ("answered yes", put("approval", "approval", answer="yes", by="tony")),
+            ("answered by somebody", put("approval", "approval", by="tony")),
+            ("timed out", put("approval", "approval", by="timeout")),
+            ("a reason for another answer", put("adapter", "approval", reason="rule bash ask; declined in derm")),
+            ("the policy allowed it", put("adapter", "approval", policyAction="allow")),
+            ("a secret the request does not show", put("adapter", "approval", redacted=1)),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.one("echo hi", edit=edit, allowed=False)[0], "fail")
+        # An ask that an approver allowed, whole: its pair, its decision, its command.
+        no, ran = self.call(100.3, 1, allowed=False)[0], self.call(100.3, 1)
+        swap = {
+            '"answer": "no"': '"answer": "yes"',
+            '"by": "none"': '"by": "tony"',
+            '"decision": "deny"': '"decision": "allow"',
+        }
+        for a, b in swap.items():
+            no = [(at, x.replace(a, b)) for at, x in no]
+        self.assertEqual(st.judge_tapped(*self.stray(no + ran[0][-1:], ran[1], 1))[0], "fail")
+        # A call's id: Codex's for a nested call, or one the model made.
+        for use, want in (("c0", "stray"), ("zzz", "fail"), ("exec-x", "fail")):
+            rows, execs = self.call(100.3, 1)
+            r, lines = self.stray(rows, execs, 1)
+            mine = f"exec-{1:08x}-0000-4000-8000-{1:012x}"
+            self.assertEqual(
+                st.judge_tapped(r, [x if '"otel"' in x else x.replace(mine, use) for x in lines])[0], want
+            )
+        # The same false words in both halves.
+        for d in (
+            {"r4": {"permission": "network"}},
+            {"r0": {"reason": "x"}},
+            {"r0": {"permission": "network"}},
+            {"r4": {"reason": "input names a control file (.codex/config.toml) and more"}},
+        ):
+            self.assertIn("mismatch (C22)", st.root_check(self.result(), self.forged(**d)) or "")
+
+    def test_c22x2_a_refused_text_with_a_value_left_out_may_not_start(self):
+        gone = "[redacted by derm]"
+        for asked, text, want in (
+            (f"curl -H {gone} x", "curl -H sk-ant-abc x", "fail"),
+            (f"export API_TOKEN={gone}; ls", "export API_TOKEN=abc; ls", "fail"),
+            (f'x \'{{"password": "{gone}"}}\' {gone}', 'x \'{"password": "a b"}\' ghp_x', "fail"),
+            (f"curl -H {gone} " + "y" * 120 + "\u2026", "curl -H sk-ant-abc " + "y" * 200, "fail"),
+            ("curl x [redacted by\u2026", "curl x sk-ant-abc", "fail"),
+            (f"echo {gone}", f"echo {gone}", "fail"),
+            ("id\x1cx", "id\x1cx", "fail"),
+            ("id x", "id\u2003 \n x", "fail"),
+            # Not the same: derm leaves these values in.
+            (f"export API_TOKEN={gone}; ls", "export API_TOKEN=12; ls", "stray"),
+            (f"echo {gone}", "echo hello", "stray"),
+        ):
+            with self.subTest(asked, text=text):
+                a, b = self.call(100.3, 1, allowed=False, asked="bash: " + asked), self.call(100.4, 2, text=text)
+                self.assertEqual(st.judge_tapped(*self.stray(a[0] + b[0], a[1] + b[1], 1))[0], want)
+
+    def test_c22x2_root_looks_for_an_approver(self):
+        self.assertEqual(st.approvers(), [])
+        with tempfile.TemporaryDirectory() as d:
+            os.mkfifo(d + "/approve")
+            p = subprocess.Popen(["/x/derm", "approve"], executable="/bin/cat", cwd=d)
+            try:
+                time.sleep(0.2)
+                self.assertEqual(st.approvers(), [f"an approver was there: derm approve, process {p.pid}"])
+            finally:
+                p.kill()
+                p.wait()
+
+    def test_c22x_the_real_records_have_derms_words(self):
+        """account-records.jsonl, from real turns."""
+        with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
+            real = [json.loads(x)["event"] for x in f]
+        for e in real:
+            if e["source"] == "adapter":
+                self.assertEqual(st.summary_of(e), e["summary"])
+            if (e["source"], e["kind"]) == ("adapter", "approval"):
+                self.assertIsNone(st.answer_differs(e["detail"], {"derm_project"}))
+
     def test_c22w2_another_parser_in_derms_source_stops_it_before_any_turn(self):
         self.assertEqual(st.di.stale(), [])
         core = "crates/derm-core/src/"
@@ -1621,11 +1915,15 @@ class TapCmp(unittest.TestCase):
             ("installs/parse.rs", '"isntall",', '"isntall", "instal1",'),
             ("policy.rs", "0x00AD | 0x034F", "0x00AD"),
             ("policy.rs", "pass(&pass(text, 'U', 8), 'u', 4)", "pass(text, 'u', 4)"),
+            ("installs/mod.rs", ".take(256)", ".take(8)"),
+            ("../../derm-cli/src/gate/core.rs", ".take(MAX_INSTALL_RECORDS)", ".take(9)"),
+            ("../../derm-cli/src/gate/core.rs", "MAX_INSTALL_RECORDS: usize = 8", "MAX_INSTALL_RECORDS: usize = 9"),
             ("installs/parse.rs", None, None),
         ):
             with self.subTest(name, new=new), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
-                os.makedirs(f"{d}/{core}installs")
-                for f in ("installs/parse.rs", "policy.rs"):
+                for f in ("installs", "../../derm-cli/src/gate"):
+                    os.makedirs(os.path.normpath(f"{d}/{core}{f}"))
+                for f in ("installs/parse.rs", "policy.rs", "installs/mod.rs", "../../derm-cli/src/gate/core.rs"):
                     text = (REPO / core / f).read_text()
                     if f == name and old:
                         self.assertIn(old, text)
@@ -1641,7 +1939,9 @@ class TapCmp(unittest.TestCase):
                     st.tapcmp()
                 self.assertFalse(turn_.called or live.called or os.path.exists(d + "/ok"))
                 if old:
-                    self.assertRegex(str(e.exception), f"{name}.*update the port.*No turn was run")
+                    self.assertRegex(
+                        str(e.exception), f"{name.rpartition('src/')[2]}.*update the port.*No turn was run"
+                    )
 
     def test_c22v1_side_by_side_each_command_has_its_own_installs(self):
         """The second command may start first; it is still the second call's."""
@@ -1660,7 +1960,7 @@ class TapCmp(unittest.TestCase):
         # One after the other, a record under the wrong call is a mismatch.
         b = self.call(100.4, 2, text="echo hi")
         for use, want in (("exec-1", "stray"), ("exec-2", "fail")):
-            more = [(100412, event("install.call", "adapter", toolUseId=use, **d))]
+            more = [(100312 if use == "exec-1" else 100412, event("install.call", "adapter", toolUseId=use, **d))]
             self.assertEqual(st.judge_tapped(*self.stray(a[0] + b[0] + more, a[1] + b[1], 2))[0], want)
 
     def test_c22v1_the_reader_is_derms_own(self):
@@ -1956,9 +2256,9 @@ class TapCmp(unittest.TestCase):
     def test_c22t5_a_commands_end_is_the_kernels(self):
         """A hook whose exit does not fit its record decides. Then the real
         process connector."""
-        # C24 (a): a result of Codex's from before its command's exit was a mismatch; its times do not decide now.
+        # None until C22X-1: the fixed command's own end is held too.
         seen = dict(self.result(), exits={**self.EXITS, 30: (100305.0, 0)})
-        self.assertIsNone(st.root_check(seen, self.records(tap=True)))
+        self.assertIn("mismatch (C22)", st.root_check(seen, self.records(tap=True)) or "")
         seen = dict(self.result(), exits={**self.EXITS, 50: (100350.0, 0)})
         self.assertIn("mismatch (C22)", st.root_check(seen, self.records(tap=True)) or "")
         try:
@@ -1973,7 +2273,7 @@ class TapCmp(unittest.TestCase):
         time.sleep(0.2)
         gone, lost = exits.stop()
         self.assertEqual((lost, [gone[pid][1] >> 8 for pid, *_ in ran]), ([], list(range(20))))
-        self.assertTrue(all(gone[pid][0] <= after + st.CUT for pid, _, after in ran))
+        self.assertTrue(all(gone[pid][0] <= after + 2 for pid, _, after in ran))
         # stop() leaves no reader behind: many of them made the kernel drop events, unsaid.
         self.assertFalse(exits.reader.is_alive())
         exits.seq = {}
@@ -2003,10 +2303,11 @@ class TapCmp(unittest.TestCase):
         text = "\n".join(c.args[0] for c in log.call_args_list)
         # `trust`, `summary` and duration_ms were here until C22S-1 found evidence for them.
         # Nor auth_mode, terminal.type and timeoutSeconds, since C22T-1. C24 (a): all of Codex's telemetry, in one line.
+        # Nor `permission`, since C22X-3.
         for field in (
             "toolUseId",
             "redacted",
-            "permission",
+            "rules",
             "otel: every kind, every field",
             "recorded the wrong way round",
         ):

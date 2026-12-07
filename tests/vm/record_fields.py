@@ -25,6 +25,8 @@ SHAPE, GATE, PAIRS, RAN, FIXED, INSTALL = (
     "test_c22s_a_field_the_table_does_not_name_fails", "test_c22_each_fact_an_account_posted_record_states_...",
     "test_c22r1_c22r3_every_adapter_record_and_approval_is_held", "test_c22r2_c22r5_commands_are_matched_...",
     "test_c22_each_fact_...", "test_c22v1_a_missing_or_short_install_record_fails_a_stray")
+TOOLS, TAINT = "test_c22x2_a_calls_tool_is_one_the_chat_was_given", "test_c22x2_taint_records_fit_their_call"
+LIFE, WORDS = ("test_c22x2_every_record_falls_in_the_life_of_its_own_hook", "test_c22x2_c22x3_what_a_decision_says_is_derms")
 SWAP = "test_c22v3_two_calls_at_once_recorded_the_wrong_way_round"
 VALUE, TOLD = "test_c22t6_every_field_holds_its_type_or_its_set_of_values", "test_c24_no_otel_record_decides_anything"
 SECRET = "test_c22s1_every_otel_field_root_has_evidence_for_is_held"  # its one gate row, `redacted`
@@ -32,33 +34,35 @@ SECRET = "test_c22s1_every_otel_field_root_has_evidence_for_is_held"  # its one 
 FIELDS = {
     # The event around the detail.
     "every record": {
-        "at": ("the daemon's own stamp; inside run.start to run.stop, after its hook started", GATE),
+        "at": ("the daemon's own stamp; inside run.start to run.stop, and in the life of its own hook process", LIFE),
         "chatId": ("the daemon sets it from the token; of_chat", PAIRS),
         "harness": ("the daemon sets it from the token: codex", SHAPE),
         "project": ("the daemon sets it: the folder's own id", SHAPE),
         "source": ("the daemon lets a chat token post adapter and otel only", PAIRS),
         "kind": ("one that derm's hook or Codex can post in this chat", PAIRS),
         "id": ("made of its call's toolUseId, or the receiver's otel-<uuid>", SHAPE),
-        "summary": ("written anew from the detail, but for install and taint records", SHAPE),
+        "summary": ("written anew from the detail", WORDS),
         "approvalId": ("the pair's requestId", SHAPE),
         "detail": ("an object with the fields below", PAIRS),
     },
     "adapter approval": {
-        "tool": ("whether Codex started a command", RAN),
+        "tool": ("whether Codex started a command; a server's is one this chat was given; an allowed one is one the policy allows", TOOLS),
         "decision": ("the same; the daemon's pair; how the kernel says the hook that ran then ended", SWAP),
         "policyAction": ("the daemon has one pair for each ask, and no other", PAIRS),
-        "toolUseId": ("none for its value: Codex makes it up. One for each decision, and its other records agree", PAIRS),
-        "reason": ("fixed call: the file the patch names. Else none: derm's own words", FIXED),
-        "permission": ("none: derm's name for the rule that asked; the halves are compared", FIXED),
-        "redacted": ("fixed call: 0, its text has no secret. Else none: root has no copy of the input", SECRET),
+        "toolUseId": ("none for its value: Codex makes it up, exec-<uuid>, or the model did, by the tap. One for each decision, and its "
+                      "other records agree", WORDS),
+        "reason": ("derm's words, whole: both of the fixed call's, and every allowed call's. A refused one's end, that nobody was there, "
+                   "and its permission's name; else none", WORDS),
+        "permission": ("the one the reason names; an allowed call has no such field", WORDS),
+        "redacted": ("0 for an allowed command or patch; a refused command's request shows it. Else none: root has no copy of the input", WORDS),
         "trust": ("derm's hook always says client", SHAPE),
     },
     "adapter tool.call": {
         "tool": ("the decision it belongs to", GATE),
         "toolUseId": ("the same", GATE),
-        "resultBytes": ("fixed call: the two refusals' text. Else none: root has no copy of a nested result", FIXED),
+        "resultBytes": ("fixed call: the two refusals' text, and the command ended 1. Else none: root has no copy of a nested result", FIXED),
         "resultSha256": ("the same", FIXED),
-        "redacted": ("as a decision's", SECRET),
+        "redacted": ("fixed call: 0. Else none: root has no copy of the result", SECRET),
         "trust": ("derm's hook always says client", SHAPE),
     },
     "adapter install.call": {
@@ -76,32 +80,37 @@ FIELDS = {
         "toolUseId": ("the same", PAIRS),
         "via": ("derm's hook always says hook", SHAPE),
         "trust": ("derm's hook always says client", SHAPE),
-        "reason": ("none: derm's own class of the tool", SHAPE),
-        "kind": ("none: the same", SHAPE),
+        "reason": ("derm's class of the tool, by its own lists; for a command, what its text could be taken for", TAINT),
+        "kind": ("the same", TAINT),
     },
     "adapter taint.review": {
         "toolUseId": ("a decision", PAIRS),
         "trust": ("derm's hook always says client", SHAPE),
-        **{k: ("none: derm's own rule and its setting", SHAPE)
-           for k in ("verdict", "from", "gave", "wouldBe", "rule", "rules", "marks", "paths")},
+        **{k: ("the default, ask: raises an answer, so only on a refused call whose reason says taint", TAINT)
+           for k in ("verdict", "from", "gave", "wouldBe")},
+        "marks": ("marks that are recorded", TAINT),
+        **{k: ("an install or a push is in the request. Else none: derm's own rule", TAINT) for k in ("rule", "rules", "paths")},
     },
     "approval approval": {
         "requestId": ("ap-codex-<toolUseId> of one ask decision", PAIRS),
         "tool": ("that decision's", PAIRS),
         "request": ("fixed call: the patch root knows. A refused command's text does not start afterwards. "
                     "Else none: a refused call leaves no trace but its record", FIXED),
-        "answer": ("the daemon's own; fits the decision", PAIRS),
-        "by": ("the daemon's own: no approver is connected", FIXED),
+        "answer": ("the daemon's own: no, since root connected no approver and looks for one at each turn", WORDS),
+        "by": ("the same: none", WORDS),
         "timeoutSeconds": ("60, in the policy root installs for the person (presets/workspace-write.json:32)", VALUE),
     },
     "a package of install.call": {
         "name": ("the command's text", INSTALL),
         "version": ("the same", INSTALL),
-        "ecosystem": ("none: derm's word for the manager's registry", VALUE),
+        "ecosystem": ("derm's word for the manager's registry", WORDS),
         "inLockfile": ("null: the hook reads no lockfile", VALUE),
     },
     "otel": {"every kind, every field": ("none is checked, by Tony's call C24 (a): logged by kind and count", TOLD)},
 }
+
+# Fields derm writes only where there is something to say; the others are always there.
+AT_TIMES = ("permission", "wouldBe", "paths", "answer", "by")
 
 # What is not seen of records that are there, missing or exchanged. A stray
 # with one of these is run again; it can never pass.
@@ -111,6 +120,11 @@ LIMITS = {
     "does not see it. It can hide a denied call that ran in a stray, in theory; in the fixed call, no": SWAP,
     "a refused call's missing install record: where the request does not show that the name is no new line's command, past the "
     "request's cut, where derm left a value out, or with no request": INSTALL,
+    "a call that is no command: which of those tools it was, its input and what it did; and a refused call's text but for its own "
+    "request": TOOLS,
+    "what a result held, but for the fixed call's: its size, its hash and its secrets": SECRET,
+    "a taint mark that is missing where the command is no plain curl or wget of a web address; one for a text that only names a "
+    "fetching program or a secret's path": TAINT,
 }
 
 # What a field may hold, by its name: a type, or the values, or a pattern.

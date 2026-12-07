@@ -332,7 +332,8 @@ class Exits:
         self.sock.bind((0, 1))  # CN_IDX_PROC
         self.sock.setblocking(False)
         self.gone, self.lost, self.heard, self.over, self.seq = {}, [], threading.Event(), False, {}
-        self.offset = time.time() - time.monotonic()
+        # The largest of many: a pause between the two clocks makes one too small.
+        self.offset = max(time.time() - time.monotonic() for _ in range(100))
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
         self.tell(1)  # PROC_CN_MCAST_LISTEN

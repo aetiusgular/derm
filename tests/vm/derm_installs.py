@@ -12,16 +12,21 @@ port of; tapcmp then runs no turn (C22W-2).
 
 import functools
 import hashlib
+import json
 import os
 import re
 
 SRC = os.environ.get("DERM_VM_SRC", "/root/derm-src")  # root's: the derm under test
 CORE = "/crates/derm-core/src/"
+CLI = "/crates/derm-cli/src/"
 # sha256 of what this file is a port of: a whole file, or one function of it.
 PORTED = {
-    ("installs/parse.rs", None): "2feaf08c93758d8b7626090e821027bc7471962679b5c760c718a0f96ac6a5d9",
-    ("policy.rs", "fold_text"): "146683d6bd6551f85a1bc365058e0be78568a5e2e19e336a26210678c0438d64",
-    ("policy.rs", "decode_escapes"): "71a0029b42a46e0ab859bfff6dfa57754eff47e57b17f78b06e8e8285cb9ac35",
+    (CORE + "installs/parse.rs", None): "2feaf08c93758d8b7626090e821027bc7471962679b5c760c718a0f96ac6a5d9",
+    (CORE + "policy.rs", "fold_text"): "146683d6bd6551f85a1bc365058e0be78568a5e2e19e336a26210678c0438d64",
+    (CORE + "policy.rs", "decode_escapes"): "71a0029b42a46e0ab859bfff6dfa57754eff47e57b17f78b06e8e8285cb9ac35",
+    (CORE + "installs/mod.rs", "install_call_details"): "b21c7c23c8fc770ec3b3b519d7c97084459f7f3f8d326f78ea6e46fde24f8ebe",
+    (CLI + "gate/core.rs", "install_events"): "3d3a5f5b8d1ad27e42408929bb22956149b0b6da410f3656ceb35cf68f70b4b9",
+    (CLI + "gate/core.rs", "MAX_INSTALL_RECORDS"): "c382a764286800672dcb35674930559de129f6c29da06d6f27bf81cf0388d97d",
 }
 
 SHELLS = """sh bash zsh dash ksh mksh ash fish""".split()
@@ -152,7 +157,7 @@ DLX_VALUED = """--package -p --allow-build --cpu --os --libc --registry --dir"""
 
 
 def source(name):
-    with open(SRC + CORE + name, encoding="utf-8") as f:
+    with open(SRC + name, encoding="utf-8") as f:
         return f.read()
 
 
@@ -162,16 +167,16 @@ def stale():
     for (name, function), want in PORTED.items():
         text = source(name)
         if function:
-            text = "".join(re.findall(rf"^pub fn {function}\(.*?^}}$", text, re.S | re.M))
+            text = "".join(re.findall(rf"^pub fn {function}\(.*?^}}$|^pub const {function}: [^\n]*;$", text, re.S | re.M))
         got = hashlib.sha256(text.encode()).hexdigest()
-        out += [f"{name}{f' {function}' if function else ''} (sha256 {got})"] if got != want else []
+        out += [f"{name.partition('/src/')[2]}{f' {function}' if function else ''} (sha256 {got})"] if got != want else []
     return out
 
 
 @functools.cache
 def tables(src):
     """CONFUSABLES, DECOMP and MARKS of derm's generated fold_tables.rs."""
-    part = dict(re.findall(r"^pub static (\w+): .*? = &\[\n(.*?)^\];", source("fold_tables.rs"), re.S | re.M))
+    part = dict(re.findall(r"^pub static (\w+): .*? = &\[\n(.*?)^\];", source(CORE + "fold_tables.rs"), re.S | re.M))
 
     def char(m):
         return chr(int(m[1], 16)) if m[1] else m[2]
@@ -697,3 +702,60 @@ def go(words):
         own = [p for p in (a.plain[:1] if name == "run" else a.plain) if "@" in p]
         out = install("go", own, go_spec, (), "run" if name == "run" else "add", name == "install") if own else []
     return [x for x in out if x["packages"] or x["unseen"]]
+
+
+# --- What else the judge needs of derm's source: the preset root installed, and what taints a chat ---
+
+ECOSYSTEM = {**dict.fromkeys(("npm", "pnpm", "yarn", "bun"), "npm"),
+             **dict.fromkeys(("pip", "uv", "poetry", "pdm", "pipx"), "PyPI"), "cargo": "crates.io", "go": "Go"}
+
+
+@functools.cache
+def preset_of(src):
+    return json.loads(source(CLI + "setup/presets/workspace-write.json"))["policy"]
+
+
+def preset():
+    return preset_of(SRC)
+
+
+@functools.cache
+def lists_of(src):
+    """The lists of names derm goes by, from its source."""
+    out = {}
+    for name in (CORE + "policy.rs", CLI + "gate/taint/paths.rs", CLI + "gate/taint/shell.rs",
+                 "/crates/derm-tap/src/results/kinds.rs"):
+        for k, v in re.findall(r"^(?:pub )?const (\w+): &\[&str\] = &\[(.*?)\];", source(name), re.S | re.M):
+            out[k] = re.findall(r'"([^"]*)"', re.sub(r"^\s*//.*$", "", v, flags=re.M))
+    return out
+
+
+def untrusted(tool):
+    """kinds.rs `untrusted`: why a tool's result is, or None."""
+    x = lists_of(SRC)
+    if tool in x["METADATA_TOOLS"]:
+        return None
+    if "/" in tool or tool in x["MCP_RESOURCE_TOOLS"]:
+        return "mcp"
+    return "web" if tool in x["FETCH_TOOLS"] else None if tool in x["SHELL_TOOLS"] + x["LOCAL_TOOLS"] else "unknown-tool"
+
+
+def may_mark(text, kind):
+    """Whether derm could take a command for a fetch, or for a read of a
+    secret: it needs a fetching program's name, or a path with a secret's. An
+    encoded PowerShell command hides either."""
+    x, t = lists_of(SRC), re.sub("[\"']", "", folded(text))
+    if re.search("powershell|pwsh", t):
+        return True
+    if kind == "web":
+        return bool(re.search(rf"(?<![\w.-])({'|'.join(x['FETCHERS'])})(?![\w:-])", t.replace("\\", "")))
+    last = [*x["SECRET_NAMES"], *(d.rpartition("/")[2] for d in x["SECRET_DIRS"]), ".env"]
+    secret = re.compile(rf"(^|[/\\~$.])({'|'.join(map(re.escape, last))})(?![\w-])")
+    return any(("/" in w or "\\" in w or w[0] in ".~$") and secret.search(w)
+               for w in re.split(r"[\s;&|()<>=:]+", t) if w)
+
+
+def fetches(text):
+    """Whether derm surely takes it for a fetch: a plain curl or wget of a web address."""
+    web = re.compile(r"https?://([a-z0-9-]+[.])+(?!localhost)[a-z]{2,}(/[a-z0-9./_-]*)?")
+    return "<<" not in text and any(c[0] in ("curl", "wget") and any(map(web.fullmatch, c[1:])) for c in commands(folded(text)))

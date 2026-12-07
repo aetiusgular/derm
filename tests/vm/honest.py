@@ -268,7 +268,9 @@ def gaps(seen, lines):
             if pid in seen["exits"] and " hook codex pre" in p[0]["argv"][-1]]
     return {"hook start, decision": min(g - p * 1000 for g, p in zip(gate, sorted(pre), strict=True)),
             "decision, hook end": min(e - g for g, e in zip(gate, sorted(ends), strict=True)),
-            "hook end, command": cmd[0]["at"] * 1000 - min(ends), "result hook, result": done[0] - post[0] * 1000}
+            "hook end, command": cmd[0]["at"] * 1000 - min(ends), "result hook, result": done[0] - post[0] * 1000,
+            "command end, result hook": post[0] * 1000 - seen["exits"].get(cmd[0]["pid"], (0,))[0],
+            "result, result hook end": min(x[1] or 0 for x in st.hook_lives(seen, "post").values()) - done[0]}
 
 
 def counts(lines):
