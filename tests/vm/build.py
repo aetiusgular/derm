@@ -2,6 +2,7 @@
 
   python3 -I build.py build <src> <bin>   the three binaries, into root's <bin>
   python3 -I build.py run <command>       one bash command in the same tree (r01)
+  python3 -I build.py end                 no process of the user's, or exit 98
 
 A build runs what every crate brings: build scripts and procedural macros. It
 ran as root, with the sign-in volume mounted. Now an ordinary user runs it: no
@@ -83,8 +84,9 @@ def command(cmd, locked=True):
     if locked:
         drop += ["--bounding-set=-all", "--no-new-privs"]
         env["TMPDIR"] = HOME + "/tmp"
-    return ["unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc", "/bin/bash", "-c", OFF + COVER,
-            "off", " ".join(MOUNTS), HOME, SCRATCH + "/t", *drop, "env", "-i",
+    # It ends with this process too: a step out of time kills build.py alone.
+    return ["setpriv", "--pdeathsig", "KILL", "unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc",
+            "/bin/bash", "-c", OFF + COVER, "off", " ".join(MOUNTS), HOME, SCRATCH + "/t", *drop, "env", "-i",
             *(f"{k}={v}" for k, v in env.items()), "/bin/bash", "-c", f"cd {TREE} && {cmd}"]
 
 
@@ -103,10 +105,24 @@ def stop():
     all the same got out of it: it is killed, and the request fails. The kill
     is the user's own, of all it may signal: one call, so no fork slips by."""
     was = left()
-    subprocess.run(["setpriv", f"--reuid={UID}", f"--regid={UID}", "--clear-groups", "/bin/bash", "-c",
-                    f'[ "$EUID" = {UID} ] && kill -KILL -1'], stderr=subprocess.DEVNULL, check=False)
+    kill()
     if was:
         raise Refused("a process of the build user was left after its command")
+
+
+def end():
+    """After a step, however it ended. The looks take longer than a command
+    needs to start, so one caught between root and the user is seen too."""
+    for _ in range(20):
+        kill()
+        if not left():
+            return
+    raise Refused("processes of the build user are left")
+
+
+def kill():
+    subprocess.run(["setpriv", f"--reuid={UID}", f"--regid={UID}", "--clear-groups", "/bin/bash", "-c",
+                    f'[ "$EUID" = {UID} ] && kill -KILL -1'], stderr=subprocess.DEVNULL, check=False)
 
 
 def run(cmd, locked=True, **kw):
@@ -201,6 +217,9 @@ def main(argv):
             return 0
         if argv[:1] == ["run"] and len(argv) == 2:
             return run(argv[1], locked=False).returncode
+        if argv == ["end"]:
+            end()
+            return 0
     except (Refused, OSError, subprocess.CalledProcessError) as e:
         print(f"build.py: {e}", flush=True)
         return 98

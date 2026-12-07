@@ -162,10 +162,16 @@ fi
 
 # 3. The steps.
 items=()
+left=0
 for s in "${STEPS[@]}"; do
 	f="$HERE/steps/$s.sh"
 	if [ ! -f "$f" ]; then
 		echo "no such step: $s" >"$OUT/steps/$s.log"
+		items+=("$s:1:0:auto")
+		continue
+	fi
+	if [ "$left" = 1 ]; then
+		echo "not run: a process of the build user could not be ended" >"$OUT/steps/$s.log"
 		items+=("$s:1:0:auto")
 		continue
 	fi
@@ -174,6 +180,9 @@ for s in "${STEPS[@]}"; do
 	log "step $s ($tag)"
 	timeout --kill-after=30 "${timeout:-900}" bash "$f" >"$OUT/steps/$s.log" 2>&1
 	rc=$?
+	# r01 runs commands as the build user: none lives on beside a later step,
+	# also when the step ran out of time.
+	[ "$SETUP" = 0 ] || python3 -I "$HERE/build.py" end >>"$OUT/steps/$s.log" 2>&1 || left=1
 	# A live turn renews its sign-in and writes its session. Another step is
 	# not meant to change the volume; derm's daemon may renew during it, so
 	# this is a line to read, not yet a failed step.

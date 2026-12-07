@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -59,6 +60,34 @@ class Runner(unittest.TestCase):
             self.assertIn("first look", Path(d, "out/steps/gate.log").read_text())
             self.assertIn('"rc": 1', Path(d, "out/result.json").read_text())
 
+    def after_a_timeout(self, end):
+        """run-suite.sh, a step that runs out of time, then another; the build
+        and the account are stand-ins. What ran, in order, and the last log."""
+        with tempfile.TemporaryDirectory() as d:
+            vm = Path(d, "vm")
+            (vm / "steps").mkdir(parents=True)
+            for f in ("lib.sh", "provision.sh", "store_watch.py"):
+                shutil.copy(VM / f, vm / f)
+            text = (VM / "run-suite.sh").read_text()
+            for a, b in (("! setup >", "! true >"), ("trap teardown EXIT", ":"), ("/usr/local/bin/$b", d + "/$b")):
+                self.assertEqual(text.count(a), 1, a)
+                text = text.replace(a, b)
+            (vm / "run-suite.sh").write_text(text)
+            note = f"import sys\nopen({d + '/did'!r}, 'a').write(sys.argv[1] + ' ')\n"
+            (vm / "build.py").write_text(note + f"sys.exit({end} if sys.argv[1] == 'end' else 0)\n")
+            (vm / "steps/r01.sh").write_text(f"# timeout: 1\necho -n 'r01 ' >>{d}/did\nsleep 30\n")
+            (vm / "steps/r02.sh").write_text(f"echo -n 'r02 ' >>{d}/did\n")
+            cmd = ["bash", str(vm / "run-suite.sh"), "--src", d, "--out", d + "/out", "r01", "r02"]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertIn('"rc": 124', Path(d, "out/result.json").read_text())
+            return Path(d, "did").read_text().split(), Path(d, "out/steps/r02.log").read_text()
+
+    def test_the_build_users_processes_end_before_the_next_step(self):
+        self.assertEqual(self.after_a_timeout(0), (["build", "r01", "end", "r02", "end"], ""))
+        did, log = self.after_a_timeout(98)
+        self.assertEqual(did, ["build", "r01", "end"])
+        self.assertIn("not run", log)
+
     def test_what_root_runs_comes_from_the_export(self):
         c = code(VM / "run-suite.sh")
         for x in (
@@ -75,9 +104,10 @@ class Command(unittest.TestCase):
 
     def test_locked_offline_of_the_volume_and_no_way_up(self):
         a = self.b.command(self.b.CARGO)
-        self.assertEqual(a[:7], ["unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc"])
+        self.assertEqual(a[:3], ["setpriv", "--pdeathsig", "KILL"])
+        self.assertEqual(a[3:10], ["unshare", "--mount", "--ipc", "--pid", "--fork", "--kill-child", "--mount-proc"])
         self.assertIn("--locked", a[-1])
-        drop, sh = a.index("setpriv"), len(a) - 3
+        drop, sh = a.index("setpriv", 1), len(a) - 3
         self.assertEqual(a[sh : sh + 2], ["/bin/bash", "-c"])
         self.assertEqual(
             a[drop : drop + 7],
@@ -127,7 +157,7 @@ class Command(unittest.TestCase):
                 with self.assertRaises(want) if want else contextlib.nullcontext():
                     self.b.run("true")
                 did = [c.args[0] for c in run.call_args_list]
-                self.assertEqual((did[0][0], did[1][0], did[-1][0]), ("unshare", "pgrep", "setpriv"))
+                self.assertEqual((did[0][0], did[1][0], did[-1][0]), ("setpriv", "pgrep", "setpriv"))
                 self.assertIn('[ "$EUID" = 2100 ] && kill -KILL -1', did[-1])
 
     def test_a_failed_build_takes_nothing(self):
@@ -189,6 +219,33 @@ class Real(unittest.TestCase):
             Path(self.b.HOME, "beat").unlink()
             time.sleep(0.2)
             self.assertFalse(Path(self.b.HOME, "beat").exists(), "the chain still runs")
+
+    def test_a_step_out_of_time_takes_its_command_with_it(self):
+        # Review 13's C38R-1: `timeout` kills build.py, so stop() never runs.
+        Path(self.b.SCRATCH, "r.py").write_text(
+            "import importlib.util as u\n"
+            f"s = u.spec_from_file_location('b', {str(VM / 'build.py')!r})\n"
+            "b = u.module_from_spec(s)\ns.loader.exec_module(b)\n"
+            f"b.HOME = b.TREE = {self.b.HOME!r}\nb.SCRATCH = {self.b.SCRATCH!r}\n"
+            "b.run('while :; do touch beat; sleep 0.05; done', False)\n"
+        )
+        self.addCleanup(self.b.kill)
+        step = f"out=$(python3 -I {self.b.SCRATCH}/r.py)"
+        p = subprocess.run(["timeout", "--kill-after=30", "2", "bash", "-c", step + "; true"], check=False)
+        self.assertEqual(p.returncode, 124)
+        time.sleep(0.3)
+        Path(self.b.HOME, "beat").unlink()
+        time.sleep(0.3)
+        self.assertFalse(Path(self.b.HOME, "beat").exists(), "the command lives on")
+
+    def test_end_ends_what_is_left(self):
+        out = subprocess.Popen(["setpriv", "--reuid=2100", "--regid=2100", "--clear-groups", "sleep", "60"])
+        reap = threading.Thread(target=out.wait)  # as the VM's process 1 would
+        reap.start()
+        time.sleep(0.2)
+        self.b.end()
+        reap.join(5)
+        self.assertEqual(out.returncode, -9)
 
     def test_one_that_got_out_is_killed_and_fails_the_request(self):
         out = subprocess.Popen(["setpriv", "--reuid=2100", "--regid=2100", "--clear-groups", "sleep", "60"])
