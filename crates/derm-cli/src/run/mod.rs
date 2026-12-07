@@ -1605,6 +1605,7 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // Loaded once, by the hook core's rules, for goose's ask mode here and
     // for `derm acp`'s answers (FPW-S2, FPWR-4, FPWR-5).
     let (mut policy_file, policy_problem) = load_policy_checked(&policy_path, false, &cwd);
+    crate::gate::policy::ask_inside(&mut policy_file, Path::new(&home), Path::new(&cwd));
     if policy_problem.is_none() {
         #[cfg(unix)]
         let mine = |uid: u32| uid == derm_core::platform::real_user();
@@ -4606,6 +4607,25 @@ mod end_to_end {
         assert!(!client.join().unwrap(), "the client was asked");
         let asked = approver_asked.load(std::sync::atomic::Ordering::SeqCst);
         (option, asked)
+    }
+
+    #[cfg(unix)]
+    /// `derm acp` in `~/.derm` asks where a rule allows, as a hook does: the
+    /// approver is asked about a call the policy allows.
+    #[test]
+    fn acp_in_the_derm_folder_asks_where_a_rule_allows() {
+        let got = acp_scenario(
+            "acp-inside",
+            |st, _env| {
+                let derm = st.fake.dir.join(".derm");
+                let _ = std::fs::remove_dir_all(&derm);
+                std::os::unix::fs::symlink(&st.work, &derm).unwrap();
+                let rules = r#"{"version":1,"rules":[{"tool":"bash","action":"allow"}]}"#;
+                write_private(&st.work.join("policy.json"), rules).unwrap();
+            },
+            |_| {},
+        );
+        assert_eq!(got, ("ok".to_string(), true));
     }
 
     #[cfg(unix)]

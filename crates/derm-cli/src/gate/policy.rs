@@ -280,15 +280,21 @@ pub(crate) fn load_for_hook(
     );
     policy.ask_fallback = ask_fallback(&home, &|uid| derm_core::owner::owned_by_trusted(uid));
     policy.own_paths = own_paths(&path, &home);
-    // A bare file name in `~/.derm` is nothing a rule can be held to.
-    if let Ok(derm) = std::fs::canonicalize(home.join(".derm")) {
-        if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
-            use derm_core::policy::Action::{Allow, Ask};
-            let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
-            allowed.for_each(|r| r.action = Ask);
-        }
-    }
+    ask_inside(&mut policy, &home, cwd);
     (policy, problem)
+}
+
+/// In a chat whose folder is `~/.derm`, what a rule allows asks: a bare file
+/// name there is nothing a rule can be held to.
+pub(crate) fn ask_inside(policy: &mut derm_core::policy::PolicyFile, home: &Path, cwd: &Path) {
+    use derm_core::policy::Action::{Allow, Ask};
+    let Ok(derm) = std::fs::canonicalize(home.join(".derm")) else {
+        return;
+    };
+    if std::fs::canonicalize(cwd).is_ok_and(|c| c.starts_with(derm)) {
+        let allowed = policy.rules.iter_mut().filter(|r| r.action == Allow);
+        allowed.for_each(|r| r.action = Ask);
+    }
 }
 
 /// The paths `policy` is reached by outside `~/.derm`, whose own name is a
