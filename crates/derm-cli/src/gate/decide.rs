@@ -154,9 +154,13 @@ fn kind_tool(kind: Option<&str>) -> (String, bool) {
 /// An allowed write asks when it really leads to a file the policy would ask
 /// about ([`super::real`]). `changes`: the agent says the call changes files.
 fn really(mut d: Decision, changes: bool, input: Option<&Value>) -> Decision {
-    let Some(input) = input.filter(|_| {
-        d.action == Action::Allow && (changes || super::real::writes(&d.normalized_tool))
-    }) else {
+    if d.action != Action::Allow || !(changes || super::real::writes(&d.normalized_tool)) {
+        return d;
+    }
+    let Some(input) = input else {
+        // Gemini CLI's form (`ToolInfo::title`): no path to look up.
+        d.action = Action::Ask;
+        d.reason = "a write that names no file derm can read".into();
         return d;
     };
     let folders = super::real::with_own_folder(Vec::new());
@@ -402,6 +406,9 @@ mod tests {
             said(&c, "write_file", "edit", "x"),
             said(&c, "read_file", "read", "l/x"),
         ];
+        let mut no_input = info(Some("write_file"), "edit", json!({}));
+        (no_input.raw_input, no_input.title) = (None, Some("Writing to l/x".into()));
+        let no_input = permission(&c, &no_input).decision;
         c.full_access = true;
         let refused = [
             client_write(&c, &at("l/x")).0.is_some(),
@@ -410,6 +417,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(got, ["ask", "ask", "allow", "allow"]);
         assert_eq!(refused, [true, false]);
+        assert_eq!(no_input, "ask");
     }
 
     #[test]
