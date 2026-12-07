@@ -13,6 +13,15 @@ network. The helper is derm itself from a root-owned place:
 `sudo install -m 0755 "$(command -v derm)" /usr/local/bin/derm`, again after
 every derm upgrade.
 
+An account runs Claude Code, Codex and Pi, which have derm's gate there. Any
+other agent, and a plain command (`derm run -- <cmd>`), is refused unless you
+start that one chat with `--ungated`: it has no derm gate, the start says what
+is not protected, and `run.start` records it.
+
+No chat starts on an account without Landlock, gated or not: the account
+could not keep the agent from its sign-ins. Check for `landlock` in
+`/sys/kernel/security/lsm`, on Linux 6.2 or later.
+
 ## Agent accounts, one per subscription
 
 ```

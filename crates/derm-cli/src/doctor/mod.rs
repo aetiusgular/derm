@@ -119,6 +119,19 @@ pub fn main(args: &[String]) -> u8 {
             .and_then(|(_, real)| crate::agents::signin::claude_version_of(Path::new(&real)));
         account_store_into(&mut report, found.as_deref());
     }
+    // C34 (a): said with no account yet too, before one is set up.
+    #[cfg(target_os = "linux")]
+    if let Some(why) = crate::run::user::chat::no_account_chats(crate::run::user::landlock::abi()) {
+        account_landlock_into(&mut report, &why, !accounts.is_empty());
+    }
+    // C33 (a): whether an agent account starts this agent.
+    #[cfg(target_os = "linux")]
+    if !accounts.is_empty() {
+        use crate::run::user::project;
+        let pkg = project::pi_package(project::PI_PACKAGE).ok();
+        let gate = project::harness_gate(id_of(&row), "/usr/local/bin/derm", pkg.as_deref());
+        account_gate_into(&mut report, id_of(&row), gate.how != "none");
+    }
     report["at"] = json!(std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -306,6 +319,39 @@ pub(crate) fn account_store_into(report: &mut Value, found: Option<&str>) {
         if let Some(p) = report.get_mut("problems").and_then(Value::as_array_mut) {
             p.push(json!(note));
         }
+    }
+}
+
+/// C34 (a): `accountLandlock` in the report, why no chat starts on an agent
+/// account here. A problem where there are accounts; where there are none,
+/// a line of its own, since nothing is broken yet.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn account_landlock_into(report: &mut Value, why: &str, accounts: bool) {
+    report["accountLandlock"] = json!(why);
+    if !accounts {
+        eprintln!("derm doctor: before you set up an agent account: {why}");
+    } else if let Some(p) = report.get_mut("problems").and_then(Value::as_array_mut) {
+        p.push(json!(why));
+    }
+}
+
+/// C33 (a): `accountGate` in the report, and a problem when derm has no gate
+/// for this agent on an agent account, where its chats are then refused.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn account_gate_into(report: &mut Value, id: &str, gated: bool) {
+    report["accountGate"] = json!(gated);
+    if gated {
+        return;
+    }
+    let fix = if id == "pi" {
+        "install derm's Pi package as root at /usr/local/lib/derm/derm-pi (derm run pi prints the lines)"
+    } else {
+        "use Claude Code, Codex or Pi there"
+    };
+    if let Some(p) = report.get_mut("problems").and_then(Value::as_array_mut) {
+        p.push(json!(format!(
+            "on an agent account derm has no gate for {id}, so derm run refuses its chats there; {fix}, or start one chat with --ungated, which runs it with no derm gate"
+        )));
     }
 }
 

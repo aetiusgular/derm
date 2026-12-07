@@ -93,9 +93,10 @@ pub struct Args {
     /// `--account <slug>`: the agent account this chat runs as (the accounts
     /// build, request L1-2); `None` means `agents.default`.
     pub account: Option<String>,
-    /// `--ungated`: an agent account's Pi chat with no root-owned gate
-    /// package runs with no derm gate (Tony's call 6a); `run.start` records
-    /// it. Only with `--boundary none`.
+    /// `--ungated`: this one account chat runs with no derm gate (Tony's
+    /// calls 6a and C33 (a)); `run.start` records it. Only with `--boundary
+    /// none`, and read from this command line alone: no setting, variable or
+    /// file turns it on.
     pub ungated: bool,
     pub rest: Vec<String>,
     /// The program from `-- <program> ...` (case 80), when no harness id was

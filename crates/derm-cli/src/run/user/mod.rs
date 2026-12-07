@@ -108,8 +108,8 @@ pub(crate) struct Context<'a> {
     /// through a refused renewal; `None` renews as before.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub renewal: Option<crate::agents::tunnel::RenewalGate>,
-    /// `derm run --ungated`: a Pi account chat with no root-owned gate
-    /// package runs anyway, with no derm gate (Tony's call 6a).
+    /// `derm run --ungated`: this account chat runs with no derm gate
+    /// (Tony's calls 6a and C33 (a)).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub ungated: bool,
     /// P3B-R4: the macOS agent account `run_io` decided
@@ -145,7 +145,8 @@ pub(super) static BRIDGE: Mutex<Option<bridge::Bridge>> = Mutex::new(None);
 /// and the launch (lane L4's request R4: the broker needs it, and the
 /// trust files must be where the account can read them): `--account`, else
 /// `agents.default`, else none when the machine has no accounts, else a
-/// refusal. `None` under a boundary, with `DERM_RUN_AS=you`, and off Linux.
+/// refusal. `None` under a boundary, with `DERM_RUN_AS=you` (refused beside
+/// `--account`), and off Linux.
 /// `wrap_with` takes the result as its `account` and decides the same way.
 #[cfg(target_os = "linux")]
 pub(crate) fn chat_account(
@@ -153,6 +154,14 @@ pub(crate) fn chat_account(
     flag: Option<&str>,
     home: &str,
 ) -> Result<Option<accounts::Account>, (u8, String)> {
+    // C34 (a): the variable does not take a named account's chat off its
+    // account, where it would run with no domain at all.
+    if let (true, Some(slug)) = (run_as_you(), flag) {
+        return Err((
+            1,
+            format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
+        ));
+    }
     if boundary != "none" || run_as_you() {
         return Ok(None);
     }

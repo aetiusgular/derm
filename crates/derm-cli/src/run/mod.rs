@@ -1690,6 +1690,25 @@ fn before_the_probes(argv: &[String]) -> Option<Result<u8, (u8, String)>> {
     }
 }
 
+/// C33 (a): `--ungated` is one person's word for one chat. A chat cannot give
+/// it, and `derm acp`'s line is an editor's setting, which would give it to
+/// every chat.
+fn ungated_from_here(acp: bool, inside: Option<String>) -> Result<(), (u8, String)> {
+    if let Some(why) = inside {
+        return Err((
+            2,
+            format!("--ungated is refused inside a chat ({why}); start it from your own terminal"),
+        ));
+    }
+    if acp {
+        return Err((
+            2,
+            "--ungated is for one derm run chat you start yourself; derm acp's line is your editor's setting, so it is refused there".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<u8, (u8, String)> {
     // Help and argument errors before any probe (Mac test w5, MW5-1: `derm
     // run --help` ran `sbx version` and `sbx ls`, which can start sbx's
@@ -1712,6 +1731,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // The boundary choice reads the raw argv first (lane T's seam).
     let choice = boundary::choose(argv)?;
     let a = args::parse(&choice.argv).map_err(|e| (2, e))?;
+    if a.ungated {
+        ungated_from_here(filter.is_some(), crate::signin::inside_a_chat())?;
+    }
     let cwd_raw = match &a.cwd {
         Some(c) => PathBuf::from(c),
         None => std::env::current_dir().map_err(|e| (1, format!("current folder: {e}")))?,
@@ -6018,6 +6040,16 @@ mod end_to_end {
     }
 
     #[cfg(unix)]
+    /// C33 (a): never from a chat, never from an editor's settings.
+    #[test]
+    fn c33_ungated_is_refused_inside_a_chat_and_from_derm_acp() {
+        assert!(ungated_from_here(false, None).is_ok());
+        let (code, why) = ungated_from_here(false, Some("a derm run (pid 7)".into())).unwrap_err();
+        assert!(code == 2 && why.contains("inside a chat"), "{why}");
+        let (code, why) = ungated_from_here(true, None).unwrap_err();
+        assert!(code == 2 && why.contains("derm acp"), "{why}");
+    }
+
     #[test]
     fn dry_run_contacts_nobody_and_starts_nothing() {
         let st = setup("dry");

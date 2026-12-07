@@ -791,6 +791,11 @@ fn add(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             &format!("refused inside a chat ({why}); run it in your own terminal"),
         );
     }
+    // C34 (a): said before the account is made.
+    #[cfg(target_os = "linux")]
+    if let Some(why) = crate::run::user::chat::no_account_chats(crate::run::user::landlock::abi()) {
+        let _ = writeln!(ctx.err, "derm agents: {why}");
+    }
     if accounts(ctx).iter().any(|a| &a.slug == slug) {
         return fail(
             ctx,

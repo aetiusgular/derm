@@ -54,7 +54,7 @@ An ask or a deny that one of the eight covers starts with its name, so the agent
 | computer use | none yet: it is off unless you turn it on |
 | derm itself | derm's own files and program; the preset's `derm` command rules; a command that stops derm's daemon |
 
-In an agent account's chat, where derm's OpenClaw plugin is loaded, the gate refuses OpenClaw's tools that change files (`write`, `edit`, `apply_patch`, `file_write` and `nodes`), whatever the policy says. `derm run` does not load the plugin in an account chat, and says so at the start: OpenClaw's calls run ungated there. Use Claude Code, Codex or Pi on an account.
+In an agent account's chat, where derm's OpenClaw plugin is loaded, the gate refuses OpenClaw's tools that change files (`write`, `edit`, `apply_patch`, `file_write` and `nodes`), whatever the policy says. `derm run` does not load the plugin in an account chat, so it refuses OpenClaw there, as it does every agent derm has no gate for on an account; `--ungated` starts one such chat with no derm gate. Use Claude Code, Codex or Pi on an account.
 
 ## Step P's records (agent accounts, Linux)
 

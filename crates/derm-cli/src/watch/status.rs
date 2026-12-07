@@ -598,6 +598,7 @@ fn tail_row(e: &Value) -> Value {
         "alive": pid.map(alive),
         "fullAccessFlags": d.get("dangerousFlags"),
         "agentUser": user,
+        "ungated": d.pointer("/agentUser/ungatedByFlag"),
         "boundaryChoice": d.get("boundaryChoice"),
         "ioUring": d.get("ioUring"),
         "sbxKit": d.get("sbxKit"),
@@ -619,6 +620,7 @@ fn running_row(r: &Value) -> Value {
         "fullAccessFlags": r.get("fullAccessFlags"),
         // Wave 5 (integration w5's close): what the chat's run.start said.
         "agentUser": r.get("agentUser"),
+        "ungated": r.get("ungated"),
         "boundaryChoice": r.get("boundaryChoice"),
         "ioUring": r.get("ioUring"),
         "sbxKit": r.get("sbxKit"),
@@ -645,6 +647,9 @@ fn chat_marks(c: &Value) -> Vec<String> {
         // stay open to it; derm records them once the account's own audit
         // rules are loaded.
         out.push(format!("as the agent account {}", clean(user, 32)));
+        if c.get("ungated").and_then(Value::as_bool) == Some(true) {
+            out.push("NO DERM GATE (--ungated)".into());
+        }
         out.push(format!(
             "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
         ));
@@ -1307,6 +1312,20 @@ mod tests {
         assert!(line("zed").contains("no in-harness gate"));
         assert!(line("pi").contains("built (pi-extension)"));
         assert!(line("gemini").contains("unknown"), "{}", line("gemini"));
+    }
+
+    /// C33 (a): an account chat started with `--ungated` says so.
+    #[test]
+    fn c33_an_ungated_account_chat_is_marked() {
+        let mut c = json!({"boundary": "none", "agentUser": "derm-max", "ungated": true});
+        let mark = "NO DERM GATE (--ungated)".to_string();
+        assert!(chat_marks(&c).contains(&mark));
+        for v in [json!(false), Value::Null] {
+            c["ungated"] = v;
+            assert!(!chat_marks(&c).contains(&mark));
+        }
+        // A row from the daemon keeps it.
+        assert_eq!(running_row(&json!({"ungated": true}))["ungated"], true);
     }
 
     /// Step P (lane PC): an agent account's chat says what is not blocked
