@@ -386,6 +386,13 @@ fn fp6_a_run_chat_hook_with_no_token_does_not_read_the_agents_light_file() {
         false,
     );
     assert_eq!(claude_decision(&o), "allow", "{}", text(&o));
+    // `--chat` (a chat with no daemon) names the chat's file, whose policy
+    // decides, and leaves the light tier on; a chat with no file is refused.
+    for (chat, says) in [("test", "allow"), ("rc-1", "deny")] {
+        let args = ["hook", "claude-code", "pre", "--chat", chat];
+        let o = run(&dir, &args, &push, false);
+        assert_eq!(claude_decision(&o), says, "{chat}: {}", text(&o));
+    }
     // Words derm hook does not take fail closed.
     let o = run(
         &dir,

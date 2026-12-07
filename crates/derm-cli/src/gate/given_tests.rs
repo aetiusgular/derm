@@ -183,7 +183,8 @@ fn derm_run_takes_a_derm_policy_only_from_the_derm_folder() {
 fn a_chat_inside_the_derm_folder_asks_where_a_rule_allows() {
     use derm_core::policy::Action;
     let home = home("inside");
-    let rules = r#"{"version":1,"rules":[{"tool":"bash","action":"deny"},{"tool":"*","action":"allow"}]}"#;
+    let rules =
+        r#"{"version":1,"rules":[{"tool":"bash","action":"deny"},{"tool":"*","action":"allow"}]}"#;
     crate::run::write_private(&home.join(".derm/policy.json"), rules).unwrap();
     crate::run::write_private(&home.join(".derm/sub/x"), "").unwrap();
     std::os::unix::fs::symlink(home.join(".derm"), home.join("alias")).unwrap();

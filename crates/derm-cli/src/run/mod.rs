@@ -1862,11 +1862,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // Claude Code's gate, as the last `--settings`: after the Standard
     // tier's block and the export's, which it holds (fix pass 6).
     if let Some(derm) = &claude_gate_by {
-        // The chat in the hook's own words only when a daemon holds its
-        // taint (fix pass 6's review): with `--no-daemon` the light tier is
+        // The chat in the hook's own words, as `--run-chat` only when a
+        // daemon holds its taint (fix pass 6's review): with `--no-daemon` the light tier is
         // the store, as derm run's start line says.
         let held = token.is_some() || (a.dry_run && !a.no_daemon);
-        claude_gate::register(&mut p, derm, held.then_some(chat.as_str())).map_err(|e| (1, e))?;
+        let flag = if held { "--run-chat" } else { "--chat" };
+        claude_gate::register(&mut p, derm, Some([flag, &chat])).map_err(|e| (1, e))?;
     }
     // Only a run that wrote a helper clears the receiver's helpers: one
     // `derm run` is one chat, so they are this run's.

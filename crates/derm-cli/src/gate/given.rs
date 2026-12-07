@@ -92,11 +92,12 @@ pub fn chat_file(home: &Path, chat: &str) -> PathBuf {
     chats_dir(home).join(format!("{chat}.json"))
 }
 
-static ARGUMENT: OnceLock<String> = OnceLock::new();
+static ARGUMENT: OnceLock<(String, bool)> = OnceLock::new();
 
-/// The chat `derm run` named in this hook's own arguments.
-pub fn named_in_arguments(chat: &str) {
-    let _ = ARGUMENT.set(chat.to_string());
+/// The chat `derm run` named in this hook's own arguments, and whether a
+/// daemon holds its taint (`hook::RUN_CHAT`).
+pub fn named_in_arguments(chat: &str, held: bool) {
+    let _ = ARGUMENT.set((chat.to_string(), held));
 }
 
 /// The environment a gate works with: the process's own without any derm
@@ -104,9 +105,11 @@ pub fn named_in_arguments(chat: &str) {
 pub fn for_hook() -> Env {
     let started_with = Env::process();
     let mut env = without_derm(&started_with);
-    let argument = ARGUMENT.get().map(String::as_str);
+    let argument = ARGUMENT.get().map(|(chat, _)| chat.as_str());
     if let Some(chat) = argument {
-        env.0.insert(crate::hook::RUN_CHAT.into(), chat.into());
+        if ARGUMENT.get().is_some_and(|(_, held)| *held) {
+            env.0.insert(crate::hook::RUN_CHAT.into(), chat.into());
+        }
         env.0.insert("DERM_CHAT_ID".into(), chat.into());
     }
     let given = find(&env, &started_with, argument);
