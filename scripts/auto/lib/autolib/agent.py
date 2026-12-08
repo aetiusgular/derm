@@ -58,7 +58,7 @@ DEV = ["/dev", "/dev/pts", "/proc", *("/dev/" + x for x in ("null", "zero", "ful
 WRITABLE = [WORK, *SIZES, *DEV]  # by mount point
 AGENTS = {"claude", "codex", "pi", "gemini", "opencode", "amp", "cursor-agent"}
 BUNDLE = b"# v2 git bundle\n"
-MOST = 2 << 30
+MOST, SECONDS = 512 << 20, 600  # `take`'s limits: derm's whole history is 20 MiB
 
 INSIDE = r"""
 import json, os, pwd, socket, stat, sys
@@ -259,6 +259,54 @@ def start(work, command, person=False):
                       *command], env)
 
 
+def bundle(argv, dest):
+    """argv's output, a bundle, as the file dest: SECONDS and MOST at most."""
+    argv = ["/usr/bin/timeout", "--kill-after=10", str(SECONDS), *argv]
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd="/")
+    head = p.stdout.read(len(BUNDLE))
+    size, why = len(head), None if head == BUNDLE else "no bundle"
+    with open(dest, "xb") as f:
+        f.write(head)
+        while why is None and (b := p.stdout.read(1 << 16)):
+            size += len(b)
+            if size > MOST:
+                why = f"more than {MOST} bytes"
+            f.write(b)
+    p.stdout.close()
+    if why:
+        p.terminate()
+    rc = p.wait()
+    if why or rc:
+        raise Refused(f"the task folder gave {why or f'no whole bundle (exit {rc})'}")
+
+
+def git(*argv):
+    """git on the host: no config but the repository's own and argv's, no hook,
+    and limits on time, memory and what it may write."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
+    limits = ["/usr/bin/prlimit", f"--fsize={MOST}", f"--as={8 * MOST}", "/usr/bin/timeout", "--kill-after=10", str(SECONDS)]
+    # unpackLimit 1: one pack on the disk, never unpacked into files.
+    keys = ("core.hooksPath=/dev/null", "core.fsmonitor=false", "fetch.unpackLimit=1", "gc.auto=0")
+    conf = [x for k in keys for x in ("-c", k)]
+    rc = subprocess.run([*limits, "git", *conf, *argv], env=env, cwd="/", stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        check=False).returncode
+    if rc:
+        raise Refused(f"git {next(x for x in argv if x in ('init', 'fetch', 'fsck'))}: exit {rc}")
+
+
+def receive(file, into, name):
+    """A bundle's HEAD as refs/agent/<name> in `into`. First into an empty
+    repository, where every object is checked: a bundle's are not by `fetch`,
+    whatever fetch.fsckObjects says (git 2.43)."""
+    fetch = ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head"]
+    first = file + ".git"
+    git("init", "--quiet", "--bare", "--template=", first)
+    git("-C", first, *fetch, file, "+HEAD:refs/heads/task")
+    git("-C", first, "fsck", "--strict", "--full", "--no-dangling", "--no-progress")
+    git("-C", into, *fetch, first, f"+refs/heads/task:refs/agent/{name}")
+
+
 def take(work, into, name, person=False):
     """The task's HEAD as refs/agent/<name> in a repository of the host's.
     git reads the task folder only inside the layer; its config and hooks run
@@ -270,32 +318,10 @@ def take(work, into, name, person=False):
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}", name):
         raise Refused("--as takes a short name")
     me = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../bin/auto-agent")
-    argv = [me, "--work", work, *(["--as-person"] if person else []), "--", "git", "-C", WORK, "bundle", "create", "--quiet",
-            "--version=2", "-", "HEAD"]
     with tempfile.TemporaryDirectory(prefix="auto-agent-") as d:
-        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd="/")
-        size = 0
-        with open(d + "/task.bundle", "xb") as f:
-            while b := p.stdout.read(1 << 20):
-                if not size and not b.startswith(BUNDLE):
-                    p.kill()
-                    break
-                size += len(b)
-                if size > MOST:
-                    p.kill()
-                    break
-                f.write(b)
-        p.stdout.close()
-        if p.wait() or not 0 < size <= MOST:
-            raise Refused("the task folder gave no bundle")
-        env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1",
-               "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0"}
-        rc = subprocess.run(["git", "-C", into, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c",
-                             "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-gc",
-                             "--no-write-fetch-head", d + "/task.bundle", f"+HEAD:refs/agent/{name}"], env=env, cwd="/",
-                            stdin=subprocess.DEVNULL, check=False).returncode
-    if rc:
-        raise Refused(f"git fetch from the bundle: exit {rc}")
+        bundle([me, "--work", work, *(["--as-person"] if person else []), "--", "git", "-C", WORK, "bundle", "create", "--quiet",
+                "--version=2", "-", "HEAD"], d + "/task.bundle")
+        receive(d + "/task.bundle", into, name)
     return 0
 
 

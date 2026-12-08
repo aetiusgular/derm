@@ -97,6 +97,13 @@ sys() {
 		printf '  (skipped, --no-system) %s\n' "$*"
 	fi
 }
+# Root makes, gives away or opens nothing inside /var/lib/derm-auto: that user
+# could have put a link there, and root would act on what it points at (review
+# R2-1). What has to be done there is done as that user, who can harm only
+# what is its own.
+as_auto() {
+	if [ "$SYSTEM" = 1 ]; then run /usr/sbin/runuser -u derm-auto -- "$@"; else run "$@"; fi
+}
 # Incus by absolute path (case 37). Tests stand it in only for a dry run, which
 # acts on nothing (the review's finding 2).
 INCUS=/usr/bin/incus
@@ -163,13 +170,12 @@ host() {
 	run install -d -m 0750 "$VAR"
 	run install -d -m 2770 "$VARP"
 	run install -d -m 0750 "$ETC/secrets"
-	run install -d -m 0700 "$VAR/tasks" # auto-agent's task folders, one each
 	if [ "$SYSTEM" = 1 ]; then
-		run chown derm-auto:derm-auto "$VAR/tasks"
 		run chown derm-auto:derm-auto "$VAR"
 		run chown root:derm-auto-ctl "$VARP"
 		run chown root:derm-auto "$ETC/secrets"
 	fi
+	as_auto /usr/bin/mkdir -p -m 0700 "$VAR/tasks" # auto-agent's task folders, one each
 
 	# The copies and units below replace what a running worker, watcher or
 	# helper uses: both timers stop and a run in progress ends first (S0-5,
@@ -241,9 +247,9 @@ host() {
 
 	say "6. deploy key for derm-vm-results (T3) and GitHub's host keys"
 	if [ "$SYSTEM" = 1 ]; then
-		run install -d -m 0700 -o derm-auto -g derm-auto "$VAR/.ssh"
-		if [ "$DRY" = 0 ] && [ ! -e "$VAR/.ssh/derm-vm-results" ]; then
-			run /usr/sbin/runuser -u derm-auto -- /usr/bin/ssh-keygen -q -t ed25519 -N '' \
+		as_auto /usr/bin/mkdir -p -m 0700 "$VAR/.ssh"
+		if [ "$DRY" = 0 ] && ! as_auto /usr/bin/test -e "$VAR/.ssh/derm-vm-results" >/dev/null; then
+			as_auto /usr/bin/ssh-keygen -q -t ed25519 -N '' \
 				-C "derm-vm-results worker on $(hostname)" -f "$VAR/.ssh/derm-vm-results"
 		fi
 		if [ "$DRY" = 0 ]; then
@@ -251,10 +257,10 @@ host() {
 				'import json,sys; [print("github.com " + k) for k in json.load(sys.stdin)["ssh_keys"]]' \
 				>"$ETC/known_hosts.new"
 			# Whole or not at all: a fetch that fails leaves the old one.
-			install -m 0644 -o derm-auto -g derm-auto "$ETC/known_hosts.new" "$VAR/.ssh/known_hosts"
+			as_auto /bin/sh -c 'umask 022; cat >"$1.new" && mv -fT "$1.new" "$1"' sh "$VAR/.ssh/known_hosts" <"$ETC/known_hosts.new" >/dev/null
 			rm -f "$ETC/known_hosts.new"
 			echo "  T3: add this public key to aetiusgular/derm-vm-results as a deploy key with write access:"
-			sed 's/^/    /' "$VAR/.ssh/derm-vm-results.pub"
+			as_auto /usr/bin/sed 's/^/    /' "$VAR/.ssh/derm-vm-results.pub"
 		fi
 	fi
 

@@ -6,6 +6,8 @@ only on the rig, on Tony's yes (S0-5)."""
 
 import json
 import os
+import pwd
+import re
 import stat
 import subprocess
 import tempfile
@@ -124,6 +126,45 @@ class HostPause(unittest.TestCase):
         self.assertLess(body.index("trap resume_worker EXIT"), pause)
         self.assertLess(pause, body.index('say "4. root-owned copies, hashed"'))
         self.assertGreater(body.rindex("resume_worker"), body.index('say "10. units"'))
+
+
+
+class WorkersFolder(unittest.TestCase):
+    """Review R2-1: root acts on nothing inside /var/lib/derm-auto, where that
+    user could have put a link."""
+
+    LINES = [x.strip() for x in SETUP.read_text().replace("\\\n", " ").splitlines()]
+    LINES = [x for x in LINES if "$VAR/" in x and not x.startswith("#")]
+
+    def test_every_step_there_is_the_users(self):
+        for x in self.LINES:
+            self.assertRegex(x, r"(^|! )as_auto ", x)
+
+    @unittest.skipUnless(os.geteuid() == 0, "needs root")
+    def test_a_planted_link_changes_nothing(self):
+        """The script's own lines, as root, on stand-ins; `nobody` is derm-auto."""
+        text = SETUP.read_text()
+        helper = re.search(r"(?ms)^as_auto\(\) \{.*?^\}$", text)
+        steps = [x for x in self.LINES if re.search(r"mkdir|install |chown", x)]
+        steps += [x for x in self.LINES if "known_hosts" in x and x not in steps]
+        self.assertGreaterEqual(len(steps), 3)
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d, 0o755)
+            var, real = Path(d, "var"), Path(d, "real")
+            for p in (var, real):
+                p.mkdir(mode=0o755)
+            (real / "known_hosts").write_text("root's\n")
+            (var / "tasks").symlink_to(real)
+            (var / ".ssh").symlink_to(real)
+            os.chown(var, pwd.getpwnam("nobody").pw_uid, -1)
+            Path(d, "known_hosts.new").write_text("new\n")
+            script = 'run() { "$@"; }\nSYSTEM=1\n' + (helper[0] if helper else "") + "\n" + "\n".join(steps)
+            script = re.sub(r"derm-auto:derm-auto", "nobody", script).replace("-g derm-auto", "").replace("derm-auto", "nobody")
+            subprocess.run(["bash", "-c", script], env=dict(os.environ, VAR=str(var), ETC=d), capture_output=True, cwd="/")
+            s = real.stat()
+            self.assertEqual((s.st_uid, s.st_mode & 0o7777), (0, 0o755), "root gave away what the link points at")
+            s = (real / "known_hosts").stat()
+            self.assertEqual((s.st_uid, (real / "known_hosts").read_text()), (0, "root's\n"))
 
 
 if __name__ == "__main__":

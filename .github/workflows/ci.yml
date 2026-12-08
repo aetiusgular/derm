@@ -113,11 +113,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl bubblewrap
-      # The agent guard's layer tests run here for certain: Ubuntu 24.04 keeps
-      # user namespaces from bubblewrap, and elsewhere they skip.
-      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: sudo DERM_GUARD_MUST_RUN=1 python3 -m unittest discover -s tests/auto -t tests/auto -p test_agent_guard.py
+      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl
       # The e2e expects the table's EPERM for a UDP send to 2001:db8::1. The
       # runner has no IPv6 route, so the kernel answers ENETUNREACH before
       # netfilter sees the packet (CI run 47186367237). A route for the
@@ -125,6 +121,11 @@ jobs:
       - run: sudo ip -6 route add 2001:db8::/32 dev lo
       - run: sudo DERM_L2_ROOT_TEST=1 packaging/linux/agent-user/tests/root-e2e.sh
       - run: sudo python3 -m unittest discover -s tests/auto -t tests/auto
+      # The agent guard's layer tests run here for certain: Ubuntu 24.04 keeps
+      # user namespaces from bubblewrap, and elsewhere they skip. Last, so that
+      # the steps above keep the machine they had.
+      - run: sudo apt-get install -y -q bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo DERM_GUARD_MUST_RUN=1 python3 -m unittest discover -s tests/auto -t tests/auto -p test_agent_guard.py
   # root-macos: the macOS facts the B lanes build on (accounts, sudoers,
   # sandbox-exec, pf, cron, sysadminctl), each from acctB0.md's runs. The
   # collector's non-screen tests run in rust-macos. What stays for the Mac

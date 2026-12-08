@@ -12,6 +12,7 @@ but with DERM_GUARD_MUST_RUN=1 (CI's root-linux job) they fail.
 """
 
 import ast
+import contextlib
 import json
 import os
 import re
@@ -21,16 +22,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 AUTO = REPO / "scripts/auto"
+sys.path.insert(0, str(AUTO / "lib"))
+from autolib import agent  # noqa: E402
+
 BWRAP = "/usr/bin/bwrap"
 # As root, what runs is a throwaway uid with no name, no group and no privilege:
 # a second wall, and what the rig's worker is like. One in the range of a
-# person's login user, one outside it.
-PERSON, WORKER = 64987, 65011
+# person's login user, one outside it; neither is systemd's to give out.
+PERSON, WORKER = 59987, 65529
 ROOT = os.geteuid() == 0
 
 
@@ -55,12 +61,15 @@ set -eu
 top=$1 uid=$2; shift 2
 ip link set lo up
 mount --make-rprivate /
-mkdir "$top/r" && mount -t tmpfs -o mode=0755 none "$top/r" && cd "$top/r"
+mkdir "$top/r"
+mount -t tmpfs -o mode=0755 none "$top/r"
+cd "$top/r"
 mkdir -p usr etc proc dev tmp repo home root var/lib/derm-auto old
 for x in bin sbin lib lib64; do if [ -L "/$x" ]; then ln -s "$(readlink "/$x")" "$x"; fi; done
-ro() { mount --bind "$1" "$2" && mount -o remount,bind,ro,nosuid "$2"; }
+ro() { mount --bind "$1" "$2"; mount -o remount,bind,ro,nosuid "$2"; }
 ro /usr usr
-touch etc/passwd etc/nsswitch.conf etc/ld.so.cache && mkdir etc/alternatives
+touch etc/passwd etc/nsswitch.conf etc/ld.so.cache
+mkdir etc/alternatives
 ro "$top/passwd" etc/passwd; ro "$top/nsswitch" etc/nsswitch.conf; ro /etc/ld.so.cache etc/ld.so.cache
 ro /etc/alternatives etc/alternatives; ro "$top/repo" repo
 for x in null zero full random urandom tty; do touch "dev/$x"; mount --bind "/dev/$x" "dev/$x"; done
@@ -200,6 +209,48 @@ class Guard(unittest.TestCase):
     def test_8_a_persons_login_user_needs_a_flag(self):
         r, _ = self.inner("person", person=True)
         self.assertEqual([(x["started"], x["rc"]) for x in r.values()], [(False, 97), (True, 0)], r)
+
+
+class Take(unittest.TestCase):
+    """`take`'s host half, with made-up bytes: limits, and every object checked."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = t.name
+        self.git("init", "-q", "--bare", "own.git")
+        self.git("init", "-q", "task")
+
+    def git(self, *argv, **kw):
+        who = {f"GIT_{a}_{b}": "t" for a in ("AUTHOR", "COMMITTER") for b in ("NAME", "EMAIL")}
+        kw.update(cwd=self.d, check=True, capture_output=True, text=True, env=dict(os.environ, **who))
+        p = subprocess.run(["git", *argv], **kw)
+        return p.stdout.strip()
+
+    def test_a_hang_too_much_and_no_bundle(self):
+        for script, why in (
+            ("printf '# v2 git bundle\\n'; sleep 30", "exit 124"),
+            ("printf '# v2 git bundle\\n'; yes", "more than"),
+            ("echo 'gitdir: /x'; sleep 30", "no bundle"),
+            ("exit 3", "no bundle"),
+        ):
+            t = time.monotonic()
+            limits = mock.patch.multiple(agent, SECONDS=2, MOST=1 << 20)
+            with limits, self.assertRaisesRegex(agent.Refused, why):
+                agent.bundle(["sh", "-c", script], self.d + "/" + secrets.token_hex(4))
+            self.assertLess(time.monotonic() - t, 10)
+
+    def test_every_object_is_checked(self):
+        blob = self.git("-C", "task", "hash-object", "-w", "--stdin", input="x")
+        for n, (name, ok) in enumerate((("a.txt", True), (".git", False), ("..", False))):
+            tree = self.git("-C", "task", "mktree", input=f"100644 blob {blob}\t{name}\n")
+            commit = self.git("-C", "task", "commit-tree", "-m", "x", tree)
+            self.git("-C", "task", "update-ref", "HEAD", commit)
+            file = f"{self.d}/{n}.bundle"
+            self.git("-C", "task", "bundle", "create", "--quiet", file, "HEAD")
+            with contextlib.nullcontext() if ok else self.assertRaisesRegex(agent.Refused, "fsck"):
+                agent.receive(file, self.d + "/own.git", f"t{n}")
+        self.assertEqual(self.git("-C", "own.git", "for-each-ref", "--format=%(refname)"), "refs/agent/t0")
 
 
 class Units(unittest.TestCase):

@@ -102,6 +102,7 @@ sys /usr/sbin/nft delete table inet derm_egress 2>/dev/null || true
 rm -f "$UNITS"/derm-auto-* "$ETC/egress-mode"
 rm -rf "$LIB"
 tar -C "$P/" -xzf "$b/files.tgz"
+[ -e "$LIB/bin/auto-agent" ] || rm -f "$P/usr/local/bin/auto-agent" # its link
 sys systemctl daemon-reload
 if [ -e "$UNITS/derm-auto-egress.service" ]; then # the version before had the filter too
 	sys systemctl enable --now derm-auto-egress.service
