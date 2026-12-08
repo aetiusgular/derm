@@ -103,6 +103,8 @@ impl Case {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.person())
+            // The record's home is meant: it is this case's own.
+            .env("DERM_TEST_HOME", "record")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -255,7 +257,7 @@ fn c27_3_run_stops_when_home_is_moved() {
         .args(["--mount", "sh", "-c", &script])
         .current_dir(c.project())
         .env("HOME", &home)
-        .env_remove("DERM_TEST_HOME")
+        .env("DERM_TEST_HOME", "record")
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
@@ -409,6 +411,7 @@ impl Case {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", self.person())
+            .env("DERM_TEST_HOME", "record")
             .env("XDG_DATA_HOME", self.root.join("data"))
             .output()
             .unwrap();
@@ -541,6 +544,7 @@ fn h8_a_policy_made_in_a_sandboxs_own_derm_folder_is_not_read() {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", c.person())
+            .env("DERM_TEST_HOME", "record")
             .output()
             .unwrap();
         format!(
@@ -734,4 +738,80 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
         );
         assert!(text.contains("the file really is a control file"), "{text}");
     }
+
+/// A test that writes to derm's folder in the home derm finds. Run only by
+/// the case below, in its namespace.
+#[test]
+#[ignore = "run by a_test_never_uses_the_persons_own_files"]
+fn helper_writes_to_derms_home() {
+    if std::env::var_os("DERM_GUARD_CASE").is_none() {
+        return;
+    }
+    let dir = derm_core::runtime::home_dir().unwrap().join(".derm");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("written"), "x").unwrap();
+}
+
+/// Tony, 8 Dec 2026: no derm test without its test home. This test binary
+/// and the debug derm, each started by hand.
+#[test]
+#[ignore = "needs root"]
+fn a_test_never_uses_the_persons_own_files() {
+    let c = Case::new("guard");
+    let scratch = c.root.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let own = c.person().join(".derm/written");
+    let this = std::env::current_exe().unwrap();
+    let helper = format!(
+        "{} --exact helper_writes_to_derms_home --ignored",
+        this.display()
+    );
+    let start = |what: &str, home: &Path, test_home: Option<&str>| {
+        // With no mount the real record would be used: nothing starts then.
+        let script = format!(
+            "mount --bind {} /etc/passwd && cmp -s {} /etc/passwd && exec {what}",
+            c.root.join("passwd").display(),
+            c.root.join("passwd").display()
+        );
+        let mut cmd = Command::new("unshare");
+        cmd.args(["--mount", "sh", "-c", &script])
+            .current_dir(&c.root)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", home)
+            .env("DERM_GUARD_CASE", "1");
+        if let Some(v) = test_home {
+            cmd.env("DERM_TEST_HOME", v);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let derm = format!("{} run claude-code", env!("CARGO_BIN_EXE_derm"));
+    for what in [&helper, &derm] {
+        for (home, test_home) in [
+            (c.person(), None),
+            (scratch.clone(), None),
+            (c.person(), Some("env")),
+        ] {
+            let (code, err) = start(what, &home, test_home);
+            assert_eq!(code, Some(2), "{what} {test_home:?}: {err}");
+            assert!(
+                err.contains("so that a test does not use your own"),
+                "{err}"
+            );
+        }
+    }
+    // Nothing but the policy the case made.
+    assert_eq!(
+        std::fs::read_dir(c.person().join(".derm")).unwrap().count(),
+        1
+    );
+    // A scratch home, and the record's home when it is meant.
+    assert_eq!(start(&helper, &scratch, Some("env")).0, Some(0));
+    assert!(scratch.join(".derm/written").exists() && !own.exists());
+    assert_eq!(start(&helper, &scratch, Some("record")).0, Some(0));
+    assert!(own.exists());
 }

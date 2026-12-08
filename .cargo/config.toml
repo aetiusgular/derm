@@ -2,5 +2,11 @@
 # system's record of the user; a debug build started with this variable takes
 # it from HOME instead (crates/derm-core/src/runtime.rs, home_from_env). A
 # release build has no such switch.
+#
+# HOME too, so that a test that names no home does not get the person's: a
+# debug derm refuses that one (runtime.rs, guard). `cargo run` gets the same
+# scratch home.
 [env]
 DERM_TEST_HOME = "env"
+HOME = { value = "target/test-home", relative = true, force = true }
+USERPROFILE = { value = "target/test-home", relative = true, force = true }

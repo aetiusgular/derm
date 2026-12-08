@@ -60,9 +60,87 @@ pub const HOME_VAR: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 /// For tests, whose homes are scratch folders: a debug build started with
 /// `DERM_TEST_HOME=env` takes the home from the environment. A release build
 /// holds no such code.
+///
+/// It also ends a test that would use the person's real files ([`guard`]).
 #[cfg(debug_assertions)]
 pub fn home_from_env() -> bool {
+    guard::check();
     std::env::var_os("DERM_TEST_HOME").is_some_and(|v| v == "env")
+}
+
+/// No test of derm's uses the person's own files (Tony, 8 Dec 2026, after a
+/// test binary run by hand wrote to a real `~/.derm`). Debug builds only.
+/// The process ends, with exit code 2, before derm knows a home:
+///
+/// - `DERM_TEST_HOME=env`, and `HOME` is the home in the user record, or
+///   `XDG_DATA_HOME` is that home's `.local/share`.
+/// - No `DERM_TEST_HOME`, and this program, or one that started it, is in a
+///   Cargo build folder: a test binary run by hand, or `target/debug/derm`.
+///
+/// `DERM_TEST_HOME=record` says that the record's home is meant: a test that
+/// makes its own user record, or a person trying a debug build on their own
+/// files. A debug build installed elsewhere and started by no test runs as
+/// before (the test VM's suite installs one).
+#[cfg(debug_assertions)]
+mod guard {
+    use super::{env_home, record_home, HOME_VAR};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    pub fn check() {
+        let why = match std::env::var_os("DERM_TEST_HOME") {
+            Some(v) if v == "record" => return,
+            Some(v) if v == "env" => {
+                let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+                match record_home().filter(|h| h.is_absolute()) {
+                    Some(own) => real(&own, env_home().as_deref(), data.as_deref()),
+                    None => None,
+                }
+            }
+            _ => built_here().then(|| "DERM_TEST_HOME is not set".to_string()),
+        };
+        let Some(why) = why else { return };
+        // Past libtest's capture, and no panic that a caller could catch.
+        let _ = writeln!(
+            std::io::stderr(),
+            "derm (debug build): stopped, so that a test does not use your own ~/.derm: {why}. Use `cargo test`, or set DERM_TEST_HOME=env and {HOME_VAR} to a scratch folder. DERM_TEST_HOME=record uses your own files on purpose."
+        );
+        std::process::exit(2);
+    }
+
+    /// Which of the two names the person's own folder.
+    pub fn real(own: &Path, home: Option<&Path>, data: Option<&Path>) -> Option<String> {
+        let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.components().collect());
+        if home.is_some_and(|h| full(h) == full(own)) {
+            return Some(format!("{HOME_VAR} is your own home"));
+        }
+        data.is_some_and(|d| full(d) == full(&own.join(".local/share")))
+            .then(|| "XDG_DATA_HOME is your own".to_string())
+    }
+
+    /// Whether this program, or one that started it, is in a Cargo build
+    /// folder. Asked once: a program does not move.
+    fn built_here() -> bool {
+        static IS: OnceLock<bool> = OnceLock::new();
+        *IS.get_or_init(|| {
+            let me = std::process::id();
+            std::env::current_exe().is_ok_and(|p| in_build_folder(&p))
+                || crate::peer::ancestors(me)
+                    .into_iter()
+                    .filter_map(crate::peer::program)
+                    .any(|p| in_build_folder(&p))
+        })
+    }
+
+    /// `<target>/debug/derm`, or a test binary in `deps` or an example beside
+    /// it: Cargo keeps `.cargo-lock` in the profile's folder.
+    pub fn in_build_folder(exe: &Path) -> bool {
+        exe.ancestors()
+            .skip(1)
+            .take(2)
+            .any(|d| d.join(".cargo-lock").is_file())
+    }
 }
 
 #[cfg(not(debug_assertions))]
@@ -260,5 +338,27 @@ mod tests {
         for r in [root, root2, root3] {
             let _ = std::fs::remove_dir_all(&r);
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_tests_home_is_never_the_persons_own() {
+        let root = temp("guard");
+        let (own, scratch) = (root.join("own"), root.join("own/derm/target/test-home"));
+        std::fs::create_dir_all(own.join(".local/share")).unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::os::unix::fs::symlink(&own, root.join("link")).unwrap();
+        for home in ["own", "own/", "link", "own/../own"] {
+            assert!(guard::real(&own, Some(&root.join(home)), None).is_some());
+        }
+        let data = own.join(".local/share");
+        assert!(guard::real(&own, Some(&scratch), Some(&data)).is_some());
+        // A scratch home inside the person's home is a scratch home.
+        assert_eq!(guard::real(&own, Some(&scratch), Some(&scratch)), None);
+        assert_eq!(guard::real(&own, None, None), None);
+        // This test binary is in a build folder; an installed derm is not.
+        assert!(guard::in_build_folder(&std::env::current_exe().unwrap()));
+        assert!(!guard::in_build_folder(&root.join("bin/derm")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
