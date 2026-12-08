@@ -1957,6 +1957,8 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
         for bad in [
             &br#"{"disableAllHooks":true}"#[..],
             br#"{"permissions":{},"env":{"DERM_DAEMON_SOCKET":"/x"}}"#,
+            br#"{"env":{"CLAUDE_CODE_SIMPLE":"1"}}"#,
+            br#"{"env":{"CLAUDE_CODE_SAFE_MODE":"1"}}"#,
             br#"{"hooks":{}}"#,
             b"[]",
             b"not json",

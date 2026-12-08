@@ -674,6 +674,14 @@ pub(crate) fn settings_env_refusal(text: &str, names: &[&str]) -> Result<(), Str
     let Some(env) = env.as_object() else {
         return Err("has an env that is not an object".into());
     };
+    // C41: the next chat would start with no hooks. derm's block pins both
+    // variables too, which holds when the file is written after this read
+    // (run against 2.1.339: written before the start and during the chat).
+    if let Some(name) = crate::run::claude_gate::hooks_off_env(&v) {
+        return Err(format!(
+            "sets {name} in its env, which starts Claude Code with no hooks, so derm's gate would not run"
+        ));
+    }
     let named: Vec<&str> = names
         .iter()
         .copied()

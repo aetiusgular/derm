@@ -281,10 +281,23 @@ impl Managed {
     /// derm's block: derm's plugin, forced on and installed. A hook in the
     /// managed files is not looked at: fields such as `if`, `async` and
     /// `once` decide whether it runs on every call (review, F-3).
-    fn check(&self, config: &std::path::Path, cwd: &std::path::Path) -> Result<(), String> {
+    fn check(
+        &self,
+        config: &std::path::Path,
+        cwd: &std::path::Path,
+        of: ChatOf,
+    ) -> Result<(), String> {
         let Some((key, file)) = self.leaves_out() else {
             return Ok(());
         };
+        // On an account no plugin stands in (review, F-2): the person's is
+        // not read there, and one in the account's home is a copy its chats
+        // can write.
+        if of != ChatOf::You {
+            return Err(format!(
+                "{file} sets {key}, so Claude Code leaves out the hooks derm run adds, and derm's gate would not run. On an agent account nothing can take its place, so Claude Code does not start there while that is set"
+            ));
+        }
         if self.plugin && plugin_installed(config, cwd) {
             return Ok(());
         }
@@ -343,13 +356,30 @@ pub fn check_settings_files(
     home: &std::path::Path,
     config_dir: Option<&str>,
     cwd: &std::path::Path,
+    of: ChatOf,
 ) -> Result<(), String> {
-    check_settings_files_in(
+    check_settings_files_for(
         &crate::connect::gate::managed_settings_dir(),
         home,
         config_dir,
         cwd,
+        of,
     )
+}
+
+/// Whose chat the start check is for, and whose home it was given.
+#[derive(Clone, Copy, PartialEq)]
+pub enum ChatOf {
+    /// The person's chat, and their home.
+    You,
+    /// An agent account's chat, and the person's home, which it does not
+    /// read (C41 review, F-7).
+    #[cfg_attr(windows, allow(dead_code))]
+    Account,
+    /// An agent account's chat, and the home its Claude Code reads (the
+    /// macOS helper).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    AccountHome,
 }
 
 /// `check_settings_files` with the managed settings folder given.
@@ -362,11 +392,12 @@ pub fn check_settings_files(
 /// claude-code` chat started with no word and ran a Bash call with no
 /// approval record. Read in Claude Code's order: `managed-settings.json`,
 /// then `managed-settings.d/*.json` by name, skipping dot files.
-pub(crate) fn check_settings_files_in(
+pub(crate) fn check_settings_files_for(
     managed_dir: &std::path::Path,
     home: &std::path::Path,
     config_dir: Option<&str>,
     cwd: &std::path::Path,
+    of: ChatOf,
 ) -> Result<(), String> {
     let user = config_dir
         .filter(|d| std::path::Path::new(d).is_absolute())
@@ -375,7 +406,10 @@ pub(crate) fn check_settings_files_in(
     let managed = managed_files(managed_dir)?;
     let lead = managed.len();
     let mut files = managed;
-    files.push(user.join("settings.json"));
+    if of != ChatOf::Account {
+        files.push(user.join("settings.json"));
+    }
+    let above = files.len();
     // The session folder's, and each folder above it up to the repository's
     // root, whose `.claude/settings.local.json` Claude Code reads from a
     // subfolder too (`watch/register.rs`; fix pass 6's re-review).
@@ -389,7 +423,7 @@ pub(crate) fn check_settings_files_in(
     let files = if cwd.ancestors().any(|d| d.join(".git").exists()) {
         files
     } else {
-        files[..lead + 3].to_vec()
+        files[..above + 2].to_vec()
     };
     let mut policy = Managed::default();
     for (i, f) in files.into_iter().enumerate() {
@@ -426,7 +460,7 @@ pub(crate) fn check_settings_files_in(
             policy.read(&f, &v);
         }
     }
-    policy.check(&user, cwd)
+    policy.check(&user, cwd, of)
 }
 
 /// derm's hook entries for Claude Code, in exec form: `derm hook claude-code
@@ -982,6 +1016,16 @@ pub fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The start check for the person's own chat.
+    fn check_settings_files_in(
+        managed: &std::path::Path,
+        home: &std::path::Path,
+        config_dir: Option<&str>,
+        cwd: &std::path::Path,
+    ) -> Result<(), String> {
+        check_settings_files_for(managed, home, config_dir, cwd, ChatOf::You)
+    }
 
     fn s(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
@@ -1892,5 +1936,79 @@ mod tests {
         for managed in [None, Some("{}")] {
             assert!(line(managed).contains("plugin is off"));
         }
+    }
+
+    /// C41 review, F-2 and F-7: an account chat reads neither the person's
+    /// `~/.claude/settings.json` nor their plugins, and a plugin in the
+    /// account's own home is a copy its chats can write, so on an account
+    /// derm's plugin never stands in for derm's block.
+    #[test]
+    fn c41_f2_f7_an_account_chat_is_judged_by_what_it_reads() {
+        let d = std::env::temp_dir().join(format!("derm-cg-a-{}", std::process::id()));
+        let (managed, home, cwd) = (d.join("managed"), d.join("home"), d.join("work"));
+        let plugin = home.join(".claude/plugins/cache/derm/derm/0.1.4");
+        for p in [&managed, &cwd.join(".claude"), &plugin.join("hooks")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let check = |of| check_settings_files_for(&managed, &home, None, &cwd, of);
+        let own = home.join(".claude/settings.json");
+        for text in [
+            &br#"{"disableAllHooks": true}"#[..],
+            br#"{"env":{"CLAUDE_CODE_SIMPLE":"1"}}"#,
+            b"{not json",
+            b"\xff",
+        ] {
+            std::fs::write(&own, text).unwrap();
+            assert!(check(ChatOf::You).is_err());
+            assert!(
+                check(ChatOf::AccountHome).is_err(),
+                "the account's own file"
+            );
+            assert_eq!(check(ChatOf::Account), Ok(()), "the person's file");
+        }
+        std::fs::write(&own, "{}").unwrap();
+        let project = cwd.join(".claude/settings.local.json");
+        std::fs::write(&project, r#"{"disableAllHooks": true}"#).unwrap();
+        assert!(check(ChatOf::Account).is_err(), "the chat's folder counts");
+        std::fs::remove_file(&project).unwrap();
+
+        let fragment =
+            include_str!("../../../../packages/derm-claude-plugin/managed-settings.fragment.json");
+        std::fs::write(managed.join("managed-settings.json"), fragment).unwrap();
+        std::fs::write(plugin.join("hooks/hooks.json"), PLUGIN_HOOKS).unwrap();
+        let record = json!({"version": 2, "plugins": {PLUGIN: [
+            {"scope": "user", "installPath": plugin}
+        ]}});
+        std::fs::write(
+            home.join(".claude/plugins/installed_plugins.json"),
+            record.to_string(),
+        )
+        .unwrap();
+        assert_eq!(check(ChatOf::You), Ok(()));
+        for of in [ChatOf::Account, ChatOf::AccountHome] {
+            let e = check(of).unwrap_err();
+            assert!(
+                e.contains("agent account") && !e.contains("plugin install"),
+                "{e}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C41: a chat writes the project home's settings, so either variable
+    /// there stops the next account chat's start. The pin in derm's block
+    /// holds where the file is written after this read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn c41_the_project_homes_env_may_not_turn_hooks_off() {
+        let read = |text: &str| {
+            crate::run::user::landlock::setup::settings_env_refusal(text, ACCOUNT_SETTINGS_REFUSED)
+        };
+        for name in ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"] {
+            let e = read(&json!({"env": {name: "1"}}).to_string()).unwrap_err();
+            assert!(e.contains(name) && e.contains("no hooks"), "{e}");
+            assert_eq!(read(&json!({"env": {name: "0"}}).to_string()), Ok(()));
+        }
+        assert_eq!(read(r#"{"env":{"KEEP":"1"}}"#), Ok(()));
     }
 }

@@ -1784,19 +1784,24 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // derm's own `--settings` registration, by the path of this derm. Both
     // are checked before anything starts.
     let claude_gate_by = if a.harness.id == "claude-code" && a.boundary != Boundary::Sbx {
-        claude_gate::check_user_settings(&a.rest).map_err(|e| (2, e))?;
-        claude_gate::check_settings_files(
-            Path::new(&home),
-            std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(),
-            Path::new(&cwd),
-        )
-        .map_err(|e| (2, e))?;
         #[cfg(target_os = "linux")]
         let on_account = account.is_some();
         #[cfg(target_os = "macos")]
         let on_account = mac_account.is_some();
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let on_account = false;
+        claude_gate::check_user_settings(&a.rest).map_err(|e| (2, e))?;
+        claude_gate::check_settings_files(
+            Path::new(&home),
+            std::env::var("CLAUDE_CONFIG_DIR").ok().as_deref(),
+            Path::new(&cwd),
+            if on_account {
+                claude_gate::ChatOf::Account
+            } else {
+                claude_gate::ChatOf::You
+            },
+        )
+        .map_err(|e| (2, e))?;
         Some(
             claude_gate_derm(on_account, gate_exe, || {
                 #[cfg(target_os = "linux")]

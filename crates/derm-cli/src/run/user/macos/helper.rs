@@ -848,7 +848,8 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
             _ => return refuse("is not a JSON object".into()),
         }
     }
-    crate::run::claude_gate::check_settings_files(home.as_ref(), None, start.as_ref())
+    use crate::run::claude_gate::{check_settings_files, ChatOf};
+    check_settings_files(home.as_ref(), None, start.as_ref(), ChatOf::AccountHome)
         .map_err(|e| format!("derm-macos-account: refused: {e}"))
 }
 
