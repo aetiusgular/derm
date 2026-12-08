@@ -141,6 +141,43 @@ pub(crate) struct Layer {
     /// the chat's life ([`config_args`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_dirs: Vec<ConfigDir>,
+    /// G4's first test ([`policy_test`]): root's folder, and the folder of
+    /// `/etc` it is bound over, read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<[String; 2]>,
+}
+
+/// G4's first test, for the test VM; this branch is not for a release. Does
+/// the harness use a policy file of root's that the layer binds read-only?
+/// Root switches it on by making `<this>/<harness>/<file>` ([`POLICY_FILES`]).
+pub(crate) const POLICY_TEST: &str = "/etc/derm/policy-test";
+
+/// Each harness's own system-wide policy file: the folder of `/etc` it reads
+/// it from, and its name.
+const POLICY_FILES: [(&str, &str, &str); 2] = [
+    ("claude-code", "/etc/claude-code", "managed-settings.json"),
+    ("codex", "/etc/codex", "requirements.toml"),
+];
+
+/// What [`Layer::policy`] is for `harness`: `None` where root made no such
+/// file. One that is there must be root's on every part of its path, closed
+/// to group and other writes. `from` and `trusted` are for tests.
+pub(crate) fn policy_test(
+    harness: &str,
+    root: &str,
+    from: &str,
+    trusted: u32,
+) -> Result<Option<[String; 2]>, String> {
+    use derm_core::owner::{read_anchor, Anchor};
+    let Some((name, dest, file)) = POLICY_FILES.iter().find(|p| p.0 == harness) else {
+        return Ok(None);
+    };
+    let dir = format!("{root}/{name}");
+    match read_anchor(format!("{dir}/{file}").as_ref(), from.as_ref(), trusted) {
+        Anchor::Absent => Ok(None),
+        Anchor::Text(_) => Ok(Some([dir, dest.to_string()])),
+        Anchor::Problem(why) => Err(why),
+    }
 }
 
 /// F-1 fix round 3, review RR2-1: one folder Codex 0.167.2 reads a project
@@ -289,6 +326,7 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         shell_over: Vec::new(),
         tool_reads: p.tool_reads.clone(),
         config_dirs: Vec::new(),
+        policy: None,
     }
 }
 
@@ -908,6 +946,9 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     // project (SBT-5's Codex app-server socket) is not undone by the bind.
     for h in &layer.hide {
         a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
+    }
+    if let Some([from, to]) = &layer.policy {
+        a.extend(["--ro-bind".into(), from.clone(), to.clone()]);
     }
 
     if let Some(fd) = info {

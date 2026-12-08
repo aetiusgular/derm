@@ -687,6 +687,22 @@ pub fn pin_account_env(
     Ok(())
 }
 
+/// G4's first test: derm's block without its hooks, so that the hook of
+/// root's policy file is the only one. The rest of the block stays.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn policy_file_only(args: &mut [String]) -> Result<(), String> {
+    let end = args.iter().position(|w| w == "--").unwrap_or(args.len());
+    let at = args[..end].iter().rposition(|w| w == "--settings");
+    let at = at
+        .filter(|i| i + 1 < end)
+        .ok_or("internal: no derm block")?;
+    let mut block: Map<String, Value> =
+        serde_json::from_str(&args[at + 1]).map_err(|e| e.to_string())?;
+    block.remove("hooks");
+    args[at + 1] = serde_json::to_string(&block).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Adds derm's block as the last `--settings` of Claude Code's arguments.
 /// Call it after every other edit of Claude Code's `--settings`: the
 /// Standard tier's and the OTel export's.
@@ -1286,5 +1302,22 @@ mod tests {
             .unwrap_err()
             .contains("1 MiB"));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// G4's first test: derm's block keeps everything but its hooks.
+    #[test]
+    fn g4_derms_block_keeps_its_settings_beside_the_policy_files_hook() {
+        let b = block(&[], "/d/derm", None);
+        let mut args = s(&["-p", "x", "--settings", &b.to_string(), "--", "y"]);
+        policy_file_only(&mut args).unwrap();
+        let got: Value = serde_json::from_str(&args[3]).unwrap();
+        let mut want = b;
+        want.as_object_mut().unwrap().remove("hooks").unwrap();
+        assert_eq!(got, want);
+        assert_eq!(
+            (&args[..3], &args[4..]),
+            (&s(&["-p", "x", "--settings"])[..], &s(&["--", "y"])[..])
+        );
+        assert!(policy_file_only(&mut s(&["-p", "x"])).is_err());
     }
 }

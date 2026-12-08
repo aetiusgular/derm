@@ -522,6 +522,17 @@ fn names_provider(line: &[String]) -> bool {
     })
 }
 
+/// G4's first test: the hook of root's policy file is the only one in this
+/// chat, so each of its records shows that the harness read the file.
+pub(crate) fn policy_file_only(gate: &mut Gate, from: &str, to: &str) {
+    if let Some(i) = gate.args.iter().position(|w| w.starts_with("hooks=")) {
+        gate.args.drain(i - 1..=i);
+    }
+    gate.expected = false;
+    gate.how = "none";
+    gate.line = format!("derm run: TEST of a policy file, not for real work: this chat has no derm gate; its only hook is the one in {to}, which is {from}, bound read-only");
+}
+
 fn harness_gate_only(harness: &str, derm: &str, pi_package: Option<&str>) -> Gate {
     match harness {
         // Claude Code's gate is derm run's own `--settings` registration,
@@ -1771,5 +1782,19 @@ mod tests {
             tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );
         assert!(!tool_shell_route("gemini"));
+    }
+
+    /// G4's first test: with root's policy file in the layer, Codex's line
+    /// keeps every pin of derm's and the file's hook is the only one.
+    #[test]
+    fn g4_codexs_line_keeps_every_pin_beside_the_policy_files_hook() {
+        let whole = harness_gate("codex", "/usr/local/bin/derm", None);
+        let mut g = harness_gate("codex", "/usr/local/bin/derm", None);
+        policy_file_only(&mut g, "/r/codex", "/etc/codex");
+        assert!(whole.args[1].starts_with("hooks="), "{:?}", whole.args);
+        assert_eq!(g.args, whole.args[2..]);
+        assert!(g.args.contains(&"features.hooks=true".to_string()));
+        assert_eq!((g.how, g.expected), ("none", false));
+        assert!(g.line.contains("TEST") && g.line.contains("/etc/codex"));
     }
 }

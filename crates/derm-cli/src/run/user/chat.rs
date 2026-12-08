@@ -359,6 +359,16 @@ pub(crate) fn wrap(
         }
         other => other,
     };
+    // G4's first test: root's policy file for this harness, in the layer.
+    let policy = landlock::mount::policy_test(&harness, landlock::mount::POLICY_TEST, "/", 0)
+        .map_err(|why| (1, format!("the policy file test: {why}")))?;
+    if policy.is_some() && layer.is_none() {
+        return fail("the policy file test needs the mount layer".to_string());
+    }
+    let layer = layer.map(|l| landlock::mount::Layer {
+        policy: policy.clone(),
+        ..l
+    });
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
@@ -419,6 +429,9 @@ pub(crate) fn wrap(
         false
     };
     let mut gate = project::harness_gate(&harness, &helper, pi_pkg.as_deref());
+    if let Some([from, to]) = &policy {
+        project::policy_file_only(&mut gate, from, to);
+    }
     if harness == "codex" {
         // N-1 (d), review C-4: a project layer Codex would read that acts in
         // this chat's own domain stops the start (`codex_project`). Codex's
@@ -491,6 +504,9 @@ pub(crate) fn wrap(
             ctx.token,
         )
         .map_err(|e| (1, e))?;
+        if policy.is_some() {
+            crate::run::claude_gate::policy_file_only(&mut launch.args).map_err(|e| (1, e))?;
+        }
     }
     rewrite(
         launch,

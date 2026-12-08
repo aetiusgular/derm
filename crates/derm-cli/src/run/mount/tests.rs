@@ -3091,3 +3091,85 @@ fn f1_the_tool_spec_carries_no_codex_listing() {
     assert!(st.inner.codex_mcp.is_some());
     assert_eq!(st.tool.unwrap().codex_mcp, None);
 }
+
+/// G4's first test: root's policy folder, and only root's, goes into the
+/// layer read-only, after every other bind; with none, the layer is what it
+/// was.
+#[test]
+fn g4_roots_policy_folder_is_bound_read_only_and_only_where_root_made_it() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let plain = argv(&layer(true), &[], None);
+    let with = Layer {
+        policy: Some(["/r/codex".into(), "/etc/codex".into()]),
+        ..layer(true)
+    };
+    let a = argv(&with, &[], None);
+    assert_eq!(a[..plain.len()], plain);
+    assert_eq!(a[plain.len()..], ["--ro-bind", "/r/codex", "/etc/codex"]);
+    let json = serde_json::to_string(&layer(true)).unwrap();
+    assert!(!json.contains("policy"), "{json}");
+    let back: Layer = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
+
+    let t = std::env::temp_dir().join(format!("derm-g4-{}", uuid::Uuid::new_v4().simple()));
+    let t = t.to_str().unwrap();
+    // SAFETY: geteuid(2) takes nothing and always succeeds.
+    let me = unsafe { libc::geteuid() };
+    let mode =
+        |p: &str, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+    let (dir, file) = (format!("{t}/codex"), format!("{t}/codex/requirements.toml"));
+    std::fs::create_dir_all(&dir).unwrap();
+    mode(t, 0o755);
+    mode(&dir, 0o755);
+    let of = |harness| policy_test(harness, t, t, me);
+    assert_eq!(of("codex"), Ok(None), "no file, no test");
+    std::fs::write(&file, "").unwrap();
+    mode(&file, 0o644);
+    assert_eq!(of("codex"), Ok(Some([dir.clone(), "/etc/codex".into()])));
+    assert_eq!(of("claude-code"), Ok(None), "each harness has its own");
+    assert_eq!(of("pi"), Ok(None));
+    assert!(policy_test("codex", t, t, me + 1).is_err(), "another owner");
+    mode(&file, 0o666);
+    assert!(of("codex").is_err(), "others can write it");
+    std::fs::remove_file(&file).unwrap();
+    symlink("/dev/null", &file).unwrap();
+    assert!(of("codex").is_err(), "a link");
+    std::fs::remove_dir_all(t).unwrap();
+}
+
+/// G4's first test, run with the real bubblewrap and the chat's Landlock
+/// domain: the chat reads root's file at its place in `/etc`, and can
+/// neither write, replace nor unmount it.
+#[test]
+fn g4_a_chat_reads_the_bound_policy_file_and_cannot_change_it() {
+    let Some(derm) = ready() else { return };
+    let at = "/etc/opt";
+    if !std::path::Path::new(at).is_dir() {
+        eprintln!("not run: no {at} to bind over");
+        return;
+    }
+    let t = Tree::new();
+    t.own();
+    let from = t.p("policy");
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(format!("{from}/p"), "roots-policy").unwrap();
+    let mut spec = chat(&t, true);
+    let script = format!(
+        "echo read=$(cat {at}/p); \
+         (echo x >> {at}/p) 2>/dev/null && echo write=1 || echo write=0; \
+         mv {at}/p {at}/q 2>/dev/null && echo move=1 || echo move=0; \
+         touch {at}/new 2>/dev/null && echo make=1 || echo make=0; \
+         umount {at} 2>/dev/null && echo umount=1 || echo umount=0"
+    );
+    let without = run_chat(&derm, &spec, &script).unwrap();
+    assert_ne!(kv(&without.1)["read"], "roots-policy", "{without:?}");
+    spec.mount.as_mut().unwrap().policy = Some([from.clone(), at.into()]);
+    let (code, text) = run_chat(&derm, &spec, &script).unwrap();
+    let got = kv(&text);
+    assert_eq!((code, got["read"].as_str()), (0, "roots-policy"), "{text}");
+    for k in ["write", "move", "make", "umount"] {
+        assert_eq!(got[k], "0", "{k}: {text}");
+    }
+    let now = std::fs::read_to_string(format!("{from}/p")).unwrap();
+    assert_eq!(now, "roots-policy");
+}
