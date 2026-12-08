@@ -133,26 +133,52 @@ pub fn check_user_settings(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The variables `--bare` and `--safe-mode` set, which start Claude Code
+/// with no hooks on their own too. derm keeps them from the chat's
+/// environment and sets them empty in its block ([`block`]).
+const HOOKS_OFF_VARS: [&str; 2] = ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"];
+
 /// The variable in a settings object's `env` that starts Claude Code with no
 /// hooks: the two `--bare` and `--safe-mode` set (C41, run against 2.1.339
 /// from a `--settings`, the user's file and a managed one). "1" and "true"
 /// turn them on, a number or a boolean too; the values that are off are
 /// known, and any other is taken as on.
-fn hooks_off_env(v: &Value) -> Option<&'static str> {
+pub(crate) fn hooks_off_env(v: &Value) -> Option<&'static str> {
     let env = v.get("env")?.as_object()?;
-    ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"]
-        .into_iter()
-        .find(|name| {
-            env.iter().any(|(k, v)| {
-                let text = match v {
-                    Value::Null => String::new(),
-                    Value::String(t) => t.to_ascii_lowercase(),
-                    other => other.to_string(),
-                };
-                k.eq_ignore_ascii_case(name)
-                    && !matches!(text.as_str(), "" | "0" | "false" | "no" | "off")
-            })
+    HOOKS_OFF_VARS.into_iter().find(|name| {
+        env.iter().any(|(k, v)| {
+            let text = match v {
+                Value::Null => String::new(),
+                Value::String(t) => t.to_ascii_lowercase(),
+                other => other.to_string(),
+            };
+            k.eq_ignore_ascii_case(name)
+                && !matches!(text.as_str(), "" | "0" | "false" | "no" | "off")
         })
+    })
+}
+
+/// Claude Code's managed settings files in `dir`, in its order:
+/// `managed-settings.json`, then `managed-settings.d/*.json` by name,
+/// skipping dot files.
+fn managed_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut managed = vec![dir.join("managed-settings.json")];
+    if let Ok(rd) = std::fs::read_dir(dir.join("managed-settings.d")) {
+        let mut more: Vec<std::path::PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == "json")
+                    && !p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with('.'))
+            })
+            .collect();
+        more.sort();
+        managed.extend(more);
+    }
+    managed
 }
 
 /// What the managed files say together about derm's hooks (C41, run against
@@ -172,6 +198,24 @@ struct Managed {
 }
 
 impl Managed {
+    /// The gate that runs in place of derm's block, when the managed files
+    /// in `dir` leave the block out; the start check has refused the chat
+    /// where there is none.
+    fn instead(dir: &std::path::Path) -> Option<&'static str> {
+        let mut m = Managed::default();
+        for f in managed_files(dir) {
+            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            if let Ok(v) = serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+                m.read(&f, &v);
+            }
+        }
+        (m.only.is_some() || m.strict.is_some()).then_some(if m.gate {
+            "derm's hook in your managed settings"
+        } else {
+            "derm's plugin, which your managed settings turn on"
+        })
+    }
+
     fn read(&mut self, file: &std::path::Path, v: &Value) {
         let name = || Some(file.display().to_string());
         // Claude Code reads a value of the wrong type as true, "false" as
@@ -285,22 +329,7 @@ pub(crate) fn check_settings_files_in(
         .filter(|d| std::path::Path::new(d).is_absolute())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"));
-    let mut managed = vec![managed_dir.join("managed-settings.json")];
-    if let Ok(rd) = std::fs::read_dir(managed_dir.join("managed-settings.d")) {
-        let mut more: Vec<std::path::PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension().is_some_and(|x| x == "json")
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with('.'))
-            })
-            .collect();
-        more.sort();
-        managed.extend(more);
-    }
+    let managed = managed_files(managed_dir);
     let lead = managed.len();
     let mut files = managed;
     files.push(user.join("settings.json"));
@@ -505,6 +534,16 @@ pub fn block_for(words: &[String], derm: &str, chat: Option<[&str; 2]>, account:
             }
         }
         out.insert("disableClaudeAiConnectors".into(), Value::Bool(true));
+    }
+    // C41, run against 2.1.339: empty here, each is off whatever derm's own
+    // environment or the person's settings file says, also when the file is
+    // written during the chat. A managed file's `env` outranks this one, and
+    // the start check refuses it there.
+    if !out.get("env").is_some_and(Value::is_object) {
+        out.insert("env".into(), json!({}));
+    }
+    for name in HOOKS_OFF_VARS {
+        out["env"][name] = json!("");
     }
     Value::Object(out)
 }
@@ -877,11 +916,16 @@ pub fn register(
         .position(|w| w == "--")
         .map_or(plan.args.len(), |i| at + i);
     plan.args.splice(end..end, ["--settings".to_string(), text]);
-    // `--safe-mode` "Sets CLAUDE_CODE_SAFE_MODE=1" (`claude --help`,
-    // 2.1.322); whether the variable alone starts safe mode, every hook off,
-    // was not read (I), so it never reaches the chat (fix pass 6's review).
-    if !plan.env_remove.iter().any(|v| v == "CLAUDE_CODE_SAFE_MODE") {
-        plan.env_remove.push("CLAUDE_CODE_SAFE_MODE".into());
+    for name in HOOKS_OFF_VARS {
+        if !plan.env_remove.iter().any(|v| v == name) {
+            plan.env_remove.push(name.into());
+        }
+    }
+    if let Some(gate) = Managed::instead(&crate::connect::gate::managed_settings_dir()) {
+        plan.notes.push(format!(
+            "derm run: your managed settings let only their own hooks run, so the gate in this chat is {gate}, and not the one derm run adds"
+        ));
+        return Ok(());
     }
     plan.notes.push(format!(
         "derm run: derm's gate for Claude Code is in derm's --settings block, run by its absolute path ({derm}) with no shell, and derm's plugin is off for this chat (enabledPlugins), so each call is gated once"
@@ -1653,5 +1697,79 @@ mod tests {
         std::fs::write(&file, gate("Bash")).unwrap();
         assert!(check().is_err(), "a gate on one tool is not the gate");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C41: derm's block holds both variables empty, beside the person's own
+    /// `env`, and neither reaches the chat from derm's own environment.
+    #[test]
+    fn c41_the_block_pins_the_variables_that_turn_hooks_off() {
+        for words in [
+            vec!["-p", "x"],
+            vec![
+                "--settings",
+                r#"{"env":{"MINE":"1","CLAUDE_CODE_SIMPLE":"0"}}"#,
+            ],
+            vec!["--settings", r#"{"env":"not an object"}"#],
+        ] {
+            let b = block(&s(&words), "/d/derm", None);
+            assert_eq!(b["env"]["CLAUDE_CODE_SIMPLE"], "", "{words:?}: {b}");
+            assert_eq!(b["env"]["CLAUDE_CODE_SAFE_MODE"], "", "{words:?}: {b}");
+            if words[1].contains("MINE") {
+                assert_eq!(b["env"]["MINE"], "1", "the person's own stays");
+            }
+        }
+        let p = registered_under(None).unwrap();
+        for name in ["CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_SAFE_MODE"] {
+            assert_eq!(p.env_remove.iter().filter(|v| *v == name).count(), 1);
+        }
+    }
+
+    /// A chat registered with `managed` as the managed settings file.
+    fn registered_under(managed: Option<&str>) -> Result<Plan, String> {
+        use crate::connect::gate::TEST_MANAGED;
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("derm-cg-r-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        if let Some(text) = managed {
+            std::fs::write(d.join("managed-settings.json"), text).unwrap();
+        }
+        TEST_MANAGED.with(|t| *t.borrow_mut() = Some(d.clone()));
+        let mut p = Plan {
+            program: "claude".into(),
+            args: s(&["-p", "go"]),
+            ..Plan::default()
+        };
+        let r = register(&mut p, "/d/derm", None, false);
+        TEST_MANAGED.with(|t| *t.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(&d);
+        r.map(|()| p)
+    }
+
+    /// C41: where managed settings leave derm's block out, derm does not say
+    /// the gate is there, nor that its plugin is off.
+    #[test]
+    fn c41_the_printed_line_names_the_gate_that_runs() {
+        let fragment =
+            include_str!("../../../../packages/derm-claude-plugin/managed-settings.fragment.json");
+        let line = |managed| {
+            let p = registered_under(managed).unwrap();
+            assert_eq!(p.notes.len(), 1, "{:?}", p.notes);
+            p.notes[0].clone()
+        };
+        let l = line(Some(fragment));
+        assert!(
+            l.contains("the gate in this chat is derm's plugin") && !l.contains("plugin is off"),
+            "{l}"
+        );
+        let hook = r#"{"allowManagedHooksOnly":true,"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/bin/derm","args":["hook","claude-code","pre"],"onFailure":"block"}]}]}}"#;
+        let l = line(Some(hook));
+        assert!(
+            l.contains("the gate in this chat is derm's hook in your managed settings"),
+            "{l}"
+        );
+        for managed in [None, Some("{}")] {
+            assert!(line(managed).contains("plugin is off"));
+        }
     }
 }
