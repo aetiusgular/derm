@@ -37,6 +37,19 @@ use super::plan::Plan;
 /// derm's plugin, as `claude plugin install derm@derm` names it.
 pub const PLUGIN: &str = "derm@derm";
 
+/// derm's plugin's hooks file, as this derm ships it.
+const PLUGIN_HOOKS: &str = include_str!("../../../../packages/derm-claude-plugin/hooks/hooks.json");
+
+/// The word before derm's block (C41 review, F-1). Claude Code gives a flag
+/// that needs a value the next word whatever it is, `--settings` and `--`
+/// too, so after `--append-system-prompt` with its text forgotten derm's
+/// block was no setting and the chat ran with no gate (run against 2.1.339).
+/// This word is whole in itself: such a flag takes it, and the block after
+/// it counts. Else it is an empty `--settings`, which the block replaces,
+/// since Claude Code reads the last. It also makes a user's `--` after the
+/// block end the options always, so the words behind it are the prompt.
+const GUARD: &str = "--settings={}";
+
 /// Where Claude Code's own arguments start in `plan.args`: 0 when the plan
 /// starts Claude Code itself, after `-- <command>` under srt.
 fn start(plan: &Plan) -> usize {
@@ -161,128 +174,158 @@ pub(crate) fn hooks_off_env(v: &Value) -> Option<&'static str> {
 /// Claude Code's managed settings files in `dir`, in its order:
 /// `managed-settings.json`, then `managed-settings.d/*.json` by name,
 /// skipping dot files.
-fn managed_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-    let mut managed = vec![dir.join("managed-settings.json")];
-    if let Ok(rd) = std::fs::read_dir(dir.join("managed-settings.d")) {
-        let mut more: Vec<std::path::PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.extension().is_some_and(|x| x == "json")
-                    && !p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.starts_with('.'))
-            })
-            .collect();
-        more.sort();
-        managed.extend(more);
+fn managed_files(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let drop_ins = dir.join("managed-settings.d");
+    let mut more = Vec::new();
+    match std::fs::read_dir(&drop_ins) {
+        Ok(entries) => {
+            for e in entries {
+                more.push(e.map_err(|e| unreadable(&drop_ins, &e))?.path());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unreadable(&drop_ins, &e)),
     }
-    managed
+    more.retain(|p| {
+        p.extension().is_some_and(|x| x == "json")
+            && !p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with('.'))
+    });
+    more.sort();
+    more.insert(0, dir.join("managed-settings.json"));
+    Ok(more)
+}
+
+fn unreadable(path: &std::path::Path, why: &dyn std::fmt::Display) -> String {
+    format!(
+        "{} is there and derm cannot read it ({why}), so derm cannot tell whether it turns hooks off; fix it or move it",
+        path.display()
+    )
+}
+
+/// A settings file's JSON, or `None` when there is no such file. One that
+/// is there and that derm cannot read is an error, since Claude Code may
+/// still read it: it took the `env` of a file with a byte that is not UTF-8
+/// (C41 review, F-4; run against 2.1.339).
+fn settings_file(f: &std::path::Path) -> Result<Option<Value>, String> {
+    let text = match std::fs::read_to_string(f) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(f, &e)),
+    };
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map(Some)
+        .map_err(|_| {
+            format!(
+                "{} is not JSON derm can read, so derm cannot tell whether it turns hooks off (disableAllHooks); fix it or move it",
+                f.display()
+            )
+        })
 }
 
 /// What the managed files say together about derm's hooks (C41, run against
 /// 2.1.339): `allowManagedHooksOnly` or a `strictPluginOnlyCustomization`
 /// that covers hooks leaves out every hook of a `--settings`, derm's too.
+///
+/// A later file wins, two lists are joined, and null sets nothing.
 #[derive(Default)]
 struct Managed {
-    /// The file whose `allowManagedHooksOnly` counts: the last to set it,
-    /// since a later drop-in's `false` wins.
+    /// `allowManagedHooksOnly` is on, and the last file to set it.
     only: Option<String>,
-    /// A file whose `strictPluginOnlyCustomization` covers hooks.
-    strict: Option<String>,
+    /// `strictPluginOnlyCustomization`, and the last file to set it.
+    strict: Option<(Value, String)>,
     /// `enabledPlugins` forces derm's plugin on, so its hooks still run.
     plugin: bool,
-    /// The files hold derm's own gate, on every call.
-    gate: bool,
 }
 
 impl Managed {
-    /// The gate that runs in place of derm's block, when the managed files
-    /// in `dir` leave the block out; the start check has refused the chat
-    /// where there is none.
-    fn instead(dir: &std::path::Path) -> Option<&'static str> {
-        let mut m = Managed::default();
-        for f in managed_files(dir) {
-            let text = std::fs::read_to_string(&f).unwrap_or_default();
-            if let Ok(v) = serde_json::from_str(text.trim_start_matches('\u{feff}')) {
-                m.read(&f, &v);
-            }
-        }
-        (m.only.is_some() || m.strict.is_some()).then_some(if m.gate {
-            "derm's hook in your managed settings"
-        } else {
-            "derm's plugin, which your managed settings turn on"
-        })
-    }
-
     fn read(&mut self, file: &std::path::Path, v: &Value) {
-        let name = || Some(file.display().to_string());
-        // Claude Code reads a value of the wrong type as true, "false" as
-        // false, and null as not set.
+        let name = file.display().to_string();
+        // Claude Code reads a value of the wrong type as true, and "false"
+        // as false.
         match v.get("allowManagedHooksOnly") {
             None | Some(Value::Null) => {}
             Some(x) if *x == json!(false) || *x == json!("false") => self.only = None,
-            Some(_) => self.only = name(),
+            Some(_) => self.only = Some(name.clone()),
         }
-        match v.get("strictPluginOnlyCustomization") {
-            None | Some(Value::Null | Value::Bool(false)) => {}
-            Some(Value::Array(on)) if !on.contains(&json!("hooks")) => {}
-            Some(_) => self.strict = name(),
+        match (v.get("strictPluginOnlyCustomization"), &mut self.strict) {
+            (None | Some(Value::Null), _) => {}
+            (Some(Value::Array(more)), Some((Value::Array(have), f))) => {
+                have.extend(more.iter().cloned());
+                *f = name;
+            }
+            (Some(x), slot) => *slot = Some((x.clone(), name)),
         }
         if let Some(on) = v.get("enabledPlugins").and_then(|p| p.get(PLUGIN)) {
             self.plugin = *on == Value::Bool(true);
         }
-        let entries = v.pointer("/hooks/PreToolUse").and_then(Value::as_array);
-        self.gate |= entries.into_iter().flatten().any(|e| {
-            matches!(
-                e.get("matcher").map(Value::as_str),
-                None | Some(Some("*" | ""))
-            ) && crate::watch::register::settings_gate(&json!({"hooks": {"PreToolUse": [e]}}))
-                .is_some()
-        });
     }
 
-    /// Refuses a chat in which no derm gate would run. Forced on but not
-    /// installed, the plugin runs nothing.
-    fn check(self, config: &std::path::Path, cwd: &std::path::Path) -> Result<(), String> {
-        let (key, file) = match (self.only, self.strict) {
-            (Some(f), _) => ("allowManagedHooksOnly", f),
-            (None, Some(f)) => ("strictPluginOnlyCustomization", f),
-            (None, None) => return Ok(()),
+    /// The key that leaves derm's hooks out, and its file.
+    fn leaves_out(&self) -> Option<(&'static str, &str)> {
+        if let Some(f) = &self.only {
+            return Some(("allowManagedHooksOnly", f));
+        }
+        let (v, f) = self.strict.as_ref()?;
+        let hooks = match v {
+            Value::Bool(on) => *on,
+            Value::Array(list) => list.contains(&json!("hooks")),
+            _ => true,
         };
-        if self.gate || (self.plugin && plugin_installed(config, cwd)) {
+        hooks.then_some(("strictPluginOnlyCustomization", f.as_str()))
+    }
+
+    /// Refuses a chat in which no derm gate would run. One stands in for
+    /// derm's block: derm's plugin, forced on and installed. A hook in the
+    /// managed files is not looked at: fields such as `if`, `async` and
+    /// `once` decide whether it runs on every call (review, F-3).
+    fn check(&self, config: &std::path::Path, cwd: &std::path::Path) -> Result<(), String> {
+        let Some((key, file)) = self.leaves_out() else {
+            return Ok(());
+        };
+        if self.plugin && plugin_installed(config, cwd) {
             return Ok(());
         }
         Err(format!(
             "{file} sets {key}, so Claude Code leaves out the hooks derm run adds, and derm's gate would not run. {}",
             if self.plugin {
-                "Your managed settings turn derm's plugin on, but it is not installed here: claude plugin install derm@derm"
+                "Your managed settings turn derm's plugin on, but this derm's version of it is not installed here: claude plugin install derm@derm, or claude plugin update derm@derm"
             } else {
-                "Ask whoever manages that file to add what derm connect claude-code --allowlist prints, which turns derm's plugin on there, and install the plugin: claude plugin install derm@derm"
+                "Ask whoever manages that file to add \"enabledPlugins\": {\"derm@derm\": true} to it (docs/install/agents.md shows how to pin where the plugin comes from), and install the plugin: claude plugin install derm@derm"
             }
         ))
     }
 }
 
-/// Whether Claude Code has a copy of derm's plugin, with its hooks file, that
-/// applies in `cwd`.
+/// Whether Claude Code has derm's plugin for `cwd`, and every copy it could
+/// load there holds this derm's own `PreToolUse` hooks.
 fn plugin_installed(config: &std::path::Path, cwd: &std::path::Path) -> bool {
     let plugins = std::env::var_os("CLAUDE_CODE_PLUGIN_CACHE_DIR")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| config.join("plugins"));
-    std::fs::read_to_string(plugins.join("installed_plugins.json"))
+    let json = |p: &std::path::Path| settings_file(p).ok().flatten();
+    let gate = |v: &Value| v.pointer("/hooks/PreToolUse").cloned();
+    let ours = serde_json::from_str(PLUGIN_HOOKS)
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| gate(&v));
+    let records = json(&plugins.join("installed_plugins.json"))
         .and_then(|v| v.get("plugins")?.get(PLUGIN)?.as_array().cloned())
-        .is_some_and(|records| {
-            records.iter().any(|r| {
-                crate::watch::register::claude_record_rank(r, Some(cwd)).is_some()
-                    && r.get("installPath")
-                        .and_then(Value::as_str)
-                        .is_some_and(|p| std::path::Path::new(p).join("hooks/hooks.json").is_file())
-            })
+        .unwrap_or_default();
+    let mut here = records
+        .iter()
+        .filter(|r| crate::watch::register::claude_record_rank(r, Some(cwd)).is_some())
+        .peekable();
+    ours.is_some()
+        && here.peek().is_some()
+        && here.all(|r| {
+            r.get("installPath")
+                .and_then(Value::as_str)
+                .and_then(|p| json(&std::path::Path::new(p).join("hooks/hooks.json")))
+                .and_then(|v| gate(&v))
+                == ours
         })
 }
 
@@ -329,7 +372,7 @@ pub(crate) fn check_settings_files_in(
         .filter(|d| std::path::Path::new(d).is_absolute())
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| home.join(".claude"));
-    let managed = managed_files(managed_dir);
+    let managed = managed_files(managed_dir)?;
     let lead = managed.len();
     let mut files = managed;
     files.push(user.join("settings.json"));
@@ -350,16 +393,8 @@ pub(crate) fn check_settings_files_in(
     };
     let mut policy = Managed::default();
     for (i, f) in files.into_iter().enumerate() {
-        let Ok(text) = std::fs::read_to_string(&f) else {
+        let Some(v) = settings_file(&f)? else {
             continue;
-        };
-        // A file derm cannot read as JSON may still be read by Claude Code
-        // (a byte-order mark, say): refused rather than taken as harmless.
-        let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) else {
-            return Err(format!(
-                "{} is not JSON derm can read, so derm cannot tell whether it turns hooks off (disableAllHooks); fix it or move it",
-                f.display()
-            ));
         };
         if v.get("disableAllHooks") == Some(&Value::Bool(true)) {
             return Err(format!(
@@ -369,7 +404,7 @@ pub(crate) fn check_settings_files_in(
         }
         if let Some(name) = hooks_off_env(&v) {
             return Err(format!(
-                "{} sets {name} in its env, which starts Claude Code with no hooks, so derm's gate would not run; remove it",
+                "{} sets {name} in its env, which starts Claude Code with no hooks, so derm's gate would not run; remove it from that file's env",
                 f.display()
             ));
         }
@@ -507,16 +542,27 @@ pub fn register(plan: &mut Plan, derm: &str, chat: Option<[&str; 2]>) -> Result<
         .iter()
         .position(|w| w == "--")
         .map_or(plan.args.len(), |i| at + i);
-    plan.args.splice(end..end, ["--settings".to_string(), text]);
+    plan.args.splice(
+        end..end,
+        [GUARD.to_string(), "--settings".to_string(), text],
+    );
     for name in HOOKS_OFF_VARS {
         if !plan.env_remove.iter().any(|v| v == name) {
             plan.env_remove.push(name.into());
         }
     }
-    if let Some(gate) = Managed::instead(&crate::connect::gate::managed_settings_dir()) {
-        plan.notes.push(format!(
-            "derm run: your managed settings let only their own hooks run, so the gate in this chat is {gate}, and not the one derm run adds"
-        ));
+    let mut policy = Managed::default();
+    for f in managed_files(&crate::connect::gate::managed_settings_dir())? {
+        if let Some(v) = settings_file(&f)? {
+            policy.read(&f, &v);
+        }
+    }
+    // The start check has refused the chat unless derm's plugin stands in.
+    if policy.leaves_out().is_some() {
+        plan.notes.push(
+            "derm run: your managed settings let only their own hooks run, so the gate in this chat is derm's plugin, which they turn on, and not the one derm run adds"
+                .into(),
+        );
         return Ok(());
     }
     plan.notes.push(format!(
@@ -665,8 +711,36 @@ mod tests {
             ..Plan::default()
         };
         register(&mut p, "/d/derm", Some(["--run-chat", "c1"])).unwrap();
-        assert_eq!(p.args[1], "--settings");
-        assert_eq!(&p.args[3..], &["--", "-x"]);
+        // C41 F-1: the guard word stands before the block.
+        assert_eq!(p.args[1..3], [GUARD, "--settings"]);
+        assert_eq!(&p.args[4..], &["--", "-x"]);
+    }
+
+    /// C41 review, F-1: Claude Code gives a flag that needs a value the next
+    /// word whatever it is, so an unfinished flag took derm's `--settings`
+    /// and the chat ran with no gate (run against 2.1.339). The word before
+    /// the block is whole in itself, so that flag takes it instead.
+    #[test]
+    fn c41_f1_an_unfinished_flag_cannot_take_derms_block() {
+        for (words, after) in [
+            (vec!["-p", "hi", "--append-system-prompt"], 0),
+            (vec!["-p", "--append-system-prompt", "--", "hi"], 2),
+            (vec!["-p", "--append-system-prompt", "--", "--bare"], 2),
+            (vec!["--settings", r#"{"model":"m"}"#, "--model"], 0),
+            (vec![], 0),
+        ] {
+            let mut p = Plan {
+                program: "claude".into(),
+                args: s(&words),
+                ..Plan::default()
+            };
+            register(&mut p, "/d/derm", None).unwrap();
+            let at = p.args.len() - after - 3;
+            assert_eq!(p.args[at], "--settings={}", "{words:?}: {:?}", p.args);
+            assert_eq!(p.args[at + 1], "--settings", "{words:?}");
+            assert!(p.args[at + 2].contains("/d/derm"), "{words:?}");
+            assert_eq!(p.args[..at], s(&words[..words.len() - after]));
+        }
     }
 
     /// Fix pass 6's review: a settings file that turns every hook off.
@@ -863,6 +937,18 @@ mod tests {
         std::fs::write(&file, r#"{"allowManagedHooksOnly": true}"#).unwrap();
         std::fs::write(&drop_in, r#"{"allowManagedHooksOnly": false}"#).unwrap();
         assert!(check().is_ok());
+        for (first, later, out) in [
+            (json!(true), json!(false), false),
+            (json!(["hooks"]), json!(["skills"]), true),
+            (json!(["hooks"]), json!(false), false),
+            (json!(true), json!(["skills"]), false),
+            (json!(true), json!(null), true),
+        ] {
+            let text = |v: &Value| json!({"strictPluginOnlyCustomization": v}).to_string();
+            std::fs::write(&file, text(&first)).unwrap();
+            std::fs::write(&drop_in, text(&later)).unwrap();
+            assert_eq!(check().is_err(), out, "{first} then {later}");
+        }
         std::fs::remove_file(&drop_in).unwrap();
         // The same keys in a person's file do nothing.
         std::fs::write(&file, "{}").unwrap();
@@ -873,11 +959,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// C41: where a managed file keeps a derm gate of its own running, the
-    /// chat starts: derm's fragment with the plugin installed, or derm's
-    /// hook in the managed file. The fragment without the plugin runs none.
+    /// C41: under derm's fragment the plugin is the gate, so the chat starts
+    /// when each copy that could load holds this derm's own hook (review,
+    /// F-3). Nothing else in the managed files is taken for derm's gate.
     #[test]
-    fn c41_a_managed_file_that_runs_a_derm_gate_is_kept() {
+    fn c41_only_derms_own_plugin_stands_in_for_the_block() {
         let d = std::env::temp_dir().join(format!("derm-cg-k-{}", std::process::id()));
         let (managed, home, cwd) = (d.join("managed"), d.join("home"), d.join("work"));
         let plugin = home.join(".claude/plugins/cache/derm/derm/0.1.4");
@@ -899,27 +985,68 @@ mod tests {
             .to_string()
         };
         std::fs::write(&record, installed("user", &cwd)).unwrap();
+        let hooks = plugin.join("hooks/hooks.json");
         assert!(check().is_err(), "a record whose copy has no hooks file");
-        std::fs::write(plugin.join("hooks/hooks.json"), "{}").unwrap();
+        let mut other: Value = serde_json::from_str(PLUGIN_HOOKS).unwrap();
+        other["hooks"]["PreToolUse"][0]["hooks"][0]["async"] = json!(true);
+        for text in ["", "{}", r#"{"disableAllHooks":true}"#, &other.to_string()] {
+            std::fs::write(&hooks, text).unwrap();
+            assert!(check().is_err(), "{text}");
+        }
+        std::fs::write(&hooks, PLUGIN_HOOKS).unwrap();
         assert!(check().is_ok(), "{:?}", check());
         std::fs::write(&record, installed("project", &home)).unwrap();
         assert!(check().is_err(), "installed for another folder only");
         std::fs::write(&record, installed("user", &cwd)).unwrap();
-        // Installed but not forced on: Claude Code leaves its hooks out.
+        // Installed but not forced on: Claude Code leaves its hooks out. The
+        // text names the one line to add, not the whole fragment, which
+        // locks MCP servers too (F-5).
         std::fs::write(&file, r#"{"allowManagedHooksOnly": true}"#).unwrap();
+        let e = check().unwrap_err();
+        assert!(
+            e.contains(r#""enabledPlugins": {"derm@derm": true}"#) && !e.contains("--allowlist"),
+            "{e}"
+        );
+        // A hook in the managed file is not taken for derm's gate: an `if`,
+        // `async` or `once` beside it would leave calls out.
+        let hook = json!({"allowManagedHooksOnly": true, "hooks": {"PreToolUse": [{
+            "matcher": "*",
+            "hooks": [{"type": "command", "command": "/usr/bin/derm", "once": true,
+                "args": ["hook", "claude-code", "pre"], "onFailure": "block"}]
+        }]}});
+        std::fs::write(&file, hook.to_string()).unwrap();
         assert!(check().is_err());
-        let gate = |matcher: &str| {
-            json!({"allowManagedHooksOnly": true, "hooks": {"PreToolUse": [{
-                "matcher": matcher,
-                "hooks": [{"type": "command", "command": "/usr/bin/derm",
-                    "args": ["hook", "claude-code", "pre"], "onFailure": "block"}]
-            }]}})
-            .to_string()
-        };
-        std::fs::write(&file, gate("*")).unwrap();
-        assert!(check().is_ok(), "{:?}", check());
-        std::fs::write(&file, gate("Bash")).unwrap();
-        assert!(check().is_err(), "a gate on one tool is not the gate");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// C41 review, F-4: a settings file that is there and that derm cannot
+    /// read is refused. Claude Code 2.1.339 took the `env` of one with a byte
+    /// that is not UTF-8 (run).
+    #[test]
+    fn c41_f4_a_settings_file_derm_cannot_read_is_refused() {
+        let d = std::env::temp_dir().join(format!("derm-cg-u-{}", std::process::id()));
+        let (managed, home, cwd) = (d.join("managed"), d.join("home"), d.join("work"));
+        for p in [&managed, &home.join(".claude"), &cwd.join(".claude")] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let check = || check_settings_files_in(&managed, &home, None, &cwd);
+        assert!(check().is_ok(), "no file is there");
+        for f in [
+            managed.join("managed-settings.json"),
+            home.join(".claude/settings.json"),
+            cwd.join(".claude/settings.local.json"),
+        ] {
+            std::fs::write(&f, b"{\"x\":\"\xff\"}").unwrap();
+            let e = check().unwrap_err();
+            assert!(e.contains(&f.display().to_string()), "{e}");
+            std::fs::remove_file(&f).unwrap();
+            std::fs::create_dir(&f).unwrap();
+            assert!(check().is_err(), "a folder in the file's place");
+            std::fs::remove_dir(&f).unwrap();
+        }
+        let drop_ins = managed.join("managed-settings.d");
+        std::fs::write(&drop_ins, "x").unwrap();
+        assert!(check().unwrap_err().contains("managed-settings.d"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -984,12 +1111,6 @@ mod tests {
         let l = line(Some(fragment));
         assert!(
             l.contains("the gate in this chat is derm's plugin") && !l.contains("plugin is off"),
-            "{l}"
-        );
-        let hook = r#"{"allowManagedHooksOnly":true,"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"/usr/bin/derm","args":["hook","claude-code","pre"],"onFailure":"block"}]}]}}"#;
-        let l = line(Some(hook));
-        assert!(
-            l.contains("the gate in this chat is derm's hook in your managed settings"),
             "{l}"
         );
         for managed in [None, Some("{}")] {
