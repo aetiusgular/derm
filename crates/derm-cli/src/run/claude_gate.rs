@@ -342,6 +342,38 @@ fn plugin_installed(config: &std::path::Path, cwd: &std::path::Path) -> bool {
         })
 }
 
+/// Claude Code's own copy of the settings an organization sends from
+/// claude.ai, in the `.claude` of its home.
+#[cfg(unix)]
+pub(crate) const ORG_SETTINGS: &str = "remote-settings.json";
+
+/// Refuses an account chat over that copy, at `shown` (C41 review, A-1).
+/// `found`: its text, `None` where there is none, or why it cannot be read.
+/// Claude Code ranks it above derm's block and above every local file, the
+/// account's chats can write it, and derm cannot tell a planted one from a
+/// real one. An empty object passes: it sets nothing, and Claude Code has a
+/// log line for saving an empty one when the server holds none (2.1.339's
+/// text). One written after this read is not seen.
+#[cfg(unix)]
+pub(crate) fn org_settings_refusal(
+    shown: &str,
+    found: Result<Option<String>, String>,
+) -> Result<(), String> {
+    let what = match found {
+        Ok(None) => return Ok(()),
+        Ok(Some(t))
+            if serde_json::from_str::<Map<String, Value>>(&t).is_ok_and(|m| m.is_empty()) =>
+        {
+            return Ok(())
+        }
+        Ok(Some(_)) => "is there and is not an empty JSON object".to_string(),
+        Err(why) => format!("is there and derm cannot read it ({why})"),
+    };
+    Err(format!(
+        "{shown} {what}. Claude Code treats that file as settings from your organization, which outrank derm's gate, and derm cannot tell who wrote it: a chat on this account can. Remove it and start the chat again. A Team or Enterprise sign-in whose organization sends settings cannot be used for account chats"
+    ))
+}
+
 /// Refuses, before anything starts, a Claude Code settings file that turns
 /// every hook off (`disableAllHooks: true`, or a variable in its `env`,
 /// [`hooks_off_env`]): the managed file and its `.d`

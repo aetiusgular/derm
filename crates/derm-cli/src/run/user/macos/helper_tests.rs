@@ -1983,6 +1983,23 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
         assert!(check().is_err(), "{name}: a folder");
         std::fs::remove_dir(&f).unwrap();
     }
+    // C41 review, A-1: Claude Code's copy of an organization's settings, in
+    // the home it reads; only an empty one passes.
+    let own = home.join(".claude");
+    std::fs::create_dir_all(&own).unwrap();
+    let f = own.join("remote-settings.json");
+    std::fs::write(&f, "{}").unwrap();
+    assert_eq!(check(), Ok(()));
+    for bad in ["", "[]", r#"{"disableAllHooks":true}"#, r#"{"model":"m"}"#] {
+        std::fs::write(&f, bad).unwrap();
+        let e = check().unwrap_err();
+        assert!(e.contains("cannot tell who wrote it"), "{bad}: {e}");
+    }
+    std::fs::remove_file(&f).unwrap();
+    std::os::unix::fs::symlink("/dev/null", &f).unwrap();
+    assert!(check().is_err(), "a link");
+    std::fs::remove_file(&f).unwrap();
+    assert_eq!(check(), Ok(()));
     // `.claude` itself not a folder: refused, not read as missing.
     std::fs::remove_dir(&dir).unwrap();
     std::fs::write(&dir, "x").unwrap();

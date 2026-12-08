@@ -623,6 +623,26 @@ fn names_in(fd: RawFd) -> Result<Vec<CString>, String> {
     done.map(|()| out)
 }
 
+/// The text of the plain file `name` in the open folder `dir`, with no link
+/// followed and nothing waited on, or `None` where there is none.
+fn plain_text(dir: &OwnedFd, name: &str) -> Result<Option<String>, String> {
+    use std::io::Read;
+    const MAX: u64 = 1024 * 1024;
+    let Some(f) = open_no_follow(dir.as_raw_fd(), name, libc::O_NONBLOCK)? else {
+        return Ok(None);
+    };
+    let m = fstat(f.as_raw_fd())?;
+    if m.st_mode & libc::S_IFMT != libc::S_IFREG || m.st_size as u64 > MAX {
+        return Err("not a plain file under 1 MiB".into());
+    }
+    let mut text = String::new();
+    std::fs::File::from(f)
+        .take(MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(text))
+}
+
 /// Review R2's rest: an agent account's Claude Code reads its user settings
 /// from `<project home>/.claude/settings.json`, which the chat writes, and
 /// applies its `env` over the process's (2.1.322; review run "st6"). derm
@@ -641,20 +661,16 @@ fn claude_settings_refusal(home: &OwnedFd, project_home: &str) -> Result<(), Str
         Some(d) => d,
         None => return Ok(()),
     };
-    let Some(f) = open_no_follow(dir.as_raw_fd(), "settings.json", libc::O_NONBLOCK)? else {
+    use crate::run::claude_gate::{org_settings_refusal, ORG_SETTINGS};
+    org_settings_refusal(
+        &format!("{project_home}/.claude/{ORG_SETTINGS}"),
+        plain_text(&dir, ORG_SETTINGS),
+    )?;
+    let Some(text) = plain_text(&dir, "settings.json")
+        .map_err(|e| format!("{shown}: {e}; move it out of the way and start the chat again"))?
+    else {
         return Ok(());
     };
-    let m = fstat(f.as_raw_fd())?;
-    if m.st_mode & libc::S_IFMT != libc::S_IFREG || m.st_size > 1024 * 1024 {
-        return Err(format!(
-            "{shown} is not a plain file under 1 MiB; move it out of the way and start the chat again"
-        ));
-    }
-    let mut text = String::new();
-    use std::io::Read;
-    std::fs::File::from(f)
-        .read_to_string(&mut text)
-        .map_err(|e| format!("{shown}: {e}"))?;
     settings_env_refusal(&text, crate::run::claude_gate::ACCOUNT_SETTINGS_REFUSED)
         .map_err(|why| format!("{shown} {why}; remove it there and start the chat again"))
 }
@@ -1422,6 +1438,70 @@ mod tests {
         assert!(make(&s).unwrap_err().contains("link"));
         std::fs::remove_file(&file).unwrap();
         assert!(make(&s).is_ok());
+    }
+
+    /// C41 review, A-1: Claude Code keeps its copy of an organization's
+    /// settings in the project home, which a chat writes, and ranks it above
+    /// derm's block. Only an empty one starts a chat.
+    #[test]
+    fn c41_a1_an_organizations_settings_in_the_project_home_stop_the_start() {
+        let a = account();
+        let store = a.0.join("signin").join("claude-code");
+        std::fs::create_dir_all(&store).unwrap();
+        for d in [a.0.join("signin"), store.clone()] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let s = setup(&a.0, "claude-code", Vec::new());
+        make(&s).unwrap();
+        let claude = a.0.join("projects").join(&s.project).join("home/.claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let file = claude.join("remote-settings.json");
+        for empty in ["{}", "{ }\n"] {
+            std::fs::write(&file, empty).unwrap();
+            assert!(make(&s).is_ok(), "{empty:?}: {:?}", make(&s).err());
+        }
+        let refused = |what: &str| {
+            let e = make(&s).unwrap_err();
+            for part in [
+                "remote-settings.json",
+                "cannot tell who wrote it",
+                "Team or",
+            ] {
+                assert!(e.contains(part), "{what}: {e}");
+            }
+        };
+        for text in [
+            &br#"{"disableAllHooks":true}"#[..],
+            br#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
+            br#"{"model":"m"}"#,
+            b"[]",
+            b"",
+            b"{not json",
+            b"{\"x\":\"\xff\"}",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            refused(&String::from_utf8_lossy(text));
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &file).unwrap();
+        refused("a link");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        refused("a folder");
+        std::fs::remove_dir(&file).unwrap();
+        let c = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        refused("a FIFO, never waited on");
+        std::fs::remove_file(&file).unwrap();
+        assert!(make(&s).is_ok());
+        // Another harness does not read it.
+        std::fs::write(&file, "[]").unwrap();
+        let codex = a.0.join("signin").join("codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let e = make(&setup(&a.0, "codex", Vec::new())).err();
+        assert!(!e.unwrap_or_default().contains("remote-settings"));
     }
 
     fn pi_store(a: &Tmp) {

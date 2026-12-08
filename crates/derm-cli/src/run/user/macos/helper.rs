@@ -802,14 +802,39 @@ const CLAUDE_KEYS: [&str; 2] = ["$schema", "permissions"];
 /// The largest settings file [`claude_settings_at`] reads.
 const CLAUDE_SETTINGS_MAX: u64 = 1024 * 1024;
 
+/// The plain file at `path`, no link followed at its end and nothing waited
+/// on, or `None` where there is none.
+fn plain_text(path: &str) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path);
+    let file = match file {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    match file.metadata() {
+        Ok(m) if m.is_file() && m.len() <= CLAUDE_SETTINGS_MAX => {}
+        _ => return Err("not a plain file of at most 1 MiB".into()),
+    }
+    let mut text = String::new();
+    file.take(CLAUDE_SETTINGS_MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    Ok(Some(text))
+}
+
 /// M15R-3: `derm run`'s own check reads the person's folder, but the harness
 /// starts in `start`. Each of `start`'s two Claude Code settings files must
 /// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
 /// be read refuses. Then derm's own check on `home` and `start`. A file
 /// written after this, during the chat, is not seen (as on Linux).
+/// Claude Code's copy of an organization's settings, in `home`, must be
+/// missing or empty (C41 review, A-1).
 pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     // As the account, never as root: `.claude` may be a link a chat made.
     let slug = home.rsplit('/').next().unwrap_or_default();
     for name in ["settings.json", "settings.local.json"] {
@@ -822,23 +847,11 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
                  account: sudo -u derm-{slug} rm {path}"
             ))
         };
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&path);
-        let file = match file {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return refuse(format!("cannot be read ({e})")),
+        let text = match plain_text(&path) {
+            Ok(Some(t)) => t,
+            Ok(None) => continue,
+            Err(why) => return refuse(format!("cannot be read ({why})")),
         };
-        match file.metadata() {
-            Ok(m) if m.is_file() && m.len() <= CLAUDE_SETTINGS_MAX => {}
-            _ => return refuse("is not a plain file of at most 1 MiB".into()),
-        }
-        let mut text = String::new();
-        if let Err(e) = file.take(CLAUDE_SETTINGS_MAX + 1).read_to_string(&mut text) {
-            return refuse(format!("cannot be read ({e})"));
-        }
         match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(serde_json::Value::Object(o)) => {
                 if let Some(k) = o.keys().find(|k| !CLAUDE_KEYS.contains(&k.as_str())) {
@@ -848,7 +861,10 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
             _ => return refuse("is not a JSON object".into()),
         }
     }
-    use crate::run::claude_gate::{check_settings_files, ChatOf};
+    use crate::run::claude_gate::{check_settings_files, org_settings_refusal, ChatOf};
+    let org = format!("{home}/.claude/{}", crate::run::claude_gate::ORG_SETTINGS);
+    org_settings_refusal(&org, plain_text(&org))
+        .map_err(|e| format!("derm-macos-account: refused: {e}"))?;
     check_settings_files(home.as_ref(), None, start.as_ref(), ChatOf::AccountHome)
         .map_err(|e| format!("derm-macos-account: refused: {e}"))
 }
