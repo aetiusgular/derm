@@ -397,7 +397,11 @@ pub(crate) fn environment_with(
         // `run_io` adds later before the user's words, included (request
         // 6A-2: until it merges into this block, Claude Code does not read
         // its `otelHeadersHelper`).
-        plan.args.extend(["--settings".to_string(), text.clone()]);
+        // The guard word first, as before derm's gate block; under sbx this
+        // block is the last one (C41 review, B-1).
+        let guard = crate::run::claude_gate::GUARD.to_string();
+        plan.args
+            .extend([guard, "--settings".to_string(), text.clone()]);
         plan.notes.push(format!(
             "derm run: tier: standard: Claude Code's own sandbox, from derm's --settings block (the last on its command line, so Claude Code reads no other): its Bash, PowerShell and Monitor commands cannot read your secrets, the agents' sign-ins or derm's folders, write outside this chat's folders, or reach the network unless you allow a host when it asks; its file tools, MCP servers and hooks run outside that sandbox, under derm's gate (note AZ A7){}",
             if boundary == Boundary::Sbx { "; under sbx it runs inside the VM too (note AZ A8)" } else { "" }

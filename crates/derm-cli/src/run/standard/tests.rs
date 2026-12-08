@@ -598,7 +598,31 @@ fn under_sbx_the_vendor_sandbox_stays_on_inside_the_vm() {
     .unwrap();
     assert_eq!(r["vendorUnderSbx"], "on");
     let dd = p.args.iter().position(|a| a == "--").unwrap();
-    assert_eq!(p.args[dd + 1], "--settings");
+    // C41 review, B-1: the guard word first.
+    assert_eq!(p.args[dd + 1..dd + 3], ["--settings={}", "--settings"]);
+    // Under sbx derm adds no block after this one, so an unfinished flag
+    // would take it and the chat would run without derm's sandbox settings.
+    let words = ["-p", "hi", "--append-system-prompt"];
+    let mut u = plan(
+        "sbx",
+        &[
+            &["run", "--name", "derm-x", "claude", "/w", "--"],
+            &words[..],
+        ]
+        .concat(),
+        &[&s.work()],
+    );
+    run(
+        &s,
+        "claude-code",
+        Boundary::Sbx,
+        Some(Tier::Standard),
+        &mut u,
+    )
+    .unwrap();
+    let at = u.args.len() - 3;
+    assert_eq!(u.args[at - 3..at], words);
+    assert_eq!(u.args[at..at + 2], ["--settings={}", "--settings"]);
     let mut q = plan(
         "sbx",
         &["run", "--name", "derm-x", "codex", "/w", "--", "exec", "hi"],
