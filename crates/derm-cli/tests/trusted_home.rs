@@ -766,7 +766,7 @@ fn a_test_never_uses_the_persons_own_files() {
         "{} --exact helper_writes_to_derms_home --ignored",
         this.display()
     );
-    let start = |what: &str, home: &Path, test_home: Option<&str>, data: Option<&Path>| {
+    let start = |what: &str, home: &Path, test_home: Option<&str>, set: &[(&str, &Path)]| {
         // With no mount the real record would be used: nothing starts then.
         let script = format!(
             "mount --bind {} /etc/passwd && cmp -s {} /etc/passwd && exec {what}",
@@ -783,8 +783,8 @@ fn a_test_never_uses_the_persons_own_files() {
         if let Some(v) = test_home {
             cmd.env("DERM_TEST_HOME", v);
         }
-        if let Some(v) = data {
-            cmd.env("XDG_DATA_HOME", v);
+        for (k, v) in set {
+            cmd.env(k, v);
         }
         let out = cmd.output().unwrap();
         (
@@ -795,13 +795,14 @@ fn a_test_never_uses_the_persons_own_files() {
     let derm = format!("{} run claude-code", env!("CARGO_BIN_EXE_derm"));
     for what in [&helper, &derm] {
         let data = c.person().join(".data");
-        for (home, test_home, data) in [
-            (c.person(), None, None),
-            (scratch.clone(), None, None),
-            (c.person(), Some("env"), None),
-            (scratch.clone(), Some("env"), Some(data.as_path())),
+        let data = [("XDG_DATA_HOME", data.as_path())];
+        for (home, test_home, set) in [
+            (c.person(), None, &[][..]),
+            (scratch.clone(), None, &[]),
+            (c.person(), Some("env"), &[]),
+            (scratch.clone(), Some("env"), &data),
         ] {
-            let (code, err) = start(what, &home, test_home, data);
+            let (code, err) = start(what, &home, test_home, set);
             assert_eq!(code, Some(2), "{what} {test_home:?}: {err}");
             assert!(
                 err.contains("so that a test does not use your own"),
@@ -815,8 +816,52 @@ fn a_test_never_uses_the_persons_own_files() {
         1
     );
     // A scratch home, and the record's home when it is meant.
-    assert_eq!(start(&helper, &scratch, Some("env"), None).0, Some(0));
+    assert_eq!(start(&helper, &scratch, Some("env"), &[]).0, Some(0));
     assert!(scratch.join(".derm/written").exists() && !own.exists());
-    assert_eq!(start(&helper, &scratch, Some("record"), None).0, Some(0));
+    // The live checks' folders (tests/cli-contract/lib/codexDriver.mjs,
+    // claudeDriver.mjs): in the person's ~/.cache, the harness's beside HOME.
+    let run = c.person().join(".cache/cli-contract-runs/cc-1");
+    let dirs = ["codex-home", "claude-config", "pi"].map(|d| run.join(d));
+    let set = [
+        ("CODEX_HOME", dirs[0].as_path()),
+        ("CLAUDE_CONFIG_DIR", dirs[1].as_path()),
+        ("PI_CODING_AGENT_DIR", dirs[2].as_path()),
+    ];
+    let (code, err) = start(&helper, &run.join("home"), Some("env"), &set);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(run.join("home/.derm/written").exists() && !own.exists());
+    assert_eq!(start(&helper, &scratch, Some("record"), &[]).0, Some(0));
     assert!(own.exists());
+}
+
+/// Doctor starts the gate with an environment of its own. The gate gets
+/// doctor's `DERM_TEST_HOME`, so it answers and does not stop at the guard.
+#[test]
+#[ignore = "needs root"]
+fn doctors_gate_run_keeps_the_home_doctor_has() {
+    let c = Case::new("doctor");
+    let derm = env!("CARGO_BIN_EXE_derm");
+    let gate = serde_json::json!({"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command",
+        "command": derm, "args": ["hook", "claude-code", "pre"], "onFailure": "block"}]}]}});
+    private(&c.person().join(".claude/settings.json"), &gate.to_string());
+    let script = format!(
+        "mount --bind {} /etc/passwd && exec {derm} doctor claude-code --run-gate --json",
+        c.root.join("passwd").display()
+    );
+    let out = Command::new("unshare")
+        .args(["--mount", "sh", "-c", &script])
+        .current_dir(c.project())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", c.person())
+        .env("DERM_TEST_HOME", "record")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        text.contains(r#""state": "pass""#) || text.contains(r#""state":"pass""#),
+        "{text}{err}"
+    );
+    assert!(!text.contains("so that a test does not use"), "{text}");
 }

@@ -72,9 +72,9 @@ pub fn home_from_env() -> bool {
 /// test binary run by hand wrote to a real `~/.derm`). Debug builds only.
 /// The process ends, with exit code 2, before derm knows a home:
 ///
-/// - `DERM_TEST_HOME=env`, and `HOME` is the home in the user record, or a
-///   folder derm writes to ([`guard::FOLDERS`]) is in that home and not in
-///   `HOME`, a Cargo build folder or the temp folder.
+/// - `DERM_TEST_HOME=env`, and `HOME` is the home in the user record, or
+///   `XDG_DATA_HOME`, where the daemon keeps its log, is in that home and not
+///   in `HOME`, a Cargo build folder or the temp folder.
 /// - No `DERM_TEST_HOME`, and this program, or one that started it, is in a
 ///   Cargo build folder: a test binary run by hand, or `target/debug/derm`.
 ///
@@ -82,22 +82,18 @@ pub fn home_from_env() -> bool {
 /// makes its own user record, or a person trying a debug build on their own
 /// files. A debug build installed elsewhere and started by no test runs as
 /// before (the test VM's suite installs one).
+///
+/// Not looked at: `XDG_CONFIG_HOME`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` and
+/// `PI_CODING_AGENT_DIR`. `derm connect --write` writes to harness files under
+/// them, after a yes at a terminal. The live checks (`tests/cli-contract`)
+/// keep theirs beside their HOME in `~/.cache`, and an agent account's chats
+/// have theirs in the account's home.
 #[cfg(debug_assertions)]
 mod guard {
     use super::{env_home, record_home, HOME_VAR};
     use std::io::Write;
     use std::path::{Component, Path, PathBuf};
     use std::sync::OnceLock;
-
-    /// The variables that move a folder derm writes to: the daemon's data,
-    /// and the harness folders `derm connect` registers in. derm writes to no
-    /// other XDG folder.
-    pub const FOLDERS: [&str; 4] = [
-        "XDG_DATA_HOME",
-        "CODEX_HOME",
-        "CLAUDE_CONFIG_DIR",
-        "PI_CODING_AGENT_DIR",
-    ];
 
     pub fn check() {
         let why = match std::env::var_os("DERM_TEST_HOME") {
@@ -110,12 +106,12 @@ mod guard {
                 if home.as_deref().is_some_and(|h| full(h) == full(&own)) {
                     Some(format!("{HOME_VAR} is your own home"))
                 } else {
-                    FOLDERS.iter().find_map(|k| {
-                        let at = PathBuf::from(std::env::var_os(k)?);
-                        let temp = std::env::temp_dir();
-                        persons(&own, home.as_deref(), &temp, &at)
-                            .then(|| format!("{k} is a folder of your own"))
-                    })
+                    std::env::var_os("XDG_DATA_HOME")
+                        .filter(|at| {
+                            let temp = std::env::temp_dir();
+                            persons(&own, home.as_deref(), &temp, Path::new(at))
+                        })
+                        .map(|_| "XDG_DATA_HOME is a folder of your own".to_string())
                 }
             }
             _ => built_here().then(|| "DERM_TEST_HOME is not set".to_string()),
@@ -187,9 +183,12 @@ mod guard {
     }
 
     /// The profile's folder of `<target>/debug/derm`, or of a test binary in
-    /// `deps` or an example beside it: Cargo keeps `.cargo-lock` there.
+    /// `deps` or an example beside it: Cargo keeps `.cargo-lock` there. macOS
+    /// names a program by the link it was started through.
     pub fn build_folder(exe: PathBuf) -> Option<PathBuf> {
-        exe.ancestors()
+        std::fs::canonicalize(&exe)
+            .unwrap_or(exe)
+            .ancestors()
             .skip(1)
             .take(2)
             .find(|d| d.join(".cargo-lock").is_file())
@@ -430,6 +429,9 @@ mod tests {
         // This test binary is in a build folder; an installed derm is not.
         assert!(guard::build_folder(std::env::current_exe().unwrap()).is_some());
         assert_eq!(guard::build_folder(root.join("bin/derm")), None);
+        let link = root.join("linked-derm");
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &link).unwrap();
+        assert!(guard::build_folder(link).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

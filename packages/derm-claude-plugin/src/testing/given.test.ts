@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { scratchEnv, testHome } from "./given.ts";
+import { ownHome, scratchEnv, testHome } from "./given.ts";
 
 // `own` stands for the person's home: no case here names the real one.
 const root = mkdtempSync(path.join(tmpdir(), "derm-given-test-"));
@@ -26,6 +26,15 @@ describe("a test's home", () => {
     }
     const named = path.join(own, "scratch");
     expect(testHome({ DERM_TEST_HOME: "env", HOME: named }, own)).toBe(named);
+  });
+  it("is not HOME's either for a user with no record", () => {
+    const none = () => {
+      throw new Error("ENOENT: uv_os_get_passwd");
+    };
+    expect(ownHome(() => own, "/other")).toBe(own);
+    expect(ownHome(none, own)).toBe(own);
+    expect(() => testHome({ DERM_TEST_HOME: "env", HOME: own }, ownHome(none, own))).toThrow(/person's own home/);
+    expect(testHome({ DERM_TEST_HOME: "env", HOME: path.join(root, "s") }, ownHome(none, own))).toBe(path.join(root, "s"));
   });
   it("comes with few of this process's variables", () => {
     process.env.DERM_GIVEN_TEST = "1";
