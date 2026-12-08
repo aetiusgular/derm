@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
-import { given } from "../../derm-claude-plugin/src/testing/given.ts";
+import { given, scratchEnv } from "../../derm-claude-plugin/src/testing/given.ts";
 import { defaultDeps, type Deps } from "./cline.ts";
 import { GateServe } from "./serve/client.ts";
 import { accessEntries } from "../../derm-pi/test/modes.ts";
@@ -328,7 +328,7 @@ describe("the command", () => {
     const dir = folder();
     const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work, "--derm", DERM ?? ""], {
       // derm by its absolute path: the responder never looks it up on PATH (case 227).
-      env: given({ ...process.env, DERM_POLICY: policyFile, ...daemon.env() }) as NodeJS.ProcessEnv,
+      env: given({ ...scratchEnv(), DERM_POLICY: policyFile, ...daemon.env() }) as NodeJS.ProcessEnv,
       stdio: ["ignore", "ignore", "pipe"],
     });
     let err = "";
@@ -350,7 +350,7 @@ describe("the command", () => {
   it.runIf(DERM !== undefined || !SERVE_JUDGES_FOLDER)("stops by itself when the agent it was started for exits", async () => {
     const dir = folder();
     const agent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 300)"]);
-    const env = SERVE_JUDGES_FOLDER ? (given({ ...process.env, DERM_POLICY: policyFile }) as NodeJS.ProcessEnv) : process.env;
+    const env = SERVE_JUDGES_FOLDER ? (given({ ...scratchEnv(), DERM_POLICY: policyFile }) as NodeJS.ProcessEnv) : (scratchEnv() as NodeJS.ProcessEnv);
     const named = SERVE_JUDGES_FOLDER ? ["--derm", DERM ?? ""] : [];
     const child = spawn(process.execPath, ["--no-warnings", path.join(here, "../bin/derm-cline-approvals.mjs"), "--dir", dir, "--cwd", work, "--until-pid", String(agent.pid), ...named], { stdio: "ignore", env });
     const code = await new Promise<number | null>((r) => child.on("exit", r));

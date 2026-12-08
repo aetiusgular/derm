@@ -10,6 +10,7 @@
 // every check that ran has status pass or info, 1 when one failed or errored,
 // 2 on bad arguments.
 
+import { stops } from "./lib/testHome.mjs"; // first: it wraps child_process
 import { existsSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -166,6 +167,7 @@ async function main() {
       continue;
     }
     const started = Date.now();
+    const stopped = stops();
     try {
       const out = await withTimeout(
         item.lane
@@ -178,6 +180,10 @@ async function main() {
     } catch (error) {
       row.status = "error";
       row.finding = error?.stack?.split("\n").slice(0, 3).join(" | ") ?? String(error);
+    }
+    if (stops() !== stopped) {
+      row.status = "error";
+      row.finding = `derm stopped at its test-home guard (no DERM_TEST_HOME=env with a scratch HOME): ${row.finding}`;
     }
     row.seconds = Math.round((Date.now() - started) / 1000);
     results.push(row);

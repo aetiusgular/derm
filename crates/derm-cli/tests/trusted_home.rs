@@ -766,7 +766,7 @@ fn a_test_never_uses_the_persons_own_files() {
         "{} --exact helper_writes_to_derms_home --ignored",
         this.display()
     );
-    let start = |what: &str, home: &Path, test_home: Option<&str>| {
+    let start = |what: &str, home: &Path, test_home: Option<&str>, data: Option<&Path>| {
         // With no mount the real record would be used: nothing starts then.
         let script = format!(
             "mount --bind {} /etc/passwd && cmp -s {} /etc/passwd && exec {what}",
@@ -783,6 +783,9 @@ fn a_test_never_uses_the_persons_own_files() {
         if let Some(v) = test_home {
             cmd.env("DERM_TEST_HOME", v);
         }
+        if let Some(v) = data {
+            cmd.env("XDG_DATA_HOME", v);
+        }
         let out = cmd.output().unwrap();
         (
             out.status.code(),
@@ -791,12 +794,14 @@ fn a_test_never_uses_the_persons_own_files() {
     };
     let derm = format!("{} run claude-code", env!("CARGO_BIN_EXE_derm"));
     for what in [&helper, &derm] {
-        for (home, test_home) in [
-            (c.person(), None),
-            (scratch.clone(), None),
-            (c.person(), Some("env")),
+        let data = c.person().join(".data");
+        for (home, test_home, data) in [
+            (c.person(), None, None),
+            (scratch.clone(), None, None),
+            (c.person(), Some("env"), None),
+            (scratch.clone(), Some("env"), Some(data.as_path())),
         ] {
-            let (code, err) = start(what, &home, test_home);
+            let (code, err) = start(what, &home, test_home, data);
             assert_eq!(code, Some(2), "{what} {test_home:?}: {err}");
             assert!(
                 err.contains("so that a test does not use your own"),
@@ -810,8 +815,8 @@ fn a_test_never_uses_the_persons_own_files() {
         1
     );
     // A scratch home, and the record's home when it is meant.
-    assert_eq!(start(&helper, &scratch, Some("env")).0, Some(0));
+    assert_eq!(start(&helper, &scratch, Some("env"), None).0, Some(0));
     assert!(scratch.join(".derm/written").exists() && !own.exists());
-    assert_eq!(start(&helper, &scratch, Some("record")).0, Some(0));
+    assert_eq!(start(&helper, &scratch, Some("record"), None).0, Some(0));
     assert!(own.exists());
 }

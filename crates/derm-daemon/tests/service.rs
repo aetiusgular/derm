@@ -145,6 +145,9 @@ fn bad_arguments_exit_2() {
     ] {
         let out = Command::new(BIN).args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(2), "{args:?}");
+        // derm's test-home guard ends with 2 too.
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!err.contains("so that a test does not use"), "{err}");
     }
 }
 
