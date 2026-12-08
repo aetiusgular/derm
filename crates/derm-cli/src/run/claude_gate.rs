@@ -48,7 +48,7 @@ const PLUGIN_HOOKS: &str = include_str!("../../../../packages/derm-claude-plugin
 /// it counts. Else it is an empty `--settings`, which the block replaces,
 /// since Claude Code reads the last. It also makes a user's `--` after the
 /// block end the options always, so the words behind it are the prompt.
-const GUARD: &str = "--settings={}";
+pub(crate) const GUARD: &str = "--settings={}";
 
 /// Where Claude Code's own arguments start in `plan.args`: 0 when the plan
 /// starts Claude Code itself, after `-- <command>` under srt.
@@ -291,7 +291,7 @@ impl Managed {
         Err(format!(
             "{file} sets {key}, so Claude Code leaves out the hooks derm run adds, and derm's gate would not run. {}",
             if self.plugin {
-                "Your managed settings turn derm's plugin on, but this derm's version of it is not installed here: claude plugin install derm@derm, or claude plugin update derm@derm"
+                "Your managed settings turn derm's plugin on, but the plugin from this derm's release is not installed here. With no plugin installed: claude plugin install derm@derm. With one from another release: if your managed settings pin the marketplace's ref, ask whoever manages them to set it to this derm's release first, then run claude plugin uninstall derm@derm and claude plugin install derm@derm"
             } else {
                 "Ask whoever manages that file to add \"enabledPlugins\": {\"derm@derm\": true} to it (docs/install/agents.md shows how to pin where the plugin comes from), and install the plugin: claude plugin install derm@derm"
             }
@@ -986,7 +986,15 @@ mod tests {
         };
         std::fs::write(&record, installed("user", &cwd)).unwrap();
         let hooks = plugin.join("hooks/hooks.json");
-        assert!(check().is_err(), "a record whose copy has no hooks file");
+        // B-2: a pinned marketplace brings the same copy again on an update,
+        // and a lower version number is no update.
+        let e = check().unwrap_err();
+        assert!(
+            e.contains("marketplace's ref")
+                && e.contains("claude plugin uninstall derm@derm")
+                && !e.contains("plugin update"),
+            "{e}"
+        );
         let mut other: Value = serde_json::from_str(PLUGIN_HOOKS).unwrap();
         other["hooks"]["PreToolUse"][0]["hooks"][0]["async"] = json!(true);
         for text in ["", "{}", r#"{"disableAllHooks":true}"#, &other.to_string()] {
