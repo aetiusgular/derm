@@ -130,10 +130,28 @@ says not to type one, and r07 wants only No.
 
 ## auto-agent
 
-The one way an agent may be started on this host (Tony, 8 Dec 2026): `auto-agent
---work <a clone of the task's own> [--env NAME] -- <command>`, as `derm-auto`,
-never as root. The command gets an empty HOME in memory, the task's folder at
-`/work`, and no `/home`, `/root`, `/var` or `/run`. A check from inside that
-layer comes first; if it fails, nothing starts (exit 97).
-`tests/auto/test_agent_guard.py` fails when another file here starts claude,
-codex or pi, and says what it cannot see.
+The one way an agent may be started on this host (Tony, 8 Dec 2026), as
+`derm-auto`, never as root, and as a person's login user only with
+`--as-person`:
+
+    auto-agent --work /var/lib/derm-auto/tasks/<task> -- <command>
+    auto-agent take --work /var/lib/derm-auto/tasks/<task> --into <host repository> --as <name>
+
+- The command gets an empty HOME in memory, the task's folder at `/work`, no
+  `/home`, `/root`, `/var` or `/run`, and **no network**. Agents need one, so
+  they are refused until a way out to named hosts is built.
+- A check from inside the layer comes first. If it fails, nothing starts (97).
+- Make a task folder with `git clone --no-hardlinks`.
+- **The host never runs git, a build or a script in a task folder, and follows
+  no link there.** A config or hook left in it would run outside the layer.
+  `take` brings the task's HEAD out as `refs/agent/<name>`; build it in the VM.
+- The programs must be root's, in `/usr`: one in a home is not there. Never
+  bind a home to fix that.
+- HOME and `/tmp` are 1 GiB each at most. The worker's unit has a memory limit;
+  a start by hand has none.
+- The worker's and the watcher's units are the second wall: another user,
+  `ProtectHome=yes`, and `NoExecPaths=` for the agents' programs. That holds in
+  a layer made from them too, so an agent will need a unit of its own.
+- **An agent that Tony, or anyone, starts by hand without auto-agent is not
+  covered.** `tests/auto/test_agent_guard.py` reads the scripts for other
+  starts, and says what it cannot see.

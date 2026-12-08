@@ -122,13 +122,13 @@ host() {
 	if [ "$APT" = 0 ]; then
 		echo "  left alone (--no-packages)"
 	elif [ "$SYSTEM" = 1 ]; then
-		for p in incus util-linux-extra nftables; do
+		for p in incus util-linux-extra nftables bubblewrap; do
 			if ! /usr/bin/dpkg-query -W -f '${Status}' "$p" 2>/dev/null | grep -q "install ok installed"; then
 				record packages "$p"
 			fi
 		done
 		run /usr/bin/apt-get update -q
-		run /usr/bin/apt-get install -y -q incus util-linux-extra nftables
+		run /usr/bin/apt-get install -y -q incus util-linux-extra nftables bubblewrap
 	fi
 
 	say "2. user derm-auto, group derm-auto-ctl"
@@ -163,7 +163,9 @@ host() {
 	run install -d -m 0750 "$VAR"
 	run install -d -m 2770 "$VARP"
 	run install -d -m 0750 "$ETC/secrets"
+	run install -d -m 0700 "$VAR/tasks" # auto-agent's task folders, one each
 	if [ "$SYSTEM" = 1 ]; then
+		run chown derm-auto:derm-auto "$VAR/tasks"
 		run chown derm-auto:derm-auto "$VAR"
 		run chown root:derm-auto-ctl "$VARP"
 		run chown root:derm-auto "$ETC/secrets"
@@ -196,7 +198,7 @@ host() {
 
 	run install -d -m 0755 "$PREFIX/usr/local/bin"
 	for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state \
-		auto-tony; do
+		auto-tony auto-agent; do
 		run ln -sfn "/usr/local/lib/derm-auto/bin/$c" "$PREFIX/usr/local/bin/$c"
 	done
 

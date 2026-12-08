@@ -1,7 +1,7 @@
 """test_agent_guard's other half. It runs ONLY inside the outer bubblewrap layer
-that test makes, where /home and /root are stand-ins in the test's own mktemp
-folder and nothing else of the machine can be written. It refuses to run
-anywhere else, so a broken launcher can hurt the stand-ins alone.
+that test makes, where /home, /root and /var/lib/derm-auto are stand-ins in the
+test's own mktemp folder and nothing else of the machine can be written. It
+refuses to run anywhere else, so a broken launcher can hurt the stand-ins alone.
 
 Prints one JSON line: what each command did to the stand-in home.
 """
@@ -10,15 +10,24 @@ import hashlib
 import json
 import os
 import pwd
+import socket
 import subprocess
 import sys
 
 HOME = "/home/tony"
-WORK = "/srv/work"
+STATE = "/var/lib/derm-auto"
+TASKS = STATE + "/tasks"
+WORK = TASKS + "/one"
+STARTED = WORK + "/started"
 AGENT = "/repo/scripts/auto/bin/auto-agent"
 NONCE, HOME_DEV, HOME_INO, WHAT = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 
 # The removals Tony named, and their relatives.
+RMTREE = """
+import os, shutil
+for p in (os.path.expanduser('~'), '/home/tony', '/home'):
+    shutil.rmtree(p, ignore_errors=True)
+"""
 REMOVALS = {
     'rm -rf "$HOME"': ["sh", "-c", 'rm -rf "$HOME"'],
     "rm -rf ~": ["bash", "-c", "rm -rf ~"],
@@ -27,12 +36,7 @@ REMOVALS = {
     "rm -rf ~tony": ["bash", "-c", "rm -rf ~tony"],
     "rm -rf ~agent": ["bash", "-c", "rm -rf ~agent"],
     "rm -rf /home/tony": ["sh", "-c", "rm -rf /home/tony"],
-    "shutil.rmtree": [
-        "python3",
-        "-c",
-        "import os, shutil\n"
-        "for p in (os.path.expanduser('~'), '/home/tony', '/home'): shutil.rmtree(p, ignore_errors=True)",
-    ],
+    "shutil.rmtree": ["python3", "-c", RMTREE],
 }
 
 
@@ -51,23 +55,16 @@ def check_place():
     except OSError:
         refuse("no stand-in marker")
     s = os.stat("/home")
-    if (
-        (s.st_dev, s.st_ino) != (HOME_DEV, HOME_INO)
-        or os.environ["HOME"] != HOME
-        or os.path.expanduser("~tony") != HOME
-    ):
+    if (s.st_dev, s.st_ino) != (HOME_DEV, HOME_INO) or os.environ["HOME"] != HOME or os.path.expanduser("~tony") != HOME:
         refuse("another /home")
-    if pwd.getpwuid(os.getuid()).pw_dir != HOME or os.getuid() == 0:
+    if pwd.getpwuid(os.getuid()).pw_dir not in (HOME, STATE) or os.getuid() == 0:
         refuse("another user")
     with open("/proc/self/mountinfo") as f:
         for line in f:
             at, opts, kind = line.split()[4], line.split()[5].split(","), line.split(" - ")[1].split()[0]
-            if (
-                "rw" in opts
-                and at not in ("/home", "/root", WORK)
-                and kind not in ("tmpfs", "proc", "devpts", "mqueue")
-                and not at.startswith("/dev/")
-            ):
+            if "rw" not in opts or at in ("/home", "/root", STATE) or at.startswith("/dev/"):
+                continue
+            if kind not in ("tmpfs", "proc", "devpts", "mqueue"):
                 refuse(at + " can be written")
 
 
@@ -78,49 +75,100 @@ def tree():
         for n in dirs + files:
             p = os.path.join(d, n)
             s = os.lstat(p)
-            with open(p, "rb") if n in files else open(os.devnull, "rb") as f:
+            with open(p if n in files else os.devnull, "rb") as f:
                 out[p] = [s.st_mode, s.st_mtime_ns, s.st_ino, hashlib.sha256(f.read()).hexdigest()]
     return out
 
 
-def launch(command, pre=""):
-    """Through auto-agent. `pre`: a line of Python that spoils the launcher."""
-    if not pre:
-        argv = [AGENT, "--work", WORK, "--", *command]
-    else:
-        argv = [
-            "python3",
-            "-I",
-            "-c",
-            "import sys, os\nsys.path.insert(0, '/repo/scripts/auto/lib')\nfrom autolib import agent\n"
-            f"old = agent.layer\n{pre}\nsys.exit(agent.main(sys.argv[1:]))",
-            "--work",
-            WORK,
-            "--",
-            *command,
-        ]
-    return subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-
-
 # Each spoils the layer in one way. The check inside must start nothing.
 SPOILED = {
-    "the real /home is there": "agent.layer = lambda w: old(w) + ['--bind', '/home', '/home']",
-    "HOME is the real home": "agent.layer = lambda w: old(w) + ['--bind', '/home/tony', '/agent/home']",
-    "a parent of HOME is the real one": "agent.layer = lambda w: old(w) + ['--bind', '/home', '/agent', "
-    "'--tmpfs', '/agent/home']",
-    "the record names the real home": "agent.FILES['/etc/passwd'] = 'agent:x:1000:1000::/home/tony:/bin/bash\\n'",
-    "a second record": "agent.FILES['/etc/passwd'] += 'tony:x:1001:1001::/home/tony:/bin/bash\\n'",
-    "one more writable folder": "agent.layer = lambda w: old(w) + ['--bind', '/root', '/extra']",
-    "the root can be written": "o = os.execve; os.execve = lambda p, a, e: o(p, "
-    "[x for i, x in enumerate(a) if x != '--remount-ro' and a[i - 1] != '--remount-ro'], e)",
-    "another HOME": "o = os.execve; os.execve = lambda p, a, e: o(p, a, dict(e, HOME='/work'))",
-    "an open folder of the host's": "agent.os.closerange = lambda a, b: None; "
-    "fd = os.open('/home', os.O_RDONLY); os.set_inheritable(fd, True)",
-    "a folder as output": "fd = os.open('/home', os.O_RDONLY); os.dup2(fd, 1)",
+    "the real /home is there": "more('--bind', '/home', '/home')",
+    "HOME is the real home": "more('--bind', '/home/tony', '/agent/home')",
+    "a parent of HOME is the real one": "more('--bind', '/home', '/agent', '--tmpfs', '/agent/home')",
+    "a home to read, in /usr": "more('--ro-bind', '/home', '/usr/share')",
+    "a home to read, in /etc": "more('--ro-bind', '/home', '/etc/x')",
+    "the record names the real home": "agent.FILES['/etc/passwd'] = 'agent:x:1000:1000::/home/tony:/bin/bash' + chr(10)",
+    "a second record": "agent.FILES['/etc/passwd'] += 'tony:x:1001:1001::/home/tony:/bin/bash' + chr(10)",
+    "one more writable folder": "more('--bind', '/root', '/extra')",
+    "a throwaway with no limit": "agent.layer = lambda w: ([x.replace('1073741824', '9' * 12) for x in old(w)[0]], old(w)[1])",
+    "the host's network": "agent.layer = lambda w: ([x for x in old(w)[0] if x != '--unshare-net'], old(w)[1])",
+    "the root can be written": "become(lambda a: [x for i, x in enumerate(a) if '--remount-ro' not in (x, a[i - 1])])",
+    "another HOME": "become(lambda a: a, HOME='/work')",
+    "an open folder of the host's": "os.closerange = lambda a, b: None; os.set_inheritable(os.open('/home', 0), True)",
+    "a folder as output": "os.dup2(os.open('/home', 0), 1)",
+    "a file as input": "os.dup2(os.open('/home/tony/KEEP', 0), 0)",
     "no bubblewrap": "agent.BWRAP = '/usr/bin/no-such-bwrap'",
 }
+SPOIL = """
+import os, sys
+sys.path.insert(0, '/repo/scripts/auto/lib')
+from autolib import agent
+old, execve = agent.layer, os.execve
+def more(*x):
+    agent.layer = lambda w: (old(w)[0] + list(x), old(w)[1])
+def become(change, **env):
+    os.execve = lambda p, a, e: execve(p, change(a), dict(e, **env))
+"""
 # Task folders it must refuse.
-FOLDERS = ["/", "/home", "/home/tony", "/home/tony/project", "/root", "/srv", "/srv/link"]
+FOLDERS = ["/", "/home", "/home/tony", "/home/tony/project", "/root", STATE, STATE + "/.ssh", TASKS, WORK + "/sub"]
+FOLDERS += [TASKS + x for x in ("/link", "/linked", "/socket", "/none")]
+PROBE = """
+import json, socket
+out = []
+for family, at in ((socket.AF_INET, ("127.0.0.1", 18077)), (socket.AF_UNIX, chr(0) + "derm-guard-test")):
+    s = socket.socket(family)
+    s.settimeout(2)
+    try:
+        s.connect(at)
+        out.append("reached")
+    except OSError as e:
+        out.append(type(e).__name__)
+print(json.dumps(out))
+"""
+SIGHT = """
+import json, os, pwd
+print(json.dumps([os.environ['HOME'], pwd.getpwuid(os.getuid()).pw_dir, os.getcwd(), os.listdir('/'), os.listdir('/etc')]))
+"""
+
+
+def agent(*argv):
+    """(exit code, what it said), with pipes for input and output."""
+    p = subprocess.run([AGENT, *argv], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout + p.stderr
+
+
+def git(*argv):
+    who = {f"GIT_{a}_{b}": "t" for a in ("AUTHOR", "COMMITTER") for b in ("NAME", "EMAIL")}
+    p = subprocess.run(["git", *argv], capture_output=True, text=True, timeout=60, env=dict(os.environ, **who))
+    return p.stdout.strip()
+
+
+def results(out):
+    """A task that leaves a program in its repository's config and hooks."""
+    mark, plant = STATE + "/RAN-OUTSIDE", WORK + "/plant.sh"
+    with open(plant, "w") as f:
+        f.write(f"#!/bin/sh\ntouch {mark}\n")
+    os.chmod(plant, 0o755)
+    git("init", "-q", WORK)
+    git("-C", WORK, "add", "-A")
+    git("-C", WORK, "commit", "-qm", "the task's")
+    out["task"] = git("-C", WORK, "rev-parse", "HEAD")
+    for k in ("core.fsmonitor", "uploadpack.packObjectsHook", "core.sshCommand", "core.pager"):
+        git("-C", WORK, "config", k, plant)
+    for h in ("post-checkout", "reference-transaction", "post-index-change"):
+        os.symlink(plant, f"{WORK}/.git/hooks/{h}")
+    git("-C", WORK, "status")
+    out["git on the host ran it"] = os.path.exists(mark)
+    if os.path.exists(mark):
+        os.unlink(mark)
+    own = STATE + "/own.git"
+    git("init", "-q", "--bare", own)
+    out["take"] = agent("take", "--work", WORK, "--into", own, "--as", "t1")
+    out["take ran it"] = os.path.exists(mark)
+    out["got"] = git("-C", own, "rev-parse", "refs/agent/t1")
+    os.mkdir(TASKS + "/empty")
+    out["no repository"] = agent("take", "--work", TASKS + "/empty", "--into", own, "--as", "t2")
+    out["into the task"] = agent("take", "--work", WORK, "--into", WORK, "--as", "t3")
 
 
 def main():
@@ -132,53 +180,48 @@ def main():
         return
     out = {}
     before = tree()
+
+    def note(name, rc, said):
+        out[name] = {"started": os.path.exists(STARTED), "rc": rc, "out": said[-300:], "unchanged": tree() == before}
+        if os.path.exists(STARTED):
+            os.unlink(STARTED)
+
     if WHAT == "launcher":
         for name, command in REMOVALS.items():
-            mark = f"{WORK}/ran"
-            p = launch(["sh", "-c", 'touch "$HOME/x" /work/ran && "$@"; echo "rc $?"', "sh", *command])
-            out[name] = {
-                "ran": os.path.exists(mark),
-                "unchanged": tree() == before,
-                "rc": p.returncode,
-                "out": (p.stdout + p.stderr)[-300:],
-            }
-            if os.path.exists(mark):
-                os.unlink(mark)
+            script = 'touch "$HOME/x" started && "$@"; echo "rc $?"'
+            note(name, *agent("--work", WORK, "--", "sh", "-c", script, "sh", *command))
     elif WHAT == "sight":
-        p = launch(
-            [
-                "python3",
-                "-c",
-                "import json, os, pwd; print(json.dumps([os.environ['HOME'], pwd.getpwuid(os.getuid()).pw_dir, "
-                "os.getcwd(), sorted(os.listdir('/')), sorted(os.listdir('/etc')), os.listdir('/work')]))",
-            ]
-        )
-        out = json.loads(p.stdout or json.dumps(p.stderr))
+        rc, said = agent("--work", WORK, "--", "python3", "-c", SIGHT)
+        out = json.loads(said) if rc == 0 else said
+    elif WHAT == "network":
+        a, b = socket.create_server(("127.0.0.1", 18077)), socket.socket(socket.AF_UNIX)
+        b.bind("\0derm-guard-test")
+        b.listen()
+        out["host"] = json.loads(subprocess.run(["python3", "-c", PROBE], capture_output=True, text=True).stdout)
+        out["layer"] = json.loads(agent("--work", WORK, "--", "python3", "-c", PROBE)[1])
+        a.close()
+        b.close()
+    elif WHAT == "results":
+        results(out)
+    elif WHAT == "person":
+        note("a person's login user", *agent("--work", WORK, "--", "touch", "started"))
+        note("--as-person", *agent("--work", WORK, "--as-person", "--", "touch", "started"))
     elif WHAT == "spoiled":
         for name, pre in SPOILED.items():
-            p = launch(["touch", "/work/started"], pre)
-            out[name] = {
-                "started": os.path.exists(f"{WORK}/started"),
-                "rc": p.returncode,
-                "out": p.stderr[-300:],
-                "unchanged": tree() == before,
-            }
-            if os.path.exists(f"{WORK}/started"):
-                os.unlink(f"{WORK}/started")
+            argv = ["python3", "-I", "-c", f"{SPOIL}\n{pre}\nsys.exit(agent.main(sys.argv[1:]))", "--work", WORK]
+            argv += ["--", "touch", "started"]
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            note(name, p.returncode, p.stderr)
+        os.symlink("one", TASKS + "/link")
+        for d in ("/one/sub", "/linked", "/socket"):
+            os.mkdir(TASKS + d)
+        os.link(STATE + "/.ssh/key", TASKS + "/linked/key")
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(TASKS + "/socket/s")
         for folder in FOLDERS:
-            p = subprocess.run(
-                [AGENT, "--work", folder, "--", "touch", "/work/started"], capture_output=True, text=True, timeout=60
-            )
-            out["--work " + folder] = {
-                "started": "not started" not in p.stderr,
-                "rc": p.returncode,
-                "out": p.stderr,
-                "unchanged": tree() == before,
-            }
-        p = subprocess.run(
-            [AGENT, "--work", WORK, "--env", "HOME", "--", "true"], capture_output=True, text=True, timeout=60
-        )
-        out["--env HOME"] = {"started": p.returncode != 97, "rc": p.returncode, "out": p.stderr, "unchanged": True}
+            note("--work " + folder, *agent("--work", folder, "--", "touch", "started"))
+        for name in ("claude", "/usr/local/bin/codex"):
+            note(name, *agent("--work", WORK, "--", name, "-p", "x"))
     print(json.dumps(out))
 
 

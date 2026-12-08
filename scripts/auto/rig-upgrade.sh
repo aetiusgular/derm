@@ -38,7 +38,7 @@ check() { (cd "$LIB" && sha256sum -c --strict --quiet "$ETC/install.sha256"); }
 DQ=/usr/bin/dpkg-query
 [ -z "$P" ] || DQ="${DPKG:-$DQ}"
 missing=""
-for p in incus util-linux-extra nftables; do
+for p in incus util-linux-extra nftables bubblewrap; do
 	grep -qx "install ok installed" <<<"$("$DQ" -W -f '${Status}\n' "$p" 2>/dev/null)" || missing="$missing $p"
 done
 [ -z "$missing" ] || { printf 'missing:%s. Stopped, nothing changed. If you want it:\n  sudo apt-get install%s\n' "$missing" "$missing" >&2; exit 1; }

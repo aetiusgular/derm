@@ -113,7 +113,11 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl
+      - run: sudo apt-get update -q && sudo apt-get install -y -q nftables acl bubblewrap
+      # The agent guard's layer tests run here for certain: Ubuntu 24.04 keeps
+      # user namespaces from bubblewrap, and elsewhere they skip.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo DERM_GUARD_MUST_RUN=1 python3 -m unittest discover -s tests/auto -t tests/auto -p test_agent_guard.py
       # The e2e expects the table's EPERM for a UDP send to 2001:db8::1. The
       # runner has no IPv6 route, so the kernel answers ENETUNREACH before
       # netfilter sees the packet (CI run 47186367237). A route for the

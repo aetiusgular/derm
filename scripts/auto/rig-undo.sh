@@ -93,7 +93,7 @@ say "5. files"
 for u in "$UNITS"/derm-auto-*; do [ -e "$u" ] && run rm -f "$u"; done
 sys /usr/bin/systemctl daemon-reload
 for c in auto-watch auto-worker auto-pause auto-resume auto-health auto-limits auto-labels auto-state \
-	auto-tony; do
+	auto-tony auto-agent; do
 	[ -L "$PREFIX/usr/local/bin/$c" ] && run rm -f "$PREFIX/usr/local/bin/$c"
 done
 run rm -rf "$LIB" "$PREFIX/var/lib/derm-auto-root" "$PREFIX/var/lib/derm-auto-pause"

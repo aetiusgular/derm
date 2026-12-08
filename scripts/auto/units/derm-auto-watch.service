@@ -22,6 +22,9 @@ NoNewPrivileges=yes
 # vmhelper.py); derm-auto has no Incus group of its own.
 ProtectSystem=strict
 ProtectHome=yes
+# No agent is started here: their programs do not run in this unit, nor in a
+# layer made from it (Tony, 8 Dec 2026; tests/auto/test_agent_guard.py).
+NoExecPaths=-/usr/local/bin/claude -/usr/local/bin/codex -/usr/local/bin/pi -/usr/local/lib/node_modules
 PrivateTmp=yes
 ReadWritePaths=/var/lib/derm-auto
 Environment=HOME=/var/lib/derm-auto
