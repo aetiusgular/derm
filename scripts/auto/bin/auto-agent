@@ -1,0 +1,10 @@
+#!/usr/bin/python3 -I
+# The one way an agent may be started on this host: in a layer where no real
+# home exists (scripts/auto/lib/autolib/agent.py). Never as root.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from autolib import agent  # noqa: E402
+
+sys.exit(agent.main(sys.argv[1:]))

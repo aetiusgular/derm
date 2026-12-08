@@ -127,3 +127,13 @@ says not to type one, and r07 wants only No.
   then do GitHub, npm, PyPI and the package mirrors open.
 - `rig-upgrade.sh` installs over an older version, with a backup and its
   `undo.sh`.
+
+## auto-agent
+
+The one way an agent may be started on this host (Tony, 8 Dec 2026): `auto-agent
+--work <a clone of the task's own> [--env NAME] -- <command>`, as `derm-auto`,
+never as root. The command gets an empty HOME in memory, the task's folder at
+`/work`, and no `/home`, `/root`, `/var` or `/run`. A check from inside that
+layer comes first; if it fails, nothing starts (exit 97).
+`tests/auto/test_agent_guard.py` fails when another file here starts claude,
+codex or pi, and says what it cannot see.
