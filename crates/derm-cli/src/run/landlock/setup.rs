@@ -662,8 +662,13 @@ fn claude_settings_refusal(home: &OwnedFd, project_home: &str) -> Result<(), Str
         None => return Ok(()),
     };
     use crate::run::claude_gate::{org_settings_refusal, ORG_SETTINGS};
+    let org = format!("{project_home}/.claude/{ORG_SETTINGS}");
+    // This runs as the account, whose folder it is.
+    let me = crate::run::user::anchor::account_by_uid(euid())
+        .map_or_else(|| format!("'#{}'", euid()), |a| a.name);
     org_settings_refusal(
-        &format!("{project_home}/.claude/{ORG_SETTINGS}"),
+        &org,
+        &format!(": sudo -u {me} rm {org}"),
         plain_text(&dir, ORG_SETTINGS),
     )?;
     let Some(text) = plain_text(&dir, "settings.json")
@@ -1462,13 +1467,18 @@ mod tests {
         }
         let refused = |what: &str| {
             let e = make(&s).unwrap_err();
-            for part in [
-                "remote-settings.json",
-                "cannot tell who wrote it",
-                "Team or",
-            ] {
-                assert!(e.contains(part), "{what}: {e}");
-            }
+            // T-1 (review round 3): the sign-in first, then the removal, as
+            // the account.
+            let at = |part: &str| {
+                e.find(part)
+                    .unwrap_or_else(|| panic!("{what}: {part}: {e}"))
+            };
+            assert!(at("cannot tell who wrote it") < at("Team or Enterprise one, do not use it"));
+            assert!(at("Sign in with a personal plan") < at("sudo -u "), "{e}");
+            assert!(
+                e.ends_with(&format!(" rm {}", file.display())) && !e.contains("cannot be used"),
+                "{what}: {e}"
+            );
         };
         for text in [
             &br#"{"disableAllHooks":true}"#[..],

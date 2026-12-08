@@ -863,7 +863,7 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
     }
     use crate::run::claude_gate::{check_settings_files, org_settings_refusal, ChatOf};
     let org = format!("{home}/.claude/{}", crate::run::claude_gate::ORG_SETTINGS);
-    org_settings_refusal(&org, plain_text(&org))
+    org_settings_refusal(&org, "", plain_text(&org))
         .map_err(|e| format!("derm-macos-account: refused: {e}"))?;
     check_settings_files(home.as_ref(), None, start.as_ref(), ChatOf::AccountHome)
         .map_err(|e| format!("derm-macos-account: refused: {e}"))

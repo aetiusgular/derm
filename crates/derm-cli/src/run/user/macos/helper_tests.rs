@@ -1993,7 +1993,11 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     for bad in ["", "[]", r#"{"disableAllHooks":true}"#, r#"{"model":"m"}"#] {
         std::fs::write(&f, bad).unwrap();
         let e = check().unwrap_err();
-        assert!(e.contains("cannot tell who wrote it"), "{bad}: {e}");
+        assert!(
+            e.contains("Team or Enterprise one, do not use it")
+                && e.ends_with("Remove it as the account and start the chat again"),
+            "{bad}: {e}"
+        );
     }
     std::fs::remove_file(&f).unwrap();
     std::os::unix::fs::symlink("/dev/null", &f).unwrap();

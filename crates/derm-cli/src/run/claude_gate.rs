@@ -353,10 +353,13 @@ pub(crate) const ORG_SETTINGS: &str = "remote-settings.json";
 /// account's chats can write it, and derm cannot tell a planted one from a
 /// real one. An empty object passes: it sets nothing, and Claude Code has a
 /// log line for saving an empty one when the server holds none (2.1.339's
-/// text). One written after this read is not seen.
+/// text). One written after this read is not seen. derm does not check the
+/// sign-in's plan, so the text says first what a Team or Enterprise one
+/// means here (T-1). `remove` ends it: the command, where one was run.
 #[cfg(unix)]
 pub(crate) fn org_settings_refusal(
     shown: &str,
+    remove: &str,
     found: Result<Option<String>, String>,
 ) -> Result<(), String> {
     let what = match found {
@@ -370,7 +373,7 @@ pub(crate) fn org_settings_refusal(
         Err(why) => format!("is there and derm cannot read it ({why})"),
     };
     Err(format!(
-        "{shown} {what}. Claude Code treats that file as settings from your organization, which outrank derm's gate, and derm cannot tell who wrote it: a chat on this account can. Remove it and start the chat again. A Team or Enterprise sign-in whose organization sends settings cannot be used for account chats"
+        "{shown} {what}. Claude Code treats that file as settings from your organization, and derm cannot tell who wrote it. If this account's sign-in is a Team or Enterprise one, do not use it here: your organization's settings can turn derm's gate off, and derm cannot see that. Sign in with a personal plan. On a personal plan, a chat may have written the file. Remove it as the account and start the chat again{remove}"
     ))
 }
 
