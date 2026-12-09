@@ -71,7 +71,7 @@ remote_settings() {
 	[ ! -e "$OUT/.remote-settings-said" ] || return 0
 	: >"$OUT/.remote-settings-said"
 	id="$(printf %s "$(realpath "$1")" | sha256sum | cut -c1-16)"
-	said="$(as_account /usr/bin/python3 -I -c "$(cat "$VM_DIR/remote_settings.py")" "$ACCOUNT_HOME/projects/$id/home/.claude/remote-settings.json" 2>/dev/null)"
+	said="$(as_account /usr/bin/python3 -I -c "$(cat "$VM_DIR/remote_settings.py")" "$ACCOUNT_HOME/projects/$id/home/.claude/remote-settings.json" </dev/null 2>/dev/null)"
 	log "after a live Claude Code turn, .claude/remote-settings.json in the project home: ${said:-not read}"
 	return 0
 }

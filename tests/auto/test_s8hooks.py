@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -64,6 +65,10 @@ class Hooks(unittest.TestCase):
                 project + ".claude/settings.json",
                 "etc/claude-code/managed-settings.json",
                 "etc/codex/config.toml",
+                "home/tester/.claude/plugins/cache/m/derm/1.0/hooks/hooks.json",
+                "home/tester/.codex/plugins/cache/m/derm/1.0/hooks.json",
+                "home/tester/.pi/agent/npm/node_modules/derm-pi/index.js",
+                "home/tester/.claude/plugins/logs/hooks.json",
             )
         }
         want.add(self.put("etc/systemd/system/x.service", f"[Service]\nExecStart={self.build}-daemon --foreground\n"))
@@ -85,8 +90,32 @@ class Hooks(unittest.TestCase):
         self.assertNotIn("canary", out)
         self.assertNotIn("claude-code pre", out)
 
+    def test_a_linked_folder_is_followed_once_or_fails(self):
+        self.put("srv/dots/hooks/pre.sh", f"{self.build} hook claude-code pre\n")
+        at = self.d / "home/tester/.claude"
+        (at / "hooks").symlink_to(self.d / "srv/dots/hooks")
+        (self.d / "srv/dots/hooks/back").symlink_to(at)
+        self.assertEqual(self.find()[0], [(str(at / "hooks/pre.sh"), self.build)])
+        self.assertEqual(self.find()[2], [])
+        for to in ("/", "/proc/self"):
+            (at / "odd").symlink_to(to)
+            self.assertEqual(self.find()[2], [str(at / "odd")])
+            (at / "odd").unlink()
+
+    def test_a_long_path_like_line_is_quick(self):
+        text = "/a" * 200_000 + "/derm" * 20_000 + " /gone/target/debug/derm"
+        t = time.monotonic()
+        self.assertEqual(list(s8hooks.named(text))[-1], "/gone/target/debug/derm")
+        self.assertLess(time.monotonic() - t, 10)
+
     def test_no_sign_in_file_is_opened(self):
-        for x in (".claude/.credentials.json", ".codex/auth.json", "signin/codex/config.toml"):
+        own = (
+            ".claude/.credentials.json",
+            ".codex/auth.json",
+            ".gemini/oauth_creds.json",
+            ".config/goose/secrets.yaml",
+        )
+        for x in (*own, "signin/codex/config.toml"):
             self.put("home/tester/" + x, self.build)
         (self.d / "home/tester/.codex/x.json").symlink_to(self.d / "home/tester/.codex/auth.json")
         (self.d / "var/lib/derm/agents/box/signin/claude-code").mkdir(parents=True)

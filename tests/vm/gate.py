@@ -62,6 +62,7 @@ NOT_HERE = {
     "cli contract [141a66eb29b5]": ("node", "needs the real CLIs; CI has none and skips it"),
     "root tests (R-3) [fa7d50db09ed]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
     "trusted home (root) [85c3b6380e96]": ("rust", "needs sudo; the gate's user has none. CI runs it"),
+    "trusted home (root) [2033364d8742]": ("rust", "the same step of the accounts lane, which adds bubblewrap (5aafc52d)"),
     "pip install ruff==0.16.9": ("auto", "the VM has no pip: the same release's wheel, by its hash"),
 }
 USES = {"actions/checkout@v4", "actions/setup-node@v4", "actions/setup-python@v5"}

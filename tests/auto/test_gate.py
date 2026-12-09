@@ -109,6 +109,18 @@ class Gate(unittest.TestCase):
           cd crates/derm-cli && sudo env "PATH=$PATH" "$t" --ignored
 """  # noqa: E501
 
+    def test_both_heads_trusted_home_step_is_known(self):
+        ci = (REPO / ".github/workflows/ci.yml").read_text()
+        at = "      - name: macOS workspaces\n"
+        more = """          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+"""
+        build = "          cargo build --workspace\n"
+        new = self.STEP.replace(build, more + build)
+        self.assertIn("trusted home (root) [2033364d8742]", gate.ci_steps(ci.replace(at, new + at), "rust"))
+        self.assertEqual(gate.drift(ci.replace(at, new + at), ["rust"], gate.RUST), [])
+
     def test_c36r2_a_step_that_is_not_run_here_is_drift_in_another_job(self):
         ci = (REPO / ".github/workflows/ci.yml").read_text()
         for at, want in (

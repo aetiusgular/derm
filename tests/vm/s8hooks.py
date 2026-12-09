@@ -25,11 +25,25 @@ IN_ETC = ("etc/claude-code", "etc/codex", "etc/derm", "etc/systemd", "usr/lib/sy
           "usr/local/lib/derm")
 KINDS = {"", ".json", ".jsonc", ".toml", ".yaml", ".yml", ".sh", ".bash", ".zsh", ".fish", ".py", ".js", ".mjs", ".cjs", ".ts",
          ".service", ".timer", ".socket", ".path", ".conf"}
-SKIP = {"sessions", "signin", "node_modules", "file-history", "shell-snapshots", "log", "logs", "cache"}
-SECRET = {".credentials.json", "auth.json"}
-# Plain path letters only, so no text beside the path is printed with it.
-NAMED = re.compile(r"(?:~|\$HOME|\$\{HOME\})?(?:/+[\w.@+-]+)*/+derm[a-z-]*(?![\w./-])")
-MOST = 4 << 20
+# Straight below a harness's own folder: histories, not settings. Nothing
+# deeper, since plugins keep their hooks in folders of any name (F-2).
+SKIP = {"sessions", "file-history", "shell-snapshots", "log", "logs"}
+SECRET = {".credentials.json", "auth.json", "oauth_creds.json", "secrets.yaml"}
+NAME = re.compile(r"/derm[a-z-]*(?![\w./-])")
+LETTER = re.compile(r"[\w.@+/-]")
+MOST, LONGEST = 64 << 20, 4096
+
+
+def named(text):
+    """The paths that end in derm*. Plain path letters only, so no text beside
+    the path is printed with it."""
+    for m in NAME.finditer(text):
+        i, least = m.start(), max(0, m.start() - LONGEST)
+        while i > least and LETTER.match(text[i - 1]):
+            i -= 1
+        i = text.index("/", i)
+        home = re.search(r"(~|\$HOME|\$\{HOME\})$", text[max(0, i - 7):i])
+        yield (home[0] if home else "") + text[i:m.end()]
 
 
 def in_build(path):
@@ -48,14 +62,22 @@ def sign_in(path):
 
 
 def files(top, unread):
-    """The settings and scripts at or below `top`; no link to a folder followed
-    below it."""
+    """The settings and scripts at or below `top`. A linked folder is followed,
+    each real folder once; one that leads to / or the kernel's is not read."""
     if sign_in(top):
         return
     if os.path.isfile(top):
         yield top
-    for at, dirs, names in os.walk(top, onerror=lambda e: os.path.isdir(e.filename) and unread.add(e.filename)):
-        dirs[:] = [d for d in dirs if d not in SKIP]
+    been = set()
+    for at, dirs, names in os.walk(top, followlinks=True, onerror=lambda e: os.path.isdir(e.filename) and unread.add(e.filename)):
+        real = os.path.realpath(at)
+        if real in been or real == "/" or real.split("/")[1] in ("proc", "sys", "dev"):
+            if real not in been:
+                unread.add(at)
+            dirs[:] = []
+            continue
+        been.add(real)
+        dirs[:] = sorted(d for d in dirs if not (at == top and d in SKIP) and not sign_in(f"{at}/{d}"))
         for n in names:
             f = f"{at}/{n}"
             if os.path.splitext(n)[1] in KINDS and os.path.isfile(f) and not sign_in(f):
@@ -90,7 +112,7 @@ def find(root="/", path=None):
     for home, top in tops:
         for f in files(top, unread):
             seen += 1
-            for m in NAMED.findall(text(f, unread)):
+            for m in named(text(f, unread)):
                 if in_build(re.sub(r"^(~|\$HOME|\$\{HOME\})", lambda _, h=home: h, m)):
                     found.add((f, m))
     dirs = (path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").split(":")
