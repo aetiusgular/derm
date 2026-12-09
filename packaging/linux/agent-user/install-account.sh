@@ -55,6 +55,12 @@
 #      (the person's file names only the person's uid). Only where auditd's
 #      augenrules is there and derm-audit-feed is a root-owned program only
 #      root can change; otherwise it says what to install and goes on.
+#  13. /etc/derm/policy/<slug>/ (root's, 0755), with the policy file Claude
+#      Code and Codex read in a chat that another program drives, from
+#      /usr/local/bin/derm agents policy <slug> --write; and /etc/claude-code
+#      and /etc/codex, empty, where they are missing: such a chat sees derm's
+#      file there, and no other chat does. Only where that derm is a program
+#      only root can change; otherwise it says what to run and goes on.
 
 set -euo pipefail
 umask 022
@@ -70,6 +76,7 @@ TIOCSTI_CONF=/etc/sysctl.d/90-derm-agents.conf
 ANCHOR=/etc/derm/agents.json
 RULES=/etc/derm/agents.nft
 AUDIT_FEED=/usr/local/bin/derm-audit-feed
+DERM=/usr/local/bin/derm
 AUGENRULES=/usr/sbin/augenrules
 AUDITCTL=/usr/sbin/auditctl
 AUDIT_DIR=/etc/audit/rules.d
@@ -100,7 +107,7 @@ while [ $# -gt 0 ]; do
 		--owner) OWNER="${2-}"; shift 2 || die "--owner needs a login" ;;
 		--dry-run) DRY=1; shift ;;
 		--yes) YES=1; shift ;;
-		-h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+		-h|--help) sed -n '2,62p' "$0"; exit 0 ;;
 		*) die "unknown argument: $1" ;;
 	esac
 done
@@ -320,17 +327,17 @@ fi
 say "12. this account's audit rules in $AUDIT_DIR/50-derm-<its uid>.rules, from $AUDIT_FEED rules --account $SLUG, then augenrules --load (undo: rm, then augenrules --load)"
 # A program root runs must be root's and closed, by its real path, and so
 # must every folder to it (rules case 37).
-feed_ok() {
-	[ -f "$AUDIT_FEED" ] && [ ! -L "$AUDIT_FEED" ] || return 1
-	"$PY" -I "$HERE/accounts.py" trusted-dir "$(dirname "$AUDIT_FEED")" 2>/dev/null || return 1
-	read -r owner mode < <(stat -c '%u %a' "$AUDIT_FEED") || return 1
+root_program() {
+	[ -f "$1" ] && [ ! -L "$1" ] || return 1
+	"$PY" -I "$HERE/accounts.py" trusted-dir "$(dirname "$1")" 2>/dev/null || return 1
+	read -r owner mode < <(stat -c '%u %a' "$1") || return 1
 	[ "$owner" = 0 ] || return 1
 	case "$mode" in *[2367]?|*[2367]) return 1 ;; esac
-	[ -x "$AUDIT_FEED" ]
+	[ -x "$1" ]
 }
 if [ ! -x "$AUGENRULES" ] || [ ! -d "$AUDIT_DIR" ]; then
 	echo "   not installed: no auditd here ($AUGENRULES and $AUDIT_DIR); without it this account's chats have no OS records (no project.control, signin.read or net.unix)"
-elif ! feed_ok; then
+elif ! root_program "$AUDIT_FEED"; then
 	echo "   not installed: $AUDIT_FEED is not a root-owned program only root can change; install derm-audit-feed there as root, then run this install again"
 elif [ "$DRY" = 1 ]; then
 	echo "   $AUDIT_FEED rules --account $SLUG > $AUDIT_DIR/50-derm-<uid>.rules (0640, root's); $AUGENRULES --load"
@@ -371,6 +378,15 @@ else
 		echo "   augenrules --load failed and $AUDITCTL is not there to read what loaded; the rules load at the next boot, or run it again"
 	fi
 	# step-12-load: end
+fi
+
+say "13. /etc/derm/policy/$SLUG, for chats another program drives; /etc/claude-code and /etc/codex, empty, where missing (undo: rm; the folders of /etc this made go with the last account, if empty)"
+if ! root_program "$DERM"; then
+	echo "   not written: $DERM is not a root-owned program only root can change; until it is, a chat another program drives does not start on this account. Install derm there as root, then run: sudo $DERM agents policy $SLUG --write"
+elif [ "$DRY" = 1 ]; then
+	echo "   $DERM agents policy $SLUG --write"
+elif ! "$DERM" agents policy "$SLUG" --write 2>&1 | sed 's/^/   /'; then
+	echo "   not written; until it is, a chat another program drives does not start on this account. Run again: sudo $DERM agents policy $SLUG --write"
 fi
 
 DONE=1

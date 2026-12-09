@@ -8,7 +8,7 @@
 # registered projects' access lists, its entry in
 # /etc/derm/agents.json, the table (written again without the account's uid,
 # or deleted with the unit, the nftables drop-in and the marker when it was
-# the last), the user
+# the last), its policy files in /etc/derm/policy, the user
 # and its home (the harnesses' logins in signin/ and every project's folders
 # go with it unless --keep-home), the group derm-agents with the last
 # account, and, with the last account, TIOCSTI as it was before the install,
@@ -288,6 +288,28 @@ if [ "${#audit_files[@]}" -gt 0 ]; then
 	say "4b. ${audit_files[*]}"
 	run rm -f "${audit_files[@]}"
 	if [ -x /usr/sbin/augenrules ]; then run /usr/sbin/augenrules --load || true; fi
+fi
+
+POLICY=/etc/derm/policy
+ETC=/etc
+say "4c. $POLICY/$SLUG$([ "$LEFT" -gt 0 ] || echo ", and the empty folders of $ETC the install made for it")"
+if [ "$DRY" = 1 ]; then
+	echo "   rm of the account's two policy files and their folders"
+else
+	# step-4c: begin
+	rm -f "$POLICY/$SLUG/claude-code/managed-settings.json" "$POLICY/$SLUG/codex/requirements.toml"
+	for d in "$POLICY/$SLUG/claude-code" "$POLICY/$SLUG/codex" "$POLICY/$SLUG"; do
+		[ ! -d "$d" ] || rmdir "$d" || echo "   kept: $d"
+	done
+	if [ "$LEFT" = 0 ]; then
+		for d in "$ETC/claude-code" "$ETC/codex"; do
+			grep -qxF -- "$d" "$POLICY/made" 2>/dev/null || continue
+			[ ! -d "$d" ] || rmdir "$d" 2>/dev/null || echo "   kept: $d is not empty"
+		done
+		rm -f "$POLICY/made"
+		[ ! -d "$POLICY" ] || rmdir "$POLICY" || echo "   kept: $POLICY"
+	fi
+	# step-4c: end
 fi
 
 say "5. the user $ACCOUNT$([ "$KEEP" = 0 ] && echo ", with its home, signin/ and projects/")"

@@ -4,7 +4,7 @@
 // table, real sockets) are tests/root-e2e.sh, run as root on a throwaway
 // machine; CI's runners are not used for that.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -179,6 +179,7 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
       "9. /etc/tmpfiles.d/derm-accounts-",
       "10. TIOCSTI off: /etc/sysctl.d/90-derm-agents.conf",
       "11. /etc/sudoers.d/derm-max1",
+      "13. /etc/derm/policy/max1",
     ]) {
       expect(r.stdout).toContain(step);
     }
@@ -296,6 +297,45 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     r = run(stub("aug-fail3", "exit 1"), join(t, "no-auditctl"));
     expect(r.stdout, r.stderr).toContain("STEP-12-END");
     expect(r.stdout).toContain("augenrules --load failed");
+  });
+
+  // G4: the undo takes the account's own policy files, and with the last
+  // account only the folders of /etc the install made, and only if empty.
+  it("step 4c removes what derm wrote for driven chats and nothing of a company's", () => {
+    const text = readFileSync(join(dir, "uninstall-account.sh"), "utf8");
+    const m = /# step-4c: begin\n([\s\S]*?)\n\s*# step-4c: end/.exec(text);
+    expect(m, "step 4c's markers").not.toBeNull();
+    const t = mkdtempSync(join(tmpdir(), "step4c-"));
+    const policy = join(t, "policy");
+    const files = [["claude-code", "managed-settings.json"], ["codex", "requirements.toml"]];
+    const make = (slug: string) => {
+      for (const [h, f] of files) {
+        mkdirSync(join(policy, slug, h), { recursive: true });
+        writeFileSync(join(policy, slug, h, f), "x");
+        mkdirSync(join(t, h), { recursive: true });
+      }
+    };
+    const run = (slug: string, left: number) => {
+      const r = spawnSync("bash", ["-c", `set -euo pipefail; POLICY=${policy} ETC=${t} SLUG=${slug} LEFT=${left}\n${m![1]}\necho END`], { encoding: "utf8" });
+      expect(r.stdout, r.stderr).toContain("END");
+      return r.stdout;
+    };
+    make("a");
+    make("b");
+    writeFileSync(join(policy, "made"), `${t}/claude-code\n${t}/codex\n`);
+    run("a", 1);
+    expect(readdirSync(policy).sort()).toEqual(["b", "made"]);
+    expect(existsSync(join(t, "codex"))).toBe(true);
+    writeFileSync(join(t, "codex", "theirs"), "x");
+    expect(run("b", 0)).toContain("is not empty");
+    expect(readdirSync(t)).toEqual(["codex"]);
+    // A folder the install did not make stays, empty or not.
+    make("c");
+    writeFileSync(join(policy, "made"), `${t}/codex\n`);
+    run("c", 0);
+    expect(readdirSync(t).sort()).toEqual(["claude-code", "codex"]);
+    // Nothing there (an account from before): nothing said, nothing failed.
+    expect(run("d", 0)).toBe("END\n");
   });
 
   it("refuses bad input before it asks or changes anything", () => {
