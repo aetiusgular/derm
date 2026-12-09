@@ -3171,3 +3171,71 @@ fn g4_a_chat_reads_the_bound_policy_file_and_cannot_change_it() {
     let now = std::fs::read_to_string(format!("{from}/p")).unwrap();
     assert_eq!(now, "roots-policy");
 }
+
+/// G4, acceptance line 6, run with the real helper, bubblewrap and Landlock:
+/// two chats of one project side by side. Claude Code ranks the
+/// `remote-settings.json` of its home above derm's block, and the second chat
+/// can plant none for the first, in any of the ways it has to a file.
+#[test]
+fn g4_a_chat_cannot_plant_an_organizations_settings_for_its_neighbour() {
+    let Some(derm) = ready() else { return };
+    let mut open = Vec::new();
+    for (name, plant) in [
+        ("write", "echo PLANTED > $c/$f"),
+        ("delete", "rm -f $c/$f; echo PLANTED > $c/$f"),
+        ("replace", "echo PLANTED > $c/n; mv -f $c/n $c/$f"),
+        ("folder", "mv $c $h/old; mkdir -p $c; echo PLANTED > $c/$f"),
+        ("home", "mv $h $h-old; mkdir -p $c; echo PLANTED > $c/$f"),
+        ("link", "ln $c/$f $c/l; echo PLANTED > $c/l"),
+    ] {
+        let t = Tree::new();
+        t.own();
+        let spec = chat(&t, true);
+        let (go, up) = (t.p("chat/go"), t.p("chat/up"));
+        let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+        let vars = format!("h={home}; c=$h/.claude; f=remote-settings.json; ");
+        let first = format!(
+            "{vars}mkdir -p $c; touch {up}; i=0; while [ ! -e {go} ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; \
+             echo mine=$(touch $c/settings.json $h/.claude.json && echo 1); echo read=$(cat $c/$f 2>/dev/null)"
+        );
+        let second = format!("{vars}({plant}) 2>/dev/null; touch {go}");
+        let out = std::thread::scope(|s| {
+            let a = s.spawn(|| run_chat(&derm, &spec, &first).unwrap());
+            for _ in 0..300 {
+                if std::path::Path::new(&up).exists() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            run_chat(&derm, &spec, &second).unwrap();
+            a.join().unwrap()
+        });
+        let got = kv(&out.1);
+        if got["read"] != "{}" {
+            open.push((name, got["read"].clone()));
+        }
+        assert_eq!(got["mine"], "1", "the rest of the folder is the chat's");
+    }
+    assert!(open.is_empty(), "planted by: {open:?}");
+}
+
+/// G4: the cover's file is made whole where it is missing, kept where it is
+/// plain, and refuses the start as a link, which bubblewrap would follow.
+#[test]
+fn g4_the_organizations_settings_cover_needs_a_plain_file() {
+    let t = Tree::new();
+    let f = t.p("chat/remote-settings.json");
+    ensure_cover_file(&f).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}");
+    std::fs::write(&f, "{ }").unwrap();
+    ensure_cover_file(&f).unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ }");
+    let names = std::fs::read_dir(t.p("chat")).unwrap().count();
+    assert_eq!(names, 1, "nothing else is left there");
+    std::fs::remove_file(&f).unwrap();
+    for to in ["/dev/null", "/nowhere"] {
+        std::os::unix::fs::symlink(to, &f).unwrap();
+        assert!(ensure_cover_file(&f).unwrap_err().contains("remove it"));
+        std::fs::remove_file(&f).unwrap();
+    }
+}
