@@ -6,9 +6,12 @@ Reads names, types, sizes, modes, owners and times (lstat); opens no file. Logs
 one line a look: the count, a digest of the whole listing, and for a change
 the first two parts of each path, where they are known names. The digest at a run's end and at the next
 run's start are equal unless something changed the volume between them.
-<state file>.sum gets one line a look with the verdict and the counts and no
-file's name: run-suite.sh ends each step's log with them, which the runner
-publishes. Exit 0: no change, or the first look, whose <what ran> is `start`. 3: a change.
+<state file>.sum gets a line a look with the verdict and the counts, then each
+changed entry: what changed, its size before and after, its name (Tony, 8 Dec
+2026). run-suite.sh ends each step's log with them, which the runner sends to
+the private results repository. A name is data of whoever made the file: it can
+tell a session's id and time, a project's path, or what a program chose to put
+there. Exit 0: no change, or the first look, whose <what ran> is `start`. 3: a change.
 4: the volume was not read, or there was no first look. It shows no read, and a
 root process can put times back (with the clock) or change the state file.
 """
@@ -16,12 +19,13 @@ root process can put times back (with the clock) or change the state file.
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
 
 FIELDS = ("type", "size", "mode", "owner", "group", "mtime", "ctime")
-SHOWN = 20
+SHOWN, LISTED = 20, 40
 KNOWN = {"claude-code", "codex", "pi", "lost+found", ".credentials.json", ".claude.json", "settings.json", "projects", "sessions",
          "auth.json", "config.toml", "history.jsonl", "log", "agent"}
 
@@ -56,6 +60,33 @@ def shown(rel):
     return "/".join(parts) + ("/..." if rel.count("/") > 1 else "") if rel else "."
 
 
+# The worker's triage acts on these as single words (triage.py SIGNIN,
+# limits.py); its other signatures have a space, which a name here never has.
+WORDS = re.compile(r"invalid_grant|usage_limit_reached", re.I)
+
+
+def plain(name, most=120):
+    """A name as one harmless word: no space, quote, colon or control."""
+    out = "".join(chr(b) if re.match(rb"[A-Za-z0-9._/-]", bytes([b])) else f"\\x{b:02x}" for b in os.fsencode(name))
+    out = WORDS.sub(lambda m: m[0].replace("_", "\\x5f"), out)
+    return out if len(out) <= most else out[:most - 3] + "..."
+
+
+def entries(old, new):
+    """Each changed entry, for the end of the step's log. Every line starts with
+    spaces and fixed words, so none can be a verdict or a TURNS line."""
+    out = []
+    for rel in sorted(old.keys() | new.keys()):
+        a, b = old.get(rel), new.get(rel)
+        if a == b:
+            continue
+        what = "new" if a is None else "gone" if b is None else "+".join(
+            f for f, x, y in zip(FIELDS, a, b, strict=True) if x != y)
+        size = ["-" if x is None else "folder" if x[0] == stat.S_IFDIR else str(x[1]) for x in (a, b)]
+        out.append(f"    entry {what}, size {size[0]} to {size[1]}, {plain(rel or '.')}")
+    return out[:LISTED] + ([f"    and {len(out) - LISTED} more entries"] if len(out) > LISTED else [])
+
+
 def changes(old, new):
     out = {}
     for rel in sorted(old.keys() | new.keys()):
@@ -74,13 +105,13 @@ def changes(old, new):
 
 def main(top, state, what, meant):
     try:
-        rc, verdict = look(top, state, what, meant)
+        rc, verdict, more = look(top, state, what, meant)
     except Exception as e:  # its text can hold a path
-        rc, verdict = 4, f"NOT READ: {getattr(e, 'strerror', None) or type(e).__name__}"
+        rc, more, verdict = 4, [], f"NOT READ: {getattr(e, 'strerror', None) or type(e).__name__}"
     if rc == 4:
         print(f"{what}: {verdict}")
     with open(state + ".sum", "a", encoding="utf-8") as f:
-        f.write(f"STORE {what}: {verdict}\n")
+        f.write("\n".join([f"STORE {what}: {verdict}", *more]) + "\n")
     return rc
 
 
@@ -92,7 +123,7 @@ def look(top, state, what, meant):
         with open(state, encoding="utf-8") as f:
             old = json.load(f)
     elif what != "start":
-        return 4, "NOT READ: no first look"
+        return 4, "NOT READ: no first look", []
     with open(state, "w", encoding="utf-8") as f:
         f.write(text)
     diff = changes(old, new) if old is not None else {}
@@ -103,7 +134,8 @@ def look(top, state, what, meant):
         print(f"    {key}" + (f" ({diff[key]})" if diff[key] > 1 else ""))
     if len(diff) > SHOWN:
         print(f"    and {len(diff) - SHOWN} more")
-    return 3 if diff else 0, f"{word}; {len(new)} entries" + (f", {sum(diff.values())} changed" if diff else "")
+    verdict = f"{word}; {len(new)} entries" + (f", {sum(diff.values())} changed" if diff else "")
+    return 3 if diff else 0, verdict, entries(old, new) if diff else []
 
 
 if __name__ == "__main__":

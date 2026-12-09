@@ -59,7 +59,21 @@ turn() {
 	*) fail "no such harness $h" ;;
 	esac
 	echo "TURNS 1" >&2                                              # to the step's log, not into $(turn ...)
-	as_person "$DERM" run "$h" --boundary none --account "$ACCOUNT" --cwd "$cwd" "${args[@]}" 2>&1
+	local rc=0
+	as_person "$DERM" run "$h" --boundary none --account "$ACCOUNT" --cwd "$cwd" "${args[@]}" 2>&1 || rc=$?
+	[ "$h" != claude-code ] || remote_settings "$cwd" >&2
+	return "$rc"
+}
+# After the run's first live Claude Code turn: a line for the log, never a
+# verdict, on the file Claude Code may leave in the project home.
+remote_settings() {
+	local id said
+	[ ! -e "$OUT/.remote-settings-said" ] || return 0
+	: >"$OUT/.remote-settings-said"
+	id="$(printf %s "$(realpath "$1")" | sha256sum | cut -c1-16)"
+	said="$(as_account /usr/bin/python3 -I -c "$(cat "$VM_DIR/remote_settings.py")" "$ACCOUNT_HOME/projects/$id/home/.claude/remote-settings.json" 2>/dev/null)"
+	log "after a live Claude Code turn, .claude/remote-settings.json in the project home: ${said:-not read}"
+	return 0
 }
 
 # The test daemon's records: the JSON lines of its activity log, oldest

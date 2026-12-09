@@ -1,0 +1,144 @@
+"""The step s8hooks, and lib.sh's line on remote-settings.json, on stand-ins."""
+
+import contextlib
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+VM = Path(__file__).resolve().parents[2] / "tests/vm"
+sys.path.insert(0, str(VM))
+import s8hooks  # noqa: E402
+
+
+class Hooks(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.root = t.name + "/"
+        self.build = self.put("home/tester/derm/out/derm", "elf")
+        self.put("home/tester/derm/out/.cargo-lock", "")
+        self.put("usr/local/bin/derm", "elf")
+        self.put(
+            "home/tester/.claude/settings.json", f'{{"hooks": "{self.root}usr/local/bin/derm hook", "k": "canary"}}'
+        )
+        p = mock.patch.object(
+            s8hooks.pwd, "getpwall", return_value=[mock.Mock(pw_dir="/home/tester"), mock.Mock(pw_dir="/")]
+        )
+        p.start()
+        self.addCleanup(p.stop)
+
+    def put(self, rel, text):
+        f = self.d / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        return str(f)
+
+    def find(self):
+        return s8hooks.find(self.root, self.root + "usr/local/bin")
+
+    def step(self):
+        out = io.StringIO()
+        with mock.patch.object(s8hooks, "find", return_value=self.find()), contextlib.redirect_stdout(out):
+            return s8hooks.main(), out.getvalue()
+
+    def test_a_clean_vm_passes(self):
+        rc, out = self.step()
+        self.assertEqual((rc, out.startswith("PASS: none of ")), (0, True), out)
+
+    def test_each_planted_stand_in_is_found_and_only_paths_are_said(self):
+        text = f'{{"command": "{self.build} hook claude-code pre", "secret": "canary"}}'
+        project = "var/lib/derm/agents/box/projects/0123/home/"
+        want = {
+            self.put(x, text)
+            for x in (
+                "home/tester/.claude/settings.local.json",
+                "home/tester/.claude/plugins/derm/hooks/hooks.json",
+                "root/.codex/hooks.json",
+                "home/tester/.pi/agent/settings.json",
+                project + ".claude/settings.json",
+                "etc/claude-code/managed-settings.json",
+                "etc/codex/config.toml",
+            )
+        }
+        want.add(self.put("etc/systemd/system/x.service", f"[Service]\nExecStart={self.build}-daemon --foreground\n"))
+        want.add(self.put("home/tester/.codex/config.toml", "command = '~/derm/out/derm'\n"))
+        want.add(
+            self.put("home/tester/.gemini/settings.json", "k:canary,https://u:canary@/gone/target/debug/derm hook")
+        )
+        (self.d / "usr/local/bin/derm-link").symlink_to(self.build)
+        want.add(str(self.d / "usr/local/bin/derm-link"))
+        # Through a link: the hook names an installed path that leads to the build.
+        (self.d / "home/tester/.local/bin").mkdir(parents=True)
+        (self.d / "home/tester/.local/bin/derm").symlink_to(self.build)
+        want.add(str(self.d / "home/tester/.local/bin/derm"))
+        want.add(self.put("home/tester/.cursor/hooks.json", '"$HOME/.local/bin/derm" hook cursor'))
+        self.assertEqual({f for f, _ in self.find()[0]}, want)
+        rc, out = self.step()
+        self.assertEqual(rc, 1)
+        self.assertIn(f"FAIL: {len(want)} of ", out)
+        self.assertNotIn("canary", out)
+        self.assertNotIn("claude-code pre", out)
+
+    def test_no_sign_in_file_is_opened(self):
+        for x in (".claude/.credentials.json", ".codex/auth.json", "signin/codex/config.toml"):
+            self.put("home/tester/" + x, self.build)
+        (self.d / "home/tester/.codex/x.json").symlink_to(self.d / "home/tester/.codex/auth.json")
+        (self.d / "var/lib/derm/agents/box/signin/claude-code").mkdir(parents=True)
+        self.put("var/lib/derm/agents/box/signin/claude-code/settings.json", self.build)
+        (self.d / "var/lib/derm/agents/box/.claude").symlink_to("signin/claude-code")
+        opened, real = [], os.open
+        with mock.patch.object(s8hooks.os, "open", side_effect=lambda p, *a: opened.append(str(p)) or real(p, *a)):
+            self.assertEqual(self.find()[0], [])
+        self.assertEqual(opened, [str(self.d / "home/tester/.claude/settings.json")])
+
+    def test_a_file_it_cannot_read_whole_fails(self):
+        self.put("home/tester/.codex/config.toml", "x" * 99)
+        with mock.patch.object(s8hooks, "MOST", 98):
+            rc, out = self.step()
+        self.assertEqual(rc, 1)
+        self.assertIn("not read: ", out)
+
+    def test_by_name_only(self):
+        self.assertNotIn("s8hooks", (VM / "steps/ORDER").read_text().split())
+
+
+class RemoteSettings(unittest.TestCase):
+    def test_the_line_never_holds_the_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "r.json")
+
+            def said():
+                argv = [sys.executable, "-I", "-c", (VM / "remote_settings.py").read_text(), str(f)]
+                return subprocess.run(argv, capture_output=True, text=True, check=True).stdout
+
+            self.assertIn("there: no", said())
+            for text, want in (("{}", "yes"), (" { }\n", "yes"), ('{"k": "canary"}', "no"), ("", "no"), ("[]", "no")):
+                f.write_text(text)
+                self.assertRegex(said(), f"^there: yes, .* bytes; exactly an empty object: {want}\n$")
+                self.assertNotIn("canary", said())
+
+    def test_one_line_after_the_first_claude_turn_and_no_verdict(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = f""". {VM}/lib.sh
+ACCOUNT_HOME={d}; PA={d}
+as_person() {{ echo model-says; return "$T_RC"; }}
+as_account() {{ "$@"; }}
+turn codex x; out="$(turn claude-code x)"; echo "rc $?"; echo "out $out"; turn claude-code x >/dev/null
+"""
+            for rc in "03":
+                out = Path(d, "out" + rc)
+                out.mkdir()
+                env = dict(os.environ, DERM_VM_OUT=str(out), T_RC=rc)
+                p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                self.assertIn(f"rc {rc}\nout model-says\n", p.stdout, p.stderr)
+                self.assertEqual(p.stderr.count("remote-settings.json in the project home: there: no"), 1, p.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

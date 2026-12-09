@@ -22,7 +22,7 @@ export DERM_VM_OUT="$OUT" DERM_VM_SRC="$SRC"
 mkdir -p "$OUT/steps"
 # This run's own name: tapcmp's marker holds it, so a marker of another run
 # counts for nothing (call C16).
-rm -f "$OUT/.tapcmp-ok"
+rm -f "$OUT/.tapcmp-ok" "$OUT/.remote-settings-said"
 DERM_VM_RUN="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 export DERM_VM_RUN
 
@@ -53,7 +53,8 @@ done
 WATCH="$(mktemp -d)" || exit 1
 watch() { python3 -I "$HERE/store_watch.py" /srv/signin "$WATCH/last" "$1" "$2" >>"$OUT/store.log" 2>&1; }
 # The looks since the last step's, as the end of a step's log: the runner
-# publishes that and not store.log. Verdicts and counts, no file's name.
+# publishes that and not store.log. Verdicts, counts, and each changed entry's
+# name and sizes, no content (Tony, 8 Dec 2026).
 store_lines() {
 	[ -z "$(tail -c1 "$1")" ] || echo >>"$1"
 	cat "$WATCH/last.sum" >>"$1" 2>/dev/null

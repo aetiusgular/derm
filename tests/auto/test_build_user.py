@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -16,6 +17,9 @@ from pathlib import Path
 from unittest import mock
 
 VM = Path(__file__).resolve().parents[2] / "tests/vm"
+sys.path[:0] = [str(VM), str(VM.parents[1] / "scripts/auto/lib")]
+import gate  # noqa: E402
+from autolib import triage  # noqa: E402
 
 
 def load(name):
@@ -106,7 +110,8 @@ class Runner(unittest.TestCase):
     def test_the_build_users_processes_end_before_the_next_step(self):
         self.assertEqual(
             self.after_a_timeout(0),
-            (["build", "r01", "end", "r02", "end"], "STORE step r02: changed; 2 entries, 1 changed\n"),
+            (["build", "r01", "end", "r02", "end"],
+             "STORE step r02: changed; 2 entries, 1 changed\n    entry mode+ctime, size 0 to 0, sk-made-up\n"),
         )
         did, log = self.after_a_timeout(98)
         self.assertEqual(did, ["build", "r01", "end"])
@@ -409,6 +414,40 @@ class Watch(unittest.TestCase):
         out = self.look()[1]
         self.assertIn("codex/(name) new", out)
         self.assertNotIn("sk-", out)
+
+    def test_each_changed_entry_by_name_and_size_in_the_step_log(self):
+        self.look(what="start")
+        (self.d / "last.sum").unlink()
+        self.f.write_text("CONTENT-12")
+        bad = ["x\nTURNS 9", "STORE step r01: no change", "invalid_grant", '"type":"usage_limit_reached"']
+        bad += ["hit your limit", "Not logged in", b"\xff\x1b[2J".decode("utf-8", "surrogateescape"), "y" * 200]
+        for n in bad:
+            (self.d / "v/codex" / n).touch()
+        self.look("yes")
+        text = (self.d / "last.sum").read_text()
+        self.assertIn("    entry size+mtime+ctime, size 9 to 10, codex/auth.json\n", text)
+        self.assertIn("    entry mtime+ctime, size folder to folder, codex\n", text)
+        self.assertIn("    entry new, size - to 0, codex/x\\x0aTURNS\\x209\n", text)
+        self.assertIn("codex/\\xff\\x1b\\x5b2J\n", text)
+        self.assertNotIn("CONTENT", text)
+        head, *rest = text.splitlines()
+        self.assertTrue(head.startswith("STORE x: changed; "))
+        for x in rest:
+            self.assertRegex(x, r"^    entry [a-z+]+, size \S+ to \S+, [A-Za-z0-9._/\\-]{1,120}$")
+        self.assertIsNone(gate.TRIAGE.search(text))
+        self.assertIsNone(triage.classify(text, []).verdict)
+        self.f.unlink()
+        self.look("yes")
+        self.assertIn("    entry gone, size 10 to -, codex/auth.json\n", (self.d / "last.sum").read_text())
+
+    def test_at_most_forty_entries(self):
+        self.look(what="start")
+        for n in range(50):
+            (self.d / f"v/codex/{n}").touch()
+        self.look("yes")
+        text = (self.d / "last.sum").read_text()
+        self.assertEqual(text.count("    entry "), 40)
+        self.assertTrue(text.endswith("    and 11 more entries\n"), text)
 
     def test_no_file_is_opened(self):
         self.f.chmod(0)
