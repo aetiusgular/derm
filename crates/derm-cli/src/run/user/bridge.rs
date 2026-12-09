@@ -99,6 +99,7 @@ impl Bridge {
     }
     /// What the chat's hooks read beside the folder's own files
     /// (`gate::given::VARS_FILE`), written before the harness starts.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn give<'a>(&self, vars: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
         let vars: std::collections::BTreeMap<_, _> = vars
             .filter(|(k, _)| crate::gate::given::in_the_vars_file(k))
