@@ -158,9 +158,29 @@ def judge(kind, rc, text):
     return ok, f"exit {rc}, {passed} passed, {failed} failed" + ("" if passed or failed else ": NO TEST RAN")
 
 
+def tracebacks(text):
+    """Of each failed unittest: its name, then where its last traceback ends
+    and the first line of what it raised."""
+    out = []
+    end = list(re.finditer(r"(?m)^-{70}\nRan \d+ tests? in ", text))
+    text = text[:end[-1].start()] if end else text
+    for block in re.split(r"(?m)^={70}\n(?=(?:ERROR|FAIL): )", text)[1:]:
+        name, _, rest = block.partition("\n")
+        last = rest.rpartition("Traceback (most recent call last):\n")[2]
+        at = re.findall(r'(?m)^  File "(?:.*/)?([^"/]+)", line (\d+)', last)
+        said = re.search(r"(?m)^[^\s-].*$", last)
+        out.append((name, f"  {':'.join(at[-1]) if at else '?'}: {said[0] if said else 'no more'}"))
+    most = FIRST // 2 - 1
+    more = [f"and {len(out) - most} more failures"] if len(out) > most else []
+    return [x[:300] for pair in out[:most] for x in pair] + more
+
+
 def failures(text):
     """The first failures in an output, else its last lines."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", text)
+    ends = tracebacks(text)
+    if ends:
+        return ends
     lines = text.splitlines()
     pat = r"^test .* FAILED$|panicked at|^error|^Diff in |^\s*(FAIL|×)\s|^(ERROR|FAIL): |AssertionError|error TS\d+|" \
           r"\bSC\d{4}\b|^\S+:\d+:\d+: "

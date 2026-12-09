@@ -2670,6 +2670,20 @@ class TapCmp(unittest.TestCase):
             st.tapcmp()
         self.assertEqual(did, [])
 
+    def test_what_a_killed_tapcmph_left_or_an_nft_that_fails_stops_tapcmp(self):
+        """No turn runs, and an older marker is gone."""
+        nft = subprocess.CalledProcessError(1, ["nft"])
+        for kw, rc in (({"return_value": ["a-table"]}, st.Failed), ({"side_effect": nft}, type(nft))):
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(st, "MARKER", d + "/ok"),
+                mock.patch.object(st, "left_over", **kw),
+                mock.patch.object(st, "warm") as warm,
+            ):
+                Path(d, "ok").write_text("an older run")
+                self.assertRaises(rc, st.tapcmp)
+                self.assertEqual((os.listdir(d), warm.called), ([], False))
+
     def test_c22t5_a_commands_end_is_the_kernels(self):
         """A hook whose exit does not fit its record decides. Then the real
         process connector."""
@@ -3163,6 +3177,9 @@ class TapCmp(unittest.TestCase):
                 mock.patch.object(st, "refused_text", return_value=st.refused_text()),
                 mock.patch.object(st, "PA", "/nonesuch"),
                 mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
+                # ready()'s two root-only looks: nft's tables and the process connector.
+                mock.patch.object(st, "left_over", return_value=[]) as left,
+                mock.patch.object(st.cs, "Exits") as exits,
                 mock.patch.object(st, "log_place", side_effect=place),
                 mock.patch.object(st, "MARKER", d + "/ok"),
                 mock.patch.dict(os.environ, DERM_VM_RUN="run-1"),
@@ -3173,6 +3190,8 @@ class TapCmp(unittest.TestCase):
                     raised = None
                 except st.Failed as e:
                     raised = str(e)
+            left.assert_called_once_with()
+            exits.return_value.stop.assert_called_once_with()
             f = Path(d, "ok")
             if f.exists():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600)
