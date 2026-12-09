@@ -60,6 +60,9 @@ impl Case {
             &c.root.join("passwd"),
             &format!("root:x:0:0::{}:/bin/sh\n", c.person().display()),
         );
+        // That file alone: systemd's own source knows root without one
+        // (nss-systemd; GitHub's runners, run 48201485155).
+        private(&c.root.join("nsswitch.conf"), "passwd: files\n");
         c
     }
     fn person(&self) -> PathBuf {
@@ -91,8 +94,8 @@ impl Case {
         let hook = std::env::var("DERM_HOOK_UNDER_TEST")
             .unwrap_or_else(|_| format!("{} hook claude-code pre", env!("CARGO_BIN_EXE_derm")));
         let script = format!(
-            "mount --bind {} /etc/passwd && exec {hook} {words}",
-            self.root.join("passwd").display()
+            "mount --bind {0}/passwd /etc/passwd && mount --bind {0}/nsswitch.conf /etc/nsswitch.conf && exec {hook} {words}",
+            self.root.display()
         );
         let mut c = Command::new("unshare");
         c.args(["--mount", "sh", "-c", &script])
