@@ -5,8 +5,9 @@ hook that stops blocks every call (Tony, 8 Dec 2026).
 Reads the harnesses' settings, hooks and plugins of every user, every account
 and every project home, /etc's, the systemd units, and the links named derm* on
 PATH. Prints the file's path and the derm path it names, nothing else of it.
-No sign-in file is opened, and nothing is written. Not seen: a path with a
-space or another odd letter in it, or one put together when the hook runs.
+No sign-in file is opened, and nothing is written. Not seen: a
+relative path, one with a space or another odd letter in it, one glued to an
+option's letter (-c/srv/...), or one put together when the hook runs.
 """
 
 import glob
@@ -36,12 +37,17 @@ MOST, LONGEST = 64 << 20, 4096
 
 def named(text):
     """The paths that end in derm*. Plain path letters only, so no text beside
-    the path is printed with it."""
+    the path is printed with it. A relative path is none (F-7): derm's own
+    tests name `target/debug/derm`. One after a variable or `~name` counts."""
     for m in NAME.finditer(text):
         i, least = m.start(), max(0, m.start() - LONGEST)
         while i > least and LETTER.match(text[i - 1]):
             i -= 1
-        i = text.index("/", i)
+        start, i = i, text.index("/", i)
+        lead, before = text[start:i], text[max(0, start - 1):start]
+        if re.search(r"[\w.]$", lead) and before not in ("$", "~") and not (least and start == least):
+            if before != "\\" or not re.fullmatch(r"[nrt]|u[0-9a-fA-F]{4}", lead):  # "\n/srv/..." in JSON
+                continue
         home = re.search(r"(~|\$HOME|\$\{HOME\})$", text[max(0, i - 7):i])
         yield (home[0] if home else "") + text[i:m.end()]
 

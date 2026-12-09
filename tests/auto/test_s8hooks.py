@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,6 +90,40 @@ class Hooks(unittest.TestCase):
         self.assertIn(f"FAIL: {len(want)} of ", out)
         self.assertNotIn("canary", out)
         self.assertNotIn("claude-code pre", out)
+
+    def test_f7_a_relative_path_is_no_hook_and_a_real_one_still_is(self):
+        """The suite installs derm-pi with its tests, which name a relative build."""
+        pi = self.d / "usr/local/lib/derm/derm-pi"
+        shutil.copytree(VM.parents[1] / "packages/derm-pi", pi, ignore=shutil.ignore_patterns("node_modules"))
+        said = [f for f in pi.rglob("*.ts") if '"target/debug/derm"' in f.read_text()]
+        self.assertGreater(len(said), 1)
+        shutil.copytree(pi, self.d / "home/tester/.claude/plugins/cache/derm-pi")
+        self.assertEqual(self.step()[0], 0, self.find()[0])
+        p = "/target/debug/derm"
+        for text in (
+            "target/debug/derm",
+            "./target/debug/derm hook",
+            "../d" + p,
+            "(target/release/derm, or",
+            "x/y" + p,
+        ):
+            self.assertEqual(list(s8hooks.named(text)), [], text)
+        for text, want in (
+            ('"/srv' + p, "/srv" + p),
+            ("ExecStart=-/srv" + p, "/srv" + p),
+            ("ExecStart=@/srv" + p, "/srv" + p),
+            ("~/d" + p, "~/d" + p),
+            ("~tester/d" + p, "/d" + p),
+            ("$HOME/d" + p, "$HOME/d" + p),
+            ("$CLAUDE_PROJECT_DIR" + p, p),
+            ("${CLAUDE_PLUGIN_ROOT}" + p, p),
+            ("set -e\\n/srv" + p, "/srv" + p),
+            ("\\u0022/srv" + p, "/srv" + p),
+            ("/b" * 3000 + p, None),
+        ):
+            got = list(s8hooks.named(text))
+            self.assertEqual(len(got), 1, text[:40])
+            self.assertIn(want, (None, got[0]))
 
     def test_a_linked_folder_is_followed_once_or_fails(self):
         self.put("srv/dots/hooks/pre.sh", f"{self.build} hook claude-code pre\n")
