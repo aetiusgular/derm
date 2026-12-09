@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::super::plan::Plan;
 use super::accounts::{self, Account};
-use super::{anchor, bridge, landlock, project, Context};
+use super::{anchor, bridge, landlock, policy_file, project, Context};
 
 /// Exit code for a start the kernel stops (the same as case 129's).
 const STOPPED: u8 = super::super::boundary::STOPPED;
@@ -236,6 +236,14 @@ pub(crate) fn wrap(
     if driven {
         eprintln!("{DRIVEN}");
     }
+    // G4: then the gate is in root's policy file, or the chat does not start.
+    let policy = driven
+        .then(|| {
+            let at = policy_file::Place::system();
+            policy_file::ready(at, &harness, acct.slug(), &helper, &acct.home)
+                .map_err(|why| (1, policy_file::refusal(&why)))
+        })
+        .transpose()?;
     let sudo = super::trusted_tool(super::SUDO, true).map_err(|e| (1, e))?;
     let env_tool = super::trusted_tool(super::ENV, false).map_err(|e| (1, e))?;
     let sh = super::trusted_tool(super::SH, false).map_err(|e| (1, e))?;
@@ -403,7 +411,9 @@ pub(crate) fn wrap(
     spec.reprobe_secs = landlock::reprobe::INTERVAL_SECS;
     // Lane PG (P9, P-C9): the chat's mount layer where bubblewrap makes one
     // here; without it the chat runs on its domain alone, and says so.
-    let layer = match landlock::mount::usable(|p| super::trusted_tool(p, false)) {
+    let usable = landlock::mount::usable(|p| super::trusted_tool(p, false));
+    policy_file::needs_layer(&policy, &usable).map_err(|why| (1, policy_file::refusal(&why)))?;
+    let layer = match usable {
         Ok(bwrap) => {
             // Call 1a and N-1 (d): the store, and a Codex chat's own Codex
             // home, out of the tool domain's reach.
@@ -440,6 +450,8 @@ pub(crate) fn wrap(
         }
         other => other,
     };
+    let layer = policy_file::in_layer(layer, &policy, bridge_dir.as_deref(), ctx.chat)
+        .map_err(|why| (1, policy_file::refusal(&why)))?;
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
@@ -483,6 +495,9 @@ pub(crate) fn wrap(
     // the project home is the chat's to write (`project::harness_gate`).
     let mut gate =
         project::harness_gate(&harness, &helper, pi_pkg.as_deref(), bridge_dir.as_deref());
+    if let Some([_, over]) = &policy {
+        project::from_policy_file(&mut gate, over);
+    }
     if off.is_some() {
         // `--ungated` let the words through: no gate is claimed.
         gate.expected = false;
@@ -571,7 +586,9 @@ pub(crate) fn wrap(
             ctx.token,
         )
         .map_err(|e| (1, e))?;
-        if let Some(dir) = &bridge_dir {
+        if policy.is_some() {
+            crate::run::claude_gate::drop_own_hooks(&mut launch.args).map_err(|e| (1, e))?;
+        } else if let Some(dir) = &bridge_dir {
             crate::run::claude_gate::name_bridge(&mut launch.args, dir).map_err(|e| (1, e))?;
         }
     }
@@ -689,6 +706,8 @@ pub(crate) fn wrap(
         "ungatedByFlag": ungated_by_flag,
         // C38 (b): a program drives the chat, and can turn the gate off.
         "drivenByProgram": driven,
+        // G4: root's policy file with the gate, and where the chat sees it.
+        "policyFile": policy,
         // Case 283: the chat's own sign-in tunnel's hosts, or null (a
         // brokered chat's derm-egress, or a harness with none).
         "signInTunnel": route_hosts,

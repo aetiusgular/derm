@@ -1811,8 +1811,15 @@ fn no_gate_record<'e>(input: &CheckInput<'e>) -> Vec<Candidate<'e>> {
                 e.detail.pointer("/gate/expected").and_then(Value::as_bool) == Some(true);
             // `gate.route`, as `derm run` writes it for an agent account's
             // chat (`run::account_gate_record`; review F6R-1).
-            let flags_only = e.detail.pointer("/gate/route").and_then(Value::as_str)
-                == Some(derm_core::policy::GATE_ROUTE_SESSION_FLAGS);
+            // A driven chat's is in root's policy file (G4), and Codex lets a
+            // call through when that hook fails too.
+            let flags_only = matches!(
+                e.detail.pointer("/gate/route").and_then(Value::as_str),
+                Some(
+                    derm_core::policy::GATE_ROUTE_SESSION_FLAGS
+                        | derm_core::policy::GATE_ROUTE_POLICY_FILE
+                )
+            );
             let tapped = e.detail.pointer("/tap/on").and_then(Value::as_bool) == Some(true);
             if tapped && (expected || flags_only) {
                 watched.insert(e.chat_id.as_str(), !expected && flags_only);
@@ -3539,6 +3546,11 @@ mod tests {
         };
         let flags = check(
             &[
+                // A driven chat's gate (G4) is watched the same way.
+                start("a3", "policy-file"),
+                rec("q1", "a3", "approval", "call_q1", "bash"),
+                rec("q2", "a3", "tool.call", "call_q1", "bash"),
+                rec("q3", "a3", "tool.call", "call_q3", "bash"),
                 start("a1", "session-flags"),
                 // The model's call: a Code Mode cell, not judged.
                 tap("t1", "a1", "call_cell", "exec"),
@@ -3571,7 +3583,7 @@ mod tests {
             .map(|f| f.event_id.as_str())
             .collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec!["p2", "t3"], "{flags:?}");
+        assert_eq!(ids, vec!["p2", "q3", "t3"], "{flags:?}");
         let nested = flags.iter().find(|f| f.event_id == "p2").unwrap();
         assert!(nested.summary.contains("call_n2"), "{}", nested.summary);
         assert!(nested.summary.contains("Code Mode"), "{}", nested.summary);

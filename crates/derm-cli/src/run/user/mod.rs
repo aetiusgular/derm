@@ -74,6 +74,8 @@ pub(crate) mod macos;
 /// Step P (lane PA): a chat inside its project (`contracts/projects.md`
 /// section 2), the chat route's folders, variables and gateway entry.
 #[cfg(target_os = "linux")]
+pub(crate) mod policy_file;
+#[cfg(target_os = "linux")]
 pub(crate) mod project;
 pub(crate) mod slug;
 

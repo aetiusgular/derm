@@ -3090,3 +3090,84 @@ fn f1_the_tool_spec_carries_no_codex_listing() {
     assert!(st.inner.codex_mcp.is_some());
     assert_eq!(st.tool.unwrap().codex_mcp, None);
 }
+
+/// G4: root's policy folder goes into the layer read-only, after every other
+/// bind, with the hook's own chat in the tool folder; with none, the layer
+/// is what it was.
+#[test]
+fn g4_the_policy_file_is_bound_last_and_the_chat_is_in_the_tool_folder() {
+    let plain = argv(&layer(true), &[], None);
+    let gate = LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    };
+    let with = Layer {
+        policy: Some(["/r/codex".into(), "/etc/codex".into()]),
+        gate: Some(gate.clone()),
+        ..layer(true)
+    };
+    let a = argv(&with, &[], None);
+    assert_eq!(a[..plain.len()], plain);
+    assert_eq!(a[plain.len()..], ["--ro-bind", "/r/codex", "/etc/codex"]);
+    let json = serde_json::to_value(layer(true)).unwrap();
+    assert!(json.get("policy").is_none() && json.get("gate").is_none());
+    let back: Layer = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
+    let of = |l: &Layer| {
+        let mut files = tool_files(l, "/d", "/t", vec![]).into_iter();
+        files.find(|(n, _)| *n == GATE_FILE).map(|(_, b)| b)
+    };
+    assert_eq!(of(&layer(true)), None);
+    let read: LayerChat = serde_json::from_slice(&of(&with).unwrap()).unwrap();
+    assert_eq!(read, gate);
+}
+
+/// G4, run with the real bubblewrap and the chat's Landlock
+/// domain: the chat reads root's file at its place in `/etc`, and can
+/// neither write, replace nor unmount it.
+#[test]
+fn g4_a_chat_reads_the_bound_policy_file_and_cannot_change_it() {
+    let Some(derm) = ready() else { return };
+    let at = "/etc/opt";
+    if !std::path::Path::new(at).is_dir() {
+        eprintln!("not run: no {at} to bind over");
+        return;
+    }
+    let t = Tree::new();
+    t.own();
+    let from = t.p("policy");
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(format!("{from}/p"), "roots-policy").unwrap();
+    let mut spec = chat(&t, true);
+    let dir = spec.mount.as_ref().unwrap().tool_dir().unwrap();
+    let script = format!(
+        "echo read=$(cat {at}/p); \
+         (echo x >> {at}/p) 2>/dev/null && echo write=1 || echo write=0; \
+         mv {at}/p {at}/q 2>/dev/null && echo move=1 || echo move=0; \
+         touch {at}/new 2>/dev/null && echo make=1 || echo make=0; \
+         umount {at} 2>/dev/null && echo umount=1 || echo umount=0; \
+         echo gate=$({dir}/bash -c 'cat {dir}/{GATE_FILE}'); \
+         echo mount=$({dir}/bash -c 'grep \" {dir}/{GATE_FILE} ro\" /proc/self/mountinfo | wc -l'); \
+         (echo x > {dir}/{GATE_FILE}) 2>/dev/null && echo forge=1 || echo forge=0; \
+         mv {dir}/{GATE_FILE} {dir}/g 2>/dev/null && echo swap=1 || echo swap=0; \
+         mv {dir} {dir}2 2>/dev/null && echo away=1 || echo away=0"
+    );
+    let without = run_chat(&derm, &spec, &script).unwrap();
+    assert_ne!(kv(&without.1)["read"], "roots-policy", "{without:?}");
+    let layer = spec.mount.as_mut().unwrap();
+    layer.policy = Some([from.clone(), at.into()]);
+    layer.gate = Some(LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    });
+    let (code, text) = run_chat(&derm, &spec, &script).unwrap();
+    let got = kv(&text);
+    assert_eq!((code, got["read"].as_str()), (0, "roots-policy"), "{text}");
+    for k in ["write", "move", "make", "umount", "forge", "swap", "away"] {
+        assert_eq!(got[k], "0", "{k}: {text}");
+    }
+    assert_eq!(got["gate"], r#"{"bridge":"/b","chat":"c"}"#, "{text}");
+    assert_eq!(got["mount"], "1", "a read-only mount of its own: {text}");
+    let now = std::fs::read_to_string(format!("{from}/p")).unwrap();
+    assert_eq!(now, "roots-policy");
+}

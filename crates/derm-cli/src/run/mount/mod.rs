@@ -141,6 +141,25 @@ pub(crate) struct Layer {
     /// the chat's life ([`config_args`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_dirs: Vec<ConfigDir>,
+    /// G4: in a chat that a program drives, root's folder with the harness's
+    /// policy file, and the folder of `/etc` it goes over, read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<[String; 2]>,
+    /// G4: what that file's hook reads in the tool folder ([`GATE_FILE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LayerChat>,
+}
+
+/// G4: in the tool folder, the [`LayerChat`] of a chat that a program drives.
+pub(crate) const GATE_FILE: &str = "gate.json";
+
+/// G4: the chat and its bridge folder, for the hook of root's policy file,
+/// whose own arguments are the same in every chat of the account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerChat {
+    pub bridge: String,
+    pub chat: String,
 }
 
 /// F-1 fix round 3, review RR2-1: one folder Codex 0.167.2 reads a project
@@ -289,6 +308,8 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         shell_over: Vec::new(),
         tool_reads: p.tool_reads.clone(),
         config_dirs: Vec::new(),
+        policy: None,
+        gate: None,
     }
 }
 
@@ -356,6 +377,10 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             for (n, _) in layer.entry_names() {
                 t.exec.push(format!("{dir}/{n}"));
             }
+            // G4: Codex runs derm's hook through the tool shell.
+            if layer.gate.is_some() {
+                t.read.push(format!("{dir}/{GATE_FILE}"));
+            }
             // N-1 (d): a read, and no more, of what the tool shell needs
             // under a hidden folder (a Codex chat's shell snapshot).
             t.read.extend(resolve(&layer.tool_reads)?);
@@ -417,6 +442,9 @@ pub(crate) fn tool_files(
         MARKER,
         b"derm's tool shell adds its domain where this can be read\n".to_vec(),
     ));
+    if let Some(json) = layer.gate.as_ref().and_then(|g| serde_json::to_vec(g).ok()) {
+        v.push((GATE_FILE, json));
+    }
     v
 }
 
@@ -908,6 +936,9 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     // project (SBT-5's Codex app-server socket) is not undone by the bind.
     for h in &layer.hide {
         a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
+    }
+    if let Some([from, over]) = &layer.policy {
+        a.extend(["--ro-bind".into(), from.clone(), over.clone()]);
     }
 
     if let Some(fd) = info {

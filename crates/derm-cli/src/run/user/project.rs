@@ -372,7 +372,8 @@ pub(crate) struct Gate {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub expected: bool,
-    /// For `run.start`: `session-flags`, `cli-package`, `settings` or `none`.
+    /// For `run.start`: `session-flags`, `policy-file`, `cli-package`,
+    /// `settings` or `none`.
     pub how: &'static str,
     /// The start line.
     pub line: String,
@@ -626,43 +627,7 @@ fn harness_gate_only(
 /// plugin contract check, `tests/cli-contract/checks/dermCodex.mjs`, run at
 /// 0.163.0). `None` when `derm` is not a plain absolute path.
 pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<String>> {
-    let plain = |p: &str| {
-        p.starts_with('/')
-            && !p.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '\u{2018}' | '\u{2019}')
-            })
-    };
-    if !plain(derm) || !bridge.is_none_or(plain) {
-        return None;
-    }
-    let bridge = bridge.map_or_else(String::new, |b| format!(" --bridge '{b}'"));
-    // A derm that does not start would exit 127, which Codex reads as a
-    // non-blocking error and lets the call through. Codex blocks on exit 2
-    // only with a reason on stderr; exit 2 with an empty stderr is a failed
-    // hook and the call runs (`hooks/src/events/pre_tool_use.rs:268-283`,
-    // security review PI-S2). So any exit but 0 and 2 prints a reason and
-    // exits 2. derm's own exit 2 is its decision, with the reason already on
-    // stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
-    // usage line in `main.rs`), and passes as it is: the fallback said "no
-    // decision" under every real deny (BT2-4, P box test 2). Codex runs the
-    // line with its turn's shell and `-c` (`core/src/session/mod.rs:5805-5813`,
-    // `derive_exec_args("", false)`), the passwd shell when it is one Codex
-    // knows, else bash or zsh (`shell-command/src/shell_detect.rs:61-65,
-    // 363-383`; an account's is `/usr/sbin/nologin`, so bash), and with
-    // `$SHELL -lc` only when no turn shell is set
-    // (`hooks/src/engine/command_runner.rs:444-460`); so the line is plain
-    // POSIX (review F5R-3). A hook killed with bash itself (SIGINT to the shell)
-    // still has no status and fails open, which is why `expected` stays
-    // false.
-    let pre = format!(
-        "'{derm}' hook codex pre{bridge}; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
-    );
-    let post = format!("'{derm}' hook codex post{bridge}");
-    let events = [
-        ("PreToolUse", "pre_tool_use", pre, 120u64),
-        ("PostToolUse", "post_tool_use", post, 30u64),
-    ];
+    let events = codex_hook_lines(derm, bridge.map(|b| ["--bridge", b]))?;
     let mut hooks = toml_edit::InlineTable::new();
     let mut state = toml_edit::InlineTable::new();
     for (event, label, command, timeout) in events.iter() {
@@ -709,6 +674,84 @@ pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<St
         "-c".into(),
         crate::run::plan::CODEX_SANDBOX_OFF.into(),
     ])
+}
+
+/// An event of derm's Codex gate: its name, its label in a trust key, the
+/// command line and the timeout.
+type CodexHook = (&'static str, &'static str, String, u64);
+
+/// derm's two Codex hooks, each naming its chat with `named`, a flag and a
+/// path. `None` when a path is not a plain absolute one.
+fn codex_hook_lines(derm: &str, named: Option<[&str; 2]>) -> Option<[CodexHook; 2]> {
+    let plain = |p: &str| {
+        p.starts_with('/')
+            && !p.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '\u{2018}' | '\u{2019}')
+            })
+    };
+    if !plain(derm) || !named.is_none_or(|[_, path]| plain(path)) {
+        return None;
+    }
+    let named = named.map_or_else(String::new, |[flag, path]| format!(" {flag} '{path}'"));
+    // A derm that does not start would exit 127, which Codex reads as a
+    // non-blocking error and lets the call through. Codex blocks on exit 2
+    // only with a reason on stderr; exit 2 with an empty stderr is a failed
+    // hook and the call runs (`hooks/src/events/pre_tool_use.rs:268-283`,
+    // security review PI-S2). So any exit but 0 and 2 prints a reason and
+    // exits 2. derm's own exit 2 is its decision, with the reason already on
+    // stderr (`hook::fail_closed`, `claude_format::codex::block_pre`, the
+    // usage line in `main.rs`), and passes as it is: the fallback said "no
+    // decision" under every real deny (BT2-4, P box test 2). Codex runs the
+    // line with its turn's shell and `-c` (`core/src/session/mod.rs:5805-5813`,
+    // `derive_exec_args("", false)`), the passwd shell when it is one Codex
+    // knows, else bash or zsh (`shell-command/src/shell_detect.rs:61-65,
+    // 363-383`; an account's is `/usr/sbin/nologin`, so bash), and with
+    // `$SHELL -lc` only when no turn shell is set
+    // (`hooks/src/engine/command_runner.rs:444-460`); so the line is plain
+    // POSIX (review F5R-3). A hook killed with bash itself (SIGINT to the shell)
+    // still has no status and fails open, which is why `expected` stays
+    // false.
+    let pre = format!(
+        "'{derm}' hook codex pre{named}; s=$?; [ \"$s\" -eq 0 ] || [ \"$s\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \"$s\""
+    );
+    let post = format!("'{derm}' hook codex post{named}");
+    Some([
+        ("PreToolUse", "pre_tool_use", pre, 120),
+        ("PostToolUse", "post_tool_use", post, 30),
+    ])
+}
+
+/// G4: the text of Codex's `requirements.toml` for an account's chats that a
+/// program drives. Codex takes these hooks as managed: on whatever a
+/// setting says, with no trust to give (`append_managed_requirement_handlers`,
+/// `hooks/src/engine/discovery.rs`), and a feature pinned here holds over
+/// every config (`normalize_candidate`, `core/src/config/managed_features.rs`,
+/// both at `rust-v0.167.2`).
+pub(crate) fn codex_policy(derm: &str, gate: &str) -> Option<String> {
+    let mut t = String::from("[features]\nhooks = true\n");
+    for off in ["plugins", "apps", "skill_mcp_dependency_install"] {
+        t.push_str(&format!("{off} = false\n"));
+    }
+    t.push_str("\n[hooks]\nmanaged_dir = \"/etc/codex\"\n");
+    for (event, _, line, timeout) in codex_hook_lines(derm, Some(["--layer", gate]))? {
+        let line = toml_edit::Value::from(line);
+        t.push_str(&format!(
+            "\n[[hooks.{event}]]\nmatcher = \"*\"\n\n[[hooks.{event}.hooks]]\ntype = \"command\"\ncommand = {line}\ntimeout = {timeout}\n"
+        ));
+    }
+    Some(t)
+}
+
+/// G4: derm's gate in a chat whose hooks are in root's policy file, bound
+/// over `over`: one gate, so none of derm's hooks on the line. Codex's other
+/// pins stay there.
+pub(crate) fn from_policy_file(gate: &mut Gate, over: &str) {
+    if let Some(i) = gate.args.iter().position(|w| w.starts_with("hooks=")) {
+        gate.args.drain(i - 1..=i);
+    }
+    gate.how = derm_core::policy::GATE_ROUTE_POLICY_FILE;
+    gate.line = format!("derm run: derm's gate reaches this chat from root's policy file, read-only at {over} in this chat alone");
 }
 
 /// Lane PG, call 1a: the harnesses whose tool commands derm's tool shell can
@@ -1785,5 +1828,19 @@ mod tests {
             tool_shell_route("claude-code") && tool_shell_route("codex") && tool_shell_route("pi")
         );
         assert!(!tool_shell_route("gemini"));
+    }
+
+    /// G4: with the gate in root's policy file, Codex's line keeps every pin
+    /// of derm's and none of derm's hooks.
+    #[test]
+    fn g4_codexs_line_keeps_its_pins_beside_the_policy_file() {
+        let whole = harness_gate("codex", "/usr/local/bin/derm", None, Some("/b"));
+        let mut g = harness_gate("codex", "/usr/local/bin/derm", None, Some("/b"));
+        from_policy_file(&mut g, "/etc/codex");
+        assert!(whole.args[1].starts_with("hooks="), "{:?}", whole.args);
+        assert_eq!(g.args, whole.args[2..]);
+        assert!(g.args.contains(&"features.hooks=true".to_string()));
+        assert_eq!((g.how, g.expected), ("policy-file", false));
+        assert!(g.line.contains("/etc/codex"), "{}", g.line);
     }
 }

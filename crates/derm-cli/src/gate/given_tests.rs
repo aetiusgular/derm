@@ -382,3 +382,37 @@ fn a_linked_policy_is_a_control_file_by_the_paths_that_lead_to_it() {
     check();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// G4: the hook of root's policy file takes its chat only from a file that
+/// is itself a read-only mount, the last one at that place.
+#[cfg(target_os = "linux")]
+#[test]
+fn g4_a_chat_in_the_layer_counts_only_from_a_read_only_mount() {
+    let h = home("layer");
+    let file = h.join("gate.json");
+    let f = file.to_str().unwrap();
+    let line = |at: &str, opts: &str| format!("30 20 0:1 / {at} {opts} - tmpfs tmpfs rw\n");
+    let text = r#"{"bridge":"/run/derm-agent/1/c","chat":"chat-1"}"#;
+    std::fs::write(&file, text).unwrap();
+    let got = layer_chat(&line(f, "ro,nosuid"), f).unwrap();
+    assert_eq!(
+        (got.bridge.as_str(), got.chat.as_str()),
+        ("/run/derm-agent/1/c", "chat-1")
+    );
+    let no = |info: &str| assert_eq!(layer_chat(info, f), None, "{info}");
+    no("");
+    no(&line(f, "rw,nosuid"));
+    no(&line(h.to_str().unwrap(), "ro"));
+    no(&(line(f, "ro") + &line(f, "rw")));
+    for bad in [
+        "",
+        "{}",
+        r#"{"bridge":"b","chat":"chat-1"}"#,
+        r#"{"bridge":"/b","chat":"../x"}"#,
+    ] {
+        std::fs::write(&file, bad).unwrap();
+        no(&line(f, "ro"));
+    }
+    std::fs::remove_file(&file).unwrap();
+    no(&line(f, "ro"));
+}
