@@ -736,9 +736,7 @@ fn b2_macos_probe_prints_the_line_agents_check_parses() {
 #[test]
 fn m13_macos_probe_says_why_first_and_an_unclear_probe_gives_no_line() {
     use super::macos::install::probe::{parse_probe_line, run_report, ProbeTargets};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = l.local_addr().unwrap();
-    drop(l);
+    let closed = super::macos::install::probe::tests::closed();
     let to = ProbeTargets {
         tcp4: closed,
         tcp6: closed,
