@@ -1237,6 +1237,26 @@ fn codex_signs_in_with_its_device_flow() {
     );
 }
 
+/// C47: Codex's sign-in commands name their Codex home to `derm landlock`,
+/// which looks for a `.env` there before they start.
+#[cfg(target_os = "linux")]
+#[test]
+fn c47_codexs_sign_in_commands_have_their_home_checked() {
+    let a = Account {
+        slug: "plus".into(),
+        name: "derm-plus".into(),
+        uid: 1,
+        subscription: "Plus".into(),
+        home: "/var/lib/derm/agents/plus".into(),
+    };
+    let home = |h: &str| {
+        let v: serde_json::Value = serde_json::from_str(&login_spec(&a, h)).unwrap();
+        v["codexHome"].clone()
+    };
+    assert_eq!(home("codex"), "/var/lib/derm/agents/plus/signin/codex");
+    assert!(home("claude-code").is_null() && home("pi").is_null());
+}
+
 // ---- the tunnel ----
 
 #[test]

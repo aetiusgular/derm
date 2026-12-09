@@ -110,6 +110,27 @@ fn ungated_decision(
 /// C38 (b): the one line for a chat a program drives.
 const DRIVEN: &str = "derm run: a program drives this chat, and that program can turn derm's gate off: start it only with a program you trust.";
 
+/// C47: the refusal of one of Codex's words that let another program drive it.
+fn no_codex_driver(word: &str) -> String {
+    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal, or without an account. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+}
+
+/// Whether a program drives the chat (Claude Code's, C38 (b)), or the refusal
+/// of Codex's words for it (C47; `--ungated` does not change it). `kernel` is
+/// [`admit`]'s: its refusal comes first.
+fn driven_by_program(
+    kernel: Option<&str>,
+    harness: &str,
+    words: &[String],
+) -> Result<bool, (u8, String)> {
+    if harness == "codex" && kernel.is_none() {
+        if let Some(w) = super::codex_words::driver_word(words) {
+            return Err((1, no_codex_driver(w)));
+        }
+    }
+    Ok(super::codex_words::driven(harness, words))
+}
+
 /// What an ungated account chat leaves open, said before it starts.
 fn ungated_lines(harness: &str) -> [String; 3] {
     let what = if harness == "other" {
@@ -222,8 +243,10 @@ pub(crate) fn wrap(
     let off = (harness == "codex")
         .then(|| super::codex_words::gate_off(ctx.words))
         .flatten();
+    let kernel = kernel_refusal();
+    let driven = driven_by_program(kernel.as_deref(), &harness, ctx.words)?;
     let ungated_by_flag = admit(
-        kernel_refusal(),
+        kernel,
         &harness,
         gated,
         off.as_deref(),
@@ -231,8 +254,8 @@ pub(crate) fn wrap(
         ctx.token.is_some(),
         &mut |line| eprintln!("{line}"),
     )?;
-    // C38 (b): said and recorded, not refused.
-    let driven = !ungated_by_flag && super::codex_words::driven(&harness, ctx.words);
+    // C38 (b): a Claude Code one is said and recorded, not refused.
+    let driven = driven && !ungated_by_flag;
     if driven {
         eprintln!("{DRIVEN}");
     }
@@ -2368,6 +2391,65 @@ mod tests {
             let mut p = Vec::new();
             assert!(!admit(7, "codex", true, None, flag, true, &mut p).unwrap());
         }
+    }
+
+    /// C47 (red first): on an account Codex's words that let another program
+    /// drive it are refused wherever they stand before a `--`, and the text
+    /// says what to do. A prompt that holds one among other words starts. One
+    /// driving Claude Code starts with C38 (b)'s line.
+    #[test]
+    fn c47_codexs_words_for_a_driving_program_are_refused_on_an_account() {
+        let by = |kernel: Option<&str>, h: &str, line: &[&str]| {
+            let words: Vec<String> = line.iter().map(|w| w.to_string()).collect();
+            driven_by_program(kernel, h, &words)
+        };
+        for word in ["app-server", "exec-server", "remote-control", "mcp-server"] {
+            for line in [
+                &[word][..],
+                &["-m", "x", word, "--listen", "stdio://"],
+                &[word, "proxy"],
+                &["hi", word],
+                &["fix it", "--oss", word],
+                &["exec", word],
+                &["-m", word],
+                &["debug", word],
+                &[word, "--", "hi"],
+            ] {
+                let (code, why) = by(None, "codex", line)
+                    .err()
+                    .unwrap_or_else(|| panic!("{line:?} started"));
+                assert_eq!(code, 1);
+                for w in [
+                    word,
+                    "not supported",
+                    "yet",
+                    "in a terminal",
+                    "without an account",
+                    "in quotes with other words",
+                    "after a second --",
+                ] {
+                    assert!(why.contains(w), "{w}: {why}");
+                }
+                assert!(!why.contains(UNGATED_FLAG), "{why}");
+                // The kernel's refusal is the one given (`admit`).
+                assert_eq!(by(Some("old"), "codex", line), Ok(false));
+            }
+        }
+        for line in [
+            &[][..],
+            &["fix the app-server tests"],
+            &["exec", "--json", "why does remote-control fail?"],
+            &["exec", "say", "hi"],
+            &["--", "app-server"],
+            &["exec", "--json", "--", "app-server"],
+            &["-C", "app-server/src", "go"],
+            &["resume", "--last"],
+        ] {
+            assert_eq!(by(None, "codex", line), Ok(false), "{line:?}");
+        }
+        let stream = ["-p", "--input-format", "stream-json"];
+        assert_eq!(by(None, "claude-code", &stream), Ok(true));
+        assert_eq!(by(None, "claude-code", &["-p", "app-server"]), Ok(false));
     }
 
     /// Review U-1: a harness with a gate, started by words that turn it off,

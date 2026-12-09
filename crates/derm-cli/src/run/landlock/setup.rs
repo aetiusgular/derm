@@ -146,6 +146,7 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     let codex_text = layout::codex_home(&s.account_home, &id);
     let codex = if s.harness == "codex" {
         let fd = private_dir(&proj, layout::CODEX_HOME, me, &codex_text)?;
+        codex_dotenv_refusal(&fd, &codex_text)?;
         for r in crate::run::user::project::CODEX_TOOL_READS {
             if let Err(why) = sub_dirs(&fd, r, &format!("{codex_text}/{r}")) {
                 eprintln!(
@@ -643,6 +644,55 @@ fn plain_text(dir: &OwnedFd, name: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// This account's name for `sudo -u`: derm's setup runs as the account.
+fn my_name() -> String {
+    crate::run::user::anchor::account_by_uid(euid())
+        .map_or_else(|| format!("'#{}'", euid()), |a| a.name)
+}
+
+/// [`codex_dotenv_refusal`] for the Codex home at `path`: the account's
+/// sign-in store, for `derm agents login`, `logout` and `status`.
+pub(crate) fn codex_home_refusal(path: &str) -> Result<(), String> {
+    match super::rule_fd(path)? {
+        Some(dir) => codex_dotenv_refusal(&dir.into(), path),
+        None => Ok(()),
+    }
+}
+
+/// C47: Codex does not start on an account while anything named `.env` is in
+/// the Codex home it gets, whatever it is; no link is followed. Neither derm nor
+/// Codex makes one there (Codex 0.167.2 only reads it, `arg0/src/lib.rs`).
+fn codex_dotenv_refusal(codex: &OwnedFd, codex_home: &str) -> Result<(), String> {
+    let name = cname(".env")?;
+    // SAFETY: `st` is written by the kernel; `name` lives across the call.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    let r = unsafe {
+        libc::fstatat(
+            codex.as_raw_fd(),
+            name.as_ptr(),
+            &mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    let shown = format!("{codex_home}/.env");
+    if r != 0 {
+        let e = std::io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(()),
+            _ => Err(format!("{shown}: {e}; Codex does not start")),
+        };
+    }
+    let rm = if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        "rm -r"
+    } else {
+        "rm"
+    };
+    Err(format!(
+        "{shown} is there, and Codex does not start on an agent account with it. Neither derm nor Codex puts one there. Remove it as the account and start again: sudo -u {} {rm} {shown}",
+        my_name()
+    ))
+}
+
 /// Review R2's rest: an agent account's Claude Code reads its user settings
 /// from `<project home>/.claude/settings.json`, which the chat writes, and
 /// applies its `env` over the process's (2.1.322; review run "st6"). derm
@@ -663,12 +713,9 @@ fn claude_settings_refusal(home: &OwnedFd, project_home: &str) -> Result<(), Str
     };
     use crate::run::claude_gate::{org_settings_refusal, ORG_SETTINGS};
     let org = format!("{project_home}/.claude/{ORG_SETTINGS}");
-    // This runs as the account, whose folder it is.
-    let me = crate::run::user::anchor::account_by_uid(euid())
-        .map_or_else(|| format!("'#{}'", euid()), |a| a.name);
     org_settings_refusal(
         &org,
-        &format!(": sudo -u {me} rm {org}"),
+        &format!(": sudo -u {} rm {org}", my_name()),
         plain_text(&dir, ORG_SETTINGS),
     )?;
     let Some(text) = plain_text(&dir, "settings.json")
@@ -1512,6 +1559,82 @@ mod tests {
         std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700)).unwrap();
         let e = make(&setup(&a.0, "codex", Vec::new())).err();
         assert!(!e.unwrap_or_default().contains("remote-settings"));
+    }
+
+    /// C47 (red first): anything named `.env` in the account's Codex home
+    /// stops a Codex chat, a link to nowhere too, and the text says how to
+    /// remove it. derm's own setup never makes one.
+    #[test]
+    fn c47_a_dotenv_in_codexs_home_stops_the_start() {
+        let a = account();
+        let store = a.0.join("signin/codex");
+        std::fs::create_dir_all(&store).unwrap();
+        for d in [a.0.join("signin"), store] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let s = setup(&a.0, "codex", Vec::new());
+        make(&s).unwrap();
+        let file = a.0.join("projects").join(&s.project).join(".codex/.env");
+        assert!(std::fs::symlink_metadata(&file).is_err());
+        let refused = |what: &str, rm: &str| {
+            let e = make(&s).expect_err(what);
+            assert!(e.contains("sudo -u "), "{what}: {e}");
+            assert!(
+                e.ends_with(&format!(" {rm} {}", file.display())),
+                "{what}: {e}"
+            );
+        };
+        for text in ["", "A=1\n"] {
+            std::fs::write(&file, text).unwrap();
+            refused("a file", "rm");
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        refused("a file no one can read", "rm");
+        std::fs::remove_file(&file).unwrap();
+        for to in ["/dev/null", "/nowhere/at/all", ".env"] {
+            std::os::unix::fs::symlink(to, &file).unwrap();
+            refused("a link", "rm");
+            assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+            std::fs::remove_file(&file).unwrap();
+        }
+        std::fs::create_dir(&file).unwrap();
+        refused("a folder", "rm -r");
+        std::fs::remove_dir(&file).unwrap();
+        let c = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        refused("a FIFO, never waited on", "rm");
+        std::fs::remove_file(&file).unwrap();
+        make(&s).unwrap();
+        // The project home's own is not Codex's, and other harnesses' chats
+        // do not read Codex's.
+        let home = a.0.join("projects").join(&s.project).join("home/.env");
+        std::fs::write(home, "A=1\n").unwrap();
+        make(&s).unwrap();
+    }
+
+    /// C47: the same check for the sign-in store, the Codex home `derm agents
+    /// login`, `logout` and `status` give it, before anything runs.
+    #[test]
+    fn c47_a_dotenv_in_codexs_sign_in_store_stops_its_commands() {
+        let a = account();
+        let store = a.0.join("signin/codex");
+        std::fs::create_dir_all(&store).unwrap();
+        let at = store.to_str().unwrap();
+        assert_eq!(codex_home_refusal(at), Ok(()));
+        let file = store.join(".env");
+        std::os::unix::fs::symlink("/nowhere/at/all", &file).unwrap();
+        let e = codex_home_refusal(at).unwrap_err();
+        assert!(e.ends_with(&format!(" rm {}", file.display())), "{e}");
+        let spec = super::super::Spec {
+            codex_home: Some(at.into()),
+            ..Default::default()
+        };
+        let none = ["/nowhere/codex".to_string()];
+        assert_eq!(super::super::codex_home_stops(&spec, &none), Some(126));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(super::super::codex_home_stops(&spec, &none), None);
+        assert_eq!(codex_home_refusal("/nowhere/at/all"), Ok(()));
     }
 
     fn pi_store(a: &Tmp) {
