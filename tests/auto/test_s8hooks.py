@@ -125,6 +125,18 @@ class Hooks(unittest.TestCase):
             self.assertEqual(len(got), 1, text[:40])
             self.assertIn(want, (None, got[0]))
 
+    def test_f8_derms_own_unit_pointed_at_a_build_is_found(self):
+        """derm's units say %h, the home of the user whose unit it is."""
+        real = (VM.parents[1] / "crates/derm-daemon/units/derm-daemon.service").read_text()
+        own, at = "ExecStart=%h/.local/bin/derm-daemon ", "home/tester/.config/systemd/user/derm-daemon.service"
+        self.assertIn(own, real)
+        self.put(at, real)
+        self.assertEqual(self.find()[0], [])
+        # By its text (no such file here), and by the .cargo-lock beside it.
+        for to in ("%h/derm/target/debug/derm-daemon", "%h/derm/out/derm-daemon"):
+            f = self.put(at, real.replace(own, f"ExecStart={to} "))
+            self.assertEqual(self.find()[0], [(f, to)])
+
     def test_a_linked_folder_is_followed_once_or_fails(self):
         self.put("srv/dots/hooks/pre.sh", f"{self.build} hook claude-code pre\n")
         at = self.d / "home/tester/.claude"
