@@ -20,6 +20,12 @@ STANDIN_BIN = HERE / "standins" / "bin"
 LIMITS = HERE / "standins" / "limits"
 
 from autolib import vmhelper  # noqa: E402
+from autolib.common import DEFAULTS as _DEFAULTS  # noqa: E402
+
+# The DEFAULTS that name a place to connect to, but the results remote: each a
+# local dead end in AutoCase (review round 17, section 3).
+URL_KEYS = sorted(k for k, v in _DEFAULTS.items()
+                  if isinstance(v, str) and ("://" in v or v.startswith("git@")) and k != "results_remote")
 
 # auto-egress's class file, which each start of the VM writes: never /run's.
 vmhelper.EGRESS_CLASS = str(Path(tempfile.mkdtemp(prefix="derm-auto-test-")) / "class")
@@ -78,6 +84,12 @@ class AutoCase(unittest.TestCase):
             "vram_log": str(self.tmp / "vram-watchdog.log"),
             "gpu_reread_s": 0,
             "dpkg_lock": str(self.tmp / "no-dpkg-lock"),
+            # Review round 17: no test reaches a real host. The case's own
+            # bare remote, and every other URL of DEFAULTS a local dead end
+            # (nothing listens on port 9); a test that needs one sets its
+            # stand-in's.
+            "results_remote": str(remote),
+            **{k: "http://127.0.0.1:9/" for k in URL_KEYS},
         }
         (self.tmp / "vm-kernel").write_text(os.uname().release + "\n")
         (self.tmp / "vram-watchdog.log").write_text("2026-12-04T01:00:00-08:00 vram=40 core,power=30,100.0\n")
@@ -87,10 +99,20 @@ class AutoCase(unittest.TestCase):
         self.cfg_path.write_text(json.dumps(self.cfg))
         os.environ["DERM_AUTO_CONFIG"] = str(self.cfg_path)
         os.environ["DERM_AUTO_NOW"] = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        # Git refuses ssh and https outright, whatever a test forgets; and
+        # load_cfg refuses a config naming a real host (common.RealHostError).
+        self._env_was = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST")}
+        os.environ["GIT_ALLOW_PROTOCOL"] = "file"
+        os.environ["DERM_AUTO_TEST"] = "1"
 
     def tearDown(self):
         os.environ.pop("DERM_AUTO_CONFIG", None)
         os.environ.pop("DERM_AUTO_NOW", None)
+        for k, v in self._env_was.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
         self._tmp.cleanup()
 
     def set_now(self, dt):

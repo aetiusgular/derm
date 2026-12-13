@@ -45,6 +45,24 @@ class SecretError(Exception):
     pass
 
 
+class RealHostError(RuntimeError):
+    """Under DERM_AUTO_TEST=1 (tests/auto's AutoCase), a config value names a
+    real host: tests never reach one (review round 17, section 3)."""
+
+
+# The hosts a test must never reach; a test's config naming one is refused.
+REAL_HOSTS = ("github.com", "anthropic.com", "openai.com", "ntfy.sh", "openrouter.ai")
+
+
+def _real_hosts(cfg, where=""):
+    for k, v in (cfg.items() if isinstance(cfg, dict) else enumerate(cfg) if isinstance(cfg, list) else ()):
+        name = "%s%s" % (where, k)
+        if isinstance(v, (dict, list)):
+            yield from _real_hosts(v, name + ".")
+        elif isinstance(v, str) and any(h in v.lower() for h in REAL_HOSTS):
+            yield name
+
+
 def load_cfg():
     path = os.environ.get("DERM_AUTO_CONFIG", CONFIG)
     cfg = json.loads(json.dumps(DEFAULTS))
@@ -58,6 +76,10 @@ def load_cfg():
             cfg[k].update(v)
         else:
             cfg[k] = v
+    if os.environ.get("DERM_AUTO_TEST") == "1":
+        bad = sorted(_real_hosts(cfg))
+        if bad:
+            raise RealHostError("a test's config names a real host in %s; tests use stand-ins" % ", ".join(bad))
     return cfg
 
 
