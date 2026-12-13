@@ -807,5 +807,76 @@ class Round6(unittest.TestCase):
             self.assertIn("new.openai.com", planlive.KNOWN)
 
 
+class V3(unittest.TestCase):
+    """G4 v3 (Tony's C52 ruling): driven Claude Code chats on accounts stay
+    refused (C48), so the step checks that refusal instead of Claude Code's
+    route; Codex's part is as before."""
+
+    REFUSAL = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that "
+               "program cannot change; the chat does not start: derm cannot yet tell whether this account's Claude "
+               "Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so "
+               "a program cannot drive a Claude Code chat on an agent account yet; run Claude Code in a terminal, or "
+               "without an account; not starting the harness")
+
+    def test_only_derms_c48_refusal_with_nothing_started_counts(self):
+        self.assertEqual(planlive.c48_judge(1, self.REFUSAL, False), planlive.C48)
+        for rc, err, started, why in [
+            (1, self.REFUSAL, True, "a Claude Code process"),
+            (0, "", False, "exited 0"),
+            (126, self.REFUSAL, False, "exited 126"),
+            (1, "derm run: Landlock ABI 6 is needed; not starting the harness", False, "not C48's refusal"),
+        ]:
+            got = planlive.c48_judge(rc, err, started)
+            self.assertTrue(got.startswith("not settled: ") and why in got, got)
+
+    def test_the_last_line_takes_codexs_route_b_beside_c48(self):
+        self.assertEqual(planlive.route({"claude-code": planlive.C48, "codex": "route B"}), planlive.V3_LINE)
+        self.assertEqual(planlive.route({"claude-code": planlive.C48, "codex": "not settled"}), "codex: not settled")
+
+    def test_with_derms_line_the_step_checks_c48_and_never_runs_claude_code(self):
+        """main with derm's line given: Claude Code is never asked for its
+        plan, the up-front line is not printed, and C48's refusal passes."""
+        ran = []
+
+        def one(h, user, store, results=None, refused_all=None):
+            ran.append(h)
+            results[h] = "route B"
+            return True  # signed in, as `one` says
+
+        with tempfile.TemporaryDirectory() as d:
+            for h in ("claude-code", "codex"):
+                os.mkdir(Path(d, h))
+            with mock.patch.object(planlive, "one", one), mock.patch.object(planlive, "control", return_value=None), \
+                    mock.patch.object(planlive, "c48", return_value=planlive.C48) as c48, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = planinfo.safely(planlive.main, "me", d, None, "/usr/local/bin/derm", "tester", "box", "/srv/agents/pa")
+        text = out.getvalue()
+        self.assertEqual((rc, ran), (0, ["codex"]), text)
+        c48.assert_called_once_with("/usr/local/bin/derm", "tester", "box", "/srv/agents/pa", "me")
+        self.assertNotIn(planlive.UP_FRONT, text)
+        self.assertIn("claude-code: route: " + planlive.C48 + "\n", text)
+        self.assertTrue(text.endswith("PASS: " + planlive.V3_LINE + "\n"), text)
+
+    def test_the_c48_run_is_derms_driven_claude_code_line_as_the_person(self):
+        got = {}
+
+        def run(argv, **kw):
+            got["argv"], got["kw"] = argv, kw
+            return subprocess.CompletedProcess(argv, 1, "", self.REFUSAL + "\n")
+
+        with mock.patch.object(planlive.subprocess, "run", run), \
+                mock.patch.object(planlive, "account_started", return_value=False), \
+                mock.patch.object(planlive.pwd, "getpwnam", return_value=mock.Mock(pw_uid=1001)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(planlive.c48("/usr/local/bin/derm", "tester", "box", "/srv/agents/pa", "derm-box"),
+                             planlive.C48)
+        a = got["argv"]
+        self.assertEqual(a[:3], ["/usr/sbin/runuser", "-u", "tester"])
+        i = a.index("/usr/local/bin/derm")
+        self.assertEqual(a[i:], ["/usr/local/bin/derm", "run", "claude-code", "--account", "box", "--cwd", "/srv/agents/pa",
+                                 "--", "-p", "--input-format", "stream-json"])
+        self.assertEqual(got["kw"].get("stdin"), subprocess.DEVNULL)
+
+
 if __name__ == "__main__":
     unittest.main()

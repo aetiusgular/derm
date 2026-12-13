@@ -2,6 +2,12 @@
 vendor for the plan when it may reach the hosts an account chat's tunnel
 admits, and does the vendor confirm it? No model turn.
 
+G4 v3 (Tony's C52 ruling): with derm's line given (the step gives it), Claude
+Code's part is instead derm's own driven Claude Code line on the account, which
+C48 must refuse: exit 1, C48's words, no Claude Code process of the account
+(`c48`, `c48_judge`). The last line is then V3_LINE. Without derm's line,
+Claude Code's route is probed as below, which the tests keep.
+
 Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel
 does not admit. So as derm stands, Claude Code's verdict cannot be "route B":
 at most "route B needs api.anthropic.com", which is Tony's call. This is read
@@ -118,6 +124,13 @@ NOTHING = "asked nothing"
 UP_FRONT = ("Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel does not admit, "
             "so as derm stands its verdict cannot be route B (read at 2.1.308)")
 ALL_B = "route B for each harness: the vendor confirmed each plan through admitted hosts only"
+# G4 v3 (Tony's C52 ruling, 12 Dec 22:34 PST): a driven Claude Code chat on an
+# account stays refused (C48), and no Claude Code plan check is built, so with
+# derm's line given the step checks that refusal instead of Claude Code's route.
+C48 = "refused by C48"
+C48_WORDS = ("a program drives this chat", "Team or Enterprise", "not starting the harness")
+V3_LINE = "Codex: route B, the vendor confirmed its plan through admitted hosts only; Claude Code: " + C48 + \
+    ", a chat a program drives does not start on the account"
 # Review R3-L2: what a rewritten stored sign-in does not tell apart.
 CODEX_BLIND = ("plan from a new id_token: not checked; another process renewing on the same store during the step "
                "would look the same")
@@ -277,9 +290,49 @@ def has_plan(answer):
 
 def route(verdicts):
     """The last line, from each harness's verdict."""
+    if verdicts.get("claude-code") == C48 and verdicts.get("codex") == "route B" and len(verdicts) == 2:
+        return V3_LINE
     if verdicts and all(v == "route B" for v in verdicts.values()):
         return ALL_B
-    return "; ".join(f"{h}: {v}" for h, v in verdicts.items() if v != "route B")
+    return "; ".join(f"{h}: {v}" for h, v in verdicts.items() if v not in ("route B", C48))
+
+
+def c48_judge(rc, err, started):
+    """Claude Code's verdict under G4 v3: C48's refusal from derm, exit 1, and
+    no Claude Code process of the account; anything else is not settled."""
+    if started:
+        return "not settled: a Claude Code process of the account started"
+    if rc != 1:
+        return f"not settled: derm exited {rc}, not 1"
+    if not all(w in err for w in C48_WORDS):
+        return "not settled: derm's refusal is not C48's refusal"
+    return C48
+
+
+def account_started(user):
+    """Whether a Claude Code process of `user` is running."""
+    r = subprocess.run(["pgrep", "-u", user, "-f", "claude"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       check=False)
+    return r.returncode == 0
+
+
+def c48(derm, person, account, cwd, user):
+    """derm's driven Claude Code line on the account, as the person, with no
+    input: C48 refuses it before anything runs as the account."""
+    uid = pwd.getpwnam(person).pw_uid
+    argv = ["/usr/sbin/runuser", "-u", person, "--", "env", f"HOME=/home/{person}", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            derm, "run", "claude-code", "--account", account, "--cwd", cwd, "--", "-p", "--input-format", "stream-json"]
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT, check=False)
+        rc, err = r.returncode, r.stderr
+    except subprocess.TimeoutExpired:
+        rc, err = "a timeout", ""
+    started = account_started(user)
+    print(f"claude-code, a chat a program drives, through derm on the account:\n    derm exited {rc}")
+    for line in [x for x in err.splitlines() if x.strip()][-3:]:
+        print("    derm said: " + "".join(c for c in line if c.isprintable())[:600])
+    print(f"    a Claude Code process of the account: {'yes' if started else 'none'}")
+    return c48_judge(rc, err, started)
 
 
 def strip_comments(text):
@@ -668,11 +721,14 @@ def one(harness, user, store, results=None, refused_all=None):
         sys.stdout.flush()
 
 
-def main(user, stores, harness_rs=None):
+def main(user, stores, harness_rs=None, derm=None, person=None, account=None, cwd=None):
+    """With derm's line (`derm`, `person`, `account`, `cwd`), Claude Code's
+    part is C48's refusal (G4 v3); without it, Claude Code's route as in the
+    earlier rounds, which the tests keep."""
     planinfo.on_term()
     if harness_rs:
         set_hosts(harness_rs)
-    if "api.anthropic.com" not in HOSTS["claude-code"]:
+    if not derm and "api.anthropic.com" not in HOSTS["claude-code"]:
         print(UP_FRONT)
     first = control(user)
     if first:
@@ -682,6 +738,10 @@ def main(user, stores, harness_rs=None):
     for h in ("claude-code", "codex"):
         if not stat.S_ISDIR(os.stat(f"{stores}/{h}").st_mode):
             raise planinfo.Told("no sign-in store")
+        if derm and h == "claude-code":
+            results[h] = c48(derm, person, account, cwd, user)
+            print(f"{h}: route: {results[h]}")
+            continue
         bad |= planinfo.safely(lambda h=h: (one(h, user, f"{stores}/{h}", results, refused) or planinfo.fail_unsigned()))
     print("DNS lookups the account table rejected during the step, for every agent account: " +
           dns_delta(dns, dns_reading()))
@@ -689,8 +749,9 @@ def main(user, stores, harness_rs=None):
     if last != first:
         raise planinfo.Told(f"the control changed during the step: {first or 'refused as it should be'}, then {last}")
     line = route(results)
-    if bad or line != ALL_B:
-        raise planinfo.Told(line + ("" if not bad or line != ALL_B else ", but a harness failed"))
+    good = ALL_B if not derm else V3_LINE
+    if bad or line != good:
+        raise planinfo.Told(line + ("" if not bad or line != good else ", but a harness failed"))
     print("PASS: " + line)
 
 

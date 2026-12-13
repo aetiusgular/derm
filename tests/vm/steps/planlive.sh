@@ -2,12 +2,16 @@
 # harness: claude-code,codex
 # qwen: no
 # timeout: 420
-# source: goal G4, the plan check's route B (docs auto_G4_plan.md): does each harness ask its vendor for the plan, through the hosts an account chat's tunnel admits, no model turn
+# source: goal G4, the plan check's route B (docs auto_G4_plan.md): does Codex ask its vendor for the plan, through the hosts an account chat's tunnel admits, and is a driven Claude Code chat refused (C48), no model turn
 #
 # Claude Code's plan fetch goes to api.anthropic.com, which derm's account
-# tunnel does not admit: its verdict is at most "route B needs api.anthropic.com",
-# which is Tony's call. Each harness gets "route B", "route B needs <hosts>" or
-# "not settled"; ../planlive.py says when.
+# tunnel does not admit, and it does not follow derm's tap (C52). G4 v3 (Tony's
+# C52 ruling): driven Claude Code chats on accounts stay refused (C48) and no
+# Claude Code plan check is built. So Claude Code's part is derm's
+# own driven line on the account (`derm run claude-code --account box -- -p
+# --input-format stream-json`, as the person, no input): it passes on C48's
+# refusal, exit 1, with no Claude Code process of the account. Codex gets
+# "route B", "route B needs <hosts>" or "not settled"; ../planlive.py says when.
 #
 # A pass shows whether each harness asks its vendor, and which hosts; it
 # shows nothing about derm's own tunnel (a stand-in keeps its rules).
@@ -23,4 +27,5 @@
 # stored sign-in, so the step says `harness:` and the volume's listing shows it.
 # ../planlive.py says what it prints.
 . "$(dirname "$0")/../lib.sh"
-exec python3 -I "$VM_DIR/planlive.py" "$ACCOUNT_USER" "$STORE" "$DERM_SRC/crates/derm-cli/src/run/harness.rs"
+exec python3 -I "$VM_DIR/planlive.py" "$ACCOUNT_USER" "$STORE" "$DERM_SRC/crates/derm-cli/src/run/harness.rs" \
+    "$DERM" "$PERSON" "$ACCOUNT" "$PA"
