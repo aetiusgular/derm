@@ -813,10 +813,12 @@ class V3(unittest.TestCase):
     refused (C48), so the step checks that refusal instead of Claude Code's
     route; Codex's part is as before."""
 
+    # Changed for L-A (Tony's (b)): derm's C48 refusal has no "yet" from
+    # opt/g4-b-main 223f0646 on, so the line here has none either.
     REFUSAL = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that "
-               "program cannot change; the chat does not start: derm cannot yet tell whether this account's Claude "
+               "program cannot change; the chat does not start: derm cannot tell whether this account's Claude "
                "Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so "
-               "a program cannot drive a Claude Code chat on an agent account yet; run Claude Code in a terminal, or "
+               "a program cannot drive a Claude Code chat on an agent account; run Claude Code in a terminal, or "
                "without an account; not starting the harness")
 
     def test_only_derms_c48_refusal_with_nothing_started_counts(self):
