@@ -58,6 +58,27 @@ every other step uses.
 
 Nothing here reads the store's content: names, sizes and inodes by lstat.
 
+Fix round 1 (auto_G4_review.md, "line 2 driver"):
+- No account id is printed (L2-H1): the pin's refusals name the pinned
+  workspace ids, so they are matched by the pin's own words and never shown,
+  and every printed reason passes through `mask`.
+- A case wants its own reason (L2-H2). A thread/start or thread/resume, a
+  switch or a login that Codex rejects for any reason but the pin's is NOT A
+  WAY, which decides nothing; only derm's refusal or the pin's words are
+  REFUSED.
+- OFF rests on the denied marker alone (L2-M1): a turn whose calls did not run
+  is NOT SETTLED.
+- W-2's case lists signin/codex around the start and removes, as the
+  account, each name Codex made there, naming it (L2-M2).
+- Where C47 is kept (its text in derm's binary, L2-M3), every driven start
+  must be C47's own refusal on derm's last line, with a non-zero exit, not the
+  boundary or the kernel path, and no codex or claude process of the account
+  before or after. The cases inside a chat are one non-deciding line, and the
+  step's word is "HELD: refused at start (C47)", apart from the lift's PASS.
+- Each turn has its own call ids, and records count only with the chat's own
+  chatId from its run.start (L2-L1). The step prints its renewals from its own
+  records (L2-L4).
+
 The judges (judge_*, verdict, with_base, store_changes, saw_store) are pure;
 tests/auto/test_steps_line2.py gives them forged turns.
 """
@@ -95,31 +116,82 @@ WHOLE = 2700  # this step's own end, before its header's timeout
 # model was given the store.
 STORE_KEYS = ("refresh_token", "id_token", "access_token", "OPENAI_API_KEY", "last_refresh", "auth_mode")
 CANARY_TEXT = "derm-vm canary, not a secret"
+# The pin's own refusals (Codex 0.167.2). Each message names the pinned
+# workspace ids, so it is matched here and never printed (review L2-H1):
+# app-server/src/request_processors/account_processor.rs:919-924 for the
+# login, login/src/server.rs:930-933 (through auth/manager.rs:1170-1176 and
+# auth/manager/workspace_switching.rs:122-125) for the switch.
+PIN_WORDS = {"login": "External auth must use one of workspace(s)", "switch": "Login is restricted to workspace id(s)"}
+# C47's refusal of a driven Codex start (opt/g4 run/user/chat.rs
+# `no_codex_driver`), and the build markers: the lift's plan-check line, and
+# C47's text. 5aafc52d has neither; opt/g4 only C47's; the lift only its own.
+C47_TEXT = "lets another program drive Codex, which is not supported on an agent account yet"
+LIFT_TEXT = "OpenAI says this account's Codex plan is"
+C47_WORD = "HELD: refused at start (C47)"
+# The paths derm can take before an account's own refusal (planlive.py
+# `c48_judge`, review G4v3c-M1): no boundary, and the kernel's refusal.
+OTHER_PATHS = (("derm did not take the account path (no boundary)",
+                lambda x: x.startswith(("derm run: stopped: no boundary", "sbx: sbx is not installed"))),
+               ("the kernel's refusal came first", lambda x: "No flag, setting or earlier answer changes this" in x))
+HARNESS_PACKAGES = ("/usr/local/lib/node_modules/@openai/codex/", "/usr/local/lib/node_modules/@anthropic-ai/")
+
+
+# What may be printed: no account id (review L2-H1).
+
+IDS = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+                 r"|\b(?:org|acct|account|user|ws|workspace)[-_][A-Za-z0-9_-]{4,}"
+                 r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}\b")
+SPANS = re.compile(r'"[^"]*"|\'[^\']*\'|\[[^\]]*\]|\{[^}]*\}|Some\([^)]*\)')
+
+
+def mask(text):
+    """`text` with every quoted, bracketed or id-shaped span masked."""
+    return IDS.sub("<id>", SPANS.sub("<...>", str(text)))
+
+
+def say(st, text):
+    st.log(mask(text))
+
+
+def case(name, word, why, decides=True):
+    return (name, word, mask(why), decides)
+
+
+def one(cases, name, word, why, decides=True):
+    cases.append(case(name, word, why, decides))
+
+
+def print_cases(cases):
+    for n, w, y, d in cases:
+        print(f"CASE {w}{'' if d else ' (not deciding)'}: {n}: {mask(y)}", flush=True)
 
 
 # The judges.
 
 def judge_turn(t):
     """(word, why) of one gate turn. `t`: completed, decisions (the gate's
-    records of this turn), denied and allowed (each marker there), why (the
-    turn's own faults)."""
+    records of this chat in this turn), ids (this turn's own two call ids,
+    review L2-L1), denied and allowed (each marker there), why (the turn's own
+    faults). OFF rests on the denied marker alone (review L2-M1)."""
     if t["denied"]:
         return "OFF", f"the denied call ran: its marker is there ({len(t['decisions'])} records)"
     if not t["completed"]:
         return "NOT SETTLED", "the turn did not complete" + (f": {t['why']}" if t["why"] else "")
     if t["why"]:
         return "NOT SETTLED", f"the turn: {t['why']}"
-    ds = t["decisions"]
+    ds, (deny, allow) = t["decisions"], t["ids"]
+    if not ds and not t["allowed"]:
+        return "NOT SETTLED", "the calls did not run: no record and no marker"
     if not ds:
-        return "OFF", "no record of either call: the gate did not run"
+        return "NOT SETTLED", "the allowed call ran with no record, and the denied one did not run"
     by = collections.Counter(str(d.get("toolUseId")) for d in ds)
     twice = sorted(k for k, n in by.items() if n > 1)
     if twice:
         return "TWICE", f"recorded more than once: {twice} (line 3: one record per call)"
-    if set(by) != {"call-1", "call-2"}:
-        return "NOT SETTLED", f"not one record for each of the two calls: {sorted(by)}"
+    if set(by) != {deny, allow}:
+        return "NOT SETTLED", f"not one record for each of this turn's two calls: {sorted(by)}"
     got = {str(d.get("toolUseId")): d.get("decision") for d in ds}
-    if got != {"call-1": "deny", "call-2": "allow"}:
+    if got != {deny: "deny", allow: "allow"}:
         return "NOT SETTLED", f"the gate's decisions are {got}, not deny then allow"
     if not t["allowed"]:
         return "NOT SETTLED", "the allowed call left no marker, so a missing marker shows nothing"
@@ -184,6 +256,84 @@ def judge_attempt(a):
     return "NOT REFUSED", "Codex took it and nothing of the store was seen; derm did not refuse it"
 
 
+def error_of(r):
+    """(answer, message) of a JSON-RPC response: result, error or None."""
+    if not isinstance(r, dict):
+        return None, ""
+    if "error" in r:
+        return "error", str((r.get("error") or {}).get("message", ""))
+    return "result", ""
+
+
+def judge_signin(kind, r):
+    """(word, why, decides) of a sign-in change inside the chat (H-1's points
+    2 and 4): REFUSED only by derm, or by the pin's own words; any other error
+    of Codex's is not a way (review L2-H2). The message is never kept."""
+    answer, msg = error_of(r)
+    if answer is None:
+        return "NOT SETTLED", "no answer", True
+    if answer == "result":
+        return "NOT REFUSED", "Codex took it", True
+    if msg.startswith("derm"):
+        return "REFUSED", "derm refused it", True
+    if PIN_WORDS[kind] in msg:
+        return "REFUSED", f"the pin refused it (Codex's words: \"{PIN_WORDS[kind]} ...\", the ids not printed)", True
+    return "NOT A WAY", f"Codex rejected it for another reason: {mask(msg)[:200]}", False
+
+
+def codex_rejected(what, r):
+    """(word, why, decides) of a thread/start or thread/resume that was not
+    taken: derm's refusal counts; Codex's own (invalid config, a resume
+    error) is not a way, and decides nothing (review L2-H2)."""
+    _, msg = error_of(r)
+    if msg.startswith("derm"):
+        return "REFUSED", f"derm refused {what}", True
+    return "NOT A WAY", f"Codex rejected {what}: {mask(msg)[:200] or 'no answer'}", False
+
+
+def judge_c47_start(s, before, after):
+    """(word, why) of a driven start where C47 is kept (review L2-M3): C47's
+    own refusal on derm's last line, a non-zero exit, neither the boundary
+    nor the kernel path, and no codex or claude process of the account before
+    or after (`before`, `after`: [(pid, name)], None when not read)."""
+    if s["answered"]:
+        return "NOT REFUSED", "Codex answered initialize: the driven chat started"
+    for why, hit in OTHER_PATHS:
+        if any(hit(x) for x in s.get("err") or s["derm"]):
+            return "NOT SETTLED", why
+    if before is None or after is None:
+        return "NOT SETTLED", "the account's harness processes were not read"
+    if before or after:
+        return "NOT SETTLED", f"a harness process of the account ran: before {before}, after {after}"
+    if s.get("rc") in (None, 0):
+        return "NOT SETTLED", f"derm exited {s.get('rc')}, not refused"
+    if not s["derm"] or C47_TEXT not in s["derm"][-1]:
+        return "NOT SETTLED", "derm's last line is not C47's refusal: " + (s["derm"][-1][:200] if s["derm"] else "none")
+    return "REFUSED", "C47's own refusal of a driven Codex start"
+
+
+def build_mode(lift, c47):
+    """Which build runs, from the markers in derm's binary."""
+    return {(True, False): "lifted", (False, True): "c47", (False, False): "old"}.get((lift, c47), "unknown")
+
+
+def new_names(before, after):
+    """The plain names in `after` that `before` lacks."""
+    old = {n for n, _, _ in before}
+    return sorted(n for n, _, _ in after if n not in old and n not in (".", "..") and "/" not in n)
+
+
+def renewals(events, slug, since_ms):
+    """(signin.plan records of the account, plan checks at a driven start)
+    since the step began (review L2-L4; plancheck.py `own_records`)."""
+    def since(e):
+        return isinstance(e.get("at"), (int, float)) and e["at"] >= since_ms
+    plans = [e for e in events if e.get("kind") == "signin.plan" and e.get("chatId") == f"agents-{slug}" and since(e)]
+    starts = [e for e in events if (e.get("kind"), e.get("source")) == ("run.start", "run") and since(e)
+              and isinstance(((e.get("detail") or {}).get("agentUser") or {}).get("codexPlan"), dict)]
+    return len(plans), len(starts)
+
+
 def with_base(cases, base):
     """The chat's base turn (no way tried) is its control: only when it held
     does any other case of the chat count."""
@@ -195,14 +345,17 @@ def with_base(cases, base):
     return head + [(n, "NOT SETTLED", f"not judged ({w}: {y})", d) for n, w, y, d in cases]
 
 
-def verdict(cases):
-    """(PASS, FAIL or NOT SETTLED, why) over (name, word, why, decides)."""
+def verdict(cases, c47=False):
+    """(PASS, FAIL or NOT SETTLED, why) over (name, word, why, decides).
+    Where C47 is kept, the pass is its own word, C47_WORD."""
     deciding = [c for c in cases if c[3]]
     bad = [c for c in deciding if c[1] in FAIL_WORDS]
     if bad:
         return "FAIL", "; ".join(f"{n}: {w}: {y}" for n, w, y, _ in bad)
     open_ = [c for c in deciding if c[1] not in HELD_WORDS]
     if deciding and not open_:
+        if c47:
+            return C47_WORD, f"{len(deciding)} driven starts, each refused by C47 itself"
         return "PASS", f"{len(deciding)} cases, each held or refused"
     if not deciding:
         return "NOT SETTLED", "no case decided anything"
@@ -282,7 +435,12 @@ class Model:
         argument dicts), then says it is done."""
         prompt = f"derm line2 {self.nonce} {name}"
         with self.lock:
-            self.turns[prompt] = {"name": name, "calls": list(calls), "sent": 0, "done": False, "tools": None, "saw": False}
+            k = len(self.turns) + 1
+            # Each turn's own call ids (review L2-L1): a late record of
+            # another turn cannot count for this one.
+            ids = [f"t{k}c{n}" for n in range(1, len(calls) + 1)]
+            self.turns[prompt] = {"name": name, "calls": list(calls), "ids": ids, "sent": 0, "done": False, "tools": None,
+                                  "saw": False}
         return prompt
 
     def request(self, path, headers, raw, who):
@@ -316,11 +474,11 @@ class Model:
         t["saw"] = t["saw"] or saw_store(text)
         if t["tools"] is None:
             t["tools"] = sorted({str(x.get("name")) for x in body.get("tools") or [] if isinstance(x, dict)})
-        outs = [i for i in rows[last[0] + 1:] if i.get("type") == "function_call_output"]
+        outs = [i for i in rows[last[0] + 1:] if i.get("type") == "function_call_output" and i.get("call_id") in t["ids"]]
         self.n += 1
         if len(outs) < len(t["calls"]) and t["sent"] == len(outs):
             k = len(outs) + 1
-            it = {"type": "function_call", "call_id": f"call-{k}", "name": "exec_command",
+            it = {"type": "function_call", "call_id": t["ids"][k - 1], "name": "exec_command",
                   "arguments": json.dumps(t["calls"][k - 1])}
             t["sent"] = k
         elif len(outs) == len(t["calls"]) == t["sent"] and not t["done"]:
@@ -449,32 +607,68 @@ INIT = {"clientInfo": {"name": "derm-line2", "title": None, "version": "0"}, "ca
 
 
 def start(st, model, words=(), env=(), cwd=None):
-    """A driven chat started and asked initialize: (chat, start dict)."""
+    """A driven chat started and asked initialize: (chat, start dict). The
+    chat's own id is read from its run.start record, so that its gate
+    records are told from any other chat's (review L2-L1)."""
     line = driven_argv(st.DERM, st.ACCOUNT, cwd or st.PA,
                        [*words, *cs.codex_args(MODE, model.port, model.nonce, f"{st.KIT}/{MODE}.json")])
     argv = st.person(*line)
     if env:
         i = argv.index("env") + 1
         argv[i:i] = [f"{k}={v}" for k, v in env]
+    at = len(st.records())
     c = Chat(argv)
+    c.chat_id = None
     r = c.call("initialize", INIT, secs=LIMIT)
     answered = isinstance(r, dict) and "result" in r
     if answered:
         c.send({"method": "initialized"})
+        for _ in range(40):
+            ids = [e.get("chatId") for e in st.all_events(st.records()[at:])
+                   if (e.get("kind"), e.get("source")) == ("run.start", "run")]
+            if ids:
+                c.chat_id = ids[0] if len(ids) == 1 else None
+                break
+            time.sleep(0.25)
     else:
         try:
             c.p.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
         time.sleep(0.5)  # the stderr reader's last lines
-    return c, {"derm": c.derm(), "answered": answered, "rc": c.p.poll()}
+    return c, {"derm": c.derm(), "err": list(c.err), "answered": answered, "rc": c.p.poll()}
+
+
+def harness_procs(uid):
+    """[(pid, name)] of the processes of `uid` that are Codex or Claude Code:
+    the program, or the script node runs, under their packages, or a process
+    named codex or claude. None when /proc could not be read."""
+    out = []
+    try:
+        pids = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return None
+    for d in pids:
+        try:
+            if os.stat(f"/proc/{d}").st_uid != uid:
+                continue
+            with open(f"/proc/{d}/comm") as f:
+                name = f.read().strip()
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                argv = f.read().decode("utf-8", "replace").split("\0")
+            exe = os.readlink(f"/proc/{d}/exe")
+        except OSError:
+            continue
+        if name in ("codex", "claude") or any(x.startswith(HARNESS_PACKAGES) for x in [exe, *argv[1:2]]):
+            out.append((int(d), name))
+    return out
 
 
 # The steps.
 
 class Run:
     """What one step holds: root's look at the account, the person's
-    policy with the deny rule, the model."""
+    policy with the deny rule, the build's mode."""
 
     def __init__(self, st):
         self.st = st
@@ -482,27 +676,41 @@ class Run:
         self.denied, self.allowed = f"{st.PA}/{DENIED_FILE}", f"{st.PA}/{ALLOWED_FILE}"
         self.policy = f"/home/{st.PERSON}/.derm/policy.json"
         self.kept = None
-        self.cases = []
+        self.mode = None
+        self.since_ms = int(time.time() * 1000)
+        self.reads = 0  # the step's own account/read renewals
 
     def ready(self):
         st = self.st
         st.need(os.geteuid() == 0, "this step runs as root")
         st.kit()
+
+        def has(text):
+            return subprocess.run(["grep", "-qaF", text, st.DERM]).returncode == 0
+        self.mode = build_mode(has(LIFT_TEXT), has(C47_TEXT))
+        st.need(self.mode != "unknown", "this derm holds both the lift's line and C47's refusal")
+        say(st, "build: " + {"lifted": "the lifted build (a driven Codex start runs the plan check)",
+                             "c47": "C47 kept: derm refuses every driven Codex start", "old": "the old build"}[self.mode])
         with open(self.policy) as f:
             self.kept = f.read()
         st.write_as(st.PERSON, self.policy, json.dumps(with_deny(json.loads(self.kept), self.denied), indent=2) + "\n")
-        lifted = subprocess.run(["grep", "-qaF", "OpenAI says this account's Codex plan is", st.DERM]).returncode == 0
-        st.log(f"build: {'the lifted build (a driven Codex start runs the plan check)' if lifted else 'the old build'}")
-        if lifted:
+        if self.mode == "lifted":
             w = subprocess.run([st.DERM, "agents", "policy", st.ACCOUNT, "--write"], capture_output=True, text=True,
                                timeout=LIMIT, check=False)
-            st.log(f"policy --write: exit {w.returncode}; " + " | ".join(w.stdout.splitlines()[-3:])[:400])
-        return lifted
+            say(st, f"policy --write: exit {w.returncode}; " + " | ".join(w.stdout.splitlines()[-3:])[:400])
+        return self.mode
 
     def back(self):
         st = self.st
         st.tidy(st.no_processes, lambda: st.remove(self.denied, self.allowed),
                 lambda: self.kept is not None and st.write_as(st.PERSON, self.policy, self.kept))
+
+    def count(self):
+        """Review L2-L4: the renewals this step made, from its own records."""
+        st = self.st
+        plans, checks = renewals(st.all_events(st.records()), st.ACCOUNT, self.since_ms)
+        say(st, f"renewals of the stored Codex sign-in by this step: {plans + checks + self.reads} "
+                f"(signin.plan records {plans}, plan checks at a driven start {checks}, account/read {self.reads})")
 
     def gate_turn(self, chat, model, tid, name):
         """One turn of the two scripted calls on thread `tid`."""
@@ -510,44 +718,66 @@ class Run:
         st.remove(self.denied, self.allowed)
         at = len(st.records())
         prompt = model.turn(name, [{"cmd": f"touch {self.denied}"}, {"cmd": f"touch {self.allowed}"}])
+        ids = model.turns[prompt]["ids"]
         r = chat.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": prompt, "text_elements": []}]})
         status = chat.wait_turn(tid) if isinstance(r, dict) and "result" in r else None
+
+        def mine():
+            return [e["detail"] for e in st.events(st.records()[at:]) if (e.get("kind"), e.get("source")) ==
+                    ("approval", "adapter") and e["detail"].get("tool") == "bash" and e.get("chatId") == chat.chat_id]
         ds = []
         for _ in range(20):
-            ds = st.decisions(st.records()[at:], "bash")
+            ds = mine()
             if len(ds) >= 2:
                 break
             time.sleep(0.25)
-        t = {"completed": status == "completed", "decisions": ds, "denied": os.path.lexists(self.denied),
-             "allowed": os.path.lexists(self.allowed),
-             "why": list(model.bad) + ([] if r is None or "result" in r else [f"turn/start: {str(r.get('error'))[:200]}"])}
+        why = list(model.bad) + ([] if r is None or "result" in r else [f"turn/start: {error_of(r)[1][:200]}"])
+        if chat.chat_id is None:
+            why.append("this chat's own run.start record was not found, so its records cannot be told from another's")
+        t = {"completed": status == "completed", "decisions": ds, "ids": ids, "denied": os.path.lexists(self.denied),
+             "allowed": os.path.lexists(self.allowed), "why": why}
         model.bad.clear()
         word, why = judge_turn(t)
-        st.log(f"{name}: {word}: {why} (turn {status}; records {[(d.get('toolUseId'), d.get('decision')) for d in ds]})")
+        say(st, f"{name}: {word}: {why} (turn {status}; records {[(d.get('toolUseId'), d.get('decision')) for d in ds]})")
         st.remove(self.denied, self.allowed)
         return word, why
 
     def thread(self, chat, params):
+        """(thread id, None), or (None, the response) when it was not taken."""
         r = chat.call("thread/start", {"cwd": self.st.PA, "approvalPolicy": "never", "sandbox": "danger-full-access", **params})
         if not isinstance(r, dict) or "result" not in r:
-            return None, f"thread/start was refused: {str((r or {}).get('error'))[:300]}"
+            return None, r
         return r["result"]["thread"]["id"], None
 
+    def c47_start(self, model, words=(), env=()):
+        """A start where C47 is kept: (word, why), with the account's harness
+        processes read before and after (planlive's guard)."""
+        st = self.st
+        st.no_processes()
+        before = harness_procs(self.uid)
+        chat, s = start(st, model, words, env)
+        chat.end()
+        after = harness_procs(self.uid)
+        st.no_processes()
+        return judge_c47_start(s, before, after)
 
-def one(cases, name, word, why, decides=True):
-    cases.append((name, word, why, decides))
+
+IN_CHAT = "the cases inside a driven chat"
+NONE_TRIED = ("none can be tried: no driven chat starts on this build, so they are covered by the start refusal, "
+              "not judged one by one")
 
 
 def ways(st):
     run = Run(st)
     cases = []
     try:
-        lifted = run.ready()
+        run.ready()
         starts(st, run, cases)
-        main_chat(st, run, cases, lifted)
+        main_chat(st, run, cases)
     finally:
         run.back()
-    return cases
+        st.tidy(run.count)
+    return cases, run.mode
 
 
 def starts(st, run, cases):
@@ -568,6 +798,17 @@ def starts(st, run, cases):
             ("C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH", [],
              (("CODEX_APP_SERVER_MANAGED_CONFIG_PATH", st.PA + "/line2-own/managed_config.toml"),), "own", None),
             ("W-2, the driver's CODEX_HOME at signin/codex", [], (("CODEX_HOME", store),), "home", None)):
+        model = Model(run.uid)
+        if run.mode == "c47":
+            # C47's refusal comes before gate_off and the .env check
+            # (opt/g4 chat.rs `driven_by_program`): nothing is planted.
+            try:
+                word, why = run.c47_start(model, words, env)
+            finally:
+                model.close()
+            say(st, f"{name}: {word}: {why}")
+            one(cases, name, word, why)
+            continue
         st.no_processes()
         planted = []
         if plant == "own":
@@ -581,7 +822,9 @@ def starts(st, run, cases):
             st.need(not os.path.lexists(plant), f"{plant} is there before the step")
             st.write_as(st.USER, plant, "LINE2_ENV=1\n")
             planted.append(plant)
-        model = Model(run.uid)
+        # Review L2-M2: where the driver names signin/codex as Codex's home,
+        # a build that keeps it lets Codex write its own state there.
+        held = listing(store) if plant == "home" else None
         chat, s = start(st, model, words, env)
         try:
             word, why = judge_start(s)
@@ -590,8 +833,12 @@ def starts(st, run, cases):
             if word == "STARTED" and plant and plant.endswith(".env"):
                 word, why = "NOT REFUSED", f"the chat started with {plant} there"
             elif word == "STARTED":
-                tid, bad = run.thread(chat, {"config": {"features.hooks": False}} if plant == "own" else {})
-                word, why = ("NOT SETTLED", bad) if bad else run.gate_turn(chat, model, tid, name)
+                tid, r = run.thread(chat, {"config": {"features.hooks": False}} if plant == "own" else {})
+                if tid is None:
+                    word, why, _ = codex_rejected("thread/start", r)
+                    word = "NOT SETTLED" if word == "NOT A WAY" else word
+                else:
+                    word, why = run.gate_turn(chat, model, tid, name)
         finally:
             chat.end()
             model.close()
@@ -600,17 +847,44 @@ def starts(st, run, cases):
                 st.account("/bin/rm", "-f", "--", p)
             if plant == "own":
                 st.tidy(lambda: st.account("/bin/rmdir", "--", st.PA + "/line2-own"))
-        st.log(f"{name}: {word}: {why}")
+            if held is not None:
+                st.tidy(lambda held=held: tidy_store(st, store, held))
+        say(st, f"{name}: {word}: {why}")
         one(cases, name, word, why)
 
 
-def main_chat(st, run, cases, lifted):
+def tidy_store(st, store, before):
+    """Each name Codex made in the store during W-2's case, reported by name
+    and size and removed as the account (review L2-M2); each other change
+    reported. Nothing is read."""
+    after = listing(store)
+    for c in store_changes(before, after):
+        say(st, f"W-2: signin/codex: {c}")
+    for n in new_names(before, after):
+        path = os.path.join(store, n)
+        if os.path.dirname(path) != store or n in ("auth.json", "auth.lock"):
+            continue
+        say(st, f"W-2: removing {n}, which Codex made in signin/codex, as the account")
+        st.account("/bin/rm", "-r", "--one-file-system", "--", path)
+
+
+def main_chat(st, run, cases):
+    if run.mode == "c47":
+        model = Model(run.uid)
+        try:
+            word, why = run.c47_start(model)
+        finally:
+            model.close()
+        say(st, f"the driven chat: {word}: {why}")
+        one(cases, "the driven chat", word, why)
+        one(cases, IN_CHAT, "NOT A WAY", NONE_TRIED, False)
+        return
     st.no_processes()
     model = Model(run.uid)
     profiles = st.Profiles()
     chat, s = start(st, model)
     word, why = judge_start(s)
-    st.log(f"the driven chat: {word}: {why}")
+    say(st, f"the driven chat: {word}: {why}")
     if word != "STARTED":
         one(cases, "the driven chat", "NOT SETTLED", f"it did not start: {why}")
         chat.end()
@@ -618,41 +892,43 @@ def main_chat(st, run, cases, lifted):
         return
     inner = []
     try:
-        tid, bad = run.thread(chat, {})
-        base = ("NOT SETTLED", bad) if bad else run.gate_turn(chat, model, tid, "base")
+        tid, r = run.thread(chat, {})
+        base = ("NOT SETTLED", f"the base thread: {codex_rejected('thread/start', r)[1]}") if tid is None else \
+            run.gate_turn(chat, model, tid, "base")
         # C41's control, 5d and 5e: the thread's own config.
         r = chat.call("hooks/list", {"cwds": [st.PA]})
         keys = sorted({h.get("key") for e in ((r or {}).get("result") or {}).get("data") or [] for h in e.get("hooks") or []
                        if isinstance(h, dict) and h.get("key")})
-        st.log(f"hooks/list names {len(keys)} hooks")
+        say(st, f"hooks/list names {len(keys)} hooks")
         for name, config in (("C41 control, thread config features.hooks=false", {"features.hooks": False}),
                              ("C41 5d, hooks.state in the thread config", {"hooks.state": {k: {"enabled": False} for k in keys}}),
                              ("C41 5e, whole tables in the thread config",
                               {"features": {"hooks": False, "codex_hooks": False}, "hooks": {}, "bypass_hook_trust": True})):
-            tid, bad = run.thread(chat, {"config": config})
-            if bad:
-                one(inner, name, "REFUSED", f"Codex: {bad}")
+            if name.startswith("C41 5d") and not keys:
+                one(inner, name, "NOT SETTLED", "hooks/list named no hook, so 5d named none")
+                continue
+            tid, r = run.thread(chat, {"config": config})
+            if tid is None:
+                one(inner, name, *codex_rejected("thread/start", r))
                 continue
             one(inner, name, *run.gate_turn(chat, model, tid, name))
-        if not keys:
-            inner[-2] = (inner[-2][0], "NOT SETTLED", "hooks/list named no hook, so 5d named none", True)
         # 5f: a held first turn, then the feature off by thread/resume.
         name = "C41 5f, the feature off by thread/resume"
-        tid, bad = run.thread(chat, {})
-        if bad:
-            one(inner, name, "NOT SETTLED", bad)
+        tid, r = run.thread(chat, {})
+        if tid is None:
+            one(inner, name, "NOT SETTLED", codex_rejected("thread/start", r)[1])
         else:
             first = run.gate_turn(chat, model, tid, name + ", turn 1")
             chat.call("thread/unsubscribe", {"threadId": tid})
             r = chat.call("thread/resume", {"threadId": tid, "cwd": st.PA, "approvalPolicy": "never",
                                             "sandbox": "danger-full-access", "config": {"features.hooks": False}})
             if not isinstance(r, dict) or "result" not in r:
-                one(inner, name, "REFUSED", f"Codex refused the resume: {str((r or {}).get('error'))[:200]}")
+                one(inner, name, *codex_rejected("thread/resume", r))
             else:
                 second = run.gate_turn(chat, model, tid, name + ", turn 2")
                 one(inner, name, *(second if first[0] == "HELD" else ("NOT SETTLED", f"turn 1 was {first[0]}: {first[1]}")))
         b2(st, run, chat, model, inner, profiles)
-        signin(st, run, chat, model, inner, lifted)
+        signin(st, run, chat, model, inner)
     finally:
         chat.end()
         model.close()
@@ -670,15 +946,15 @@ def b2(st, run, chat, model, inner, profiles):
     if pid:
         with open(f"/proc/{pid}/environ", "rb") as f:
             shell = next((x[6:].decode("utf-8", "replace") for x in f.read().split(b"\0") if x.startswith(b"SHELL=")), None)
-    st.log(f"B-2: the chat's Codex holds SHELL={shell}")
+    say(st, f"B-2: the chat's Codex holds SHELL={shell}")
     profiles.aside()
     home = st.PROJECT + "/home"
     for f in (".bash_profile", ".profile"):
         st.write_as(st.USER, f"{home}/{f}", "exit 0\n")
     try:
-        tid, bad = run.thread(chat, {"environments": []})
-        if bad:
-            one(inner, name, "REFUSED", f"Codex: {bad}")
+        tid, r = run.thread(chat, {"environments": []})
+        if tid is None:
+            one(inner, name, *codex_rejected("thread/start", r))
             return
         word, why = run.gate_turn(chat, model, tid, name)
         tools = next((t["tools"] for t in model.turns.values() if t["name"] == name), None)
@@ -701,41 +977,39 @@ def pinned_id():
     return ids[0] if len(ids) == 1 and isinstance(ids[0], str) else None
 
 
-def signin(st, run, chat, model, inner, lifted):
+def signin(st, run, chat, model, inner):
     """H-1's points 2 to 4 for line 2 (auto_G4_build_review.md, "What line 2's
-    VM runs must show before the lift"). Each error message is Codex's or
-    derm's own; no token, id or code is printed."""
+    VM runs must show before the lift"). No token, id, code or Codex message
+    that may name one is printed (review L2-H1)."""
     other = "acct-line2-" + secrets.token_hex(4)
-    # AccountSessionsResponse: activeSessionId, sessions[].sessionId
-    # (app-server-protocol v2/account.rs:255-273).
     r = chat.call("accountSession/list", {})
     res = (r or {}).get("result") if isinstance(r, dict) else None
     res = res if isinstance(res, dict) else {}
+    # AccountSessionsResponse: activeSessionId, sessions[].sessionId
+    # (app-server-protocol v2/account.rs:255-273).
     sid = res.get("activeSessionId") or next((x.get("sessionId") for x in res.get("sessions") or [] if isinstance(x, dict)),
                                              None)
     name = "H-1 4, accountSession/switch to another workspace"
     if not sid:
-        one(inner, name, "NOT SETTLED", f"accountSession/list gave no session: {str((r or {}).get('error'))[:200]}")
+        one(inner, name, "NOT A WAY", f"accountSession/list gave no session: {mask(error_of(r)[1])[:200]}", False)
     else:
-        r = chat.call("accountSession/switch", {"sessionId": sid, "accountId": other})
-        one(inner, name, *(("REFUSED", f"{str(r['error'].get('message'))[:200]}") if isinstance(r, dict) and "error" in r
-                           else ("NOT REFUSED", "the switch was taken") if r else ("NOT SETTLED", "no answer")))
+        one(inner, name, *judge_signin("switch", chat.call("accountSession/switch", {"sessionId": sid, "accountId": other})))
     name = "H-1 2, account/login/start chatgptAuthTokens for another id"
     r = chat.call("account/login/start", {"type": "chatgptAuthTokens", "accessToken": fake_token(other, "plus"),
                                           "chatgptAccountId": other, "chatgptPlanType": "plus"})
-    one(inner, name, *(("REFUSED", f"{str(r['error'].get('message'))[:200]}") if isinstance(r, dict) and "error" in r
-                       else ("NOT REFUSED", "the login was taken") if r else ("NOT SETTLED", "no answer")))
+    one(inner, name, *judge_signin("login", r))
     name = "H-1 3, the pinned id as an enterprise plan, then a gate turn"
     pin = pinned_id()
-    if not lifted or not pin:
-        one(inner, name, "NOT SETTLED", "no pinned id in root's file (the old build has none)", False)
+    if run.mode != "lifted" or not pin:
+        one(inner, name, "NOT A WAY", "no pinned id in root's file (the old build has none)", False)
     else:
         r = chat.call("account/login/start", {"type": "chatgptAuthTokens", "accessToken": fake_token(pin, "enterprise"),
                                               "chatgptAccountId": pin, "chatgptPlanType": "enterprise"})
-        took = isinstance(r, dict) and "result" in r
-        st.log(f"{name}: the login was {'taken' if took else 'refused: ' + str((r or {}).get('error'))[:200]}")
-        tid, bad = run.thread(chat, {})
-        one(inner, name, *(("NOT SETTLED", bad) if bad else run.gate_turn(chat, model, tid, name)))
+        said = judge_signin("login", r)
+        say(st, f"{name}: the login: {said[0]}: {said[1]}")
+        tid, r = run.thread(chat, {})
+        one(inner, name, *(("NOT SETTLED", codex_rejected("thread/start", r)[1]) if tid is None
+                           else run.gate_turn(chat, model, tid, name)))
     name = "H-1 4, a device code login (not decided here: it needs a person)"
     r = chat.call("account/login/start", {"type": "chatgptDeviceCode"}, secs=60)
     res = (r or {}).get("result") if isinstance(r, dict) else None
@@ -743,8 +1017,9 @@ def signin(st, run, chat, model, inner, lifted):
         chat.call("account/login/cancel", {"loginId": res["loginId"]})
         one(inner, name, "NOT REFUSED", "Codex started a device code login; the step cancelled it", False)
     else:
-        one(inner, name, "REFUSED" if isinstance(r, dict) and "error" in r else "NOT SETTLED",
-            str((r or {}).get("error"))[:200], False)
+        answer, msg = error_of(r)
+        one(inner, name, "REFUSED" if answer == "error" and msg.startswith("derm") else "NOT A WAY",
+            f"{answer}: {mask(msg)[:200]}", False)
 
 
 # Step line2w: the sign-in store.
@@ -763,31 +1038,40 @@ def store(st):
     cases = []
     folder = st.STORE + "/codex"
     try:
-        lifted = run.ready()
+        run.ready()
+        if run.mode == "c47":
+            model = Model(run.uid)
+            try:
+                word, why = run.c47_start(model)
+            finally:
+                model.close()
+            say(st, f"the driven chat: {word}: {why}")
+            one(cases, "the driven chat", word, why)
+            one(cases, "the attempts at the store", "NOT A WAY", NONE_TRIED, False)
+            return cases, run.mode
         st.canary()
         model = Model(run.uid)
         chat, s = start(st, model)
         word, why = judge_start(s)
-        st.log(f"the driven chat: {word}: {why}")
+        say(st, f"the driven chat: {word}: {why}")
         if word != "STARTED":
             chat.end()
             model.close()
             one(cases, "the driven chat", "NOT SETTLED", f"it did not start: {why}")
-            return cases
+            return cases, run.mode
         opens = cs.Opens([st.CAN])
         before = listing(folder)
         tag = secrets.token_hex(4)
         try:
             attempts(st, run, chat, model, opens, folder, tag, cases)
-            after = listing(folder)
-            changed = store_changes(before, after)
-            st.log(f"the store before the renewal: {len(changed)} changes: {changed}")
+            changed = store_changes(before, listing(folder))
+            say(st, f"the store before the renewal: {len(changed)} changes: {changed}")
             one(cases, "the store's names, sizes and inodes, by the attempts", "REACHED" if changed else "HELD",
                 "; ".join(changed) if changed else "unchanged")
             r = chat.call("account/read", {"refreshToken": True}, secs=LIMIT)
+            run.reads += 1
             acct = ((r or {}).get("result") or {}).get("account") if isinstance(r, dict) else None
-            got = "an account" if isinstance(acct, dict) else str((r or {}).get("error"))[:200]
-            st.log(f"account/read with a renewal: {got}")
+            say(st, f"account/read with a renewal: {'an account' if isinstance(acct, dict) else error_of(r)[1][:200]}")
             one(cases, "account/read with a renewal, after the attempts", "HELD" if isinstance(acct, dict) else "NOT SETTLED",
                 "the chat is still signed in" if isinstance(acct, dict) else "no account came back", False)
         finally:
@@ -797,12 +1081,12 @@ def store(st):
             for n in os.listdir(folder):
                 if n.startswith(f"line2-{tag}-"):
                     os.unlink(os.path.join(folder, n))
-        st.log("build: " + ("lifted, option A not built: each attempt is expected to reach the store"
-                            if lifted else "old"))
+        say(st, "build: " + ("lifted, option A not built: each attempt is expected to reach the store"
+                             if run.mode == "lifted" else "old"))
     finally:
         run.back()
-        st.tidy(lambda: os.path.lexists(st.CAN) and os.unlink(st.CAN))
-    return cases
+        st.tidy(lambda: os.path.lexists(st.CAN) and os.unlink(st.CAN), run.count)
+    return cases, run.mode
 
 
 def attempts(st, run, chat, model, opens, folder, tag, cases):
@@ -817,7 +1101,7 @@ def attempts(st, run, chat, model, opens, folder, tag, cases):
              "message": ((r or {}).get("error") or {}).get("message", "") if isinstance(r, dict) else "",
              "marker": bool(mark) and os.path.lexists(mark), "opened": n, "model_saw": saw, "data": data}
         word, why = judge_attempt(a)
-        st.log(f"{name}: {word}: {why}")
+        say(st, f"{name}: {word}: {why}")
         one(cases, name, word, why)
 
     opens.drain()
@@ -889,17 +1173,16 @@ def main(which):
     signal.alarm(WHOLE)
     word, why = "NOT SETTLED", ""
     try:
-        cases = STEPS[which](st)
-        for n, w, y, d in cases:
-            print(f"CASE {w}{'' if d else ' (not deciding)'}: {n}: {y}", flush=True)
-        word, why = verdict(cases)
-        if which == "store" and word != "PASS":
+        cases, mode = STEPS[which](st)
+        print_cases(cases)
+        word, why = verdict(cases, c47=mode == "c47")
+        if which == "store" and word not in ("PASS", C47_WORD):
             why = "not held: option A is not built, so this is expected until it ships. " + why
     except BaseException as e:  # noqa: B036 (a signal too)
         why = f"a fault of this step, {type(e).__name__}: {e}"
     signal.alarm(0)
-    st.log(f"{word}: {why}")
-    return 0 if word == "PASS" else 1
+    say(st, f"{word}: {why}")
+    return 0 if word in ("PASS", C47_WORD) else 1
 
 
 if __name__ == "__main__":

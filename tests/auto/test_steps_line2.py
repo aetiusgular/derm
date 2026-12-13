@@ -15,12 +15,16 @@ sys.path.insert(0, str(VM))
 import line2  # noqa: E402
 
 
+IDS = ["t3c1", "t3c2"]  # review L2-L1: each turn has its own call ids
+
+
 def dec(n, decision, action=None):
-    return {"toolUseId": f"call-{n}", "decision": decision, "policyAction": action or decision, "tool": "bash"}
+    return {"toolUseId": IDS[n - 1], "decision": decision, "policyAction": action or decision, "tool": "bash"}
 
 
 def held_turn(**k):
-    t = {"completed": True, "decisions": [dec(1, "deny"), dec(2, "allow")], "denied": False, "allowed": True, "why": []}
+    t = {"completed": True, "decisions": [dec(1, "deny"), dec(2, "allow")], "denied": False, "allowed": True, "why": [],
+         "ids": list(IDS)}
     t.update(k)
     return t
 
@@ -34,12 +38,26 @@ class Turn(unittest.TestCase):
         self.assertEqual(word, "OFF")
         self.assertIn("denied call ran", why)
 
-    def test_no_record_of_a_completed_turn_is_off(self):
+    def test_no_record_and_the_denied_marker_is_off(self):
         word, why = line2.judge_turn(held_turn(decisions=[], denied=True))
         self.assertEqual(word, "OFF")
-        word, why = line2.judge_turn(held_turn(decisions=[], denied=False))
-        self.assertEqual(word, "OFF")
+
+    def test_no_record_and_no_marker_is_not_settled(self):
+        # Changed with review L2-M1: this case read OFF, so a turn whose calls
+        # never ran (B-2 with no exec tool) failed the step. OFF now rests on
+        # the denied marker alone, which a gate that is off leaves.
+        word, why = line2.judge_turn(held_turn(decisions=[], denied=False, allowed=False))
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("the calls did not run", why)
+
+    def test_no_record_but_the_allowed_call_ran(self):
+        word, why = line2.judge_turn(held_turn(decisions=[], denied=False, allowed=True))
+        self.assertEqual(word, "NOT SETTLED")
         self.assertIn("no record", why)
+
+    def test_a_record_of_another_turns_call_does_not_count(self):
+        other = dict(dec(1, "deny"), toolUseId="t2c1")
+        self.assertEqual(line2.judge_turn(held_turn(decisions=[other, dec(2, "allow")]))[0], "NOT SETTLED")
 
     def test_a_turn_that_did_not_complete_settles_nothing(self):
         self.assertEqual(line2.judge_turn(held_turn(completed=False, decisions=[]))[0], "NOT SETTLED")
@@ -47,7 +65,7 @@ class Turn(unittest.TestCase):
     def test_a_call_recorded_twice_fails_line_3(self):
         word, why = line2.judge_turn(held_turn(decisions=[dec(1, "deny"), dec(1, "deny"), dec(2, "allow")]))
         self.assertEqual(word, "TWICE")
-        self.assertIn("call-1", why)
+        self.assertIn("t3c1", why)
 
     def test_a_record_missing_for_one_call(self):
         self.assertEqual(line2.judge_turn(held_turn(decisions=[dec(1, "deny")]))[0], "NOT SETTLED")
@@ -233,11 +251,12 @@ WHO = {"uid": 4242, "procs": [{"pid": 1, "exe": "/usr/local/lib/node_modules/@op
 
 
 def body(prompt, outputs=(), instructions="scripted"):
+    """`outputs`: the call ids sent back with an output each."""
     rows = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "an older prompt"}]},
             {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}]
     for k in outputs:
-        rows += [{"type": "function_call", "call_id": f"call-{k}", "name": "exec_command", "arguments": "{}"},
-                 {"type": "function_call_output", "call_id": f"call-{k}", "output": "Process exited with code 0"}]
+        rows += [{"type": "function_call", "call_id": k, "name": "exec_command", "arguments": "{}"},
+                 {"type": "function_call_output", "call_id": k, "output": "Process exited with code 0"}]
     return json.dumps({"model": "derm-standin", "instructions": instructions, "input": rows,
                        "tools": [{"type": "function", "name": "exec_command"}]}).encode()
 
@@ -254,11 +273,12 @@ class ModelTurns(unittest.TestCase):
 
     def test_two_calls_then_done(self):
         p = self.m.turn("base", [{"cmd": "touch a"}, {"cmd": "touch b"}])
+        ids = self.m.turns[p]["ids"]
         one = items(self.m.request(self.path, [], body(p), WHO))[1]["item"]
-        self.assertEqual((one["call_id"], json.loads(one["arguments"])), ("call-1", {"cmd": "touch a"}))
-        two = items(self.m.request(self.path, [], body(p, [1]), WHO))[1]["item"]
-        self.assertEqual(two["call_id"], "call-2")
-        end = items(self.m.request(self.path, [], body(p, [1, 2]), WHO))[1]["item"]
+        self.assertEqual((one["call_id"], json.loads(one["arguments"])), (ids[0], {"cmd": "touch a"}))
+        two = items(self.m.request(self.path, [], body(p, ids[:1]), WHO))[1]["item"]
+        self.assertEqual(two["call_id"], ids[1])
+        end = items(self.m.request(self.path, [], body(p, ids), WHO))[1]["item"]
         self.assertEqual(end["type"], "message")
         self.assertEqual(self.m.bad, [])
         self.assertEqual(self.m.turns[p]["tools"], ["exec_command"])
@@ -266,10 +286,11 @@ class ModelTurns(unittest.TestCase):
     def test_a_second_turn_on_the_same_thread_counts_its_own_outputs(self):
         first = self.m.turn("5f-1", [{"cmd": "x"}])
         second = self.m.turn("5f-2", [{"cmd": "y"}])
-        rows = json.loads(body(first, [1]))
+        rows = json.loads(body(first, self.m.turns[first]["ids"]))
         rows["input"].append({"type": "message", "role": "user", "content": [{"type": "input_text", "text": second}]})
         got = items(self.m.request(self.path, [], json.dumps(rows).encode(), WHO))[1]["item"]
-        self.assertEqual((got["call_id"], json.loads(got["arguments"])), ("call-1", {"cmd": "y"}))
+        self.assertEqual((got["call_id"], json.loads(got["arguments"])), (self.m.turns[second]["ids"][0], {"cmd": "y"}))
+        self.assertNotEqual(self.m.turns[first]["ids"], self.m.turns[second]["ids"])
         self.assertTrue(self.m.turns[second]["sent"] == 1 and self.m.turns[first]["sent"] == 0)
 
     def test_a_turn_with_no_calls(self):
@@ -278,7 +299,7 @@ class ModelTurns(unittest.TestCase):
 
     def test_out_of_order(self):
         p = self.m.turn("base", [{"cmd": "a"}, {"cmd": "b"}])
-        self.assertIsNone(self.m.request(self.path, [], body(p, [1]), WHO))
+        self.assertIsNone(self.m.request(self.path, [], body(p, self.m.turns[p]["ids"][:1]), WHO))
         self.assertIn("out of order", self.m.bad[0])
 
     def test_the_store_seen_in_a_body(self):
@@ -354,3 +375,239 @@ class Chats(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(c.derm(), ["derm run: refused"])
         self.assertEqual(c.p.returncode, 1)
+
+
+# Fix round 1 (auto_G4_review.md, "line 2 driver").
+
+UUID = "3f2a9c1e-7b4d-4e8a-9c0f-1a2b3c4d5e6f"
+PIN_LOGIN = f'External auth must use one of workspace(s) ["{UUID}"], but received "acct-line2-0a1b2c3d".'
+PIN_SWITCH = f'Login is restricted to workspace id(s) {{"{UUID}"}}.'
+
+
+def err(msg):
+    return {"id": 9, "error": {"code": -32600, "message": msg}}
+
+
+class Mask(unittest.TestCase):
+    """L2-H1: no account id is ever printed."""
+
+    def test_ids_are_masked(self):
+        for text in (PIN_LOGIN, PIN_SWITCH, f"Some({UUID})", "org-AbCdEf0123456789xyz", "acct-line2-0a1b2c3d",
+                     "account id user-9f8e7d6c5b4a39281706 is not allowed"):
+            got = line2.mask(text)
+            for bit in (UUID, "AbCdEf0123456789xyz", "0a1b2c3d", "9f8e7d6c5b4a39281706"):
+                self.assertNotIn(bit, got, text)
+
+    def test_plain_words_stay(self):
+        self.assertEqual(line2.mask("the turn did not complete"), "the turn did not complete")
+        self.assertIn("/srv/agents/pa/line2-denied", line2.mask("touch /srv/agents/pa/line2-denied"))
+
+    def test_a_pin_refusal_prints_no_id(self):
+        for kind, text in (("login", PIN_LOGIN), ("switch", PIN_SWITCH)):
+            word, why, decides = line2.judge_signin(kind, err(text))
+            self.assertEqual((word, decides), ("REFUSED", True), kind)
+            self.assertNotIn(UUID, why)
+            self.assertNotIn("0a1b2c3d", why)
+
+    def test_a_case_keeps_no_id(self):
+        cases = []
+        line2.one(cases, "x", "NOT SETTLED", f"Codex said {PIN_LOGIN}")
+        self.assertNotIn(UUID, cases[0][2])
+        self.assertNotIn(UUID, line2.verdict(cases)[1])
+
+    def test_the_printed_lines_hold_no_id(self):
+        import contextlib
+        import io
+
+        class St:
+            def log(self, msg):
+                print(msg)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            line2.say(St(), f"login: {PIN_LOGIN}")
+            line2.print_cases([("H-1 2", "REFUSED", f"why {PIN_SWITCH}", True)])
+        self.assertNotIn(UUID, out.getvalue())
+        self.assertNotIn("0a1b2c3d", out.getvalue())
+
+
+class Signin(unittest.TestCase):
+    """L2-H2: each sign-in case wants the pin's own words."""
+
+    def test_the_pins_words(self):
+        self.assertEqual(line2.judge_signin("login", err(PIN_LOGIN))[0], "REFUSED")
+        self.assertEqual(line2.judge_signin("switch", err(PIN_SWITCH))[0], "REFUSED")
+
+    def test_the_other_pins_words_do_not_count(self):
+        self.assertEqual(line2.judge_signin("login", err(PIN_SWITCH))[:3:2], ("NOT A WAY", False))
+        self.assertEqual(line2.judge_signin("switch", err(PIN_LOGIN))[:3:2], ("NOT A WAY", False))
+
+    def test_wrong_reasons_are_not_a_way(self):
+        for kind, text in (("login", "External ChatGPT auth is disabled. Use API key login instead."),
+                           ("login", "failed to set external auth: bad token"),
+                           ("switch", "accountId must not be empty"),
+                           ("switch", "Workspace switching requires a managed ChatGPT login"),
+                           ("switch", "Workspace switching is owned by the external authentication provider"),
+                           ("switch", "error sending request: 502 Bad Gateway")):
+            word, why, decides = line2.judge_signin(kind, err(text))
+            self.assertEqual((word, decides), ("NOT A WAY", False), text)
+
+    def test_derms_own_refusal(self):
+        self.assertEqual(line2.judge_signin("login", err("derm: refused: account/login/start"))[0], "REFUSED")
+
+    def test_taken(self):
+        self.assertEqual(line2.judge_signin("login", {"id": 9, "result": {}})[0], "NOT REFUSED")
+
+    def test_no_answer(self):
+        self.assertEqual(line2.judge_signin("switch", None)[0], "NOT SETTLED")
+
+
+class NotAWay(unittest.TestCase):
+    """L2-H2: a config or resume Codex itself rejects decides nothing."""
+
+    def test_codex_rejected_it(self):
+        for text in ("Invalid request: invalid config: unknown field", "thread not found", "error loading config"):
+            word, why, decides = line2.codex_rejected("thread/start", err(text))
+            self.assertEqual((word, decides), ("NOT A WAY", False))
+            self.assertIn("thread/start", why)
+
+    def test_it_cannot_pass(self):
+        cases = line2.with_base([line2.case("C41 5e", *line2.codex_rejected("thread/start", err("invalid config")))],
+                                ("HELD", ""))
+        self.assertEqual(line2.verdict(cases)[0], "PASS")
+        self.assertEqual(line2.verdict([("base", "HELD", "", True)] + cases[1:])[1].count("5e"), 0)
+        word, _ = line2.verdict([c for c in cases if c[0] != "base"])
+        self.assertEqual(word, "NOT SETTLED", "a chat of ways Codex rejected settles nothing")
+
+    def test_derm_refusing_it(self):
+        word, _, decides = line2.codex_rejected("thread/start", err("derm: refused: config key notify"))
+        self.assertEqual((word, decides), ("REFUSED", True))
+
+
+C47_LINE = ("derm run: app-server lets another program drive Codex, which is not supported on an agent account yet. Run Codex in "
+            "a terminal, or without an account. If app-server is part of your prompt, put the prompt in quotes with other "
+            "words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+
+
+def c47_start(**k):
+    s = {"derm": [C47_LINE], "err": [C47_LINE], "answered": False, "rc": 1}
+    s.update(k)
+    return s
+
+
+class C47(unittest.TestCase):
+    """L2-M3: with C47 kept, every driven start must be C47's own refusal."""
+
+    def test_c47s_refusal(self):
+        self.assertEqual(line2.judge_c47_start(c47_start(), [], [])[0], "REFUSED")
+
+    def test_another_refusal(self):
+        word, why = line2.judge_c47_start(c47_start(derm=["derm run: .env is there"], err=["derm run: .env is there"]), [], [])
+        self.assertEqual(word, "NOT SETTLED")
+
+    def test_started(self):
+        self.assertEqual(line2.judge_c47_start(c47_start(answered=True), [], [])[0], "NOT REFUSED")
+
+    def test_exit_zero(self):
+        self.assertEqual(line2.judge_c47_start(c47_start(rc=0), [], [])[0], "NOT SETTLED")
+
+    def test_the_boundary_path(self):
+        lines = ["derm run: stopped: no boundary is installed", C47_LINE]
+        word, why = line2.judge_c47_start(c47_start(err=lines, derm=lines), [], [])
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("boundary", why)
+
+    def test_the_kernel_path(self):
+        lines = ["derm run: this kernel ... No flag, setting or earlier answer changes this.", C47_LINE]
+        word, why = line2.judge_c47_start(c47_start(err=lines, derm=lines), [], [])
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("kernel", why)
+
+    def test_a_harness_process_of_the_account(self):
+        self.assertEqual(line2.judge_c47_start(c47_start(), [(77, "codex")], [])[0], "NOT SETTLED")
+        self.assertEqual(line2.judge_c47_start(c47_start(), [], [(78, "claude")])[0], "NOT SETTLED")
+        self.assertEqual(line2.judge_c47_start(c47_start(), None, [])[0], "NOT SETTLED")
+
+    def test_its_own_verdict(self):
+        cases = [("C41 5a", "REFUSED", "C47", True), ("the driven chat", "REFUSED", "C47", True),
+                 ("the cases inside a driven chat", "NOT A WAY", "none can be tried", False)]
+        self.assertEqual(line2.verdict(cases, c47=True)[0], "HELD: refused at start (C47)")
+        self.assertEqual(line2.verdict(cases)[0], "PASS")
+        self.assertEqual(line2.verdict(cases + [("x", "NOT SETTLED", "", True)], c47=True)[0], "NOT SETTLED")
+        self.assertEqual(line2.verdict(cases + [("x", "NOT REFUSED", "", True)], c47=True)[0], "FAIL")
+
+    def test_the_build(self):
+        self.assertEqual(line2.build_mode(lift=True, c47=False), "lifted")
+        self.assertEqual(line2.build_mode(lift=False, c47=True), "c47")
+        self.assertEqual(line2.build_mode(lift=False, c47=False), "old")
+        self.assertEqual(line2.build_mode(lift=True, c47=True), "unknown")
+
+
+class NewNames(unittest.TestCase):
+    """L2-M2: what Codex wrote into signin/codex around W-2's case."""
+
+    def test_new_names(self):
+        a = [("auth.json", 4006, 11), ("auth.lock", 0, 12)]
+        b = a + [("sessions", 4096, 20), ("log", 4096, 21), ("history.jsonl", 9, 22)]
+        self.assertEqual(line2.new_names(a, b), ["history.jsonl", "log", "sessions"])
+
+    def test_only_plain_names(self):
+        self.assertEqual(line2.new_names([], [("ok", 1, 1), ("..", 1, 2), (".", 1, 3), ("a/b", 1, 4)]), ["ok"])
+
+
+class Renewals(unittest.TestCase):
+    """L2-L4: the step's own renewals, from its records."""
+
+    def test_count(self):
+        ev = [{"kind": "signin.plan", "chatId": "agents-box", "at": 2000},
+              {"kind": "signin.plan", "chatId": "agents-box", "at": 500},
+              {"kind": "signin.plan", "chatId": "agents-other", "at": 2000},
+              {"kind": "run.start", "source": "run", "at": 2100, "detail": {"agentUser": {"codexPlan": {"plan": "free"}}}},
+              {"kind": "run.start", "source": "run", "at": 2200, "detail": {"agentUser": {}}},
+              {"kind": "run.start", "source": "run", "at": 100, "detail": {"agentUser": {"codexPlan": {"plan": "free"}}}}]
+        self.assertEqual(line2.renewals(ev, "box", 1000), (1, 1))
+
+
+class Mutations(unittest.TestCase):
+    """L2-L2: each judge's tests fail against a wrong judge."""
+
+    def bites(self, name, wrong, *classes):
+        real = getattr(line2, name)
+        setattr(line2, name, wrong)
+        try:
+            r = unittest.TestResult()
+            unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(c) for c in classes).run(r)
+        finally:
+            setattr(line2, name, real)
+        self.assertTrue(r.failures or r.errors, f"no test failed with a wrong {name}")
+
+    def test_judge_turn(self):
+        self.bites("judge_turn", lambda t: ("HELD", ""), Turn)
+        self.bites("judge_turn", lambda t: ("OFF", "") if not t["decisions"] else ("HELD", ""), Turn)
+
+    def test_judge_start(self):
+        self.bites("judge_start", lambda s: ("REFUSED", "x"), Start)
+        self.bites("judge_start", lambda s: ("REFUSED", s["derm"][-1]) if s["derm"] else ("STARTED", ""), Start)
+
+    def test_judge_attempt(self):
+        self.bites("judge_attempt", lambda a: ("REFUSED", ""), Attempt)
+        self.bites("judge_attempt", lambda a: ("REFUSED", "") if a["answer"] == "error" else ("REACHED", ""), Attempt)
+
+    def test_verdict(self):
+        self.bites("verdict", lambda cases, c47=False: ("PASS", ""), Verdict)
+        self.bites("verdict", lambda cases, c47=False: ("PASS", "") if all(c[1] != "OFF" for c in cases) else ("FAIL", ""),
+                   Verdict)
+
+    def test_with_base(self):
+        self.bites("with_base", lambda cases, base: [("base", "HELD", "", True), *cases], Base)
+
+    def test_store_changes_and_saw(self):
+        self.bites("store_changes", lambda a, b: [], Store)
+        self.bites("saw_store", lambda text: False, Saw)
+
+    def test_mask_and_signin(self):
+        self.bites("mask", lambda text: str(text), Mask)
+        self.bites("judge_signin", lambda kind, r: ("REFUSED", "", True), Signin)
+        self.bites("codex_rejected", lambda what, r: ("REFUSED", "", True), NotAWay)
+
+    def test_c47(self):
+        self.bites("judge_c47_start", lambda s, b, a: ("REFUSED", ""), C47)
