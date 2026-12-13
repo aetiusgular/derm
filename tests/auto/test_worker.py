@@ -423,6 +423,43 @@ class Wall(WorkerBase):
         self.assertEqual(self.snapshot(out), before)
 
 
+class WallFirst(WorkerBase):
+    """Review A-1: the wall also stands before ensure_results' first look at
+    the clone, and a watcher whose sync failed for any other reason does no
+    repository work on the tree the last run left."""
+
+    def test_a1_ensure_results_walls_the_rig_clone_before_it_looks(self):
+        from autolib import common
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.results / "state.json").unlink()
+        for f in (self.results / "queue" / "held").iterdir():
+            f.unlink()
+        (self.results / "queue" / "held").rmdir()
+        (self.results / "queue" / "held").symlink_to(outside)
+        with self.assertRaises(common.LinkError):
+            common.ensure_results(worker.load_cfg())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((self.results / "state.json").exists())
+
+    def test_a1_a_watcher_whose_sync_failed_does_no_repository_work(self):
+        from autolib import watch
+
+        def never(*a, **k):
+            raise AssertionError("repository work after a failed sync")
+
+        with mock.patch.object(watch, "sync", side_effect=RuntimeError("fetch failed")), \
+                mock.patch.object(watch.state, "read", never), \
+                mock.patch.object(watch.limits, "check", never), \
+                mock.patch.object(watch, "_vm_results", never), \
+                mock.patch.object(watch, "fire", never):
+            sent = []
+            watch.run_check(watch.load_cfg(), health=lambda cfg: [], probe=lambda k: False,
+                            alert=lambda key, line, *a, **k: sent.append(key))
+        self.assertNotIn("state-bad", sent)
+        self.assertFalse((self.results / "heartbeat" / "rig.json").exists())
+
+
 class StepCodes(WorkerBase):
     """tests/vm/README.md: 77 tony, 78 needs, 79 waiting for Qwen. None of them
     is a failure, and none goes to triage."""

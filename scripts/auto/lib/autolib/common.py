@@ -442,6 +442,10 @@ def ensure_results(cfg):
     """Clones the results repository on first use, and seeds an empty one
     with a state that never fires (blocked on Tony's "auto, start")."""
     repo = Path(cfg["results"])
+    if (repo / ".git").exists() and is_rig_clone(cfg, repo):
+        # Review A-1: the wall before the first look at the tree the last run
+        # left, as sync's is before every other.
+        _wall_or_stop(repo)
     if not (repo / ".git").exists():
         repo.parent.mkdir(parents=True, exist_ok=True)
         p = subprocess.run(["git", "clone", "-q", cfg["results_remote"], str(repo)], capture_output=True,

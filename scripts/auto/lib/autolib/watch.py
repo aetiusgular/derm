@@ -199,24 +199,36 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
         return None
     except Exception:
         github_ok = False
-    try:
-        st = state.read(repo)
-    except (OSError, ValueError):
-        st = None
-    errs = state.validate(st) if isinstance(st, dict) else ["not JSON"]
-    if errs:
-        # A state no rule can read fires nothing, and the heartbeat, the limit
-        # probes and the alert still run (the review's finding 12).
-        alert("state-bad", "derm state.json cannot be read (%s); no fire until it is fixed" % ", ".join(errs)[:120])
-        st = {"step": "?", "status": "blocked", "waitsFor": [], "next": None}
+    # Review A-1: with no sync this check, the tree is the one the last run
+    # left, unwalled: no state, no driver heartbeat, no limit release, no VM
+    # results are read from it, and nothing fires; the rig's own checks and
+    # alerts below still run.
+    blocked = {"step": "?", "status": "blocked", "waitsFor": [], "next": None}
+    if github_ok:
+        try:
+            st = state.read(repo)
+        except (OSError, ValueError):
+            st = None
+        errs = state.validate(st) if isinstance(st, dict) else ["not JSON"]
+        if errs:
+            # A state no rule can read fires nothing, and the heartbeat, the limit
+            # probes and the alert still run (the review's finding 12).
+            alert("state-bad", "derm state.json cannot be read (%s); no fire until it is fixed" % ", ".join(errs)[:120])
+            st = dict(blocked)
+    else:
+        st = dict(blocked)
     hb_path = repo / "heartbeat" / "driver.json"
-    driver_hb = read_json(hb_path)
+    driver_hb = read_json(hb_path) if github_ok else None
     paused = pause.active(pause.folder(cfg), t)
     budget = Budget(cfg)
     checks = health(cfg) if health else []
 
     store = limits.Store(root / "limits.json")
-    lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path, vm_probed), now=t, paused=paused, alert=alert)
+    if github_ok:
+        lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path, vm_probed), now=t, paused=paused,
+                           alert=alert)
+    else:
+        lim = {"cleared": []}
 
     # The open limits in state.json's waits, so the driver sees them.
     want = store.wait_items()
@@ -230,7 +242,8 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
             journal("could not update waits: %s" % e)
 
     ci = {w[3:]: _ci_status(cfg, w[3:]) for w in st["waitsFor"] if w.startswith("ci:")}
-    ctx = {"now": iso(t), "state": st, "driver_hb": driver_hb, "vm_results": _vm_results(repo, st["waitsFor"]),
+    ctx = {"now": iso(t), "state": st, "driver_hb": driver_hb,
+           "vm_results": _vm_results(repo, st["waitsFor"]) if github_ok else {},
            "ci": ci, "open_limits": store.kinds(), "cleared_limits": lim["cleared"], "paused": paused,
            "budget_ok": budget.allow("fires"), "fired": local.get("fired", []),
            "last_fire": local.get("lastFire")}
@@ -312,7 +325,8 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
     # that starts them; the alerter sends it at most once per 6 hours.
     try:
         from . import tony
-        tony.alert_waiting(cfg, repo, alert)
+        if github_ok:
+            tony.alert_waiting(cfg, repo, alert)
     except Exception as e:  # noqa: BLE001 - the check, heartbeat and fires still run
         journal("tony steps: %s" % e)
     write_json(root / "watch.json", local)
