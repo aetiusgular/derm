@@ -15,7 +15,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from helpers import AutoCase, git
@@ -87,6 +89,48 @@ class Guard(AutoCase):
     def test_3_outside_tests_the_defaults_load_as_they_are(self):
         with mock.patch.dict(os.environ, {"DERM_AUTO_TEST": "", "DERM_AUTO_CONFIG": str(self.tmp / "none.json")}):
             self.assertIn("github.com", common.load_cfg()["results_remote"])
+
+
+class WholeSuite(unittest.TestCase):
+    """Review TG-1: the guard's variables hold for the whole suite, not only
+    inside AutoCase, and a failed setUp still restores them."""
+
+    REPO = Path(__file__).resolve().parents[2]
+
+    def test_tg1_importing_helpers_sets_both_for_every_test(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST")}
+        code = ("import os, sys; sys.path.insert(0, %r); import helpers; "
+                "print(os.environ.get('GIT_ALLOW_PROTOCOL'), os.environ.get('DERM_AUTO_TEST'))" % str(Path(__file__).parent))
+        p = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(p.stdout.split(), ["file", "1"], p.stderr)
+
+    def test_tg1_ci_and_the_readme_run_tests_auto_with_both(self):
+        ci = (self.REPO / ".github/workflows/ci.yml").read_text()
+        runs = [x.strip() for x in ci.splitlines() if "unittest discover -s tests/auto" in x]
+        self.assertEqual(len(runs), 3, runs)
+        for r in runs:
+            self.assertIn("GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 ", r)
+        readme = (self.REPO / "scripts/auto/README.md").read_text()
+        self.assertIn("GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 python3 -m unittest discover -s tests/auto -t tests/auto",
+                      readme)
+
+    def test_tg1_a_subclass_whose_setup_fails_still_restores_the_environment(self):
+        class Bad(AutoCase):
+            def setUp(self):
+                super().setUp()
+                raise RuntimeError("a subclass's own setUp failed")
+
+            def test_x(self):
+                pass
+
+        # "before" values that still let AutoCase's own git work on local files.
+        with mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "file:ext", "DERM_AUTO_TEST": "0"}):
+            result = unittest.TestResult()
+            Bad("test_x").run(result)
+            self.assertEqual(len(result.errors), 1)
+            self.assertIn("a subclass's own setUp failed", result.errors[0][1])
+            self.assertEqual((os.environ["GIT_ALLOW_PROTOCOL"], os.environ["DERM_AUTO_TEST"]), ("file:ext", "0"))
+            self.assertNotIn("DERM_AUTO_CONFIG", os.environ)
 
 
 if __name__ == "__main__":

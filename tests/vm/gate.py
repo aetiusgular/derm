@@ -52,7 +52,7 @@ AUTO = [("plain", "ruff check --select E,F,W,B --line-length 130 scripts/auto te
         ("plain", "shellcheck --version && shellcheck -S warning -x scripts/auto/*.sh scripts/auto/net/*.sh scripts/auto/ci/*.sh "
                   "tests/vm/*.sh"),
         ("plain", "shellcheck -S warning -x -s bash tests/vm/steps/*.sh"),
-        ("unittest", "python -m unittest discover -s tests/auto -t tests/auto")]
+        ("unittest", "GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 python -m unittest discover -s tests/auto -t tests/auto")]
 # ci.yml's steps these do not run as written: the job each is in, and why. A
 # block is held by its text too: [the start of its sha256, comments left out]
 # (C19R-6). In another of the jobs read here it is drift (C36R-2).

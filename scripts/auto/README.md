@@ -5,6 +5,15 @@ The design is `plans/autonomous_build_plan.md` (3.2 to 3.10); the install is
 (its README). The tests are `tests/auto/`. This file holds the notes a
 script's own docstring cannot.
 
+Run the tests from the top of the tree, as CI's `auto` job does:
+
+    GIT_ALLOW_PROTOCOL=file DERM_AUTO_TEST=1 python3 -m unittest discover -s tests/auto -t tests/auto
+
+The two variables keep every test off the network (review rounds 17 and 18):
+git takes only local paths, and `load_cfg` refuses a config that names a real
+host. `tests/auto/helpers.py` sets both when they are unset, so a run without
+them is guarded too; CI and this line set them for the whole run anyway.
+
 ## auto-tony
 
 Tony's call C2 (a), 5 Dec 2026: "the command that starts the `tony` steps",

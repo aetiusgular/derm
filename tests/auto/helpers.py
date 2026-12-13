@@ -13,6 +13,13 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+# Review round 18, TG-1: the guard holds for every test the suite imports, an
+# AutoCase or not, however the suite is started. Git refuses all but local
+# paths (git(1), GIT_ALLOW_PROTOCOL), and load_cfg refuses a config naming a
+# real host (common.RealHostError). A value set by the caller stays.
+os.environ.setdefault("GIT_ALLOW_PROTOCOL", "file")
+os.environ.setdefault("DERM_AUTO_TEST", "1")
+
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(REPO / "scripts" / "auto" / "lib"))
@@ -42,7 +49,16 @@ class AutoCase(unittest.TestCase):
     now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
 
     def setUp(self):
+        # Git refuses ssh and https outright, whatever a test forgets; and
+        # load_cfg refuses a config naming a real host (common.RealHostError).
+        # Set first, and undone by addCleanup, which runs even when a setUp
+        # (this one or a subclass's) fails after it (review round 18, TG-1).
+        was = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST")}
+        self.addCleanup(self._restore_env, was)
+        os.environ["GIT_ALLOW_PROTOCOL"] = "file"
+        os.environ["DERM_AUTO_TEST"] = "1"
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
         (self.tmp / "etc" / "secrets").mkdir(parents=True)
         (self.tmp / "var").mkdir()
@@ -99,21 +115,16 @@ class AutoCase(unittest.TestCase):
         self.cfg_path.write_text(json.dumps(self.cfg))
         os.environ["DERM_AUTO_CONFIG"] = str(self.cfg_path)
         os.environ["DERM_AUTO_NOW"] = self.now.strftime("%Y-%m-%dT%H:%M:%SZ")
-        # Git refuses ssh and https outright, whatever a test forgets; and
-        # load_cfg refuses a config naming a real host (common.RealHostError).
-        self._env_was = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST")}
-        os.environ["GIT_ALLOW_PROTOCOL"] = "file"
-        os.environ["DERM_AUTO_TEST"] = "1"
 
-    def tearDown(self):
+    @staticmethod
+    def _restore_env(was):
         os.environ.pop("DERM_AUTO_CONFIG", None)
         os.environ.pop("DERM_AUTO_NOW", None)
-        for k, v in self._env_was.items():
+        for k, v in was.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        self._tmp.cleanup()
 
     def set_now(self, dt):
         self.now = dt
