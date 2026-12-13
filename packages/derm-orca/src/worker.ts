@@ -56,7 +56,7 @@ export type OrcaWorker = {
 export type AsksView = {
   connected: boolean;
   problem: string | null;
-  /** Running chats whose driving program can turn derm's gate off. */
+  /** Running chats a program drives; on an account their gate is root's policy file (G4). */
   driven: number;
   /** The sentence for them, or null. */
   drivenText: string | null;
