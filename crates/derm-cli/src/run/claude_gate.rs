@@ -1022,6 +1022,8 @@ pub fn policy_settings(derm: &str, layer: [&str; 2], prefix: &str) -> Value {
         "disableAllHooks": false,
         "crossSessionInbound": "refuse",
         "disableClaudeAiConnectors": true,
+        // C50: no hook of the driver's, the project's or a plugin's runs.
+        "allowManagedHooksOnly": true,
     })
 }
 

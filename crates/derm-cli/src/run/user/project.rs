@@ -729,7 +729,9 @@ fn codex_hook_lines(derm: &str, named: Option<[&str; 2]>) -> Option<[CodexHook; 
 /// every config (`normalize_candidate`, `core/src/config/managed_features.rs`,
 /// both at `rust-v0.167.2`).
 pub(crate) fn codex_policy(derm: &str, gate: &str) -> Option<String> {
-    let mut t = String::from("[features]\nhooks = true\n");
+    // C50: only these hooks run, none of the driver's, the project's or a
+    // plugin's (`hooks/src/engine/discovery.rs:113-115, 251`).
+    let mut t = String::from("allow_managed_hooks_only = true\n\n[features]\nhooks = true\n");
     for off in ["plugins", "apps", "skill_mcp_dependency_install"] {
         t.push_str(&format!("{off} = false\n"));
     }

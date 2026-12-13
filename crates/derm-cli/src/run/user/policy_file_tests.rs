@@ -314,3 +314,21 @@ fn g4_b5_write_clears_its_own_leftovers_and_goes_on_past_one_harness() {
     assert!(e.contains("claude-code"), "{e}");
     assert!(t.ready("codex").is_ok(), "Codex's file was written: {e}");
 }
+
+/// C50 (Tony, 12 Dec): in a driven account chat only root's own hooks run.
+/// Claude Code's `allowManagedHooksOnly`; Codex 0.167.2's top-level
+/// `allow_managed_hooks_only` in `requirements.toml`
+/// (`config/src/config_requirements.rs:1125`, `hooks/src/engine/discovery.rs:113-115`).
+#[test]
+fn g4_c50_root_lets_only_its_own_hooks_run() {
+    let c: serde_json::Value =
+        serde_json::from_str(&text("claude-code", DERM, HOME).unwrap()).unwrap();
+    assert_eq!(c["allowManagedHooksOnly"], true);
+    let t = text("codex", DERM, HOME).unwrap();
+    let x: toml_edit::DocumentMut = t.parse().unwrap();
+    assert_eq!(x["allow_managed_hooks_only"].as_bool(), Some(true));
+    assert!(
+        t.starts_with("allow_managed_hooks_only = true\n"),
+        "a key of the top table: {t}"
+    );
+}
