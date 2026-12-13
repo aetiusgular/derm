@@ -309,9 +309,10 @@ jobs:
       # real, with a private sshd in Remote Login's place (auto_G2a_P1b.md).
       - run: python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
         if: ${{ !cancelled() }}
+      # Two block runs (300 s each), the undo's wait (360 s), each ssh's 60 s.
       - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
         if: ${{ !cancelled() }}
-        timeout-minutes: 15
+        timeout-minutes: 45
   node:
     runs-on: ubuntu-24.04
     steps:

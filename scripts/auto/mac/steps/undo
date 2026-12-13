@@ -35,6 +35,11 @@ fi
 before=$(cat "$LIB/inventory.before")
 ssh_before=$(cat "$LIB/access_ssh.before")
 login_before=$(cat "$LIB/remotelogin.before")
+# What the block made beside its own files (none may be missing: older
+# blocks did not record them, so absent means none).
+hostkeys=$(cat "$LIB/hostkeys.made" 2>/dev/null)
+parents=$(cat "$LIB/parents.made" 2>/dev/null)
+groups=$(cat "$LIB/groups.made" 2>/dev/null)
 left=""
 note() { left="$left
 LEFT: $*"; }
@@ -67,11 +72,29 @@ else
 fi
 
 # The account, its home (the checkout and builds), its group.
-lim 900 sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1 </dev/null
+# Plain -deleteUser removes the user and its home (V: root-macos.sh
+# "sysadminctl -deleteUser (step 19)", green on CI). The secure option is not used: an
+# SSD does no targeted overwrite (Apple engineer, developer.apple.com/forums
+# thread 831372), and the home holds builds, no secret.
+lim 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null
 dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
 dseditgroup -o delete derm-runner >/dev/null 2>&1
 dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
+for g in $groups; do
+	dscl . -read "/Groups/$g" >/dev/null 2>&1 || continue
+	case $g in
+	com.apple.sharepoint.group.*) lim 60 dseditgroup -o delete "$g" >/dev/null 2>&1 </dev/null || note "the group $g is still there" ;;
+	*) note "the group $g came with derm-runner and is left: not a share point's" ;;
+	esac
+done
+for k in $hostkeys; do
+	case $k in /private/etc/ssh/ssh_host_*) rm -f -- "$k" ;; esac
+done
 rm -rf /usr/local/lib/derm-auto
+# The parents install -d made, deepest first, only if empty.
+for p in $(printf '%s\n' $parents | sort -r); do
+	case $p in /usr/local | /usr/local/lib | /usr/local/etc) rmdir -- "$p" 2>/dev/null || note "$p is not empty" ;; esac
+done
 
 after=$(inventory)
 {

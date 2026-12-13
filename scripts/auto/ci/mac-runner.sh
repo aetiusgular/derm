@@ -19,6 +19,9 @@ id derm-runner >/dev/null 2>&1 && { echo "derm-runner exists; this test starts f
 [ -e /usr/local/lib/derm-auto ] && { echo "/usr/local/lib/derm-auto exists" >&2; exit 2; }
 
 HERE=$(cd "$(dirname "$0")/../mac" && pwd)
+# The block's own readers: dscl_read and nested_groups (review P-1).
+# shellcheck source=../mac/lib/inventory.sh
+. "$HERE/lib/inventory.sh"
 S=/private/tmp/derm-runner-ci
 LIB=/usr/local/lib/derm-auto
 RESULT=/private/var/db/derm-runner-undo.txt
@@ -54,7 +57,7 @@ cleanup() {
 	[ "${STANDIN_ADDED:-0}" = 1 ] && limit 60 dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1 </dev/null
 	[ "${GROUP_BEFORE:-}" = absent ] && limit 60 dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1 </dev/null
 	for g in ${NESTED:-}; do
-		dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | grep -q "$g" ||
+		nested_groups | grep -qx "$g" ||
 			dscl . -append /Groups/com.apple.access_ssh NestedGroups "$g" || echo "  LEFT: nested group $g not put back"
 	done
 	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
@@ -71,7 +74,7 @@ sw_vers | sed 's/^/    /'
 csrutil status 2>&1 | sed 's/^/    /'
 # Whether this step runs with SIGPIPE ignored, which a writer that never
 # sees its reader go (tr fed /dev/urandom) turns into a hang (review N-3).
-echo "    ignored signals of this shell: $(ps -o sigignore= -p $$) (SIGPIPE is 0x1000)"
+echo "    SIGPIPE in this step: $(/usr/bin/perl -e 'print $SIG{PIPE} // "DEFAULT"')"
 
 # What the undo must restore, as on Tony's Mac (review L-3): Remote Login's
 # state, and a person already allowed to use it.
@@ -83,7 +86,7 @@ dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 || limit 60 dseditgrou
 # The runner's group also holds nested groups (CI run 49075892807), which the
 # block rightly stops on. They are set aside for the test and put back in
 # cleanup (review C-2); the block's own stop stays.
-NESTED=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | sed -n 's/^NestedGroups://p')
+NESTED=$(nested_groups | tr '\n' ' ')
 if [ -n "$NESTED" ]; then
 	dscl . -delete /Groups/com.apple.access_ssh NestedGroups || exit 2
 	echo "    nested groups set aside for the test: $NESTED"
@@ -93,7 +96,7 @@ if [ -n "$NESTED" ]; then
 fi
 STANDIN=$(id -un "${SUDO_UID:-501}" 2>/dev/null || echo runner)
 STANDIN_ADDED=0
-if ! limit 60 dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 </dev/null; then
+if ! dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx "$STANDIN"; then
 	limit 60 dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh </dev/null || exit 2
 	STANDIN_ADDED=1
 fi
@@ -107,12 +110,12 @@ sed -e '1,2d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' | sed -e '$d' |
 		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
 # Live into the log, so a run that stops shows the block's last step line.
 log "the block, first run"
-DERM_RUNNER_CI=1 limit 900 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/block.out" | sed 's/^/    /'
+DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/block.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
 grep -q 'STOPPED' "$S/block.out" && bad "the block stopped" || ok "the block's read-backs all matched"
 log "the block, second run"
-DERM_RUNNER_CI=1 limit 900 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
+DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
 grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
 
 log "a private sshd on 2299"
@@ -181,21 +184,22 @@ log "(e) the undo, through the runner"
 echo "== (e) the undo, through the runner"
 out=$(key derm-runner@127.0.0.1 undo 2>&1)
 case $out in *"undo: started"*) ok "undo started" ;; *) bad "undo: $out" ;; esac
-for _ in $(seq 120); do [ -f "$RESULT" ] && break; sleep 0.5; done
+# At least the undo's own limit on deleteUser (300 s) and its other steps.
+for _ in $(seq 720); do [ -f "$RESULT" ] && break; sleep 0.5; done
 if [ -f "$RESULT" ]; then
 	sed 's/^/    /' "$RESULT"
 	grep -q '^clean: ' "$RESULT" && ok "undo: the inventory equals the one before" || bad "undo left something"
 else
-	bad "no undo result after 60 s"
+	bad "no undo result after 360 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
 now=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
 [ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
-limit 60 dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 </dev/null && ok "$STANDIN is back in com.apple.access_ssh" ||
+dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx "$STANDIN" && ok "$STANDIN is back in com.apple.access_ssh" ||
 	bad "$STANDIN is not back in com.apple.access_ssh"
-limit 60 dseditgroup -o checkmember -m derm-runner com.apple.access_ssh >/dev/null 2>&1 </dev/null && bad "derm-runner is still in the group" || true
-now=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | sed -n 's/^NestedGroups://p')
-[ -z "$now" ] && ok "the undo left the group's nested groups as the block found them (none)" || bad "nested groups after the undo: $now"
+dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx derm-runner && bad "derm-runner is still in the group" || true
+now=$(nested_groups | tr '\n' ' ')
+[ -z "${now% }" ] && ok "the undo left the group's nested groups as the block found them (none)" || bad "nested groups after the undo: $now"
 
 echo "== $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

@@ -149,8 +149,18 @@ root_only() {
 # value or no line at all is none. A value on the next line, indented, is
 # dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
 nested_groups() {
-	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
-		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+	dscl_read /Groups/com.apple.access_ssh NestedGroups
+}
+
+# One attribute of a record, as its values (review P-1): dscl prints
+# "Key: value" on one line, or, for a value with white space, "Key:" and the
+# value on the next line, indented (CI run 49081454986: RealName). Both come
+# out the same here, without the indent. "No such key", an empty value, a
+# failed read and no line at all give nothing (review H-3: dscl's exit is 0
+# for a missing key). Several values on one line stay on that line.
+dscl_read() {
+	dscl . -read "$1" "$2" 2>/dev/null | awk -v k="$2" '
+		index($0, k ":") == 1 { f = 1; v = substr($0, length(k) + 2); sub(/^[[:space:]]+/, "", v); if (v != "") print v; next }
 		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
 		{ f = 0 }'
 }
@@ -184,8 +194,7 @@ inventory() {
 	dscl . -list /Groups PrimaryGroupID | awk '{print $1, $2}' | sort
 	printf '== remote login members\n'
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-		dscl . -read /Groups/com.apple.access_ssh GroupMembership NestedGroups 2>/dev/null | tr ' ' '\n' |
-			grep -v -e '^$' -e ':$' | sort
+		{ dscl_read /Groups/com.apple.access_ssh GroupMembership; nested_groups; } | tr ' ' '\n' | grep -v '^$' | sort
 	else
 		printf 'no com.apple.access_ssh group\n'
 	fi
@@ -226,7 +235,7 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	first=1
 	BEFORE=$(inventory) || stop "the inventory failed"
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-		SSH_BEFORE=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p')
+		SSH_BEFORE=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | tr '\n' ' ')
 		# By the value, not dscl's exit (review H-3).
 		[ -n "$(nested_groups)" ] &&
 			stop "Remote Login allows a group (NestedGroups); set Only these users to people in System Settings, then run this again"
@@ -249,7 +258,11 @@ done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
+# The folders above that install -d makes, if any, for the undo (review L-4).
+made_parents=""
+for p in /usr/local /usr/local/lib /usr/local/etc; do [ -e "$p" ] || made_parents="$made_parents $p"; done
 install -d -o root -g wheel -m 0755 "$LIB" "$LIB/steps" "$LIB/lib" "$ETC"
+[ -f "$LIB/parents.made" ] || printf '%s\n' $made_parents >"$LIB/parents.made"
 t=$(mktemp -d /private/tmp/derm-runner-block.XXXXXX) || stop "mktemp"
 cat >"$t/mac-run" <<'DERM_EOF'
 #!/bin/sh
@@ -426,6 +439,11 @@ fi
 before=$(cat "$LIB/inventory.before")
 ssh_before=$(cat "$LIB/access_ssh.before")
 login_before=$(cat "$LIB/remotelogin.before")
+# What the block made beside its own files (none may be missing: older
+# blocks did not record them, so absent means none).
+hostkeys=$(cat "$LIB/hostkeys.made" 2>/dev/null)
+parents=$(cat "$LIB/parents.made" 2>/dev/null)
+groups=$(cat "$LIB/groups.made" 2>/dev/null)
 left=""
 note() { left="$left
 LEFT: $*"; }
@@ -458,11 +476,29 @@ else
 fi
 
 # The account, its home (the checkout and builds), its group.
-lim 900 sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1 </dev/null
+# Plain -deleteUser removes the user and its home (V: root-macos.sh
+# "sysadminctl -deleteUser (step 19)", green on CI). The secure option is not used: an
+# SSD does no targeted overwrite (Apple engineer, developer.apple.com/forums
+# thread 831372), and the home holds builds, no secret.
+lim 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null
 dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
 dseditgroup -o delete derm-runner >/dev/null 2>&1
 dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
+for g in $groups; do
+	dscl . -read "/Groups/$g" >/dev/null 2>&1 || continue
+	case $g in
+	com.apple.sharepoint.group.*) lim 60 dseditgroup -o delete "$g" >/dev/null 2>&1 </dev/null || note "the group $g is still there" ;;
+	*) note "the group $g came with derm-runner and is left: not a share point's" ;;
+	esac
+done
+for k in $hostkeys; do
+	case $k in /private/etc/ssh/ssh_host_*) rm -f -- "$k" ;; esac
+done
 rm -rf /usr/local/lib/derm-auto
+# The parents install -d made, deepest first, only if empty.
+for p in $(printf '%s\n' $parents | sort -r); do
+	case $p in /usr/local | /usr/local/lib | /usr/local/etc) rmdir -- "$p" 2>/dev/null || note "$p is not empty" ;; esac
+done
 
 after=$(inventory)
 {
@@ -572,8 +608,18 @@ root_only() {
 # value or no line at all is none. A value on the next line, indented, is
 # dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
 nested_groups() {
-	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
-		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+	dscl_read /Groups/com.apple.access_ssh NestedGroups
+}
+
+# One attribute of a record, as its values (review P-1): dscl prints
+# "Key: value" on one line, or, for a value with white space, "Key:" and the
+# value on the next line, indented (CI run 49081454986: RealName). Both come
+# out the same here, without the indent. "No such key", an empty value, a
+# failed read and no line at all give nothing (review H-3: dscl's exit is 0
+# for a missing key). Several values on one line stay on that line.
+dscl_read() {
+	dscl . -read "$1" "$2" 2>/dev/null | awk -v k="$2" '
+		index($0, k ":") == 1 { f = 1; v = substr($0, length(k) + 2); sub(/^[[:space:]]+/, "", v); if (v != "") print v; next }
 		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
 		{ f = 0 }'
 }
@@ -607,8 +653,7 @@ inventory() {
 	dscl . -list /Groups PrimaryGroupID | awk '{print $1, $2}' | sort
 	printf '== remote login members\n'
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-		dscl . -read /Groups/com.apple.access_ssh GroupMembership NestedGroups 2>/dev/null | tr ' ' '\n' |
-			grep -v -e '^$' -e ':$' | sort
+		{ dscl_read /Groups/com.apple.access_ssh GroupMembership; nested_groups; } | tr ' ' '\n' | grep -v '^$' | sort
 	else
 		printf 'no com.apple.access_ssh group\n'
 	fi
@@ -682,20 +727,25 @@ if ! dscl . -read "/Users/$R" >/dev/null 2>&1; then
 	done
 	[ -n "$id" ] || stop "no free id from 510 to 599"
 	dscl . -read "/Groups/$R" >/dev/null 2>&1 || dseditgroup -o create -i "$id" "$R" || stop "dseditgroup -o create $R"
-	gid=$(dscl . -read "/Groups/$R" PrimaryGroupID | awk '{print $2}')
+	gid=$(dscl_read "/Groups/$R" PrimaryGroupID)
+	dscl . -list /Groups | sort >"$LIB/groups.before.tmp"
 	pw=$(random_password) || stop "no random password"
 	printf '%s\n' "$pw" | lim 300 sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" -shell /bin/sh \
 		-home "$HOME_R" -password - >/dev/null 2>&1
 	pw=""
 	lim 120 createhomedir -c -u "$R" >/dev/null 2>&1 </dev/null
 	dscl . -create "/Users/$R" IsHidden 1
+	# Groups that came with the user (a share point's, I), for the undo.
+	dscl . -list /Groups | sort | comm -13 "$LIB/groups.before.tmp" - | grep -vx "$R" >"$LIB/groups.made"
+	rm -f -- "$LIB/groups.before.tmp"
 fi
 for kv in "RealName=$MARK" "UserShell=/bin/sh" "NFSHomeDirectory=$HOME_R"; do
 	k=${kv%%=*} v=${kv#*=}
-	got=$(dscl . -read "/Users/$R" "$k" 2>/dev/null | sed -e "s/^$k:[[:space:]]*//" -e '/^$/d' | paste -sd' ' -)
+	got=$(dscl_read "/Users/$R" "$k" | paste -sd' ' -)
 	[ "$got" = "$v" ] || stop "derm-runner's $k is \"$got\", not \"$v\" (sysadminctl's exit says nothing: M1-1)"
 done
-dseditgroup -o checkmember -m "$R" admin >/dev/null 2>&1 && stop "derm-runner is an admin"
+# By the group list, not dseditgroup's exit code (its meaning is not read).
+id -Gn "$R" | tr ' ' '\n' | grep -qx admin && stop "derm-runner is an admin"
 [ -d "$HOME_R" ] || stop "no home $HOME_R"
 chown "$R:$R" "$HOME_R" && chmod 0700 "$HOME_R"
 
@@ -733,6 +783,16 @@ Match User derm-runner
 DROPIN_EOF
 } >"$DROPIN.new"
 chown root:wheel "$DROPIN.new" && chmod 0644 "$DROPIN.new" && mv -f "$DROPIN.new" "$DROPIN"
+# sshd -t and -T need host keys, which macOS makes only when Remote Login
+# first runs (I). ssh-keygen -A makes those that are missing (ssh-keygen.1,
+# -A); the undo removes the ones made here.
+if [ ! -f "$LIB/hostkeys.made" ]; then
+	keys_before=$(ls /private/etc/ssh/ssh_host_*_key 2>/dev/null)
+	lim 120 ssh-keygen -A >/dev/null 2>&1 </dev/null || stop "ssh-keygen -A failed"
+	for k in /private/etc/ssh/ssh_host_*_key; do
+		printf '%s\n' "$keys_before" | grep -qx "$k" || printf '%s\n%s.pub\n' "$k" "$k"
+	done >"$LIB/hostkeys.made"
+fi
 sshd -t || stop "sshd -t refuses the configuration"
 
 # 6. sudo: each root step's program by its digest, with no arguments (""),
@@ -755,7 +815,7 @@ if ! dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
 	dseditgroup -o create com.apple.access_ssh || stop "dseditgroup -o create com.apple.access_ssh"
 fi
 dseditgroup -o edit -a "$R" -t user com.apple.access_ssh || stop "could not add $R to com.apple.access_ssh"
-for m in $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p'); do
+for m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
@@ -799,7 +859,7 @@ want=$(awk '$1 !~ /^#/ && NF == 3 && $2 == "root"' "$LIB/steps.list" | wc -l | t
 [ "$rules" = "$want" ] || stop "sudo -l -U derm-runner shows $rules NOPASSWD rules, not $want"
 sudo -l -U "$R" | sed -n '/may run/,$p'
 echo "== Remote Login"
-m=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership:[[:space:]]*//p')
+m=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | paste -sd' ' -)
 [ "$m" = "$R" ] || stop "com.apple.access_ssh holds \"$m\", not derm-runner alone"
 [ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable

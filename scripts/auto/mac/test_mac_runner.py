@@ -374,6 +374,44 @@ class Lib(unittest.TestCase):
         self.assertNotIn("/dev/urandom |", body)
         self.assertIn("pw=$(random_password) || stop", body)
 
+    def test_p1_every_attribute_reads_the_same_in_both_of_dscls_forms(self):
+        """dscl prints a value with white space on the next line, indented
+        (CI run 49081454986: RealName came back as " derm runner (rig)"). One
+        reader takes both forms, for every attribute the block reads."""
+        stand_in = '#!/bin/sh\nprintf "%b" "$FAKE_DSCL_OUT"\nexit "${FAKE_DSCL_RC:-0}"\n'
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "dscl").write_text(stand_in)
+            Path(d, "dscl").chmod(0o755)
+            fake = f"{d}:/usr/bin:/bin"
+            for key, value in (
+                ("RealName", "derm runner (rig)"),
+                ("UserShell", "/bin/sh"),
+                ("NFSHomeDirectory", "/Users/derm-runner"),
+                ("PrimaryGroupID", "510"),
+                ("GroupMembership", "derm-runner"),
+                ("NestedGroups", "ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000050"),
+            ):
+                for form in (f"{key}: {value}\\n", f"{key}:\\n {value}\\n", f"{key}:\\n  {value}\\n"):
+                    with self.subTest(key=key, form=form):
+                        got = lib(f"dscl_read /X {key}", path=fake, FAKE_DSCL_OUT=form)
+                        self.assertEqual(got, (0, f"{value}\n"))
+                for none in ("", f"No such key: {key}\\n", f"{key}:\\n"):
+                    with self.subTest(key=key, none=none):
+                        self.assertEqual(lib(f"dscl_read /X {key}", path=fake, FAKE_DSCL_OUT=none), (0, ""))
+            # Several names on one line stay as dscl gives them.
+            got = lib("dscl_read /X GroupMembership", path=fake, FAKE_DSCL_OUT="GroupMembership: a b\\n")
+            self.assertEqual(got, (0, "a b\n"))
+        # No dscl read is parsed anywhere but in the reader.
+        for f in (HERE / "block-body.sh", HERE / "steps/undo", LIB, HERE.parent / "ci/mac-runner.sh"):
+            text = f.read_text()
+            if f == LIB:
+                head, rest = text.split("dscl_read() {", 1)
+                text = head + rest.split("\n}\n", 1)[1]
+            for line in text.splitlines():
+                after = line.split("dscl . -read", 1)[-1]
+                if "dscl . -read" in line and re.search(r"(?<!\|)\|(?!\|)", after) and "said=$(" not in line:
+                    self.fail(f"{f.name}: {line.strip()}")
+
     def test_h3_nested_groups_by_their_value_not_dscls_exit(self):
         """dscl's answer for a missing attribute on macOS 26 is NF in source;
         CI run 49077245930 shows a read that exits 0 after the attribute was
@@ -613,12 +651,12 @@ class Block(unittest.TestCase):
                 self.assertRegex(code, r"\blimit \d+ ", line)
             if re.search(r"\bsftp -b\b|\bssh -i\b", code):
                 self.assertIn("</dev/null", line + ci.split(line, 1)[1].split("\n", 2)[1], line)
-        self.assertIn("ps -o sigignore= -p $$", ci)
-        self.assertRegex(ci, r"limit 900 /bin/bash \"\$S/block.sh\" </dev/null 2>&1 \| tee")
+        # Changed with review round 7: macOS ps has no sigignore (perl reads it).
+        self.assertRegex(ci, r"limit \d+ /bin/bash \"\$S/block.sh\" </dev/null 2>&1 \| tee")
         wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertRegex(
             wf,
-            r"- run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh\n\s+if: .*\n\s+timeout-minutes: 15\n",
+            r"- run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh\n\s+if: .*\n\s+timeout-minutes: \d+\n",
         )
 
     def test_n3_lim_ends_a_command_that_runs_too_long_and_its_children(self):
@@ -640,8 +678,38 @@ class Block(unittest.TestCase):
         ):
             self.assertIn(c, body)
         undo = (HERE / "steps/undo").read_text()
-        self.assertIn("lim 900 sysadminctl -deleteUser", undo)
+        self.assertRegex(undo, r"lim \d+ sysadminctl -deleteUser")
         self.assertIn("lim 120 systemsetup -f -setremotelogin", undo)
+
+    def test_sweep_what_the_block_makes_the_undo_unmakes(self):
+        """Host keys (a Mac whose Remote Login was never on has none, and
+        sshd -t refuses), parent folders install -d made, and groups the
+        user's creation added: each recorded, and the undo removes it."""
+        body = (HERE / "block-body.sh").read_text()
+        undo = (HERE / "steps/undo").read_text()
+        for made in ("hostkeys.made", "parents.made", "groups.made"):
+            self.assertIn(f'"$LIB/{made}"', body)
+            self.assertIn(f'"$LIB/{made}"', undo)
+        self.assertIn("lim 120 ssh-keygen -A", body)
+        self.assertLess(body.index("lim 120 ssh-keygen -A"), body.index("sshd -t ||"))
+        self.assertNotIn("-secure", undo)
+        self.assertIn("id -Gn \"$R\" | tr ' ' '\\n' | grep -qx admin", body)
+        self.assertNotIn("checkmember", body)
+
+    def test_p3_the_limits_fit_the_steps_budget(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        undo = (HERE / "steps/undo").read_text()
+        undo_limit = int(re.search(r"lim (\d+) sysadminctl -deleteUser", undo)[1])
+        m = re.search(r"for _ in \$\(seq (\d+)\); do \[ -f \"\$RESULT\" \] && break; sleep ([0-9.]+)", ci)
+        wait = int(m[1]) * float(m[2])
+        self.assertGreaterEqual(wait, undo_limit + 30)
+        blocks = [int(x) for x in re.findall(r"limit (\d+) /bin/bash \"\$S/block.sh\"", ci)]
+        ssh = len(re.findall(r"\bkey ", ci)) * 60
+        wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
+        minutes = int(re.search(r"scripts/auto/ci/mac-runner.sh\n\s+if: .*\n\s+timeout-minutes: (\d+)", wf)[1])
+        self.assertGreater(minutes * 60, sum(blocks) + wait + ssh)
+        self.assertIn("/usr/bin/perl -e 'print $SIG{PIPE} // \"DEFAULT\"'", ci)
+        self.assertNotIn("sigignore", ci)
 
     def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
         body = (HERE / "block-body.sh").read_text()

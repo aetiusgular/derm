@@ -73,8 +73,18 @@ root_only() {
 # value or no line at all is none. A value on the next line, indented, is
 # dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
 nested_groups() {
-	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
-		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+	dscl_read /Groups/com.apple.access_ssh NestedGroups
+}
+
+# One attribute of a record, as its values (review P-1): dscl prints
+# "Key: value" on one line, or, for a value with white space, "Key:" and the
+# value on the next line, indented (CI run 49081454986: RealName). Both come
+# out the same here, without the indent. "No such key", an empty value, a
+# failed read and no line at all give nothing (review H-3: dscl's exit is 0
+# for a missing key). Several values on one line stay on that line.
+dscl_read() {
+	dscl . -read "$1" "$2" 2>/dev/null | awk -v k="$2" '
+		index($0, k ":") == 1 { f = 1; v = substr($0, length(k) + 2); sub(/^[[:space:]]+/, "", v); if (v != "") print v; next }
 		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
 		{ f = 0 }'
 }
@@ -108,8 +118,7 @@ inventory() {
 	dscl . -list /Groups PrimaryGroupID | awk '{print $1, $2}' | sort
 	printf '== remote login members\n'
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-		dscl . -read /Groups/com.apple.access_ssh GroupMembership NestedGroups 2>/dev/null | tr ' ' '\n' |
-			grep -v -e '^$' -e ':$' | sort
+		{ dscl_read /Groups/com.apple.access_ssh GroupMembership; nested_groups; } | tr ' ' '\n' | grep -v '^$' | sort
 	else
 		printf 'no com.apple.access_ssh group\n'
 	fi

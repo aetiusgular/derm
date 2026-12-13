@@ -79,7 +79,7 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	first=1
 	BEFORE=$(inventory) || stop "the inventory failed"
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-		SSH_BEFORE=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p')
+		SSH_BEFORE=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | tr '\n' ' ')
 		# By the value, not dscl's exit (review H-3).
 		[ -n "$(nested_groups)" ] &&
 			stop "Remote Login allows a group (NestedGroups); set Only these users to people in System Settings, then run this again"
@@ -102,7 +102,11 @@ done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
+# The folders above that install -d makes, if any, for the undo (review L-4).
+made_parents=""
+for p in /usr/local /usr/local/lib /usr/local/etc; do [ -e "$p" ] || made_parents="$made_parents $p"; done
 install -d -o root -g wheel -m 0755 "$LIB" "$LIB/steps" "$LIB/lib" "$ETC"
+[ -f "$LIB/parents.made" ] || printf '%s\n' $made_parents >"$LIB/parents.made"
 t=$(mktemp -d /private/tmp/derm-runner-block.XXXXXX) || stop "mktemp"
 #@FILES@
 install -o root -g wheel -m 0755 "$t/mac-run" "$LIB/mac-run"
@@ -143,20 +147,25 @@ if ! dscl . -read "/Users/$R" >/dev/null 2>&1; then
 	done
 	[ -n "$id" ] || stop "no free id from 510 to 599"
 	dscl . -read "/Groups/$R" >/dev/null 2>&1 || dseditgroup -o create -i "$id" "$R" || stop "dseditgroup -o create $R"
-	gid=$(dscl . -read "/Groups/$R" PrimaryGroupID | awk '{print $2}')
+	gid=$(dscl_read "/Groups/$R" PrimaryGroupID)
+	dscl . -list /Groups | sort >"$LIB/groups.before.tmp"
 	pw=$(random_password) || stop "no random password"
 	printf '%s\n' "$pw" | lim 300 sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" -shell /bin/sh \
 		-home "$HOME_R" -password - >/dev/null 2>&1
 	pw=""
 	lim 120 createhomedir -c -u "$R" >/dev/null 2>&1 </dev/null
 	dscl . -create "/Users/$R" IsHidden 1
+	# Groups that came with the user (a share point's, I), for the undo.
+	dscl . -list /Groups | sort | comm -13 "$LIB/groups.before.tmp" - | grep -vx "$R" >"$LIB/groups.made"
+	rm -f -- "$LIB/groups.before.tmp"
 fi
 for kv in "RealName=$MARK" "UserShell=/bin/sh" "NFSHomeDirectory=$HOME_R"; do
 	k=${kv%%=*} v=${kv#*=}
-	got=$(dscl . -read "/Users/$R" "$k" 2>/dev/null | sed -e "s/^$k:[[:space:]]*//" -e '/^$/d' | paste -sd' ' -)
+	got=$(dscl_read "/Users/$R" "$k" | paste -sd' ' -)
 	[ "$got" = "$v" ] || stop "derm-runner's $k is \"$got\", not \"$v\" (sysadminctl's exit says nothing: M1-1)"
 done
-dseditgroup -o checkmember -m "$R" admin >/dev/null 2>&1 && stop "derm-runner is an admin"
+# By the group list, not dseditgroup's exit code (its meaning is not read).
+id -Gn "$R" | tr ' ' '\n' | grep -qx admin && stop "derm-runner is an admin"
 [ -d "$HOME_R" ] || stop "no home $HOME_R"
 chown "$R:$R" "$HOME_R" && chmod 0700 "$HOME_R"
 
@@ -194,6 +203,16 @@ Match User derm-runner
 DROPIN_EOF
 } >"$DROPIN.new"
 chown root:wheel "$DROPIN.new" && chmod 0644 "$DROPIN.new" && mv -f "$DROPIN.new" "$DROPIN"
+# sshd -t and -T need host keys, which macOS makes only when Remote Login
+# first runs (I). ssh-keygen -A makes those that are missing (ssh-keygen.1,
+# -A); the undo removes the ones made here.
+if [ ! -f "$LIB/hostkeys.made" ]; then
+	keys_before=$(ls /private/etc/ssh/ssh_host_*_key 2>/dev/null)
+	lim 120 ssh-keygen -A >/dev/null 2>&1 </dev/null || stop "ssh-keygen -A failed"
+	for k in /private/etc/ssh/ssh_host_*_key; do
+		printf '%s\n' "$keys_before" | grep -qx "$k" || printf '%s\n%s.pub\n' "$k" "$k"
+	done >"$LIB/hostkeys.made"
+fi
 sshd -t || stop "sshd -t refuses the configuration"
 
 # 6. sudo: each root step's program by its digest, with no arguments (""),
@@ -216,7 +235,7 @@ if ! dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
 	dseditgroup -o create com.apple.access_ssh || stop "dseditgroup -o create com.apple.access_ssh"
 fi
 dseditgroup -o edit -a "$R" -t user com.apple.access_ssh || stop "could not add $R to com.apple.access_ssh"
-for m in $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p'); do
+for m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
@@ -260,7 +279,7 @@ want=$(awk '$1 !~ /^#/ && NF == 3 && $2 == "root"' "$LIB/steps.list" | wc -l | t
 [ "$rules" = "$want" ] || stop "sudo -l -U derm-runner shows $rules NOPASSWD rules, not $want"
 sudo -l -U "$R" | sed -n '/may run/,$p'
 echo "== Remote Login"
-m=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership:[[:space:]]*//p')
+m=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | paste -sd' ' -)
 [ "$m" = "$R" ] || stop "com.apple.access_ssh holds \"$m\", not derm-runner alone"
 [ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
