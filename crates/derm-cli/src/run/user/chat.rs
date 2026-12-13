@@ -260,6 +260,9 @@ pub(crate) fn wrap(
         eprintln!("{DRIVEN}");
     }
     // G4: then the gate is in root's policy file, or the chat does not start.
+    if driven {
+        policy_file::plan_known(&harness).map_err(|why| (1, policy_file::refusal(&why)))?;
+    }
     let policy = driven
         .then(|| {
             let at = policy_file::Place::system();
@@ -557,6 +560,9 @@ pub(crate) fn wrap(
     assign.extend(gate.env.iter().cloned());
     if let Some(dir) = &tool_dir {
         project::tool_shell_env(&harness, dir, &mut assign);
+        if policy.is_some() && harness == "codex" {
+            project::hook_shell_env(dir, &mut assign);
+        }
     }
     // F-1 (PG-F2): with the tool shell, the helper lists Codex's MCP servers
     // in the chat's domain (no TCP) and starts each stdio one through the

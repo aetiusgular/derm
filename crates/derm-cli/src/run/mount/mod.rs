@@ -94,6 +94,11 @@ pub(crate) const MARKER: &str = "outer";
 /// the prefix has no " -" (`Gwe`); `<dir>/bash -c` split for the second and
 /// was spawned whole, and failed, for the first ([`prefix_script`]).
 pub(crate) const PREFIX: &str = "prefix";
+/// Review B-2 (G4): a driven Codex chat's `SHELL`, which Codex 0.167.2 runs
+/// as `$SHELL -lc <line>` for a hook when the thread has no single local
+/// environment (`hooks/src/engine/command_runner.rs:444-460, 499-504`), and a
+/// driver picks the environments. [`Role::Hook`].
+pub(crate) const HOOK_SHELL: &str = "hook-shell";
 
 /// The layer's description, inside the chat's spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +225,9 @@ impl Layer {
         if self.codex_shells {
             v.extend([("sh", Role::Sh), ("zsh", Role::Shell)]);
             v.extend(CODEX_REFUSED.iter().map(|n| (*n, Role::Refuse)));
+            if self.gate.is_some() {
+                v.push((HOOK_SHELL, Role::Hook));
+            }
         }
         v
     }
@@ -264,6 +272,10 @@ pub(crate) enum Role {
     Prefix,
     /// A shell derm does not run here: [`REFUSAL`], exit 126.
     Refuse,
+    /// [`HOOK_SHELL`]: `-c` or `-lc` and one line, run by bash with no
+    /// start-up file, no `BASH_ENV` or `ENV` and no exported function, in the
+    /// tool domain.
+    Hook,
 }
 
 impl Role {
@@ -273,12 +285,19 @@ impl Role {
             Role::Sh => "sh",
             Role::Prefix => "prefix",
             Role::Refuse => "refuse",
+            Role::Hook => "hook",
         }
     }
     fn from_word(w: &str) -> Option<Role> {
-        [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
-            .into_iter()
-            .find(|r| r.word() == w)
+        [
+            Role::Shell,
+            Role::Sh,
+            Role::Prefix,
+            Role::Refuse,
+            Role::Hook,
+        ]
+        .into_iter()
+        .find(|r| r.word() == w)
     }
 }
 
@@ -432,11 +451,17 @@ pub(crate) fn entry_fits(derm: &str, dir: &str) -> Result<(), String> {
             "{derm} or {dir} cannot be written in a script's first line"
         ));
     }
-    let longest = [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
-        .into_iter()
-        .map(|r| entry_script(derm, dir, r).len())
-        .max()
-        .unwrap_or(0);
+    let longest = [
+        Role::Shell,
+        Role::Sh,
+        Role::Prefix,
+        Role::Refuse,
+        Role::Hook,
+    ]
+    .into_iter()
+    .map(|r| entry_script(derm, dir, r).len())
+    .max()
+    .unwrap_or(0);
     if longest > SHEBANG_MAX {
         return Err(format!(
             "the tool shell's first line would be {longest} bytes, over Linux's {SHEBANG_MAX} (a shorter path for derm or the account's home)"
@@ -1578,9 +1603,32 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
             let rest = [std::ffi::OsString::from("-c"), caller[0].clone()];
             into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
         }
+        Role::Hook => {
+            let flag = caller.first().and_then(|f| f.to_str());
+            let (true, [_, line]) = (matches!(flag, Some("-c" | "-lc")), caller) else {
+                eprintln!("derm's hook shell: -c or -lc and one line expected");
+                return 2;
+            };
+            for (k, _) in std::env::vars_os() {
+                if hook_shell_drops(&k.to_string_lossy()) {
+                    // SAFETY: one thread here, before the exec.
+                    unsafe { std::env::remove_var(&k) };
+                }
+            }
+            let rest = ["--noprofile", "--norc", "-c"].map(std::ffi::OsString::from);
+            let rest = [&rest[..], std::slice::from_ref(line)].concat();
+            into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
+        }
         Role::Shell => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, caller),
         Role::Sh => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), Some("sh"), caller),
     }
+}
+
+/// What derm's hook shell keeps from bash: the variables that make it run a
+/// file or a function before the line (bash(1), INVOCATION and FUNCTIONS).
+fn hook_shell_drops(name: &str) -> bool {
+    matches!(name, "BASH_ENV" | "ENV" | "SHELLOPTS" | "BASHOPTS" | "PS4")
+        || name.starts_with("BASH_FUNC_")
 }
 
 fn read_spec(path: &std::path::Path) -> Result<Spec, String> {

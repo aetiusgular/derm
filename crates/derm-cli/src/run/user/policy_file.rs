@@ -149,40 +149,92 @@ pub(crate) fn write(
     account_home: &str,
 ) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
+    let mut failed = Vec::new();
+    // Review B-5: one harness's problem does not stop the other's file.
     for (harness, over, name) in FILES {
-        let text = text(harness, derm, account_home)
-            .ok_or_else(|| format!("{derm} is not a plain path"))?;
-        let dir = at.dir(slug, harness);
-        folders(at, &dir)?;
-        let file = dir.join(name);
-        replace(&file, &text)?;
-        said.push(format!("wrote {}", file.display()));
-        let over = at.top.join(over);
-        if std::fs::symlink_metadata(&over).is_err() {
-            folders(at, &over)?;
-            let made = at.top.join(ROOT).join(MADE);
-            let before = std::fs::read_to_string(&made).unwrap_or_default();
-            replace(&made, &format!("{before}{}\n", over.display()))?;
-            said.push(format!("made {}, empty", over.display()));
+        if let Err(why) = write_one(
+            at,
+            slug,
+            derm,
+            account_home,
+            (harness, over, name),
+            &mut said,
+        ) {
+            failed.push(format!("{harness}: {why}"));
         }
-        place(at, &over)?;
     }
-    Ok(said)
+    match failed.is_empty() {
+        true => Ok(said),
+        false => Err(said
+            .into_iter()
+            .chain(failed)
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
 }
 
-/// Makes `dir` and each missing folder above it, 0755; each must be root's.
+fn write_one(
+    at: Place,
+    slug: &str,
+    derm: &str,
+    account_home: &str,
+    (harness, over, name): (&str, &str, &str),
+    said: &mut Vec<String>,
+) -> Result<(), String> {
+    let text =
+        text(harness, derm, account_home).ok_or_else(|| format!("{derm} is not a plain path"))?;
+    let dir = at.dir(slug, harness);
+    folders(at, &dir)?;
+    clear_leftovers(&dir, name)?;
+    let file = dir.join(name);
+    replace(&file, &text)?;
+    said.push(format!("wrote {}", file.display()));
+    let over = at.top.join(over);
+    if std::fs::symlink_metadata(&over).is_err() {
+        folders(at, &over)?;
+        let made = at.top.join(ROOT).join(MADE);
+        let before = std::fs::read_to_string(&made).unwrap_or_default();
+        replace(&made, &format!("{before}{}\n", over.display()))?;
+        said.push(format!("made {}, empty", over.display()));
+    }
+    place(at, &over)
+}
+
+/// Review B-5: what a cut-off [`replace`] of `name` left in `dir`
+/// (`<stem>.<32 hex>.new`), and nothing else.
+fn clear_leftovers(dir: &Path, name: &str) -> Result<(), String> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    for e in entries(dir)? {
+        let mid = e
+            .strip_prefix(stem)
+            .and_then(|r| r.strip_prefix('.'))
+            .and_then(|r| r.strip_suffix(".new"));
+        if mid.is_some_and(|m| m.len() == 32 && m.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let f = dir.join(&e);
+            std::fs::remove_file(&f).map_err(|err| format!("{}: {err}", f.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Makes `dir` and each missing folder above it, 0755 whatever the umask
+/// (review B-4: under sudo a person's 077 stays, and Codex takes a folder of
+/// `/etc` it cannot read as an error, for every user); each must be root's.
 fn folders(at: Place, dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let rel = dir.strip_prefix(at.top).map_err(|e| e.to_string())?;
     let mut p = at.top.to_path_buf();
     for c in rel.components() {
         p.push(c);
         match std::fs::DirBuilder::new().mode(0o755).create(&p) {
+            Ok(()) => std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("{}: {e}", p.display()))?,
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
                 return Err(format!("{}: {e}", p.display()))
             }
-            _ => place(at, &p)?,
+            Err(_) => {}
         }
+        place(at, &p)?;
     }
     Ok(())
 }
@@ -207,6 +259,16 @@ fn replace(file: &Path, text: &str) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", file.display())
     })
+}
+
+/// Review B-1: whether a driven chat of `harness` may start before the plan
+/// check is built. An organization's settings from claude.ai outrank root's
+/// policy file, and a driven chat has none of derm's hooks on its line.
+pub(crate) fn plan_known(harness: &str) -> Result<(), String> {
+    match harness {
+        "claude-code" => Err("derm cannot yet tell whether this account's Claude Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot drive a Claude Code chat on an agent account yet; run Claude Code in a terminal, or without an account; not starting the harness".into()),
+        _ => Ok(()),
+    }
 }
 
 /// What a driven chat that may not start is told.

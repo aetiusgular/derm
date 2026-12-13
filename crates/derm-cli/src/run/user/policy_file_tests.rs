@@ -216,3 +216,101 @@ fn g4_a_driven_chat_needs_bubblewrap_and_gets_the_file_and_its_own_chat() {
     assert!(in_layer(Some(l.clone()), &policy, None, "c").is_err());
     assert!(in_layer(Some(Layer::default()), &policy, Some("/b"), "c").is_err());
 }
+
+/// Review B-1: an organization's settings from claude.ai outrank root's
+/// policy file, and a driven chat has no gate of derm's on its line. So no
+/// driven Claude Code chat starts on an account until the plan check is
+/// built and says the sign-in is a personal one.
+#[test]
+fn g4_b1_a_driven_claude_code_chat_waits_for_the_plan_check() {
+    let e = plan_known("claude-code").unwrap_err();
+    for w in [
+        "Team or Enterprise",
+        "outrank",
+        "not starting",
+        "in a terminal",
+    ] {
+        assert!(e.contains(w), "{w}: {e}");
+    }
+    assert_eq!(
+        plan_known("codex"),
+        Ok(()),
+        "C47 refuses a driven Codex chat"
+    );
+}
+
+/// Review B-4: under sudo a person's umask (077) stays, and a folder of `/etc`
+/// that others cannot read breaks Codex for every user of the machine. Run
+/// in a child, since a umask is the whole process's.
+#[test]
+fn g4_b4_the_folders_are_open_to_read_whatever_the_umask() {
+    use std::os::unix::fs::MetadataExt;
+    const CHILD: &str = "DERM_G4_B4_CHILD";
+    if let Ok(top) = std::env::var(CHILD) {
+        // SAFETY: umask(2) always succeeds.
+        unsafe { libc::umask(0o077) };
+        let root = unsafe { libc::geteuid() };
+        let at = Place {
+            top: Path::new(&top),
+            root,
+        };
+        write(at, "box", DERM, HOME).unwrap();
+        return;
+    }
+    let t = Top::new();
+    let ok = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "run::user::policy_file::tests::g4_b4_the_folders_are_open_to_read_whatever_the_umask",
+        ])
+        .env(CHILD, &t.0)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    for rel in [
+        "etc/claude-code",
+        "etc/codex",
+        "etc/derm",
+        "etc/derm/policy",
+        "etc/derm/policy/box",
+        "etc/derm/policy/box/codex",
+    ] {
+        let m = std::fs::metadata(t.p(rel)).unwrap();
+        assert_eq!(m.mode() & 0o777, 0o755, "{rel}");
+    }
+    for (_, over, _) in FILES {
+        assert_eq!(std::fs::metadata(t.p(over)).unwrap().mode() & 0o777, 0o755);
+    }
+    let m = std::fs::metadata(t.p("etc/derm/policy/made")).unwrap();
+    assert_eq!(m.mode() & 0o777, 0o644);
+    assert!(t.ready("codex").is_ok());
+}
+
+/// Review B-5: a file a cut-off write left beside the policy file refused
+/// every driven chat, and the command the refusal names did not remove it.
+/// A company folder that its group can write stopped `write` before the
+/// other harness's file.
+#[test]
+fn g4_b5_write_clears_its_own_leftovers_and_goes_on_past_one_harness() {
+    let t = Top::new();
+    write(t.at(), "box", DERM, HOME).unwrap();
+    let left = t.p("etc/derm/policy/box/codex/requirements.0123456789abcdef0123456789abcdef.new");
+    std::fs::write(&left, "half").unwrap();
+    assert!(t.ready("codex").is_err());
+    write(t.at(), "box", DERM, HOME).unwrap();
+    assert!(!left.exists(), "derm's own leftover is gone");
+    assert!(t.ready("codex").is_ok());
+    // Not derm's: kept, and still refused.
+    let theirs = t.p("etc/derm/policy/box/codex/notes.txt");
+    std::fs::write(&theirs, "x").unwrap();
+    write(t.at(), "box", DERM, HOME).unwrap();
+    assert!(theirs.exists());
+    std::fs::remove_file(&theirs).unwrap();
+
+    let t = Top::new();
+    std::fs::create_dir(t.p("etc/claude-code")).unwrap();
+    std::fs::set_permissions(t.p("etc/claude-code"), PermissionsExt::from_mode(0o775)).unwrap();
+    let e = write(t.at(), "box", DERM, HOME).unwrap_err();
+    assert!(e.contains("claude-code"), "{e}");
+    assert!(t.ready("codex").is_ok(), "Codex's file was written: {e}");
+}

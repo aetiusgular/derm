@@ -795,6 +795,17 @@ pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, St
     }
 }
 
+/// Review B-2 (G4): a driven Codex chat's `SHELL` is derm's hook shell in the
+/// tool folder `dir` (`mount::HOOK_SHELL`). Codex picks a command's shell from
+/// the password file, not from `SHELL` (`shell-command/src/shell_detect.rs:62`).
+pub(crate) fn hook_shell_env(dir: &str, env: &mut Vec<(String, String)>) {
+    env.retain(|(k, _)| k != "SHELL");
+    env.push((
+        "SHELL".into(),
+        format!("{dir}/{}", crate::run::mount::HOOK_SHELL),
+    ));
+}
+
 /// Codex 0.167.2's trust hash for one command hook (`hook_hash`,
 /// `discovery.rs:972-990`): `commandWindows` and `statusMessage` are `None`
 /// and left out by TOML, `async` is false, the timeout as normalized.
@@ -1842,5 +1853,24 @@ mod tests {
         assert!(g.args.contains(&"features.hooks=true".to_string()));
         assert_eq!((g.how, g.expected), ("policy-file", false));
         assert!(g.line.contains("/etc/codex"), "{}", g.line);
+    }
+
+    /// Review B-2: in a driven Codex chat `SHELL` is derm's hook shell, which
+    /// Codex runs as `$SHELL -lc <derm's line>` when a thread has no single
+    /// local environment (`hooks/src/engine/command_runner.rs:499-504`).
+    #[test]
+    fn g4_b2_a_driven_codex_chat_gets_derms_hook_shell_as_shell() {
+        let mut env = vec![
+            ("HOME".to_string(), "/h".to_string()),
+            ("SHELL".to_string(), "/bin/bash".to_string()),
+        ];
+        hook_shell_env("/t/.derm-tool", &mut env);
+        let shells: Vec<&str> = env
+            .iter()
+            .filter(|(k, _)| k == "SHELL")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(shells, ["/t/.derm-tool/hook-shell"]);
+        assert_eq!(env[0], ("HOME".to_string(), "/h".to_string()));
     }
 }

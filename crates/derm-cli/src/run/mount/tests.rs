@@ -3239,3 +3239,105 @@ fn g4_the_organizations_settings_cover_needs_a_plain_file() {
         std::fs::remove_file(&f).unwrap();
     }
 }
+
+/// Review B-2: a driven Codex chat's tool folder holds derm's hook shell, an
+/// entry like the others; no other chat's does.
+#[test]
+fn g4_b2_a_driven_codex_layer_has_derms_hook_shell() {
+    let gate = Some(LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    });
+    let driven = Layer {
+        gate: gate.clone(),
+        ..layer(true).for_codex()
+    };
+    let has = |l: &Layer| {
+        l.entry_names()
+            .iter()
+            .any(|(n, r)| *n == HOOK_SHELL && *r == Role::Hook)
+    };
+    assert!(has(&driven));
+    assert!(!has(&layer(true).for_codex()), "not driven");
+    assert!(
+        !has(&Layer {
+            gate,
+            ..layer(true)
+        }),
+        "not Codex"
+    );
+    let files = tool_files(&driven, "/d/derm", "/t", vec![]);
+    let (_, script) = files.iter().find(|(n, _)| *n == HOOK_SHELL).unwrap();
+    assert!(String::from_utf8_lossy(script).starts_with("#!/d/derm --derm-tool-entry=hook:/t\n"));
+}
+
+/// Review B-2, run with the real helper, bubblewrap and Landlock: derm's hook
+/// shell runs the line it is given and nothing else, in the tool domain. A
+/// login start-up file in the home, `BASH_ENV` and an exported function, each
+/// of which a plain `bash -lc` runs first (shown here, the control), do not
+/// run, and the sign-in store is out of reach.
+#[test]
+fn g4_b2_derms_hook_shell_reads_no_start_up_file() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let seen = t.p("chat/seen");
+    for f in [".bash_profile", ".bash_login", ".profile", "env.sh"] {
+        std::fs::write(format!("{home}/{f}"), format!("printf '{f} ' >> {seen}\n")).unwrap();
+    }
+    t.own();
+    let mut spec = chat(&t, true);
+    let l = spec.mount.take().unwrap().for_codex();
+    spec.mount = Some(Layer {
+        gate: Some(LayerChat {
+            bridge: "/b".into(),
+            chat: "c".into(),
+        }),
+        ..l
+    });
+    let dir = spec.mount.as_ref().unwrap().tool_dir().unwrap();
+    let store = t.p("acct/signin/claude-code/.credentials.json");
+    let line =
+        format!("true; echo line; cat {store} >/dev/null 2>&1 && echo store=1 || echo store=0");
+    let run = |shell: &str| {
+        format!(
+            "env HOME={home} BASH_ENV={home}/env.sh 'BASH_FUNC_true%%=() {{ printf \"fn \" >> {seen}; }}' {shell} -lc '{line}'"
+        )
+    };
+    let script = format!(
+        "{}; echo ---; {}",
+        run("/bin/bash"),
+        run(&format!("{dir}/{HOOK_SHELL}"))
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let (plain, ours) = out.split_once("---\n").unwrap_or_else(|| panic!("{out}"));
+    let seen_now = std::fs::read_to_string(&seen).unwrap_or_default();
+    // The control: a plain login bash ran each of them first.
+    for f in [".bash_profile", "env.sh", "fn"] {
+        assert!(
+            seen_now.contains(f),
+            "the control did not run {f}: {seen_now:?} {plain}"
+        );
+    }
+    assert!(
+        plain.contains("store=1"),
+        "the control is in the chat's domain: {plain}"
+    );
+    std::fs::remove_file(&seen).unwrap();
+    let (_, again) = run_chat_as(
+        &derm,
+        &spec,
+        "/bin/bash",
+        &run(&format!("{dir}/{HOOK_SHELL}")),
+    )
+    .expect("ran");
+    assert_eq!(code, 0, "{out}");
+    for o in [ours, again.as_str()] {
+        assert_eq!(o, "line\nstore=0\n", "{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen).ok(),
+        None,
+        "nothing ran first"
+    );
+}
