@@ -241,9 +241,10 @@ host_key_names() {
 # LocalAddress and LocalPort, which a test spec without them leaves
 # unmatched (servconf.c match_cfg_line); no file here has either.
 # The keyword's case: OpenSSH 10.2p1 prints keywords in lower case
-# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same); 10.5 prints
-# them in mixed case, "Port 22", "ForceCommand none" (upstream f6acdce6, and
-# V_10_5_P1's keyword table, built from the names in servconf.h). sshd reads
+# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same). Later ones
+# print mixed case, "Port 22", "ForceCommand none": the keyword table built
+# from the names in servconf.h (upstream bebc855, first in 10.4), and the
+# dump's own printf literals such as "Port %d" (f6acdce6, first in 10.5). sshd reads
 # keywords in any case (servconf.c parse_token, strcasecmp), so these
 # readers take either; values are compared exactly (review round 9).
 # sshd_key <keyword>: sshd -T's lines (stdin) for that keyword, the keyword
@@ -394,6 +395,9 @@ step "2a: root's folders"
 for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
 	bad=$(root_only "$p") || stop "$bad is not root's alone (owner, group or other write, or an ACL); nothing installed"
 done
+# Review R10-2: a second run has the first run's undo and records before
+# step 2, and root's folders are root's alone (2a), so a stop names the undo.
+[ -f "$LIB/inventory.before" ] && undo_ready=1
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
@@ -816,9 +820,10 @@ host_key_names() {
 # LocalAddress and LocalPort, which a test spec without them leaves
 # unmatched (servconf.c match_cfg_line); no file here has either.
 # The keyword's case: OpenSSH 10.2p1 prints keywords in lower case
-# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same); 10.5 prints
-# them in mixed case, "Port 22", "ForceCommand none" (upstream f6acdce6, and
-# V_10_5_P1's keyword table, built from the names in servconf.h). sshd reads
+# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same). Later ones
+# print mixed case, "Port 22", "ForceCommand none": the keyword table built
+# from the names in servconf.h (upstream bebc855, first in 10.4), and the
+# dump's own printf literals such as "Port %d" (f6acdce6, first in 10.5). sshd reads
 # keywords in any case (servconf.c parse_token, strcasecmp), so these
 # readers take either; values are compared exactly (review round 9).
 # sshd_key <keyword>: sshd -T's lines (stdin) for that keyword, the keyword

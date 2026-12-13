@@ -141,9 +141,10 @@ host_key_names() {
 # LocalAddress and LocalPort, which a test spec without them leaves
 # unmatched (servconf.c match_cfg_line); no file here has either.
 # The keyword's case: OpenSSH 10.2p1 prints keywords in lower case
-# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same); 10.5 prints
-# them in mixed case, "Port 22", "ForceCommand none" (upstream f6acdce6, and
-# V_10_5_P1's keyword table, built from the names in servconf.h). sshd reads
+# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same). Later ones
+# print mixed case, "Port 22", "ForceCommand none": the keyword table built
+# from the names in servconf.h (upstream bebc855, first in 10.4), and the
+# dump's own printf literals such as "Port %d" (f6acdce6, first in 10.5). sshd reads
 # keywords in any case (servconf.c parse_token, strcasecmp), so these
 # readers take either; values are compared exactly (review round 9).
 # sshd_key <keyword>: sshd -T's lines (stdin) for that keyword, the keyword

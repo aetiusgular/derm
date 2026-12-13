@@ -197,9 +197,10 @@ log "the floor"
 echo "== the floor"
 cp "$LIB/floor-gb" "$S/floor" && echo 999999 >"$LIB/floor-gb"
 out=$(key derm-runner@127.0.0.1 versions 2>&1)
-cp "$S/floor" "$LIB/floor-gb"
 case $out in *"refused: "*" GB free on /Users, below the floor of 999999 GB; no step run"*) ok "below the floor no step runs" ;; *) bad "floor: $out" ;; esac
+# Review R10-3: undo-x is asked while the floor is still 999999 GB.
 out=$(key derm-runner@127.0.0.1 undo-x 2>&1)
+cp "$S/floor" "$LIB/floor-gb"
 case $out in *"below the floor"*"no step run"*) ok "below the floor only the exact undo is exempt" ;; *) bad "floor, undo-x: $out" ;; esac
 
 log "(c) derm-runner cannot change mac-run, the list or the rules"

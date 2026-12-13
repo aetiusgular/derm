@@ -123,6 +123,9 @@ step "2a: root's folders"
 for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
 	bad=$(root_only "$p") || stop "$bad is not root's alone (owner, group or other write, or an ACL); nothing installed"
 done
+# Review R10-2: a second run has the first run's undo and records before
+# step 2, and root's folders are root's alone (2a), so a stop names the undo.
+[ -f "$LIB/inventory.before" ] && undo_ready=1
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"

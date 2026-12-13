@@ -1114,10 +1114,14 @@ class Block(unittest.TestCase):
         m = re.search(r"(?ms)^stop\(\) \{\n.*?^\}\n", body)
         self.assertIsNotNone(m)
         self.assertLess(body.index("undo_ready=0\n"), m.start())
-        ready = body.index('[ -f "$LIB/inventory.before" ] && undo_ready=1\n')
+        # Changed with review R10-2: the line is there twice; this test is about
+        # the one after step 2's records, the last.
+        ready = body.rindex('[ -f "$LIB/inventory.before" ] && undo_ready=1\n')
         self.assertLess(body.index('printf \'%s\\n\' "$LOGIN_BEFORE" >"$LIB/remotelogin.before"'), ready)
         self.assertLess(ready, body.index('step "3: the group and the user"'))
-        self.assertEqual(body.count("undo_ready=1"), 1)
+        # Changed with review R10-2: a second run sets it before step 2 too,
+        # when the first run's records exist, so the count is now 2.
+        self.assertEqual(body.count("undo_ready=1"), 2)
         for flag, want in (("0", False), ("1", True)):
             with self.subTest(undo_ready=flag):
                 p = subprocess.run(
@@ -1183,6 +1187,38 @@ class Block(unittest.TestCase):
         ):
             self.assertIn(want, ci)
             self.assertLess(ci.index(want), first)
+
+    def test_r10_2_a_second_runs_stop_in_step_2_names_the_undo(self):
+        """Review R10-2: on a second run the first run's undo and records are
+        there before step 2, so a stop in step 2 names the undo. It is set
+        only after step 2a has found root's folders root's alone."""
+        body = (HERE / "block-body.sh").read_text()
+        line = '[ -f "$LIB/inventory.before" ] && undo_ready=1\n'
+        early = body.index(line)
+        self.assertLess(
+            body.index(
+                'stop "$bad is not root\'s alone (owner, group or other write, or an ACL); nothing installed"'
+            ),
+            early,
+        )
+        self.assertLess(early, body.index('step "2: the files"'))
+        self.assertGreater(
+            body.rindex(line), body.index('printf \'%s\\n\' "$LOGIN_BEFORE" >"$LIB/remotelogin.before"')
+        )
+
+    def test_r10_3_undo_x_meets_the_floor(self):
+        """Review R10-3: the floor goes back only after undo-x was asked, so
+        undo-x is refused by the floor, not let through."""
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertLess(ci.index("key derm-runner@127.0.0.1 undo-x"), ci.index('cp "$S/floor" "$LIB/floor-gb"'))
+        self.assertEqual(ci.count('cp "$S/floor" "$LIB/floor-gb"'), 1)
+
+    def test_r10_1_the_keyword_case_change_is_cited_to_its_commits(self):
+        lib_ = LIB.read_text()
+        self.assertIn("bebc855", lib_)
+        self.assertIn("first in 10.4", lib_)
+        self.assertIn("f6acdce6", lib_)
+        self.assertNotIn("V_10_5_P1's keyword table", lib_)
 
     def test_r8_ci_shows_the_layout_and_a_wrong_address_refused_by_a_real_sshd(self):
         ci = (HERE.parent / "ci/mac-runner.sh").read_text()
