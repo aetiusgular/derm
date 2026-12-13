@@ -12,8 +12,8 @@
 // to answer one with the card's key; the worker also posts `derm.changed`
 // when the asks change, and keeps the status bar item's count.
 //
-// C38 (b): while a chat runs whose driving program can turn derm's gate off,
-// the item and the panel say so, from the daemon's count, asked every 5 s.
+// C38 (b): while a chat runs that a program drives, the item and the panel
+// say so and where its gate comes from, from the daemon's count, asked every 5 s.
 // Orca draws nothing a chat's start prints on stderr, so this is where a
 // person using Orca sees it. The item's text holds 64 characters and its
 // tooltip 256 (Orca 1.4.281, `src/shared/plugins/contributions/plugin-status-
@@ -86,11 +86,13 @@ export function view(a: Approver, now: number): AsksView {
   };
 }
 
-const driverGate = (n: number) => `${n} chat${n === 1 ? "'s" : "s'"} gate can be turned off`;
+const driverGate = (n: number) => `${n} chat${n === 1 ? "" : "s"} driven by a program`;
 
-/** C38 (b): the sentence for `n` chats a program drives. */
+/** C38 (b), as G4 has it: the sentence for `n` chats a program drives. On
+ *  an agent account such a chat's gate is root's policy file, which the
+ *  program cannot change, as derm's own start line says (`DRIVEN`). */
 export function drivenText(n: number): string {
-  return `derm: ${driverGate(n)} by the program driving ${n === 1 ? "it" : "them"}`;
+  return `derm: ${driverGate(n)}: its gate is root's policy file, which the program cannot change; what the program does by itself is not gated`;
 }
 
 /** The status bar item for `n` open asks and `driven` chats a program drives. */

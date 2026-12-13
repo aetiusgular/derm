@@ -184,7 +184,8 @@ export class Approver {
     return this.lastError;
   }
 
-  /** Running chats whose driving program can turn derm's gate off (C38 (b)). */
+  /** Running chats a program drives (C38 (b)); on an account their gate is
+   *  root's policy file (G4). */
   driven(): number {
     return this.drivenChats;
   }
