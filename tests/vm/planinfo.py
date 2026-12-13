@@ -29,6 +29,8 @@ import time
 
 PATH = "/usr/local/bin:/usr/bin:/bin"
 LIMIT = 30
+# The programs a limit ended, in this process.
+killed = []
 PLANS = {
     # Claude Code's plans, and Codex 0.167.2's PlanType (protocol/src/account.rs).
     "free", "pro", "max", "team", "enterprise",
@@ -137,17 +139,20 @@ def end(p):
             f.close()
 
 
-def claude(user, home, store, more=None, words=()):
+def claude(user, home, store, more=None, words=(), limit=None):
     env = {"CLAUDE_SECURESTORAGE_CONFIG_DIR": store, "DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1", **(more or {})}
     p = start(user, home, env, ["claude", *words, "auth", "status", "--json"])
     try:
-        out = p.communicate(timeout=LIMIT)[0]
+        out = p.communicate(timeout=limit or LIMIT)[0]
+    except subprocess.TimeoutExpired:
+        killed.append("claude")
+        raise
     finally:
         end(p)
     return json.loads(out), p.returncode == 0
 
 
-def codex(user, home, store, more=None, refresh=False):
+def codex(user, home, store, more=None, refresh=False, limit=None):
     """CODEX_HOME is a folder of its own, with the links a derm chat has, so
     Codex's state does not go into the sign-in volume."""
     for n in ("auth.json", "auth.lock"):
@@ -155,7 +160,7 @@ def codex(user, home, store, more=None, refresh=False):
     off = [x for k in ("check_for_update_on_startup", "features.plugins", "features.apps", "analytics.enabled")
            for x in ("-c", k + "=false")]
     p = start(user, home, {"CODEX_HOME": home, **(more or {})}, ["codex", "app-server", *off])
-    stop = threading.Timer(LIMIT, kill, [p])
+    stop = threading.Timer(limit or LIMIT, lambda: (killed.append("codex"), kill(p)))
     stop.start()
     try:
         info = {"clientInfo": {"name": "derm-planinfo", "title": None, "version": "0"}}

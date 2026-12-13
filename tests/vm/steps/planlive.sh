@@ -2,7 +2,12 @@
 # harness: claude-code,codex
 # qwen: no
 # timeout: 300
-# source: goal G4, the plan check's route B (docs auto_G4_plan.md): does each harness ask its vendor for the plan, with the network open only to the named hosts, no model turn
+# source: goal G4, the plan check's route B (docs auto_G4_plan.md): does each harness ask its vendor for the plan, through the hosts derm's sign-in tunnel admits, no model turn
+#
+# A pass shows whether each harness asks its vendor, and which hosts; it
+# shows nothing about derm's own tunnel (a stand-in keeps its rules). Names
+# still go through the system's resolver, as lookups only. The last line is
+# "route B" or "route A needed".
 #
 # By name only, never in ORDER. 0 live turns. Codex's refresh may rewrite its
 # stored sign-in, so the step says `harness:` and the volume's listing shows it.
