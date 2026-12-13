@@ -107,10 +107,18 @@ impl Pin {
         let mut t = format!("allowed_login_methods = [\"{}\"]\n", self.login);
         if let Some(w) = &self.workspace {
             t.push_str(&format!("allowed_chatgpt_workspaces = [\"{w}\"]\n"));
+            // Review M-2 of H-1: the backend too, Codex's default, also a
+            // local-only requirement (`layer.rs:18`;
+            // `model-provider/src/chatgpt_base_url.rs:6`).
+            t.push_str(&format!("chatgpt_base_url = \"{CHATGPT_BASE_URL}\"\n"));
         }
         t
     }
 }
+
+/// Codex 0.167.2's default ChatGPT backend (`model-provider/src/
+/// chatgpt_base_url.rs:6`). A FedRAMP account's (`:7`) is not taken.
+pub(crate) const CHATGPT_BASE_URL: &str = "https://chatgpt.com/backend-api/";
 
 /// A passing check: the plan's name and what root's file must pin.
 #[derive(Debug, Clone, PartialEq, Eq)]

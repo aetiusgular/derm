@@ -407,3 +407,27 @@ fn v3_h1_a_driven_codex_chat_needs_the_file_pinned_to_its_own_sign_in() {
     assert!(e.contains("agents policy box --write"), "{e}");
     assert!(ready_pinned(t.at(), "claude-code", "box", DERM, HOME, Some(&mine)).is_ok());
 }
+
+/// Review M-2 of H-1: a ChatGPT pin also fixes `chatgpt_base_url` to Codex's
+/// default, a local-only requirement too (Codex 0.167.2
+/// `config/src/requirements_layers/layer.rs:18`; the default at
+/// `model-provider/src/chatgpt_base_url.rs:6`), so a driver cannot point the
+/// sign-in's backend elsewhere.
+#[test]
+fn v3_m2_a_chatgpt_pin_fixes_the_backend_url() {
+    let chatgpt = crate::run::user::codex_plan::Pin::chatgpt("acct-1").unwrap();
+    let x: toml_edit::DocumentMut = text_pinned("codex", DERM, HOME, Some(&chatgpt))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        x["chatgpt_base_url"].as_str(),
+        Some("https://chatgpt.com/backend-api/")
+    );
+    let api = crate::run::user::codex_plan::Pin::api_key();
+    let x: toml_edit::DocumentMut = text_pinned("codex", DERM, HOME, Some(&api))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(x.get("chatgpt_base_url").is_none());
+}
