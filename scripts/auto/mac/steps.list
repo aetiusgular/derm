@@ -3,3 +3,4 @@
 # its own line in the sudoers rule, with no arguments.
 versions runner /usr/local/lib/derm-auto/steps/versions
 undo root /usr/local/lib/derm-auto/steps/undo
+macinfo runner /usr/local/lib/derm-auto/steps/macinfo

@@ -21,12 +21,17 @@ remote_login_state() {
 
 # Whether `path` and every folder above it to / belong to root alone: owner
 # uid 0, no write for group or others, no ACL that allows anything (macOS
-# `ls -e`). A part that does not exist yet is skipped: its parent decides.
-# Prints the first part that fails (review H-2).
+# `ls -e`), and no symbolic link anywhere on the way (review R-1: a link is
+# refused, never judged by its own mode). A part that does not exist yet is
+# skipped: its parent decides. Prints the first part that fails (review H-2).
 root_only() {
 	_p=$1
 	while :; do
-		if [ -e "$_p" ] || [ -L "$_p" ]; then
+		if [ -L "$_p" ]; then
+			echo "$_p"
+			return 1
+		fi
+		if [ -e "$_p" ]; then
 			# shellcheck disable=SC2046 # the words of ls's line, on purpose
 			set -- $(ls -ldn -- "$_p" 2>/dev/null)
 			if [ $# -lt 3 ] || [ "$3" != 0 ]; then

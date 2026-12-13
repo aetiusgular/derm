@@ -84,6 +84,10 @@ echo "== (a) a listed step"
 out=$(key derm-runner@127.0.0.1 versions 2>&1)
 case $out in *"mac-run: step versions as runner"*"mac-run: step versions exit 0"*) ok "versions ran" ;; *) bad "versions: $out" ;; esac
 
+out=$(key derm-runner@127.0.0.1 macinfo 2>&1)
+case $out in *"csrutil status:"*"mac-run: step macinfo exit 0"*) ok "macinfo ran as derm-runner" ;; *) bad "macinfo: $out" ;; esac
+printf '%s\n' "$out" | sed 's/^/    /'
+
 echo "== (b) everything else is refused"
 for c in "" sh "versions extra" "versions;id" "/bin/sh -c id" undo-finish "undo --finish"; do
 	out=$(key derm-runner@127.0.0.1 "$c" 2>&1)

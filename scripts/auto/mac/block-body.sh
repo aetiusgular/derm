@@ -13,6 +13,9 @@ FLOOR_GB='23'
 # inventory before it changes anything; the runner's "undo" step removes all
 # of it and compares. No password or secret is printed: derm-runner's password
 # is random, goes to sysadminctl on stdin, and is kept nowhere.
+# All of it is one function, called by the last line alone: a paste cut off
+# before its end runs nothing (review R-3).
+main() {
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 umask 022
@@ -81,7 +84,7 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	fi
 	# Exactly On or Off, or the block stops (review H-1).
 	LOGIN_BEFORE=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) ||
-		stop "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\" (Full Disk Access?); nothing changed"
+		stop "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\"; nothing changed. If it asks for Full Disk Access, grant it to your terminal app in System Settings, Privacy & Security, Full Disk Access, then run this again"
 fi
 
 # 2a. Every folder from / down to each install path must be root's alone
@@ -100,14 +103,16 @@ install -o root -g wheel -m 0755 "$t/mac-run" "$LIB/mac-run"
 install -o root -g wheel -m 0644 "$t/steps.list" "$LIB/steps.list"
 install -o root -g wheel -m 0755 "$t/versions" "$LIB/steps/versions"
 install -o root -g wheel -m 0755 "$t/undo" "$LIB/steps/undo"
+install -o root -g wheel -m 0755 "$t/macinfo" "$LIB/steps/macinfo"
 install -o root -g wheel -m 0644 "$t/inventory.sh" "$LIB/lib/inventory.sh"
 printf '%s\n' "$FLOOR_GB" >"$t/floor-gb"
 install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
-for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo inventory.sh:lib/inventory.sh \
+for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo macinfo:steps/macinfo \
+	inventory.sh:lib/inventory.sh \
 	floor-gb:floor-gb; do
 	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || stop "installed $f differs from the block's copy"
 done
-for f in mac-run steps.list versions undo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
+for f in mac-run steps.list versions undo macinfo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"
 if [ "$first" = 1 ]; then
 	printf '%s\n' "$BEFORE" >"$LIB/inventory.before"
@@ -213,11 +218,11 @@ echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden
 echo "== root's files"
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
 	printf '%s %s %s\n' "$(stat -f '%Sp %Su:%Sg' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"
 	bad=$(root_only "$f") || stop "$bad is not root's alone"
 done
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
 	/usr/local/etc /usr/local/lib /usr/local /usr / "$DROPIN" /private/etc/ssh/sshd_config.d "$SUDOERS" /private/etc/sudoers.d; do
 	sudo -n -u "$R" /bin/test -w "$f" && stop "derm-runner can write $f"
 done
@@ -251,5 +256,8 @@ now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) |
 	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
 echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
+echo "While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to this Mac over SSH."
 echo "After the runner's undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"
 echo "derm-runner block: done"
+}
+main "$@"

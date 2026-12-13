@@ -34,10 +34,12 @@ say() { printf 'mac-run: %s\n' "$*"; }
 refuse() { say "refused: $*"; exit 64; }
 
 # What root alone may change: owned by OWNER, no write for group or others,
-# no ACL. Each folder above it too, up to /.
+# no ACL, not a link. Each folder above it too, up to /.
 held() {
 	f=$1
 	while :; do
+		# A link anywhere on the way is refused, not judged (review R-1).
+		[ -L "$f" ] && return 1
 		# shellcheck disable=SC2046 # the words of ls's line, on purpose
 		set -- $(ls -ldn -- "$f" 2>/dev/null) || return 1
 		[ $# -ge 3 ] || return 1

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Step "macinfo", read-only, as derm-runner, no arguments (review R-5): what
+# macOS itself protects around the cron and at deny files, for G2a line 2
+# (M1-5). SIP's state, and the flags ls -O shows (`restricted` is SIP's) on
+# /usr/lib/cron, which links to /private/var/at, that folder and its two deny
+# files. Names, modes and flags only; no file's content is read, and nothing
+# is written. Full Disk Access is not asked for: a refusal shows in the
+# output as itself (I: none expected; read on its first run).
+for c in "csrutil status" "ls -lOd /usr/lib/cron /private/var/at" "ls -lO /private/var/at/" \
+	"ls -lO /private/var/at/cron.deny /private/var/at/at.deny"; do
+	printf '%s:\n' "$c"
+	$c 2>&1 | sed 's/^/  /'
+done
+exit 0

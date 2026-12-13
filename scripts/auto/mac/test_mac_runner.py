@@ -32,7 +32,19 @@ def setUpModule():
         raise RuntimeError("test_mac_runner refuses to run as root")
 
 
-def lib(script, stdin=""):
+# A stand-in for macOS's `ls -ldn`: on macOS a link's mode is 0755, where
+# Linux shows 0777 (I; the shape of `ls -ldn` as BSD ls prints it). It says
+# every path is root's, so only the link check can refuse (review R-1).
+FAKE_LS = """#!/bin/sh
+p=$3
+if [ -L "$p" ]; then echo "lrwxr-xr-x 1 0 0 7 Jan 1 00:00 $p -> x"
+elif [ -d "$p" ]; then echo "drwxr-xr-x 2 0 0 64 Jan 1 00:00 $p"
+elif [ -e "$p" ]; then echo "-rwxr-xr-x 1 0 0 64 Jan 1 00:00 $p"
+else exit 1; fi
+"""
+
+
+def lib(script, stdin="", path="/usr/bin:/bin"):
     """A shell with the shared functions sourced: (exit, stdout)."""
     p = subprocess.run(
         ["/bin/sh", "-c", f". {LIB}; {script}"],
@@ -40,7 +52,7 @@ def lib(script, stdin=""):
         capture_output=True,
         text=True,
         timeout=30,
-        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        env={"PATH": path, "LC_ALL": "C"},
     )
     return p.returncode, p.stdout
 
@@ -251,6 +263,27 @@ class MacRun(unittest.TestCase):
         self.assertEqual(rc, 64, out)
         self.assertIn("mac-run's own folders are not root's alone", out)
 
+    def test_r1_mac_run_refuses_a_link_on_the_way_up(self):
+        """With macOS's link mode (0755, the stand-in ls) and every path
+        root's, only the link check refuses a step folder that is a link."""
+        fake = self.top / "fakebin"
+        fake.mkdir()
+        (fake / "ls").write_text(FAKE_LS)
+        (fake / "ls").chmod(0o755)
+        text = self.run_copy.read_text()
+        text = re.sub(r"(?m)^PATH=.*$", f"PATH={fake}:/usr/bin:/bin:/usr/sbin:/sbin", text)
+        text = re.sub(r"(?m)^OWNER=.*$", "OWNER=0", text)
+        self.run_copy.write_text(text)
+        rc, out = self.ask("versions")
+        self.assertEqual(rc, 0, out)
+        real = self.root / "steps-real"
+        (self.root / "steps").rename(real)
+        (self.root / "steps").symlink_to(real)
+        rc, out = self.ask("versions")
+        self.assertEqual(rc, 64, out)
+        self.assertIn("program is not root's alone", out)
+        self.assertNotIn("-ran", out)
+
     def test_floor_that_cannot_be_read_refuses(self):
         for text in ("", "ten\n", "-1\n", "1.5\n"):
             with self.subTest(text=text):
@@ -302,6 +335,20 @@ class Lib(unittest.TestCase):
             self.assertEqual((rc, out.strip()), (1, d), "a folder of this test's user is not root's")
         # /tmp: root's, but others may write.
         self.assertEqual(lib("root_only /tmp/derm-x"), (1, "/tmp\n"))
+
+    def test_r1_root_only_refuses_any_link_on_the_way_up(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "bin").mkdir()
+            Path(d, "bin/ls").write_text(FAKE_LS)
+            Path(d, "bin/ls").chmod(0o755)
+            Path(d, "real").mkdir()
+            Path(d, "link").symlink_to(Path(d, "real"))
+            fake = f"{d}/bin:/usr/bin:/bin"
+            self.assertEqual(lib(f"root_only {d}/real/x", path=fake), (0, ""))
+            self.assertEqual(lib(f"root_only {d}/link/x", path=fake), (1, f"{d}/link\n"))
+            Path(d, "real/file").write_text("")
+            Path(d, "real/flink").symlink_to(Path(d, "real/file"))
+            self.assertEqual(lib(f"root_only {d}/real/flink", path=fake), (1, f"{d}/real/flink\n"))
 
     def test_h2_each_root_step_is_pinned_by_its_sha256_with_no_arguments(self):
         with tempfile.TemporaryDirectory() as d:
@@ -385,8 +432,6 @@ class Block(unittest.TestCase):
         the body arrives byte for byte, in bash, sh and zsh where present."""
         paste = (HERE / "root-block.sh").read_text()
         self.assertNotIn("mktemp", paste.splitlines()[0] + paste.splitlines()[-1])
-        want = (HERE / "block-body.sh").read_text()
-        want = want.replace("#@INVENTORY@\n", LIB.read_text())
         with tempfile.TemporaryDirectory() as d:
             stub = Path(d, "sudo")
             stub.write_text(
@@ -409,7 +454,9 @@ class Block(unittest.TestCase):
                     got = Path(d, "got").read_text()
                     self.assertIn("derm-runner block: done", got)
                     self.assertIn("cat >\"$t/mac-run\" <<'DERM_EOF'\n" + (HERE / "mac-run").read_text(), got)
-                    self.assertEqual(got.splitlines()[:4], want.splitlines()[:4])
+                    # The whole body, byte for byte: the paste less its first
+                    # line and its last two, less the newline $( ) drops (R-2).
+                    self.assertEqual(got, "".join(paste.splitlines(True)[1:-2]).rstrip("\n"))
 
     def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
         body = (HERE / "block-body.sh").read_text()
@@ -461,6 +508,35 @@ class Block(unittest.TestCase):
         self.assertIn('bad=$(root_only "$p") || stop', body)
         self.assertIn('sudo_rules "$LIB/steps.list"', body)
 
+    def test_macinfo_is_a_listed_read_only_step_as_derm_runner(self):
+        self.assertIn("macinfo runner /usr/local/lib/derm-auto/steps/macinfo\n", (HERE / "steps.list").read_text())
+        text = (HERE / "steps/macinfo").read_text()
+        for c in (
+            "csrutil status",
+            "ls -lOd /usr/lib/cron /private/var/at",
+            "ls -lO /private/var/at/",
+            "/private/var/at/cron.deny",
+            "/private/var/at/at.deny",
+        ):
+            self.assertIn(c, text)
+        self.assertNotRegex(text, r"sudo|>>?\s*[/$\w]|\brm\b|\bmv\b|\bcp\b|chflags|chmod|tee\b")
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn('install -o root -g wheel -m 0755 "$t/macinfo" "$LIB/steps/macinfo"', body)
+        self.assertIn("emit macinfo steps/macinfo", (HERE / "make-block.sh").read_text())
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(
+                ["/bin/sh", str(HERE / "steps/macinfo")],
+                cwd=d,
+                capture_output=True,
+                text=True,
+                env={"PATH": "/usr/bin:/bin"},
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("csrutil status:", p.stdout)
+            self.assertEqual(os.listdir(d), [], "macinfo wrote a file")
+
     def test_low_the_id_is_501_or_above(self):
         self.assertIn("for n in $(seq 510 599); do", (HERE / "block-body.sh").read_text())
 
@@ -470,14 +546,48 @@ class Block(unittest.TestCase):
         self.assertNotIn("100.64.0.0/10,fd7a", body)
 
     def test_the_block_ends_with_the_command_tony_reads_the_undo_with(self):
+        # Changed with review R-3: these are now main's last lines, and the
+        # body's last line calls main.
         body = (HERE / "block-body.sh").read_text().rstrip().splitlines()
+        self.assertEqual(body[-2:], ["}", 'main "$@"'])
         self.assertEqual(
-            body[-2:],
+            body[-4:-2],
             [
                 'echo "After the runner\'s undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"',
                 'echo "derm-runner block: done"',
             ],
         )
+
+    def test_r4_the_closing_text_says_who_can_ssh_in(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn(
+            "echo \"While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to "
+            'this Mac over SSH."',
+            body,
+        )
+
+    def test_r3_a_paste_cut_anywhere_runs_nothing(self):
+        """Ctrl-D after a cut-off paste hands bash the text up to the cut: it
+        must not run any of it (review R-3)."""
+        paste = (HERE / "root-block.sh").read_text().splitlines(True)
+        body = "".join(paste[1:-2])
+        body = re.sub(r"(?m)^RIG_KEY=.*$", f"RIG_KEY='{self.KEY}'", body)
+        body = re.sub(r"(?m)^RIG_ADDR=.*$", "RIG_ADDR='100.101.102.103'", body)
+        env = {"PATH": "/usr/bin:/bin", "DERM_RUNNER_INPUTS_ONLY": "1"}
+        whole = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=env)
+        self.assertIn("inputs ok", whole.stdout, whole.stderr)
+        lines = body.splitlines(True)
+        n = len(lines)
+        cuts = sorted({3, 8, 30, 60, n // 4, n // 2, 3 * n // 4, n - 3, n - 2, n - 1})
+        for cut in cuts:
+            with self.subTest(cut=cut, of=n):
+                part = "".join(lines[:cut])
+                p = subprocess.run(["bash", "-c", part], capture_output=True, text=True, env=env, timeout=30)
+                self.assertNotIn("derm-runner block:", p.stdout + p.stderr)
+                self.assertNotIn("STOPPED", p.stdout + p.stderr)
+
+    def test_fda_the_stop_says_where_to_grant_it(self):
+        self.assertIn("System Settings, Privacy & Security, Full Disk Access", (HERE / "block-body.sh").read_text())
 
     def test_derm_runner_is_hidden(self):
         self.assertIn('dscl . -create "/Users/$R" IsHidden 1', (HERE / "block-body.sh").read_text())
@@ -491,6 +601,7 @@ class Block(unittest.TestCase):
                 "steps.list",
                 "steps/versions",
                 "steps/undo",
+                "steps/macinfo",
                 "lib/inventory.sh",
             ):
                 (Path(d) / p).parent.mkdir(parents=True, exist_ok=True)

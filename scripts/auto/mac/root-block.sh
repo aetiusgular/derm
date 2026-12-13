@@ -14,6 +14,9 @@ FLOOR_GB='23'
 # inventory before it changes anything; the runner's "undo" step removes all
 # of it and compares. No password or secret is printed: derm-runner's password
 # is random, goes to sysadminctl on stdin, and is kept nowhere.
+# All of it is one function, called by the last line alone: a paste cut off
+# before its end runs nothing (review R-3).
+main() {
 set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C
 umask 022
@@ -91,12 +94,17 @@ remote_login_state() {
 
 # Whether `path` and every folder above it to / belong to root alone: owner
 # uid 0, no write for group or others, no ACL that allows anything (macOS
-# `ls -e`). A part that does not exist yet is skipped: its parent decides.
-# Prints the first part that fails (review H-2).
+# `ls -e`), and no symbolic link anywhere on the way (review R-1: a link is
+# refused, never judged by its own mode). A part that does not exist yet is
+# skipped: its parent decides. Prints the first part that fails (review H-2).
 root_only() {
 	_p=$1
 	while :; do
-		if [ -e "$_p" ] || [ -L "$_p" ]; then
+		if [ -L "$_p" ]; then
+			echo "$_p"
+			return 1
+		fi
+		if [ -e "$_p" ]; then
 			# shellcheck disable=SC2046 # the words of ls's line, on purpose
 			set -- $(ls -ldn -- "$_p" 2>/dev/null)
 			if [ $# -lt 3 ] || [ "$3" != 0 ]; then
@@ -184,7 +192,7 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	fi
 	# Exactly On or Off, or the block stops (review H-1).
 	LOGIN_BEFORE=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) ||
-		stop "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\" (Full Disk Access?); nothing changed"
+		stop "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\"; nothing changed. If it asks for Full Disk Access, grant it to your terminal app in System Settings, Privacy & Security, Full Disk Access, then run this again"
 fi
 
 # 2a. Every folder from / down to each install path must be root's alone
@@ -235,10 +243,12 @@ say() { printf 'mac-run: %s\n' "$*"; }
 refuse() { say "refused: $*"; exit 64; }
 
 # What root alone may change: owned by OWNER, no write for group or others,
-# no ACL. Each folder above it too, up to /.
+# no ACL, not a link. Each folder above it too, up to /.
 held() {
 	f=$1
 	while :; do
+		# A link anywhere on the way is refused, not judged (review R-1).
+		[ -L "$f" ] && return 1
 		# shellcheck disable=SC2046 # the words of ls's line, on purpose
 		set -- $(ls -ldn -- "$f" 2>/dev/null) || return 1
 		[ $# -ge 3 ] || return 1
@@ -320,6 +330,7 @@ cat >"$t/steps.list" <<'DERM_EOF'
 # its own line in the sudoers rule, with no arguments.
 versions runner /usr/local/lib/derm-auto/steps/versions
 undo root /usr/local/lib/derm-auto/steps/undo
+macinfo runner /usr/local/lib/derm-auto/steps/macinfo
 DERM_EOF
 cat >"$t/versions" <<'DERM_EOF'
 #!/bin/sh
@@ -424,6 +435,22 @@ after=$(inventory)
 chmod 0644 "$RESULT"
 rm -f "$0"
 DERM_EOF
+cat >"$t/macinfo" <<'DERM_EOF'
+#!/bin/sh
+# Step "macinfo", read-only, as derm-runner, no arguments (review R-5): what
+# macOS itself protects around the cron and at deny files, for G2a line 2
+# (M1-5). SIP's state, and the flags ls -O shows (`restricted` is SIP's) on
+# /usr/lib/cron, which links to /private/var/at, that folder and its two deny
+# files. Names, modes and flags only; no file's content is read, and nothing
+# is written. Full Disk Access is not asked for: a refusal shows in the
+# output as itself (I: none expected; read on its first run).
+for c in "csrutil status" "ls -lOd /usr/lib/cron /private/var/at" "ls -lO /private/var/at/" \
+	"ls -lO /private/var/at/cron.deny /private/var/at/at.deny"; do
+	printf '%s:\n' "$c"
+	$c 2>&1 | sed 's/^/  /'
+done
+exit 0
+DERM_EOF
 cat >"$t/inventory.sh" <<'DERM_EOF'
 # shellcheck shell=sh
 # The Mac runner's shared functions (goal G2a, acceptance 1; research note
@@ -448,12 +475,17 @@ remote_login_state() {
 
 # Whether `path` and every folder above it to / belong to root alone: owner
 # uid 0, no write for group or others, no ACL that allows anything (macOS
-# `ls -e`). A part that does not exist yet is skipped: its parent decides.
-# Prints the first part that fails (review H-2).
+# `ls -e`), and no symbolic link anywhere on the way (review R-1: a link is
+# refused, never judged by its own mode). A part that does not exist yet is
+# skipped: its parent decides. Prints the first part that fails (review H-2).
 root_only() {
 	_p=$1
 	while :; do
-		if [ -e "$_p" ] || [ -L "$_p" ]; then
+		if [ -L "$_p" ]; then
+			echo "$_p"
+			return 1
+		fi
+		if [ -e "$_p" ]; then
 			# shellcheck disable=SC2046 # the words of ls's line, on purpose
 			set -- $(ls -ldn -- "$_p" 2>/dev/null)
 			if [ $# -lt 3 ] || [ "$3" != 0 ]; then
@@ -533,14 +565,16 @@ install -o root -g wheel -m 0755 "$t/mac-run" "$LIB/mac-run"
 install -o root -g wheel -m 0644 "$t/steps.list" "$LIB/steps.list"
 install -o root -g wheel -m 0755 "$t/versions" "$LIB/steps/versions"
 install -o root -g wheel -m 0755 "$t/undo" "$LIB/steps/undo"
+install -o root -g wheel -m 0755 "$t/macinfo" "$LIB/steps/macinfo"
 install -o root -g wheel -m 0644 "$t/inventory.sh" "$LIB/lib/inventory.sh"
 printf '%s\n' "$FLOOR_GB" >"$t/floor-gb"
 install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
-for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo inventory.sh:lib/inventory.sh \
+for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo macinfo:steps/macinfo \
+	inventory.sh:lib/inventory.sh \
 	floor-gb:floor-gb; do
 	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || stop "installed $f differs from the block's copy"
 done
-for f in mac-run steps.list versions undo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
+for f in mac-run steps.list versions undo macinfo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"
 if [ "$first" = 1 ]; then
 	printf '%s\n' "$BEFORE" >"$LIB/inventory.before"
@@ -646,11 +680,11 @@ echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden
 echo "== root's files"
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
 	printf '%s %s %s\n' "$(stat -f '%Sp %Su:%Sg' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"
 	bad=$(root_only "$f") || stop "$bad is not root's alone"
 done
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
 	/usr/local/etc /usr/local/lib /usr/local /usr / "$DROPIN" /private/etc/ssh/sshd_config.d "$SUDOERS" /private/etc/sudoers.d; do
 	sudo -n -u "$R" /bin/test -w "$f" && stop "derm-runner can write $f"
 done
@@ -684,7 +718,10 @@ now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) |
 	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
 echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
+echo "While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to this Mac over SSH."
 echo "After the runner's undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"
 echo "derm-runner block: done"
+}
+main "$@"
 DERM_RUNNER_BLOCK
 )" </dev/null

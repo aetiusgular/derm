@@ -18,7 +18,7 @@ emit() { # <name in the block's temp folder> <file>
 	# Pasted into Tony's Terminal: the body goes to root's bash as one
 	# argument, made by the shell from the quoted heredoc; no file of
 	# Tony's is ever run as root (review M-1).
-	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo lib/inventory.sh; then
+	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo steps/macinfo lib/inventory.sh; then
 		echo "a source holds the block's end word" >&2
 		exit 1
 	fi
@@ -31,6 +31,7 @@ emit() { # <name in the block's temp folder> <file>
 			emit steps.list steps.list
 			emit versions steps/versions
 			emit undo steps/undo
+			emit macinfo steps/macinfo
 			emit inventory.sh lib/inventory.sh
 			;;
 		*) printf '%s\n' "$line" ;;
