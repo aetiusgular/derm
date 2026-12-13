@@ -11,6 +11,7 @@ note's list of Mac-only checks (auto_G2a_P1b.md).
 """
 
 import os
+import pty
 import re
 import shutil
 import stat
@@ -20,6 +21,28 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+LIB = HERE / "lib/inventory.sh"
+
+
+def setUpModule():
+    # Review N-1: the block makes a user and rewrites sshd and sudoers when it
+    # runs as root on a Mac. These tests never run it past its input checks,
+    # and they refuse root outright, so a slip cannot reach the real effects.
+    if os.geteuid() == 0:
+        raise RuntimeError("test_mac_runner refuses to run as root")
+
+
+def lib(script, stdin=""):
+    """A shell with the shared functions sourced: (exit, stdout)."""
+    p = subprocess.run(
+        ["/bin/sh", "-c", f". {LIB}; {script}"],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+    )
+    return p.returncode, p.stdout
 
 
 class MacRun(unittest.TestCase):
@@ -47,10 +70,12 @@ class MacRun(unittest.TestCase):
             ("TOP", self.top),
             ("SPACE", self.top),
             ("SUDO", self.sudo),
+            ("SELF", self.top / "bin/mac-run"),
         ):
             text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
             self.assertEqual(n, 1, name)
-        self.run_copy = self.top / "mac-run"
+        (self.top / "bin").mkdir(mode=0o755)
+        self.run_copy = self.top / "bin/mac-run"
         self.run_copy.write_text(text)
         self.run_copy.chmod(0o755)
 
@@ -176,6 +201,56 @@ class MacRun(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.ask(command)[0], 75)
 
+    def test_l2_only_the_name_pattern_refuses_an_escaped_name(self):
+        """awk -v reads backslash escapes: without the pattern, version\\163
+        would be looked up as versions."""
+        rc, out = self.ask("version\\163")
+        self.assertEqual(rc, 64, out)
+        self.assertIn("a step is one name of a-z", out)
+        self.assertNotIn("-ran", out)
+
+    def test_l2_only_the_cap_refuses_a_listed_name_of_33_characters(self):
+        long = "a" * 33
+        self.put("steps.list", f"{long} runner {self.root}/steps/versions\n")
+        rc, out = self.ask(long)
+        self.assertEqual(rc, 64, out)
+        self.assertIn("at most 32 characters", out)
+        self.assertNotIn("-ran", out)
+
+    def test_l2_a_terminal_is_refused(self):
+        main, other = pty.openpty()
+        self.addCleanup(os.close, main)
+        e = {"PATH": "/usr/bin:/bin", "LANG": "C", "SSH_ORIGINAL_COMMAND": "versions"}
+        p = subprocess.run(
+            ["/bin/sh", str(self.run_copy)],
+            env=e,
+            stdin=other,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=30,
+        )
+        os.close(other)
+        self.assertEqual(p.returncode, 64, p.stdout)
+        self.assertIn("a terminal", p.stdout)
+        self.assertNotIn("-ran", p.stdout)
+
+    def test_l1_the_locale_is_c_whatever_the_caller_sent(self):
+        self.assertRegex((HERE / "mac-run").read_text(), r"(?m)^export PATH LC_ALL$")
+        self.assertRegex((HERE / "mac-run").read_text(), r"(?m)^LC_ALL=C$")
+        rc, out = self.ask("versions", LC_ALL="en_US.UTF-8", LANG="tr_TR.UTF-8")
+        self.assertEqual(rc, 0, out)
+
+    def test_h2_mac_run_refuses_when_its_own_folders_are_not_roots_alone(self):
+        # Its own folder only: the list, the floor and the steps are as before.
+        (self.top / "bin").chmod(0o775)
+        try:
+            rc, out = self.ask("versions")
+        finally:
+            (self.top / "bin").chmod(0o755)
+        self.assertEqual(rc, 64, out)
+        self.assertIn("mac-run's own folders are not root's alone", out)
+
     def test_floor_that_cannot_be_read_refuses(self):
         for text in ("", "ten\n", "-1\n", "1.5\n"):
             with self.subTest(text=text):
@@ -195,20 +270,75 @@ class MacRun(unittest.TestCase):
         self.assertIn("could not be read", out)
 
 
+class Lib(unittest.TestCase):
+    def test_h1_remote_login_is_on_or_off_exactly_or_nothing(self):
+        for text, want in (
+            ("Remote Login: On\n", "On\n"),
+            ("Remote Login: Off\n", "Off\n"),
+            ("Remote Login: Off", "Off\n"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(lib("remote_login_state", text), (0, want))
+        fda = "You need administrator access to run this tool... exiting!\n"
+        for text in (
+            "",
+            fda,
+            "Remote Login: on\n",
+            "Remote Login: On\nRemote Login: Off\n",
+            " Remote Login: On\n",
+            "Remote Login: Onn\n",
+            "Turning Remote Login on or off requires Full Disk Access privileges.\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(lib("remote_login_state", text), (1, ""))
+
+    def test_h2_root_only_needs_every_folder_up_to_root_to_be_roots_alone(self):
+        self.assertEqual(lib("root_only /usr/bin/env"), (0, ""))
+        # A part that is not there yet: its folder decides.
+        self.assertEqual(lib("root_only /usr/share/derm-not-here/x"), (0, ""))
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d, 0o755)
+            rc, out = lib(f"root_only {d}/x/y")
+            self.assertEqual((rc, out.strip()), (1, d), "a folder of this test's user is not root's")
+        # /tmp: root's, but others may write.
+        self.assertEqual(lib("root_only /tmp/derm-x"), (1, "/tmp\n"))
+
+    def test_h2_each_root_step_is_pinned_by_its_sha256_with_no_arguments(self):
+        with tempfile.TemporaryDirectory() as d:
+            prog = Path(d, "undo")
+            prog.write_text("#!/bin/sh\necho undo\n")
+            other = Path(d, "versions")
+            other.write_text("#!/bin/sh\n")
+            Path(d, "list").write_text(f"# a comment\nversions runner {other}\nundo root {prog}\nbad root\n")
+            import hashlib
+
+            want = hashlib.sha256(prog.read_bytes()).hexdigest()
+            self.assertEqual(
+                lib(f"sudo_rules {d}/list"), (0, f'derm-runner ALL=(root) NOPASSWD: sha256:{want} {prog} ""\n')
+            )
+            Path(d, "list").write_text(f"undo root {d}/gone\n")
+            self.assertNotEqual(lib(f"sudo_rules {d}/list")[0], 0)
+
+
 class Block(unittest.TestCase):
     KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk5u5b7c0bWq0n8m2C8bXo1d0nQd8Bh6x0aVZ3hJ9zE rig"
 
     def inputs(self, key=None, addr="100.101.102.103", floor="23"):
-        """The block run up to its input checks, as no one in particular: its
-        first STOPPED line."""
+        """The block with DERM_RUNNER_INPUTS_ONLY=1, which stops after its input
+        checks (review N-1): its last line."""
         body = (HERE / "block-body.sh").read_text()
         for name, value in (("RIG_KEY", key or self.KEY), ("RIG_ADDR", addr), ("FLOOR_GB", floor)):
             body, n = re.subn(rf"(?m)^{name}=.*$", f"{name}='{value}'", body)
             self.assertEqual(n, 1, name)
         with tempfile.TemporaryDirectory() as d:
             Path(d, "b.sh").write_text(body)
-            p = subprocess.run(["bash", f"{d}/b.sh"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
-        return p.stderr.strip().splitlines()[-1]
+            p = subprocess.run(
+                ["bash", f"{d}/b.sh"],
+                capture_output=True,
+                text=True,
+                env={"PATH": "/usr/bin:/bin", "DERM_RUNNER_INPUTS_ONLY": "1"},
+            )
+        return (p.stdout + p.stderr).strip().splitlines()[-1]
 
     def test_rig_addr_only_the_rigs_tailnet_address_is_taken(self):
         """Tony, 12 Dec 21:52: from= is the rig's address alone."""
@@ -230,13 +360,109 @@ class Block(unittest.TestCase):
                 self.assertIn("RIG_ADDR", self.inputs(addr=addr))
         for addr in ("100.64.0.1", "100.101.102.103", "100.127.255.254", "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240"):
             with self.subTest(addr=addr):
-                # Past the input checks: the next stop is the root check.
-                self.assertIn("run it as root", self.inputs(addr=addr))
+                # Changed with review N-1: the switch ends the block here.
+                self.assertEqual(self.inputs(addr=addr), "derm-runner block: inputs ok; nothing changed")
 
     def test_the_inputs_are_checked_before_anything_else(self):
         self.assertIn("FLOOR_GB", self.inputs(floor="ten"))
         self.assertIn("RIG_KEY", self.inputs(key="ssh-rsa AAAAB3 x"))
-        self.assertIn("run it as root", self.inputs())
+        self.assertEqual(self.inputs(), "derm-runner block: inputs ok; nothing changed")
+
+    def test_n2_an_octet_with_a_leading_zero_is_refused(self):
+        for addr in ("100.064.1.1", "100.100.01.1", "100.100.1.010", "0100.100.1.1"):
+            with self.subTest(addr=addr):
+                self.assertIn("RIG_ADDR", self.inputs(addr=addr))
+        self.assertIn("inputs ok", self.inputs(addr="100.100.0.1"))
+
+    def test_n1_the_switch_stops_before_the_root_check(self):
+        body = (HERE / "block-body.sh").read_text()
+        switch = body.index('[ "${DERM_RUNNER_INPUTS_ONLY:-}" = 1 ]')
+        self.assertLess(switch, body.index('[ "$(id -u)" = 0 ] || stop'))
+        self.assertLess(body.index("RIG_ADDR is not one tailnet address"), switch)
+
+    def test_m1_the_paste_runs_the_body_with_no_file_of_tonys(self):
+        """The paste gives sudo the body as one argument: no temp file, and
+        the body arrives byte for byte, in bash, sh and zsh where present."""
+        paste = (HERE / "root-block.sh").read_text()
+        self.assertNotIn("mktemp", paste.splitlines()[0] + paste.splitlines()[-1])
+        want = (HERE / "block-body.sh").read_text()
+        want = want.replace("#@INVENTORY@\n", LIB.read_text())
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d, "sudo")
+            stub.write_text(
+                '#!/bin/sh\n[ "$1" = /bin/bash ] && [ "$2" = -c ] && [ $# -eq 3 ] || exit 9\n'
+                f'printf %s "$3" >{d}/got\n'
+            )
+            stub.chmod(0o755)
+            for shell in ("bash", "sh", "zsh"):
+                if not shutil.which(shell):
+                    continue
+                with self.subTest(shell=shell):
+                    Path(d, "got").unlink(missing_ok=True)
+                    p = subprocess.run(
+                        [shell, f"{HERE}/root-block.sh"],
+                        capture_output=True,
+                        text=True,
+                        env={"PATH": f"{d}:/usr/bin:/bin"},
+                    )
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    got = Path(d, "got").read_text()
+                    self.assertIn("derm-runner block: done", got)
+                    self.assertIn("cat >\"$t/mac-run\" <<'DERM_EOF'\n" + (HERE / "mac-run").read_text(), got)
+                    self.assertEqual(got.splitlines()[:4], want.splitlines()[:4])
+
+    def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
+        body = (HERE / "block-body.sh").read_text()
+        allow = body.index("AllowUsers")
+        self.assertLess(allow, body.index("Match User derm-runner"))
+        self.assertIn('allow="derm-runner@$RIG_ADDR"', body)
+        self.assertIn("printf 'AllowUsers %s\\n' \"$allow\"", body)
+
+    def test_m3_every_read_back_stops_the_block_on_a_mismatch(self):
+        body = (HERE / "block-body.sh").read_text()
+        for want in (
+            'stop "sshd for derm-runner: $k is',
+            'stop "com.apple.access_ssh holds',
+            'stop "sudo -l -U derm-runner',
+            'stop "derm-runner can write',
+            'stop "Remote Login reads',
+            'stop "installed $f differs',
+        ):
+            self.assertIn(want, body)
+        self.assertNotIn('echo "WRITABLE', body)
+        for k in (
+            "forcecommand",
+            "authorizedkeysfile",
+            "authenticationmethods",
+            "passwordauthentication",
+            "kbdinteractiveauthentication",
+            "disableforwarding",
+            "permittty",
+            "permituserrc",
+            "permittunnel",
+        ):
+            self.assertIn(f"{k} ", body.split("# 8. Read back")[1])
+
+    def test_h1_the_block_and_the_undo_hold_remote_logins_state_exactly(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn(
+            "LOGIN_BEFORE=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) ||", body
+        )
+        self.assertIn("systemsetup -f -setremotelogin on", body)
+        undo = (HERE / "steps/undo").read_text()
+        self.assertIn('systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)"', undo)
+        self.assertNotIn("yes yes", undo)
+        self.assertIn('note "Remote Login is not $login_before as before', undo)
+
+    def test_h2_the_block_checks_the_folders_before_it_installs_and_pins_sudo_by_digest(self):
+        body = (HERE / "block-body.sh").read_text()
+        check = body.index('for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do')
+        self.assertLess(check, body.index("install -d"))
+        self.assertIn('bad=$(root_only "$p") || stop', body)
+        self.assertIn('sudo_rules "$LIB/steps.list"', body)
+
+    def test_low_the_id_is_501_or_above(self):
+        self.assertIn("for n in $(seq 510 599); do", (HERE / "block-body.sh").read_text())
 
     def test_the_key_line_names_the_rigs_address_alone(self):
         body = (HERE / "block-body.sh").read_text()
@@ -277,18 +503,26 @@ class Block(unittest.TestCase):
             )
 
     def test_the_sudoers_rule_names_each_root_program_with_no_argument_and_no_wildcard(self):
+        # Changed with review H-2: each program is pinned by its digest too.
         body = (HERE / "block-body.sh").read_text()
-        awk = re.search(r"awk '(\$2 == \"root\".*?)' \"\$LIB/steps.list\"", body)[1]
-        rules = subprocess.run(
-            ["awk", awk, str(HERE / "steps.list")], capture_output=True, text=True, check=True
-        ).stdout
-        roots = [
-            x.split()[2]
-            for x in (HERE / "steps.list").read_text().splitlines()
-            if x and x[0] != "#" and x.split()[1] == "root"
-        ]
-        self.assertEqual(rules.splitlines(), [f'derm-runner ALL=(root) NOPASSWD: {p} ""' for p in roots])
-        self.assertNotRegex(rules, r"[*?\[\]]|ALL$|SETENV|/bin/(ba|z)?sh")
+        with tempfile.TemporaryDirectory() as d:
+            lines = []
+            for x in (HERE / "steps.list").read_text().splitlines():
+                if x and x[0] != "#":
+                    name, who, prog = x.split()
+                    local = Path(d, name)
+                    shutil.copy(HERE / "steps" / name, local)
+                    lines.append(f"{name} {who} {local}")
+            Path(d, "list").write_text("\n".join(lines) + "\n")
+            rc, rules = lib(f"sudo_rules {d}/list")
+            self.assertEqual(rc, 0)
+            roots = [x.split()[2] for x in lines if x.split()[1] == "root"]
+            self.assertEqual(len(rules.splitlines()), len(roots))
+            for line, p in zip(rules.splitlines(), roots, strict=True):
+                self.assertRegex(
+                    line, rf'^derm-runner ALL=\(root\) NOPASSWD: sha256:[0-9a-f]{{64}} {re.escape(p)} ""$'
+                )
+        self.assertNotRegex(rules.replace(" ALL=(root) ", " "), r"[*?\[\]]|ALL|SETENV|/bin/(ba|z)?sh")
         self.assertIn("Defaults:$R env_reset, !setenv, secure_path=", body)
 
     def test_the_block_never_prints_the_password_and_never_removes_by_a_bare_variable(self):

@@ -22,8 +22,8 @@ KEYS=/usr/local/etc/derm-auto/runner_keys
 DROPIN=/private/etc/ssh/sshd_config.d/200-derm-runner.conf
 SUDOERS=/private/etc/sudoers.d/derm-runner
 MARK="derm runner (rig)"
-# CI only (scripts/auto/ci/mac-runner.sh, on a throwaway runner): no Remote
-# Login change, the key also from loopback, the access group made if absent.
+# CI only (scripts/auto/ci/mac-runner.sh, on a throwaway runner): the key and
+# sshd's AllowUsers also take loopback, and the access group is made if absent.
 CI=0
 [ "${DERM_RUNNER_CI:-}" = 1 ] && [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] && CI=1
 
@@ -42,7 +42,8 @@ esac
 addr_ok=0
 case $RIG_ADDR in
 100.*.*.*)
-	case $RIG_ADDR in *[!0-9.]* | *..* | *.) ;; *)
+	# No octet with a leading zero, which some parsers read as octal (review N-2).
+	case $RIG_ADDR in *[!0-9.]* | *..* | *. | 0* | *.0[0-9]*) ;; *)
 		o2=$(echo "$RIG_ADDR" | cut -d. -f2) o3=$(echo "$RIG_ADDR" | cut -d. -f3) o4=$(echo "$RIG_ADDR" | cut -d. -f4)
 		[ "$(echo "$RIG_ADDR" | tr -cd . | wc -c)" -eq 3 ] && [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] &&
 			[ "$o3" -le 255 ] && [ "$o4" -le 255 ] && addr_ok=1 ;;
@@ -51,6 +52,12 @@ fd7a:115c:a1e0:*)
 	case $RIG_ADDR in *[!0-9a-f:]* | *::*) ;; *) [ "$(echo "$RIG_ADDR" | tr -cd : | wc -c)" -eq 7 ] && addr_ok=1 ;; esac ;;
 esac
 [ "$addr_ok" = 1 ] || stop "RIG_ADDR is not one tailnet address of the rig (100.64.0.0/10 or fd7a:115c:a1e0::/48, written out)"
+# For test_mac_runner.py only: stop here, after the input checks, before
+# anything is read or changed (review N-1).
+if [ "${DERM_RUNNER_INPUTS_ONLY:-}" = 1 ]; then
+	echo "derm-runner block: inputs ok; nothing changed"
+	exit 0
+fi
 [ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
 [ "$(uname -s)" = Darwin ] || stop "macOS only"
 case $(sw_vers -productVersion) in 26.*) ;; *) stop "written for macOS 26, this is $(sw_vers -productVersion)" ;; esac
@@ -72,8 +79,18 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	else
 		SSH_BEFORE=absent
 	fi
-	LOGIN_BEFORE=$(systemsetup -getremotelogin 2>&1 </dev/null)
+	# Exactly On or Off, or the block stops (review H-1).
+	LOGIN_BEFORE=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) ||
+		stop "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\" (Full Disk Access?); nothing changed"
 fi
+
+# 2a. Every folder from / down to each install path must be root's alone
+# before anything goes in it (review H-2): owner root, no group or other
+# write, no ACL that allows. On Tony's Mac /usr/local and /usr/local/lib are
+# root:wheel 0755 (acctB0_runs.md B0-2).
+for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
+	bad=$(root_only "$p") || stop "$bad is not root's alone (owner, group or other write, or an ACL); nothing installed"
+done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 install -d -o root -g wheel -m 0755 "$LIB" "$LIB/steps" "$LIB/lib" "$ETC"
@@ -86,6 +103,10 @@ install -o root -g wheel -m 0755 "$t/undo" "$LIB/steps/undo"
 install -o root -g wheel -m 0644 "$t/inventory.sh" "$LIB/lib/inventory.sh"
 printf '%s\n' "$FLOOR_GB" >"$t/floor-gb"
 install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
+for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo inventory.sh:lib/inventory.sh \
+	floor-gb:floor-gb; do
+	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || stop "installed $f differs from the block's copy"
+done
 for f in mac-run steps.list versions undo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"
 if [ "$first" = 1 ]; then
@@ -95,19 +116,20 @@ if [ "$first" = 1 ]; then
 	chmod 0644 "$LIB/inventory.before" "$LIB/access_ssh.before" "$LIB/remotelogin.before"
 fi
 
-# 3. The group and the user: a free id under 500 (hidden from the login
-# window), its own group, not admin, shell /bin/sh, a random password on
+# 3. The group and the user: a free id from 510 to 599, above the system's
+# range (review L-8) and below derm's agent accounts, hidden from the login
+# window by IsHidden; its own group, not admin, shell /bin/sh, a password on
 # stdin that nobody keeps (M1-1: sysadminctl exits 0 when it made nothing,
 # so dscl decides).
 if ! dscl . -read "/Users/$R" >/dev/null 2>&1; then
 	id=""
-	for n in $(seq 499 -1 400); do
+	for n in $(seq 510 599); do
 		dscl . -list /Users UniqueID | awk -v n="$n" '$2 == n {f=1} END {exit !f}' && continue
 		dscl . -list /Groups PrimaryGroupID | awk -v n="$n" '$2 == n {f=1} END {exit !f}' && continue
 		id=$n
 		break
 	done
-	[ -n "$id" ] || stop "no free id from 400 to 499"
+	[ -n "$id" ] || stop "no free id from 510 to 599"
 	dscl . -read "/Groups/$R" >/dev/null 2>&1 || dseditgroup -o create -i "$id" "$R" || stop "dseditgroup -o create $R"
 	gid=$(dscl . -read "/Groups/$R" PrimaryGroupID | awk '{print $2}')
 	pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
@@ -135,8 +157,15 @@ chown root:wheel "$KEYS.new" && chmod 0644 "$KEYS.new" && mv -f "$KEYS.new" "$KE
 
 # 5. sshd: for derm-runner alone, keys from that file, mac-run whatever is
 # asked, no password, no terminal, no forwarding, no ~/.ssh/rc.
-cat >"$DROPIN.new" <<'DROPIN_EOF'
-# The Mac runner (derm G2a). Removed by the runner's undo step.
+# AllowUsers (review M-2): sshd lets no one in but derm-runner, from the
+# rig's address; every other account is refused by sshd itself, whatever
+# Remote Login's group says (sshd_config.5:164-185).
+allow="derm-runner@$RIG_ADDR"
+[ "$CI" = 1 ] && allow="$allow derm-runner@127.0.0.1 derm-runner@::1"
+{
+	echo "# The Mac runner (derm G2a). Removed by the runner's undo step."
+	printf 'AllowUsers %s\n' "$allow"
+	cat <<'DROPIN_EOF'
 Match User derm-runner
 	AuthorizedKeysFile /usr/local/etc/derm-auto/runner_keys
 	ForceCommand /usr/local/lib/derm-auto/mac-run
@@ -149,14 +178,17 @@ Match User derm-runner
 	PermitTunnel no
 	ExposeAuthInfo no
 DROPIN_EOF
+} >"$DROPIN.new"
 chown root:wheel "$DROPIN.new" && chmod 0644 "$DROPIN.new" && mv -f "$DROPIN.new" "$DROPIN"
 sshd -t || stop "sshd -t refuses the configuration"
 
-# 6. sudo: each root step's program, with no arguments (""), never a shell.
+# 6. sudo: each root step's program by its digest, with no arguments (""),
+# never a shell.
 {
 	echo "# The Mac runner (derm G2a): root steps of $LIB/steps.list. Removed by its undo."
 	echo "Defaults:$R env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\""
-	awk '$2 == "root" && NF == 3 && $1 !~ /^#/ {print "derm-runner ALL=(root) NOPASSWD: " $3 " \"\""}' "$LIB/steps.list"
+	# Each program pinned by its sha256 (review H-2; sudoers(5) Digest_Spec).
+	sudo_rules "$LIB/steps.list" || stop "no digest for a root step"
 } >"$SUDOERS.new"
 visudo -cf "$SUDOERS.new" >/dev/null || { rm -f -- "$SUDOERS.new"; stop "visudo -cf refuses the rule"; }
 chown root:wheel "$SUDOERS.new" && chmod 0440 "$SUDOERS.new" && mv -f "$SUDOERS.new" "$SUDOERS"
@@ -171,34 +203,53 @@ dseditgroup -o edit -a "$R" -t user com.apple.access_ssh || stop "could not add 
 for m in $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p'); do
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
-if [ "$CI" != 1 ]; then
-	systemsetup -getremotelogin 2>&1 </dev/null | grep -q ': On' || systemsetup -setremotelogin on </dev/null >/dev/null 2>&1
-	systemsetup -getremotelogin 2>&1 </dev/null | grep -q ': On' ||
-		stop "Remote Login is still off: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
-fi
+now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
+[ "$now" = On ] || systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null
 
-# 8. Read back. Prints names, ids, modes and hashes; no secret.
+# 8. Read back. Each value is compared with what it must be, and any
+# difference stops the block (review M-3). Prints names, ids, modes and
+# hashes; no secret.
 echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden
-echo "admin: $(dseditgroup -o checkmember -m "$R" admin 2>&1 | head -1)"
 echo "== root's files"
 for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
 	printf '%s %s %s\n' "$(stat -f '%Sp %Su:%Sg' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"
+	bad=$(root_only "$f") || stop "$bad is not root's alone"
 done
-echo "== what derm-runner can write among them and their folders (expect none)"
 for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
 	/usr/local/etc /usr/local/lib /usr/local /usr / "$DROPIN" /private/etc/ssh/sshd_config.d "$SUDOERS" /private/etc/sudoers.d; do
-	sudo -n -u "$R" /bin/test -w "$f" && echo "WRITABLE by $R: $f"
+	sudo -n -u "$R" /bin/test -w "$f" && stop "derm-runner can write $f"
 done
 echo "== the key: $fp"
 sed -e 's/ ssh-ed25519 .*//' -e 's/ sk-ssh-ed25519@openssh.com .*//' "$KEYS"
 echo "== sshd for derm-runner"
-sshd -T -C "user=$R,host=rig,addr=100.100.100.100" 2>/dev/null |
-	grep -iE '^(forcecommand|authorizedkeysfile|authenticationmethods|passwordauthentication|kbdinteractiveauthentication|disableforwarding|permittty|permituserrc|permittunnel) '
+T=$(sshd -T -C "user=$R,host=rig,addr=$RIG_ADDR" 2>/dev/null) || stop "sshd -T fails"
+for kv in "forcecommand $LIB/mac-run" "authorizedkeysfile $KEYS" "authenticationmethods publickey" \
+	"passwordauthentication no" "kbdinteractiveauthentication no" "disableforwarding yes" "permittty no" \
+	"permituserrc no" "permittunnel no"; do
+	k=${kv%% *}
+	got=$(printf '%s\n' "$T" | awk -v k="$k" '$1 == k' | paste -sd'|' -)
+	[ "$got" = "$kv" ] || stop "sshd for derm-runner: $k is \"$got\", not \"$kv\" (an earlier Match or 100-macos.conf?)"
+	echo "$got"
+done
+got=$(printf '%s\n' "$T" | awk '$1 == "allowusers" {print $2}' | sort | paste -sd' ' -)
+want=$(printf '%s\n' $allow | sort | paste -sd' ' -)
+[ "$got" = "$want" ] || stop "sshd for derm-runner: allowusers is \"$got\", not \"$want\""
+echo "allowusers $got"
 echo "== sudo for derm-runner"
+rules=$(sudo -l -U "$R" | sed -n '/may run/,$p' | grep -c 'NOPASSWD')
+want=$(awk '$1 !~ /^#/ && NF == 3 && $2 == "root"' "$LIB/steps.list" | wc -l | tr -d ' ')
+[ "$rules" = "$want" ] || stop "sudo -l -U derm-runner shows $rules NOPASSWD rules, not $want"
 sudo -l -U "$R" | sed -n '/may run/,$p'
-echo "== Remote Login: $(systemsetup -getremotelogin 2>&1 </dev/null); members: $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed 's/^GroupMembership: //')"
+echo "== Remote Login"
+m=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership:[[:space:]]*//p')
+[ "$m" = "$R" ] || stop "com.apple.access_ssh holds \"$m\", not derm-runner alone"
+dscl . -read /Groups/com.apple.access_ssh NestedGroups >/dev/null 2>&1 && stop "com.apple.access_ssh holds a group"
+now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
+[ "$now" = On ] ||
+	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
+echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
 echo "After the runner's undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"
 echo "derm-runner block: done"

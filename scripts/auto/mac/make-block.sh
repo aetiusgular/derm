@@ -1,6 +1,7 @@
 #!/bin/bash
 # Writes Tony's paste block (root-block.sh) from block-body.sh and the files
 # it installs, each in a quoted heredoc, so the block needs no download.
+# The block's own text must not hold the line DERM_RUNNER_BLOCK.
 # test_mac_runner.py holds root-block.sh equal to a fresh run of this.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -14,9 +15,14 @@ emit() { # <name in the block's temp folder> <file>
 	printf 'DERM_EOF\n'
 }
 {
-	# Pasted into Tony's Terminal: the block goes to a file of his (0600), and
-	# root runs it with stdin closed, so no command in it can read the rest.
-	echo "f=\$(mktemp /private/tmp/derm-runner-block.XXXXXX) && cat >\"\$f\" <<'DERM_RUNNER_BLOCK'"
+	# Pasted into Tony's Terminal: the body goes to root's bash as one
+	# argument, made by the shell from the quoted heredoc; no file of
+	# Tony's is ever run as root (review M-1).
+	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo lib/inventory.sh; then
+		echo "a source holds the block's end word" >&2
+		exit 1
+	fi
+	echo "sudo /bin/bash -c \"\$(cat <<'DERM_RUNNER_BLOCK'"
 	while IFS= read -r line; do
 		case $line in
 		'#@INVENTORY@') cat lib/inventory.sh ;;
@@ -31,5 +37,5 @@ emit() { # <name in the block's temp folder> <file>
 		esac
 	done <block-body.sh
 	echo "DERM_RUNNER_BLOCK"
-	echo 'sudo /bin/bash "$f" </dev/null; rm -f -- "$f"'
+	echo ')" </dev/null'
 } >root-block.sh

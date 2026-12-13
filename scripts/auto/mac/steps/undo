@@ -45,11 +45,15 @@ visudo -c >/dev/null 2>&1 || note "visudo -c fails after the rule's removal"
 rm -f /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 rm -rf /usr/local/etc/derm-auto
 
-# Remote Login: back as it was (the block recorded "On" or "Off").
+# Remote Login: back exactly as it was. The block recorded "On" or "Off"
+# and stopped on anything else (review H-1); -f answers systemsetup's
+# question so nothing waits on a terminal.
 case $login_before in
-*Off*)
-	yes yes 2>/dev/null | systemsetup -setremotelogin off >/dev/null 2>&1
-	systemsetup -getremotelogin 2>/dev/null </dev/null | grep -q 'Off' || note "Remote Login is not Off as before" ;;
+On | Off)
+	systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
+	now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
+	[ "$now" = "$login_before" ] || note "Remote Login is not $login_before as before (it reads $now)" ;;
+*) note "Remote Login's state before is not On or Off ($login_before); left as it is" ;;
 esac
 
 # Who may use Remote Login: back to the members before.

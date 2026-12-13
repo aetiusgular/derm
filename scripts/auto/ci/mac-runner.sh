@@ -38,21 +38,41 @@ cleanup() {
 	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
 	rm -f "$RESULT"
+	[ -n "${STANDIN:-}" ] && dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1
+	[ "${GROUP_BEFORE:-}" = absent ] && dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
+		"Remote Login: Off") systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
+	esac
 }
 trap cleanup EXIT
 mkdir -m 0700 "$S" || exit 2
 ssh-keygen -q -t ed25519 -N '' -C derm-runner-ci -f "$S/key" || exit 2
 
+echo "== the runner's macOS (review: SIP decides M1-5's deny-file writes)"
+sw_vers | sed 's/^/    /'
+csrutil status 2>&1 | sed 's/^/    /'
+
+# What the undo must restore, as on Tony's Mac (review L-3): Remote Login's
+# state, and a person already allowed to use it.
+LOGIN_BEFORE=$(systemsetup -getremotelogin 2>&1 </dev/null)
+echo "    before: $LOGIN_BEFORE"
+GROUP_BEFORE=absent
+dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 && GROUP_BEFORE=present
+dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 || dseditgroup -o create com.apple.access_ssh || exit 2
+STANDIN=$(id -un "${SUDO_UID:-501}" 2>/dev/null || echo runner)
+dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh || exit 2
+echo "    $STANDIN is in com.apple.access_ssh before the block"
+
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 # Its body sits between the paste wrapper's first and last two lines.
-sed -e '1d' -e '$d' "$HERE/root-block.sh" | sed -e '$d' |
+sed -e '1d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' |
 	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" \
 		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
 DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block.out" 2>&1
 rc=$?
 sed 's/^/    /' "$S/block.out"
 [ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
-grep -q '^WRITABLE' "$S/block.out" && bad "the block's own read-back found a path derm-runner can write" || ok "read-back: nothing writable by derm-runner"
+grep -q 'STOPPED' "$S/block.out" && bad "the block stopped" || ok "the block's read-backs all matched"
 DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
 grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
 
@@ -116,6 +136,11 @@ else
 	bad "no undo result after 60 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
+now=$(systemsetup -getremotelogin 2>&1 </dev/null)
+[ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
+dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 && ok "$STANDIN is back in com.apple.access_ssh" ||
+	bad "$STANDIN is not back in com.apple.access_ssh"
+dseditgroup -o checkmember -m derm-runner com.apple.access_ssh >/dev/null 2>&1 && bad "derm-runner is still in the group" || true
 
 echo "== $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]

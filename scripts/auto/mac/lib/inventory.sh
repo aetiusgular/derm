@@ -1,10 +1,63 @@
 # shellcheck shell=sh
-# The Mac runner's inventory (goal G2a, acceptance 1 (e)): everything the
-# one-time root block can add or change, as names, ids, modes and hashes.
-# No file's content, no password and no key leaves this: a key file is listed
-# by its sha256 only. Sourced by the block (before it changes anything) and by
-# the undo (after it removed everything); the two lists must be equal.
-# For /bin/sh and /bin/bash 3.2; macOS only; run as root.
+# The Mac runner's shared functions (goal G2a, acceptance 1; research note
+# auto_G2a_P1b.md): the inventory, Remote Login's state, the root-only check
+# and the sudoers rules. Sourced by the block (embedded in it) and by the
+# undo; test_mac_runner.py runs the pure ones on Linux too.
+# For /bin/sh and /bin/bash 3.2. No file's content, no password and no key
+# leaves any of these: names, ids, modes and sha256 sums only.
+
+# Remote Login's state from `systemsetup -getremotelogin` on stdin: prints On
+# or Off for exactly "Remote Login: On" or "Remote Login: Off" and nothing
+# else; anything other (a Full Disk Access message, an empty answer, a second
+# line) fails, and the caller stops (review H-1).
+remote_login_state() {
+	_rl=$(cat)
+	case $_rl in
+	'Remote Login: On') echo On ;;
+	'Remote Login: Off') echo Off ;;
+	*) return 1 ;;
+	esac
+}
+
+# Whether `path` and every folder above it to / belong to root alone: owner
+# uid 0, no write for group or others, no ACL that allows anything (macOS
+# `ls -e`). A part that does not exist yet is skipped: its parent decides.
+# Prints the first part that fails (review H-2).
+root_only() {
+	_p=$1
+	while :; do
+		if [ -e "$_p" ] || [ -L "$_p" ]; then
+			# shellcheck disable=SC2046 # the words of ls's line, on purpose
+			set -- $(ls -ldn -- "$_p" 2>/dev/null)
+			if [ $# -lt 3 ] || [ "$3" != 0 ]; then
+				echo "$_p"
+				return 1
+			fi
+			case $1 in ?????w* | ????????w* | ??????????+*)
+				echo "$_p"
+				return 1
+				;;
+			esac
+			if [ "$(uname -s)" = Darwin ] && ls -lden -- "$_p" | sed 1d | grep -q ' allow '; then
+				echo "$_p"
+				return 1
+			fi
+		fi
+		[ "$_p" = / ] && return 0
+		_p=$(dirname -- "$_p")
+	done
+}
+
+# The sudoers lines for the root steps of a step list: each program by its
+# sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
+sudo_rules() {
+	awk '$1 !~ /^#/ && NF == 3 && $2 == "root" {print $3}' "$1" | while IFS= read -r _prog; do
+		_sum=$(shasum -a 256 -- "$_prog" | awk '{print $1}')
+		case $_sum in [0-9a-f]*) ;; *) return 1 ;; esac
+		printf 'derm-runner ALL=(root) NOPASSWD: sha256:%s %s ""\n' "$_sum" "$_prog"
+	done
+}
+
 inventory() {
 	printf '== users\n'
 	dscl . -list /Users UniqueID | awk '{print $1, $2}' | sort
@@ -18,14 +71,18 @@ inventory() {
 		printf 'no com.apple.access_ssh group\n'
 	fi
 	printf '== remote login\n'
-	systemsetup -getremotelogin 2>&1 </dev/null
+	systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state || printf 'unreadable\n'
 	printf '== share points\n'
 	sharing -l 2>/dev/null </dev/null | sed -n 's/^name:[[:space:]]*//p' | sort
+	# The folders above what the block installs, which it may make (review L-4).
+	printf '== parents\n'
+	for d in /usr/local /usr/local/lib /usr/local/etc /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
+		if [ -d "$d" ]; then printf '%s %s\n' "$d" "$(stat -f '%Sp %Su:%Sg' "$d")"; else printf '%s absent\n' "$d"; fi
+	done
 	for d in /private/etc/sudoers.d /private/etc/ssh/sshd_config.d /usr/local/lib/derm-auto /usr/local/etc/derm-auto \
 		/Library/LaunchDaemons /Users; do
 		printf '== %s\n' "$d"
 		if [ -d "$d" ]; then
-			# Names, owner, mode; a file's sha256 only in the config folders.
 			depth=3
 			case $d in /Users | /Library/LaunchDaemons) depth=1 ;; esac
 			# Never into a person's home: /Users is read one level deep.
