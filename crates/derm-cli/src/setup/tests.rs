@@ -722,9 +722,12 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
     );
     // C38 (b): what that override means on an agent account, beside it, and
     // the same words in the docs. C47: Codex's `app-server` is
-    // refused there, whatever Orca's hooks are.
+    // refused there, whatever Orca's hooks are. Changed for C48 and G4 v3
+    // (Tony, 12 Dec): a driven Claude Code chat is refused on an account,
+    // so the line says Orca's Claude Code chats do not start there (it said
+    // the program "can turn derm's gate off").
     for w in [
-        "can turn derm's gate off",
+        "Orca's own Claude Code chats do not start there",
         "refuses Codex's app-server there",
         "commit text",
     ] {
