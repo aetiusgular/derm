@@ -2516,3 +2516,47 @@ fn f3b_linux_root_step_reads_at_most_each_size() {
     assert!(!ROOT_STEP.contains("cp "), "{ROOT_STEP}");
     assert!(ROOT_STEP.contains("trap 'out 130' INT"));
 }
+
+/// G4 v3, item 1: `derm agents plan <slug>` asks as the account, through
+/// sudo with the proxy's names only on argv, and says whether a chat a
+/// program drives may start on the plan read.
+#[cfg(target_os = "linux")]
+#[test]
+fn v3_1_agents_plan_asks_as_the_account_and_says_the_verdict() {
+    let st = setup("v3plan", false);
+    let r = go(&st, &["plan"], |_| {});
+    assert_eq!(r.code, 2, "{}", r.err);
+    assert!(r.err.contains("plan takes <slug>"), "{}", r.err);
+    let r = go(&st, &["plan", "nope"], |_| {});
+    assert_eq!(r.code, 1, "{}", r.err);
+    assert!(r.err.contains("no account nope"), "{}", r.err);
+    script(&st.d.0, "codex", "exit 0");
+    for (plan, code, says) in [("plus", 0, "plus"), ("team", 1, "personal plan")] {
+        let helper = script(
+            &st.d.0,
+            &format!("plan-helper-{plan}"),
+            &format!(
+                r#"[ "$1" = codex-plan ] && [ "$2" = -- ] || exit 2
+case "$HTTPS_PROXY" in http://*@127.0.0.1:*) ;; *) exit 3 ;; esac
+printf '%s\n' '{{"type":"chatgpt","planType":"{plan}","rewritten":true,"error":null}}'"#
+            ),
+        );
+        let r = go(&st, &["plan", "plus"], |c| c.helper = Ok(helper.clone()));
+        assert_eq!(r.code, code, "{plan}: {} {}", r.out, r.err);
+        assert!(
+            r.out.contains(says) || r.err.contains(says),
+            "{plan}: {} {}",
+            r.out,
+            r.err
+        );
+    }
+    let log = sudo_log(&st);
+    assert!(
+        log.contains(
+            "-n -u derm-plus --preserve-env=HTTPS_PROXY,https_proxy,NO_PROXY,no_proxy -- "
+        ),
+        "{log}"
+    );
+    assert!(log.contains(" codex-plan -- "), "{log}");
+    assert!(!log.contains("http://"), "a secret on argv: {log}");
+}

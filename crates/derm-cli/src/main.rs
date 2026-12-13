@@ -200,6 +200,10 @@ fn dispatch(args: &[String]) -> u8 {
         // the chat's Landlock domain and execs the harness.
         #[cfg(target_os = "linux")]
         Some("landlock") => run::landlock_main(&args[1..]),
+        // G4 v3, item 1: run by derm as an agent account through sudo; asks
+        // Codex's app-server which plan the account's sign-in is on.
+        #[cfg(target_os = "linux")]
+        Some("codex-plan") => run::user::codex_plan::helper_main(&args[1..]),
         Some("--version") => {
             // ` (<commit>)` on any build but the release's own tag
             // (`build.rs`; BW6-9, MW6-1, WW6-10).
@@ -212,7 +216,7 @@ fn dispatch(args: &[String]) -> u8 {
             0
         }
         _ => {
-            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|landlock|--version> ...");
+            eprintln!("usage: derm <connect|run|watch|status|cu|acp|doctor|setup|hook|gate|enter|kit|init|audit|secret|agents|project|signin|landlock|codex-plan|--version> ...");
             2
         }
     }

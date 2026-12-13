@@ -62,14 +62,16 @@ use std::process::{Command, Stdio};
 use crate::connect::write::{Confirm, Tty};
 use registry::Account;
 
-pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer|policy> ...
+pub const USAGE: &str =
+    "usage: derm agents <add|list|login|status|logout|installer|policy|plan> ...
   derm agents add <slug> --subscription <label> [--print]
   derm agents list
   derm agents login <claude-code|codex> [--account <slug>]
   derm agents status [--account <slug>]
   derm agents logout <claude-code|codex> [--account <slug>]
   derm agents installer <folder>
-  sudo derm agents policy <slug> --write   (Linux)";
+  sudo derm agents policy <slug> --write   (Linux)
+  derm agents plan <slug>   (Linux: asks OpenAI the account's Codex plan)";
 
 /// The installer this derm runs: lane L2's package
 /// (`packaging/linux/agent-user/`, plans/parallel_build_accounts.md section
@@ -592,6 +594,10 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("policy") {
         return policy(ctx, &args[1..]);
     }
+    #[cfg(target_os = "linux")]
+    if verb == Some("plan") {
+        return plan(ctx, &args[1..]);
+    }
     if verb == Some("macos-probe") {
         // Lane B2's request 2: run as the account by `agents_check`
         // through derm's root copy; the line is the check's to parse.
@@ -673,6 +679,51 @@ fn policy(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             0
         }
         Err(why) => fail(ctx, 1, &why),
+    }
+}
+
+/// G4 v3, item 1: `derm agents plan <slug>`: asks OpenAI, as the account and
+/// through a sign-in tunnel of its own, which plan its Codex sign-in is on,
+/// and whether a chat a program drives may start on it.
+#[cfg(target_os = "linux")]
+fn plan(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
+    use crate::run::user::{chat::sign_in_route, codex_plan};
+    let [slug] = args else {
+        return fail(ctx, 2, "plan takes <slug>");
+    };
+    let Some(acct) = accounts(ctx).into_iter().find(|a| a.slug == *slug) else {
+        return fail(ctx, 1, &format!("no account {slug}"));
+    };
+    let helper = match &ctx.helper {
+        Ok(h) => h.to_string_lossy().into_owned(),
+        Err(why) => return fail(ctx, 1, &why.clone()),
+    };
+    let codex = match (ctx.harness_path)("codex") {
+        Ok(p) => p,
+        Err(why) => return fail(ctx, 1, &why),
+    };
+    // A sign-in tunnel of its own, as a chat's, for auth.openai.com and
+    // chatgpt.com alone; it closes when this command ends.
+    let route = match sign_in_route("codex", &[], ctx.env, None, None) {
+        Ok(Some(r)) => r,
+        Ok(None) => return fail(ctx, 1, "Codex has no sign-in hosts here"),
+        Err(why) => return fail(ctx, 1, &why),
+    };
+    let signin = signin::store_dir(&acct.home, "codex");
+    let sudo = ctx.sudo.to_string_lossy().into_owned();
+    match codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env) {
+        Ok(plan) => {
+            let _ = writeln!(
+                ctx.out,
+                "codex: {slug}: OpenAI says the plan is {plan}; a chat a program drives may start on it"
+            );
+            0
+        }
+        Err(why) => fail(
+            ctx,
+            1,
+            &format!("codex: {slug}: a chat a program drives does not start: {why}"),
+        ),
     }
 }
 

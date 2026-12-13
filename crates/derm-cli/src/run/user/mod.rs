@@ -54,6 +54,9 @@ pub(crate) mod anchor;
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
 pub(crate) mod chat;
+/// G4 v3, item 1: Codex's plan check for a chat a program drives (route B).
+#[cfg(target_os = "linux")]
+pub(crate) mod codex_plan;
 /// N-1 (d), review condition C-4: a project's own `.codex/config.toml`
 /// that reaches an account Codex chat's own domain stops its start.
 #[cfg(target_os = "linux")]
