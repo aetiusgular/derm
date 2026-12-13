@@ -7,6 +7,10 @@ The derm policy gate for Codex (T2.2), contract-checked on Codex 0.163.0.
 - Secret-like values in an MCP tool's input are redacted through `updatedInput`. In a shell command or a patch they make the call an ask, so a deny unless approved.
 - **PostToolUse** hashes the result and records the call in the derm daemon (no content). Codex cannot rewrite a tool's output from a hook, so output that holds secret-like values is replaced through `decision: "block"`: the model sees derm's redacted copy as the result.
 
+## What derm does not see in Codex
+
+Text typed into a program that is already running in Codex's shell (`write_stdin`) never reaches derm. So allowing or approving an interactive `bash` or `python3` allows whatever is typed into it later.
+
 ## Codex fails open
 
 At 0.163.0 every failed hook run lets the call through: a hook that cannot start, times out, exits with a code other than 0 or 2, or exits 2 with an empty stderr (`codex-rs/hooks/src/events/pre_tool_use.rs:204-290`). This hook never crashes on purpose: every path ends in a decision, the launcher turns a load failure into exit 2, and an ask waits at most 90 s against a 120 s hook timeout. A killed Node process still fails open. The lock that does not fail open is Codex's own sandbox and approval policy, and `requirements.toml` for MCP servers.
@@ -29,7 +33,7 @@ codex plugin marketplace add <derm marketplace folder or repo>
 codex plugin add derm@derm
 ```
 
-Then trust the two hooks in Codex (`/hooks` in the TUI). Codex skips an untrusted plugin hook without a word, and re-asks after any change to a hook entry. For an organization, `requirements.fragment.toml` pins MCP servers by identity; `derm connect codex --allowlist` prints it and derm never writes a managed file.
+Then trust the two hooks in Codex (`/hooks` in the TUI). Until you trust them, Codex runs everything without asking derm. Codex skips an untrusted plugin hook without a word, and re-asks after any change to a hook entry. For an organization, `requirements.fragment.toml` pins MCP servers by identity; `derm connect codex --allowlist` prints it and derm never writes a managed file.
 
 ## Environment
 
