@@ -218,11 +218,12 @@ fn g4_a_driven_chat_needs_bubblewrap_and_gets_the_file_and_its_own_chat() {
 }
 
 /// Review B-1: an organization's settings from claude.ai outrank root's
-/// policy file, and a driven chat has no gate of derm's on its line. So no
-/// driven Claude Code chat starts on an account until the plan check is
-/// built and says the sign-in is a personal one.
+/// policy file, and a driven chat has no gate of derm's on its line. So a
+/// driven Claude Code chat is refused on an account (C48; Tony's (b)).
+/// Renamed under (b) from `..._waits_for_the_plan_check`; the assertions are
+/// unchanged.
 #[test]
-fn g4_b1_a_driven_claude_code_chat_waits_for_the_plan_check() {
+fn g4_b1_a_driven_claude_code_chat_is_refused_on_an_account() {
     let e = plan_known("claude-code").unwrap_err();
     for w in [
         "Team or Enterprise",

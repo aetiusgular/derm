@@ -116,8 +116,8 @@ fn no_codex_driver(word: &str) -> String {
 }
 
 /// Whether a program drives the chat, or why such a chat does not start on an
-/// account: Codex's words for it (C47), and a driven Claude Code chat until
-/// the plan check is built and passes (C48, review B-1). `--ungated` changes
+/// account: Codex's words for it (C47), and a driven Claude Code chat, which
+/// is refused on an account (C48; Tony's (b)). `--ungated` changes
 /// neither. `kernel` is [`admit`]'s: its refusal comes first.
 fn driven_by_program(
     kernel: Option<&str>,
@@ -2474,8 +2474,8 @@ mod tests {
         ] {
             assert_eq!(by(None, "codex", line), Ok(false), "{line:?}");
         }
-        // Changed for C48 (Tony, 12 Dec): a driven Claude Code chat is refused
-        // on an account until the plan check passes (was `Ok(true)`).
+        // Changed for C48 (Tony, 12 Dec): a driven Claude Code chat is
+        // refused on an account (C48; Tony's (b)) (was `Ok(true)`).
         let stream = ["-p", "--input-format", "stream-json"];
         assert!(by(None, "claude-code", &stream).is_err());
         assert_eq!(by(None, "claude-code", &["-p", "app-server"]), Ok(false));
@@ -2483,8 +2483,8 @@ mod tests {
 
     /// C48 (Tony, 12 Dec): on an account a Claude Code chat a program drives
     /// is refused before anything else is asked, so `--ungated` does not let
-    /// it through, as C47 does for Codex. It waits for the plan check (review
-    /// B-1). The kernel's refusal comes first, as for Codex.
+    /// it through, as C47 does for Codex. It is refused on an account (C48;
+    /// Tony's (b)). The kernel's refusal comes first, as for Codex.
     #[test]
     fn c48_a_driven_claude_code_chat_is_refused_with_or_without_ungated() {
         let words = |l: &[&str]| l.iter().map(|w| w.to_string()).collect::<Vec<_>>();
@@ -2500,7 +2500,8 @@ mod tests {
             }
             // L-A (Tony's (b)): no "yet" in C48's refusal.
             assert!(
-                !why.split(|c: char| !c.is_alphanumeric()).any(|w| w == "yet"),
+                !why.split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "yet"),
                 "no \"yet\": {why}"
             );
             assert_eq!(

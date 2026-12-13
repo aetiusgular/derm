@@ -261,9 +261,10 @@ fn replace(file: &Path, text: &str) -> Result<(), String> {
     })
 }
 
-/// Review B-1: whether a driven chat of `harness` may start before the plan
-/// check is built. An organization's settings from claude.ai outrank root's
-/// policy file, and a driven chat has none of derm's hooks on its line.
+/// Review B-1: whether a driven chat of `harness` may start. A driven Claude
+/// Code chat is refused on an account (C48; Tony's (b)): an organization's
+/// settings from claude.ai outrank root's policy file, and a driven chat has
+/// none of derm's hooks on its line.
 pub(crate) fn plan_known(harness: &str) -> Result<(), String> {
     match harness {
         "claude-code" => Err("derm cannot tell whether this account's Claude Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot drive a Claude Code chat on an agent account; run Claude Code in a terminal, or without an account; not starting the harness".into()),
