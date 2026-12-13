@@ -24,7 +24,7 @@ GitHub makes the source archive from the tag on request: it is not in `SHA256SUM
 
 | Agent | Install | Fails open? |
 |---|---|---|
-| Claude Code | `claude plugin marketplace add aetiusgular/derm`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
+| Claude Code | `claude plugin marketplace add 'aetiusgular/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
 | Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
 | Pi | `pi install "$PWD/packages/derm-pi"` (Pi cannot install a subfolder of a git source) | No: Pi blocks on a handler error |
 | oh-my-pi | `omp install "$PWD/packages/derm-pi"` | No |
@@ -55,7 +55,7 @@ In print mode (`-p`) Cursor CLI still asks its own approval for an MCP call derm
 
 Cursor's CLI also runs Claude Code's hooks, derm's plugin hook included, wherever the plugin is enabled (Cursor's "third-party hooks", on by default: [Third-party hooks](https://cursor.com/docs/reference/third-party-hooks)). derm's Claude Code hook knows Cursor's input: when derm's own Cursor gate is registered in `~/.cursor/hooks.json`, failing closed, it gives no decision and the Cursor gate decides, once; when it is not, it blocks every Cursor call and says to run `derm connect cursor --gate`, or to turn off Third-Party Imports in Cursor's settings. `derm run cursor` starts `cursor-agent` with a chat token, so an ask reaches `derm watch --approve`.
 
-Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI, [Build plugins](https://developers.openai.com/codex/plugins/build.md); `derm status` prints it with your version). Claude Code's marketplace added by name follows the repository's default branch, which can be ahead of the release you installed; to pin it, add a folder checked out at the tag instead. The folder installs (`--link`, `file://`, `pi install <folder>`) read the folder in place, so keep it where it is.
+Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI, [Build plugins](https://developers.openai.com/codex/plugins/build.md); `derm status` prints it with your version). Claude Code pins it with `#v<version>` ([Add a marketplace](https://code.claude.com/docs/en/plugins/install); `derm status` prints it with your version). Without that its marketplace follows the repository's default branch, which can be ahead of the release you installed. The folder installs (`--link`, `file://`, `pi install <folder>`) read the folder in place, so keep it where it is.
 
 ## Claude Code under managed settings
 
@@ -74,7 +74,7 @@ Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI,
 }
 ```
 
-Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist blocks every source it does not name, the official marketplace included). For a clone on disk, use `{ "source": "directory", "path": "/abs/path/derm" }` in both places. Set `"disableSideloadFlags": true` as well, or `claude --plugin-dir` can still load another copy for a session. Not yet run on a managed machine.
+Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist blocks every source it does not name, the official marketplace included). For a clone on disk, use `{ "source": "directory", "path": "/abs/path/derm" }` in both places. As written above, the marketplace follows the default branch; to stay on a release, use a clone checked out at its tag. Set `"disableSideloadFlags": true` as well, or `claude --plugin-dir` can still load another copy for a session. Not yet run on a managed machine.
 
 `derm status` lists each agent it knows, whether its gate is registered, and whether that agent fails open. The full coverage, built and planned, is in the [README](../../README.md#harness-coverage); each agent's hook contract in [`contracts/hook-dialects.md`](../../contracts/hook-dialects.md).
 
