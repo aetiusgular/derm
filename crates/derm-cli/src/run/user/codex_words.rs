@@ -137,19 +137,11 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
     subcommand(words).map(|w| format!("codex {w} is not a chat, so derm's gate is not in it"))
 }
 
-/// Codex's words that let another program drive it (C47). `mcp-server` is not
-/// in 0.167.2; a release that has it is read the same.
-const DRIVER_WORDS: &[&str] = &["app-server", "exec-server", "remote-control", "mcp-server"];
-
-/// The first of [`DRIVER_WORDS`] in `words` (the person's own) before a `--`,
-/// as a word of its own. Wherever it stands: derm does not tell a subcommand
-/// from a prompt or an option's value here.
+/// The first of Codex's words that let another program drive it (C47), in
+/// `words` (the person's own) before a `--`. One reading for an account chat
+/// and a chat of your own: [`crate::run::own_codex::driver_word`].
 pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
-    words
-        .iter()
-        .take_while(|w| *w != "--")
-        .map(String::as_str)
-        .find(|w| DRIVER_WORDS.contains(w))
+    crate::run::own_codex::driver_word(words)
 }
 
 /// C38 (b): whether a program drives the Claude Code chat `words` (the
