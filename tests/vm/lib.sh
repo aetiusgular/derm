@@ -321,7 +321,7 @@ need_a4() {
 # stand-in on this VM's loopback (calls C15 (b), C16 (a)). Its exit is the
 # step's.
 scripted() {
-	export PERSON ACCOUNT ACCOUNT_USER ACCOUNT_HOME STORE PA OUT DERM
+	export PERSON ACCOUNT ACCOUNT_USER ACCOUNT_HOME STORE PA PB OUT DERM
 	exec python3 -I "$VM_DIR/scripted_steps.py" "$1"
 }
 
