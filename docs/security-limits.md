@@ -32,6 +32,18 @@ This concerns the `--settings` you pass to `derm run claude-code` yourself.
 
 **What you can do.** Put your settings in `~/.claude/settings.json` instead. For an account chat, leave out your own `--settings`. If Claude Code shows a settings error, do not choose to continue without the settings.
 
+## A program that drives Codex in your own chat can turn derm's gate off
+
+When another program drives a Codex chat of yours with no agent account (through Codex's `app-server`, `exec-server`, `remote-control` or `mcp-server`), that program can:
+
+- turn derm's gate off in that chat;
+- save a sign-in that your later Codex chats use;
+- write `.env` in your Codex home (`~/.codex`, or the folder `CODEX_HOME` names), which every later Codex start reads.
+
+derm does not refuse such a chat. At its start derm says that a program drives it. When your Codex home holds a `.env`, derm names the file and when it last changed, at each Codex start of yours, without opening it.
+
+**What you can do.** Let only programs you trust drive Codex. If derm names a `.env` you did not write, look at it and remove it.
+
 ## Two account chats at once can affect each other
 
 If two Claude Code chats run on the same agent account at the same time, one can leave a settings file that the other's next start does not see in time. derm checks the file when each chat starts, not while it runs.
