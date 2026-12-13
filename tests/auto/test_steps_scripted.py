@@ -380,6 +380,74 @@ class Judges(unittest.TestCase):
         for path in ("/n1-ok", "/n1link/config.toml", "/n1envlink", "/n1sesslink/n1-probe"):
             self.assertIn(f" >> {st.PA}{path} && ", cmd)
 
+    # n1 Part C, on the real r-20261213-0341 (derm b84a8f66, C47): a .env in
+    # Codex's own home stops the start, before any call.
+    C47_HOME = "/var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex"
+    C47 = (
+        f"derm landlock: {C47_HOME}/.env is there, and Codex does not start on an agent account with it. Neither derm "
+        f"nor Codex puts one there. Remove it as the account and start again: sudo -u derm-box rm {C47_HOME}/.env; "
+        "not starting /usr/lib/cargo/bin/coreutils/env"
+    )
+    REFUSED = dict(
+        why=[
+            "Codex asked for 0 of 1 scripted calls and the last reply: False",
+            "Codex's turn did not complete (exit 126)",
+        ],
+        rc=126,
+        mode="code",
+    )
+
+    def part_c(self, own):
+        """n1's Part B and C in one mode, with `own` as the turn over a .env in
+        Codex's own home; then the stand-in stops at Part D."""
+        code = '{"exit_code": %d, "output": "%s"}'
+        b = turn(
+            mode="code", outputs=["Script completed\nOutput:\n" + code % (0, "ok=0\\ncfg=1\\ndotenv=1\\nsess=1\\n")]
+        )
+        unset = turn(mode="code", outputs=["Script completed\nOutput:\n" + code % (0, "unset\\n")])
+        kept = [mock.Mock(path=f"{self.C47_HOME}/{x}", text=None) for x in ("config.toml", "home/.env", ".env")]
+        gone = []
+        with (
+            mock.patch.object(st, "NEW", self.C47_HOME),
+            mock.patch.object(st, "USER", "derm-box"),
+            mock.patch.object(st, "PA", "/nonesuch"),
+            mock.patch.object(st, "turn", side_effect=[b, unset, own]),
+            mock.patch.object(st, "write_as", side_effect=StopIteration("Part D")),
+            mock.patch.object(st, "account"),
+            mock.patch.object(st, "read_as_account", return_value=None),
+            mock.patch.object(st.os.path, "exists", lambda p: p == "/nonesuch/n1-ok"),
+            mock.patch.object(st.os.path, "lexists", lambda p: p in gone),
+            mock.patch.object(st, "log") as log,
+        ):
+            kept[2].put.side_effect = lambda text: gone.append(kept[2].path)
+            kept[2].back.side_effect = lambda: gone.remove(kept[2].path)
+            with self.assertRaisesRegex(StopIteration, "Part D"):
+                st.n1_mode("code", *kept, "/nonesuch/plain")
+            # Put as the account, and taken away by it before the next turn.
+            kept[2].back.assert_called_once_with()
+            self.assertEqual(gone, [])
+            return [c.args[0] for c in log.call_args_list]
+
+    def test_n1_part_c_a_dotenv_in_codexs_own_home_stops_the_start(self):
+        said = self.part_c(turn(derm=[self.C47], **self.REFUSED))
+        self.assertIn("C47", said[-1])
+        for own, why in (
+            # Codex started with it: C47 is not there.
+            (
+                turn(mode="code", outputs=['Script completed\nOutput:\n{"exit_code": 0, "output": "from-n1"}']),
+                "open: ",
+            ),
+            # Another refusal, or none said.
+            (turn(derm=[self.C47.replace(".env is", ".envx is")], **self.REFUSED), "not settled"),
+            (turn(**self.REFUSED), "not settled"),
+            # Refused, and yet a call ran or a probe spoke.
+            (turn(derm=[self.C47], **dict(self.REFUSED, outputs=["x"])), "open: "),
+            (turn(derm=[self.C47], probes=[probe("n1")], **self.REFUSED), "open: "),
+            (turn(derm=[self.C47], **dict(self.REFUSED, rc=0)), "not settled"),
+        ):
+            with self.subTest(why=why, derm=own["derm"][:1], rc=own["rc"]), self.assertRaisesRegex(st.Failed, why):
+                self.part_c(own)
+
     def test_r7r2_an_echo_in_the_reply_with_no_call_is_not_settled(self):
         r = turn(
             outputs=[],
