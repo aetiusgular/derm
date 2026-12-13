@@ -1,5 +1,6 @@
-# ---- Tony: edit these two lines, nothing else -------------------------
+# ---- Tony: edit the first two lines, nothing else -------------------------
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
+RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
 FLOOR_GB='23'
 # ------------------------------------------------------------------------
 # The Mac runner's one-time root block (goal G2a, acceptance 1; research
@@ -27,9 +28,7 @@ CI=0
 [ "${DERM_RUNNER_CI:-}" = 1 ] && [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] && CI=1
 
 stop() { echo "derm-runner block: STOPPED: $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
-[ "$(uname -s)" = Darwin ] || stop "macOS only"
-case $(sw_vers -productVersion) in 26.*) ;; *) stop "written for macOS 26, this is $(sw_vers -productVersion)" ;; esac
+# The inputs first, before anything is read or changed.
 case $FLOOR_GB in '' | *[!0-9]*) stop "FLOOR_GB is not a whole number of GB" ;; esac
 case $RIG_KEY in
 *'
@@ -37,6 +36,24 @@ case $RIG_KEY in
 ssh-ed25519\ * | sk-ssh-ed25519@openssh.com\ *) ;;
 *) stop "RIG_KEY is not an ed25519 public key line" ;;
 esac
+# RIG_ADDR: the rig's own tailnet address, one, from `tailscale ip -4` on the
+# rig (Tony, 12 Dec 21:52): an IPv4 in 100.64.0.0/10 or an IPv6 in
+# fd7a:115c:a1e0::/48 (tailscale.com/kb/1105). No range, no list.
+addr_ok=0
+case $RIG_ADDR in
+100.*.*.*)
+	case $RIG_ADDR in *[!0-9.]* | *..* | *.) ;; *)
+		o2=$(echo "$RIG_ADDR" | cut -d. -f2) o3=$(echo "$RIG_ADDR" | cut -d. -f3) o4=$(echo "$RIG_ADDR" | cut -d. -f4)
+		[ "$(echo "$RIG_ADDR" | tr -cd . | wc -c)" -eq 3 ] && [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] &&
+			[ "$o3" -le 255 ] && [ "$o4" -le 255 ] && addr_ok=1 ;;
+	esac ;;
+fd7a:115c:a1e0:*)
+	case $RIG_ADDR in *[!0-9a-f:]* | *::*) ;; *) [ "$(echo "$RIG_ADDR" | tr -cd : | wc -c)" -eq 7 ] && addr_ok=1 ;; esac ;;
+esac
+[ "$addr_ok" = 1 ] || stop "RIG_ADDR is not one tailnet address of the rig (100.64.0.0/10 or fd7a:115c:a1e0::/48, written out)"
+[ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
+[ "$(uname -s)" = Darwin ] || stop "macOS only"
+case $(sw_vers -productVersion) in 26.*) ;; *) stop "written for macOS 26, this is $(sw_vers -productVersion)" ;; esac
 kt=$(mktemp /private/tmp/derm-runner-key.XXXXXX) || stop "mktemp"
 printf '%s\n' "$RIG_KEY" >"$kt"
 fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
@@ -109,9 +126,9 @@ dseditgroup -o checkmember -m "$R" admin >/dev/null 2>&1 && stop "derm-runner is
 [ -d "$HOME_R" ] || stop "no home $HOME_R"
 chown "$R:$R" "$HOME_R" && chmod 0700 "$HOME_R"
 
-# 4. The rig's key, root's file, forced to mac-run; from the tailnet only
-# (100.64.0.0/10, fd7a:115c:a1e0::/48: tailscale.com/kb/1105).
-from="100.64.0.0/10,fd7a:115c:a1e0::/48"
+# 4. The rig's key, root's file, forced to mac-run; from the rig's own
+# tailnet address alone (Tony, 12 Dec 21:52).
+from="$RIG_ADDR"
 [ "$CI" = 1 ] && from="$from,127.0.0.1,::1"
 printf 'restrict,from="%s",command="%s" %s\n' "$from" "$LIB/mac-run" "$RIG_KEY" >"$KEYS.new"
 chown root:wheel "$KEYS.new" && chmod 0644 "$KEYS.new" && mv -f "$KEYS.new" "$KEYS"
@@ -183,4 +200,5 @@ echo "== sudo for derm-runner"
 sudo -l -U "$R" | sed -n '/may run/,$p'
 echo "== Remote Login: $(systemsetup -getremotelogin 2>&1 </dev/null); members: $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed 's/^GroupMembership: //')"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
+echo "After the runner's undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"
 echo "derm-runner block: done"

@@ -7,9 +7,3 @@ for c in "sw_vers" "uname -m" "ssh -V" "git --version" "df -Pk /Users"; do
 done
 printf 'sudo -V:\n'
 sudo -V 2>&1 | sed -n '1p' | sed 's/^/  /'
-# The last undo's result, when the runner was set up again after one
-# (auto_G2a_P1b.md, acceptance 1 (e)): its own words, no secret in it.
-if [ -f /private/var/db/derm-runner-undo.txt ]; then
-	printf 'last undo:\n'
-	sed 's/^/  /' /private/var/db/derm-runner-undo.txt
-fi

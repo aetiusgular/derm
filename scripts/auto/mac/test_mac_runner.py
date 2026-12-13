@@ -150,7 +150,9 @@ class MacRun(unittest.TestCase):
 
     def test_floor_below_it_no_step_runs_and_the_free_space_is_said(self):
         self.put("floor-gb", "999999999\n")
-        for command in ("versions", "undo", "nonesuch"):
+        # "undo" left out since Tony's answer of 12 Dec 21:52: it is exempt
+        # (test_floor_the_undo_runs_below_it_and_says_so).
+        for command in ("versions", "nonesuch"):
             with self.subTest(command=command):
                 rc, out = self.ask(command)
                 self.assertEqual(rc, 75, out)
@@ -159,6 +161,20 @@ class MacRun(unittest.TestCase):
                 )
         # The floor is read before the step name is.
         self.assertIn("below the floor", self.ask(None)[1])
+
+    def test_floor_the_undo_runs_below_it_and_says_so(self):
+        """Tony, 12 Dec 21:52: the undo is exempt from the floor."""
+        self.put("floor-gb", "999999999\n")
+        rc, out = self.ask("undo")
+        self.assertEqual(rc, 0, out)
+        self.assertRegex(
+            out, r"^mac-run: \d+ GB free on .*, below the floor of 999999999 GB; undo runs all the same\n"
+        )
+        self.assertIn(f"sudo-args: -n {self.root}/steps/undo\n", out)
+        # Only the exact name: nothing that merely starts with it.
+        for command in ("undo ", "undo2", "undo;versions", " undo"):
+            with self.subTest(command=command):
+                self.assertEqual(self.ask(command)[0], 75)
 
     def test_floor_that_cannot_be_read_refuses(self):
         for text in ("", "ten\n", "-1\n", "1.5\n"):
@@ -180,6 +196,66 @@ class MacRun(unittest.TestCase):
 
 
 class Block(unittest.TestCase):
+    KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk5u5b7c0bWq0n8m2C8bXo1d0nQd8Bh6x0aVZ3hJ9zE rig"
+
+    def inputs(self, key=None, addr="100.101.102.103", floor="23"):
+        """The block run up to its input checks, as no one in particular: its
+        first STOPPED line."""
+        body = (HERE / "block-body.sh").read_text()
+        for name, value in (("RIG_KEY", key or self.KEY), ("RIG_ADDR", addr), ("FLOOR_GB", floor)):
+            body, n = re.subn(rf"(?m)^{name}=.*$", f"{name}='{value}'", body)
+            self.assertEqual(n, 1, name)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "b.sh").write_text(body)
+            p = subprocess.run(["bash", f"{d}/b.sh"], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+        return p.stderr.strip().splitlines()[-1]
+
+    def test_rig_addr_only_the_rigs_tailnet_address_is_taken(self):
+        """Tony, 12 Dec 21:52: from= is the rig's address alone."""
+        for addr in (
+            "PASTE-THE-RIG-TAILNET-ADDRESS",
+            "",
+            "100.64.0.0/10",
+            "100.63.255.255",
+            "100.128.0.1",
+            "10.0.0.5",
+            "100.101.102.103,0.0.0.0/0",
+            "100.101.102.103 ",
+            "*",
+            "fd7a:115c:a1e0::/48",
+            "::1",
+            "100.101.102",
+        ):
+            with self.subTest(addr=addr):
+                self.assertIn("RIG_ADDR", self.inputs(addr=addr))
+        for addr in ("100.64.0.1", "100.101.102.103", "100.127.255.254", "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240"):
+            with self.subTest(addr=addr):
+                # Past the input checks: the next stop is the root check.
+                self.assertIn("run it as root", self.inputs(addr=addr))
+
+    def test_the_inputs_are_checked_before_anything_else(self):
+        self.assertIn("FLOOR_GB", self.inputs(floor="ten"))
+        self.assertIn("RIG_KEY", self.inputs(key="ssh-rsa AAAAB3 x"))
+        self.assertIn("run it as root", self.inputs())
+
+    def test_the_key_line_names_the_rigs_address_alone(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn('from="$RIG_ADDR"\n', body)
+        self.assertNotIn("100.64.0.0/10,fd7a", body)
+
+    def test_the_block_ends_with_the_command_tony_reads_the_undo_with(self):
+        body = (HERE / "block-body.sh").read_text().rstrip().splitlines()
+        self.assertEqual(
+            body[-2:],
+            [
+                'echo "After the runner\'s undo step, read its result with: cat /private/var/db/derm-runner-undo.txt"',
+                'echo "derm-runner block: done"',
+            ],
+        )
+
+    def test_derm_runner_is_hidden(self):
+        self.assertIn('dscl . -create "/Users/$R" IsHidden 1', (HERE / "block-body.sh").read_text())
+
     def test_the_paste_block_is_made_from_the_files(self):
         with tempfile.TemporaryDirectory() as d:
             for p in (

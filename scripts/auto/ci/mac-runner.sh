@@ -43,10 +43,11 @@ trap cleanup EXIT
 mkdir -m 0700 "$S" || exit 2
 ssh-keygen -q -t ed25519 -N '' -C derm-runner-ci -f "$S/key" || exit 2
 
-echo "== Tony's block, as made for him, with this run's key and floor 0"
+echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 # Its body sits between the paste wrapper's first and last two lines.
 sed -e '1d' -e '$d' "$HERE/root-block.sh" | sed -e '$d' |
-	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" >"$S/block.sh"
+	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" \
+		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
 DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block.out" 2>&1
 rc=$?
 sed 's/^/    /' "$S/block.out"
@@ -88,6 +89,8 @@ cp "$LIB/floor-gb" "$S/floor" && echo 999999 >"$LIB/floor-gb"
 out=$(key derm-runner@127.0.0.1 versions 2>&1)
 cp "$S/floor" "$LIB/floor-gb"
 case $out in *"refused: "*" GB free on /Users, below the floor of 999999 GB; no step run"*) ok "below the floor no step runs" ;; *) bad "floor: $out" ;; esac
+out=$(key derm-runner@127.0.0.1 undo-x 2>&1)
+case $out in *"below the floor"*"no step run"*) ok "below the floor only the exact undo is exempt" ;; *) bad "floor, undo-x: $out" ;; esac
 
 echo "== (c) derm-runner cannot change mac-run, the list or the rules"
 for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/floor-gb" /usr/local/etc/derm-auto/runner_keys \
