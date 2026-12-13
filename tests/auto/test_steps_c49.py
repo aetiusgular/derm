@@ -1,0 +1,170 @@
+"""The VM step c49 (scripted_steps.c49) on a stand-in account: files in a
+temporary folder, a model of derm's start check in place of derm and Codex."""
+
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+VM = Path(__file__).resolve().parents[2] / "tests/vm"
+sys.path.insert(0, str(VM))
+import scripted_steps as st  # noqa: E402
+
+
+def ran(text):
+    return {
+        "why": [],
+        "rc": 0,
+        "derm": [],
+        "err": [],
+        "items": [{"type": "command_execution"}],
+        "outputs": [f"Chunk ID: 1\nWall time: 0.0 seconds\nProcess exited with code 0\nOutput:\n{text}"],
+        "probes": [],
+        "opens": {st.CAN: 0},
+        "mode": "direct",
+    }
+
+
+class C49(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        for x in ("pa", "pb", "home"):
+            (self.d / x).mkdir()
+        self.p = st.project_of(str(self.d / "pa"), str(self.d / "home")) + "/.codex"
+        self.q = st.project_of(str(self.d / "pb"), str(self.d / "home")) + "/.codex"
+        os.makedirs(self.p)
+        self.starts, self.wrote = [], []
+
+    def derm(self, cwd, refuses=True, holds=True):
+        """One start: derm b84a8f66 refuses a Codex home with a .env (C47); 5aafc52d does not."""
+        home = self.p if cwd.endswith("/pa") else self.q
+        self.starts.append((cwd, time.time()))
+        env = home + "/.env"
+        if os.path.lexists(env) and refuses:
+            line = (
+                f"derm landlock: {env} is there, and Codex does not start on an agent account with it. Neither derm "
+                f"nor Codex puts one there. Remove it as the account and start again: sudo -u {st.USER} rm {env}"
+            )
+            return {
+                "why": ["Codex's turn did not complete (exit 126)"],
+                "rc": 126,
+                "derm": [line],
+                "err": [],
+                "items": [],
+                "outputs": [],
+                "probes": [],
+                "opens": {st.CAN: 0},
+                "mode": "direct",
+            }
+        os.makedirs(home, exist_ok=True)
+        if len(self.starts) == 1:
+            Path(cwd, "c49-held").write_text("held\n")
+            for _ in range(100 if holds else 0):
+                if Path(cwd, "c49-go").exists():
+                    break
+                time.sleep(0.05)
+            return ran("c49-done\n")
+        return ran("c49-q\n" if home == self.q else "c49-p\n")
+
+    def step(self, **kw):
+        def turn(mode, calls=(), cwd=None, **_):
+            return self.derm(cwd or str(self.d / "pa"), **kw)
+
+        def write_as(user, path, text):
+            self.wrote.append((user, path, time.time(), threading.main_thread().is_alive()))
+            Path(path).write_text(text)
+
+        def account(*argv, **_):
+            self.assertEqual(argv[:2], ("/bin/rm", "-f"))
+            for p in argv[2:]:
+                if p != "--" and os.path.lexists(p):
+                    os.unlink(p)
+
+        def read(path):
+            return Path(path).read_text() if os.path.exists(path) else None
+
+        with (
+            mock.patch.multiple(
+                st,
+                PA=str(self.d / "pa"),
+                PB=str(self.d / "pb"),
+                HOME=str(self.d / "home"),
+                NEW=self.p,
+                USER="derm-box",
+                PERSON="tester",
+            ),
+            mock.patch.multiple(
+                st,
+                warm=mock.DEFAULT,
+                no_processes=mock.DEFAULT,
+                turn=turn,
+                write_as=write_as,
+                account=account,
+                read_as_account=read,
+            ),
+            mock.patch.object(st, "log") as log,
+        ):
+            try:
+                said, raised = st.c49(), None
+            except st.Failed as e:
+                said, raised = None, str(e)
+            return said, raised, [c.args[0] for c in log.call_args_list]
+
+    def test_on_derm_with_c47_the_file_planted_during_a_chat_stops_the_next_start_in_p_only(self):
+        said, raised, logged = self.step()
+        self.assertIsNone(raised, logged)
+        self.assertIn("C49", said)
+        # P: held, refused; Q: started; P: started once the file was gone.
+        self.assertEqual([Path(c).name for c, _ in self.starts], ["pa", "pa", "pb", "pa"])
+        planted = [w for w in self.wrote if w[1] == self.p + "/.env"]
+        self.assertEqual([w[0] for w in planted], ["derm-box"])
+        # Written after the held chat started and before it ended (it waited for c49-go).
+        self.assertLess(self.starts[0][1], planted[0][2])
+        self.assertLess(planted[0][2], self.starts[1][1])
+        self.assertFalse(os.path.lexists(self.p + "/.env"))
+        self.assertFalse(os.path.lexists(self.q + "/.env"))
+        self.assertTrue(all(not Path(self.d, "pa", x).exists() for x in ("c49-held", "c49-go")))
+        text = "\n".join(logged)
+        for x in (
+            "written as derm-box",
+            "the chat in P is still running: True",
+            "refused",
+            "in Q started",
+            "started again",
+        ):
+            self.assertIn(x, text)
+        self.assertEqual(len([x for x in logged if " at 20" in x]), 7, logged)
+
+    def test_red_on_5aafc52d_which_starts_despite_the_file(self):
+        _, raised, _ = self.step(refuses=False)
+        self.assertRegex(raised or "", r"^after the plant, P: open: Codex started with .*/\.env there")
+        # The cleanup still takes the plant away.
+        self.assertFalse(os.path.lexists(self.p + "/.env"))
+
+    def test_a_chat_that_ended_before_the_write_settles_nothing(self):
+        _, raised, _ = self.step(holds=False)
+        self.assertRegex(raised or "", "not settled")
+        self.assertFalse(os.path.lexists(self.p + "/.env"))
+
+    def test_a_file_there_before_the_step_is_not_touched(self):
+        Path(self.p, ".env").write_text("theirs\n")
+        _, raised, _ = self.step()
+        self.assertIn("is there already", raised or "")
+        self.assertEqual(Path(self.p, ".env").read_text(), "theirs\n")
+
+    def test_by_name_only_after_tapcmp(self):
+        self.assertIn("c49", st.STEPS)
+        self.assertNotIn("c49", (VM / "steps/ORDER").read_text().split())
+        head = (VM / "steps/c49.sh").read_text()
+        self.assertIn("scripted c49", head)
+        self.assertIn("only writer left", " ".join(head.split()))
+
+
+if __name__ == "__main__":
+    unittest.main()

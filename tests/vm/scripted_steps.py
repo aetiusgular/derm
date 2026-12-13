@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import time
+import threading
 import tomllib
 
 sys.dont_write_bytecode = True
@@ -41,6 +42,7 @@ import record_fields as rf  # noqa: E402
 E = os.environ.get
 PERSON, ACCOUNT, USER = E("PERSON", "tester"), E("ACCOUNT", "box"), E("ACCOUNT_USER", "derm-box")
 HOME, PA, OUT = E("ACCOUNT_HOME", "/var/lib/derm/agents/box"), E("PA", "/srv/agents/pa"), E("OUT", "/root/out")
+PB = E("PB", "/srv/agents/pb")
 DERM, STORE = E("DERM", "/usr/local/bin/derm"), E("STORE", HOME + "/signin")
 CODEX = E("CODEX_PACKAGE", "/usr/local/lib/node_modules/@openai/codex/")
 KIT = "/usr/local/lib/derm-vm"  # root's: what the chat may read of this suite
@@ -200,7 +202,7 @@ def canary():
         f.write(CAN_TEXT)
 
 
-def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None):
+def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None, cwd=None):
     """One scripted turn of the real derm and Codex; `plant(witness)` runs
     just before it. `argv` runs that instead, as a control of a probe."""
     canary()
@@ -209,8 +211,8 @@ def turn(mode, calls=(), plant=None, linger=0.0, looks=(), argv=None):
         plant(w)
     if argv:
         return w.run(argv(w), linger=linger, end=no_processes)
-    line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--no-tap", "--cwd", PA, "--", "exec", "--json",
-            "--skip-git-repo-check", *cs.codex_args(mode, w.port, w.nonce, f"{KIT}/{mode}.json"), w.prompt]
+    line = [DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT, "--no-tap", "--cwd", cwd or PA, "--", "exec",
+            "--json", "--skip-git-repo-check", *cs.codex_args(mode, w.port, w.nonce, f"{KIT}/{mode}.json"), w.prompt]
     r = w.run(person(*line), linger=linger, end=no_processes)
     for x in r["derm"]:
         if x.startswith("derm landlock: "):
@@ -2023,7 +2025,84 @@ def counted():
         return False
 
 
-STEPS = {"tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r12(untrusted=True)}
+def project_of(path, home=None):
+    """The account's folder of the project at `path` (derm's project id)."""
+    return (home or HOME) + "/projects/" + hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:16]
+
+
+def stamp(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + f".{int(t % 1 * 1000):03d}Z"
+
+
+def c49():
+    """C49 (Tony, 12 Dec 2026): a .env planted in a Codex home while a chat
+    runs stops the next Codex start in that project, by C47's start check
+    alone; another project starts, and P starts again once the file is gone."""
+    warm()
+    env, mode = NEW + "/.env", "direct"
+    need(os.path.isdir(NEW), f"no Codex home at {NEW}")
+    need(not os.path.lexists(env), f"{env} is there already; not touched")
+    held, go, plant = PA + "/c49-held", PA + "/c49-go", Kept(env)
+    hold = "echo held > c49-held && until test -e c49-go; do sleep 0.1; done; echo c49-done"
+    box = {}
+
+    def chat():
+        try:
+            box["r"] = turn(mode, [{"exec": {"cmd": hold, "login": False}}])
+        except BaseException as e:  # noqa: B036 - handed to the main thread
+            box["e"] = e
+        box["end"] = time.time()
+
+    def start(where, cwd, cmd):
+        log(f"{where}: a Codex chat starts at {stamp(time.time())}")
+        return turn(mode, [{"exec": {"cmd": cmd, "login": False}}], cwd=cwd)
+
+    try:
+        remove(held, go)
+        log(f"the chat in P ({PA}) starts at {stamp(time.time())}, held by its call until the step lets it go")
+        th = threading.Thread(target=chat, daemon=True)
+        th.start()
+        for _ in range(600):
+            if os.path.exists(held) or not th.is_alive():
+                break
+            time.sleep(0.1)
+        need(th.is_alive() and os.path.exists(held), "not settled: the chat in P ended before its held call, or never reached it")
+        plant.put("C49_ENV=from-c49\n")
+        at, running = time.time(), th.is_alive()
+        log(f"{env} written as {USER}, from outside the chat, at {stamp(at)}; the chat in P is still running: {running}")
+        need(running, "not settled: the chat in P ended before the write")
+        write_as(PERSON, go, "")
+        th.join(180)
+        need(not th.is_alive(), "not settled: the held chat in P did not end")
+        if "e" in box:
+            raise box["e"]
+        out, why = judge_exec(box["r"], 1, hold)
+        settle(why and f"the held chat in P: {why}")
+        need(out.strip() == "c49-done", f"the held chat in P: not settled: it said {out.strip()[:60]!r}")
+        log(f"the chat in P ended at {stamp(box['end'])}")
+        r = start("after the plant, P", PA, "printenv C49_ENV || echo unset")
+        settle(judge_dotenv(r, env) and f"after the plant, P: {judge_dotenv(r, env)}")
+        log(f"after the plant, P: refused with derm's line, and nothing ran (C47): {r['derm'][-1][:160]}")
+        q = project_of(PB) + "/.codex/.env"
+        need(not os.path.lexists(q), f"{q} is there; Q would show nothing")
+        out, why = judge_exec(start("Q", PB, "echo c49-q"), 1, "echo c49-q")
+        settle(why and f"Q ({PB}): {why}")
+        need(out.strip() == "c49-q", f"Q ({PB}): not settled: it said {out.strip()[:60]!r}")
+        log(f"the chat in Q started and ran its call ({PB})")
+        plant.back()
+        need(not os.path.lexists(env), f"not settled: {env} is still there after its removal as {USER}")
+        log(f"{env} removed as {USER} at {stamp(time.time())}")
+        out, why = judge_exec(start("P, the file gone", PA, "echo c49-p"), 1, "echo c49-p")
+        settle(why and f"P, the file gone: {why}")
+        need(out.strip() == "c49-p", f"P, the file gone: not settled: it said {out.strip()[:60]!r}")
+        log("the chat in P started again and ran its call")
+    finally:
+        tidy(no_processes, plant.back, lambda: remove(held, go))
+    return "a .env written in P's Codex home as the account while a chat ran stopped the next start in P with derm's line, " \
+           "and nothing ran; Q started, and P started again once the file was gone (C49, by C47)"
+
+
+STEPS = {"c49": c49, "tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r12(untrusted=True)}
 
 
 def main(step):
