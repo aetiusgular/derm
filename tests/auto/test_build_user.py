@@ -241,10 +241,18 @@ class Real(unittest.TestCase):
 
     def test_what_is_there(self):
         top = self.b.HOME.split("/")[2]
+        # /run is empty but for the name servers' file, which the cover puts
+        # back where /etc/resolv.conf links into /run (build.py COVER, its
+        # readlink -f): on GitHub's runner /run/systemd/resolve/
+        # stub-resolv.conf, so /run holds "systemd". Each folder on the way and
+        # the file, exactly; nothing where resolv.conf is a plain file.
+        dns = os.path.realpath("/etc/resolv.conf")
+        parts = dns.split("/")[2:] if dns.startswith("/run/") else []
+        want_run = ["/run/" + "/".join(parts[: n + 1]) for n in range(len(parts))]
         for locked in (True, False):
             with self.subTest(locked=locked):
                 p = self.b.run(
-                    "ls -A /run /var /srv /root | grep -v resol; ls /home; "
+                    "find /run -mindepth 1 | sort; ls -A /var /srv /root; ls /home; "
                     f"touch /tmp/bu-{top} /var/tmp/a /dev/shm/a ~/a && cat /etc/resolv.conf"
                     " >/dev/null && echo $(ps -e -o uid= | sort -u) && exit 7",
                     locked,
@@ -252,7 +260,7 @@ class Real(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(p.returncode, 7)
-                self.assertEqual(p.stdout.split(), ["/root:", "/run:", "/srv:", "/var:", "tmp", top, "0", "2100"])
+                self.assertEqual(p.stdout.split(), [*want_run, "/root:", "/srv:", "/var:", "tmp", top, "0", "2100"])
                 self.assertFalse(os.path.exists("/tmp/bu-" + top))
 
     def test_a_chain_of_forks_ends_with_the_command(self):

@@ -3163,6 +3163,12 @@ class TapCmp(unittest.TestCase):
                 mock.patch.object(st, "refused_text", return_value=st.refused_text()),
                 mock.patch.object(st, "PA", "/nonesuch"),
                 mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
+                # ready()'s two root-only looks, nft's tables and the process
+                # connector: each is still asked, once (CI's non-root auto job
+                # gets nft's "Operation not permitted"). The real ones are
+                # tested where they may run, below.
+                mock.patch.object(st, "left_over", return_value=[]) as left,
+                mock.patch.object(st.cs, "Exits") as exits,
                 mock.patch.object(st, "log_place", side_effect=place),
                 mock.patch.object(st, "MARKER", d + "/ok"),
                 mock.patch.dict(os.environ, DERM_VM_RUN="run-1"),
@@ -3173,10 +3179,41 @@ class TapCmp(unittest.TestCase):
                     raised = None
                 except st.Failed as e:
                     raised = str(e)
+            left.assert_called_once_with()
+            exits.return_value.stop.assert_called_once_with()
             f = Path(d, "ok")
             if f.exists():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600)
             return raised, f.read_text() if f.exists() else None
+
+    def test_what_a_killed_tapcmph_left_or_an_nft_that_fails_stops_tapcmp(self):
+        """No turn runs, and an older marker is gone."""
+        nft = subprocess.CalledProcessError(1, ["nft"])
+        for kw, rc in (({"return_value": ["a-table"]}, st.Failed), ({"side_effect": nft}, type(nft))):
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(st, "MARKER", d + "/ok"),
+                mock.patch.object(st, "left_over", **kw),
+                mock.patch.object(st, "warm") as warm,
+                mock.patch.object(st, "codex_version", return_value=st.rf.CODEX),
+                mock.patch.object(st.di, "stale", return_value=[]),
+                mock.patch.object(st.di, "nobody"),
+                mock.patch.object(st.di, "bridged"),
+            ):
+                Path(d, "ok").write_text("an older run")
+                self.assertRaises(rc, st.tapcmp)
+                self.assertEqual((os.listdir(d), warm.called), ([], False))
+
+    @unittest.skipUnless(os.geteuid() == 0 and os.path.exists("/usr/sbin/nft"),
+                         "nft list tables needs CAP_NET_ADMIN, so root: CI's root-linux job and the rig run this")
+    def test_left_over_reads_the_real_mounts_and_tables_as_root(self):
+        self.assertEqual(st.left_over(), [])
+
+    @unittest.skipUnless(os.geteuid() != 0 and os.path.exists("/usr/sbin/nft"),
+                         "as root nft may read the tables: the test above runs instead")
+    def test_left_over_without_nfts_rights_raises_and_never_passes(self):
+        # nft: "Operation not permitted (you must be root)", exit 1 (CI's auto job).
+        self.assertRaises(subprocess.CalledProcessError, st.left_over)
 
     def test_only_a_pass_writes_the_marker(self):
         with mock.patch.object(st, "the_cell", lambda: "c"):
