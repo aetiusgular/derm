@@ -728,6 +728,8 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
     // the program "can turn derm's gate off").
     for w in [
         "Orca's own Claude Code chats do not start there",
+        // Review T-2 of d96c0990: Pi's `--mode rpc` is not refused.
+        "a Claude Code or Codex chat",
         "refuses Codex's app-server there",
         "commit text",
     ] {
