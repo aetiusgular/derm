@@ -265,6 +265,9 @@ def sync(repo, cfg):
     branch = cfg.get("results_branch", "main")
     rig = is_rig_clone(cfg, repo)
     if rig:
+        # The rig's clone checks a committed link out as a plain file (the
+        # Mac runner review's RG-2); worker._take also refuses one by lstat.
+        git(repo, "config", "core.symlinks", "false")
         repair(repo, cfg)
     elif git(repo, "status", "--porcelain").strip():
         raise RuntimeError("%s has uncommitted changes; commit or remove them first" % repo)

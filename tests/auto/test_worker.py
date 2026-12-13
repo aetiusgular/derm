@@ -3,8 +3,10 @@
 never repository code on the host."""
 
 import json
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from helpers import AutoCase, LIMITS, git
 from autolib import worker, limits
@@ -191,6 +193,97 @@ class Worker(WorkerBase):
         worker.run_once(worker.load_cfg(), vm)
         pushes = [c for c in vm.calls if c[0] == "push"]
         self.assertEqual({p[2] for p in pushes}, {"/root/derm-src", "/root/derm-suite"})
+
+
+class Links(WorkerBase):
+    """A symbolic link committed to the results repository (anyone who can
+    push to it) must not make the worker read, delete or write outside it;
+    and ids take ASCII digits only."""
+
+    def push_link(self, path, target):
+        """A pusher replaces `path` in the remote with a link to `target`."""
+        c = self.tmp / "pusher"
+        if not c.exists():
+            git(self.tmp, "clone", "-q", str(self.remote), str(c))
+            for k, v in (("user.name", "p"), ("user.email", "p@example.invalid")):
+                git(c, "config", k, v)
+        git(c, "pull", "-q")
+        dest = c / path
+        if dest.is_dir() and not dest.is_symlink():
+            git(c, "rm", "-rq", path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.symlink_to(target)
+        git(c, "add", "-A")
+        git(c, "commit", "-qm", "a link")
+        git(c, "push", "-q")
+
+    def state(self):
+        var = self.tmp / "var"
+        for n in ("budget.json", "limits.json", "machine.json"):
+            (var / n).write_text("{}")
+        return sorted(p.name for p in var.iterdir() if p.is_file())
+
+    def test_a_linked_queue_deletes_nothing_outside_the_repository(self):
+        before = self.state()
+        self.push_link("queue", str(self.tmp / "var"))
+        for _ in range(3):
+            vm = FakeVm()
+            try:
+                worker.run_once(worker.load_cfg(), vm)
+            except Exception:  # noqa: BLE001 - a refusal may end the run; nothing may be deleted
+                pass
+            self.assertEqual(vm.calls, [])
+        # The state files; the run's own results.lock is not one.
+        self.assertEqual(sorted(p.name for p in (self.tmp / "var").glob("*.json")), [n for n in before if n.endswith(".json")])
+
+    def test_the_rig_clone_checks_links_out_as_plain_files(self):
+        self.push_link("queue/r-20261204-0009.json", str(self.tmp / "var" / "budget.json"))
+        self.state()
+        worker.run_once(worker.load_cfg(), FakeVm())
+        self.assertEqual(git(self.results, "config", "core.symlinks").strip(), "false")
+        self.assertTrue((self.tmp / "var" / "budget.json").exists())
+
+    def test_a_link_checked_out_before_the_fix_is_still_refused(self):
+        # The clone took the link while core.symlinks was still true.
+        self.push_link("queue", str(self.tmp / "var"))
+        git(self.results, "pull", "-q")
+        self.assertTrue((self.results / "queue").is_symlink())
+        before = self.state()
+        with mock.patch.object(worker, "sync"):
+            with self.assertRaises(worker.LinkError):
+                worker._take(worker.load_cfg(), None)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "var").iterdir() if p.is_file()), before)
+
+    def test_a_linked_request_file_is_refused_unread_and_kept(self):
+        target = self.tmp / "var" / "budget.json"
+        self.state()
+        (self.results / "queue" / "r-20261204-0010.json").symlink_to(target)
+        with mock.patch.object(worker, "sync"):
+            with self.assertRaises(worker.LinkError):
+                worker._take(worker.load_cfg(), None)
+        self.assertTrue(target.exists())
+
+    def test_a_linked_results_folder_is_not_written_through(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.results / "results").mkdir(exist_ok=True)
+        (self.results / "results" / "r-20261204-0011").symlink_to(outside)
+        with self.assertRaises(worker.LinkError):
+            worker._write_result(self.results, "r-20261204-0011", {"id": "r-20261204-0011", "status": "refused"})
+        self.assertEqual(list(outside.iterdir()), [])
+        (self.results / "results" / "r-20261204-0011").unlink()
+        os.rmdir(self.results / "results")
+        (self.results / "results").symlink_to(outside)
+        with self.assertRaises(worker.LinkError):
+            worker._write_result(self.results, "r-20261204-0012", {"id": "r-20261204-0012", "status": "refused"})
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_ids_take_ascii_digits_only(self):
+        arabic = "".join(chr(0x0660 + int(c)) for c in "20261204")
+        self.assertFalse(worker.ID.match("r-%s-0001" % arabic))
+        self.assertFalse(worker.TONY_ID.match("t-%s-0001" % arabic))
+        self.assertTrue(worker.ID.match("r-20261204-0001-r1"))
+        self.assertTrue(worker.TONY_ID.match("t-20261204-0001-2"))
 
 
 class StepCodes(WorkerBase):

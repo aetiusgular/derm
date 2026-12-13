@@ -14,6 +14,7 @@ until llama-swap answers (tests/vm/README.md; 3.8 row 7)."""
 import fcntl
 import io
 import json
+import os
 import re
 import shutil
 import socket
@@ -34,7 +35,8 @@ from .scrub import scrub_tree
 
 # \Z, not $: $ also matches before a trailing newline, so "main\n" passed
 # (the auto-tony review's L4).
-ID = re.compile(r"^r-\d{8}-\d{4}(-[rq]\d){0,3}\Z")
+# [0-9], not \d, which takes any Unicode digit (the Mac runner review's RG-6).
+ID = re.compile(r"^r-[0-9]{8}-[0-9]{4}(-[rq][0-9]){0,3}\Z")
 SHA = re.compile(r"^[0-9a-f]{40}\Z")
 BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!refs/)(?!pull/)[A-Za-z0-9][A-Za-z0-9._/-]{0,100}\Z")
 STEP = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}\Z")
@@ -83,7 +85,7 @@ def release_qwen(cfg):
     return back
 
 
-TONY_ID = re.compile(r"^t-\d{8}-\d{4}(-\d)?\Z")
+TONY_ID = re.compile(r"^t-[0-9]{8}-[0-9]{4}(-[0-9])?\Z")
 
 
 def validate(r, tony=False):
@@ -369,7 +371,35 @@ def keep_traces(cfg, rid, out):
     shutil.rmtree(src)
 
 
+class LinkError(Exception):
+    """A symbolic link in the results repository where the worker reads,
+    deletes or writes. Anyone who can push to derm-vm-results can commit one
+    (the Mac runner review's RG-2)."""
+
+
+def _link_on_the_way(repo, rel):
+    """The first part of `rel`, from the repository's root down, that is a
+    symbolic link (lstat), or None. A part that is not there ends the walk."""
+    p = Path(repo)
+    for part in PurePosixPath(rel).parts:
+        p = p / part
+        try:
+            if p.lstat().st_mode & 0o170000 == 0o120000:
+                return str(p)
+        except FileNotFoundError:
+            return None
+    return None
+
+
+def _refuse_links(repo, *rels):
+    for rel in rels:
+        bad = _link_on_the_way(repo, rel)
+        if bad:
+            raise LinkError(bad)
+
+
 def _write_result(repo, rid, result):
+    _refuse_links(repo, "results", "results/" + rid)
     d = Path(repo) / "results" / rid
     d.mkdir(parents=True, exist_ok=True)
     write_json(d / "result.json", result)
@@ -476,8 +506,19 @@ def run_once(cfg, vm=None, jev_mode=None):
     try; on its third, or on an error that repeats on every try, it is
     parked with an `error` result and Tony told (the reviews' 11 and RR-1). A
     push that fails keeps its commit for the next sync (RR-2)."""
-    with results_lock(cfg):
-        got = _take(cfg, jev_mode)
+    try:
+        with results_lock(cfg):
+            got = _take(cfg, jev_mode)
+    except LinkError as e:
+        # Nothing is read, deleted or written through it; the queue waits
+        # until the link is gone from derm-vm-results.
+        journal("a link in the results repository: %s; the queue waits" % e)
+        try:
+            _alert("results-link", "derm: a symbolic link in derm-vm-results (%s); the worker waits until it is removed"
+                   % Path(str(e)).name[:60], priority="high")
+        except Exception as ae:  # noqa: BLE001
+            journal("alert failed: %s" % ae)
+        return None
     if got is None or isinstance(got, str):
         return got
     req, qp, orig = got
@@ -586,13 +627,21 @@ def _take(cfg, jev_mode):
     sync(repo, cfg)
     if jev_mode:
         labels.set_mode(repo, jev_mode)
-    queue = sorted((repo / "queue").glob("*.json"))
+    # Never through a link: a committed queue -> /var/lib/derm-auto made
+    # each run delete one of derm-auto's state files (RG-2).
+    _refuse_links(repo, "queue")
+    if not (repo / "queue").is_dir():
+        return None
+    queue = sorted(n for n in os.listdir(repo / "queue") if n.endswith(".json"))
     if not queue:
         return None
-    qp = queue[0]
+    qp = repo / "queue" / queue[0]
+    _refuse_links(repo, "queue/" + queue[0])
     try:
-        req = json.loads(qp.read_text())
-    except ValueError:
+        fd = os.open(qp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd) as f:
+            req = json.loads(f.read())
+    except (ValueError, OSError):
         req = {"id": qp.stem}
     if not isinstance(req, dict):
         req = {"id": qp.stem}
@@ -756,6 +805,7 @@ def write_results(repo, req, steps, logs, tri, out, started, extra=None):
     """results/<id>/: result.json, each step's log, the screens and the
     triage, in the one format the driver and auto-tony read."""
     rid = req["id"]
+    _refuse_links(repo, "results", "results/" + rid)
     rd = Path(repo) / "results" / rid
     if rd.exists():
         shutil.rmtree(rd)
