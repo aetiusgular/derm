@@ -4,9 +4,10 @@ against a stand-in of /fire (note CI F1, F2)."""
 import json
 import unittest
 from datetime import timedelta
+from pathlib import Path
 
 from helpers import AutoCase
-from autolib import watch
+from autolib import limits, watch
 from standins.http import FireServer
 
 T = "2026-12-04T10:00:00Z"
@@ -165,6 +166,51 @@ class Check(AutoCase):
             # Checks 3 and 4 ask; the alerter sends once per 6 hours (test_alert).
             self.assertEqual(len(fire_alerts), 2)
             self.assertIn("401", fire_alerts[0][1])
+
+
+class Outage(AutoCase):
+    """Review W16-1: a check whose sync failed for a reason other than the
+    wall still does the limit store's half (the 12-hour alert, the VM
+    probe's result from main), so main's VM restore and probe do not repeat
+    every 5 minutes through the outage; the driver probe (which reads the
+    clone's heartbeat and fires) and the release of held work wait for
+    GitHub."""
+
+    def test_w16_1_an_outage_check_records_the_vm_probe_and_still_alerts(self):
+        from unittest import mock
+        root = Path(watch.load_cfg()["root"])
+        store = limits.Store(root / "limits.json")
+        store.open("claude-code", None, self.now - timedelta(hours=13))
+        store.open("driver", None, self.now - timedelta(hours=1))
+        sent = []
+
+        def never(*a, **k):
+            raise AssertionError("repository work or a fire during the outage")
+
+        with mock.patch.object(watch, "sync", side_effect=RuntimeError("fetch failed")), \
+                mock.patch.object(watch, "fire", never), mock.patch.object(limits, "release", never), \
+                mock.patch.object(watch, "read_json", side_effect=lambda p, d=None: never() if "heartbeat" in str(p)
+                                  else json.loads(Path(p).read_text()) if Path(p).exists() else d):
+            watch.run_check(watch.load_cfg(), health=lambda cfg: [], vm_probed={"claude-code": False},
+                            alert=lambda key, line, *a, **k: sent.append(key))
+        after = limits.Store(root / "limits.json")
+        self.assertEqual(after.get("claude-code")["probes"], 1)
+        self.assertNotIn("claude-code", after.due(self.now))
+        self.assertEqual(after.get("driver")["probes"], 0)
+        self.assertIn("limit-claude-code", sent)
+        # Five minutes later, still in the outage: nothing is due, so main's
+        # probe restores and starts no VM.
+        self.set_now(self.now + timedelta(minutes=5))
+        from autolib import worker
+        with mock.patch.object(worker, "probe", never):
+            self.assertEqual(watch.probe_one_vm(watch.load_cfg()), {})
+
+    def test_w16_1_check_is_still_the_two_halves_together(self):
+        root = Path(watch.load_cfg()["root"])
+        store = limits.Store(root / "limits.json")
+        store.open("codex", None, self.now - timedelta(hours=1))
+        out = limits.check(watch.load_cfg(), store, probe=lambda k: True, now=self.now, alert=lambda *a, **k: None)
+        self.assertEqual(out["cleared"], ["codex"])
 
 
 if __name__ == "__main__":

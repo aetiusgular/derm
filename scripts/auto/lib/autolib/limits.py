@@ -262,7 +262,18 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
     """One limit check: probe what is due, clear what passes, release held
     work, alert once past 12 hours and once when that clears. Returns
     {"cleared": [...], "probed": [...]}; the caller's fire rules run next in
-    the same check."""
+    the same check. The two halves are check_store and release_held."""
+    out = check_store(cfg, store, probe, now=now, paused=paused, alert=alert)
+    release_held(cfg, store)
+    return out
+
+
+def check_store(cfg, store, probe, now=None, paused=(), alert=None, driver=True):
+    """The half that reads and writes limits.json alone: the 12-hour alerts,
+    each due probe's result, clear or fail. With `driver` false (the watcher's
+    sync failed, review W16-1) the driver is not probed: its probe reads the
+    clone's heartbeat and fires. The VM probes' results still count, so a
+    probe main ran is never thrown away and not repeated every check."""
     t = now or clock()
     out = {"cleared": [], "probed": []}
     for kind in store.kinds():
@@ -274,7 +285,7 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
             store.set(kind, "alerted", True)
     vm_probed = False
     for kind in store.due(t):
-        if kind == "driver" and "driver" in paused:
+        if kind == "driver" and (not driver or "driver" in paused):
             continue
         # One VM probe per check: each restores and starts the VM, and two
         # would not fit the watcher's run (the re-review's finding 2). The
@@ -302,6 +313,12 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
                       clear=True)
         else:
             store.probe_failed(kind, t, None)
+    return out
+
+
+def release_held(cfg, store):
+    """The half that reads and writes the clone: held work whose limits are
+    all closed goes back to the queue. Run only when GitHub was reachable."""
     # Every check releases held work whose limits are all closed, not only on
     # the check that cleared one, so a release whose commit was lost (a push
     # that failed, a commit set aside) is made again (the second re-review's
@@ -322,4 +339,3 @@ def check(cfg, store, probe, now=None, paused=(), alert=None):
                 commit_push(repo, cfg, "limits: release " + ", ".join(moved))
             except PushError as e:
                 journal("limits: release kept for the next push: %s" % e)
-    return out

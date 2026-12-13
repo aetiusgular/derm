@@ -460,6 +460,53 @@ class WallFirst(WorkerBase):
         self.assertFalse((self.results / "heartbeat" / "rig.json").exists())
 
 
+class FreshClone(WorkerBase):
+    """Review W16-2: a fresh clone takes links as plain files and is walled
+    before any seeding; and the manual CLIs wall the tree before they read."""
+
+    def test_w16_2_a_fresh_clone_is_walled_before_it_seeds(self):
+        from autolib import common
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        c = self.tmp / "pusher"
+        git(self.tmp, "clone", "-q", str(self.remote), str(c))
+        for k, v in (("user.name", "p"), ("user.email", "p@example.invalid")):
+            git(c, "config", k, v)
+        git(c, "rm", "-q", "state.json")
+        git(c, "rm", "-rq", "queue")
+        (c / "queue").symlink_to(outside)
+        git(c, "add", "-A")
+        git(c, "commit", "-qm", "no state, a linked queue")
+        git(c, "push", "-q")
+        fresh = self.tmp / "var" / "results-fresh"
+        # The stand-in remote, never the default on GitHub.
+        self.write_cfg(results=str(fresh), results_remote=str(self.remote))
+        with self.assertRaises(common.LinkError):
+            common.ensure_results(worker.load_cfg())
+        self.assertEqual(git(fresh, "config", "core.symlinks").strip(), "false")
+        self.assertFalse((fresh / "queue").is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertFalse((fresh / "state.json").exists())
+
+    def test_nit_the_manual_clis_wall_the_tree_before_they_read(self):
+        from autolib import labels, state
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "mode.json").write_text(json.dumps({"mode": "on"}))
+        for f in (self.results / "labels").iterdir() if (self.results / "labels").exists() else []:
+            f.unlink()
+        if (self.results / "labels").exists():
+            (self.results / "labels").rmdir()
+        (self.results / "labels").symlink_to(outside)
+        with self.assertRaises(worker.LinkError):
+            labels.main(["mode"])
+        for cmd in (["check"], ["write", str(outside / "mode.json")]):
+            with self.subTest(cmd=cmd):
+                with self.assertRaises(worker.LinkError):
+                    state.main(["--repo", str(self.results), *cmd])
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["mode.json"])
+
+
 class StepCodes(WorkerBase):
     """tests/vm/README.md: 77 tony, 78 needs, 79 waiting for Qwen. None of them
     is a failure, and none goes to triage."""

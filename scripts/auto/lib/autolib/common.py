@@ -442,18 +442,21 @@ def ensure_results(cfg):
     """Clones the results repository on first use, and seeds an empty one
     with a state that never fires (blocked on Tony's "auto, start")."""
     repo = Path(cfg["results"])
-    if (repo / ".git").exists() and is_rig_clone(cfg, repo):
-        # Review A-1: the wall before the first look at the tree the last run
-        # left, as sync's is before every other.
-        _wall_or_stop(repo)
     if not (repo / ".git").exists():
         repo.parent.mkdir(parents=True, exist_ok=True)
-        p = subprocess.run(["git", "clone", "-q", cfg["results_remote"], str(repo)], capture_output=True,
-                           text=True, timeout=300)
+        # Review W16-2: a committed link comes out as a plain file from the
+        # first checkout on.
+        p = subprocess.run(["git", "clone", "-q", "-c", "core.symlinks=false", cfg["results_remote"], str(repo)],
+                           capture_output=True, text=True, timeout=300)
         if p.returncode != 0:
             raise RuntimeError("clone failed: " + p.stderr.strip()[:200])
         git(repo, "config", "user.name", cfg.get("git_name", "derm-auto (rig)"))
         git(repo, "config", "user.email", cfg.get("git_email", "derm-auto@users.noreply.github.com"))
+    if is_rig_clone(cfg, repo):
+        # Review A-1 and W16-2: the wall before the first look at the tree,
+        # whether the last run left it or the clone just made it, and before
+        # any seeding.
+        _wall_or_stop(repo)
     if (repo / "state.json").exists():
         return False
     for d in ("queue/held", "results", "heartbeat", "triage", "labels"):

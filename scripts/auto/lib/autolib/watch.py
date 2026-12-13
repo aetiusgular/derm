@@ -224,11 +224,13 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
     checks = health(cfg) if health else []
 
     store = limits.Store(root / "limits.json")
+    # Review W16-1: the store's half on every check, so main's VM probe is
+    # recorded and the 12-hour alert goes; the driver probe (it reads the
+    # clone's heartbeat and fires) and the release wait for GitHub.
+    lim = limits.check_store(cfg, store, probe or _make_probe(cfg, store, hb_path, vm_probed), now=t, paused=paused,
+                             alert=alert, driver=github_ok)
     if github_ok:
-        lim = limits.check(cfg, store, probe or _make_probe(cfg, store, hb_path, vm_probed), now=t, paused=paused,
-                           alert=alert)
-    else:
-        lim = {"cleared": []}
+        limits.release_held(cfg, store)
 
     # The open limits in state.json's waits, so the driver sees them.
     want = store.wait_items()

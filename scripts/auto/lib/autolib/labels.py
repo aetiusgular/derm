@@ -10,7 +10,7 @@ import json
 import time
 from pathlib import Path
 
-from .common import commit_push, load_cfg, read_json, sync, write_json  # noqa: F401
+from .common import commit_push, load_cfg, read_json, sync, wall, write_json  # noqa: F401
 
 TOP, MIDDLE = 0.85, 0.6
 
@@ -97,6 +97,7 @@ def main(argv):
         print("mode: " + get_mode(repo))
         return 0
     if args == ["mode"]:
+        wall(repo)  # round 16 nit: before the tree is read, with no sync first
         print(get_mode(repo))
         return 0
     print("usage: auto-labels [--repo R] label <id> yes|no | mode", file=sys.stderr)

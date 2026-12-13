@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from .common import commit_push, git, iso, load_cfg, now, parse_iso, results_lock, sync, write_json  # noqa: F401
+from .common import commit_push, git, iso, load_cfg, now, parse_iso, results_lock, sync, wall, write_json  # noqa: F401
 
 KEYS = {"step", "status", "updated", "session", "next", "waitsFor", "note"}
 STATUS = {"running", "done", "waiting", "blocked"}
@@ -111,6 +111,10 @@ def main(argv=None):
 
 
 def _main(a, repo):
+    # The wall before the tree is read (round 16 nit): check and write read
+    # and write it with no sync first.
+    if a.cmd in ("check", "write"):
+        wall(repo)
     if a.cmd == "check":
         errs = validate(read(repo))
         print("ok" if not errs else "; ".join(errs))
