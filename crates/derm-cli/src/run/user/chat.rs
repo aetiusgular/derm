@@ -115,9 +115,10 @@ fn no_codex_driver(word: &str) -> String {
     format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal, or without an account. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
 }
 
-/// Whether a program drives the chat (Claude Code's, C38 (b)), or the refusal
-/// of Codex's words for it (C47; `--ungated` does not change it). `kernel` is
-/// [`admit`]'s: its refusal comes first.
+/// Whether a program drives the chat, or why such a chat does not start on an
+/// account: Codex's words for it (C47), and a driven Claude Code chat until
+/// the plan check is built and passes (C48, review B-1). `--ungated` changes
+/// neither. `kernel` is [`admit`]'s: its refusal comes first.
 fn driven_by_program(
     kernel: Option<&str>,
     harness: &str,
@@ -128,7 +129,11 @@ fn driven_by_program(
             return Err((1, no_codex_driver(w)));
         }
     }
-    Ok(super::codex_words::driven(harness, words))
+    let driven = super::codex_words::driven(harness, words);
+    if driven && kernel.is_none() {
+        policy_file::plan_known(harness).map_err(|why| (1, policy_file::refusal(&why)))?;
+    }
+    Ok(driven && kernel.is_none())
 }
 
 /// What an ungated account chat leaves open, said before it starts.
@@ -260,9 +265,6 @@ pub(crate) fn wrap(
         eprintln!("{DRIVEN}");
     }
     // G4: then the gate is in root's policy file, or the chat does not start.
-    if driven {
-        policy_file::plan_known(&harness).map_err(|why| (1, policy_file::refusal(&why)))?;
-    }
     let policy = driven
         .then(|| {
             let at = policy_file::Place::system();
@@ -2472,9 +2474,46 @@ mod tests {
         ] {
             assert_eq!(by(None, "codex", line), Ok(false), "{line:?}");
         }
+        // Changed for C48 (Tony, 12 Dec): a driven Claude Code chat is refused
+        // on an account until the plan check passes (was `Ok(true)`).
         let stream = ["-p", "--input-format", "stream-json"];
-        assert_eq!(by(None, "claude-code", &stream), Ok(true));
+        assert!(by(None, "claude-code", &stream).is_err());
         assert_eq!(by(None, "claude-code", &["-p", "app-server"]), Ok(false));
+    }
+
+    /// C48 (Tony, 12 Dec): on an account a Claude Code chat a program drives
+    /// is refused before anything else is asked, so `--ungated` does not let
+    /// it through, as C47 does for Codex. It waits for the plan check (review
+    /// B-1). The kernel's refusal comes first, as for Codex.
+    #[test]
+    fn c48_a_driven_claude_code_chat_is_refused_with_or_without_ungated() {
+        let words = |l: &[&str]| l.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["-p", "--input-format", "stream-json"][..],
+            &["--input-format=stream-json", "-p"],
+            &["-p", "hi", "--input-format", "stream-json", "--", "x"],
+        ] {
+            let (code, why) = driven_by_program(None, "claude-code", &words(line)).unwrap_err();
+            assert_eq!(code, 1);
+            for w in ["Team or Enterprise", "not starting"] {
+                assert!(why.contains(w), "{w}: {why}");
+            }
+            assert_eq!(
+                driven_by_program(Some("old"), "claude-code", &words(line)),
+                Ok(false)
+            );
+        }
+        for line in [
+            &["-p", "hi"][..],
+            &["-p", "stream-json"],
+            &["--", "--input-format", "stream-json"],
+        ] {
+            assert_eq!(
+                driven_by_program(None, "claude-code", &words(line)),
+                Ok(false),
+                "{line:?}"
+            );
+        }
     }
 
     /// Review U-1: a harness with a gate, started by words that turn it off,
