@@ -137,9 +137,9 @@ def end(p):
             f.close()
 
 
-def claude(user, home, store):
-    env = {"CLAUDE_SECURESTORAGE_CONFIG_DIR": store, "DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1"}
-    p = start(user, home, env, ["claude", "auth", "status", "--json"])
+def claude(user, home, store, more=None, words=()):
+    env = {"CLAUDE_SECURESTORAGE_CONFIG_DIR": store, "DISABLE_AUTOUPDATER": "1", "DISABLE_UPDATES": "1", **(more or {})}
+    p = start(user, home, env, ["claude", *words, "auth", "status", "--json"])
     try:
         out = p.communicate(timeout=LIMIT)[0]
     finally:
@@ -147,20 +147,20 @@ def claude(user, home, store):
     return json.loads(out), p.returncode == 0
 
 
-def codex(user, home, store):
+def codex(user, home, store, more=None, refresh=False):
     """CODEX_HOME is a folder of its own, with the links a derm chat has, so
     Codex's state does not go into the sign-in volume."""
     for n in ("auth.json", "auth.lock"):
         os.symlink(f"{store}/{n}", f"{home}/{n}")
     off = [x for k in ("check_for_update_on_startup", "features.plugins", "features.apps", "analytics.enabled")
            for x in ("-c", k + "=false")]
-    p = start(user, home, {"CODEX_HOME": home}, ["codex", "app-server", *off])
+    p = start(user, home, {"CODEX_HOME": home, **(more or {})}, ["codex", "app-server", *off])
     stop = threading.Timer(LIMIT, kill, [p])
     stop.start()
     try:
         info = {"clientInfo": {"name": "derm-planinfo", "title": None, "version": "0"}}
         for m in ({"id": 1, "method": "initialize", "params": info}, {"method": "initialized"},
-                  {"id": 2, "method": "account/read", "params": {"refreshToken": False}}):
+                  {"id": 2, "method": "account/read", "params": {"refreshToken": refresh}}):
             p.stdin.write(json.dumps(m).encode() + b"\n")
         p.stdin.flush()
         for line in p.stdout:
@@ -216,10 +216,11 @@ def inside(harness, user, store):
         raise Told("it says there is no sign-in, so a missing plan shows nothing")
 
 
-def measure(ask, asked):
+def measure(ask, asked, count=True):
     """The answer's lines, then, on every path (review P-1), the time, the
-    counters that moved and the names asked for."""
-    before, t, how = counters(), time.monotonic(), "no answer"
+    counters that moved and the names asked for. Without `count`, no counters:
+    outside a network of its own they count the whole machine."""
+    before, t, how = counters() if count else {}, time.monotonic(), "no answer"
     try:
         answer, signed_in = ask()
         how = "answered"
@@ -227,12 +228,17 @@ def measure(ask, asked):
             print(f"    key {line}")
         return signed_in
     finally:
-        tried = {k: n - before[k] for k, n in counters().items() if n > before[k]}
         print(f"    {how} after {time.monotonic() - t:.1f} s")
-        print("    network: " + (", ".join(f"{k} {n}" for k, n in sorted(tried.items())) if tried else "it tried nothing"))
+        if count:
+            tried = {k: n - before[k] for k, n in counters().items() if n > before[k]}
+            print("    network: " + (", ".join(f"{k} {n}" for k, n in sorted(tried.items())) if tried else "it tried nothing"))
         for name in sorted({n if n in HOSTS else "another name" for n in asked}):
             print(f"    asked for {name}" + (f": it wants to reach the host that {HOSTS[name]}" if HOSTS.get(name) else ""))
         sys.stdout.flush()
+
+
+def fail_unsigned():
+    raise Told("it says there is no sign-in, so a missing plan shows nothing")
 
 
 def safely(f, *a):
