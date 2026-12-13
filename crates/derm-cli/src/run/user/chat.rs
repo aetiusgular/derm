@@ -112,7 +112,7 @@ const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it co
 
 /// C47: the refusal of one of Codex's words that let another program drive it.
 fn no_codex_driver(word: &str) -> String {
-    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal, or without an account. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
 }
 
 /// Whether a program drives the chat, or why such a chat does not start on an
@@ -2446,17 +2446,24 @@ mod tests {
                     .err()
                     .unwrap_or_else(|| panic!("{line:?} started"));
                 assert_eq!(code, 1);
+                // Changed for Tony's contract change (14 Dec 09:54, point 2):
+                // "without an account" is no longer offered as the safe
+                // choice; the refusal says what it costs instead (it held
+                // "without an account").
                 for w in [
                     word,
                     "not supported",
                     "yet",
                     "in a terminal",
-                    "without an account",
+                    "Without an account, a program that drives Codex can turn derm's gate off",
+                    "save a sign-in that later Codex chats use",
+                    ".env",
                     "in quotes with other words",
                     "after a second --",
                 ] {
                     assert!(why.contains(w), "{w}: {why}");
                 }
+                assert!(!why.contains("or without an account"), "{why}");
                 assert!(!why.contains(UNGATED_FLAG), "{why}");
                 // The kernel's refusal is the one given (`admit`).
                 assert_eq!(by(Some("old"), "codex", line), Ok(false));
