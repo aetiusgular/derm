@@ -30,7 +30,7 @@ from . import labels, limits, state, triage, vmhelper
 from .budget import Budget
 from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
                      now, read_json, results_lock, run, sync, write_json)
-from .common import PushError
+from .common import LinkError, PushError, wall  # noqa: F401 - LinkError is worker's too
 from .scrub import scrub_tree
 
 # \Z, not $: $ also matches before a trailing newline, so "main\n" passed
@@ -71,6 +71,9 @@ def release_qwen(cfg):
     llama-swap answers; returns their ids. Requests also held by a usage
     limit stay held (limits.release skips them)."""
     repo = Path(cfg["results"])
+    # Review W-1: main calls this before any sync this run, on the clone the
+    # last run left.
+    wall(repo)
     if not any("qwen" in (read_json(p, {}) or {}).get("harnesses", []) for p in (repo / "queue" / "held").glob("*.json")):
         return []
     if not qwen_up(cfg):
@@ -371,12 +374,6 @@ def keep_traces(cfg, rid, out):
     shutil.rmtree(src)
 
 
-class LinkError(Exception):
-    """A symbolic link in the results repository where the worker reads,
-    deletes or writes. Anyone who can push to derm-vm-results can commit one
-    (the Mac runner review's RG-2)."""
-
-
 def _link_on_the_way(repo, rel):
     """The first part of `rel`, from the repository's root down, that is a
     symbolic link (lstat), or None. A part that is not there ends the walk."""
@@ -388,7 +385,18 @@ def _link_on_the_way(repo, rel):
                 return str(p)
         except FileNotFoundError:
             return None
+        except NotADirectoryError:
+            return "%s (not a folder)" % p.parent  # review W-2
     return None
+
+
+def _refuse_non_folders(repo, *rels):
+    """Review W-2: a plain file where a folder belongs (what core.symlinks=
+    false makes of a committed link) is refused, not passed over."""
+    for rel in rels:
+        p = Path(repo) / rel
+        if os.path.lexists(p) and not p.is_dir():
+            raise LinkError("%s (not a folder)" % p)
 
 
 def _refuse_links(repo, *rels):
@@ -400,6 +408,7 @@ def _refuse_links(repo, *rels):
 
 def _write_result(repo, rid, result):
     _refuse_links(repo, "results", "results/" + rid)
+    _refuse_non_folders(repo, "results")
     d = Path(repo) / "results" / rid
     d.mkdir(parents=True, exist_ok=True)
     write_json(d / "result.json", result)
@@ -540,6 +549,12 @@ def run_once(cfg, vm=None, jev_mode=None):
         return out
     except (KeyboardInterrupt, SystemExit):
         raise
+    except LinkError as e:
+        # Review W-1: the request waits; this run does nothing else.
+        journal("a link in the results repository: %s; %s waits" % (e, rid))
+        _uncount(root, rid)
+        _done_inflight(root)
+        return None
     except PushError as e:
         journal("push later %s: %s" % (rid, e))
         _clear_tries(root, rid)
@@ -630,6 +645,7 @@ def _take(cfg, jev_mode):
     # Never through a link: a committed queue -> /var/lib/derm-auto made
     # each run delete one of derm-auto's state files (RG-2).
     _refuse_links(repo, "queue")
+    _refuse_non_folders(repo, "queue")
     if not (repo / "queue").is_dir():
         return None
     queue = sorted(n for n in os.listdir(repo / "queue") if n.endswith(".json"))
@@ -806,6 +822,7 @@ def write_results(repo, req, steps, logs, tri, out, started, extra=None):
     triage, in the one format the driver and auto-tony read."""
     rid = req["id"]
     _refuse_links(repo, "results", "results/" + rid)
+    _refuse_non_folders(repo, "results")
     rd = Path(repo) / "results" / rid
     if rd.exists():
         shutil.rmtree(rd)
@@ -902,7 +919,11 @@ def main(argv):
         if not got:
             journal("the VM is busy")
             return 0
-        with results_lock(cfg):
-            release_qwen(cfg)
+        try:
+            with results_lock(cfg):
+                release_qwen(cfg)
+        except LinkError as e:
+            journal("a link in the results repository: %s; nothing else this run" % e)
+            return 0
         run_once(cfg)
     return 0

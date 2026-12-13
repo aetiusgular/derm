@@ -286,6 +286,143 @@ class Links(WorkerBase):
         self.assertTrue(worker.TONY_ID.match("t-20261204-0001-2"))
 
 
+class Wall(WorkerBase):
+    """Review W-1: one wall right after every sync, before any file
+    operation: a committed link anywhere (git ls-files mode 120000), or a
+    link or wrong kind under the paths the rig touches, refuses the clone.
+    The per-call checks stay as a second wall. W-2: a plain file where a
+    folder belongs is a LinkError too."""
+
+    push_link = Links.push_link
+
+    def outside(self):
+        d = self.tmp / "outside"
+        d.mkdir(exist_ok=True)
+        (d / "inflight.json").write_text(json.dumps(self.req_body("r-20261204-0020")))
+        (d / "known_hosts").write_text("github.com ssh-ed25519 AAAA\n")
+        return d
+
+    def req_body(self, rid):
+        return {"id": rid, "commit": self.c2, "branch": "integration/acct-p2", "suiteRef": self.c2,
+                "suiteBranch": "integration/acct-p2", "steps": ["r02"], "harnesses": ["claude-code"]}
+
+    def snapshot(self, d):
+        return sorted((str(x.relative_to(d)), x.read_bytes()) for x in Path(d).rglob("*") if x.is_file())
+
+    def refused_run(self, **kw):
+        vm = FakeVm()
+        self.assertIsNone(worker.run_once(worker.load_cfg(), vm, **kw))
+        self.assertEqual(vm.calls, [])
+
+    def test_w1_a_linked_queue_held_moves_nothing_either_way(self):
+        out = self.outside()
+        before = self.snapshot(out)
+        self.req("r-20261204-0021")
+        self.push_link("queue/held", str(out))
+        self.refused_run()
+        self.assertEqual(self.snapshot(out), before)
+
+    def test_w1_release_qwen_checks_the_wall_before_it_reads_queue_held(self):
+        out = self.outside()
+        before = self.snapshot(out)
+        self.push_link("queue/held", str(out))
+        git(self.results, "pull", "-q")  # the clone took the link before any wall
+        with self.assertRaises(worker.LinkError):
+            worker.release_qwen(worker.load_cfg())
+        self.assertEqual(self.snapshot(out), before)
+
+    def test_w1_a_linked_labels_folder_is_not_written(self):
+        out = self.outside()
+        before = self.snapshot(out)
+        self.push_link("labels", str(out))
+        self.refused_run(jev_mode="shadow")
+        self.assertEqual(self.snapshot(out), before)
+
+    def test_w1_a_linked_decisions_jsonl_is_not_appended_to(self):
+        out = self.outside()
+        before = self.snapshot(out)
+        self.req("r-20261204-0022")
+        self.push_link("decisions.jsonl", str(out / "known_hosts"))
+        self.refused_run()
+        self.assertEqual(self.snapshot(out), before)
+
+    def test_w1_any_committed_link_refuses_the_clone(self):
+        self.req("r-20261204-0023")
+        self.push_link("notes/anything", "/etc/passwd")
+        self.refused_run()
+        with self.assertRaises(worker.LinkError) as e:
+            worker.wall(self.results)
+        self.assertIn("notes/anything", str(e.exception))
+
+    def test_w1_a_wrong_kind_where_the_rig_reads_or_writes_refuses_the_clone(self):
+        for path, make in (
+            ("decisions.jsonl", lambda p: p.mkdir()),
+            ("labels", lambda p: p.write_text("x")),
+            ("queue/held", lambda p: (p.rmdir() if p.is_dir() else None, p.write_text("x"))),
+        ):
+            with self.subTest(path=path):
+                target = self.results / path
+                if target.is_dir() and path != "queue/held":
+                    continue
+                if target.exists() and target.is_file():
+                    target.unlink()
+                if path == "queue/held":
+                    for f in target.iterdir():
+                        f.unlink()
+                make(target)
+                with self.assertRaises(worker.LinkError):
+                    worker.wall(self.results)
+                if target.is_dir():
+                    target.rmdir()
+                else:
+                    target.unlink()
+                if path == "queue/held":
+                    target.mkdir()
+
+    def test_w2_a_plain_file_where_a_folder_belongs_is_a_link_error_not_silence(self):
+        q = self.results / "queue"
+        for f in sorted(q.rglob("*"), reverse=True):
+            f.rmdir() if f.is_dir() else f.unlink()
+        q.rmdir()
+        q.write_text("/var/lib/derm-auto\n")
+        with mock.patch.object(worker, "sync"):
+            with self.assertRaises(worker.LinkError):
+                worker._take(worker.load_cfg(), None)
+        r = self.results / "results"
+        r.write_text("/var/lib/derm-auto\n")
+        with self.assertRaises(worker.LinkError):
+            worker._write_result(self.results, "r-20261204-0024", {"id": "r-20261204-0024"})
+
+    def test_w1_auto_tony_records_nothing_through_a_linked_results(self):
+        from autolib import tony
+        out = self.outside()
+        before = self.snapshot(out)
+        self.push_link("results/t-20261204-0001", str(out))
+        got = tony.record(worker.load_cfg(), {"id": "t-20261204-0001", "from": "r-20261204-0001"},
+                          self.tmp / "no-such.tar", "2026-12-04T10:00:00Z")
+        self.assertFalse(got["recorded"])
+        self.assertIn("link", got["why"])
+        self.assertEqual(self.snapshot(out), before)
+
+    def test_w1_auto_tony_lists_nothing_through_a_link(self):
+        from autolib import tony
+        import io
+        out = self.outside()
+        (out / "result.json").write_text(json.dumps({"id": "r-20261204-0030", "status": "done", "steps": {}}))
+        self.push_link("results/r-20261204-0030", str(out))
+        buf = io.BytesIO()
+        self.assertEqual(tony.list_text(worker.load_cfg(), buf), 1)
+        self.assertIn(b"link", buf.getvalue())
+
+    def test_w1_the_watcher_does_nothing_with_the_repository_past_the_wall(self):
+        from autolib import watch
+        out = self.outside()
+        before = self.snapshot(out)
+        self.push_link("heartbeat", str(out))
+        self.assertIsNone(watch.run_check(watch.load_cfg(), health=lambda cfg: [], probe=lambda k: False))
+        self.assertEqual(self.snapshot(out), before)
+
+
 class StepCodes(WorkerBase):
     """tests/vm/README.md: 77 tony, 78 needs, 79 waiting for Qwen. None of them
     is a failure, and none goes to triage."""

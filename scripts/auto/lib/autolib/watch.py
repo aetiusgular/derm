@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import limits, pause, state
 from .budget import Budget
-from .common import (SecretError, commit_push, ensure_results, iso, journal, load_cfg, local_time, now,  # noqa: F401
+from .common import (LinkError, SecretError, commit_push, ensure_results, iso, journal, load_cfg, local_time, now,  # noqa: F401
                      parse_iso, read_json, read_secret, sync, write_json)
 
 load_cfg = load_cfg
@@ -193,6 +193,10 @@ def run_check(cfg, health=None, alert=None, probe=None, vm_probed=None):
         ensure_results(cfg)
         sync(repo, cfg)
         github_ok = True
+    except LinkError:
+        # Review W-1: the wall said it, and alerted once; nothing else this
+        # check touches the clone or fires on it.
+        return None
     except Exception:
         github_ok = False
     try:

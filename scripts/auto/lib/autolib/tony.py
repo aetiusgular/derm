@@ -61,7 +61,7 @@ import time
 from pathlib import Path
 
 from . import labels, limits, state, vmhelper, worker
-from .common import (DEFAULTS, commit_push, ensure_results, iso, load_cfg, now, read_json,  # noqa: F401
+from .common import (DEFAULTS, LinkError, commit_push, ensure_results, iso, load_cfg, now, read_json,  # noqa: F401
                      results_lock, sync, write_json)
 
 STEP = re.compile(r"[a-z0-9][a-z0-9_-]{0,40}")  # worker.STEP, matched whole
@@ -374,6 +374,15 @@ def _read_exact(inp, n, dest):
 
 
 def record(cfg, req, tar_path, started):
+    """_record, stopped by the wall (review W-1): a link or a wrong kind in
+    derm-vm-results records nothing, and says so."""
+    try:
+        return _record(cfg, req, tar_path, started)
+    except LinkError as e:
+        return {"recorded": False, "id": req.get("id"), "why": "a link in derm-vm-results: %s" % str(e)[:200]}
+
+
+def _record(cfg, req, tar_path, started):
     """The VM's output as a worker run's: scrubbed, triaged, results/<id>/
     in the worker's format with `"tony": true` and the result it came from.
     A usage limit writes no result and holds its kind, as the worker does
@@ -519,11 +528,18 @@ def list_text(cfg, out):
     """What waits, grouped by the result it waits on, with one run line per
     group; as derm-auto, for root to print."""
     repo = Path(cfg["results"])
-    with results_lock(cfg):
-        ensure_results(cfg)
-        sync(repo, cfg)
-        entries = waiting(load_results(repo), Steps(cfg))
-        sb = {e["id"]: e.get("suiteBranch") or _queued_suite_branch(repo, e["id"]) for e in entries}
+    try:
+        with results_lock(cfg):
+            ensure_results(cfg)
+            sync(repo, cfg)
+            entries = waiting(load_results(repo), Steps(cfg))
+            sb = {e["id"]: e.get("suiteBranch") or _queued_suite_branch(repo, e["id"]) for e in entries}
+    except LinkError as e:
+        # Review W-1: nothing is read through it.
+        out.write(("derm-vm-results holds a link or a wrong kind (%s); remove it, then run this again.\n"
+                   % str(e)[:200]).encode())
+        out.flush()
+        return 1
     lines = []
     if not entries:
         lines.append("No tony steps wait in derm-vm-results.")

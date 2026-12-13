@@ -256,6 +256,66 @@ def is_rig_clone(cfg, repo):
         return False
 
 
+class LinkError(Exception):
+    """A symbolic link, or an entry of the wrong kind, in the results
+    repository where the rig reads, deletes or writes. Anyone who can push to
+    derm-vm-results can commit one (the Mac runner review's RG-2, W-1)."""
+
+
+# The paths of derm-vm-results the rig reads or writes, and their kinds
+# (worker, limits, labels, state, watch, tony; the review's W-1).
+WALL_DIRS = ("queue", "queue/held", "results", "labels", "triage", "heartbeat", "traces")
+WALL_FILES = ("decisions.jsonl", "state.json")
+
+
+def wall(repo):
+    """Refuses the clone, by LinkError, when any committed path is a link
+    (`git ls-files -s`, mode 120000) or any entry on the rig's paths is a
+    link or not of its kind. Reads names, modes and lstat only."""
+    out = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=repo, capture_output=True, timeout=120,
+                         check=True).stdout
+    for entry in out.split(b"\0"):
+        if entry.startswith(b"120000 "):
+            raise LinkError("%s is committed as a link" % entry.split(b"\t", 1)[-1].decode("utf-8", "replace")[:200])
+    for rel in WALL_DIRS:
+        top = Path(repo) / rel
+        try:
+            st = os.lstat(top)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            raise LinkError("%s is not a folder" % top)
+        for d, dirs, files in os.walk(top, followlinks=False):
+            for n in dirs + files:
+                q = os.path.join(d, n)
+                if stat.S_ISLNK(os.lstat(q).st_mode):
+                    raise LinkError("%s is a link" % q)
+    for rel in WALL_FILES:
+        f = Path(repo) / rel
+        try:
+            st = os.lstat(f)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            raise LinkError("%s is not a plain file" % f)
+
+
+def _wall_or_stop(repo):
+    """The wall, said once: journal and one alert (the alerter's own limit,
+    once per 6 hours); the caller does nothing else that run."""
+    try:
+        wall(repo)
+    except LinkError as e:
+        journal("results: %s; nothing is read or written there until it is removed from derm-vm-results" % e)
+        try:
+            from . import alert
+            alert.send("results-link", "derm: a link or a wrong kind in derm-vm-results; the rig waits until it is "
+                       "removed", "high")
+        except Exception as ae:  # noqa: BLE001
+            journal("alert failed: %s" % ae)
+        raise
+
+
 def sync(repo, cfg):
     """Fetch and rebase the results repository onto its remote, and push
     any commit an earlier run made but could not push. Only the rig's own
@@ -279,7 +339,12 @@ def sync(repo, cfg):
             git(repo, "rebase", "--abort", check=False)
             raise RuntimeError("%s: a local commit conflicts with the remote: %s" % (repo, p.stderr.strip()[:200]))
         _stuck(repo, cfg, branch)
+        if rig:
+            _wall_or_stop(repo)
         return
+    if rig:
+        # Review W-1: before any caller reads or writes a file of the clone.
+        _wall_or_stop(repo)
     if cfg.get("push", True) and git(repo, "rev-list", "--count", "origin/%s..HEAD" % branch).strip() not in ("", "0"):
         try:
             _push(repo, cfg, branch)
