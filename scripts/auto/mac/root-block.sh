@@ -36,12 +36,24 @@ CI=0
 # a stop names the exact command that removes what this run made. The block
 # does not run it itself: Tony decides, as with every root change here, and
 # the undo restores what the records say, whatever stopped the block.
+# Review R9-2: a stop inside step 2, before the undo is in place, names what
+# step 2 made so far: the parent folders it made, root's two folders, and the
+# block's temporary folder, each with what it holds. Steps 1 and 2a only read.
+made_parents=""
+in_step2=0
 undo_ready=0
 stop() {
 	echo "derm-runner block: STOPPED: $*" >&2
 	if [ "$undo_ready" = 1 ]; then
 		echo "derm-runner block: to remove what this run made, run: sudo $LIB/steps/undo" >&2
 		echo "derm-runner block: then, once it is there, read its result with: cat /private/var/db/derm-runner-undo.txt" >&2
+	elif [ "$in_step2" = 1 ]; then
+		echo "derm-runner block: step 2 stopped before the undo was in place. It left these, by name:" >&2
+		{
+			for p in $made_parents; do [ -e "$p" ] && printf '%s\n' "$p"; done
+			for p in "$LIB" "$ETC" "${t:-}"; do [ -n "$p" ] && [ -e "$p" ] && find "$p" 2>/dev/null; done
+		} | sort -u | sed 's/^/  /' >&2
+		echo "derm-runner block: This run made no user, sshd rule, sudo rule or Remote Login change." >&2
 	fi
 	exit 1
 }
@@ -228,21 +240,37 @@ host_key_names() {
 # the host name (auth.c:663-668). laddr and lport feed only Match
 # LocalAddress and LocalPort, which a test spec without them leaves
 # unmatched (servconf.c match_cfg_line); no file here has either.
+# The keyword's case: OpenSSH 10.2p1 prints keywords in lower case
+# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same); 10.5 prints
+# them in mixed case, "Port 22", "ForceCommand none" (upstream f6acdce6, and
+# V_10_5_P1's keyword table, built from the names in servconf.h). sshd reads
+# keywords in any case (servconf.c parse_token, strcasecmp), so these
+# readers take either; values are compared exactly (review round 9).
+# sshd_key <keyword>: sshd -T's lines (stdin) for that keyword, the keyword
+# written in lower case, the value as printed.
+sshd_key() {
+	awk -v k="$1" 'tolower($1) == k { sub(/^[^[:space:]]+/, k); print }'
+}
 # Prints sshd's lines; when sshd gives no configuration (any exit but 0, or
-# no "port" line: dump_config prints every keyword, servconf.c), prints what
-# it said instead, and what it says with no -C, and fails (review round 8).
+# no Port line: dump_config prints it first, servconf.c), prints what it said
+# instead: its exit, its stderr, its first 20 lines as printed and the first
+# word of every line, sorted (sshd -T holds no secret: keywords, paths and
+# algorithm names), and what it says with no -C; and fails (review R9-1).
 sshd_t() {
 	_spec="user=$1,host=$2,addr=$2"
 	_out=$(sshd -T -C "$_spec" 2>/dev/null)
 	_rc=$?
-	if [ "$_rc" = 0 ] && printf '%s\n' "$_out" | grep -q '^port '; then
+	if [ "$_rc" = 0 ] && [ -n "$(printf '%s\n' "$_out" | sshd_key port)" ]; then
 		printf '%s\n' "$_out"
 		return 0
 	fi
-	echo "STOP: sshd -T -C $_spec: exit $_rc, $(printf '%s' "$_out" | grep -c '') lines, no configuration"
+	echo "STOP: sshd -T -C $_spec: exit $_rc, $(printf '%s' "$_out" | grep -c '') lines, no configuration this check reads"
 	sshd -T -C "$_spec" 2>&1 >/dev/null | head -n 10 | sed 's/^/  sshd said: /'
+	echo "sshd -T's first 20 lines, as printed:"
+	printf '%s\n' "$_out" | head -n 20
+	echo "sshd -T's keywords: $(printf '%s\n' "$_out" | awk 'NF {print $1}' | sort | paste -sd' ' -)"
 	_out=$(sshd -T 2>/dev/null)
-	echo "  sshd -T alone: exit $?, $(printf '%s' "$_out" | grep -c '') lines, $(printf '%s\n' "$_out" | grep '^forcecommand ')"
+	echo "  sshd -T alone: exit $?, $(printf '%s' "$_out" | grep -c '') lines, $(printf '%s\n' "$_out" | sshd_key forcecommand)"
 	return 1
 }
 
@@ -267,14 +295,14 @@ sshd_readback() {
 		for _kv in "forcecommand $_fc" "authorizedkeysfile $_kf" "authenticationmethods publickey" \
 			"passwordauthentication no" "kbdinteractiveauthentication no" "disableforwarding yes" "permittty no" \
 			"permituserrc no" "permittunnel no"; do
-			_got=$(printf '%s\n' "$_T" | awk -v k="${_kv%% *}" '$1 == k' | paste -sd'|' -)
+			_got=$(printf '%s\n' "$_T" | sshd_key "${_kv%% *}" | paste -sd'|' -)
 			if [ "$_got" != "$_kv" ]; then
 				echo "STOP: sshd for $_u from $_from: ${_kv%% *} is \"$_got\", not \"$_kv\""
 				return 1
 			fi
 			[ "$_from" = "$_a" ] && echo "$_got"
 		done
-		_got=$(printf '%s\n' "$_T" | awk '$1 == "allowusers" {print $2}' | sort | paste -sd' ' -)
+		_got=$(printf '%s\n' "$_T" | sshd_key allowusers | awk '{print $2}' | sort | paste -sd' ' -)
 		if [ "$_got" != "$_want" ]; then
 			echo "STOP: sshd for $_u from $_from: allowusers is \"$_got\", not \"$_want\""
 			return 1
@@ -369,6 +397,7 @@ done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
+in_step2=1
 # The folders above that install -d makes, if any, for the undo (review L-4).
 made_parents=""
 for p in /usr/local /usr/local/lib /usr/local/etc; do [ -e "$p" ] || made_parents="$made_parents $p"; done
@@ -786,21 +815,37 @@ host_key_names() {
 # the host name (auth.c:663-668). laddr and lport feed only Match
 # LocalAddress and LocalPort, which a test spec without them leaves
 # unmatched (servconf.c match_cfg_line); no file here has either.
+# The keyword's case: OpenSSH 10.2p1 prints keywords in lower case
+# (servconf.c keywords[]; Apple's OpenSSH-354.120.2 the same); 10.5 prints
+# them in mixed case, "Port 22", "ForceCommand none" (upstream f6acdce6, and
+# V_10_5_P1's keyword table, built from the names in servconf.h). sshd reads
+# keywords in any case (servconf.c parse_token, strcasecmp), so these
+# readers take either; values are compared exactly (review round 9).
+# sshd_key <keyword>: sshd -T's lines (stdin) for that keyword, the keyword
+# written in lower case, the value as printed.
+sshd_key() {
+	awk -v k="$1" 'tolower($1) == k { sub(/^[^[:space:]]+/, k); print }'
+}
 # Prints sshd's lines; when sshd gives no configuration (any exit but 0, or
-# no "port" line: dump_config prints every keyword, servconf.c), prints what
-# it said instead, and what it says with no -C, and fails (review round 8).
+# no Port line: dump_config prints it first, servconf.c), prints what it said
+# instead: its exit, its stderr, its first 20 lines as printed and the first
+# word of every line, sorted (sshd -T holds no secret: keywords, paths and
+# algorithm names), and what it says with no -C; and fails (review R9-1).
 sshd_t() {
 	_spec="user=$1,host=$2,addr=$2"
 	_out=$(sshd -T -C "$_spec" 2>/dev/null)
 	_rc=$?
-	if [ "$_rc" = 0 ] && printf '%s\n' "$_out" | grep -q '^port '; then
+	if [ "$_rc" = 0 ] && [ -n "$(printf '%s\n' "$_out" | sshd_key port)" ]; then
 		printf '%s\n' "$_out"
 		return 0
 	fi
-	echo "STOP: sshd -T -C $_spec: exit $_rc, $(printf '%s' "$_out" | grep -c '') lines, no configuration"
+	echo "STOP: sshd -T -C $_spec: exit $_rc, $(printf '%s' "$_out" | grep -c '') lines, no configuration this check reads"
 	sshd -T -C "$_spec" 2>&1 >/dev/null | head -n 10 | sed 's/^/  sshd said: /'
+	echo "sshd -T's first 20 lines, as printed:"
+	printf '%s\n' "$_out" | head -n 20
+	echo "sshd -T's keywords: $(printf '%s\n' "$_out" | awk 'NF {print $1}' | sort | paste -sd' ' -)"
 	_out=$(sshd -T 2>/dev/null)
-	echo "  sshd -T alone: exit $?, $(printf '%s' "$_out" | grep -c '') lines, $(printf '%s\n' "$_out" | grep '^forcecommand ')"
+	echo "  sshd -T alone: exit $?, $(printf '%s' "$_out" | grep -c '') lines, $(printf '%s\n' "$_out" | sshd_key forcecommand)"
 	return 1
 }
 
@@ -825,14 +870,14 @@ sshd_readback() {
 		for _kv in "forcecommand $_fc" "authorizedkeysfile $_kf" "authenticationmethods publickey" \
 			"passwordauthentication no" "kbdinteractiveauthentication no" "disableforwarding yes" "permittty no" \
 			"permituserrc no" "permittunnel no"; do
-			_got=$(printf '%s\n' "$_T" | awk -v k="${_kv%% *}" '$1 == k' | paste -sd'|' -)
+			_got=$(printf '%s\n' "$_T" | sshd_key "${_kv%% *}" | paste -sd'|' -)
 			if [ "$_got" != "$_kv" ]; then
 				echo "STOP: sshd for $_u from $_from: ${_kv%% *} is \"$_got\", not \"$_kv\""
 				return 1
 			fi
 			[ "$_from" = "$_a" ] && echo "$_got"
 		done
-		_got=$(printf '%s\n' "$_T" | awk '$1 == "allowusers" {print $2}' | sort | paste -sd' ' -)
+		_got=$(printf '%s\n' "$_T" | sshd_key allowusers | awk '{print $2}' | sort | paste -sd' ' -)
 		if [ "$_got" != "$_want" ]; then
 			echo "STOP: sshd for $_u from $_from: allowusers is \"$_got\", not \"$_want\""
 			return 1

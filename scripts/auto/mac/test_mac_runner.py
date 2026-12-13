@@ -547,6 +547,49 @@ class Lib(unittest.TestCase):
         self.assertIn(": exit 255, ", out)
         self.assertIn("  sshd said: fatal here\n", out)
 
+    def test_r9_sshds_keywords_in_either_case(self):
+        """OpenSSH 10.2p1 prints sshd -T keywords in lower case (servconf.c
+        keywords[], Apple's OpenSSH-354.120.2 the same); 10.5 prints them in
+        mixed case ("Port 22", "ForceCommand none": upstream f6acdce6 and the
+        SSHCONF_KW table, servconf.c of V_10_5_P1). sshd reads keywords in any
+        case, so the read-back takes either; the values stay exact."""
+        mixed = self.DUMP
+        for low, cam in (
+            ("port", "Port"),
+            ("allowusers", "AllowUsers"),
+            ("forcecommand", "ForceCommand"),
+            ("authorizedkeysfile", "AuthorizedKeysFile"),
+            ("authenticationmethods", "AuthenticationMethods"),
+            ("passwordauthentication", "PasswordAuthentication"),
+            ("kbdinteractiveauthentication", "KbdInteractiveAuthentication"),
+            ("disableforwarding", "DisableForwarding"),
+            ("permittty", "PermitTTY"),
+            ("permituserrc", "PermitUserRC"),
+            ("permittunnel", "PermitTunnel"),
+        ):
+            mixed = mixed.replace(f"{low} ", f"{cam} ")
+        self.assertNotIn("forcecommand", mixed)
+        rc, out, _ = self.sshd(dump=mixed)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("forcecommand /x/mac-run\n", out)
+        self.assertIn("from 192.0.2.1: AllowUsers refuses derm-runner", out)
+        rc, out, _ = self.sshd(dump=mixed.replace("PermitTTY no", "PermitTTY yes"))
+        self.assertEqual(rc, 1, out)
+        rc, out, _ = self.sshd(dump=mixed.replace("ForceCommand /x/mac-run", "ForceCommand /x/mac-run-not"))
+        self.assertEqual(rc, 1, out)
+
+    def test_r9_no_configuration_prints_sshds_lines_and_their_keywords(self):
+        """Review R9-1: sshd -T holds no secret, so on a failure its first 20
+        lines go out as printed, and the first word of every line, sorted."""
+        dump = "".join(f"Odd{i:03d} v{i}\\n" for i in range(30))
+        rc, out, _ = self.sshd(dump=dump)
+        self.assertEqual(rc, 1, out)
+        lines = out.splitlines()
+        start = lines.index("sshd -T's first 20 lines, as printed:")
+        self.assertEqual(lines[start + 1 : start + 21], [f"Odd{i:03d} v{i}" for i in range(20)])
+        self.assertNotIn("Odd020 v20", out)
+        self.assertIn("sshd -T's keywords: " + " ".join(f"Odd{i:03d}" for i in range(30)) + "\n", out)
+
     def test_r8_each_value_and_allowusers_must_be_exact(self):
         for old, new in (
             ("forcecommand /x/mac-run", "forcecommand none"),
@@ -1091,6 +1134,55 @@ class Block(unittest.TestCase):
                     "cat /private/var/db/derm-runner-undo.txt\n"
                 )
                 self.assertEqual(line in p.stderr, want, p.stderr)
+
+    def test_r9_2_a_stop_inside_step_2_names_what_it_left(self):
+        """Review R9-2: before the undo is in place, a stop in step 2 names
+        what step 2 has made so far, by name, and says nothing else changed."""
+        body = (HERE / "block-body.sh").read_text()
+        m = re.search(r"(?ms)^stop\(\) \{\n.*?^\}\n", body)
+        self.assertLess(body.index("in_step2=0\n"), m.start())
+        self.assertLess(body.index('step "2: the files"'), body.index("in_step2=1\n"))
+        self.assertLess(body.index("in_step2=1\n"), body.index('made_parents=""\nfor p in'))
+        with tempfile.TemporaryDirectory() as d:
+            lib_, etc, tmp = Path(d, "lib"), Path(d, "etc"), Path(d, "tmp")
+            (lib_ / "steps").mkdir(parents=True)
+            (lib_ / "steps/undo").write_text("x")
+            etc.mkdir()
+            tmp.mkdir()
+            (tmp / "mac-run").write_text("x")
+            for ready, step2, want in (("0", "1", True), ("1", "1", False), ("0", "0", False)):
+                with self.subTest(undo_ready=ready, in_step2=step2):
+                    p = subprocess.run(
+                        [
+                            "bash",
+                            "-c",
+                            (
+                                f"set -u; LIB={lib_} ETC={etc} t={tmp} made_parents='' undo_ready={ready} "
+                                f"in_step2={step2}\n{m.group(0)}stop because"
+                            ),
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(p.returncode, 1)
+                    said = "derm-runner block: step 2 stopped before the undo was in place. It left these, by name"
+                    self.assertEqual(said in p.stderr, want, p.stderr)
+                    if want:
+                        for path in (lib_, lib_ / "steps", lib_ / "steps/undo", etc, tmp, tmp / "mac-run"):
+                            self.assertIn(f"\n  {path}\n", p.stderr)
+                        self.assertIn("This run made no user, sshd rule, sudo rule or Remote Login change.", p.stderr)
+
+    def test_r9_ci_prints_sshds_form_before_the_block(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        first = ci.index('log "the block, first run"')
+        for want in (
+            "/usr/sbin/sshd -V 2>&1 | sed 's/^/    /'",
+            "/usr/sbin/sshd -T 2>/dev/null | head -n 20 | sed 's/^/    /'",
+            "/usr/sbin/sshd -T 2>/dev/null | awk '{print $1}' | sort | paste -sd' ' -",
+        ):
+            self.assertIn(want, ci)
+            self.assertLess(ci.index(want), first)
 
     def test_r8_ci_shows_the_layout_and_a_wrong_address_refused_by_a_real_sshd(self):
         ci = (HERE.parent / "ci/mac-runner.sh").read_text()

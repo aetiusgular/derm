@@ -108,6 +108,13 @@ echo "    $STANDIN is in com.apple.access_ssh before the block"
 # forcecommand line). Tony's Mac: line 18 is the Include, no Match.
 echo "== sshd's Include and Match lines, before the block"
 sshd_layout /private/etc/ssh | sed 's/^/    /'
+# What this runner's sshd -T prints, in its own form, before the block
+# (review R9-1: CI run 49085593451's sshd -T gave 102 lines with no "port"
+# and no "forcecommand" line). sshd -T holds no secret.
+echo "== sshd's version, and sshd -T's first 20 lines and its keywords, before the block"
+/usr/sbin/sshd -V 2>&1 | sed 's/^/    /'
+/usr/sbin/sshd -T 2>/dev/null | head -n 20 | sed 's/^/    /'
+echo "    keywords: $(/usr/sbin/sshd -T 2>/dev/null | awk '{print $1}' | sort | paste -sd' ' -)"
 
 log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"

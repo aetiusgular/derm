@@ -34,12 +34,24 @@ CI=0
 # a stop names the exact command that removes what this run made. The block
 # does not run it itself: Tony decides, as with every root change here, and
 # the undo restores what the records say, whatever stopped the block.
+# Review R9-2: a stop inside step 2, before the undo is in place, names what
+# step 2 made so far: the parent folders it made, root's two folders, and the
+# block's temporary folder, each with what it holds. Steps 1 and 2a only read.
+made_parents=""
+in_step2=0
 undo_ready=0
 stop() {
 	echo "derm-runner block: STOPPED: $*" >&2
 	if [ "$undo_ready" = 1 ]; then
 		echo "derm-runner block: to remove what this run made, run: sudo $LIB/steps/undo" >&2
 		echo "derm-runner block: then, once it is there, read its result with: cat /private/var/db/derm-runner-undo.txt" >&2
+	elif [ "$in_step2" = 1 ]; then
+		echo "derm-runner block: step 2 stopped before the undo was in place. It left these, by name:" >&2
+		{
+			for p in $made_parents; do [ -e "$p" ] && printf '%s\n' "$p"; done
+			for p in "$LIB" "$ETC" "${t:-}"; do [ -n "$p" ] && [ -e "$p" ] && find "$p" 2>/dev/null; done
+		} | sort -u | sed 's/^/  /' >&2
+		echo "derm-runner block: This run made no user, sshd rule, sudo rule or Remote Login change." >&2
 	fi
 	exit 1
 }
@@ -114,6 +126,7 @@ done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
+in_step2=1
 # The folders above that install -d makes, if any, for the undo (review L-4).
 made_parents=""
 for p in /usr/local /usr/local/lib /usr/local/etc; do [ -e "$p" ] || made_parents="$made_parents $p"; done
