@@ -1,0 +1,37 @@
+# Known security limits
+
+What derm does not protect against today, and what to do meanwhile. Fixes are planned.
+
+## Sign-in modes do not hold against a program running as you (SR-5)
+
+Sign-in modes (`derm signin mode`) do not hold against a program running as you; it can change what derm reads. It can also reach your sign-ins, an agent account's too, without derm. The mode asks you a question. It is not a lock.
+
+This concerns any program running as you, including a chat with `--boundary none` and no agent account.
+
+**What you can do.** On Linux, run agents on an agent account. Do not rely on a sign-in mode as protection.
+
+## Inside an agent account's sandbox, another local user's file can pass as yours (P2R-3)
+
+On Linux, in an agent account's chat with its own mount layer, the gate cannot tell your files from another local user's. If the gate is pointed at such a file, it trusts it as yours, and your policy no longer decides. A file owned by the agent's own account is not trusted this way.
+
+**What you can do.** Do not share the machine with local users you do not trust. A second agent account counts as one. Do not approve an agent's changes to its own settings folder.
+
+## On a Team or Enterprise sign-in, your organization's settings can turn derm's gate off
+
+Claude Code ranks settings an organization sends from claude.ai above derm's gate. derm does not check which plan an agent account is signed in with. If those settings turn hooks off, the first Claude Code chat in each project on that account starts with no warning and runs without derm's gate, while `derm run` says it is gated. A later start in that project is refused once Claude Code has saved the organization's settings there. Your own Claude Code chats under `derm run` on such a sign-in have the same gap, and there no later start is refused.
+
+**What you can do.** Sign agent accounts in to Claude Code with a personal plan. Do not use a Team or Enterprise sign-in there. If your own Claude Code sign-in is Team or Enterprise, derm's gate is not assured in your own chats either.
+
+## One wrong value in your own `--settings` drops derm's gate
+
+Claude Code drops a whole `--settings` value when one setting in it has a wrong type, such as a number for the model name. derm's gate is in that value, so the chat then runs without it, while `derm run` says it is gated. With `-p` there is no warning. In an interactive chat Claude Code shows a settings error.
+
+This concerns the `--settings` you pass to `derm run claude-code` yourself.
+
+**What you can do.** Put your settings in `~/.claude/settings.json` instead. For an account chat, leave out your own `--settings`. If Claude Code shows a settings error, do not choose to continue without the settings.
+
+## Two account chats at once can affect each other
+
+If two Claude Code chats run on the same agent account at the same time, one can leave a settings file that the other's next start does not see in time. derm checks the file when each chat starts, not while it runs.
+
+**What you can do.** Run one chat at a time on an agent account.
