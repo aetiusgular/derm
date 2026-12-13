@@ -650,6 +650,9 @@ class Mutations(unittest.TestCase):
         self.bites("second_env_word", lambda statuses: None, SecondReady)
         self.bites("b2_evidence", lambda t, alive: Raw(""), TurnEvidence)
 
+    def test_round_6(self):
+        self.bites("b2_decides", lambda word, why, before, after: (word, why), B2Decides)
+
     def test_the_plants(self):
         self.bites("missing_dirs", lambda path, exists: [], Plant)
         self.bites("plant_argv", lambda user, path: ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c",
@@ -1014,3 +1017,34 @@ class SecondReady(unittest.TestCase):
 
     def test_no_answer(self):
         self.assertEqual(line2.second_env_word([])[0], "NOT SETTLED")
+
+
+class B2Decides(unittest.TestCase):
+    """L2f-H1: B-2 decides only where the second environment was ready or
+    pending just before the turn and not failed just after it; a failed one
+    leaves Codex the local environment's own shell."""
+
+    HELD = ("HELD", "one record per call")
+
+    def test_ready_before_and_after(self):
+        self.assertEqual(line2.b2_decides(*self.HELD, [("pending", None), ("ready", None)], ("ready", None)), self.HELD)
+
+    def test_pending_before(self):
+        self.assertEqual(line2.b2_decides(*self.HELD, [("pending", None)], ("ready", None)), self.HELD)
+
+    def test_failed_before(self):
+        word, why = line2.b2_decides(*self.HELD, [("pending", None), ("failed", "refused")], ("failed", "refused"))
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("not exercised: the second environment failed, so Codex used the local environment's own shell", why)
+
+    def test_failed_after(self):
+        self.assertEqual(line2.b2_decides(*self.HELD, [("ready", None)], ("failed", "gone"))[0], "NOT SETTLED")
+
+    def test_not_read(self):
+        self.assertEqual(line2.b2_decides(*self.HELD, [], ("ready", None))[0], "NOT SETTLED")
+        self.assertEqual(line2.b2_decides(*self.HELD, [("ready", None)], None)[0], "NOT SETTLED")
+
+    def test_an_off_stays_a_failure(self):
+        # A denied call that ran with no record fails the gate whatever shell
+        # ran the hook.
+        self.assertEqual(line2.b2_decides("OFF", "the denied call ran", [("failed", "x")], ("failed", "x"))[0], "OFF")

@@ -988,8 +988,8 @@ NONE_TRIED = ("none can be tried: no driven chat starts on this build, so they a
 
 
 # The old build's run of this step, its log as the results repo keeps it,
-# copied here once that run is in (.txt: .gitignore ignores *.log): each case OFF there must be HELD or REFUSED
-# on the held build (review L2b-H1).
+# copied here once that run is in (.txt: .gitignore ignores *.log): each case
+# OFF there must be HELD or REFUSED on the held build (review L2b-H1).
 OLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line2-old.txt")
 
 
@@ -1273,6 +1273,28 @@ def second_env_word(statuses):
     return "NOT SETTLED", f"not exercised: the second environment was {mask(status)}{tail}"
 
 
+B2_FAILED = "not exercised: the second environment failed, so Codex used the local environment's own shell"
+
+
+def b2_decides(word, why, before, after):
+    """B-2's (word, why) only where the second environment was ready or
+    pending just before the turn and not failed just after it (review
+    L2f-H1). A failed environment is neither Ready nor Starting
+    (core/src/environment_selection.rs:1155-1165, 1293-1309), so
+    `single_local_environment` (:1466) sees the local one alone and Codex
+    runs the hook with that environment's own shell: the planted login file
+    never runs, and a HELD turn shows nothing of B-2. An OFF or a TWICE stays
+    a failure: a denied call that ran with no record, or a call recorded
+    twice, fails the gate whatever shell ran the hook."""
+    if word in ("OFF", "TWICE"):
+        return word, why
+    last = before[-1][0] if before else None
+    if last not in ("ready", "pending") or after is None or after[0] == "failed":
+        seen = f"before the turn {last or 'not read'}, after it {after[0] if after else 'not read'}"
+        return "NOT SETTLED", Raw(f"{B2_FAILED} ({mask(seen)}); {mask(why)}")
+    return word, why
+
+
 def b2_evidence(t, alive):
     """What B-2's turn shows of itself: the model's requests, the tools
     Codex offered, Codex's answer to each call, and whether the driver's exec
@@ -1353,6 +1375,11 @@ def b2(st, run, chat, model, inner, profiles):
             time.sleep(0.5)
         st.log(f"B-2: the second environment before the turn: {', '.join(mask(x) for x, _ in statuses)}")
         word, why = run.gate_turn(chat, model, tid, name, calls=b2_calls())
+        r = chat.call("environment/status", {"environmentId": SECOND_ENV}, secs=10)
+        res = (r or {}).get("result") if isinstance(r, dict) else None
+        after = (str(res.get("status")), res.get("error")) if isinstance(res, dict) else None
+        st.log(f"B-2: the second environment after the turn: {mask(after[0]) if after else 'not read'}")
+        word, why = b2_decides(word, why, statuses, after)
         t = next((x for x in model.turns.values() if x["name"] == name), None)
         evidence = b2_evidence(t, server.poll() is None)
         st.log(f"B-2: {evidence}")
