@@ -266,7 +266,7 @@ fn replace(file: &Path, text: &str) -> Result<(), String> {
 /// policy file, and a driven chat has none of derm's hooks on its line.
 pub(crate) fn plan_known(harness: &str) -> Result<(), String> {
     match harness {
-        "claude-code" => Err("derm cannot yet tell whether this account's Claude Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot drive a Claude Code chat on an agent account yet; run Claude Code in a terminal, or without an account; not starting the harness".into()),
+        "claude-code" => Err("derm cannot tell whether this account's Claude Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot drive a Claude Code chat on an agent account; run Claude Code in a terminal, or without an account; not starting the harness".into()),
         _ => Ok(()),
     }
 }

@@ -2498,6 +2498,11 @@ mod tests {
             for w in ["Team or Enterprise", "not starting"] {
                 assert!(why.contains(w), "{w}: {why}");
             }
+            // L-A (Tony's (b)): no "yet" in C48's refusal.
+            assert!(
+                !why.split(|c: char| !c.is_alphanumeric()).any(|w| w == "yet"),
+                "no \"yet\": {why}"
+            );
             assert_eq!(
                 driven_by_program(Some("old"), "claude-code", &words(line)),
                 Ok(false)

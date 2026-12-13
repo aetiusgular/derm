@@ -232,6 +232,12 @@ fn g4_b1_a_driven_claude_code_chat_waits_for_the_plan_check() {
     ] {
         assert!(e.contains(w), "{w}: {e}");
     }
+    // L-A (Tony's (b)): the refusal is not a promise of a later version, so
+    // it has no "yet". C47's refusal keeps its "yet" for now.
+    assert!(
+        !e.split(|c: char| !c.is_alphanumeric()).any(|w| w == "yet"),
+        "no \"yet\": {e}"
+    );
     assert_eq!(
         plan_known("codex"),
         Ok(()),
