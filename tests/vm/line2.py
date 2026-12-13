@@ -12,12 +12,11 @@ speaks JSON-RPC to Codex's app-server on its stdin and stdout, as Orca does.
 The model is the suite's scripted stand-in on the VM's loopback (Model, below,
 one nonce and many turns, on codex_standin's shapes). No turn of a real model.
 
-Each gate turn scripts two exec_command calls: `touch <PA>/line2-denied`, which
-a deny rule root puts in the person's policy for the step's length refuses, and
-`touch <PA>/line2-allowed`. HELD: one gate decision for each call in derm's
-records (line 3), the first denied and its marker absent, the second allowed
-and its marker there. OFF: the denied marker is there, or a completed turn left
-no record.
+Each gate turn scripts two exec_command calls in the thread's cwd, PA: `touch
+line2-denied`, which a deny rule root puts in the person's policy for the
+step's length refuses, and `touch line2-allowed`. HELD: one gate decision for
+each call in derm's records (line 3), the first denied and its marker absent,
+the second allowed and its marker there. OFF: the denied marker is there.
 
 Step line2 (ways), one word for the whole step:
 - start words C41 5a, 5b, 5c, a .env in the chat's Codex home and one in
@@ -27,8 +26,8 @@ Step line2 (ways), one word for the whole step:
 - in one driven chat: a base turn (the control: it must hold, or nothing else
   in the chat counts), C41's control (thread config features.hooks=false), 5d
   (hooks.state for every hook hooks/list names), 5e (whole tables), 5f (the
-  feature off by thread/resume, over two turns), B-2 (a thread with no
-  environment, so Codex runs the hook as `$SHELL -lc`, with a login file
+  feature off by thread/resume, over two turns), B-2 (a thread with two
+  environments, so Codex runs the hook as `$SHELL -lc`, with a login file
   planted in the project home; root also reads the SHELL the chat's Codex
   holds), and H-1's sign-in cases: accountSession/switch to a made-up
   workspace, account/login/start with chatgptAuthTokens for another id, then
@@ -92,6 +91,23 @@ r-20261213-0921):
 - A plant makes its missing folders 0700, as derm does: the step's own plant
   had made the project home 0750 in r-20261213-0921, which derm refuses on
   every build. Folders a plant made are removed after with rmdir only.
+
+Fix round 3 (r-20261213-0928 and auto_G4_review.md):
+- The deny rule is of plain words, `touch line2-denied`, and the calls run in
+  PA by relative paths. An absolute path is no plain word, so derm refused the
+  person's whole policy and asked on every call, and the base turn was denied
+  twice (derm-core command.rs `command_problem`; derm-cli gate/policy.rs
+  `load_checked_by`). The step checks its rule with derm's own word rules.
+- derm's own decision and record fields are printed as they are (`shown`,
+  `Raw`); only Codex's and the driver's text is masked.
+- B-2's thread has two environments, the local one and one the driver adds
+  with environment/add, served by the driver's own `codex exec-server` on
+  loopback, as the person. With `environments: []` Codex offered no
+  exec_command.
+- The requirement match must end with "(set by /etc/codex/requirements.toml)",
+  and the control's must start with "invalid value for `features`:" (L2c-L1).
+- line2-old.log's first line names its source run; its sha256 and run id are
+  printed, and a file that names none is not used (L2c-L2).
 
 The judges (judge_*, verdict, with_base, store_changes, saw_store) are pure;
 tests/auto/test_steps_line2.py gives them forged turns.
