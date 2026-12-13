@@ -728,6 +728,9 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
     // the program "can turn derm's gate off").
     for w in [
         "Orca's own Claude Code chats do not start there",
+        // G4 under Tony's (b) (14 Dec 09:34): the line says plainly that on
+        // an agent account Orca can drive only Pi.
+        "Orca can drive only Pi there",
         // Review T-2 of d96c0990: Pi's `--mode rpc` is not refused.
         "a Claude Code or Codex chat",
         "refuses Codex's app-server there",

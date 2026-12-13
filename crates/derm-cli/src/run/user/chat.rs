@@ -2516,9 +2516,10 @@ mod tests {
         }
     }
 
-    /// Review L-2 of d96c0990: the line a driven chat that starts prints
-    /// (a Codex one, once the C47 lift is applied) says where its gate
-    /// comes from, not that the program can turn it off.
+    /// Review L-2 of d96c0990: the line a driven account chat would print
+    /// if it started says where its gate comes from, not that the program
+    /// can turn it off. With C47 and C48 none starts on an account (G4
+    /// under Tony's (b)).
     #[test]
     fn v3_the_driven_line_says_the_gate_is_root_s_file() {
         assert!(DRIVEN.contains("root's policy file"), "{DRIVEN}");

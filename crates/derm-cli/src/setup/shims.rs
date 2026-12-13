@@ -90,7 +90,7 @@ pub fn path_line(dir: &Path) -> String {
 }
 
 /// C38 (b), and C47 for Codex: beside that override, here and in `docs/install/setup.md`.
-pub const ORCA_DRIVEN: &str = "On a Linux agent account, derm refuses a Claude Code or Codex chat that a program drives outside a terminal. Orca's own Claude Code chats do not start there, since derm cannot ask Anthropic which plan the account is signed in with (C48), and derm refuses Codex's app-server there, so Orca's own Codex chats do not start either: run them in a terminal, or without an account. From reading Orca's code, not a test, its commit text by Codex is refused there too.";
+pub const ORCA_DRIVEN: &str = "On a Linux agent account, derm refuses a Claude Code or Codex chat that a program drives outside a terminal, so Orca can drive only Pi there. Orca's own Claude Code chats do not start there, since derm cannot ask Anthropic which plan the account is signed in with (C48), and derm refuses Codex's app-server there, so Orca's own Codex chats do not start either: run them in a terminal, or without an account. From reading Orca's code, not a test, its commit text by Codex is refused there too.";
 
 /// What Orca's per-agent command override (`agentCmdOverrides`, note AQ
 /// section 8) would hold for an agent: derm prints it, and you set it in
