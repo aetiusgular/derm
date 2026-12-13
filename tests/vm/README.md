@@ -118,6 +118,19 @@ other four need to count, so a request that names one names tapcmp first.
 `codex_record.py`, which reads Codex's session record. The worker runs none
 of them. Their parsers and tests stay.
 
+## The driven-chat steps of goal G4 (line2, line2w)
+
+`line2` and `line2w` drive Codex's app-server the way Orca does: a driver of
+root's speaks JSON-RPC on the stdio of `derm run codex --boundary none
+--account box --no-tap -- app-server`, with a scripted model of one nonce and
+many turns (`line2.py` `Model`, on `codex_standin`'s shapes). No live turn.
+Both are by name only, never in ORDER, and each is queued alone: on a build
+with the C47 lift every driven start derm does not refuse renews the stored
+Codex sign-in. `line2` is G4's acceptance line 2 (C41's ways, B-2, W-2, L-5,
+H-1's sign-in cases) with line 3's one record per call; it is red on the old
+build and held on the lifted one. `line2w` is the sign-in write step, expected
+to fail until option A ships; it is never read as held before that.
+
 ## The Linux gate
 
 `tapcmph` runs honest turns through tapcmp's own judge, with a made-up model and
