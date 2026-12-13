@@ -14,6 +14,11 @@ the first renewal left the account signed in. FAIL: a run refused, or named a
 workspace or unknown plan. NOT SETTLED: anything else (a record missing, a line
 not read). The account id is never printed or read here.
 
+The step runs alone: another renewal of the store during it would look the
+same. Root also lstats the store's auth.json around each run and wants a
+change (review PC-L1). NOT SETTLED and FAIL both exit 1, as the worker knows
+only 0 and 1 here; the last line's word tells them apart.
+
 `judge` is pure; tests/auto/test_steps_plancheck.py gives it forged runs.
 """
 
@@ -45,13 +50,17 @@ def plan_of(text, slug="box"):
     return None
 
 
-def judge(runs, records):
-    """(word, why) from the two runs' (exit, output) and the new signin.plan
-    records."""
+def judge(runs, records, slug="box", stored=None):
+    """(word, why) from the two runs' (exit, output), this account's new
+    signin.plan records, and root's lstat of auth.json before and after each
+    run (`stored`, review PC-L1)."""
     plans = []
     for n, (rc, text) in enumerate(runs):
         which = ("first", "second")[n]
-        plan = plan_of(text)
+        # Review PC-L4: a timeout or a crash settles nothing.
+        if not isinstance(rc, int) or rc < 0:
+            return "NOT SETTLED", f"the {which} check ended by {rc if isinstance(rc, str) else f'signal {-rc}'}"
+        plan = plan_of(text, slug)
         if rc != 0 or plan is None:
             why = next((x for x in text.splitlines() if "does not start" in x), f"exit {rc}")
             return "FAIL", f"the {which} check did not pass: {why[:300]}"
@@ -61,9 +70,19 @@ def judge(runs, records):
     good = [r for r in records if r.get("kind") == "signin.plan" and (r.get("detail") or {}).get("passed") is True]
     if len(good) != 2:
         return "NOT SETTLED", f"{len(good)} passing signin.plan record(s) in the person's log, not 2"
+    for n, pair in enumerate(stored or []):
+        if pair[0] == pair[1]:
+            return "NOT SETTLED", f"derm's {('first', 'second')[n]} check passed, but root saw auth.json unchanged"
     if plans[0] != plans[1]:
         return "NOT SETTLED", f"the two checks named different plans: {plans[0]}, {plans[1]}"
     return "PASS", f"{plans[0]}, twice; both recorded"
+
+
+def own_records(records, slug, since_ms):
+    """Review PC-L2: only this account's signin.plan records, made since the
+    step began."""
+    return [r for r in records if r.get("kind") == "signin.plan" and r.get("chatId") == f"agents-{slug}"
+            and isinstance(r.get("at"), (int, float)) and r["at"] >= since_ms]
 
 
 def records(person):
@@ -83,32 +102,46 @@ def records(person):
 
 
 def run(cmd):
+    # Review PC-L4: read while waiting (communicate), so a long output cannot block.
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          start_new_session=True)
     try:
-        return p.returncode if p.wait(timeout=LIMIT) is not None else 1, p.stdout.read()
+        out = p.communicate(timeout=LIMIT)[0]
+        return p.returncode, out
     except subprocess.TimeoutExpired:
         os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
-        return "a timeout", p.stdout.read()
+        return "a timeout", p.communicate()[0] or ""
 
 
-def main(derm, person, slug):
+def lstat(path):
+    """auth.json's size, modification time and inode; never its content."""
+    try:
+        m = os.lstat(path)
+    except OSError:
+        return None
+    return (m.st_size, m.st_mtime_ns, m.st_ino)
+
+
+def main(derm, person, slug, store=None):
+    import time
     uid = pwd.getpwnam(person).pw_uid
-    before = len(records(person))
-    runs = []
+    since = int(time.time() * 1000)
+    runs, stored = [], []
     for n in (1, 2):
+        before = lstat(f"{store}/auth.json") if store else None
         rc, text = run(argv(derm, person, uid, slug))
+        if store:
+            stored.append((before, lstat(f"{store}/auth.json")))
         print(f"check {n}: exit {rc}")
         for x in text.splitlines()[-4:]:
             print("    derm said: " + "".join(c for c in x if c.isprintable())[:400])
         runs.append((rc, text))
-    new = [r for r in records(person)[before:] if r.get("kind") == "signin.plan"]
+    new = own_records(records(person), slug, since)
     for r in new:
         d = r.get("detail") or {}
         print(f"record signin.plan: passed {d.get('passed')}, plan {d.get('plan')}, admitted {d.get('admitted')}, "
               f"refused {d.get('refused')}, failed {d.get('failed')}")
-    word, why = judge(runs, new)
+    word, why = judge(runs, new, slug, stored if store else None)
     print(f"{word}: {why}")
     return 0 if word == "PASS" else 1
 

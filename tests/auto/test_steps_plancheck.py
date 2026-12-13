@@ -53,5 +53,34 @@ class Judge(unittest.TestCase):
         self.assertEqual(a[:6], ["/usr/sbin/runuser", "-u", "tester", "--", "/usr/bin/env", "-i"])
 
 
+CHANGED = [((4006, 1, 2), (4010, 3, 4)), ((4010, 3, 4), (4012, 5, 6))]
+
+
+class Lows(unittest.TestCase):
+    """Review of 6872d6a1: PC-L1 to PC-L4."""
+
+    def test_l1_root_must_see_auth_json_change_on_each_run(self):
+        self.assertEqual(plancheck.judge([(0, OK), (0, OK)], [rec(), rec()], "box", CHANGED)[0], "PASS")
+        same = [CHANGED[0], ((4010, 3, 4), (4010, 3, 4))]
+        word, why = plancheck.judge([(0, OK), (0, OK)], [rec(), rec()], "box", same)
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("second", why)
+
+    def test_l2_only_this_accounts_records_since_the_start_count(self):
+        other = dict(rec(), chatId="agents-other")
+        old = dict(rec(), at=1)
+        got = plancheck.own_records([rec() | {"at": 100}, other | {"at": 100}, old], "box", 50)
+        self.assertEqual(len(got), 1)
+
+    def test_l3_another_slug_passes_with_its_own_line(self):
+        line = OK.replace("codex: box:", "codex: max:")
+        self.assertEqual(plancheck.judge([(0, line), (0, line)], [rec(), rec()], "max", CHANGED)[0], "PASS")
+
+    def test_l4_a_timeout_or_a_crash_is_not_settled(self):
+        for rc in ("a timeout", -9):
+            word, _ = plancheck.judge([(rc, ""), (0, OK)], [rec(), rec()], "box", CHANGED)
+            self.assertEqual(word, "NOT SETTLED", rc)
+
+
 if __name__ == "__main__":
     unittest.main()
