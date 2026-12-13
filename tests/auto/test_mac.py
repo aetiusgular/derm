@@ -501,7 +501,13 @@ class Installed(AutoCase):
     def setUp(self):
         super().setUp()
         self.pins = pins(self.tmp)
-        self.write_cfg(mac_pins=self.pins, mac_key=str(self.tmp / "key"))
+        # Changed with review round 17 (the pins nit): the pins are always
+        # mac.PINS, as the unit's conditions name them; config no longer moves
+        # them, so the tests point the module's own constant at theirs.
+        p = unittest.mock.patch.object(rig, "PINS", self.pins)
+        p.start()
+        self.addCleanup(p.stop)
+        self.write_cfg(mac_key=str(self.tmp / "key"))
 
     def queue_remote(self, req):
         c = self.tmp / "pusher"
@@ -544,9 +550,19 @@ class Installed(AutoCase):
         self.assertIsNone(self.remote_file("results/m-20261204-1001/result.json"))
 
     def test_the_pins_that_cannot_be_read_run_nothing(self):
-        self.write_cfg(mac_pins=str(self.tmp / "no-pins"))
-        self.queue_remote({"id": "m-20261204-1002", "steps": ["versions"]})
-        self.assertEqual(rig.main([]), 2)
+        # Changed with the pins nit: the pins moved by mac.PINS, not config.
+        with unittest.mock.patch.object(rig, "PINS", str(self.tmp / "no-pins")):
+            self.queue_remote({"id": "m-20261204-1002", "steps": ["versions"]})
+            self.assertEqual(rig.main([]), 2)
+
+    def test_nit_config_cannot_move_the_pins_from_where_the_unit_looks(self):
+        other = self.tmp / "other-pins"
+        other.mkdir()
+        self.write_cfg(mac_pins=str(other), mac_key=str(self.tmp / "key"))
+        self.queue_remote({"id": "m-20261204-1003", "steps": ["versions"]})
+        seen = []
+        rig.run(rig.load_cfg(), runner=lambda argv, limit: seen.append(argv) or (0, OK_OUT))
+        self.assertIn("UserKnownHostsFile=%s/known_hosts" % self.pins, seen[0])
 
 
 class Wiring(unittest.TestCase):
@@ -728,3 +744,82 @@ class WriteHold(unittest.TestCase):
                          "refused")
         text = (self.repo / "results/m-20261213-1900/result.json").read_text()
         self.assertNotIn("s3cretvalue", text)
+
+
+class Kept(unittest.TestCase):
+    """Review AM-4 and AM-3: the kept result removes only its own request,
+    and is saved scrubbed, 0600, never through a link."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.repo = self.d / "repo"
+        (self.repo / rig.QUEUE).mkdir(parents=True)
+        self.conf = dict(rig.load_conf(pins(self.d)), secrets=["s3cretvalue"])
+        self.tries = self.d / "mac-tries.json"
+        self.pending = self.tries.with_name("mac-pending.json")
+
+    def keep(self, rid, queue):
+        runs = [{"step": "versions", "result": "pass", "rc": 0, "seconds": 1, "log": OK_OUT}]
+        self.pending.write_text(json.dumps({"id": rid, "status": "done", "at": "x", "queue": queue, "runs": runs}))
+
+    def test_am4_a_kept_result_does_not_delete_a_queue_file_that_now_holds_another_request(self):
+        # The reviewer's case (/tmp/r17/pend): a kept m-...1900 whose a.json
+        # was rewritten to hold m-...2000.
+        self.keep("m-20261213-1900", "a.json")
+        a = self.repo / rig.QUEUE / "a.json"
+        a.write_text(json.dumps({"id": "m-20261213-2000", "steps": ["versions"]}))
+        self.assertEqual(rig.handle(self.repo, self.conf, lambda *x: self.fail("ran"), self.tries, "y"),
+                         ("done", "m-20261213-1900"))
+        self.assertTrue((self.repo / "results/m-20261213-1900/result.json").exists())
+        self.assertTrue(a.exists())
+        # And m-...2000 then runs.
+        self.assertEqual(rig.handle(self.repo, self.conf, lambda argv, limit: (0, OK_OUT), self.tries, "z"),
+                         ("done", "m-20261213-2000"))
+
+    def test_am4_a_kept_queue_value_that_is_not_a_bare_json_name_removes_nothing(self):
+        (self.repo / "state.json").write_text("{}")
+        for bad in ("../../state.json", "../state.json", "sub/a.json", "a", ".json", "a.json/", "/abs.json"):
+            with self.subTest(queue=bad):
+                rid = "m-20261213-19%02d" % len(bad)
+                self.keep(rid, bad)
+                rig.handle(self.repo, self.conf, lambda *x: self.fail("ran"), self.tries, "y")
+                self.assertTrue((self.repo / "state.json").exists())
+                self.assertFalse(self.pending.exists())
+
+    def test_am4_a_queue_name_that_is_a_link_is_not_removed(self):
+        target = self.d / "target.json"
+        target.write_text(json.dumps({"id": "m-20261213-1900"}))
+        (self.repo / rig.QUEUE / "a.json").symlink_to(target)
+        self.keep("m-20261213-1900", "a.json")
+        with self.assertRaises(rig.LinkError):
+            rig.handle(self.repo, self.conf, lambda *x: self.fail("ran"), self.tries, "y")
+        self.assertTrue(target.exists())
+
+    def test_am3_the_kept_file_is_scrubbed_and_0600(self):
+        (self.repo / rig.QUEUE / "m-20261213-1900.json").write_text(
+            json.dumps({"id": "m-20261213-1900", "steps": ["versions"]}))
+
+        @contextlib.contextmanager
+        def failing(phase):
+            if phase == "write":
+                raise rig.LinkError("a link")
+            yield
+
+        with self.assertRaises(rig.LinkError):
+            rig.handle(self.repo, self.conf, lambda argv, limit: (0, OK_OUT + "key s3cretvalue here\n"), self.tries,
+                       "y", locked=failing)
+        self.assertNotIn("s3cretvalue", self.pending.read_text())
+        self.assertEqual(os.stat(self.pending).st_mode & 0o777, 0o600)
+
+    def test_am3_the_kept_file_is_never_written_through_a_link_at_its_temporary_name(self):
+        target = self.d / "elsewhere"
+        target.write_text("keep me\n")
+        tmp = self.pending.with_name(self.pending.name + ".new")
+        tmp.symlink_to(target)
+        rig._save_kept(self.pending, {"id": "m-20261213-1900", "runs": []})
+        self.assertEqual(target.read_text(), "keep me\n")
+        self.assertEqual(json.loads(self.pending.read_text())["id"], "m-20261213-1900")
+        self.assertFalse(tmp.is_symlink())
+        self.assertEqual(os.stat(self.pending).st_mode & 0o777, 0o600)

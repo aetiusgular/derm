@@ -7,8 +7,9 @@ with the worker's hardening; the results repository through common's
 results_lock, sync (and its wall), commit_push and scrub_tree, as the worker.
 
 Root's pins, written by Tony's rig block (scripts/auto/mac/rig-block.sh) and
-read-only to derm-auto under the unit's ProtectSystem=strict (config keys
-mac_pins and mac_key to move them):
+read-only to derm-auto under the unit's ProtectSystem=strict. They are
+always here, where the unit's ConditionPathExists looks (review round 17);
+config key mac_key moves the runner key:
   /etc/derm-auto/mac/known_hosts   one line: <mac 100.x> ssh-ed25519 <key>
   /etc/derm-auto/mac/mac.json      {"addr": ..., "user": "derm-runner", "allowUndo": false}
 """
@@ -25,7 +26,7 @@ import time
 from pathlib import Path
 
 from .common import LinkError, commit_push, ensure_results, iso, journal, known_secrets, load_cfg, now, results_lock, sync
-from .scrub import scrub_tree
+from .scrub import scrub_text, scrub_tree
 
 ROOT = "/var/lib/derm-auto"
 KEY = ROOT + "/.ssh/mac-runner"
@@ -211,6 +212,52 @@ def run_steps(conf, steps, runner, after=None):
     return runs
 
 
+# A kept request's queue file name: a bare *.json name, no folder (AM-4).
+QUEUE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.json\Z")
+
+
+def _save_kept(path, obj):
+    """The kept result (review AM-3): written to a new file of its own, 0600,
+    never through a link (O_EXCL, O_NOFOLLOW), synced, then put in place by
+    rename, so a reader sees the old file or the whole new one."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".new")
+    if os.path.lexists(tmp):
+        os.unlink(tmp)  # a leftover, or a link: the name goes, never its target
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        os.write(fd, (json.dumps(obj, sort_keys=True) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
+def _own_request(repo, name, rid):
+    """Whether queue/mac/<name> is a plain file holding request `rid` itself
+    (review AM-4): only then does the kept result remove it."""
+    if not isinstance(name, str) or not QUEUE_NAME.match(name):
+        print("auto-mac: the kept result's queue name %r is not a bare .json name; no queue file removed" % name,
+              file=sys.stderr)
+        return False
+    _no_links(repo, "queue", QUEUE, "%s/%s" % (QUEUE, name))
+    qp = Path(repo) / QUEUE / name
+    try:
+        if not stat.S_ISREG(os.lstat(qp).st_mode):
+            return False
+        fd = os.open(qp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd) as f:
+            req = json.loads(f.read())
+    except (OSError, ValueError):
+        return False
+    return isinstance(req, dict) and req.get("id") == rid
+
+
 def _write_json(path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".new")
@@ -378,7 +425,7 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
             kept = _run(conf, runner, tries_path, at, qp, req, rid, mark)
             if kept is None:
                 return "held", rid
-            _write_json(pending, kept)
+            _save_kept(pending, kept)
         return _write(repo, conf, locked, kept, mark, pending)
     finally:
         with locked("clear"):
@@ -400,6 +447,11 @@ def _run(conf, runner, tries_path, at, qp, req, rid, mark):
         status = "done"
     tries.pop(rid, None)
     _write_json(Path(tries_path), tries)
+    # Review AM-3: scrubbed with every secret this loop holds before it is
+    # saved anywhere, as write_result scrubs the result's tree.
+    secrets = conf.get("secrets") or []
+    for r in runs:
+        r["log"] = scrub_text(r["log"], secrets)[0]
     return {"id": rid, "status": status, "at": at, "queue": qp.name, "runs": runs}
 
 
@@ -408,16 +460,17 @@ def _write(repo, conf, locked, kept, mark, pending):
     the queue; the kept file goes only once the hold (and its commit and push)
     has ended without an error (review AM-1)."""
     rid = kept["id"]
-    qp = Path(repo) / QUEUE / kept["queue"]
+    name = kept.get("queue")
     with locked("write"):
         _mark(mark, rid)  # review RG-9: renewed once the lock is ours
         # A link raises LinkError, and the kept result waits for the next run.
-        _no_links(repo, "queue", QUEUE, "%s/%s" % (QUEUE, qp.name), "results", "results/" + rid)
+        _no_links(repo, "queue", QUEUE, "results", "results/" + rid)
         _folders(repo, "queue", QUEUE, "results")
         if not os.path.lexists(Path(repo) / "results" / rid):
             write_result(repo, rid, kept["status"], kept["at"], kept["runs"], secrets=conf.get("secrets"))
-        if os.path.lexists(qp):
-            qp.unlink()
+        # Review AM-4: only the request's own file, by its own id.
+        if _own_request(repo, name, rid):
+            (Path(repo) / QUEUE / name).unlink()
         _mark(mark, rid)  # review RG-9: and again before the commit and push
     pending.unlink(missing_ok=True)
     return kept["status"], rid
@@ -429,7 +482,7 @@ def run(cfg, runner=run_ssh):
     file of the clone is read (W-1, A-1), and pushes after."""
     root = Path(cfg["root"])
     repo = Path(cfg["results"])
-    pins = cfg.get("mac_pins", PINS)
+    pins = PINS  # always where the unit's conditions look (review round 17)
     conf = dict(load_conf(pins), key=cfg.get("mac_key", str(root / ".ssh" / "mac-runner")), pins=pins,
                 secrets=known_secrets(cfg))
     at = iso(now())
