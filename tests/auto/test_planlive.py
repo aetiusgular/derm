@@ -961,5 +961,60 @@ class V3Fix2(unittest.TestCase):
         self.assertIn('DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT', src)
 
 
+class V3Fix3(unittest.TestCase):
+    """Review of e2d441a2: G4v3c-M1 and L2, from r-20261213-0738's own lines."""
+
+    SBX = ("  sbx: sbx is not installed (no sbx on PATH). To use it: curl -fsSL https://get.docker.com | sudo "
+           "REPO_ONLY=1 sh, then sudo apt install docker-sbx and sbx login (Ubuntu 24.04 or later, KVM, your user in "
+           "the kvm group)")
+    STOP = ("derm run: stopped: no boundary, and no one is at a terminal to answer (stdin or stderr is not a "
+            "terminal). To run without one anyway, pass --boundary none, or set \"boundary\": {\"preAnswer\": "
+            "\"run-as-you\"} in ~/.derm/settings.json")
+    KERNEL = ("derm run: an agent account cannot keep the agent from its sign-ins without Landlock, and it is switched "
+              "off in this kernel (6.8.0), so no chat starts on one here. No flag, setting or earlier answer changes "
+              "this (--ungated and boundary.preAnswer among them); not starting the harness")
+
+    def test_m1_no_boundary_is_named(self):
+        for err in (self.SBX + "\n" + self.STOP, self.STOP, self.SBX):
+            self.assertEqual(planlive.c48_judge(2, err, False),
+                             "not settled: derm did not take the account path (no boundary)")
+
+    def test_m1_the_kernels_refusal_is_named(self):
+        self.assertEqual(planlive.c48_judge(2, self.KERNEL, False),
+                         "not settled: the kernel's refusal came first: no account chat starts on this kernel")
+
+    RUST = r"""
+    #[test]
+    fn v3_planlives_c48_line_is_an_account_chat_with_no_boundary() {
+        let words = s(&[
+            "claude-code",
+            "--boundary",
+            "none",
+            "--account",
+            "box",
+            "--cwd",
+            "/srv/agents/pa",
+            "--",
+            "-p",
+            "--input-format",
+            "stream-json",
+        ]);
+        let a = parse(&words).unwrap();
+        let without = s(&["claude-code", "--account", "box"]);
+    }
+"""
+
+    def test_l2_c48_argv_is_read_against_derms_own_test(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "args.rs")
+            p.write_text(self.RUST)
+            self.assertEqual(planlive.derms_c48_words(str(p)), planlive.C48_ARGV("box", "/srv/agents/pa")[1:])
+            p.write_text(self.RUST.replace('"--boundary",\n            "none",\n', ""))
+            self.assertNotEqual(planlive.derms_c48_words(str(p)), planlive.C48_ARGV("box", "/srv/agents/pa")[1:])
+            p.write_text("fn other() {}")
+            with self.assertRaises(planinfo.Told):
+                planlive.derms_c48_words(str(p))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,12 @@
 # refusal, exit 1, with no Claude Code process of the account. Codex gets
 # "route B", "route B needs <hosts>" or "not settled"; ../planlive.py says when.
 #
+# The line is held to derm's own run::args test (read from the build's
+# args.rs). A derm build without C48 would launch a driven Claude Code as the
+# account, with stdin /dev/null, so most likely no model turn (I); the step
+# then says "not settled". Its process looks come before and after derm runs,
+# so they may miss a process that started and ended in between.
+#
 # A pass shows whether each harness asks its vendor, and which hosts; it
 # shows nothing about derm's own tunnel (a stand-in keeps its rules).
 # "Asked the vendor" means a vendor host sent bytes back through the tunnel;

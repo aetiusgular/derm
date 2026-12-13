@@ -313,6 +313,13 @@ def c48_judge(rc, err, started):
         return "not settled: whether a Claude Code process of the account runs was not read"
     if started:
         return "not settled: a Claude Code process of the account is running"
+    # Review G4v3c-M1: the path derm took, before the exit code (2 is
+    # STOPPED for both of these, boundary/mod.rs:65).
+    lines = [x.strip() for x in err.splitlines()]
+    if any(x.startswith("derm run: stopped: no boundary") or x.startswith("sbx: sbx is not installed") for x in lines):
+        return "not settled: derm did not take the account path (no boundary)"
+    if any("No flag, setting or earlier answer changes this" in x for x in lines):
+        return "not settled: the kernel's refusal came first: no account chat starts on this kernel"
     if rc != 1:
         return f"not settled: derm exited {rc}, not 1"
     if C48_LINE not in [x.strip() for x in err.splitlines()]:
@@ -338,6 +345,22 @@ def C48_ARGV(account, cwd):  # noqa: N802 (a fixed line, named as one)
     (r-20261213-0738)."""
     return ["run", "claude-code", "--boundary", "none", "--account", account, "--cwd", cwd, "--", "-p",
             "--input-format", "stream-json"]
+
+
+def derms_c48_words(args_rs):
+    """Review G4v3c-L2: the word list of derm's own run::args test for this
+    line (`v3_planlives_c48_line_is_an_account_chat_with_no_boundary`, opt/g4
+    c8f86703), read from the build under test, so C48_ARGV cannot drift."""
+    import re
+    try:
+        with open(args_rs, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        raise planinfo.Told(f"derm's run::args was not read ({type(e).__name__})") from None
+    m = re.search(r"fn v3_planlives_c48_line_is_an_account_chat_with_no_boundary\(\)\s*\{.*?s\(&\[(.*?)\]\)", text, re.S)
+    if not m:
+        raise planinfo.Told("derm's run::args has no test of this step's line, so the line is not held to derm's parser")
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1))
 
 
 def c48(derm, person, account, cwd, user):
@@ -762,6 +785,10 @@ def main(user, stores, harness_rs=None, derm=None, person=None, account=None, cw
     planinfo.on_term()
     if harness_rs:
         set_hosts(harness_rs)
+    if derm and harness_rs:
+        args_rs = os.path.join(os.path.dirname(harness_rs), "args.rs")
+        if derms_c48_words(args_rs) != C48_ARGV(account, cwd)[1:]:
+            raise planinfo.Told("the step's C48 line differs from the one derm's run::args test holds")
     if not derm and "api.anthropic.com" not in HOSTS["claude-code"]:
         print(UP_FRONT)
     first = control(user)
