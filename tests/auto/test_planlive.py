@@ -5,6 +5,7 @@ import base64
 import contextlib
 import io
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -858,24 +859,91 @@ class V3(unittest.TestCase):
         self.assertTrue(text.endswith("PASS: " + planlive.V3_LINE + "\n"), text)
 
     def test_the_c48_run_is_derms_driven_claude_code_line_as_the_person(self):
+        # Changed in review fix G4v3-L2 and L3: derm starts in its own session
+        # (Popen, start_new_session) with `env -i` and a minimal environment;
+        # it was `subprocess.run` with root's environment.
         got = {}
 
-        def run(argv, **kw):
-            got["argv"], got["kw"] = argv, kw
-            return subprocess.CompletedProcess(argv, 1, "", self.REFUSAL + "\n")
+        class P:
+            def __init__(self, argv, **kw):
+                got["argv"], got["kw"] = argv, kw
+                self.pid, self.returncode = 4242, 1
 
-        with mock.patch.object(planlive.subprocess, "run", run), \
+            def communicate(self, timeout=None):
+                got["timeout"] = timeout
+                return "", REFUSAL_FOR_TESTS + "\n"
+
+        with mock.patch.object(planlive.subprocess, "Popen", P), \
                 mock.patch.object(planlive, "account_started", return_value=False), \
                 mock.patch.object(planlive.pwd, "getpwnam", return_value=mock.Mock(pw_uid=1001)), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(planlive.c48("/usr/local/bin/derm", "tester", "box", "/srv/agents/pa", "derm-box"),
                              planlive.C48)
         a = got["argv"]
-        self.assertEqual(a[:3], ["/usr/sbin/runuser", "-u", "tester"])
+        self.assertEqual(a[:6], ["/usr/sbin/runuser", "-u", "tester", "--", "/usr/bin/env", "-i"])
+        self.assertEqual(a[6:10], ["HOME=/home/tester", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
+                                   "XDG_RUNTIME_DIR=/run/user/1001"])
         i = a.index("/usr/local/bin/derm")
         self.assertEqual(a[i:], ["/usr/local/bin/derm", "run", "claude-code", "--account", "box", "--cwd", "/srv/agents/pa",
                                  "--", "-p", "--input-format", "stream-json"])
         self.assertEqual(got["kw"].get("stdin"), subprocess.DEVNULL)
+        self.assertTrue(got["kw"].get("start_new_session"))
+        self.assertEqual(got["timeout"], planlive.LIMIT)
+
+
+REFUSAL_FOR_TESTS = V3.REFUSAL
+
+
+class V3Fix1(unittest.TestCase):
+    """Review fix round 1 of 15084615: G4v3-M1, L1 to L4."""
+
+    DRIVEN = ("derm run: a program drives this chat, and that program can turn derm's gate off: start it only with a "
+              "program you trust.")
+    ORG = ("derm landlock: /var/lib/derm/agents/box/projects/p/home/.claude/remote-settings.json is there and is not an "
+           "empty JSON object. Claude Code treats that file as settings from your organization, and derm cannot tell who "
+           "wrote it. If this account's sign-in is a Team or Enterprise one, do not use it here: your organization's "
+           "settings can turn derm's gate off, and derm cannot see that. Sign in with a personal plan. On a personal plan, "
+           "a chat may have written the file. Remove it as the account and start the chat again; not starting the harness")
+
+    def test_m1_a_build_without_c48_refused_for_another_reason_is_not_settled(self):
+        got = planlive.c48_judge(1, self.DRIVEN + "\n" + self.ORG + "\n", False)
+        self.assertTrue(got.startswith("not settled: ") and "C48" in got, got)
+        # C48's whole sentence, on a line of its own, passes.
+        self.assertEqual(planlive.c48_judge(1, "derm run: x\n" + V3.REFUSAL + "\n", False), planlive.C48)
+        # Its words spread over lines do not.
+        self.assertNotEqual(planlive.c48_judge(1, V3.REFUSAL.replace("; run Claude", ";\nrun Claude"), False), planlive.C48)
+
+    def test_l1_only_pgreps_exit_1_is_none(self):
+        for rc, want in [(0, True), (1, False), (2, None), (3, None)]:
+            with mock.patch.object(planlive.subprocess, "run",
+                                   return_value=subprocess.CompletedProcess([], rc)) as run:
+                self.assertIs(planlive.account_started("derm-box"), want, rc)
+            self.assertEqual(run.call_args[0][0], ["pgrep", "-u", "derm-box", "-x", "claude"])
+        got = planlive.c48_judge(1, V3.REFUSAL, None)
+        self.assertTrue(got.startswith("not settled: ") and "not read" in got, got)
+
+    def test_l2_a_timeout_ends_derms_whole_process_group(self):
+        killed = []
+
+        class P:
+            pid, returncode = 4343, None
+
+            def __init__(self, argv, **kw):
+                self.kw = kw
+
+            def communicate(self, timeout=None):
+                if timeout is not None:
+                    raise subprocess.TimeoutExpired("derm", timeout)
+                return "", ""
+
+        with mock.patch.object(planlive.subprocess, "Popen", P), \
+                mock.patch.object(planlive.os, "killpg", lambda pid, sig: killed.append((pid, sig))), \
+                mock.patch.object(planlive, "account_started", return_value=False), \
+                mock.patch.object(planlive.pwd, "getpwnam", return_value=mock.Mock(pw_uid=1001)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            got = planlive.c48("/usr/local/bin/derm", "tester", "box", "/srv/agents/pa", "derm-box")
+        self.assertEqual(killed, [(4343, signal.SIGKILL)])
+        self.assertTrue(got.startswith("not settled: "), got)
 
 
 if __name__ == "__main__":

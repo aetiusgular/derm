@@ -128,7 +128,15 @@ ALL_B = "route B for each harness: the vendor confirmed each plan through admitt
 # account stays refused (C48), and no Claude Code plan check is built, so with
 # derm's line given the step checks that refusal instead of Claude Code's route.
 C48 = "refused by C48"
-C48_WORDS = ("a program drives this chat", "Team or Enterprise", "not starting the harness")
+# C48's own refusal, whole, as derm prints it on one line: `policy_file::refusal`
+# with `plan_known("claude-code")` (opt/g4 policy_file.rs:267-277), after
+# "derm run: " (run/mod.rs:238). Review G4v3-M1: three common phrases were
+# also in derm's DRIVEN line and C41's organization-settings refusal.
+C48_LINE = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that program "
+            "cannot change; the chat does not start: derm cannot yet tell whether this account's Claude Code sign-in is "
+            "a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot "
+            "drive a Claude Code chat on an agent account yet; run Claude Code in a terminal, or without an account; "
+            "not starting the harness")
 V3_LINE = "Codex: route B, the vendor confirmed its plan through admitted hosts only; Claude Code: " + C48 + \
     ", a chat a program drives does not start on the account"
 # Review R3-L2: what a rewritten stored sign-in does not tell apart.
@@ -298,36 +306,51 @@ def route(verdicts):
 
 
 def c48_judge(rc, err, started):
-    """Claude Code's verdict under G4 v3: C48's refusal from derm, exit 1, and
-    no Claude Code process of the account; anything else is not settled."""
+    """Claude Code's verdict under G4 v3: C48's whole refusal on a line of its
+    own, exit 1, and no Claude Code process of the account (`started` False;
+    None is "not read"); anything else is not settled."""
+    if started is None:
+        return "not settled: whether a Claude Code process of the account runs was not read"
     if started:
-        return "not settled: a Claude Code process of the account started"
+        return "not settled: a Claude Code process of the account is running"
     if rc != 1:
         return f"not settled: derm exited {rc}, not 1"
-    if not all(w in err for w in C48_WORDS):
+    if C48_LINE not in [x.strip() for x in err.splitlines()]:
         return "not settled: derm's refusal is not C48's refusal"
     return C48
 
 
 def account_started(user):
-    """Whether a Claude Code process of `user` is running."""
-    r = subprocess.run(["pgrep", "-u", user, "-f", "claude"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       check=False)
-    return r.returncode == 0
+    """Whether a process named exactly `claude` of `user` runs: True, False
+    (pgrep's exit 1 alone), or None when pgrep could not say (review
+    G4v3-L1)."""
+    r = subprocess.run(["pgrep", "-u", user, "-x", "claude"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, check=False)
+    return {0: True, 1: False}.get(r.returncode)
 
 
 def c48(derm, person, account, cwd, user):
     """derm's driven Claude Code line on the account, as the person, with no
     input: C48 refuses it before anything runs as the account."""
     uid = pwd.getpwnam(person).pw_uid
-    argv = ["/usr/sbin/runuser", "-u", person, "--", "env", f"HOME=/home/{person}", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+    # Review G4v3-L3: a minimal environment, as planinfo.start gives.
+    argv = ["/usr/sbin/runuser", "-u", person, "--", "/usr/bin/env", "-i", f"HOME=/home/{person}",
+            "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             derm, "run", "claude-code", "--account", account, "--cwd", cwd, "--", "-p", "--input-format", "stream-json"]
+    before = account_started(user)
+    # Review G4v3-L2: its own session, so a timeout ends derm and all it started.
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=True)
     try:
-        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT, check=False)
-        rc, err = r.returncode, r.stderr
+        err = p.communicate(timeout=LIMIT)[1]
+        rc = p.returncode
     except subprocess.TimeoutExpired:
-        rc, err = "a timeout", ""
-    started = account_started(user)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(p.pid, signal.SIGKILL)
+        err = p.communicate()[1] or ""
+        rc = "a timeout"
+    after = account_started(user)
+    started = None if None in (before, after) else before or after
     print(f"claude-code, a chat a program drives, through derm on the account:\n    derm exited {rc}")
     for line in [x for x in err.splitlines() if x.strip()][-3:]:
         print("    derm said: " + "".join(c for c in line if c.isprintable())[:600])
