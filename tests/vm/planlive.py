@@ -1,6 +1,10 @@
 """Step planlive (goal G4, the plan check's route B): does each harness ask its
-vendor for the plan when it may reach the hosts derm's sign-in tunnel admits,
-and does it answer with a plan? No model turn.
+vendor for the plan when it may reach the hosts an account chat's tunnel
+admits, and does the vendor confirm it? No model turn.
+
+Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel
+does not admit. So as derm stands, Claude Code's verdict cannot be "route B":
+at most "route B needs api.anthropic.com", which is Tony's call.
 
 A pass shows whether each harness asks its vendor, and which hosts. It shows
 nothing about derm's own tunnel: the tunnel here is a stand-in, since derm opens
@@ -10,43 +14,58 @@ the hosts an account chat's tunnel admits (`run/harness.rs`
 `account_sign_in_hosts`, read from the build under test) on 443 alone, with this
 run's proxy credential, to a public address, the bytes passed on unread.
 
+Each harness gets one verdict (review R3-H1):
+- "route B": the vendor confirmed the plan, and derm refused no host;
+- "route B needs <hosts>": derm refused those hosts (adding them is Tony's call);
+- "not settled": anything else. No sign is no information.
+
 "Asked the vendor" means a vendor host sent bytes back through the tunnel. It
-does not show that the plan was what the harness requested. A plan counts as the
-vendor's (outcome "answered with a plan") only with the server's own sign
-(review R2-H1):
+does not show that the plan was what the harness requested. The vendor's sign:
 - Claude Code: its debug file says "profile re-read confirms the stored login
-  plan" and never "Failed to fetch oauth profile". Both are written by its
-  profile fetch after `GET /api/oauth/profile` (2.1.308's readable copy of its
-  code, at byte offsets 242036327 and 242050299 of the bundled binary; the
-  same strings are in 2.1.346; the VM's 2.1.322 sits between them: inferred).
+  plan" or "recorded the stored login plan", and never "Failed to fetch oauth
+  profile". The reading is V by read at 2.1.308 (the readable copy of its code in
+  the Python SDK's bundled binary), V by strings at 2.1.346, and inferred at any
+  other version: the output prints which. Byte offsets in 2.1.308:
+  `BASE_API_URL` "https://api.anthropic.com" at 239196003; the profile fetch
+  `iy`, `GET ${BASE_API_URL}/api/oauth/profile`, at 242036664; a "Failed to
+  fetch oauth profile" site at 242036327; "recorded the stored login plan" at
+  242050299; "profile re-read confirms the stored login plan" at 242050397. They
+  are written by `t`, the debug logger (`function t(e,n={level:"debug"})` at
+  239018381); that it reaches the --debug-file file is inferred, not traced.
+  Its silent paths (2.1.308, the review's reading):
+  - no fetch while the cached profile is under 24 h old (`IWo` at byte
+    242048205; `ly=86400000` at byte 242039361);
+  - no line once the stored plan's source is sign_in (`VM` at byte 242049908;
+    `gJs`, which sets it, at byte 242286499);
+  - "Failed to fetch" only when up(r) holds; other errors write no line;
+  - `IWo` is not awaited in `init()` (byte 255681017), and `auth status` ends in
+    process.exit, so the fetch can be cut off.
 - Codex: its stored `auth.json` changed size or time (lstat, no content), which
   Codex 0.167.2 does only after a refresh answer from the server
-  (`login/src/auth/manager.rs:1726-1775, 3612-3680`). A refresh answer without a
-  new id_token leaves the plan the old token named: that is not told apart.
-Every host derm refused is named, and no "route B" line is given with one.
-
-The account's table rejects DNS to loopback too (packaging/linux/agent-user/
-accounts.py:288), so a program that resolves a name before it uses the proxy
-fails there and reads as "asked nothing"; the step reports that rule's reject
-count during the run where root can read it (`nft -j`).
-
-- Claude Code: `claude --debug-file <f> auth status --json`. Of the debug file
-  only three fixed lines are counted; nothing else of it is printed.
-- Codex: `account/read` with `refreshToken: true`, which asks the vendor for a
-  new token first (app-server account_processor.rs `refresh_token_if_requested`).
-  It can rewrite the stored sign-in: the volume's listing shows it. Each program
-  gets LIMIT seconds: Codex waits up to 45 s for a renewal
+  (`login/src/auth/manager.rs:1726-1775, 3612-3680`). Not told apart, and said in
+  the output: a refresh answer with no new id_token, which leaves the plan the
+  old token named; and another process renewing on the same store during the
+  step.
+- Codex: `account/read` with `refreshToken: true` asks the vendor for a new token
+  first (app-server account_processor.rs `refresh_token_if_requested`). It can
+  rewrite the stored sign-in: the volume's listing shows it. Each program gets
+  LIMIT seconds: Codex waits up to 45 s for a renewal
   (`login/src/auth/manager.rs:1787`), and a kill after the vendor took the
   renewal would spend the stored refresh token.
 
-Names still go through the system's resolver, as lookups only (review L-6):
-the vendor's resolver sees them. No connection goes out but through the tunnel,
-which a direct connection as the account, made first, shows (review L-4).
+The account's table rejects DNS to loopback too (packaging/linux/agent-user/
+accounts.py:288), so a program that resolves a name before it uses the proxy
+fails there and reads as "asked nothing". The step prints that rule's reject
+count for every agent account (the table counts them all), as root with
+`nft -j`, or "not read" when the count fell or the table was loaded again
+between the reads. No connection goes out but through the tunnel, which a direct
+connection as the account shows, at the start and again at the end.
 
-Printed, in a `finally`, on every path: what planinfo prints, the tunnel's rows (a
-known name, else "another name"; the verdict; byte counts), the fixed lines'
-counts, a program a limit ended, and per harness "asked the vendor" and
-"answered with a plan". The last line is "route B" or "route A needed".
+Printed, in a `finally`, on every path: what planinfo prints, each program's
+version, the tunnel's rows (a known name, else "another name"; the verdict; byte
+counts), the debug lines' counts, the refused known hosts, a program a limit
+ended, per harness "asked the vendor", "answered with a plan", an outcome and
+its route verdict. The last line joins the verdicts.
 """
 
 import base64
@@ -79,6 +98,15 @@ KNOWN = set().union(*HOSTS.values()) | {"api.anthropic.com"}
 # Each harness's one outcome (review M-1).
 PLAN = "answered with a plan"
 NOTHING = "asked nothing"
+# Said first (review R3-H1).
+UP_FRONT = ("Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel does not admit, "
+            "so as derm stands its verdict cannot be route B")
+ALL_B = "route B for each harness: the vendor confirmed each plan through admitted hosts only"
+# Review R3-L2: what a rewritten stored sign-in does not tell apart.
+CODEX_BLIND = ("plan from a new id_token: not checked; another process renewing on the same store during the step "
+               "would look the same")
+# Where the reading of Claude Code's debug lines is V (review R3-M2).
+READ_AT, STRINGS_AT = "2.1.308", "2.1.346"
 NFT = "/usr/sbin/nft"
 # The address of the control (review M-2), and what the account's table makes
 # of a connection to it: `reject with icmpx admin-prohibited`, EHOSTUNREACH for
@@ -222,13 +250,11 @@ def has_plan(answer):
     return isinstance(plan, str) and plan in planinfo.PLANS
 
 
-def route(results, refused=()):
-    """The last line, from each harness's outcome and every host derm refused."""
-    other = ([f"derm refused {', '.join(sorted(set(refused)))}"] if refused else []) + \
-        [f"{h} {o}" for h, o in results.items() if o != PLAN]
-    if not other:
-        return "route B: each harness asked its vendor and answered with a plan"
-    return "route A needed: " + "; ".join(other)
+def route(verdicts):
+    """The last line, from each harness's verdict."""
+    if verdicts and all(v == "route B" for v in verdicts.values()):
+        return ALL_B
+    return "; ".join(f"{h}: {v}" for h, v in verdicts.items() if v != "route B")
 
 
 def strip_comments(text):
@@ -265,35 +291,83 @@ def strip_comments(text):
     return "".join(out)
 
 
+def scan(code):
+    """Brace depth at each place of comment-free Rust, and the places of every
+    `;`, `{` and `}` outside strings and char literals."""
+    depth, marks, d, i, n = [0] * (len(code) + 1), [], 0, 0, len(code)
+    while i < n:
+        c = code[i]
+        if c == '"':
+            j = i + 1
+            while j < n and code[j] != '"':
+                j += 2 if code[j] == "\\" else 1
+            for k in range(i, min(j + 1, n)):
+                depth[k] = d
+            i = j + 1
+            continue
+        if c == "'" and (code.startswith("\\", i + 1) or code[i + 2:i + 3] == "'"):
+            j = code.find("'", i + 2 if code[i + 1] != "\\" else i + 3)
+            for k in range(i, j + 1):
+                depth[k] = d
+            i = j + 1
+            continue
+        if c in ";{}":
+            marks.append(i)
+            if c == "{":
+                d += 1
+            elif c == "}":
+                d -= 1
+        depth[i] = d
+        i += 1
+    depth[n] = d
+    return depth, marks
+
+
+def plain_item(code, depth, marks, at):
+    """Whether the item starting at `at` is at the top level with no attribute:
+    nothing but its words since the item before (review R3-L3)."""
+    import bisect
+    k = bisect.bisect_left(marks, at)
+    before = code[(marks[k - 1] + 1) if k else 0:at]
+    return depth[at] == 0 and "#[" not in before and "#!" not in before
+
+
 def hosts_from(path):
     """`account_sign_in_hosts` as `run/harness.rs` at `path` writes it, by
     harness. Comments are taken out first; an arm must be `"name" => &[...]`
-    of `"host:443"` literals or of a `pub const NAME: &str = "host:443";` of the
-    same file, defined once with no attribute, or the one `_` line. Anything else
-    is refused, loudly (review R2-M1)."""
+    of `"host:443"` literals or of a constant Rust surely uses: one `const NAME`
+    in the whole file, at the top level, with no attribute, and no `use` that
+    names it; or the one `_` line. Anything else is refused, loudly (reviews
+    R2-M1, R3-L3)."""
     import re
     try:
         with open(path, encoding="utf-8") as f:
             code = strip_comments(f.read())
     except OSError as e:
         raise planinfo.Told(f"derm's host list was not read ({type(e).__name__})") from None
-    consts = {}
-    for attr, name, value in re.findall(r'(#\[[^\]]*\]\s*)?pub\s+const\s+([A-Z_]+)\s*:\s*&str\s*=\s*"([^"]*)"\s*;', code):
-        if attr or name in consts:
-            raise planinfo.Told(f"derm's constant {name} is not plain")
-        consts[name] = value
+    depth, marks = scan(code)
+
+    def const(name):
+        if len(re.findall(r"\bconst\s+" + name + r"\b", code)) != 1 or \
+                re.search(r"\buse\b[^;]*\b" + name + r"\b[^;]*;", code):
+            return None
+        item = re.search(r"(?:\bpub(?:\([^)]*\))?\s+)?\bconst\s+" + name +
+                         r'\s*:\s*&(?:\'static\s+)?str\s*=\s*"([^"]*)"\s*;', code)
+        if not item or not plain_item(code, depth, marks, item.start()):
+            return None
+        return item[1]
 
     def body(name):
-        found = list(re.finditer(r"(#\[[^\]]*\]\s*)?pub\s+fn\s+" + name + r"\s*\(id: &str\)\s*->[^{]*\{", code))
-        if len(found) != 1 or found[0][1]:
+        found = list(re.finditer(r"(?:pub\s+)?fn\s+" + name + r"\s*\(id: &str\)\s*->[^{]*\{", code))
+        if len(found) != 1 or not plain_item(code, depth, marks, found[0].start()):
             raise planinfo.Told(f"derm's {name} was not read plainly")
-        i, depth = found[0].end(), 1
+        i, d = found[0].end(), 1
         start = i
-        while i < len(code) and depth:
+        while i < len(code) and d:
             if code[i] == '"':
                 i = code.index('"', i + 1)
             elif code[i] in "{}":
-                depth += 1 if code[i] == "{" else -1
+                d += 1 if code[i] == "{" else -1
             i += 1
         m = re.fullmatch(r"\s*match\s+id\s*\{(.*)\}\s*", code[start:i - 1], re.S)
         if not m:
@@ -303,7 +377,7 @@ def hosts_from(path):
     def host(word):
         word = word.strip()
         lit = re.fullmatch(r'"([^"]*)"', word)
-        value = lit[1] if lit else consts.get(word) if re.fullmatch(r"[A-Z_]+", word) else None
+        value = lit[1] if lit else const(word) if re.fullmatch(r"[A-Z_]+", word) else None
         h, _, port = (value or "").rpartition(":")
         if port != "443" or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]+", h):
             raise planinfo.Told("derm's host list holds something not plain")
@@ -336,7 +410,8 @@ def hosts_from(path):
 def confirmed_claude(counts):
     """Whether Claude Code's debug file shows the vendor's profile confirming
     the stored plan, and no failed fetch (review R2-H1)."""
-    return isinstance(counts, dict) and counts.get(LINES[0], 0) >= 1 and counts.get(LINES[2], 0) == 0
+    return isinstance(counts, dict) and (counts.get(LINES[0], 0) >= 1 or counts.get(LINES[1], 0) >= 1) \
+        and counts.get(LINES[2], 0) == 0
 
 
 def stored(path):
@@ -351,23 +426,70 @@ def stored(path):
     return st.st_size, st.st_mtime_ns
 
 
-def dns_rejects():
-    """The packets the account's table rejected on port 53 (its `counter`),
-    read as root with `nft -j`; None when it cannot be read (review R2-L1)."""
+def dns_reading():
+    """The table's handle and the packets its port-53 rule rejected (its
+    `counter`), for every agent account, read as root with `nft -j`; None when
+    it cannot be read (reviews R2-L1, R3-L4)."""
     import json
     try:
         r = subprocess.run([NFT, "-j", "list", "table", "inet", "derm_agents"], capture_output=True, text=True,
                            timeout=10, check=False)
-        rules = [x["rule"] for x in json.loads(r.stdout)["nftables"] if "rule" in x]
+        items = json.loads(r.stdout)["nftables"]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
-    for rule in rules:
+    handle = next((x["table"].get("handle") for x in items if isinstance(x, dict) and "table" in x), None)
+    for rule in (x["rule"] for x in items if isinstance(x, dict) and "rule" in x):
         expr = rule.get("expr", [])
         dns = any(isinstance(e, dict) and e.get("match", {}).get("right") == 53 for e in expr)
         counted = [e["counter"]["packets"] for e in expr if isinstance(e, dict) and "counter" in e]
         if dns and counted and any(isinstance(e, dict) and "reject" in e for e in expr):
-            return counted[0]
+            return handle, counted[0]
     return None
+
+
+def dns_rejects():
+    """The packets only, as round 3 read them."""
+    got = dns_reading()
+    return got[1] if got else None
+
+
+def dns_delta(before, after):
+    """The rejects between two readings, or "not read" when either is missing,
+    the table was loaded again (another handle), or the count fell."""
+    if not before or not after or before[0] != after[0] or after[1] < before[1]:
+        return "not read"
+    return str(after[1] - before[1])
+
+
+def reading(version):
+    """What the debug lines' reading rests on at Claude Code `version`."""
+    if version == READ_AT:
+        return f"V by read at {READ_AT}"
+    if version == STRINGS_AT:
+        return f"V by strings at {STRINGS_AT}"
+    return f"V by read at {READ_AT}, V by strings at {STRINGS_AT}, inferred at {version or 'an unread version'}"
+
+
+def version_of(user, home, program):
+    """`<program> --version` as the account: its x.y.z, or None."""
+    import re
+    p = planinfo.start(user, home, {}, [program, "--version"])
+    try:
+        out = p.communicate(timeout=planinfo.LIMIT)[0]
+    except subprocess.TimeoutExpired:
+        return None
+    finally:
+        planinfo.end(p)
+    m = re.search(rb"\d{1,3}\.\d{1,3}\.\d{1,4}", out or b"")
+    return m[0].decode() if m else None
+
+
+def verdict(sign, refused):
+    """A harness's route verdict (review R3-H1)."""
+    if refused:
+        names, it = ", ".join(refused), "it" if len(refused) == 1 else "them"
+        return f"route B needs {names} (derm's account tunnel does not admit {it}; adding {it} is Tony's call)"
+    return "route B" if sign else "not settled"
 
 
 def outcome(rows, plan, confirmed):
@@ -430,6 +552,11 @@ def one(harness, user, store, results=None, refused_all=None):
     try:
         os.chown(home, pwd.getpwnam(user).pw_uid, pwd.getpwnam(user).pw_gid)
         print(f"{harness}, through the tunnel to {', '.join(sorted(HOSTS[harness]))} alone:")
+        program = "claude" if harness == "claude-code" else "codex"
+        version = version_of(user, home, program)
+        print(f"    {program} version: {version or 'not read'}")
+        if harness == "claude-code":
+            print(f"    reading of its debug lines: {reading(version)}")
         if harness == "claude-code":
             call = lambda: planinfo.claude(user, home, store, proxy, ["--debug-file", debug], limit=LIMIT)  # noqa: E731
         else:
@@ -443,8 +570,8 @@ def one(harness, user, store, results=None, refused_all=None):
         return planinfo.measure(ask, [], count=False)
     finally:
         rows = list(tunnel.seen)
-        for name, verdict, up, down in rows:
-            print(f"    tunnel: {name}, {verdict}, {up} bytes out, {down} bytes back")
+        for name, said_row, up, down in rows:
+            print(f"    tunnel: {name}, {said_row}, {up} bytes out, {down} bytes back")
         if not rows:
             print("    tunnel: nothing asked")
         found, confirmed = None, False
@@ -458,6 +585,7 @@ def one(harness, user, store, results=None, refused_all=None):
             confirmed = isinstance(before, tuple) and isinstance(after, tuple) and before != after
             print("    stored sign-in: " + ("rewritten (size or time)" if confirmed else
                                          "unchanged" if before == after and isinstance(after, tuple) else "not read"))
+            print("    not told apart: " + CODEX_BLIND)
         refused = sorted({r[0] for r in rows if r[1].startswith("refused") and r[0] in KNOWN})
         print("    refused known hosts: " + (", ".join(refused) if refused else "none"))
         if refused_all is not None:
@@ -469,8 +597,11 @@ def one(harness, user, store, results=None, refused_all=None):
         print(f"{harness}: answered with a plan: {'yes' if yes[1] else 'no'}")
         said = outcome(rows, yes[1], confirmed)
         print(f"{harness}: outcome: {said}")
+        sign = confirmed and (harness == "claude-code" or yes[1])
+        ruling = verdict(sign, refused)
+        print(f"{harness}: route: {ruling}")
         if results is not None:
-            results[harness] = said
+            results[harness] = ruling
         tunnel.close()
         if home.startswith("/var/tmp/planlive-"):
             shutil.rmtree(home, ignore_errors=True)
@@ -478,28 +609,28 @@ def one(harness, user, store, results=None, refused_all=None):
 
 
 def main(user, stores, harness_rs=None):
+    print(UP_FRONT)
     planinfo.on_term()
     first = control(user)
     if first:
         raise planinfo.Told(first)
     if harness_rs:
         HOSTS.update(hosts_from(harness_rs))
-    dns = dns_rejects()
+    dns = dns_reading()
     bad, results, refused = 0, {}, []
     for h in ("claude-code", "codex"):
         if not stat.S_ISDIR(os.stat(f"{stores}/{h}").st_mode):
             raise planinfo.Told("no sign-in store")
         bad |= planinfo.safely(lambda h=h: (one(h, user, f"{stores}/{h}", results, refused) or planinfo.fail_unsigned()))
-    later = dns_rejects()
-    print("DNS lookups the account's table rejected during the step: " +
-          (str(later - dns) if isinstance(dns, int) and isinstance(later, int) else "not read"))
+    print("DNS lookups the account table rejected during the step, for every agent account: " +
+          dns_delta(dns, dns_reading()))
     last = control(user)
     if last != first:
         raise planinfo.Told(f"the control changed during the step: {first or 'refused as it should be'}, then {last}")
-    verdict = route(results, refused)
-    if bad or not verdict.startswith("route B"):
-        raise planinfo.Told(verdict + ("" if not bad or not verdict.startswith("route B") else ", but a harness failed"))
-    print("PASS: " + verdict)
+    line = route(results)
+    if bad or line != ALL_B:
+        raise planinfo.Told(line + ("" if not bad or line != ALL_B else ", but a harness failed"))
+    print("PASS: " + line)
 
 
 if __name__ == "__main__":

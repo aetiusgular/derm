@@ -20,6 +20,7 @@ import planinfo  # noqa: E402
 import planlive  # noqa: E402
 
 S = "canary"
+NEEDS_API = "route B needs api.anthropic.com (derm's account tunnel does not admit it; adding it is Tony's call)"
 
 
 def ask(t, line, auth=True):
@@ -183,7 +184,10 @@ class Real(unittest.TestCase):
             for h in ("claude-code", "codex"):
                 self.assertIn(f"{h}: asked the vendor: yes\n{h}: answered with a plan: yes\n", text)
             self.assertNotIn(S, text)
-            self.assertTrue(text.endswith("PASS: route B: each harness asked its vendor and answered with a plan\n"), text)
+            # Changed in fix round 4 (R3-H1): one verdict per harness, and this line.
+            self.assertTrue(text.endswith("PASS: " + planlive.ALL_B + "\n"), text)
+            for h in ("claude-code", "codex"):
+                self.assertIn(f"{h}: route: route B\n", text)
 
 
 
@@ -259,10 +263,11 @@ class Round1(unittest.TestCase):
         self.assertTrue(planlive.has_plan(answers["codex"]))
         self.assertFalse(planlive.has_plan({"subscriptionType": "canary"}))
         self.assertFalse(planlive.has_plan({"account": None}))
-        # Changed in fix round 2 (M-1): the route takes each harness's outcome.
-        both = {h: planlive.PLAN for h in rows}
-        self.assertEqual(planlive.route(both), "route B: each harness asked its vendor and answered with a plan")
-        self.assertTrue(planlive.route({**both, "claude-code": planlive.NOTHING}).startswith("route A needed: claude-code"))
+        # Changed in fix round 2 (M-1), and in round 4 (R3-H1): the route line
+        # is made of each harness's own verdict.
+        both = {h: "route B" for h in rows}
+        self.assertEqual(planlive.route(both), planlive.ALL_B)
+        self.assertEqual(planlive.route({**both, "claude-code": "not settled"}), "claude-code: not settled")
 
     def test_l3_a_harness_that_never_asked_does_not_pass(self):
         with tempfile.TemporaryDirectory() as d:
@@ -286,8 +291,9 @@ class Round1(unittest.TestCase):
                 self.assertIn(f"{h}: asked the vendor: no\n", text)
                 self.assertIn(f"{h}: answered with a plan: yes\n", text)
             self.assertNotIn("PASS", text)
-            # Changed in fix round 2 (M-1): the outcome by name.
-            self.assertTrue(text.endswith("FAIL: route A needed: claude-code asked nothing; codex asked nothing\n"), text)
+            # Changed in fix round 2 (M-1), and in round 4 (R3-H1): a harness
+            # that never asked settles nothing; "route A needed" is never said.
+            self.assertTrue(text.endswith("FAIL: claude-code: not settled; codex: not settled\n"), text)
 
     def test_l4_a_direct_connection_must_fail(self):
         # Changed in fix round 2 (M-2): the control is root's reach, then the
@@ -295,7 +301,10 @@ class Round1(unittest.TestCase):
         with mock.patch.object(planlive, "reach", side_effect=["connected", "connected"]), \
                 mock.patch.object(planlive.os, "stat"), contextlib.redirect_stdout(io.StringIO()) as out:
             rc = planinfo.safely(planlive.main, "me", "/stores")
-        self.assertEqual((rc, out.getvalue()), (1, "FAIL: the account reached the internet without the tunnel\n"))
+        # Changed in fix round 4 (R3-H1): the output now starts with the line
+        # that names Claude Code's plan host; the failure follows it, alone.
+        self.assertEqual((rc, out.getvalue()),
+                         (1, planlive.UP_FRONT + "\nFAIL: the account reached the internet without the tunnel\n"))
 
     def test_l5_root_reads_no_link_and_no_fifo(self):
         with tempfile.TemporaryDirectory() as d:
@@ -346,11 +355,13 @@ class Round2(unittest.TestCase):
         # vendor confirmed the plan; these cases hold with its confirmation.
         for want, (rows, plan) in cases.items():
             self.assertEqual(planlive.outcome(rows, plan, True), want.strip(), rows)
-        a = planlive.route({"claude-code": "asked only hosts derm refuses: api.anthropic.com", "codex": planlive.PLAN})
-        b = planlive.route({"claude-code": planlive.NOTHING, "codex": planlive.PLAN})
+        # Changed in fix round 4 (R3-H1): the route line takes each harness's
+        # verdict; a refused host and a harness that never asked still differ.
+        a = planlive.route({"claude-code": planlive.verdict(False, ["api.anthropic.com"]), "codex": "route B"})
+        b = planlive.route({"claude-code": planlive.verdict(False, []), "codex": "route B"})
         self.assertNotEqual(a, b)
-        self.assertEqual(a, "route A needed: claude-code asked only hosts derm refuses: api.anthropic.com")
-        self.assertEqual(b, "route A needed: claude-code asked nothing")
+        self.assertEqual(a, "claude-code: " + NEEDS_API)
+        self.assertEqual(b, "claude-code: not settled")
 
     def test_m2_the_control_passes_only_on_the_firewalls_refusal(self):
         for root, account, want in (
@@ -429,7 +440,10 @@ class Round3(unittest.TestCase):
 
     def test_h1_claude_codes_plan_counts_only_when_the_profile_re_read_confirms_it(self):
         self.assertTrue(planlive.confirmed_claude({planlive.LINES[0]: 1, planlive.LINES[1]: 0, planlive.LINES[2]: 0}))
-        for counts in ({planlive.LINES[0]: 0, planlive.LINES[1]: 1, planlive.LINES[2]: 0},
+        # Changed in fix round 4 (R3-L1): "recorded the stored login plan" is the
+        # vendor's answer too, so it counts; it was taken as no sign.
+        self.assertTrue(planlive.confirmed_claude({planlive.LINES[0]: 0, planlive.LINES[1]: 1, planlive.LINES[2]: 0}))
+        for counts in ({planlive.LINES[0]: 0, planlive.LINES[1]: 0, planlive.LINES[2]: 0},
                        {planlive.LINES[0]: 1, planlive.LINES[1]: 0, planlive.LINES[2]: 1},
                        None, "not a plain file"):
             self.assertFalse(planlive.confirmed_claude(counts), counts)
@@ -442,10 +456,11 @@ class Round3(unittest.TestCase):
                          "asked the vendor, but the plan was not re-read: api.anthropic.com", "a refusal is never hidden")
 
     def test_h1_a_refused_known_host_is_named_and_never_under_route_b(self):
-        self.assertTrue(planlive.route({"claude-code": planlive.PLAN, "codex": planlive.PLAN}, ["api.anthropic.com"])
-                        .startswith("route A needed: derm refused api.anthropic.com"))
-        self.assertEqual(planlive.route({"claude-code": planlive.PLAN, "codex": planlive.PLAN}, []),
-                         "route B: each harness asked its vendor and answered with a plan")
+        # Changed in fix round 4 (R3-H1): a harness's verdict names every host
+        # derm refused, even with the vendor's sign; it is never "route B" then.
+        self.assertEqual(planlive.verdict(True, ["api.anthropic.com"]), NEEDS_API)
+        self.assertEqual(planlive.verdict(True, []), "route B")
+        self.assertEqual(planlive.verdict(False, []), "not settled")
 
     def test_h1_codexs_plan_needs_its_stored_sign_in_rewritten(self):
         with tempfile.TemporaryDirectory() as d:
@@ -491,8 +506,8 @@ class Round3(unittest.TestCase):
             self.assertIn("refused known hosts: none\n", text)
             self.assertIn("stored sign-in: unchanged\n", text)
             self.assertNotIn("PASS", text)
-            self.assertTrue(text.endswith("FAIL: route A needed: derm refused api.anthropic.com; claude-code asked the vendor, "
-                                          "but the plan was not re-read: api.anthropic.com; codex plan source not shown\n"), text)
+            # Changed in fix round 4 (R3-H1): one verdict per harness.
+            self.assertTrue(text.endswith("FAIL: claude-code: " + NEEDS_API + "; codex: not settled\n"), text)
 
     def test_m1_the_reader_refuses_what_it_cannot_read_plainly(self):
         live = '"codex" => &["auth.openai.com:443", CODEX_BACKEND],'
@@ -552,6 +567,97 @@ class Round3(unittest.TestCase):
                 rc = planinfo.safely(planlive.main, "me", d)
         self.assertEqual(rc, 1)
         self.assertIn("FAIL: the control changed during the step", out.getvalue())
+
+
+def edited(test, old, new):
+    """derm's source with one edit, in a folder of the test's own."""
+    assert old in HARNESS_RS, old
+    d = tempfile.mkdtemp()
+    test.addCleanup(lambda: __import__("shutil").rmtree(d))
+    f = Path(d, "harness.rs")
+    f.write_text(HARNESS_RS.replace(old, new))
+    return str(f)
+
+
+class Round4(unittest.TestCase):
+    """Fix round 4 of the review of 176b2fd3: R3-H1, R3-M1, R3-M2, R3-L1 to R3-L4."""
+
+    TEXTS = ("steps/planlive.sh", "planlive.py")
+
+    def text(self):
+        return "".join((VM / f).read_text() for f in self.TEXTS)
+
+    def test_h1_route_a_needed_is_said_nowhere_and_claudes_plan_host_is_named_up_front(self):
+        self.assertNotIn("route A needed", self.text())
+        for f in self.TEXTS:
+            self.assertIn("Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel does not admit",
+                          " ".join((VM / f).read_text().replace("#", " ").split()), f)
+        with mock.patch.object(planlive, "control", side_effect=planinfo.Told("x")), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            planinfo.safely(planlive.main, "me", "/stores")
+        self.assertTrue(out.getvalue().startswith(planlive.UP_FRONT + "\n"), out.getvalue())
+
+    def test_m1_the_silent_paths_are_named(self):
+        text = " ".join(self.text().replace("#", " ").split())
+        for words in ("under 24 h old", "byte 242039361", "sign_in", "byte 242049908", "up(r)", "not awaited",
+                      "byte 255681017", "process.exit"):
+            self.assertIn(words, text, words)
+
+    def test_m2_versions_and_the_reading_are_printed(self):
+        for version, want in (("2.1.308", "V by read at 2.1.308"), ("2.1.346", "V by strings at 2.1.346"),
+                              ("2.1.322", "V by read at 2.1.308, V by strings at 2.1.346, inferred at 2.1.322")):
+            self.assertEqual(planlive.reading(version), want)
+        self.assertEqual(planlive.reading(None), "V by read at 2.1.308, V by strings at 2.1.346, inferred at an unread version")
+        text = " ".join(self.text().replace("#", " ").split())
+        for words in ("242050397", "242050299", "242036327", "239196003", "242036664", "239018381",
+                      "reaches the --debug-file file is inferred"):
+            self.assertIn(words, text, words)
+
+    def test_m2_each_harness_prints_its_version_as_the_account(self):
+        calls = []
+
+        def start(user, home, env, argv):
+            calls.append((user, argv))
+            import subprocess
+            return subprocess.Popen([sys.executable, "-c", "print('2.1.322 (Claude Code)')"], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+
+        with mock.patch.object(planinfo, "start", start):
+            self.assertEqual(planlive.version_of("me", "/tmp", "claude"), "2.1.322")
+        self.assertEqual(calls, [("me", ["claude", "--version"])])
+
+    def test_l2_codexs_blind_spots_are_in_the_output(self):
+        self.assertEqual(planlive.CODEX_BLIND, "plan from a new id_token: not checked; another process renewing on the same "
+                                               "store during the step would look the same")
+
+    def test_l3_the_constant_must_be_the_one_rust_uses(self):
+        const = 'pub const CODEX_BACKEND: &str = "chatgpt.com:443";'
+        for why, new in (
+            ("E: a private top-level one, the pub one in a module",
+             'const CODEX_BACKEND: &str = "ab.chatgpt.com:443";\nmod m {\n    ' + const + '\n}'),
+            ("A: brought in by use, a stale one in a cfg'd module",
+             'use crate::net::CODEX_BACKEND;\n#[cfg(test)]\nmod stale {\n    ' + const + '\n}'),
+            ("D: an attribute with ] in a string", '#[cfg(feature = "x]")]\n' + const),
+            ("in a fn", 'fn f() {\n    ' + const + '\n}'),
+            ("defined twice", const + "\n" + const.replace("pub ", "")),
+        ):
+            with self.assertRaises(planinfo.Told, msg=why):
+                planlive.hosts_from(edited(self, const, new))
+        self.assertEqual(planlive.hosts_from(edited(self, const, const))["codex"], {"auth.openai.com", "chatgpt.com"})
+
+    def test_l4_the_dns_count_is_for_every_agent_and_not_read_when_reset(self):
+        self.assertIn("for every agent account", self.text())
+        self.assertEqual(planlive.dns_delta((5, 3), (5, 10)), "7")
+        self.assertEqual(planlive.dns_delta((5, 10), (5, 3)), "not read")
+        self.assertEqual(planlive.dns_delta((5, 3), (6, 10)), "not read")
+        self.assertEqual(planlive.dns_delta(None, (5, 10)), "not read")
+        import json
+        table = {"nftables": [{"table": {"family": "inet", "name": "derm_agents", "handle": 4}},
+                              {"rule": {"expr": [{"match": {"left": {"payload": {"field": "dport"}}, "right": 53}},
+                                                 {"counter": {"packets": 7, "bytes": 420}}, {"reject": {}}]}}]}
+        r = mock.Mock(returncode=0, stdout=json.dumps(table))
+        with mock.patch.object(planlive.subprocess, "run", return_value=r):
+            self.assertEqual(planlive.dns_reading(), (4, 7))
 
 
 if __name__ == "__main__":
