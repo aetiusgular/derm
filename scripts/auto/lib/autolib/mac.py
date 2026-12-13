@@ -42,9 +42,12 @@ LOG_MAX = 200000  # as the VM worker keeps a step's log (worker.py write_results
 TRIES = 3
 STEP_LIMIT = 900
 # Review RG-8: how long a request taken by one auto-mac stays its own since
-# its mark was last renewed, which is after each step (round 15, nit 1);
-# past this a mark is taken as left by a run that died.
-INFLIGHT_MAX = STEP_LIMIT + 600
+# its mark was last renewed: after each step (round 15, nit 1), right after
+# the write lock is taken and before the commit (RG-9). The longest gap is a
+# step or the results lock's longest wait (common.results_lock, 1800 s), with
+# 600 s more; past it a mark is taken as left by a run that died.
+LOCK_WAIT = 1800
+INFLIGHT_MAX = STEP_LIMIT + LOCK_WAIT + 600
 BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # Review RG-1: what an unreachable Mac's log says in place of ssh's own words,
@@ -306,11 +309,22 @@ def _nolock(phase):
     yield
 
 
+def _mark(mark, rid):
+    _write_json(mark, {"id": rid, "since": time.time()})
+
+
 def handle(repo, conf, runner, tries_path, at, locked=_nolock):
-    """One request: ("done" | "held" | "unreachable" | "refused", id), or None.
-    `locked(phase)` holds the results lock for "take" (read the queue, refuse)
-    and "write" (write the result); never while a step runs (review RG-3)."""
+    """One request: ("done" | "held" | "unreachable" | "refused" | "busy", id),
+    or None. `locked(phase)` holds the results lock for "take" (read the
+    queue, refuse), "write" (write the result) and "clear"; never while a step
+    runs (review RG-3).
+
+    Review AM-1: once the steps have run, their result is kept outside the
+    repository (mac-pending.json) before the write hold. If anything fails
+    from there to the commit, the next run commits that kept result and runs
+    no Mac step again."""
     mark = Path(tries_path).with_name("mac-inflight.json")
+    pending = Path(tries_path).with_name("mac-pending.json")
     with locked("take"):
         try:
             busy = json.loads(mark.read_text())
@@ -323,67 +337,90 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
         if fresh:
             return "busy", busy.get("id")
         try:
-            got = take(repo)
-        except LinkError as e:
-            print("auto-mac: a link in the results repository: %s; nothing touched" % e, file=sys.stderr)
-            return "refused", None
-        if got is None:
-            return None
-        qp, req = got
-        rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), str) and MAC_ID.match(req["id"]) \
-            else None
-        errs = validate(req, conf)
-        if rid:
+            kept = json.loads(pending.read_text())
+        except (OSError, ValueError):
+            kept = None
+        if isinstance(kept, dict) and isinstance(kept.get("id"), str) and MAC_ID.match(kept["id"]):
+            _mark(mark, kept["id"])
+        else:
+            kept = None
             try:
-                _no_links(repo, "results", "results/" + rid)
-                _folders(repo, "results")
+                got = take(repo)
             except LinkError as e:
                 print("auto-mac: a link in the results repository: %s; nothing touched" % e, file=sys.stderr)
-                return "refused", rid
-            if os.path.lexists(Path(repo) / "results" / rid):
-                qp.unlink()
-                return "refused", rid
-        if errs:
-            qp.unlink()
+                return "refused", None
+            if got is None:
+                return None
+            qp, req = got
+            rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), str) \
+                and MAC_ID.match(req["id"]) else None
+            errs = validate(req, conf)
             if rid:
-                write_result(repo, rid, "refused", at, why=errs)
-            return "refused", rid
-        # Review RG-8: this request is this run's until its result is written.
-        _write_json(mark, {"id": rid, "since": time.time()})
+                try:
+                    _no_links(repo, "results", "results/" + rid)
+                    _folders(repo, "results")
+                except LinkError as e:
+                    print("auto-mac: a link in the results repository: %s; nothing touched" % e, file=sys.stderr)
+                    return "refused", rid
+                if os.path.lexists(Path(repo) / "results" / rid):
+                    qp.unlink()
+                    return "refused", rid
+            if errs:
+                qp.unlink()
+                if rid:
+                    # Round 16 nit: scrubbed as any other result.
+                    write_result(repo, rid, "refused", at, why=errs, secrets=conf.get("secrets"))
+                return "refused", rid
+            # Review RG-8: this request is this run's until its result is written.
+            _mark(mark, rid)
     try:
-        return _run_and_write(repo, conf, runner, tries_path, at, locked, qp, req, rid)
+        if kept is None:
+            kept = _run(conf, runner, tries_path, at, qp, req, rid, mark)
+            if kept is None:
+                return "held", rid
+            _write_json(pending, kept)
+        return _write(repo, conf, locked, kept, mark, pending)
     finally:
         with locked("clear"):
             mark.unlink(missing_ok=True)
 
 
-def _run_and_write(repo, conf, runner, tries_path, at, locked, qp, req, rid):
-    mark = Path(tries_path).with_name("mac-inflight.json")
-    runs = run_steps(conf, req["steps"], runner, after=lambda: _write_json(mark, {"id": rid, "since": time.time()}))
+def _run(conf, runner, tries_path, at, qp, req, rid, mark):
+    """The steps, outside any lock: what is to be written, or None when an
+    unreachable Mac holds the request for another try."""
+    runs = run_steps(conf, req["steps"], runner, after=lambda: _mark(mark, rid))
     tries = json.loads(Path(tries_path).read_text()) if Path(tries_path).exists() else {}
     if runs[0]["result"] == "unreachable":
         tries[rid] = tries.get(rid, 0) + 1
         if tries[rid] < TRIES:
             _write_json(Path(tries_path), tries)
-            return "held", rid
+            return None
         status = "unreachable"
     else:
         status = "done"
     tries.pop(rid, None)
     _write_json(Path(tries_path), tries)
+    return {"id": rid, "status": status, "at": at, "queue": qp.name, "runs": runs}
+
+
+def _write(repo, conf, locked, kept, mark, pending):
+    """The write hold: the kept result into results/<id>, the request out of
+    the queue; the kept file goes only once the hold (and its commit and push)
+    has ended without an error (review AM-1)."""
+    rid = kept["id"]
+    qp = Path(repo) / QUEUE / kept["queue"]
     with locked("write"):
-        try:
-            _no_links(repo, "queue", QUEUE, "%s/%s" % (QUEUE, qp.name), "results", "results/" + rid)
-            _folders(repo, "queue", QUEUE, "results")
-        except LinkError as e:
-            print("auto-mac: a link in the results repository: %s; the result is not written" % e, file=sys.stderr)
-            return "refused", rid
-        if os.path.lexists(Path(repo) / "results" / rid):
-            return "refused", rid
-        write_result(repo, rid, status, at, runs, secrets=conf.get("secrets"))
+        _mark(mark, rid)  # review RG-9: renewed once the lock is ours
+        # A link raises LinkError, and the kept result waits for the next run.
+        _no_links(repo, "queue", QUEUE, "%s/%s" % (QUEUE, qp.name), "results", "results/" + rid)
+        _folders(repo, "queue", QUEUE, "results")
+        if not os.path.lexists(Path(repo) / "results" / rid):
+            write_result(repo, rid, kept["status"], kept["at"], kept["runs"], secrets=conf.get("secrets"))
         if os.path.lexists(qp):
             qp.unlink()
-    return status, rid
+        _mark(mark, rid)  # review RG-9: and again before the commit and push
+    pending.unlink(missing_ok=True)
+    return kept["status"], rid
 
 
 def run(cfg, runner=run_ssh):

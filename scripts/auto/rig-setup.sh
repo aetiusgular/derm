@@ -120,6 +120,15 @@ if [ "$ACTION" != install ]; then
 	for t in derm-auto-watch.timer derm-auto-worker.timer derm-auto-mac.timer; do
 		if [ "$ACTION" = start ]; then sys /usr/bin/systemctl enable --now "$t"; else sys /usr/bin/systemctl disable --now "$t"; fi
 	done
+	if [ "$ACTION" = stop ]; then
+		# One that only waits to be started again after a failure would start
+		# again with its timer off (review AM-2): stop it too.
+		for s in derm-auto-watch.service derm-auto-worker.service derm-auto-mac.service; do
+			if [ "$(/usr/bin/systemctl show -p SubState --value "$s" 2>/dev/null)" = auto-restart ]; then
+				sys /usr/bin/systemctl stop "$s"
+			fi
+		done
+	fi
 	exit 0
 fi
 

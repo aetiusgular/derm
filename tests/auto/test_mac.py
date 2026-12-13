@@ -402,10 +402,15 @@ class Handle(unittest.TestCase):
 
         with unittest.mock.patch.object(rig, "_write_json", spy):
             self.handle({s: (0, OK_OUT) for s in ("versions", "macinfo", "other")})
-        # Once when taken, once after each of the three steps.
-        self.assertEqual(writes, ["m-20261213-1900"] * 4)
-        # So a mark is stale after one step's limit with no renewal, not ten.
-        self.assertLessEqual(rig.INFLIGHT_MAX, rig.STEP_LIMIT + 600)
+        # Changed with review RG-9: once when taken, once after each of the
+        # three steps, and twice in the write hold (when its lock is taken
+        # and before the commit), so six, not four.
+        self.assertEqual(writes, ["m-20261213-1900"] * 6)
+        # Changed with review RG-9: the limit is the longest gap between
+        # renewals, one step or the results lock's longest wait, with 600 s
+        # more; still one gap, never a fixed ten steps from the start.
+        self.assertEqual(rig.INFLIGHT_MAX, rig.STEP_LIMIT + rig.LOCK_WAIT + 600)
+        self.assertLess(rig.INFLIGHT_MAX, rig.MAX_STEPS * rig.STEP_LIMIT)
 
     def test_nit2_a_malformed_mark_is_stale(self):
         for bad in ({"id": "m-20261213-1900", "since": "soon"}, {"id": "m-20261213-1900", "since": None},
@@ -586,3 +591,140 @@ class Wiring(unittest.TestCase):
         undo = (REPO / "scripts/auto/rig-undo.sh").read_text()
         self.assertIn("derm-auto-mac.timer", undo)
         self.assertIn("derm-auto-mac.service", undo)
+
+
+class NotSetUp(unittest.TestCase):
+    """Review AM-2: a Mac runner that is not set up is not a failure. What
+    the tests show without systemd, and what only a real systemd shows, is
+    said in each test."""
+
+    UNIT = REPO / "scripts/auto/units/derm-auto-mac.service"
+
+    def test_am2_the_unit_is_skipped_without_the_pins_and_bad_pins_are_not_restarted(self):
+        t = self.UNIT.read_text()
+        # The conditions name exactly the files load_conf reads.
+        self.assertIn("ConditionPathExists=%s/mac.json\n" % rig.PINS, t)
+        self.assertIn("ConditionPathExists=%s/known_hosts\n" % rig.PINS, t)
+        # Pins that are there but malformed: auto-mac exits 2, which is not
+        # restarted (systemd.service(5), RestartPreventExitStatus=).
+        self.assertIn("RestartPreventExitStatus=2\n", t)
+
+    def test_am2_systemd_analyze_evaluates_the_conditions_as_failed_where_there_are_no_pins(self):
+        # systemd-analyze evaluates conditions without a running systemd. A
+        # failed condition skips the start, "will not result in the unit being
+        # moved into the failed state" (systemd.unit(5), Conditions and
+        # Asserts), so Restart=on-failure has nothing to act on. That the
+        # timer then simply ticks again is shown only by a real systemd.
+        import shutil
+        sa = shutil.which("systemd-analyze")
+        if not sa or Path(rig.PINS).exists():
+            self.skipTest("needs systemd-analyze and a host with no %s" % rig.PINS)
+        conds = [x for x in self.UNIT.read_text().splitlines() if x.startswith("ConditionPathExists=/etc/derm-auto/mac")]
+        p = subprocess.run([sa, "condition", *conds], capture_output=True, text=True, check=False)
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("Conditions failed", p.stdout + p.stderr)
+
+    def test_am2_systemd_analyze_verify_finds_nothing_but_the_launcher_not_installed_here(self):
+        import shutil
+        sa = shutil.which("systemd-analyze")
+        if not sa:
+            self.skipTest("needs systemd-analyze")
+        with tempfile.TemporaryDirectory() as d:
+            u = Path(d, self.UNIT.name)
+            u.write_text(self.UNIT.read_text())
+            p = subprocess.run([sa, "verify", "--man=no", str(u)], capture_output=True, text=True, check=False)
+        lines = [x for x in (p.stdout + p.stderr).splitlines() if x.strip()]
+        self.assertEqual([x for x in lines if "/usr/local/lib/derm-auto/bin/auto-mac" not in x], [], lines)
+
+    def test_am2_stop_also_stops_any_service_waiting_to_restart(self):
+        text = (REPO / "scripts/auto/rig-setup.sh").read_text()
+        block = text[text.index('if [ "$ACTION" != install ]; then'):text.index("host() {")]
+        self.assertIn("for s in derm-auto-watch.service derm-auto-worker.service derm-auto-mac.service; do", block)
+        self.assertIn("auto-restart", block)
+        self.assertRegex(block, r'sys /usr/bin/systemctl stop "\$s"')
+
+
+class WriteHold(unittest.TestCase):
+    """Review RG-9 and AM-1."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.repo = self.d / "repo"
+        (self.repo / rig.QUEUE).mkdir(parents=True)
+        self.conf = dict(rig.load_conf(pins(self.d)), secrets=["s3cretvalue"])
+        self.tries = self.d / "mac-tries.json"
+        self.mark = self.tries.with_name("mac-inflight.json")
+
+    def queue(self, req):
+        p = self.repo / rig.QUEUE / (req["id"] + ".json")
+        p.write_text(json.dumps(req))
+        return p
+
+    def test_rg9_the_mark_is_renewed_when_the_write_lock_is_taken_and_before_the_commit(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        events = []
+        real = rig._write_json
+
+        def spy(path, obj):
+            if Path(path) == self.mark:
+                events.append("mark")
+            return real(path, obj)
+
+        @contextlib.contextmanager
+        def locked(phase):
+            events.append("enter " + phase)
+            yield
+            events.append("commit " + phase)
+
+        with unittest.mock.patch.object(rig, "_write_json", spy):
+            rig.handle(self.repo, self.conf, lambda a, lim: (0, OK_OUT), self.tries, "2026-12-13T19:00:00Z",
+                       locked=locked)
+        w = events.index("enter write")
+        self.assertEqual(events[w + 1], "mark")
+        self.assertEqual(events[events.index("commit write") - 1], "mark")
+        # And no lock wait can outlast the mark: results_lock waits 1800 s at most.
+        self.assertGreater(rig.INFLIGHT_MAX, rig.STEP_LIMIT)
+        self.assertGreater(rig.INFLIGHT_MAX, rig.LOCK_WAIT + 300)
+
+    def test_am1_a_failed_write_keeps_the_result_and_the_next_run_commits_it_without_running_again(self):
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        ran = []
+
+        @contextlib.contextmanager
+        def failing(phase):
+            if phase == "write":
+                raise rig.LinkError("results is a link")
+            yield
+
+        with self.assertRaises(rig.LinkError):
+            rig.handle(self.repo, self.conf, lambda a, lim: ran.append(1) or (0, OK_OUT), self.tries,
+                       "2026-12-13T19:00:00Z", locked=failing)
+        self.assertEqual(ran, [1])
+        self.assertTrue(q.exists())
+        self.assertFalse(self.mark.exists())
+        # The next run commits the kept result and runs no step again.
+        what = rig.handle(self.repo, self.conf, lambda a, lim: self.fail("a Mac step ran twice"), self.tries,
+                          "2026-12-13T19:05:00Z")
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+        r = json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())
+        self.assertEqual(r["steps"]["versions"]["result"], "pass")
+        self.assertFalse(q.exists())
+        self.assertIsNone(rig.handle(self.repo, self.conf, lambda a, lim: self.fail("ran"), self.tries, "x"))
+
+    def test_am1_a_write_that_fails_inside_the_hold_is_kept_the_same_way(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        with unittest.mock.patch.object(rig, "write_result", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                rig.handle(self.repo, self.conf, lambda a, lim: (0, OK_OUT), self.tries, "2026-12-13T19:00:00Z")
+        what = rig.handle(self.repo, self.conf, lambda a, lim: self.fail("a Mac step ran twice"), self.tries,
+                          "2026-12-13T19:05:00Z")
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+
+    def test_nit_a_refused_requests_result_is_scrubbed_too(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"], "s3cretvalue": 1})
+        self.assertEqual(rig.handle(self.repo, self.conf, lambda a, lim: self.fail("ran"), self.tries, "x")[0],
+                         "refused")
+        text = (self.repo / "results/m-20261213-1900/result.json").read_text()
+        self.assertNotIn("s3cretvalue", text)

@@ -8,6 +8,11 @@ Description=derm auto: the Mac runner's rig half
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=!/var/lib/derm-auto-root/bootloop
+# Review AM-2: until Tony's rig block has pinned the Mac, a start is skipped,
+# which is not a failure and is not restarted (systemd.unit(5), Conditions
+# and Asserts); the timer just ticks.
+ConditionPathExists=/etc/derm-auto/mac/mac.json
+ConditionPathExists=/etc/derm-auto/mac/known_hosts
 
 [Service]
 Type=oneshot
@@ -20,6 +25,9 @@ TimeoutStartSec=4h
 MemoryMax=1G
 Restart=on-failure
 RestartSec=120
+# Pins that are there but cannot be read: auto-mac exits 2, once per timer
+# tick, not restarted every 2 minutes (review AM-2).
+RestartPreventExitStatus=2
 NoNewPrivileges=yes
 # The pins in /etc/derm-auto/mac stay read-only to derm-auto here.
 ProtectSystem=strict
