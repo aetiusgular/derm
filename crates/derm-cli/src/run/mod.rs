@@ -29,7 +29,7 @@ mod exec;
 #[cfg(windows)]
 use crate::platform::windows::exec;
 mod codex_store;
-// Tony's contract change to G4 (14 Dec 09:54): a driven Codex chat of your own.
+// Tony's contract changes to G4 (13 Dec 09:54, 15:48): a driven chat of your own.
 pub(crate) mod harness;
 pub(crate) mod own_driven;
 pub(crate) mod plan;
@@ -1878,9 +1878,10 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     } else {
         eprintln!("derm run: --no-daemon: no chat token, no feed, nothing recorded");
     }
-    // Tony's contract change to G4 (14 Dec 09:54): a Codex chat of your own
-    // that a program drives is said, not refused, and so is a `.env` in your
-    // Codex home, by its last-changed time only (`own_driven`).
+    // Tony's contract changes to G4 (13 Dec 09:54, 15:48): a Codex or
+    // Claude Code chat of your own that a program drives is said, not
+    // refused, under sbx too, and so is a `.env` in your Codex home outside
+    // sbx, by its last-changed time only (`own_driven`).
     {
         #[cfg(target_os = "linux")]
         let on_account = account.is_some();

@@ -148,13 +148,7 @@ pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
 /// person's own) start, by its stream input. Such a program can change the
 /// chat's settings.
 pub(crate) fn driven(harness: &str, words: &[String]) -> bool {
-    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
-    let words = &words[..end];
-    harness == "claude-code"
-        && (words.iter().any(|w| w == "--input-format=stream-json")
-            || words
-                .windows(2)
-                .any(|w| w[0] == "--input-format" && w[1] == "stream-json"))
+    harness == "claude-code" && crate::run::own_driven::claude_driven(words)
 }
 
 /// The subcommand on the line that starts no session, or `None`.

@@ -32,7 +32,7 @@ fn env_file(dir: &Path, text: &str) -> PathBuf {
     f
 }
 
-/// Tony (14 Dec 09:54, point 2): a Codex chat of your own that a program
+/// Tony (13 Dec 09:54, point 2): a Codex chat of your own that a program
 /// drives is told so, by the same words C47 reads on an account.
 #[test]
 fn a_driven_codex_chat_of_your_own_is_told_and_not_refused() {
@@ -159,8 +159,93 @@ fn the_lines_are_for_a_codex_chat_of_your_own_only() {
     let both = vec![DRIVEN_OWN.to_string(), env_line(&dir).unwrap()];
     assert_eq!(lines_for("codex", false, false, &words, &dir), both);
     assert!(lines_for("codex", true, false, &words, &dir).is_empty());
-    assert!(lines_for("codex", false, true, &words, &dir).is_empty());
+    // Changed for Tony's word of 13 Dec 15:48 (G4 v6): under sbx the
+    // driven-chat line is said too, in its sbx wording; the .env notice is
+    // not, since the VM's Codex home is not yours (this said "empty").
+    assert_eq!(
+        lines_for("codex", false, true, &words, &dir),
+        vec![DRIVEN_SBX.to_string()]
+    );
+    assert!(lines_for("codex", false, true, &[], &dir).is_empty());
+    // A Codex word does not make another agent's chat a driven one.
     for h in ["claude-code", "pi", "cursor"] {
         assert!(lines_for(h, false, false, &words, &dir).is_empty(), "{h}");
+    }
+}
+
+/// Tony, 13 Dec 15:48 (G4 v6): a Claude Code chat of your own that a program
+/// drives (`--input-format stream-json`, as C38 (b) reads it) is told so,
+/// not refused; on an account C48 refuses it instead.
+#[test]
+fn a_driven_claude_code_chat_of_your_own_is_told_and_not_refused() {
+    let dir = scratch("claude");
+    env_file(&dir, "X=1\n");
+    for line in [
+        &["-p", "--input-format", "stream-json"][..],
+        &["--input-format=stream-json", "-p"],
+        &["-p", "hi", "--input-format", "stream-json", "--", "x"],
+    ] {
+        assert!(claude_driven(&w(line)), "{line:?}");
+        assert_eq!(
+            lines_for("claude-code", false, false, &w(line), &dir),
+            vec![DRIVEN_OWN_CLAUDE.to_string()],
+            "{line:?}: no .env notice for Claude Code"
+        );
+        assert_eq!(
+            lines_for("claude-code", false, true, &w(line), &dir),
+            vec![DRIVEN_SBX.to_string()],
+            "{line:?}"
+        );
+        assert!(lines_for("claude-code", true, false, &w(line), &dir).is_empty());
+        assert!(lines_for("pi", false, false, &w(line), &dir).is_empty());
+    }
+    for line in [
+        &["-p", "hi"][..],
+        &["-p", "hi", "--output-format", "stream-json"],
+        &["--", "--input-format", "stream-json"],
+    ] {
+        assert!(!claude_driven(&w(line)), "{line:?}");
+        assert!(lines_for("claude-code", false, false, &w(line), &dir).is_empty());
+    }
+}
+
+/// What the Claude Code line says, and only that: the program can turn
+/// derm's gate off (C41 `claude-1-control`, `claude-5b`, by run at 2.1.339)
+/// and answers Claude Code's permission asks itself (`can_use_tool`, Agent
+/// SDK 0.3.337 `sdk.d.ts:5486-5492`). No sign-in is claimed.
+#[test]
+fn the_claude_code_line_says_what_the_program_can_do() {
+    assert!(DRIVEN_OWN_CLAUDE.starts_with("derm run: a program drives this chat: "));
+    for words in [
+        "Claude Code chat of your own",
+        "turn derm's gate off",
+        "permission asks",
+        "settings and hooks that later Claude Code chats read",
+    ] {
+        assert!(
+            DRIVEN_OWN_CLAUDE.contains(words),
+            "{words}: {DRIVEN_OWN_CLAUDE}"
+        );
+    }
+    assert!(
+        !DRIVEN_OWN_CLAUDE.contains("sign-in"),
+        "{DRIVEN_OWN_CLAUDE}"
+    );
+}
+
+/// Under sbx the gate is in the VM (`packaging/sbx-kit/claude/install.sh`:
+/// Claude Code's managed settings), so the line says what derm already says
+/// there (`run/boundary/sbx.rs`): the agent has sudo in the VM and could
+/// remove the gate, and the VM stays the boundary.
+#[test]
+fn the_sbx_line_says_what_holds_in_the_vm() {
+    assert!(DRIVEN_SBX.starts_with("derm run: a program drives this chat: "));
+    for words in [
+        "sbx's VM",
+        "sudo",
+        "could remove derm's gate",
+        "the VM stays the boundary",
+    ] {
+        assert!(DRIVEN_SBX.contains(words), "{words}: {DRIVEN_SBX}");
     }
 }

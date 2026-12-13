@@ -2446,7 +2446,7 @@ mod tests {
                     .err()
                     .unwrap_or_else(|| panic!("{line:?} started"));
                 assert_eq!(code, 1);
-                // Changed for Tony's contract change (14 Dec 09:54, point 2):
+                // Changed for Tony's contract change (13 Dec 09:54, point 2):
                 // "without an account" is no longer offered as the safe
                 // choice; the refusal says what it costs instead (it held
                 // "without an account").

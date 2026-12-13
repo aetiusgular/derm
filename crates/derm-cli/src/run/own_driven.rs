@@ -1,8 +1,29 @@
-//! Tony's contract change to G4 (14 Dec 09:54): a Codex chat of your own,
-//! with no agent account, that another program drives. It is not refused.
-//! derm says at its start what such a program can do there, and says when
-//! your Codex home holds a `.env`, with that file's last-changed time only.
+//! Tony's contract changes to G4 (13 Dec 09:54 and 15:48): a Codex or
+//! Claude Code chat of your own, with no agent account, that another program
+//! drives. It is not refused. derm says at its start what such a program can
+//! do there, under sbx too, and says when your Codex home holds a `.env`,
+//! with that file's last-changed time only (outside sbx).
 //!
+//! Claude Code, where derm's gate is its own `--settings` (the flag layer):
+//! - turn derm's gate off: an `apply_flag_settings` control request merges
+//!   settings into that layer (Agent SDK 0.3.337, which goes with Claude Code
+//!   2.1.337, `sdk.d.ts:4318-4326`), and `{"disableAllHooks": true}` sent so
+//!   turned derm's command-line gate off, at the start and mid-session (V by
+//!   run at Claude Code 2.1.339: C41 `claude-1-control`, `claude-5b`);
+//! - answer the permission asks: Claude Code asks the driving program by a
+//!   `can_use_tool` request (`sdk.d.ts:5486-5492`), and `set_permission_mode`
+//!   takes `bypassPermissions` (`:5862-5867`, `:2732`). So with the gate off
+//!   the chat can write the settings files, hooks included, that later chats
+//!   read (I, from the two).
+//! - No control request signs in (the list at `sdk.d.ts:5751`, V by read), so
+//!   the line claims no sign-in. `update_settings` writes only `outputStyle`
+//!   and `effortLevel` (`:5892`).
+//! - Under sbx the gate is in the VM's managed settings (`packaging/sbx-kit/
+//!   claude/install.sh`), which held against the same message in C41
+//!   (`claude-2-file`); derm already says the agent has sudo in the VM and
+//!   could remove it (`run/boundary/sbx.rs`). The sbx line says that.
+//!
+//! Codex:
 //! What the program can do, V by read at Codex `rust-v0.167.2`
 //! (`/home/claude/codex-src/c`):
 //! - turn derm's gate off: the `config` map of `thread/start` is chained
@@ -37,6 +58,23 @@ pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
 /// The one line for a Codex chat of your own that a program drives, worded
 /// like the account chat's `DRIVEN` (`run/user/chat.rs`).
 pub(crate) const DRIVEN_OWN: &str = "derm run: a program drives this chat: in a Codex chat of your own, with no agent account, that program can turn derm's gate off, save a sign-in that later Codex chats use, and write .env in your Codex home, which every later Codex start reads; derm does not stop it.";
+
+/// Whether a program drives the Claude Code chat `words` (the person's own)
+/// start, by its stream input (C38 (b)), up to a `--`.
+pub(crate) fn claude_driven(words: &[String]) -> bool {
+    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
+    let words = &words[..end];
+    words.iter().any(|w| w == "--input-format=stream-json")
+        || words
+            .windows(2)
+            .any(|w| w[0] == "--input-format" && w[1] == "stream-json")
+}
+
+/// The one line for a Claude Code chat of your own that a program drives.
+pub(crate) const DRIVEN_OWN_CLAUDE: &str = "derm run: a program drives this chat: in a Claude Code chat of your own, with no agent account, that program can turn derm's gate off and answer Claude Code's permission asks itself, so the chat can change settings and hooks that later Claude Code chats read; derm does not stop it.";
+
+/// The one line for a driven chat under sbx, Codex or Claude Code.
+pub(crate) const DRIVEN_SBX: &str = "derm run: a program drives this chat: in sbx's VM the agent has sudo and could remove derm's gate, and that program, not you, tells the agent what to do; what the program does by itself, derm does not gate; the VM stays the boundary.";
 
 /// The Codex home as Codex finds it (`utils/home-dir/src/lib.rs:13-60`):
 /// `CODEX_HOME` when set and not empty, else `~/.codex`.
@@ -90,9 +128,11 @@ pub(crate) fn start_lines(words: &[String], codex_home: &Path) -> Vec<String> {
         .collect()
 }
 
-/// [`start_lines`] where they apply: a Codex chat as you on this machine,
-/// with no agent account (where C47 refuses a driven chat and Codex's home is
-/// the account's) and not in sbx's VM (whose Codex home is the VM's).
+/// What a chat of your own says at its start. Nothing on an agent account,
+/// where C47 and C48 refuse a driven chat. A driven Codex or Claude Code chat
+/// gets its line, and under sbx the sbx line (Tony, 13 Dec 15:48). The
+/// `.env` notice is for Codex outside sbx only: in sbx's VM the Codex home is
+/// the VM's.
 pub(crate) fn lines_for(
     harness: &str,
     on_account: bool,
@@ -100,10 +140,24 @@ pub(crate) fn lines_for(
     words: &[String],
     codex_home: &Path,
 ) -> Vec<String> {
-    if harness != "codex" || on_account || sbx {
+    if on_account {
         return Vec::new();
     }
-    start_lines(words, codex_home)
+    let driven = match harness {
+        "codex" => driver_word(words).is_some(),
+        "claude-code" => claude_driven(words),
+        _ => false,
+    };
+    let line = match (driven, sbx, harness) {
+        (false, ..) => None,
+        (true, true, _) => Some(DRIVEN_SBX),
+        (true, false, "codex") => Some(DRIVEN_OWN),
+        (true, false, _) => Some(DRIVEN_OWN_CLAUDE),
+    };
+    let env = (harness == "codex" && !sbx)
+        .then(|| env_line(codex_home))
+        .flatten();
+    line.map(str::to_string).into_iter().chain(env).collect()
 }
 
 #[cfg(test)]

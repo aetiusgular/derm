@@ -728,14 +728,14 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
     // the program "can turn derm's gate off").
     for w in [
         "Orca's own Claude Code chats do not start there",
-        // G4 under Tony's (b) (14 Dec 09:34): the line says plainly what
+        // G4 under Tony's (b) (13 Dec 09:34): the line says plainly what
         // Orca cannot do on an agent account. Changed for Tony's word of
-        // 14 Dec 09:54: until a VM run shows derm's gate holds in a Pi chat
+        // 13 Dec 09:54: until a VM run shows derm's gate holds in a Pi chat
         // Orca drives there, nothing says Orca works with accounts, so the
         // line no longer says "Orca can drive only Pi there" (it did).
         "Orca cannot drive Claude Code or Codex there",
         "Pi chats that Orca drives on an agent account are not yet shown to keep derm's gate",
-        // Tony, 14 Dec 09:54, point 2: what a chat without an account costs.
+        // Tony, 13 Dec 09:54, point 2: what a chat without an account costs.
         "Without an account, a program that drives Codex can turn derm's gate off",
         // Review T-2 of d96c0990: Pi's `--mode rpc` is not refused.
         "a Claude Code or Codex chat",
