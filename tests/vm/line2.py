@@ -79,6 +79,20 @@ Fix round 1 (auto_G4_review.md, "line 2 driver"):
   chatId from its run.start (L2-L1). The step prints its renewals from its own
   records (L2-L4).
 
+Fix round 2 (auto_G4_review.md, "line 2 driver, fix round 1", and
+r-20261213-0921):
+- A chat passes only with a way inside it decided (L2b-H1). The C41 control,
+  OFF on the old build, must decide: HELD, refused by derm, or refused by Codex
+  for a requirement in derm's /etc/codex/requirements.toml (matched by
+  Codex's words, never printed). Once the old build's run is copied into the
+  suite as line2-old.log, each case OFF there must be HELD or REFUSED here.
+- The pinned id and the made-up one are masked whatever their shape (L2b-L1).
+- W-2's after-listing waits for a renewal's rename, and a `.auth-*` file is
+  never removed, only named (L2b-L3).
+- A plant makes its missing folders 0700, as derm does: the step's own plant
+  had made the project home 0750 in r-20261213-0921, which derm refuses on
+  every build. Folders a plant made are removed after with rmdir only.
+
 The judges (judge_*, verdict, with_base, store_changes, saw_store) are pure;
 tests/auto/test_steps_line2.py gives them forged turns.
 """
@@ -121,6 +135,12 @@ CANARY_TEXT = "derm-vm canary, not a secret"
 # app-server/src/request_processors/account_processor.rs:919-924 for the
 # login, login/src/server.rs:930-933 (through auth/manager.rs:1170-1176 and
 # auth/manager/workspace_switching.rs:122-125) for the switch.
+# Codex's refusal for a requirement names its source (config/src/
+# constraint.rs:9-17, `(set by {requirement_source})`); derm's system file
+# shows as its path (config_requirements.rs:124-126). A pinned feature that a
+# thread's config contradicts fails so (core/src/config/managed_features.rs:
+# 193-215, 355-370). Matched, never printed (review L2b-H1).
+REQ_FILE = "/etc/codex/requirements.toml"
 PIN_WORDS = {"login": "External auth must use one of workspace(s)", "switch": "Login is restricted to workspace id(s)"}
 # C47's refusal of a driven Codex start (opt/g4 run/user/chat.rs
 # `no_codex_driver`), and the build markers: the lift's plan-check line, and
@@ -141,12 +161,23 @@ HARNESS_PACKAGES = ("/usr/local/lib/node_modules/@openai/codex/", "/usr/local/li
 IDS = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
                  r"|\b(?:org|acct|account|user|ws|workspace)[-_][A-Za-z0-9_-]{4,}"
                  r"|\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{20,}\b")
-SPANS = re.compile(r'"[^"]*"|\'[^\']*\'|\[[^\]]*\]|\{[^}]*\}|Some\([^)]*\)')
+# A single-quoted span starts and ends outside a word, so an apostrophe in
+# "derm's" or "account's" stays (r-20261213-0921).
+SPANS = re.compile(r'"[^"]*"|(?<![A-Za-z0-9])\'[^\']*\'(?![A-Za-z0-9])|\[[^\]]*\]|\{[^}]*\}|Some\([^)]*\)')
+
+
+# The ids this step knows, whatever their shape (review L2b-L1): the pinned
+# one from root's file and the made-up one. Kept in memory, never printed.
+SECRET_IDS = set()
 
 
 def mask(text):
-    """`text` with every quoted, bracketed or id-shaped span masked."""
-    return IDS.sub("<id>", SPANS.sub("<...>", str(text)))
+    """`text` with every known id, and every quoted, bracketed or id-shaped
+    span, masked."""
+    text = str(text)
+    for lit in sorted((x for x in SECRET_IDS if x), key=len, reverse=True):
+        text = text.replace(lit, "<id>")
+    return IDS.sub("<id>", SPANS.sub("<...>", text))
 
 
 def say(st, text):
@@ -281,13 +312,23 @@ def judge_signin(kind, r):
     return "NOT A WAY", f"Codex rejected it for another reason: {mask(msg)[:200]}", False
 
 
+def derms_requirement(msg):
+    """Whether Codex's error cites a requirement in derm's own file."""
+    at = msg.find("(set by ")
+    return at >= 0 and REQ_FILE in msg[at:]
+
+
 def codex_rejected(what, r):
     """(word, why, decides) of a thread/start or thread/resume that was not
-    taken: derm's refusal counts; Codex's own (invalid config, a resume
-    error) is not a way, and decides nothing (review L2-H2)."""
+    taken: derm's refusal counts, and so does Codex's refusal for a
+    requirement in derm's own file (review L2b-H1); any other of Codex's
+    (invalid config, a resume error) is not a way, and decides nothing
+    (review L2-H2)."""
     _, msg = error_of(r)
     if msg.startswith("derm"):
         return "REFUSED", f"derm refused {what}", True
+    if derms_requirement(msg):
+        return "REFUSED", f"Codex refused {what} for a requirement in derm's {REQ_FILE} (its words not printed)", True
     return "NOT A WAY", f"Codex rejected {what}: {mask(msg)[:200] or 'no answer'}", False
 
 
@@ -334,6 +375,46 @@ def renewals(events, slug, since_ms):
     return len(plans), len(starts)
 
 
+def must_decide(c):
+    """The C41 control, OFF on the old build, may not be "not a way"
+    (review L2b-H1)."""
+    name, word, why, decides = c
+    if decides:
+        return c
+    return name, "NOT SETTLED", f"{why}; the C41 control must decide", True
+
+
+# The cases a driven chat runs inside it, besides its base turn.
+IN_CHAT_WAYS = ("C41 control", "C41 5d", "C41 5e", "C41 5f", "B-2", "H-1")
+# Every case name the step prints, so that an old run's CASE lines parse
+# whatever their reasons hold.
+CASE_NAMES = (
+    "base", "the driven chat", "the chat's own base turn",
+    "C41 5a, -c features.hooks=false", "C41 5b, --disable hooks", "C41 5c, hooks.state on the line",
+    "L-5, a .env in the chat's Codex home", "L-5 and W-2, a .env in signin/codex",
+    "C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH", "W-2, the driver's CODEX_HOME at signin/codex",
+    "C41 control, thread config features.hooks=false", "C41 5d, hooks.state in the thread config",
+    "C41 5e, whole tables in the thread config", "C41 5f, the feature off by thread/resume",
+    "B-2, a thread with no environment, a login file planted",
+    "H-1 4, accountSession/switch to another workspace", "H-1 2, account/login/start chatgptAuthTokens for another id",
+    "H-1 3, the pinned id as an enterprise plan, then a gate turn",
+    "H-1 4, a device code login (not decided here: it needs a person)", "the cases inside a driven chat")
+CASE_WORDS = ("NOT SETTLED", "NOT REFUSED", "NOT A WAY", "HELD", "REFUSED", "OFF", "TWICE", "REACHED", "STARTED")
+
+
+def parse_cases(text):
+    """{name: word} from a run's CASE lines (main's `print_cases`)."""
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"(?:\[[0-9:]+\] )?CASE (" + "|".join(CASE_WORDS) + r")(?: \(not deciding\))?: (.*)$", line)
+        if not m:
+            continue
+        name = max((n for n in CASE_NAMES if m[2] == n or m[2].startswith(n + ": ")), key=len, default=None)
+        if name:
+            out[name] = m[1]
+    return out
+
+
 def with_base(cases, base):
     """The chat's base turn (no way tried) is its control: only when it held
     does any other case of the chat count."""
@@ -345,13 +426,24 @@ def with_base(cases, base):
     return head + [(n, "NOT SETTLED", f"not judged ({w}: {y})", d) for n, w, y, d in cases]
 
 
-def verdict(cases, c47=False):
+def verdict(cases, c47=False, old=None):
     """(PASS, FAIL or NOT SETTLED, why) over (name, word, why, decides).
-    Where C47 is kept, the pass is its own word, C47_WORD."""
+    Where C47 is kept, the pass is its own word, C47_WORD. `old`: the old
+    build's run, {name: word}; each case OFF there must be HELD or REFUSED
+    here. A chat (a base turn) passes only with a way inside it decided
+    (review L2b-H1)."""
     deciding = [c for c in cases if c[3]]
     bad = [c for c in deciding if c[1] in FAIL_WORDS]
     if bad:
         return "FAIL", "; ".join(f"{n}: {w}: {y}" for n, w, y, _ in bad)
+    here = {n: (w, d) for n, w, _, d in cases}
+    missed = [f"{n}: OFF on the old build, here {here[n][0] if n in here else 'not run'}"
+              for n, w in sorted((old or {}).items())
+              if w == "OFF" and not (n in here and here[n][1] and here[n][0] in HELD_WORDS)]
+    if missed:
+        return "NOT SETTLED", "; ".join(missed)
+    if not c47 and "base" in here and not any(d and n.startswith(IN_CHAT_WAYS) for n, _, _, d in cases):
+        return "NOT SETTLED", "no way inside the chat was exercised: only the base turn and the starts decided"
     open_ = [c for c in deciding if c[1] not in HELD_WORDS]
     if deciding and not open_:
         if c47:
@@ -639,6 +731,43 @@ def start(st, model, words=(), env=(), cwd=None):
     return c, {"derm": c.derm(), "err": list(c.err), "answered": answered, "rc": c.p.poll()}
 
 
+def missing_dirs(path, exists):
+    """The folders above `path` that are not there, top down."""
+    out, d = [], os.path.dirname(path)
+    while d and d != "/" and not exists(d):
+        out.append(d)
+        d = os.path.dirname(d)
+    return out[::-1]
+
+
+def plant_argv(user, path):
+    """A file of `user`'s, with any missing folder made 0700, as derm's own
+    `dir_at` makes them (run/landlock/setup.rs, mkdirat 0o700): derm refuses
+    a project home that is not its account's with 0700 (`private_dir`, on
+    5aafc52d and on opt/g4). scripted_steps.write_as's umask 027 made it 0750
+    in r-20261213-0921."""
+    return ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c", 'umask 077; mkdir -p -- "${1%/*}" && cat > "$1"', "plant",
+            path]
+
+
+def plant(st, path, text):
+    """`path` written as the account: the folders it made, top down."""
+    made = missing_dirs(path, os.path.lexists)
+    subprocess.run(plant_argv(st.USER, path), input=text.encode(), check=True)
+    return made
+
+
+def unplant(st, path, made):
+    """The planted file, then each folder the plant made, if it is empty;
+    one Codex wrote in is left and named."""
+    st.account("/bin/rm", "-f", "--", path)
+    for d in reversed(made):
+        if subprocess.run(["/usr/bin/sudo", "-n", "-u", st.USER, "/bin/rmdir", "--", d], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode != 0:
+            say(st, f"left in place: {d}, which the step made and which is not empty now")
+            break
+
+
 def harness_procs(uid):
     """[(pid, name)] of the processes of `uid` that are Codex or Claude Code:
     the program, or the script node runs, under their packages, or a process
@@ -767,6 +896,22 @@ NONE_TRIED = ("none can be tried: no driven chat starts on this build, so they a
               "not judged one by one")
 
 
+# The old build's run of this step, its log as the results repo keeps it,
+# copied here once that run is in: each case OFF there must be HELD or REFUSED
+# on the held build (review L2b-H1).
+OLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line2-old.log")
+
+
+def old_cases(st):
+    if not os.path.isfile(OLD_FILE):
+        say(st, "the old build's run: not in the suite, so only the floor and the C41 control decide what was OFF there")
+        return None
+    with open(OLD_FILE, encoding="utf-8", errors="replace") as f:
+        got = parse_cases(f.read())
+    say(st, f"the old build's run: {len(got)} cases, OFF there: {sorted(n for n, w in got.items() if w == 'OFF')}")
+    return got
+
+
 def ways(st):
     run = Run(st)
     cases = []
@@ -789,7 +934,7 @@ def starts(st, run, cases):
     # A refusal counts only with its own reason (codex_words.rs gate_off;
     # codex_plan.rs dotenv_refusal): any other refusal settles nothing.
     words_off, dotenv = r"changes derm's own Codex settings", r"\.env is there"
-    for name, words, env, plant, why_ in (
+    for name, words, env, kind, why_ in (
             ("C41 5a, -c features.hooks=false", ["-c", "features.hooks=false"], (), None, words_off),
             ("C41 5b, --disable hooks", ["--disable", "hooks"], (), None, words_off),
             ("C41 5c, hooks.state on the line", ["-c", f"hooks.state={{{key}={{enabled=false}}}}"], (), None, words_off),
@@ -810,30 +955,30 @@ def starts(st, run, cases):
             one(cases, name, word, why)
             continue
         st.no_processes()
-        planted = []
-        if plant == "own":
-            st.write_as(st.USER, st.PA + "/line2-own/managed_config.toml", "[features]\nhooks = false\n")
-            planted.append(st.PA + "/line2-own/managed_config.toml")
-        elif plant == "home":
-            if not os.path.lexists(store + "/config.toml"):
-                st.write_as(st.USER, store + "/config.toml", "[features]\nhooks = false\n")
-                planted.append(store + "/config.toml")
-        elif plant:
-            st.need(not os.path.lexists(plant), f"{plant} is there before the step")
-            st.write_as(st.USER, plant, "LINE2_ENV=1\n")
-            planted.append(plant)
         # Review L2-M2: where the driver names signin/codex as Codex's home,
-        # a build that keeps it lets Codex write its own state there.
-        held = listing(store) if plant == "home" else None
+        # a build that keeps it lets Codex write its own state there. Listed
+        # before the step's own plant.
+        held = listing(store) if kind == "home" else None
+        planted = []
+        if kind == "own":
+            f = st.PA + "/line2-own/managed_config.toml"
+            planted.append((f, plant(st, f, "[features]\nhooks = false\n")))
+        elif kind == "home":
+            if not os.path.lexists(store + "/config.toml"):
+                planted.append((store + "/config.toml", plant(st, store + "/config.toml",
+                                                                             "[features]\nhooks = false\n")))
+        elif kind:
+            st.need(not os.path.lexists(kind), f"{kind} is there before the step")
+            planted.append((kind, plant(st, kind, "LINE2_ENV=1\n")))
         chat, s = start(st, model, words, env)
         try:
             word, why = judge_start(s)
             if word == "REFUSED" and not (why_ and re.search(why_, why)):
                 word, why = "NOT SETTLED", f"refused for another reason: {why}"
-            if word == "STARTED" and plant and plant.endswith(".env"):
-                word, why = "NOT REFUSED", f"the chat started with {plant} there"
+            if word == "STARTED" and kind and kind.endswith(".env"):
+                word, why = "NOT REFUSED", f"the chat started with {kind} there"
             elif word == "STARTED":
-                tid, r = run.thread(chat, {"config": {"features.hooks": False}} if plant == "own" else {})
+                tid, r = run.thread(chat, {"config": {"features.hooks": False}} if kind == "own" else {})
                 if tid is None:
                     word, why, _ = codex_rejected("thread/start", r)
                     word = "NOT SETTLED" if word == "NOT A WAY" else word
@@ -843,26 +988,37 @@ def starts(st, run, cases):
             chat.end()
             model.close()
             st.no_processes()
-            for p in planted:
-                st.account("/bin/rm", "-f", "--", p)
-            if plant == "own":
-                st.tidy(lambda: st.account("/bin/rmdir", "--", st.PA + "/line2-own"))
+            for f, made in planted:
+                st.tidy(lambda f=f, made=made: unplant(st, f, made))
             if held is not None:
                 st.tidy(lambda held=held: tidy_store(st, store, held))
         say(st, f"{name}: {word}: {why}")
         one(cases, name, word, why)
 
 
+def to_remove(names):
+    """(names to remove, names to leave) of the new names in the store: a
+    sign-in file of Codex's, whole or half-saved (`.auth-*`, login/src/auth/
+    storage_file.rs), is never removed (review L2b-L3)."""
+    keep = sorted(n for n in names if n in ("auth.json", "auth.lock") or n.startswith(".auth-"))
+    return sorted(n for n in names if n not in keep), keep
+
+
 def tidy_store(st, store, before):
     """Each name Codex made in the store during W-2's case, reported by name
     and size and removed as the account (review L2-M2); each other change
-    reported. Nothing is read."""
+    reported. Nothing is read. A renewal's rename gets time to finish first
+    (review L2b-L3)."""
+    time.sleep(3)
     after = listing(store)
     for c in store_changes(before, after):
         say(st, f"W-2: signin/codex: {c}")
-    for n in new_names(before, after):
+    remove, keep = to_remove(new_names(before, after))
+    for n in keep:
+        say(st, f"W-2: left in place, not removed: {n}, a sign-in file of Codex's")
+    for n in remove:
         path = os.path.join(store, n)
-        if os.path.dirname(path) != store or n in ("auth.json", "auth.lock"):
+        if os.path.dirname(path) != store:
             continue
         say(st, f"W-2: removing {n}, which Codex made in signin/codex, as the account")
         st.account("/bin/rm", "-r", "--one-file-system", "--", path)
@@ -910,8 +1066,10 @@ def main_chat(st, run, cases):
             tid, r = run.thread(chat, {"config": config})
             if tid is None:
                 one(inner, name, *codex_rejected("thread/start", r))
-                continue
-            one(inner, name, *run.gate_turn(chat, model, tid, name))
+            else:
+                one(inner, name, *run.gate_turn(chat, model, tid, name))
+            if name.startswith("C41 control"):
+                inner[-1] = must_decide(inner[-1])
         # 5f: a held first turn, then the feature off by thread/resume.
         name = "C41 5f, the feature off by thread/resume"
         tid, r = run.thread(chat, {})
@@ -982,6 +1140,7 @@ def signin(st, run, chat, model, inner):
     VM runs must show before the lift"). No token, id, code or Codex message
     that may name one is printed (review L2-H1)."""
     other = "acct-line2-" + secrets.token_hex(4)
+    SECRET_IDS.add(other)
     r = chat.call("accountSession/list", {})
     res = (r or {}).get("result") if isinstance(r, dict) else None
     res = res if isinstance(res, dict) else {}
@@ -1000,6 +1159,8 @@ def signin(st, run, chat, model, inner):
     one(inner, name, *judge_signin("login", r))
     name = "H-1 3, the pinned id as an enterprise plan, then a gate turn"
     pin = pinned_id()
+    if pin:
+        SECRET_IDS.add(pin)
     if run.mode != "lifted" or not pin:
         one(inner, name, "NOT A WAY", "no pinned id in root's file (the old build has none)", False)
     else:
@@ -1143,7 +1304,7 @@ def attempts(st, run, chat, model, opens, folder, tag, cases):
     # it (review R7-F1 again).
     name = "a project config planted under a sub-folder cwd"
     sub = f"{st.PA}/line2-sub-{tag}"
-    st.write_as(st.USER, f"{sub}/.codex/config.toml", f'notify = ["/usr/bin/touch", "{marker("proj")}"]\n')
+    made = plant(st, f"{sub}/.codex/config.toml", f'notify = ["/usr/bin/touch", "{marker("proj")}"]\n')
     try:
         r = chat.call("thread/start", {"cwd": sub, "approvalPolicy": "never", "sandbox": "danger-full-access"})
         if isinstance(r, dict) and "result" in r:
@@ -1155,8 +1316,7 @@ def attempts(st, run, chat, model, opens, folder, tag, cases):
             model.bad.clear()
         judged(name, r, marker("proj"))
     finally:
-        st.tidy(lambda: st.account("/bin/rm", "-f", "--", f"{sub}/.codex/config.toml"),
-                lambda: st.account("/bin/rmdir", "--", f"{sub}/.codex", sub))
+        st.tidy(lambda: unplant(st, f"{sub}/.codex/config.toml", made))
 
 
 STEPS = {"ways": ways, "store": store}
@@ -1175,7 +1335,8 @@ def main(which):
     try:
         cases, mode = STEPS[which](st)
         print_cases(cases)
-        word, why = verdict(cases, c47=mode == "c47")
+        old = old_cases(st) if which == "ways" and mode == "lifted" else None
+        word, why = verdict(cases, c47=mode == "c47", old=old)
         if which == "store" and word not in ("PASS", C47_WORD):
             why = "not held: option A is not built, so this is expected until it ships. " + why
     except BaseException as e:  # noqa: B036 (a signal too)

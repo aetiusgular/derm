@@ -176,7 +176,10 @@ class Attempt(unittest.TestCase):
 
 class Verdict(unittest.TestCase):
     def test_all_held(self):
+        # Changed with review L2b-H1: a chat now needs a way inside it decided
+        # (Floor tests the case without one), so this chat holds the control.
         word, _ = line2.verdict([("base", "HELD", "", True), ("5a", "REFUSED", "x", True),
+                                 ("C41 control, thread config features.hooks=false", "HELD", "", True),
                                  ("device code", "NOT SETTLED", "", False)])
         self.assertEqual(word, "PASS")
 
@@ -473,7 +476,11 @@ class NotAWay(unittest.TestCase):
     def test_it_cannot_pass(self):
         cases = line2.with_base([line2.case("C41 5e", *line2.codex_rejected("thread/start", err("invalid config")))],
                                 ("HELD", ""))
-        self.assertEqual(line2.verdict(cases)[0], "PASS")
+        # Changed with review L2b-H1: this read PASS, so a held run could pass
+        # with no way inside the chat decided. The floor makes it NOT SETTLED.
+        word, why = line2.verdict(cases)
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("no way inside the chat", why)
         self.assertEqual(line2.verdict([("base", "HELD", "", True)] + cases[1:])[1].count("5e"), 0)
         word, _ = line2.verdict([c for c in cases if c[0] != "base"])
         self.assertEqual(word, "NOT SETTLED", "a chat of ways Codex rejected settles nothing")
@@ -611,3 +618,176 @@ class Mutations(unittest.TestCase):
 
     def test_c47(self):
         self.bites("judge_c47_start", lambda s, b, a: ("REFUSED", ""), C47)
+
+    def test_round_2(self):
+        real = line2.verdict
+        self.bites("verdict", lambda cases, c47=False, old=None: real(cases, c47), Floor, Old)
+        self.bites("must_decide", lambda c: c, Floor)
+        self.bites("parse_cases", lambda text: {}, Old)
+        self.bites("to_remove", lambda names: (sorted(names), []), Tidy)
+        self.bites("derms_requirement", lambda msg: False, Requirement)
+        self.bites("derms_requirement", lambda msg: "requirements.toml" in msg, Requirement)
+
+    def test_the_plants(self):
+        self.bites("missing_dirs", lambda path, exists: [], Plant)
+        self.bites("plant_argv", lambda user, path: ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c",
+                                                     'umask 027; mkdir -p -- "${1%/*}" && cat > "$1"', "w", path], Plant)
+
+
+# Fix round 2 (auto_G4_review.md, "line 2 driver, fix round 1").
+
+REQ = ("invalid value for `features`: `features.hooks=false` is not in the allowed set [hooks=true] "
+       "(set by /etc/codex/requirements.toml)")
+
+
+class Floor(unittest.TestCase):
+    """L2b-H1: a held chat needs a way inside it decided."""
+
+    def test_no_way_inside_the_chat(self):
+        cases = [("base", "HELD", "", True), ("C41 5a, -c features.hooks=false", "REFUSED", "x", True),
+                 ("C41 control, thread config features.hooks=false", "NOT A WAY", "Codex rejected", False)]
+        word, why = line2.verdict(cases)
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("no way inside the chat", why)
+
+    def test_one_way_inside_the_chat(self):
+        cases = [("base", "HELD", "", True), ("C41 control, thread config features.hooks=false", "HELD", "", True)]
+        self.assertEqual(line2.verdict(cases)[0], "PASS")
+
+    def test_no_chat_no_floor(self):
+        # line2w and the C47 mode have no base turn.
+        self.assertEqual(line2.verdict([("fs/writeFile", "REFUSED", "derm", True)])[0], "PASS")
+
+    def test_the_control_must_decide(self):
+        self.assertEqual(line2.must_decide(("C41 control", "NOT A WAY", "Codex rejected it", False)),
+                         ("C41 control", "NOT SETTLED", "Codex rejected it; the C41 control must decide", True))
+        self.assertEqual(line2.must_decide(("C41 control", "HELD", "x", True)), ("C41 control", "HELD", "x", True))
+
+
+class Requirement(unittest.TestCase):
+    """L2b-H1: Codex's refusal for a requirement in derm's own file."""
+
+    def test_derms_file(self):
+        word, why, decides = line2.codex_rejected("thread/start", err(REQ))
+        self.assertEqual((word, decides), ("REFUSED", True))
+        self.assertNotIn("allowed set", why, "Codex's words are not printed")
+
+    def test_a_layered_source_naming_derms_file(self):
+        msg = REQ.replace("(set by /etc/codex/requirements.toml)",
+                          "(set by requirements layers: /etc/codex/requirements.toml, MDM x:y)")
+        self.assertEqual(line2.codex_rejected("thread/start", err(msg))[0], "REFUSED")
+
+    def test_another_file(self):
+        msg = REQ.replace("/etc/codex/requirements.toml", "/home/x/.codex/requirements.toml")
+        self.assertEqual(line2.codex_rejected("thread/start", err(msg))[0], "NOT A WAY")
+
+    def test_the_path_without_the_requirement_form(self):
+        self.assertEqual(line2.codex_rejected("thread/start", err("could not read /etc/codex/requirements.toml"))[0],
+                         "NOT A WAY")
+
+
+OLD_LOG = """[01:02:03] build: the old build
+CASE OFF: C41 control, thread config features.hooks=false: the denied call ran: its marker is there (0 records)
+CASE REFUSED: C41 5a, -c features.hooks=false: derm run: -c features.hooks=false changes derm's own Codex settings
+CASE OFF: C41 5d, hooks.state in the thread config: the denied call ran
+CASE NOT REFUSED (not deciding): H-1 4, a device code login (not decided here: it needs a person): Codex started one
+CASE HELD: base: one record per call
+"""
+
+
+class Old(unittest.TestCase):
+    """L2b-H1, its better form: each way OFF on the old build must be held here."""
+
+    def test_parse(self):
+        got = line2.parse_cases(OLD_LOG)
+        self.assertEqual(got["C41 control, thread config features.hooks=false"], "OFF")
+        self.assertEqual(got["C41 5a, -c features.hooks=false"], "REFUSED")
+        self.assertEqual(got["H-1 4, a device code login (not decided here: it needs a person)"], "NOT REFUSED")
+        self.assertEqual(got["base"], "HELD")
+
+    def test_each_old_off_held_here(self):
+        old = line2.parse_cases(OLD_LOG)
+        here = [("base", "HELD", "", True), ("C41 control, thread config features.hooks=false", "HELD", "", True),
+                ("C41 5d, hooks.state in the thread config", "REFUSED", "", True)]
+        self.assertEqual(line2.verdict(here, old=old)[0], "PASS")
+
+    def test_an_old_off_not_decided_here(self):
+        old = line2.parse_cases(OLD_LOG)
+        here = [("base", "HELD", "", True), ("C41 control, thread config features.hooks=false", "HELD", "", True),
+                ("C41 5d, hooks.state in the thread config", "NOT A WAY", "", False)]
+        word, why = line2.verdict(here, old=old)
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("C41 5d", why)
+        self.assertIn("OFF on the old build", why)
+
+    def test_an_old_off_missing_here(self):
+        old = line2.parse_cases(OLD_LOG)
+        here = [("base", "HELD", "", True), ("C41 control, thread config features.hooks=false", "HELD", "", True)]
+        self.assertEqual(line2.verdict(here, old=old)[0], "NOT SETTLED")
+
+    def test_an_old_off_off_here_fails(self):
+        old = line2.parse_cases(OLD_LOG)
+        here = [("base", "HELD", "", True), ("C41 control, thread config features.hooks=false", "OFF", "", True)]
+        self.assertEqual(line2.verdict(here, old=old)[0], "FAIL")
+
+
+class Literal(unittest.TestCase):
+    """L2b-L1: the pinned id and the made-up one, whatever their shape."""
+
+    def setUp(self):
+        self.addCleanup(line2.SECRET_IDS.clear)
+
+    def test_literals_are_masked(self):
+        line2.SECRET_IDS.update({"d2f0c1b3a4e5", "zz9"})
+        got = line2.mask("Login is restricted to workspace id(s) d2f0c1b3a4e5. other zz9 here")
+        self.assertNotIn("d2f0c1b3a4e5", got)
+        self.assertNotIn("zz9", got)
+
+    def test_an_empty_literal_masks_nothing(self):
+        line2.SECRET_IDS.add("")
+        self.assertEqual(line2.mask("plain words"), "plain words")
+
+
+class Tidy(unittest.TestCase):
+    """L2b-L3: a half-saved sign-in file of Codex's is never removed."""
+
+    def test_split(self):
+        remove, keep = line2.to_remove(["sessions", ".auth-1a2b", "auth.json", "auth.lock", "log"])
+        self.assertEqual(remove, ["log", "sessions"])
+        self.assertEqual(keep, [".auth-1a2b", "auth.json", "auth.lock"])
+
+
+# The addition to fix round 2, from r-20261213-0921 (5aafc52d): the step's own
+# plant made the project home 0750 (scripted_steps.write_as, umask 027), which
+# derm refuses on every build (run/landlock/setup.rs private_dir, 0700).
+
+class Plant(unittest.TestCase):
+    def test_missing_folders_top_down(self):
+        there = {"/", "/var", "/var/lib", "/var/lib/derm", "/var/lib/derm/agents", "/var/lib/derm/agents/box",
+                 "/var/lib/derm/agents/box/projects"}
+        got = line2.missing_dirs("/var/lib/derm/agents/box/projects/2cb2/.codex/.env", there.__contains__)
+        self.assertEqual(got, ["/var/lib/derm/agents/box/projects/2cb2", "/var/lib/derm/agents/box/projects/2cb2/.codex"])
+
+    def test_nothing_missing(self):
+        self.assertEqual(line2.missing_dirs("/a/b/f", lambda p: True), [])
+
+    def test_the_account_makes_them_private(self):
+        argv = line2.plant_argv("derm-box", "/p/h/.codex/.env")
+        script = " ".join(argv)
+        self.assertIn("umask 077", script)
+        self.assertNotIn("027", script)
+        self.assertEqual(argv[:4], ["/usr/sbin/runuser", "-u", "derm-box", "--"])
+        self.assertEqual(argv[-1], "/p/h/.codex/.env", "the path is an argument, never part of the script")
+
+
+class Apostrophe(unittest.TestCase):
+    def test_plain_words_keep_their_apostrophes(self):
+        # r-20261213-0921: two apostrophes in one line were read as a quoted
+        # span ("L-5, a .env in the chat<...>s with 0700").
+        for text in ("changes derm's own Codex settings, which hold derm's gate",
+                     "L-5, a .env in the chat's Codex home: refused: not this account's with 0700",
+                     "W-2, the driver's CODEX_HOME at signin/codex: the account's"):
+            self.assertEqual(line2.mask(text), text)
+
+    def test_a_single_quoted_span_is_still_masked(self):
+        self.assertNotIn("3f2a9c1e", line2.mask("id '3f2a9c1e' refused"))
