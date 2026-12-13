@@ -139,9 +139,9 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
 
 /// The first of Codex's words that let another program drive it (C47), in
 /// `words` (the person's own) before a `--`. One reading for an account chat
-/// and a chat of your own: [`crate::run::own_codex::driver_word`].
+/// and a chat of your own: [`crate::run::own_driven::driver_word`].
 pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
-    crate::run::own_codex::driver_word(words)
+    crate::run::own_driven::driver_word(words)
 }
 
 /// C38 (b): whether a program drives the Claude Code chat `words` (the

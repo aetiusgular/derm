@@ -5,7 +5,7 @@ use super::*;
 
 fn scratch(name: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!(
-        "derm-owncodex-{name}-{}-{}",
+        "derm-owndriven-{name}-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4().simple()
     ));

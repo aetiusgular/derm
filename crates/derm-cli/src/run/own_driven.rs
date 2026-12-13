@@ -107,5 +107,5 @@ pub(crate) fn lines_for(
 }
 
 #[cfg(test)]
-#[path = "own_codex_tests.rs"]
+#[path = "own_driven_tests.rs"]
 mod tests;
