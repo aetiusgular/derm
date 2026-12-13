@@ -158,9 +158,14 @@ class Real(unittest.TestCase):
                 Path(words[1]).write_text(planlive.LINES[0] + "\n")
                 return {"loggedIn": True, "subscriptionType": "max", "orgName": S}, True
 
+            # Changed in fix round 3 (R2-H1): Codex's plan counts only when
+            # its renewal rewrote the stored sign-in, as this stand-in's does.
+            Path(d, "codex", "auth.json").write_text("{}")
+
             def codex(user, home, store, more=None, refresh=False, limit=None):
                 assert refresh and more["HTTPS_PROXY"].startswith("http://derm:")
                 through(more, "auth.openai.com")
+                Path(store, "auth.json").write_text("{ }")
                 return {"account": {"type": "chatgpt", "planType": "plus", "email": S}}, True
 
             with mock.patch.object(planinfo, "claude", claude), mock.patch.object(planinfo, "codex", codex), \
@@ -337,8 +342,10 @@ class Round2(unittest.TestCase):
             "asked the vendor and answered with no plan": ([passed], False),
             "reached no vendor host": ([["platform.claude.com", "no way to the host", 0, 0]], False),
         }
+        # Changed in fix round 3 (R2-H1): the outcome also takes whether the
+        # vendor confirmed the plan; these cases hold with its confirmation.
         for want, (rows, plan) in cases.items():
-            self.assertEqual(planlive.outcome(rows, plan), want.strip(), rows)
+            self.assertEqual(planlive.outcome(rows, plan, True), want.strip(), rows)
         a = planlive.route({"claude-code": "asked only hosts derm refuses: api.anthropic.com", "codex": planlive.PLAN})
         b = planlive.route({"claude-code": planlive.NOTHING, "codex": planlive.PLAN})
         self.assertNotEqual(a, b)
@@ -379,6 +386,172 @@ class Round2(unittest.TestCase):
     def test_l9_asked_the_vendor_is_said_to_mean_bytes_back(self):
         for f in ("steps/planlive.sh", "planlive.py"):
             self.assertIn("a vendor host sent bytes back", (VM / f).read_text(), f)
+
+
+HARNESS_RS = (VM.parents[1] / "crates/derm-cli/src/run/harness.rs").read_text()
+
+
+def echo_server(test):
+    """A local stand-in for a vendor host: it sends back what it gets."""
+    up = socket.socket()
+    up.bind(("127.0.0.1", 0))
+    up.listen(8)
+    test.addCleanup(up.close)
+
+    def serve():
+        while True:
+            try:
+                s, _ = up.accept()
+            except OSError:
+                return
+            s.sendall(s.recv(100))
+            s.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return up.getsockname()
+
+
+def through(more, host):
+    """A CONNECT through the step's tunnel, as a harness makes it, and a few
+    bytes; a refused host is left at its refusal."""
+    cred, port = more["HTTPS_PROXY"].split("//")[1].split("@")
+    c = socket.create_connection(("127.0.0.1", int(port.split(":")[1])), 5)
+    auth = base64.b64encode(cred.encode()).decode()
+    c.sendall(f"CONNECT {host}:443 HTTP/1.1\r\nProxy-Authorization: Basic {auth}\r\n\r\n".encode())
+    if c.recv(200).startswith(b"HTTP/1.1 200"):
+        c.sendall(b"hello")
+        assert c.recv(100) == b"hello"
+    c.close()
+
+
+class Round3(unittest.TestCase):
+    """Fix round 3 of the review of 176b2fd3: R2-H1, R2-M1, R2-L1, R2-L2."""
+
+    def test_h1_claude_codes_plan_counts_only_when_the_profile_re_read_confirms_it(self):
+        self.assertTrue(planlive.confirmed_claude({planlive.LINES[0]: 1, planlive.LINES[1]: 0, planlive.LINES[2]: 0}))
+        for counts in ({planlive.LINES[0]: 0, planlive.LINES[1]: 1, planlive.LINES[2]: 0},
+                       {planlive.LINES[0]: 1, planlive.LINES[1]: 0, planlive.LINES[2]: 1},
+                       None, "not a plain file"):
+            self.assertFalse(planlive.confirmed_claude(counts), counts)
+        passed = ["platform.claude.com", "passed", 9, 9]
+        refused = ["api.anthropic.com", "refused: not derm's", 0, 0]
+        self.assertEqual(planlive.outcome([passed], True, False), "plan source not shown")
+        self.assertEqual(planlive.outcome([passed, refused], True, False),
+                         "asked the vendor, but the plan was not re-read: api.anthropic.com")
+        self.assertEqual(planlive.outcome([passed, refused], True, True),
+                         "asked the vendor, but the plan was not re-read: api.anthropic.com", "a refusal is never hidden")
+
+    def test_h1_a_refused_known_host_is_named_and_never_under_route_b(self):
+        self.assertTrue(planlive.route({"claude-code": planlive.PLAN, "codex": planlive.PLAN}, ["api.anthropic.com"])
+                        .startswith("route A needed: derm refused api.anthropic.com"))
+        self.assertEqual(planlive.route({"claude-code": planlive.PLAN, "codex": planlive.PLAN}, []),
+                         "route B: each harness asked its vendor and answered with a plan")
+
+    def test_h1_codexs_plan_needs_its_stored_sign_in_rewritten(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "auth.json")
+            self.assertIsNone(planlive.stored(str(f)))
+            f.write_text("{}")
+            before = planlive.stored(str(f))
+            self.assertEqual(planlive.stored(str(f)), before)
+            f.write_text("{ }")
+            self.assertNotEqual(planlive.stored(str(f)), before)
+            link = Path(d, "l")
+            link.symlink_to(f)
+            self.assertEqual(planlive.stored(str(link)), "not a plain file")
+
+    def test_h1_the_whole_step_names_refusals_and_counts_only_a_confirmed_plan(self):
+        up = echo_server(self)
+        with tempfile.TemporaryDirectory() as d:
+            for h in ("claude-code", "codex"):
+                os.mkdir(Path(d, h))
+            Path(d, "codex", "auth.json").write_text("{}")
+
+            def claude(user, home, store, more=None, words=(), limit=None):
+                through(more, "platform.claude.com")
+                through(more, "api.anthropic.com")
+                return {"loggedIn": True, "subscriptionType": "max"}, True
+
+            def codex(user, home, store, more=None, refresh=False, limit=None):
+                through(more, "auth.openai.com")
+                return {"account": {"type": "chatgpt", "planType": "plus"}}, True
+
+            with mock.patch.object(planinfo, "claude", claude), mock.patch.object(planinfo, "codex", codex), \
+                    mock.patch.object(planlive.os, "chown"), mock.patch.object(planlive.pwd, "getpwnam"), \
+                    mock.patch.object(planlive, "control", return_value=None), \
+                    mock.patch.object(planlive, "dns_rejects", return_value=None), \
+                    mock.patch.object(planlive.Tunnel, "connect", lambda _, host: socket.create_connection(up)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = planinfo.safely(planlive.main, "me", d)
+            text = out.getvalue()
+            self.assertEqual(rc, 1, text)
+            self.assertIn("claude-code: outcome: asked the vendor, but the plan was not re-read: api.anthropic.com\n", text)
+            self.assertIn("codex: outcome: plan source not shown\n", text)
+            self.assertIn("refused known hosts: api.anthropic.com\n", text)
+            self.assertIn("refused known hosts: none\n", text)
+            self.assertIn("stored sign-in: unchanged\n", text)
+            self.assertNotIn("PASS", text)
+            self.assertTrue(text.endswith("FAIL: route A needed: derm refused api.anthropic.com; claude-code asked the vendor, "
+                                          "but the plan was not re-read: api.anthropic.com; codex plan source not shown\n"), text)
+
+    def test_m1_the_reader_refuses_what_it_cannot_read_plainly(self):
+        live = '"codex" => &["auth.openai.com:443", CODEX_BACKEND],'
+        self.assertIn(live, HARNESS_RS)
+        edits = {
+            "a commented-out arm above another": '// "codex" => &["auth.openai.com:443"],\n        "codex" => CODEX_HOSTS,',
+            "an arm that is no literal list": '"codex" => CODEX_HOSTS,',
+            "a cfg arm": '#[cfg(unix)]\n        ' + live,
+            "a guarded arm": '"codex" if id.len() > 1 => &["auth.openai.com:443"],\n        ' + live,
+            "a duplicate arm": live + "\n        " + live,
+            "a path arm": 'Harness::Codex => &["auth.openai.com:443"],',
+            "a constant arm": 'CODEX => &["auth.openai.com:443"],',
+            "a port other than 443": '"codex" => &["auth.openai.com:8443", CODEX_BACKEND],',
+            "an unknown constant": '"codex" => &["auth.openai.com:443", OTHER],',
+        }
+        for why, arm in edits.items():
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d, "harness.rs")
+                f.write_text(HARNESS_RS.replace(live, arm))
+                with self.assertRaises(planinfo.Told, msg=why):
+                    planlive.hosts_from(str(f))
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "harness.rs")
+            f.write_text(HARNESS_RS.replace(live, '// a note: https://example.com // "x" => &[],\n        ' + live))
+            self.assertEqual(planlive.hosts_from(str(f))["codex"], {"auth.openai.com", "chatgpt.com"}, "a comment is dropped")
+            # A block comment around the arm leaves `_ => sign_in_hosts(id)`,
+            # which is what derm itself then admits: the reader says so.
+            f.write_text(HARNESS_RS.replace(live, "/* " + live + " */"))
+            self.assertEqual(planlive.hosts_from(str(f))["codex"], {"auth.openai.com"})
+            f.write_text(HARNESS_RS.replace('pub const CODEX_BACKEND: &str = "chatgpt.com:443";',
+                                            '#[cfg(unix)]\npub const CODEX_BACKEND: &str = "chatgpt.com:443";'))
+            with self.assertRaises(planinfo.Told, msg="a constant under cfg"):
+                planlive.hosts_from(str(f))
+
+    def test_l1_dns_to_loopback_is_noted_and_its_rejects_counted(self):
+        for f in ("steps/planlive.sh", "planlive.py"):
+            self.assertIn("rejects DNS to loopback", (VM / f).read_text(), f)
+        table = {"nftables": [{"rule": {"expr": [{"match": {"left": {"payload": {"field": "dport"}}, "right": 53}},
+                                                 {"counter": {"packets": 7, "bytes": 420}}, {"reject": {}}]}},
+                              {"rule": {"expr": [{"counter": {"packets": 99, "bytes": 1}}, {"reject": {}}]}}]}
+        import json
+        r = mock.Mock(returncode=0, stdout=json.dumps(table))
+        with mock.patch.object(planlive.subprocess, "run", return_value=r):
+            self.assertEqual(planlive.dns_rejects(), 7)
+        with mock.patch.object(planlive.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(planlive.dns_rejects())
+
+    def test_l2_the_control_runs_again_at_the_end_and_must_agree(self):
+        with tempfile.TemporaryDirectory() as d:
+            for h in ("claude-code", "codex"):
+                os.mkdir(Path(d, h))
+            changed = [None, "the account reached the internet without the tunnel"]
+            with mock.patch.object(planlive, "control", side_effect=changed), \
+                    mock.patch.object(planlive, "one", return_value=True), \
+                    mock.patch.object(planlive, "dns_rejects", return_value=None), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = planinfo.safely(planlive.main, "me", d)
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL: the control changed during the step", out.getvalue())
 
 
 if __name__ == "__main__":

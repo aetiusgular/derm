@@ -10,6 +10,9 @@
 # "route B" or "route A needed".
 # "Asked the vendor" means a vendor host sent bytes back through the tunnel;
 # it does not show the plan was requested.
+# The account's table rejects DNS to loopback too, so a program that resolves
+# before it uses the proxy reads as "asked nothing"; the step prints that
+# rule's reject count where root can read it.
 #
 # By name only, never in ORDER. 0 live turns. Codex's refresh may rewrite its
 # stored sign-in, so the step says `harness:` and the volume's listing shows it.
