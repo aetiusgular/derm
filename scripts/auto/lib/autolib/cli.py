@@ -71,9 +71,9 @@ def _limits(argv):
 
 
 def main(name, argv):
-    from . import health, labels, pause, recover, state, tony, watch, worker
+    from . import health, labels, mac, pause, recover, state, tony, watch, worker
     table = {
-        "auto-watch": watch.main, "auto-worker": worker.main, "auto-state": state.main,
+        "auto-watch": watch.main, "auto-worker": worker.main, "auto-mac": mac.main, "auto-state": state.main,
         "auto-scrub": _scrub, "auto-triage": _triage, "auto-labels": labels.main, "auto-health": health.main,
         "auto-budget": _budget, "auto-flake": _flake, "auto-traces": _traces, "auto-alert": _alert,
         "auto-limits": _limits, "auto-recover": recover.main, "auto-tony": tony.main,

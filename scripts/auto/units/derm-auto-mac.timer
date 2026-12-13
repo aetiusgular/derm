@@ -1,0 +1,10 @@
+[Unit]
+Description=derm auto: the Mac runner's rig half, every minute when idle
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

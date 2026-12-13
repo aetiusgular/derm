@@ -117,7 +117,7 @@ if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
 fi
 
 if [ "$ACTION" != install ]; then
-	for t in derm-auto-watch.timer derm-auto-worker.timer; do
+	for t in derm-auto-watch.timer derm-auto-worker.timer derm-auto-mac.timer; do
 		if [ "$ACTION" = start ]; then sys /usr/bin/systemctl enable --now "$t"; else sys /usr/bin/systemctl disable --now "$t"; fi
 	done
 	exit 0
@@ -385,22 +385,24 @@ unit_busy() {
 }
 pause_worker() {
 	[ "$SYSTEM" = 1 ] || return 0
-	for t in derm-auto-worker.timer derm-auto-watch.timer; do
+	for t in derm-auto-worker.timer derm-auto-watch.timer derm-auto-mac.timer; do
 		if /usr/bin/systemctl is-active --quiet "$t" 2>/dev/null; then
 			run /usr/bin/systemctl stop "$t"
 			TIMERS_WAS="$TIMERS_WAS $t"
 		fi
 	done
 	local s
-	for s in derm-auto-worker.service derm-auto-watch.service; do
+	for s in derm-auto-worker.service derm-auto-watch.service derm-auto-mac.service; do
 		# One waiting to restart would start again mid-copy: stop it.
 		if [ "$(/usr/bin/systemctl show -p SubState --value "$s" 2>/dev/null)" = auto-restart ]; then
 			run /usr/bin/systemctl stop "$s"
 		fi
 	done
-	if [ "$DRY" = 0 ] && { unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; }; then
-		echo "  waiting for the worker's or the watcher's run to end (a suite can take hours)"
-		while unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service; do sleep 10; done
+	if [ "$DRY" = 0 ] && { unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service ||
+		unit_busy derm-auto-mac.service; }; then
+		echo "  waiting for the worker's, the watcher's or the Mac runner's run to end (a suite can take hours)"
+		while unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service ||
+			unit_busy derm-auto-mac.service; do sleep 10; done
 	fi
 }
 resume_worker() {

@@ -66,7 +66,7 @@ done
 for f in "$SRC"/scripts/auto/units/*; do cmp -s "$f" "$UNITS/${f##*/}" || echo "     ${f##*/}"; done
 cat <<'LIST'
    besides the files, the install:
-     stops and starts the worker's and watcher's timers; waits for their run to end
+     stops and starts the worker's, watcher's and Mac runner's timers; waits for their run to end
      reloads systemd and re-executes PID 1 (daemon-reexec); services keep running
      sets the kernel values of 90-derm-recover.conf again (sysctl -p)
      fetches GitHub's public host keys again (known_hosts of derm-auto)
@@ -89,13 +89,13 @@ sys() { [ -n "$P" ] || "\$@"; }
 [ -n "$P" ] || [ "\$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 2; }
 tar -tzf "$b/files.tgz" >/dev/null
 was=""
-for t in derm-auto-worker.timer derm-auto-watch.timer; do
+for t in derm-auto-worker.timer derm-auto-watch.timer derm-auto-mac.timer; do
 	if sys systemctl is-active --quiet "\$t" && [ -z "$P" ]; then was="\$was \$t"; systemctl stop "\$t"; fi
 done
 # One that only waits to be started again after a failure runs nothing.
 busy() { case "\$(systemctl show -p ActiveState --value "\$1"):\$(systemctl show -p SubState --value "\$1")" in *:auto-restart | inactive:* | failed:*) return 1 ;; esac; }
-while [ -z "$P" ] && { busy derm-auto-worker.service || busy derm-auto-watch.service; }; do
-	echo "waiting for the worker's or the watcher's run to end"; sleep 10
+while [ -z "$P" ] && { busy derm-auto-worker.service || busy derm-auto-watch.service || busy derm-auto-mac.service; }; do
+	echo "waiting for the worker's, the watcher's or the Mac runner's run to end"; sleep 10
 done
 sys systemctl disable --now derm-auto-egress.service || true
 sys /usr/sbin/nft delete table inet derm_egress 2>/dev/null || true

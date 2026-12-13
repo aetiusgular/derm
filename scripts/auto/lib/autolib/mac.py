@@ -1,0 +1,426 @@
+"""auto-mac (goal G2a, acceptance 1 (a); research note auto_G2a_P1b_rig.md):
+the rig's half of the Mac runner. Takes one request from derm-vm-results'
+`queue/mac/`, runs each named step on Tony's Mac as
+`ssh -4 -T derm-runner@<mac 100.x> <step>` with the host key pinned by root,
+and writes `results/m-<time>/`. Run by derm-auto-mac.service under its timer,
+with the worker's hardening; the results repository through common's
+results_lock, sync (and its wall), commit_push and scrub_tree, as the worker.
+
+Root's pins, written by Tony's rig block (scripts/auto/mac/rig-block.sh) and
+read-only to derm-auto under the unit's ProtectSystem=strict (config keys
+mac_pins and mac_key to move them):
+  /etc/derm-auto/mac/known_hosts   one line: <mac 100.x> ssh-ed25519 <key>
+  /etc/derm-auto/mac/mac.json      {"addr": ..., "user": "derm-runner", "allowUndo": false}
+"""
+
+import contextlib
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from .common import LinkError, commit_push, ensure_results, iso, journal, known_secrets, load_cfg, now, results_lock, sync
+from .scrub import scrub_tree
+
+ROOT = "/var/lib/derm-auto"
+KEY = ROOT + "/.ssh/mac-runner"
+PINS = "/etc/derm-auto/mac"
+QUEUE = "queue/mac"
+# mac-run's own name pattern (mac-run, review L-2); \Z so a trailing newline
+# never passes (the auto-tony review's L4).
+STEP = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
+# [0-9], not \d, which takes any Unicode digit (review RG-6).
+MAC_ID = re.compile(r"^m-[0-9]{8}-[0-9]{4}(-[0-9])?\Z")
+B64 = re.compile(r"^[A-Za-z0-9+/]+={0,2}\Z")
+MAX_STEPS = 10
+LOG_MAX = 200000  # as the VM worker keeps a step's log (worker.py write_results)
+TRIES = 3
+STEP_LIMIT = 900
+# Review RG-8: how long a request taken by one auto-mac stays its own since
+# its mark was last renewed, which is after each step (round 15, nit 1);
+# past this a mark is taken as left by a run that died.
+INFLIGHT_MAX = STEP_LIMIT + 600
+BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
+# Review RG-1: what an unreachable Mac's log says in place of ssh's own words,
+# which name the Mac's address ("ssh: connect to host <addr> port 22: ...").
+UNREACHABLE = "ssh could not reach the Mac runner (exit 255); ssh's own words are not kept, as they name the Mac.\n"
+# CSI and OSC sequences, then any other C0 control but tab and newline, and
+# C1 (as auto-tony's Clean drops them; scripts/auto/README.md).
+ESCAPES = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class ConfError(Exception):
+    pass
+
+
+# LinkError is common's: sync's wall and these checks raise the same one.
+
+
+def tailnet_v4(a):
+    """One written-out IPv4 in 100.64.0.0/10, no leading zeros."""
+    if not isinstance(a, str) or not re.fullmatch(r"(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}", a):
+        return False
+    o = [int(x) for x in a.split(".")]
+    return o[0] == 100 and 64 <= o[1] <= 127 and all(x <= 255 for x in o)
+
+
+def load_conf(pins=PINS):
+    """Root's pins: the Mac's address, the user, the undo flag, and exactly one
+    ed25519 host key for that address (sshd.8 SSH_KNOWN_HOSTS FILE FORMAT)."""
+    try:
+        conf = json.loads(Path(pins, "mac.json").read_text())
+        lines = Path(pins, "known_hosts").read_text().splitlines()
+    except (OSError, ValueError) as e:
+        raise ConfError("the pins in %s cannot be read: %s" % (pins, e)) from None
+    if not isinstance(conf, dict) or set(conf) != {"addr", "user", "allowUndo"}:
+        raise ConfError("mac.json holds other keys than addr, user and allowUndo")
+    if not tailnet_v4(conf["addr"]):
+        raise ConfError("mac.json's addr is not one tailnet IPv4 address")
+    if conf["user"] != "derm-runner":
+        raise ConfError("mac.json's user is not derm-runner")
+    if not isinstance(conf["allowUndo"], bool):
+        raise ConfError("mac.json's allowUndo is not true or false")
+    if len(lines) != 1:
+        raise ConfError("known_hosts holds %d lines, not one" % len(lines))
+    f = lines[0].split()
+    if len(f) != 3 or f[0] != conf["addr"] or f[1] != "ssh-ed25519" or not B64.match(f[2]):
+        raise ConfError("known_hosts is not one ssh-ed25519 key for the Mac's address")
+    return conf
+
+
+def validate(req, conf):
+    """A Mac request's faults; none means it may run."""
+    if not isinstance(req, dict):
+        return ["not an object"]
+    errs = []
+    if set(req) - {"id", "steps"}:
+        errs.append("only id and steps may be given: %s" % ",".join(sorted(set(req) - {"id", "steps"}))[:200])
+    if not isinstance(req.get("id"), str) or not MAC_ID.match(req["id"]):
+        errs.append("id")
+    steps = req.get("steps")
+    if not isinstance(steps, list) or not steps or len(steps) > MAX_STEPS:
+        errs.append("steps: a list of 1 to %d names" % MAX_STEPS)
+    elif not all(isinstance(s, str) and STEP.match(s) for s in steps):
+        errs.append("steps: each name as mac-run takes it, ^[a-z][a-z0-9-]{0,31}$")
+    elif len(set(steps)) != len(steps):
+        errs.append("steps: a name twice")
+    elif "undo" in steps and conf.get("allowUndo") is not True:
+        errs.append("undo: the runner's undo runs from the queue only while root's mac.json sets allowUndo")
+    return errs
+
+
+def ssh_argv(conf, step, key=KEY, pins=PINS):
+    """OpenSSH 10.2p1's options (research note 2.3): no config file, IPv4,
+    no pty, the runner key alone, the pinned host key alone."""
+    return ["/usr/bin/ssh", "-F", "none", "-4", "-T", "-i", key,
+            "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=%s/known_hosts" % pins,
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "HostKeyAlgorithms=ssh-ed25519",
+            "-o", "UpdateHostKeys=no", "-o", "CheckHostIP=no", "-o", "ConnectTimeout=20",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+            "-o", "ClearAllForwardings=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
+            "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "PermitLocalCommand=no",
+            "-o", "LogLevel=ERROR",
+            "%s@%s" % (conf["user"], conf["addr"]), step]
+
+
+def verdict(rc, out):
+    """mac-run's codes: 64 refused, 75 below the floor, else the step's own
+    after `mac-run: step <name> exit <rc>`. ssh's 255 with no mac-run line
+    is the connection (ssh.1, EXIT STATUS)."""
+    if not isinstance(rc, int):
+        return "timeout"
+    if rc == 0:
+        return "pass"
+    if rc == 64:
+        return "refused"
+    if rc == 75:
+        return "floor"
+    if rc == 255 and "mac-run: " not in out:
+        return "unreachable"
+    return "fail"
+
+
+def clean(text, addr=None):
+    """The log as text: escapes and controls dropped, a private key's whole
+    block withheld (review RG-5), the Mac's address replaced by "<the Mac>"
+    wherever it stands as a number of its own (review RG-1), the last
+    LOG_MAX characters."""
+    text = CONTROL.sub("", ESCAPES.sub("", text.replace("\r\n", "\n")))
+    out, inside = [], False
+    for x in text.split("\n"):
+        if inside:
+            inside = not END.search(x)
+            continue
+        if BEGIN.search(x):
+            out.append("[withheld: a private key's block]")
+            inside = not END.search(x[BEGIN.search(x).end():])
+            continue
+        out.append(x)
+    text = "\n".join(out)
+    if inside:
+        text += "\n"
+    if addr:
+        text = re.sub(r"(?<![0-9.])%s(?![0-9])" % re.escape(addr), "<the Mac>", text)
+    return text[-LOG_MAX:]
+
+
+def run_ssh(argv, limit=STEP_LIMIT):
+    """(exit or "a timeout", output); its own session, killed whole on a timeout."""
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                         start_new_session=True)
+    try:
+        out = p.communicate(timeout=limit)[0]
+        return p.returncode, out.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        return "a timeout", (p.communicate()[0] or b"").decode("utf-8", "replace")
+
+
+def _argv(conf, step):
+    return ssh_argv(conf, step, key=conf.get("key", KEY), pins=conf.get("pins", PINS))
+
+
+def run_steps(conf, steps, runner, after=None):
+    """Each step in order; once the Mac is lost, the rest are not run.
+    `after` is called after each step that ran."""
+    runs, lost = [], False
+    for s in steps:
+        if lost:
+            runs.append({"step": s, "result": "not run", "rc": None, "seconds": 0, "log": ""})
+            continue
+        t = time.monotonic()
+        rc, out = runner(_argv(conf, s), STEP_LIMIT)
+        v = verdict(rc, out)
+        runs.append({"step": s, "result": v, "rc": rc if isinstance(rc, int) else None,
+                     "seconds": round(time.monotonic() - t, 1),
+                     "log": UNREACHABLE if v == "unreachable" else clean(out, conf["addr"])})
+        lost = v == "unreachable"
+        if after:
+            after()
+    return runs
+
+
+def _write_json(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".new")
+    tmp.write_text(json.dumps(obj, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+def link_on_the_way(repo, rel):
+    """The first part of `rel`, from the repository's root down, that is a
+    symbolic link, by lstat; None when there is none (review RG-2). A part
+    that is not there ends the walk: nothing below it is there either."""
+    p = Path(repo)
+    for part in Path(rel).parts:
+        p = p / part
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return None
+        except NotADirectoryError:
+            # Review RG-7: a plain file where a folder belongs, as
+            # core.symlinks=false checks a committed link out.
+            return "%s (not a folder)" % p.parent
+        if stat.S_ISLNK(st.st_mode):
+            return str(p)
+    return None
+
+
+def _folders(repo, *rels):
+    """Each of `rels` that is there must be a folder, not a link or a plain
+    file (review RG-7)."""
+    for rel in rels:
+        p = Path(repo) / rel
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            raise LinkError("%s (not a folder)" % p)
+
+
+def _no_links(repo, *rels):
+    for rel in rels:
+        bad = link_on_the_way(repo, rel)
+        if bad:
+            raise LinkError(bad)
+
+
+def write_result(repo, rid, status, at, runs=(), why=None, secrets=None):
+    """results/<id>/, made new: never into a folder that is there already
+    (review RG-4), never through a link (RG-2)."""
+    _no_links(repo, "results")
+    _folders(repo, "results")
+    (Path(repo) / "results").mkdir(exist_ok=True)
+    rd = Path(repo) / "results" / rid
+    os.mkdir(rd)
+    result = {"id": rid, "kind": "mac", "status": status, "at": at}
+    if why is not None:
+        result["why"] = why
+    if runs:
+        result["steps"] = {r["step"]: {"result": r["result"], "rc": r["rc"], "seconds": r["seconds"]} for r in runs}
+        for r in runs:
+            if r["result"] != "not run":
+                (rd / "steps").mkdir(exist_ok=True)
+                (rd / "steps" / (r["step"] + ".log")).write_text(r["log"])
+    _write_json(rd / "result.json", result)
+    if secrets is not None:
+        # The worker's own scrub, with every secret this loop holds.
+        scrub_tree(rd, secrets)
+    return result
+
+
+def take(repo):
+    """The first request in queue/mac/ by name: (path, request) or None.
+    Refuses a link at queue, queue/mac or the request file (review RG-2)."""
+    _no_links(repo, "queue", QUEUE)
+    _folders(repo, "queue", QUEUE)
+    q = Path(repo) / QUEUE
+    if not q.is_dir():
+        return None
+    names = sorted(n for n in os.listdir(q) if n.endswith(".json"))
+    if not names:
+        return None
+    qp = q / names[0]
+    _no_links(repo, "%s/%s" % (QUEUE, names[0]))
+    try:
+        fd = os.open(qp, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd) as f:
+            req = json.loads(f.read())
+    except (OSError, ValueError):
+        req = None
+    return qp, req
+
+
+@contextlib.contextmanager
+def _nolock(phase):
+    yield
+
+
+def handle(repo, conf, runner, tries_path, at, locked=_nolock):
+    """One request: ("done" | "held" | "unreachable" | "refused", id), or None.
+    `locked(phase)` holds the results lock for "take" (read the queue, refuse)
+    and "write" (write the result); never while a step runs (review RG-3)."""
+    mark = Path(tries_path).with_name("mac-inflight.json")
+    with locked("take"):
+        try:
+            busy = json.loads(mark.read_text())
+        except (OSError, ValueError):
+            busy = None
+        try:
+            fresh = isinstance(busy, dict) and time.time() - float(busy.get("since", 0)) < INFLIGHT_MAX
+        except (TypeError, ValueError):
+            fresh = False  # round 15, nit 2: a malformed mark is stale
+        if fresh:
+            return "busy", busy.get("id")
+        try:
+            got = take(repo)
+        except LinkError as e:
+            print("auto-mac: a link in the results repository: %s; nothing touched" % e, file=sys.stderr)
+            return "refused", None
+        if got is None:
+            return None
+        qp, req = got
+        rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), str) and MAC_ID.match(req["id"]) \
+            else None
+        errs = validate(req, conf)
+        if rid:
+            try:
+                _no_links(repo, "results", "results/" + rid)
+                _folders(repo, "results")
+            except LinkError as e:
+                print("auto-mac: a link in the results repository: %s; nothing touched" % e, file=sys.stderr)
+                return "refused", rid
+            if os.path.lexists(Path(repo) / "results" / rid):
+                qp.unlink()
+                return "refused", rid
+        if errs:
+            qp.unlink()
+            if rid:
+                write_result(repo, rid, "refused", at, why=errs)
+            return "refused", rid
+        # Review RG-8: this request is this run's until its result is written.
+        _write_json(mark, {"id": rid, "since": time.time()})
+    try:
+        return _run_and_write(repo, conf, runner, tries_path, at, locked, qp, req, rid)
+    finally:
+        with locked("clear"):
+            mark.unlink(missing_ok=True)
+
+
+def _run_and_write(repo, conf, runner, tries_path, at, locked, qp, req, rid):
+    mark = Path(tries_path).with_name("mac-inflight.json")
+    runs = run_steps(conf, req["steps"], runner, after=lambda: _write_json(mark, {"id": rid, "since": time.time()}))
+    tries = json.loads(Path(tries_path).read_text()) if Path(tries_path).exists() else {}
+    if runs[0]["result"] == "unreachable":
+        tries[rid] = tries.get(rid, 0) + 1
+        if tries[rid] < TRIES:
+            _write_json(Path(tries_path), tries)
+            return "held", rid
+        status = "unreachable"
+    else:
+        status = "done"
+    tries.pop(rid, None)
+    _write_json(Path(tries_path), tries)
+    with locked("write"):
+        try:
+            _no_links(repo, "queue", QUEUE, "%s/%s" % (QUEUE, qp.name), "results", "results/" + rid)
+            _folders(repo, "queue", QUEUE, "results")
+        except LinkError as e:
+            print("auto-mac: a link in the results repository: %s; the result is not written" % e, file=sys.stderr)
+            return "refused", rid
+        if os.path.lexists(Path(repo) / "results" / rid):
+            return "refused", rid
+        write_result(repo, rid, status, at, runs, secrets=conf.get("secrets"))
+        if os.path.lexists(qp):
+            qp.unlink()
+    return status, rid
+
+
+def run(cfg, runner=run_ssh):
+    """One request, with the results lock held only to take it and to write
+    it (review RG-3); each hold syncs first, so sync's wall stands before any
+    file of the clone is read (W-1, A-1), and pushes after."""
+    root = Path(cfg["root"])
+    repo = Path(cfg["results"])
+    pins = cfg.get("mac_pins", PINS)
+    conf = dict(load_conf(pins), key=cfg.get("mac_key", str(root / ".ssh" / "mac-runner")), pins=pins,
+                secrets=known_secrets(cfg))
+    at = iso(now())
+
+    @contextlib.contextmanager
+    def locked(phase):
+        with results_lock(cfg):
+            if phase != "clear":
+                ensure_results(cfg)
+                sync(repo, cfg)
+            yield
+            if phase != "clear":
+                commit_push(repo, cfg, "mac: %s, %s" % (phase, at))
+
+    try:
+        return handle(repo, conf, runner, root / "mac-tries.json", at, locked=locked)
+    except LinkError as e:
+        journal("auto-mac: %s; nothing run" % e)
+        return None
+
+
+def main(argv):
+    cfg = load_cfg()
+    try:
+        what = run(cfg)
+    except ConfError as e:
+        print("auto-mac: %s; nothing run" % e, file=sys.stderr)
+        return 2
+    if what is not None:
+        journal("auto-mac: %s %s" % (what[0], what[1] or "(no good id)"))
+    return 0

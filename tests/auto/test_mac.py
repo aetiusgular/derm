@@ -1,0 +1,588 @@
+"""auto-mac, the rig's half of the Mac runner (goal G2a, acceptance 1 (a);
+research note auto_G2a_P1b_rig.md), as installed with the worker: the queue's
+Mac requests, the ssh line with its pinned host key, the results as m-<time>,
+the unit and its timer, and Tony's rig block. No Mac and no network: ssh is a
+stand-in. Ported from scripts/auto/mac/test_mac_rig.py on wip/g2a-p1b-rig
+(9adca16a), where the module was rig.py."""
+
+import contextlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import unittest
+import unittest.mock
+from pathlib import Path
+
+from helpers import AutoCase, git
+from autolib import mac as rig
+
+REPO = Path(__file__).resolve().parents[2]
+HERE = REPO / "scripts/auto/mac"
+
+ADDR = "100.101.102.104"
+HOSTKEY = "AAAAC3NzaC1lZDI1NTE5AAAAIGq0bWv8m2C8bXo1d0nQd8Bh6x0aVZ3hJ9zEk5u5b7c0"
+OK_OUT = "mac-run: step versions as runner\nsw_vers 26.5.1\nmac-run: step versions exit 0\n"
+
+
+def pins(d, addr=ADDR, line=None, conf=None):
+    p = Path(d, "pins")
+    p.mkdir()
+    (p / "known_hosts").write_text(line if line is not None else f"{addr} ssh-ed25519 {HOSTKEY}\n")
+    (p / "mac.json").write_text(json.dumps(conf if conf is not None else {"addr": addr, "user": "derm-runner",
+                                                                           "allowUndo": False}))
+    return str(p)
+
+
+class Conf(unittest.TestCase):
+    def test_the_pins_are_read_and_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = rig.load_conf(pins(d))
+            self.assertEqual((c["addr"], c["user"], c["allowUndo"]), (ADDR, "derm-runner", False))
+
+    def test_a_pin_that_is_not_one_ed25519_key_for_the_macs_address_is_refused(self):
+        for line in (
+            "",
+            f"{ADDR} ssh-rsa {HOSTKEY}\n",
+            f"100.101.102.105 ssh-ed25519 {HOSTKEY}\n",
+            f"{ADDR} ssh-ed25519 {HOSTKEY}\n{ADDR} ssh-ed25519 {HOSTKEY}\n",
+            f"* ssh-ed25519 {HOSTKEY}\n",
+            f"@cert-authority {ADDR} ssh-ed25519 {HOSTKEY}\n",
+        ):
+            with self.subTest(line=line), tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(rig.ConfError):
+                    rig.load_conf(pins(d, line=line))
+
+    def test_the_address_is_one_tailnet_ipv4_and_the_user_is_derm_runner(self):
+        for conf in (
+            {"addr": "10.0.0.2", "user": "derm-runner", "allowUndo": False},
+            {"addr": "100.128.0.1", "user": "derm-runner", "allowUndo": False},
+            {"addr": "100.064.0.1", "user": "derm-runner", "allowUndo": False},
+            {"addr": "100.64.0.1/10", "user": "derm-runner", "allowUndo": False},
+            {"addr": ADDR, "user": "root", "allowUndo": False},
+            {"addr": ADDR, "user": "derm-runner", "allowUndo": "yes"},
+            {"addr": ADDR, "user": "derm-runner"},
+        ):
+            with self.subTest(conf=conf), tempfile.TemporaryDirectory() as d:
+                with self.assertRaises(rig.ConfError):
+                    rig.load_conf(pins(d, addr=conf["addr"], conf=conf))
+
+
+class Request(unittest.TestCase):
+    CONF = {"addr": ADDR, "user": "derm-runner", "allowUndo": False}
+
+    def test_a_request_names_listed_steps_by_mac_runs_own_pattern(self):
+        self.assertEqual(rig.validate({"id": "m-20261213-1900", "steps": ["versions", "macinfo"]}, self.CONF), [])
+        self.assertEqual(rig.validate({"id": "m-20261213-1900-2", "steps": ["versions"]}, self.CONF), [])
+
+    def test_anything_else_is_refused(self):
+        for req in (
+            {"id": "r-20261213-1900", "steps": ["versions"]},
+            {"id": "m-20261213-1900\n", "steps": ["versions"]},
+            {"id": "m-2026121-1900", "steps": ["versions"]},
+            {"id": "m-20261213-1900", "steps": []},
+            {"id": "m-20261213-1900", "steps": "versions"},
+            {"id": "m-20261213-1900", "steps": ["Versions"]},
+            {"id": "m-20261213-1900", "steps": ["versions extra"]},
+            {"id": "m-20261213-1900", "steps": ["versions;id"]},
+            {"id": "m-20261213-1900", "steps": ["../versions"]},
+            {"id": "m-20261213-1900", "steps": ["a" * 33]},
+            {"id": "m-20261213-1900", "steps": ["versions", "versions"]},
+            {"id": "m-20261213-1900", "steps": ["s%d" % n for n in range(11)]},
+            {"id": "m-20261213-1900", "steps": ["versions"], "commit": "0" * 40},
+            ["versions"],
+        ):
+            with self.subTest(req=req):
+                self.assertNotEqual(rig.validate(req, self.CONF), [])
+
+    def test_undo_from_the_queue_needs_roots_flag(self):
+        req = {"id": "m-20261213-1900", "steps": ["undo"]}
+        self.assertIn("undo", " ".join(rig.validate(req, self.CONF)))
+        self.assertEqual(rig.validate(req, {**self.CONF, "allowUndo": True}), [])
+
+    def test_the_vm_workers_queue_glob_does_not_reach_the_mac_queue(self):
+        # worker.py _take: sorted((repo / "queue").glob("*.json")).
+        with tempfile.TemporaryDirectory() as d:
+            q = Path(d, rig.QUEUE)
+            q.mkdir(parents=True)
+            (q / "m-20261213-1900.json").write_text("{}")
+            self.assertEqual(list(Path(d, "queue").glob("*.json")), [])
+        self.assertEqual(rig.QUEUE, "queue/mac")
+
+
+class Ssh(unittest.TestCase):
+    CONF = {"addr": ADDR, "user": "derm-runner", "allowUndo": False}
+
+    def test_the_line_pins_the_host_key_and_reads_no_config(self):
+        a = rig.ssh_argv(self.CONF, "versions", key="/k", pins="/p")
+        self.assertEqual(a[:5], ["/usr/bin/ssh", "-F", "none", "-4", "-T"])
+        self.assertEqual(a[-2:], [f"derm-runner@{ADDR}", "versions"])
+        opts = [a[i + 1] for i, x in enumerate(a) if x == "-o"]
+        for want in (
+            "IdentitiesOnly=yes",
+            "BatchMode=yes",
+            "StrictHostKeyChecking=yes",
+            "UserKnownHostsFile=/p/known_hosts",
+            "GlobalKnownHostsFile=/dev/null",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "UpdateHostKeys=no",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ControlMaster=no",
+            "ControlPath=none",
+            "PermitLocalCommand=no",
+        ):
+            self.assertIn(want, opts)
+        self.assertEqual(a[a.index("-i") + 1], "/k")
+        self.assertNotIn("-t", a)
+        self.assertNotIn("-A", a)
+
+    def test_what_each_exit_means(self):
+        for rc, out, want in (
+            (0, OK_OUT, "pass"),
+            (64, "mac-run: refused: no step named x\n", "refused"),
+            (75, "mac-run: refused: 3 GB free on /Users, below the floor of 23 GB; no step run\n", "floor"),
+            (255, "ssh: connect to host 100.101.102.104 port 22: Operation timed out\n", "unreachable"),
+            (255, "mac-run: step versions as runner\nmac-run: step versions exit 255\n", "fail"),
+            (1, "mac-run: step versions exit 1\n", "fail"),
+            ("a timeout", "", "timeout"),
+        ):
+            with self.subTest(rc=rc):
+                self.assertEqual(rig.verdict(rc, out), want)
+
+    def test_the_log_keeps_text_and_drops_escapes_and_a_private_keys_whole_block(self):
+        # Changed with review RG-5: the whole block from BEGIN to END is
+        # withheld, not only the armour line, so the input now has a body
+        # and an END line, and one withheld line stands for all three.
+        text = ("ok\x1b[31mred\x1b[0m\x1b]52;c;aGk=\x07\tend\r\nnext\x00\n-----BEGIN OPENSSH PRIVATE KEY-----\n"
+                "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n-----END OPENSSH PRIVATE KEY-----\nlast\n")
+        got = rig.clean(text)
+        self.assertEqual(got, "okred\tend\nnext\n[withheld: a private key's block]\nlast\n")
+        self.assertEqual(len(rig.clean("x" * (rig.LOG_MAX + 50))), rig.LOG_MAX)
+
+    def test_rg5_a_block_with_no_end_is_withheld_to_the_end(self):
+        got = rig.clean("a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nmore\n")
+        self.assertEqual(got, "a\n[withheld: a private key's block]\n")
+
+    def test_rg1_the_macs_address_never_reaches_a_log(self):
+        for text in (
+            f"ssh: connect to host {ADDR} port 22: Operation timed out\n",
+            f"derm-runner@{ADDR}: Permission denied (publickey).\n",
+            f"mac-run: step versions as runner\ninet {ADDR} netmask 0xffffffff\nmac-run: step versions exit 0\n",
+            f"[{ADDR}]:22 and {ADDR}:22\n",
+        ):
+            with self.subTest(text=text):
+                got = rig.clean(text, ADDR)
+                self.assertNotIn(ADDR, got)
+                self.assertIn("<the Mac>", got)
+        # Only the address itself: a longer number is left whole.
+        self.assertEqual(rig.clean(f"{ADDR}5 1{ADDR}\n", ADDR), f"{ADDR}5 1{ADDR}\n")
+
+    def test_rg1_an_unreachable_macs_log_is_one_fixed_sentence(self):
+        runs = rig.run_steps({"addr": ADDR, "user": "derm-runner"}, ["versions"],
+                             lambda argv, limit: (255, f"ssh: connect to host {ADDR} port 22: No route to host\n"))
+        self.assertEqual(runs[0]["result"], "unreachable")
+        self.assertEqual(runs[0]["log"], rig.UNREACHABLE)
+        self.assertNotIn(ADDR, rig.UNREACHABLE)
+
+    def test_rg6_ids_and_addresses_take_ascii_digits_only(self):
+        arabic = "".join(chr(0x0660 + int(c)) for c in "20261213")
+        self.assertNotEqual(rig.validate({"id": f"m-{arabic}-1900", "steps": ["versions"]}, Request.CONF), [])
+        self.assertFalse(rig.tailnet_v4("100.\u0661\u0660\u0661.0.1"))
+
+
+class Handle(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.repo = self.d / "repo"
+        (self.repo / rig.QUEUE).mkdir(parents=True)
+        self.conf = rig.load_conf(pins(self.d))
+        self.tries = self.d / "mac-tries.json"
+        self.calls = []
+
+    def queue(self, req, name=None):
+        p = self.repo / rig.QUEUE / ((name or req["id"]) + ".json")
+        p.write_text(json.dumps(req))
+        return p
+
+    def runner(self, answers):
+        def run(argv, limit):
+            self.calls.append(argv[-1])
+            return answers[argv[-1]]
+
+        return run
+
+    def handle(self, answers):
+        return rig.handle(self.repo, self.conf, self.runner(answers), self.tries, "2026-12-13T19:00:00Z")
+
+    def test_a_request_runs_each_step_and_writes_m_time(self):
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions", "macinfo"]})
+        what = self.handle({"versions": (0, OK_OUT), "macinfo": (0, "csrutil status: enabled\nmac-run: step macinfo exit 0\n")})
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+        self.assertFalse(q.exists())
+        rd = self.repo / "results/m-20261213-1900"
+        r = json.loads((rd / "result.json").read_text())
+        self.assertEqual((r["id"], r["kind"], r["status"]), ("m-20261213-1900", "mac", "done"))
+        self.assertEqual({s: v["result"] for s, v in r["steps"].items()}, {"versions": "pass", "macinfo": "pass"})
+        self.assertEqual((rd / "steps/versions.log").read_text(), OK_OUT)
+        self.assertEqual(self.calls, ["versions", "macinfo"])
+        # Nothing of the pins leaves: not the address, not the host key.
+        for f in rd.rglob("*"):
+            if f.is_file():
+                self.assertNotIn(ADDR, f.read_text())
+                self.assertNotIn(HOSTKEY, f.read_text())
+
+    def test_an_unreachable_mac_holds_the_request_then_gives_up_after_three_tries(self):
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions", "macinfo"]})
+        down = {"versions": (255, "ssh: connect to host port 22: No route to host\n")}
+        for _ in (1, 2):
+            self.assertEqual(self.handle(down), ("held", "m-20261213-1900"))
+            self.assertTrue(q.exists())
+            self.assertFalse((self.repo / "results/m-20261213-1900").exists())
+        self.assertEqual(self.handle(down), ("unreachable", "m-20261213-1900"))
+        self.assertFalse(q.exists())
+        r = json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())
+        self.assertEqual(r["status"], "unreachable")
+        self.assertEqual(r["steps"]["macinfo"]["result"], "not run")
+        self.assertEqual(self.calls, ["versions"] * 3)
+
+    def test_a_step_that_loses_the_mac_midway_stops_the_rest(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions", "macinfo", "other"]})
+        what = self.handle({"versions": (0, OK_OUT), "macinfo": (255, "Connection closed by remote host\n")})
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+        r = json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())
+        self.assertEqual([r["steps"][s]["result"] for s in ("versions", "macinfo", "other")],
+                         ["pass", "unreachable", "not run"])
+
+    def test_a_bad_request_is_refused_with_its_reasons(self):
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions;id"]})
+        self.assertEqual(self.handle({}), ("refused", "m-20261213-1900"))
+        self.assertFalse(q.exists())
+        r = json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())
+        self.assertEqual((r["status"], r["kind"]), ("refused", "mac"))
+        self.assertTrue(r["why"])
+        self.assertEqual(self.calls, [])
+
+    def test_a_file_with_no_good_id_is_removed_and_writes_nothing(self):
+        q = self.queue({"steps": ["versions"]}, name="junk")
+        self.assertEqual(self.handle({}), ("refused", None))
+        self.assertFalse(q.exists())
+        self.assertFalse((self.repo / "results").exists())
+
+    def test_an_empty_queue_does_nothing(self):
+        self.assertIsNone(self.handle({}))
+
+    def test_rg4_an_id_whose_results_exist_is_refused_and_the_old_results_are_kept(self):
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        old = self.repo / "results/m-20261213-1900"
+        (old / "steps").mkdir(parents=True)
+        (old / "result.json").write_text("old")
+        self.assertEqual(self.handle({"versions": (0, OK_OUT)}), ("refused", "m-20261213-1900"))
+        self.assertFalse(q.exists())
+        self.assertEqual((old / "result.json").read_text(), "old")
+        self.assertEqual(self.calls, [])
+
+    def test_rg2_a_link_anywhere_on_the_way_is_refused_and_nothing_outside_is_touched(self):
+        outside = self.d / "outside"
+        outside.mkdir()
+        (outside / "inflight.json").write_text(json.dumps({"id": "m-20261213-1900", "steps": ["versions"]}))
+        cases = {
+            "queue/mac": lambda: (os.rmdir(self.repo / rig.QUEUE), os.symlink(outside, self.repo / rig.QUEUE)),
+            "queue": lambda: (os.rmdir(self.repo / rig.QUEUE), os.rmdir(self.repo / "queue"),
+                              (outside / "mac").mkdir(), (outside / "mac" / "m-20261213-1900.json").write_text("{}"),
+                              os.symlink(outside, self.repo / "queue")),
+            "the request": lambda: os.symlink(outside / "inflight.json", self.repo / rig.QUEUE / "m-20261213-1900.json"),
+        }
+        for name, make in cases.items():
+            with self.subTest(link=name):
+                self.setUp()
+                outside = self.d / "outside"
+                outside.mkdir()
+                (outside / "inflight.json").write_text(json.dumps({"id": "m-20261213-1900", "steps": ["versions"]}))
+                make()
+                before = sorted(str(x) for x in outside.rglob("*"))
+                what = self.handle({"versions": (0, OK_OUT)})
+                self.assertEqual(what[0], "refused", what)
+                self.assertEqual(sorted(str(x) for x in outside.rglob("*")), before)
+                self.assertEqual(self.calls, [])
+
+    def test_rg2_a_linked_results_folder_is_refused_before_any_step(self):
+        outside = self.d / "outside"
+        outside.mkdir()
+        os.symlink(outside, self.repo / "results")
+        q = self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        self.assertEqual(self.handle({"versions": (0, OK_OUT)})[0], "refused")
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(q.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_rg3_no_lock_is_held_while_steps_run(self):
+        held = []
+
+        @contextlib.contextmanager
+        def locked(phase):
+            held.append(phase)
+            try:
+                yield
+            finally:
+                held.remove(phase)
+
+        def run(argv, limit):
+            self.assertEqual(held, [], "a lock was held while a step ran")
+            return 0, OK_OUT
+
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        phases = []
+
+        @contextlib.contextmanager
+        def recording(phase):
+            phases.append(phase)
+            with locked(phase):
+                yield
+
+        what = rig.handle(self.repo, self.conf, run, self.tries, "2026-12-13T19:00:00Z", locked=recording)
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+        # Changed with review RG-8: a third short hold clears the in-flight mark.
+        self.assertEqual(phases, ["take", "write", "clear"])
+
+    def test_rg7_a_plain_file_where_a_folder_belongs_is_a_clean_refusal(self):
+        # core.symlinks=false checks a committed link out as a plain file.
+        for where in ("queue", rig.QUEUE, "results"):
+            with self.subTest(where=where):
+                self.setUp()
+                if where == "results":
+                    self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+                else:
+                    os.rmdir(self.repo / rig.QUEUE)
+                    if where == "queue":
+                        os.rmdir(self.repo / "queue")
+                p = self.repo / where
+                p.write_text("/var/lib/derm-auto\n")
+                what = self.handle({"versions": (0, OK_OUT)})
+                self.assertEqual(what[0], "refused", what)
+                self.assertEqual(p.read_text(), "/var/lib/derm-auto\n")
+                self.assertEqual(self.calls, [])
+
+    def test_rg8_a_second_auto_mac_does_not_take_a_request_in_flight(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        inner = []
+
+        def run(argv, limit):
+            # A second auto-mac starts while this one's step runs.
+            inner.append(rig.handle(self.repo, self.conf, lambda _argv, _limit: self.fail("ran twice"), self.tries,
+                                    "2026-12-13T19:00:01Z"))
+            return 0, OK_OUT
+
+        what = rig.handle(self.repo, self.conf, run, self.tries, "2026-12-13T19:00:00Z")
+        self.assertEqual(what, ("done", "m-20261213-1900"))
+        self.assertEqual(inner, [("busy", "m-20261213-1900")])
+        # Done, so nothing is in flight any more.
+        self.assertIsNone(self.handle({}))
+
+    def test_rg8_a_mark_left_by_a_run_that_died_expires(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        rig._write_json(self.tries.with_name("mac-inflight.json"),
+                        {"id": "m-20261213-1900", "since": time.time() - rig.INFLIGHT_MAX - 1})
+        self.assertEqual(self.handle({"versions": (0, OK_OUT)}), ("done", "m-20261213-1900"))
+
+    def test_nit1_the_mark_is_renewed_after_each_step(self):
+        self.queue({"id": "m-20261213-1900", "steps": ["versions", "macinfo", "other"]})
+        mark = self.tries.with_name("mac-inflight.json")
+        writes = []
+        real = rig._write_json
+
+        def spy(path, obj):
+            if Path(path) == mark:
+                writes.append(obj["id"])
+            return real(path, obj)
+
+        with unittest.mock.patch.object(rig, "_write_json", spy):
+            self.handle({s: (0, OK_OUT) for s in ("versions", "macinfo", "other")})
+        # Once when taken, once after each of the three steps.
+        self.assertEqual(writes, ["m-20261213-1900"] * 4)
+        # So a mark is stale after one step's limit with no renewal, not ten.
+        self.assertLessEqual(rig.INFLIGHT_MAX, rig.STEP_LIMIT + 600)
+
+    def test_nit2_a_malformed_mark_is_stale(self):
+        for bad in ({"id": "m-20261213-1900", "since": "soon"}, {"id": "m-20261213-1900", "since": None},
+                    {"id": "m-20261213-1900", "since": [1]}, ["m-20261213-1900"], "x"):
+            with self.subTest(mark=bad):
+                self.setUp()
+                self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+                rig._write_json(self.tries.with_name("mac-inflight.json"), bad)
+                self.assertEqual(self.handle({"versions": (0, OK_OUT)}), ("done", "m-20261213-1900"))
+
+    def test_the_oldest_request_goes_first(self):
+        self.queue({"id": "m-20261213-1901", "steps": ["macinfo"]})
+        self.queue({"id": "m-20261213-1900", "steps": ["versions"]})
+        self.assertEqual(self.handle({"versions": (0, OK_OUT)}), ("done", "m-20261213-1900"))
+
+
+class RigBlock(unittest.TestCase):
+    BLOCK = HERE / "rig-block.sh"
+
+    def inputs(self, *args):
+        p = subprocess.run(["bash", str(self.BLOCK), *args], capture_output=True, text=True, check=False,
+                           env={"PATH": "/usr/bin:/bin", "DERM_RIG_INPUTS_ONLY": "1"})
+        return p.returncode, (p.stdout + p.stderr).strip().splitlines()[-1]
+
+    def test_it_parses_and_takes_none_or_both_inputs(self):
+        subprocess.run(["bash", "-n", str(self.BLOCK)], check=True)
+        fp = "SHA256:" + "A" * 43
+        self.assertEqual(self.inputs(), (0, "derm rig block: inputs ok; nothing changed"))
+        self.assertEqual(self.inputs(ADDR, fp), (0, "derm rig block: inputs ok; nothing changed"))
+        for args in ((ADDR,), (ADDR, "SHA256:short"), ("10.0.0.2", fp), ("100.64.0.01", fp), (ADDR, fp, "x"),
+                     (f"{ADDR};id", fp), (ADDR, "MD5:" + "a" * 43)):
+            with self.subTest(args=args):
+                rc, last = self.inputs(*args)
+                self.assertEqual(rc, 1, last)
+                self.assertIn("STOPPED", last)
+
+    def test_the_key_is_derm_autos_own_made_once_by_root(self):
+        text = self.BLOCK.read_text()
+        self.assertIn(
+            '[ -e "$KEY" ] || runuser -u derm-auto -- /usr/bin/ssh-keygen -q -t ed25519 -N \'\' '
+            '-C "derm mac runner on $(hostname)" -f "$KEY"',
+            text,
+        )
+        self.assertIn("KEY=/var/lib/derm-auto/.ssh/mac-runner", text)
+        self.assertIn('[ "$(stat -c \'%U %a\' "$KEY")" = "derm-auto 600" ]', text)
+
+    def test_it_pins_only_the_fingerprint_tony_read_on_the_mac_into_roots_folder(self):
+        text = self.BLOCK.read_text()
+        scan = text.index('ssh-keyscan -4 -t ed25519 -T 10 "$MAC_ADDR"')
+        check = text.index('[ "$fp" = "$MAC_FP" ] || stop')
+        pin = text.index('install -m 0644 -o root -g root "$t/scan" "$PINS/known_hosts"')
+        self.assertLess(scan, check)
+        self.assertLess(check, pin)
+        self.assertIn("PINS=/etc/derm-auto/mac", text)
+        self.assertIn('"allowUndo": false', text)
+
+    def test_rg_block_root_prints_the_public_key_as_derm_auto_after_a_link_check(self):
+        text = self.BLOCK.read_text()
+        links = text.index('[ ! -L "$VAR/.ssh" ] && [ ! -L "$KEY" ] && [ ! -L "$KEY.pub" ] ||')
+        self.assertLess(links, text.index('[ "$(stat -c \'%U %a\' "$KEY")" = "derm-auto 600" ]'))
+        self.assertIn('runuser -u derm-auto -- /bin/cat "$KEY.pub" || stop', text)
+        self.assertNotIn('\tcat "$KEY.pub"', text)
+
+    def test_rg_block_each_install_and_write_is_checked(self):
+        text = self.BLOCK.read_text()
+        for line in (
+            'install -d -m 0755 -o root -g root "$PINS" || stop',
+            'install -m 0644 -o root -g root "$t/scan" "$PINS/known_hosts" || stop',
+            '"$MAC_ADDR" >"$t/mac.json" || stop',
+            'install -m 0644 -o root -g root "$t/mac.json" "$PINS/mac.json" || stop',
+        ):
+            self.assertIn(line, text)
+
+    def test_the_blocks_own_test_step_uses_the_workers_ssh_line(self):
+        text = self.BLOCK.read_text()
+        m = re.search(r"(?m)^\s*out=\$\(runuser -u derm-auto -- timeout 120 (/usr/bin/ssh .*?) versions <", text)
+        self.assertIsNotNone(m)
+        line = m.group(1).replace('"$KEY"', "/k").replace('"$PINS', "/p").replace('/known_hosts"', "/known_hosts")
+        line = line.replace('"derm-runner@$MAC_ADDR"', f"derm-runner@{ADDR}")
+        want = rig.ssh_argv({"addr": ADDR, "user": "derm-runner"}, "versions", key="/k", pins="/p")[:-1]
+        self.assertEqual(line.split(), want)
+
+
+class Installed(AutoCase):
+    """Joined to autolib: one run takes the request under the results lock
+    with sync's wall, writes and pushes m-<id> through commit_push, scrubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.pins = pins(self.tmp)
+        self.write_cfg(mac_pins=self.pins, mac_key=str(self.tmp / "key"))
+
+    def queue_remote(self, req):
+        c = self.tmp / "pusher"
+        if not c.exists():
+            git(self.tmp, "clone", "-q", str(self.remote), str(c))
+            for k, v in (("user.name", "p"), ("user.email", "p@example.invalid")):
+                git(c, "config", k, v)
+        git(c, "pull", "-q")
+        (c / "queue" / "mac").mkdir(parents=True, exist_ok=True)
+        (c / "queue" / "mac" / (req["id"] + ".json")).write_text(json.dumps(req))
+        git(c, "add", "-A")
+        git(c, "commit", "-qm", "a Mac request")
+        git(c, "push", "-q")
+
+    def test_a_run_writes_and_pushes_m_time_and_takes_the_request_out(self):
+        self.queue_remote({"id": "m-20261204-1000", "steps": ["versions"]})
+        seen = []
+
+        def ssh(argv, limit):
+            seen.append(argv)
+            return 0, OK_OUT + "token=" + "x" * 3 + "\n"
+
+        self.assertEqual(rig.run(rig.load_cfg(), runner=ssh), ("done", "m-20261204-1000"))
+        r = json.loads(self.remote_file("results/m-20261204-1000/result.json"))
+        self.assertEqual((r["kind"], r["status"], r["steps"]["versions"]["result"]), ("mac", "done", "pass"))
+        self.assertIsNone(self.remote_file("queue/mac/m-20261204-1000.json"))
+        self.assertIn("-i", seen[0])
+        self.assertEqual(seen[0][seen[0].index("-i") + 1], str(self.tmp / "key"))
+        self.assertIn("UserKnownHostsFile=%s/known_hosts" % self.pins, seen[0])
+
+    def test_a_link_in_derm_vm_results_runs_nothing(self):
+        self.queue_remote({"id": "m-20261204-1001", "steps": ["versions"]})
+        c = self.tmp / "pusher"
+        git(c, "pull", "-q")
+        (c / "labels").symlink_to("/etc")
+        git(c, "add", "-A")
+        git(c, "commit", "-qm", "a link")
+        git(c, "push", "-q")
+        self.assertIsNone(rig.run(rig.load_cfg(), runner=lambda _argv, _limit: self.fail("ran")))
+        self.assertIsNone(self.remote_file("results/m-20261204-1001/result.json"))
+
+    def test_the_pins_that_cannot_be_read_run_nothing(self):
+        self.write_cfg(mac_pins=str(self.tmp / "no-pins"))
+        self.queue_remote({"id": "m-20261204-1002", "steps": ["versions"]})
+        self.assertEqual(rig.main([]), 2)
+
+
+class Wiring(unittest.TestCase):
+    """The unit, its timer, the launcher, and rig-setup's and the upgrade's
+    handling of them, as the worker's and watcher's."""
+
+    def test_the_launcher_and_the_cli_name_it(self):
+        self.assertIn('cli.main("auto-mac", sys.argv[1:])', (REPO / "scripts/auto/bin/auto-mac").read_text())
+        self.assertIn('"auto-mac": mac.main', (REPO / "scripts/auto/lib/autolib/cli.py").read_text())
+
+    def test_the_unit_is_hardened_as_the_workers(self):
+        units = REPO / "scripts/auto/units"
+        t = (units / "derm-auto-mac.service").read_text()
+        for line in (
+            "Type=oneshot", "User=derm-auto", "Group=derm-auto", "ExecStart=/usr/local/lib/derm-auto/bin/auto-mac",
+            "ConditionPathExists=!/var/lib/derm-auto-root/bootloop", "NoNewPrivileges=yes", "ProtectSystem=strict",
+            "ProtectHome=yes", "PrivateTmp=yes", "ReadWritePaths=/var/lib/derm-auto",
+            "Environment=HOME=/var/lib/derm-auto",
+        ):
+            self.assertIn(line + "\n", t)
+        worker = (units / "derm-auto-worker.service").read_text()
+        for line in worker.splitlines():
+            if line.startswith(("Environment=\"GIT_SSH_COMMAND", "NoExecPaths=")):
+                self.assertIn(line, t)
+        timer = (units / "derm-auto-mac.timer").read_text()
+        self.assertIn("OnUnitInactiveSec=1min", timer)
+        self.assertIn("WantedBy=timers.target", timer)
+
+    def test_rig_setup_starts_stops_and_waits_for_it_as_for_the_worker(self):
+        text = (REPO / "scripts/auto/rig-setup.sh").read_text()
+        self.assertIn("for t in derm-auto-watch.timer derm-auto-worker.timer derm-auto-mac.timer; do", text)
+        body = text[text.index("pause_worker() {"):text.index("\n}\n", text.index("pause_worker() {"))]
+        self.assertIn("for t in derm-auto-worker.timer derm-auto-watch.timer derm-auto-mac.timer; do", body)
+        self.assertIn("for s in derm-auto-worker.service derm-auto-watch.service derm-auto-mac.service; do", body)
+        self.assertIn("unit_busy derm-auto-mac.service", body)
+
+    def test_the_upgrades_undo_and_rig_undo_stop_it_and_wait(self):
+        up = (REPO / "scripts/auto/rig-upgrade.sh").read_text()
+        self.assertIn("for t in derm-auto-worker.timer derm-auto-watch.timer derm-auto-mac.timer; do", up)
+        self.assertIn("busy derm-auto-mac.service", up)
+        self.assertIn("the worker's, watcher's and Mac runner's timers", up)
+        undo = (REPO / "scripts/auto/rig-undo.sh").read_text()
+        self.assertIn("derm-auto-mac.timer", undo)
+        self.assertIn("derm-auto-mac.service", undo)
