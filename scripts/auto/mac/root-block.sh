@@ -397,7 +397,10 @@ for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
 done
 # Review R10-2: a second run has the first run's undo and records before
 # step 2, and root's folders are root's alone (2a), so a stop names the undo.
-[ -f "$LIB/inventory.before" ] && undo_ready=1
+# Review R11-1: 2a does not look inside them, so the undo and the lib it
+# sources as root must be root's alone too.
+[ -f "$LIB/inventory.before" ] && root_only "$LIB/steps/undo" >/dev/null &&
+	root_only "$LIB/lib/inventory.sh" >/dev/null && undo_ready=1
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
 step "2: the files"
@@ -960,7 +963,11 @@ install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
 for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo macinfo:steps/macinfo \
 	inventory.sh:lib/inventory.sh \
 	floor-gb:floor-gb; do
-	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || stop "installed $f differs from the block's copy"
+	# Review R11-1: a file that differs may be the undo itself; no undo is offered.
+	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || {
+		undo_ready=0
+		stop "installed $f differs from the block's copy"
+	}
 done
 for f in mac-run steps.list versions undo macinfo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"

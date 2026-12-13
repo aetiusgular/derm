@@ -50,6 +50,13 @@ else exit 1; fi
 """
 
 
+# Review R11-1: the line that, on a second run, offers the undo before step 2.
+R11_EARLY = (
+    '[ -f "$LIB/inventory.before" ] && root_only "$LIB/steps/undo" >/dev/null &&\n'
+    '\troot_only "$LIB/lib/inventory.sh" >/dev/null && undo_ready=1\n'
+)
+
+
 def shells():
     """Each shell the paste must work in that this host has, and any named in
     DERM_TEST_SHELLS (paths separated by :, e.g. a bash 3.2 built for the
@@ -1194,7 +1201,10 @@ class Block(unittest.TestCase):
         only after step 2a has found root's folders root's alone."""
         body = (HERE / "block-body.sh").read_text()
         line = '[ -f "$LIB/inventory.before" ] && undo_ready=1\n'
-        early = body.index(line)
+        # Changed with review R11-1: the early line also needs the undo and
+        # the lib it sources to be root's alone, so it is looked for by its
+        # own text; the line after the records is unchanged.
+        early = body.index(R11_EARLY)
         self.assertLess(
             body.index(
                 'stop "$bad is not root\'s alone (owner, group or other write, or an ACL); nothing installed"'
@@ -1204,6 +1214,42 @@ class Block(unittest.TestCase):
         self.assertLess(early, body.index('step "2: the files"'))
         self.assertGreater(
             body.rindex(line), body.index('printf \'%s\\n\' "$LOGIN_BEFORE" >"$LIB/remotelogin.before"')
+        )
+
+    def test_r11_1_a_second_run_offers_the_undo_only_when_it_and_its_lib_are_roots_alone(self):
+        """Review R11-1: 2a checks the folders, not steps/ or lib/, so the
+        early line also wants root_only of the undo and of the lib it
+        sources as root."""
+        body = (HERE / "block-body.sh").read_text()
+        self.assertEqual(body.count(R11_EARLY), 1)
+        with tempfile.TemporaryDirectory() as t:
+            d = os.path.realpath(t)
+            Path(d, "bin").mkdir()
+            Path(d, "bin/ls").write_text(FAKE_LS)
+            Path(d, "bin/ls").chmod(0o755)
+            for rel in ("auto/steps/undo", "auto/lib/inventory.sh", "auto/inventory.before"):
+                Path(d, rel).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, rel).write_text("x")
+            fake = f"{d}/bin:/usr/bin:/bin"
+            run = f'LIB={d}/auto undo_ready=0\n{R11_EARLY}echo "ready=$undo_ready"'
+            self.assertEqual(lib(run, path=fake), (0, "ready=1\n"))
+            for env in (
+                {"FAKE_WRITE": f"{d}/auto/steps"},
+                {"FAKE_WRITE": f"{d}/auto/steps/undo"},
+                {"FAKE_OTHER": f"{d}/auto/lib"},
+                {"FAKE_OTHER": f"{d}/auto/lib/inventory.sh"},
+            ):
+                with self.subTest(env=env):
+                    self.assertEqual(lib(run, path=fake, **env)[1], "ready=0\n")
+            Path(d, "auto/inventory.before").unlink()
+            self.assertEqual(lib(run, path=fake)[1], "ready=0\n")
+
+    def test_r11_1_a_file_that_differs_after_install_never_offers_the_undo(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn(
+            'cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || {\n\t\tundo_ready=0\n'
+            '\t\tstop "installed $f differs from the block\'s copy"\n\t}\n',
+            body,
         )
 
     def test_r10_3_undo_x_meets_the_floor(self):
