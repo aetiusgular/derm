@@ -6,6 +6,102 @@
 - **derm does not protect you from a project you trust.** Such a project can run commands as you through its own Claude Code hooks, and derm's gate does not see or stop those. `claude -p` does not ask whether you trust a folder, so running it in one you have not checked is unsafe, with derm or without it.
 - **OpenCode, Kilo Code, OpenClaw and oh-my-pi are unverified for edits under a policy file.** Nobody has yet checked, with the real agents, that derm's gate decides their file edits as your policy says.
 
+# derm v0.1.4
+
+**Read this before you update.** What changes for you depends on whether you have a policy file, `~/.derm/policy.json`.
+
+- **No policy file: mostly as in v0.1.3.** Every tool call is a question. With no derm approver open it goes to the agent's own prompt, in Claude Code, Pi, oh-my-pi, Gemini CLI, Hermes Agent and OpenClaw. Something other than you may be able to answer that prompt. Codex, OpenCode and Kilo Code are different: see below. Every call is refused too inside `derm run --boundary srt` or `sbx`, and when `DERM_POLICY` is set, even to nothing, and no policy is there: the message names the file it looked for.
+- **A policy file, from the moment you write one:** a question derm's approver does not answer is a no, in every agent. That holds for a file derm cannot read as well.
+
+**Codex, OpenCode and Kilo Code.** Before: with no policy file, v0.1.3 refused every tool call its gate was asked about, reads included, with the daemon running or not. After: v0.1.4 does the same, because these three have no prompt derm can use. What to do: open the approver, or write rules (both below). For Codex the rules are `bash`, which it also reads files with, and `apply_patch`. Even then a command with `$`, `*` or `~` in it is refused unless the approver is open. If your Codex runs everything, its derm hooks are not trusted yet: trust them in `/hooks`. Until you trust them, Codex runs everything without asking derm.
+
+**Not verified: edits by OpenCode, Kilo Code, OpenClaw and oh-my-pi under a policy file.** We have not checked how their ordinary edits fare with v0.1.4's rules, so an edit you allowed may still be refused.
+
+With a policy file, do one of these so that questions do not all end as a no:
+
+- **Open the approver**: start the agent with `derm run <agent> --boundary none` and keep `derm watch --approve` open in your own terminal. Answer `y` or `n` there.
+- **Get the agent's own prompt back.** It is safe only when only a person can answer that prompt:
+
+  ```sh
+  mkdir -p ~/.derm && chmod 700 ~/.derm
+  echo '{ "version": 1, "askFallback": "harness" }' > ~/.derm/asks.json
+  chmod 600 ~/.derm/asks.json
+  ```
+
+  It does nothing for Codex, OpenCode and Kilo Code, and in Claude Code's `bypassPermissions` and `dontAsk` modes the answer stays a no ([What an ask becomes](install/agents.md#what-an-ask-becomes)).
+- **Write rules** for what may run without a question, in `~/.derm/policy.json` (`chmod 600`). This one lets Claude Code read, search, write and edit, and leaves the shell a question:
+
+  ```json
+  {
+    "version": 1,
+    "rules": [
+      { "tool": "read", "action": "allow" },
+      { "tool": "glob", "action": "allow" },
+      { "tool": "grep", "action": "allow" },
+      { "tool": "write", "action": "allow" },
+      { "tool": "edit", "action": "allow" },
+      { "tool": "bash", "action": "ask" }
+    ]
+  }
+  ```
+
+  A tool with no rule stays a question, so add the others you use (`todowrite`, `task`, `webfetch`). A rule names the tool as the agent does, in small letters: Codex edits with `apply_patch`, Gemini CLI writes with `write_file`. `bash` on `allow` lets the agent do what you can do ([the policy contract](../contracts/policy.md)).
+
+No change to the policy's format or the protocol.
+
+## How to update
+
+**Updating derm alone is not enough if you already have a plugin.** Until you update the plugin too, the old gate stays in place, with the old answers, and `derm status` still says that it is installed. For Claude Code that means the three lines below.
+
+First derm itself: on Linux `sudo apt install ./derm_0.1.4_amd64.deb`, on a Mac `brew update && brew upgrade aetiusgular/tap/derm`, or the new archive over the old one ([Linux](install/linux.md), [macOS](install/macos.md)). Then the plugin, by the way you installed it, and start the agent again:
+
+- **Claude Code, from the marketplace.** It follows this repository's main branch, not the release, so take the tag by name. Removing the marketplace also removes derm's plugin, so no gate runs until the last line is done:
+
+  ```sh
+  claude plugin marketplace remove derm
+  claude plugin marketplace add 'aetiusgular/derm#v0.1.4'
+  claude plugin install derm@derm
+  ```
+
+- **Codex, from the marketplace.** Then trust both hooks again in `/hooks`:
+
+  ```sh
+  codex plugin marketplace remove derm
+  codex plugin marketplace add aetiusgular/derm --ref v0.1.4
+  codex plugin add derm@derm
+  ```
+
+- **From a clone** (Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw): `git fetch --tags && git checkout v0.1.4` in the folder you installed from. From a source archive: unpack v0.1.4's and install from that folder again.
+- **Gemini CLI**: check out v0.1.4 as above, then `gemini extensions update derm`.
+- **Hermes Agent**: check out v0.1.4 as above, then `cp -r packages/derm-hermes-plugin/. ~/.hermes/plugins/derm/`.
+
+## Changes since v0.1.3
+
+Below, "asks" means refused where nobody can answer.
+
+- **Once you have a policy file, an ask nobody answers is a no, in every agent.** In v0.1.3, Claude Code, Gemini CLI, Hermes Agent and OpenClaw showed their own prompt when derm's approver was not there, and Pi and oh-my-pi always did. Something other than you can answer such a prompt. Now derm's approver is asked first everywhere, Pi and oh-my-pi included, and the agent is told why a call was refused.
+- **With a policy file and without the setting above, every question is a no** in these cases:
+  - a chat not started with `derm run`;
+  - a chat under `derm run --boundary srt` or `--boundary sbx`;
+  - no daemon running, or `--no-daemon`;
+  - no `derm watch --approve` open.
+- **Writes to files that run later ask**, even with an `allow` rule: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries, LaunchAgents, and derm's own code (the running gate's package and derm's installed programs).
+- **Shell commands that name such a file ask too, even when they only read it** (`cat .npmrc`, `git diff .github/workflows`). An `allow` rule does not lift this. A file tool's reads do not ask.
+- **A file tool's write is checked where it really leads**, derm's own folder first, and by every way its path can be read. If the path is not plain (for example, with quotes or spaces at its ends), or derm cannot tell where it leads, it asks. Every field of an edit that names a path counts, and every file in a patch. A patch runs only when the whole of it is in Codex's own format; any other form asks, a unified diff and Codex's `Environment ID` line included.
+- **oh-my-pi's own write and edit tools, `lsp` and `notebook` pass only with one path and plain text.** Every other field or body asks. We could not check what they send, so they may ask every time. With no approver and without the setting above, they are then refused.
+- **`derm status`** says where an ask goes now, and its Claude Code install line takes this release's tag.
+
+## What derm does not do
+
+- derm does not protect you from a project you trust.
+- `claude -p` in a folder you have not vetted is unsafe.
+- A script an agent runs can still write the files above.
+- Text typed into a program that is already running in Codex's shell (`write_stdin`) never reaches derm. So allowing or approving an interactive `bash` or `python3` allows whatever is typed into it later.
+- Writes by shell commands through existing links are not covered.
+- An MCP tool whose name says it reads (`get_`, `read_`, `list_`) is not looked at, so one that writes under such a name may not be seen.
+- Some agents run the call when the gate crashes or runs out of time. `derm status` says which.
+- `package.json` and `Makefile` do not ask. They run when someone runs them, and a question on every edit would be answered without reading.
+
 # derm v0.1.3
 
 One fix from the release check of v0.1.2 (3 Nov 2026). No change to the policy, the gates' decisions or the protocol.
