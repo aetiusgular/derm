@@ -13,6 +13,7 @@ reboot (note CI F33), nor a login that has ended but left a program running
 (logind's State=closing), nor a locked desktop; an alert that could not
 leave waits in root's outbox and goes out at the next check that can send it (S0-5, Tony's 22:59 question)."""
 
+import contextlib
 import http.client
 import json
 import os
@@ -548,6 +549,26 @@ def flush(cfg, alert, t):
     write_json(rs / "outbox.json", keep)
 
 
+def _did(name, argv, timeout):
+    """Runs one action's program and journals its return code and stderr
+    (review round 21, CR-2): (rc, stderr as one scrubbed line)."""
+    from .scrub import scrub_text
+    rc, _, err = run(argv, timeout=timeout)
+    err = scrub_text(" ".join(err.split()), [])[0][:200]
+    journal("auto-recover: %s: rc %d%s" % (name, rc, ": " + err if err else ""))
+    return rc, err
+
+
+def _restart(cfg, alert, unit, timeout=120):
+    """systemctl restart; one that fails is said at once, high. True if it
+    worked."""
+    rc, err = _did("systemctl restart " + unit, [bin_path(cfg, "systemctl"), "restart", unit + ".service"], timeout)
+    if rc:
+        _send(cfg, alert, "restart-failed:" + unit, "rig could not restart %s: %s" % (unit, err or "exit %d" % rc),
+              priority="high")
+    return rc == 0
+
+
 def act(cfg, acts, alert, st=None):
     """Carries out `acts`; an alert that cannot leave waits in the outbox."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
@@ -555,13 +576,13 @@ def act(cfg, acts, alert, st=None):
         journal("auto-recover: " + a)
         kind, _, what = a.partition(":")
         if kind == "restart":
-            run([bin_path(cfg, "systemctl"), "restart", what + ".service"], timeout=120)
+            _restart(cfg, alert, what)
         elif kind == "stop":
             # By exact program name, never by a pattern a command line of
-            # Tony's could hold (the review's finding 19).
-            run(["pkill", "-TERM", "-x", "llama-swap"], timeout=10)
-            run(["pkill", "-TERM", "-x", "llama-swap-linu"], timeout=10)
-            run(["pkill", "-TERM", "-x", "llama-server"], timeout=10)
+            # Tony's could hold (the review's finding 19). pkill's 1 is
+            # "no process matched": normal, journaled, never alerted.
+            for prog in ("llama-swap", "llama-swap-linu", "llama-server"):
+                _did("pkill " + prog, [bin_path(cfg, "pkill"), "-TERM", "-x", prog], 10)
         elif kind == "prune":
             _prune(cfg)
         elif kind == "alert":
@@ -574,10 +595,23 @@ def act(cfg, acts, alert, st=None):
             # Not kept in the outbox: with the network down it cannot leave,
             # and the watcher reports the boot after it (watch.py).
             alert("reboot-" + what, "rig rebooting itself: %s down past its wait" % what)
-            run([bin_path(cfg, "systemctl"), "reboot"], timeout=60)
+            # systemctl reboot returns once the job is queued, 0, or fails
+            # without queuing it (systemctl(1), systemd 259): a non-zero
+            # return is a reboot that will not come. Its record goes, so the
+            # next boot is not taken for it and no 6-hour wait stands on it,
+            # and Tony is told (review round 21, CR-2).
+            rc, err = _did("systemctl reboot", [bin_path(cfg, "systemctl"), "reboot"], 60)
+            if rc:
+                with contextlib.suppress(FileNotFoundError):
+                    (rs / "last-reboot.json").unlink()
+                if st is not None:
+                    (st.get("rebootedAt") or {}).pop(what, None)
+                    write_json(rs / "recover.json", st)
+                _send(cfg, alert, "reboot-failed:" + what,
+                      "rig could not reboot itself: %s: %s" % (what, err or "exit %d" % rc), priority="high")
 
 
-def net_rules(cfg):
+def net_rules(cfg, alert=None):
     """derm's table for the VM's bridge must be loaded: a flush of the ruleset
     (Ubuntu's nftables.conf starts with `flush ruleset`) takes it away without
     a word. If it is gone, derm-auto-net is started again and Tony told (the
@@ -590,8 +624,11 @@ def net_rules(cfg):
         Path(cfg.get("net_marker", "/run/derm-auto-net.ok")).unlink()
     except FileNotFoundError:
         pass
-    run([bin_path(cfg, "systemctl"), "restart", "derm-auto-net.service"], timeout=60)
-    return ["alert:vm-net-reloaded"]
+    # A restart that fails is said high, and not as loaded (review round 21,
+    # CR-2); without an alert to say it by, it is journaled.
+    if _restart(cfg, alert or (lambda *a, **k: True), "derm-auto-net", 60):
+        return ["alert:vm-net-reloaded"]
+    return []
 
 
 def internet_ok(url="https://api.github.com/"):
@@ -607,7 +644,7 @@ def internet_ok(url="https://api.github.com/"):
 
 
 def check(cfg, alert):
-    act(cfg, net_rules(cfg), alert)
+    act(cfg, net_rules(cfg, alert), alert)
     return check_with(cfg, observe(cfg), now(), alert)
 
 

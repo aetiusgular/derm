@@ -95,7 +95,10 @@ class AutoCase(unittest.TestCase):
             "results_branch": "main",
             "push": True,
             "trigger_id": "trig_01STANDIN",
-            "bins": {},
+            # Review round 21: recover.act's programs are stand-ins unless a
+            # test names its own, so no test restarts, reboots or kills
+            # anything on the host it runs on.
+            "bins": {"systemctl": str(STANDIN_BIN / "systemctl"), "pkill": str(STANDIN_BIN / "pkill")},
             "root_state": str(self.tmp / "var-root"),
             "net_marker": str(self.tmp / "net.ok"),
             # The VM's kernel as rig-setup records it; the rig's own by default.

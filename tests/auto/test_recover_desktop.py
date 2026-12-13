@@ -21,6 +21,8 @@ Two report gaps, found reading the code for the Wi-Fi drill:
   the rig rebooted itself (3.9: "every recovery is reported").
 """
 
+import contextlib
+import io
 import json
 from unittest import mock
 import os
@@ -440,6 +442,124 @@ class AToolThatCannotRun(AutoCase):
                 st = json.loads((rs / "recover.json").read_text())
                 self.assertIn("gpuBad", st)
                 self.assertFalse(calls.exists(), "nothing restarted or rebooted on the first bad check")
+
+
+class AnActionThatFails(AutoCase):
+    """Review round 21, CR-2: act journals each action's return code and
+    stderr; a restart or reboot that does not happen is said at once, high,
+    and a reboot that did not happen holds no 6-hour wait. `systemctl reboot`
+    returns once the job is queued (systemctl(1), systemd 259), so a non-zero
+    return is a reboot that will not come. pkill's 1 (nothing matched) is
+    normal."""
+
+    def setUp(self):
+        super().setUp()
+        self.rs = self.tmp / "rs"
+        self.rs.mkdir()
+        self.sent = []
+
+    def alert(self, key, line, priority="default", clear=False):
+        self.sent.append((key, line, priority))
+        return True
+
+    def systemctl(self, body):
+        p = self.tmp / "systemctl"
+        p.write_text("#!/bin/sh\n" + body + "\n")
+        p.chmod(0o755)
+        return str(p)
+
+    def cannot_run(self):
+        p = self.tmp / "systemctl-no-x"
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o644)
+        return str(p)
+
+    def act(self, acts, systemctl, st=None, pkill=None):
+        self.write_cfg(bins={"systemctl": systemctl, "pkill": pkill or self.absent}, root_state=str(self.rs))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recover.act(recover.load_cfg(), acts, self.alert, st)
+        return out.getvalue()
+
+    def reboot_st(self):
+        st = {"rebooted": "gpu", "rebootedAt": {"gpu": "2026-12-04T10:00:00Z", "network": "2026-12-04T09:00:00Z"},
+              "gpuActs": ["stop", "reboot"]}
+        (self.rs / "recover.json").write_text(json.dumps(st))
+        return st
+
+    def test_a_reboot_that_cannot_run_or_is_refused_is_said_and_holds_no_wait(self):
+        cases = {"126": (self.cannot_run(), "EACCES"),
+                 "1": (self.systemctl('echo "Call to Reboot failed: Access denied" >&2; exit 1'),
+                       "Call to Reboot failed: Access denied")}
+        for rc, (systemctl, why) in cases.items():
+            with self.subTest(rc=rc):
+                self.sent = []
+                st = self.reboot_st()
+                log = self.act(["reboot:gpu"], systemctl, st)
+                self.assertIn("auto-recover: systemctl reboot: rc %s" % rc, log)
+                self.assertIn(why, log)
+                self.assertEqual(self.sent[0][0], "reboot-gpu")
+                key, line, priority = self.sent[-1]
+                self.assertEqual((key, priority), ("reboot-failed:gpu", "high"))
+                self.assertTrue(line.startswith("rig could not reboot itself: gpu: "), line)
+                self.assertIn(why, line)
+                self.assertFalse((self.rs / "last-reboot.json").exists())
+                kept = json.loads((self.rs / "recover.json").read_text())
+                for s in (st, kept):
+                    self.assertEqual(s["rebootedAt"], {"network": "2026-12-04T09:00:00Z"})
+
+    def test_a_reboot_that_is_queued_keeps_its_record_and_says_nothing_more(self):
+        st = self.reboot_st()
+        log = self.act(["reboot:gpu"], self.systemctl("exit 0"), st)
+        self.assertIn("auto-recover: systemctl reboot: rc 0", log)
+        self.assertEqual([k for k, _, _ in self.sent], ["reboot-gpu"])
+        self.assertTrue((self.rs / "last-reboot.json").exists())
+        self.assertEqual(st["rebootedAt"]["gpu"], "2026-12-04T10:00:00Z")
+
+    def test_a_restart_that_cannot_run_or_fails_is_said_high(self):
+        cases = {"126": (self.cannot_run(), "EACCES"),
+                 "5": (self.systemctl('echo "Unit tailscaled.service not found." >&2; exit 5'),
+                       "Unit tailscaled.service not found.")}
+        for rc, (systemctl, why) in cases.items():
+            with self.subTest(rc=rc):
+                self.sent = []
+                log = self.act(["restart:tailscaled"], systemctl)
+                self.assertRegex(log, r"auto-recover: systemctl restart tailscaled: rc (126|5)")
+                self.assertEqual(len(self.sent), 1, self.sent)
+                key, line, priority = self.sent[0]
+                self.assertEqual((key, priority), ("restart-failed:tailscaled", "high"))
+                self.assertTrue(line.startswith("rig could not restart tailscaled: "), line)
+                self.assertIn(why, line)
+
+    def test_a_restart_that_works_is_journaled_and_says_nothing(self):
+        log = self.act(["restart:tailscaled"], self.systemctl("exit 0"))
+        self.assertIn("auto-recover: systemctl restart tailscaled: rc 0", log)
+        self.assertEqual(self.sent, [])
+
+    def test_pkill_finding_nothing_is_journaled_and_never_alerted(self):
+        calls = self.tmp / "pkill.calls"
+        pkill = self.tmp / "pkill"
+        pkill.write_text('#!/bin/sh\necho "$@" >>"%s"\nexit 1\n' % calls)
+        pkill.chmod(0o755)
+        log = self.act(["stop:llama-swap"], self.systemctl("exit 0"), pkill=str(pkill))
+        self.assertEqual(calls.read_text().splitlines(),
+                         ["-TERM -x llama-swap", "-TERM -x llama-swap-linu", "-TERM -x llama-server"])
+        self.assertEqual(log.count(": rc 1"), 3, log)
+        self.assertIn("auto-recover: pkill llama-swap: rc 1", log)
+        self.assertEqual(self.sent, [])
+
+    def test_the_vm_net_restart_that_fails_is_said_high_not_as_loaded(self):
+        nft = self.tmp / "nft"
+        nft.write_text("#!/bin/sh\nexit 1\n")
+        nft.chmod(0o755)
+        self.write_cfg(bins={"nft": str(nft), "systemctl": self.systemctl('echo "Job failed." >&2; exit 1')})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            acts = recover.net_rules(recover.load_cfg(), self.alert)
+        self.assertEqual(acts, [])
+        self.assertEqual([(k, p) for k, _, p in self.sent], [("restart-failed:derm-auto-net", "high")])
+        self.assertIn("Job failed.", self.sent[0][1])
+        self.assertIn("auto-recover: systemctl restart derm-auto-net: rc 1", out.getvalue())
 
 
 class AfterARecoveryReboot(AutoCase):

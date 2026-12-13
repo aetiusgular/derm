@@ -1,0 +1,3 @@
+#!/bin/sh
+# The tests' pkill: never the host's (review round 21). Nothing matches.
+exit 1

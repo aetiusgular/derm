@@ -1,0 +1,4 @@
+#!/bin/sh
+# The tests' systemctl: never the host's (review round 21). Every unit
+# restarts and every reboot is queued.
+exit 0
