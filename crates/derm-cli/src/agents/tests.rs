@@ -2531,6 +2531,8 @@ fn v3_1_agents_plan_asks_as_the_account_and_says_the_verdict() {
     assert_eq!(r.code, 1, "{}", r.err);
     assert!(r.err.contains("no account nope"), "{}", r.err);
     script(&st.d.0, "codex", "exit 0");
+    // Changed for review H-1: the account-side line names the sign-in's
+    // account id, which a passing check needs for its pin.
     for (plan, code, says) in [("plus", 0, "plus"), ("team", 1, "personal plan")] {
         let helper = script(
             &st.d.0,
@@ -2538,7 +2540,7 @@ fn v3_1_agents_plan_asks_as_the_account_and_says_the_verdict() {
             &format!(
                 r#"[ "$1" = codex-plan ] && [ "$2" = -- ] || exit 2
 case "$HTTPS_PROXY" in http://*@127.0.0.1:*) ;; *) exit 3 ;; esac
-printf '%s\n' '{{"type":"chatgpt","planType":"{plan}","rewritten":true,"error":null}}'"#
+printf '%s\n' '{{"type":"chatgpt","planType":"{plan}","rewritten":true,"error":null,"accountId":"acct-test"}}'"#
             ),
         );
         let r = go(&st, &["plan", "plus"], |c| c.helper = Ok(helper.clone()));

@@ -332,3 +332,78 @@ fn g4_c50_root_lets_only_its_own_hooks_run() {
         "a key of the top table: {t}"
     );
 }
+
+/// G4 v3, review H-1 (red first): Codex's file pins the sign-in the plan
+/// check saw, with the local-only requirements a company's cloud config
+/// cannot set (Codex 0.167.2 `config/src/requirements_layers/layer.rs:14-19`,
+/// stripped from cloud layers at `:296-301`): `allowed_login_methods` and,
+/// for a ChatGPT sign-in, `allowed_chatgpt_workspaces` with its account id.
+#[test]
+fn v3_h1_codexs_file_pins_the_checked_sign_in() {
+    let chatgpt = crate::run::user::codex_plan::Pin::chatgpt("acct-1234abcd").unwrap();
+    let api = crate::run::user::codex_plan::Pin::api_key();
+    let t = text_pinned("codex", DERM, HOME, Some(&chatgpt)).unwrap();
+    let x: toml_edit::DocumentMut = t.parse().unwrap();
+    let methods: Vec<_> = x["allowed_login_methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(methods, ["chatgpt"]);
+    let ws: Vec<_> = x["allowed_chatgpt_workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(ws, ["acct-1234abcd"]);
+    assert_eq!(
+        x["features"]["hooks"].as_bool(),
+        Some(true),
+        "the rest of the file stays"
+    );
+    let x: toml_edit::DocumentMut = text_pinned("codex", DERM, HOME, Some(&api))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        x["allowed_login_methods"]
+            .as_array()
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .as_str(),
+        Some("api")
+    );
+    assert!(x.get("allowed_chatgpt_workspaces").is_none());
+    // Claude Code's file takes no pin; an unpinned Codex file is today's.
+    assert_eq!(
+        text_pinned("claude-code", DERM, HOME, Some(&chatgpt)),
+        text("claude-code", DERM, HOME)
+    );
+    assert_eq!(
+        text_pinned("codex", DERM, HOME, None),
+        text("codex", DERM, HOME)
+    );
+    assert!(crate::run::user::codex_plan::Pin::chatgpt("a\"b").is_none());
+    assert!(crate::run::user::codex_plan::Pin::chatgpt("").is_none());
+}
+
+/// Review H-1: a driven Codex chat starts only on root's file pinned to the
+/// sign-in its own check saw; an unpinned file, or one pinned to another
+/// account, is refused with the command that writes it again.
+#[test]
+fn v3_h1_a_driven_codex_chat_needs_the_file_pinned_to_its_own_sign_in() {
+    let t = Top::new();
+    let mine = crate::run::user::codex_plan::Pin::chatgpt("acct-mine").unwrap();
+    let other = crate::run::user::codex_plan::Pin::chatgpt("acct-other").unwrap();
+    write(t.at(), "box", DERM, HOME).unwrap();
+    let e = ready_pinned(t.at(), "codex", "box", DERM, HOME, Some(&mine)).unwrap_err();
+    assert!(e.contains("agents policy box --write"), "{e}");
+    write_pinned(t.at(), "box", DERM, HOME, Some(&mine)).unwrap();
+    assert!(ready_pinned(t.at(), "codex", "box", DERM, HOME, Some(&mine)).is_ok());
+    let e = ready_pinned(t.at(), "codex", "box", DERM, HOME, Some(&other)).unwrap_err();
+    assert!(e.contains("agents policy box --write"), "{e}");
+    assert!(ready_pinned(t.at(), "claude-code", "box", DERM, HOME, Some(&mine)).is_ok());
+}

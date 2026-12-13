@@ -64,6 +64,78 @@ pub(crate) struct Reading {
     pub plan: Option<String>,
     pub rewritten: bool,
     pub error: Option<String>,
+    /// Review H-1: the sign-in's ChatGPT account id, from the answer's
+    /// `workspaceRouting.chatgptAccountId`, which is `auth.get_account_id()`
+    /// (`app-server/src/request_processors/account_processor/workspace_routing.rs`).
+    #[serde(rename = "accountId", default)]
+    pub account: Option<String>,
+}
+
+/// Review H-1: what root's Codex file pins, from the check: the login method,
+/// and for a ChatGPT sign-in its account id. Both are local-only requirements
+/// a company's cloud config cannot set (Codex 0.167.2
+/// `config/src/requirements_layers/layer.rs:14-19, 296-301`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pin {
+    pub login: &'static str,
+    pub workspace: Option<String>,
+}
+
+impl Pin {
+    /// A ChatGPT sign-in pinned to `account`, a plain id only.
+    pub(crate) fn chatgpt(account: &str) -> Option<Pin> {
+        let plain = !account.is_empty()
+            && account.len() <= 64
+            && account
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        plain.then(|| Pin {
+            login: "chatgpt",
+            workspace: Some(account.to_string()),
+        })
+    }
+
+    pub(crate) fn api_key() -> Pin {
+        Pin {
+            login: "api",
+            workspace: None,
+        }
+    }
+
+    /// The pin's lines, top-level keys of `requirements.toml`.
+    pub(crate) fn lines(&self) -> String {
+        let mut t = format!("allowed_login_methods = [\"{}\"]\n", self.login);
+        if let Some(w) = &self.workspace {
+            t.push_str(&format!("allowed_chatgpt_workspaces = [\"{w}\"]\n"));
+        }
+        t
+    }
+}
+
+/// A passing check: the plan's name and what root's file must pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub plan: String,
+    pub pin: Pin,
+}
+
+/// Review H-1: the pin a reading that [`judge`] passed gives.
+pub(crate) fn pin_of(r: &Reading) -> Result<Pin, String> {
+    match r.kind.as_deref() {
+        Some("apiKey") => Ok(Pin::api_key()),
+        _ => r.account.as_deref().and_then(Pin::chatgpt).ok_or_else(|| {
+            "Codex named no plain account id for its sign-in, so derm cannot pin it".to_string()
+        }),
+    }
+}
+
+/// The account id of an `account/read` result, from its workspace routing.
+pub(crate) fn account_id(result: &Value) -> Option<String> {
+    result
+        .get("workspaceRouting")
+        .and_then(|w| w.get("chatgptAccountId"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
 }
 
 /// Whether a driven chat may start on the plan read: the plan's name, or why
@@ -182,6 +254,7 @@ pub(crate) fn read_plan(
             plan,
             rewritten: before.is_some() && after.is_some() && before != after,
             error: None,
+            account: account_id(&answer),
         })
     })();
     // Our own folder, made above: Codex's files in it, then it.
@@ -344,7 +417,7 @@ pub(crate) fn check(
     program: &str,
     signin: &str,
     proxy: &[(String, String)],
-) -> Result<String, String> {
+) -> Result<Checked, String> {
     use std::io::Read;
     let mut cmd = std::process::Command::new(sudo);
     cmd.args(["-n", "-u", user])
@@ -380,7 +453,11 @@ pub(crate) fn check(
             }
         }
     };
-    judge(&r)
+    let plan = judge(&r)?;
+    Ok(Checked {
+        plan,
+        pin: pin_of(&r)?,
+    })
 }
 
 /// The proxy variables a check passes on, from a chat's environment.
@@ -397,6 +474,7 @@ mod tests {
             plan: plan.map(str::to_string),
             rewritten,
             error: None,
+            account: None,
         }
     }
 
@@ -485,11 +563,13 @@ mod tests {
             (Some("chatgpt".into()), Some("plus".into()))
         );
         assert_eq!(fields(&json!({"account": null})), (None, None));
+        // Changed for review H-1: `Reading` has an `account` too.
         let r = Reading {
             kind: Some("chatgpt".into()),
             plan: Some("plus".into()),
             rewritten: true,
             error: None,
+            account: None,
         };
         let line = serde_json::to_string(&r).unwrap();
         assert!(!line.contains("s3cret"), "{line}");
@@ -543,6 +623,8 @@ mod tests {
             let d = signin_dir(tag);
             let codex = stand_in(&d, Some(answer), rewrite);
             let r = read_plan(&codex, &d.join("signin"), &[], limit);
+            // Changed for review H-1: `Reading` has an `account` too; this
+            // answer names none, so it is `None`.
             assert_eq!(
                 r,
                 Reading {
@@ -550,6 +632,7 @@ mod tests {
                     plan: Some("plus".into()),
                     rewritten: rewrite,
                     error: None,
+                    account: None,
                 },
                 "{tag}"
             );
@@ -676,5 +759,31 @@ mod tests {
         let marks: Vec<&str> = text.lines().map(|l| l.split(' ').next().unwrap()).collect();
         assert_eq!(marks, ["start", "end", "start", "end"], "{text}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review H-1: the account id the check keeps is the routing's, which is
+    /// the sign-in's own (`app-server/.../workspace_routing.rs`, `auth.get_account_id()`).
+    #[test]
+    fn v3_h1_the_check_keeps_the_sign_ins_account_id_and_pins_it() {
+        let answer = json!({"account": {"type": "chatgpt", "planType": "plus"},
+                            "workspaceRouting": {"chatgptAccountId": "acct-1234abcd", "backendOrigin": "x"}});
+        assert_eq!(account_id(&answer), Some("acct-1234abcd".into()));
+        assert_eq!(account_id(&json!({"account": null})), None);
+        let mut r = Reading {
+            kind: Some("chatgpt".into()),
+            plan: Some("plus".into()),
+            rewritten: true,
+            ..Reading::default()
+        };
+        assert!(pin_of(&r).unwrap_err().contains("account"));
+        r.account = Some("acct-1234abcd".into());
+        assert_eq!(pin_of(&r), Ok(Pin::chatgpt("acct-1234abcd").unwrap()));
+        r.account = Some("bad id\n".into());
+        assert!(pin_of(&r).is_err());
+        let k = Reading {
+            kind: Some("apiKey".into()),
+            ..Reading::default()
+        };
+        assert_eq!(pin_of(&k), Ok(Pin::api_key()));
     }
 }

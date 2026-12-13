@@ -671,7 +671,26 @@ fn policy(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if derm_core::runtime::current_uid() != 0 {
         return fail(ctx, 1, "policy --write runs as root, with sudo");
     }
-    match policy_file::write(policy_file::Place::system(), slug, &derm, &home) {
+    // Review H-1: Codex's file is pinned to the sign-in a plan check sees now.
+    // With no passing check it is written unpinned, which no driven Codex
+    // chat accepts; the line says to sign in and run this again.
+    let pin = match codex_pin(ctx, slug) {
+        Ok(p) => Some(p),
+        Err(why) => {
+            let _ = writeln!(
+                ctx.out,
+                "codex: no plan check passed ({why}), so Codex's file is not pinned and a chat a program drives does not start with it; sign the account in to Codex, then run this again"
+            );
+            None
+        }
+    };
+    match policy_file::write_pinned(
+        policy_file::Place::system(),
+        slug,
+        &derm,
+        &home,
+        pin.as_ref(),
+    ) {
         Ok(said) => {
             for line in said {
                 let _ = writeln!(ctx.out, "{line}");
@@ -712,10 +731,11 @@ fn plan(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     let signin = signin::store_dir(&acct.home, "codex");
     let sudo = ctx.sudo.to_string_lossy().into_owned();
     match codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env) {
-        Ok(plan) => {
+        Ok(c) => {
             let _ = writeln!(
                 ctx.out,
-                "codex: {slug}: OpenAI says the plan is {plan}; a chat a program drives may start on it"
+                "codex: {slug}: OpenAI says the plan is {}; a chat a program drives may start on it, with root's file pinned to this sign-in (sudo derm agents policy {slug} --write)",
+                c.plan
             );
             0
         }
@@ -725,6 +745,23 @@ fn plan(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
             &format!("codex: {slug}: a chat a program drives does not start: {why}"),
         ),
     }
+}
+
+/// Review H-1: the pin of the account's Codex sign-in, from a plan check now.
+#[cfg(target_os = "linux")]
+fn codex_pin(ctx: &mut Ctx<'_>, slug: &str) -> Result<crate::run::user::codex_plan::Pin, String> {
+    use crate::run::user::{chat::sign_in_route, codex_plan};
+    let acct = accounts(ctx)
+        .into_iter()
+        .find(|a| a.slug == slug)
+        .ok_or_else(|| format!("no account {slug}"))?;
+    let helper = ctx.helper.clone()?.to_string_lossy().into_owned();
+    let codex = (ctx.harness_path)("codex")?;
+    let route = sign_in_route("codex", &[], ctx.env, None, None)?
+        .ok_or("Codex has no sign-in hosts here")?;
+    let signin = signin::store_dir(&acct.home, "codex");
+    let sudo = ctx.sudo.to_string_lossy().into_owned();
+    codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env).map(|c| c.pin)
 }
 
 /// The value after `flag`, once; the other words.

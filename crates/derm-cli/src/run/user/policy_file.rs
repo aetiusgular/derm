@@ -58,6 +58,17 @@ impl Place<'_> {
 /// The text of the account's policy file for `harness`. `None` for a harness
 /// that has none, or a path that cannot stand in Codex's hook line.
 pub(crate) fn text(harness: &str, derm: &str, account_home: &str) -> Option<String> {
+    text_pinned(harness, derm, account_home, None)
+}
+
+/// [`text`], with Codex's file pinned to the sign-in a plan check saw
+/// (review H-1); Claude Code's file takes no pin.
+pub(crate) fn text_pinned(
+    harness: &str,
+    derm: &str,
+    account_home: &str,
+    pin: Option<&super::codex_plan::Pin>,
+) -> Option<String> {
     let tool = format!("{}/projects/{TOOL_DIR}", account_home.trim_end_matches('/'));
     let gate = format!("{tool}/{GATE_FILE}");
     match harness {
@@ -66,7 +77,8 @@ pub(crate) fn text(harness: &str, derm: &str, account_home: &str) -> Option<Stri
             let block = claude_gate::policy_settings(derm, ["--layer", &gate], &prefix);
             Some(serde_json::to_string_pretty(&block).ok()? + "\n")
         }
-        "codex" => super::project::codex_policy(derm, &gate),
+        "codex" => super::project::codex_policy(derm, &gate)
+            .map(|t| pin.map(|p| p.lines() + "\n").unwrap_or_default() + &t),
         _ => None,
     }
 }
@@ -80,13 +92,25 @@ pub(crate) fn ready(
     derm: &str,
     account_home: &str,
 ) -> Result<[String; 2], String> {
+    ready_pinned(at, harness, slug, derm, account_home, None)
+}
+
+/// [`ready`] for a file pinned to the sign-in `pin` names (review H-1).
+pub(crate) fn ready_pinned(
+    at: Place,
+    harness: &str,
+    slug: &str,
+    derm: &str,
+    account_home: &str,
+    pin: Option<&super::codex_plan::Pin>,
+) -> Result<[String; 2], String> {
     let again = format!("sudo {derm} agents policy {slug} --write");
     let (_, over, name) = FILES
         .iter()
         .find(|f| f.0 == harness)
         .ok_or_else(|| format!("{harness} has no policy file derm can use"))?;
-    let want =
-        text(harness, derm, account_home).ok_or_else(|| format!("{derm} is not a plain path"))?;
+    let want = text_pinned(harness, derm, account_home, pin)
+        .ok_or_else(|| format!("{derm} is not a plain path"))?;
     let over = at.top.join(over);
     place(at, &over).map_err(|why| format!("{why}; run: {again}"))?;
     if let Some(found) = entries(&over)?.first() {
@@ -102,7 +126,7 @@ pub(crate) fn ready(
             Ok([shown(&dir)?, shown(&over)?])
         }
         Anchor::Text(_) => Err(format!(
-            "{} is not what this derm writes there (an update of derm can change it); run: {again}",
+            "{} is not what this derm writes there for this sign-in (an update of derm, or a new sign-in, can change it); run: {again}",
             file.display()
         )),
         Anchor::Absent => Err(format!("there is no {}; run: {again}", file.display())),
@@ -142,11 +166,26 @@ fn shown(p: &Path) -> Result<String, String> {
 
 /// Writes the account's files, and the empty folders of `/etc` they go over
 /// where those are missing. As root. Says what it did.
+/// Unpinned: only the tests call it since review H-1; `derm agents policy
+/// --write` pins Codex's file ([`write_pinned`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn write(
     at: Place,
     slug: &str,
     derm: &str,
     account_home: &str,
+) -> Result<Vec<String>, String> {
+    write_pinned(at, slug, derm, account_home, None)
+}
+
+/// [`write`], with Codex's file pinned to the sign-in `pin` names (review
+/// H-1).
+pub(crate) fn write_pinned(
+    at: Place,
+    slug: &str,
+    derm: &str,
+    account_home: &str,
+    pin: Option<&super::codex_plan::Pin>,
 ) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut failed = Vec::new();
@@ -158,6 +197,7 @@ pub(crate) fn write(
             derm,
             account_home,
             (harness, over, name),
+            pin,
             &mut said,
         ) {
             failed.push(format!("{harness}: {why}"));
@@ -179,10 +219,11 @@ fn write_one(
     derm: &str,
     account_home: &str,
     (harness, over, name): (&str, &str, &str),
+    pin: Option<&super::codex_plan::Pin>,
     said: &mut Vec<String>,
 ) -> Result<(), String> {
-    let text =
-        text(harness, derm, account_home).ok_or_else(|| format!("{derm} is not a plain path"))?;
+    let text = text_pinned(harness, derm, account_home, pin)
+        .ok_or_else(|| format!("{derm} is not a plain path"))?;
     let dir = at.dir(slug, harness);
     folders(at, &dir)?;
     clear_leftovers(&dir, name)?;
