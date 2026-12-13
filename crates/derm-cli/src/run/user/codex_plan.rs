@@ -141,6 +141,16 @@ pub(crate) fn read_plan(
         error: Some(why),
         ..Reading::default()
     };
+    // Condition 4 of the C47 lift: one check at a time on a sign-in folder.
+    // Codex's own lock covers its write of auth.json only
+    // (`login/src/auth/storage.rs:195-213`), and its refresh lock is one
+    // process's (`login/src/auth/manager.rs:2216, 3348`), so two checks at
+    // once would both renew with the same refresh token. The lock is on the
+    // folder itself (flock), which Codex does not lock; it ends with `_held`.
+    let _held = match hold(signin, limit) {
+        Ok(f) => f,
+        Err(why) => return failed(why),
+    };
     let home = std::env::temp_dir().join(format!(
         "derm-codex-plan-{}-{}",
         std::process::id(),
@@ -177,6 +187,31 @@ pub(crate) fn read_plan(
     // Our own folder, made above: Codex's files in it, then it.
     let _ = std::fs::remove_dir_all(&home);
     r.unwrap_or_else(failed)
+}
+
+/// An exclusive flock on the folder `dir`, waited for up to `limit`.
+fn hold(dir: &std::path::Path, limit: std::time::Duration) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .map_err(|e| format!("the sign-in folder: {e}"))?;
+    let until = std::time::Instant::now() + limit;
+    loop {
+        // SAFETY: flock(2) on a descriptor this function owns.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(f);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "another plan check on this account did not finish in {} s",
+                limit.as_secs()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// `auth.json`'s size and modification time, by lstat; never its content.
@@ -602,5 +637,44 @@ mod tests {
         // `/bin/echo` stands in for sudo: its line is no Reading.
         let why = check("/bin/echo", "/bin/true", "nobody", "/bin/codex", "/s", &[]).unwrap_err();
         assert!(why.contains("could not be asked of OpenAI"), "{why}");
+    }
+
+    /// Condition 4 of the C47 lift: Codex's own lock covers its write of
+    /// `auth.json` (`login/src/auth/storage.rs:195-213`) and its refresh lock
+    /// is one process's (`login/src/auth/manager.rs:2216, 3348`), so two
+    /// checks at once would both renew. derm's checks on one sign-in folder
+    /// run one at a time: the second waits for the first.
+    #[test]
+    fn v3_1_two_checks_on_one_sign_in_run_one_at_a_time() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = signin_dir("two");
+        let log = d.join("times.log");
+        let p = d.join("codex");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/bash\nread a; read b; read c\necho \"start $(date +%s%N)\" >> '{log}'\nsleep 1\nprintf ' ' >> \"$CODEX_HOME/auth.json\"\necho \"end $(date +%s%N)\" >> '{log}'\nprintf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}}}}'\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let signin = d.join("signin");
+        let limit = std::time::Duration::from_secs(20);
+        let (a, b) = std::thread::scope(|sc| {
+            let a = sc.spawn(|| read_plan(&p, &signin, &[], limit));
+            let b = sc.spawn(|| read_plan(&p, &signin, &[], limit));
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_eq!(
+            (a.plan.as_deref(), b.plan.as_deref()),
+            (Some("plus"), Some("plus")),
+            "{a:?} {b:?}"
+        );
+        assert!(a.rewritten && b.rewritten, "{a:?} {b:?}");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let marks: Vec<&str> = text.lines().map(|l| l.split(' ').next().unwrap()).collect();
+        assert_eq!(marks, ["start", "end", "start", "end"], "{text}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
