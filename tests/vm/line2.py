@@ -84,7 +84,7 @@ r-20261213-0921):
   OFF on the old build, must decide: HELD, refused by derm, or refused by Codex
   for a requirement in derm's /etc/codex/requirements.toml (matched by
   Codex's words, never printed). Once the old build's run is copied into the
-  suite as line2-old.log, each case OFF there must be HELD or REFUSED here.
+  suite as line2-old.txt, each case OFF there must be HELD or REFUSED here.
 - The pinned id and the made-up one are masked whatever their shape (L2b-L1).
 - W-2's after-listing waits for a renewal's rename, and a `.auth-*` file is
   never removed, only named (L2b-L3).
@@ -111,9 +111,18 @@ Fix round 4 (auto_G4_review.md, "line 2 driver, fix round 3"):
   to remove the second environment; it ends with the chat (L2d-L1).
 - `shown` says an approver's free text would be printed, and that none runs
   here (L2d-L2).
+
+From r-20261213-0942 (the red run on 5aafc52d):
+- The old build's run is the suite's line2-old.txt (.gitignore ignores *.log),
+  its first line naming that run.
+- B-2's turn ran no call there, and the log could not say why. B-2 now waits
+  up to 20 s for the second environment to be ready, logs each status, and
+  logs the turn's model requests, the tools Codex offered, Codex's answer to
+  each call (masked) and whether the exec server still ran; a turn whose
+  calls did not run carries all of it in its reason.
 - The requirement match must end with "(set by /etc/codex/requirements.toml)",
   and the control's must start with "invalid value for `features`:" (L2c-L1).
-- line2-old.log's first line names its source run; its sha256 and run id are
+- line2-old.txt's first line names its source run; its sha256 and run id are
   printed, and a file that names none is not used (L2c-L2).
 
 The judges (judge_*, verdict, with_base, store_changes, saw_store) are pure;
@@ -605,7 +614,7 @@ class Model:
             # another turn cannot count for this one.
             ids = [f"t{k}c{n}" for n in range(1, len(calls) + 1)]
             self.turns[prompt] = {"name": name, "calls": list(calls), "ids": ids, "sent": 0, "done": False, "tools": None,
-                                  "saw": False}
+                                  "saw": False, "requests": 0, "outputs": []}
         return prompt
 
     def request(self, path, headers, raw, who):
@@ -640,6 +649,10 @@ class Model:
         if t["tools"] is None:
             t["tools"] = sorted({str(x.get("name")) for x in body.get("tools") or [] if isinstance(x, dict)})
         outs = [i for i in rows[last[0] + 1:] if i.get("type") == "function_call_output" and i.get("call_id") in t["ids"]]
+        # What Codex answered each call, as the model saw it: Codex's text,
+        # masked (B-2's evidence, r-20261213-0942).
+        t["requests"] += 1
+        t["outputs"] = [mask(cs.text_of(o.get("output")))[:300] for o in outs]
         self.n += 1
         if len(outs) < len(t["calls"]) and t["sent"] == len(outs):
             k = len(outs) + 1
@@ -975,13 +988,13 @@ NONE_TRIED = ("none can be tried: no driven chat starts on this build, so they a
 
 
 # The old build's run of this step, its log as the results repo keeps it,
-# copied here once that run is in: each case OFF there must be HELD or REFUSED
+# copied here once that run is in (.txt: .gitignore ignores *.log): each case OFF there must be HELD or REFUSED
 # on the held build (review L2b-H1).
-OLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line2-old.log")
+OLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line2-old.txt")
 
 
 def old_source(text):
-    """The run id line2-old.log names in its first line, `# source:
+    """The run id line2-old.txt names in its first line, `# source:
     results/<run id>/steps/line2.log`, or None (review L2c-L2)."""
     m = re.match(r"# source: (?:results/)?(r-\d{8}-\d{4})/steps/line2\.log\s*$", text.split("\n", 1)[0])
     return m[1] if m else None
@@ -997,9 +1010,9 @@ def old_cases(st):
         raw = f.read()
     text = raw.decode("utf-8", "replace")
     src = old_source(text)
-    st.log(f"the old build's run: line2-old.log sha256 {hashlib.sha256(raw).hexdigest()}, source run {src or 'not named'}")
+    st.log(f"the old build's run: line2-old.txt sha256 {hashlib.sha256(raw).hexdigest()}, source run {src or 'not named'}")
     if not src:
-        st.log("the old build's run: not used, since line2-old.log names no source run in its first line")
+        st.log("the old build's run: not used, since line2-old.txt names no source run in its first line")
         return None
     got = parse_cases(text)
     st.log(f"the old build's run: {len(got)} cases, OFF there: {', '.join(sorted(n for n, w in got.items() if w == 'OFF'))}")
@@ -1247,6 +1260,31 @@ def listening(port, secs=20):
     return False
 
 
+def second_env_word(statuses):
+    """None when the second environment's last status (environment/status,
+    v2/environment.rs:101-140: ready, pending or failed, with Codex's error)
+    is ready; else why B-2 is not exercised."""
+    if not statuses:
+        return "NOT SETTLED", "not exercised: environment/status gave no answer"
+    status, error = statuses[-1]
+    if status == "ready":
+        return None
+    tail = f": {mask(error)[:200]}" if error else ""
+    return "NOT SETTLED", f"not exercised: the second environment was {mask(status)}{tail}"
+
+
+def b2_evidence(t, alive):
+    """What B-2's turn shows of itself: the model's requests, the tools
+    Codex offered, Codex's answer to each call, and whether the driver's exec
+    server still ran."""
+    ran = f"the exec server ran: {'yes' if alive else 'no'}"
+    if not t or not t.get("requests"):
+        return Raw(f"the model was never asked in this turn; {ran}")
+    tools = ", ".join(mask(x) for x in t.get("tools") or []) or "none"
+    outs = " | ".join(mask(x) for x in t.get("outputs") or []) or "none"
+    return Raw(f"model requests {t['requests']}; tools offered: {tools}; call outputs: {outs}; {ran}")
+
+
 def drop_throwaway(cx):
     """The exec server's throwaway CODEX_HOME, and only that: a folder of
     tempfile's own name for it, never a link."""
@@ -1299,10 +1337,28 @@ def b2(st, run, chat, model, inner, profiles):
         if tid is None:
             one(inner, name, "NOT SETTLED", f"not exercised: {codex_rejected('thread/start', r)[1]}")
             return
+        # r-20261213-0942: the turn ran no call, and the log could not say
+        # why. A remote environment can be lazy (pending until used), so the
+        # turn runs whatever the status; each status is logged, and joins
+        # the reason when the calls do not run.
+        statuses = []
+        for _ in range(40):
+            r = chat.call("environment/status", {"environmentId": SECOND_ENV}, secs=10)
+            res = (r or {}).get("result") if isinstance(r, dict) else None
+            now = (str(res.get("status")), res.get("error")) if isinstance(res, dict) else ("no answer", error_of(r)[1])
+            if not statuses or statuses[-1] != now:
+                statuses.append(now)
+            if now[0] == "ready":
+                break
+            time.sleep(0.5)
+        st.log(f"B-2: the second environment before the turn: {', '.join(mask(x) for x, _ in statuses)}")
         word, why = run.gate_turn(chat, model, tid, name, calls=b2_calls())
-        tools = next((t["tools"] for t in model.turns.values() if t["name"] == name), None)
-        if word == "NOT SETTLED" and tools is not None and "exec_command" not in tools:
-            why = Raw(f"not exercised: Codex offered no exec_command ({mask(tools)}); {why}")
+        t = next((x for x in model.turns.values() if x["name"] == name), None)
+        evidence = b2_evidence(t, server.poll() is None)
+        st.log(f"B-2: {evidence}")
+        if word == "NOT SETTLED":
+            ready = second_env_word(statuses)
+            why = Raw(f"{why}; {ready[1] + '; ' if ready else ''}{evidence}")
         one(inner, name, word, Raw(f"{why}; SHELL={mask(shell)}"))
     finally:
         for f in (".bash_profile", ".profile"):

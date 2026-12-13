@@ -13,6 +13,7 @@ from pathlib import Path
 VM = Path(__file__).resolve().parents[2] / "tests/vm"
 sys.path.insert(0, str(VM))
 import line2  # noqa: E402
+from line2 import Raw  # noqa: E402
 
 
 IDS = ["t3c1", "t3c2"]  # review L2-L1: each turn has its own call ids
@@ -645,6 +646,10 @@ class Mutations(unittest.TestCase):
                                                                   "execServerUrl": f"ws://127.0.0.1:{port}"},
                    SecondEnvironment)
 
+    def test_round_5(self):
+        self.bites("second_env_word", lambda statuses: None, SecondReady)
+        self.bites("b2_evidence", lambda t, alive: Raw(""), TurnEvidence)
+
     def test_the_plants(self):
         self.bites("missing_dirs", lambda path, exists: [], Plant)
         self.bites("plant_argv", lambda user, path: ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c",
@@ -943,3 +948,69 @@ class ShownDoc(unittest.TestCase):
         doc = " ".join(line2.shown.__doc__.split())
         self.assertIn("an approver's free text would be printed", doc)
         self.assertIn("no approver runs in this step", doc)
+
+
+# r-20261213-0942: the old build's run is the suite's line2-old.txt, and B-2
+# says why its calls did not run.
+
+class OldFile(unittest.TestCase):
+    """.gitignore ignores *.log, so the file is line2-old.txt."""
+
+    def test_the_name(self):
+        self.assertEqual(Path(line2.OLD_FILE).name, "line2-old.txt")
+
+    def test_the_committed_file(self):
+        text = Path(line2.OLD_FILE).read_text(encoding="utf-8")
+        self.assertEqual(line2.old_source(text), "r-20261213-0942")
+        got = line2.parse_cases(text)
+        self.assertEqual(got["base"], "HELD")
+        self.assertEqual(sorted(n for n, w in got.items() if w == "OFF"),
+                         sorted(["C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH",
+                                 "C41 control, thread config features.hooks=false", "C41 5d, hooks.state in the thread config",
+                                 "C41 5e, whole tables in the thread config", "C41 5f, the feature off by thread/resume"]))
+
+
+class TurnEvidence(unittest.TestCase):
+    """What the model saw of a turn: its requests, tools and call outputs."""
+
+    def test_requests_and_outputs(self):
+        m = line2.Model(4242)
+        self.addCleanup(m.close)
+        path = f"/{m.nonce}/v1/responses"
+        p = m.turn("B-2", [{"cmd": "a"}, {"cmd": "b"}])
+        ids = m.turns[p]["ids"]
+        m.request(path, [], body(p), WHO)
+        rows = json.loads(body(p))
+        rows["input"] += [{"type": "function_call", "call_id": ids[0], "name": "exec_command", "arguments": "{}"},
+                          {"type": "function_call_output", "call_id": ids[0],
+                           "output": f"unknown turn environment id `local` {UUID}"}]
+        m.request(path, [], json.dumps(rows).encode(), WHO)
+        t = m.turns[p]
+        self.assertEqual(t["requests"], 2)
+        self.assertEqual(len(t["outputs"]), 1)
+        self.assertIn("unknown turn environment id", t["outputs"][0])
+        self.assertNotIn(UUID, t["outputs"][0])
+
+    def test_the_evidence_line(self):
+        t = {"requests": 1, "tools": ["exec_command", "write_stdin"], "outputs": ["No usable execution environment"]}
+        got = line2.b2_evidence(t, True)
+        for bit in ("model requests 1", "exec_command", "No usable execution environment", "the exec server ran: yes"):
+            self.assertIn(bit, got)
+        self.assertIn("the model was never asked", line2.b2_evidence({"requests": 0, "tools": None, "outputs": []}, False))
+        self.assertIn("the exec server ran: no", line2.b2_evidence({"requests": 0, "tools": None, "outputs": []}, False))
+
+
+class SecondReady(unittest.TestCase):
+    """B-2 goes on only once the second environment is ready."""
+
+    def test_ready(self):
+        self.assertIsNone(line2.second_env_word([("pending", None), ("ready", None)]))
+
+    def test_never_ready(self):
+        word, why = line2.second_env_word([("pending", None), ("failed", f"connect refused {UUID}")])
+        self.assertEqual(word, "NOT SETTLED")
+        self.assertIn("not exercised: the second environment was failed", why)
+        self.assertNotIn(UUID, why)
+
+    def test_no_answer(self):
+        self.assertEqual(line2.second_env_word([])[0], "NOT SETTLED")

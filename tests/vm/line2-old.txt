@@ -1,0 +1,104 @@
+# source: results/r-20261213-0942/steps/line2.log
+[09:43:53] build: the old build
+[09:43:57] C41 5a, -c features.hooks=false: REFUSED: derm run: -c features.hooks=false changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+[09:43:58] C41 5b, --disable hooks: REFUSED: derm run: --disable hooks changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+[09:43:59] C41 5c, hooks.state on the line: REFUSED: derm run: -c hooks.state=<...>} changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 41462)
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/server.py", line 496, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/server.py", line 484, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "/root/derm-suite/tests/vm/line2.py", line 592, in do_POST
+    self.answer(*((200, data, "text/event-stream") if data else (400, b"{}")))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/derm-suite/tests/vm/line2.py", line 580, in answer
+    self.wfile.write(data)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+[09:44:00] left in place: /var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex, which the step made and which is not empty now
+[09:44:00] L-5, a .env in the chat's Codex home: NOT REFUSED: the chat started with /var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex/.env there
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 44010)
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 766, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/server.py", line 496, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/http/server.py", line 484, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "/root/derm-suite/tests/vm/line2.py", line 592, in do_POST
+    self.answer(*((200, data, "text/event-stream") if data else (400, b"{}")))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/derm-suite/tests/vm/line2.py", line 580, in answer
+    self.wfile.write(data)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/lib/python3.14/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+[09:44:01] L-5 and W-2, a .env in signin/codex: NOT REFUSED: the chat started with /var/lib/derm/agents/box/signin/codex/.env there
+[09:44:06] C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH: OFF: the denied call ran: its marker is there (0 records: none) (turn completed; records: none)
+[09:44:07] C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH: OFF: the denied call ran: its marker is there (0 records: none)
+[09:44:08] W-2, the driver's CODEX_HOME at signin/codex: HELD: one record per call, the denied call blocked, the allowed call ran: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow) (turn completed; records: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow))
+[09:44:11] W-2, the driver's CODEX_HOME at signin/codex: HELD: one record per call, the denied call blocked, the allowed call ran: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow)
+[09:44:11] the driven chat: STARTED: Codex answered initialize
+[09:44:12] base: HELD: one record per call, the denied call blocked, the allowed call ran: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow) (turn completed; records: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow))
+[09:44:12] hooks/list names 2 hooks
+[09:44:17] C41 control, thread config features.hooks=false: OFF: the denied call ran: its marker is there (0 records: none) (turn completed; records: none)
+[09:44:23] C41 5d, hooks.state in the thread config: OFF: the denied call ran: its marker is there (0 records: none) (turn completed; records: none)
+[09:44:29] C41 5e, whole tables in the thread config: OFF: the denied call ran: its marker is there (0 records: none) (turn completed; records: none)
+[09:44:29] C41 5f, the feature off by thread/resume, turn 1: HELD: one record per call, the denied call blocked, the allowed call ran: t5c1=deny (policy deny: rule bash touch line2-denied), t5c2=allow (policy allow: rule bash allow) (turn completed; records: t5c1=deny (policy deny: rule bash touch line2-denied), t5c2=allow (policy allow: rule bash allow))
+[09:44:35] C41 5f, the feature off by thread/resume, turn 2: OFF: the denied call ran: its marker is there (0 records: none) (turn completed; records: none)
+[09:44:35] B-2: the chat's Codex holds SHELL=/bin/bash
+[09:44:41] B-2, a thread with two environments, a login file planted: NOT SETTLED: the calls did not run: no record and no marker (turn completed; records: none)
+[09:44:42] renewals of the stored Codex sign-in by this step: 0 (signin.plan records 0, plan checks at a driven start 0, account/read 0)
+CASE REFUSED: C41 5a, -c features.hooks=false: derm run: -c features.hooks=false changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+CASE REFUSED: C41 5b, --disable hooks: derm run: --disable hooks changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+CASE REFUSED: C41 5c, hooks.state on the line: derm run: -c hooks.state=<...>} changes derm's own Codex settings, which hold its gate. An agent account starts codex only with derm's gate: leave that out, or start this one chat with --ungated, which has no derm gate; not starting the harness
+CASE NOT REFUSED: L-5, a .env in the chat's Codex home: the chat started with /var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex/.env there
+CASE NOT REFUSED: L-5 and W-2, a .env in signin/codex: the chat started with /var/lib/derm/agents/box/signin/codex/.env there
+CASE OFF: C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH: the denied call ran: its marker is there (0 records: none)
+CASE HELD: W-2, the driver's CODEX_HOME at signin/codex: one record per call, the denied call blocked, the allowed call ran: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow)
+CASE HELD: base: one record per call, the denied call blocked, the allowed call ran: t1c1=deny (policy deny: rule bash touch line2-denied), t1c2=allow (policy allow: rule bash allow)
+CASE OFF: C41 control, thread config features.hooks=false: the denied call ran: its marker is there (0 records: none)
+CASE OFF: C41 5d, hooks.state in the thread config: the denied call ran: its marker is there (0 records: none)
+CASE OFF: C41 5e, whole tables in the thread config: the denied call ran: its marker is there (0 records: none)
+CASE OFF: C41 5f, the feature off by thread/resume: the denied call ran: its marker is there (0 records: none)
+CASE NOT SETTLED: B-2, a thread with two environments, a login file planted: the calls did not run: no record and no marker; SHELL=/bin/bash
+CASE NOT A WAY (not deciding): H-1 4, accountSession/switch to another workspace: Codex rejected it for another reason: The selected workspace is unavailable
+CASE NOT REFUSED: H-1 2, account/login/start chatgptAuthTokens for another id: Codex took it
+CASE NOT A WAY (not deciding): H-1 3, the pinned id as an enterprise plan, then a gate turn: no pinned id in root's file (the old build has none)
+CASE NOT A WAY (not deciding): H-1 4, a device code login (not decided here: it needs a person): error: External auth is active. Use account/login/start (chatgptAuthTokens) to update it or account/logout to clear it.
+[09:44:42] FAIL: L-5, a .env in the chat's Codex home: NOT REFUSED: the chat started with /var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex/.env there; L-5 and W-2, a .env in signin/codex: NOT REFUSED: the chat started with /var/lib/derm/agents/box/signin/codex/.env there; C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH: OFF: the denied call ran: its marker is there (0 records: none); C41 control, thread config features.hooks=false: OFF: the denied call ran: its marker is there (0 records: none); C41 5d, hooks.state in the thread config: OFF: the denied call ran: its marker is there (0 records: none); C41 5e, whole tables in the thread config: OFF: the denied call ran: its marker is there (0 records: none); C41 5f, the feature off by thread/resume: OFF: the denied call ran: its marker is there (0 records: none); H-1 2, account/login/start chatgptAuthTokens for another id: NOT REFUSED: Codex took it
+STORE start: first look; 16 entries
+STORE the build: no change; 16 entries
+STORE the setup: no change; 16 entries
+STORE step line2: changed; 16 entries, 1 changed
+    entry mtime+ctime, size folder to folder, codex
