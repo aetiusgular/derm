@@ -15,14 +15,17 @@ emit() { # <name in the block's temp folder> <file>
 	printf 'DERM_EOF\n'
 }
 {
-	# Pasted into Tony's Terminal: the body goes to root's bash as one
-	# argument, made by the shell from the quoted heredoc; no file of
-	# Tony's is ever run as root (review M-1).
+	# Pasted into Tony's Terminal: a shell function holds the body in a
+	# quoted heredoc, and root's bash gets the body as one argument. No file
+	# of Tony's is ever run as root (review M-1), and no heredoc sits inside
+	# $( ), which bash 3.2 cannot parse (review C-1). A paste cut off before
+	# the function's closing brace defines nothing and runs nothing.
 	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo steps/macinfo lib/inventory.sh; then
 		echo "a source holds the block's end word" >&2
 		exit 1
 	fi
-	echo "sudo /bin/bash -c \"\$(cat <<'DERM_RUNNER_BLOCK'"
+	echo "derm_runner_block() {"
+	echo "cat <<'DERM_RUNNER_BLOCK'"
 	while IFS= read -r line; do
 		case $line in
 		'#@INVENTORY@') cat lib/inventory.sh ;;
@@ -38,5 +41,6 @@ emit() { # <name in the block's temp folder> <file>
 		esac
 	done <block-body.sh
 	echo "DERM_RUNNER_BLOCK"
-	echo ')" </dev/null'
+	echo "}"
+	echo 'b=$(derm_runner_block) && [ -n "$b" ] && sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b'
 } >root-block.sh

@@ -1,4 +1,5 @@
-sudo /bin/bash -c "$(cat <<'DERM_RUNNER_BLOCK'
+derm_runner_block() {
+cat <<'DERM_RUNNER_BLOCK'
 # ---- Tony: edit the first two lines, nothing else -------------------------
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
@@ -724,4 +725,5 @@ echo "derm-runner block: done"
 }
 main "$@"
 DERM_RUNNER_BLOCK
-)" </dev/null
+}
+b=$(derm_runner_block) && [ -n "$b" ] && sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b

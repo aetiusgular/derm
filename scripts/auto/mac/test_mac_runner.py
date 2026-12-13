@@ -35,16 +35,30 @@ def setUpModule():
 # A stand-in for macOS's `ls -ldn`: on macOS a link's mode is 0755, where
 # Linux shows 0777 (I; the shape of `ls -ldn` as BSD ls prints it). It says
 # every path is root's, so only the link check can refuse (review R-1).
+# FAKE_OTHER and FAKE_WRITE (paths separated by :) make one part another
+# user's, or writable by others, so the tests need nothing of the host's own
+# folders (review C-3).
 FAKE_LS = """#!/bin/sh
-p=$3
-if [ -L "$p" ]; then echo "lrwxr-xr-x 1 0 0 7 Jan 1 00:00 $p -> x"
-elif [ -d "$p" ]; then echo "drwxr-xr-x 2 0 0 64 Jan 1 00:00 $p"
-elif [ -e "$p" ]; then echo "-rwxr-xr-x 1 0 0 64 Jan 1 00:00 $p"
+p=$3 u=0 m=r-x
+case ":${FAKE_OTHER-}:" in *":$p:"*) u=501 ;; esac
+case ":${FAKE_WRITE-}:" in *":$p:"*) m=rwt ;; esac
+if [ -L "$p" ]; then echo "lrwxr-xr-x 1 $u 0 7 Jan 1 00:00 $p -> x"
+elif [ -d "$p" ]; then echo "drwxr-x$m 2 $u 0 64 Jan 1 00:00 $p"
+elif [ -e "$p" ]; then echo "-rwxr-x$m 1 $u 0 64 Jan 1 00:00 $p"
 else exit 1; fi
 """
 
 
-def lib(script, stdin="", path="/usr/bin:/bin"):
+def shells():
+    """Each shell the paste must work in that this host has, and any named in
+    DERM_TEST_SHELLS (paths separated by :, e.g. a bash 3.2 built for the
+    test)."""
+    out = [(n, shutil.which(n)) for n in ("bash", "sh", "zsh", "dash") if shutil.which(n)]
+    out += [(p, p) for p in os.environ.get("DERM_TEST_SHELLS", "").split(":") if p]
+    return out
+
+
+def lib(script, stdin="", path="/usr/bin:/bin", **fake):
     """A shell with the shared functions sourced: (exit, stdout)."""
     p = subprocess.run(
         ["/bin/sh", "-c", f". {LIB}; {script}"],
@@ -52,7 +66,7 @@ def lib(script, stdin="", path="/usr/bin:/bin"):
         capture_output=True,
         text=True,
         timeout=30,
-        env={"PATH": path, "LC_ALL": "C"},
+        env={"PATH": path, "LC_ALL": "C", **fake},
     )
     return p.returncode, p.stdout
 
@@ -61,7 +75,7 @@ class MacRun(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
-        self.top = Path(t.name)
+        self.top = Path(os.path.realpath(t.name))
         os.chmod(self.top, 0o755)
         self.root = self.top / "lib"
         (self.root / "steps").mkdir(parents=True)
@@ -326,18 +340,32 @@ class Lib(unittest.TestCase):
                 self.assertEqual(lib("remote_login_state", text), (1, ""))
 
     def test_h2_root_only_needs_every_folder_up_to_root_to_be_roots_alone(self):
-        self.assertEqual(lib("root_only /usr/bin/env"), (0, ""))
-        # A part that is not there yet: its folder decides.
-        self.assertEqual(lib("root_only /usr/share/derm-not-here/x"), (0, ""))
-        with tempfile.TemporaryDirectory() as d:
-            os.chmod(d, 0o755)
-            rc, out = lib(f"root_only {d}/x/y")
-            self.assertEqual((rc, out.strip()), (1, d), "a folder of this test's user is not root's")
-        # /tmp: root's, but others may write.
-        self.assertEqual(lib("root_only /tmp/derm-x"), (1, "/tmp\n"))
+        # Changed with review C-3: a tree of its own under the temp folder's
+        # real path, with the stand-in ls answering for every part, so no
+        # host folder (/usr/share on ubuntu-24.04, /var on macOS) decides.
+        with tempfile.TemporaryDirectory() as t:
+            d = os.path.realpath(t)
+            Path(d, "bin").mkdir()
+            Path(d, "bin/ls").write_text(FAKE_LS)
+            Path(d, "bin/ls").chmod(0o755)
+            Path(d, "usr/lib").mkdir(parents=True)
+            Path(d, "usr/lib/env").write_text("")
+            fake = f"{d}/bin:/usr/bin:/bin"
+            self.assertEqual(lib(f"root_only {d}/usr/lib/env", path=fake), (0, ""))
+            # A part that is not there yet: its folder decides.
+            self.assertEqual(lib(f"root_only {d}/usr/lib/not-here/x", path=fake), (0, ""))
+            # Another user's folder.
+            self.assertEqual(lib(f"root_only {d}/usr/lib/env", path=fake, FAKE_OTHER=f"{d}/usr"), (1, f"{d}/usr\n"))
+            # Root's, but others may write (as /tmp).
+            self.assertEqual(
+                lib(f"root_only {d}/usr/lib/x", path=fake, FAKE_WRITE=f"{d}/usr/lib"), (1, f"{d}/usr/lib\n")
+            )
 
     def test_r1_root_only_refuses_any_link_on_the_way_up(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as t:
+            # Changed with review C-3: the real path (on macOS the temp folder
+            # is under /var, itself a link).
+            d = os.path.realpath(t)
             Path(d, "bin").mkdir()
             Path(d, "bin/ls").write_text(FAKE_LS)
             Path(d, "bin/ls").chmod(0o755)
@@ -429,9 +457,14 @@ class Block(unittest.TestCase):
 
     def test_m1_the_paste_runs_the_body_with_no_file_of_tonys(self):
         """The paste gives sudo the body as one argument: no temp file, and
-        the body arrives byte for byte, in bash, sh and zsh where present."""
+        the body arrives byte for byte, in every shell this host has (review
+        C-1: bash 3.2 and its sh failed on CI with a heredoc inside $( ))."""
         paste = (HERE / "root-block.sh").read_text()
-        self.assertNotIn("mktemp", paste.splitlines()[0] + paste.splitlines()[-1])
+        head, tail = paste.splitlines()[:2], paste.splitlines()[-3:]
+        self.assertEqual(head, ["derm_runner_block() {", "cat <<'DERM_RUNNER_BLOCK'"])
+        self.assertEqual(tail[:2], ["DERM_RUNNER_BLOCK", "}"])
+        self.assertNotIn("<<", tail[2])  # no heredoc inside $( )
+        self.assertNotIn("mktemp", "\n".join(head + tail))
         with tempfile.TemporaryDirectory() as d:
             stub = Path(d, "sudo")
             stub.write_text(
@@ -439,13 +472,13 @@ class Block(unittest.TestCase):
                 f'printf %s "$3" >{d}/got\n'
             )
             stub.chmod(0o755)
-            for shell in ("bash", "sh", "zsh"):
-                if not shutil.which(shell):
-                    continue
+            ran = []
+            for shell, path in shells():
                 with self.subTest(shell=shell):
+                    ran.append(shell)
                     Path(d, "got").unlink(missing_ok=True)
                     p = subprocess.run(
-                        [shell, f"{HERE}/root-block.sh"],
+                        [path, f"{HERE}/root-block.sh"],
                         capture_output=True,
                         text=True,
                         env={"PATH": f"{d}:/usr/bin:/bin"},
@@ -455,8 +488,32 @@ class Block(unittest.TestCase):
                     self.assertIn("derm-runner block: done", got)
                     self.assertIn("cat >\"$t/mac-run\" <<'DERM_EOF'\n" + (HERE / "mac-run").read_text(), got)
                     # The whole body, byte for byte: the paste less its first
-                    # line and its last two, less the newline $( ) drops (R-2).
-                    self.assertEqual(got, "".join(paste.splitlines(True)[1:-2]).rstrip("\n"))
+                    # two lines and its last three, less the newline $( )
+                    # drops (R-2).
+                    self.assertEqual(got, "".join(paste.splitlines(True)[2:-3]).rstrip("\n"))
+            self.assertIn("bash", ran)
+
+    def test_c1_a_paste_cut_anywhere_never_reaches_sudo(self):
+        """Tony's shell reads a cut paste up to the cut (Ctrl-D): sudo is
+        never run, in every shell this host has."""
+        lines = (HERE / "root-block.sh").read_text().splitlines(True)
+        n = len(lines)
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d, "sudo")
+            stub.write_text(f"#!/bin/sh\ntouch {d}/ran\n")
+            stub.chmod(0o755)
+            for cut in sorted({1, 2, 3, 40, n // 2, n - 4, n - 3, n - 2, n - 1}):
+                Path(d, "cut.sh").write_text("".join(lines[:cut]))
+                for shell, path in shells():
+                    with self.subTest(cut=cut, of=n, shell=shell):
+                        subprocess.run(
+                            [path, f"{d}/cut.sh"],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                            env={"PATH": f"{d}:/usr/bin:/bin"},
+                        )
+                        self.assertFalse(Path(d, "ran").exists(), "sudo ran")
 
     def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
         body = (HERE / "block-body.sh").read_text()
@@ -570,7 +627,7 @@ class Block(unittest.TestCase):
         """Ctrl-D after a cut-off paste hands bash the text up to the cut: it
         must not run any of it (review R-3)."""
         paste = (HERE / "root-block.sh").read_text().splitlines(True)
-        body = "".join(paste[1:-2])
+        body = "".join(paste[2:-3])
         body = re.sub(r"(?m)^RIG_KEY=.*$", f"RIG_KEY='{self.KEY}'", body)
         body = re.sub(r"(?m)^RIG_ADDR=.*$", "RIG_ADDR='100.101.102.103'", body)
         env = {"PATH": "/usr/bin:/bin", "DERM_RUNNER_INPUTS_ONLY": "1"}

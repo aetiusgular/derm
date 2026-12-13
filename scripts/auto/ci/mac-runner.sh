@@ -38,8 +38,12 @@ cleanup() {
 	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
 	rm -f "$RESULT"
-	[ -n "${STANDIN:-}" ] && dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1
+	[ "${STANDIN_ADDED:-0}" = 1 ] && dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1
 	[ "${GROUP_BEFORE:-}" = absent ] && dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+	for g in ${NESTED:-}; do
+		dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | grep -q "$g" ||
+			dscl . -append /Groups/com.apple.access_ssh NestedGroups "$g" || echo "  LEFT: nested group $g not put back"
+	done
 	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
 		"Remote Login: Off") systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
 	esac
@@ -59,13 +63,25 @@ echo "    before: $LOGIN_BEFORE"
 GROUP_BEFORE=absent
 dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 && GROUP_BEFORE=present
 dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 || dseditgroup -o create com.apple.access_ssh || exit 2
+# The runner's group also holds nested groups (CI run 49075892807), which the
+# block rightly stops on. They are set aside for the test and put back in
+# cleanup (review C-2); the block's own stop stays.
+NESTED=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | sed -n 's/^NestedGroups://p')
+if [ -n "$NESTED" ]; then
+	dscl . -delete /Groups/com.apple.access_ssh NestedGroups || exit 2
+	echo "    nested groups set aside for the test: $NESTED"
+fi
 STANDIN=$(id -un "${SUDO_UID:-501}" 2>/dev/null || echo runner)
-dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh || exit 2
+STANDIN_ADDED=0
+if ! dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1; then
+	dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh || exit 2
+	STANDIN_ADDED=1
+fi
 echo "    $STANDIN is in com.apple.access_ssh before the block"
 
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
-# Its body sits between the paste wrapper's first and last two lines.
-sed -e '1d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' |
+# Its body sits between the paste wrapper's first two lines and its last three.
+sed -e '1,2d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' | sed -e '$d' |
 	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" \
 		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
 DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block.out" 2>&1
@@ -145,6 +161,8 @@ now=$(systemsetup -getremotelogin 2>&1 </dev/null)
 dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 && ok "$STANDIN is back in com.apple.access_ssh" ||
 	bad "$STANDIN is not back in com.apple.access_ssh"
 dseditgroup -o checkmember -m derm-runner com.apple.access_ssh >/dev/null 2>&1 && bad "derm-runner is still in the group" || true
+now=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | sed -n 's/^NestedGroups://p')
+[ -z "$now" ] && ok "the undo left the group's nested groups as the block found them (none)" || bad "nested groups after the undo: $now"
 
 echo "== $PASSED passed, $FAILED failed"
 [ "$FAILED" = 0 ]
