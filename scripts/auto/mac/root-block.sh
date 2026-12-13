@@ -33,6 +33,8 @@ CI=0
 [ "${DERM_RUNNER_CI:-}" = 1 ] && [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] && CI=1
 
 stop() { echo "derm-runner block: STOPPED: $*" >&2; exit 1; }
+# One line before each step, so a run that stops names where (review N-3).
+step() { echo "derm-runner block: $(date -u +%H:%M:%S) step $*"; }
 # The inputs first, before anything is read or changed.
 case $FLOOR_GB in '' | *[!0-9]*) stop "FLOOR_GB is not a whole number of GB" ;; esac
 case $RIG_KEY in
@@ -79,6 +81,19 @@ rm -f -- "$kt"
 # undo; test_mac_runner.py runs the pure ones on Linux too.
 # For /bin/sh and /bin/bash 3.2. No file's content, no password and no key
 # leaves any of these: names, ids, modes and sha256 sums only.
+
+# A time limit for a system command that could wait on something no one
+# sees (review N-3): perl forks it into a process group of its own and kills
+# the group after the given seconds, saying which command it was. macOS has
+# no timeout(1); perl ships with it (/usr/bin/perl). Exit 124 on a timeout.
+lim() {
+	/usr/bin/perl -e '
+		$t = shift; $p = fork; die "fork: $!" unless defined $p;
+		if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+		$SIG{ALRM} = sub { kill "KILL", -$p; print STDERR "TIMED OUT after ${t}s: @ARGV\n"; exit 124 };
+		$SIG{TERM} = sub { kill "TERM", -$p; exit 143 };
+		alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
 
 # Remote Login's state from `systemsetup -getremotelogin` on stdin: prints On
 # or Off for exactly "Remote Login: On" or "Remote Login: Off" and nothing
@@ -140,6 +155,18 @@ nested_groups() {
 		{ f = 0 }'
 }
 
+# A password of 40 letters and digits for sysadminctl's stdin, from a fixed
+# amount of /dev/urandom (review N-3). Apple's tr -d looks for a write error
+# only once its input ends (text_cmds tr/tr.c, the -d loop, then
+# ferror(stdout)); fed /dev/urandom itself with SIGPIPE ignored, as a CI step
+# may run, it never ends. 1024 bytes give about 248 letters and digits.
+random_password() {
+	_pw=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 40)
+	[ "${#_pw}" -eq 40 ] || return 1
+	printf '%s\n' "$_pw"
+	_pw=""
+}
+
 # The sudoers lines for the root steps of a step list: each program by its
 # sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
 sudo_rules() {
@@ -165,7 +192,7 @@ inventory() {
 	printf '== remote login\n'
 	systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state || printf 'unreadable\n'
 	printf '== share points\n'
-	sharing -l 2>/dev/null </dev/null | sed -n 's/^name:[[:space:]]*//p' | sort
+	lim 60 sharing -l 2>/dev/null </dev/null | sed -n 's/^name:[[:space:]]*//p' | sort
 	# The folders above what the block installs, which it may make (review L-4).
 	printf '== parents\n'
 	for d in /usr/local /usr/local/lib /usr/local/etc /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
@@ -193,6 +220,7 @@ inventory() {
 	printf '== sshd_config\n'
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
 }
+step "1: the inventory before"
 first=0
 if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	first=1
@@ -214,11 +242,13 @@ fi
 # before anything goes in it (review H-2): owner root, no group or other
 # write, no ACL that allows. On Tony's Mac /usr/local and /usr/local/lib are
 # root:wheel 0755 (acctB0_runs.md B0-2).
+step "2a: root's folders"
 for p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
 	bad=$(root_only "$p") || stop "$bad is not root's alone (owner, group or other write, or an ACL); nothing installed"
 done
 
 # 2. The files: root:wheel, 0755 programs, 0644 lists.
+step "2: the files"
 install -d -o root -g wheel -m 0755 "$LIB" "$LIB/steps" "$LIB/lib" "$ETC"
 t=$(mktemp -d /private/tmp/derm-runner-block.XXXXXX) || stop "mktemp"
 cat >"$t/mac-run" <<'DERM_EOF'
@@ -411,7 +441,7 @@ rm -rf /usr/local/etc/derm-auto
 # question so nothing waits on a terminal.
 case $login_before in
 On | Off)
-	systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
+	lim 120 systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
 	now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 	[ "$now" = "$login_before" ] || note "Remote Login is not $login_before as before (it reads $now)" ;;
 *) note "Remote Login's state before is not On or Off ($login_before); left as it is" ;;
@@ -428,7 +458,7 @@ else
 fi
 
 # The account, its home (the checkout and builds), its group.
-sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1
+lim 900 sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1 </dev/null
 dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
 dseditgroup -o delete derm-runner >/dev/null 2>&1
 dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
@@ -474,6 +504,19 @@ cat >"$t/inventory.sh" <<'DERM_EOF'
 # undo; test_mac_runner.py runs the pure ones on Linux too.
 # For /bin/sh and /bin/bash 3.2. No file's content, no password and no key
 # leaves any of these: names, ids, modes and sha256 sums only.
+
+# A time limit for a system command that could wait on something no one
+# sees (review N-3): perl forks it into a process group of its own and kills
+# the group after the given seconds, saying which command it was. macOS has
+# no timeout(1); perl ships with it (/usr/bin/perl). Exit 124 on a timeout.
+lim() {
+	/usr/bin/perl -e '
+		$t = shift; $p = fork; die "fork: $!" unless defined $p;
+		if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+		$SIG{ALRM} = sub { kill "KILL", -$p; print STDERR "TIMED OUT after ${t}s: @ARGV\n"; exit 124 };
+		$SIG{TERM} = sub { kill "TERM", -$p; exit 143 };
+		alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
 
 # Remote Login's state from `systemsetup -getremotelogin` on stdin: prints On
 # or Off for exactly "Remote Login: On" or "Remote Login: Off" and nothing
@@ -535,6 +578,18 @@ nested_groups() {
 		{ f = 0 }'
 }
 
+# A password of 40 letters and digits for sysadminctl's stdin, from a fixed
+# amount of /dev/urandom (review N-3). Apple's tr -d looks for a write error
+# only once its input ends (text_cmds tr/tr.c, the -d loop, then
+# ferror(stdout)); fed /dev/urandom itself with SIGPIPE ignored, as a CI step
+# may run, it never ends. 1024 bytes give about 248 letters and digits.
+random_password() {
+	_pw=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | head -c 40)
+	[ "${#_pw}" -eq 40 ] || return 1
+	printf '%s\n' "$_pw"
+	_pw=""
+}
+
 # The sudoers lines for the root steps of a step list: each program by its
 # sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
 sudo_rules() {
@@ -560,7 +615,7 @@ inventory() {
 	printf '== remote login\n'
 	systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state || printf 'unreadable\n'
 	printf '== share points\n'
-	sharing -l 2>/dev/null </dev/null | sed -n 's/^name:[[:space:]]*//p' | sort
+	lim 60 sharing -l 2>/dev/null </dev/null | sed -n 's/^name:[[:space:]]*//p' | sort
 	# The folders above what the block installs, which it may make (review L-4).
 	printf '== parents\n'
 	for d in /usr/local /usr/local/lib /usr/local/etc /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
@@ -616,6 +671,7 @@ fi
 # window by IsHidden; its own group, not admin, shell /bin/sh, a password on
 # stdin that nobody keeps (M1-1: sysadminctl exits 0 when it made nothing,
 # so dscl decides).
+step "3: the group and the user"
 if ! dscl . -read "/Users/$R" >/dev/null 2>&1; then
 	id=""
 	for n in $(seq 510 599); do
@@ -627,11 +683,11 @@ if ! dscl . -read "/Users/$R" >/dev/null 2>&1; then
 	[ -n "$id" ] || stop "no free id from 510 to 599"
 	dscl . -read "/Groups/$R" >/dev/null 2>&1 || dseditgroup -o create -i "$id" "$R" || stop "dseditgroup -o create $R"
 	gid=$(dscl . -read "/Groups/$R" PrimaryGroupID | awk '{print $2}')
-	pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)
-	printf '%s\n' "$pw" | sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" -shell /bin/sh \
+	pw=$(random_password) || stop "no random password"
+	printf '%s\n' "$pw" | lim 300 sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" -shell /bin/sh \
 		-home "$HOME_R" -password - >/dev/null 2>&1
 	pw=""
-	createhomedir -c -u "$R" >/dev/null 2>&1 </dev/null
+	lim 120 createhomedir -c -u "$R" >/dev/null 2>&1 </dev/null
 	dscl . -create "/Users/$R" IsHidden 1
 fi
 for kv in "RealName=$MARK" "UserShell=/bin/sh" "NFSHomeDirectory=$HOME_R"; do
@@ -645,6 +701,7 @@ chown "$R:$R" "$HOME_R" && chmod 0700 "$HOME_R"
 
 # 4. The rig's key, root's file, forced to mac-run; from the rig's own
 # tailnet address alone (Tony, 12 Dec 21:52).
+step "4: the rig's key"
 from="$RIG_ADDR"
 [ "$CI" = 1 ] && from="$from,127.0.0.1,::1"
 printf 'restrict,from="%s",command="%s" %s\n' "$from" "$LIB/mac-run" "$RIG_KEY" >"$KEYS.new"
@@ -655,6 +712,7 @@ chown root:wheel "$KEYS.new" && chmod 0644 "$KEYS.new" && mv -f "$KEYS.new" "$KE
 # AllowUsers (review M-2): sshd lets no one in but derm-runner, from the
 # rig's address; every other account is refused by sshd itself, whatever
 # Remote Login's group says (sshd_config.5:164-185).
+step "5: sshd"
 allow="derm-runner@$RIG_ADDR"
 [ "$CI" = 1 ] && allow="$allow derm-runner@127.0.0.1 derm-runner@::1"
 {
@@ -679,6 +737,7 @@ sshd -t || stop "sshd -t refuses the configuration"
 
 # 6. sudo: each root step's program by its digest, with no arguments (""),
 # never a shell.
+step "6: sudo"
 {
 	echo "# The Mac runner (derm G2a): root steps of $LIB/steps.list. Removed by its undo."
 	echo "Defaults:$R env_reset, !setenv, secure_path=\"/usr/bin:/bin:/usr/sbin:/sbin\""
@@ -690,6 +749,7 @@ chown root:wheel "$SUDOERS.new" && chmod 0440 "$SUDOERS.new" && mv -f "$SUDOERS.
 visudo -c >/dev/null || stop "visudo -c fails"
 
 # 7. Remote Login: derm-runner the only member, then on.
+step "7: Remote Login"
 if ! dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
 	[ "$CI" = 1 ] || stop "no com.apple.access_ssh group: in System Settings, Sharing, Remote Login, choose Only these users, then run this again"
 	dseditgroup -o create com.apple.access_ssh || stop "dseditgroup -o create com.apple.access_ssh"
@@ -699,11 +759,12 @@ for m in $(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
-[ "$now" = On ] || systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null
+[ "$now" = On ] || lim 120 systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null
 
 # 8. Read back. Each value is compared with what it must be, and any
 # difference stops the block (review M-3). Prints names, ids, modes and
 # hashes; no secret.
+step "8: read back"
 echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden

@@ -14,6 +14,7 @@ import os
 import pty
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -339,6 +340,40 @@ class Lib(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(lib("remote_login_state", text), (1, ""))
 
+    def test_n3_the_password_ends_even_with_sigpipe_ignored(self):
+        """Apple's tr -d checks for a write error only after its input ends
+        (text_cmds tr/tr.c, the -d loop and its ferror(stdout) after it), so
+        with SIGPIPE ignored, as a CI step may run, `tr ... </dev/urandom |
+        head` never ends (review N-3). The stand-in tr is that loop: it reads
+        on and drops what it cannot write until its input ends."""
+        stand_in = (
+            "#!/usr/bin/env python3\nimport os, sys\n"
+            "keep = set(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')\n"
+            "while True:\n    b = sys.stdin.buffer.read1(4096)\n    if not b:\n        break\n"
+            "    try:\n        os.write(1, bytes(c for c in b if c in keep))\n    except OSError:\n        pass\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "tr").write_text(stand_in)
+            Path(d, "tr").chmod(0o755)
+            for path in (f"{d}:/usr/bin:/bin", "/usr/bin:/bin"):
+                with self.subTest(tr="stand-in" if d in path else "this host's"):
+                    p = subprocess.run(
+                        ["/bin/sh", "-c", f'. {LIB}; pw=$(random_password) && printf %s "$pw" | wc -c'],
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        env={"PATH": path, "LC_ALL": "C"},
+                        preexec_fn=lambda: signal.signal(signal.SIGPIPE, signal.SIG_IGN),
+                    )
+                    self.assertEqual((p.returncode, p.stdout.strip()), (0, "40"), p.stderr)
+            out = lib("random_password; random_password")[1].split()
+            self.assertEqual(len(out), 2)
+            self.assertNotEqual(out[0], out[1])
+            self.assertTrue(all(re.fullmatch(r"[A-Za-z0-9]{40}", x) for x in out))
+        body = (HERE / "block-body.sh").read_text()
+        self.assertNotIn("/dev/urandom |", body)
+        self.assertIn("pw=$(random_password) || stop", body)
+
     def test_h3_nested_groups_by_their_value_not_dscls_exit(self):
         """dscl's answer for a missing attribute on macOS 26 is NF in source;
         CI run 49077245930 shows a read that exits 0 after the attribute was
@@ -554,6 +589,60 @@ class Block(unittest.TestCase):
         ci = (HERE.parent / "ci/mac-runner.sh").read_text()
         self.assertIn('echo "    after the delete: dscl -read NestedGroups said', ci)
 
+    def test_n3_the_block_says_each_step_before_it_runs(self):
+        body = (HERE / "block-body.sh").read_text()
+        steps = re.findall(r"(?m)^# (\d+a?)\. ", body)
+        self.assertGreaterEqual(len(steps), 9)
+        for n in steps:
+            self.assertRegex(body, rf'(?ms)^# {n}\. .*?^step "{n}: ', n)
+        self.assertIn('step() { echo "derm-runner block: $(date -u +%H:%M:%S) step $*"; }', body)
+
+    def test_n3_ci_bounds_every_command_and_gives_ssh_no_stdin(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertIn("limit() {", ci)
+        self.assertIn("TIMED OUT after", ci)
+        key = re.search(r"(?ms)^key\(\) \{.*?; \}$", ci)[0]
+        self.assertIn("limit 60 ssh ", key)
+        self.assertIn('"$@" </dev/null', key)
+        self.assertIn('as_runner() { limit 60 sudo -n -u derm-runner "$@" </dev/null; }', ci)
+        for line in ci.splitlines():
+            code = line.split(" #")[0].strip()
+            if code.startswith(("#", "key()", "echo", "log ", "case ")):
+                continue
+            if re.search(r"\b(sysadminctl|systemsetup|dseditgroup|sftp|ssh-keygen)\b|\bssh -i\b", code):
+                self.assertRegex(code, r"\blimit \d+ ", line)
+            if re.search(r"\bsftp -b\b|\bssh -i\b", code):
+                self.assertIn("</dev/null", line + ci.split(line, 1)[1].split("\n", 2)[1], line)
+        self.assertIn("ps -o sigignore= -p $$", ci)
+        self.assertRegex(ci, r"limit 900 /bin/bash \"\$S/block.sh\" </dev/null 2>&1 \| tee")
+        wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(
+            wf,
+            r"- run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh\n\s+if: .*\n\s+timeout-minutes: 15\n",
+        )
+
+    def test_n3_lim_ends_a_command_that_runs_too_long_and_its_children(self):
+        t = subprocess.run(
+            ["/bin/sh", "-c", f". {LIB}; lim 1 /bin/sh -c 'sleep 30 & sleep 30'; echo rc=$?"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env={"PATH": "/usr/bin:/bin"},
+        )
+        self.assertIn("rc=124", t.stdout)
+        self.assertIn("TIMED OUT after 1s: /bin/sh -c", t.stderr)
+        self.assertEqual(lib("lim 5 /bin/sh -c 'exit 3'; echo rc=$?"), (0, "rc=3\n"))
+        body = (HERE / "block-body.sh").read_text()
+        for c in (
+            "lim 300 sysadminctl -addUser",
+            "lim 120 createhomedir",
+            "lim 120 systemsetup -f -setremotelogin on",
+        ):
+            self.assertIn(c, body)
+        undo = (HERE / "steps/undo").read_text()
+        self.assertIn("lim 900 sysadminctl -deleteUser", undo)
+        self.assertIn("lim 120 systemsetup -f -setremotelogin", undo)
+
     def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
         body = (HERE / "block-body.sh").read_text()
         allow = body.index("AllowUsers")
@@ -737,7 +826,9 @@ class Block(unittest.TestCase):
         uses = [x.strip() for x in body.splitlines() if "$pw" in x]
         self.assertEqual(
             uses[0],
-            'printf \'%s\\n\' "$pw" | sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" -shell /bin/sh \\',
+            # Changed with review N-3: sysadminctl runs under a time limit.
+            'printf \'%s\\n\' "$pw" | lim 300 sysadminctl -addUser "$R" -fullName "$MARK" -UID "$id" -GID "$gid" '
+            "-shell /bin/sh \\",
         )
         self.assertEqual(len(uses), 1, uses)
         for f in ("block-body.sh", "steps/undo", "mac-run"):

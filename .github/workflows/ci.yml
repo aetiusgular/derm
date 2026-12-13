@@ -311,6 +311,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
         if: ${{ !cancelled() }}
+        timeout-minutes: 15
   node:
     runs-on: ubuntu-24.04
     steps:

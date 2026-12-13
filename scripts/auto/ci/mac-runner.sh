@@ -23,46 +23,63 @@ S=/private/tmp/derm-runner-ci
 LIB=/usr/local/lib/derm-auto
 RESULT=/private/var/db/derm-runner-undo.txt
 PASSED=0 FAILED=0 SSHD=""
+# Every system command here has a time limit (review N-3): macOS has no
+# timeout(1), so perl forks it in a process group of its own, and kills that
+# group after the given seconds, saying which command it was.
+limit() {
+	/usr/bin/perl -e '
+		$t = shift; $p = fork; die "fork: $!" unless defined $p;
+		if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+		$SIG{ALRM} = sub { kill "KILL", -$p; print STDERR "TIMED OUT after ${t}s: @ARGV\n"; exit 124 };
+		$SIG{TERM} = sub { kill "TERM", -$p; exit 143 };
+		alarm $t; waitpid($p, 0); exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+log() { echo "-- $(date -u +%H:%M:%S) $*"; }
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
-as_runner() { sudo -n -u derm-runner "$@"; }
-key() { ssh -i "$S/key" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-	-o LogLevel=ERROR "$@"; }
+as_runner() { limit 60 sudo -n -u derm-runner "$@" </dev/null; }
+# ssh never reads the job's stdin, and never runs past a minute (review N-3).
+key() { limit 60 ssh -i "$S/key" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	-o LogLevel=ERROR "$@" </dev/null; }
 
 cleanup() {
 	set +e
 	echo "== clean up"
 	[ -n "$SSHD" ] && kill "$SSHD" 2>/dev/null
-	id derm-runner >/dev/null 2>&1 && { echo "  LEFT: derm-runner, removed here"; sysadminctl -deleteUser derm-runner >/dev/null 2>&1; }
-	dscl . -read /Groups/derm-runner >/dev/null 2>&1 && dseditgroup -o delete derm-runner >/dev/null 2>&1
+	id derm-runner >/dev/null 2>&1 && { echo "  LEFT: derm-runner, removed here"; limit 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null; }
+	dscl . -read /Groups/derm-runner >/dev/null 2>&1 && limit 60 dseditgroup -o delete derm-runner >/dev/null 2>&1 </dev/null
 	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
 	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
 	rm -f "$RESULT"
-	[ "${STANDIN_ADDED:-0}" = 1 ] && dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1
-	[ "${GROUP_BEFORE:-}" = absent ] && dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+	[ "${STANDIN_ADDED:-0}" = 1 ] && limit 60 dseditgroup -o edit -d "$STANDIN" -t user com.apple.access_ssh >/dev/null 2>&1 </dev/null
+	[ "${GROUP_BEFORE:-}" = absent ] && limit 60 dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1 </dev/null
 	for g in ${NESTED:-}; do
 		dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | grep -q "$g" ||
 			dscl . -append /Groups/com.apple.access_ssh NestedGroups "$g" || echo "  LEFT: nested group $g not put back"
 	done
 	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
-		"Remote Login: Off") systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
+		"Remote Login: Off") limit 120 systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
 	esac
 }
 trap cleanup EXIT
 mkdir -m 0700 "$S" || exit 2
-ssh-keygen -q -t ed25519 -N '' -C derm-runner-ci -f "$S/key" || exit 2
+limit 60 ssh-keygen -q -t ed25519 -N '' -C derm-runner-ci -f "$S/key" </dev/null || exit 2
 
+log "the runner's macOS (review: SIP decides M1-5's deny-file writes)"
 echo "== the runner's macOS (review: SIP decides M1-5's deny-file writes)"
 sw_vers | sed 's/^/    /'
 csrutil status 2>&1 | sed 's/^/    /'
+# Whether this step runs with SIGPIPE ignored, which a writer that never
+# sees its reader go (tr fed /dev/urandom) turns into a hang (review N-3).
+echo "    ignored signals of this shell: $(ps -o sigignore= -p $$) (SIGPIPE is 0x1000)"
 
 # What the undo must restore, as on Tony's Mac (review L-3): Remote Login's
 # state, and a person already allowed to use it.
-LOGIN_BEFORE=$(systemsetup -getremotelogin 2>&1 </dev/null)
+LOGIN_BEFORE=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
 echo "    before: $LOGIN_BEFORE"
 GROUP_BEFORE=absent
 dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 && GROUP_BEFORE=present
-dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 || dseditgroup -o create com.apple.access_ssh || exit 2
+dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1 || limit 60 dseditgroup -o create com.apple.access_ssh </dev/null || exit 2
 # The runner's group also holds nested groups (CI run 49075892807), which the
 # block rightly stops on. They are set aside for the test and put back in
 # cleanup (review C-2); the block's own stop stays.
@@ -76,29 +93,34 @@ if [ -n "$NESTED" ]; then
 fi
 STANDIN=$(id -un "${SUDO_UID:-501}" 2>/dev/null || echo runner)
 STANDIN_ADDED=0
-if ! dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1; then
-	dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh || exit 2
+if ! limit 60 dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 </dev/null; then
+	limit 60 dseditgroup -o edit -a "$STANDIN" -t user com.apple.access_ssh </dev/null || exit 2
 	STANDIN_ADDED=1
 fi
 echo "    $STANDIN is in com.apple.access_ssh before the block"
 
+log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 # Its body sits between the paste wrapper's first two lines and its last three.
 sed -e '1,2d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' | sed -e '$d' |
 	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" \
 		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
-DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block.out" 2>&1
-rc=$?
-sed 's/^/    /' "$S/block.out"
+# Live into the log, so a run that stops shows the block's last step line.
+log "the block, first run"
+DERM_RUNNER_CI=1 limit 900 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/block.out" | sed 's/^/    /'
+rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
 grep -q 'STOPPED' "$S/block.out" && bad "the block stopped" || ok "the block's read-backs all matched"
-DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
+log "the block, second run"
+DERM_RUNNER_CI=1 limit 900 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
 grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
 
-/usr/sbin/sshd -D -e -p 2299 -o PidFile="$S/sshd.pid" 2>"$S/sshd.log" &
+log "a private sshd on 2299"
+/usr/sbin/sshd -D -e -p 2299 -o PidFile="$S/sshd.pid" 2>"$S/sshd.log" </dev/null &
 SSHD=$!
 for _ in $(seq 50); do nc -z 127.0.0.1 2299 2>/dev/null && break; sleep 0.1; done
 
+log "(a) a listed step"
 echo "== (a) a listed step"
 out=$(key derm-runner@127.0.0.1 versions 2>&1)
 case $out in *"mac-run: step versions as runner"*"mac-run: step versions exit 0"*) ok "versions ran" ;; *) bad "versions: $out" ;; esac
@@ -107,11 +129,13 @@ out=$(key derm-runner@127.0.0.1 macinfo 2>&1)
 case $out in *"csrutil status:"*"mac-run: step macinfo exit 0"*) ok "macinfo ran as derm-runner" ;; *) bad "macinfo: $out" ;; esac
 printf '%s\n' "$out" | sed 's/^/    /'
 
+log "(b) everything else is refused"
 echo "== (b) everything else is refused"
 for c in "" sh "versions extra" "versions;id" "/bin/sh -c id" undo-finish "undo --finish"; do
 	out=$(key derm-runner@127.0.0.1 "$c" 2>&1)
 	case $out in *"mac-run: refused: "*) ok "refused: '$c'" ;; *) bad "not refused: '$c': $out" ;; esac
 done
+# -tt asks for a pty with stdin from /dev/null (key's), which is what it tests.
 out=$(key -tt derm-runner@127.0.0.1 versions 2>&1)
 case $out in *"PTY allocation request failed"*) ok "no pty: $(echo "$out" | grep -c 'PTY allocation request failed') refusal" ;; *) bad "a pty was given: $out" ;; esac
 key -N -L 2300:127.0.0.1:22 derm-runner@127.0.0.1 >"$S/fwd.log" 2>&1 &
@@ -121,12 +145,16 @@ if nc -z -w 2 127.0.0.1 2300 2>/dev/null && printf 'x' | nc -w 2 127.0.0.1 2300 
 kill "$f" 2>/dev/null
 out=$(key -o ExitOnForwardFailure=yes -N -R 2301:127.0.0.1:22 derm-runner@127.0.0.1 2>&1)
 case $out in *"forwarding failed"* | *"administratively prohibited"*) ok "remote forward refused" ;; *) bad "remote forward: $out" ;; esac
-out=$(echo 'ls' | sftp -b - -i "$S/key" -P 2299 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 2>&1)
+echo ls >"$S/sftp.batch"
+out=$(limit 60 sftp -b "$S/sftp.batch" -i "$S/key" -P 2299 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	derm-runner@127.0.0.1 </dev/null 2>&1)
 case $out in *"mac-run: refused"* | *"Received message too long"* | *"Connection closed"*) ok "sftp refused" ;; *) bad "sftp: $out" ;; esac
-ssh-keygen -q -t ed25519 -N '' -f "$S/other" && out=$(ssh -i "$S/other" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no \
-	-o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 versions 2>&1)
+limit 60 ssh-keygen -q -t ed25519 -N '' -f "$S/other" </dev/null &&
+	out=$(limit 60 ssh -i "$S/other" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 versions </dev/null 2>&1)
 case $out in *"Permission denied"*) ok "another key is refused" ;; *) bad "another key: $out" ;; esac
 
+log "the floor"
 echo "== the floor"
 cp "$LIB/floor-gb" "$S/floor" && echo 999999 >"$LIB/floor-gb"
 out=$(key derm-runner@127.0.0.1 versions 2>&1)
@@ -135,6 +163,7 @@ case $out in *"refused: "*" GB free on /Users, below the floor of 999999 GB; no 
 out=$(key derm-runner@127.0.0.1 undo-x 2>&1)
 case $out in *"below the floor"*"no step run"*) ok "below the floor only the exact undo is exempt" ;; *) bad "floor, undo-x: $out" ;; esac
 
+log "(c) derm-runner cannot change mac-run, the list or the rules"
 echo "== (c) derm-runner cannot change mac-run, the list or the rules"
 for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/floor-gb" /usr/local/etc/derm-auto/runner_keys \
 	/private/etc/ssh/sshd_config.d/200-derm-runner.conf; do
@@ -148,6 +177,7 @@ as_runner /usr/bin/sudo -n "$LIB/steps/versions" >/dev/null 2>&1 && bad "sudo ra
 n=$(sudo -l -U derm-runner | grep -c 'NOPASSWD')
 [ "$n" = 1 ] && ok "sudo -l: one rule" || bad "sudo -l: $n rules"
 
+log "(e) the undo, through the runner"
 echo "== (e) the undo, through the runner"
 out=$(key derm-runner@127.0.0.1 undo 2>&1)
 case $out in *"undo: started"*) ok "undo started" ;; *) bad "undo: $out" ;; esac
@@ -159,11 +189,11 @@ else
 	bad "no undo result after 60 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
-now=$(systemsetup -getremotelogin 2>&1 </dev/null)
+now=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
 [ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
-dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 && ok "$STANDIN is back in com.apple.access_ssh" ||
+limit 60 dseditgroup -o checkmember -m "$STANDIN" com.apple.access_ssh >/dev/null 2>&1 </dev/null && ok "$STANDIN is back in com.apple.access_ssh" ||
 	bad "$STANDIN is not back in com.apple.access_ssh"
-dseditgroup -o checkmember -m derm-runner com.apple.access_ssh >/dev/null 2>&1 && bad "derm-runner is still in the group" || true
+limit 60 dseditgroup -o checkmember -m derm-runner com.apple.access_ssh >/dev/null 2>&1 </dev/null && bad "derm-runner is still in the group" || true
 now=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | sed -n 's/^NestedGroups://p')
 [ -z "$now" ] && ok "the undo left the group's nested groups as the block found them (none)" || bad "nested groups after the undo: $now"
 

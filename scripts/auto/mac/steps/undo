@@ -50,7 +50,7 @@ rm -rf /usr/local/etc/derm-auto
 # question so nothing waits on a terminal.
 case $login_before in
 On | Off)
-	systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
+	lim 120 systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
 	now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 	[ "$now" = "$login_before" ] || note "Remote Login is not $login_before as before (it reads $now)" ;;
 *) note "Remote Login's state before is not On or Off ($login_before); left as it is" ;;
@@ -67,7 +67,7 @@ else
 fi
 
 # The account, its home (the checkout and builds), its group.
-sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1
+lim 900 sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1 </dev/null
 dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
 dseditgroup -o delete derm-runner >/dev/null 2>&1
 dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
