@@ -127,11 +127,13 @@ mod guard {
                 .and_then(|mut f| f.write_all(b"x"));
         }
         // Past libtest's capture, and no panic that a caller could catch.
-        let _ = writeln!(
-            std::io::stderr(),
-            "derm (debug build): stopped, so that a test does not use your own ~/.derm: {why}. Use `cargo test`. By hand: env -i PATH=\"$PATH\" DERM_TEST_HOME=env {HOME_VAR}=\"$(mktemp -d)\" <the program>"
-        );
+        let _ = writeln!(std::io::stderr(), "{}", message(&why));
         std::process::exit(2);
+    }
+
+    /// What a stopped program says.
+    pub fn message(why: &str) -> String {
+        format!("derm (debug build): stopped, so that a test does not use your own ~/.derm: {why}. Use `cargo test`. By hand: env -i PATH=\"$PATH\" DERM_TEST_HOME=env {HOME_VAR}=\"$(mktemp -d)\" <the program>. To use your own files on purpose, start it with DERM_TEST_HOME=record")
     }
 
     /// `p` with its links followed as far as it exists.
@@ -400,6 +402,15 @@ mod tests {
         for r in [root, root2, root3] {
             let _ = std::fs::remove_dir_all(&r);
         }
+    }
+
+    /// V-2: a stopped program also says how to mean the person's own files.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_guards_message_names_both_ways_on() {
+        let m = guard::message("DERM_TEST_HOME is not set");
+        assert!(m.contains("DERM_TEST_HOME=env"), "{m}");
+        assert!(m.contains("DERM_TEST_HOME=record"), "{m}");
     }
 
     #[cfg(debug_assertions)]

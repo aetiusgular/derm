@@ -12,6 +12,12 @@
 # Never run it on a person's Mac. Written for /bin/bash 3.2.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
+# such a program started, stops unless DERM_TEST_HOME says which home is
+# meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
+# root helper gets no variable through sudo (its rule has no SETENV), so the
+# builds run from copies outside the build folder, which the guard leaves be.
+export DERM_TEST_HOME=record
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
 P="${SUDO_USER:-}"
@@ -27,7 +33,7 @@ PASSED=0 FAILED=0 DAEMON=""
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
 note() { echo "  note: $*"; }
-as() { local u="$1"; shift; sudo -n -H -u "$u" "$@"; }
+as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=record "$@"; }
 cleanup() {
 	set +e
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
@@ -36,6 +42,9 @@ cleanup() {
 }
 trap cleanup EXIT
 install -d -m 0755 "$S"
+install -d -m 0755 "$S/built"
+install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAEMON" "$S/built/derm-daemon" || { echo "could not copy the builds" >&2; exit 1; }
+DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 
 echo "== one real account chat (M1-4)"

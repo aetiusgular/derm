@@ -29,6 +29,18 @@ describe.skipIf(process.platform === "win32")("the live checks and derm's test-h
     const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env: env as NodeJS.ProcessEnv });
     expect(JSON.parse(out)).toEqual(["HOME=/x\nDERM_TEST_HOME=env", "A=1", "HOME=/x\nDERM_TEST_HOME=record"]);
   });
+  it("V-1: the Claude Code run checks keep the daemon's data in their HOME", async () => {
+    const { box } = await import(path.join(contract, "checks/5bF/runGate.mjs"));
+    const prev = process.env.CLI_CONTRACT_TMP;
+    process.env.CLI_CONTRACT_TMP = root;
+    try {
+      const d = box("v1");
+      expect(path.relative(d.home, d.data).startsWith("..")).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.CLI_CONTRACT_TMP;
+      else process.env.CLI_CONTRACT_TMP = prev;
+    }
+  });
   it("a check during which the guard stopped a derm is an error", () => {
     const codex = file("codex", `#!/bin/sh\n[ "$1" = --version ] && { echo codex-cli 0.0.0; exit 0; }\nprintf x >>${root}/.derm-guard-stopped\nexec cat >/dev/null\n`);
     const r = spawnSync(process.execPath, [path.join(contract, "run.mjs"), "--codex", codex, "--only", "check-3", "--timeout", "3"], { encoding: "utf8", env: env as NodeJS.ProcessEnv });

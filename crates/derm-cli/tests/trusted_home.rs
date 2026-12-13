@@ -738,6 +738,7 @@ fn an_accounts_hook_reads_the_persons_bridge_folder_inside_its_domain() {
         );
         assert!(text.contains("the file really is a control file"), "{text}");
     }
+}
 
 /// A test that writes to derm's folder in the home derm finds. Run only by
 /// the case below, in its namespace.
