@@ -108,7 +108,7 @@ fn ungated_decision(
 }
 
 /// C38 (b): the one line for a chat a program drives.
-const DRIVEN: &str = "derm run: a program drives this chat, and that program can turn derm's gate off: start it only with a program you trust.";
+const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it comes from root's policy file, which that program cannot change; what the program does by itself, with no agent call, derm does not gate.";
 
 /// C47: the refusal of one of Codex's words that let another program drive it.
 fn no_codex_driver(word: &str) -> String {
@@ -2514,6 +2514,15 @@ mod tests {
                 "{line:?}"
             );
         }
+    }
+
+    /// Review L-2 of d96c0990: the line a driven chat that starts prints
+    /// (a Codex one, once the C47 lift is applied) says where its gate
+    /// comes from, not that the program can turn it off.
+    #[test]
+    fn v3_the_driven_line_says_the_gate_is_root_s_file() {
+        assert!(DRIVEN.contains("root's policy file"), "{DRIVEN}");
+        assert!(!DRIVEN.contains("can turn derm's gate off"), "{DRIVEN}");
     }
 
     /// Review U-1: a harness with a gate, started by words that turn it off,

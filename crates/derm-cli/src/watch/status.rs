@@ -658,7 +658,7 @@ fn chat_marks(c: &Value) -> Vec<String> {
             out.push("NO DERM GATE (--ungated)".into());
         }
         if c.get("driven").and_then(Value::as_bool) == Some(true) {
-            out.push("driven by a program, which can turn derm's gate off".into());
+            out.push("driven by a program; derm's gate from root's policy file".into());
         }
         out.push(format!(
             "DNS and other Unix-socket ways out not blocked; recorded as net.unix, sign-in reads as signin.read, once its audit rules are loaded (derm-audit-feed rules --account {slug}, installed as root)"
@@ -1355,10 +1355,17 @@ mod tests {
         }
         // A row from the daemon keeps it.
         assert_eq!(running_row(&json!({"ungated": true}))["ungated"], true);
-        // C38 (b): a chat a program drives.
+        // C38 (b): a chat a program drives. Changed for G4 v3 (review L-2 of
+        // d96c0990): on an account such a chat runs with root's policy file,
+        // which the program cannot change; it said the program "can turn
+        // derm's gate off", true before G4.
         let c = json!({"boundary": "none", "agentUser": "derm-max", "driven": true});
         let marks = chat_marks(&c).join("; ");
-        assert!(marks.contains("can turn derm's gate off"), "{marks}");
+        assert!(
+            marks.contains("driven by a program; derm's gate from root's policy file"),
+            "{marks}"
+        );
+        assert!(!marks.contains("can turn derm's gate off"), "{marks}");
         assert_eq!(running_row(&json!({"driven": true}))["driven"], true);
     }
 

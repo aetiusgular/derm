@@ -56,7 +56,7 @@ export PATH="$HOME/.derm/bin:$PATH"
 
 Remove a shim, or the folder from `PATH`, to run the agent without derm. A file in `~/.derm/bin` that derm did not write is left alone.
 
-In Orca, set each agent's command override to `derm run <agent> --` in Orca's settings (derm prints the line per agent; it does not write Orca's settings). On a Linux agent account, derm refuses a chat that a program drives outside a terminal. Orca's own Claude Code chats do not start there, since derm cannot ask Anthropic which plan the account is signed in with (C48), and derm refuses Codex's app-server there, so Orca's own Codex chats do not start either: run them in a terminal, or without an account. From reading Orca's code, not a test, its commit text by Codex is refused there too. derm's Orca panel and status bar item, which named such a chat while it ran, have none to name on an account.
+In Orca, set each agent's command override to `derm run <agent> --` in Orca's settings (derm prints the line per agent; it does not write Orca's settings). On a Linux agent account, derm refuses a Claude Code or Codex chat that a program drives outside a terminal. Orca's own Claude Code chats do not start there, since derm cannot ask Anthropic which plan the account is signed in with (C48), and derm refuses Codex's app-server there, so Orca's own Codex chats do not start either: run them in a terminal, or without an account. From reading Orca's code, not a test, its commit text by Codex is refused there too. derm's Orca panel and status bar item, which named such a chat while it ran, have none to name on an account.
 
 ## What it never does
 
