@@ -637,6 +637,14 @@ class Mutations(unittest.TestCase):
                    RequirementStrict)
         self.bites("shown", lambda ds: "<...>", Unmasked)
 
+    def test_round_4(self):
+        self.bites("exec_server_argv", lambda port, sha, cx: ["/usr/sbin/runuser", "-u", "tester", "--", "env",
+                                                              "/usr/local/bin/codex", "exec-server", "--listen",
+                                                              f"ws://127.0.0.1:{port}"], SecondEnvironment)
+        self.bites("environment_add_params", lambda port, token: {"environmentId": line2.SECOND_ENV,
+                                                                  "execServerUrl": f"ws://127.0.0.1:{port}"},
+                   SecondEnvironment)
+
     def test_the_plants(self):
         self.bites("missing_dirs", lambda path, exists: [], Plant)
         self.bites("plant_argv", lambda user, path: ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c",
@@ -889,9 +897,11 @@ class SecondEnvironment(unittest.TestCase):
     hook as `$SHELL -lc` (no single local environment)."""
 
     def test_the_threads_environments(self):
+        # Changed with review L2d-H1: the second environment's server runs
+        # as nobody, which cannot enter the project, so its cwd is /.
         envs = line2.b2_environments("/srv/agents/pa")
         self.assertEqual([e["environmentId"] for e in envs], ["local", line2.SECOND_ENV])
-        self.assertTrue(all(e["cwd"] == "/srv/agents/pa" for e in envs))
+        self.assertEqual([e["cwd"] for e in envs], ["/srv/agents/pa", "/"])
 
     def test_the_calls_name_the_local_environment(self):
         calls = line2.b2_calls()
@@ -899,5 +909,37 @@ class SecondEnvironment(unittest.TestCase):
         self.assertTrue(all(c["environment_id"] == "local" for c in calls))
 
     def test_the_exec_server_line(self):
-        argv = line2.exec_server_argv(41234)
-        self.assertEqual(argv[-3:], ["exec-server", "--listen", "ws://127.0.0.1:41234"])
+        argv = line2.exec_server_argv(41234, "ab" * 32, "/tmp/line2-cx")
+        i = argv.index("exec-server")
+        self.assertEqual(argv[i:i + 3], ["exec-server", "--listen", "ws://127.0.0.1:41234"])
+
+    def test_the_exec_server_runs_as_nobody_with_no_home(self):
+        # Review L2d-H1: never the person, no home, an empty environment.
+        argv = line2.exec_server_argv(41234, "ab" * 32, "/tmp/line2-cx")
+        self.assertEqual(argv[:4], ["/usr/sbin/runuser", "-u", "nobody", "--"])
+        self.assertEqual(argv[4:6], ["/usr/bin/env", "-i"])
+        env = [w for w in argv[6:] if "=" in w and not w.startswith("-") and w[0].isupper()]
+        self.assertEqual(sorted(e.split("=")[0] for e in env), ["CODEX_HOME", "PATH"])
+        self.assertNotIn("tester", " ".join(argv))
+
+    def test_the_exec_server_wants_a_token(self):
+        token = "cd" * 32
+        sha = __import__("hashlib").sha256(token.encode()).hexdigest()
+        argv = line2.exec_server_argv(41234, sha, "/tmp/line2-cx")
+        i = argv.index("--ws-auth")
+        self.assertEqual(argv[i:i + 4], ["--ws-auth", "capability-token", "--ws-token-sha256", sha])
+        self.assertNotIn(token, argv, "only the token's digest is on the line")
+
+    def test_environment_add_carries_the_token(self):
+        params = line2.environment_add_params(41234, "cd" * 32)
+        self.assertEqual(params, {"environmentId": line2.SECOND_ENV, "execServerUrl": "ws://127.0.0.1:41234",
+                                  "authBearerToken": "cd" * 32, "connectTimeoutMs": 10000})
+
+
+class ShownDoc(unittest.TestCase):
+    """L2d-L2."""
+
+    def test_the_approvers_free_text(self):
+        doc = " ".join(line2.shown.__doc__.split())
+        self.assertIn("an approver's free text would be printed", doc)
+        self.assertIn("no approver runs in this step", doc)

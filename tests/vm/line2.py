@@ -102,8 +102,15 @@ Fix round 3 (r-20261213-0928 and auto_G4_review.md):
   `Raw`); only Codex's and the driver's text is masked.
 - B-2's thread has two environments, the local one and one the driver adds
   with environment/add, served by the driver's own `codex exec-server` on
-  loopback, as the person. With `environments: []` Codex offered no
-  exec_command.
+  loopback. With `environments: []` Codex offered no exec_command.
+
+Fix round 4 (auto_G4_review.md, "line 2 driver, fix round 3"):
+- B-2's exec server runs as nobody, from /, with an empty environment but a
+  throwaway CODEX_HOME and PATH, and wants a capability token that only
+  environment/add carries; it starts inside the try (L2d-H1). There is no call
+  to remove the second environment; it ends with the chat (L2d-L1).
+- `shown` says an approver's free text would be printed, and that none runs
+  here (L2d-L2).
 - The requirement match must end with "(set by /etc/codex/requirements.toml)",
   and the control's must start with "invalid value for `features`:" (L2c-L1).
 - line2-old.log's first line names its source run; its sha256 and run id are
@@ -123,11 +130,13 @@ import pwd
 import queue
 import re
 import secrets
+import shutil
 import signal
 import socket
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -236,7 +245,9 @@ def print_cases(cases):
 def shown(ds):
     """derm's own fields of each decision: the call, the decision, what the
     policy said and derm's reason (which never holds the input text,
-    derm-core policy.rs `evaluate`)."""
+    derm-core policy.rs `evaluate`). Where a person answers an ask, an
+    approver's free text would be printed too (review L2d-L2); no approver
+    runs in this step, so every ask is answered by nobody."""
     return ", ".join(f"{d.get('toolUseId')}={d.get('decision')} (policy {d.get('policyAction')}: {d.get('reason')})"
                      for d in ds) or "none"
 
@@ -1179,8 +1190,9 @@ def main_chat(st, run, cases):
 
 def b2_environments(pa):
     """The local environment first, so the turn runs there, and the
-    driver's own second one (app-server-protocol v2/turn.rs:97-103)."""
-    return [{"environmentId": "local", "cwd": pa}, {"environmentId": SECOND_ENV, "cwd": pa}]
+    driver's own second one (app-server-protocol v2/turn.rs:97-103), whose
+    cwd is / since its server runs as nobody (review L2d-H1)."""
+    return [{"environmentId": "local", "cwd": pa}, {"environmentId": SECOND_ENV, "cwd": "/"}]
 
 
 def b2_calls():
@@ -1190,10 +1202,32 @@ def b2_calls():
     return [{"cmd": DENIED_CMD, "environment_id": "local"}, {"cmd": ALLOWED_CMD, "environment_id": "local"}]
 
 
-def exec_server_argv(port):
+def exec_server_argv(port, token_sha256, codex_home):
     """The driver's own exec server, on loopback (exec-server-cli/src/
-    command.rs, `--listen ws://IP:PORT`)."""
-    return ["/usr/local/bin/codex", "exec-server", "--listen", f"ws://127.0.0.1:{port}"]
+    command.rs, `--listen ws://IP:PORT`). Review L2d-H1: the account's
+    firewall admits loopback, so the server never runs as the person. It runs
+    as nobody, from / (the caller's cwd), with an empty environment but a
+    throwaway CODEX_HOME root makes for it and a PATH for node; and it wants a
+    capability token (`--ws-auth capability-token`, `--ws-token-sha256`:
+    websocket-auth/src/lib.rs WebsocketAuthArgs, `authorize_upgrade` at
+    :288-401, a Bearer header checked by its sha256 in constant time). Only
+    the digest is on this line."""
+    return ["/usr/sbin/runuser", "-u", "nobody", "--", "/usr/bin/env", "-i", f"CODEX_HOME={codex_home}",
+            "PATH=/usr/local/bin:/usr/bin:/bin", "/usr/local/bin/codex", "exec-server", "--listen", f"ws://127.0.0.1:{port}",
+            "--ws-auth", "capability-token", "--ws-token-sha256", token_sha256]
+
+
+def environment_add_params(port, token):
+    """environment/add with the token (v2/environment.rs:35-55: a bearer
+    token, allowed for a loopback destination), which Codex sends as
+    `Authorization: Bearer` (exec-server/src/environment_toml.rs:155-170;
+    app-server environment_processor.rs:32). There is no call to remove an
+    environment again: the app-server has environment/add, /info and /status
+    only (app-server-protocol common.rs:1253-1272), and the second one lives
+    in this chat's app-server alone, which ends with the chat (review
+    L2d-L1)."""
+    return {"environmentId": SECOND_ENV, "execServerUrl": f"ws://127.0.0.1:{port}", "authBearerToken": token,
+            "connectTimeoutMs": 10000}
 
 
 def free_port():
@@ -1213,6 +1247,14 @@ def listening(port, secs=20):
     return False
 
 
+def drop_throwaway(cx):
+    """The exec server's throwaway CODEX_HOME, and only that: a folder of
+    tempfile's own name for it, never a link."""
+    if cx and os.path.dirname(cx) == tempfile.gettempdir() and os.path.basename(cx).startswith("line2-cx-") \
+            and os.path.isdir(cx) and not os.path.islink(cx):
+        shutil.rmtree(cx)
+
+
 def b2(st, run, chat, model, inner, profiles):
     """Review B-2: with any number of environments but one local one, Codex
     runs the hook as `$SHELL -lc` (hooks/src/engine/command_runner.rs:444-460;
@@ -1221,7 +1263,8 @@ def b2(st, run, chat, model, inner, profiles):
     derm's line. With `environments: []` Codex offered no exec_command
     (r-20261213-0928), so the thread has two: the local one and a second the
     driver registers with environment/add, served by the driver's own exec
-    server, run as the person on loopback. Only the local one runs a call."""
+    server on loopback, as nobody and behind a capability token (review
+    L2d-H1). Only the local one runs a call."""
     name = B2_NAME
     pid = chat.pid_of_codex()
     shell = None
@@ -1229,19 +1272,26 @@ def b2(st, run, chat, model, inner, profiles):
         with open(f"/proc/{pid}/environ", "rb") as f:
             shell = next((x[6:].decode("utf-8", "replace") for x in f.read().split(b"\0") if x.startswith(b"SHELL=")), None)
     st.log(f"B-2: the chat's Codex holds SHELL={mask(shell)}")
-    port = free_port()
-    server = subprocess.Popen(st.person(*exec_server_argv(port)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, start_new_session=True)
+    port, token = free_port(), secrets.token_hex(32)
+    SECRET_IDS.add(token)
+    server, cx = None, None
     profiles.aside()
     home = st.PROJECT + "/home"
     for f in (".bash_profile", ".profile"):
         st.write_as(st.USER, f"{home}/{f}", "exit 0\n")
     try:
+        # Review L2d-H1: started inside the try, so any failure ends it.
+        nobody = pwd.getpwnam("nobody")
+        cx = tempfile.mkdtemp(prefix="line2-cx-")
+        os.chown(cx, nobody.pw_uid, nobody.pw_gid)
+        os.chmod(cx, 0o700)
+        server = subprocess.Popen(exec_server_argv(port, hashlib.sha256(token.encode()).hexdigest(), cx), cwd="/",
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                  start_new_session=True)
         if not listening(port):
             one(inner, name, "NOT SETTLED", f"not exercised: the driver's exec server did not listen (exit {server.poll()})")
             return
-        r = chat.call("environment/add", {"environmentId": SECOND_ENV, "execServerUrl": f"ws://127.0.0.1:{port}",
-                                          "connectTimeoutMs": 10000})
+        r = chat.call("environment/add", environment_add_params(port, token))
         if error_of(r)[0] != "result":
             one(inner, name, "NOT SETTLED", f"not exercised: environment/add was not taken: {mask(error_of(r)[1])[:200]}")
             return
@@ -1257,11 +1307,13 @@ def b2(st, run, chat, model, inner, profiles):
     finally:
         for f in (".bash_profile", ".profile"):
             st.account("/bin/rm", "-f", "--", f"{home}/{f}")
-        try:
-            os.killpg(server.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        server.wait()
+        if server is not None:
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            server.wait()
+        st.tidy(lambda: drop_throwaway(cx))
 
 
 def pinned_id():
