@@ -209,6 +209,26 @@ pub(crate) fn read_plan(
     env: &[(String, String)],
     limit: std::time::Duration,
 ) -> Reading {
+    read_plan_in(&std::env::temp_dir(), program, signin, env, limit, &STOP)
+}
+
+/// Set by the account-side half's signal handler (review L-3).
+pub(crate) static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// How long Codex gets to end by itself once its input is closed, before the
+/// kill (review L-2): a save after a renewal is not cut off.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// [`read_plan`], with its own Codex home under `base`, ended early when
+/// `stop` is set; the home goes either way.
+pub(crate) fn read_plan_in(
+    base: &std::path::Path,
+    program: &std::path::Path,
+    signin: &std::path::Path,
+    env: &[(String, String)],
+    limit: std::time::Duration,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Reading {
     let failed = |why: String| Reading {
         error: Some(why),
         ..Reading::default()
@@ -223,7 +243,7 @@ pub(crate) fn read_plan(
         Ok(f) => f,
         Err(why) => return failed(why),
     };
-    let home = std::env::temp_dir().join(format!(
+    let home = base.join(format!(
         "derm-codex-plan-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
@@ -243,7 +263,7 @@ pub(crate) fn read_plan(
                 .map_err(|e| format!("its own Codex home: {e}"))?;
         }
         let before = stored(&signin.join("auth.json"));
-        let answer = ask(program, &home, env, limit)?;
+        let answer = ask(program, &home, env, limit, stop)?;
         let after = stored(&signin.join("auth.json"));
         if !answer.is_object() {
             return Err("account/read gave no account".to_string());
@@ -288,11 +308,40 @@ fn hold(dir: &std::path::Path, limit: std::time::Duration) -> Result<std::fs::Fi
 }
 
 /// `auth.json`'s size and modification time, by lstat; never its content.
-fn stored(p: &std::path::Path) -> Option<(u64, i64, i64)> {
+fn stored(p: &std::path::Path) -> Option<(u64, i64, i64, u64)> {
     use std::os::unix::fs::MetadataExt;
+    // Review L-7: and its inode, since Codex saves by renaming a new file over it.
     std::fs::symlink_metadata(p)
         .ok()
-        .map(|m| (m.size(), m.mtime(), m.mtime_nsec()))
+        .map(|m| (m.size(), m.mtime(), m.mtime_nsec(), m.ino()))
+}
+
+/// The answer, or why none came in `limit`, looking at `stop` as it waits.
+fn wait_answer(
+    rx: &std::sync::mpsc::Receiver<Result<Value, String>>,
+    limit: std::time::Duration,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<Value, String> {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("stopped by a signal".into());
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "no answer to account/read in {} s",
+                limit.as_secs()
+            ));
+        }
+        match rx.recv_timeout(left.min(std::time::Duration::from_millis(100))) {
+            Ok(r) => return r,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Codex ended with no answer to account/read".into())
+            }
+        }
+    }
 }
 
 /// Codex's app-server, asked `account/read` with a renewal; its `result`.
@@ -301,6 +350,7 @@ fn ask(
     home: &std::path::Path,
     env: &[(String, String)],
     limit: std::time::Duration,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Result<Value, String> {
     use std::io::{BufRead, Write};
     use std::os::unix::process::CommandExt;
@@ -361,14 +411,14 @@ fn ask(
         .and_then(|_| stdin.flush());
     let got = match wrote {
         Err(e) => Err(format!("Codex's input: {e}")),
-        Ok(()) => rx.recv_timeout(limit).unwrap_or_else(|_| {
-            Err(format!(
-                "no answer to account/read in {} s",
-                limit.as_secs()
-            ))
-        }),
+        Ok(()) => wait_answer(&rx, limit, stop),
     };
+    // Review L-2: its input closed first, and a moment to end by itself.
     drop(stdin);
+    let until = std::time::Instant::now() + GRACE;
+    while std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     // SAFETY: kill(2) on our own child's process group, made above.
     unsafe {
         libc::kill(-pid, libc::SIGKILL);
@@ -387,6 +437,20 @@ pub(crate) fn helper_main(args: &[String]) -> u8 {
     if dash != "--" || !program.starts_with('/') || !signin.starts_with('/') {
         eprintln!("usage: derm {SUBCOMMAND} -- <codex> <sign-in folder>  (absolute paths)");
         return 2;
+    }
+    // Review L-3: a signal ends the check, and its own home goes with it.
+    extern "C" fn on_signal(_: libc::c_int) {
+        STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler only stores to an atomic, which is
+        // async-signal-safe.
+        unsafe {
+            libc::signal(
+                sig,
+                on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t,
+            );
+        }
     }
     let env: Vec<(String, String)> = PROXY_VARS
         .iter()
@@ -588,11 +652,9 @@ mod tests {
             Some(a) => format!("printf '%s\\n' '{{\"id\":2,\"result\":{a}}}'"),
             None => "sleep 30".to_string(),
         };
-        let renew = if rewrite {
-            "printf ' ' >> \"$CODEX_HOME/auth.json\""
-        } else {
-            ":"
-        };
+        // Review L-7: as Codex 0.167.2 saves (`login/src/auth/storage_file.rs:
+        // 10-32`): a new file in the link's own folder, renamed over it.
+        let renew = if rewrite { SAVE } else { ":" };
         std::fs::write(
             &p,
             format!(
@@ -603,6 +665,10 @@ mod tests {
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
+
+    /// Review L-7: Codex's save, in the stand-ins: resolve the link, write a
+    /// new file beside its target, rename it over the target.
+    const SAVE: &str = "t=$(readlink -f \"$CODEX_HOME/auth.json\"); printf '{\"saved\":%s}' \"$$\" > \"${t%/*}/.auth-$$\" && mv \"${t%/*}/.auth-$$\" \"$t\"";
 
     fn signin_dir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("v3-1-{tag}-{}", std::process::id()));
@@ -736,7 +802,7 @@ mod tests {
         std::fs::write(
             &p,
             format!(
-                "#!/bin/bash\nread a; read b; read c\necho \"start $(date +%s%N)\" >> '{log}'\nsleep 1\nprintf ' ' >> \"$CODEX_HOME/auth.json\"\necho \"end $(date +%s%N)\" >> '{log}'\nprintf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}}}}'\n",
+                "#!/bin/bash\nread a; read b; read c\necho \"start $(date +%s%N)\" >> '{log}'\nsleep 1\n{SAVE}\necho \"end $(date +%s%N)\" >> '{log}'\nprintf '%s\\n' '{{\"id\":2,\"result\":{{\"account\":{{\"type\":\"chatgpt\",\"planType\":\"plus\"}}}}}}'\n",
                 log = log.display()
             ),
         )
@@ -785,5 +851,78 @@ mod tests {
             ..Reading::default()
         };
         assert_eq!(pin_of(&k), Ok(Pin::api_key()));
+    }
+
+    /// Review L-2: at the limit the check first closes Codex's input and
+    /// gives it a moment, so a save after a renewal is not cut off; only
+    /// then the kill.
+    #[test]
+    fn v3_l2_at_the_limit_codex_gets_its_input_closed_before_the_kill() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = signin_dir("l2");
+        let mark = d.join("closed");
+        let p = d.join("codex");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/bash\nread a; read b; read c\nwhile read -r more; do :; done\nsleep 0.3\ntouch '{}'\n",
+                mark.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let r = read_plan(
+            &p,
+            &d.join("signin"),
+            &[],
+            std::time::Duration::from_secs(1),
+        );
+        assert!(r.error.is_some(), "{r:?}");
+        assert!(
+            mark.exists(),
+            "Codex was killed before it saw its input close"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Review L-3: a stop (the helper's signal) ends the check at once, and
+    /// its own Codex home goes with it.
+    #[test]
+    fn v3_l3_a_stop_removes_the_checks_own_home() {
+        let d = signin_dir("l3");
+        let base = d.join("base");
+        std::fs::create_dir(&base).unwrap();
+        let codex = stand_in(&d, None, false);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let t = std::time::Instant::now();
+        let r = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            read_plan_in(
+                &base,
+                &codex,
+                &d.join("signin"),
+                &[],
+                std::time::Duration::from_secs(20),
+                &stop,
+            )
+        });
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(8),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(
+            r.error.as_deref().is_some_and(|e| e.contains("stopped")),
+            "{r:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&base).unwrap().count(),
+            0,
+            "its own home is left"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

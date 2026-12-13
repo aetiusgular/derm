@@ -730,7 +730,9 @@ fn plan(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     };
     let signin = signin::store_dir(&acct.home, "codex");
     let sudo = ctx.sudo.to_string_lossy().into_owned();
-    match codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env) {
+    let got = codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env);
+    record_plan(ctx, slug, &acct.name, &route.tunnel, &got);
+    match got {
         Ok(c) => {
             let _ = writeln!(
                 ctx.out,
@@ -761,7 +763,55 @@ fn codex_pin(ctx: &mut Ctx<'_>, slug: &str) -> Result<crate::run::user::codex_pl
         .ok_or("Codex has no sign-in hosts here")?;
     let signin = signin::store_dir(&acct.home, "codex");
     let sudo = ctx.sudo.to_string_lossy().into_owned();
-    codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env).map(|c| c.pin)
+    let got = codex_plan::check(&sudo, &helper, &acct.name, &codex, &signin, &route.env);
+    record_plan(ctx, slug, &acct.name, &route.tunnel, &got);
+    got.map(|c| c.pin)
+}
+
+/// Review L-6: a plan check's renewal through its own tunnel is recorded, as
+/// a chat's tunnel records its connections (`signin.plan`, contracts/events.md).
+/// The account id is not recorded.
+#[cfg(target_os = "linux")]
+fn record_plan(
+    ctx: &mut Ctx<'_>,
+    slug: &str,
+    account: &str,
+    t: &tunnel::Tunnel,
+    got: &Result<crate::run::user::codex_plan::Checked, String>,
+) {
+    let event = derm_core::event::Event {
+        project: String::new(),
+        id: format!("plan-{}", uuid::Uuid::new_v4().simple()),
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        chat_id: format!("agents-{slug}"),
+        harness: "codex".into(),
+        source: derm_core::event::Source::Run,
+        kind: "signin.plan".into(),
+        summary: match got {
+            Ok(c) => format!("{account}'s Codex plan, asked of OpenAI: {}", c.plan),
+            Err(_) => format!("{account}'s Codex plan check did not pass"),
+        },
+        detail: serde_json::json!({
+            "account": account,
+            "passed": got.is_ok(),
+            "plan": got.as_ref().ok().map(|c| c.plan.clone()),
+            "login": got.as_ref().ok().map(|c| c.pin.login),
+            "why": got.as_ref().err(),
+            "admitted": t.admitted(),
+            "refused": t.refused(),
+            "failed": t.failed(),
+        }),
+        pid: None,
+        approval_id: None,
+    };
+    if let Err(why) = (ctx.record)(&event) {
+        let _ = writeln!(
+            ctx.out,
+            "no record of this plan check was kept in derm's activity log ({why})"
+        );
+    }
 }
 
 /// The value after `flag`, once; the other words.

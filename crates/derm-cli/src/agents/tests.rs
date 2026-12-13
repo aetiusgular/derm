@@ -2543,7 +2543,28 @@ case "$HTTPS_PROXY" in http://*@127.0.0.1:*) ;; *) exit 3 ;; esac
 printf '%s\n' '{{"type":"chatgpt","planType":"{plan}","rewritten":true,"error":null,"accountId":"acct-test"}}'"#
             ),
         );
-        let r = go(&st, &["plan", "plus"], |c| c.helper = Ok(helper.clone()));
+        let kept: std::sync::Arc<std::sync::Mutex<Vec<derm_core::event::Event>>> =
+            std::sync::Arc::default();
+        let k = kept.clone();
+        let r = go(&st, &["plan", "plus"], |c| {
+            c.helper = Ok(helper.clone());
+            // Review L-6: its tunnel's work is recorded, as a chat's is.
+            c.record = std::sync::Arc::new(move |e| {
+                k.lock().unwrap().push(e.clone());
+                Ok(())
+            });
+        });
+        let events = kept.lock().unwrap().clone();
+        let plan_events: Vec<_> = events.iter().filter(|e| e.kind == "signin.plan").collect();
+        assert_eq!(plan_events.len(), 1, "{plan}: {events:?}");
+        let d = &plan_events[0].detail;
+        assert_eq!(d["account"], "derm-plus");
+        assert_eq!(d["passed"], code == 0);
+        assert!(d["admitted"].is_array() && d["failed"].is_array(), "{d}");
+        assert!(
+            !d.to_string().contains("acct-test"),
+            "the account id is not recorded: {d}"
+        );
         assert_eq!(r.code, code, "{plan}: {} {}", r.out, r.err);
         assert!(
             r.out.contains(says) || r.err.contains(says),
