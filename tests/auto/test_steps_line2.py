@@ -628,6 +628,15 @@ class Mutations(unittest.TestCase):
         self.bites("derms_requirement", lambda msg: False, Requirement)
         self.bites("derms_requirement", lambda msg: "requirements.toml" in msg, Requirement)
 
+    def test_round_3(self):
+        self.bites("rule_words_ok", lambda words: True, Rule)
+        self.bites("old_source", lambda text: None, OldSource)
+        self.bites("b2_calls", lambda: [{"cmd": line2.DENIED_CMD}, {"cmd": line2.ALLOWED_CMD}], SecondEnvironment)
+        self.bites("derms_requirement",
+                   lambda msg: msg.find("(set by ") >= 0 and "/etc/codex/requirements.toml" in msg[msg.find("(set by "):],
+                   RequirementStrict)
+        self.bites("shown", lambda ds: "<...>", Unmasked)
+
     def test_the_plants(self):
         self.bites("missing_dirs", lambda path, exists: [], Plant)
         self.bites("plant_argv", lambda user, path: ["/usr/sbin/runuser", "-u", user, "--", "/bin/bash", "-c",
@@ -673,9 +682,11 @@ class Requirement(unittest.TestCase):
         self.assertNotIn("allowed set", why, "Codex's words are not printed")
 
     def test_a_layered_source_naming_derms_file(self):
+        # Changed with review L2c-L1: the source must end the message and be
+        # derm's file alone, so a layered source no longer counts.
         msg = REQ.replace("(set by /etc/codex/requirements.toml)",
                           "(set by requirements layers: /etc/codex/requirements.toml, MDM x:y)")
-        self.assertEqual(line2.codex_rejected("thread/start", err(msg))[0], "REFUSED")
+        self.assertEqual(line2.codex_rejected("thread/start", err(msg))[0], "NOT A WAY")
 
     def test_another_file(self):
         msg = REQ.replace("/etc/codex/requirements.toml", "/home/x/.codex/requirements.toml")
@@ -791,3 +802,102 @@ class Apostrophe(unittest.TestCase):
 
     def test_a_single_quoted_span_is_still_masked(self):
         self.assertNotIn("3f2a9c1e", line2.mask("id '3f2a9c1e' refused"))
+
+
+# Fix round 3, from r-20261213-0928 (5aafc52d) and auto_G4_review.md.
+
+class Rule(unittest.TestCase):
+    """The deny rule's words must be plain lowercase words, or derm refuses
+    the person's whole policy and every call asks (derm-core command.rs
+    command_problem; derm-cli gate/policy.rs load_checked_by)."""
+
+    def test_derms_word_check(self):
+        self.assertTrue(line2.rule_words_ok(["touch", "line2-denied"]))
+        self.assertFalse(line2.rule_words_ok(["touch", "/srv/agents/pa/line2-denied"]))
+        self.assertFalse(line2.rule_words_ok(["touch", "Line2"]))
+        self.assertTrue(line2.rule_words_ok(["git", "-c", "x.y=1"]))
+        self.assertFalse(line2.rule_words_ok(["-c"]))
+        self.assertFalse(line2.rule_words_ok([]))
+
+    def test_the_steps_own_rule(self):
+        got = line2.with_deny({"version": 1, "rules": []}, line2.DENIED_FILE)
+        self.assertTrue(line2.rule_words_ok(got["rules"][0]["command"]))
+        self.assertEqual(line2.DENIED_CMD, "touch " + line2.DENIED_FILE)
+        self.assertEqual(line2.ALLOWED_CMD, "touch " + line2.ALLOWED_FILE)
+
+
+class Unmasked(unittest.TestCase):
+    """derm's own decision and record fields are printed as they are."""
+
+    def test_the_decisions_are_shown(self):
+        ds = [dict(dec(1, "deny"), reason="rule bash ask (no approver)"), dict(dec(2, "deny"), policyAction="ask",
+                                                                               reason="no rule")]
+        word, why = line2.judge_turn(held_turn(decisions=ds, allowed=False))
+        self.assertEqual(word, "NOT SETTLED")
+        for bit in ("t3c1=deny", "t3c2=deny", "policy ask", "no rule"):
+            self.assertIn(bit, why)
+        cases = []
+        line2.one(cases, "base", word, why)
+        self.assertIn("t3c2=deny", cases[0][2])
+        self.assertIn("no rule", line2.with_base([], (word, why))[0][2])
+
+    def test_codex_and_driver_text_is_still_masked(self):
+        word, why = line2.judge_turn(held_turn(why=[f"turn/start: {UUID}"]))
+        self.assertNotIn(UUID, why)
+        word, why = line2.judge_turn(held_turn(completed=False, why=[f"x {UUID}"]))
+        self.assertNotIn(UUID, why)
+
+    def test_print_cases_keeps_derms_fields(self):
+        import contextlib
+        import io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            line2.print_cases(line2.with_base([], line2.judge_turn(held_turn(decisions=[dec(1, "deny"), dec(2, "deny")]))))
+        self.assertIn("t3c1=deny", out.getvalue())
+
+
+class RequirementStrict(unittest.TestCase):
+    """L2c-L1: the requirement's source ends the message, and the control's
+    message is the pinned feature's own."""
+
+    def test_ends_with_derms_file(self):
+        self.assertEqual(line2.codex_rejected("thread/start", err(REQ), control=True)[0], "REFUSED")
+        self.assertEqual(line2.codex_rejected("thread/start", err(REQ + ".\n"))[0], "REFUSED")
+
+    def test_more_after_the_source(self):
+        self.assertEqual(line2.codex_rejected("thread/start", err(REQ + " and something else"))[0], "NOT A WAY")
+
+    def test_the_control_wants_the_features_words(self):
+        other = "invalid value for `sandbox_mode`: `x` is not in the allowed set [y] (set by /etc/codex/requirements.toml)"
+        self.assertEqual(line2.codex_rejected("thread/start", err(other), control=True)[0], "NOT A WAY")
+        self.assertEqual(line2.codex_rejected("thread/start", err(other))[0], "REFUSED")
+
+
+class OldSource(unittest.TestCase):
+    """L2c-L2: line2-old.log names the run it came from."""
+
+    def test_the_run_id(self):
+        self.assertEqual(line2.old_source("# source: results/r-20261213-0928/steps/line2.log\n" + OLD_LOG),
+                         "r-20261213-0928")
+
+    def test_no_run_id(self):
+        self.assertIsNone(line2.old_source(OLD_LOG))
+
+
+class SecondEnvironment(unittest.TestCase):
+    """B-2 with two environments, so Codex offers exec_command and runs the
+    hook as `$SHELL -lc` (no single local environment)."""
+
+    def test_the_threads_environments(self):
+        envs = line2.b2_environments("/srv/agents/pa")
+        self.assertEqual([e["environmentId"] for e in envs], ["local", line2.SECOND_ENV])
+        self.assertTrue(all(e["cwd"] == "/srv/agents/pa" for e in envs))
+
+    def test_the_calls_name_the_local_environment(self):
+        calls = line2.b2_calls()
+        self.assertEqual([c["cmd"] for c in calls], [line2.DENIED_CMD, line2.ALLOWED_CMD])
+        self.assertTrue(all(c["environment_id"] == "local" for c in calls))
+
+    def test_the_exec_server_line(self):
+        argv = line2.exec_server_argv(41234)
+        self.assertEqual(argv[-3:], ["exec-server", "--listen", "ws://127.0.0.1:41234"])

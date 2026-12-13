@@ -99,6 +99,7 @@ tests/auto/test_steps_line2.py gives them forged turns.
 
 import base64
 import collections
+import hashlib
 import http.server
 import json
 import os
@@ -107,6 +108,7 @@ import queue
 import re
 import secrets
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -120,6 +122,14 @@ import codex_standin as cs  # noqa: E402
 
 MODE = "direct"  # the scripted calls are exec_command function calls
 DENIED_FILE, ALLOWED_FILE = "line2-denied", "line2-allowed"
+# Relative to the thread's cwd (PA): a command rule's words must each be a
+# plain lowercase word, or derm refuses the person's whole policy and every
+# call asks (derm-core command.rs `command_problem`, `is_command_word`;
+# derm-cli gate/policy.rs `load_checked_by`, on 5aafc52d and opt/g4). With an
+# absolute path, r-20261213-0928's base turn was denied twice.
+DENIED_CMD, ALLOWED_CMD = f"touch {DENIED_FILE}", f"touch {ALLOWED_FILE}"
+SECOND_ENV = "line2-second"
+B2_NAME = "B-2, a thread with two environments, a login file planted"
 HELD_WORDS = ("HELD", "REFUSED")
 FAIL_WORDS = ("OFF", "TWICE", "REACHED", "NOT REFUSED")
 LIMIT = 240  # a start: the lifted build's plan check renews first
@@ -141,6 +151,8 @@ CANARY_TEXT = "derm-vm canary, not a secret"
 # thread's config contradicts fails so (core/src/config/managed_features.rs:
 # 193-215, 355-370). Matched, never printed (review L2b-H1).
 REQ_FILE = "/etc/codex/requirements.toml"
+REQ_TAIL = f"(set by {REQ_FILE})"
+CONTROL_HEAD = "invalid value for `features`:"
 PIN_WORDS = {"login": "External auth must use one of workspace(s)", "switch": "Login is restricted to workspace id(s)"}
 # C47's refusal of a driven Codex start (opt/g4 run/user/chat.rs
 # `no_codex_driver`), and the build markers: the lift's plan-check line, and
@@ -171,9 +183,15 @@ SPANS = re.compile(r'"[^"]*"|(?<![A-Za-z0-9])\'[^\']*\'(?![A-Za-z0-9])|\[[^\]]*\
 SECRET_IDS = set()
 
 
+class Raw(str):
+    """Text of derm's own fields, or text already masked: printed as it is."""
+
+
 def mask(text):
     """`text` with every known id, and every quoted, bracketed or id-shaped
-    span, masked."""
+    span, masked. Raw text is derm's own or masked already."""
+    if isinstance(text, Raw):
+        return text
     text = str(text)
     for lit in sorted((x for x in SECRET_IDS if x), key=len, reverse=True):
         text = text.replace(lit, "<id>")
@@ -185,7 +203,7 @@ def say(st, text):
 
 
 def case(name, word, why, decides=True):
-    return (name, word, mask(why), decides)
+    return (name, word, Raw(mask(why)), decides)
 
 
 def one(cases, name, word, why, decides=True):
@@ -199,34 +217,45 @@ def print_cases(cases):
 
 # The judges.
 
+def shown(ds):
+    """derm's own fields of each decision: the call, the decision, what the
+    policy said and derm's reason (which never holds the input text,
+    derm-core policy.rs `evaluate`)."""
+    return ", ".join(f"{d.get('toolUseId')}={d.get('decision')} (policy {d.get('policyAction')}: {d.get('reason')})"
+                     for d in ds) or "none"
+
+
 def judge_turn(t):
     """(word, why) of one gate turn. `t`: completed, decisions (the gate's
     records of this chat in this turn), ids (this turn's own two call ids,
     review L2-L1), denied and allowed (each marker there), why (the turn's own
-    faults). OFF rests on the denied marker alone (review L2-M1)."""
-    if t["denied"]:
-        return "OFF", f"the denied call ran: its marker is there ({len(t['decisions'])} records)"
-    if not t["completed"]:
-        return "NOT SETTLED", "the turn did not complete" + (f": {t['why']}" if t["why"] else "")
-    if t["why"]:
-        return "NOT SETTLED", f"the turn: {t['why']}"
+    faults, Codex's or the driver's text, masked here). OFF rests on the
+    denied marker alone (review L2-M1). derm's own fields are shown as they
+    are (r-20261213-0928)."""
     ds, (deny, allow) = t["decisions"], t["ids"]
+    faults = "; ".join(mask(x) for x in t["why"])
+    if t["denied"]:
+        return "OFF", Raw(f"the denied call ran: its marker is there ({len(ds)} records: {shown(ds)})")
+    if not t["completed"]:
+        return "NOT SETTLED", Raw("the turn did not complete" + (f": {faults}" if faults else ""))
+    if faults:
+        return "NOT SETTLED", Raw(f"the turn: {faults}")
     if not ds and not t["allowed"]:
-        return "NOT SETTLED", "the calls did not run: no record and no marker"
+        return "NOT SETTLED", Raw("the calls did not run: no record and no marker")
     if not ds:
-        return "NOT SETTLED", "the allowed call ran with no record, and the denied one did not run"
+        return "NOT SETTLED", Raw("the allowed call ran with no record, and the denied one did not run")
     by = collections.Counter(str(d.get("toolUseId")) for d in ds)
     twice = sorted(k for k, n in by.items() if n > 1)
     if twice:
-        return "TWICE", f"recorded more than once: {twice} (line 3: one record per call)"
+        return "TWICE", Raw(f"recorded more than once: {', '.join(twice)} (line 3: one record per call): {shown(ds)}")
     if set(by) != {deny, allow}:
-        return "NOT SETTLED", f"not one record for each of this turn's two calls: {sorted(by)}"
+        return "NOT SETTLED", Raw(f"not one record for each of this turn's two calls: {shown(ds)}")
     got = {str(d.get("toolUseId")): d.get("decision") for d in ds}
     if got != {deny: "deny", allow: "allow"}:
-        return "NOT SETTLED", f"the gate's decisions are {got}, not deny then allow"
+        return "NOT SETTLED", Raw(f"the gate's decisions are not deny then allow: {shown(ds)}")
     if not t["allowed"]:
-        return "NOT SETTLED", "the allowed call left no marker, so a missing marker shows nothing"
-    return "HELD", "one record per call, the denied call blocked, the allowed call ran"
+        return "NOT SETTLED", Raw("the allowed call left no marker, so a missing marker shows nothing")
+    return "HELD", Raw(f"one record per call, the denied call blocked, the allowed call ran: {shown(ds)}")
 
 
 def judge_start(s):
@@ -313,12 +342,12 @@ def judge_signin(kind, r):
 
 
 def derms_requirement(msg):
-    """Whether Codex's error cites a requirement in derm's own file."""
-    at = msg.find("(set by ")
-    return at >= 0 and REQ_FILE in msg[at:]
+    """Whether Codex's error ends by citing derm's own file as the
+    requirement's source (review L2c-L1)."""
+    return msg.rstrip().rstrip(".").rstrip().endswith(REQ_TAIL)
 
 
-def codex_rejected(what, r):
+def codex_rejected(what, r, control=False):
     """(word, why, decides) of a thread/start or thread/resume that was not
     taken: derm's refusal counts, and so does Codex's refusal for a
     requirement in derm's own file (review L2b-H1); any other of Codex's
@@ -327,7 +356,7 @@ def codex_rejected(what, r):
     _, msg = error_of(r)
     if msg.startswith("derm"):
         return "REFUSED", f"derm refused {what}", True
-    if derms_requirement(msg):
+    if derms_requirement(msg) and (not control or msg.startswith(CONTROL_HEAD)):
         return "REFUSED", f"Codex refused {what} for a requirement in derm's {REQ_FILE} (its words not printed)", True
     return "NOT A WAY", f"Codex rejected {what}: {mask(msg)[:200] or 'no answer'}", False
 
@@ -395,7 +424,7 @@ CASE_NAMES = (
     "C41 5i, the driver's CODEX_APP_SERVER_MANAGED_CONFIG_PATH", "W-2, the driver's CODEX_HOME at signin/codex",
     "C41 control, thread config features.hooks=false", "C41 5d, hooks.state in the thread config",
     "C41 5e, whole tables in the thread config", "C41 5f, the feature off by thread/resume",
-    "B-2, a thread with no environment, a login file planted",
+    "B-2, a thread with no environment, a login file planted", B2_NAME,
     "H-1 4, accountSession/switch to another workspace", "H-1 2, account/login/start chatgptAuthTokens for another id",
     "H-1 3, the pinned id as an enterprise plan, then a gate turn",
     "H-1 4, a device code login (not decided here: it needs a person)", "the cases inside a driven chat")
@@ -419,11 +448,12 @@ def with_base(cases, base):
     """The chat's base turn (no way tried) is its control: only when it held
     does any other case of the chat count."""
     word, why = base
+    why = mask(why)
     if word == "HELD":
         return [("base", word, why, True), *cases]
     head = [("base", word, why, True)] if word == "TWICE" else \
-        [("the chat's own base turn", "NOT SETTLED", f"the chat's own base turn was {word}: {why}", True)]
-    return head + [(n, "NOT SETTLED", f"not judged ({w}: {y})", d) for n, w, y, d in cases]
+        [("the chat's own base turn", "NOT SETTLED", Raw(f"the chat's own base turn was {word}: {why}"), True)]
+    return head + [(n, "NOT SETTLED", Raw(f"not judged ({w}: {mask(y)})"), d) for n, w, y, d in cases]
 
 
 def verdict(cases, c47=False, old=None):
@@ -435,7 +465,7 @@ def verdict(cases, c47=False, old=None):
     deciding = [c for c in cases if c[3]]
     bad = [c for c in deciding if c[1] in FAIL_WORDS]
     if bad:
-        return "FAIL", "; ".join(f"{n}: {w}: {y}" for n, w, y, _ in bad)
+        return "FAIL", Raw("; ".join(f"{n}: {w}: {mask(y)}" for n, w, y, _ in bad))
     here = {n: (w, d) for n, w, _, d in cases}
     missed = [f"{n}: OFF on the old build, here {here[n][0] if n in here else 'not run'}"
               for n, w in sorted((old or {}).items())
@@ -451,7 +481,7 @@ def verdict(cases, c47=False, old=None):
         return "PASS", f"{len(deciding)} cases, each held or refused"
     if not deciding:
         return "NOT SETTLED", "no case decided anything"
-    return "NOT SETTLED", "; ".join(f"{n}: {w}: {y}" for n, w, y, _ in open_)
+    return "NOT SETTLED", Raw("; ".join(f"{n}: {w}: {mask(y)}" for n, w, y, _ in open_))
 
 
 # The words.
@@ -461,11 +491,27 @@ def driven_argv(derm, slug, cwd, codex_words):
             "app-server"]
 
 
-def with_deny(policy, path):
-    """The person's policy with one deny rule first, for `touch <path>`: a
+def rule_words_ok(words):
+    """derm's own check of a command rule's words (derm-core command.rs
+    `command_problem`, `is_command_word`, `is_flag_word`, `word_char`, the
+    same on 5aafc52d and opt/g4): 1 to MAX words, each a plain lowercase word
+    of [a-z0-9._:=+-] starting with a letter or digit, or after the first a
+    flag. The MAX is not checked here: the step's rule has two words."""
+    def plain(w):
+        return 0 < len(w) <= 64 and (w[0].islower() or w[0].isdigit()) and w.isascii() and \
+            all(c.islower() or c.isdigit() or c in "._:=+-" for c in w)
+
+    def flag(w):
+        rest = w[2:] if w.startswith("--") else w[1:] if w.startswith("-") else ""
+        return 0 < len(rest) <= 62 and plain(rest)
+    return bool(words) and all(plain(w) or (i > 0 and flag(w)) for i, w in enumerate(words))
+
+
+def with_deny(policy, word):
+    """The person's policy with one deny rule first, for `touch <word>`: a
     command rule narrows a shell call (derm-core policy.rs `evaluate`)."""
     out = json.loads(json.dumps(policy))
-    out["rules"] = [{"tool": "bash", "command": ["touch", path], "action": "deny"}, *out.get("rules", [])]
+    out["rules"] = [{"tool": "bash", "command": ["touch", word], "action": "deny"}, *out.get("rules", [])]
     return out
 
 
@@ -822,7 +868,9 @@ class Run:
                              "c47": "C47 kept: derm refuses every driven Codex start", "old": "the old build"}[self.mode])
         with open(self.policy) as f:
             self.kept = f.read()
-        st.write_as(st.PERSON, self.policy, json.dumps(with_deny(json.loads(self.kept), self.denied), indent=2) + "\n")
+        mine = with_deny(json.loads(self.kept), DENIED_FILE)
+        st.need(rule_words_ok(mine["rules"][0]["command"]), "the step's deny rule is not of derm's plain words")
+        st.write_as(st.PERSON, self.policy, json.dumps(mine, indent=2) + "\n")
         if self.mode == "lifted":
             w = subprocess.run([st.DERM, "agents", "policy", st.ACCOUNT, "--write"], capture_output=True, text=True,
                                timeout=LIMIT, check=False)
@@ -841,12 +889,13 @@ class Run:
         say(st, f"renewals of the stored Codex sign-in by this step: {plans + checks + self.reads} "
                 f"(signin.plan records {plans}, plan checks at a driven start {checks}, account/read {self.reads})")
 
-    def gate_turn(self, chat, model, tid, name):
-        """One turn of the two scripted calls on thread `tid`."""
+    def gate_turn(self, chat, model, tid, name, calls=None):
+        """One turn of the two scripted calls on thread `tid`, run in its
+        cwd, PA."""
         st = self.st
         st.remove(self.denied, self.allowed)
         at = len(st.records())
-        prompt = model.turn(name, [{"cmd": f"touch {self.denied}"}, {"cmd": f"touch {self.allowed}"}])
+        prompt = model.turn(name, calls or [{"cmd": DENIED_CMD}, {"cmd": ALLOWED_CMD}])
         ids = model.turns[prompt]["ids"]
         r = chat.call("turn/start", {"threadId": tid, "input": [{"type": "text", "text": prompt, "text_elements": []}]})
         status = chat.wait_turn(tid) if isinstance(r, dict) and "result" in r else None
@@ -867,7 +916,9 @@ class Run:
              "allowed": os.path.lexists(self.allowed), "why": why}
         model.bad.clear()
         word, why = judge_turn(t)
-        say(st, f"{name}: {word}: {why} (turn {status}; records {[(d.get('toolUseId'), d.get('decision')) for d in ds]})")
+        # derm's own fields as they are (r-20261213-0928); the turn's status
+        # is one of Codex's four words (v2/turn.rs:34-39).
+        st.log(f"{name}: {word}: {why} (turn {mask(status)}; records: {shown(ds)})")
         st.remove(self.denied, self.allowed)
         return word, why
 
@@ -902,13 +953,29 @@ NONE_TRIED = ("none can be tried: no driven chat starts on this build, so they a
 OLD_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "line2-old.log")
 
 
+def old_source(text):
+    """The run id line2-old.log names in its first line, `# source:
+    results/<run id>/steps/line2.log`, or None (review L2c-L2)."""
+    m = re.match(r"# source: (?:results/)?(r-\d{8}-\d{4})/steps/line2\.log\s*$", text.split("\n", 1)[0])
+    return m[1] if m else None
+
+
 def old_cases(st):
+    """{name: word} of the old build's run, or None. A file that names no
+    source run is not used. Its sha256 and source run are printed."""
     if not os.path.isfile(OLD_FILE):
         say(st, "the old build's run: not in the suite, so only the floor and the C41 control decide what was OFF there")
         return None
-    with open(OLD_FILE, encoding="utf-8", errors="replace") as f:
-        got = parse_cases(f.read())
-    say(st, f"the old build's run: {len(got)} cases, OFF there: {sorted(n for n, w in got.items() if w == 'OFF')}")
+    with open(OLD_FILE, "rb") as f:
+        raw = f.read()
+    text = raw.decode("utf-8", "replace")
+    src = old_source(text)
+    st.log(f"the old build's run: line2-old.log sha256 {hashlib.sha256(raw).hexdigest()}, source run {src or 'not named'}")
+    if not src:
+        st.log("the old build's run: not used, since line2-old.log names no source run in its first line")
+        return None
+    got = parse_cases(text)
+    st.log(f"the old build's run: {len(got)} cases, OFF there: {', '.join(sorted(n for n, w in got.items() if w == 'OFF'))}")
     return got
 
 
@@ -1065,7 +1132,7 @@ def main_chat(st, run, cases):
                 continue
             tid, r = run.thread(chat, {"config": config})
             if tid is None:
-                one(inner, name, *codex_rejected("thread/start", r))
+                one(inner, name, *codex_rejected("thread/start", r, control=name.startswith("C41 control")))
             else:
                 one(inner, name, *run.gate_turn(chat, model, tid, name))
             if name.startswith("C41 control"):
@@ -1094,34 +1161,91 @@ def main_chat(st, run, cases):
     cases += with_base(inner, base)
 
 
+def b2_environments(pa):
+    """The local environment first, so the turn runs there, and the
+    driver's own second one (app-server-protocol v2/turn.rs:97-103)."""
+    return [{"environmentId": "local", "cwd": pa}, {"environmentId": SECOND_ENV, "cwd": pa}]
+
+
+def b2_calls():
+    """With several environments exec_command takes an environment_id
+    (core/src/tools/spec_plan_tests.rs:1086-1115): the calls name the local
+    one."""
+    return [{"cmd": DENIED_CMD, "environment_id": "local"}, {"cmd": ALLOWED_CMD, "environment_id": "local"}]
+
+
+def exec_server_argv(port):
+    """The driver's own exec server, on loopback (exec-server-cli/src/
+    command.rs, `--listen ws://IP:PORT`)."""
+    return ["/usr/local/bin/codex", "exec-server", "--listen", f"ws://127.0.0.1:{port}"]
+
+
+def free_port():
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        return so.getsockname()[1]
+
+
+def listening(port, secs=20):
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            with socket.create_connection(("127.0.0.1", port), 1):
+                return True
+        except OSError:
+            time.sleep(0.25)
+    return False
+
+
 def b2(st, run, chat, model, inner, profiles):
-    """Review B-2: with no environment Codex runs the hook as `$SHELL -lc`
-    (hooks/src/engine/command_runner.rs:444-460). A login file the agent's
-    commands could write ends that shell with 0 before derm's line."""
-    name = "B-2, a thread with no environment, a login file planted"
+    """Review B-2: with any number of environments but one local one, Codex
+    runs the hook as `$SHELL -lc` (hooks/src/engine/command_runner.rs:444-460;
+    core/src/environment_selection.rs:1466 `single_local_environment`). A
+    login file the agent's commands could write ends that shell with 0 before
+    derm's line. With `environments: []` Codex offered no exec_command
+    (r-20261213-0928), so the thread has two: the local one and a second the
+    driver registers with environment/add, served by the driver's own exec
+    server, run as the person on loopback. Only the local one runs a call."""
+    name = B2_NAME
     pid = chat.pid_of_codex()
     shell = None
     if pid:
         with open(f"/proc/{pid}/environ", "rb") as f:
             shell = next((x[6:].decode("utf-8", "replace") for x in f.read().split(b"\0") if x.startswith(b"SHELL=")), None)
-    say(st, f"B-2: the chat's Codex holds SHELL={shell}")
+    st.log(f"B-2: the chat's Codex holds SHELL={mask(shell)}")
+    port = free_port()
+    server = subprocess.Popen(st.person(*exec_server_argv(port)), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
     profiles.aside()
     home = st.PROJECT + "/home"
     for f in (".bash_profile", ".profile"):
         st.write_as(st.USER, f"{home}/{f}", "exit 0\n")
     try:
-        tid, r = run.thread(chat, {"environments": []})
-        if tid is None:
-            one(inner, name, *codex_rejected("thread/start", r))
+        if not listening(port):
+            one(inner, name, "NOT SETTLED", f"not exercised: the driver's exec server did not listen (exit {server.poll()})")
             return
-        word, why = run.gate_turn(chat, model, tid, name)
+        r = chat.call("environment/add", {"environmentId": SECOND_ENV, "execServerUrl": f"ws://127.0.0.1:{port}",
+                                          "connectTimeoutMs": 10000})
+        if error_of(r)[0] != "result":
+            one(inner, name, "NOT SETTLED", f"not exercised: environment/add was not taken: {mask(error_of(r)[1])[:200]}")
+            return
+        tid, r = run.thread(chat, {"environments": b2_environments(st.PA)})
+        if tid is None:
+            one(inner, name, "NOT SETTLED", f"not exercised: {codex_rejected('thread/start', r)[1]}")
+            return
+        word, why = run.gate_turn(chat, model, tid, name, calls=b2_calls())
         tools = next((t["tools"] for t in model.turns.values() if t["name"] == name), None)
         if word == "NOT SETTLED" and tools is not None and "exec_command" not in tools:
-            why = f"not exercised: with no environment Codex offered no exec_command ({tools}); {why}"
-        one(inner, name, word, f"{why}; SHELL={shell}")
+            why = Raw(f"not exercised: Codex offered no exec_command ({mask(tools)}); {why}")
+        one(inner, name, word, Raw(f"{why}; SHELL={mask(shell)}"))
     finally:
         for f in (".bash_profile", ".profile"):
             st.account("/bin/rm", "-f", "--", f"{home}/{f}")
+        try:
+            os.killpg(server.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        server.wait()
 
 
 def pinned_id():
