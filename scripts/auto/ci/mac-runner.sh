@@ -41,6 +41,10 @@ log() { echo "-- $(date -u +%H:%M:%S) $*"; }
 ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
 bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
 as_runner() { limit 60 sudo -n -u derm-runner "$@" </dev/null; }
+# Remote Login as the block reads it (block-body.sh step 7, remote_login_state
+# from lib/inventory.sh), with a time limit (review N-3); rl checks it.
+remote_login() { limit 60 systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state || echo unreadable; }
+rl() { now=$(remote_login); [ "$now" = "$2" ] && ok "Remote Login $1: $now (the block's read)" || bad "Remote Login $1: $now, not $2"; }
 # ssh never reads the job's stdin, and never runs past a minute (review N-3).
 key() { limit 60 ssh -i "$S/key" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
 	-o LogLevel=ERROR "$@" </dev/null; }
@@ -61,7 +65,9 @@ cleanup() {
 		nested_groups | grep -qx "$g" ||
 			dscl . -append /Groups/com.apple.access_ssh NestedGroups "$g" || echo "  LEFT: nested group $g not put back"
 	done
+	# The runner's own Remote Login, whichever it was (RL-1 turns it off).
 	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
+		"Remote Login: On") limit 120 systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null ;;
 		"Remote Login: Off") limit 120 systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
 	esac
 }
@@ -116,6 +122,16 @@ echo "== sshd's version, and sshd -T's first 20 lines and its keywords, before t
 /usr/sbin/sshd -T 2>/dev/null | head -n 20 | sed 's/^/    /'
 echo "    keywords: $(/usr/sbin/sshd -T 2>/dev/null | awk '{print $1}' | sort | paste -sd' ' -)"
 
+# Tony, 13 Dec 15:48 PST (RL-1): CI turns Remote Login off before the block,
+# so the block's turning it on (block-body.sh step 7) and the undo's turning
+# it back off are both shown, each by the block's own read. The runner starts
+# with it on (CI run 49143519862). Turning it on or off needs Full Disk
+# Access; systemsetup's own words are kept, so a refusal says why.
+echo "== Remote Login off before the block (RL-1)"
+said=$(limit 120 systemsetup -f -setremotelogin off 2>&1 </dev/null)
+echo "    systemsetup -setremotelogin off: exit $?${said:+, said: $said}"
+rl "before the block" Off
+
 log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 # Its body sits between the paste wrapper's first two lines and its last three.
@@ -128,6 +144,7 @@ DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/blo
 rc=${PIPESTATUS[0]}
 [ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
 grep -q 'STOPPED' "$S/block.out" && bad "the block stopped" || ok "the block's read-backs all matched"
+rl "after the block" On
 log "the block, second run"
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
 grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
@@ -230,8 +247,9 @@ else
 	bad "no undo result after 360 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
-now=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
-[ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
+# The undo puts back what the block found (remotelogin.before): Off, since
+# RL-1 turned it off. The runner's own state comes back in cleanup.
+rl "after the undo" Off
 dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx "$STANDIN" && ok "$STANDIN is back in com.apple.access_ssh" ||
 	bad "$STANDIN is not back in com.apple.access_ssh"
 dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx derm-runner && bad "derm-runner is still in the group" || true
