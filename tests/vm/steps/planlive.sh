@@ -8,7 +8,7 @@
 # tunnel does not admit, and it does not follow derm's tap (C52). G4 v3 (Tony's
 # C52 ruling): driven Claude Code chats on accounts stay refused (C48) and no
 # Claude Code plan check is built. So Claude Code's part is derm's
-# own driven line on the account (`derm run claude-code --account box -- -p
+# own driven line on the account (`derm run claude-code --boundary none --account box -- -p
 # --input-format stream-json`, as the person, no input): it passes on C48's
 # refusal, exit 1, with no Claude Code process of the account. Codex gets
 # "route B", "route B needs <hosts>" or "not settled"; ../planlive.py says when.

@@ -884,8 +884,9 @@ class V3(unittest.TestCase):
         self.assertEqual(a[6:10], ["HOME=/home/tester", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8",
                                    "XDG_RUNTIME_DIR=/run/user/1001"])
         i = a.index("/usr/local/bin/derm")
-        self.assertEqual(a[i:], ["/usr/local/bin/derm", "run", "claude-code", "--account", "box", "--cwd", "/srv/agents/pa",
-                                 "--", "-p", "--input-format", "stream-json"])
+        # Changed for r-20261213-0738: `--boundary none`, so derm takes the
+        # account path.
+        self.assertEqual(a[i:], ["/usr/local/bin/derm", *planlive.C48_ARGV("box", "/srv/agents/pa")])
         self.assertEqual(got["kw"].get("stdin"), subprocess.DEVNULL)
         self.assertTrue(got["kw"].get("start_new_session"))
         self.assertEqual(got["timeout"], planlive.LIMIT)
@@ -944,6 +945,20 @@ class V3Fix1(unittest.TestCase):
             got = planlive.c48("/usr/local/bin/derm", "tester", "box", "/srv/agents/pa", "derm-box")
         self.assertEqual(killed, [(4343, signal.SIGKILL)])
         self.assertTrue(got.startswith("not settled: "), got)
+
+
+class V3Fix2(unittest.TestCase):
+    """r-20261213-0738: the C48 line named no boundary, so derm did not take
+    the account path ("derm exited 2")."""
+
+    def test_the_c48_line_is_the_suites_account_line_with_no_boundary(self):
+        self.assertEqual(planlive.C48_ARGV("box", "/srv/agents/pa"),
+                         ["run", "claude-code", "--boundary", "none", "--account", "box", "--cwd", "/srv/agents/pa",
+                          "--", "-p", "--input-format", "stream-json"])
+        # The same flags, in the same order, as the suite's own account chats
+        # (scripted_steps.py: derm run codex --boundary none --account ...).
+        src = (VM / "scripted_steps.py").read_text()
+        self.assertIn('DERM, "run", "codex", "--boundary", "none", "--account", ACCOUNT', src)
 
 
 if __name__ == "__main__":

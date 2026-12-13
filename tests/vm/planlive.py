@@ -329,6 +329,17 @@ def account_started(user):
     return {0: True, 1: False}.get(r.returncode)
 
 
+def C48_ARGV(account, cwd):  # noqa: N802 (a fixed line, named as one)
+    """derm's words for a driven Claude Code chat on the account: the suite's
+    account line (`--boundary none --account`, as scripted_steps.py writes
+    it), held to derm's own parser by `run::args`
+    `v3_planlives_c48_line_is_an_account_chat_with_no_boundary` on opt/g4.
+    Without `--boundary none` derm did not take the account path
+    (r-20261213-0738)."""
+    return ["run", "claude-code", "--boundary", "none", "--account", account, "--cwd", cwd, "--", "-p",
+            "--input-format", "stream-json"]
+
+
 def c48(derm, person, account, cwd, user):
     """derm's driven Claude Code line on the account, as the person, with no
     input: C48 refuses it before anything runs as the account."""
@@ -336,7 +347,7 @@ def c48(derm, person, account, cwd, user):
     # Review G4v3-L3: a minimal environment, as planinfo.start gives.
     argv = ["/usr/sbin/runuser", "-u", person, "--", "/usr/bin/env", "-i", f"HOME=/home/{person}",
             "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", f"XDG_RUNTIME_DIR=/run/user/{uid}",
-            derm, "run", "claude-code", "--account", account, "--cwd", cwd, "--", "-p", "--input-format", "stream-json"]
+            derm, *C48_ARGV(account, cwd)]
     before = account_started(user)
     # Review G4v3-L2: its own session, so a timeout ends derm and all it started.
     p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
