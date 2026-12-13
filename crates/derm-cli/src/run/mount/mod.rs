@@ -51,7 +51,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::run::claude_gate::ORG_SETTINGS;
 use crate::run::user::landlock::{self, Spec};
 
 /// Ubuntu's bubblewrap, the one program its AppArmor profile lets make a
@@ -154,15 +153,6 @@ pub(crate) struct Layer {
     /// G4: what that file's hook reads in the tool folder ([`GATE_FILE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<LayerChat>,
-    /// G4: the `.claude` of the project home, in every chat of the account
-    /// whatever its harness. Claude Code ranks the [`ORG_SETTINGS`] there
-    /// above derm's block, and every chat of the project can write the
-    /// folder. So an empty one lies over it, read-only, and the folder is
-    /// bound on itself: a chat can then neither delete, replace nor move
-    /// either, for itself or for a chat beside it (run: the same cover in one
-    /// of two chats alone was undone by the other).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_dir: Option<String>,
 }
 
 /// G4: in the tool folder, the [`LayerChat`] of a chat that a program drives.
@@ -200,12 +190,6 @@ impl Layer {
     pub(crate) fn tool_dir(&self) -> Option<String> {
         let p = self.projects.as_ref()?;
         (!self.tool_hides.is_empty()).then(|| format!("{}/{TOOL_DIR}", p.trim_end_matches('/')))
-    }
-
-    /// G4: the file [`Layer::claude_dir`] covers.
-    fn org_settings(&self) -> Option<String> {
-        let dir = self.claude_dir.as_ref()?;
-        Some(format!("{dir}/{ORG_SETTINGS}"))
     }
 
     /// F-2 (a′): the layer of a Codex chat, whose model picks the shell of
@@ -345,10 +329,6 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         config_dirs: Vec::new(),
         policy: None,
         gate: None,
-        claude_dir: Some(format!(
-            "{}/home/.claude",
-            p.project_dir.trim_end_matches('/')
-        )),
     }
 }
 
@@ -627,38 +607,6 @@ pub(crate) fn ensure_cover_dir(base: &str, full: &str) -> Result<(), String> {
         cur = next;
     }
     Ok(())
-}
-
-/// G4: a plain file at `file` for the cover to lie on, made as an empty
-/// settings object where there is none: bubblewrap would make an empty file,
-/// which the next start refuses. It appears whole, by a link, since another
-/// chat may be starting. Anything else there refuses this start,
-/// since bubblewrap follows a link.
-fn ensure_cover_file(file: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    match std::fs::symlink_metadata(file) {
-        Ok(m) if m.is_file() => return Ok(()),
-        Ok(_) => {
-            return Err(format!(
-                "{file} is not a plain file; remove it and start the chat again"
-            ))
-        }
-        Err(_) => {}
-    }
-    let new = format!("{file}.{}", uuid::Uuid::new_v4().simple());
-    let made = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)
-        .and_then(|mut f| f.write_all(b"{}"))
-        .and_then(|()| std::fs::hard_link(&new, file));
-    let _ = std::fs::remove_file(&new);
-    match made {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("{file}: {e}")),
-        _ => Ok(()),
-    }
 }
 
 /// F-1 fix round 3, review RR2-1: readies one [`ConfigDir`] before the
@@ -989,19 +937,6 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
                 d.clone(),
             ]);
         }
-        let org = layer.org_settings();
-        if let (Some(dir), Some(file)) = (&layer.claude_dir, &org) {
-            a.extend(["--bind".into(), dir.clone(), dir.clone()]);
-            for (fd, _) in data.iter().filter(|(_, dest)| dest == file) {
-                a.extend([
-                    "--perms".into(),
-                    "0444".into(),
-                    "--ro-bind-data".into(),
-                    fd.to_string(),
-                    file.clone(),
-                ]);
-            }
-        }
         if let Some(dir) = layer.tool_dir() {
             a.extend(["--perms".into(), "0755".into(), "--dir".into(), dir.clone()]);
             let names = layer.entry_names();
@@ -1009,7 +944,7 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
                 dest.strip_prefix(&format!("{dir}/"))
                     .is_none_or(|n| names.iter().any(|(e, _)| *e == n))
             };
-            for (fd, dest) in data.iter().filter(|(_, d)| Some(d) != org.as_ref()) {
+            for (fd, dest) in data {
                 // F-2: an entry, or a cover outside the folder (a shell).
                 let perms = if exec(dest) { "0555" } else { "0444" };
                 a.extend([
@@ -1255,17 +1190,6 @@ pub(crate) fn run(spec: &Spec, layer: &Layer, argv: &[String], extra: &[(String,
                 }
                 Err(e) => return fail(e),
             }
-        }
-    }
-    if let (Some(dir), Some(file)) = (&layer.claude_dir, layer.org_settings()) {
-        let base = layer.project.as_deref().unwrap_or_default();
-        let ready = ensure_cover_dir(base, dir).and_then(|()| ensure_cover_file(&file));
-        match ready.and_then(|()| memfd(ORG_SETTINGS, b"{}")) {
-            Ok(f) => {
-                data.push((f.as_raw_fd(), file));
-                held.push(f);
-            }
-            Err(why) => return fail(why),
         }
     }
     let (mut info_r, info_w) = match std::io::pipe() {
