@@ -102,6 +102,15 @@ HOSTS = {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com", "c
 # Named in a row when asked, admitted or not: those, and the host planinfo saw
 # Claude Code ask for (r-20261213-0404).
 KNOWN = set().union(*HOSTS.values()) | {"api.anthropic.com"}
+
+
+def set_hosts(harness_rs):
+    """HOSTS from derm's source, and KNOWN again from it, so a host derm adds
+    is named and counted (review R5-L2)."""
+    HOSTS.update(hosts_from(harness_rs))
+    KNOWN.update(set().union(*HOSTS.values()))
+
+
 # Each harness's one outcome (review M-1).
 PLAN = "answered with a plan"
 NOTHING = "asked nothing"
@@ -143,7 +152,8 @@ class Tunnel:
         self.s.bind(("127.0.0.1", 0))
         self.s.listen(16)
         self.port = self.s.getsockname()[1]
-        threading.Thread(target=self.serve, daemon=True).start()
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
 
     def url(self):
         return f"http://{self.user}:{self.secret}@127.0.0.1:{self.port}"
@@ -223,6 +233,13 @@ class Tunnel:
             b.shutdown(socket.SHUT_WR)
 
     def close(self):
+        """Fix round 6: the listener is shut down, which ends a waiting accept,
+        and its thread is gone before the socket is closed; a thread left in
+        accept took connections meant for a later socket that got the same
+        descriptor number (the second harness's tunnel, in a run)."""
+        with contextlib.suppress(OSError):
+            self.s.shutdown(socket.SHUT_RDWR)
+        self.thread.join(5)
         with contextlib.suppress(OSError):
             self.s.close()
 
@@ -354,7 +371,7 @@ def hosts_from(path):
     except OSError as e:
         raise planinfo.Told(f"derm's host list was not read ({type(e).__name__})") from None
     # Review R4-L2: a raw string would turn the reading of quotes upside down.
-    if re.search(r'(?<![A-Za-z0-9_])b?r#*"', raw):
+    if re.search(r'(?<![A-Za-z0-9_])[bc]?r#*"', raw):  # and R5-L1: cr"…"
         raise planinfo.Told("derm's host list holds a raw string, which this reader does not read")
     code = strip_comments(raw)
     depth, marks = scan(code)
@@ -501,14 +518,22 @@ def refusals(harness, rows):
     every other refusal with its reason (review R4-M1)."""
     needs = sorted({r[0] for r in rows if r[1] == "refused: not derm's" and r[0] in KNOWN
                     and r[0] not in HOSTS[harness]})
-    other = sorted({(r[0], r[1]) for r in rows if r[1].startswith("refused") and r[0] not in needs})
+    other = sorted({(r[0], r[1]) for r in rows if r[1].startswith("refused") and r[0] in KNOWN and r[0] not in needs})
     return needs, other
+
+
+def uncounted(rows):
+    """Refusals of a host derm does not name, and connections that sent no
+    request: printed as counts, and they never decide (review R5-M1)."""
+    return (sum(r[0] == "another name" and r[1].startswith("refused") for r in rows),
+            sum(r[0] == "(no request)" and r[1] == "refused" for r in rows))
 
 
 def verdict(sign, refused, other=()):
     """A harness's route verdict (reviews R3-H1, R4-M1, R4-L3)."""
     if other:
-        return "not settled: " + "; ".join(f"{name} {why}" for name, why in other)
+        also = f"; derm also refused {', '.join(refused)}" if refused else ""  # R5-M1: both are named
+        return "not settled: " + "; ".join(f"{name} {why}" for name, why in other) + also
     if refused and sign:
         return f"not settled: derm refused {', '.join(refused)}, yet the plan was confirmed"
     if refused:
@@ -524,6 +549,7 @@ def outcome(rows, plan, confirmed):
     plan is the vendor's only when `confirmed` and no host was refused (R2-H1)."""
     refused = sorted({r[0] for r in rows if r[1] == "refused: not derm's"})
     if any(r[1] == "passed" and r[3] > 0 for r in rows):
+        refused = [r for r in refused if r in KNOWN]  # R5-M1: an unknown host does not decide
         if refused and confirmed:
             return f"not settled: derm refused {', '.join(refused)}, yet the plan was confirmed"
         if refused:
@@ -619,6 +645,9 @@ def one(harness, user, store, results=None, refused_all=None):
         print("    refused known hosts: " + (", ".join(refused) if refused else "none"))
         for name, why in other:
             print(f"    other refusal: {name}, {why}")
+        unknown, bare = uncounted(rows)
+        print(f"    unknown host refused: {unknown}")
+        print(f"    connections with no request: {bare}")
         if refused_all is not None:
             refused_all.extend(refused)
         for prog in planinfo.killed:
@@ -642,7 +671,7 @@ def one(harness, user, store, results=None, refused_all=None):
 def main(user, stores, harness_rs=None):
     planinfo.on_term()
     if harness_rs:
-        HOSTS.update(hosts_from(harness_rs))
+        set_hosts(harness_rs)
     if "api.anthropic.com" not in HOSTS["claude-code"]:
         print(UP_FRONT)
     first = control(user)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -129,7 +130,6 @@ class Real(unittest.TestCase):
         up = socket.socket()
         up.bind(("127.0.0.1", 0))
         up.listen(4)
-        self.addCleanup(up.close)
 
         def serve():
             while True:
@@ -140,7 +140,9 @@ class Real(unittest.TestCase):
                 s.sendall(s.recv(100))
                 s.close()
 
-        threading.Thread(target=serve, daemon=True).start()
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        stop(self, up, thread)
 
         def through(more, host):
             url = more["HTTPS_PROXY"]
@@ -405,12 +407,19 @@ class Round2(unittest.TestCase):
 HARNESS_RS = (VM.parents[1] / "crates/derm-cli/src/run/harness.rs").read_text()
 
 
+def stop(test, up, thread):
+    """Fix round 6: a listener is shut down and its thread gone before it is
+    closed, so the thread cannot accept on a later socket of the same number."""
+    test.addCleanup(up.close)
+    test.addCleanup(thread.join, 5)
+    test.addCleanup(up.shutdown, socket.SHUT_RDWR)
+
+
 def echo_server(test):
     """A local stand-in for a vendor host: it sends back what it gets."""
     up = socket.socket()
     up.bind(("127.0.0.1", 0))
     up.listen(8)
-    test.addCleanup(up.close)
 
     def serve():
         while True:
@@ -421,7 +430,9 @@ def echo_server(test):
             s.sendall(s.recv(100))
             s.close()
 
-    threading.Thread(target=serve, daemon=True).start()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    stop(test, up, thread)
     return up.getsockname()
 
 
@@ -712,6 +723,88 @@ class Round5(unittest.TestCase):
         for f in ("steps/planlive.sh", "planlive.py"):
             text = " ".join((VM / f).read_text().replace("#", " ").split())
             self.assertIn("must run alone, with no other process using the test store", text, f)
+
+
+def bare(more):
+    """A connection to the step's tunnel that sends no request line."""
+    port = more["HTTPS_PROXY"].rsplit(":", 1)[1]
+    socket.create_connection(("127.0.0.1", int(port)), 5).close()
+    time.sleep(0.5)  # the tunnel's thread writes the row as it starts
+
+
+class Round6(unittest.TestCase):
+    """Fix round 6 of the review of 176b2fd3: R5-M1, R5-L1, R5-L2."""
+
+    def codex_run(self, extra):
+        """Codex's part of the step, its plan confirmed, with `extra` too."""
+        up = echo_server(self)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "auth.json").write_text("{}")
+
+            def codex(user, home, store, more=None, refresh=False, limit=None):
+                through(more, "auth.openai.com")
+                extra(more)
+                Path(store, "auth.json").write_text("{ }")
+                return {"account": {"type": "chatgpt", "planType": "plus"}}, True
+
+            with mock.patch.object(planinfo, "codex", codex), mock.patch.object(planlive.os, "chown"), \
+                    mock.patch.object(planlive.pwd, "getpwnam"), mock.patch.object(planlive, "version_of", return_value=None), \
+                    mock.patch.object(planlive.Tunnel, "connect", lambda _, host: socket.create_connection(up)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                results = {}
+                planinfo.safely(planlive.one, "codex", "me", d, results)
+            return results["codex"], out.getvalue()
+
+    def test_m1_an_unknown_host_refused_does_not_decide(self):
+        got, text = self.codex_run(lambda more: through(more, "telemetry.example"))
+        self.assertEqual(got, "route B", text)
+        self.assertIn("unknown host refused: 1\n", text)
+        self.assertIn("codex: outcome: answered with a plan\n", text)
+
+    def test_m1_a_connection_with_no_request_does_not_decide(self):
+        got, text = self.codex_run(bare)
+        self.assertEqual(got, "route B", text)
+        self.assertIn("connections with no request: 1\n", text)
+
+    def test_m1_claude_codes_need_stands_beside_an_unknown_host(self):
+        rows = [["api.anthropic.com", "refused: not derm's", 0, 0], ["another name", "refused: not derm's", 0, 0],
+                ["(no request)", "refused", 0, 0]]
+        needs, other = planlive.refusals("claude-code", rows)
+        self.assertEqual(planlive.verdict(False, needs, other), NEEDS_API)
+
+    def test_m1_a_known_hosts_other_refusal_still_settles_nothing_and_both_are_named(self):
+        rows = [["platform.claude.com", "refused: not port 443", 0, 0], ["another name", "refused: not derm's", 0, 0]]
+        self.assertEqual(planlive.verdict(True, *planlive.refusals("claude-code", rows)),
+                         "not settled: platform.claude.com refused: not port 443")
+        rows.append(["api.anthropic.com", "refused: not derm's", 0, 0])
+        self.assertEqual(planlive.verdict(False, *planlive.refusals("claude-code", rows)),
+                         "not settled: platform.claude.com refused: not port 443; derm also refused api.anthropic.com")
+
+    def test_l1_a_c_string_raw_form_is_refused(self):
+        const = 'pub const CODEX_BACKEND: &str = "chatgpt.com:443";'
+        with self.assertRaises(planinfo.Told):
+            planlive.hosts_from(edited(self, const, const + '\npub const C: &core::ffi::CStr = cr"x";'))
+
+    def test_a_closed_tunnel_has_stopped_accepting(self):
+        """Found while running this round's tests, outside R5-M1 to R5-L2: a
+        tunnel's thread, still in accept after close(), took a connection
+        meant for a later socket that got the same descriptor number (the
+        Real and Round3 tests failed in about half of whole runs). close()
+        must leave no thread of the tunnel's behind."""
+        before = set(threading.enumerate())
+        t = planlive.Tunnel({"auth.openai.com"})
+        time.sleep(0.05)  # its thread is in accept
+        t.close()
+        self.assertEqual([x for x in set(threading.enumerate()) - before if x.is_alive()], [])
+
+    def test_l2_a_host_derm_adds_counts_as_known(self):
+        live = '"codex" => &["auth.openai.com:443", CODEX_BACKEND],'
+        path = edited(self, live, '"codex" => &["auth.openai.com:443", CODEX_BACKEND, "new.openai.com:443"],')
+        with mock.patch.object(planlive, "HOSTS", {k: set(v) for k, v in planlive.HOSTS.items()}), \
+                mock.patch.object(planlive, "KNOWN", set(planlive.KNOWN)):
+            planlive.set_hosts(path)
+            self.assertIn("new.openai.com", planlive.HOSTS["codex"])
+            self.assertIn("new.openai.com", planlive.KNOWN)
 
 
 if __name__ == "__main__":
