@@ -70,6 +70,9 @@ NESTED=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | se
 if [ -n "$NESTED" ]; then
 	dscl . -delete /Groups/com.apple.access_ssh NestedGroups || exit 2
 	echo "    nested groups set aside for the test: $NESTED"
+	# What dscl says now, raw, and its exit (review H-3): which case is it?
+	said=$(dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>&1)
+	echo "    after the delete: dscl -read NestedGroups said [$said], exit $?"
 fi
 STANDIN=$(id -un "${SUDO_UID:-501}" 2>/dev/null || echo runner)
 STANDIN_ADDED=0

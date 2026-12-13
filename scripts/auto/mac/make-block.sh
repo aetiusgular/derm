@@ -25,7 +25,8 @@ emit() { # <name in the block's temp folder> <file>
 		exit 1
 	fi
 	echo "derm_runner_block() {"
-	echo "cat <<'DERM_RUNNER_BLOCK'"
+	# Full paths, so an interactive shell's aliases change nothing (review R-6).
+	echo "/bin/cat <<'DERM_RUNNER_BLOCK'"
 	while IFS= read -r line; do
 		case $line in
 		'#@INVENTORY@') cat lib/inventory.sh ;;
@@ -42,5 +43,5 @@ emit() { # <name in the block's temp folder> <file>
 	done <block-body.sh
 	echo "DERM_RUNNER_BLOCK"
 	echo "}"
-	echo 'b=$(derm_runner_block) && [ -n "$b" ] && sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b'
+	echo 'b=$(derm_runner_block) && [ -n "$b" ] && /usr/bin/sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b'
 } >root-block.sh

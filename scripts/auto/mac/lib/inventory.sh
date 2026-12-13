@@ -53,6 +53,19 @@ root_only() {
 	done
 }
 
+# The nested groups Remote Login's group holds, one line each, by value
+# alone (review H-3): dscl's exit is not the answer. CI run 49077245930 read
+# the attribute with exit 0 after deleting it, and what macOS 26's dscl
+# prints for a missing attribute is NF in source. "No such key", an empty
+# value or no line at all is none. A value on the next line, indented, is
+# dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
+nested_groups() {
+	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
+		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
+		{ f = 0 }'
+}
+
 # The sudoers lines for the root steps of a step list: each program by its
 # sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
 sudo_rules() {

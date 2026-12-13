@@ -339,6 +339,29 @@ class Lib(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(lib("remote_login_state", text), (1, ""))
 
+    def test_h3_nested_groups_by_their_value_not_dscls_exit(self):
+        """dscl's answer for a missing attribute on macOS 26 is NF in source;
+        CI run 49077245930 shows a read that exits 0 after the attribute was
+        deleted. So only a value counts (review H-3)."""
+        stand_in = '#!/bin/sh\nprintf "%b" "$FAKE_DSCL_OUT"\nexit "${FAKE_DSCL_RC:-0}"\n'
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "dscl").write_text(stand_in)
+            Path(d, "dscl").chmod(0o755)
+            fake = f"{d}:/usr/bin:/bin"
+            guid = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF00000050"
+            for out, rc, want in (
+                ("", "0", ""),
+                ("No such key: NestedGroups\\n", "0", ""),
+                ("NestedGroups:\\n", "0", ""),
+                ("NestedGroups: \\n", "0", ""),
+                ("eDSRecordNotFound\\n", "56", ""),
+                (f"NestedGroups: {guid}\\n", "0", f"{guid}\n"),
+                (f"NestedGroups:\\n {guid}\\n", "0", f"{guid}\n"),
+                (f"NestedGroups: {guid} {guid[:-1]}1\\n", "0", f"{guid} {guid[:-1]}1\n"),
+            ):
+                with self.subTest(out=out, rc=rc):
+                    self.assertEqual(lib("nested_groups", path=fake, FAKE_DSCL_OUT=out, FAKE_DSCL_RC=rc), (0, want))
+
     def test_h2_root_only_needs_every_folder_up_to_root_to_be_roots_alone(self):
         # Changed with review C-3: a tree of its own under the temp folder's
         # real path, with the stand-in ls answering for every part, so no
@@ -461,8 +484,12 @@ class Block(unittest.TestCase):
         C-1: bash 3.2 and its sh failed on CI with a heredoc inside $( ))."""
         paste = (HERE / "root-block.sh").read_text()
         head, tail = paste.splitlines()[:2], paste.splitlines()[-3:]
-        self.assertEqual(head, ["derm_runner_block() {", "cat <<'DERM_RUNNER_BLOCK'"])
+        # Changed with review R-6: cat and sudo by full path.
+        self.assertEqual(head, ["derm_runner_block() {", "/bin/cat <<'DERM_RUNNER_BLOCK'"])
         self.assertEqual(tail[:2], ["DERM_RUNNER_BLOCK", "}"])
+        self.assertTrue(
+            tail[2].startswith('b=$(derm_runner_block) && [ -n "$b" ] && /usr/bin/sudo /bin/bash -c "$b"')
+        )
         self.assertNotIn("<<", tail[2])  # no heredoc inside $( )
         self.assertNotIn("mktemp", "\n".join(head + tail))
         with tempfile.TemporaryDirectory() as d:
@@ -472,13 +499,18 @@ class Block(unittest.TestCase):
                 f'printf %s "$3" >{d}/got\n'
             )
             stub.chmod(0o755)
+            # The real /usr/bin/sudo is the stand-in's in this copy alone; and
+            # aliases for cat and sudo, as an interactive shell may have, must
+            # change nothing (review R-6).
+            aliases = "shopt -s expand_aliases 2>/dev/null; alias cat='echo ALIASED' sudo='echo ALIASED'\n"
+            Path(d, "paste.sh").write_text(aliases + paste.replace(" /usr/bin/sudo ", f" {d}/sudo "))
             ran = []
             for shell, path in shells():
                 with self.subTest(shell=shell):
                     ran.append(shell)
                     Path(d, "got").unlink(missing_ok=True)
                     p = subprocess.run(
-                        [path, f"{HERE}/root-block.sh"],
+                        [path, f"{d}/paste.sh"],
                         capture_output=True,
                         text=True,
                         env={"PATH": f"{d}:/usr/bin:/bin"},
@@ -503,7 +535,7 @@ class Block(unittest.TestCase):
             stub.write_text(f"#!/bin/sh\ntouch {d}/ran\n")
             stub.chmod(0o755)
             for cut in sorted({1, 2, 3, 40, n // 2, n - 4, n - 3, n - 2, n - 1}):
-                Path(d, "cut.sh").write_text("".join(lines[:cut]))
+                Path(d, "cut.sh").write_text("".join(lines[:cut]).replace(" /usr/bin/sudo ", f" {d}/sudo "))
                 for shell, path in shells():
                     with self.subTest(cut=cut, of=n, shell=shell):
                         subprocess.run(
@@ -514,6 +546,13 @@ class Block(unittest.TestCase):
                             env={"PATH": f"{d}:/usr/bin:/bin"},
                         )
                         self.assertFalse(Path(d, "ran").exists(), "sudo ran")
+
+    def test_h3_the_block_stops_on_a_nested_group_by_its_value_alone(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertNotIn("NestedGroups >/dev/null 2>&1", body)
+        self.assertEqual(body.count('[ -n "$(nested_groups)" ]'), 2)
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertIn('echo "    after the delete: dscl -read NestedGroups said', ci)
 
     def test_m2_sshd_lets_in_derm_runner_from_the_rig_alone(self):
         body = (HERE / "block-body.sh").read_text()

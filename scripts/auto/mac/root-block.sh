@@ -1,5 +1,5 @@
 derm_runner_block() {
-cat <<'DERM_RUNNER_BLOCK'
+/bin/cat <<'DERM_RUNNER_BLOCK'
 # ---- Tony: edit the first two lines, nothing else -------------------------
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
@@ -127,6 +127,19 @@ root_only() {
 	done
 }
 
+# The nested groups Remote Login's group holds, one line each, by value
+# alone (review H-3): dscl's exit is not the answer. CI run 49077245930 read
+# the attribute with exit 0 after deleting it, and what macOS 26's dscl
+# prints for a missing attribute is NF in source. "No such key", an empty
+# value or no line at all is none. A value on the next line, indented, is
+# dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
+nested_groups() {
+	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
+		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
+		{ f = 0 }'
+}
+
 # The sudoers lines for the root steps of a step list: each program by its
 # sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
 sudo_rules() {
@@ -186,7 +199,8 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	BEFORE=$(inventory) || stop "the inventory failed"
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
 		SSH_BEFORE=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p')
-		dscl . -read /Groups/com.apple.access_ssh NestedGroups >/dev/null 2>&1 &&
+		# By the value, not dscl's exit (review H-3).
+		[ -n "$(nested_groups)" ] &&
 			stop "Remote Login allows a group (NestedGroups); set Only these users to people in System Settings, then run this again"
 	else
 		SSH_BEFORE=absent
@@ -508,6 +522,19 @@ root_only() {
 	done
 }
 
+# The nested groups Remote Login's group holds, one line each, by value
+# alone (review H-3): dscl's exit is not the answer. CI run 49077245930 read
+# the attribute with exit 0 after deleting it, and what macOS 26's dscl
+# prints for a missing attribute is NF in source. "No such key", an empty
+# value or no line at all is none. A value on the next line, indented, is
+# dscl's form for values with white space (derm apply.rs:1082-1084, V by run).
+nested_groups() {
+	dscl . -read /Groups/com.apple.access_ssh NestedGroups 2>/dev/null | awk '
+		/^NestedGroups:/ { f = 1; sub(/^NestedGroups:[[:space:]]*/, ""); if ($0 != "") print; next }
+		f && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); if ($0 != "") print; next }
+		{ f = 0 }'
+}
+
 # The sudoers lines for the root steps of a step list: each program by its
 # sha256 (sudoers(5) Digest_Spec, sudo 1.9.17p2) and with no arguments ("").
 sudo_rules() {
@@ -713,7 +740,7 @@ sudo -l -U "$R" | sed -n '/may run/,$p'
 echo "== Remote Login"
 m=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership:[[:space:]]*//p')
 [ "$m" = "$R" ] || stop "com.apple.access_ssh holds \"$m\", not derm-runner alone"
-dscl . -read /Groups/com.apple.access_ssh NestedGroups >/dev/null 2>&1 && stop "com.apple.access_ssh holds a group"
+[ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 [ "$now" = On ] ||
 	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
@@ -726,4 +753,4 @@ echo "derm-runner block: done"
 main "$@"
 DERM_RUNNER_BLOCK
 }
-b=$(derm_runner_block) && [ -n "$b" ] && sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b
+b=$(derm_runner_block) && [ -n "$b" ] && /usr/bin/sudo /bin/bash -c "$b" </dev/null; unset -f derm_runner_block; unset b

@@ -77,7 +77,8 @@ if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then
 	BEFORE=$(inventory) || stop "the inventory failed"
 	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
 		SSH_BEFORE=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership://p')
-		dscl . -read /Groups/com.apple.access_ssh NestedGroups >/dev/null 2>&1 &&
+		# By the value, not dscl's exit (review H-3).
+		[ -n "$(nested_groups)" ] &&
 			stop "Remote Login allows a group (NestedGroups); set Only these users to people in System Settings, then run this again"
 	else
 		SSH_BEFORE=absent
@@ -250,7 +251,7 @@ sudo -l -U "$R" | sed -n '/may run/,$p'
 echo "== Remote Login"
 m=$(dscl . -read /Groups/com.apple.access_ssh GroupMembership 2>/dev/null | sed -n 's/^GroupMembership:[[:space:]]*//p')
 [ "$m" = "$R" ] || stop "com.apple.access_ssh holds \"$m\", not derm-runner alone"
-dscl . -read /Groups/com.apple.access_ssh NestedGroups >/dev/null 2>&1 && stop "com.apple.access_ssh holds a group"
+[ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 [ "$now" = On ] ||
 	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
