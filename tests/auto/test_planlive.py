@@ -20,7 +20,10 @@ import planinfo  # noqa: E402
 import planlive  # noqa: E402
 
 S = "canary"
-NEEDS_API = "route B needs api.anthropic.com (derm's account tunnel does not admit it; adding it is Tony's call)"
+# Changed in fix round 5 (R4-L3): the line also says where the need is read.
+NEEDS_API = ("route B needs api.anthropic.com (derm's account tunnel does not admit it; adding it is Tony's call; "
+             "the need is read from Claude Code's source, and the run shows only that the host was tried: "
+             "the tunnel sees hosts, not paths)")
 
 
 def ask(t, line, auth=True):
@@ -452,13 +455,18 @@ class Round3(unittest.TestCase):
         self.assertEqual(planlive.outcome([passed], True, False), "plan source not shown")
         self.assertEqual(planlive.outcome([passed, refused], True, False),
                          "asked the vendor, but the plan was not re-read: api.anthropic.com")
+        # Changed in fix round 5 (R4-L3): one outcome, with both facts named.
         self.assertEqual(planlive.outcome([passed, refused], True, True),
-                         "asked the vendor, but the plan was not re-read: api.anthropic.com", "a refusal is never hidden")
+                         "not settled: derm refused api.anthropic.com, yet the plan was confirmed", "a refusal is never hidden")
 
     def test_h1_a_refused_known_host_is_named_and_never_under_route_b(self):
         # Changed in fix round 4 (R3-H1): a harness's verdict names every host
         # derm refused, even with the vendor's sign; it is never "route B" then.
-        self.assertEqual(planlive.verdict(True, ["api.anthropic.com"]), NEEDS_API)
+        # Changed in fix round 5 (R4-L3): a refusal with the vendor's sign is one
+        # outcome, "not settled", with both facts named.
+        self.assertEqual(planlive.verdict(True, ["api.anthropic.com"]),
+                         "not settled: derm refused api.anthropic.com, yet the plan was confirmed")
+        self.assertEqual(planlive.verdict(False, ["api.anthropic.com"]), NEEDS_API)
         self.assertEqual(planlive.verdict(True, []), "route B")
         self.assertEqual(planlive.verdict(False, []), "not settled")
 
@@ -658,6 +666,52 @@ class Round4(unittest.TestCase):
         r = mock.Mock(returncode=0, stdout=json.dumps(table))
         with mock.patch.object(planlive.subprocess, "run", return_value=r):
             self.assertEqual(planlive.dns_reading(), (4, 7))
+
+
+class Round5(unittest.TestCase):
+    """Fix round 5 of the review of 176b2fd3: R4-M1, R4-L1 to R4-L4, and the header."""
+
+    def test_m1_needs_only_for_a_host_derm_does_not_admit(self):
+        t = planlive.Tunnel(planlive.HOSTS["claude-code"])
+        self.addCleanup(t.close)
+        c, got = ask(t, "CONNECT platform.claude.com:80 HTTP/1.1\r\n")
+        c.close()
+        self.assertIn("403", got)
+        self.assertEqual(t.seen[-1][:2], ["platform.claude.com", "refused: not port 443"])
+        for rows, want in (
+            ([["platform.claude.com", "refused: not a public address", 0, 0]],
+             "not settled: platform.claude.com refused: not a public address"),
+            ([["platform.claude.com", "refused: not port 443", 0, 0]],
+             "not settled: platform.claude.com refused: not port 443"),
+            ([["api.anthropic.com", "refused: not derm's", 0, 0]], NEEDS_API),
+        ):
+            needs, other = planlive.refusals("claude-code", rows)
+            self.assertEqual(planlive.verdict(False, needs, other), want, rows)
+
+    def test_l1_the_up_front_line_only_where_the_host_list_lacks_it(self):
+        self.assertTrue(planlive.UP_FRONT.endswith("(read at 2.1.308)"))
+        wider = {**planlive.HOSTS, "claude-code": {"platform.claude.com", "api.anthropic.com"}}
+        for hosts, said in ((planlive.HOSTS, True), (wider, False)):
+            with mock.patch.object(planlive, "HOSTS", hosts), \
+                    mock.patch.object(planlive, "control", side_effect=planinfo.Told("x")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                planinfo.safely(planlive.main, "me", "/stores")
+            self.assertEqual(planlive.UP_FRONT in out.getvalue(), said, hosts)
+
+    def test_l2_a_raw_string_is_refused(self):
+        const = 'pub const CODEX_BACKEND: &str = "chatgpt.com:443";'
+        h = ('pub const SEP: &str = r"\\";\n// a stray " here\nuse crate::net::*;\nmod stale {\n    ' + const + '\n}')
+        for new in (h, const + '\npub const R: &str = r#"x"#;'):
+            with self.assertRaises(planinfo.Told, msg=new):
+                planlive.hosts_from(edited(self, const, new))
+
+    def test_l4_a_recorded_line_with_a_failed_fetch_is_no_sign(self):
+        self.assertFalse(planlive.confirmed_claude({planlive.LINES[0]: 0, planlive.LINES[1]: 1, planlive.LINES[2]: 1}))
+
+    def test_the_header_says_it_runs_alone(self):
+        for f in ("steps/planlive.sh", "planlive.py"):
+            text = " ".join((VM / f).read_text().replace("#", " ").split())
+            self.assertIn("must run alone, with no other process using the test store", text, f)
 
 
 if __name__ == "__main__":

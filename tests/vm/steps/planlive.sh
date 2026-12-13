@@ -17,6 +17,8 @@
 # before it uses the proxy reads as "asked nothing"; the step prints that
 # rule's reject count for every agent account, where root can read it.
 #
+# The step must run alone, with no other process using the test store.
+#
 # By name only, never in ORDER. 0 live turns. Codex's refresh may rewrite its
 # stored sign-in, so the step says `harness:` and the volume's listing shows it.
 # ../planlive.py says what it prints.

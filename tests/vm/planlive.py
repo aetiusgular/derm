@@ -4,7 +4,9 @@ admits, and does the vendor confirm it? No model turn.
 
 Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel
 does not admit. So as derm stands, Claude Code's verdict cannot be "route B":
-at most "route B needs api.anthropic.com", which is Tony's call.
+at most "route B needs api.anthropic.com", which is Tony's call. This is read
+at 2.1.308 (the token refresh takes no plan from platform.claude.com), and the
+output says it only while the host list read lacks api.anthropic.com.
 
 A pass shows whether each harness asks its vendor, and which hosts. It shows
 nothing about derm's own tunnel: the tunnel here is a stand-in, since derm opens
@@ -14,10 +16,15 @@ the hosts an account chat's tunnel admits (`run/harness.rs`
 `account_sign_in_hosts`, read from the build under test) on 443 alone, with this
 run's proxy credential, to a public address, the bytes passed on unread.
 
-Each harness gets one verdict (review R3-H1):
+The step must run alone, with no other process using the test store: another
+renewal on it would look like this step's.
+
+Each harness gets one verdict (reviews R3-H1, R4-M1, R4-L3):
 - "route B": the vendor confirmed the plan, and derm refused no host;
 - "route B needs <hosts>": derm refused those hosts (adding them is Tony's call);
-- "not settled": anything else. No sign is no information.
+- "not settled": anything else, such as a refusal for another reason (not a
+  public address, not port 443), named with its reason, or a refusal beside a
+  confirm line. No sign is no information.
 
 "Asked the vendor" means a vendor host sent bytes back through the tunnel. It
 does not show that the plan was what the harness requested. The vendor's sign:
@@ -100,7 +107,7 @@ PLAN = "answered with a plan"
 NOTHING = "asked nothing"
 # Said first (review R3-H1).
 UP_FRONT = ("Claude Code's plan fetch goes to api.anthropic.com, which derm's account tunnel does not admit, "
-            "so as derm stands its verdict cannot be route B")
+            "so as derm stands its verdict cannot be route B (read at 2.1.308)")
 ALL_B = "route B for each harness: the vendor confirmed each plan through admitted hosts only"
 # Review R3-L2: what a rewritten stored sign-in does not tell apart.
 CODEX_BLIND = ("plan from a new id_token: not checked; another process renewing on the same store during the step "
@@ -177,7 +184,8 @@ class Tunnel:
             host, _, port = word[1].rpartition(":") if len(word) == 3 and word[0] == "CONNECT" else ("", "", "")
             row[0] = host if host in KNOWN else "another name"
             if host not in self.allowed or port != "443":
-                row[1] = "refused: not derm's"
+                # Review R4-M1: derm's rule refuses the host; a wrong port is its own reason.
+                row[1] = "refused: not derm's" if host not in self.allowed else "refused: not port 443"
                 c.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                 return
             try:
@@ -342,9 +350,13 @@ def hosts_from(path):
     import re
     try:
         with open(path, encoding="utf-8") as f:
-            code = strip_comments(f.read())
+            raw = f.read()
     except OSError as e:
         raise planinfo.Told(f"derm's host list was not read ({type(e).__name__})") from None
+    # Review R4-L2: a raw string would turn the reading of quotes upside down.
+    if re.search(r'(?<![A-Za-z0-9_])b?r#*"', raw):
+        raise planinfo.Told("derm's host list holds a raw string, which this reader does not read")
+    code = strip_comments(raw)
     depth, marks = scan(code)
 
     def const(name):
@@ -484,11 +496,26 @@ def version_of(user, home, program):
     return m[0].decode() if m else None
 
 
-def verdict(sign, refused):
-    """A harness's route verdict (review R3-H1)."""
+def refusals(harness, rows):
+    """The hosts derm's rule refused that it does not admit for `harness`, and
+    every other refusal with its reason (review R4-M1)."""
+    needs = sorted({r[0] for r in rows if r[1] == "refused: not derm's" and r[0] in KNOWN
+                    and r[0] not in HOSTS[harness]})
+    other = sorted({(r[0], r[1]) for r in rows if r[1].startswith("refused") and r[0] not in needs})
+    return needs, other
+
+
+def verdict(sign, refused, other=()):
+    """A harness's route verdict (reviews R3-H1, R4-M1, R4-L3)."""
+    if other:
+        return "not settled: " + "; ".join(f"{name} {why}" for name, why in other)
+    if refused and sign:
+        return f"not settled: derm refused {', '.join(refused)}, yet the plan was confirmed"
     if refused:
         names, it = ", ".join(refused), "it" if len(refused) == 1 else "them"
-        return f"route B needs {names} (derm's account tunnel does not admit {it}; adding {it} is Tony's call)"
+        source = "the need is read from Claude Code's source, and " if "api.anthropic.com" in refused else ""
+        return (f"route B needs {names} (derm's account tunnel does not admit {it}; adding {it} is Tony's call; "
+                f"{source}the run shows only that the host was tried: the tunnel sees hosts, not paths)")
     return "route B" if sign else "not settled"
 
 
@@ -497,6 +524,8 @@ def outcome(rows, plan, confirmed):
     plan is the vendor's only when `confirmed` and no host was refused (R2-H1)."""
     refused = sorted({r[0] for r in rows if r[1] == "refused: not derm's"})
     if any(r[1] == "passed" and r[3] > 0 for r in rows):
+        if refused and confirmed:
+            return f"not settled: derm refused {', '.join(refused)}, yet the plan was confirmed"
         if refused:
             return "asked the vendor, but the plan was not re-read: " + ", ".join(refused)
         if not plan:
@@ -586,8 +615,10 @@ def one(harness, user, store, results=None, refused_all=None):
             print("    stored sign-in: " + ("rewritten (size or time)" if confirmed else
                                          "unchanged" if before == after and isinstance(after, tuple) else "not read"))
             print("    not told apart: " + CODEX_BLIND)
-        refused = sorted({r[0] for r in rows if r[1].startswith("refused") and r[0] in KNOWN})
+        refused, other = refusals(harness, rows)
         print("    refused known hosts: " + (", ".join(refused) if refused else "none"))
+        for name, why in other:
+            print(f"    other refusal: {name}, {why}")
         if refused_all is not None:
             refused_all.extend(refused)
         for prog in planinfo.killed:
@@ -598,7 +629,7 @@ def one(harness, user, store, results=None, refused_all=None):
         said = outcome(rows, yes[1], confirmed)
         print(f"{harness}: outcome: {said}")
         sign = confirmed and (harness == "claude-code" or yes[1])
-        ruling = verdict(sign, refused)
+        ruling = verdict(sign, refused, other)
         print(f"{harness}: route: {ruling}")
         if results is not None:
             results[harness] = ruling
@@ -609,13 +640,14 @@ def one(harness, user, store, results=None, refused_all=None):
 
 
 def main(user, stores, harness_rs=None):
-    print(UP_FRONT)
     planinfo.on_term()
+    if harness_rs:
+        HOSTS.update(hosts_from(harness_rs))
+    if "api.anthropic.com" not in HOSTS["claude-code"]:
+        print(UP_FRONT)
     first = control(user)
     if first:
         raise planinfo.Told(first)
-    if harness_rs:
-        HOSTS.update(hosts_from(harness_rs))
     dns = dns_reading()
     bad, results, refused = 0, {}, []
     for h in ("claude-code", "codex"):
