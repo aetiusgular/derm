@@ -433,20 +433,21 @@ fn helper() -> Result<PathBuf, String> {
 /// domains, `run/landlock/mod.rs`), and the account's firewall table is
 /// checked first as for a chat.
 #[cfg(target_os = "linux")]
-fn login_spec(a: &Account) -> String {
+fn login_spec(a: &Account, harness: &str) -> String {
     use crate::run::user::landlock;
-    let spec = landlock::chat_spec(&landlock::ChatPaths {
+    let mut spec = landlock::chat_spec(&landlock::ChatPaths {
         folders: &[],
         account_home: &a.home,
         bridge: None,
         path: ACCOUNT_PATH,
         require_scopes: true,
     });
+    spec.codex_home = (harness == "codex").then(|| signin::store_dir(&a.home, harness));
     serde_json::to_string(&spec).unwrap_or_default()
 }
 
 #[cfg(not(target_os = "linux"))]
-fn login_spec(_: &Account) -> String {
+fn login_spec(_: &Account, _: &str) -> String {
     String::new()
 }
 
@@ -1805,7 +1806,7 @@ fn as_account(
         Vec::new()
     };
     let mut c = sudo(ctx);
-    c.env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(a));
+    c.env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(a, h.id));
     let mut keep = crate::agents::LANDLOCK_SPEC_VAR.to_string();
     if let Some(url) = proxy {
         // I-3: the tunnel's URL carries this command's proxy credential, so

@@ -721,10 +721,11 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
         script.said
     );
     // C38 (b): what that override means on an agent account, beside it, and
-    // the same words in the docs.
+    // the same words in the docs. C47: Codex's `app-server` is
+    // refused there, whatever Orca's hooks are.
     for w in [
         "can turn derm's gate off",
-        "Codex hooks are on",
+        "refuses Codex's app-server there",
         "commit text",
     ] {
         assert!(shims::ORCA_DRIVEN.contains(w), "{w}");

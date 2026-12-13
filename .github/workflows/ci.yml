@@ -29,11 +29,17 @@ jobs:
             exit 1
           }
       # What a hook trusts, with a scratch home in the user record: each test
-      # runs in a mount namespace of its own, so as root.
+      # runs in a mount namespace of its own, so as root. The account's case
+      # also runs as the account under bubblewrap, which needs the user
+      # namespace Ubuntu 24.04's AppArmor keeps from it. Both are set up here,
+      # after `cargo test`, which runs without them.
       - name: trusted home (root)
         shell: bash
         run: |
           set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           cargo build --workspace
           t=$(cargo test -p derm-cli --test trusted_home --no-run --message-format=json | jq -r 'select(.target.name == "trusted_home" and .executable != null) | .executable')
           cd crates/derm-cli && sudo env "PATH=$PATH" "$t" --ignored

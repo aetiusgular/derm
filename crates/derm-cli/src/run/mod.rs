@@ -546,6 +546,11 @@ impl RunPoster {
     /// a token file the daemon has not rewritten yet is read again once,
     /// 250 ms later.
     fn post(&self, e: &Event) -> Result<(), String> {
+        self.post_waiting(e, || std::thread::sleep(Duration::from_millis(250)))
+    }
+
+    /// [`RunPoster::post`], with the wait before the second read.
+    fn post_waiting(&self, e: &Event, wait: impl FnOnce()) -> Result<(), String> {
         let used = self.token().clone();
         let d = Daemon {
             socket: self.socket.clone(),
@@ -569,7 +574,7 @@ impl RunPoster {
         }
         let new = match d.post_with_new_token(&again) {
             Err(e2) if e2.contains("has not changed") => {
-                std::thread::sleep(Duration::from_millis(250));
+                wait();
                 d.post_with_new_token(&again)
             }
             other => other,
@@ -4989,24 +4994,29 @@ mod end_to_end {
         std::fs::write(fake.dir.join("restarted"), "").unwrap();
         assert!(p2.post(&rec(4)).is_err());
         // FP3-R5: a daemon that refuses before it has rewritten its token
-        // file; the file is read again once, 250 ms later.
-        std::fs::write(
-            fake.dir.join("daemon.token"),
-            format!("{}\n", fake::DAEMON_TOKEN),
-        )
-        .unwrap();
-        let dir = fake.dir.clone();
-        let writer = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            // Whole at once, as the daemon does (`service::write_private`): a
-            // read between a truncate and a write found no token here.
-            let new = dir.join("daemon.token.new");
-            write_private(&new, &format!("{}\n", fake::RESTARTED_TOKEN)).unwrap();
-            std::fs::rename(new, dir.join("daemon.token")).unwrap();
-        });
+        // file. The file is read again once, after a wait; here the daemon
+        // rewrites it in that wait, so the first read always finds the old
+        // token and the second the new one. Whole at once, as the daemon
+        // does (`service::write_private`).
+        let token_file = fake.dir.join("daemon.token");
+        let rewrite = |token: &str| {
+            let new = fake.dir.join("daemon.token.new");
+            write_private(&new, &format!("{token}\n")).unwrap();
+            std::fs::rename(new, &token_file).unwrap();
+        };
+        rewrite(fake::DAEMON_TOKEN);
         let p3 = RunPoster::new(&d);
-        p3.post(&rec(5)).unwrap();
-        writer.join().unwrap();
+        let mut waits = 0;
+        let still_old = p3.post_waiting(&rec(5), || waits += 1).unwrap_err();
+        assert!(still_old.contains("has not changed"), "{still_old}");
+        assert_eq!(waits, 1);
+        assert_eq!(*p3.token(), fake::DAEMON_TOKEN);
+        p3.post_waiting(&rec(5), || {
+            waits += 1;
+            rewrite(fake::RESTARTED_TOKEN);
+        })
+        .unwrap();
+        assert_eq!(waits, 2);
         assert_eq!(*p3.token(), fake::RESTARTED_TOKEN);
     }
 

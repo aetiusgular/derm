@@ -103,6 +103,11 @@ pub(crate) struct Spec {
     /// (`codex_mcp.rs`). `None`: nothing is listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_mcp: Option<codex_mcp::CodexMcp>,
+    /// C47: the Codex home a sign-in command gets, checked as the account
+    /// before it starts (`setup::codex_home_refusal`). A chat's is checked by
+    /// its setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_home: Option<String>,
 }
 
 /// What [`apply`] put in place.
@@ -244,6 +249,7 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         mount: None,
         resolved: false,
         codex_mcp: None,
+        codex_home: None,
     }
 }
 
@@ -294,6 +300,7 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         mount: None,
         resolved: false,
         codex_mcp: None,
+        codex_home: None,
     }
 }
 
@@ -610,8 +617,18 @@ pub(crate) fn start_watchdog(
     })
 }
 
+/// C47: the exit code when [`Spec::codex_home`] stops the start.
+fn codex_home_stops(spec: &Spec, argv: &[String]) -> Option<u8> {
+    let why = setup::codex_home_refusal(spec.codex_home.as_deref()?).err()?;
+    eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
+    Some(126)
+}
+
 pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     use std::os::unix::process::CommandExt;
+    if let Some(code) = codex_home_stops(spec, argv) {
+        return code;
+    }
     if spec.check_network {
         if let Err(why) = netcheck::check() {
             eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);

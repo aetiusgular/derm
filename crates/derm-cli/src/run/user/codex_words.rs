@@ -137,36 +137,32 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
     subcommand(words).map(|w| format!("codex {w} is not a chat, so derm's gate is not in it"))
 }
 
-/// C38 (b): whether a program drives the chat `words` (the person's own)
-/// start, by messages: `codex app-server` and Claude Code's stream input. Such
-/// a program can change the chat's settings.
+/// Codex's words that let another program drive it (C47). `mcp-server` is not
+/// in 0.167.2; a release that has it is read the same.
+const DRIVER_WORDS: &[&str] = &["app-server", "exec-server", "remote-control", "mcp-server"];
+
+/// The first of [`DRIVER_WORDS`] in `words` (the person's own) before a `--`,
+/// as a word of its own. Wherever it stands: derm does not tell a subcommand
+/// from a prompt or an option's value here.
+pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
+    words
+        .iter()
+        .take_while(|w| *w != "--")
+        .map(String::as_str)
+        .find(|w| DRIVER_WORDS.contains(w))
+}
+
+/// C38 (b): whether a program drives the Claude Code chat `words` (the
+/// person's own) start, by its stream input. Such a program can change the
+/// chat's settings.
 pub(crate) fn driven(harness: &str, words: &[String]) -> bool {
     let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
     let words = &words[..end];
-    match harness {
-        "codex" => session(words).is_some_and(|i| words[i] == "app-server"),
-        "claude-code" => {
-            words.iter().any(|w| w == "--input-format=stream-json")
-                || words
-                    .windows(2)
-                    .any(|w| w[0] == "--input-format" && w[1] == "stream-json")
-        }
-        _ => false,
-    }
-}
-
-/// Where the line's session subcommand is, when that comes first.
-fn session(words: &[String]) -> Option<usize> {
-    let mut images = false;
-    for (i, w) in words.iter().enumerate() {
-        if w.starts_with('-') {
-            images = w == "-i" || w == "--image";
-        } else if i > 0 && ONE_VALUE.contains(&words[i - 1].as_str()) || images {
-        } else {
-            return CODEX_SESSION_SUBCOMMANDS.contains(&w.as_str()).then_some(i);
-        }
-    }
-    None
+    harness == "claude-code"
+        && (words.iter().any(|w| w == "--input-format=stream-json")
+            || words
+                .windows(2)
+                .any(|w| w[0] == "--input-format" && w[1] == "stream-json"))
 }
 
 /// The subcommand on the line that starts no session, or `None`.
@@ -260,8 +256,8 @@ mod tests {
         &["app-server", "--strict-config", "proxy"],
     ];
 
-    /// Review U-1 (red first).
-    /// C38 (b): the two ways a program drives the chat by messages.
+    /// C38 (b): how a program drives a Claude Code chat by messages. Codex's
+    /// words are [`driver_word`]'s (C47).
     #[test]
     fn c38_a_chat_a_program_drives_is_named() {
         let by = |h: &str, line: &[&str]| {
@@ -269,18 +265,13 @@ mod tests {
             driven(h, &words)
         };
         for (h, line) in [
-            ("codex", &["app-server"][..]),
-            ("codex", &["-m", "x", "app-server", "--listen", "stdio://"]),
-            ("claude-code", &["-p", "--input-format", "stream-json"]),
+            ("claude-code", &["-p", "--input-format", "stream-json"][..]),
             ("claude-code", &["--input-format=stream-json", "-p"]),
         ] {
             assert!(by(h, line), "{h} {line:?}");
         }
         for (h, line) in [
             ("codex", &[][..]),
-            ("codex", &["exec", "app-server"]),
-            ("codex", &["-m", "app-server"]),
-            ("codex", &["--", "app-server"]),
             (
                 "claude-code",
                 &["-p", "hi", "--output-format", "stream-json"],
@@ -293,6 +284,7 @@ mod tests {
         }
     }
 
+    /// Review U-1 (red first).
     #[test]
     fn u1_codex_words_that_turn_derms_gate_off_are_named() {
         for line in OFF {

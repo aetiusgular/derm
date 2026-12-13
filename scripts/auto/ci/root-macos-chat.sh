@@ -103,7 +103,10 @@ has "store=ls: .*not permitted" "the sign-in store is closed to another program"
 # The gate without a daemon must deny (fail closed). It has no daemon here:
 # the person's socket is closed to the account. That is open (M1-5): a chat
 # starts, and every tool call in it is denied. A fix changes this check.
-has 'hook=.*"permissionDecision":"deny".*light-tier log' "derm's gate, with no route to the daemon (OPEN, M1-5), denies the call"
+# The reason is the missing chat file, not the light-tier log as before C31:
+# the stand-in's hook names a chat and no bridge folder, and an account's hook
+# takes nothing from its variables, so it stops before it would write a log.
+has 'hook=.*"permissionDecision":"deny".*this chat.s file from `derm run` is gone or is not this chat.s' "derm's gate, with no route to the daemon (OPEN, M1-5), denies the call"
 # What a macOS account chat is not ready for refuses (M1-4's review). The
 # proxy's refusal (M15R-2) is a unit test: a secret is added only from a
 # person's terminal.

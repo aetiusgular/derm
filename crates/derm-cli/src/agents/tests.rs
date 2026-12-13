@@ -736,9 +736,7 @@ fn b2_macos_probe_prints_the_line_agents_check_parses() {
 #[test]
 fn m13_macos_probe_says_why_first_and_an_unclear_probe_gives_no_line() {
     use super::macos::install::probe::{parse_probe_line, run_report, ProbeTargets};
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let closed = l.local_addr().unwrap();
-    drop(l);
+    let closed = super::macos::install::probe::tests::closed();
     let to = ProbeTargets {
         tcp4: closed,
         tcp6: closed,
@@ -1237,6 +1235,26 @@ fn codex_signs_in_with_its_device_flow() {
             && helper.contains("/bin/codex login --device-auth"),
         "{helper}"
     );
+}
+
+/// C47: Codex's sign-in commands name their Codex home to `derm landlock`,
+/// which looks for a `.env` there before they start.
+#[cfg(target_os = "linux")]
+#[test]
+fn c47_codexs_sign_in_commands_have_their_home_checked() {
+    let a = Account {
+        slug: "plus".into(),
+        name: "derm-plus".into(),
+        uid: 1,
+        subscription: "Plus".into(),
+        home: "/var/lib/derm/agents/plus".into(),
+    };
+    let home = |h: &str| {
+        let v: serde_json::Value = serde_json::from_str(&login_spec(&a, h)).unwrap();
+        v["codexHome"].clone()
+    };
+    assert_eq!(home("codex"), "/var/lib/derm/agents/plus/signin/codex");
+    assert!(home("claude-code").is_null() && home("pi").is_null());
 }
 
 // ---- the tunnel ----

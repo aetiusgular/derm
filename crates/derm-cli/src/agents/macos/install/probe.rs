@@ -368,7 +368,7 @@ pub(crate) fn parse_probe_line(line: &str) -> Option<Probes> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! On loopback only: a listener or a UDP socket that answers stands in
     //! for an open network, a port with nothing on it for pf's `block
     //! return` (a reset for TCP, ICMP port unreachable for UDP, as the
@@ -377,27 +377,32 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    /// A port on loopback with nothing listening (bound, read, dropped).
-    fn closed_tcp() -> SocketAddr {
-        TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
+    /// A loopback port nothing has over TCP or UDP. Port 1, since no system
+    /// gives it to a socket that asks for any free port: one bound and freed
+    /// for this was another test's listener a moment later.
+    pub(crate) fn closed() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 1))
     }
-    fn closed_udp() -> SocketAddr {
-        UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
+
+    /// One loopback port over TCP and UDP: the next one when another socket
+    /// has the UDP side.
+    fn open_both() -> (TcpListener, UdpSocket) {
+        loop {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            match UdpSocket::bind(l.local_addr().unwrap()) {
+                Ok(u) => return (l, u),
+                Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::AddrInUse, "{e}"),
+            }
+        }
     }
 
     #[test]
     fn every_probe_refused_starts_with_the_not_covered_note_only() {
         let t = ProbeTargets {
-            tcp4: closed_tcp(),
-            tcp6: closed_tcp(),
-            udp_other: closed_udp(),
-            dns: closed_tcp(),
+            tcp4: closed(),
+            tcp6: closed(),
+            udp_other: closed(),
+            dns: closed(),
         };
         let p = run_probes(&t, Duration::from_millis(500));
         assert!(
@@ -426,9 +431,9 @@ mod tests {
         });
         let t = ProbeTargets {
             tcp4: l.local_addr().unwrap(),
-            tcp6: closed_tcp(),
+            tcp6: closed(),
             udp_other: udp_addr,
-            dns: closed_tcp(),
+            dns: closed(),
         };
         let p = run_probes(&t, Duration::from_secs(2));
         echo.join().unwrap();
@@ -442,9 +447,8 @@ mod tests {
     #[test]
     fn an_answering_resolver_is_named_and_does_not_refuse() {
         // One loopback port answers DNS over UDP and TCP.
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (l, udp) = open_both();
         let addr = l.local_addr().unwrap();
-        let udp = UdpSocket::bind(addr).unwrap();
         let srv = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             let (n, from) = udp.recv_from(&mut buf).unwrap();
@@ -459,9 +463,9 @@ mod tests {
             c.write_all(&q).unwrap();
         });
         let t = ProbeTargets {
-            tcp4: closed_tcp(),
-            tcp6: closed_tcp(),
-            udp_other: closed_udp(),
+            tcp4: closed(),
+            tcp6: closed(),
+            udp_other: closed(),
             dns: addr,
         };
         let p = run_probes(&t, Duration::from_secs(2));
@@ -665,7 +669,7 @@ mod tests {
         };
         let soon = Instant::now() + Duration::from_millis(50);
         assert_eq!(settle(&socket(), soon), Reach::No("timeout-after-ok"));
-        assert_eq!(tcp_reach(closed_tcp(), T).0, Reach::No("refused"));
+        assert_eq!(tcp_reach(closed(), T).0, Reach::No("refused"));
     }
 
     #[cfg(unix)]
@@ -704,10 +708,10 @@ mod tests {
         }
         let mut r = run_report(
             &ProbeTargets {
-                tcp4: closed_tcp(),
-                tcp6: closed_tcp(),
-                udp_other: closed_udp(),
-                dns: closed_tcp(),
+                tcp4: closed(),
+                tcp6: closed(),
+                udp_other: closed(),
+                dns: closed(),
             },
             Duration::from_millis(500),
         );
