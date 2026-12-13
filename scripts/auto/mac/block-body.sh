@@ -30,7 +30,19 @@ MARK="derm runner (rig)"
 CI=0
 [ "${DERM_RUNNER_CI:-}" = 1 ] && [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] && CI=1
 
-stop() { echo "derm-runner block: STOPPED: $*" >&2; exit 1; }
+# Review P-4: once step 2 has installed the undo and written its records,
+# a stop names the exact command that removes what this run made. The block
+# does not run it itself: Tony decides, as with every root change here, and
+# the undo restores what the records say, whatever stopped the block.
+undo_ready=0
+stop() {
+	echo "derm-runner block: STOPPED: $*" >&2
+	if [ "$undo_ready" = 1 ]; then
+		echo "derm-runner block: to remove what this run made, run: sudo $LIB/steps/undo" >&2
+		echo "derm-runner block: then, once it is there, read its result with: cat /private/var/db/derm-runner-undo.txt" >&2
+	fi
+	exit 1
+}
 # One line before each step, so a run that stops names where (review N-3).
 step() { echo "derm-runner block: $(date -u +%H:%M:%S) step $*"; }
 # The inputs first, before anything is read or changed.
@@ -130,6 +142,8 @@ if [ "$first" = 1 ]; then
 	printf '%s\n' "$LOGIN_BEFORE" >"$LIB/remotelogin.before"
 	chmod 0644 "$LIB/inventory.before" "$LIB/access_ssh.before" "$LIB/remotelogin.before"
 fi
+# The undo and its records are in place (this run's or the first run's).
+[ -f "$LIB/inventory.before" ] && undo_ready=1
 
 # 3. The group and the user: a free id from 510 to 599, above the system's
 # range (review L-8) and below derm's agent accounts, hidden from the login
@@ -259,20 +273,16 @@ for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo
 done
 echo "== the key: $fp"
 sed -e 's/ ssh-ed25519 .*//' -e 's/ sk-ssh-ed25519@openssh.com .*//' "$KEYS"
+# Where sshd reads the drop-in, and every Match (review round 8): on Tony's
+# Mac sshd_config's line 18 is the Include and the folder holds Apple's
+# 100-macos.conf alone, with no Match (Tony, 13 Dec).
+echo "== sshd's Include and Match lines"
+sshd_layout /private/etc/ssh
+# sshd's own answer for derm-runner from the rig's address, and from a wrong
+# one (lib: sshd_readback).
 echo "== sshd for derm-runner"
-T=$(sshd -T -C "user=$R,host=rig,addr=$RIG_ADDR" 2>/dev/null) || stop "sshd -T fails"
-for kv in "forcecommand $LIB/mac-run" "authorizedkeysfile $KEYS" "authenticationmethods publickey" \
-	"passwordauthentication no" "kbdinteractiveauthentication no" "disableforwarding yes" "permittty no" \
-	"permituserrc no" "permittunnel no"; do
-	k=${kv%% *}
-	got=$(printf '%s\n' "$T" | awk -v k="$k" '$1 == k' | paste -sd'|' -)
-	[ "$got" = "$kv" ] || stop "sshd for derm-runner: $k is \"$got\", not \"$kv\" (an earlier Match or 100-macos.conf?)"
-	echo "$got"
-done
-got=$(printf '%s\n' "$T" | awk '$1 == "allowusers" {print $2}' | sort | paste -sd' ' -)
-want=$(printf '%s\n' $allow | sort | paste -sd' ' -)
-[ "$got" = "$want" ] || stop "sshd for derm-runner: allowusers is \"$got\", not \"$want\""
-echo "allowusers $got"
+sshd_readback "$R" "$RIG_ADDR" "$LIB/mac-run" "$KEYS" "$allow" ||
+	stop "sshd's answer for derm-runner is not the drop-in's (the lines above)"
 echo "== sudo for derm-runner"
 rules=$(sudo -l -U "$R" | sed -n '/may run/,$p' | grep -c 'NOPASSWD')
 want=$(awk '$1 !~ /^#/ && NF == 3 && $2 == "root"' "$LIB/steps.list" | wc -l | tr -d ' ')

@@ -490,6 +490,141 @@ class Lib(unittest.TestCase):
             Path(d, "list").write_text(f"undo root {d}/gone\n")
             self.assertNotEqual(lib(f"sudo_rules {d}/list")[0], 0)
 
+    # Review round 8 (CI run 49082461611): sshd -T for derm-runner printed no
+    # forcecommand line, and sshd -T always prints one when it dumps at all
+    # (OpenSSH 10.2p1 servconf.c dump_cfg_string, "none" when unset; Apple's
+    # OpenSSH-354.120.2 the same). So the read-back now says what sshd said.
+    FAKE_SSHD = '#!/bin/sh\necho "$*" >>"$SSHD_ARGS"\nprintf "%b" "$SSHD_ERR" >&2\nprintf "%b" "$SSHD_DUMP"\nexit "${SSHD_RC:-0}"\n'
+    DUMP = (
+        "port 22\\nallowusers derm-runner@100.64.0.1\\nforcecommand /x/mac-run\\nauthorizedkeysfile /x/keys\\n"
+        "authenticationmethods publickey\\npasswordauthentication no\\nkbdinteractiveauthentication no\\n"
+        "disableforwarding yes\\npermittty no\\npermituserrc no\\npermittunnel no\\n"
+    )
+
+    def sshd(self, dump=None, err="", rc="0"):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        Path(d.name, "sshd").write_text(self.FAKE_SSHD)
+        Path(d.name, "sshd").chmod(0o755)
+        args = Path(d.name, "args")
+        rcode, out = lib(
+            'sshd_readback derm-runner 100.64.0.1 /x/mac-run /x/keys "derm-runner@100.64.0.1"',
+            path=f"{d.name}:/usr/bin:/bin",
+            SSHD_ARGS=str(args),
+            SSHD_DUMP=self.DUMP if dump is None else dump,
+            SSHD_ERR=err,
+            SSHD_RC=rc,
+        )
+        return rcode, out, args.read_text() if args.exists() else ""
+
+    def test_r8_the_read_back_asks_sshd_for_the_rigs_address_and_for_a_wrong_one(self):
+        """The spec names the user and RIG_ADDR as addr and as host: with
+        UseDNS no (the default, sshd_config.5 UseDNS) sshd takes the address
+        as the host name (auth.c:663-668). A wrong address (192.0.2.1, RFC
+        5737) is asked too: the forced command holds, and AllowUsers names no
+        entry it could match."""
+        rc, out, args = self.sshd()
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(
+            args.splitlines(),
+            [
+                "-T -C user=derm-runner,host=100.64.0.1,addr=100.64.0.1",
+                "-T -C user=derm-runner,host=192.0.2.1,addr=192.0.2.1",
+            ],
+        )
+        self.assertIn("forcecommand /x/mac-run\n", out)
+        self.assertIn("allowusers derm-runner@100.64.0.1\n", out)
+        self.assertIn("from 192.0.2.1: AllowUsers refuses derm-runner", out)
+
+    def test_r8_no_configuration_from_sshd_says_what_sshd_said(self):
+        rc, out, _ = self.sshd(dump="", err="a warning from sshd\\n")
+        self.assertEqual(rc, 1)
+        self.assertIn("sshd -T -C user=derm-runner,host=100.64.0.1,addr=100.64.0.1: exit 0, 0 lines", out)
+        self.assertIn("  sshd said: a warning from sshd\n", out)
+        self.assertIn("  sshd -T alone: exit 0, 0 lines", out)
+        rc, out, _ = self.sshd(rc="255", err="fatal here\\n")
+        self.assertEqual(rc, 1)
+        self.assertIn(": exit 255, ", out)
+        self.assertIn("  sshd said: fatal here\n", out)
+
+    def test_r8_each_value_and_allowusers_must_be_exact(self):
+        for old, new in (
+            ("forcecommand /x/mac-run", "forcecommand none"),
+            ("permittty no", "permittty yes"),
+            (
+                "allowusers derm-runner@100.64.0.1",
+                "allowusers derm-runner@100.64.0.1\\nallowusers derm-runner@192.0.2.1",
+            ),
+            ("allowusers derm-runner@100.64.0.1", "allowusers derm-runner@*"),
+            ("allowusers derm-runner@100.64.0.1", "allowusers derm-runner"),
+        ):
+            with self.subTest(new=new):
+                rc, out, _ = self.sshd(dump=self.DUMP.replace(old, new))
+                self.assertEqual(rc, 1, out)
+                self.assertIn("STOP: ", out)
+
+    def test_r8_a_wildcard_allowusers_entry_is_not_judged_refusing(self):
+        # Even when the list is what was asked for, an entry that is not a
+        # literal address is not one this check can call refusing.
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        Path(d.name, "sshd").write_text(self.FAKE_SSHD)
+        Path(d.name, "sshd").chmod(0o755)
+        rc, out = lib(
+            'sshd_readback derm-runner 100.64.0.1 /x/mac-run /x/keys "derm-runner@100.64.*"',
+            path=f"{d.name}:/usr/bin:/bin",
+            SSHD_ARGS=str(Path(d.name, "args")),
+            SSHD_DUMP=self.DUMP.replace("derm-runner@100.64.0.1", "derm-runner@100.64.*"),
+        )
+        self.assertEqual(rc, 1, out)
+        self.assertIn("is not one address", out)
+
+    def test_r8_the_include_and_match_lines_of_sshds_files(self):
+        """Tony's layout (12 Dec): sshd_config's line 18 is the Include, the
+        folder holds Apple's 100-macos.conf, and there is no Match but the
+        drop-in's. Apple's sshd_config has a commented Match (OpenSSH-354.120.2
+        openssh/sshd_config:114), which is not one."""
+        with tempfile.TemporaryDirectory() as d:
+            ssh = Path(d)
+            (ssh / "sshd_config.d").mkdir()
+            main = ["# line"] * 17 + [
+                "Include /etc/ssh/sshd_config.d/*",
+                "#PasswordAuthentication yes",
+                "#Match User anoncvs",
+            ]
+            (ssh / "sshd_config").write_text("\n".join(main) + "\n")
+            (ssh / "sshd_config.d/100-macos.conf").write_text(
+                "UsePAM yes\nAcceptEnv LANG LC_*\nInclude /etc/ssh/crypto.conf\n"
+            )
+            (ssh / "sshd_config.d/200-derm-runner.conf").write_text(
+                "# x\nAllowUsers derm-runner@100.64.0.1\nMatch User derm-runner\n\tForceCommand /x\n  match=all\n"
+            )
+            rc, out = lib(f"sshd_layout {d}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.splitlines(),
+            [
+                f"{d}/sshd_config:18: Include /etc/ssh/sshd_config.d/*",
+                f"{d}/sshd_config.d/100-macos.conf:3: Include /etc/ssh/crypto.conf",
+                f"{d}/sshd_config.d/200-derm-runner.conf:3: Match User derm-runner",
+                f"{d}/sshd_config.d/200-derm-runner.conf:5: match=all",
+            ],
+        )
+
+    def test_p5_the_host_keys_by_name_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("ssh_host_ed25519_key", "ssh_host_ed25519_key.pub", "ssh_host_rsa_key", "sshd_config"):
+                Path(d, n).write_text("SECRET-CONTENT\n")
+            rc, out = lib(f"host_key_names {d}")
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            out.splitlines(),
+            [f"{d}/ssh_host_ed25519_key", f"{d}/ssh_host_ed25519_key.pub", f"{d}/ssh_host_rsa_key"],
+        )
+        self.assertNotIn("SECRET", out)
+        inv = LIB.read_text().split("inventory() {")[1]
+        self.assertIn("printf '== ssh host keys\\n'\n\thost_key_names /private/etc/ssh\n", inv)
+
 
 class Block(unittest.TestCase):
     KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk5u5b7c0bWq0n8m2C8bXo1d0nQd8Bh6x0aVZ3hJ9zE rig"
@@ -719,9 +854,12 @@ class Block(unittest.TestCase):
         self.assertIn("printf 'AllowUsers %s\\n' \"$allow\"", body)
 
     def test_m3_every_read_back_stops_the_block_on_a_mismatch(self):
+        # Changed with review round 8: sshd's values are checked in the lib's
+        # sshd_readback (its tests: Lib.test_r8_*), and the block stops when
+        # that fails; the keys are looked for there, not in the block.
         body = (HERE / "block-body.sh").read_text()
         for want in (
-            'stop "sshd for derm-runner: $k is',
+            "stop \"sshd's answer for derm-runner is not the drop-in's",
             'stop "com.apple.access_ssh holds',
             'stop "sudo -l -U derm-runner',
             'stop "derm-runner can write',
@@ -741,7 +879,7 @@ class Block(unittest.TestCase):
             "permituserrc",
             "permittunnel",
         ):
-            self.assertIn(f"{k} ", body.split("# 8. Read back")[1])
+            self.assertIn(f"{k} ", LIB.read_text().split("sshd_readback() {")[1])
 
     def test_h1_the_block_and_the_undo_hold_remote_logins_state_exactly(self):
         body = (HERE / "block-body.sh").read_text()
@@ -916,6 +1054,51 @@ class Block(unittest.TestCase):
             "PasswordAuthentication no",
         ):
             self.assertIn("\t" + word + "\n", body)
+
+    def test_r8_the_read_back_asks_sshd_through_sshd_readback_and_prints_the_layout(self):
+        body = (HERE / "block-body.sh").read_text()
+        back = body.split("# 8. Read back")[1]
+        self.assertNotIn("host=rig", body)
+        self.assertIn('echo "== sshd\'s Include and Match lines"\nsshd_layout /private/etc/ssh\n', back)
+        self.assertIn('sshd_readback "$R" "$RIG_ADDR" "$LIB/mac-run" "$KEYS" "$allow" ||', back)
+        self.assertLess(back.index("sshd_layout"), back.index("sshd_readback"))
+
+    def test_p4_a_stop_after_step_2_names_the_undo(self):
+        """A stop after step 2 leaves the runner half made (review P-4). The
+        block prints the exact undo command, and does not run it: Tony
+        decides, as with every other root change here."""
+        body = (HERE / "block-body.sh").read_text()
+        m = re.search(r"(?ms)^stop\(\) \{\n.*?^\}\n", body)
+        self.assertIsNotNone(m)
+        self.assertLess(body.index("undo_ready=0\n"), m.start())
+        ready = body.index('[ -f "$LIB/inventory.before" ] && undo_ready=1\n')
+        self.assertLess(body.index('printf \'%s\\n\' "$LOGIN_BEFORE" >"$LIB/remotelogin.before"'), ready)
+        self.assertLess(ready, body.index('step "3: the group and the user"'))
+        self.assertEqual(body.count("undo_ready=1"), 1)
+        for flag, want in (("0", False), ("1", True)):
+            with self.subTest(undo_ready=flag):
+                p = subprocess.run(
+                    ["bash", "-c", f"LIB=/usr/local/lib/derm-auto undo_ready={flag}\n{m.group(0)}stop because"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("derm-runner block: STOPPED: because\n", p.stderr)
+                line = (
+                    "derm-runner block: to remove what this run made, run: sudo /usr/local/lib/derm-auto/steps/undo\n"
+                    "derm-runner block: then, once it is there, read its result with: "
+                    "cat /private/var/db/derm-runner-undo.txt\n"
+                )
+                self.assertEqual(line in p.stderr, want, p.stderr)
+
+    def test_r8_ci_shows_the_layout_and_a_wrong_address_refused_by_a_real_sshd(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertLess(ci.index("sshd_layout /private/etc/ssh"), ci.index('log "the block, first run"'))
+        self.assertIn("limit 60 ifconfig lo0 alias 127.0.0.2 up </dev/null", ci)
+        self.assertIn("key -b 127.0.0.2 derm-runner@127.0.0.1 versions", ci)
+        self.assertIn('"User derm-runner from 127.0.0.2 not allowed because not listed in AllowUsers"', ci)
+        self.assertIn("ifconfig lo0 -alias 127.0.0.2", ci.split("cleanup() {")[1].split("\n}\n")[0])
 
 
 if __name__ == "__main__":

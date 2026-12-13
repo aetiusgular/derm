@@ -49,6 +49,7 @@ cleanup() {
 	set +e
 	echo "== clean up"
 	[ -n "$SSHD" ] && kill "$SSHD" 2>/dev/null
+	[ "${ALIAS:-0}" = 1 ] && limit 60 ifconfig lo0 -alias 127.0.0.2 </dev/null
 	id derm-runner >/dev/null 2>&1 && { echo "  LEFT: derm-runner, removed here"; limit 300 sysadminctl -deleteUser derm-runner >/dev/null 2>&1 </dev/null; }
 	dscl . -read /Groups/derm-runner >/dev/null 2>&1 && limit 60 dseditgroup -o delete derm-runner >/dev/null 2>&1 </dev/null
 	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
@@ -101,6 +102,12 @@ if ! dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep
 	STANDIN_ADDED=1
 fi
 echo "    $STANDIN is in com.apple.access_ssh before the block"
+
+# Where this runner's sshd reads the drop-in, and every Match before the
+# block runs (review round 8: CI run 49082461611's sshd -T gave no
+# forcecommand line). Tony's Mac: line 18 is the Include, no Match.
+echo "== sshd's Include and Match lines, before the block"
+sshd_layout /private/etc/ssh | sed 's/^/    /'
 
 log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
@@ -156,6 +163,28 @@ limit 60 ssh-keygen -q -t ed25519 -N '' -f "$S/other" </dev/null &&
 	out=$(limit 60 ssh -i "$S/other" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no \
 		-o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 versions </dev/null 2>&1)
 case $out in *"Permission denied"*) ok "another key is refused" ;; *) bad "another key: $out" ;; esac
+
+# From an address that is not in AllowUsers (the block's are 100.64.0.1 and,
+# in CI, loopback's 127.0.0.1 and ::1): sshd refuses derm-runner before any
+# key, and says so in its log (OpenSSH 10.2p1 auth.c:163-175, the same in
+# Apple's OpenSSH-354.120.2). 127.0.0.2 is an alias added to lo0 here.
+log "(b) from an address AllowUsers does not name"
+echo "== (b) from an address AllowUsers does not name"
+ALIAS=0
+if limit 60 ifconfig lo0 alias 127.0.0.2 up </dev/null; then
+	ALIAS=1
+	out=$(key -b 127.0.0.2 derm-runner@127.0.0.1 versions 2>&1)
+	case $out in *"mac-run: "*) bad "from 127.0.0.2 mac-run answered: $out" ;; *) ok "from 127.0.0.2 no step ran: $out" ;; esac
+	for _ in $(seq 20); do grep -q 'from 127.0.0.2 not allowed' "$S/sshd.log" && break; sleep 0.25; done
+	if grep -q "User derm-runner from 127.0.0.2 not allowed because not listed in AllowUsers" "$S/sshd.log"; then
+		ok "sshd: AllowUsers refused derm-runner from 127.0.0.2"
+	else
+		bad "sshd did not log AllowUsers' refusal of 127.0.0.2"
+		tail -n 20 "$S/sshd.log" | sed 's/^/    /'
+	fi
+else
+	bad "could not add 127.0.0.2 to lo0"
+fi
 
 log "the floor"
 echo "== the floor"

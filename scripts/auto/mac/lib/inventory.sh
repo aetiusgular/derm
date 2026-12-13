@@ -111,6 +111,103 @@ sudo_rules() {
 	done
 }
 
+# The Include and Match lines of sshd's own files, each with its file and
+# line (review round 8): where the drop-in is read, and any Match that could
+# come before its own. sshd takes keywords in any case and "Keyword=value"
+# (OpenSSH 10.2p1 servconf.c, strdelim); a commented line is none. No other
+# line, so no other keyword's value, is printed.
+sshd_layout() {
+	for _f in "$1/sshd_config" "$1"/sshd_config.d/*; do
+		[ -f "$_f" ] || continue
+		awk -v f="$_f" '
+			{ k = tolower($1); sub(/=.*/, "", k) }
+			k == "include" || k == "match" { sub(/^[[:space:]]+/, ""); print f ":" FNR ": " $0 }' "$_f"
+	done
+}
+
+# The names of sshd's host keys (review P-5): ssh-keygen -A may make them
+# and the undo removes those, so the inventory lists them. Names only.
+host_key_names() {
+	for _k in "$1"/ssh_host_*; do
+		[ -e "$_k" ] && printf '%s\n' "$_k"
+	done
+	return 0
+}
+
+# sshd's own answer for one connection, by sshd -T -C (OpenSSH 10.2p1
+# sshd.8:96-121): the user, and the address as addr and as host, since with
+# UseDNS no (the default, sshd_config.5 UseDNS) sshd takes the address for
+# the host name (auth.c:663-668). laddr and lport feed only Match
+# LocalAddress and LocalPort, which a test spec without them leaves
+# unmatched (servconf.c match_cfg_line); no file here has either.
+# Prints sshd's lines; when sshd gives no configuration (any exit but 0, or
+# no "port" line: dump_config prints every keyword, servconf.c), prints what
+# it said instead, and what it says with no -C, and fails (review round 8).
+sshd_t() {
+	_spec="user=$1,host=$2,addr=$2"
+	_out=$(sshd -T -C "$_spec" 2>/dev/null)
+	_rc=$?
+	if [ "$_rc" = 0 ] && printf '%s\n' "$_out" | grep -q '^port '; then
+		printf '%s\n' "$_out"
+		return 0
+	fi
+	echo "STOP: sshd -T -C $_spec: exit $_rc, $(printf '%s' "$_out" | grep -c '') lines, no configuration"
+	sshd -T -C "$_spec" 2>&1 >/dev/null | head -n 10 | sed 's/^/  sshd said: /'
+	_out=$(sshd -T 2>/dev/null)
+	echo "  sshd -T alone: exit $?, $(printf '%s' "$_out" | grep -c '') lines, $(printf '%s\n' "$_out" | grep '^forcecommand ')"
+	return 1
+}
+
+# The read-back of sshd for derm-runner (review M-3, round 8):
+#   sshd_readback <user> <rig address> <forced command> <key file> <AllowUsers entries>
+# From the rig's address, each value must be exactly the drop-in's and
+# AllowUsers exactly the entries given. From a wrong address (192.0.2.1,
+# RFC 5737, never a rig's) the forced command still holds, since the Match
+# is by user alone, and AllowUsers, whose entries are literal user@address
+# pairs, has none it could match, so sshd refuses the user there before any
+# key is read (sshd_config.5:164-185; auth.c:163-175). Prints each line it
+# checked; a line "STOP: ..." says what differs, and it fails.
+sshd_readback() {
+	_u=$1 _a=$2 _fc=$3 _kf=$4 _allow=$5 _wrong=192.0.2.1
+	# shellcheck disable=SC2086 # the entries, one word each, on purpose
+	_want=$(printf '%s\n' $_allow | sort | paste -sd' ' -)
+	for _from in "$_a" "$_wrong"; do
+		if ! _T=$(sshd_t "$_u" "$_from"); then
+			printf '%s\n' "$_T"
+			return 1
+		fi
+		for _kv in "forcecommand $_fc" "authorizedkeysfile $_kf" "authenticationmethods publickey" \
+			"passwordauthentication no" "kbdinteractiveauthentication no" "disableforwarding yes" "permittty no" \
+			"permituserrc no" "permittunnel no"; do
+			_got=$(printf '%s\n' "$_T" | awk -v k="${_kv%% *}" '$1 == k' | paste -sd'|' -)
+			if [ "$_got" != "$_kv" ]; then
+				echo "STOP: sshd for $_u from $_from: ${_kv%% *} is \"$_got\", not \"$_kv\""
+				return 1
+			fi
+			[ "$_from" = "$_a" ] && echo "$_got"
+		done
+		_got=$(printf '%s\n' "$_T" | awk '$1 == "allowusers" {print $2}' | sort | paste -sd' ' -)
+		if [ "$_got" != "$_want" ]; then
+			echo "STOP: sshd for $_u from $_from: allowusers is \"$_got\", not \"$_want\""
+			return 1
+		fi
+		[ "$_from" = "$_a" ] && echo "allowusers $_got"
+	done
+	for _e in $_want; do
+		case ${_e#"$_u"@} in
+		"$_e" | '' | *[!0-9a-f.:]*)
+			echo "STOP: the AllowUsers entry $_e is not one address for $_u"
+			return 1
+			;;
+		"$_wrong")
+			echo "STOP: AllowUsers lets $_u in from $_wrong"
+			return 1
+			;;
+		esac
+	done
+	echo "from $_wrong: AllowUsers refuses $_u (it names $_want alone); forcecommand $_fc holds there too"
+}
+
 inventory() {
 	printf '== users\n'
 	dscl . -list /Users UniqueID | awk '{print $1, $2}' | sort
@@ -150,6 +247,8 @@ inventory() {
 			printf 'absent\n'
 		fi
 	done
+	printf '== ssh host keys\n'
+	host_key_names /private/etc/ssh
 	printf '== sshd_config\n'
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
 }
