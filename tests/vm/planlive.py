@@ -6,8 +6,12 @@ A pass shows whether each harness asks its vendor, and which hosts. It shows
 nothing about derm's own tunnel: the tunnel here is a stand-in, since derm opens
 its own only inside its own commands, which a step cannot add. It keeps derm's
 rules as `crates/derm-cli/src/agents/tunnel.rs` writes them: a CONNECT to one of
-the harness's sign-in hosts (`run/harness.rs` `sign_in_hosts`) on 443 alone, with
-this run's proxy credential, to a public address, the bytes passed on unread.
+the hosts an account chat's tunnel admits (`run/harness.rs`
+`account_sign_in_hosts`, read from the build under test) on 443 alone, with this
+run's proxy credential, to a public address, the bytes passed on unread.
+
+"Asked the vendor" means a vendor host sent bytes back through the tunnel. It
+does not show that the plan was what the harness requested.
 
 - Claude Code: `claude --debug-file <f> auth status --json`. Of the debug file
   only three fixed lines are counted; nothing else of it is printed.
@@ -30,6 +34,7 @@ counts, a program a limit ended, and per harness "asked the vendor" and
 
 import base64
 import contextlib
+import errno
 import ipaddress
 import os
 import pwd
@@ -46,12 +51,22 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import planinfo  # noqa: E402
 
-# What derm's sign-in tunnel admits (crates/derm-cli/src/run/harness.rs
-# `sign_in_hosts`), and nothing more (review L-2).
-HOSTS = {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com"}}
-# Named in a row when asked, admitted or not: the hosts planinfo saw each ask for
-# (r-20261213-0404), and Codex's ChatGPT backend (`account_sign_in_hosts`).
-KNOWN = set().union(*HOSTS.values()) | {"api.anthropic.com", "chatgpt.com"}
+# What an account chat's tunnel admits (crates/derm-cli/src/run/harness.rs
+# `account_sign_in_hosts`, chat.rs `sign_in_route`), and nothing more (review
+# H-1). The step reads it from the build under test ([`hosts_from`]); this is
+# the same, for the tests.
+HOSTS = {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com", "chatgpt.com"}}
+# Named in a row when asked, admitted or not: those, and the host planinfo saw
+# Claude Code ask for (r-20261213-0404).
+KNOWN = set().union(*HOSTS.values()) | {"api.anthropic.com"}
+# Each harness's one outcome (review M-1).
+PLAN = "answered with a plan"
+NOTHING = "asked nothing"
+# The address of the control (review M-2), and what the account's table makes
+# of a connection to it: `reject with icmpx admin-prohibited`, EHOSTUNREACH for
+# TCP (packaging/linux/agent-user/accounts.py:286-291).
+CONTROL = ("1.1.1.1", 443)
+REFUSED = "EHOSTUNREACH"
 # Review L-1: planinfo's 30 s could cut a Codex renewal in half.
 LIMIT = 120
 # Claude Code's own debug lines about the plan (its binary, 2.1.346; V by read).
@@ -190,28 +205,92 @@ def has_plan(answer):
 
 
 def route(results):
-    """The last line, from each harness's (asked, answered with a plan)."""
-    quiet = [h for h, (a, _) in results.items() if not a]
-    planless = [h for h, (_, p) in results.items() if not p]
-    if not quiet and not planless:
+    """The last line, from each harness's outcome ([`outcome`])."""
+    other = [f"{h} {o}" for h, o in results.items() if o != PLAN]
+    if not other:
         return "route B: each harness asked its vendor and answered with a plan"
-    why = []
-    if quiet:
-        why.append(", ".join(quiet) + " did not ask the vendor")
-    if planless:
-        why.append(", ".join(planless) + " answered with no plan")
-    return "route A needed: " + "; ".join(why)
+    return "route A needed: " + "; ".join(other)
 
 
-def direct(user):
-    """Review L-4: a connection as the account, past the tunnel, to a public
-    address: None when it fails, as the account's firewall table makes it."""
+def hosts_from(path):
+    """`account_sign_in_hosts` as `run/harness.rs` at `path` writes it, by
+    harness, port 443 alone; anything else that is not plain is refused."""
+    import re
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        raise planinfo.Told(f"derm's host list was not read ({type(e).__name__})") from None
+    consts = dict(re.findall(r'pub const (\w+): &str = "([^"]+)";', text))
+
+    def arms(name):
+        m = re.search(r"pub fn " + name + r"\(id: &str\)[^{]*\{\s*match id \{(.*?)\n    \}", text, re.S)
+        if not m:
+            raise planinfo.Told(f"derm's {name} was not read")
+        return dict(re.findall(r'"([a-z-]+)" => (&\[[^\]]*\])', m[1])), "_ => sign_in_hosts(id)" in m[1]
+
+    def hosts(words):
+        out = set()
+        for w in re.findall(r'"([^"]+)"|(\b[A-Z_]+\b)', words):
+            host, _, port = (w[0] or consts.get(w[1], "")).rpartition(":")
+            if port != "443" or not re.fullmatch(r"[a-z0-9.-]+", host):
+                raise planinfo.Told("derm's host list holds something not plain")
+            out.add(host)
+        return out
+
+    plain, _ = arms("sign_in_hosts")
+    account, falls = arms("account_sign_in_hosts")
+    got = {}
+    for h in ("claude-code", "codex"):
+        words = account.get(h) or (plain.get(h) if falls else None)
+        if words is None:
+            raise planinfo.Told(f"derm's host list has no {h}")
+        got[h] = hosts(words)
+    return got
+
+
+def outcome(rows, plan):
+    """One of the harness's outcomes (review M-1), each in words of its own."""
+    if any(r[1] == "passed" and r[3] > 0 for r in rows):
+        return PLAN if plan else "asked the vendor and answered with no plan"
+    refused = sorted({r[0] for r in rows if r[1] == "refused: not derm's"})
+    if refused:
+        return "asked only hosts derm refuses: " + ", ".join(refused)
+    return "reached no vendor host" if rows else NOTHING
+
+
+def reach(user):
+    """A connection to CONTROL, as root (`user` None) or as the account:
+    "connected", or the error's name."""
+    if user is None:
+        try:
+            socket.create_connection(CONTROL, 5).close()
+            return "connected"
+        except OSError as e:
+            return errno.errorcode.get(e.errno, "no errno") if e.errno else type(e).__name__
     who = pwd.getpwnam(user)
-    code = ("import socket\ntry:\n    socket.create_connection(('1.1.1.1', 443), 5)\n"
-            "    print('connected')\nexcept OSError:\n    pass\n")
+    code = ("import errno, socket, sys\ntry:\n    socket.create_connection((sys.argv[1], int(sys.argv[2])), 5).close()\n"
+            "    print('connected')\nexcept OSError as e:\n"
+            "    print(errno.errorcode.get(e.errno, 'no errno') if e.errno else type(e).__name__)\n")
     r = subprocess.run(["setpriv", f"--reuid={who.pw_uid}", f"--regid={who.pw_gid}", "--clear-groups", "--no-new-privs", "--",
-                        sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=30, check=False)
-    return "connected" if "connected" in r.stdout else None
+                        sys.executable, "-I", "-c", code, CONTROL[0], str(CONTROL[1])],
+                       capture_output=True, text=True, timeout=30, check=False)
+    word = r.stdout.strip()
+    return word if word.isidentifier() else "no answer"
+
+
+def control(user):
+    """Review M-2: root reaches CONTROL, and the account is refused by its
+    table's own reject. None when both hold, else why not."""
+    root = reach(None)
+    if root != "connected":
+        return f"not settled: root cannot reach {CONTROL[0]}:{CONTROL[1]} either ({root})"
+    account = reach(user)
+    if account == "connected":
+        return "the account reached the internet without the tunnel"
+    if account != REFUSED:
+        return f"not settled: the account's connection failed with {account}, not {REFUSED}"
+    return None
 
 
 def one(harness, user, store, results=None):
@@ -250,18 +329,23 @@ def one(harness, user, store, results=None):
         yes = asked(harness, rows), has_plan(got[0] if got else None)
         print(f"{harness}: asked the vendor: {'yes' if yes[0] else 'no'}")
         print(f"{harness}: answered with a plan: {'yes' if yes[1] else 'no'}")
+        said = outcome(rows, yes[1])
+        print(f"{harness}: outcome: {said}")
         if results is not None:
-            results[harness] = yes
+            results[harness] = said
         tunnel.close()
         if home.startswith("/var/tmp/planlive-"):
             shutil.rmtree(home, ignore_errors=True)
         sys.stdout.flush()
 
 
-def main(user, stores):
+def main(user, stores, harness_rs=None):
     planinfo.on_term()
-    if direct(user):
-        raise planinfo.Told("the account reached the internet without the tunnel")
+    why = control(user)
+    if why:
+        raise planinfo.Told(why)
+    if harness_rs:
+        HOSTS.update(hosts_from(harness_rs))
     bad, results = 0, {}
     for h in ("claude-code", "codex"):
         if not stat.S_ISDIR(os.stat(f"{stores}/{h}").st_mode):

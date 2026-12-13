@@ -6,6 +6,7 @@ import contextlib
 import io
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -164,7 +165,7 @@ class Real(unittest.TestCase):
 
             with mock.patch.object(planinfo, "claude", claude), mock.patch.object(planinfo, "codex", codex), \
                     mock.patch.object(planlive.os, "chown"), mock.patch.object(planlive.pwd, "getpwnam"), \
-                    mock.patch.object(planlive, "direct", return_value=None), \
+                    mock.patch.object(planlive, "control", return_value=None), \
                     mock.patch.object(planlive.Tunnel, "connect", lambda _, host: socket.create_connection(up.getsockname())), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 rc = planinfo.safely(planlive.main, "me", d)
@@ -179,9 +180,6 @@ class Real(unittest.TestCase):
             self.assertNotIn(S, text)
             self.assertTrue(text.endswith("PASS: route B: each harness asked its vendor and answered with a plan\n"), text)
 
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Round1(unittest.TestCase):
@@ -227,13 +225,16 @@ class Round1(unittest.TestCase):
             self.assertEqual(planinfo.killed, ["claude"])
 
     def test_l2_only_derms_sign_in_hosts_and_public_addresses(self):
-        self.assertEqual(planlive.HOSTS, {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com"}})
+        # Changed in fix round 2 (H-1): an account chat's tunnel admits
+        # `account_sign_in_hosts` (run/harness.rs:98, chat.rs:906), which for
+        # Codex is chatgpt.com too; round 1 took `sign_in_hosts` and refused it.
+        self.assertEqual(planlive.HOSTS, {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com", "chatgpt.com"}})
         t = planlive.Tunnel(planlive.HOSTS["codex"])
         self.addCleanup(t.close)
-        c, got = ask(t, "CONNECT chatgpt.com:443 HTTP/1.1\r\n")
+        c, got = ask(t, "CONNECT api.anthropic.com:443 HTTP/1.1\r\n")
         c.close()
         self.assertIn("403", got)
-        self.assertEqual(t.seen[-1][:2], ["chatgpt.com", "refused: not derm's"])
+        self.assertEqual(t.seen[-1][:2], ["api.anthropic.com", "refused: not derm's"])
         for addr in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "::1", "100.64.0.1"):
             with mock.patch.object(t, "lookup", return_value=[(0, 0, 0, "", (addr, 443))]):
                 c, got = ask(t, "CONNECT auth.openai.com:443 HTTP/1.1\r\n")
@@ -253,9 +254,10 @@ class Round1(unittest.TestCase):
         self.assertTrue(planlive.has_plan(answers["codex"]))
         self.assertFalse(planlive.has_plan({"subscriptionType": "canary"}))
         self.assertFalse(planlive.has_plan({"account": None}))
-        both = {h: (True, True) for h in rows}
+        # Changed in fix round 2 (M-1): the route takes each harness's outcome.
+        both = {h: planlive.PLAN for h in rows}
         self.assertEqual(planlive.route(both), "route B: each harness asked its vendor and answered with a plan")
-        self.assertTrue(planlive.route({**both, "claude-code": (False, True)}).startswith("route A needed: claude-code"))
+        self.assertTrue(planlive.route({**both, "claude-code": planlive.NOTHING}).startswith("route A needed: claude-code"))
 
     def test_l3_a_harness_that_never_asked_does_not_pass(self):
         with tempfile.TemporaryDirectory() as d:
@@ -270,7 +272,7 @@ class Round1(unittest.TestCase):
 
             with mock.patch.object(planinfo, "claude", claude), mock.patch.object(planinfo, "codex", codex), \
                     mock.patch.object(planlive.os, "chown"), mock.patch.object(planlive.pwd, "getpwnam"), \
-                    mock.patch.object(planlive, "direct", return_value=None), \
+                    mock.patch.object(planlive, "control", return_value=None), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 rc = planinfo.safely(planlive.main, "me", d)
             text = out.getvalue()
@@ -279,11 +281,14 @@ class Round1(unittest.TestCase):
                 self.assertIn(f"{h}: asked the vendor: no\n", text)
                 self.assertIn(f"{h}: answered with a plan: yes\n", text)
             self.assertNotIn("PASS", text)
-            self.assertTrue(text.endswith("FAIL: route A needed: claude-code, codex did not ask the vendor\n"), text)
+            # Changed in fix round 2 (M-1): the outcome by name.
+            self.assertTrue(text.endswith("FAIL: route A needed: claude-code asked nothing; codex asked nothing\n"), text)
 
     def test_l4_a_direct_connection_must_fail(self):
-        with mock.patch.object(planlive, "direct", return_value="connected"), mock.patch.object(planlive.os, "stat"), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
+        # Changed in fix round 2 (M-2): the control is root's reach, then the
+        # account's refusal; a connection as the account still fails the step.
+        with mock.patch.object(planlive, "reach", side_effect=["connected", "connected"]), \
+                mock.patch.object(planlive.os, "stat"), contextlib.redirect_stdout(io.StringIO()) as out:
             rc = planinfo.safely(planlive.main, "me", "/stores")
         self.assertEqual((rc, out.getvalue()), (1, "FAIL: the account reached the internet without the tunnel\n"))
 
@@ -299,3 +304,82 @@ class Round1(unittest.TestCase):
             self.assertEqual(planlive.debug_lines(str(fifo)), "not a plain file")
             self.assertEqual(planlive.debug_lines(str(real))[planlive.LINES[0]], 1)
             self.assertIsNone(planlive.debug_lines(str(Path(d, "none"))))
+
+
+class Round2(unittest.TestCase):
+    """Fix round 2 of the review of 176b2fd3: H-1, M-1, M-2, L-7 to L-9."""
+
+    def test_h1_the_hosts_are_derms_account_route_read_from_its_source(self):
+        rust = VM.parents[1] / "crates/derm-cli/src/run/harness.rs"
+        got = planlive.hosts_from(str(rust))
+        self.assertEqual(got, {"claude-code": {"platform.claude.com"}, "codex": {"auth.openai.com", "chatgpt.com"}})
+        self.assertEqual(planlive.HOSTS, got, "the default is the source's")
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d, "harness.rs")
+            bad.write_text("pub fn sign_in_hosts(id: &str) {}\n")
+            with self.assertRaises(planinfo.Told):
+                planlive.hosts_from(str(bad))
+            odd = Path(d, "odd.rs")
+            text = rust.read_text().replace('"auth.openai.com:443", CODEX_BACKEND', '"auth.openai.com:8443", CODEX_BACKEND')
+            odd.write_text(text)
+            with self.assertRaises(planinfo.Told):
+                planlive.hosts_from(str(odd))
+
+    def test_m1_each_outcome_has_its_own_words(self):
+        passed, refused = ["platform.claude.com", "passed", 9, 9], ["api.anthropic.com", "refused: not derm's", 0, 0]
+        other = ["another name", "refused: not derm's", 0, 0]
+        cases = {
+            planlive.PLAN: ([passed], True),
+            planlive.NOTHING: ([], False),
+            planlive.NOTHING + " ": ([], True),
+            "asked only hosts derm refuses: api.anthropic.com": ([refused], True),
+            "asked only hosts derm refuses: another name, api.anthropic.com": ([refused, other], False),
+            "asked the vendor and answered with no plan": ([passed], False),
+            "reached no vendor host": ([["platform.claude.com", "no way to the host", 0, 0]], False),
+        }
+        for want, (rows, plan) in cases.items():
+            self.assertEqual(planlive.outcome(rows, plan), want.strip(), rows)
+        a = planlive.route({"claude-code": "asked only hosts derm refuses: api.anthropic.com", "codex": planlive.PLAN})
+        b = planlive.route({"claude-code": planlive.NOTHING, "codex": planlive.PLAN})
+        self.assertNotEqual(a, b)
+        self.assertEqual(a, "route A needed: claude-code asked only hosts derm refuses: api.anthropic.com")
+        self.assertEqual(b, "route A needed: claude-code asked nothing")
+
+    def test_m2_the_control_passes_only_on_the_firewalls_refusal(self):
+        for root, account, want in (
+            ("connected", "EHOSTUNREACH", None),
+            ("connected", "connected", "the account reached the internet without the tunnel"),
+            ("ETIMEDOUT", "EHOSTUNREACH", "not settled: root cannot reach 1.1.1.1:443 either (ETIMEDOUT)"),
+            ("connected", "ETIMEDOUT", "not settled: the account's connection failed with ETIMEDOUT, not EHOSTUNREACH"),
+            ("connected", "ENETUNREACH", "not settled: the account's connection failed with ENETUNREACH, not EHOSTUNREACH"),
+        ):
+            with mock.patch.object(planlive, "reach", side_effect=[root, account]) as r:
+                self.assertEqual(planlive.control("me"), want, (root, account))
+            self.assertEqual([c.args for c in r.call_args_list][0], (None,), "root first")
+        with mock.patch.object(planlive, "reach", side_effect=["ETIMEDOUT", "EHOSTUNREACH"]), \
+                mock.patch.object(planlive.os, "stat"), contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = planinfo.safely(planlive.main, "me", "/stores")
+        self.assertEqual(rc, 1)
+        self.assertNotIn("PASS", out.getvalue())
+        self.assertIn("not settled", out.getvalue())
+
+    def test_l7_the_step_has_420_s(self):
+        self.assertIn("# timeout: 420\n", (VM / "steps/planlive.sh").read_text())
+
+    def test_l8_run_directly_the_file_runs_every_test(self):
+        import ast
+        tree = ast.parse(Path(__file__).read_text())
+        defined = sum(1 for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"))
+        if os.environ.get("PLANLIVE_INNER"):
+            return
+        r = subprocess.run([sys.executable, "-I", __file__], capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "PLANLIVE_INNER": "1"}, cwd=str(Path(__file__).parent))
+        self.assertIn(f"Ran {defined} tests", r.stderr, r.stderr[-500:])
+
+    def test_l9_asked_the_vendor_is_said_to_mean_bytes_back(self):
+        for f in ("steps/planlive.sh", "planlive.py"):
+            self.assertIn("a vendor host sent bytes back", (VM / f).read_text(), f)
+
+
+if __name__ == "__main__":
+    unittest.main()
