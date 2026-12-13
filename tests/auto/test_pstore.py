@@ -73,7 +73,7 @@ class Pstore(AutoCase):
     def boot(self, pstore):
         rs = self.tmp / "rs"
         rs.mkdir(exist_ok=True)
-        self.write_cfg(root_state=str(rs), pstore_dir=str(pstore), bins={"journalctl": "/nonexistent"})
+        self.write_cfg(root_state=str(rs), pstore_dir=str(pstore), bins={"journalctl": self.absent})
         return recover.boot(recover.load_cfg(), lambda *a, **k: True), rs
 
     def test_the_boot_report_names_the_panic(self):

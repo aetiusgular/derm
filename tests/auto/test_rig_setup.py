@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import REPO
+from helpers import REPO, URL_KEYS
 
 SETUP = REPO / "scripts" / "auto" / "rig-setup.sh"
 UNDO = REPO / "scripts" / "auto" / "rig-undo.sh"
@@ -71,7 +71,13 @@ class Setup(unittest.TestCase):
     def test_the_launchers_run_from_the_installed_copy(self):
         with tempfile.TemporaryDirectory() as d:
             sh(SETUP, "--no-system", "--prefix=" + d)
-            env = dict(os.environ, DERM_AUTO_CONFIG="/nonexistent")
+            # A stand-in config of the test's own (review round 19, TG-2): a
+            # missing one gives DEFAULTS, which name real hosts, and under
+            # DERM_AUTO_TEST=1 load_cfg refuses them (common.RealHostError).
+            cfg = Path(d) / "test-config.json"
+            cfg.write_text(json.dumps({"results_remote": str(Path(d) / "results.git"),
+                                       **{k: "http://127.0.0.1:9/" for k in URL_KEYS}}))
+            env = dict(os.environ, DERM_AUTO_CONFIG=str(cfg))
             p = subprocess.run([str(Path(d) / "usr/local/lib/derm-auto/bin/auto-limits"), "detect", "codex",
                                 str(REPO / "tests/auto/standins/limits/codex-nodate.txt")],
                                capture_output=True, text=True, env=env)

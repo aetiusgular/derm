@@ -60,6 +60,10 @@ class AutoCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
+        # A program path with nothing at it, inside the case's own folder. Never
+        # /nonexistent: on some hosts it is a folder, and running a folder is
+        # EACCES, not ENOENT (review round 19).
+        self.absent = str(self.tmp / "absent")
         (self.tmp / "etc" / "secrets").mkdir(parents=True)
         (self.tmp / "var").mkdir()
         # Results repository: a bare remote and the worker's clone.

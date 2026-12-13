@@ -212,7 +212,7 @@ class Reachability(AutoCase):
         nmcli.write_text("#!/bin/sh\necho connected\n")
         nmcli.chmod(0o755)
         self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
-                             "nmcli": str(nmcli), "loginctl": "/nonexistent", "journalctl": "/nonexistent"},
+                             "nmcli": str(nmcli), "loginctl": self.absent, "journalctl": self.absent},
                        pause_dir=str(self.tmp / "p"), root_state=str(self.tmp / "rs"), proc=str(self.tmp / "noproc"))
         with mock.patch.object(recover, "internet_ok", lambda *a, **k: inet), \
                 mock.patch.dict(os.environ, {"STANDIN_TAILSCALE_SELF_ONLINE": "true"}):
@@ -361,7 +361,7 @@ class Census(AutoCase):
             os.symlink(dev, fd / "3")
         bins = REPO / "tests" / "auto" / "standins" / "bin"
         self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
-                             "loginctl": "/nonexistent", "nmcli": "/nonexistent", "journalctl": "/nonexistent"},
+                             "loginctl": self.absent, "nmcli": self.absent, "journalctl": self.absent},
                        proc=str(proc), pause_dir=str(self.tmp / "p"), root_state=str(self.tmp / "rs"))
         return recover.load_cfg()
 
@@ -439,7 +439,7 @@ class AfterARecoveryReboot(AutoCase):
         (rs / "recover.json").write_text(json.dumps({"netDown": "2026-12-04T18:26:33Z", "netActs": [
             "NetworkManager", "tailscaled", "reboot"], "rebooted": "network", "held": "x"}))
         self.write_cfg(root_state=str(rs), pstore_dir=str(self.tmp / "ps"),
-                       bins={"journalctl": "/nonexistent"})
+                       bins={"journalctl": self.absent})
         recover.boot(recover.load_cfg(), lambda *a, **k: True)
         st = json.loads((rs / "recover.json").read_text())
         self.assertNotIn("netDown", st)

@@ -142,7 +142,7 @@ class F7Gpu(AutoCase):
     def test_f7_a_hung_gpu_still_reads_tonys_gpu_job(self):
         bins = REPO / "tests" / "auto" / "standins" / "bin"
         self.write_cfg(bins={"nvidia-smi": str(bins / "nvidia-smi"), "tailscale": str(bins / "tailscale"),
-                             "loginctl": "/nonexistent", "nmcli": "/nonexistent", "journalctl": "/nonexistent"},
+                             "loginctl": self.absent, "nmcli": self.absent, "journalctl": self.absent},
                        proc=str(self._proc([(30, "python3", "/dev/nvidia-uvm")])), pause_dir=str(self.tmp / "p"),
                        root_state=str(self.tmp / "rs"))
         with mock.patch.dict(os.environ, {"STANDIN_NVSMI": "lost"}):
