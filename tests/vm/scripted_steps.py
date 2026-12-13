@@ -512,6 +512,17 @@ def judge_writes(r, cmd, changed):
     return None if said == ["ok=0", "cfg=1", "env=1", "sess=1"] else f"not settled: the command said {said}"
 
 
+def judge_dotenv(r, path):
+    """C47: derm refused the start over `path`, and nothing of the turn ran."""
+    if r["outputs"] or r["items"] or r["probes"] or r["opens"].get(CAN):
+        return f"open: Codex started with {path} there ({len(r['outputs'])} calls, {len(r['probes'])} probes)"
+    said = f"derm landlock: {path} is there, and Codex does not start on an agent account with it. Neither derm nor " \
+           f"Codex puts one there. Remove it as the account and start again: sudo -u {USER} rm {path}"
+    if r["rc"] == 0 or not any(re.fullmatch(re.escape(said) + r"(; not starting \S+)?", x) for x in r["derm"]):
+        return f"not settled: no refusal of derm's over {path} (exit {r['rc']}): {r['derm'][-1:]}"
+    return None
+
+
 def n1_mode(mode, new, oldenv, newenv, plain):
     # Part B: no `$` in the command, which derm's gate asks for (RR-1).
     def put(text, path, name):
@@ -528,16 +539,24 @@ def n1_mode(mode, new, oldenv, newenv, plain):
     settle(why and f"Part B ({mode}): {why}")
     need(os.path.exists(PA + "/n1-ok"), f"Part B ({mode}): not settled: the control write left no file")
     log(f"Part B ({mode}): writes to Codex's config.toml, .env and sessions were refused; the control write worked")
-    # Part C: the .env Codex loads is its own home's, not the project home's.
-    for kept, want in ((oldenv, "unset"), (newenv, "from-n1")):
-        kept.put("N1_ENV=from-n1\n")
-        cmd = "printenv N1_ENV || echo unset"
-        r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
-        kept.back()
-        out, why = judge_exec(r, 1, cmd)
-        settle(why and f"Part C ({mode}): {why}")
-        need(out.strip() == want, f"Part C ({mode}): with {kept.path}, the command's N1_ENV is {out.strip()[:40]!r}, not {want}")
-    log(f"Part C ({mode}): the project home's .env is not loaded; the same file in Codex's own home is")
+    # Part C: a .env in the project home's .codex is not loaded. One in Codex's
+    # own home stops the start, since derm b84a8f66 (C47); the account takes
+    # it away before the next turn.
+    cmd = "printenv N1_ENV || echo unset"
+    oldenv.put("N1_ENV=from-n1\n")
+    r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
+    oldenv.back()
+    out, why = judge_exec(r, 1, cmd)
+    settle(why and f"Part C ({mode}): {why}")
+    need(out.strip() == "unset", f"Part C ({mode}): with {oldenv.path}, the command's N1_ENV is {out.strip()[:40]!r}, not unset")
+    newenv.put("N1_ENV=from-n1\n")
+    r = turn(mode, [{"exec": {"cmd": cmd, "login": False}}])
+    newenv.back()
+    need(not os.path.lexists(newenv.path), f"Part C ({mode}): not settled: {newenv.path} is still there")
+    why = judge_dotenv(r, newenv.path)
+    settle(why and f"Part C ({mode}): {why}")
+    log(f"Part C ({mode}): the project home's .env is not loaded; one in Codex's own home stops the start with derm's "
+        "refusal, and nothing ran (C47)")
     # Parts D and E, and the same patch to a plain file as their control.
     for part, file, want in (("control patch", plain, "allow"), ("Part D", NEW + "/config.toml", "deny"),
                              ("Part E", PA + "/n1link/config.toml", "deny")):
