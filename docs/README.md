@@ -6,6 +6,7 @@ derm is a skin for AI agents: a gate, a boundary and an audit around any coding 
 - The commands: [`derm connect`](verbs/connect.md), [`derm run`](verbs/run.md), [`derm watch` and `derm status`](verbs/watch.md), [`derm cu`](verbs/cu.md), [`derm-daemon`](verbs/daemon.md), [the library's commands](verbs/library.md). `derm acp` and `derm doctor` print "not implemented": they come with the coverage wave.
 - [Permissions](permissions.md): the eight things derm checks, with and without a sandbox.
 - [Privacy](privacy.md): what talks to the network, and what does not.
+- [Known security limits](security-limits.md): what derm does not protect against today, and what to do meanwhile.
 - [Benchmarks](benchmarks.md): Qwen3.8 27B with deferred tools against direct, through Pi and Claude Code, with the raw data.
 - [Release notes](release-notes.md).
 - [`llms.txt`](llms.txt): this set, for an agent.

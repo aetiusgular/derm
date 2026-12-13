@@ -10,6 +10,12 @@
 # Never run it on a person's Mac. Written for /bin/bash 3.2.
 set -u
 export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
+# such a program started, stops unless DERM_TEST_HOME says which home is
+# meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
+# root helper gets no variable through sudo (its rule has no SETENV), so the
+# builds run from copies outside the build folder, which the guard leaves be.
+export DERM_TEST_HOME=record
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] && [ "$(uname -s)" = Darwin ] || { echo "run as root on macOS" >&2; exit 2; }
 P="${SUDO_USER:-}"
@@ -33,13 +39,15 @@ cleanup() {
 	[ -f "$S/settings.before" ] && install -o "$P" -m 0600 "$S/settings.before" "$SET"
 	rm -rf "$S"
 }
-install -d -m 0755 "$S" "$S/bin"
+install -d -m 0755 "$S" "$S/bin" "$S/built"
+install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DERM_TEST" "$S/built/derm-test" || { echo "could not copy the builds" >&2; exit 1; }
+DERM_CI_DERM="$S/built/derm" DERM_CI_DERM_TEST="$S/built/derm-test"
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 [ -f "$SET" ] && cp "$SET" "$S/settings.before"
 trap cleanup EXIT
 # The person's harnesses: each says that it ran, and as whom.
 for h in claude codex pi other; do printf '#!/bin/bash\nid -un >>%s/log/ran\n' "$S" >"$S/bin/$h" && chmod 0755 "$S/bin/$h"; done
-derm() { (cd "$S/web" && sudo -n -H -u "$P" /usr/bin/env PATH="$S/bin:$PATH" "$@" </dev/null 2>&1); }
+derm() { (cd "$S/web" && sudo -n -H -u "$P" /usr/bin/env DERM_TEST_HOME=record PATH="$S/bin:$PATH" "$@" </dev/null 2>&1); }
 # The sign-ins in auto mode, so that nothing but the refusal stops a chat.
 settings() { printf '{"version":1,"signin":{"claude-code":"auto","codex":"auto"}%s}' "$1" >"$S/set" && install -d -o "$P" -m 0700 "$PH/.derm" && install -o "$P" -m 0600 "$S/set" "$SET"; }
 system_now() {

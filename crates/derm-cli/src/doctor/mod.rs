@@ -1565,7 +1565,7 @@ pub fn run_fixture(id: &str, env: &Env, probes: &Probes) -> Value {
         };
         cmd.current_dir(&work)
             .env_clear()
-            .envs(derm_core::runtime::home_from_env().then_some(("DERM_TEST_HOME", "env")))
+            .envs(derm_core::runtime::test_home())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

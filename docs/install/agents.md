@@ -24,7 +24,7 @@ GitHub makes the source archive from the tag on request: it is not in `SHA256SUM
 
 | Agent | Install | Fails open? |
 |---|---|---|
-| Claude Code | `claude plugin marketplace add aetiusgular/derm`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
+| Claude Code | `claude plugin marketplace add 'aetiusgular/derm#v<version>'`, then `claude plugin install derm@derm` (from a folder: `claude plugin marketplace add "$PWD"`) | No: `onFailure: "block"` |
 | Codex | `codex plugin marketplace add aetiusgular/derm --ref v<version>`, then `codex plugin add derm@derm`, then trust both hooks in `/hooks` (from a folder: `codex plugin marketplace add "$PWD"`) | Yes: Codex lets a call through when its hook process dies |
 | Pi | `pi install "$PWD/packages/derm-pi"` (Pi cannot install a subfolder of a git source) | No: Pi blocks on a handler error |
 | oh-my-pi | `omp install "$PWD/packages/derm-pi"` | No |
@@ -55,7 +55,7 @@ In print mode (`-p`) Cursor CLI still asks its own approval for an MCP call derm
 
 Cursor's CLI also runs Claude Code's hooks, derm's plugin hook included, wherever the plugin is enabled (Cursor's "third-party hooks", on by default: [Third-party hooks](https://cursor.com/docs/reference/third-party-hooks)). derm's Claude Code hook knows Cursor's input: when derm's own Cursor gate is registered in `~/.cursor/hooks.json`, failing closed, it gives no decision and the Cursor gate decides, once; when it is not, it blocks every Cursor call and says to run `derm connect cursor --gate`, or to turn off Third-Party Imports in Cursor's settings. `derm run cursor` starts `cursor-agent` with a chat token, so an ask reaches `derm watch --approve`.
 
-Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI, [Build plugins](https://developers.openai.com/codex/plugins/build.md); `derm status` prints it with your version). Claude Code's marketplace added by name follows the repository's default branch, which can be ahead of the release you installed; to pin it, add a folder checked out at the tag instead. The folder installs (`--link`, `file://`, `pi install <folder>`) read the folder in place, so keep it where it is.
+Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI, [Build plugins](https://developers.openai.com/codex/plugins/build.md); `derm status` prints it with your version). Claude Code pins it with `#v<version>` ([Add a marketplace](https://code.claude.com/docs/en/plugins/install); `derm status` prints it with your version). Without that its marketplace follows the repository's default branch, which can be ahead of the release you installed. The folder installs (`--link`, `file://`, `pi install <folder>`) read the folder in place, so keep it where it is.
 
 ## Claude Code under managed settings
 
@@ -74,7 +74,7 @@ Codex pins the marketplace to the release's tag with `--ref v<version>` (OpenAI,
 }
 ```
 
-Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist blocks every source it does not name, the official marketplace included). For a clone on disk, use `{ "source": "directory", "path": "/abs/path/derm" }` in both places. Set `"disableSideloadFlags": true` as well, or `claude --plugin-dir` can still load another copy for a session. Not yet run on a managed machine.
+Add the other marketplaces you allow to `strictKnownMarketplaces` (an allowlist blocks every source it does not name, the official marketplace included). For a clone on disk, use `{ "source": "directory", "path": "/abs/path/derm" }` in both places. As written above, the marketplace follows the default branch; to stay on a release, use a clone checked out at its tag. Set `"disableSideloadFlags": true` as well, or `claude --plugin-dir` can still load another copy for a session. Not yet run on a managed machine.
 
 `derm status` lists each agent it knows, whether its gate is registered, and whether that agent fails open. The full coverage, built and planned, is in the [README](../../README.md#harness-coverage); each agent's hook contract in [`contracts/hook-dialects.md`](../../contracts/hook-dialects.md).
 
@@ -123,8 +123,13 @@ The setting is read from that file and nowhere else. It is off when the file is 
 - **The plugins for Codex, Gemini CLI, Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw, Amp and Cline run only an installed derm**: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin`. A derm kept elsewhere (`~/.cargo/bin`, a checkout) no longer serves them, also under `derm run`, which warns.
 - **`HOME` must be your account's home folder** for `derm run`, `acp`, `connect`, `init` and `setup`. They stop and say so when it is not.
 
+## Files that run later
+
+An `allow` rule for a write or a shell tool still asks when the call writes, or a command names, a file that runs later without anyone starting it: agents' settings, hooks and MCP files, git hooks, CI files, editor folders, shell start-up files, package managers' settings, systemd user units, autostart entries and LaunchAgents. A file tool's path is checked where it really leads, and a path that is not plain asks: one longer than 4,096 characters, with quotes or spaces at its ends, with a control character, with a backslash (except on Windows), with a variable at its start, or an address derm does not know. A name with an invisible character, a special space or letters not in Unicode's composed form asks unless that exact file is already there, so a macOS screenshot can be edited, and asks when it is moved to a new name. A shell command that only reads such a file asks too (`cat .npmrc`), and no `allow` rule lifts that. Every field of an edit that names a path counts, and every file in a patch. A patch (`apply_patch`, Hermes's `patch`) runs only when the whole of it is in Codex's own format; any other form asks: a unified diff, text before or after, a looser spelling, an `Environment ID` line. **oh-my-pi's own write and edit tools, `lsp` and `notebook` pass only with one path and plain text.** Every other field or body asks: we could not check what those tools do with one, or what they usually send, so they may ask every time. An MCP tool is looked at unless its name starts with a word that says it reads (`get_`, `read_`, `list_`), so one that writes under such a name may not be seen. derm's own code counts too: the package of the gate that is running, and derm's installed programs. If you work on that package in the clone you installed from, every write there asks, and so does a shell command that names the package; the rest of the clone does not. Install from a second clone to avoid that. `package.json` and `Makefile` do not ask. A script an agent runs can still write any of these files, and so can a shell command through a link that is already there: use a sandbox or keep the shell on `ask`.
+
 ## Before you rely on it
 
+- Text typed into a program that is already running in Codex's shell (`write_stdin`) never reaches derm. So allowing or approving an interactive `bash` or `python3` allows whatever is typed into it later.
 - A gate inside an agent runs with the agent's rights and in the agent's environment. It stops calls; it is not a sandbox. Use `derm run --boundary srt` or `sbx` for one.
 - The chat token `derm run` gives an agent is in the agent's environment, so the agent's own shell can read it (by design: it can only post into its own chat).
 - An approver started outside the agent's process tree can still answer the agent's asks (open finding S2). Run `derm watch --approve` only from your own terminal.

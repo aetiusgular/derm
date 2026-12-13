@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { startFakeDaemon, type FakeDaemon } from "../../derm-claude-plugin/src/testing/fakeDaemon.ts";
-import { given } from "../../derm-claude-plugin/src/testing/given.ts";
+import { given, scratchEnv } from "../../derm-claude-plugin/src/testing/given.ts";
 import { REDACTED } from "./core/redact.ts";
 import { CLINE_SHELL_TOOLS, Unreadable, answerRequest, beforeTool, defaultDeps, gateCallOf, shellCommandsOf, type BeforeToolContext, type Deps } from "./cline.ts";
 import { overBudget } from "./budget.ts";
@@ -301,7 +301,7 @@ describe("the plugin module", () => {
       'counting = true; mod.default.setup({}, { cwd: "/nonexistent-derm-session" });',
       "process.stdout.write(JSON.stringify({ seen }));",
     ].join("\n");
-    const out = JSON.parse(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8", env: { ...process.env, DERM_POLICY: "/nonexistent/derm-policy.json" } }));
+    const out = JSON.parse(execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8", env: { ...scratchEnv(), DERM_POLICY: "/nonexistent/derm-policy.json" } }));
     expect(out.seen).toEqual([]);
   });
   it("imports only node: built-ins and files inside src/, so the folder can be copied whole", async () => {

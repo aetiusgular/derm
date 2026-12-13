@@ -15,6 +15,12 @@ export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
 [ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
 [ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
+# derm's test-home guard (S-8): a debug derm in a Cargo build folder, or one
+# such a program started, stops unless DERM_TEST_HOME says which home is
+# meant. These checks mean the runner's real home: DERM_TEST_HOME=record. The
+# root helper gets no variable through sudo (its rule has no SETENV), so the
+# builds run from copies outside the build folder, which the guard leaves be.
+export DERM_TEST_HOME=record
 
 G=derm-ci GID=4911 A=derm-cia AU=611 B=derm-cib BU=612
 S=/private/tmp/derm-ci          # root's: what root runs or trusts
@@ -420,6 +426,8 @@ derm_blocks() {
 	install -d -o root -g wheel -m 0755 "$LIB" "$LIB/bin"
 	install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm"
 	install -o root -g wheel -m 0755 "$DERM_CI_DERM" "$LIB/bin/derm-macos-account"
+	# The test binary from a copy (the guard, above).
+	install -o root -g wheel -m 0755 "$DERM_CI_TESTS" "$S/derm-tests" || { bad "copy $DERM_CI_TESTS"; return; }
 	# The account (C2's group name, C3's home) and the folders the installer makes.
 	dseditgroup -o create -i "$DGID" "$DG" || { bad "group $DG"; return; }
 	sysadminctl -addUser "$C" -UID "$CU" -password "$(openssl rand -hex 16)" -home "$CH" -shell /usr/bin/false >/dev/null 2>&1
@@ -440,7 +448,7 @@ derm_blocks() {
 	# 3. Lane B2's keychain recipe through FreshDrop reads 36 (C10).
 	for t in fresh_drop_runs_the_installers_command_as_the_account_and_refuses_any_other \
 		keychain_recipe_through_fresh_drop_reads_36; do
-		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_CI_ACCOUNT="$C" "$DERM_CI_TESTS" --ignored --exact "run::user::macos::run_as::tests::$t" 2>&1)"
+		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" "$S/derm-tests" --ignored --exact "run::user::macos::run_as::tests::$t" 2>&1)"
 		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::run_as::tests::$t ... ok" &&
 			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
 			ok "$t"
