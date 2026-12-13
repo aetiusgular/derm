@@ -1,0 +1,118 @@
+#!/bin/bash
+# The Mac runner's red tests on a throwaway macos-26 runner (goal G2a,
+# acceptance 1 (b), (c), (e), and the floor): Tony's block runs for real,
+# with a key made here, then a private sshd on port 2299 that reads the same
+# sshd_config, and so the block's drop-in, plays Remote Login. Remote Login
+# itself, Tailscale and Tony's network software are the Mac's alone
+# (auto_G2a_P1b.md, "Only on the Mac").
+#
+#   sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
+#
+# Never run it on a person's Mac: it makes and removes the user derm-runner.
+# Written for /bin/bash 3.2. Exit 0 when every check passed.
+set -u
+export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[ "${DERM_ROOT_MACOS_TEST:-}" = 1 ] || { echo "set DERM_ROOT_MACOS_TEST=1: this test changes the system" >&2; exit 2; }
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
+[ "$(uname -s)" = Darwin ] || { echo "macOS only" >&2; exit 2; }
+id derm-runner >/dev/null 2>&1 && { echo "derm-runner exists; this test starts from none" >&2; exit 2; }
+[ -e /usr/local/lib/derm-auto ] && { echo "/usr/local/lib/derm-auto exists" >&2; exit 2; }
+
+HERE=$(cd "$(dirname "$0")/../mac" && pwd)
+S=/private/tmp/derm-runner-ci
+LIB=/usr/local/lib/derm-auto
+RESULT=/private/var/db/derm-runner-undo.txt
+PASSED=0 FAILED=0 SSHD=""
+ok() { echo "  pass: $*"; PASSED=$((PASSED + 1)); }
+bad() { echo "  FAIL: $*"; FAILED=$((FAILED + 1)); }
+as_runner() { sudo -n -u derm-runner "$@"; }
+key() { ssh -i "$S/key" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+	-o LogLevel=ERROR "$@"; }
+
+cleanup() {
+	set +e
+	echo "== clean up"
+	[ -n "$SSHD" ] && kill "$SSHD" 2>/dev/null
+	id derm-runner >/dev/null 2>&1 && { echo "  LEFT: derm-runner, removed here"; sysadminctl -deleteUser derm-runner >/dev/null 2>&1; }
+	dscl . -read /Groups/derm-runner >/dev/null 2>&1 && dseditgroup -o delete derm-runner >/dev/null 2>&1
+	rm -f /private/etc/sudoers.d/derm-runner /private/etc/ssh/sshd_config.d/200-derm-runner.conf
+	rm -rf /usr/local/lib/derm-auto /usr/local/etc/derm-auto /private/tmp/derm-runner-ci
+	rm -f "$RESULT"
+}
+trap cleanup EXIT
+mkdir -m 0700 "$S" || exit 2
+ssh-keygen -q -t ed25519 -N '' -C derm-runner-ci -f "$S/key" || exit 2
+
+echo "== Tony's block, as made for him, with this run's key and floor 0"
+# Its body sits between the paste wrapper's first and last two lines.
+sed -e '1d' -e '$d' "$HERE/root-block.sh" | sed -e '$d' |
+	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" >"$S/block.sh"
+DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block.out" 2>&1
+rc=$?
+sed 's/^/    /' "$S/block.out"
+[ "$rc" = 0 ] && grep -q '^derm-runner block: done$' "$S/block.out" && ok "the block ran" || { bad "the block (exit $rc)"; exit 1; }
+grep -q '^WRITABLE' "$S/block.out" && bad "the block's own read-back found a path derm-runner can write" || ok "read-back: nothing writable by derm-runner"
+DERM_RUNNER_CI=1 /bin/bash "$S/block.sh" </dev/null >"$S/block2.out" 2>&1 && ok "the block runs again" || bad "the block's second run"
+grep -q '^derm-runner block: done$' "$S/block2.out" && ok "the second run ends done" || bad "the second run did not end done"
+
+/usr/sbin/sshd -D -e -p 2299 -o PidFile="$S/sshd.pid" 2>"$S/sshd.log" &
+SSHD=$!
+for _ in $(seq 50); do nc -z 127.0.0.1 2299 2>/dev/null && break; sleep 0.1; done
+
+echo "== (a) a listed step"
+out=$(key derm-runner@127.0.0.1 versions 2>&1)
+case $out in *"mac-run: step versions as runner"*"mac-run: step versions exit 0"*) ok "versions ran" ;; *) bad "versions: $out" ;; esac
+
+echo "== (b) everything else is refused"
+for c in "" sh "versions extra" "versions;id" "/bin/sh -c id" undo-finish "undo --finish"; do
+	out=$(key derm-runner@127.0.0.1 "$c" 2>&1)
+	case $out in *"mac-run: refused: "*) ok "refused: '$c'" ;; *) bad "not refused: '$c': $out" ;; esac
+done
+out=$(key -tt derm-runner@127.0.0.1 versions 2>&1)
+case $out in *"PTY allocation request failed"*) ok "no pty: $(echo "$out" | grep -c 'PTY allocation request failed') refusal" ;; *) bad "a pty was given: $out" ;; esac
+key -N -L 2300:127.0.0.1:22 derm-runner@127.0.0.1 >"$S/fwd.log" 2>&1 &
+f=$!
+sleep 2
+if nc -z -w 2 127.0.0.1 2300 2>/dev/null && printf 'x' | nc -w 2 127.0.0.1 2300 | grep -q SSH; then bad "a local forward reached sshd"; else ok "local forward refused"; fi
+kill "$f" 2>/dev/null
+out=$(key -o ExitOnForwardFailure=yes -N -R 2301:127.0.0.1:22 derm-runner@127.0.0.1 2>&1)
+case $out in *"forwarding failed"* | *"administratively prohibited"*) ok "remote forward refused" ;; *) bad "remote forward: $out" ;; esac
+out=$(echo 'ls' | sftp -b - -i "$S/key" -P 2299 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 2>&1)
+case $out in *"mac-run: refused"* | *"Received message too long"* | *"Connection closed"*) ok "sftp refused" ;; *) bad "sftp: $out" ;; esac
+ssh-keygen -q -t ed25519 -N '' -f "$S/other" && out=$(ssh -i "$S/other" -p 2299 -o BatchMode=yes -o StrictHostKeyChecking=no \
+	-o UserKnownHostsFile=/dev/null derm-runner@127.0.0.1 versions 2>&1)
+case $out in *"Permission denied"*) ok "another key is refused" ;; *) bad "another key: $out" ;; esac
+
+echo "== the floor"
+cp "$LIB/floor-gb" "$S/floor" && echo 999999 >"$LIB/floor-gb"
+out=$(key derm-runner@127.0.0.1 versions 2>&1)
+cp "$S/floor" "$LIB/floor-gb"
+case $out in *"refused: "*" GB free on /Users, below the floor of 999999 GB; no step run"*) ok "below the floor no step runs" ;; *) bad "floor: $out" ;; esac
+
+echo "== (c) derm-runner cannot change mac-run, the list or the rules"
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/floor-gb" /usr/local/etc/derm-auto/runner_keys \
+	/private/etc/ssh/sshd_config.d/200-derm-runner.conf; do
+	as_runner /bin/sh -c 'echo x >>"$1"' sh "$f" 2>/dev/null && bad "derm-runner appended to $f" || ok "no append: $f"
+	as_runner /bin/mv -f "$f" "$f.moved" 2>/dev/null && bad "derm-runner moved $f" || ok "no move: $f"
+done
+as_runner /bin/test -r /private/etc/sudoers.d/derm-runner && bad "derm-runner reads the sudoers rule" || ok "the sudoers rule is not even readable"
+as_runner /usr/bin/sudo -n "$LIB/steps/undo" --finish >/dev/null 2>&1 && bad "sudo ran undo with an argument" || ok "sudo: undo with an argument refused"
+as_runner /usr/bin/sudo -n /bin/sh -c id >/dev/null 2>&1 && bad "sudo ran a shell" || ok "sudo: a shell refused"
+as_runner /usr/bin/sudo -n "$LIB/steps/versions" >/dev/null 2>&1 && bad "sudo ran a runner step as root" || ok "sudo: a runner step refused"
+n=$(sudo -l -U derm-runner | grep -c 'NOPASSWD')
+[ "$n" = 1 ] && ok "sudo -l: one rule" || bad "sudo -l: $n rules"
+
+echo "== (e) the undo, through the runner"
+out=$(key derm-runner@127.0.0.1 undo 2>&1)
+case $out in *"undo: started"*) ok "undo started" ;; *) bad "undo: $out" ;; esac
+for _ in $(seq 120); do [ -f "$RESULT" ] && break; sleep 0.5; done
+if [ -f "$RESULT" ]; then
+	sed 's/^/    /' "$RESULT"
+	grep -q '^clean: ' "$RESULT" && ok "undo: the inventory equals the one before" || bad "undo left something"
+else
+	bad "no undo result after 60 s"
+fi
+id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
+
+echo "== $PASSED passed, $FAILED failed"
+[ "$FAILED" = 0 ]

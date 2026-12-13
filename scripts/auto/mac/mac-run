@@ -1,0 +1,100 @@
+#!/bin/sh
+# mac-run: the Mac runner's forced command (goal G2a, acceptance 1;
+# autonomy_kit_plan.md section 11; research note auto_G2a_P1b.md).
+#
+# sshd starts this for the rig's key, as derm-runner, through derm-runner's
+# login shell with -c (OpenSSH 10.2p1 session.c:1659-1663). It reads one step
+# name from SSH_ORIGINAL_COMMAND (session.c:636-644, 1134-1136), refuses
+# anything else, checks the free space first, and runs the step's fixed
+# program from the root-owned list, with no arguments and an environment it
+# builds itself. A root step goes through sudo, which the sudoers rule allows
+# for that program alone, with no arguments ("" in sudoers(5)).
+#
+# Installed by Tony's one-time root block, root:wheel 0755, with the list and
+# the programs. Nothing here takes a path, a word or a variable from the
+# caller but the one step name, which must match ^[a-z][a-z0-9-]{0,31}$.
+# Prints the step's own output, its program's sha256 and its exit code;
+# nothing else leaves the Mac.
+
+# Constants. scripts/auto/mac/test_mac_runner.py rewrites these lines, and
+# only these, in a copy of its own.
+ROOT=/usr/local/lib/derm-auto
+OWNER=0
+TOP=/
+SPACE=/Users
+SUDO=/usr/bin/sudo
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+
+say() { printf 'mac-run: %s\n' "$*"; }
+refuse() { say "refused: $*"; exit 64; }
+
+# What root alone may change: owned by OWNER, no write for group or others,
+# no ACL. Each folder above it too, up to /.
+held() {
+	f=$1
+	while :; do
+		# shellcheck disable=SC2046 # the words of ls's line, on purpose
+		set -- $(ls -ldn -- "$f" 2>/dev/null) || return 1
+		[ $# -ge 3 ] || return 1
+		case $1 in
+		?????w* | ????????w* | ??????????+*) return 1 ;;
+		esac
+		[ "$3" = "$OWNER" ] || return 1
+		# macOS: an ACL that allows anything is not root's alone (ls -e).
+		if [ "$(uname -s)" = Darwin ] && ls -lden -- "$f" | sed 1d | grep -q ' allow '; then
+			return 1
+		fi
+		[ "$f" = "$TOP" ] || [ "$f" = / ] && return 0
+		f=$(dirname -- "$f")
+	done
+}
+
+# 1. The free-space floor, first, before anything else is read or run.
+held "$ROOT/floor-gb" || refuse "$ROOT/floor-gb is not root's alone"
+floor=$(sed -n '1{/^[0-9][0-9]*$/p;}' "$ROOT/floor-gb")
+[ -n "$floor" ] || refuse "$ROOT/floor-gb holds no whole number of GB"
+free_kb=$(df -Pk "$SPACE" 2>/dev/null | awk 'NR == 2 {print $4}')
+case $free_kb in '' | *[!0-9]*) refuse "the free space on $SPACE could not be read" ;; esac
+free_gb=$((free_kb / 1048576))
+if [ "$free_kb" -lt $((floor * 1048576)) ]; then
+	say "refused: $free_gb GB free on $SPACE, below the floor of $floor GB; no step run"
+	exit 75
+fi
+
+# 2. The step name: one word, nothing else.
+want=${SSH_ORIGINAL_COMMAND-}
+[ -n "$want" ] || refuse "no step named; ask for one step by name"
+[ "${#want}" -le 32 ] || refuse "a step name has at most 32 characters"
+case $want in
+*[!a-z0-9-]* | [!a-z]*) refuse "a step is one name of a-z, 0-9 and -, with nothing after it" ;;
+esac
+
+# No terminal: the key's no-pty and sshd's PermitTTY no refuse one already.
+if [ -t 0 ] || [ -t 1 ] || [ -t 2 ]; then refuse "a terminal; ask without -t"; fi
+
+# 3. The list: "<name> <runner|root> <program>", root's alone.
+list=$ROOT/steps.list
+held "$list" || refuse "$list is not root's alone"
+line=$(awk -v w="$want" '$1 == w && NF == 3 {print; n++} END {exit n == 1 ? 0 : 1}' "$list") ||
+	refuse "no step $want on the list"
+# shellcheck disable=SC2086 # the list's three words
+set -- $line
+as=$2 prog=$3
+case $prog in *..* | *//*) refuse "step $want's program path is not plain" ;; esac
+case $prog in "$ROOT"/steps/*) ;; *) refuse "step $want's program is outside $ROOT/steps" ;; esac
+held "$prog" || refuse "step $want's program is not root's alone"
+[ -x "$prog" ] || refuse "step $want's program cannot be run"
+sum=$(shasum -a 256 -- "$prog" | awk '{print $1}')
+
+say "step $want as $as, program sha256 $sum, $free_gb GB free (floor $floor)"
+env='HOME=/var/empty LANG=C LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin'
+case $as in
+runner) /usr/bin/env -i $env "$prog" </dev/null 2>&1 ;;
+root) /usr/bin/env -i $env "$SUDO" -n "$prog" </dev/null 2>&1 ;;
+*) refuse "step $want names no user it runs as" ;;
+esac
+rc=$?
+say "step $want exit $rc"
+exit "$rc"

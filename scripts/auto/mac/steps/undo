@@ -1,0 +1,86 @@
+#!/bin/sh
+# Step "undo", as root (sudo, no arguments): removes everything Tony's
+# one-time block added, then compares the inventory with the one the block
+# took before it changed anything (goal G2a, acceptance 1 (e)).
+#
+# Removing derm-runner ends this very SSH session (sysadminctl -deleteUser
+# kills the account's processes; acctB0_runs2.md:268), so the work runs in a
+# root process of its own after the session's answer. Its result is the one
+# file it leaves: /private/var/db/derm-runner-undo.txt (root, 0644), which
+# names every difference from the inventory before, or says "clean". The
+# research note says why, and how the result is read back (auto_G2a_P1b.md).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+umask 022
+LIB=/usr/local/lib/derm-auto
+RESULT=/private/var/db/derm-runner-undo.txt
+
+[ "$(id -u)" = 0 ] || { echo "undo: run as root" >&2; exit 2; }
+for f in "$LIB/inventory.before" "$LIB/access_ssh.before" "$LIB/remotelogin.before" "$LIB/lib/inventory.sh"; do
+	[ -f "$f" ] || { echo "undo: $f is missing; nothing removed" >&2; exit 3; }
+done
+
+if [ "${1-}" != --finish ]; then
+	# Copy this program out of the folder it removes, and start it detached.
+	t=$(mktemp /private/tmp/derm-runner-undo.XXXXXX) || exit 4
+	cat "$0" >"$t" && chmod 0700 "$t"
+	(trap '' HUP PIPE; exec /bin/sh "$t" --finish) </dev/null >/dev/null 2>&1 &
+	echo "undo: started (process $!); it removes derm-runner, which ends this connection"
+	echo "undo: its result goes to $RESULT"
+	exit 0
+fi
+
+# --finish: read what the undo needs into memory, then remove.
+. "$LIB/lib/inventory.sh"
+before=$(cat "$LIB/inventory.before")
+ssh_before=$(cat "$LIB/access_ssh.before")
+login_before=$(cat "$LIB/remotelogin.before")
+left=""
+note() { left="$left
+LEFT: $*"; }
+sleep 2
+
+rm -f /private/etc/sudoers.d/derm-runner
+visudo -c >/dev/null 2>&1 || note "visudo -c fails after the rule's removal"
+rm -f /private/etc/ssh/sshd_config.d/200-derm-runner.conf
+rm -rf /usr/local/etc/derm-auto
+
+# Remote Login: back as it was (the block recorded "On" or "Off").
+case $login_before in
+*Off*)
+	yes yes 2>/dev/null | systemsetup -setremotelogin off >/dev/null 2>&1
+	systemsetup -getremotelogin 2>/dev/null </dev/null | grep -q 'Off' || note "Remote Login is not Off as before" ;;
+esac
+
+# Who may use Remote Login: back to the members before.
+if [ "$ssh_before" = absent ]; then
+	dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+else
+	dseditgroup -o edit -d derm-runner -t user com.apple.access_ssh >/dev/null 2>&1
+	for m in $ssh_before; do
+		dseditgroup -o edit -a "$m" -t user com.apple.access_ssh >/dev/null 2>&1 || note "could not add $m back to com.apple.access_ssh"
+	done
+fi
+
+# The account, its home (the checkout and builds), its group.
+sysadminctl -deleteUser derm-runner -secure >/dev/null 2>&1
+dscl . -read /Users/derm-runner >/dev/null 2>&1 && note "the user derm-runner is still there"
+dseditgroup -o delete derm-runner >/dev/null 2>&1
+dscl . -read /Groups/derm-runner >/dev/null 2>&1 && note "the group derm-runner is still there"
+rm -rf /usr/local/lib/derm-auto
+
+after=$(inventory)
+{
+	echo "derm-runner undo, $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+	if [ "$before" = "$after" ] && [ -z "$left" ]; then
+		echo "clean: the inventory equals the one before the block"
+	else
+		printf '%s\n' "$left" | sed '/^$/d'
+		printf '%s\n' "$before" >/private/tmp/derm-runner-undo.a
+		printf '%s\n' "$after" >/private/tmp/derm-runner-undo.b
+		diff /private/tmp/derm-runner-undo.a /private/tmp/derm-runner-undo.b | sed 's/^/diff /'
+		rm -f /private/tmp/derm-runner-undo.a /private/tmp/derm-runner-undo.b
+	fi
+} >"$RESULT"
+chmod 0644 "$RESULT"
+rm -f "$0"

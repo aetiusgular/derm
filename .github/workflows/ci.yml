@@ -305,6 +305,12 @@ jobs:
       # M1-4: a real `derm run --account` chat with a real daemon.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" scripts/auto/ci/root-macos-chat.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2a P1b: the Mac runner. Its own tests, then Tony's one-time block for
+      # real, with a private sshd in Remote Login's place (auto_G2a_P1b.md).
+      - run: python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
+        if: ${{ !cancelled() }}
+      - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
+        if: ${{ !cancelled() }}
   node:
     runs-on: ubuntu-24.04
     steps:
@@ -321,6 +327,8 @@ jobs:
       - run: cargo build -p derm-cli
       - run: npx vitest run
       - run: node scripts/lane-scope.test.mjs
+      # The Mac runner's mac-run, on Linux too (G2a P1b): no root, no Mac.
+      - run: python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
       # vitest skips scripts/windows-held.json's files on Windows only; this
       # fails when a test in them has no Rust holder (note BF section 4.1).
       # It runs here, not on Windows, where some of those files cannot even
