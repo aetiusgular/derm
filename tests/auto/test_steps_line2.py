@@ -491,9 +491,14 @@ class NotAWay(unittest.TestCase):
         self.assertEqual((word, decides), ("REFUSED", True))
 
 
+# C47's refusal as derm prints it from opt/g4-b-main 90a25f8a on (53948301
+# run/user/chat.rs:114-116, `no_codex_driver("app-server")`, after
+# run/mod.rs:240's "derm run: "); review G4L-L1.
 C47_LINE = ("derm run: app-server lets another program drive Codex, which is not supported on an agent account yet. Run Codex in "
-            "a terminal, or without an account. If app-server is part of your prompt, put the prompt in quotes with other "
-            "words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+            "a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later "
+            "Codex chats use and write .env in your Codex home, which every later Codex start reads. If app-server is part of "
+            "your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); "
+            "not starting the harness")
 
 
 def c47_start(**k):

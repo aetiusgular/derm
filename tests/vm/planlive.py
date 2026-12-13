@@ -130,7 +130,7 @@ ALL_B = "route B for each harness: the vendor confirmed each plan through admitt
 C48 = "refused by C48"
 # C48's own refusal, whole, as derm prints it on one line: `policy_file::refusal`
 # with `plan_known("claude-code")` (opt/g4-b-main policy_file.rs:268-280), after
-# "derm run: " (run/mod.rs:238). No "yet" since opt/g4-b-main 223f0646 (L-A). Review G4v3-M1: three common phrases were
+# "derm run: " (run/mod.rs:240). No "yet" since opt/g4-b-main 223f0646 (L-A). Review G4v3-M1: three common phrases were
 # also in derm's DRIVEN line and C41's organization-settings refusal.
 C48_LINE = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that program "
             "cannot change; the chat does not start: derm cannot tell whether this account's Claude Code sign-in is "

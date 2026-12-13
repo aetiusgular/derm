@@ -12,6 +12,9 @@
 # --input-format stream-json`, as the person, no input): it passes on C48's
 # refusal, exit 1, with no Claude Code process of the account. Codex gets
 # "route B", "route B needs <hosts>" or "not settled"; ../planlive.py says when.
+# C48's line is matched as derm prints it from opt/g4-b-main 223f0646 on, with
+# no "yet": against an older build the Claude Code part reads NOT SETTLED,
+# "derm's refusal is not C48's refusal" (review G4L-L2).
 #
 # The line is held to derm's own run::args test (read from the build's
 # args.rs). A derm build without C48 would launch a driven Claude Code as the
