@@ -392,6 +392,56 @@ class Census(AutoCase):
         self.assertFalse(recover.dpkg_lock_held(str(self.tmp / "none"), str(locks)))
 
 
+class AToolThatCannotRun(AutoCase):
+    """Review round 20, CR-1: a tool that is there but cannot be started
+    (no execute bit, no format exec knows, a file where a folder should be;
+    nvidia-smi in the middle of a driver upgrade) reads as down, rc 126 as a
+    shell gives it, and the ladder goes on; before, run raised out of
+    observe and no check got as far as decide."""
+
+    def stand_ins(self):
+        plain = self.tmp / "no-x-bit"
+        plain.write_text("#!/bin/sh\necho ok\n")
+        plain.chmod(0o644)
+        garbage = self.tmp / "no-format"
+        garbage.write_bytes(b"\x00\x01not a program\n")
+        garbage.chmod(0o755)
+        return {"EACCES": str(plain), "ENOEXEC": str(garbage), "ENOTDIR": str(plain / "prog")}
+
+    def test_run_reads_a_tool_that_cannot_start_as_126_with_its_errno(self):
+        for name, path in self.stand_ins().items():
+            with self.subTest(name):
+                rc, out, err = recover.run([path, "-L"], timeout=10)
+                self.assertEqual((rc, out), (126, ""))
+                self.assertIn(path, err)
+                self.assertIn(name, err)
+        self.assertEqual(recover.run([self.absent], timeout=10), (127, "", "not found: " + self.absent))
+
+    def test_a_check_with_an_nvidia_smi_that_cannot_run_reads_the_gpu_down(self):
+        calls = self.tmp / "systemctl.calls"
+        systemctl = self.tmp / "systemctl"
+        systemctl.write_text('#!/bin/sh\necho "$@" >>"%s"\n' % calls)
+        systemctl.chmod(0o755)
+        nft = self.tmp / "nft"
+        nft.write_text("#!/bin/sh\nexit 0\n")
+        nft.chmod(0o755)
+        bins = REPO / "tests" / "auto" / "standins" / "bin"
+        rs = self.tmp / "rs"
+        for name, path in self.stand_ins().items():
+            with self.subTest(name):
+                self.write_cfg(bins={"nvidia-smi": path, "tailscale": str(bins / "tailscale"), "nmcli": self.absent,
+                                     "loginctl": self.absent, "journalctl": self.absent, "nft": str(nft),
+                                     "systemctl": str(systemctl)},
+                               proc=str(self.tmp / "noproc"), pause_dir=str(self.tmp / "p"), root_state=str(rs))
+                with mock.patch.object(recover, "internet_ok", lambda *a, **k: True):
+                    o = recover.observe(recover.load_cfg())
+                    self.assertFalse(o["gpu_ok"])
+                    recover.check(recover.load_cfg(), lambda *a, **k: True)
+                st = json.loads((rs / "recover.json").read_text())
+                self.assertIn("gpuBad", st)
+                self.assertFalse(calls.exists(), "nothing restarted or rebooted on the first bad check")
+
+
 class AfterARecoveryReboot(AutoCase):
     """The paused drill (4 Dec, cut 11:07:19, nine checks during the cut)
     did nothing: no restart, no held alert. recover.json still held the sixth

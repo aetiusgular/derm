@@ -1,6 +1,7 @@
 """Config, clock, secrets and git for every auto script."""
 
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -162,7 +163,11 @@ def bin_path(cfg, name):
 
 def run(argv, timeout=60, input=None, env=None):
     """Runs a program by argument list (never a shell string); returns
-    (rc, stdout, stderr); a timeout is rc 124."""
+    (rc, stdout, stderr); a timeout is rc 124. As a shell gives them (bash
+    manual 3.7.5): a program that is not there is 127, and one that is there
+    but cannot be started (EACCES, ENOEXEC, ENOTDIR: nvidia-smi in the middle
+    of a driver upgrade) is 126, with the errno in stderr. Either reads as
+    down to every caller; neither raises (review round 20, CR-1)."""
     try:
         p = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, input=input,
                            env=env)
@@ -171,6 +176,8 @@ def run(argv, timeout=60, input=None, env=None):
         return 124, "", "timeout"
     except FileNotFoundError:
         return 127, "", "not found: " + argv[0]
+    except OSError as e:
+        return 126, "", "cannot run %s: %s (%s)" % (argv[0], e.strerror, errno.errorcode.get(e.errno, e.errno))
 
 
 MAX_OUT = 4 * 1024 * 1024
