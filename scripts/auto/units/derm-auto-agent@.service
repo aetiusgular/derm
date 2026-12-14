@@ -1,0 +1,34 @@
+# An agent on the rig host (S-10; lane_1_s10_research.md 6). The instance is
+# <harness>.<task>: auto-agent takes the program from its own table
+# (agent.HARNESSES) and the task folder from /var/lib/derm-auto/tasks, and
+# runs it in its layer. Nothing starts this unit yet but root (the install
+# block's check); who starts it later is the next lane's. Against the worker's
+# and the watcher's units: no NoExecPaths (the agents' programs must run);
+# PrivateNetwork, /run emptied but for the proxy's socket, the keys, config
+# and results out of reach, and only the task folders writable.
+[Unit]
+Description=derm auto: an agent, %i
+Wants=derm-auto-agent-proxy.socket
+After=derm-auto-agent-proxy.socket
+ConditionPathExists=!/var/lib/derm-auto-root/bootloop
+
+[Service]
+Type=exec
+User=derm-auto
+Group=derm-auto
+ExecStart=/usr/local/lib/derm-auto/bin/auto-agent unit %i
+StandardInput=null
+RuntimeMaxSec=8h
+MemoryMax=16G
+TasksMax=4096
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/derm-auto/tasks
+PrivateNetwork=yes
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=-/run/derm-auto-agent/proxy.sock
+InaccessiblePaths=-/var/lib/derm-auto/.ssh -/etc/derm-auto -/var/lib/derm-auto/results
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+Environment=HOME=/var/lib/derm-auto

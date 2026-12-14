@@ -29,7 +29,9 @@
 #      UFW rules for DHCP, DNS and port 8080 from dermvm
 #   9. self-recovery (3.9): the watchdog drop-in, the sysctl file, the module
 #      loader, the recover timer and the boot record
-#  10. the units, enabled; the watcher's and worker's timers stay off until --start
+#  10. the units, enabled; the watcher's and worker's timers stay off until --start;
+#      the agents' proxy socket on (S-10: its list, net/agent-hosts, ships with
+#      no line in force)
 #  11. the VM: Ubuntu 26.04 with the host's kernel, the pinned harnesses,
 #      Rust 1.97.0, TZ=UTC; snapshots `clean` and `clean-prev` (derm is built
 #      inside the VM at each run, from the commit under test)
@@ -197,7 +199,7 @@ host() {
 	for f in "$SRC"/scripts/auto/bin/auto-*; do run install -m 0755 "$f" "$LIB/bin/"; done
 	for f in "$SRC"/scripts/auto/lib/autolib/*.py; do run install -m 0644 "$f" "$LIB/lib/autolib/"; done
 	run install -m 0644 "$SRC/scripts/auto/net/derm_auto.nft" "$SRC/scripts/auto/net/derm_egress.nft" \
-		"$SRC/scripts/auto/net/egress-hosts" "$LIB/net/"
+		"$SRC/scripts/auto/net/egress-hosts" "$SRC/scripts/auto/net/agent-hosts" "$LIB/net/"
 	run install -m 0755 "$SRC/scripts/auto/net/net-up.sh" "$SRC/scripts/auto/net/net-down.sh" "$LIB/net/"
 	for f in "$SRC"/tests/vm/*; do
 		case "$f" in *.sh) m=0755 ;; *) m=0644 ;; esac
@@ -364,6 +366,10 @@ host() {
 	sys /usr/bin/systemctl enable --now derm-auto-recover.timer
 	# The root helper: one root instance per connection, group derm-auto only.
 	sys /usr/bin/systemctl enable --now derm-auto-vm.socket
+	# The agents' proxy (S-10): its socket on; the service starts at the first
+	# connection, and again here so it reads this install's list.
+	sys /usr/bin/systemctl enable --now derm-auto-agent-proxy.socket
+	sys /usr/bin/systemctl try-restart derm-auto-agent-proxy.service
 	# PID 1 reads [Manager] settings when it re-executes (systemd-system.conf(5)).
 	sys /usr/bin/systemctl daemon-reexec
 	if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
@@ -408,11 +414,17 @@ pause_worker() {
 		fi
 	done
 	if [ "$DRY" = 0 ] && { unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service ||
-		unit_busy derm-auto-mac.service; }; then
-		echo "  waiting for the worker's, the watcher's or the Mac runner's run to end (a suite can take hours)"
+		unit_busy derm-auto-mac.service || agents_busy; }; then
+		echo "  waiting for the worker's, the watcher's, the Mac runner's or an agent's run to end (a suite can take hours)"
 		while unit_busy derm-auto-worker.service || unit_busy derm-auto-watch.service ||
-			unit_busy derm-auto-mac.service; do sleep 10; done
+			unit_busy derm-auto-mac.service || agents_busy; do sleep 10; done
 	fi
+}
+# An agent running in derm-auto-agent@.service (S-10): its files are copied
+# from under it too.
+agents_busy() {
+	[ -n "$(/usr/bin/systemctl list-units --plain --no-legend --state=active,activating,deactivating \
+		'derm-auto-agent@*.service' 2>/dev/null)" ]
 }
 resume_worker() {
 	local t

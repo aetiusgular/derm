@@ -1,0 +1,11 @@
+#!/usr/bin/python3 -I
+# The agents' only way out on this host (scripts/auto/lib/autolib/agentproxy.py).
+# Run by derm-auto-agent-proxy.service as a throwaway user, on the socket
+# systemd passes it; it binds nothing itself.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+from autolib import agentproxy  # noqa: E402
+
+sys.exit(agentproxy.main(sys.argv[1:]))

@@ -1,0 +1,37 @@
+# The agents' only way out (autolib/agentproxy.py; S-10, Tony's C52: no TLS
+# interception, ever). It reads a CONNECT head and a ClientHello's server name
+# and passes only the hosts net/agent-hosts has in force. A throwaway user of
+# systemd's with no secret and no file of derm-auto's. Exit 2: no socket from
+# systemd; 3: the list is wrong; 4: config.json's llama_url is missing or not
+# the list's IPv4 line. Those do not restart.
+[Unit]
+Description=derm auto: the agents' proxy
+Requires=derm-auto-agent-proxy.socket
+After=network.target
+
+[Service]
+ExecStart=/usr/local/lib/derm-auto/bin/auto-agent-proxy
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2 3 4
+DynamicUser=yes
+User=derm-auto-proxy
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/etc/derm-auto/secrets -/var/lib/derm-auto
+# The resolver's stub and llama-swap on the bridge; an allow wins over a deny
+# (systemd v259 man/systemd.resource-control.xml). The proxy's own check is
+# the wall; this is the second.
+IPAddressAllow=10.211.77.1/32 127.0.0.53/32
+IPAddressDeny=127.0.0.0/8 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/4
+MemoryMax=256M
+TasksMax=64

@@ -1,0 +1,29 @@
+# The hosts agents on the rig host may reach through auto-agent-proxy (S-10;
+# research note lane_1_s10_research.md, section 2.5). One `<host> <port>` a
+# line. A name must be the TLS server name too; the one IPv4 line must be
+# config.json's llama_url, and is never loopback. Every other host, port and
+# address is refused and counted in the journal.
+#
+# It ships with NO line in force: whether agents may reach llama-swap is
+# Tony's call (D-2), and the vendors' lines need sign-ins the rig may not hold
+# (autonomous_build_plan_2.md:12; D-1). With no line, every CONNECT is refused.
+# Root edits this file and restarts derm-auto-agent-proxy.service.
+#
+# Pi's turn on Qwen: derm's llama-swap on the VM bridge, plain HTTP (run
+# pi-qwen-bridge; auto_setup.md:24, :146). The line opens ALL of llama-swap to
+# every program in the agents' layer: a process of Tony's user, shared with his
+# own Pi chats and the triage; its log streams, events and UI captures, which
+# may carry those prompts and answers; and pause, unload and profile
+# switching, which can stall the triage with no end by itself (note section
+# 9). Enabled only on Tony's yes, by the install block's one command.
+#10.211.77.1 8080
+#
+# The vendors' hosts, as comments until Tony moves the rig's secret bound.
+# Claude Code's turn, Pi's Anthropic turn. Measured: egress-hosts:8; runs cc1, cc2, pi-default
+#api.anthropic.com 443
+# Claude Code's and Pi's Anthropic sign-in renewal. Measured: egress-hosts:9; runs cc3, pi-oauth
+#platform.claude.com 443
+# Codex's turn on a ChatGPT sign-in. Measured: egress-hosts:10; runs cx-fresh, cx-default
+#chatgpt.com 443
+# Codex's sign-in renewal. Measured: egress-hosts:11; run cx-stale
+#auth.openai.com 443
