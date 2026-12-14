@@ -598,6 +598,17 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         };
         return macos_probe_why(&args[1..], ctx.out, ctx.err, &report);
     }
+    // G2a line 4: the pins the installer takes from derm's root copy (the
+    // real ones only, S4), and its bounded copy (root only; refused in a
+    // default build on macOS by `off::verb` in `main`, and by itself).
+    if verb == Some("macos-harness-pins") && args.len() == 1 {
+        use macos::harness_pins::{pins_for, pins_text};
+        let _ = write!(ctx.out, "{}", pins_text(&pins_for(std::env::consts::ARCH)));
+        return 0;
+    }
+    if verb == Some("macos-harness-take") {
+        return macos::harness_pins::take_main(&args[1..], ctx.err);
+    }
     if matches!(verb, Some("macos-install" | "macos-uninstall"))
         || (verb == Some("check") && !ctx.linux)
     {

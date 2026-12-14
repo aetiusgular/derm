@@ -384,6 +384,15 @@ impl Host for MacHost {
                 install()
             ));
         }
+        // G2a line 4: the same pin check the root helper makes, before sudo.
+        let trust = super::macos::harness_pins::Trust {
+            from: &self.lib_root,
+            owner: self.lib_owner,
+            pins: self.pins.clone(),
+            standins: self.standins,
+        };
+        super::macos::harness_pins::check_installed(&p, &trust)
+            .map_err(|why| format!("{why}; {}", install()))?;
         Ok(p.display().to_string())
     }
 

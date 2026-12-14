@@ -38,7 +38,10 @@ fn host(d: &Dir) -> MacHost {
 const CLAUDE_BYTES: &[u8] = b"#!/bin/sh\n";
 fn claude_pin(bin: &[u8]) -> &'static crate::agents::macos::harness_pins::Pin {
     use sha2::{Digest, Sha256};
-    let h: String = Sha256::digest(bin).iter().map(|x| format!("{x:02x}")).collect();
+    let h: String = Sha256::digest(bin)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect();
     Box::leak(Box::new(crate::agents::macos::harness_pins::Pin {
         program: "claude",
         arch: std::env::consts::ARCH,

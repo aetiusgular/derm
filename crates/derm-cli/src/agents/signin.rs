@@ -73,11 +73,23 @@ pub fn claude_version_of(program_real: &Path) -> Option<String> {
 /// `@anthropic-ai/claude-code-linux-x64@2.1.322`'s `claude`, 341,914,128
 /// bytes (V by run, `npm pack` and `sha256sum` here, 26 Nov; its prefix is
 /// the pin every note records). Hashed only when the size matches.
-pub const CLAUDE_BUILDS: &[(u64, &str, &str)] = &[(
-    341_914_128,
-    "bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478",
-    "2.1.322",
-)];
+///
+/// G2a line 4: the macOS arm64 build derm's installer puts at
+/// `/usr/local/lib/derm/bin/claude`, `@anthropic-ai/claude-code-darwin-arm64@
+/// 2.1.322`'s `claude` (`agents::macos::harness_pins::PINS`; V by `curl` and
+/// `sha256sum` here, 13 Dec, and by M1's `npm pack` on the Mac).
+pub const CLAUDE_BUILDS: &[(u64, &str, &str)] = &[
+    (
+        341_914_128,
+        "bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478",
+        "2.1.322",
+    ),
+    (
+        323_702_464,
+        "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
+        "2.1.322",
+    ),
+];
 
 /// [`claude_version_of`] with the table of known bare builds.
 pub fn claude_version_with(program_real: &Path, builds: &[(u64, &str, &str)]) -> Option<String> {

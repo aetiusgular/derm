@@ -2078,7 +2078,11 @@ fn g2a4_a_harness_that_fails_its_pin_refuses_a_chat_and_a_sign_in_before_anythin
         h.fail = Fail::Harness;
         let (code, why) = run_mode(&mut h, &args);
         assert_eq!((code, why.as_str()), (1, "harness failed"), "{args:?}");
-        assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"], "{args:?}");
+        assert_eq!(
+            h.calls,
+            ["clear_env", "audit_uid", "account", "harness"],
+            "{args:?}"
+        );
         assert_eq!(h.harness_asked.as_deref(), Some(HARNESS), "{args:?}");
         assert!(h.exec.is_none());
     }

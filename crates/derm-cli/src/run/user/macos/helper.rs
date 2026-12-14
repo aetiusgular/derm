@@ -637,6 +637,9 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let a = parse_args(argv)?;
     // 3, 4. Before SessionCreate.
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
+    // G2a line 4: the harness's pin, as root, before anything is made or
+    // read for the account.
+    host.harness(&a.harness)?;
     // 5. Real paths, as named: the home first; then P3B-R2's folders, made
     // the account's as root before the drop (the person cannot write the
     // account's 0700 home, and the real-path checks need them there); then
@@ -892,6 +895,8 @@ fn start_folder(a: &Args) -> &str {
 fn run_login(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     let a = parse_login(argv)?;
     let (caller, acct) = caller_and_account(host, &a.account, &a.home)?;
+    // G2a line 4: as a chat's.
+    host.harness(&a.harness)?;
     same_real_path(host, "home", &a.home)?;
     same_real_path(host, "store", &a.store)?;
     match host.lstat(&a.store)? {

@@ -23,9 +23,13 @@ pub(crate) const NOT_READY: &str = "macOS agent accounts are not ready (goal G2)
 /// given before it changes anything. A test build prints the verb.
 pub(crate) const ASK: &str = "macos-accounts-test";
 
-/// The `derm agents` verbs that make an account or sign one in.
+/// The `derm agents` verbs that make an account or sign one in, and the
+/// installer's root-only copy of a harness (G2a line 4, review E2).
 pub(crate) fn verb(verb: Option<&str>) -> bool {
-    matches!(verb, Some("add" | "login" | "macos-install"))
+    matches!(
+        verb,
+        Some("add" | "login" | "macos-install" | "macos-harness-take")
+    )
 }
 
 /// `derm run`'s own words name an account, in any spelling, whatever else

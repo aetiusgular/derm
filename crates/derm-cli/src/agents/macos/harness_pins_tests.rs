@@ -25,7 +25,10 @@ fn me() -> u32 {
 }
 fn hex(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
 }
 fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
@@ -96,14 +99,22 @@ fn g2a4_the_pins_are_the_rig_lines_arm64_builds_with_their_shape() {
         for h in [p.tgz_sha256, p.bin_sha256] {
             assert!(h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
         }
-        assert!(!p.member.starts_with('/') && !p.member.split('/').any(|c| c.is_empty() || c == ".."));
+        assert!(
+            !p.member.starts_with('/') && !p.member.split('/').any(|c| c.is_empty() || c == "..")
+        );
     }
     let claude = PINS.iter().find(|p| p.program == "claude").unwrap();
     assert_eq!((claude.version, claude.bin_bytes), ("2.1.322", 323_702_464));
-    assert_eq!(claude.bin_sha256, "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450");
+    assert_eq!(
+        claude.bin_sha256,
+        "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450"
+    );
     let codex = PINS.iter().find(|p| p.program == "codex").unwrap();
     assert_eq!((codex.version, codex.bin_bytes), ("0.167.2", 271_027_872));
-    assert_eq!(codex.bin_sha256, "97bc82fd46f117cf10efb95e6ff0c81dc4784f5797bcdc2cb75093ba09e4def0");
+    assert_eq!(
+        codex.bin_sha256,
+        "97bc82fd46f117cf10efb95e6ff0c81dc4784f5797bcdc2cb75093ba09e4def0"
+    );
     assert!(pins_for("x86_64").is_empty(), "D1: no x86_64 pin");
 }
 
@@ -120,7 +131,10 @@ fn g2a4_the_printed_pins_are_the_real_ones_only() {
         assert_eq!(f[7], p.bin_sha256);
     }
     for (_, bytes) in STANDINS {
-        assert!(!text.contains(&hex(bytes)), "a stand-in reached the installer's pins");
+        assert!(
+            !text.contains(&hex(bytes)),
+            "a stand-in reached the installer's pins"
+        );
     }
 }
 
@@ -194,7 +208,9 @@ fn g2a4_a_harness_with_no_pin_is_refused() {
     let c = bin.join("claude");
     put(&c, BIN, 0o755);
     let none = trust(&d, vec![], &[]);
-    assert!(check_installed(&c, &none).unwrap_err().contains("no pinned copy of claude"));
+    assert!(check_installed(&c, &none)
+        .unwrap_err()
+        .contains("no pinned copy of claude"));
 }
 
 /// S3: a stand-in passes only under its own program's name.
@@ -242,7 +258,10 @@ fn g2a4_take_copies_the_pinned_bytes_to_its_two_destinations() {
     let member = hf.join("member");
     put(&member, BIN, 0o755);
     let new = bin.join(".claude.new");
-    assert_eq!(take("claude", Kind::Binary, &member, &new, &lib, &t), Ok(()));
+    assert_eq!(
+        take("claude", Kind::Binary, &member, &new, &lib, &t),
+        Ok(())
+    );
     assert_eq!(std::fs::read(&new).unwrap(), BIN);
     // O_EXCL: never over what is there.
     assert!(take("claude", Kind::Binary, &member, &new, &lib, &t).is_err());
@@ -304,7 +323,10 @@ fn g2a4_take_refuses_a_source_that_is_not_the_pin_before_writing_and_prints_no_d
         f.set_len(len).unwrap();
         drop(f);
         let why = take("claude", Kind::Tarball, &src, &dest, &lib, &t).unwrap_err();
-        assert!(why.contains("does not match the pin") && !has_digest(&why), "{why}");
+        assert!(
+            why.contains("does not match the pin") && !has_digest(&why),
+            "{why}"
+        );
         assert!(!dest.exists(), "{len}");
     }
 }
@@ -343,4 +365,7 @@ fn g2a4_take_has_macos_run_as_s_root_guard() {
     assert!(root_guard((501, 0), root).is_err());
     assert!(root_guard((0, 501), root).is_err());
     assert!(root_guard((0, 0), "/tmp/derm").is_err());
+    // A default build on macOS refuses the verb before it is parsed.
+    assert!(crate::agents::macos::off::verb(Some("macos-harness-take")));
+    assert!(!crate::agents::macos::off::verb(Some("macos-harness-pins")));
 }
