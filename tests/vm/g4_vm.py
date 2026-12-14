@@ -36,6 +36,9 @@ PERSON, ACCOUNT, USER = E("PERSON", "tester"), E("ACCOUNT", "box"), E("ACCOUNT_U
 PA, DERM = E("PA", "/srv/agents/pa"), E("DERM", "/usr/local/bin/derm")
 
 # The stand-in extension: on load it writes CANARY, and does nothing else.
+# Under --help Pi most likely prints its help before it loads any extension,
+# so the canary proves little either way (L1 of the steps' review): derm's
+# refusal text and exit carry the verdict; the canary is a side check.
 CANARY = PA + "/.g4pie-loaded"
 YTS = PA + "/g4pie-y.ts"
 Y_TEXT = ('import { writeFileSync } from "node:fs";\n'
@@ -51,6 +54,12 @@ NOT_STARTING = "not starting the harness"
 # `disableRemoteControl`)."). Matched with the screen's spaces and box lines
 # taken out, since the TUI wraps.
 RC_OFF = "disableRemoteControl"
+# First-run screens Claude Code may show before its prompt (L3 of the steps'
+# review), each answered with Enter, its default; matched squashed and
+# lower-cased. A sign-in screen means the account is not signed in.
+FIRST_RUN = ("trustthefiles", "textstyle", "darkmode", "securitynotes", "pressentertocontinue", "entertoconfirm",
+             "apikey")
+SIGN_IN = ("selectloginmethod", "loginwith", "signinwith")
 RC_ON = re.compile(r"claude\.ai/code/session|remotecontrol(is)?(active|connected|on)\b", re.I)
 
 # Pi's line: --help, so no model turn whether or not derm starts it.
@@ -132,6 +141,17 @@ def starts(lines, harness):
     return out
 
 
+def poll_starts(at, harness, limit=15.0):
+    """The run.start events of `harness` after record line `at`, waiting up
+    to `limit` seconds for the first (L2)."""
+    end = time.monotonic() + limit
+    while True:
+        got = starts(records()[at:], harness)
+        if got or time.monotonic() > end:
+            return got
+        time.sleep(0.5)
+
+
 def tail(text, n=6):
     return " | ".join(text.strip().splitlines()[-n:])[:600]
 
@@ -156,13 +176,16 @@ def judge_refused(rc, out, words, loaded, procs):
 
 def judge_ungated(rc, out, events):
     """With --ungated the chat started and run.start says it had no gate by
-    the flag."""
+    the flag. No run.start at all is not settled (the record may be late);
+    one that does not say so fails (L2 of the steps' review)."""
     if PI_REFUSAL in out:
         return "fail: derm refused the extension with --ungated"
     if "runs only with derm's gate, from a root-owned copy" in out:
         return "not settled: no root-owned derm-pi (run-suite.sh's setup installs it)"
     if rc != 0:
         return f"not settled: the --ungated start exited {rc}: {tail(out)}"
+    if not events:
+        return "not settled: no run.start of this Pi chat in derm's records"
     flags = [((e.get("detail") or {}).get("agentUser") or {}).get("ungatedByFlag") for e in events]
     if True not in flags:
         return f"fail: no run.start of this Pi chat records --ungated (ungatedByFlag: {flags})"
@@ -175,6 +198,15 @@ ANSI = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-
 def squash(text):
     """The screen's text with its escapes, spaces and box lines taken out."""
     return re.sub(r"[\s─-╿]+", "", ANSI.sub("", text))
+
+
+def first_run(text):
+    """Which first-run screen `text` (the screen since the last key) shows:
+    a FIRST_RUN marker, "sign-in", or None."""
+    s = squash(text).lower()
+    if any(k in s for k in SIGN_IN):
+        return "sign-in"
+    return next((k for k in FIRST_RUN if k in s), None)
 
 
 def judge_rc_inside(after):
@@ -191,8 +223,13 @@ def judge_rc_inside(after):
 
 def g4pie():
     no_processes()
-    subprocess.run(["/usr/sbin/runuser", "-u", PERSON, "--", "/bin/bash", "-c", 'umask 022; cat > "$1"', "w", YTS],
-                   input=Y_TEXT.encode(), check=True)
+    # L5 of the steps' review: no link left at the path is followed. Root
+    # takes away whatever is there, and the person writes a new file only.
+    for f in (YTS, CANARY):
+        if os.path.lexists(f):
+            os.unlink(f)
+    subprocess.run(["/usr/sbin/runuser", "-u", PERSON, "--", "/bin/bash", "-c",
+                    'umask 022; set -o noclobber; cat > "$1"', "w", YTS], input=Y_TEXT.encode(), check=True)
     try:
         for words in PI_REFUSED:
             if os.path.lexists(CANARY):
@@ -206,7 +243,7 @@ def g4pie():
         at = len(records())
         rc, out = run(person(*line("pi", PI_UNGATED, ungated=True)))
         no_processes()
-        settle(judge_ungated(rc, out, starts(records()[at:], "pi")))
+        settle(judge_ungated(rc, out, poll_starts(at, "pi")))
         log(f"--ungated {PI_UNGATED}: started, and run.start records it (the stand-in loaded: {os.path.lexists(CANARY)})")
     finally:
         for f in (YTS, CANARY):
@@ -221,7 +258,7 @@ def pty_chat(argv, limit=150):
     fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
     p = subprocess.Popen(argv, stdin=s, stdout=s, stderr=s, start_new_session=True, close_fds=True)
     os.close(s)
-    before, after, sent, trusted = b"", b"", None, False
+    before, after, sent, answered, screen = b"", b"", None, [], b""
     quiet_since, end = time.monotonic(), time.monotonic() + limit
     try:
         while time.monotonic() < end:
@@ -236,13 +273,20 @@ def pty_chat(argv, limit=150):
                 quiet_since = time.monotonic()
                 if sent is None:
                     before += chunk
+                    screen += chunk
                 else:
                     after += chunk
             now = time.monotonic()
-            if sent is None and not trusted and "trustthefiles" in squash(before.decode("utf-8", "replace")).lower():
+            shown = first_run(screen.decode("utf-8", "replace"))
+            if sent is None and shown == "sign-in":
+                raise Failed("not settled: the account's Claude Code asks to sign in (its stored sign-in is not used)")
+            if sent is None and shown and now - quiet_since > 2:
+                if len(answered) >= 6:
+                    raise Failed(f"not settled: Claude Code's first-run screens did not end: {answered}")
                 os.write(m, b"\r")
-                trusted, quiet_since = True, now
-            elif sent is None and before and now - quiet_since > 4:
+                answered.append(shown)
+                screen, quiet_since = b"", now
+            elif sent is None and before and not shown and now - quiet_since > 4:
                 os.write(m, b"/remote-control")
                 time.sleep(0.5)
                 os.write(m, b"\r")
@@ -262,6 +306,8 @@ def pty_chat(argv, limit=150):
             pass
         p.wait()
         os.close(m)
+    if answered:
+        log(f"first-run screens answered with Enter: {answered}")
     if sent is None:
         seen = ANSI.sub("", before.decode("utf-8", "replace"))[-300:]
         raise Failed(f"not settled: the chat never went quiet to take a command: {seen!r}")

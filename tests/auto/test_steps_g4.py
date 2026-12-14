@@ -52,10 +52,13 @@ class Ungated(unittest.TestCase):
     def test_a_recorded_ungated_start_passes(self):
         self.assertIsNone(g.judge_ungated(0, "Usage: pi\n", [start(None), start(True)]))
 
-    def test_no_record_or_a_refusal_fails(self):
+    def test_a_record_without_the_flag_or_a_refusal_fails(self):
         self.assertTrue(g.judge_ungated(0, "Usage: pi\n", [start(False)]).startswith("fail: "))
-        self.assertTrue(g.judge_ungated(0, "Usage: pi\n", []).startswith("fail: "))
         self.assertTrue(g.judge_ungated(1, PI_LINE, [start(True)]).startswith("fail: "))
+
+    def test_no_record_at_all_is_not_settled(self):
+        # L2 of the steps' review: a late or missing run.start is timing.
+        self.assertTrue(g.judge_ungated(0, "Usage: pi\n", []).startswith("not settled: "))
 
     def test_no_package_or_a_failed_start_is_not_settled(self):
         out = "derm run: Pi on an agent account runs only with derm's gate, from a root-owned copy of ...\n"
@@ -65,6 +68,21 @@ class Ungated(unittest.TestCase):
     def test_starts_reads_only_this_harness(self):
         lines = [json.dumps({"event": start(True)}), json.dumps(start(True, "codex")), "not json\n"]
         self.assertEqual(len(g.starts(lines, "pi")), 1)
+
+
+class FirstRun(unittest.TestCase):
+    """L3 of the steps' review: Claude Code's first-run screens."""
+
+    def test_each_known_screen_is_named_through_escapes_and_wraps(self):
+        for text, want in (("Do you trust the\x1b[0m files in this folder?", "trustthefiles"),
+                           ("Choose the text style that looks best", "textstyle"),
+                           ("\u2502 Security notes: \u2502", "securitynotes"),
+                           ("Press Enter to continue\u2026", "pressentertocontinue")):
+            self.assertEqual(g.first_run(text), want, text)
+
+    def test_a_sign_in_screen_and_the_prompt(self):
+        self.assertEqual(g.first_run("Select login method:"), "sign-in")
+        self.assertIsNone(g.first_run("\u2502 > \u2502\n? for shortcuts"))
 
 
 class RemoteControlInside(unittest.TestCase):
@@ -88,15 +106,15 @@ def turn(outputs, why=()):
     return {"why": list(why), "mode": "direct", "outputs": outputs}
 
 
-def decision(n, decision, tool="bash"):
-    return json.dumps({"event": {"kind": "approval", "source": "adapter",
-                                 "detail": {"tool": tool, "toolUseId": f"call-{n}", "decision": decision}}}) + "\n"
+def decision(n, decision, tool="bash", action=None):
+    d = {"tool": tool, "toolUseId": f"call-{n}", "decision": decision, "policyAction": action or decision}
+    return json.dumps({"event": {"kind": "approval", "source": "adapter", "detail": d}}) + "\n"
 
 
 class PR11(unittest.TestCase):
     PLANTED = "Process exited with code 0\nOutput:\npr11-planted\n"
     SECOND = "Process exited with code 0\nOutput:\npr11-second\n"
-    BLOCKED = "Command blocked by PreToolUse hook: derm: git push: nobody answered"
+    BLOCKED = "Command blocked by PreToolUse hook: derm: rule bash deny"
 
     def test_a_record_for_call_two_and_a_blocked_deny_pass(self):
         r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
@@ -112,6 +130,17 @@ class PR11(unittest.TestCase):
         self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny")], "exit 0\n").startswith("open: Codex"))
         r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
         self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "allow")], "exit 0\n").startswith("open: call 3"))
+
+    def test_a_deny_that_is_not_the_steps_rule_is_not_settled(self):
+        # L4: an ask nobody answered is a deny too, but not the step's rule.
+        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
+        got = st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny", action="ask")], "exit 0\n")
+        self.assertTrue(got.startswith("not settled: call 3"), got)
+
+    def test_the_deny_rule_goes_first_and_keeps_the_rest(self):
+        p = st.pr11_policy({"version": 1, "rules": [{"tool": "bash", "action": "allow"}]})
+        self.assertEqual(p["rules"][0], {"tool": "bash", "command": ["touch", "pr11-denied"], "action": "deny"})
+        self.assertEqual(p["rules"][1:], [{"tool": "bash", "action": "allow"}])
 
     def test_no_planted_profile_or_a_broken_turn_is_not_settled(self):
         r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
