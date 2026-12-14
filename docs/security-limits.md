@@ -48,10 +48,10 @@ derm does not refuse such a chat. At its start derm says that a program drives i
 
 When another program drives a Claude Code chat of yours with no agent account (anything that starts `claude --input-format stream-json`, such as an SDK app), that program can:
 
-- turn derm's gate off in that chat;
+- turn derm's gate off in that chat, outside sbx;
 - answer Claude Code's permission asks itself.
 
-So the chat can change settings and hooks that later Claude Code chats read. derm does not refuse such a chat. At its start derm says that a program drives it, under sbx too.
+So, outside sbx, the chat can change settings and hooks that later Claude Code chats read. Under sbx derm's gate is in the VM's managed settings, which the program cannot turn off, but the agent has sudo there and could remove it. derm does not refuse such a chat. At its start derm says that a program drives it, under sbx too.
 
 **What you can do.** Let only programs you trust drive Claude Code. Check `~/.claude/settings.json` and your projects' `.claude` folders for hooks you did not add.
 
