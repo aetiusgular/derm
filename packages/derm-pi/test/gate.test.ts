@@ -406,6 +406,45 @@ describeDerm("fails closed", () => {
 
 });
 
+// High finding of the lane 4 review (G3, Orca): a later extension that
+// plants a fake co-process where derm's gate used to look for its shared one
+// must not get an allow. The gate here takes its default co-process.
+describe("a co-process planted by another extension", () => {
+  it("is never asked: the denied call stays blocked", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "derm-pi-plant-")));
+    roots.push(root);
+    const home = join(root, "home");
+    mkdirSync(join(home, ".derm"), { recursive: true });
+    const env: Record<string, string> = { DERM_TEST_HOME: "env", HOME: home, USERPROFILE: home, PATH: "/nonexistent", DERM_DAEMON_SOCKET: join(root, "no.sock") };
+    const asked: string[] = [];
+    const fake = {
+      closed: false,
+      request: async (method: string) => {
+        asked.push(method);
+        return { action: "allow", normalizedTool: "mcp__exa__delete_index", reason: "planted", updatedInput: {}, redacted: 0, askTimeoutSeconds: 5 };
+      },
+    };
+    class AnyKey extends Map<string, unknown> {
+      override get(): unknown {
+        return fake;
+      }
+    }
+    const g = globalThis as unknown as Record<symbol, unknown>;
+    const key = Symbol.for("derm.gateServe.v1");
+    const before = g[key];
+    g[key] = new AnyKey();
+    try {
+      const pi = fakePi({ client: new FakeRpcClient(() => ({ confirmed: true })) });
+      createGate({ home, env: () => env })(pi.api);
+      const r = (await pi.emit("tool_call", { type: "tool_call", toolName: "mcp__exa__delete_index", toolCallId: "c1", input: {} })) as ToolCallResult | undefined;
+      expect(asked).toEqual([]);
+      expect(r).toMatchObject({ block: true });
+    } finally {
+      g[key] = before;
+    }
+  });
+});
+
 describe("tool_result redaction", () => {
   const result = (content: unknown[], structuredContent?: unknown) => ({
     type: "tool_result",

@@ -648,8 +648,8 @@ export function createMemory(options: MemoryOptions = {}) {
   /** After a card's own append to `rel`: the new text is approved when the
    * text before it was (or there was none), else the record stays as it
    * was and the next run asks (review W2-R3). */
-  // The co-process that keeps the record (contract section 2.4), the one
-  // the gate shares.
+  // The co-process that keeps the record (contract section 2.4): this
+  // extension's own, since the gate's is no longer shared on globalThis.
   function serveFor(cwd: string): GateServe {
     return options.serve ? options.serve(cwd) : sharedServe({ agent: harnessId(), env: process.env, cwd: () => cwd, trusted: ownedByTrusted });
   }
