@@ -68,6 +68,23 @@ class Provision(unittest.TestCase):
         self.assertLess(text.index("mapfile -t KERNEL_PKGS < <(kernel_packages)"),
                         text.index('apt-get install -y -q "${KERNEL_PKGS[@]}"'))
 
+    def test_the_install_line_installs_strace(self):
+        """The VM step si1probe (docs si1_signin_research.md section 6, R2-L3)
+        traces derm's sign-in verbs with strace and never runs apt-get
+        itself: without strace in the clean snapshot it exits 78. So the
+        one apt-get install line, read across its continuations, names
+        strace as a package."""
+        lines = PROVISION.read_text().splitlines()
+        starts = [i for i, x in enumerate(lines) if x.lstrip().startswith("apt-get install ")]
+        self.assertEqual(len(starts), 1, starts)
+        i, words = starts[0], []
+        while True:
+            words += lines[i].rstrip("\\").split()
+            if not lines[i].endswith("\\"):
+                break
+            i += 1
+        self.assertIn("strace", words)
+
     def test_sourcing_runs_nothing_else(self):
         p = kernel_packages(["linux-image-" + K, "linux-modules-" + K])
         self.assertNotIn("provisioned", p.stdout + p.stderr)
