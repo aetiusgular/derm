@@ -1,4 +1,4 @@
-# ---- Tony: edit the first three lines, nothing else -----------------------
+# ---- Tony: edit the four lines below (MODE, RIG_KEY, RIG_ADDR, FLOOR_GB), nothing else
 MODE='PICK: check or install'
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
@@ -82,9 +82,11 @@ ck() { # <pass|stop> <key> <value> [the block's stop text]
 		printf 'pass %s: %s\n' "$2" "${3:-(none)}"
 	fi
 }
-ck_lines() { # <key>: one pass line for each line of stdin that is not empty
+ck_lines() { # <key>: one pass line for each line of stdin that is not blank,
+	# without its leading blanks, so each value starts with what was read.
 	_n=0
 	while IFS= read -r _l; do
+		_l=${_l#"${_l%%[![:space:]]*}"}
 		[ -n "$_l" ] || continue
 		printf 'pass %s: %s\n' "$1" "$_l"
 		_n=$((_n + 1))

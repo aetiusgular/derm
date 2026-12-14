@@ -1363,7 +1363,7 @@ STANDINS = {
     "sharing": 'printf "name:\\t\\tPublic\\n"',
     "stat": 'echo "drwxr-xr-x root:wheel"',
     "df": 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3s1 976490576 1 524288000 1%% /\\n"',
-    "sshd": 'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; *) exit 0 ;; esac',
+    "sshd": 'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; *) exit 0 ;; esac',
     "sudo": 'case "$*" in -V) echo "Sudo version 1.9.17p2" ;; "-l -U "*) printf "User %s may run the following commands on mac:\\n'
             '    (ALL) ALL\\n" "$3" ;; *) echo "sudo $*" >>"$WLOG" ;; esac',
     "visudo": 'case "$*" in -c) echo "/etc/sudoers: parsed OK" ;; *) echo "visudo $*" >>"$WLOG" ;; esac',
@@ -1424,6 +1424,18 @@ class Check(unittest.TestCase):
                 self.assertEqual(log, "")
                 self.assertEqual(self.lines(p.stdout), [])
 
+    def test_the_header_names_the_lines_tony_edits(self):
+        """The header says how many lines Tony edits, and names them: the
+        assignments between it and the closing dashes."""
+        lines = (HERE / "block-body.sh").read_text().splitlines()
+        end = next(i for i in range(1, len(lines)) if lines[i].startswith("# ----"))
+        names = [x.split("=", 1)[0] for x in lines[1:end]]
+        self.assertEqual(names, ["MODE", "RIG_KEY", "RIG_ADDR", "FLOOR_GB"])
+        words = {3: "three", 4: "four"}
+        self.assertIn("edit the %s lines below" % words[len(names)], lines[0])
+        for n in names:
+            self.assertIn(n, lines[0])
+
     def test_no_write_is_reachable_in_check_mode_by_text(self):
         """Every line of the block that writes comes after the check's exit,
         and nothing the check runs (its function, the inventory's) writes."""
@@ -1476,6 +1488,18 @@ class Check(unittest.TestCase):
         self.assertIn("pass inventory_unchanged: yes", got)
         self.assertEqual(got[-1], "pass check: done; nothing changed")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_each_line_of_a_read_is_one_key_value_line(self):
+        """ck_lines, for reads of many lines (sshd -T's own words, visudo -c):
+        no empty value and no leading blank, whatever the read printed (CI run
+        49232115743 on a Mac, whose real host keys took the check to sshd_t's
+        failure text, "  sshd -T alone: ...")."""
+        body = (HERE / "block-body.sh").read_text()
+        fn = body[body.index("ck_lines() {"):]
+        fn = fn[:fn.index("\n}\n") + 3]
+        p = subprocess.run(["bash", "-c", fn + "ck_lines k; printf '\\n' | ck_lines e"],
+                           input="  sshd -T alone: exit 0\n\n\tx y \n   \n", capture_output=True, text=True)
+        self.assertEqual(p.stdout.splitlines(), ["pass k: sshd -T alone: exit 0", "pass k: x y ", "pass e: (none)"])
 
     def test_a_read_the_block_refuses_on_stops_the_check_with_the_same_text(self):
         body = (HERE / "block-body.sh").read_text()
