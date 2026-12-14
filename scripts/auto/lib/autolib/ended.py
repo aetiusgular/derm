@@ -25,7 +25,8 @@ check prints one line per harness and exits 0 when each harness with a store
 on the volume has a record that counts, else 3, naming each harness that has
 none in a line "missing <harness>: <why>". A volume folder that is not there,
 or not a folder, is "missing" for every harness: the files cannot be seen, so
-nothing is shown ended.
+nothing is shown ended. So is the folder "-", which rig-undo.sh passes for a
+pool whose driver is not dir (review round 25, RU-1).
 """
 
 import json
@@ -144,10 +145,12 @@ def why_not(d, volume, pool, vms, harness, store):
 
 def check(d, volume, pool, folder, vms):
     missing = 0
-    seen = os.path.isdir(folder) and not os.path.islink(folder)
+    seen = folder != "-" and os.path.isdir(folder) and not os.path.islink(folder)
     for harness, f in STORES.items():
         store = os.path.join(folder, harness, f)
-        if not seen:
+        if folder == "-":
+            why = "the pool %s is not a dir pool, so the volume's files cannot be seen" % pool
+        elif not seen:
             why = "the volume's files are not at %s" % folder
         elif not os.path.lexists(store) and not os.path.lexists(os.path.join(folder, harness)):
             print("none %s: no store on the volume" % harness)

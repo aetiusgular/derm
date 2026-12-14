@@ -66,6 +66,11 @@ if [ "$SYSTEM" = 1 ] || [ "$TEST_INCUS" = 1 ]; then
 	vms=$(lines incus | awk '$1 == "vm" { print $2 }')
 	while read -r _ pool name; do
 		folder="$PREFIX/var/lib/incus/storage-pools/$pool/custom/default_$name"
+		# Only a dir pool keeps the volume's files there: zfs and lvm mount it
+		# only while it is in use, and leave an empty folder (RU-1). The pool's
+		# driver is the `driver:` line of `incus storage show`
+		# (shared/api/storage_pool.go:49). Anything else, the files are unseen.
+		[ "$("$INCUS" storage show "$pool" 2>/dev/null | sed -n 's/^driver: //p')" = dir ] || folder=-
 		say "0. the sign-ins on volume $pool/$name, before anything is removed"
 		# shellcheck disable=SC2086
 		out=$(/usr/bin/python3 -I "$ENDED_PY" check "$ENDED" "$name" "$pool" "$folder" $vms)

@@ -93,6 +93,8 @@ URL="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("de
 MIRROR=/var/lib/derm-auto/mirror.git
 [ "$END" = 1 ] || [[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$ && "$BRANCH" != *..* ]] || { echo "bad branch" >&2; exit 2; }
 if [ "$END" = 1 ]; then
+	# Only a dir pool keeps the volume's files at HOSTVOL (RU-1).
+	[ "$(/usr/bin/incus storage show derm | sed -n 's/^driver: //p')" = dir ] || { echo "the pool derm is not a dir pool: its volume's files cannot be read here; stopped" >&2; exit 1; }
 	[ -d "$HOSTVOL" ] && [ ! -L "$HOSTVOL" ] || { echo "the sign-in volume's files are not at $HOSTVOL: stopped" >&2; exit 1; }
 	[ -f "$ENDED_PY" ] || { echo "$ENDED_PY is not there: stopped" >&2; exit 1; }
 fi

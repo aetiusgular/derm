@@ -46,8 +46,17 @@ class Gate(unittest.TestCase):
         self.incus = self.p / "incus"
         # The stand-in logs each call, and what the records' folder holds when
         # the volume is deleted.
-        self.incus.write_text('#!/bin/sh\necho "$*" >>"%s"\ncase "$*" in "storage volume delete"*)\n'
-                              '  ls "%s" 2>/dev/null | sed "s/^/ended: /" >>"%s" ;;\nesac\n' % (self.log, self.ended, self.log))
+        # `storage show <pool>` answers from the file driver ("dir" unless a
+        # test says otherwise; none, and it fails), and is not logged.
+        self.driver = self.p / "driver"
+        self.driver.write_text("dir\n")
+        self.incus.write_text('#!/bin/sh\ncase "$*" in "storage show "*)\n'
+                              '  [ -f "%s" ] || exit 1\n'
+                              '  printf "config: {}\\nname: %%s\\ndriver: %%s\\n" "$3" "$(cat "%s")"\n'
+                              '  exit 0 ;;\nesac\n'
+                              'echo "$*" >>"%s"\ncase "$*" in "storage volume delete"*)\n'
+                              '  ls "%s" 2>/dev/null | sed "s/^/ended: /" >>"%s" ;;\nesac\n'
+                              % (self.driver, self.driver, self.log, self.ended, self.log))
         self.incus.chmod(0o755)
 
     def record(self, h, volume="signin", pool="derm", vm="derm-vm"):
@@ -184,6 +193,23 @@ class Gate(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIn("none codex: no store on the volume", p.stdout)
         self.assertTrue(self.deleted())
+
+    def test_ru1_a_pool_that_is_not_dir_is_unseen_even_with_records(self):
+        """Review round 25, RU-1: zfs and lvm mount a custom volume only while
+        it is in use, so the path is an empty folder otherwise and every store
+        would read "none". Only `driver: dir` (incus storage show) is read."""
+        self.record("claude-code")
+        self.record("codex")
+        for driver in ("zfs", "lvm", "btrfs", None):
+            with self.subTest(driver=driver):
+                if driver:
+                    self.driver.write_text(driver + "\n")
+                elif self.driver.exists():
+                    self.driver.unlink()  # incus storage show fails
+                p = self.undo()
+                self.assert_refused_before_step_1(p.returncode, p.stdout + p.stderr)
+                self.assertIn("missing claude-code: the pool derm is not a dir pool", p.stdout)
+                self.assertIn("missing codex: the pool derm is not a dir pool", p.stdout)
 
     def test_a_volume_whose_files_cannot_be_seen_is_refused(self):
         shutil.rmtree(self.folder)
@@ -362,6 +388,8 @@ incus() {{
         # Incus v6.0.5: VarPath("storage-pools", pool, "custom", "<project>_<volume>")
         # (internal/server/storage/drivers/utils.go:248-254, project/project.go:16, :57-58).
         self.assertIn("HOSTVOL=/var/lib/incus/storage-pools/derm/custom/default_signin", self.TEXT)
+        # RU-1: --end too reads the files there only for a dir pool.
+        self.assertIn("[ \"$(/usr/bin/incus storage show derm | sed -n 's/^driver: //p')\" = dir ]", self.TEXT)
         self.assertIn('folder="$PREFIX/var/lib/incus/storage-pools/$pool/custom/default_$name"', UNDO.read_text())
 
 
