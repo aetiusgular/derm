@@ -10,6 +10,7 @@ import pwd
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -84,15 +85,57 @@ class Setup(unittest.TestCase):
             self.assertEqual(json.loads(p.stdout)["kind"], "codex", p.stderr)
 
 
-@unittest.skipUnless(os.geteuid() == 0 and Path("/usr/sbin/nft").exists(), "needs root and nft (cloud or CI)")
+def can_netns():
+    return (
+        os.geteuid() == 0
+        and Path("/usr/sbin/nft").exists()
+        and subprocess.run(["unshare", "-n", "/usr/sbin/nft", "list", "ruleset"], capture_output=True).returncode == 0
+    )
+
+
+@unittest.skipUnless(can_netns(), "needs root, nft and network namespaces (cloud or CI)")
 class HostRules(unittest.TestCase):
     def test_derms_nftables_table_loads_and_goes(self):
+        # In a network namespace of its own, with its own empty ruleset, as
+        # test_egress.Real: never the ruleset of the host it runs on, where
+        # on the rig `inet derm_auto` is the VM bridge's live table (HR-1).
         f = REPO / "scripts/auto/net/derm_auto.nft"
-        p = subprocess.run(["/usr/sbin/nft", "-f", str(f)], capture_output=True, text=True)
+        script = ('/usr/sbin/nft -f "$1" && /usr/sbin/nft list table inet derm_auto'
+                  ' && /usr/sbin/nft delete table inet derm_auto && echo "left: $(/usr/sbin/nft list ruleset | wc -l)"')
+        p = subprocess.run(["unshare", "-n", "/bin/sh", "-c", script, "sh", str(f)], capture_output=True, text=True,
+                           timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        listed = subprocess.run(["/usr/sbin/nft", "list", "table", "inet", "derm_auto"], capture_output=True, text=True)
-        self.assertIn('iifname "dermvm" counter', listed.stdout)
-        subprocess.run(["/usr/sbin/nft", "delete", "table", "inet", "derm_auto"], check=True)
+        self.assertIn('iifname "dermvm" counter', p.stdout)
+        self.assertTrue(p.stdout.rstrip().endswith("left: 0"), p.stdout)
+
+
+@unittest.skipUnless(can_netns(), "needs root, nft and network namespaces (cloud or CI)")
+class HostRulesStayInTheirNamespace(unittest.TestCase):
+    """Review round 22, HR-1: on the rig, `inet derm_auto` is the live table
+    of the VM's bridge, so HostRules must never load or delete it in the
+    ruleset of the host it runs on. A network namespace of this test's own
+    stands in for the rig: it holds a live `inet derm_auto` with a chain of
+    its own, HostRules runs inside it, and that chain must still be there.
+    Firewall rules are per network namespace (network_namespaces(7))."""
+
+    def test_hostrules_leaves_the_rulesets_own_derm_auto_alone(self):
+        script = (
+            "set -e\n"
+            "nft add table inet derm_auto\n"
+            "nft add chain inet derm_auto host_live\n"
+            "before=$(nft list ruleset | sha256sum)\n"
+            'cd "$1" && "$2" -m unittest test_rig_setup.HostRules.test_derms_nftables_table_loads_and_goes 2>&1\n'
+            'after=$(nft list ruleset | sha256sum)\n'
+            '[ "$before" = "$after" ] || { echo "the ruleset changed"; exit 3; }\n'
+            "nft list chain inet derm_auto host_live >/dev/null\n"
+            "echo kept\n"
+        )
+        p = subprocess.run(["unshare", "-n", "/bin/sh", "-c", script, "sh", str(REPO / "tests/auto"), sys.executable],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("\nOK\n", p.stdout)
+        self.assertNotIn("skipped", p.stdout)
+        self.assertTrue(p.stdout.rstrip().endswith("kept"), p.stdout)
 
 
 class Units(unittest.TestCase):
