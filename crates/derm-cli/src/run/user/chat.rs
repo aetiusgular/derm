@@ -126,6 +126,12 @@ fn no_codex_driver(word: &str) -> String {
     format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
 }
 
+/// Finding B of the lane 4 review (G4): the refusal of Claude Code's Remote
+/// Control words on an account.
+fn no_remote_control(word: &str) -> String {
+    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run claude-code -- -- <prompt>); not starting the harness")
+}
+
 /// Whether a program drives the chat, or why such a chat does not start on an
 /// account: Codex's words for it (C47), and a driven Claude Code chat, which
 /// is refused on an account (C48; Tony's (b)). `--ungated` changes
@@ -138,6 +144,11 @@ fn driven_by_program(
     if harness == "codex" && kernel.is_none() {
         if let Some(w) = super::codex_words::driver_word(words) {
             return Err((1, no_codex_driver(w)));
+        }
+    }
+    if harness == "claude-code" && kernel.is_none() {
+        if let Some(w) = crate::run::own_driven::claude_rc_word(words) {
+            return Err((1, no_remote_control(w)));
         }
     }
     let driven = super::codex_words::driven(harness, words);
@@ -2427,6 +2438,57 @@ mod tests {
             let mut p = Vec::new();
             assert!(!admit(7, "codex", true, None, flag, true, &mut p).unwrap());
         }
+    }
+
+    /// Finding B of the lane 4 review (G4): Claude Code's Remote Control
+    /// words open a driver channel, so on an account they are refused as
+    /// C47 refuses Codex's, before a `--` and wherever they stand (2.1.322:
+    /// `--remote-control [name]`, `--rc [name]`, and the `remote-control`
+    /// subcommand with its alias `rc`).
+    #[test]
+    fn g4_b_claude_codes_remote_control_words_are_refused_on_an_account() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["--rc"][..],
+            &["--rc", "name"],
+            &["--rc=x"],
+            &["--remote-control"],
+            &["--remote-control=x"],
+            &["-p", "hi", "--remote-control", "n"],
+            &["remote-control"],
+            &["rc", "--name", "x"],
+        ] {
+            let (code, why) = driven_by_program(None, "claude-code", &w(line))
+                .err()
+                .unwrap_or_else(|| panic!("{line:?} started"));
+            assert_eq!(code, 1);
+            for word in [
+                "Remote Control",
+                "not supported on an agent account",
+                "in a terminal",
+                "not starting",
+            ] {
+                assert!(why.contains(word), "{word}: {why}");
+            }
+            // The kernel's refusal is the one given (`admit`).
+            assert_eq!(
+                driven_by_program(Some("old"), "claude-code", &w(line)),
+                Ok(false)
+            );
+        }
+        for line in [
+            &["-p", "fix the rc file"][..],
+            &["--", "--rc"],
+            &["--remote-control-session-name-prefix", "box"],
+        ] {
+            assert_eq!(
+                driven_by_program(None, "claude-code", &w(line)),
+                Ok(false),
+                "{line:?}"
+            );
+        }
+        // Codex's own `remote-control` is C47's.
+        assert!(driven_by_program(None, "pi", &w(&["--rc"])).is_ok());
     }
 
     /// High finding of the lane 4 review (G3): a caller's `-e` loads after

@@ -638,6 +638,14 @@ pub fn block_for(words: &[String], derm: &str, chat: Option<[&str; 2]>, account:
             }
         }
         out.insert("disableClaudeAiConnectors".into(), Value::Bool(true));
+        // Finding B of the lane 4 review (G4): Remote Control is a driver
+        // channel. 2.1.322's settings table: "Disable Remote Control
+        // (claude.ai/code, `claude remote-control`, `--remote-control`/`--rc`,
+        // auto-start, and the in-session toggle)", a restrictive key
+        // (`{path:["disableRemoteControl"],restrictive:!0}`); each way in
+        // reads the merged settings (`getSettingsWithErrors().settings.
+        // disableRemoteControl===!0`), which hold this flag source.
+        out.insert("disableRemoteControl".into(), Value::Bool(true));
     }
     // C41, run against 2.1.339: empty here, each is off whatever derm's own
     // environment or the person's settings file says, also when the file is
@@ -1022,6 +1030,8 @@ pub fn policy_settings(derm: &str, layer: [&str; 2], prefix: &str) -> Value {
         "disableAllHooks": false,
         "crossSessionInbound": "refuse",
         "disableClaudeAiConnectors": true,
+        // Finding B of the lane 4 review: no Remote Control (`block_for`).
+        "disableRemoteControl": true,
         // C50: no hook of the driver's, the project's or a plugin's runs.
         "allowManagedHooksOnly": true,
     })
@@ -1166,6 +1176,37 @@ mod tests {
         assert_eq!(b["env"]["DISABLE_AUTOUPDATER"], "0", "{b}");
         assert!(b["env"].get("DISABLE_UPDATES").is_none(), "{b}");
         assert_eq!(b["disableClaudeAiConnectors"], false, "{b}");
+    }
+
+    /// Finding B of the lane 4 review (G4): Claude Code 2.1.322's Remote
+    /// Control is a driver channel. `disableRemoteControl` turns off every way
+    /// it opens (its settings table describes it so) and is a restrictive key
+    /// (`{path:["disableRemoteControl"],restrictive:!0}`). derm's flag block
+    /// for an account chat and root's policy file for a driven one set it
+    /// true, whatever the chat's own `--settings` says.
+    #[test]
+    fn g4_b_an_account_chats_block_and_roots_policy_turn_remote_control_off() {
+        let words = vec![
+            "--settings".to_string(),
+            r#"{"disableRemoteControl":false}"#.to_string(),
+        ];
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            true,
+        );
+        assert_eq!(b["disableRemoteControl"], true, "{b}");
+        // A person's own chat: unchanged.
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            false,
+        );
+        assert_eq!(b["disableRemoteControl"], false, "{b}");
+        let p = policy_settings("/usr/local/bin/derm", ["--layer", "g"], "/p");
+        assert_eq!(p["disableRemoteControl"], true, "{p}");
     }
 
     /// Review R1 and R2 (red first; rules case RV-1): the variables derm

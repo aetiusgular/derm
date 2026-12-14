@@ -70,6 +70,23 @@ pub(crate) fn claude_driven(words: &[String]) -> bool {
             .any(|w| w[0] == "--input-format" && w[1] == "stream-json")
 }
 
+/// The first of Claude Code's Remote Control words in `words` (the
+/// person's own) before a `--`, wherever it stands, as C47 reads Codex's.
+/// 2.1.322 (by strings of the linux-x64 binary): `--remote-control [name]`
+/// and `--rc [name]` (commander options, so `=` forms too), and the
+/// `remote-control` subcommand with its alias `rc`.
+/// `--remote-control-session-name-prefix` only names sessions.
+pub(crate) fn claude_rc_word(words: &[String]) -> Option<&str> {
+    words
+        .iter()
+        .take_while(|w| *w != "--")
+        .map(String::as_str)
+        .find(|w| {
+            let flag = w.split('=').next().unwrap_or(w);
+            matches!(flag, "--remote-control" | "--rc") || matches!(*w, "remote-control" | "rc")
+        })
+}
+
 /// The one line for a Claude Code chat of your own that a program drives.
 pub(crate) const DRIVEN_OWN_CLAUDE: &str = "derm run: a program drives this chat: in a Claude Code chat of your own, with no agent account, that program can turn derm's gate off and answer Claude Code's permission asks itself, so the chat can change settings and hooks that later Claude Code chats read; derm does not stop it.";
 
