@@ -243,7 +243,10 @@ fn plist_bytes(
     let gone = remove_fresh(std::path::Path::new(&fresh), 3);
     let bytes = read?;
     gone.map_err(|e| refused(format!("{fresh} was not removed: {e}")))?;
-    let k = keychain.as_bytes();
+    // macOS 26.7's `security` stores the keychain without the `-db` its
+    // file has (red CI run 49214204428, `plutil -p` of the installer's
+    // file), so the name is matched without it; still absolute, never `~`.
+    let k = keychain.strip_suffix("-db").unwrap_or(keychain).as_bytes();
     if !bytes.windows(k.len()).any(|w| w == k) {
         return Err(refused(format!(
             "the keychain preference file security wrote does not name {keychain} in full"

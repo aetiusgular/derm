@@ -136,8 +136,10 @@ sa="$(log show --start "$T0" --style compact --predicate 'process == "SecurityAg
 # Test 6 (H4): the inventory around the chat (note section 6).
 u="$(find "$PH" -user "$UA" 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$u" ] && ok "no file under the person's home is $A's (test 6)" || bad "$A's files under the person's home: $u"
-n="$(find "$PH" -mindepth 1 \( -path "$PH/Library" -o -path "$PH/.derm" \) -prune -o -newer "$S/marker" -print 2>/dev/null | head -5 | tr '\n' ' ')"
-[ -z "$n" ] && ok "nothing under the person's home outside Library and .derm changed during the chat (test 6)" || bad "changed under the person's home during the chat: $n"
+# The runner's own service writes its logs in actions-runner (red run
+# 49214204428): left out, as Library and derm's .derm are (a changed set-up).
+n="$(find "$PH" -mindepth 1 \( -path "$PH/Library" -o -path "$PH/.derm" -o -path "$PH/actions-runner" \) -prune -o -newer "$S/marker" -print 2>/dev/null | head -5 | tr '\n' ' ')"
+[ -z "$n" ] && ok "nothing under the person's home outside Library, .derm and the runner's own folder changed during the chat (test 6)" || bad "changed under the person's home during the chat: $n"
 lg="$(log show --start "$T0" --style compact --predicate "eventMessage CONTAINS \"derm-$CHAT\"" 2>/dev/null | grep -v '^Filtering')"
 note "log lines tagged derm-$CHAT: $(printf '%s\n' "$lg" | grep -c "derm-$CHAT") (the chat's own refused probes are among them)"
 printf '%s\n' "$lg" | grep -qF "$PH/" && bad "a sandbox denial of the chat names the person's home" || ok "no sandbox denial of the chat names the person's home (test 6)"
@@ -239,8 +241,11 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	grep -qi 'onboarding\|choose the text style\|select.*theme' "$S/log/chat" && bad "Claude Code went into its onboarding" || ok "Claude Code did not go into its onboarding (test 9)"
 	grep -q '"hasCompletedOnboarding": *true' "$PHOME/.claude.json" 2>/dev/null && ok "HOME/.claude.json keeps hasCompletedOnboarding (test 9)" || bad "HOME/.claude.json: $(head -c 300 "$PHOME/.claude.json" 2>&1)"
 	note "Claude Code's files in HOME: $(ls -a "$PHOME" "$PHOME/.claude" 2>&1 | tr '\n' ' ' | cut -c1-600)"
-	out="$(find "$H" -newer "$S/marker9" -user "$UA" \( -path "$PHOME" -o -path "$H/chats" -o -path "$H/signin" \) -prune -o -type f -print 2>/dev/null | head -5 | tr '\n' ' ')"
-	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, the chats and the store (test 9)" || bad "written outside HOME: $out"
+	# The prune first (the red run's order listed every file), and the
+	# account's keychain folder, which the helper's own C10 check reads
+	# outside the chat's profile, left out.
+	out="$(find "$H" \( -path "$PHOME" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
+	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME: $out"
 	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is derm run's stop or Claude Code's own, not a crash (test 9)"
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"

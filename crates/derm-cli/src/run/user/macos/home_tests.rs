@@ -317,3 +317,26 @@ fn a_library_of_another_mode_is_set_to_0700() {
     prepare(&t, false, &mut vec![]).unwrap();
     assert_eq!(std::fs::metadata(&lib).unwrap().mode() & 0o7777, 0o700);
 }
+
+/// Found on the red CI run (49214204428): macOS 26.7's `security` stores the
+/// account's keychain as `.../derm.keychain`, without the `-db` the file on
+/// disk has (`plutil -p` of the installer's file). A file naming it so, in
+/// full, is the account's keychain and is taken.
+#[test]
+fn a_plist_naming_the_keychain_without_its_db_suffix_is_taken() {
+    let t = top();
+    let mut legacy = |fresh: &str, keychain: &str| {
+        std::fs::write(
+            format!("{fresh}/Library/Preferences/{PLIST}"),
+            format!("{PLIST_BYTES}{}", keychain.strip_suffix("-db").unwrap()),
+        )
+        .map_err(|e| e.to_string())
+    };
+    prepare_home_at(&t.home, &t.project, uid(), &t.keychain, false, &mut legacy).unwrap();
+    let plist =
+        std::fs::read_to_string(format!("{}/Library/Preferences/{PLIST}", t.project)).unwrap();
+    assert!(
+        plist.ends_with("/Library/Keychains/derm.keychain"),
+        "{plist}"
+    );
+}
