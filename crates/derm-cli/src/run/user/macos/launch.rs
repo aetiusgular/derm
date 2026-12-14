@@ -366,6 +366,20 @@ pub(crate) fn helper_profile(
     text.push_str(&format!(
         "(allow file-read-metadata (literal \"{chats}\") (literal \"{projects}\") (literal \"{signin}\"))\n"
     ));
+    // G2a line 5 (note section 7 (a) 2): the project home is the chat's
+    // `HOME`, and its keychain view is the helper's: `Library/Preferences`
+    // and `Library/Keychains` closed to writes, and the two names `Library`
+    // and `Library/Preferences` themselves (create, unlink, rename, chmod,
+    // xattr), so neither can be replaced; after every allow (the last
+    // match wins).
+    for ph in roots.iter().filter(|w| is_project_home(home, w)) {
+        text.push_str("; The project home's keychain view, pinned by the helper (G2a line 5)\n");
+        text.push_str(&format!(
+            "(deny file-write* (subpath \"{ph}/Library/Preferences\"))\n\
+             (deny file-write* (subpath \"{ph}/Library/Keychains\"))\n\
+             (deny file-write* (literal \"{ph}/Library\") (literal \"{ph}/Library/Preferences\"))\n"
+        ));
+    }
     Ok(text)
 }
 
@@ -581,13 +595,25 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
             return refuse(format!("its {what} {p:?} is not inside {}", spec.home));
         }
     }
+    // G2a line 5: `HOME` is the project's home, held to the one form the
+    // write roots are (N2).
+    let home = match spec.project_home {
+        Some(p) if plain_abs(p) && is_project_home(spec.home, p) => p,
+        Some(p) => {
+            return refuse(format!(
+                "its project home {p:?} is not {}/projects/<id>/home",
+                spec.home
+            ))
+        }
+        None => spec.home,
+    };
     // The token is what is never let through; an empty one would match
     // every value, a short one too much: refuse both (fail safe).
     if spec.token.len() < 16 {
         return refuse("its chat token is missing or too short to check for".into());
     }
     let mut env: Vec<(String, String)> = vec![
-        ("HOME".into(), spec.home.into()),
+        ("HOME".into(), home.into()),
         ("USER".into(), spec.account.into()),
         ("LOGNAME".into(), spec.account.into()),
         ("PATH".into(), CHAT_PATH.into()),

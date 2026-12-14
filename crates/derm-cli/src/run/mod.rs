@@ -32,7 +32,6 @@ mod codex_store;
 // Claude Code's `.claude.json` merge, shared by the Linux chat set-up and
 // the macOS account helper (G2a line 5).
 #[cfg(unix)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod claude_json;
 pub(crate) mod harness;
 pub(crate) mod plan;

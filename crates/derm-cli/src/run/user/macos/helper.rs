@@ -688,9 +688,19 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // 9. And out of the person's folder (M1-3).
     host.drop_to(acct.uid, acct.gid)?;
     host.leave_folder()?;
-    // 10. As the account, in the new session.
+    // 10. As the account, in the new session. G2a line 5: the project home
+    // is the chat's `HOME`, made ready first (its keychain view, Claude
+    // Code's `.claude.json`), so the keychain check sees what the chat sees.
+    let claude = launch::harness_entry(&a.harness)?.0 == "claude-code";
+    let project_home = project_home(&a);
+    let home = project_home.unwrap_or(&a.home);
+    if let Some(ph) = project_home {
+        for note in host.prepare_home(&a.home, ph, acct.uid, claude)? {
+            host.say(&note);
+        }
+    }
     let expected = expected_keychain(&a.home);
-    let (default_keychain, show_info_exit) = host.keychain(&a.home, &expected)?;
+    let (default_keychain, show_info_exit) = host.keychain(home, &expected)?;
     super::keychain_verdict(&KeychainProbe {
         in_new_session,
         default_keychain: &default_keychain,
@@ -704,14 +714,13 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         home: &a.home,
         chat: &a.chat,
         chat_dir: &a.chat_dir,
-        project_home: None,
+        project_home,
         store: &a.store,
         token: &token,
         plan_env: &plan_env,
     })?;
-    let claude = launch::harness_entry(&a.harness)?.0 == "claude-code";
     if claude {
-        host.claude_settings(&a.home, start_folder(&a))?;
+        host.claude_settings(home, start_folder(&a))?;
     }
     // 11.
     let token_path = format!("{}/{}", a.chat_dir, launch::TOKEN_FILE);
@@ -890,13 +899,19 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
         .map_err(|e| format!("derm-macos-account: refused: {e}"))
 }
 
-/// The folder the harness starts in: the project's home write root, else
-/// the chat's own folder.
-fn start_folder(a: &Args) -> &str {
+/// G2a line 5: the chat's project home, its write root other than its own
+/// folder (the parse held it to `<home>/projects/<id>/home`), if any.
+fn project_home(a: &Args) -> Option<&str> {
     a.write_roots
         .iter()
         .find(|w| **w != a.chat_dir)
-        .map_or(a.chat_dir.as_str(), String::as_str)
+        .map(String::as_str)
+}
+
+/// The folder the harness starts in: the project's home write root, else
+/// the chat's own folder.
+fn start_folder(a: &Args) -> &str {
+    project_home(a).unwrap_or(&a.chat_dir)
 }
 
 /// `--login` (B3-R3; review C2): every check a chat start makes that a
