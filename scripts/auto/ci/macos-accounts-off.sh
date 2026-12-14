@@ -47,6 +47,11 @@ cleanup() {
 install -d -m 0755 "$S" "$S/bin" "$S/built"
 install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DERM_TEST" "$S/built/derm-test" || { echo "could not copy the builds" >&2; exit 1; }
 DERM_CI_DERM="$S/built/derm" DERM_CI_DERM_TEST="$S/built/derm-test"
+# G2a line 6: the bridge walls' mutation switch (`run/mutation.rs`) is in
+# the macos-accounts-test build only; a default build never reads it.
+if ! grep -qaF test-bridge-walls-off "$DERM_CI_DERM" && grep -qaF test-bridge-walls-off "$DERM_CI_DERM_TEST"; then ok "the default build holds no bridge mutation switch; the test build does (line 6)"; else
+	bad "the mutation switch's path: default build $(grep -caF test-bridge-walls-off "$DERM_CI_DERM"), test build $(grep -caF test-bridge-walls-off "$DERM_CI_DERM_TEST")"
+fi
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 [ -f "$SET" ] && cp "$SET" "$S/settings.before"
 trap cleanup EXIT

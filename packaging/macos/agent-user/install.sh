@@ -436,6 +436,17 @@ fi
 say "4. the account $ACCOUNT, by derm's root copy"
 code=0
 run "$ROOT_DERM" agents macos-install --account "$SLUG" --subscription "$LABEL" || code=$?
+# G2a line 6: the daemon bridges' base, root's, and the person's own folder
+# in it, 0711: derm run makes each chat's bridge there, and the gate in an
+# account chat trusts the folder's owner. An upgrade (code 3) gets it too.
+# The last undo removes /private/var/lib/derm whole.
+if [ "$code" = 0 ] || [ "$code" = 3 ]; then
+	BRIDGES=/private/var/lib/derm/bridges
+	PU="$(/usr/bin/id -u "${SUDO_USER:?}")" && PG="$(/usr/bin/id -g "$SUDO_USER")" || die "no uid for $SUDO_USER"
+	say "4b. the daemon bridges' base: $BRIDGES (root's) and $BRIDGES/$PU ($SUDO_USER's, 0711)"
+	run /usr/bin/install -d -o root -g wheel -m 0755 "$BRIDGES" || die "$BRIDGES was not made"
+	run /usr/bin/install -d -o "$PU" -g "$PG" -m 0711 "$BRIDGES/$PU" || die "$BRIDGES/$PU was not made"
+fi
 case "$code" in
 	0) ;;
 	# root_cmd.rs ALREADY_SET_UP: an upgrade of an account that is whole.

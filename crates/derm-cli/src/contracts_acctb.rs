@@ -833,6 +833,7 @@ fn profile_spec<'a>(
         store,
         store_reader: HARNESS,
         account_home: HOME,
+        bridge: None,
     }
 }
 
@@ -984,11 +985,13 @@ fn b1_two_chats_of_one_uid_under_derms_profile_cannot_read_each_others_credentia
     let (da, db) = (vec![b.clone()], vec![a.clone()]);
     let text_a = chat_profile(&ProfileSpec {
         account_home: &home,
+        bridge: None,
         ..profile_spec("b1a", &wa, &da, &[], &store)
     })
     .expect("contract C7: chat A's profile");
     let text_b = chat_profile(&ProfileSpec {
         account_home: &home,
+        bridge: None,
         ..profile_spec("b1b", &wb, &db, &[], &store)
     })
     .expect("contract C7: chat B's profile");
@@ -2532,6 +2535,7 @@ fn b1_a_chat_under_its_profile_writes_its_folders_and_nothing_else_in_the_accoun
         store: &store_s,
         store_reader: HARNESS,
         account_home: &home_s,
+        bridge: None,
     };
     let text = chat_profile(&spec).expect("contract C7: the profile");
     let run = |prog: &str, args: &[&str], profile: bool| -> bool {

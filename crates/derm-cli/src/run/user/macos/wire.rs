@@ -221,6 +221,10 @@ pub(crate) struct Wrap<'a> {
     pub daemon_token: Option<&'a str>,
     /// The chat token, to the helper in the plan file only.
     pub chat_token: Option<&'a str>,
+    /// The person's policy file, copied into the chat's bridge (G2a line 6).
+    pub policy: &'a str,
+    /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
+    pub own_prompt: bool,
 }
 
 /// The macOS arm of `wrap_with` (P3B-R4): the I-3 start, and the launch
@@ -250,7 +254,47 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     })?;
     let home = w.account.home.as_str();
     let dir = chat_dir(home, w.chat);
+    // G2a line 6 (the bridge note section 5 (A)): the chat's bridge to the
+    // daemon, Linux's relay at the macOS base, opened by this `derm run` as
+    // the person before the plan is written. The hook finds it by
+    // `--bridge` in Claude Code's arguments; the plan's daemon socket is
+    // the bridge's; the helper's profile admits that one socket.
+    let me = crate::run::user::euid();
+    let b = crate::run::user::bridge::open(&crate::run::user::bridge::Spec {
+        base: &PathBuf::from(crate::run::user::bridge::BASE_ROOT).join(me.to_string()),
+        base_parent_owner: 0,
+        chat: w.chat,
+        agent_uid: w.account.uid,
+        daemon_socket: Path::new(socket),
+        token,
+        policy: Some(Path::new(w.policy)),
+        own_prompt: w.own_prompt,
+    })
+    .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
+    let bridge_dir = b.dir().to_string_lossy().into_owned();
+    launch.env_set.retain(|(k, _)| k != "DERM_DAEMON_SOCKET");
+    launch.env_set.push((
+        "DERM_DAEMON_SOCKET".to_string(),
+        b.socket().to_string_lossy().into_owned(),
+    ));
+    if store_id == "claude-code" {
+        crate::run::claude_gate::name_bridge(&mut launch.args, &bridge_dir).map_err(fail)?;
+    }
     let project_home = format!("{home}/projects/{project}/home");
+    // PC-1, as on Linux: what the hook reads in the bridge folder its
+    // arguments name, with the chat's own `HOME` (item 3: the project home).
+    let started_home = [(crate::gate::given::STARTED_HOME, project_home.as_str())];
+    b.give(
+        launch
+            .env_set
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(started_home),
+    )
+    .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
+    if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
+        *slot = Some(b);
+    }
     let roots = vec![dir.clone(), project_home];
     let ports = loopback_ports(&launch.env_set);
     let store = format!("{home}/signin/{store_id}");
@@ -266,6 +310,7 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
             write_roots: &roots,
             deny_read: &[],
             ports: &ports,
+            bridge: Some(&bridge_dir),
         },
     };
     let profile =

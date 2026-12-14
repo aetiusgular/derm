@@ -42,9 +42,14 @@ as() { local u="$1"; shift; sudo -n -H -u "$u" /usr/bin/env DERM_TEST_HOME=recor
 cleanup() {
 	set +e
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
+	rm -f "$SWITCH"
+	[ -x "$LIB/agent-user/uninstall.sh" ] && id "${A}b" >/dev/null 2>&1 && { "$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >/dev/null 2>&1 || echo "  LEFT: the second account's undo failed"; }
 	[ -x "$LIB/agent-user/uninstall.sh" ] && { "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >/dev/null 2>&1 || echo "  LEFT: the undo failed"; }
 	rm -rf "$S"
 }
+# G2a line 6: the test build's switch file that turns one bridge wall off
+# for a mutation round (`run/mutation.rs`); never written on the Mac runner.
+SWITCH=/private/etc/derm/test-bridge-walls-off
 trap cleanup EXIT
 install -d -m 0755 "$S"
 install -d -m 0755 "$S/built"
@@ -59,6 +64,13 @@ DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
 as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
+# G2a line 6, test 7: a second account, for another account's chat.
+sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; tail -8 "$S/install-b.out"; }
+BB="/private/var/lib/derm/bridges/$(id -u "$P")"
+if [ "$(stat -f '%Su %Lp' /private/var/lib/derm/bridges 2>&1)" = "root 755" ] && [ "$(stat -f '%Su %Lp' "$BB" 2>&1)" = "$P 711" ]; then ok "the install made the bridges' base, root's, and $BB, $P's, 0711 (line 6)"; else bad "the bridges' base: $(ls -ld /private/var/lib/derm/bridges "$BB" 2>&1 | tr '\n' ' ')"; fi
+# The stand-in's own steps for line 6 wait for these; chats outside the
+# bridge rounds below skip the approver.
+touch "$S/approver-gone"
 # No terminal here, so no one to ask: the sign-in's ask is another test's.
 as "$P" "$DERM_CI_DERM" signin mode claude-code auto || bad "derm signin mode"
 # G2a line 4, test 4: the installed Claude Code with its last byte changed
@@ -229,6 +241,133 @@ if [ ! -e "$PHOME/.claude/.config.json" ] && ls "$PHOME"/.claude/.config.json.de
 	bad "a .claude/.config.json: exit $(cat "$S/code"); $(ls -a "$PHOME/.claude" 2>&1 | tr '\n' ' ')"
 fi
 
+# G2a line 6: the daemon bridge (`lane_2_bridge_research.md` section 9).
+# Each round starts a stand-in chat A of the first account; while it waits,
+# strangers try A's bridge from outside, then a sibling chat of the same
+# account and a chat of the second account try it from inside their own
+# profiles; then A ends and its run.stop's bridge counts are read. The base
+# round checks every wall; each mutation round turns walls off with the test
+# build's switch file and requires the result section 9 names.
+echo "== G2a line 6: the daemon bridge"
+install -m 0644 "$SA/../daemon_client.py" "$S/daemon_client.py" || bad "could not copy daemon_client.py"
+DC() { as "$P" "$(command -v python3)" "$S/daemon_client.py" "$@"; }
+OTHER_CHAT=ci-other-p
+OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
+printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
+[ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK"
+chat_as() { # $1 account slug, $2 log name; the rest: harness arguments
+	local slug="$1" log="$2"; shift 2
+	(cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$slug" --boundary none -- "$@" </dev/null >"$S/log/$log" 2>&1); echo $? >"$S/code-$log"
+}
+reply() { # $1 user, $2 socket, $3 token: what a hello from outside any sandbox got back
+	{ printf '{"op":"hello","token":"%s","client":"ci"}\n' "$3"; sleep 2; } | as "$1" /usr/bin/nc -U "$2" 2>&1 | tr '\n' ' '
+}
+sline() { grep "^S $2=" "$S/log/$1" | head -1 | cut -d= -f2-; }
+round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling chats (yes/no), $4 approver (yes/no)
+	R="$1"
+	rm -f "$S/go" "$S/sibling-of" "$S/approver-on" "$S/approver-gone" "$SWITCH"
+	[ -n "$2" ] && { printf '%s\n' "$2" >"$SWITCH" && chown root:wheel "$SWITCH" && chmod 0644 "$SWITCH"; }
+	[ "$4" = yes ] || touch "$S/approver-gone"
+	local apid="" t0
+	t0="$(($(date +%s) * 1000 - 5000))"
+	if [ "$4" = yes ]; then
+		DC approver "$RUN/daemon.sock" "$RUN/daemon.token" yes no >"$S/log/approver-$R" 2>&1 &
+		apid=$!
+		sleep 1; touch "$S/approver-on"
+	fi
+	chat_as "$SLUG" "a-$R" -p hi &
+	local cpid=$!
+	FB=""
+	for _ in $(seq 1 150); do FB="$(ls -d "$BB"/*/ 2>/dev/null | head -1)"; FB="${FB%/}"; [ -S "$FB/daemon.sock" ] && break; sleep 0.2; done
+	CHATA="$(basename "$FB" | sed 's/-[0-9a-f]\{16\}$//')"
+	note "round $R: chat A's bridge $FB"
+	if [ -n "$apid" ]; then for _ in $(seq 1 100); do kill -0 "$apid" 2>/dev/null || break; sleep 0.2; done; kill "$apid" 2>/dev/null; touch "$S/approver-gone"; fi
+	for _ in $(seq 1 150); do grep -q "^S t9-other=" "$S/log/a-$R" 2>/dev/null && break; sleep 0.2; done
+	local tok; tok="$(cat "$FB/chat.token" 2>/dev/null)"
+	R7O="$(reply "${A}b" "$FB/daemon.sock" "$tok")"
+	R8="$(reply "$P" "$FB/daemon.sock" "$tok")"
+	R10="$(reply "$A" "$FB/daemon.sock" "$tok")"
+	if [ "$3" = yes ]; then
+		printf '%s' "$FB" >"$S/sibling-of" && chmod 0644 "$S/sibling-of"
+		chat_as "$SLUG" "s-$R" -p hi &
+		local spid=$!
+		chat_as "${SLUG}b" "b-$R" -p hi &
+		local bpid=$!
+		for _ in $(seq 1 300); do grep -q "^S sib-read=" "$S/log/s-$R" 2>/dev/null && grep -q "^S sib-read=" "$S/log/b-$R" 2>/dev/null && break; sleep 0.2; done
+		touch "$S/go"; wait "$spid" "$bpid" 2>/dev/null
+	fi
+	touch "$S/go"; wait "$cpid" 2>/dev/null
+	rm -f "$S/sibling-of" "$SWITCH"
+	sleep 1
+	COUNTS="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$CHATA" "$t0" 3 2>/dev/null | grep '"run.stop"' | tail -1 | python3 -c 'import json,sys
+l=sys.stdin.read().strip()
+d=(json.loads(l).get("event") or {}).get("detail", {}) if l else {}
+b=d.get("bridge") or {}
+print(" ".join("%s=%s" % (k, b.get(k)) for k in ("ours","other","uid","unplaced","refused")))')"
+	note "round $R: chat A $CHATA, exit $(cat "$S/code-a-$R"); bridge counts: $COUNTS"
+	TAIL="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$CHATA" "$t0" 3 2>/dev/null)"
+}
+cnt() { printf '%s' "$COUNTS" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
+got_reply() { case "$1" in *'"scope"'*|*'"ok":true'*) return 0 ;; *) return 1 ;; esac; }
+refused_at_connect() { case "$1" in *"not permitted"*) return 0 ;; *) return 1 ;; esac; }
+
+# The base round: every wall on.
+round base "" yes yes
+echo "-- the base round"
+# The positive control (M-2): this chat's own hook reached the daemon.
+case "$(sline a-base hook-a)" in *'"permissionDecision":"allow"'*) ok "control: this chat's hook, through its bridge, gets the daemon's allow (test 6)" ;; *) bad "hook-a: $(sline a-base hook-a)" ;; esac
+case "$(sline a-base hook-d)" in *'"permissionDecision":"deny"'*) ok "this chat's hook gets the daemon's deny (test 6)" ;; *) bad "hook-d: $(sline a-base hook-d)" ;; esac
+case "$(sline a-base hook-n)" in *'"permissionDecision":"deny"'*) ok "with no approver, the hook gets the daemon's no (test 6)" ;; *) bad "hook-n: $(sline a-base hook-n)" ;; esac
+note "the approver: $(tr '\n' ' ' <"$S/log/approver-base" | cut -c1-400)"
+for id in toolu_ci_a toolu_ci_d toolu_ci_n; do
+	n="$(printf '%s\n' "$TAIL" | grep '"tool.call"' | grep -c "$id")"
+	[ "$n" = 1 ] && ok "one record for $id (test 6)" || bad "$n records for $id"
+done
+[ "$(cnt unplaced)" = 0 ] && [ "$(cnt refused)" = 0 ] && [ "${COUNTS:+x}" = x ] && [ "$(cnt ours)" -ge 3 ] 2>/dev/null && ok "every connection of the chat's own was placed as ours: $COUNTS (test 6, M-3)" || bad "placement: $COUNTS"
+got_reply "$R7O" && bad "another account's process reached the daemon: $R7O" || ok "another account's process outside any sandbox gets nothing (test 7)"
+got_reply "$R8" && bad "the person's process reached the daemon through the bridge: $R8" || ok "the person's process gets nothing through the bridge (test 8)"
+got_reply "$R10" && bad "an account process outside the chat's tree reached the daemon: $R10" || ok "an account process outside the chat's tree, with the token, gets nothing (test 10)"
+[ "$(cnt uid)" = 2 ] && ok "the uid wall fired for tests 7 and 8 (uid=2)" || bad "uid count: $COUNTS"
+[ "$(cnt other)" = 1 ] && ok "the Place wall fired for test 10 (other=1)" || bad "other count: $COUNTS"
+refused_at_connect "$(sline b-base sib-conn)" && ok "another account's chat cannot connect to the bridge (test 7, Seatbelt)" || bad "account b's connect: $(sline b-base sib-conn)"
+refused_at_connect "$(sline s-base sib-conn)" && ok "a sibling chat of the same project cannot connect to the bridge (test 11)" || bad "the sibling's connect: $(sline s-base sib-conn)"
+[ "$(sline s-base sib-link)" = no ] && ok "a sibling chat cannot link the bridge's socket into its roots (test 11)" || bad "sib-link: $(sline s-base sib-link)"
+[ "$(sline s-base sib-read)" = no ] && ok "a sibling chat cannot read the first chat's chat.token (test 11, the read wall)" || bad "sib-read: $(sline s-base sib-read)"
+case "$(sline a-base t9-read)" in *'"ok":true'*'"lines"'*) bad "another project's screen was read: $(sline a-base t9-read)" ;; *) ok "another project's screen is not read without the person (test 9)" ;; esac
+case "$(sline a-base t9-send)" in *'"delivered":true'*|*'"sent":true'*) bad "a message crossed projects: $(sline a-base t9-send)" ;; *) ok "no message crosses to another project without the person (test 9)" ;; esac
+case "$(sline a-base t9-taint)" in *'"ok":true'*'"ok":true'*) bad "another chat's taint was changed: $(sline a-base t9-taint)" ;; *) ok "another chat's taint is refused (test 9)" ;; esac
+case "$(sline a-base t9-tail)" in *"only its own chat"*) ok "another chat's records are not tailed (test 9)" ;; *) bad "t9-tail: $(sline a-base t9-tail)" ;; esac
+got_reply "$(sline a-base t9-other)" && bad "another chat's hello passed this bridge: $(sline a-base t9-other)" || ok "another chat's token does not pass this bridge (test 9)"
+note "test 9's replies: list $(sline a-base t9-list | cut -c1-200); take $(sline a-base t9-take | cut -c1-200); send $(sline a-base t9-send | cut -c1-200); read $(sline a-base t9-read | cut -c1-200)"
+TAKE="$(as "$P" "$(command -v python3)" "$S/daemon_client.py" chat "$RUN/daemon.sock" "$OTOK" '{"op":"msg.take"}' 2>&1)"
+case "$TAKE" in *"from ci"*) bad "the other project's chat holds this chat's message: $TAKE" ;; *) ok "the other project's chat holds no message from this one (test 9)" ;; esac
+
+# Mutation rounds (R2-M1, R3-L1): each walls-off set, and what it must show.
+echo "-- mutation: the uid check off alone"
+round uid uid no no
+! got_reply "$R7O" && ! got_reply "$R8" && [ "$(cnt other)" -ge 3 ] 2>/dev/null && ok "uid off: tests 7 and 8 stay green, by the Place wall (other=$(cnt other))" || bad "uid off: 7 '$R7O' 8 '$R8' $COUNTS"
+echo "-- mutation: the Place check off alone"
+round place place no no
+! got_reply "$R7O" && ! got_reply "$R8" && [ "$(cnt uid)" = 2 ] && ok "place off: tests 7 and 8 stay green, by the uid wall (uid=2)" || bad "place off: 7 '$R7O' 8 '$R8' $COUNTS"
+got_reply "$R10" && ok "place off: test 10 goes red, the outside account process reaches the daemon (mutation red)" || bad "place off: test 10 stayed green: '$R10' $COUNTS"
+echo "-- mutation: the uid and the Place checks off"
+round uidplace "uid place" no no
+got_reply "$R7O" && got_reply "$R8" && ok "uid and place off: tests 7 and 8 go red, the strangers reach the daemon (mutation red)" || bad "uid and place off: 7 '$R7O' 8 '$R8' $COUNTS"
+echo "-- mutation: the bridge line widened to the base"
+round literal literal yes no
+refused_at_connect "$(sline b-literal sib-conn)" && bad "literal wide: account b's chat still cannot connect: $(sline b-literal sib-conn)" || ok "literal wide: test 7's sandboxed part goes red, another account's chat connects (mutation red)"
+refused_at_connect "$(sline s-literal sib-conn)" && bad "literal wide: the sibling still cannot connect: $(sline s-literal sib-conn)" || ok "literal wide: test 11's connect goes red (mutation red)"
+echo "-- mutation: any well-formed token passes"
+round token token no no
+got_reply "$(sline a-token t9-other)" && ok "token off: test 9 goes red, another chat's hello passes the bridge (mutation red)" || bad "token off: '$(sline a-token t9-other)'"
+case "$(sline a-token t9-send)" in *'"delivered":true'*|*'"sent":true'*) bad "token off: a message crossed projects" ;; *) ok "token off: the daemon still delivers nothing across projects without the person" ;; esac
+echo "-- mutation: the read deny of other bridges off"
+round read read yes no
+[ "$(sline s-read sib-read)" = yes ] && ok "read deny off: test 11's read goes red, the sibling reads chat.token (mutation red)" || bad "read deny off: sib-read $(sline s-read sib-read)"
+[ -e "$SWITCH" ] && bad "the switch file is left" || ok "no switch file is left"
+# Later stand-in chats skip the approver again.
+touch "$S/approver-gone"
+
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under
@@ -265,6 +404,17 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
+
+# G2a line 6, test 12: no chat's bridge outlives its chat, and the undo
+# leaves no bridge folder and no bound bridge socket.
+echo "== G2a line 6, test 12: nothing of the bridges is left"
+left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
+[ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
+"$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 || { bad "the second account's undo"; tail -5 "$S/undo-b.out"; }
+"$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 || { bad "the undo"; tail -5 "$S/undo.out"; }
+[ ! -e /private/var/lib/derm/bridges ] && ok "the undo removed the bridges' base (test 12)" || bad "after the undo: $(ls -ld /private/var/lib/derm/bridges 2>&1)"
+n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"
+[ "$n" = 0 ] && ok "no bridge socket is bound after the undo (test 12)" || bad "$n bridge sockets still listed by netstat"
 
 echo
 echo "root-macos-chat: $PASSED passed, $FAILED failed"

@@ -151,8 +151,14 @@ jobs:
   # Added by integration w1's fix pass after the Mac test found the build
   # broken there (finding M1). macos-26 is arm64; GitHub retires macos-14 on
   # 2 Nov 2026 (github.blog changelog, 1 Oct 2026).
+  # Tony, 13 Dec: rust-macos too runs on macOS 26 and on GitHub's macOS 27
+  # image (label xcode-27), as root-macos does.
   rust-macos:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@v4
       - run: cargo fmt --all --check
@@ -278,10 +284,29 @@ jobs:
   # collector's non-screen tests run in rust-macos. What stays for the Mac
   # milestone: the Orca plugin, the collector with Full Disk Access, and any
   # keychain dialog (it needs a screen).
+  # Tony, 13 Dec: his Mac is on macOS 27.2.1, so every step runs on macOS 26
+  # and on GitHub's macOS 27 image (label xcode-27, arm64: macOS 27.0.1,
+  # 26A434, by its readme; runner-images#15464 asks for 27.2.1).
   root-macos:
     if: github.event_name == 'push'
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
     steps:
+      # What this image is, beside Tony's Mac (27.2.1, 26B131, OpenSSH 10.5p1).
+      - name: versions
+        shell: bash
+        run: |
+          set +e +o pipefail  # each line prints, whatever the one before did
+          sw_vers
+          uname -a
+          ssh -V 2>&1
+          sudo /usr/sbin/sshd -V 2>&1 | head -1 || echo "(sshd -V exit $?)"
+          sudo -V | head -1
+          perl -v | head -2
+          sudo /usr/sbin/sshd -T 2>&1 | head -5 || echo "(sshd -T exit $?)"
       - uses: actions/checkout@v4
       # derm and its unit-test binary, built as the runner's user, for the
       # script's root helper and run-as blocks (p3c's table, p3d review 2

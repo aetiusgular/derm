@@ -150,6 +150,15 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
             ));
         }
     }
+    if let Some(b) = spec.bridge {
+        let base = super::MAC_BRIDGES;
+        let uid_dir = b.rsplit_once('/').map(|(a, _)| a).unwrap_or_default();
+        if !plain_abs(b) || uid_dir.rsplit_once('/').map(|(a, _)| a) != Some(base) {
+            return refuse(format!(
+                "the bridge folder {b:?} is not {base}/<uid>/<name>"
+            ));
+        }
+    }
     if spec.loopback_ports.contains(&0) {
         return refuse("port 0".into());
     }
@@ -304,6 +313,7 @@ mod tests {
             store,
             store_reader: "/usr/local/lib/derm/harness/claude-code/claude",
             account_home: HOME,
+            bridge: None,
         }
     }
 

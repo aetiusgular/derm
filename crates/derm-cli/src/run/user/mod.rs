@@ -157,6 +157,16 @@ pub fn bridge_refused() -> usize {
     0
 }
 
+/// G2a line 6: [`bridge::Bridge::counts`] of the open bridge, `None` with
+/// none: how its relay placed and dropped connections.
+pub fn bridge_counts() -> Option<serde_json::Value> {
+    #[cfg(unix)]
+    if let Ok(slot) = BRIDGE.lock() {
+        return slot.as_ref().map(bridge::Bridge::counts);
+    }
+    None
+}
+
 /// The agent account a chat will run as, decided once before the broker
 /// and the launch (lane L4's request R4: the broker needs it, and the
 /// trust files must be where the account can read them): `--account`, else
@@ -244,6 +254,8 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 daemon_socket: ctx.daemon_socket,
                 daemon_token: ctx.daemon_token,
                 chat_token: ctx.token,
+                policy: ctx.policy,
+                own_prompt: ctx.own_prompt,
             },
         )
         .map(Some);

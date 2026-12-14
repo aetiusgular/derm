@@ -33,7 +33,9 @@ mod codex_store;
 // the macOS account helper (G2a line 5).
 #[cfg(unix)]
 pub(crate) mod claude_json;
+// G2a line 6: the bridge's mutation switches, read only in the test build.
 pub(crate) mod harness;
+pub(crate) mod mutation;
 pub(crate) mod plan;
 mod policy_log;
 mod preflight;
@@ -3148,6 +3150,8 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // The agents' user's bridge (lane V) ends with the harness.
     // LOG-1: read before the bridge goes.
     let bridge_refused = user::bridge_refused();
+    // G2a line 6 (R3-L1): how the bridge placed and dropped connections.
+    let bridge_counts = user::bridge_counts();
     user::finish();
     // The sandbox goes before `run.stop`, so no VM writes into the project
     // after its chat has stopped (SB3).
@@ -3211,6 +3215,9 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         if bridge_refused > 0 {
             detail["bridgeRefused"] = json!(bridge_refused);
             eprintln!("derm run: this chat's bridge turned away {bridge_refused} connections (too many at once), so some of its gate records may be missing from the log");
+        }
+        if let Some(c) = &bridge_counts {
+            detail["bridge"] = c.clone();
         }
         detail["durationMs"] = json!(started.elapsed().as_millis() as u64);
         if let Some(removed) = sandbox_removed {

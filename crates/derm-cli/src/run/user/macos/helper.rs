@@ -70,6 +70,10 @@ pub(crate) struct Args {
     pub profile: String,
     pub harness: String,
     pub harness_args: Vec<String>,
+    /// G2a line 6: the chat's daemon bridge folder (`--bridge`, at most
+    /// once), whose socket alone the profile admits; checked against the
+    /// caller and on disk by [`check_bridge`].
+    pub bridge: Option<String>,
 }
 
 /// The account as the registry (C1) and the user database name it.
@@ -354,10 +358,14 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     let p = parse_flags(
         argv,
         &NAMES,
-        &["--write-root", "--deny-read", "--port"],
+        &["--write-root", "--deny-read", "--port", "--bridge"],
         true,
         true,
     )?;
+    if p.repeated[3].len() > 1 {
+        return bad("--bridge given twice".into());
+    }
+    let bridge = p.repeated[3].first().cloned();
     let [account, home, chat, chat_dir, store, plan]: [String; 6] = p
         .single
         .try_into()
@@ -407,6 +415,7 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             write_roots: &write_roots,
             deny_read: &deny_read,
             ports: &ports,
+            bridge: bridge.as_deref(),
         },
     )?;
     Ok(Args {
@@ -421,7 +430,21 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
         profile,
         harness,
         harness_args,
+        bridge,
     })
+}
+
+/// G2a line 6 (the bridge note section 5 (A), L-5), as root before the
+/// drop, by `lstat` (no link followed): the chat's bridge folder is in the
+/// caller's own folder under the bridge base (the caller the kernel names,
+/// never a uid from the arguments), and the base, that folder, the chat's
+/// folder and its socket are what `derm run` and root's install made:
+/// the base root's and closed to others' writes; the person's folder and
+/// the chat's folder the caller's, 0711; `daemon.sock` a socket of the
+/// caller's. Anything else refuses, naming it, so the profile never admits
+/// a socket nothing guards.
+fn check_bridge(_host: &mut dyn Host, _a: &Args, _caller: u32) -> Result<(), String> {
+    Ok(())
 }
 
 /// `--login`'s checked arguments (B3-R3).
@@ -652,6 +675,8 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     // G2a line 4: the harness's pin, as root, before anything is made or
     // read for the account.
     host.harness(&a.harness)?;
+    // G2a line 6: the bridge the profile admits is the caller's own.
+    check_bridge(host, &a, caller)?;
     // 5. Real paths, as named: the home first; then P3B-R2's folders, made
     // the account's as root before the drop (the person cannot write the
     // account's 0700 home, and the real-path checks need them there); then

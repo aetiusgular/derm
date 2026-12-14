@@ -143,6 +143,10 @@ pub(crate) struct ProfileArgs<'a> {
     pub deny_read: &'a [String],
     /// Loopback ports the chat may reach (C7, B-C4 (c)).
     pub ports: &'a [u16],
+    /// G2a line 6: the chat's daemon bridge folder, which `derm run` made
+    /// for this chat (`run::user::bridge`); the profile admits its socket
+    /// alone ([`crate::run::seatbelt::ProfileSpec::bridge`]).
+    pub bridge: Option<&'a str>,
 }
 
 /// The C6 harness programs a chat or a sign-in may run as the account,
@@ -257,6 +261,30 @@ pub(crate) fn is_project_home(home: &str, w: &str) -> bool {
         .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
 }
 
+/// G2a line 6: `b` is this chat's bridge folder in form: the bridge base,
+/// a uid of digits, then `<chat part>-<16 lowercase hex>`
+/// (`run::user::bridge::open`). The helper checks the uid is the caller's
+/// and the folders on disk (`helper::check_bridge`).
+pub(crate) fn bridge_folder_ok(chat: &str, b: &str) -> bool {
+    let Some(rest) = b.strip_prefix(&format!("{}/", crate::run::seatbelt::MAC_BRIDGES)) else {
+        return false;
+    };
+    let Some((uid, name)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some(hex) = name.strip_prefix(&format!("{}-", crate::run::user::bridge::chat_part(chat)))
+    else {
+        return false;
+    };
+    !uid.is_empty()
+        && uid.len() <= 10
+        && uid.bytes().all(|c| c.is_ascii_digit())
+        && hex.len() == 16
+        && hex
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// The chat's profile text (contract C7), built by the helper itself from
 /// its checked arguments (finding F1): [`crate::run::seatbelt::chat_profile`]
 /// with the chat's own folder `<home>/chats/<chat>` always the first write
@@ -284,6 +312,15 @@ pub(crate) fn helper_profile(
     if let Err(why) = chat_folder_and_write_roots(chat, chat_dir, home, p.write_roots) {
         return refuse(why);
     }
+    if let Some(b) = p.bridge {
+        if !bridge_folder_ok(chat, b) {
+            return refuse(format!(
+                "the bridge folder {b:?} is not {}/<uid>/{}-<16 hex>, this chat's",
+                crate::run::seatbelt::MAC_BRIDGES,
+                crate::run::user::bridge::chat_part(chat)
+            ));
+        }
+    }
     let chats = format!("{home}/chats");
     let projects = format!("{home}/projects");
     if p.write_roots.len() > MAX_PARTS || p.deny_read.len() > MAX_PARTS || p.ports.len() > MAX_PARTS
@@ -310,6 +347,7 @@ pub(crate) fn helper_profile(
         store,
         store_reader: reader,
         account_home: home,
+        bridge: p.bridge,
     })?;
     // P3B-R3 (`plans/parallel/auto_A2B_p3b.md`): the account's other chats
     // and other projects are closed to reads by the helper itself, without
@@ -1108,6 +1146,100 @@ mod tests {
         assert_eq!(all[0].1, format!("{DIR}/tmp"));
     }
 
+    const BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
+
+    /// G2a line 6, U2: the bridge folder's form, the profile's one literal
+    /// line for its socket, and `--bridge` on the helper's line.
+    #[test]
+    fn g2a_6_u2_the_bridge_folder_its_line_and_the_helper_argument() {
+        assert!(bridge_folder_ok("c1", BRIDGE));
+        for bad in [
+            "/private/var/lib/derm/bridges/501/c2-0123456789abcdef",
+            "/private/var/lib/derm/bridges/501/c1-0123456789abcde",
+            "/private/var/lib/derm/bridges/501/c1-0123456789abcdeF",
+            "/private/var/lib/derm/bridges/501/c1-0123456789abcdef0",
+            "/private/var/lib/derm/bridges/x1/c1-0123456789abcdef",
+            "/private/var/lib/derm/bridges/501",
+            "/private/var/lib/derm/bridges/501/../c1-0123456789abcdef",
+            "/private/var/lib/derm/bridges/501/x/c1-0123456789abcdef",
+            "/run/derm-agent/501/c1-0123456789abcdef",
+        ] {
+            assert!(!bridge_folder_ok("c1", bad), "{bad}");
+        }
+        let project = format!("{HOME}/projects/{PID}/home");
+        let roots = vec![project.clone()];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            bridge: Some(BRIDGE),
+            ..ProfileArgs::default()
+        };
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
+        let lit = format!(
+            "(allow network-outbound (remote unix-socket (path-literal \"{BRIDGE}/daemon.sock\")))"
+        );
+        assert_eq!(text.matches(&lit).count(), 1, "{text}");
+        assert_eq!(
+            text.matches("/private/var/lib/derm/bridges").count(),
+            2 + 3,
+            "{text}"
+        );
+        let wrong = ProfileArgs {
+            bridge: Some("/private/var/lib/derm/bridges/501/c2-0123456789abcdef"),
+            ..p
+        };
+        assert!(helper_profile("c1", DIR, HOME, STORE, CLAUDE, &wrong).is_err());
+        let none = helper_profile(
+            "c1",
+            DIR,
+            HOME,
+            STORE,
+            CLAUDE,
+            &ProfileArgs { bridge: None, ..p },
+        )
+        .unwrap();
+        assert!(!none.contains("/private/var/lib/derm/bridges"), "{none}");
+    }
+
+    /// G2a line 6, U3 and review R3-L2: the deny of other chats' bridge
+    /// folders sits in the read section, before the home's write deny, and
+    /// no later line of `helper_profile`'s whole output allows a read under
+    /// the bridge base again (the last match wins).
+    #[test]
+    fn g2a_6_u3_the_read_deny_of_other_bridges_is_never_undone() {
+        let project = format!("{HOME}/projects/{PID}/home");
+        let roots = vec![project.clone()];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            bridge: Some(BRIDGE),
+            ..ProfileArgs::default()
+        };
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
+        let base = crate::run::seatbelt::MAC_BRIDGES;
+        let deny = format!(
+            "(deny file-read* (require-all (subpath \"{base}\") (require-not (literal \"{base}\")) (require-not (literal \"{base}/501\")) (require-not (subpath \"{BRIDGE}\"))))"
+        );
+        let at = text
+            .find(&deny)
+            .unwrap_or_else(|| panic!("no read deny in {text}"));
+        let home_deny = text
+            .find(&format!(
+                "(deny file-write* (require-all (subpath \"{HOME}\")"
+            ))
+            .unwrap();
+        assert!(at < home_deny, "{text}");
+        for line in text[at + deny.len()..].lines() {
+            if line.starts_with("(allow file-read") {
+                assert!(
+                    line != "(allow file-read*)"
+                        && !line.contains(base)
+                        && !line.contains("\"/private/var/lib\"")
+                        && !line.contains("\"/private/var\""),
+                    "a later read allow may undo the deny: {line}"
+                );
+            }
+        }
+    }
+
     /// Review Q3 (item 3): the write roots' own names, closed to writes.
     fn roots_named(roots: &[&str]) -> String {
         let lits: String = roots
@@ -1183,6 +1315,7 @@ mod tests {
             write_roots: &roots,
             deny_read: &deny,
             ports: &ports,
+            bridge: None,
         };
         let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
         let want = crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
@@ -1193,6 +1326,7 @@ mod tests {
             store: STORE,
             store_reader: CLAUDE,
             account_home: HOME,
+            bridge: None,
         })
         .unwrap();
         // P3B-R3: after chat_profile's text, the account's other chats and
@@ -1276,6 +1410,7 @@ mod tests {
                 write_roots: &roots,
                 deny_read: &[],
                 ports: &ports,
+                bridge: None,
             };
             let e = helper_profile("c1", DIR, HOME, store, harness, &p).unwrap_err();
             assert!(e.contains(says), "want {says:?} in {e}");
@@ -1291,6 +1426,7 @@ mod tests {
             write_roots: &roots,
             deny_read: &[],
             ports: &[41011],
+            bridge: None,
         };
         let v = super::super::helper_argv(&spec, "/Users/p/plan", STORE, false).unwrap();
         assert!(!v.iter().any(|x| x == "--profile"), "{v:?}");

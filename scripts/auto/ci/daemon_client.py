@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""CI's daemon client for G2a line 6 (root-macos-chat.sh), run as the
+person, with the daemon's own token: a scripted approver, a chat token mint,
+a tail of one chat's records, and chat-scope ops on the daemon socket.
+
+  approver <sock> <token-file> <word>...   answer each approve in turn, then exit
+  mint <sock> <token-file> <chat> <project>  print a minted chat token
+  tail <sock> <token-file> <chat> <since-ms> <seconds>  print that chat's events
+  chat <sock> <chat-token> <line>...        send lines with a chat token, print replies
+"""
+import json
+import socket
+import sys
+import time
+
+
+def conn(sock, token, client="derm-ci"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(sock)
+    s.settimeout(10)
+    f = s.makefile("rwb", buffering=0)
+    send(f, {"op": "hello", "token": token, "client": client})
+    hello = json.loads(f.readline())
+    if not hello.get("ok"):
+        raise SystemExit("hello refused: %s" % hello)
+    return s, f
+
+
+def send(f, obj):
+    f.write((json.dumps(obj) + "\n").encode())
+
+
+def token_of(path):
+    with open(path) as t:
+        return t.read().strip()
+
+
+def main():
+    cmd, sock = sys.argv[1], sys.argv[2]
+    if cmd == "approver":
+        words = sys.argv[4:]
+        s, f = conn(sock, token_of(sys.argv[3]), "derm-ci approver")
+        send(f, {"op": "approver"})
+        print("approver: %s" % f.readline().decode().strip(), flush=True)
+        s.settimeout(120)
+        while words:
+            line = f.readline()
+            if not line:
+                break
+            v = json.loads(line)
+            req = v.get("approve")
+            if not req:
+                continue
+            word = words.pop(0)
+            send(f, {"op": "answer", "id": req["id"], "chat": req["chat"], "answer": word})
+            print("answered %s %s: %s" % (req["id"], word, f.readline().decode().strip()), flush=True)
+    elif cmd == "mint":
+        s, f = conn(sock, token_of(sys.argv[3]))
+        send(f, {"op": "token.mint", "chat": sys.argv[4], "harness": "claude-code", "project": sys.argv[5]})
+        v = json.loads(f.readline())
+        print(v.get("token", ""))
+    elif cmd == "tail":
+        s, f = conn(sock, token_of(sys.argv[3]))
+        send(f, {"op": "tail", "chat": sys.argv[4], "since": int(sys.argv[5])})
+        end = time.time() + float(sys.argv[6])
+        s.settimeout(0.5)
+        while time.time() < end:
+            try:
+                line = f.readline()
+            except (socket.timeout, TimeoutError):
+                continue
+            if not line:
+                break
+            print(line.decode().strip(), flush=True)
+    elif cmd == "chat":
+        s, f = conn(sock, sys.argv[3])
+        for l in sys.argv[4:]:
+            f.write((l + "\n").encode())
+            print(f.readline().decode().strip(), flush=True)
+
+
+if __name__ == "__main__":
+    main()

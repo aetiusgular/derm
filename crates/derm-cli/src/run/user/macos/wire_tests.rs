@@ -413,6 +413,8 @@ fn wrapped(env: &[(&str, &str)]) -> String {
         daemon_socket: None,
         daemon_token: None,
         chat_token: None,
+        policy: "/nonexistent/policy.json",
+        own_prompt: false,
     };
     let (code, why) = wrap(&mut p, &w).unwrap_err();
     assert_eq!(code, 1);

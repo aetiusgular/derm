@@ -305,6 +305,7 @@ fn argv(idle: bool) -> Vec<String> {
             write_roots: &roots,
             deny_read: &deny,
             ports: &[41011],
+            bridge: None,
         },
     };
     let line = super::super::helper_argv(&spec, PLAN, STORE, idle).unwrap();
@@ -371,6 +372,7 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
             write_roots: &roots,
             deny_read: &deny,
             ports: &[41011],
+            bridge: None,
         },
     )
     .unwrap();
@@ -2171,4 +2173,118 @@ fn g2a4_a_harness_that_fails_its_pin_refuses_a_chat_and_a_sign_in_before_anythin
     h.fail = Fail::Harness;
     let _ = run_mode(&mut h, &sweep_args());
     assert!(h.harness_asked.is_none());
+}
+
+const BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
+
+/// The helper's line for the examples' chat with a bridge.
+fn argv_with_bridge() -> Vec<String> {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    let roots = vec![PROJECT.to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            bridge: Some(BRIDGE),
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    let line = super::super::helper_argv(&spec, PLAN, STORE, true).unwrap();
+    line[4..].to_vec()
+}
+
+fn stat(dir: bool, owner: u32, mode: u32) -> FileStat {
+    FileStat {
+        regular: false,
+        dir,
+        owner,
+        mode,
+    }
+}
+
+/// What `derm run` and root's install made for the bridge (G2a line 6).
+fn bridge_made(h: &mut Fake) {
+    h.stats.extend([
+        (
+            "/private/var/lib/derm/bridges".to_string(),
+            stat(true, 0, 0o040755),
+        ),
+        (
+            "/private/var/lib/derm/bridges/501".to_string(),
+            stat(true, PERSON, 0o040711),
+        ),
+        (BRIDGE.to_string(), stat(true, PERSON, 0o040711)),
+        (
+            format!("{BRIDGE}/daemon.sock"),
+            stat(false, PERSON, 0o140666),
+        ),
+    ]);
+}
+
+/// G2a line 6, U2 (L-5): the helper takes `--bridge` once, the profile
+/// admits that one socket, and the folders and the socket on disk must be
+/// what `derm run` and the install made, the caller's.
+#[test]
+fn g2a_6_u2_the_helper_checks_the_bridge_on_disk() {
+    let line = argv_with_bridge();
+    assert!(
+        line.windows(2)
+            .any(|w| w[0] == "--bridge" && w[1] == BRIDGE),
+        "{line:?}"
+    );
+    let a = parse_args(&line).unwrap();
+    assert_eq!(a.bridge.as_deref(), Some(BRIDGE));
+    assert!(a
+        .profile
+        .contains(&format!("(path-literal \"{BRIDGE}/daemon.sock\")")));
+    let mut twice = line.clone();
+    let at = twice.iter().position(|w| w == "--").unwrap();
+    twice.splice(at..at, ["--bridge".to_string(), BRIDGE.to_string()]);
+    assert!(parse_args(&twice)
+        .unwrap_err()
+        .contains("--bridge given twice"));
+
+    let mut h = Fake::new();
+    bridge_made(&mut h);
+    let why = run(&mut h, &line);
+    assert!(why.contains("exec stub"), "{why}");
+
+    // Each part not as made refuses, naming it, before any folder is made.
+    for (path, bad) in [
+        (
+            "/private/var/lib/derm/bridges".to_string(),
+            stat(true, PERSON, 0o040755),
+        ),
+        (
+            "/private/var/lib/derm/bridges/501".to_string(),
+            stat(true, PERSON, 0o040755),
+        ),
+        (BRIDGE.to_string(), stat(true, UID, 0o040711)),
+        (BRIDGE.to_string(), stat(false, PERSON, 0o120755)),
+        (
+            format!("{BRIDGE}/daemon.sock"),
+            stat(false, PERSON, 0o100644),
+        ),
+    ] {
+        let mut h = Fake::new();
+        bridge_made(&mut h);
+        h.stats.retain(|(p, _)| *p != path);
+        h.stats.push((path.clone(), bad));
+        let why = run(&mut h, &line);
+        assert!(why.contains(&format!("{path} is not")), "{path}: {why}");
+        assert!(h.exec.is_none() && h.made.is_empty(), "{path}");
+    }
+    // A bridge in another person's folder: refused, whatever is on disk.
+    let mut h = Fake::new();
+    bridge_made(&mut h);
+    h.auid = PERSON + 1;
+    let why = run(&mut h, &line);
+    assert!(why.contains("the caller's"), "{why}");
+    assert!(h.exec.is_none());
 }

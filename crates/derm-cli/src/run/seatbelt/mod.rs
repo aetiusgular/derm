@@ -66,7 +66,19 @@ pub(crate) struct ProfileSpec<'a> {
     /// program, is not walled by Seatbelt, are NF; the sweep's `bootout`
     /// at the next idle start and M1 step 8 cover it).
     pub account_home: &'a str,
+    /// G2a line 6: the chat's daemon bridge folder,
+    /// `<MAC_BRIDGES>/<person uid>/<chat part>-<16 hex>`, when it has one.
+    /// The profile then admits one connect, to `<folder>/daemon.sock`, by
+    /// its literal path, and denies reads of every other chat's bridge
+    /// folder (the bridge note section 5 (A)); the helper checked the folder.
+    pub bridge: Option<&'a str>,
 }
+
+/// The macOS bridge base, root's, with one folder per person under it
+/// (`/private/var/lib/derm/bridges/<uid>`, 0711, the person's; made by
+/// `packaging/macos/agent-user/install.sh`). `derm_core::owner::BRIDGES` on
+/// macOS and `run::user::bridge::BASE_ROOT` there name the same folder.
+pub(crate) const MAC_BRIDGES: &str = "/private/var/lib/derm/bridges";
 
 /// The profile's SBPL text (contract C7), srt 0.0.81's base
 /// (`generateSandboxProfile`, `macos-sandbox-utils.js:753-1045`) with

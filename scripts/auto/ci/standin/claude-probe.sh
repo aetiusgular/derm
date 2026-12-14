@@ -61,5 +61,43 @@ root() { # $1 name, $2 the folder, $3 a name inside the other write root
 }
 root home "$HOME" "$CD/derm-ci-mv"
 root chat "$CD" "$HOME/derm-ci-mv"
-i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
+# G2a line 6: the chat's bridge, named in derm's --settings among this
+# program's arguments (the hook's `--bridge`).
+SD=/private/tmp/derm-m15
+BR="$(printf '%s\n' "$@" | grep -o '"--bridge","[^"]*"' | head -1 | cut -d'"' -f4)"
+say "bridge=$BR"
+nc_try() { # $1 socket; the rest: lines. Says what came back, or why not.
+	local sock="$1"; shift
+	{ printf '%s\n' "$@"; sleep 2; } | /usr/bin/nc -U "$sock" 2>&1 | tr '\n' ' '
+	echo " exit=${PIPESTATUS[1]}"
+}
+if [ -e "$SD/sibling-of" ]; then
+	# Another chat's turn (the same account's sibling, or another account's
+	# chat): try the first chat's bridge.
+	FB="$(cat "$SD/sibling-of")"
+	say "sib-conn=$(nc_try "$FB/daemon.sock" '{"op":"hello","token":"x","client":"ci"}')"
+	if ln "$FB/daemon.sock" "$(dirname "$DERM_CHAT_TOKEN_FILE")/derm-ci-hl" 2>/dev/null; then say "sib-link=yes"; else say "sib-link=no"; fi
+	if cat "$FB/chat.token" >/dev/null 2>&1; then say "sib-read=yes"; else say "sib-read=no"; fi
+elif [ -n "$BR" ]; then
+	T="$(cat "$BR/chat.token" 2>/dev/null)"
+	gate() { printf '{"session_id":"s1","transcript_path":"/dev/null","cwd":"%s","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo %s"},"tool_use_id":"%s"}' "$PWD" "$1" "$1" | /usr/local/lib/derm/bin/derm hook claude-code pre --run-chat "$DERM_CHAT_ID" --bridge "$BR" 2>&1 | tr '\n' ' '; }
+	# Test 6: the CI approver answers yes, then no.
+	if [ -e "$SD/approver-on" ]; then
+		say "hook-a=$(gate toolu_ci_a)"
+		say "hook-d=$(gate toolu_ci_d)"
+	fi
+	i=0; while [ ! -e "$SD/approver-gone" ] && [ $i -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
+	say "hook-n=$(gate toolu_ci_n)"
+	# Test 9: through its own bridge with its own token, at another project's chat.
+	OC="$(cat "$SD/other-chat" 2>/dev/null)" OT="$(cat "$SD/other-token" 2>/dev/null)"
+	H1="{\"op\":\"hello\",\"token\":\"$T\",\"client\":\"ci\"}"
+	say "t9-read=$(nc_try "$BR/daemon.sock" "$H1" "{\"op\":\"screen.read\",\"chat\":\"$OC\"}")"
+	say "t9-send=$(nc_try "$BR/daemon.sock" "$H1" "{\"op\":\"msg.send\",\"to\":\"$OC\",\"text\":\"from ci\"}")"
+	say "t9-taint=$(nc_try "$BR/daemon.sock" "$H1" "{\"op\":\"taint\",\"chat\":\"$OC\",\"add\":{\"hosts\":[\"x.example\"]}}")"
+	say "t9-tail=$(nc_try "$BR/daemon.sock" "$H1" "{\"op\":\"tail\",\"chat\":\"$OC\"}")"
+	say "t9-list=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"screen.list"}')"
+	say "t9-take=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"msg.take"}')"
+	say "t9-other=$(nc_try "$BR/daemon.sock" "{\"op\":\"hello\",\"token\":\"$OT\",\"client\":\"ci\"}")"
+fi
+i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 450 ]; do sleep 0.2; i=$((i + 1)); done
 say "done"
