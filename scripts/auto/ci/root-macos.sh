@@ -666,8 +666,12 @@ derm_blocks() {
 	rm -rf "$CH/chats/deep"
 	out="$(as "$P" "${helper[@]}" agents macos-run-as --uid "$CU" -- /usr/bin/security -i 2>&1)"; code=$?
 	case "$code:$out" in 1:*"run-as is not the helper's"*) ok "the helper refuses the run-as's words" ;; *) bad "helper with the run-as words: exit $code: $out" ;; esac
-	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse
-	# (there is no codex here); only its log entry is read below.
+	# I-6: a start's own sweep (--idle). Past the sweep the start may refuse;
+	# only its log entry is read below. G2a line 4 (changed set-up, recorded):
+	# the helper now checks the harness's pin before anything else, so a start
+	# with no codex here is refused before its sweep and logs none; CI's echo
+	# stand-in, which the test build pins as codex, lets the start reach it.
+	install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 	printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$T/plan" && chown "$P" "$T/plan" && chmod 0600 "$T/plan"
 	out="$(as "$P" "${helper[@]}" --account "$C" --home "$CH" --chat ci-i6 --chat-dir "$CH/chats/ci-i6" --store "$CH/signin/codex" --plan "$T/plan" --idle -- "$LIB/bin/codex" 2>&1)"; code=$?
 	note "a start with --idle: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-600)"
