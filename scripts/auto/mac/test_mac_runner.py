@@ -1819,7 +1819,8 @@ READ_ONLY = {
     "command": lambda a: _lit(a)[:1] == ["-v"],
     # Review round 32, RC-5: uniq writes its second operand; date with an
     # operand sets the clock.
-    "uniq": lambda a: len([x for x in _lit(a) if x is None or not x.startswith("-")]) <= 1,
+    # Review round 33, RC-8: "-" is stdin, an operand, not an option.
+    "uniq": lambda a: len([x for x in _lit(a) if x is None or x == "-" or not x.startswith("-")]) <= 1,
     "date": lambda a: all(x is not None and (x == "-u" or x.startswith("+")) for x in _lit(a)),
     "sort": lambda a: not any((x or "-o").startswith(("-o", "--output")) for x in _lit(a)),
     "find": lambda a: not any(x is not None and re.match(r"-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$", x)
@@ -2023,7 +2024,11 @@ def traced_writes(trace, logs):
         # Every path of the call (review round 32, RC-6): symlink, link and
         # rename name the file they make second.
         paths = re.findall(r'"((?:[^"\\]|\\.)*)"', args)
-        if paths and all(x in ("/dev/null", "/dev/tty") or x in logs for x in paths):
+        # Only an open of /dev/null, /dev/tty or a test log is skipped (review
+        # round 33, RC-9): a change to /dev/null itself, or a log moved onto
+        # it, counts.
+        if (name in ("open", "openat", "openat2", "creat") and paths
+                and all(x in ("/dev/null", "/dev/tty") or x in logs for x in paths)):
             continue
         if name in CHANGES or (name in ("open", "openat", "openat2") and OPEN_WRITE.search(args)):
             out.append(line)
@@ -2219,12 +2224,13 @@ class Check(unittest.TestCase):
         paste = (HERE / "root-block.sh").read_text()
         bad = (': "${x:-$(mkdir /opt/a)}"', ": $(( $(touch /opt/b) + 1 ))", "cat <<EOF\n$(rm -f /opt/c)\nEOF",
                "cat <(touch /opt/d)", "cat >(touch /opt/d2)", "uniq /etc/hosts /opt/e", "date 0101000026",
+               "uniq - /opt/e2",  # review round 33, RC-8: - is stdin, an operand
                """awk 'BEGIN { "touch /opt/f" | getline x }'""", ': "${x:-`mkdir /opt/g`}"')
         for line in bad:
             with self.subTest(line=line):
                 self.assertTrue(check_violations(inject_into_host_key_names(paste, line))[0])
         good = ("cat <<'EOF'\n$(rm -f /opt/c)\nEOF", 'printf %s "${x:-none}"', ": $(( 1 + 2 ))", "uniq -c",
-                "uniq /etc/hosts", "date -u +%H:%M:%S", "awk '{print $1}'")
+                "uniq /etc/hosts", "uniq -", "date -u +%H:%M:%S", "awk '{print $1}'")
         for line in good:
             with self.subTest(line=line):
                 self.assertEqual(check_violations(inject_into_host_key_names(paste, line))[0], [])
@@ -2238,6 +2244,13 @@ class Check(unittest.TestCase):
                      '123 link("/t/logs/writes.log", "/tmp/x/hard") = 0',
                      '123 rename("/t/logs/writes.log", "/etc/x") = 0',
                      '123 renameat2(AT_FDCWD, "/t/logs/writes.log", AT_FDCWD, "/etc/x", 0) = 0'):
+            with self.subTest(line=line):
+                self.assertEqual(traced_writes(line, logs), [line])
+        # Review round 33, RC-9: a change to /dev/null itself, or a log moved
+        # onto it, counts; the skip is for opening them only.
+        for line in ('123 unlink("/dev/null") = -1 EACCES (Permission denied)', '123 chmod("/dev/null", 0777) = 0',
+                     '123 renameat2(AT_FDCWD, "/t/logs/writes.log", AT_FDCWD, "/dev/null", 0) = 0',
+                     '123 creat("/etc/x", 0644) = 3'):
             with self.subTest(line=line):
                 self.assertEqual(traced_writes(line, logs), [line])
         for line in ('123 openat(AT_FDCWD, "/t/logs/writes.log", O_WRONLY|O_CREAT|O_APPEND, 0666) = 3',
@@ -2444,9 +2457,19 @@ class Check(unittest.TestCase):
         # Review round 32, RC-7 (a): the kernel's file trace (fs_usage, as
         # root) sees a temp file made and removed in the window, checked by
         # a probe first; (b): a find error on a gated place fails the step.
-        self.assertIn("/usr/bin/fs_usage -w -f pathname", ci)
-        self.assertIn("derm-runner-key.probe", ci)
-        self.assertLess(ci.index("derm-runner-key.probe"), check)
+        self.assertIn("/usr/bin/fs_usage -e -w -f pathname", ci)  # -e: not fs_usage itself (round 33)
+        # Review round 33, RC-10: the probes are made inside the check's own
+        # fs_usage session, at its start and at its end, and both must show,
+        # with sshd_config (which the check reads) between them; an overrun
+        # or a ktrace error fails.
+        start = ci.index('fsu_start "$S/fsu.check"')
+        self.assertLess(start, ci.index("fsu_probe start"))
+        self.assertLess(ci.index("fsu_probe start"), check)
+        self.assertLess(check, ci.index("fsu_probe end"))
+        self.assertLess(ci.index("fsu_probe end"), ci.index("fsu_stop", check))
+        self.assertIn("buffer overrun", ci)
+        self.assertIn("etc/ssh/sshd_config", ci[check:])
+        self.assertNotIn('fsu_start "$S/fsu.probe"', ci)
         self.assertIn('fs_usage saw the block\'s temp names in the check\'s window', ci)
         gated_fn = ci[ci.index("gated_changed() {"):]
         gated_fn = gated_fn[:gated_fn.index("\n}\n")]

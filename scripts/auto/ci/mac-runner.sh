@@ -172,41 +172,59 @@ find_ok() { # after gated_changed: fail on any error it hid nowhere
 		head -n 20 "$FIND_ERR" | sed 's/^/    /'
 	fi
 }
-# Review round 32, RC-7 (a): a temp file made and removed inside the window
-# leaves nothing for find. fs_usage, the kernel's file system trace (root
-# only; fs_usage(1): -w wide, -f pathname, -t a run timeout), names every
-# path any process touches. A probe first shows that it sees such a file.
+# Review round 32, RC-7 (a), and round 33, RC-10: a temp file made and
+# removed inside the window leaves nothing for find. fs_usage, the kernel's
+# file system trace (root only; fs_usage(1): -w wide, -f pathname, -e not
+# itself, -t a run timeout), names every path any process touches. Inside
+# the check's own session a probe file is made and removed at its start and
+# at its end, and both must show, with sshd_config, which the check reads,
+# between them; a dropped-events line ("buffer overrun", fs_usage.c) or any
+# other line fs_usage prints as itself fails.
 fsu_start() { # <output file>
-	/usr/bin/fs_usage -w -f pathname -t 900 >"$1" 2>&1 &
+	/usr/bin/fs_usage -e -w -f pathname -t 900 >"$1" 2>&1 &
 	FSU=$!
 	sleep 3
+}
+fsu_probe() { # <start|end>
+	: >"/private/tmp/derm-fsu-probe.$1"
+	rm -f "/private/tmp/derm-fsu-probe.$1"
 }
 fsu_stop() {
 	sleep 1
 	kill -INT "$FSU" 2>/dev/null
 	wait "$FSU" 2>/dev/null
 }
-fsu_start "$S/fsu.probe"
-: >/private/tmp/derm-runner-key.probe
-rm -f /private/tmp/derm-runner-key.probe
-fsu_stop
-if grep -q 'derm-runner-key\.probe' "$S/fsu.probe"; then
-	ok "fs_usage sees a temp file made and removed (the probe, $(grep -c 'derm-runner-key\.probe' "$S/fsu.probe") lines)"
-else
-	bad "fs_usage did not see the probe's temp file; its first lines:"
-	head -n 20 "$S/fsu.probe" | sed 's/^/    /'
-fi
+fsu_line() { # <pattern> <file>: the first line number that matches, or 0
+	grep -n -m 1 -E "$1" "$2" | cut -d: -f1 | grep . || echo 0
+}
 library_changed() { # <marker>: the rest of /Library, for the reader
 	find /Library -xdev -path /Library/LaunchDaemons -prune -o \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
 }
 fsu_start "$S/fsu.check"
+fsu_probe start
 touch "$S/check.marker"
 sleep 1
 t0=$(date +%s)
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
 t1=$(date +%s)
+fsu_probe end
 fsu_stop
+l_start=$(fsu_line 'derm-fsu-probe\.start' "$S/fsu.check")
+l_read=$(fsu_line 'etc/ssh/sshd_config( |$)' "$S/fsu.check")
+l_end=$(fsu_line 'derm-fsu-probe\.end' "$S/fsu.check")
+if [ "$l_start" -gt 0 ] && [ "$l_read" -gt "$l_start" ] && [ "$l_end" -gt "$l_read" ]; then
+	ok "fs_usage traced the whole check: its start probe (line $l_start), sshd_config read (line $l_read), its end probe (line $l_end)"
+else
+	bad "fs_usage did not trace the whole check: start probe line $l_start, sshd_config line $l_read, end probe line $l_end"
+	head -n 20 "$S/fsu.check" | sed 's/^/    /'
+fi
+if grep -E 'buffer overrun|^fs_usage:|ktrace_' "$S/fsu.check" >"$S/fsu.errors"; then
+	bad "fs_usage reported lost events or an error:"
+	head -n 20 "$S/fsu.errors" | sed 's/^/    /'
+else
+	ok "fs_usage reported no lost events and no error"
+fi
 if grep -E 'derm-runner-(key|block)\.' "$S/fsu.check" >"$S/fsu.hits"; then
 	bad "fs_usage saw the block's temp names in the check's window:"
 	head -n 20 "$S/fsu.hits" | sed 's/^/    /'
