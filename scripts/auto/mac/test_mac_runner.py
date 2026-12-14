@@ -1304,5 +1304,32 @@ class Block(unittest.TestCase):
         self.assertNotIn("setremotelogin on", clean)
         self.assertIn('"Remote Login: Off") limit 120 systemsetup -f -setremotelogin off', clean)
 
+    def test_m27_the_block_takes_macos_26_and_27_only(self):
+        """Tony, 13 Dec: his Mac is on macOS 27.2.1 (26B131) and the block
+        stopped at "written for macOS 26, this is 27.2.1". It takes 26.x and
+        27.x, and every other answer of sw_vers still stops it. The line is
+        run as it is, with a stand-in sw_vers."""
+        body = (HERE / "block-body.sh").read_text()
+        line = next(x for x in body.splitlines() if x.startswith("case $(sw_vers -productVersion) in"))
+        self.assertIn(line, (HERE / "root-block.sh").read_text().splitlines())
+        with tempfile.TemporaryDirectory() as d:
+            sw = Path(d, "sw_vers")
+            sw.write_text('#!/bin/sh\nprintf "%s\\n" "$SW_VERSION"\n')
+            sw.chmod(0o755)
+            script = 'stop() { echo "STOP: $*"; exit 1; }\n' + line + "\necho TAKEN\n"
+
+            def run(v):
+                p = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                   env={"PATH": d + ":/usr/bin:/bin", "SW_VERSION": v})
+                return p.stdout.strip()
+            for v in ("26.0", "26.7.3", "27.0", "27.0.1", "27.2.1"):
+                with self.subTest(taken=v):
+                    self.assertEqual(run(v), "TAKEN")
+            for v in ("25.6", "28.0", "28.1.1", "", "26", "27", "2.6", "126.1", "x27.1", " 27.2.1", "27,1"):
+                with self.subTest(stopped=v):
+                    out = run(v)
+                    self.assertTrue(out.startswith("STOP: written for macOS 26 and 27, this is"), out)
+                    self.assertNotIn("TAKEN", out)
+
 if __name__ == "__main__":
     unittest.main()

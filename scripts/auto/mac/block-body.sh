@@ -89,7 +89,7 @@ if [ "${DERM_RUNNER_INPUTS_ONLY:-}" = 1 ]; then
 fi
 [ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
 [ "$(uname -s)" = Darwin ] || stop "macOS only"
-case $(sw_vers -productVersion) in 26.*) ;; *) stop "written for macOS 26, this is $(sw_vers -productVersion)" ;; esac
+case $(sw_vers -productVersion) in 26.* | 27.*) ;; *) stop "written for macOS 26 and 27, this is $(sw_vers -productVersion)" ;; esac
 kt=$(mktemp /private/tmp/derm-runner-key.XXXXXX) || stop "mktemp"
 printf '%s\n' "$RIG_KEY" >"$kt"
 fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
