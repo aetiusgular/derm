@@ -483,6 +483,48 @@ mod tests {
     /// refused every start ("HOME is not set to an absolute path") and read
     /// no Codex file. Fails on `2ce607d` on Windows, where `absolute` did not
     /// exist and the checks were `starts_with('/')`.
+    /// The VM step planlive's line for C48 (tests/vm/planlive.py `C48_ARGV`,
+    /// on wip/g4-plan; the two are kept the same by hand): an account chat
+    /// with no boundary, so derm takes the account path. Without
+    /// `--boundary none` the line names no boundary, and on the VM derm went
+    /// for sbx (r-20261213-0738: "sbx is not installed").
+    #[test]
+    fn v3_planlives_c48_line_is_an_account_chat_with_no_boundary() {
+        let words = s(&[
+            "claude-code",
+            "--boundary",
+            "none",
+            "--account",
+            "box",
+            "--cwd",
+            "/srv/agents/pa",
+            "--",
+            "-p",
+            "--input-format",
+            "stream-json",
+        ]);
+        let a = parse(&words).unwrap();
+        assert_eq!(a.harness.id, "claude-code");
+        assert!(matches!(a.boundary, Boundary::None));
+        assert_eq!(a.account.as_deref(), Some("box"));
+        assert_eq!(a.cwd.as_deref(), Some("/srv/agents/pa"));
+        // Without the flag the line names no boundary here, so it is not
+        // the account path's own line.
+        let without = s(&[
+            "claude-code",
+            "--account",
+            "box",
+            "--cwd",
+            "/srv/agents/pa",
+            "--",
+            "-p",
+        ]);
+        assert!(!matches!(
+            parse(&without).map(|a| a.boundary),
+            Ok(Boundary::None)
+        ));
+    }
+
     #[test]
     fn ww5_4_an_absolute_path_is_one_for_this_os() {
         if cfg!(windows) {

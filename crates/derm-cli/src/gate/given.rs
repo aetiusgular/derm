@@ -10,7 +10,8 @@
 //! - As an agent account, Claude Code's and Codex's hooks: the chat's bridge
 //!   folder, named in the hook's own arguments (`--bridge`), a folder of the
 //!   person's under root's `/run/derm-agent`, and the files in it
-//!   ([`VARS_FILE`]). Nothing from any environment.
+//!   ([`VARS_FILE`]). Nothing from any environment. In a chat that a program
+//!   drives, the folder is named in a file of the layer ([`layer_in_arguments`]).
 //! - As an agent account, the gate any other harness starts (derm's Pi
 //!   package runs `derm gate serve`), as the agents' user, and in derm's sbx
 //!   VM: the start environment of the first process that runs as this user
@@ -120,6 +121,47 @@ pub const VARS_FILE: &str = "chat.json";
 /// The chat's bridge folder, as `derm run` named it in this hook's arguments.
 pub fn bridge_in_arguments(folder: &str) {
     let _ = BRIDGE.set(folder.into());
+}
+
+/// G4: the hook of root's policy file, whose arguments are the same in every
+/// chat of the account: its chat and bridge folder are in `file`, which the
+/// helper mounts read-only in the chat's layer. A chat cannot mount, so no
+/// file of its own passes. With none, every call is refused.
+#[cfg(target_os = "linux")]
+pub fn layer_in_arguments(file: &str) {
+    let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    match layer_chat(&info, file) {
+        Some(c) => {
+            bridge_in_arguments(&c.bridge);
+            named_in_arguments(&c.chat, true);
+        }
+        None => bridge_in_arguments(""),
+    }
+}
+
+/// Off Linux there is no such layer: every call is refused.
+#[cfg(not(target_os = "linux"))]
+pub fn layer_in_arguments(_file: &str) {
+    bridge_in_arguments("");
+}
+
+#[cfg(target_os = "linux")]
+fn layer_chat(mountinfo: &str, file: &str) -> Option<crate::run::mount::LayerChat> {
+    use std::io::Read;
+    // The last mount at a place is the one in view; its own options are the
+    // sixth field (proc(5)).
+    let at = super::locallog::mount_points(mountinfo)
+        .iter()
+        .rposition(|p| p == file)?;
+    let options = mountinfo.lines().nth(at)?.split(' ').nth(5)?;
+    if !options.split(',').any(|o| o == "ro") {
+        return None;
+    }
+    let mut text = String::new();
+    let f = std::fs::File::open(file).ok()?;
+    f.take(MAX_BYTES).read_to_string(&mut text).ok()?;
+    let c: crate::run::mount::LayerChat = serde_json::from_str(&text).ok()?;
+    (daemon::chat_id_ok(&c.chat) && Path::new(&c.bridge).is_absolute()).then_some(c)
 }
 
 /// The agent whose hook this is.

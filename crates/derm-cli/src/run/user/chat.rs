@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::super::plan::Plan;
 use super::accounts::{self, Account};
-use super::{anchor, bridge, landlock, project, Context};
+use super::{anchor, bridge, landlock, policy_file, project, Context};
 
 /// Exit code for a start the kernel stops (the same as case 129's).
 const STOPPED: u8 = super::super::boundary::STOPPED;
@@ -107,17 +107,35 @@ fn ungated_decision(
     Ok(true)
 }
 
+/// Why the person's own words would start `harness` on an account without
+/// derm's gate (review U-1 for Codex; the lane 4 review's high finding for
+/// Pi), refused by [`ungated_decision`] unless the chat has `--ungated`.
+fn off_words(harness: &str, words: &[String]) -> Option<String> {
+    match harness {
+        "codex" => super::codex_words::gate_off(words),
+        "pi" => super::pi_words::gate_off(words),
+        _ => None,
+    }
+}
+
 /// C38 (b): the one line for a chat a program drives.
-const DRIVEN: &str = "derm run: a program drives this chat, and that program can turn derm's gate off: start it only with a program you trust.";
+const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it comes from root's policy file, which that program cannot change; what the program does by itself, with no agent call, derm does not gate.";
 
 /// C47: the refusal of one of Codex's words that let another program drive it.
 fn no_codex_driver(word: &str) -> String {
-    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal, or without an account. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
 }
 
-/// Whether a program drives the chat (Claude Code's, C38 (b)), or the refusal
-/// of Codex's words for it (C47; `--ungated` does not change it). `kernel` is
-/// [`admit`]'s: its refusal comes first.
+/// Finding B of the lane 4 review (G4): the refusal of Claude Code's Remote
+/// Control words on an account.
+fn no_remote_control(word: &str) -> String {
+    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
+}
+
+/// Whether a program drives the chat, or why such a chat does not start on an
+/// account: Codex's words for it (C47), and a driven Claude Code chat, which
+/// is refused on an account (C48; Tony's (b)). `--ungated` changes
+/// neither. `kernel` is [`admit`]'s: its refusal comes first.
 fn driven_by_program(
     kernel: Option<&str>,
     harness: &str,
@@ -128,7 +146,16 @@ fn driven_by_program(
             return Err((1, no_codex_driver(w)));
         }
     }
-    Ok(super::codex_words::driven(harness, words))
+    if harness == "claude-code" && kernel.is_none() {
+        if let Some(w) = crate::run::own_driven::claude_rc_word(words) {
+            return Err((1, no_remote_control(w)));
+        }
+    }
+    let driven = super::codex_words::driven(harness, words);
+    if driven && kernel.is_none() {
+        policy_file::plan_known(harness).map_err(|why| (1, policy_file::refusal(&why)))?;
+    }
+    Ok(driven && kernel.is_none())
 }
 
 /// What an ungated account chat leaves open, said before it starts.
@@ -240,9 +267,7 @@ pub(crate) fn wrap(
         let trusted = |p: &str| super::trusted_tool(p, false).is_ok();
         pi_finds(PI_LOOKS, &helper, &trusted).map_err(|e| (1, e))?;
     }
-    let off = (harness == "codex")
-        .then(|| super::codex_words::gate_off(ctx.words))
-        .flatten();
+    let off = off_words(&harness, ctx.words);
     let kernel = kernel_refusal();
     let driven = driven_by_program(kernel.as_deref(), &harness, ctx.words)?;
     let ungated_by_flag = admit(
@@ -259,6 +284,14 @@ pub(crate) fn wrap(
     if driven {
         eprintln!("{DRIVEN}");
     }
+    // G4: then the gate is in root's policy file, or the chat does not start.
+    let policy = driven
+        .then(|| {
+            let at = policy_file::Place::system();
+            policy_file::ready(at, &harness, acct.slug(), &helper, &acct.home)
+                .map_err(|why| (1, policy_file::refusal(&why)))
+        })
+        .transpose()?;
     let sudo = super::trusted_tool(super::SUDO, true).map_err(|e| (1, e))?;
     let env_tool = super::trusted_tool(super::ENV, false).map_err(|e| (1, e))?;
     let sh = super::trusted_tool(super::SH, false).map_err(|e| (1, e))?;
@@ -426,7 +459,9 @@ pub(crate) fn wrap(
     spec.reprobe_secs = landlock::reprobe::INTERVAL_SECS;
     // Lane PG (P9, P-C9): the chat's mount layer where bubblewrap makes one
     // here; without it the chat runs on its domain alone, and says so.
-    let layer = match landlock::mount::usable(|p| super::trusted_tool(p, false)) {
+    let usable = landlock::mount::usable(|p| super::trusted_tool(p, false));
+    policy_file::needs_layer(&policy, &usable).map_err(|why| (1, policy_file::refusal(&why)))?;
+    let layer = match usable {
         Ok(bwrap) => {
             // Call 1a and N-1 (d): the store, and a Codex chat's own Codex
             // home, out of the tool domain's reach.
@@ -463,6 +498,8 @@ pub(crate) fn wrap(
         }
         other => other,
     };
+    let layer = policy_file::in_layer(layer, &policy, bridge_dir.as_deref(), ctx.chat)
+        .map_err(|why| (1, policy_file::refusal(&why)))?;
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
@@ -506,6 +543,9 @@ pub(crate) fn wrap(
     // the project home is the chat's to write (`project::harness_gate`).
     let mut gate =
         project::harness_gate(&harness, &helper, pi_pkg.as_deref(), bridge_dir.as_deref());
+    if let Some([_, over]) = &policy {
+        project::from_policy_file(&mut gate, over);
+    }
     if off.is_some() {
         // `--ungated` let the words through: no gate is claimed.
         gate.expected = false;
@@ -517,6 +557,10 @@ pub(crate) fn wrap(
         // this chat's own domain stops the start (`codex_project`). Codex's
         // `-C`/`--cd` moves where it looks, so that folder is read too.
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        // L-4 of the v6 review: `codex_cd` and `scan_line` stop at `--`.
+        if let Some(why) = super::codex_words::option_after_double_dash(&launch.args[at..]) {
+            return Err((1, why));
+        }
         for dir in std::iter::once(PathBuf::from(ctx.cwd))
             .chain(codex_cd(&launch.args[at..]).map(|d| Path::new(ctx.cwd).join(d)))
         {
@@ -542,6 +586,9 @@ pub(crate) fn wrap(
     assign.extend(gate.env.iter().cloned());
     if let Some(dir) = &tool_dir {
         project::tool_shell_env(&harness, dir, &mut assign);
+        if policy.is_some() && harness == "codex" {
+            project::hook_shell_env(dir, &mut assign);
+        }
     }
     // F-1 (PG-F2): with the tool shell, the helper lists Codex's MCP servers
     // in the chat's domain (no TCP) and starts each stdio one through the
@@ -594,7 +641,9 @@ pub(crate) fn wrap(
             ctx.token,
         )
         .map_err(|e| (1, e))?;
-        if let Some(dir) = &bridge_dir {
+        if policy.is_some() {
+            crate::run::claude_gate::drop_own_hooks(&mut launch.args).map_err(|e| (1, e))?;
+        } else if let Some(dir) = &bridge_dir {
             crate::run::claude_gate::name_bridge(&mut launch.args, dir).map_err(|e| (1, e))?;
         }
     }
@@ -712,6 +761,8 @@ pub(crate) fn wrap(
         "ungatedByFlag": ungated_by_flag,
         // C38 (b): a program drives the chat, and can turn the gate off.
         "drivenByProgram": driven,
+        // G4: root's policy file with the gate, and where the chat sees it.
+        "policyFile": policy,
         // Case 283: the chat's own sign-in tunnel's hosts, or null (a
         // brokered chat's derm-egress, or a harness with none).
         "signInTunnel": route_hosts,
@@ -2393,8 +2444,96 @@ mod tests {
         }
     }
 
+    /// Finding B of the lane 4 review (G4): Claude Code's Remote Control
+    /// words open a driver channel, so on an account they are refused as
+    /// C47 refuses Codex's, before a `--` and wherever they stand (2.1.322:
+    /// `--remote-control [name]`, `--rc [name]`, and the `remote-control`
+    /// subcommand with its alias `rc`).
+    #[test]
+    fn g4_b_claude_codes_remote_control_words_are_refused_on_an_account() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["--rc"][..],
+            &["--rc", "name"],
+            &["--rc=x"],
+            &["--remote-control"],
+            &["--remote-control=x"],
+            &["-p", "hi", "--remote-control", "n"],
+            &["remote-control"],
+            &["rc", "--name", "x"],
+            // Second high finding of the lane 4 review: every word is read.
+            &["--append-system-prompt", "--", "--rc"],
+            // L-3 of the v6 review: this was in the start list before
+            // 7f59005b and was dropped there without a note; it is refused.
+            &["--", "--rc"],
+        ] {
+            let (code, why) = driven_by_program(None, "claude-code", &w(line))
+                .err()
+                .unwrap_or_else(|| panic!("{line:?} started"));
+            assert_eq!(code, 1);
+            for word in [
+                "Remote Control",
+                "not supported on an agent account",
+                "in a terminal",
+                "not starting",
+            ] {
+                assert!(why.contains(word), "{word}: {why}");
+            }
+            // The kernel's refusal is the one given (`admit`).
+            assert_eq!(
+                driven_by_program(Some("old"), "claude-code", &w(line)),
+                Ok(false)
+            );
+        }
+        for line in [
+            &["-p", "fix the rc file"][..],
+            &["--remote-control-session-name-prefix", "box"],
+        ] {
+            assert_eq!(
+                driven_by_program(None, "claude-code", &w(line)),
+                Ok(false),
+                "{line:?}"
+            );
+        }
+        // Codex's own `remote-control` is C47's.
+        assert!(driven_by_program(None, "pi", &w(&["--rc"])).is_ok());
+    }
+
+    /// High finding of the lane 4 review (G3): a caller's `-e` loads after
+    /// derm's gate and could answer for it. Refused as Codex's off-words
+    /// are; `--ungated` starts it with no derm gate, recorded.
+    #[test]
+    fn g3_a_callers_pi_extension_is_refused_on_an_account_unless_ungated() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["-e", "./y.ts"][..],
+            &["--extension", "x"],
+            &["--extension=x"],
+        ] {
+            let off = off_words("pi", &w(line)).unwrap_or_else(|| panic!("{line:?} started"));
+            let why = ungated_decision("pi", true, Some(&off), false, true).unwrap_err();
+            // The coordinator's word of 13 Dec: the refusal says what to do.
+            let flag = line[0].split('=').next().unwrap();
+            assert!(
+                why.contains(&format!("start the Pi chat without {flag}"))
+                    && why.contains("--ungated on purpose"),
+                "{why}"
+            );
+            assert!(
+                why.contains(UNGATED_FLAG) && why.contains("not starting"),
+                "{why}"
+            );
+            assert_eq!(
+                ungated_decision("pi", true, Some(&off), true, true),
+                Ok(true)
+            );
+        }
+        assert_eq!(off_words("pi", &w(&["-p", "hi"])), None);
+        assert_eq!(off_words("claude-code", &w(&["-e", "x"])), None);
+    }
+
     /// C47 (red first): on an account Codex's words that let another program
-    /// drive it are refused wherever they stand before a `--`, and the text
+    /// drive it are refused wherever they stand, past a `--` too, and the text
     /// says what to do. A prompt that holds one among other words starts. One
     /// driving Claude Code starts with C38 (b)'s line.
     #[test]
@@ -2419,17 +2558,27 @@ mod tests {
                     .err()
                     .unwrap_or_else(|| panic!("{line:?} started"));
                 assert_eq!(code, 1);
+                // Changed for Tony's contract change (13 Dec 09:54, point 2):
+                // "without an account" is no longer offered as the safe
+                // choice; the refusal says what it costs instead (it held
+                // "without an account").
                 for w in [
                     word,
                     "not supported",
                     "yet",
                     "in a terminal",
-                    "without an account",
+                    "Without an account, a program that drives Codex can turn derm's gate off",
+                    "save a sign-in that later Codex chats use",
+                    ".env",
                     "in quotes with other words",
-                    "after a second --",
                 ] {
                     assert!(why.contains(w), "{w}: {why}");
                 }
+                assert!(!why.contains("or without an account"), "{why}");
+                // Changed for the lane 4 review's second high finding: a
+                // second `--` no longer hides a word, so the refusal does not
+                // offer one (it held "after a second --").
+                assert!(!why.contains("after a second --"), "{why}");
                 assert!(!why.contains(UNGATED_FLAG), "{why}");
                 // The kernel's refusal is the one given (`admit`).
                 assert_eq!(by(Some("old"), "codex", line), Ok(false));
@@ -2440,16 +2589,87 @@ mod tests {
             &["fix the app-server tests"],
             &["exec", "--json", "why does remote-control fail?"],
             &["exec", "say", "hi"],
-            &["--", "app-server"],
-            &["exec", "--json", "--", "app-server"],
+            // (It held `["--", "app-server"]` and `["exec", "--json", "--",
+            // "app-server"]`, now refused: every word is read, the lane 4
+            // review's second high finding; asserted below.)
             &["-C", "app-server/src", "go"],
             &["resume", "--last"],
         ] {
             assert_eq!(by(None, "codex", line), Ok(false), "{line:?}");
         }
+        // L-3 of the v6 review: the moved cases, by their exact refusal.
+        for line in [
+            &["--", "app-server"][..],
+            &["exec", "--json", "--", "app-server"],
+        ] {
+            assert_eq!(
+                by(None, "codex", line),
+                Err((1, no_codex_driver("app-server"))),
+                "{line:?}"
+            );
+        }
+        // Changed for C48 (Tony, 12 Dec): a driven Claude Code chat is
+        // refused on an account (C48; Tony's (b)) (was `Ok(true)`).
         let stream = ["-p", "--input-format", "stream-json"];
-        assert_eq!(by(None, "claude-code", &stream), Ok(true));
+        assert!(by(None, "claude-code", &stream).is_err());
         assert_eq!(by(None, "claude-code", &["-p", "app-server"]), Ok(false));
+    }
+
+    /// C48 (Tony, 12 Dec): on an account a Claude Code chat a program drives
+    /// is refused before anything else is asked, so `--ungated` does not let
+    /// it through, as C47 does for Codex. It is refused on an account (C48;
+    /// Tony's (b)). The kernel's refusal comes first, as for Codex.
+    #[test]
+    fn c48_a_driven_claude_code_chat_is_refused_with_or_without_ungated() {
+        let words = |l: &[&str]| l.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["-p", "--input-format", "stream-json"][..],
+            &["--input-format=stream-json", "-p"],
+            &["-p", "hi", "--input-format", "stream-json", "--", "x"],
+        ] {
+            let (code, why) = driven_by_program(None, "claude-code", &words(line)).unwrap_err();
+            assert_eq!(code, 1);
+            for w in ["Team or Enterprise", "not starting"] {
+                assert!(why.contains(w), "{w}: {why}");
+            }
+            // Tony, 13 Dec 15:48 (G4 v6): the cost of a chat without an
+            // account, not "or without an account".
+            assert!(!why.contains("or without an account"), "{why}");
+            assert!(why.contains("Without an account, a program that drives Claude Code can turn derm's gate off"), "{why}");
+            // L-A (Tony's (b)): no "yet" in C48's refusal.
+            assert!(
+                !why.split(|c: char| !c.is_alphanumeric())
+                    .any(|w| w == "yet"),
+                "no \"yet\": {why}"
+            );
+            assert_eq!(
+                driven_by_program(Some("old"), "claude-code", &words(line)),
+                Ok(false)
+            );
+        }
+        for line in [
+            &["-p", "hi"][..],
+            &["-p", "stream-json"],
+            // (It held `["--", "--input-format", "stream-json"]`, now
+            // refused: every word is read, the lane 4 review's second high
+            // finding.)
+        ] {
+            assert_eq!(
+                driven_by_program(None, "claude-code", &words(line)),
+                Ok(false),
+                "{line:?}"
+            );
+        }
+    }
+
+    /// Review L-2 of d96c0990: the line a driven account chat would print
+    /// if it started says where its gate comes from, not that the program
+    /// can turn it off. With C47 and C48 none starts on an account (G4
+    /// under Tony's (b)).
+    #[test]
+    fn v3_the_driven_line_says_the_gate_is_root_s_file() {
+        assert!(DRIVEN.contains("root's policy file"), "{DRIVEN}");
+        assert!(!DRIVEN.contains("can turn derm's gate off"), "{DRIVEN}");
     }
 
     /// Review U-1: a harness with a gate, started by words that turn it off,

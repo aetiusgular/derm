@@ -93,6 +93,11 @@ pub(crate) const MARKER: &str = "outer";
 /// the prefix has no " -" (`Gwe`); `<dir>/bash -c` split for the second and
 /// was spawned whole, and failed, for the first ([`prefix_script`]).
 pub(crate) const PREFIX: &str = "prefix";
+/// Review B-2 (G4): a driven Codex chat's `SHELL`, which Codex 0.167.2 runs
+/// as `$SHELL -lc <line>` for a hook when the thread has no single local
+/// environment (`hooks/src/engine/command_runner.rs:444-460, 499-504`), and a
+/// driver picks the environments. [`Role::Hook`].
+pub(crate) const HOOK_SHELL: &str = "hook-shell";
 
 /// The layer's description, inside the chat's spec.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +146,25 @@ pub(crate) struct Layer {
     /// the chat's life ([`config_args`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_dirs: Vec<ConfigDir>,
+    /// G4: in a chat that a program drives, root's folder with the harness's
+    /// policy file, and the folder of `/etc` it goes over, read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<[String; 2]>,
+    /// G4: what that file's hook reads in the tool folder ([`GATE_FILE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<LayerChat>,
+}
+
+/// G4: in the tool folder, the [`LayerChat`] of a chat that a program drives.
+pub(crate) const GATE_FILE: &str = "gate.json";
+
+/// G4: the chat and its bridge folder, for the hook of root's policy file,
+/// whose own arguments are the same in every chat of the account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerChat {
+    pub bridge: String,
+    pub chat: String,
 }
 
 /// F-1 fix round 3, review RR2-1: one folder Codex 0.167.2 reads a project
@@ -185,6 +209,9 @@ impl Layer {
         if self.codex_shells {
             v.extend([("sh", Role::Sh), ("zsh", Role::Shell)]);
             v.extend(CODEX_REFUSED.iter().map(|n| (*n, Role::Refuse)));
+            if self.gate.is_some() {
+                v.push((HOOK_SHELL, Role::Hook));
+            }
         }
         v
     }
@@ -229,6 +256,10 @@ pub(crate) enum Role {
     Prefix,
     /// A shell derm does not run here: [`REFUSAL`], exit 126.
     Refuse,
+    /// [`HOOK_SHELL`]: `-c` or `-lc` and one line, run by bash with no
+    /// start-up file, no `BASH_ENV` or `ENV` and no exported function, in the
+    /// tool domain.
+    Hook,
 }
 
 impl Role {
@@ -238,12 +269,19 @@ impl Role {
             Role::Sh => "sh",
             Role::Prefix => "prefix",
             Role::Refuse => "refuse",
+            Role::Hook => "hook",
         }
     }
     fn from_word(w: &str) -> Option<Role> {
-        [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
-            .into_iter()
-            .find(|r| r.word() == w)
+        [
+            Role::Shell,
+            Role::Sh,
+            Role::Prefix,
+            Role::Refuse,
+            Role::Hook,
+        ]
+        .into_iter()
+        .find(|r| r.word() == w)
     }
 }
 
@@ -289,6 +327,8 @@ pub(crate) fn project_layer(bwrap: &str, p: &ProjectLayer) -> Layer {
         shell_over: Vec::new(),
         tool_reads: p.tool_reads.clone(),
         config_dirs: Vec::new(),
+        policy: None,
+        gate: None,
     }
 }
 
@@ -356,6 +396,10 @@ pub(crate) fn stages(spec: &Spec, layer: &Layer) -> Result<Stages, String> {
             for (n, _) in layer.entry_names() {
                 t.exec.push(format!("{dir}/{n}"));
             }
+            // G4: Codex runs derm's hook through the tool shell.
+            if layer.gate.is_some() {
+                t.read.push(format!("{dir}/{GATE_FILE}"));
+            }
             // N-1 (d): a read, and no more, of what the tool shell needs
             // under a hidden folder (a Codex chat's shell snapshot).
             t.read.extend(resolve(&layer.tool_reads)?);
@@ -387,11 +431,17 @@ pub(crate) fn entry_fits(derm: &str, dir: &str) -> Result<(), String> {
             "{derm} or {dir} cannot be written in a script's first line"
         ));
     }
-    let longest = [Role::Shell, Role::Sh, Role::Prefix, Role::Refuse]
-        .into_iter()
-        .map(|r| entry_script(derm, dir, r).len())
-        .max()
-        .unwrap_or(0);
+    let longest = [
+        Role::Shell,
+        Role::Sh,
+        Role::Prefix,
+        Role::Refuse,
+        Role::Hook,
+    ]
+    .into_iter()
+    .map(|r| entry_script(derm, dir, r).len())
+    .max()
+    .unwrap_or(0);
     if longest > SHEBANG_MAX {
         return Err(format!(
             "the tool shell's first line would be {longest} bytes, over Linux's {SHEBANG_MAX} (a shorter path for derm or the account's home)"
@@ -417,6 +467,9 @@ pub(crate) fn tool_files(
         MARKER,
         b"derm's tool shell adds its domain where this can be read\n".to_vec(),
     ));
+    if let Some(json) = layer.gate.as_ref().and_then(|g| serde_json::to_vec(g).ok()) {
+        v.push((GATE_FILE, json));
+    }
     v
 }
 
@@ -908,6 +961,9 @@ pub(crate) fn argv(layer: &Layer, data: &[(i32, String)], info: Option<i32>) -> 
     // project (SBT-5's Codex app-server socket) is not undone by the bind.
     for h in &layer.hide {
         a.extend(["--ro-bind".into(), "/dev/null".into(), h.clone()]);
+    }
+    if let Some([from, over]) = &layer.policy {
+        a.extend(["--ro-bind".into(), from.clone(), over.clone()]);
     }
 
     if let Some(fd) = info {
@@ -1471,9 +1527,32 @@ pub(crate) fn entry_main(args: &[std::ffi::OsString]) -> u8 {
             let rest = [std::ffi::OsString::from("-c"), caller[0].clone()];
             into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
         }
+        Role::Hook => {
+            let flag = caller.first().and_then(|f| f.to_str());
+            let (true, [_, line]) = (matches!(flag, Some("-c" | "-lc")), caller) else {
+                eprintln!("derm's hook shell: -c or -lc and one line expected");
+                return 2;
+            };
+            for (k, _) in std::env::vars_os() {
+                if hook_shell_drops(&k.to_string_lossy()) {
+                    // SAFETY: one thread here, before the exec.
+                    unsafe { std::env::remove_var(&k) };
+                }
+            }
+            let rest = ["--noprofile", "--norc", "-c"].map(std::ffi::OsString::from);
+            let rest = [&rest[..], std::slice::from_ref(line)].concat();
+            into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, &rest)
+        }
         Role::Shell => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), None, caller),
         Role::Sh => into_tool_domain_and_exec(&spec, "/bin/bash".as_ref(), Some("sh"), caller),
     }
+}
+
+/// What derm's hook shell keeps from bash: the variables that make it run a
+/// file or a function before the line (bash(1), INVOCATION and FUNCTIONS).
+fn hook_shell_drops(name: &str) -> bool {
+    matches!(name, "BASH_ENV" | "ENV" | "SHELLOPTS" | "BASHOPTS" | "PS4")
+        || name.starts_with("BASH_FUNC_")
 }
 
 fn read_spec(path: &std::path::Path) -> Result<Spec, String> {
