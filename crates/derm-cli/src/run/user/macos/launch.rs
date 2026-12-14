@@ -1062,6 +1062,62 @@ mod tests {
         }
     }
 
+    /// Review Q1 (item 3): Claude Code 2.1.322 writes an inline
+    /// `--settings` value to a file under `/tmp/claude-<uid>` unless
+    /// `CLAUDE_CODE_TMPDIR` names a folder of its own, and exits 1 when it
+    /// cannot (the review's read of the pinned binary). The chat's profile
+    /// refuses `/tmp`, so the variable names the chat's own `TMPDIR`.
+    #[test]
+    fn q1_claude_codes_temporary_folder_is_the_chats_own() {
+        let store = "/private/var/lib/derm/agents/max/signin/claude-code";
+        let env = chat_env(&spec(&[], store)).unwrap();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("CLAUDE_CODE_TMPDIR"), Some(format!("{DIR}/tmp")));
+        assert_eq!(get("CLAUDE_CODE_TMPDIR"), get("TMPDIR"));
+        // A plan's own value never wins over the constant.
+        let plan = vec![("CLAUDE_CODE_TMPDIR".to_string(), "/tmp".to_string())];
+        let env = chat_env(&spec(&plan, store)).unwrap();
+        let all: Vec<_> = env
+            .iter()
+            .filter(|(n, _)| n == "CLAUDE_CODE_TMPDIR")
+            .collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        assert_eq!(all[0].1, format!("{DIR}/tmp"));
+    }
+
+    /// Review Q3 (item 3): the write roots' own names, closed to writes.
+    fn roots_named(roots: &[&str]) -> String {
+        let lits: String = roots
+            .iter()
+            .map(|r| format!(" (literal \"{r}\")"))
+            .collect();
+        format!(
+            "; The write roots' own names: no rename, unlink, link or mode change (G2a line 5, review Q3)\n\
+             (deny file-write*{lits})\n"
+        )
+    }
+
+    /// Review Q3: the chat folder and the project home cannot be renamed,
+    /// replaced or changed themselves, after every allow; what is inside
+    /// them stays writable (CI test 2).
+    #[test]
+    fn q3_the_write_roots_own_names_are_closed() {
+        let project = format!("{HOME}/projects/{PID}/home");
+        let roots = vec![project.clone()];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            ..ProfileArgs::default()
+        };
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
+        let named = roots_named(&[DIR, &project]);
+        let at = text
+            .find(&named)
+            .unwrap_or_else(|| panic!("no literal denies of the roots in {text}"));
+        assert!(text.rfind("(allow file-write*").unwrap() < at, "{text}");
+        let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        assert!(bare.contains(&roots_named(&[DIR])), "{bare}");
+    }
+
     /// G2a line 5: the rules that pin a project home's keychain view.
     fn keychain_view(ph: &str) -> String {
         format!(
@@ -1132,21 +1188,26 @@ mod tests {
             )
         };
         // G2a line 5 (changed assertion, recorded): the profile now ends
-        // with the project home's keychain view, after every allow.
+        // with the project home's keychain view, then (review Q3, changed
+        // assertion, recorded) the write roots' own names, after every allow.
         assert_eq!(
             text,
             format!(
-                "{want}{}{}",
+                "{want}{}{}{}",
                 tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))")),
-                keychain_view(&project)
+                keychain_view(&project),
+                roots_named(&[DIR, &project])
             )
         );
-        // With no project write root, every project is denied.
+        // With no project write root, every project is denied (review Q3,
+        // changed assertion, recorded: the chat folder's own name follows).
         let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
         assert!(
-            bare.ends_with(&tail(&format!(
-                "(deny file-read* (subpath \"{HOME}/projects\"))"
-            ))),
+            bare.ends_with(&format!(
+                "{}{}",
+                tail(&format!("(deny file-read* (subpath \"{HOME}/projects\"))")),
+                roots_named(&[DIR])
+            )),
             "{bare}"
         );
         // The store gate and the home's write deny are always there.

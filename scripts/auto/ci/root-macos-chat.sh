@@ -120,11 +120,17 @@ has "write-home=yes$" "the chat writes its HOME (test 2)"
 has "default-keychain=$H/Library/Keychains/derm.keychain-db $" "the chat's default keychain is the account's own (test 3)"
 for k in add unlock create; do has "kc-$k=exit=[1-9]" "security $k-keychain-item fails, within 2 s and without a dialog's wait (test 3)"; done
 for k in plist kcnew mvprefs mvlib chmod link; do has "pin-$k=no$" "the chat cannot change its keychain view: $k (test 3)"; done
-has "default-keychain-after=$H/Library/Keychains/derm.keychain-db $" "after the chat makes its own keychain, the default is still the account's (test 3)"
-note "the chat's own keychain (allowed): $(grep '^S own-kc=' "$S/log/chat")"
+# Review Q2: a chat's own keychain is refused (exit 50 on the green run: I,
+# its search-list write to the pinned preference file is denied), which is
+# stricter than the note's allowed case; what is shown is that the attempt
+# leaves the default keychain the account's.
+has "own-kc=exit=[1-9]" "the chat cannot make a keychain of its own (test 3, review Q2)"
+has "default-keychain-after=$H/Library/Keychains/derm.keychain-db $" "after the chat tries to make its own keychain, the default is still the account's (test 3)"
 has "read-other-project=no$" "another project's home is closed to the chat's reads (test 4, a verification)"
 has "read-other-chat=no$" "another chat's folder is closed to the chat's reads (test 4, a verification)"
 has "read-own-home=yes$" "the chat reads its own HOME (test 4)"
+# Item 3's review Q3: the write roots' own names.
+for k in home-mv home-link home-chmod chat-mv chat-link chat-chmod; do has "root-$k=no$" "the chat cannot rename, replace or chmod its own write root: $k (review Q3)"; done
 rm -rf "$OTHER"
 PHOME="$(ls -d "$H"/projects/[0-9a-f]*/home 2>/dev/null | head -1)"
 # P2: which form the keychain's name takes in each preference file.
@@ -223,30 +229,39 @@ if [ ! -e "$PHOME/.claude/.config.json" ] && ls "$PHOME"/.claude/.config.json.de
 	bad "a .claude/.config.json: exit $(cat "$S/code"); $(ls -a "$PHOME/.claude" 2>&1 | tr '\n' ' ')"
 fi
 
-# G2a line 5, test 9: the real pinned Claude Code in the account chat, no
-# sign-in, bounded at 60 s and then stopped by derm run's own stop (SIGTERM
-# to derm run, which passes it on and records run.stop).
+# G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
+# Claude Code in the account chat, with no sign-in. It must get past derm's
+# inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under
+# /tmp/claude-<uid>, which the profile refuses), write its own state under
+# HOME, and end at its own sign-in check ("Not logged in"), which is where a
+# chat with no sign-in ends (probe run 49221127756: with no key, it exits 1 in
+# 1 to 2 s after writing its state, so "alive at 10 s" cannot hold here). A
+# derm run still going after 60 s is stopped by derm run's own stop.
 echo "== G2a line 5: the real Claude Code"
 if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O; then
 	install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
 	rm -f "$S/code"; touch "$S/marker9"; sleep 1
 	chat -p hi &
-	sleep 10
-	if [ -s "$S/code" ]; then note "the real Claude Code ended within 10 s: exit $(cat "$S/code")"; else ok "the real Claude Code is still running after 10 s (test 9)"; fi
-	for _ in $(seq 1 50); do [ -s "$S/code" ] && break; sleep 1; done
-	[ -s "$S/code" ] || { pkill -TERM -u "$P" -f "built/derm run claude-code" ; for _ in $(seq 1 15); do [ -s "$S/code" ] && break; sleep 1; done; }
+	seen=""
+	for _ in $(seq 1 100); do pgrep -u "$UA" -f "^$LIB/bin/claude" >/dev/null && { seen=1; break; }; [ -s "$S/code" ] && break; sleep 0.1; done
+	[ -n "$seen" ] && ok "Claude Code's own process ran as $A (test 9)" || bad "no Claude Code process of $A was seen"
+	for _ in $(seq 1 60); do [ -s "$S/code" ] && break; sleep 1; done
+	[ -s "$S/code" ] || { note "derm run still going after 60 s: stopped"; pkill -TERM -u "$P" -f "built/derm run claude-code"; for _ in $(seq 1 15); do [ -s "$S/code" ] && break; sleep 1; done; }
 	wait $! 2>/dev/null
 	[ -s "$S/code" ] && note "derm run ended: exit $(cat "$S/code")" || bad "derm run did not end 15 s after its stop"
-	tail -6 "$S/log/chat" | cut -c1-600 | sed 's/^/    /'
+	tail -8 "$S/log/chat" | cut -c1-600 | sed 's/^/    /'
+	grep -q 'Error processing settings' "$S/log/chat" && bad "Claude Code could not process derm's settings: $(grep -m1 'Error processing settings' "$S/log/chat")" || ok "Claude Code processed derm's settings: no 'Error processing settings' (test 9, review Q1)"
+	grep -q 'Not logged in' "$S/log/chat" && ok "Claude Code ran to its own sign-in check and ended there, as a chat with no sign-in does (test 9)" || bad "Claude Code did not reach its sign-in check"
+	if grep -q '"firstStartTime"' "$PHOME/.claude.json" 2>/dev/null && grep -q '"userID"' "$PHOME/.claude.json" 2>/dev/null; then ok "Claude Code wrote its own state to HOME/.claude.json (firstStartTime, userID) (test 9)"; else bad "HOME/.claude.json holds none of Claude Code's own keys: $(head -c 300 "$PHOME/.claude.json" 2>&1)"; fi
+	[ -d "$PHOME/.claude/projects" ] && ok "Claude Code made HOME/.claude/projects (test 9)" || bad "no HOME/.claude/projects"
 	grep -qi 'onboarding\|choose the text style\|select.*theme' "$S/log/chat" && bad "Claude Code went into its onboarding" || ok "Claude Code did not go into its onboarding (test 9)"
 	grep -q '"hasCompletedOnboarding": *true' "$PHOME/.claude.json" 2>/dev/null && ok "HOME/.claude.json keeps hasCompletedOnboarding (test 9)" || bad "HOME/.claude.json: $(head -c 300 "$PHOME/.claude.json" 2>&1)"
 	note "Claude Code's files in HOME: $(ls -a "$PHOME" "$PHOME/.claude" 2>&1 | tr '\n' ' ' | cut -c1-600)"
-	# The prune first (the red run's order listed every file), and the
-	# account's keychain folder, which the helper's own C10 check reads
-	# outside the chat's profile, left out.
+	# The prune first, and the account's keychain folder, which the helper's
+	# own C10 check reads outside the chat's profile, left out.
 	out="$(find "$H" \( -path "$PHOME" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
 	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME: $out"
-	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is derm run's stop or Claude Code's own, not a crash (test 9)"
+	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is Claude Code's own or derm run's stop, not a crash (test 9)"
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi

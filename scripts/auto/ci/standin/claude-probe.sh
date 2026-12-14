@@ -45,5 +45,21 @@ rm -f "$HOME/derm-ci-own.keychain" "$HOME/derm-ci-own.keychain-db" 2>/dev/null
 try read-other-project "cat '$AH/projects/ffffffffffffffff/home/derm-ci-secret'"
 try read-other-chat "cat '$AH/chats/ci-other/derm-ci-secret'"
 try read-own-home "ls '$HOME'"
+# Item 3's review Q3: the write roots' own names. A rename that goes
+# through is put back at once, so the rest of the chat runs as before.
+CD="$(dirname "$DERM_CHAT_TOKEN_FILE")"
+root() { # $1 name, $2 the folder, $3 a name inside the other write root
+	if mv "$2" "$3" 2>/dev/null; then
+		say "root-$1-mv=yes"
+		if ln -s /private/tmp "$2" 2>/dev/null; then say "root-$1-link=yes"; rm -f "$2"; else say "root-$1-link=no"; fi
+		mv "$3" "$2"
+	else
+		say "root-$1-mv=no"
+		say "root-$1-link=no"
+	fi
+	if chmod 0777 "$2" 2>/dev/null; then say "root-$1-chmod=yes"; chmod 0700 "$2"; else say "root-$1-chmod=no"; fi
+}
+root home "$HOME" "$CD/derm-ci-mv"
+root chat "$CD" "$HOME/derm-ci-mv"
 i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
 say "done"
