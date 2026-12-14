@@ -52,9 +52,11 @@ pub(crate) trait View {
 /// `Ok(None)`, nothing there; any other error, such as `EPERM` from a
 /// folder behind Full Disk Access, is `Err`, naming `path` and the error.
 pub(crate) fn found<T>(path: &str, r: std::io::Result<T>) -> Result<Option<T>, String> {
-    // Red: the old reading, every error taken as "not there".
-    let _ = path;
-    Ok(r.ok())
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{path} could not be read: {e}")),
+    }
 }
 
 /// cron's match (`misc.c:328-340`): a line as `fgets` reads it, one `\n`
@@ -90,7 +92,10 @@ fn one_program(
         Got::Text(_) => return Ok(()),
         Got::Missing => {}
     }
-    let add = format!("add it back: echo {name} | sudo tee -a {deny}");
+    // Review L2: a newline first, so a last line with none (a hand-edited
+    // `Guest`) is not run on into the name; an empty line is harmless to
+    // both programs.
+    let add = format!("add it back: printf '\\n%s\\n' {name} | sudo tee -a {deny}");
     match view.file(deny) {
         Got::Bad(why) => Err(why),
         Got::Missing => Err(format!(
@@ -116,12 +121,17 @@ pub(crate) fn lines_hold(view: &dyn View, name: &str) -> Result<(), String> {
 /// there (the note, section 5, item 6).
 pub(crate) fn nothing_left(view: &dyn View, name: &str, uid: u32) -> Result<(), String> {
     let tab = format!("{TABS}/{name}");
-    if view.there(&tab).unwrap_or(false) {
+    let unsure = |e: String, what: &str| {
+        format!("{e}; so derm cannot tell whether {name} has {what}, which would run outside any chat, and refuses until root can read it")
+    };
+    if view.there(&tab).map_err(|e| unsure(e, "a crontab"))? {
         return Err(format!(
             "{name} has a crontab, {tab}, which cron runs outside any chat whatever the deny files say; look at it, then remove it: sudo rm {tab} (crontab -r -u is refused while the deny line is there)"
         ));
     }
-    let jobs = view.owned_by(JOBS, uid)?;
+    let jobs = view
+        .owned_by(JOBS, uid)
+        .map_err(|e| unsure(e, "an at job"))?;
     if let Some(job) = jobs.first() {
         return Err(format!(
             "uid {uid} ({name}) has an at job, {job}; look at it, then remove it: sudo rm {job}"
@@ -139,7 +149,9 @@ pub(crate) fn closed(view: &dyn View, name: &str, uid: u32) -> Result<(), String
 /// The real system, as root: each file by `lstat` (its last part not
 /// followed; `/usr/lib/cron` itself is a link SIP protects, and the
 /// programs read through it too), a regular file of root's opened with
-/// `O_NOFOLLOW`.
+/// `O_NOFOLLOW` and checked again on the open file (`fstat`, review N1),
+/// as `walls::read_root_file` does. Only "not found" is absence (review
+/// M1).
 #[cfg(unix)]
 pub(crate) struct System;
 
@@ -148,32 +160,42 @@ impl View for System {
     fn file(&self, path: &str) -> Got {
         use std::io::Read;
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-        let m = match std::fs::symlink_metadata(path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Got::Missing,
-            Err(e) => return Got::Bad(format!("{path} could not be read: {e}")),
-            Ok(m) => m,
+        let not_roots = || {
+            Got::Bad(format!(
+                "{path} is not a regular file of root's (a link, a folder or another owner's)"
+            ))
+        };
+        let m = match found(path, std::fs::symlink_metadata(path)) {
+            Ok(None) => return Got::Missing,
+            Err(e) => return Got::Bad(e),
+            Ok(Some(m)) => m,
         };
         if !m.file_type().is_file() || m.uid() != 0 {
-            return Got::Bad(format!(
-                "{path} is not a regular file of root's (a link, a folder or another owner's)"
-            ));
+            return not_roots();
         }
-        let f = std::fs::OpenOptions::new()
+        let f = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path);
+            .open(path)
+        {
+            Ok(f) => f,
+            Err(e) => return Got::Bad(format!("{path} could not be read: {e}")),
+        };
+        // The open file itself (review N1): still a regular file of root's,
+        // and the one `lstat` saw.
+        match f.metadata() {
+            Ok(o) if o.is_file() && o.uid() == 0 && o.dev() == m.dev() && o.ino() == m.ino() => {}
+            Ok(_) => return not_roots(),
+            Err(e) => return Got::Bad(format!("{path} could not be read: {e}")),
+        }
         let mut text = String::new();
-        match f.and_then(|f| f.take(1024 * 1024).read_to_string(&mut text)) {
+        match f.take(1024 * 1024).read_to_string(&mut text) {
             Ok(_) => Got::Text(text),
             Err(e) => Got::Bad(format!("{path} could not be read: {e}")),
         }
     }
     fn there(&self, path: &str) -> Result<bool, String> {
-        // Red: the old reading, any error taken as "not there".
-        Ok(found(path, std::fs::symlink_metadata(path))
-            .ok()
-            .flatten()
-            .is_some())
+        found(path, std::fs::symlink_metadata(path)).map(|m| m.is_some())
     }
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
         use std::os::unix::fs::MetadataExt;
@@ -187,8 +209,11 @@ impl View for System {
             let p = e
                 .map_err(|e| format!("{dir} could not be read: {e}"))?
                 .path();
-            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.uid() == uid) {
-                out.push(p.to_string_lossy().into_owned());
+            let shown = p.to_string_lossy().into_owned();
+            // Review M1: an entry whose owner cannot be read refuses; one
+            // gone since the listing is gone.
+            if found(&shown, std::fs::symlink_metadata(&p))?.is_some_and(|m| m.uid() == uid) {
+                out.push(shown);
             }
         }
         out.sort();

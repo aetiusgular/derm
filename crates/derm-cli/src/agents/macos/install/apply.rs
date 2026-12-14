@@ -335,28 +335,31 @@ pub(crate) struct HostView<'a>(pub &'a dyn Host);
 impl super::cron::View for HostView<'_> {
     fn file(&self, path: &str) -> super::cron::Got {
         use super::cron::Got;
-        match self.0.lstat(path) {
-            None => Got::Missing,
-            Some(s) if s.link || s.dir || s.uid != 0 => Got::Bad(format!(
+        match self.0.lstat_checked(path) {
+            Err(e) => Got::Bad(e),
+            Ok(None) => Got::Missing,
+            Ok(Some(s)) if s.link || s.dir || s.uid != 0 => Got::Bad(format!(
                 "{path} is not a regular file of root's (a link, a folder or another owner's)"
             )),
-            Some(_) => match self.0.read(path) {
+            Ok(Some(_)) => match self.0.read(path) {
                 Some(t) => Got::Text(t),
                 None => Got::Bad(format!("{path} could not be read")),
             },
         }
     }
     fn there(&self, path: &str) -> Result<bool, String> {
-        // Red: the old reading, any error taken as "not there".
-        Ok(self.0.lstat_checked(path).ok().flatten().is_some())
+        self.0.lstat_checked(path).map(|s| s.is_some())
     }
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
         let names = self.0.list_dir(dir)?.unwrap_or_default();
-        Ok(names
-            .into_iter()
-            .map(|n| format!("{dir}/{n}"))
-            .filter(|p| self.0.lstat(p).is_some_and(|s| s.uid == uid))
-            .collect())
+        let mut out = Vec::new();
+        for p in names.into_iter().map(|n| format!("{dir}/{n}")) {
+            // Review M1: an entry whose owner cannot be read refuses.
+            if self.0.lstat_checked(&p)?.is_some_and(|s| s.uid == uid) {
+                out.push(p);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -384,19 +387,28 @@ fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) 
         }
     };
     for path in std::iter::once(tab).chain(jobs) {
-        match host.lstat(&path) {
-            None => continue,
-            Some(s) if s.link || s.dir => {
+        // Review M1: only "not found" is gone. Any other error reading it
+        // leaves derm unable to tell, so the line stays, with the reason.
+        match host.lstat_checked(&path) {
+            Err(e) => {
+                done.failures.push(format!(
+                    "{e}; derm cannot tell whether it is gone, so {name}'s deny lines kept"
+                ));
+                gone = false;
+                continue;
+            }
+            Ok(None) => continue,
+            Ok(Some(s)) if s.link || s.dir => {
                 done.failures.push(format!(
                     "{path} is a link or a folder: not removed (look at it and remove it by hand); {name}'s deny lines kept"
                 ));
                 gone = false;
                 continue;
             }
-            Some(_) => {}
+            Ok(Some(_)) => {}
         }
         let r = host.run(&[RM.to_string(), "-f".into(), path.clone()], None);
-        if r.code != 0 || host.lstat(&path).is_some() {
+        if r.code != 0 || !matches!(host.lstat_checked(&path), Ok(None)) {
             done.failures.push(format!(
                 "{path} was not removed ({}): {}; {name}'s deny lines kept",
                 r.code,
@@ -1552,6 +1564,17 @@ impl<S: SessionDrop> Host for SystemHost<S> {
             link: m.file_type().is_symlink(),
         })
     }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(
+            super::cron::found(path, std::fs::symlink_metadata(path))?.map(|m| Stat {
+                uid: m.uid(),
+                mode: m.mode() & 0o7777,
+                dir: m.file_type().is_dir(),
+                link: m.file_type().is_symlink(),
+            }),
+        )
+    }
     fn read(&self, path: &str) -> Option<String> {
         use std::io::Read;
         use std::os::unix::fs::OpenOptionsExt;
@@ -1590,7 +1613,9 @@ impl<S: SessionDrop> Host for SystemHost<S> {
         Ok(())
     }
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
-        match self.lstat(path) {
+        // Review M1: only "not found" is no folder; an unreadable one is
+        // not an empty one.
+        match self.lstat_checked(path)? {
             None => return Ok(None),
             Some(s) if s.link || !s.dir => return Err(format!("{path} is not a folder")),
             Some(_) => {}
