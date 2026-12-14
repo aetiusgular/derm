@@ -17,10 +17,13 @@
 //! `profile=` key is refused by Codex (`core/src/config/mod.rs:3541-3547`),
 //! so neither turns the pins off.
 //!
-//! Pi has no such words: derm's `-e` is first on its line, so no Pi command
-//! is read there (`main.js`, `package-manager-cli.js:345-353` read the first
-//! word only), and `--no-extensions` keeps an explicit `-e` (`core/
-//! resource-loader.js:426`; Pi 1.6.0, by read).
+//! Pi has such words too: a caller's own `-e`/`--extension` loads after
+//! derm's and could answer for derm's gate (the lane 4 review's high finding,
+//! G3); they are refused in `pi_words`. derm's `-e` being first on the line
+//! still means no Pi command is read there (`main.js`,
+//! `package-manager-cli.js:345-353` read the first word only), and
+//! `--no-extensions` keeps an explicit `-e` (`core/resource-loader.js:426`;
+//! Pi 1.6.0, by read), so neither turns derm's own extension off.
 
 use crate::run::args::{CODEX_APP_SERVER_SUBCOMMANDS, CODEX_ROOT_SUBCOMMANDS};
 use crate::run::tap::CODEX_SESSION_SUBCOMMANDS;

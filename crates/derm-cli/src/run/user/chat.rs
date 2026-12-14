@@ -107,6 +107,17 @@ fn ungated_decision(
     Ok(true)
 }
 
+/// Why the person's own words would start `harness` on an account without
+/// derm's gate (review U-1 for Codex; the lane 4 review's high finding for
+/// Pi), refused by [`ungated_decision`] unless the chat has `--ungated`.
+fn off_words(harness: &str, words: &[String]) -> Option<String> {
+    match harness {
+        "codex" => super::codex_words::gate_off(words),
+        "pi" => super::pi_words::gate_off(words),
+        _ => None,
+    }
+}
+
 /// C38 (b): the one line for a chat a program drives.
 const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it comes from root's policy file, which that program cannot change; what the program does by itself, with no agent call, derm does not gate.";
 
@@ -245,9 +256,7 @@ pub(crate) fn wrap(
         let trusted = |p: &str| super::trusted_tool(p, false).is_ok();
         pi_finds(PI_LOOKS, &helper, &trusted).map_err(|e| (1, e))?;
     }
-    let off = (harness == "codex")
-        .then(|| super::codex_words::gate_off(ctx.words))
-        .flatten();
+    let off = off_words(&harness, ctx.words);
     let kernel = kernel_refusal();
     let driven = driven_by_program(kernel.as_deref(), &harness, ctx.words)?;
     let ungated_by_flag = admit(
@@ -2418,6 +2427,32 @@ mod tests {
             let mut p = Vec::new();
             assert!(!admit(7, "codex", true, None, flag, true, &mut p).unwrap());
         }
+    }
+
+    /// High finding of the lane 4 review (G3): a caller's `-e` loads after
+    /// derm's gate and could answer for it. Refused as Codex's off-words
+    /// are; `--ungated` starts it with no derm gate, recorded.
+    #[test]
+    fn g3_a_callers_pi_extension_is_refused_on_an_account_unless_ungated() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["-e", "./y.ts"][..],
+            &["--extension", "x"],
+            &["--extension=x"],
+        ] {
+            let off = off_words("pi", &w(line)).unwrap_or_else(|| panic!("{line:?} started"));
+            let why = ungated_decision("pi", true, Some(&off), false, true).unwrap_err();
+            assert!(
+                why.contains(UNGATED_FLAG) && why.contains("not starting"),
+                "{why}"
+            );
+            assert_eq!(
+                ungated_decision("pi", true, Some(&off), true, true),
+                Ok(true)
+            );
+        }
+        assert_eq!(off_words("pi", &w(&["-p", "hi"])), None);
+        assert_eq!(off_words("claude-code", &w(&["-e", "x"])), None);
     }
 
     /// C47 (red first): on an account Codex's words that let another program
