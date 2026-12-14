@@ -1331,5 +1331,223 @@ class Block(unittest.TestCase):
                     self.assertTrue(out.startswith("STOP: written for macOS 26 and 27, this is"), out)
                     self.assertNotIn("TAKEN", out)
 
+
+# The block's read-only check (Tony, 13 Dec 22:54 PST): MODE='check'.
+KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk5u5b7c0bWq0n8m2C8bXo1d0nQd8Bh6x0aVZ3hJ9zE rig"
+# Every command that writes, as the block calls it: each is a stand-in that
+# logs in the run test, and none may come before the check's exit.
+WRITERS = ("sysadminctl", "dseditgroup", "launchctl", "mkdir", "install", "cp", "mv", "rm", "chmod", "chown", "tee",
+           "mktemp", "ln", "touch", "createhomedir", "rmdir", "chflags", "defaults", "pwpolicy", "dd")
+WRITE_LINE = re.compile(
+    r"(?:^|[|;&({]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?:lim \d+\s+)?"
+    r"(?:sysadminctl|dseditgroup -o (?:edit|create|delete)|systemsetup(?: -f)? -set\w*|dscl \. -(?:create|append|delete|merge|passwd)"
+    r"|launchctl|createhomedir|ssh-keygen -A|visudo -cf|mkdir|install|cp|mv|rm|rmdir|chmod|chown|chflags|tee|mktemp|ln|touch"
+    r"|defaults write|pwpolicy|dd)\b"
+    r"|>>?\s*\"?(?:\$[A-Za-z_{]|/(?!dev/null))")
+STANDINS = {
+    "id": 'case "$1" in -u) echo 0 ;; -Gn) echo staff admin ;; *) echo "uid=0(root) gid=0(wheel)" ;; esac',
+    "uname": 'case "$1" in -s) echo Darwin ;; -r) echo 27.2.0 ;; -m) echo arm64 ;; *) echo Darwin ;; esac',
+    "sw_vers": 'case "$1" in -productVersion) echo "${SW_VERSION-27.2.1}" ;; -buildVersion) echo 26B131 ;; '
+               '*) printf "ProductName:\\tmacOS\\n" ;; esac',
+    "ssh-keygen": 'case "$*" in "-l -f -") read -r k; case $k in ssh-ed25519\\ *) echo "256 SHA256:Zm9vYmFy rig (ED25519)" ;; '
+                  '*) exit 255 ;; esac ;; *) echo "ssh-keygen $*" >>"$WLOG" ;; esac',
+    "dscl": 'case "$*" in *" -create"* | *" -append"* | *" -delete"* | *" -merge"* | *" -passwd"*) echo "dscl $*" >>"$WLOG" ;;\n'
+            '". -list /Users UniqueID") n=$(cat "$CNT" 2>/dev/null || echo 0); echo $((n + 1)) >"$CNT"; '
+            'printf "root 0\\ntony 501\\n"; [ -n "${CHANGE:-}" ] && [ "$n" -gt 0 ] && echo "new 502" ;;\n'
+            '". -list /Groups PrimaryGroupID") printf "wheel 0\\nstaff 20\\n" ;;\n'
+            '". -read /Groups/com.apple.access_ssh") echo "GroupMembership: tony" ;;\n'
+            '". -read /Groups/com.apple.access_ssh GroupMembership") echo "GroupMembership: tony" ;;\n'
+            '". -read /Groups/com.apple.access_ssh NestedGroups") [ -n "${NESTED:-}" ] && echo "NestedGroups: $NESTED" ;;\n'
+            '". -read /Users/derm-runner"*) exit 56 ;;\n*) exit 0 ;; esac',
+    "systemsetup": 'case "$*" in -getremotelogin) echo "${RL-Remote Login: Off}" ;; *) echo "systemsetup $*" >>"$WLOG" ;; esac',
+    "sharing": 'printf "name:\\t\\tPublic\\n"',
+    "stat": 'echo "drwxr-xr-x root:wheel"',
+    "df": 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3s1 976490576 1 524288000 1%% /\\n"',
+    "sshd": 'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; *) exit 0 ;; esac',
+    "sudo": 'case "$*" in -V) echo "Sudo version 1.9.17p2" ;; "-l -U "*) printf "User %s may run the following commands on mac:\\n'
+            '    (ALL) ALL\\n" "$3" ;; *) echo "sudo $*" >>"$WLOG" ;; esac',
+    "visudo": 'case "$*" in -c) echo "/etc/sudoers: parsed OK" ;; *) echo "visudo $*" >>"$WLOG" ;; esac',
+}
+
+
+def check_body(mode="check"):
+    """The pasted block's body, as root's bash gets it, with Tony's lines set."""
+    paste = (HERE / "root-block.sh").read_text().splitlines(True)
+    body = "".join(paste[2:-3])
+    for name, value in (("MODE", mode), ("RIG_KEY", KEY), ("RIG_ADDR", "100.101.102.103")):
+        body, n = re.subn(rf"(?m)^{name}=.*$", f"{name}='{value}'", body)
+        assert n == 1, name
+    return body
+
+
+class Check(unittest.TestCase):
+    """The block's read-only check (Tony, 13 Dec 22:54 PST): MODE='check' in
+    the same pinned root-block.sh runs only reads, makes no write at all
+    (condition 1), compares the inventory before and after, and prints each
+    value it parsed as one "pass key: value" or "stop key: value" line, in a
+    fixed order, with no secret (condition 2)."""
+
+    def run_check(self, env=None, mode="check"):
+        """The body with every command a stand-in: the writers log to wlog."""
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        b = d / "bin"
+        b.mkdir()
+        for w in WRITERS:
+            (b / w).write_text('#!/bin/sh\necho "%s $*" >>"$WLOG"\n' % w)
+            (b / w).chmod(0o755)
+        for name, text in STANDINS.items():
+            (b / name).write_text("#!/bin/sh\n" + text + "\n")
+            (b / name).chmod(0o755)
+        body = check_body(mode)
+        body, n = re.subn(r"(?m)^export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C$",
+                          f"export PATH={b}:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C", body)
+        self.assertEqual(n, 1)
+        (d / "b.sh").write_text(body)
+        e = {"WLOG": str(d / "writes.log"), "CNT": str(d / "count"), "HOME": str(d)}
+        e.update(env or {})
+        p = subprocess.run(["/bin/bash", str(d / "b.sh")], capture_output=True, text=True, env=e, timeout=120)
+        log = (d / "writes.log").read_text() if (d / "writes.log").exists() else ""
+        return p, log
+
+    def lines(self, out):
+        return [x for x in out.splitlines() if re.match(r"^(pass|stop) ", x)]
+
+    def test_the_mode_is_picked_by_tony_and_nothing_else_runs(self):
+        body = (HERE / "block-body.sh").read_text()
+        self.assertIn("MODE='PICK: check or install'", body.splitlines()[:6])
+        for mode in ("PICK: check or install", "", "Check", "check ", "yes"):
+            with self.subTest(mode=mode):
+                p, log = self.run_check(mode=mode)
+                self.assertEqual(p.returncode, 1)
+                self.assertIn("STOPPED: MODE is", p.stderr)
+                self.assertEqual(log, "")
+                self.assertEqual(self.lines(p.stdout), [])
+
+    def test_no_write_is_reachable_in_check_mode_by_text(self):
+        """Every line of the block that writes comes after the check's exit,
+        and nothing the check runs (its function, the inventory's) writes."""
+        body = (HERE / "block-body.sh").read_text().splitlines()
+        exit_at = body.index('[ "$CHECK" = 1 ] && { check_only; exit $?; }')
+        writes = []
+        for i, line in enumerate(body):
+            code = line.split(" #")[0].strip()
+            if not code or code.startswith("#"):
+                continue
+            if WRITE_LINE.search(code):
+                writes.append((i, code))
+        self.assertGreater(len(writes), 20, writes)  # the block's own writes are seen
+        early = [(i, c) for i, c in writes if i < exit_at]
+        self.assertEqual(early, [], "a write before the check's exit")
+        fn = (HERE / "block-body.sh").read_text().split("check_only() {")[1].split("\n}\n")[0]
+        for text, name in ((fn, "check_only"), (LIB.read_text(), "inventory.sh")):
+            for line in text.splitlines():
+                code = line.split(" #")[0].strip()
+                if code and not code.startswith("#"):
+                    self.assertIsNone(WRITE_LINE.search(code), "%s writes: %s" % (name, code))
+
+    def test_no_write_is_reachable_in_check_mode_by_run(self):
+        p, log = self.run_check()
+        self.assertEqual(log, "", p.stdout + p.stderr)
+        self.assertIn("derm-runner check: read-only; nothing is changed", p.stdout)
+        p, log = self.run_check(mode="install")
+        self.assertNotEqual(log, "", "the stand-ins see the real block's writes")
+
+    def test_it_prints_each_value_in_a_fixed_order_with_no_secret(self):
+        p, _ = self.run_check()
+        got = self.lines(p.stdout)
+        for line in got:
+            self.assertRegex(line, r"^(pass|stop) [a-z0-9_.]+: \S")
+        keys = []
+        for line in got:
+            k = line.split(" ", 2)[1][:-1]
+            if k not in keys:
+                keys.append(k)
+        want = ["mode", "uid", "os", "macos_version", "macos_build", "darwin_release", "arch", "rig_key", "rig_addr",
+                "floor_gb", "tool", "lim", "inventory_before_sha256", "inventory", "derm_runner", "free_id",
+                "access_ssh_group", "access_ssh_member", "access_ssh_nested", "remote_login", "folder", "root_only",
+                "sshd_version", "sshd_layout", "host_key", "sshd_t", "sudo_version", "visudo_c", "admin", "sudo_l_admin",
+                "free_gb", "inventory_after_sha256", "inventory_unchanged", "check"]
+        self.assertEqual([k for k in keys if k in want], [k for k in want if k in keys])
+        for k in ("mode", "uid", "macos_version", "rig_key", "inventory_unchanged", "check"):
+            self.assertIn(k, keys)
+        self.assertNotIn(KEY.split()[1], p.stdout)  # no key material
+        self.assertIn("pass rig_key: 256 SHA256:Zm9vYmFy (ED25519)", got)
+        self.assertIn("pass inventory_unchanged: yes", got)
+        self.assertEqual(got[-1], "pass check: done; nothing changed")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_a_read_the_block_refuses_on_stops_the_check_with_the_same_text(self):
+        body = (HERE / "block-body.sh").read_text()
+        # The last field is the text as the install path writes it, after the check's exit.
+        install = body.split('[ "$CHECK" = 1 ] && { check_only; exit $?; }', 1)[1]
+        cases = (
+            ({"SW_VERSION": "25.6"}, "macos_version", "written for macOS 26 and 27, this is 25.6",
+             'stop "written for macOS 26 and 27, this is $(sw_vers -productVersion)"'),
+            ({"RL": "You need administrator access to run this tool... exiting!"}, "remote_login",
+             "systemsetup -getremotelogin does not answer", 'stop "systemsetup -getremotelogin does not answer'),
+            ({"NESTED": "ABCDEFAB-0000"}, "access_ssh_nested", "Remote Login allows a group (NestedGroups)",
+             'stop "Remote Login allows a group (NestedGroups)'),
+        )
+        for env, key, text, src in cases:
+            with self.subTest(key=key):
+                p, log = self.run_check(env)
+                self.assertEqual(p.returncode, 1)
+                self.assertEqual(log, "")
+                line = next(x for x in self.lines(p.stdout) if x.startswith("stop %s: " % key))
+                self.assertIn("[the block would stop: %s" % text, line)
+                self.assertIn(src, install)
+                self.assertIn("STOPPED: ", p.stderr)
+                self.assertTrue(self.lines(p.stdout)[-1].startswith("stop check: STOPPED: "))
+
+    def test_condition_1_an_inventory_that_changed_stops_with_changed(self):
+        p, log = self.run_check({"CHANGE": "1"})
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("stop inventory_unchanged: no [the block would stop: changed]", self.lines(p.stdout))
+
+    def test_the_ci_runs_the_check_first_and_keeps_its_output(self):
+        ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+        self.assertIn("-e \"s|^MODE=.*|MODE='check'|\"", ci)
+        self.assertIn("-e \"s|^MODE=.*|MODE='install'|\"", ci)
+        check = ci.index('/bin/bash "$S/block-check.sh"')
+        self.assertLess(check, ci.index('log "the block, first run"'))
+        self.assertIn('grep -qx "pass inventory_unchanged: yes" "$S/check.out"', ci)
+        self.assertIn('[ "$(inventory)" = "$inv_check" ]', ci)
+        self.assertIn('cp "$S/check.out" "$REPO_TOP/block-check.txt"', ci)
+        wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertIn("name: block-check-${{ matrix.image }}", wf)
+        self.assertIn("path: block-check.txt", wf)
+
+
+class Compare(unittest.TestCase):
+    """scripts/auto/mac/check-compare.py: two check outputs, key by key."""
+
+    def run_compare(self, a, b):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "a").write_text(a)
+            Path(d, "b").write_text(b)
+            p = subprocess.run(["python3", "-I", str(HERE / "check-compare.py"), f"{d}/a", f"{d}/b"],
+                               capture_output=True, text=True)
+        return p
+
+    def test_equal_differ_and_only_in_one_and_the_left_out_keys(self):
+        a = ("derm-runner check: read-only; nothing is changed\npass macos_version: 27.0.1\npass sshd_version: OpenSSH_10.3p1\n"
+             "pass host_key: /private/etc/ssh/ssh_host_ed25519_key\npass free_gb: 400\npass inventory: == users\n"
+             "pass sudo_version: Sudo version 1.9.17p2\n")
+        b = ("pass macos_version: 27.2.1\npass sshd_version: OpenSSH_10.3p1\npass free_gb: 12\npass inventory: tony 501\n"
+             "pass sudo_version: Sudo version 1.9.17p2\nstop remote_login: unreadable [the block would stop: x]\n")
+        p = self.run_compare(a, b)
+        out = p.stdout.splitlines()
+        self.assertIn("equal sshd_version: pass OpenSSH_10.3p1", out)
+        self.assertIn("equal sudo_version: pass Sudo version 1.9.17p2", out)
+        self.assertIn("differ macos_version: pass 27.0.1 | pass 27.2.1", out)
+        self.assertIn("only-a host_key: pass /private/etc/ssh/ssh_host_ed25519_key", out)
+        self.assertIn("only-b remote_login: stop unreadable [the block would stop: x]", out)
+        self.assertFalse([x for x in out if " free_gb:" in x or " inventory:" in x])
+        self.assertTrue([x for x in out if x.startswith("left out (expected to differ): ") and "free_gb" in x])
+        self.assertEqual(p.returncode, 1)
+        self.assertEqual(self.run_compare(a, a).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

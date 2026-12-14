@@ -128,9 +128,29 @@ echo "    keywords: $(/usr/sbin/sshd -T 2>/dev/null | awk '{print $1}' | sort | 
 log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 # Its body sits between the paste wrapper's first two lines and its last three.
+# The same file twice: MODE check (the read-only check) and MODE install.
 sed -e '1,2d' "$HERE/root-block.sh" | sed -e '$d' | sed -e '$d' | sed -e '$d' |
 	sed -e "s|^RIG_KEY=.*|RIG_KEY='$(cat "$S/key.pub")'|" -e "s|^FLOOR_GB=.*|FLOOR_GB='0'|" \
-		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block.sh"
+		-e "s|^RIG_ADDR=.*|RIG_ADDR='100.64.0.1'|" >"$S/block-body.sh"
+sed -e "s|^MODE=.*|MODE='check'|" "$S/block-body.sh" >"$S/block-check.sh"
+sed -e "s|^MODE=.*|MODE='install'|" "$S/block-body.sh" >"$S/block.sh"
+
+# The read-only check first (Tony, 13 Dec 22:54 PST), as Tony runs it before
+# the block: it must pass, say the inventory is unchanged, and change nothing
+# by this script's own inventory too. Its output is kept for the driver to
+# compare with Tony's (check-compare.py), as the artifact block-check-<image>.
+log "the block's read-only check"
+echo "== the block's read-only check (MODE check)"
+inv_check=$(inventory)
+DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
+rc=${PIPESTATUS[0]}
+[ "$rc" = 0 ] && grep -qx "pass check: done; nothing changed" "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
+grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: inventory unchanged" || bad "the check: inventory changed"
+[ "$(inventory)" = "$inv_check" ] && ok "the check changed nothing (this script's inventory, before and after)" ||
+	bad "the check changed the inventory"
+[ -e "$LIB" ] && bad "the check made $LIB" || ok "the check made no $LIB"
+REPO_TOP=$(cd "$HERE/../../.." && pwd)
+cp "$S/check.out" "$REPO_TOP/block-check.txt" && chmod 0644 "$REPO_TOP/block-check.txt"
 # Live into the log, so a run that stops shows the block's last step line.
 log "the block, first run"
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block.sh" </dev/null 2>&1 | tee "$S/block.out" | sed 's/^/    /'

@@ -1,6 +1,7 @@
 derm_runner_block() {
 /bin/cat <<'DERM_RUNNER_BLOCK'
-# ---- Tony: edit the first two lines, nothing else -------------------------
+# ---- Tony: edit the first three lines, nothing else -----------------------
+MODE='PICK: check or install'
 RIG_KEY='PASTE-THE-RIG-PUBLIC-KEY-LINE-HERE'
 RIG_ADDR='PASTE-THE-RIG-TAILNET-ADDRESS'
 FLOOR_GB='23'
@@ -15,6 +16,10 @@ FLOOR_GB='23'
 # inventory before it changes anything; the runner's "undo" step removes all
 # of it and compares. No password or secret is printed: derm-runner's password
 # is random, goes to sysadminctl on stdin, and is kept nowhere.
+# MODE (Tony, 13 Dec 22:54 PST): "check" runs the read-only check, which
+# reads every value the block parses before it writes, prints each one, and
+# changes nothing; "install" runs the block. Anything else stops, so a paste
+# with MODE not set runs neither.
 # All of it is one function, called by the last line alone: a paste cut off
 # before its end runs nothing (review R-3).
 main() {
@@ -59,45 +64,7 @@ stop() {
 }
 # One line before each step, so a run that stops names where (review N-3).
 step() { echo "derm-runner block: $(date -u +%H:%M:%S) step $*"; }
-# The inputs first, before anything is read or changed.
-case $FLOOR_GB in '' | *[!0-9]*) stop "FLOOR_GB is not a whole number of GB" ;; esac
-case $RIG_KEY in
-*'
-'*) stop "RIG_KEY is more than one line" ;;
-ssh-ed25519\ * | sk-ssh-ed25519@openssh.com\ *) ;;
-*) stop "RIG_KEY is not an ed25519 public key line" ;;
-esac
-# RIG_ADDR: the rig's own tailnet address, one, from `tailscale ip -4` on the
-# rig (Tony, 12 Dec 21:52): an IPv4 in 100.64.0.0/10 or an IPv6 in
-# fd7a:115c:a1e0::/48 (tailscale.com/kb/1105). No range, no list.
-addr_ok=0
-case $RIG_ADDR in
-100.*.*.*)
-	# No octet with a leading zero, which some parsers read as octal (review N-2).
-	case $RIG_ADDR in *[!0-9.]* | *..* | *. | 0* | *.0[0-9]*) ;; *)
-		o2=$(echo "$RIG_ADDR" | cut -d. -f2) o3=$(echo "$RIG_ADDR" | cut -d. -f3) o4=$(echo "$RIG_ADDR" | cut -d. -f4)
-		[ "$(echo "$RIG_ADDR" | tr -cd . | wc -c)" -eq 3 ] && [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] &&
-			[ "$o3" -le 255 ] && [ "$o4" -le 255 ] && addr_ok=1 ;;
-	esac ;;
-fd7a:115c:a1e0:*)
-	case $RIG_ADDR in *[!0-9a-f:]* | *::*) ;; *) [ "$(echo "$RIG_ADDR" | tr -cd : | wc -c)" -eq 7 ] && addr_ok=1 ;; esac ;;
-esac
-[ "$addr_ok" = 1 ] || stop "RIG_ADDR is not one tailnet address of the rig (100.64.0.0/10 or fd7a:115c:a1e0::/48, written out)"
-# For test_mac_runner.py only: stop here, after the input checks, before
-# anything is read or changed (review N-1).
-if [ "${DERM_RUNNER_INPUTS_ONLY:-}" = 1 ]; then
-	echo "derm-runner block: inputs ok; nothing changed"
-	exit 0
-fi
-[ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
-[ "$(uname -s)" = Darwin ] || stop "macOS only"
-case $(sw_vers -productVersion) in 26.* | 27.*) ;; *) stop "written for macOS 26 and 27, this is $(sw_vers -productVersion)" ;; esac
-kt=$(mktemp /private/tmp/derm-runner-key.XXXXXX) || stop "mktemp"
-printf '%s\n' "$RIG_KEY" >"$kt"
-fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
-rm -f -- "$kt"
-
-# 1. The inventory before anything changes; kept from the first run only.
+# The shared functions (lib/inventory.sh), here so the check has them too.
 # shellcheck shell=sh
 # The Mac runner's shared functions (goal G2a, acceptance 1; research note
 # auto_G2a_P1b.md): the inventory, Remote Login's state, the root-only check
@@ -369,6 +336,197 @@ inventory() {
 	printf '== sshd_config\n'
 	shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}'
 }
+
+# The read-only check, MODE='check' (Tony, 13 Dec 22:54 PST, with two
+# conditions). It runs only reads, the ones the block parses before it writes:
+# no file, no temp file, no account, group, rule or setting is changed, and
+# the inventory is taken before and after and must be the same (condition 1).
+# Each value it read is one line, "pass key: value" or "stop key: value [the
+# block would stop: <the block's own stop text>]", in a fixed order with fixed
+# keys: names, ids, modes, sha256 sums and parsed settings, never a key, a
+# password or a file's content (condition 2). check-compare.py compares two.
+ck_stop=""
+ck() { # <pass|stop> <key> <value> [the block's stop text]
+	if [ "$1" = stop ]; then
+		printf 'stop %s: %s [the block would stop: %s]\n' "$2" "${3:-(none)}" "$4"
+		[ -n "$ck_stop" ] || ck_stop=$4
+	else
+		printf 'pass %s: %s\n' "$2" "${3:-(none)}"
+	fi
+}
+ck_lines() { # <key>: one pass line for each line of stdin that is not empty
+	_n=0
+	while IFS= read -r _l; do
+		[ -n "$_l" ] || continue
+		printf 'pass %s: %s\n' "$1" "$_l"
+		_n=$((_n + 1))
+	done
+	[ "$_n" -gt 0 ] || printf 'pass %s: (none)\n' "$1"
+}
+check_only() {
+	echo "derm-runner check: read-only; nothing is changed"
+	ck pass mode check
+	if [ "$(id -u)" = 0 ]; then ck pass uid 0; else ck stop uid "$(id -u)" "run it as root (sudo)"; fi
+	if [ "$(uname -s)" = Darwin ]; then ck pass os Darwin; else
+		ck stop os "$(uname -s)" "macOS only"
+		echo "stop check: STOPPED: $ck_stop"
+		echo "derm-runner check: STOPPED: $ck_stop" >&2
+		return 1
+	fi
+	_v=$(sw_vers -productVersion)
+	case $_v in 26.* | 27.*) ck pass macos_version "$_v" ;; *) ck stop macos_version "$_v" "written for macOS 26 and 27, this is $_v" ;; esac
+	ck pass macos_build "$(sw_vers -buildVersion)"
+	ck pass darwin_release "$(uname -r)"
+	ck pass arch "$(uname -m)"
+	# From stdin: no temp file (ssh-keygen.c do_fingerprint, "-" is stdin).
+	# Its size, its SHA256 fingerprint and its type: no key, no comment.
+	_fp=$(printf '%s\n' "$RIG_KEY" | ssh-keygen -l -f - 2>/dev/null) &&
+		ck pass rig_key "$(printf '%s\n' "$_fp" | awk '{print $1, $2, $NF}')" ||
+		ck stop rig_key unreadable "ssh-keygen does not read RIG_KEY as a public key"
+	ck pass rig_addr "$RIG_ADDR"
+	ck pass floor_gb "$FLOOR_GB"
+	for _t in perl sysadminctl dseditgroup dscl systemsetup createhomedir sharing ssh-keygen sshd visudo sudo shasum stat df; do
+		_w=$(command -v "$_t") && ck pass tool "$_t $_w" || ck stop tool "$_t absent" "$_t is not there"
+	done
+	if lim 10 /usr/bin/true; then ck pass lim "perl's time limit runs"; else ck stop lim "does not run" "perl's time limit (lim) does not run"; fi
+	_before=$(inventory) || ck stop inventory failed "the inventory failed"
+	ck pass inventory_before_sha256 "$(printf '%s\n' "$_before" | shasum -a 256 | awk '{print $1}')"
+	printf '%s\n' "$_before" | ck_lines inventory
+	# Step 1's reads, and step 3's choice of an id.
+	if dscl . -read "/Users/$R" >/dev/null 2>&1; then
+		ck pass derm_runner "present, uid $(dscl_read "/Users/$R" UniqueID)"
+	else
+		ck pass derm_runner absent
+		_ids=$( { dscl . -list /Users UniqueID; dscl . -list /Groups PrimaryGroupID; } | awk '{print $2}')
+		_id=""
+		for _n in $(seq 510 599); do
+			printf '%s\n' "$_ids" | grep -qx "$_n" && continue
+			_id=$_n
+			break
+		done
+		if [ -n "$_id" ]; then ck pass free_id "$_id"; else ck stop free_id none "no free id from 510 to 599"; fi
+	fi
+	if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+		ck pass access_ssh_group present
+		dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | ck_lines access_ssh_member
+		_ng=$(nested_groups | paste -sd' ' -)
+		if [ -z "$_ng" ]; then ck pass access_ssh_nested none; else
+			ck stop access_ssh_nested "$_ng" "Remote Login allows a group (NestedGroups); set Only these users to people in System Settings, then run this again"
+		fi
+	elif [ "$CI" = 1 ]; then
+		ck pass access_ssh_group "absent (CI makes it)"
+	else
+		ck stop access_ssh_group absent "no com.apple.access_ssh group: in System Settings, Sharing, Remote Login, choose Only these users, then run this again"
+	fi
+	# Exactly On or Off; anything else is Full Disk Access's message or worse.
+	if _rl=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state); then
+		ck pass remote_login "$_rl"
+	else
+		ck stop remote_login unreadable "systemsetup -getremotelogin does not answer \"Remote Login: On\" or \"Remote Login: Off\"; nothing changed. If it asks for Full Disk Access, grant it to your terminal app in System Settings, Privacy & Security, Full Disk Access, then run this again"
+	fi
+	# Step 2a's folders, and the folders above them.
+	for _p in / /usr /usr/local /usr/local/lib /usr/local/etc "$LIB" "$ETC" /private/etc/ssh /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
+		if [ -e "$_p" ]; then ck pass folder "$_p $(stat -f '%Sp %Su:%Sg' "$_p")"; else ck pass folder "$_p absent"; fi
+	done
+	for _p in "$LIB" "$ETC" /private/etc/ssh/sshd_config.d /private/etc/sudoers.d; do
+		if _bad=$(root_only "$_p"); then ck pass root_only "$_p"; else
+			ck stop root_only "$_p ($_bad)" "$_bad is not root's alone (owner, group or other write, or an ACL); nothing installed"
+		fi
+	done
+	# sshd: its version, where it reads the drop-in, its host keys, and its
+	# answer for the admin running this from the rig's address, by the
+	# readers the read-back uses (sshd_t, sshd_key).
+	ck pass sshd_version "$(sshd -V 2>&1 | head -n 1)"
+	sshd_layout /private/etc/ssh | ck_lines sshd_layout
+	host_key_names /private/etc/ssh | ck_lines host_key
+	_adm=${SUDO_USER:-root}
+	if [ -z "$(host_key_names /private/etc/ssh)" ]; then
+		ck pass sshd_t "not read: no host keys yet (the block makes them in step 5, ssh-keygen -A)"
+	elif ! sshd -t >/dev/null 2>&1; then
+		ck stop sshd_t "sshd -t fails" "sshd -t refuses the configuration"
+	elif _T=$(sshd_t "$_adm" "$RIG_ADDR"); then
+		ck pass sshd_t "user=$_adm,host=$RIG_ADDR,addr=$RIG_ADDR"
+		ck pass sshd_t.keyword_case "$(printf '%s\n' "$_T" | awk 'NR == 1 {print ($1 ~ /^[a-z]+$/) ? "lower" : "mixed"}')"
+		for _k in port allowusers forcecommand authorizedkeysfile authenticationmethods passwordauthentication \
+			kbdinteractiveauthentication disableforwarding permittty permituserrc permittunnel usepam; do
+			ck pass "sshd_t.$_k" "$(printf '%s\n' "$_T" | sshd_key "$_k" | sed 's/^[^ ]* *//' | paste -sd'|' -)"
+		done
+	else
+		printf '%s\n' "$_T" | ck_lines sshd_t.said
+		ck stop sshd_t "no configuration" "sshd's answer for derm-runner is not the drop-in's (the lines above)"
+	fi
+	# sudo: its version, the current files as visudo reads them, and what
+	# the admin running this may run (rules, not secrets).
+	ck pass sudo_version "$(sudo -V | head -n 1)"
+	if _vc=$(visudo -c 2>&1); then printf '%s\n' "$_vc" | ck_lines visudo_c; else
+		printf '%s\n' "$_vc" | ck_lines visudo_c.said
+		ck stop visudo_c fails "visudo -c fails"
+	fi
+	ck pass admin "$_adm"
+	sudo -l -U "$_adm" 2>/dev/null | sed -n '/may run/,$p' | sed 1d | sed 's/^[[:space:]]*//' | ck_lines sudo_l_admin
+	# mac-run refuses every step below the floor.
+	_free=$(df -Pk /Users | awk 'NR == 2 {printf "%d", $4 / 1048576}')
+	if [ "${_free:-0}" -ge "$FLOOR_GB" ]; then ck pass free_gb "$_free"; else
+		ck stop free_gb "$_free" "free on /Users is $_free GB, below FLOOR_GB $FLOOR_GB: mac-run would run no step"
+	fi
+	# Condition 1: nothing changed, by the inventory itself.
+	_after=$(inventory) || ck stop inventory failed "the inventory failed"
+	ck pass inventory_after_sha256 "$(printf '%s\n' "$_after" | shasum -a 256 | awk '{print $1}')"
+	if [ "$_before" = "$_after" ]; then ck pass inventory_unchanged yes; else ck stop inventory_unchanged no changed; fi
+	if [ -n "$ck_stop" ]; then
+		echo "stop check: STOPPED: $ck_stop"
+		echo "derm-runner check: STOPPED: $ck_stop" >&2
+		return 1
+	fi
+	echo "pass check: done; nothing changed"
+	return 0
+}
+# The inputs first, before anything is read or changed.
+case $FLOOR_GB in '' | *[!0-9]*) stop "FLOOR_GB is not a whole number of GB" ;; esac
+case $RIG_KEY in
+*'
+'*) stop "RIG_KEY is more than one line" ;;
+ssh-ed25519\ * | sk-ssh-ed25519@openssh.com\ *) ;;
+*) stop "RIG_KEY is not an ed25519 public key line" ;;
+esac
+# RIG_ADDR: the rig's own tailnet address, one, from `tailscale ip -4` on the
+# rig (Tony, 12 Dec 21:52): an IPv4 in 100.64.0.0/10 or an IPv6 in
+# fd7a:115c:a1e0::/48 (tailscale.com/kb/1105). No range, no list.
+addr_ok=0
+case $RIG_ADDR in
+100.*.*.*)
+	# No octet with a leading zero, which some parsers read as octal (review N-2).
+	case $RIG_ADDR in *[!0-9.]* | *..* | *. | 0* | *.0[0-9]*) ;; *)
+		o2=$(echo "$RIG_ADDR" | cut -d. -f2) o3=$(echo "$RIG_ADDR" | cut -d. -f3) o4=$(echo "$RIG_ADDR" | cut -d. -f4)
+		[ "$(echo "$RIG_ADDR" | tr -cd . | wc -c)" -eq 3 ] && [ "$o2" -ge 64 ] && [ "$o2" -le 127 ] &&
+			[ "$o3" -le 255 ] && [ "$o4" -le 255 ] && addr_ok=1 ;;
+	esac ;;
+fd7a:115c:a1e0:*)
+	case $RIG_ADDR in *[!0-9a-f:]* | *::*) ;; *) [ "$(echo "$RIG_ADDR" | tr -cd : | wc -c)" -eq 7 ] && addr_ok=1 ;; esac ;;
+esac
+[ "$addr_ok" = 1 ] || stop "RIG_ADDR is not one tailnet address of the rig (100.64.0.0/10 or fd7a:115c:a1e0::/48, written out)"
+# For test_mac_runner.py only: stop here, after the input checks, before
+# anything is read or changed (review N-1).
+if [ "${DERM_RUNNER_INPUTS_ONLY:-}" = 1 ]; then
+	echo "derm-runner block: inputs ok; nothing changed"
+	exit 0
+fi
+# MODE, Tony's third line: the check exits here, before any line that writes.
+case $MODE in
+'check') CHECK=1 ;;
+'install') CHECK=0 ;;
+*) stop "MODE is \"$MODE\": set it to check for the read-only check, or to install for the block" ;;
+esac
+[ "$CHECK" = 1 ] && { check_only; exit $?; }
+[ "$(id -u)" = 0 ] || stop "run it as root (sudo)"
+[ "$(uname -s)" = Darwin ] || stop "macOS only"
+case $(sw_vers -productVersion) in 26.* | 27.*) ;; *) stop "written for macOS 26 and 27, this is $(sw_vers -productVersion)" ;; esac
+kt=$(mktemp /private/tmp/derm-runner-key.XXXXXX) || stop "mktemp"
+printf '%s\n' "$RIG_KEY" >"$kt"
+fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
+rm -f -- "$kt"
+
+# 1. The inventory before anything changes; kept from the first run only.
 step "1: the inventory before"
 first=0
 if [ ! -f /usr/local/lib/derm-auto/inventory.before ]; then

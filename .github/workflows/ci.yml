@@ -332,6 +332,14 @@ jobs:
       - run: sudo DERM_ROOT_MACOS_TEST=1 scripts/auto/ci/mac-runner.sh
         if: ${{ !cancelled() }}
         timeout-minutes: 45
+      # The block's read-only check output (mac-runner.sh, MODE check), by
+      # image, for the driver to compare with Tony's Mac (check-compare.py).
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: block-check-${{ matrix.image }}
+          path: block-check.txt
+          if-no-files-found: error
   node:
     runs-on: ubuntu-24.04
     steps:
