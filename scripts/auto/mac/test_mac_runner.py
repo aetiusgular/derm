@@ -1827,6 +1827,124 @@ def check_violations(paste):
 # The check's first line (review round 31's nit).
 FIRST_LINE = ("derm-runner check: read-only; nothing the block reads or installs is changed (the paste's own sudo "
               "still writes your sudo timestamp and a log line, as any sudo does)")
+# The driver, after CI run 49254264895: CI's find after the check fails on
+# a change under each place the block's install path writes, and only
+# there; the rest of /Library is printed for the reader. The gated places
+# are taken from the install path itself: every command after the check's
+# exit that is not a read, and its target.
+# Commands there that write by their arguments: each argument that is a
+# path is a target.
+PATH_WRITERS = {"install", "mv", "cp", "rm", "rmdir", "mkdir", "chmod", "chown", "chgrp", "touch", "ln", "tee", "mktemp"}
+# Commands there that write somewhere their arguments do not name.
+# Directory Services keeps local users and groups in /private/var/db/dslocal
+# (dscl(1): the local node "."); a new user's home is made under /Users;
+# ssh-keygen -A writes the host keys in /private/etc/ssh (ssh-keygen(1));
+# Remote Login's on/off is launchd's disabled state for sshd (I: launchd
+# keeps it under /private/var/db/com.apple.xpc.launchd).
+WRITE_EFFECTS = {
+    "sysadminctl": ["/private/var/db/dslocal", "/Users/derm-runner"],
+    "createhomedir": ["/Users/derm-runner"],
+    "dseditgroup": ["/private/var/db/dslocal"],
+    "dscl": ["/private/var/db/dslocal"],
+    "ssh-keygen -A": ["/private/etc/ssh"],
+    "systemsetup": ["/private/var/db/com.apple.xpc.launchd"],
+}
+# Commands there that only read, past READ_ONLY's narrower rules.
+INSTALL_READS = (
+    lambda b, a: b in ("cmp", "comm"),
+    lambda b, a: b == "visudo" and a[:1] == ["-cf"],
+    lambda b, a: b == "ssh-keygen" and a[:2] == ["-l", "-f"],
+    lambda b, a: b == "sudo" and a[:2] == ["-n", "-u"] and a[3:5] == ["/bin/test", "-w"],
+    lambda b, a: b == "sed" and not any((x or "").startswith(("-i", "-I", "--in-place")) for x in a),
+)
+# Words that name no path the reader can resolve, with what they stand for.
+UNRESOLVED = {
+    "$made_parents": "/usr/local",  # block-body.sh: the missing ones of /usr/local, /usr/local/lib, /usr/local/etc
+}
+
+
+def block_vars(body):
+    """Each NAME=value the block sets to a path, or to $(mktemp <template>),
+    outside the here-documents (the files it installs set their own)."""
+    body = re.sub(r"<<-?'?(\w+)'?\n.*?\n\t*\1\n", "\n", body, flags=re.S)
+    out = {}
+    for m in re.finditer(r"(?m)(?:^|[\s;])([A-Za-z_]\w*)=(?:\$\(mktemp (?:-d )?(/[^ )]+)\)|(/[^\s;|\"'$()]+))(?=[\s;|)]|$)",
+                         body):
+        out.setdefault(m.group(1), m.group(2) or m.group(3))
+    return out
+
+
+def resolve(word, var):
+    """A word as a path, its expansions put in; a path prefix where an
+    expansion is unknown; or None."""
+    if word in UNRESOLVED:
+        return UNRESOLVED[word]
+    w = word.strip('"')
+    w = re.sub(r"\$\{([A-Za-z_]\w*)(?::\?)?\}|\$([A-Za-z_]\w*)",
+               lambda m: var.get(m.group(1) or m.group(2), m.group(0)), w)
+    if "$" in w:
+        w = w[:w.index("$")]
+        w = w[:w.rindex("/") + 1] if "/" in w else ""
+    return w if w.startswith("/") else None
+
+
+def install_writes(paste):
+    """(command as written, [targets]) for each write after the check's exit
+    in main, and the commands there that are neither a known read nor a
+    known write."""
+    body = "".join(paste.splitlines(True)[2:-3])
+    exit_line = '[ "$CHECK" = 1 ] && { check_only; exit $?; }'
+    a = body.index(exit_line) + len(exit_line)
+    install = body[a:body.rindex("\n}\n")]
+    var = block_vars(body)
+    fns = sh_functions(body[:a])
+    writes, unknown = [], []
+    for c in sh_commands(install):
+        argv, reds = c["argv"], c["redirs"]
+        targets = [resolve(t, var) for op, t in reds if ">" in op and not op.endswith(">&") and sh_unquote(t) != "/dev/null"]
+        if not argv:
+            if targets:
+                writes.append(("(redirect)", targets))
+            continue
+        word, args = sh_unquote(argv[0]), argv[1:]
+        if word == "lim":
+            word, args = sh_unquote(args[1]), args[2:]
+        base = os.path.basename(word or "")
+        lit = [sh_unquote(x) for x in args]
+        read = (word in fns or (base in READ_ONLY and (READ_ONLY[base] is ANY or READ_ONLY[base](args)))
+                or any(f(base, lit) for f in INSTALL_READS))
+        if base in PATH_WRITERS:
+            targets += [resolve(x, var) for x in args if not (sh_unquote(x) or "").startswith("-")
+                        and not re.fullmatch(r"[0-7]{3,4}|[\w$\"]+:[\w$\"]+|root|wheel", x)]
+        elif not read:
+            key = base + " -A" if base == "ssh-keygen" and lit == ["-A"] else base
+            if key in WRITE_EFFECTS:
+                targets += WRITE_EFFECTS[key]
+            else:
+                unknown.append(" ".join(argv))
+        if targets:
+            writes.append((" ".join(argv), targets))
+    return writes, unknown
+
+
+def ci_gated():
+    """mac-runner.sh's gated places: GATED (whole trees), /Users at depth 1,
+    and the block's two temp names in /private/tmp."""
+    ci = (HERE.parent / "ci/mac-runner.sh").read_text()
+    m = re.search(r'(?m)^GATED="([^"]+)"$', ci)
+    return m.group(1).split() if m else [], ci
+
+
+def gated_covers(gated, path):
+    if path is None:
+        return False
+    if any(path == g or path.startswith(g.rstrip("/") + "/") for g in gated):
+        return True
+    if path.startswith("/Users/"):  # a new home shows at depth 1
+        return True
+    return re.match(r"^/private/tmp/derm-runner-(key|block)\.", path) is not None
+
+
 STRACE = shutil.which("strace") if sys.platform.startswith("linux") else None
 # Every syscall that names a file, and those that change a file by its fd.
 TRACED = "%file,fchmod,fchown,ftruncate,fsetxattr,fremovexattr"
@@ -2005,6 +2123,38 @@ class Check(unittest.TestCase):
         self.assertTrue(check_violations(paste.replace(exit_line, "awk '{print > \"/tmp/z\"}' /etc/hosts\n" + exit_line))[0])
         self.assertEqual(check_violations(paste.replace(exit_line, exit_line + "\nmkdir -p /private/var/tmp/x"))[0], [])
 
+    def test_ci_gates_every_place_the_install_path_writes(self):
+        """The driver, after run 49254264895: every write after the check's
+        exit has a target under a place CI's find gates; a new write, or one
+        with a target outside them, fails here."""
+        writes, unknown = install_writes((HERE / "root-block.sh").read_text())
+        self.assertEqual(unknown, [], "a write the gate does not know")
+        self.assertGreater(len(writes), 30)
+        gated, ci = ci_gated()
+        for need in ("/private/etc", "/private/var/db/dslocal", "/private/var/db/derm-runner-undo.txt", "/usr/local",
+                     "/Library/LaunchDaemons"):
+            self.assertIn(need, gated)
+        self.assertIn('find /Users -xdev -maxdepth 1 \\( -newer "$1" -o -cnewer "$1" \\) -print', ci)
+        self.assertIn("find /private/tmp -maxdepth 1 \\( -name 'derm-runner-key.*' -o -name 'derm-runner-block.*' \\)", ci)
+        outside = [(c, t) for c, ts in writes for t in ts if not gated_covers(gated, t)]
+        self.assertEqual(outside, [])
+        targets = {t for _, ts in writes for t in ts}
+        for t in ("/usr/local/lib/derm-auto", "/private/etc/ssh/sshd_config.d/200-derm-runner.conf",
+                  "/private/etc/sudoers.d/derm-runner", "/usr/local/etc/derm-auto/runner_keys", "/Users/derm-runner",
+                  "/private/var/db/dslocal"):
+            self.assertIn(t, targets)
+
+    def test_a_new_write_target_outside_the_gate_fails(self):
+        paste = (HERE / "root-block.sh").read_text()
+        exit_line = '[ "$CHECK" = 1 ] && { check_only; exit $?; }'
+        gated, _ = ci_gated()
+        for line, why in (('printf x >/private/var/root/x', "outside"), ("launchctl bootstrap system /x", "unknown"),
+                          ('install -m 0644 "$t/x" /opt/derm/x', "outside"), ("defaults write /x y z", "unknown")):
+            with self.subTest(line=line):
+                writes, unknown = install_writes(paste.replace(exit_line, exit_line + "\n" + line))
+                outside = [t for _, ts in writes for t in ts if not gated_covers(gated, t)]
+                self.assertTrue(unknown if why == "unknown" else outside, (writes[-3:], unknown))
+
     def test_rc1_the_trace_runs_where_ci_asks_for_it(self):
         """CI's Linux job installs strace and sets DERM_TEST_STRACE=1, so the
         trace cannot be skipped there unnoticed."""
@@ -2181,8 +2331,11 @@ class Check(unittest.TestCase):
         # Review round 31, RC-1 (c): on the Mac, nothing under these changed.
         self.assertIn('touch "$S/check.marker"', ci)
         self.assertLess(ci.index('touch "$S/check.marker"'), check)
-        self.assertIn('find /private/etc /private/var/db/dslocal /usr/local /Library -xdev '
-                      '\\( -newer "$S/check.marker" -o -cnewer "$S/check.marker" \\) -print', ci)
+        # The driver, after run 49254264895: gated places only, from the
+        # install path's own writes (test_ci_gates_every_place_...).
+        self.assertIn('hits=$(gated_changed "$S/check.marker")', ci)
+        self.assertLess(check, ci.index('hits=$(gated_changed "$S/check.marker")'))
+        self.assertIn('GATED HIT IN A CONTROL WINDOW', ci)
         wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: block-check-${{ matrix.image }}", wf)
         self.assertIn("path: block-check.txt", wf)
@@ -2253,6 +2406,18 @@ class Compare(unittest.TestCase):
         stopped = same.replace("pass check: done, 1 not read: sshd_t; nothing changed", "stop check: STOPPED: x")
         q = self.run_compare(a, stopped)
         self.assertIn("differ check: pass done, 0 not read; nothing changed | stop STOPPED: x", q.stdout.splitlines())
+        self.assertEqual(q.returncode, 1)
+
+    def test_perl_version_is_compared_and_expected_equal(self):
+        """The driver: /usr/bin/perl is v5.34.1 on Tony's 27.2.1 and on both
+        CI images (run 49254264895); a difference counts and says so."""
+        a = "pass perl_version: v5.34.1\n"
+        p = self.run_compare(a, a)
+        self.assertIn("equal perl_version: pass v5.34.1", p.stdout.splitlines())
+        self.assertEqual(p.returncode, 0)
+        q = self.run_compare(a, "pass perl_version: v5.30.3\n")
+        self.assertIn("differ perl_version: pass v5.34.1 | pass v5.30.3 (expected equal: /usr/bin/perl, which lim "
+                      "runs, is v5.34.1 on Tony's 27.2.1 and on both CI images)", q.stdout.splitlines())
         self.assertEqual(q.returncode, 1)
 
     def test_a_read_not_made_on_one_mac_is_named_with_the_keys_that_depend_on_it(self):

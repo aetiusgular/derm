@@ -142,41 +142,60 @@ sed -e "s|^MODE=.*|MODE='install'|" "$S/block-body.sh" >"$S/block.sh"
 log "the block's read-only check"
 echo "== the block's read-only check (MODE check)"
 inv_check=$(inventory)
-# Review round 31, RC-1 (c): nothing under these changed while the check
-# ran, by mtime or ctime (ctime takes chmod, chown and xattr), as root on a
-# real Mac. The marker is taken a second before the check starts.
-CHANGED_UNDER="/private/etc /private/var/db/dslocal /usr/local /Library"
+# Review round 31, RC-1 (c), as the driver made it exact after run
+# 49254264895: nothing changed while the check ran, by mtime or ctime (ctime
+# takes chmod, chown and xattr), under each place the block's install path
+# writes. GATED is checked against the block's own writes by
+# test_mac_runner.py (install_writes): whole trees, then /Users at depth 1
+# (a new home) and the block's two temp names in /private/tmp. The rest of
+# /Library, where the runner's own daemons write every few seconds (triald,
+# softwareupdated, network extensions, diagnostics), is printed for the
+# reader and not gated. Three control rounds follow, each a window of as
+# long with no check and the check again; a gated path that changes in a
+# window with no check is named, for the driver.
+GATED="/private/etc /private/var/db/dslocal /private/var/db/derm-runner-undo.txt /private/var/db/com.apple.xpc.launchd /usr/local /Library/LaunchDaemons"
+gated_changed() { # <marker>
+	# shellcheck disable=SC2086 # GATED: one path per word
+	find $GATED -xdev \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
+	find /Users -xdev -maxdepth 1 \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
+	find /private/tmp -maxdepth 1 \( -name 'derm-runner-key.*' -o -name 'derm-runner-block.*' \) -print 2>/dev/null
+}
+library_changed() { # <marker>: the rest of /Library, for the reader
+	find /Library -xdev -path /Library/LaunchDaemons -prune -o \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
+}
 touch "$S/check.marker"
 sleep 1
 t0=$(date +%s)
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
 t1=$(date +%s)
-hits=$(find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/check.marker" -o -cnewer "$S/check.marker" \) -print 2>/dev/null)
+hits=$(gated_changed "$S/check.marker")
 if [ -z "$hits" ]; then
-	ok "the check changed nothing under $CHANGED_UNDER (find -newer, -cnewer)"
+	ok "the check changed nothing under the gated places ($GATED, /Users at depth 1, the block's temp names)"
 else
-	bad "the check's window ($(date -r "$t0" +%H:%M:%S) to $(date -r "$t1" +%H:%M:%S)) changed these under $CHANGED_UNDER:"
-	printf '%s\n' "$hits" | head -n 50 | while IFS= read -r f; do
-		echo "    $f (mtime $(stat -f %Sm -t %H:%M:%S "$f"), ctime $(stat -f %Sc -t %H:%M:%S "$f"))"
-	done
-	# For the reader only, not a pass: three more rounds, each a window of
-	# as long with no check running, then the check again in its own window,
-	# so a path that changes either way is told from one only the check moves.
-	for round in 1 2 3; do
-		touch "$S/control.marker"
-		sleep $((t1 - t0 + 1))
-		echo "    round $round, no check, $((t1 - t0 + 1)) s:"
-		find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/control.marker" -o -cnewer "$S/control.marker" \) -print 2>/dev/null |
-			head -n 50 | sed 's/^/      /'
-		touch "$S/again.marker"
-		sleep 1
-		DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null >/dev/null 2>&1
-		echo "    round $round, the check again:"
-		find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/again.marker" -o -cnewer "$S/again.marker" \) -print 2>/dev/null |
-			head -n 50 | sed 's/^/      /'
-	done
+	bad "the check's window ($(date -r "$t0" +%H:%M:%S) to $(date -r "$t1" +%H:%M:%S)) changed these gated places:"
+	printf '%s\n' "$hits" | head -n 50 | sed 's/^/    /'
 fi
+echo "    the rest of /Library in the check's window, for the reader:"
+library_changed "$S/check.marker" | head -n 50 | sed 's/^/      /'
+quiet=0
+for round in 1 2 3; do
+	touch "$S/control.marker"
+	sleep $((t1 - t0 + 1))
+	h=$(gated_changed "$S/control.marker")
+	echo "    round $round, no check, $((t1 - t0 + 1)) s: gated: ${h:-(none)}"
+	[ -z "$h" ] || { quiet=1; echo "    GATED HIT IN A CONTROL WINDOW (round $round): $h"; }
+	library_changed "$S/control.marker" | head -n 50 | sed 's/^/      /'
+	touch "$S/again.marker"
+	sleep 1
+	DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null >/dev/null 2>&1
+	h=$(gated_changed "$S/again.marker")
+	if [ -z "$h" ]; then ok "round $round: the check again changed nothing gated"; else
+		bad "round $round: the check again changed these gated places: $h"
+	fi
+	library_changed "$S/again.marker" | head -n 50 | sed 's/^/      /'
+done
+if [ "$quiet" = 0 ]; then echo "    no gated place changed in any control window"; fi
 [ "$rc" = 0 ] && grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
 grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: inventory unchanged" || bad "the check: inventory changed"
 [ "$(inventory)" = "$inv_check" ] && ok "the check changed nothing (this script's inventory, before and after)" ||

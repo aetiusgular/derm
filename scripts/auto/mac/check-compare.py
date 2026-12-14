@@ -32,6 +32,9 @@ will run the same there, and the rig's key and address, which are checked
 against the rig itself, not against CI. Every other key is compared,
 sshd_t.allowusers and sshd_g.* included (review round 31, RC-3, RC-4).
 
+Keys in EQUAL_EXPECTED (perl_version) are compared as any other; a
+difference there also says why it was not expected.
+
 Exit 0 when every compared key is equal or an expected difference, else 1.
 The last line, check, is an expected difference while both pass (it counts
 the reads not made); a stop on either side is a difference.
@@ -64,6 +67,11 @@ EXPECTED = {
     "visudo_c": "the runners have sudoers.d/anka and runner",
     "host_key": "the runners have host keys; a Mac where Remote Login was never on may have none",
     "check": "it counts the reads not made; see not-read",
+}
+# Compared as any key, and expected equal: a difference counts and says why
+# it was not expected (the driver, 14 Dec).
+EQUAL_EXPECTED = {
+    "perl_version": "/usr/bin/perl, which lim runs, is v5.34.1 on Tony's 27.2.1 and on both CI images",
 }
 
 
@@ -110,7 +118,8 @@ def main(argv):
             elif k in EXPECTED and not (k == "check" and any(v.startswith("stop ") for v in va + vb)):
                 print("expected-differ %s: %s | %s (%s)" % (k, " ; ".join(va), " ; ".join(vb), EXPECTED[k]))
             else:
-                print("differ %s: %s | %s" % (k, " ; ".join(va), " ; ".join(vb)))
+                why = " (expected equal: %s)" % EQUAL_EXPECTED[k] if k in EQUAL_EXPECTED else ""
+                print("differ %s: %s | %s%s" % (k, " ; ".join(va), " ; ".join(vb), why))
                 same = False
         elif va is not None:
             print("only-a %s: %s" % (k, " ; ".join(va)))
