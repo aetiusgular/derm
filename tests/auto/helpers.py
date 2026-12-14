@@ -138,6 +138,10 @@ class AutoCase(unittest.TestCase):
         os.environ["DERM_AUTO_NOW"] = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     def write_cfg(self, **kw):
+        # A test's own bins add to the stand-ins and never drop them (review
+        # round 22, BI-1); every other key is replaced whole.
+        if "bins" in kw:
+            kw["bins"] = {**self.cfg.get("bins", {}), **kw["bins"]}
         self.cfg.update(kw)
         self.cfg_path.write_text(json.dumps(self.cfg))
 

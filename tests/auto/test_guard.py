@@ -91,6 +91,63 @@ class Guard(AutoCase):
             self.assertIn("github.com", common.load_cfg()["results_remote"])
 
 
+class HostPrograms(AutoCase):
+    """Review round 22, BI-1: the programs that restart, reboot or kill on
+    the host (systemctl, pkill, reboot) are never the host's in a test. A
+    test's own `bins` adds to AutoCase's stand-ins and never drops them, and
+    under DERM_AUTO_TEST=1 load_cfg refuses such a program outside
+    tests/auto/standins or a temp folder of the test's own; bin_path refuses
+    the bare name, which is the host's."""
+
+    STANDINS = Path(__file__).resolve().parent / "standins" / "bin"
+
+    def test_write_cfg_adds_to_the_stand_ins_and_never_drops_them(self):
+        self.write_cfg(bins={"nft": str(self.tmp / "nft")})
+        for cfg in (self.cfg, common.load_cfg()):
+            self.assertEqual(cfg["bins"], {"systemctl": str(self.STANDINS / "systemctl"),
+                                           "pkill": str(self.STANDINS / "pkill"), "nft": str(self.tmp / "nft")})
+        self.write_cfg(bins={"systemctl": str(self.tmp / "own-systemctl")})
+        self.assertEqual(common.load_cfg()["bins"]["systemctl"], str(self.tmp / "own-systemctl"))
+        self.assertEqual(common.load_cfg()["bins"]["nft"], str(self.tmp / "nft"))
+
+    def test_load_cfg_refuses_a_host_program_for_systemctl_pkill_or_reboot(self):
+        shared = Path(self.tmp.parent) / "not-this-tests"
+        for name, path in (("systemctl", "/usr/bin/systemctl"), ("pkill", "/usr/bin/pkill"), ("reboot", "/sbin/reboot"),
+                           ("systemctl", "systemctl"), ("pkill", "../standins/bin/pkill"),
+                           ("systemctl", str(self.STANDINS / ".." / ".." / ".." / ".." / "usr/bin/systemctl")),
+                           ("systemctl", str(shared / "systemctl"))):
+            with self.subTest(name=name, path=path):
+                self.cfg["bins"] = dict(self.cfg["bins"], **{name: path})
+                self.cfg_path.write_text(json.dumps(self.cfg))
+                with self.assertRaises(common.RealHostError) as e:
+                    common.load_cfg()
+                self.assertIn(name, str(e.exception))
+                self.cfg["bins"].pop(name)
+        self.cfg_path.write_text(json.dumps(self.cfg))
+        common.load_cfg()  # the stand-ins and the test's own folder pass
+
+    def test_a_folder_in_the_temp_dir_that_is_not_the_tests_own_is_refused(self):
+        import tempfile
+        shared = Path(tempfile.mkdtemp())
+        self.addCleanup(shared.rmdir)
+        shared.chmod(0o755)  # mkdtemp makes it 0700, the creator's alone; this one is not
+        self.write_cfg(bins={"pkill": str(shared / "pkill")})
+        with self.assertRaises(common.RealHostError):
+            common.load_cfg()
+
+    def test_bin_path_refuses_the_bare_name_under_test_and_not_on_the_rig(self):
+        for name in ("systemctl", "pkill", "reboot"):
+            with self.subTest(name):
+                with self.assertRaises(common.RealHostError):
+                    common.bin_path({"bins": {}}, name)
+        self.assertEqual(common.bin_path({"bins": {}}, "nft"), "nft")
+        with mock.patch.dict(os.environ, {"DERM_AUTO_TEST": "0"}):
+            self.assertEqual(common.bin_path({"bins": {}}, "systemctl"), "systemctl")
+            self.cfg["bins"]["systemctl"] = "/usr/bin/systemctl"
+            self.cfg_path.write_text(json.dumps(self.cfg))
+            self.assertEqual(common.load_cfg()["bins"]["systemctl"], "/usr/bin/systemctl")
+
+
 class WholeSuite(unittest.TestCase):
     """Review TG-1: the guard's variables hold for the whole suite, not only
     inside AutoCase, and a failed setUp still restores them."""

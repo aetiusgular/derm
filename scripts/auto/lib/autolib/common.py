@@ -8,6 +8,7 @@ import os
 import secrets as _secrets
 import stat
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,6 +82,10 @@ def load_cfg():
         bad = sorted(_real_hosts(cfg))
         if bad:
             raise RealHostError("a test's config names a real host in %s; tests use stand-ins" % ", ".join(bad))
+        bins = cfg.get("bins") if isinstance(cfg.get("bins"), dict) else {}
+        for name in HOST_PROGRAMS:
+            if name in bins and not test_program_ok(bins[name]):
+                _refuse_host_program(name, bins[name])
     return cfg
 
 
@@ -157,8 +162,47 @@ def known_secrets(cfg):
     return out
 
 
+# Review round 22, BI-1: the programs that restart, reboot or kill on the
+# host are never the host's own in a test. Under DERM_AUTO_TEST=1 each must
+# be a stand-in in tests/auto/standins or in a temp folder of the test's own:
+# a first-level folder of the temp dir, ours alone, mode 0700, as
+# tempfile.mkdtemp makes it ("readable, writable, and searchable only by the
+# creating user ID", Python's tempfile docs).
+HOST_PROGRAMS = ("systemctl", "pkill", "reboot")
+STANDINS = Path(__file__).resolve().parents[4] / "tests" / "auto" / "standins"
+
+
+def _testing():
+    return os.environ.get("DERM_AUTO_TEST") == "1"
+
+
+def test_program_ok(path):
+    """Whether `path` may stand for a host program in a test."""
+    if not isinstance(path, str) or not os.path.isabs(path) or os.path.normpath(path) != path:
+        return False
+    if path.startswith(str(STANDINS) + os.sep):
+        return True
+    tmp = os.path.normpath(tempfile.gettempdir())
+    rel = os.path.relpath(path, tmp)
+    if rel.startswith(os.pardir) or os.sep not in rel:
+        return False
+    try:
+        st = os.lstat(os.path.join(tmp, rel.split(os.sep)[0]))
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and stat.S_IMODE(st.st_mode) == 0o700
+
+
+def _refuse_host_program(name, path):
+    raise RealHostError("a test's config names the host's %s (%s); tests use tests/auto/standins or a temp folder of "
+                        "their own" % (name, path))
+
+
 def bin_path(cfg, name):
-    return cfg.get("bins", {}).get(name, name)
+    path = cfg.get("bins", {}).get(name, name)
+    if _testing() and name in HOST_PROGRAMS and not test_program_ok(path):
+        _refuse_host_program(name, path)
+    return path
 
 
 def run(argv, timeout=60, input=None, env=None):
