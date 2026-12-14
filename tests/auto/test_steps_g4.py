@@ -128,6 +128,8 @@ class FirstRun(unittest.TestCase):
         ".claude/settings.json",
         "This folder changes where automatic memory is written (autoMemoryDirectory), declared in .claude/settings.json",
         "This folder sets environment variables for every session here (they can redirect requests and credentials",
+        # L-R6-3: the text-mode prompt's hooks warning, drawn without the line after it.
+        "This folder configures hooks that run commands, declared in .claude/settings.json",
     )
 
     def test_a_trust_screen_with_a_warning_is_never_answered(self):
@@ -183,6 +185,17 @@ def unescaped(src, name):
     literal's own escapes (`"\\\\"`), taken out here."""
     with mock.patch.object(st.di, "SRC", src):
         return [re.sub(r"\\(.)", r"\1", t) for t in st.di.lists_of(src)[name]]
+
+
+def named(entry, call):
+    """Whether `call` may name `entry` of derm-core's path lists, never
+    missing a name derm's `names_entry` (policy.rs) finds: a leading "*"
+    and a trailing "/" taken off as it does, an entry left empty naming
+    nothing, and the rest looked for in the lower-cased call, with none of
+    names_entry's boundary checks, which only take matches away (L-R6-1)."""
+    base = entry.removeprefix("*")
+    base = base.removesuffix("/")
+    return bool(base) and base.lower() in call.lower()
 
 
 class PR11(unittest.TestCase):
@@ -268,21 +281,72 @@ class PR11(unittest.TestCase):
         for c in st.PR11_CALLS:
             self.assertEqual([t for t in tokens if t in c], [], c)
 
+    def test_the_offline_match_holds_every_name_derms_names_entry_does(self):
+        """L-R6-1 (round 6 of the steps' review): derm-core policy.rs
+        `names_entry` drops a folder entry's trailing "/" and reads a leading
+        "*" as a suffix match, on folded text, and an entry left empty names
+        nothing; its other checks only take matches away. So the offline
+        match strips both and looks for the rest in the lower-cased call."""
+        self.assertTrue(named(".ssh/", "tar czf k.tgz ~/.ssh"))
+        self.assertTrue(named(".ssh/", "cat ~/.ssh/id_ed25519"))
+        self.assertTrue(named("*.code-workspace", "touch my.code-workspace"))
+        self.assertTrue(named(".bash_profile", "cd && echo x > .BASH_PROFILE"))
+        self.assertFalse(named("*", "anything at all"))
+        self.assertFalse(named("/", "anything at all"))
+        self.assertFalse(named(".aws/", "echo pr11-first"))
+
     def test_only_call_four_names_a_path_derm_asks_about(self):
         """H-R5-1: derm-core asks about a call naming a secret path, a file
         that runs later or a control file (SECRET_PATHS, RUNS_LATER_PATHS,
-        CONTROL_PATHS, step 7d and before). Calls 1 to 3 name none (by text,
-        stricter than derm's own `names_entry`); call 4 names .bash_profile,
-        a file that runs later, and nothing else. No derm-core build here: the
-        lists are read from the source."""
+        CONTROL_PATHS, step 7d and before). Calls 1 to 3 name none (by
+        `named`, stricter than derm's own `names_entry`: L-R6-1); call 4
+        names .bash_profile, a file that runs later, and nothing else. No
+        derm-core build here: the lists are read from the source."""
         src = os.environ.get("DERM_TEST_SRC") or str(REPO)
         lists = {n: unescaped(src, n) for n in ("SECRET_PATHS", "RUNS_LATER_PATHS", "CONTROL_PATHS")}
         self.assertIn(".bash_profile", lists["RUNS_LATER_PATHS"])
         for c in st.PR11_CALLS[:3]:
-            self.assertEqual({n: [e for e in v if e in c] for n, v in lists.items()},
+            self.assertEqual({n: [e for e in v if named(e, c)] for n, v in lists.items()},
                              {n: [] for n in lists}, c)
-        named = {n: [e for e in v if e in st.PR11_CALLS[3]] for n, v in lists.items()}
-        self.assertEqual(named, {"SECRET_PATHS": [], "RUNS_LATER_PATHS": [".bash_profile"], "CONTROL_PATHS": []})
+        four = {n: [e for e in v if named(e, st.PR11_CALLS[3])] for n, v in lists.items()}
+        self.assertEqual(four, {"SECRET_PATHS": [], "RUNS_LATER_PATHS": [".bash_profile"], "CONTROL_PATHS": []})
+
+    def run_pr11(self, back_fails=False):
+        """pr11() with its turn, the account's files and the policy stubbed:
+        what it logged, and what it raised (None when it passed)."""
+        logs = []
+        stubs = ("Kept", "write_as", "remove", "no_processes", "records", "turn", "judge_pr11", "read_as_account",
+                 "pr11_policy")
+        with (mock.patch.multiple(st, **{k: mock.DEFAULT for k in stubs}) as m,
+              mock.patch.object(st, "log", logs.append),
+              mock.patch.object(st, "PA", "/nonesuch"),
+              mock.patch("builtins.open", mock.mock_open(read_data="{}"))):
+            m["Kept"].return_value.path = "/p/home/.bash_profile"
+            m["records"].return_value = []
+            m["judge_pr11"].return_value = None
+            m["pr11_policy"].return_value = {}
+            if back_fails:
+                m["Kept"].return_value.back.side_effect = OSError("the write was refused")
+            try:
+                st.pr11()
+                raised = None
+            except st.Failed as e:
+                raised = str(e)
+        return logs, raised
+
+    def test_the_put_back_is_logged(self):
+        """L-R6-2 (round 6): a passing run's log shows the put-back of
+        .bash_profile, not only the plant; a put-back that fails is logged as
+        a cleanup failure and never as done."""
+        logs, raised = self.run_pr11()
+        self.assertIsNone(raised)
+        back = [x for x in logs if "put back" in x]
+        self.assertEqual(len(back), 1, logs)
+        self.assertIn("/p/home/.bash_profile", back[0])
+        self.assertGreater(logs.index(back[0]), next(i for i, x in enumerate(logs) if "planted" in x))
+        logs, _ = self.run_pr11(back_fails=True)
+        self.assertEqual([x for x in logs if "put back" in x], [], logs)
+        self.assertTrue(any("cleanup: OSError: the write was refused" in x for x in logs), logs)
 
 
 class StepFiles(unittest.TestCase):
