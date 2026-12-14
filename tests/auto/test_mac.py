@@ -6,6 +6,7 @@ stand-in. Ported from scripts/auto/mac/test_mac_rig.py on wip/g2a-p1b-rig
 (9adca16a), where the module was rig.py."""
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -1033,6 +1034,66 @@ class UndoGrant(unittest.TestCase):
                 self.assertNotIn("used the allowUndo grant", line)
                 self.assertLessEqual(len(line), 200)
                 self.assertTrue(line.endswith(rig.RESET), line)
+
+    def queue_one(self):
+        """An undo whose alert could not leave: one entry in the outbox."""
+        rid = "m-20261213-1900"
+        (self.repo / rig.QUEUE / (rid + ".json")).write_text(json.dumps({"id": rid, "steps": ["undo"]}))
+        rig.handle(self.repo, rig.load_conf(self.pins), lambda argv, limit: (0, UNDO_OUT), self.tries,
+                   "2026-12-13T19:00:00Z", alert=lambda *a, **k: False)
+        return self.d / "mac-outbox.json"
+
+    def test_au4_an_alert_that_raises_keeps_its_entry_and_blocks_no_run(self):
+        """Review round 26, AU-4 (the reviewer's /tmp/r26/block): a send that
+        raised (SecretError from a bad ntfy-topic, an HTTPException, an
+        OSError) made every Mac run fail before it took any work."""
+        from autolib import common
+        import http.client
+        box = self.queue_one()
+        for n, err in enumerate((common.SecretError("ntfy-topic is a link"), http.client.BadStatusLine("x"),
+                                 OSError("no route"))):
+            with self.subTest(err=type(err).__name__):
+                def raising(*a, err=err, **k):
+                    raise err
+                rid = "m-20261213-20%02d" % n
+                (self.repo / rig.QUEUE / (rid + ".json")).write_text(json.dumps({"id": rid, "steps": ["versions"]}))
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    what = rig.handle(self.repo, rig.load_conf(self.pins), lambda argv, limit: (0, OK_OUT), self.tries,
+                                      "2026-12-13T19:00:00Z", alert=raising)
+                self.assertEqual(what, ("done", rid))
+                self.assertEqual([e["key"] for e in json.loads(box.read_text())], ["mac-undo-spent:m-20261213-1900"])
+                self.assertIn("auto-mac: could not send (%s), kept for the next run" % type(err).__name__, out.getvalue())
+        self.handle("m-20261213-2100", steps=("versions",))
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:m-20261213-1900"])
+
+    def test_au5_the_outbox_is_sent_only_under_the_lock_and_never_by_a_busy_run(self):
+        """Review round 26, AU-5: two auto-mac runs could rewrite each other's
+        outbox. It is flushed only while the results lock is held, and a run
+        that finds the Mac runner busy leaves it alone."""
+        box = self.queue_one()
+        held, phases = [], []
+
+        @contextlib.contextmanager
+        def locked(phase):
+            held.append(phase)
+            try:
+                yield
+            finally:
+                held.pop()
+
+        def alert(key, line, priority="default"):
+            phases.append(tuple(held))
+            return True
+        rig._mark(self.d / "mac-inflight.json", "m-20261213-0000")  # another run owns the Mac
+        self.assertEqual(rig.handle(self.repo, rig.load_conf(self.pins), None, self.tries, "2026-12-13T19:00:00Z",
+                                    locked=locked, alert=alert)[0], "busy")
+        self.assertEqual(phases, [])
+        self.assertEqual(len(json.loads(box.read_text())), 1)
+        (self.d / "mac-inflight.json").unlink()
+        rig.handle(self.repo, rig.load_conf(self.pins), None, self.tries, "2026-12-13T19:00:00Z", locked=locked, alert=alert)
+        self.assertEqual(phases, [("take",)])
+        self.assertEqual(json.loads(box.read_text()), [])
 
     def test_after_the_undo_tony_is_told_with_the_one_command(self):
         self.handle("m-20261213-1900")

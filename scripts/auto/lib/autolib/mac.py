@@ -336,20 +336,23 @@ def _queue(path, alert):
 def _flush(path, alert):
     """Sends what waits in the outbox. An alert leaves it once sent, or once
     the alerter says it was told already (None); one that cannot leave
-    (False) waits for the next run, and blocks nothing."""
+    (False), or whose send raised (a bad ntfy-topic's SecretError, an
+    HTTPException, an OSError: review round 26, AU-4), waits for the next
+    run, and blocks nothing. Called only under the results lock (AU-5)."""
     box = _read_outbox(path)
     if alert is None or not box:
         return
     keep = []
-    for e in box:
+    for entry in box:
         try:
-            ok = alert(e["key"], e["line"], e["priority"])
-        except ValueError:
-            journal("auto-mac: an alert the alerter refuses: %s" % e["line"][:200])
+            ok = alert(entry["key"], entry["line"], entry["priority"])
+        except Exception as err:
+            journal("auto-mac: could not send (%s), kept for the next run: %s" % (type(err).__name__, entry["line"]))
+            keep.append(entry)
             continue
         if ok is False:
-            journal("auto-mac: could not send, kept for the next run: %s" % e["line"])
-            keep.append(e)
+            journal("auto-mac: could not send, kept for the next run: %s" % entry["line"])
+            keep.append(entry)
     _save_kept(path, keep)
 
 
@@ -509,7 +512,6 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
     pending = Path(tries_path).with_name("mac-pending.json")
     spent = Path(tries_path).with_name("mac-undo-spent.json")
     outbox = Path(tries_path).with_name("mac-outbox.json")
-    _flush(outbox, alert)  # what an earlier run could not send, or died sending
     with locked("take"):
         try:
             busy = json.loads(mark.read_text())
@@ -521,6 +523,9 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             fresh = False  # round 15, nit 2: a malformed mark is stale
         if fresh:
             return "busy", busy.get("id")
+        # What an earlier run could not send, or died sending: under the lock,
+        # by the run that may own the Mac runner (AU-5).
+        _flush(outbox, alert)
         try:
             kept = json.loads(pending.read_text())
         except (OSError, ValueError):
@@ -579,13 +584,15 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             if "undo" in req["steps"]:
                 _spent_done(spent, rid)
         said = _undo_alert(kept) if alert is not None else None
-        what = _write(repo, conf, locked, kept, mark, pending,
+        return _write(repo, conf, locked, kept, mark, pending,
                       on_written=(lambda: _queue(outbox, said)) if said else None)
-        _flush(outbox, alert)
-        return what
     finally:
         with locked("clear"):
             mark.unlink(missing_ok=True)
+            # The undo alert this run queued (AU-3), still under the lock, so no
+            # other run's flush rewrites the outbox meanwhile (AU-5); after the
+            # mark, so a run that dies sending leaves no stale mark behind.
+            _flush(outbox, alert)
 
 
 def _run(conf, runner, tries_path, at, qp, req, rid, mark):
