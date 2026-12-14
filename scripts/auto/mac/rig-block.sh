@@ -26,7 +26,7 @@ main() {
 	# A stop also removes the block's temporary files, by name.
 	stop() {
 		if [ -n "$t" ]; then
-			rm -f -- "$t/scan" "$t/mac.json"
+			rm -f -- "$t/raw" "$t/scan" "$t/mac.json"
 			rmdir -- "$t"
 		fi
 		echo "derm rig block: STOPPED: $*" >&2
@@ -77,7 +77,12 @@ main() {
 
 	echo "== 2. the Mac's host key, pinned only if it is the one read on the Mac"
 	t=$(mktemp -d) || stop "mktemp"
-	ssh-keyscan -4 -t ed25519 -T 10 "$MAC_ADDR" 2>/dev/null >"$t/scan"
+	ssh-keyscan -4 -t ed25519 -T 10 "$MAC_ADDR" 2>/dev/null >"$t/raw"
+	# OpenSSH 9.8 and later print the server's banner as a comment line on
+	# stdout, "# <addr>:22 SSH-2.0-OpenSSH_10.5" (ssh-keyscan.c, fprintf(stdout,
+	# ...) under !quiet; stderr before 9.8). Tony's rig, 14 Dec: "gave 2 host
+	# key lines". Comment lines go before the count; the pin is the rest.
+	grep -v '^#' "$t/raw" >"$t/scan"
 	n=$(grep -c '' "$t/scan")
 	if [ "$n" != 1 ] || ! grep -Eqx "$MAC_ADDR ssh-ed25519 [A-Za-z0-9+/]+={0,2}" "$t/scan"; then
 		stop "the Mac at $MAC_ADDR gave $n host key lines, not one ed25519 key (Remote Login on? the Mac block run?)"
@@ -89,7 +94,7 @@ main() {
 	install -m 0644 -o root -g root "$t/scan" "$PINS/known_hosts" || stop "cannot write $PINS/known_hosts"
 	printf '{"addr": "%s", "user": "derm-runner", "allowUndo": false}\n' "$MAC_ADDR" >"$t/mac.json" || stop "cannot write mac.json"
 	install -m 0644 -o root -g root "$t/mac.json" "$PINS/mac.json" || stop "cannot write $PINS/mac.json"
-	rm -f -- "$t/scan" "$t/mac.json"
+	rm -f -- "$t/raw" "$t/scan" "$t/mac.json"
 	rmdir -- "$t"
 	t=""
 	echo "pinned: $PINS/known_hosts and $PINS/mac.json (allowUndo false)"
