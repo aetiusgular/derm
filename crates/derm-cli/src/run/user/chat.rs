@@ -2442,6 +2442,13 @@ mod tests {
         ] {
             let off = off_words("pi", &w(line)).unwrap_or_else(|| panic!("{line:?} started"));
             let why = ungated_decision("pi", true, Some(&off), false, true).unwrap_err();
+            // The coordinator's word of 13 Dec: the refusal says what to do.
+            let flag = line[0].split('=').next().unwrap();
+            assert!(
+                why.contains(&format!("start the Pi chat without {flag}"))
+                    && why.contains("--ungated on purpose"),
+                "{why}"
+            );
             assert!(
                 why.contains(UNGATED_FLAG) && why.contains("not starting"),
                 "{why}"

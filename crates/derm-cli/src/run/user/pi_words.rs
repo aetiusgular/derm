@@ -23,8 +23,9 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
         .iter()
         .take_while(|w| *w != "--")
         .find(|w| *w == "-e" || *w == "--extension" || w.starts_with("--extension="))?;
+    let flag = w.split('=').next().unwrap_or(w);
     Some(format!(
-        "{w} loads another Pi extension after derm's, which could answer for derm's gate in this chat"
+        "{w} loads another Pi extension after derm's, which could answer for derm's gate in this chat: start the Pi chat without {flag}, or with --ungated on purpose"
     ))
 }
 
