@@ -1076,9 +1076,11 @@ fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
 }
 
 /// Item 4 review L4: under macOS's sudo the person's `PATH` is kept (rules
-/// case 380), so the installer's first checks, run as root, call `uname`
-/// and `id` by full path. A `uname` and an `id` planted first on `PATH`
-/// are never run.
+/// case 380), so the installer, run as root, runs nothing from it: it sets
+/// its own `PATH` first (review R2-L2) and calls `uname` and `id` by full
+/// path. None of `uname`, `id`, `dirname`, `stat`, `grep` and `sed`
+/// planted first on `PATH` runs, and the run ends at the system check
+/// (review R2-L3), not before it.
 #[cfg(unix)]
 #[test]
 fn l4_the_installer_runs_no_uname_or_id_from_path() {
@@ -1091,7 +1093,14 @@ fn l4_the_installer_runs_no_uname_or_id_from_path() {
     let _ = std::fs::remove_dir_all(&stubs);
     std::fs::create_dir_all(&stubs).unwrap();
     let ran = stubs.join("ran");
-    for (name, out) in [("uname", "Darwin"), ("id", "0")] {
+    for (name, out) in [
+        ("uname", "Darwin"),
+        ("id", "0"),
+        ("dirname", "."),
+        ("stat", "0 755"),
+        ("grep", ""),
+        ("sed", ""),
+    ] {
         let f = stubs.join(name);
         let body = format!("#!/bin/sh\necho {name} >>'{}'\necho {out}\n", ran.display());
         std::fs::write(&f, body).unwrap();
@@ -1104,6 +1113,10 @@ fn l4_the_installer_runs_no_uname_or_id_from_path() {
     assert_eq!(planted, "", "a planted program ran: {planted}");
     assert_eq!(code, Some(1), "{stdout} {err}");
     assert!(!stdout.contains("== "), "{stdout}");
+    assert!(
+        err.contains("this installer is for macOS") || err.contains("run as root"),
+        "the run ended at the system check: {err}"
+    );
 }
 
 #[test]

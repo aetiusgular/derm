@@ -187,6 +187,11 @@ struct Rules {
     uid_off: bool,
     place_off: bool,
     token_off: bool,
+    /// macOS, at accept (item 4 review R2-L1): where the connector sits by
+    /// `LOCAL_PEERPID`, a provisional place before the binding one after
+    /// the hello. `None`: the real rule (`pre_place_by_pid`); tests give
+    /// their own.
+    pre_place: Option<fn(&UnixStream, u32) -> Place>,
 }
 
 impl Rules {
@@ -197,6 +202,7 @@ impl Rules {
             uid_off: on(UID_OFF),
             place_off: on(PLACE_OFF),
             token_off: on(TOKEN_OFF),
+            pre_place: None,
         }
     }
 }
@@ -1341,8 +1347,11 @@ mod tests {
     #[test]
     fn g2a_6_l3_silent_peers_before_their_hello_share_eight_places() {
         let (_t, base, sock, policy, _rx) = setup();
+        // Changed for review R2-L1, recorded: the silent peers are strangers
+        // at accept; the chat's own tree has its own pool (the next test).
         let rules = Rules {
             after_hello: true,
+            pre_place: Some(|_, _| Place::Other),
             ..Rules::default()
         };
         let b = open_placed(
@@ -1372,6 +1381,56 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let got = talk(b.socket(), &[&hello(TOKEN)]);
         assert_eq!(got.len(), 1, "the chat's own hello passes: {got:?}");
+    }
+
+    /// Item 4 review R2-L1: on macOS the eight pre-hello places are the
+    /// strangers' only. With eight silent strangers holding them, a peer
+    /// that walks to this `derm run` at accept keeps the normal pool, and
+    /// its hello passes at once.
+    #[test]
+    fn r2_l1_the_chats_own_hello_passes_while_eight_strangers_hold() {
+        static SEEN: AtomicUsize = AtomicUsize::new(0);
+        let (_t, base, sock, policy, _rx) = setup();
+        let rules = Rules {
+            after_hello: true,
+            // The first eight to connect are strangers, the rest the chat's.
+            pre_place: Some(|_, _| {
+                if SEEN.fetch_add(1, Ordering::SeqCst) < MAX_UNPLACED {
+                    Place::Other
+                } else {
+                    Place::Ours
+                }
+            }),
+            ..Rules::default()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            rules,
+        )
+        .unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_UNPLACED {
+            held.push(UnixStream::connect(b.socket()).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let t0 = std::time::Instant::now();
+        let got = talk(b.socket(), &[&hello(TOKEN)]);
+        assert_eq!(got.len(), 1, "the chat's own hello passes: {got:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "at once: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(b.refused(), 0, "nothing was turned away");
+        // The strangers end at the 2 s deadline, not 5 s.
+        let t0 = std::time::Instant::now();
+        held[0]
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut buf = [0u8; 1];
+        assert_eq!((&held[0]).read(&mut buf).unwrap_or(0), 0);
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
     }
 
     /// I-2, with the real rule: a process this test started is ours; one
