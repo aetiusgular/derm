@@ -734,7 +734,12 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
         // Orca drives there, nothing says Orca works with accounts, so the
         // line no longer says "Orca can drive only Pi there" (it did).
         "Orca cannot drive Claude Code or Codex there",
-        "Pi chats that Orca drives on an agent account are not yet shown to keep derm's gate",
+        // Changed for the v6 review's Orca finding: Orca adds its own
+        // extension to its Pi chats, which derm refuses on an account, so
+        // the line says Orca cannot drive Pi there (it said Pi chats Orca
+        // drives there "are not yet shown to keep derm's gate").
+        "Orca cannot drive Pi there either",
+        "Orca adds its own extension (--extension) to its Pi chats, which derm refuses there",
         // Tony, 13 Dec 09:54, point 2: what a chat without an account costs.
         "Without an account, a program that drives Codex can turn derm's gate off",
         // Tony, 13 Dec 15:48 (G4 v6): the same for Claude Code.
@@ -746,7 +751,7 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
     ] {
         assert!(shims::ORCA_DRIVEN.contains(w), "{w}");
     }
-    for w in ["only Pi", "or without an account"] {
+    for w in ["only Pi", "or without an account", "not yet shown"] {
         assert!(!shims::ORCA_DRIVEN.contains(w), "{w}");
     }
     assert!(
