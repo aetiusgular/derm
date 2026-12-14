@@ -995,6 +995,9 @@ fn login_runs_the_harnesss_own_sign_in_as_the_account_and_opens_nothing_it_wrote
     // for its `auth` commands too (run: the block's folder was opened, the
     // user file's not).
     let args = std::fs::read_to_string(seen.with_extension("args")).unwrap();
+    // SI-1 F2 (red first): `--setting-sources=`, one word with an empty
+    // list, between derm's block and `auth`, so no user, project or local
+    // settings are read (docs/si1_signin_research.md section 5).
     let (block, rest) = args
         .trim_end()
         .strip_prefix("--settings ")
@@ -1003,8 +1006,12 @@ fn login_runs_the_harnesss_own_sign_in_as_the_account_and_opens_nothing_it_wrote
             b.rsplit_once(' ')
                 .map(|(b, auth)| (b, format!("{auth} {last}")))
         })
+        .and_then(|(b, rest)| {
+            b.rsplit_once(' ')
+                .map(|(b, sources)| (b, format!("{sources} {rest}")))
+        })
         .expect("a --settings block before the sign-in's words");
-    assert_eq!(rest, "auth login", "{args}");
+    assert_eq!(rest, "--setting-sources= auth login", "{args}");
     let v: serde_json::Value = serde_json::from_str(block).unwrap();
     assert_eq!(
         v["env"]["CLAUDE_SECURESTORAGE_CONFIG_DIR"], "/var/lib/derm/agents/max/signin/claude-code",
@@ -1715,6 +1722,9 @@ fn s6_status_names_each_sign_ins_mode_last_renewal_and_the_harnesss_own_status()
         "{cc}"
     );
     assert!(cc.contains("--settings"), "{cc}");
+    // SI-1 F2 (red first): the status reads no user, project or local
+    // settings either.
+    assert!(cc.ends_with(" --setting-sources= auth status"), "{cc}");
     let cx = line("codex");
     assert!(
         cx.ends_with("/bin/codex login status") && cx.contains("-u derm-max"),
@@ -1942,6 +1952,12 @@ fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revoke
     let args = std::fs::read_to_string(seen.with_extension("cc")).unwrap();
     assert!(args.trim_end().ends_with(" auth logout"), "{args}");
     assert!(args.starts_with("--settings "), "{args}");
+    // SI-1 F2 (red first): nor does the logout.
+    assert!(
+        args.trim_end()
+            .ends_with("} --setting-sources= auth logout"),
+        "{args}"
+    );
     assert!(!args.contains("127.0.0.1"), "no proxy URL on argv: {args}");
     // Review SR-2: this stand-in logout never reached Anthropic through the
     // tunnel, so derm claims no revoke.

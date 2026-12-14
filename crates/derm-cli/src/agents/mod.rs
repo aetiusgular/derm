@@ -406,6 +406,12 @@ pub(crate) const ACCOUNT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 pub(crate) const CLAUDE_NO_UPDATES: &[(&str, &str)] =
     &[("DISABLE_AUTOUPDATER", "1"), ("DISABLE_UPDATES", "1")];
 
+/// SI-1 F2: Claude Code's root option with an empty list, one argv word as
+/// 2.1.322 writes it itself (`Zjs`; `cVn("")` gives `[]`, binary @283677033,
+/// docs/si1_signin_research.md section 1.1): no user, project or local
+/// settings; derm's `--settings` block and managed policy still apply.
+pub(crate) const SETTING_SOURCES_NONE: &str = "--setting-sources=";
+
 #[cfg(target_os = "linux")]
 fn harness_install(program: &str) -> Result<String, String> {
     crate::run::user::chat::root_install(program, ACCOUNT_PATH).map(|(p, _)| p)
@@ -1798,9 +1804,18 @@ fn as_account(
             env.insert((*k).to_string(), serde_json::Value::from(""));
         }
         env.insert("PATH".into(), serde_json::Value::from(path.as_str()));
+        // SI-1 F2: no user, project or local settings at all, so a settings
+        // file a chat of the account left where the sign-in looks (a
+        // project `apiKeyHelper` under `/tmp/.claude`, which 2.1.322 runs in
+        // a non-interactive session) is never read; only this block and
+        // managed policy apply. One word, as Claude Code writes it itself
+        // (`--setting-sources=<list>`; the empty list is `[]`, and
+        // `flagSettings` and `policySettings` are always added,
+        // docs/si1_signin_research.md section 1.1).
         vec![
             "--settings".to_string(),
             serde_json::json!({ "env": env }).to_string(),
+            SETTING_SOURCES_NONE.to_string(),
         ]
     } else {
         Vec::new()
