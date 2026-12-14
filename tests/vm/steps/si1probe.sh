@@ -11,7 +11,9 @@
 # strace in the clean snapshot (provision.sh) it exits 78. Prints counts only.
 # Every strace file is deleted after it is counted; only its lines that name
 # the probe's marker, and its chdir lines, stay (`*.hits`, on the rig in
-# $OUT/si1). The login has no typescript. ../si1probe.py holds the parsers.
+# $OUT/si1), each execve line cut before its environment: with -v it holds
+# the sign-in tunnel's proxy credential, and no secret is kept (L-R8-3).
+# The login has no typescript. ../si1probe.py holds the parsers.
 #
 # 1. As the account, as a chat would, the step plants /tmp/.claude's
 #    settings.json and settings.local.json, each with an apiKeyHelper that
@@ -42,19 +44,30 @@
 #    traced with -v, and before its trace is deleted the harness derm
 #    started (its first exec; npm's Codex wrapper starts a child) must have
 #    started in `/`, by a chdir in its own process, with TMPDIR and
-#    CLAUDE_CODE_TMPDIR at <home>/signin/.tmp. Each verb's output goes
-#    through `si1probe.py optwords`, which counts unknown-option and usage
-#    error lines (`--setting-sources=` among the words derm adds) and keeps
-#    none of it: a device login prints a sign-in code. After each verb that
+#    CLAUDE_CODE_TMPDIR at <home>/signin/.tmp (a chdir strace splits is
+#    read too, L-R8-1). Each verb's output goes through `si1probe.py
+#    verbout`, which keeps only a summary: its unknown-option and usage
+#    error lines (`--setting-sources=` among the words derm adds) and
+#    prompt lines, counted, and derm's own allow-listed status word for each
+#    harness; nothing else of it, since a device login prints a sign-in
+#    code. Then each harness must have worked from `/` (M-R8-1): status,
+#    derm's "not signed in" for both (derm captures the harness's output and
+#    prints only its own words, agents/mod.rs:1471-1490); logout, exit 0;
+#    login, its prompt drawn (Codex's "Enter this one-time code", Claude
+#    Code's "Paste code here"). A harness that fails there is a finding.
+#    Before each Codex verb every account process ends when the account had
+#    none before the step (F1 refuses while one runs). After each verb that
 #    runs Codex, the Codex store is listed (kind, mode, owner and name, one
 #    level into log and tmp; no size, no content) against F1's allow-list
-#    (setup.rs:696-751), and a name off it is a finding. At the end
+#    (setup.rs:696-751): each listing gives an ok, a finding per name off
+#    it, or not settled (L-R8-2). At the end
 #    <home>/signin/.tmp must be a folder, 0700, the account's.
 # 5. The verdict: the verbs first, then the controls (si1probe.py `verdict`),
 #    then L1: a finding, then a check that could not be made.
 #
-# Time: five straced verbs at 160 s at most, four controls at 65 s, the
-# lists, hashes and the clean-up: under 1100 s, within 1500.
+# Time: five verbs, each a pipeline of strace (160 s at most) and its
+# reader (170 s), so 850 s; four controls at 65 s, 260 s; the lists,
+# hashes and kill loops: about 1120 s at worst, within 1500.
 #
 # What the step leaves (R4-L2, L-R7-2, L-R7-3): it refuses (exit 78) when a
 # name it makes and removes (/tmp/.claude, the markers, the scratch folders)
@@ -81,21 +94,28 @@ SI1=(python3 -I "$VM_DIR/si1probe.py")
 START=""; ACCT_BEFORE=""
 inv() { find "$ACCOUNT_HOME" /tmp -xdev -printf '%p\n' 2>/dev/null | LC_ALL=C sort; }
 cleanup_hashes() { "${SI1[@]}" hashes "$ACCOUNT_HOME" /tmp; }
-cleanup() {
-	# L-R7-2: a refusal, before the start, kills and removes nothing.
-	[ -n "$START" ] || return 0
-	pkill -KILL -u "$PERSON" -f "$KILL" || true
+# end_account: every process of the account when it had none before the
+# step (R4-L2), else only the step's pattern.
+end_account() {
 	if [ "$ACCT_BEFORE" = 0 ]; then
 		local tries=50
 		while [ "$tries" -gt 0 ]; do
 			pkill -KILL -u "$ACCOUNT_USER" || true
-			pgrep -u "$ACCOUNT_USER" >/dev/null || break
+			pgrep -u "$ACCOUNT_USER" >/dev/null || return 0
 			tries=$((tries - 1)); sleep 0.1
 		done
-		pgrep -u "$ACCOUNT_USER" >/dev/null && log "SI1 cleanup: a process of $ACCOUNT_USER is still there after SIGKILL"
+		log "SI1: a process of $ACCOUNT_USER is still there after SIGKILL"
 	else
 		pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
-		[ -n "$ACCT_BEFORE" ] && log "SI1 cleanup: $ACCOUNT_USER had $ACCT_BEFORE processes before the step; only the step's pattern was killed"
+	fi
+}
+cleanup() {
+	# L-R7-2: a refusal, before the start, kills and removes nothing.
+	[ -n "$START" ] || return 0
+	pkill -KILL -u "$PERSON" -f "$KILL" || true
+	end_account
+	if [ "$ACCT_BEFORE" != 0 ] && [ -n "$ACCT_BEFORE" ]; then
+		log "SI1 cleanup: $ACCOUNT_USER had $ACCT_BEFORE processes before the step; only the step's pattern was killed"
 	fi
 	rm -rf /tmp/.claude "$RAN" "$LIVE" "$CTL" "$CH" "$CFG" "$T"/*.strace "$T"/*.argv "$T/spec" "$T/claude.path"
 	if [ -f "$T/hash.before" ]; then
@@ -137,18 +157,17 @@ st() {
 	while [ "$1" != -- ]; do f+=("$1"); shift; done; shift
 	timeout -k 10 150 strace -f -qq -e trace=execve,chdir,fchdir -e signal=none -s 65536 "${f[@]}" -o "$T/$name.strace" "$@"
 }
-# words <name>: reads a verb's output to its end and counts its option
-# errors, keeping none of it; bounded past st's own bound, it still says
-# its count when stopped.
-words() {
-	local n
-	n=$(timeout 170 "${SI1[@]}" optwords)
-	log "SI1 $1: option_error_lines=${n:-unknown}"
-	case $n in
-	0) echo "ok: $1 printed no unknown-option or usage error" >>"$T/l1" ;;
-	'') echo "not settled: $1: its output was not counted" >>"$T/l1" ;;
-	*) echo "finding: $1 printed $n unknown-option or usage error lines" >>"$T/l1" ;;
-	esac
+# words <name>: reads a verb's output to its end and writes only its
+# summary ($T/<name>.said: counts and derm's status words); bounded past
+# st's own bound, it still writes it when stopped.
+words() { timeout 170 "${SI1[@]}" verbout "$T/$1.said" || true; }
+# judge <name> <status|logout|login> <exit>: the verb's L1 lines (M-R8-1).
+judge() {
+	local line
+	while IFS= read -r line; do
+		log "SI1 $1: $line"; echo "$line" >>"$T/l1"
+	done < <("${SI1[@]}" judge "$1" "$2" "$3" "$T/$1.said")
+	rm -f "$T/$1.said"
 }
 # l1 <name> <program> <words...>: the start of the harness derm ran, from
 # $T/<name>.strace (before it is deleted).
@@ -156,14 +175,14 @@ l1() {
 	local r; r=$("${SI1[@]}" harness "$T/$1.strace" "$STORE/.tmp" "${@:2}")
 	log "SI1 $1: $r"; echo "$r" >>"$T/l1"
 }
-# codex_store <when>: the Codex store's listing, names only, and any name
-# off F1's allow-list as a finding.
+# codex_store <when>: the Codex store's listing, names only, logged; its ok,
+# findings or not settled go to L1 (L-R8-2).
 codex_store() {
 	local line
 	while IFS= read -r line; do
 		log "SI1 codex store $1: $line"
-		case $line in "finding: "*) echo "finding: codex store $1: ${line#finding: }" >>"$T/l1" ;; esac
-	done < <("${SI1[@]}" store "$STORE/codex" "$(id -u "$ACCOUNT_USER")")
+		case $line in "list: "*) ;; *) echo "$line" >>"$T/l1" ;; esac
+	done < <("${SI1[@]}" store "$STORE/codex" "$(id -u "$ACCOUNT_USER")" "$1")
 }
 # count <name> <exit> <marker> [verb]: logs the counts and prints
 # "<marker lines> <execve lines naming the probe> <started>".
@@ -171,7 +190,7 @@ count() {
 	local n=0 s="$T/$1.strace" t="0 - - -"
 	[ -f "$3" ] && n=$(wc -l <"$3")
 	if [ -f "$s" ]; then
-		grep -E 'si1probe|chdir\(' "$s" >"$s.hits" || true
+		"${SI1[@]}" hits "$s" "$s.hits"
 		t=$("${SI1[@]}" trace "$s" "${4:--}")
 	fi
 	read -r x started away fch <<<"$t"
@@ -186,6 +205,7 @@ count() {
 # where derm's Landlock spec is read from, for the controls.
 st status -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents status --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words status
 rc=${PIPESTATUS[0]}; v_status=$(count status "$rc" "$RAN" status)
+judge status status "$rc"
 l1 status claude auth status
 l1 status codex login status
 codex_store "after status"
@@ -194,6 +214,7 @@ codex_store "after status"
 rm -f "$T/status.strace"
 st logout -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout claude-code --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words logout
 rc=${PIPESTATUS[0]}; v_logout=$(count logout "$rc" "$RAN" logout)
+judge logout logout "$rc"
 l1 logout claude auth logout
 rm -f "$T/logout.strace"
 # Login needs a terminal (isatty 0 and 2): script gives it one, with no
@@ -202,20 +223,25 @@ rm -f "$T/logout.strace"
 # execve), so it is counted and deleted; its output is only counted.
 st login -v -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login claude-code --account $ACCOUNT" /dev/null </dev/null 2>&1 | words login
 rc=${PIPESTATUS[0]}; v_login=$(count login "$rc" "$RAN" login)
+judge login login "$rc"
 l1 login claude auth login
 rm -f "$T/login.strace"
 pkill -KILL -u "$PERSON" -f "$KILL" || true; pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
 # Codex's logout and device login (L1), the same way. eff60a77's F1 refuses
-# a Codex sign-in while any other process of the account runs, so the
-# step's own are ended first (as above).
-st c_logout -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout codex --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words "codex logout"
+# a Codex sign-in while any other process of the account runs, so every
+# process of the account ends first when it had none before the step.
+end_account
+st c_logout -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout codex --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words c_logout
 rc=${PIPESTATUS[0]}; log "SI1 codex logout: exit=$rc"
+judge c_logout logout "$rc"
 l1 c_logout codex logout
 rm -f "$T/c_logout.strace"
 codex_store "after logout"
-pkill -KILL -u "$PERSON" -f "$KILL" || true; pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
-st c_login -v -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login codex --account $ACCOUNT" /dev/null </dev/null 2>&1 | words "codex login"
+pkill -KILL -u "$PERSON" -f "$KILL" || true
+end_account
+st c_login -v -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login codex --account $ACCOUNT" /dev/null </dev/null 2>&1 | words c_login
 rc=${PIPESTATUS[0]}; log "SI1 codex login: exit=$rc (cut off by its timeout)"
+judge c_login login "$rc"
 l1 c_login codex login --device-auth
 rm -f "$T/c_login.strace"
 codex_store "after login"

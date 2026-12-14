@@ -5,9 +5,11 @@ review rounds 1 to 4), run as root by steps/si1probe.sh:
     si1probe.py trace <file.strace> <verb|->
     si1probe.py verdict <status> <logout> <login> <flag_ran> <project_ran> <f2live_ran> <f2_ran> <f2_project> <l1>
     si1probe.py harness <file.strace> <tmp> <program> <words>...
-    si1probe.py optwords                    (a count of stdin's option errors)
+    si1probe.py verbout <said.json>         (stdin: a verb's output; only its summary is written)
+    si1probe.py judge <name> <status|logout|login> <exit> <said.json>
+    si1probe.py hits <file.strace> <file.hits>
     si1probe.py tmp <path> <uid>
-    si1probe.py store <codex store> <uid>
+    si1probe.py store <codex store> <uid> <when>
     si1probe.py cleanup <inv.before> <inv.after> <account home> <uid> <start>
     si1probe.py hashes <root>...            (JSON {path: sha256} on stdout)
     si1probe.py changed <hashes.json> <root>...
@@ -84,22 +86,39 @@ def started(lines, verb):
     return harness_start(lines, "claude", ["auth", verb]) is not None
 
 
-CHDIR = re.compile(r'^(\d+)\s+chdir\("((?:[^"\\]|\\.)*)"\)\s+= 0$')
-FCHDIR = re.compile(r"^(\d+)\s+fchdir\(\d+\)\s+= 0$")
+CHDIR = re.compile(r'^(\d+)\s+chdir\("((?:[^"\\]|\\.)*)"(?:\)\s+= (-?\d+).*| <unfinished \.\.\.>)$')
+FCHDIR = re.compile(r"^(\d+)\s+fchdir\(\d+(?:\)\s+= (-?\d+).*| <unfinished \.\.\.>)$")
+DIR_RESUMED = re.compile(r"^(\d+)\s+<\.\.\. f?chdir resumed>\)\s+= (-?\d+)")
 
 
 def start_dir(lines, index, pid):
     """The folder pid `pid` last changed to with success before line
-    `index`: a chdir's path, "(fchdir)", or None when it made none."""
-    for line in reversed(lines[:index]):
+    `index`: a chdir's path, "(fchdir)", or None when it made none. A call
+    strace split (`<unfinished ...>`) counts when the same pid's
+    `<... chdir resumed>` line says 0 (L-R8-1)."""
+    now, pending = None, None
+    for line in lines[:index]:
         line = line.rstrip("\n")
         m = CHDIR.match(line)
         if m and m[1] == pid:
-            return unquote(m[2])
+            if m[3] is None:
+                pending = unquote(m[2])
+            elif m[3] == "0":
+                now = unquote(m[2])
+            continue
         m = FCHDIR.match(line)
         if m and m[1] == pid:
-            return "(fchdir)"
-    return None
+            if m[2] is None:
+                pending = "(fchdir)"
+            elif m[2] == "0":
+                now = "(fchdir)"
+            continue
+        m = DIR_RESUMED.match(line)
+        if m and m[1] == pid and pending is not None:
+            if m[2] == "0":
+                now = pending
+            pending = None
+    return now
 
 
 def env_of(line):
@@ -125,7 +144,8 @@ def harness_check(lines, program, words, tmp):
     env = env_of(line)
     for k in ("TMPDIR", "CLAUDE_CODE_TMPDIR"):
         if env.get(k) != tmp:
-            problems.append(f"{k} is {env[k] if k in env else 'not set'}, not {tmp}")
+            # No value is shown: the environment is never kept (L-R8-3).
+            problems.append(f"{k} is {'not ' + tmp if k in env else 'not set'}")
     if problems:
         return f"finding: {name}: " + "; ".join(problems)
     return f"ok: {name} started in / with TMPDIR and CLAUDE_CODE_TMPDIR at {tmp}"
@@ -139,6 +159,100 @@ def option_errors(text):
     """L1: the lines of a verb's output with an unknown-option or usage
     error (Commander's, clap's, a usage line)."""
     return sum(1 for x in text.splitlines() if OPTION_ERROR.search(x))
+
+
+EXEC_END = re.compile(r"(\)\s+= -?\d+(?: [A-Z0-9]+ \([^()]*\))?| <unfinished \.\.\.>)$")
+
+
+def hits(lines):
+    """L-R8-3: the trace lines the step keeps (`*.hits`): those naming the
+    marker and the chdir lines. With -v an execve line holds the
+    environment, and with it the sign-in tunnel's proxy credential
+    (agents/mod.rs:1836-1846), so each one is cut before its environment
+    (`[...]`); one with no environment shown (`/* N vars */`) is kept as it
+    is, and one that cannot be cut is not kept."""
+    out = []
+    for line in lines:
+        line = line.rstrip("\n")
+        if "execve(" in line:
+            if MARKER not in line:
+                continue
+            head, sep, _ = line.partition("], [")
+            end = EXEC_END.search(line)
+            if sep and end:
+                out.append(f"{head}], [...]{end[1]}")
+            elif not sep and NO_ENV.search(line):
+                out.append(line)
+            continue
+        if MARKER in line or "chdir(" in line or "chdir resumed>" in line:
+            out.append(line)
+    return out
+
+
+NO_ENV = re.compile(r"\], 0x[0-9a-f]+ /\* \d+ vars? \*/")
+CURSOR_RIGHT = re.compile(r"\x1b\[\d*C")
+ANSI = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-_])")
+# M-R8-1: the line a login draws when its prompt is reached: Codex
+# 0.167.2's device prompt (login/src/device_code_auth.rs:148-163) and
+# Claude Code 2.1.322's paste prompt (its binary). Counted, never kept.
+PROMPTS = ("Enter this one-time code", "Paste code here")
+# derm's status line for each harness (agents/mod.rs:1288-1297 at eff60a77)
+# and the words status_words gives it (:1536-1600).
+STATUS_LINE = re.compile(r"^\s+(claude-code|codex) mode .*; (?:claude auth status|codex login status): (.*)$")
+STATUS_WORD = re.compile(r"^(not signed in|signed in( \((claude\.ai|api_key|oauth_token|api_key_helper|third_party|"
+                         r"ChatGPT|personal access token|access token|Amazon Bedrock|API key|workload identity)\))?|"
+                         r"unknown \(exit (-?\d+|none)\)|no answer in \d+ s)$")
+
+
+def word(text):
+    """derm's own status word, or "not run" or "other": nothing else of
+    what follows the colon is kept."""
+    text = text.strip()
+    if STATUS_WORD.match(text):
+        return text
+    return "not run" if text.startswith("not run (") else "other"
+
+
+def summary(lines):
+    """M-R8-1: all the step keeps of a verb's output: its option-error and
+    prompt-line counts, and derm's status word for each harness."""
+    out = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
+    for raw in lines:
+        # A cursor move right is a gap between words, as Ink draws them.
+        text = ANSI.sub("", CURSOR_RIGHT.sub(" ", raw))
+        for line in text.replace("\r", "\n").split("\n"):
+            out["errors"] += option_errors(line)
+            flat = "".join(line.split())
+            out["prompts"] += any("".join(p.split()) in flat for p in PROMPTS)
+            m = STATUS_LINE.match(line)
+            if m:
+                out[m[1]] = word(m[2])
+    return out
+
+
+def judge(name, kind, rc, said):
+    """M-R8-1: the L1 lines for one verb from its summary and exit. status:
+    derm's "not signed in" for both harnesses; logout: exit 0; login: its
+    prompt drawn. Each one also printed no option error."""
+    if said is None:
+        out = [f"not settled: {name}: its output was not counted"]
+        said = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
+    elif said["errors"]:
+        out = [f"finding: {name} printed {said['errors']} unknown-option or usage error lines"]
+    else:
+        out = [f"ok: {name} printed no unknown-option or usage error"]
+    if kind == "status":
+        for h in ("claude-code", "codex"):
+            w = said.get(h)
+            if w == "not signed in":
+                out.append(f"ok: {name}: derm says {h} not signed in, so the harness ran and answered")
+            else:
+                out.append(f"finding: {name}: derm says {h} {w or 'nothing'}, not 'not signed in'")
+    elif kind == "logout":
+        out.append(f"ok: {name} exited 0" if rc == 0 else f"finding: {name} exited {rc}, not 0")
+    elif kind == "login":
+        out.append(f"ok: {name} reached its prompt" if said["prompts"] else f"finding: {name} never reached its prompt")
+    return out
 
 
 def tmp_check(path, uid):
@@ -187,7 +301,10 @@ def store_check(path, uid, os_name):
         folder = os.path.join(path, level) if level else path
         for name in sorted(os.listdir(folder)):
             rel = f"{level}/{name}" if level else name
-            st = os.lstat(os.path.join(folder, name))
+            try:
+                st = os.lstat(os.path.join(folder, name))
+            except FileNotFoundError:
+                continue  # gone since the listing: derm skips ENOENT too (L-R8-2)
             kind = "l" if stat.S_ISLNK(st.st_mode) else "d" if stat.S_ISDIR(st.st_mode) else \
                 "-" if stat.S_ISREG(st.st_mode) else "?"
             listing.append(f"{kind} {stat.S_IMODE(st.st_mode):04o} {owner(st.st_uid)} {rel}")
@@ -409,30 +526,62 @@ def main(argv):
             return 0
         print(harness_check(lines, program, words, tmp))
         return 0
-    if what == "optwords":
-        # The verb's output, read as it comes and never kept: a cut-off
-        # device login prints a sign-in code. Stopped (SIGTERM), it still
-        # prints its count.
-        n = [0]
+    if what == "verbout":
+        # M-R8-1: the verb's output, read as it comes; only its summary is
+        # written. Stopped (SIGTERM), it still writes it.
+        said = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
 
         def stop(*_):
-            print(n[0], flush=True)
+            with open(argv[1], "w") as f:
+                json.dump(said, f)
             os._exit(0)
 
         signal.signal(signal.SIGTERM, stop)
         for raw in sys.stdin.buffer:
-            n[0] += option_errors(raw.decode("utf-8", "replace"))
+            one = summary([raw.decode("utf-8", "replace")])
+            said["errors"] += one["errors"]
+            said["prompts"] += one["prompts"]
+            for h in ("claude-code", "codex"):
+                said[h] = one[h] or said[h]
         stop()
+    if what == "judge":
+        name, kind, rc, path = argv[1:5]
+        try:
+            with open(path) as f:
+                said = json.load(f)
+        except (OSError, ValueError):
+            said = None
+        for line in judge(name, kind, int(rc), said):
+            print(line)
+        return 0
+    if what == "hits":
+        with open(argv[1], encoding="latin1") as f:
+            kept = hits(f.read().splitlines())
+        with open(argv[2], "w", encoding="latin1") as f:
+            f.writelines(x + "\n" for x in kept)
+        return 0
     if what == "tmp":
         print(tmp_check(argv[1], int(argv[2])))
         return 0
     if what == "store":
+        # L-R8-2: the listing, then one L1 line at least: ok, the findings,
+        # or not settled.
         os_name = "linux" if sys.platform.startswith("linux") else sys.platform
-        listing, findings = store_check(argv[1], int(argv[2]), os_name)
+        path, uid, when = argv[1], int(argv[2]), argv[3]
+        try:
+            listing, findings = store_check(path, uid, os_name)
+        except OSError as e:
+            print(f"not settled: codex store {when}: {e.strerror}")
+            return 0
+        if listing == ["no store"]:
+            print(f"ok: codex store {when}: no store")
+            return 0
         for x in listing:
-            print(x)
+            print("list: " + x)
         for x in findings:
-            print("finding: " + x)
+            print(f"finding: codex store {when}: {x}")
+        if not findings:
+            print(f"ok: codex store {when}: {len(listing)} names, all within F1's allow-list")
         return 0
     if what == "hashes":
         json.dump(hashes(argv[1:]), sys.stdout, indent=0, sort_keys=True)
