@@ -196,6 +196,13 @@ ANSI = re.compile(r"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\)|[@-Z\\-
 # 0.167.2's device prompt (login/src/device_code_auth.rs:148-163) and
 # Claude Code 2.1.322's paste prompt (its binary). Counted, never kept.
 PROMPTS = ("Enter this one-time code", "Paste code here")
+# L-R9-1: a login whose request to the sign-in host failed: Codex 0.167.2's
+# own lines (cli/src/login.rs:196-206 `finish_login`, with reqwest's "error
+# sending request" or device_code_auth.rs's "device code request failed")
+# and derm's tunnel lines after a sign-in (agents/mod.rs at eff60a77).
+# Counted, never kept.
+NETWORK = re.compile(r"Error logging in: (error sending request|device code request failed)|^the tunnel could "
+                     r"not reach |^the tunnel refused: |the sign-in's tunnel did not open")
 # derm's status line for each harness (agents/mod.rs:1288-1297 at eff60a77)
 # and the words status_words gives it (:1536-1600).
 STATUS_LINE = re.compile(r"^\s+(claude-code|codex) mode .*; (?:claude auth status|codex login status): (.*)$")
@@ -216,7 +223,7 @@ def word(text):
 def summary(lines):
     """M-R8-1: all the step keeps of a verb's output: its option-error and
     prompt-line counts, and derm's status word for each harness."""
-    out = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
+    out = {"errors": 0, "prompts": 0, "network": 0, "claude-code": None, "codex": None}
     for raw in lines:
         # A cursor move right is a gap between words, as Ink draws them.
         text = ANSI.sub("", CURSOR_RIGHT.sub(" ", raw))
@@ -224,6 +231,7 @@ def summary(lines):
             out["errors"] += option_errors(line)
             flat = "".join(line.split())
             out["prompts"] += any("".join(p.split()) in flat for p in PROMPTS)
+            out["network"] += bool(NETWORK.search(line.strip()))
             m = STATUS_LINE.match(line)
             if m:
                 out[m[1]] = word(m[2])
@@ -236,7 +244,7 @@ def judge(name, kind, rc, said):
     prompt drawn. Each one also printed no option error."""
     if said is None:
         out = [f"not settled: {name}: its output was not counted"]
-        said = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
+        said = {"errors": 0, "prompts": 0, "network": 0, "claude-code": None, "codex": None}
     elif said["errors"]:
         out = [f"finding: {name} printed {said['errors']} unknown-option or usage error lines"]
     else:
@@ -246,12 +254,23 @@ def judge(name, kind, rc, said):
             w = said.get(h)
             if w == "not signed in":
                 out.append(f"ok: {name}: derm says {h} not signed in, so the harness ran and answered")
+            elif w == "unknown (exit 126)":
+                # L-R9-2: derm landlock's own refusal, before the harness
+                # ran; the store's and .tmp's checks give its findings.
+                out.append(f"not settled: {name}: derm refused to start {h} (exit 126), before the harness ran")
             else:
                 out.append(f"finding: {name}: derm says {h} {w or 'nothing'}, not 'not signed in'")
     elif kind == "logout":
         out.append(f"ok: {name} exited 0" if rc == 0 else f"finding: {name} exited {rc}, not 0")
     elif kind == "login":
-        out.append(f"ok: {name} reached its prompt" if said["prompts"] else f"finding: {name} never reached its prompt")
+        if said["prompts"]:
+            out.append(f"ok: {name} reached its prompt")
+        elif said.get("network"):
+            # L-R9-1: the request to the sign-in host failed first.
+            out.append(f"not settled: {name}: the request to the sign-in host did not get through (network or "
+                       "tunnel), so the prompt says nothing")
+        else:
+            out.append(f"finding: {name} never reached its prompt")
     return out
 
 
@@ -529,7 +548,7 @@ def main(argv):
     if what == "verbout":
         # M-R8-1: the verb's output, read as it comes; only its summary is
         # written. Stopped (SIGTERM), it still writes it.
-        said = {"errors": 0, "prompts": 0, "claude-code": None, "codex": None}
+        said = {"errors": 0, "prompts": 0, "network": 0, "claude-code": None, "codex": None}
 
         def stop(*_):
             with open(argv[1], "w") as f:
@@ -541,6 +560,7 @@ def main(argv):
             one = summary([raw.decode("utf-8", "replace")])
             said["errors"] += one["errors"]
             said["prompts"] += one["prompts"]
+            said["network"] += one["network"]
             for h in ("claude-code", "codex"):
                 said[h] = one[h] or said[h]
         stop()
@@ -574,7 +594,7 @@ def main(argv):
             print(f"not settled: codex store {when}: {e.strerror}")
             return 0
         if listing == ["no store"]:
-            print(f"ok: codex store {when}: no store")
+            print(f"not settled: codex store {when}: no store")
             return 0
         for x in listing:
             print("list: " + x)

@@ -346,7 +346,8 @@ class Cli(unittest.TestCase):
             p = self.run_cli("verbout", str(out), stdin=text)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
             said = json.loads(out.read_text())
-            self.assertEqual(said, {"errors": 1, "prompts": 1, "claude-code": "not signed in", "codex": "not signed in"})
+            self.assertEqual(said, {"errors": 1, "prompts": 1, "network": 0, "claude-code": "not signed in",
+                                    "codex": "not signed in"})
             self.assertNotIn("ABCD", out.read_text())
             self.assertNotIn("WDJB", out.read_text())
 
@@ -397,7 +398,8 @@ class Cli(unittest.TestCase):
             self.assertEqual([x for x in out if not x.startswith("list: ")],
                              ["ok: codex store after login: 5 names, all within F1's allow-list"])
             out = self.run_cli("store", str(Path(d, "none")), str(os.getuid()), "after status").stdout.splitlines()
-            self.assertEqual(out, ["ok: codex store after status: no store"])
+            # The nit of round 9: no store settles nothing (Codex's login makes it).
+            self.assertEqual(out, ["not settled: codex store after status: no store"])
             out = self.run_cli("tmp", str(Path(d, ".tmp")), str(os.getuid())).stdout
             self.assertTrue(out.startswith("finding:"), out)
 
@@ -484,8 +486,8 @@ class KeptLines(unittest.TestCase):
 
     def test_the_step_keeps_only_through_hits(self):
         text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
-        self.assertNotIn(".hits\"", text.replace('"${SI1[@]}" hits "$s" "$s.hits"', ""))
-        self.assertIn('"${SI1[@]}" hits "$s" "$s.hits"', text)
+        self.assertNotIn(".hits\"", text.replace('"${SI1[@]}" hits "$s" "$T/$1.hits"', ""))
+        self.assertIn('"${SI1[@]}" hits "$s" "$T/$1.hits"', text)
 
 
 class Words(unittest.TestCase):
@@ -543,13 +545,98 @@ class CodexPrompt(unittest.TestCase):
         self.assertEqual(s.summary(["2.\x1b[1CEnter\x1b[1Cthis\x1b[1Cone-time\x1b[1Ccode"])["prompts"], 1)
 
 
+class DeviceRequest(unittest.TestCase):
+    """L-R9-1 (round 9): Codex draws its prompt only after its POST to the
+    device endpoint through derm's tunnel (login/src/device_code_auth.rs
+    request_user_code, :63-97), so a login that failed there says nothing
+    about its start in `/`. Its failure lines are counted, never kept:
+    Codex's own (`finish_login`, cli/src/login.rs:196-206: "Error logging
+    in: " with reqwest's "error sending request ..." or "device code request
+    failed with status N") and derm's tunnel lines after the login
+    (agents/mod.rs at eff60a77)."""
+
+    def test_the_failure_lines(self):
+        for line in ("Error logging in: error sending request for url (https://auth.openai.com/api/accounts/deviceauth/"
+                     "usercode)", "Error logging in: device code request failed with status 403 Forbidden",
+                     "the tunnel could not reach auth.openai.com:443 (refused)", "the tunnel refused: x.example:443",
+                     "derm agents: the sign-in's tunnel did not open: no port"):
+            self.assertEqual(s.summary([line])["network"], 1, line)
+        self.assertEqual(s.summary(["Error logging in: config.toml is not valid"])["network"], 0)
+        self.assertEqual(s.summary(CodexPrompt.TEXT.splitlines())["network"], 0)
+
+    def test_a_login_that_never_got_through_is_not_settled(self):
+        said = {"errors": 0, "prompts": 0, "network": 1, "claude-code": None, "codex": None}
+        self.assertEqual(s.judge("c_login", "login", 1, said)[1],
+                         "not settled: c_login: the request to the sign-in host did not get through (network or "
+                         "tunnel), so the prompt says nothing")
+        # The prompt drawn wins; and with no failure line it stays a finding.
+        self.assertEqual(s.judge("c_login", "login", 124, {**said, "prompts": 1})[1], "ok: c_login reached its prompt")
+        self.assertEqual(s.judge("c_login", "login", 1, {**said, "network": 0})[1],
+                         "finding: c_login never reached its prompt")
+
+
+class Refused(unittest.TestCase):
+    """L-R9-2 (round 9): derm landlock refuses a sign-in with 126 before
+    the harness starts (sign_in_stops: F1's busy and store checks, C47's
+    .env; signin_start: the .tmp check; run/landlock/mod.rs at eff60a77),
+    which derm's status shows as "unknown (exit 126)". The store's and
+    .tmp's own checks give their findings; status says derm refused."""
+
+    def test_exit_126(self):
+        said = {"errors": 0, "prompts": 0, "network": 0, "claude-code": "not signed in", "codex": "unknown (exit 126)"}
+        got = s.judge("status", "status", 0, said)
+        self.assertIn("not settled: status: derm refused to start codex (exit 126), before the harness ran", got)
+        self.assertFalse(any(x.startswith("finding: ") for x in got), got)
+        said["codex"] = "unknown (exit 1)"
+        self.assertTrue(any(x.startswith("finding: status: derm says codex unknown (exit 1)") for x in
+                            s.judge("status", "status", 0, said)))
+
+
+class RawTraces(unittest.TestCase):
+    """L-R9-3 (round 9): a -v trace holds the per-command proxy credential,
+    so it is written under a private folder on the VM's own tmpfs, never
+    in $OUT, removed by a later run if one was killed, and deleted as soon
+    as its last reader is done: none outlives its count."""
+
+    def setUp(self):
+        self.text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
+
+    def test_the_folder(self):
+        self.assertIn("RAW=/run/si1probe\n", self.text)
+        start = self.text.index("\nSTART=$(date")
+        made = self.text.index('rm -rf "$RAW" && mkdir -m 700 "$RAW"')
+        refusals = self.text.index('needs "a VM where $p is not there')
+        self.assertLess(refusals, made)
+        self.assertLess(made, start)
+        self.assertIn('-o "$RAW/$name.strace"', self.text)
+        self.assertNotIn('$T/$name.strace', self.text)
+        self.assertNotIn('"$T"/*.strace', self.text)
+        cleanup = self.text[self.text.index("cleanup() {"):]
+        self.assertIn('"$RAW"', re.search(r"\n\trm -rf (.*)\n", cleanup)[1].split())
+
+    def test_no_raw_trace_outlives_its_count(self):
+        names = re.findall(r"^st (\S+) ", self.text, re.M)
+        self.assertEqual(names, ["status", "logout", "login", "c_logout", "c_login"])
+        for i, name in enumerate(names):
+            begin = self.text.index(f"\nst {name} ")
+            end = self.text.index(f"\nst {names[i + 1]} ") if i + 1 < len(names) else len(self.text)
+            part = self.text[begin:end]
+            gone = part.index(f'rm -f "$RAW/{name}.strace"\n')
+            # Nothing reads it after; nothing else runs before it but its readers.
+            self.assertNotIn(f"{name}.strace", part[gone + len(f'rm -f "$RAW/{name}.strace"'):], name)
+            for line in part[: gone].strip().splitlines()[1:]:
+                self.assertRegex(line.strip(), r"^(rc=|judge |l1 |\"\$\{SI1\[@\]\}\" extract |fail |#)", (name, line))
+        # The hits go to $T, cut; the trace itself never does.
+        self.assertIn('"${SI1[@]}" hits "$s" "$T/$1.hits"', self.text)
+
+
 class Judge(unittest.TestCase):
     """M-R8-1: what each verb must show besides its start: status, derm's
     "not signed in" for both harnesses; logout, exit 0; login, its prompt.
     A harness that fails in `/` gives a finding, never a pass."""
 
     def said(self, **kw):
-        return {"errors": 0, "prompts": 0, "claude-code": None, "codex": None, **kw}
+        return {"errors": 0, "prompts": 0, "network": 0, "claude-code": None, "codex": None, **kw}
 
     def test_status(self):
         good = self.said(**{"claude-code": "not signed in", "codex": "not signed in"})
@@ -777,7 +864,7 @@ class StepL1(unittest.TestCase):
                                      ("c_logout", "codex", "logout"), ("c_login", "codex", "login --device-auth")):
             call = f"l1 {name} {program} {words}\n"
             self.assertIn(call, self.text)
-            self.assertLess(self.text.index(call), self.text.index(f'rm -f "$T/{name}.strace"'), call)
+            self.assertLess(self.text.index(call), self.text.index(f'rm -f "$RAW/{name}.strace"'), call)
 
     def test_every_account_process_ends_before_each_codex_verb(self):
         """The nit of round 8: F1 refuses a Codex sign-in while any process
