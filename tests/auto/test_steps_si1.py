@@ -816,6 +816,10 @@ class ControlLine(unittest.TestCase):
                                "exit_class=auth")
         self.assertEqual(s.control_line([], CLAUDE, str(argv), "no", None),
                          "start_dir=- setting_sources=1 spec_had_signin_tmp=no spec_used=as_derms exit_class=uncounted")
+        # Review round 11's L2: started with no chdir in its own process,
+        # as the controls' claude does (r-20261214-1544): "inherited".
+        lines = [x for x in trace.read_text().splitlines() if 'chdir("/")' not in x]
+        self.assertTrue(s.control_line(lines, CLAUDE, str(argv), "yes", None).startswith("start_dir=inherited "))
 
     def test_the_step_logs_it_for_each_control(self):
         text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
@@ -826,6 +830,66 @@ class ControlLine(unittest.TestCase):
         self.assertIn('"${SI1[@]}" ctlline "$RAW/ctl_$1.strace"', dom)
         self.assertLess(dom.index("ctlline"), dom.index('rm -f "$RAW/ctl_$1.strace" "$T/ctl_$1.said"'))
         self.assertIn('DERM_LANDLOCK_SPEC="$(cat "$T/spec")"', dom)
+
+
+class MainAsTheStepCallsIt(unittest.TestCase):
+    """r-20261214-1544 (eff60a77, suite e2f622a1): `si1probe.py trace` died
+    with "UnboundLocalError: cannot access local variable 'trace'": ctlline's
+    unpacking made `trace` a local of main(), shadowing the function, so
+    the verbs' counts were empty and the verdict could not parse them. Each
+    subcommand runs here through main(), as steps/si1probe.sh calls it,
+    with that run's argument forms."""
+
+    def cli(self, *args, stdin=""):
+        return subprocess.run([sys.executable, "-I", str(REPO / "tests/vm/si1probe.py"), *args], input=stdin,
+                              capture_output=True, text=True, timeout=30)
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d)
+
+    def test_trace(self):
+        # count(): `"${SI1[@]}" trace "$s" "${4:--}"`, a verb's and a control's.
+        f = self.d / "status.strace"
+        f.write_text("\n".join([STATUS_OK, '1234 chdir("/var/lib/derm") = 0']) + "\n")
+        p = self.cli("trace", str(f), "status")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(p.stdout, "0 yes 1 0\n")
+        p = self.cli("trace", str(f), "-")
+        self.assertEqual((p.returncode, p.stderr, p.stdout), (0, "", "0 - - -\n"))
+
+    def test_extract(self):
+        f = self.d / "status.strace"
+        f.write_text(ControlsAtEff60a77.LINE + "\n", encoding="latin1")
+        p = self.cli("extract", str(f), str(self.d), "/tmp/si1cfg")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertTrue((self.d / "project.argv").exists())
+
+    def test_verdict(self):
+        l1 = self.d / "l1"
+        l1.write_text("ok: a\n")
+        p = self.cli("verdict", "0,0,yes", "0,0,yes", "0,0,yes", "yes", "1", "1", "0", "0", str(l1))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+
+    def test_harness(self):
+        f = self.d / "x.strace"
+        f.write_text("\n".join(Start.GOOD) + "\n")
+        p = self.cli("harness", str(f), TMP, "codex", "login", "status")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertTrue(p.stdout.startswith("ok: "), p.stdout)
+
+    def test_verbout_and_judge(self):
+        said = self.d / "status.said"
+        p = self.cli("verbout", str(said), stdin=Words.STATUS)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        p = self.cli("judge", "status", "status", "0", str(said))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(len(p.stdout.splitlines()), 3)
+
+    def test_no_name_in_main_shadows_a_function(self):
+        import inspect
+        funcs = {n for n, v in vars(s).items() if inspect.isfunction(v)}
+        self.assertEqual(sorted(set(s.main.__code__.co_varnames) & funcs), [])
 
 
 class Verdict(unittest.TestCase):
