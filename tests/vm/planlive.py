@@ -130,13 +130,15 @@ ALL_B = "route B for each harness: the vendor confirmed each plan through admitt
 C48 = "refused by C48"
 # C48's own refusal, whole, as derm prints it on one line: `policy_file::refusal`
 # with `plan_known("claude-code")` (opt/g4-b-main policy_file.rs:268-280), after
-# "derm run: " (run/mod.rs:240). No "yet" since opt/g4-b-main 223f0646 (L-A). Review G4v3-M1: three common phrases were
+# "derm run: " (run/mod.rs:240). No "yet" since opt/g4-b-main 223f0646 (L-A), and the cost of a chat
+# without an account in place of offering one since b0bb9bc2 (G4 v6). Review G4v3-M1: three common phrases were
 # also in derm's DRIVEN line and C41's organization-settings refusal.
 C48_LINE = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that program "
             "cannot change; the chat does not start: derm cannot tell whether this account's Claude Code sign-in is "
             "a Team or Enterprise one, whose organization's settings would outrank derm's gate, so a program cannot "
-            "drive a Claude Code chat on an agent account; run Claude Code in a terminal, or without an account; "
-            "not starting the harness")
+            "drive a Claude Code chat on an agent account. Run Claude Code in a terminal. Without an account, a program "
+            "that drives Claude Code can turn derm's gate off and answer its permission asks, so the chat can change "
+            "settings and hooks that later Claude Code chats read; not starting the harness")
 V3_LINE = "Codex: route B, the vendor confirmed its plan through admitted hosts only; Claude Code: " + C48 + \
     ", a chat a program drives does not start on the account"
 # Review R3-L2: what a rewritten stored sign-in does not tell apart.

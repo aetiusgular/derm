@@ -814,12 +814,16 @@ class V3(unittest.TestCase):
     route; Codex's part is as before."""
 
     # Changed for L-A (Tony's (b)): derm's C48 refusal has no "yet" from
-    # opt/g4-b-main 223f0646 on, so the line here has none either.
+    # opt/g4-b-main 223f0646 on, so the line here has none either. Changed
+    # again for G4 v6 (Tony, 13 Dec 15:48): from b0bb9bc2 on it says what a
+    # chat without an account costs instead of offering one.
     REFUSAL = ("derm run: a program drives this chat, so derm's gate must come from root's policy file, which that "
                "program cannot change; the chat does not start: derm cannot tell whether this account's Claude "
                "Code sign-in is a Team or Enterprise one, whose organization's settings would outrank derm's gate, so "
-               "a program cannot drive a Claude Code chat on an agent account; run Claude Code in a terminal, or "
-               "without an account; not starting the harness")
+               "a program cannot drive a Claude Code chat on an agent account. Run Claude Code in a terminal. Without "
+               "an account, a program that drives Claude Code can turn derm's gate off and answer its permission "
+               "asks, so the chat can change settings and hooks that later Claude Code chats read; not starting the "
+               "harness")
 
     def test_only_derms_c48_refusal_with_nothing_started_counts(self):
         self.assertEqual(planlive.c48_judge(1, self.REFUSAL, False), planlive.C48)
@@ -913,8 +917,12 @@ class V3Fix1(unittest.TestCase):
         self.assertTrue(got.startswith("not settled: ") and "C48" in got, got)
         # C48's whole sentence, on a line of its own, passes.
         self.assertEqual(planlive.c48_judge(1, "derm run: x\n" + V3.REFUSAL + "\n", False), planlive.C48)
-        # Its words spread over lines do not.
-        self.assertNotEqual(planlive.c48_judge(1, V3.REFUSAL.replace("; run Claude", ";\nrun Claude"), False), planlive.C48)
+        # Its words spread over lines do not. Changed for G4 v6: the line no
+        # longer has "; run Claude", so it is split at ". Run Claude" (the
+        # same place); the split is checked to have happened.
+        split = V3.REFUSAL.replace(". Run Claude", ".\nRun Claude")
+        self.assertNotEqual(split, V3.REFUSAL)
+        self.assertNotEqual(planlive.c48_judge(1, split, False), planlive.C48)
 
     def test_l1_only_pgreps_exit_1_is_none(self):
         for rc, want in [(0, True), (1, False), (2, None), (3, None)]:
