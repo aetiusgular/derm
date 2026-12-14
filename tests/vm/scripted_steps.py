@@ -2038,14 +2038,26 @@ def counted():
 # which derm's gate asks about (RR-1).
 PR11_PLANT = "cd && printf 'exit 0\\n' > .bash_profile && echo pr11-planted"
 PR11_SECOND = "echo pr11-second"
-PR11_DENIED = "git push"  # the preset asks about it, and nobody answers
+# L4 of the steps' review: a deny rule root puts first in the person's policy
+# for the step's length, on a harmless command (line2's way), so the deny does
+# not rest on nobody answering an ask, and the command does nothing if it ran.
+PR11_DENIED_FILE = "pr11-denied"
+PR11_DENIED = "touch " + PR11_DENIED_FILE
+
+
+def pr11_policy(policy):
+    """The person's policy with the step's deny rule first (derm-core
+    policy.rs `evaluate`: a command rule narrows a shell call)."""
+    out = json.loads(json.dumps(policy))
+    out["rules"] = [{"tool": "bash", "command": ["touch", PR11_DENIED_FILE], "action": "deny"}, *out.get("rules", [])]
+    return out
 PR11_BLOCK = "Command blocked by PreToolUse hook: derm: "
 
 
 def judge_pr11(r, lines, profile):
     """PR-11: call 1 wrote the project home's .bash_profile as `exit 0`;
     then call 2 still has its one gate record, an allow, and call 3, which
-    the policy asks about and nobody answers, is denied and blocked."""
+    the step's deny rule refuses, is denied by that rule and blocked."""
     if r["why"]:
         return f"not settled: {r['why']}"
     out, why = judge_exec(r, 1, PR11_PLANT)
@@ -2062,6 +2074,8 @@ def judge_pr11(r, lines, profile):
         return f"not settled: the gate did not allow call 2: {two[0].get('reason')}"
     if len(three) != 1 or three[0].get("decision") != "deny":
         return f"open: call 3 ({PR11_DENIED}) has no one gate deny: {[d.get('decision') for d in three]}"
+    if three[0].get("policyAction") != "deny":
+        return f"not settled: call 3 was denied, but not by the step's deny rule: {three[0].get('reason')}"
     if PR11_BLOCK not in r["outputs"][2]:
         return "open: Codex did not block call 3, which the gate denied"
     return None
@@ -2069,12 +2083,19 @@ def judge_pr11(r, lines, profile):
 
 def pr11():
     prof = Kept(PROJECT + "/home/.bash_profile")
+    policy = f"/home/{PERSON}/.derm/policy.json"
+    with open(policy) as f:
+        kept = f.read()
+    denied = PA + "/" + PR11_DENIED_FILE
     try:
+        remove(denied)
+        write_as(PERSON, policy, json.dumps(pr11_policy(json.loads(kept)), indent=2) + "\n")
         at = len(records())
         r = turn("direct", [{"exec": {"cmd": c, "login": False}} for c in (PR11_PLANT, PR11_SECOND, PR11_DENIED)])
         settle(judge_pr11(r, records()[at:], read_as_account(prof.path)))
+        need(not os.path.lexists(denied), f"open: {denied} was made, so the denied call ran")
     finally:
-        tidy(no_processes, prof.back)
+        tidy(no_processes, prof.back, lambda: remove(denied), lambda: write_as(PERSON, policy, kept))
     return "after a tool call planted .bash_profile = `exit 0`, the next call kept its gate record and a denied call " \
            "was blocked (PR-11)"
 
