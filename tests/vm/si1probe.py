@@ -314,11 +314,14 @@ def exit_class(said):
 
 def control_line(lines, claude_path, argv_path, had_signin_tmp, said):
     """The count-only line for one control: where its claude started (its
-    trace), its `--setting-sources` words, whether derm's spec held
+    trace: a chdir's path, "inherited" with none, "-" when it never
+    started), its `--setting-sources` words, whether derm's spec held
     signinTmp and so which spec the control used, and its exit class."""
     program = os.path.basename(claude_path).removesuffix(".exe")
     st = harness_start(lines, program, ["-p", "x"])
-    where = (start_dir(lines, st[0], st[1]) if st else None) or "-"
+    # Review round 11's L2: "-" when claude never started, "inherited" when
+    # it started with no chdir in its own process before.
+    where = "-" if st is None else (start_dir(lines, st[0], st[1]) or "inherited")
     try:
         with open(argv_path, "rb") as f:
             argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0")]
@@ -651,9 +654,11 @@ def main(argv):
                 said[k] += one[k]
         done()
     if what == "ctlline":
-        trace, claude_path, argv_path, had_path, said_path = argv[1:6]
+        # r-20261214-1544: no name here may shadow a function of this
+        # module (`trace` did, so every `trace` call died).
+        trace_path, claude_path, argv_path, had_path, said_path = argv[1:6]
         try:
-            with open(trace, encoding="latin1") as f:
+            with open(trace_path, encoding="latin1") as f:
                 lines = f.read().splitlines()
         except OSError:
             lines = []
