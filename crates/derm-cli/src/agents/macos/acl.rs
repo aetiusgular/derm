@@ -69,7 +69,19 @@ fn deny_only(acl: Owned, what: &Path) -> Result<(), String> {
         // `archive_disk_acl_darwin.c`, V by read).
         // SAFETY: `acl.0` is a live `acl_t`; `entry` is written by the call.
         if unsafe { ffi::acl_get_entry(acl.0, id, &mut entry) } != 0 {
-            return Ok(());
+            // Review F4: only the end of the list ends the walk. Apple's
+            // `acl_get_entry` sets EINVAL past the last entry (I; CI's "a
+            // deny entry alone" start shows it), and any other error
+            // refuses, so a failure partway never passes the entries after
+            // it.
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                return Ok(());
+            }
+            return Err(format!(
+                "{}: its ACL's entries cannot be read: {e}",
+                what.display()
+            ));
         }
         let mut tag: std::ffi::c_int = 0;
         // SAFETY: `entry` was just handed out by `acl_get_entry` for `acl`.

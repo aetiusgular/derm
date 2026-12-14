@@ -53,7 +53,7 @@ impl MacHost {
             lib_root: PathBuf::from("/"),
             lib_owner: 0,
             plans: home.join(".derm").join("plans"),
-            pins: super::macos::harness_pins::pins_for(std::env::consts::ARCH),
+            pins: super::macos::harness_pins::pins_here(),
             standins: super::macos::harness_pins::STANDINS,
         }
     }

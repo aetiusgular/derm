@@ -168,9 +168,34 @@ harness_out() {
 		if [ "$DRY" = 0 ] && [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
 	done
 }
+# Review F1: a stop in step 1b, in a run that made derm's root folders,
+# takes step 1 back too: its root copies, the undo and install.sha256, each
+# only as a regular file and not a link, then the folders by rmdir (never
+# "rm -r"). The undo needs a registry, which step 4 writes, so without this
+# nothing of derm's would remove them. An upgrade's folders were there
+# before; its new copies stay, and its chats fail closed until a re-run.
+NEW_LIB=0
+NEW_ETC=0
+IN_1B=0
+step1_back() {
+	if [ "$DRY" != 0 ] || [ "$IN_1B" != 1 ]; then return 0; fi
+	if [ "$NEW_LIB" = 1 ]; then
+		for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$ROOT_LIB/bin/claude" "$ROOT_LIB/bin/codex"; do
+			if [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
+		done
+		for d in "$ROOT_LIB/agent-user" "$ROOT_LIB/bin" "$ROOT_LIB"; do
+			if [ -d "$d" ] && [ ! -L "$d" ]; then /bin/rmdir "$d" 2>/dev/null || true; fi
+		done
+	fi
+	if [ "$NEW_ETC" = 1 ]; then
+		if [ -f "$SUMS" ] && [ ! -L "$SUMS" ]; then /bin/rm -f "$SUMS"; fi
+		if [ -d "$ETC_DERM" ] && [ ! -L "$ETC_DERM" ]; then /bin/rmdir "$ETC_DERM" 2>/dev/null || true; fi
+	fi
+}
 all_out() {
 	src_out
 	harness_out
+	step1_back
 	ask_out
 }
 trap all_out EXIT
@@ -238,6 +263,10 @@ fi
 
 say "1. derm's root copy (contract C6)"
 if [ "$DRY" = 0 ]; then root_folders /usr/local/lib; fi
+if [ "$DRY" = 0 ]; then
+	if [ ! -e "$ROOT_LIB" ] && [ ! -L "$ROOT_LIB" ]; then NEW_LIB=1; fi
+	if [ ! -e "$ETC_DERM" ] && [ ! -L "$ETC_DERM" ]; then NEW_ETC=1; fi
+fi
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB" "$ROOT_LIB/bin" "$ETC_DERM"
 if [ "$DRY" = 0 ]; then root_folders "$ROOT_LIB/bin"; root_folders "$ETC_DERM"; fi
 # Fix 4 (review 3 L1): install(1) gives the copy it makes its source's ACL
@@ -277,9 +306,15 @@ if [ "$DRY" = 0 ]; then
 fi
 
 say "1b. the harnesses' root copies (G2a line 4), each checked against derm's pins before it goes in"
-# A stop here makes no account and leaves derm's own root copies of step 1:
-# running install.sh again finishes; the undo needs an account to remove.
-STOP_1B="no account was made; run install.sh again to finish (derm's root copies of step 1 stay)"
+# A stop here makes no account. In a run that made derm's root folders,
+# step 1 is taken back (step1_back, review F1); on an upgrade its new copies
+# stay. Either way running install.sh again finishes.
+if [ "$NEW_LIB" = 1 ]; then
+	STOP_1B="no account was made, and step 1's root copies are taken back; run install.sh again"
+else
+	STOP_1B="no account was made; derm's root copies of step 1 stay ($ROOT_LIB was there before): run install.sh again to finish"
+fi
+IN_1B=1
 # One pins line, nine fields (`macos-harness-pins`), each shape checked
 # (review N4): the program, the arch, the registry URL with the slash after
 # its host and no "..", sizes as digits, sha256s as 64 lower-case hex, a
@@ -375,6 +410,7 @@ EOF
 	done
 	harness_out
 fi
+IN_1B=0
 
 say "2. SSH (contract C9): $SSHD_DROPIN"
 if [ -f "$SSHD_CONFIG" ] && grep -Eq '^[[:space:]]*[Ii]nclude[[:space:]]+(/private)?/etc/ssh/sshd_config\.d/\*' "$SSHD_CONFIG"; then

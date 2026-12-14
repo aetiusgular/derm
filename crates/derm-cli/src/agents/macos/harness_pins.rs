@@ -97,9 +97,19 @@ pub(crate) fn pins_for(arch: &str) -> Vec<&'static Pin> {
     PINS.iter().filter(|p| p.arch == arch).collect()
 }
 
-/// Review F5: the pins for a build of `os` and `arch` (red-test stub).
-pub(crate) fn pins_for_target(_os: &str, arch: &str) -> Vec<&'static Pin> {
-    pins_for(arch)
+/// Review F5: the pins for a build of `os` and `arch`: macOS's only, so a
+/// Linux build of any arch has none to print or check against.
+pub(crate) fn pins_for_target(os: &str, arch: &str) -> Vec<&'static Pin> {
+    if os == "macos" {
+        pins_for(arch)
+    } else {
+        Vec::new()
+    }
+}
+
+/// The pins for this build.
+pub(crate) fn pins_here() -> Vec<&'static Pin> {
+    pins_for_target(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// `derm agents macos-harness-pins`: one line per pin, nine fields split by
@@ -136,7 +146,7 @@ impl Trust<'static> {
         Trust {
             from: Path::new("/"),
             owner: 0,
-            pins: pins_for(std::env::consts::ARCH),
+            pins: pins_here(),
             standins: STANDINS,
         }
     }

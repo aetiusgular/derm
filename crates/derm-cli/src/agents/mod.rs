@@ -602,8 +602,8 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     // real ones only, S4), and its bounded copy (root only; refused in a
     // default build on macOS by `off::verb` in `main`, and by itself).
     if verb == Some("macos-harness-pins") && args.len() == 1 {
-        use macos::harness_pins::{pins_for, pins_text};
-        let _ = write!(ctx.out, "{}", pins_text(&pins_for(std::env::consts::ARCH)));
+        use macos::harness_pins::{pins_here, pins_text};
+        let _ = write!(ctx.out, "{}", pins_text(&pins_here()));
         return 0;
     }
     if verb == Some("macos-harness-take") {
