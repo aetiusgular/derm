@@ -187,7 +187,7 @@ cmp -s "$DROPIN" <("$PY" -I "$HELPER" nftables-dropin); expect "...is the one ac
 expect "...its folder" "755 root" "$(stat -c '%a %U' "$(dirname "$DROPIN")")"
 
 case_ "the sign-in store and the projects' parent (lane PF, contracts/projects.md 2.2)"
-for d in signin signin/claude-code signin/codex signin/pi projects; do
+for d in signin signin/claude-code signin/codex signin/pi signin/.tmp projects; do
 	expect "max1 $d" "700 derm-max1 derm-agents directory" "$(stat -c '%a %U %G %F' "/var/lib/derm/agents/max1/$d")"
 done
 

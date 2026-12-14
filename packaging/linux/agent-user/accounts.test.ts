@@ -208,6 +208,9 @@ describe.skipIf(process.platform !== "linux")("agent accounts (Linux)", () => {
     expect(text).toMatch(/^PROJECTS = "projects"$/m);
     expect(rust).toContain('pub const SIGNIN: &str = "signin";');
     expect(rust).toContain('pub const PROJECTS: &str = "projects";');
+    // SI-1 F3: the sign-in commands' own temporary folder.
+    expect(text).toMatch(/^SIGNIN_TMP = "\.tmp"$/m);
+    expect(rust).toContain('pub const SIGNIN_TMP: &str = ".tmp";');
   });
 
   it("puts nothing root runs in a folder root does not keep alone (AI-8)", () => {

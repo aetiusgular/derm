@@ -140,6 +140,20 @@ pub mod layout {
     pub fn signin_dir(account_home: &str, harness: &str) -> String {
         format!("{}/{SIGNIN}/{harness}", account_home.trim_end_matches('/'))
     }
+
+    /// SI-1 F3: `<account home>/signin/.tmp`, the sign-in commands' own
+    /// temporary folder (`TMPDIR`, `CLAUDE_CODE_TMPDIR`) in place of the
+    /// `/tmp` every chat of the account shares. Beside the harness folders,
+    /// never inside one, so no chat's domain grants it: a project chat gets
+    /// only `signin/<harness>` (`run/user/project.rs` `project_writable`).
+    /// The installer makes it, and `derm landlock` makes it as the account
+    /// when it is missing.
+    pub const SIGNIN_TMP: &str = ".tmp";
+
+    /// `<account home>/signin/.tmp` ([`SIGNIN_TMP`]).
+    pub fn signin_tmp(account_home: &str) -> String {
+        signin_dir(account_home, SIGNIN_TMP)
+    }
 }
 
 #[cfg(test)]

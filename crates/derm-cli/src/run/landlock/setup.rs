@@ -693,6 +693,40 @@ fn codex_dotenv_refusal(codex: &OwnedFd, codex_home: &str) -> Result<(), String>
     ))
 }
 
+/// SI-1 F3 (docs/si1_signin_research.md section 5; review R3-N2, R4-L3):
+/// the sign-in's own temporary folder at `path`, `<home>/signin/.tmp`, as
+/// the account and before the domain. `<home>/signin` is opened with no
+/// link followed ([`super::rule_fd`]: only a root-owned link on the way, as
+/// merged `/usr`'s); `.tmp` is made there with `mkdirat`, 0700, when it is
+/// missing, then opened `O_NOFOLLOW | O_DIRECTORY` and refused, named, when
+/// it is a link, not a folder, not this account's, or not 0700
+/// ([`private_dir`]). `<home>/signin` is the account's 0700 folder that no
+/// chat's domain grants (round 3, Check 3), so the account making `.tmp`
+/// itself is as safe as root making it. Without `<home>/signin` (the
+/// installer's) nothing is made.
+pub(crate) fn signin_tmp(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    let (Some(parent), Some(name)) = (p.parent(), p.file_name().and_then(|n| n.to_str())) else {
+        return Err(format!("{path}: not a folder's path"));
+    };
+    let parent_shown = parent.to_string_lossy();
+    let Some(at) = super::rule_fd(&parent_shown)? else {
+        return Err(format!(
+            "{parent_shown} is missing; the installer makes it (`derm agents add`)"
+        ));
+    };
+    let at: OwnedFd = at.into();
+    let st = fstat(at.as_raw_fd())?;
+    if st.st_mode & libc::S_IFMT != libc::S_IFDIR || st.st_uid != euid() {
+        return Err(format!(
+            "{parent_shown} is not a folder of this account's; the sign-in does not start"
+        ));
+    }
+    private_dir(&at, name, euid(), path)
+        .map(drop)
+        .map_err(|e| format!("{e}; the sign-in does not start"))
+}
+
 /// Review R2's rest: an agent account's Claude Code reads its user settings
 /// from `<project home>/.claude/settings.json`, which the chat writes, and
 /// applies its `env` over the process's (2.1.322; review run "st6"). derm
@@ -1635,6 +1669,106 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(super::super::codex_home_stops(&spec, &none), None);
         assert_eq!(codex_home_refusal("/nowhere/at/all"), Ok(()));
+    }
+
+    /// SI-1 F3 (red first; review R4-L3): the sign-in's own temporary
+    /// folder, `<home>/signin/.tmp`, is made by the account with `mkdirat`
+    /// under a no-follow descriptor of `<home>/signin` when it is missing,
+    /// kept when it is right, and refused, named, when it is a link, not a
+    /// folder, not the account's, or not 0700. With no `signin` folder
+    /// nothing is made.
+    #[test]
+    fn si1_f3_the_sign_ins_temp_folder_is_made_when_missing_and_refused_when_wrong() {
+        let a = account();
+        let signin = a.0.join("signin");
+        std::fs::create_dir_all(&signin).unwrap();
+        std::fs::set_permissions(&signin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tmp = signin.join(".tmp");
+        let at = tmp.to_str().unwrap();
+        // Missing: made.
+        assert_eq!(signin_tmp(at), Ok(()));
+        let m = std::fs::symlink_metadata(&tmp).expect("made");
+        assert!(m.is_dir());
+        assert_eq!(m.mode() & 0o7777, 0o700);
+        assert_eq!(m.uid(), euid());
+        // Right: kept.
+        std::fs::write(tmp.join("left"), "x").unwrap();
+        assert_eq!(signin_tmp(at), Ok(()));
+        assert!(tmp.join("left").exists());
+        // Wrong: refused.
+        let refused = |what: &str| {
+            let e = signin_tmp(at).expect_err(what);
+            assert!(e.contains(at), "{what}: {e}");
+        };
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        refused("0755");
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if euid() == 0 {
+            std::os::unix::fs::chown(&tmp, Some(65534), None).unwrap();
+            refused("another user's");
+            std::os::unix::fs::chown(&tmp, Some(0), None).unwrap();
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+        let elsewhere = a.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &tmp).unwrap();
+        refused("a link to a 0700 folder of the account's");
+        assert!(std::fs::symlink_metadata(&tmp).unwrap().is_symlink());
+        std::fs::remove_file(&tmp).unwrap();
+        std::fs::write(&tmp, "").unwrap();
+        refused("a file");
+        std::fs::remove_file(&tmp).unwrap();
+        // No `signin` folder (the installer's): not made.
+        std::fs::remove_dir(&signin).unwrap();
+        assert!(signin_tmp(at).is_err());
+        assert!(std::fs::symlink_metadata(&signin).is_err());
+    }
+
+    /// SI-1 F3 (red first): a sign-in command starts in `/`, which only
+    /// root changes, not the person's working folder, with `TMPDIR` and
+    /// `CLAUDE_CODE_TMPDIR` at its own temporary folder, made first; a
+    /// chat's command keeps its working folder and gets neither.
+    #[test]
+    fn si1_f3_a_sign_in_command_starts_in_root_with_its_own_temp_folder() {
+        let a = account();
+        let signin = a.0.join("signin");
+        std::fs::create_dir_all(&signin).unwrap();
+        std::fs::set_permissions(&signin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let tmp = signin.join(".tmp").to_string_lossy().into_owned();
+        let spec = super::super::Spec {
+            signin_tmp: Some(tmp.clone()),
+            ..Default::default()
+        };
+        let argv = ["/usr/bin/env".to_string(), "true".into()];
+        let extra = super::super::signin_start(&spec).unwrap();
+        assert!(std::fs::symlink_metadata(&tmp).unwrap().is_dir(), "made");
+        let c = super::super::harness_command(&spec, &argv, &extra);
+        assert_eq!(c.get_current_dir(), Some(Path::new("/")));
+        let envs: Vec<(String, Option<String>)> = c
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for k in ["TMPDIR", "CLAUDE_CODE_TMPDIR"] {
+            assert!(
+                envs.contains(&(k.into(), Some(tmp.clone()))),
+                "{k}: {envs:?}"
+            );
+        }
+        assert!(envs.contains(&(super::super::SPEC_VAR.into(), None)));
+        // A wrong one stops it.
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::super::signin_start(&spec).is_err());
+        // A chat's command.
+        let chat = super::super::Spec::default();
+        assert_eq!(super::super::signin_start(&chat), Ok(Vec::new()));
+        let c = super::super::harness_command(&chat, &argv, &[]);
+        assert_eq!(c.get_current_dir(), None);
     }
 
     fn pi_store(a: &Tmp) {

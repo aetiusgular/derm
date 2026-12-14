@@ -449,6 +449,11 @@ fn login_spec(a: &Account, harness: &str) -> String {
         require_scopes: true,
     });
     spec.codex_home = (harness == "codex").then(|| signin::store_dir(&a.home, harness));
+    // SI-1 F3: the sign-in's own temporary folder, not the `/tmp` every
+    // chat of the account writes; `derm landlock` makes or checks it as the
+    // account and starts the command in `/` with `TMPDIR` and
+    // `CLAUDE_CODE_TMPDIR` there.
+    spec.signin_tmp = Some(derm_core::project::layout::signin_tmp(&a.home));
     serde_json::to_string(&spec).unwrap_or_default()
 }
 
@@ -1821,6 +1826,12 @@ fn as_account(
         Vec::new()
     };
     let mut c = sudo(ctx);
+    // SI-1 F3: sudo, and so `derm landlock` and the harness, start in `/`,
+    // which only root changes, never in the person's working folder, where
+    // a chat of the account may have left a `.claude/settings.json` (`/tmp`,
+    // `/var/tmp`, `/dev/shm`; docs/si1_signin_research.md section 2.4).
+    // `derm landlock` starts the harness in `/` again itself.
+    c.current_dir("/");
     c.env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(a, h.id));
     let mut keep = crate::agents::LANDLOCK_SPEC_VAR.to_string();
     if let Some(url) = proxy {
