@@ -299,11 +299,40 @@ jobs:
           case "$t" in /*) ;; *) t="$PWD/$t" ;; esac
           [ -x "$t" ] || { echo "::error::no derm test binary in cargo's output"; exit 1; }
           echo "tests=$t" >>"$GITHUB_OUTPUT"
+      # G2a line 4 (lane_2_rootcopies_research.md section 9; review C1,
+      # E3): the pinned harness tarballs, fetched once per job as the
+      # runner's user from the URLs the test build prints, then moved by
+      # root into a root-only folder, which each install's --harness-cache
+      # takes; the installer checks every byte against its pin as root.
+      # Fallback if /private/var/root ever fails install.sh's root_folders
+      # or ACL rule on an image: /private/var/db/derm-ci-harness-cache.
+      - name: harness cache
+        id: cache
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dl="$RUNNER_TEMP/derm-harness-dl" hc=/private/var/root/derm-harness-cache
+          mkdir -p "$dl"
+          env -i DERM_TEST_HOME=record target/accounts-test/debug/derm agents macos-harness-pins >"$dl/pins"
+          [ -s "$dl/pins" ] || { echo "::error::the test build printed no harness pins"; exit 1; }
+          while read -r _ _ url bytes _; do
+            curl -q --proto =https --fail -sS --max-filesize "$bytes" -o "$dl/${url##*/}" "$url"
+          done <"$dl/pins"
+          sudo install -d -o root -g wheel -m 0700 "$hc"
+          sudo chmod -N "$hc"
+          for f in "$dl"/*.tgz; do
+            sudo sh -c 'cat <"$1" >"$2" && chown root:wheel "$2" && chmod 0600 "$2"' sh "$f" "$hc/${f##*/}"
+          done
+          rm -rf "$dl"
+          sudo ls -le "$hc"
       # Tony's C18 (b), G1 line 5: a default build refuses macOS accounts.
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/accounts-test/debug/derm" scripts/auto/ci/macos-accounts-off.sh
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" scripts/auto/ci/root-macos.sh
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/debug/derm" "DERM_CI_DERM_TEST=$PWD/target/accounts-test/debug/derm" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/macos-accounts-off.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_TESTS=${{ steps.build.outputs.tests }}" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos.sh
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
       # M1-4: a real `derm run --account` chat with a real daemon.
-      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" scripts/auto/ci/root-macos-chat.sh
+      - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
   node:
     runs-on: ubuntu-24.04

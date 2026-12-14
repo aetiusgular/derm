@@ -26,6 +26,11 @@ LIB=/usr/local/lib/derm REG=/private/etc/derm SLUG=cioff S=/private/tmp/derm-off
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
 for d in "$LIB" "$REG" /private/var/lib/derm "$S"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+# G2a line 4: CI's echo stand-in (S5), and the root-only folder of the pinned
+# tarballs the workflow fetched once (C1).
+SA="$(cd "$(dirname "$0")" && pwd)/standin"
+HCARGS=()
+[ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
 SET="$PH/.derm/settings.json"
 PASSED=0 FAILED=0
@@ -102,20 +107,36 @@ off "install.sh with a default build" sh "$PKG/install.sh" --account "$SLUG" --s
 undo >/dev/null
 
 # An account a test build made (as derm-m1 on Tony's Mac).
-sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
+sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM_TEST" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 && ok "a test build's install: exit 0" || { bad "a test build's install"; tail -6 "$S/install.out"; }
 runs "an account is here"
 off "an account is here: no --account, no default" derm "$D" run claude-code --boundary none --no-daemon
 off "install.sh over it with a default build" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$D" --yes
 # The default build as the root copies too: what it still does there.
 for f in derm derm-macos-account; do install -o root -g wheel -m 0755 "$D" "$LIB/bin/$f"; done
 shasum -a 256 "$LIB/bin/derm" "$LIB/bin/derm-macos-account" "$LIB/agent-user/uninstall.sh" >"$REG/install.sha256"
-install -o root -g wheel -m 0755 /bin/echo "$LIB/bin/codex"
 printf 'DERM_CHAT_TOKEN=ci-not-a-token-0123456789abcdef\n' >"$S/cplan" && printf 'TERM=xterm\n' >"$S/lplan" && chown "$P" "$S/cplan" "$S/lplan" && chmod 0600 "$S/cplan" "$S/lplan"
 helper() { derm /usr/bin/sudo -n -- "$LIB/bin/derm-macos-account" "$@"; }
+# G2a line 4 (S2 a; N6 the order): first the real pinned codex, which the
+# test build's install put there, signs out through the default build's
+# helper (the sign-out stays reachable); then CI's echo stand-in, which only
+# the test build pins, goes over it.
+out="$(helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" logout 2>&1)"; code=$?
+echo "  note: the default build's sign-out of the real pinned codex: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-300)"
+case "$out" in *"derm-macos-account: refused"*) bad "the default build refused the real pinned codex's sign-out" ;; esac
+install -o root -g wheel -m 0755 "$SA/codex-echo.sh" "$LIB/bin/codex"
 off "the helper's chat start" helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/codex" --plan "$S/cplan" -- "$LIB/bin/codex" x
 off "the helper's sign-in" helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" login --device-auth
-out="$(helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" logout)"
-[ "$out" = logout ] && ok "the helper's sign-out runs" || bad "the helper's sign-out: $out"
+# Changed assertion (G2a line 4, S2 a), recorded: this was "the helper's
+# sign-out runs" (the stand-in printed "logout"). The helper now checks a
+# harness's pin before every run as the account, a sign-out included, and a
+# default build has no stand-in table: the stand-in the test build accepts
+# (root-macos.sh) is refused here by its hash. The sign-out's reach is the
+# real codex's line above.
+out="$(helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" logout 2>&1)"; code=$?
+case "$code:$out" in
+1:*"derm-macos-account: refused: "*"is not the pinned copy of codex"*) ok "the default build refuses CI's stand-in at sign-out by its hash" ;;
+*) bad "the default build's sign-out of CI's stand-in: exit $code: $out" ;;
+esac
 out="$(helper --sweep-only --account "$A" --home "$H")" && ok "--sweep-only: exit 0" || bad "--sweep-only: $out"
 out="$(derm "$D" agents list)" && case "$out" in *"$A"*) true ;; *) false ;; esac && ok "derm agents list names the account" || bad "agents list: $out"
 out="$(derm /usr/bin/sudo -n "$LIB/bin/derm" agents check 2>&1; "$LIB/bin/derm" agents check 2>&1)"

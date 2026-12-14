@@ -27,6 +27,11 @@ LIB=/usr/local/lib/derm SLUG=cim15 S=/private/tmp/derm-m15
 A=derm-$SLUG H=/private/var/lib/derm/agents/$SLUG
 for d in "$LIB" /private/etc/derm /private/var/lib/derm "$S"; do [ -e "$d" ] && { echo "$d exists; this test starts from none" >&2; exit 2; }; done
 PKG="$(cd "$(dirname "$0")/../../.." && pwd)/packaging/macos/agent-user"
+# G2a line 4: CI's checked-in stand-ins (S5), and the root-only folder of the
+# pinned tarballs the workflow fetched once (C1).
+SA="$(cd "$(dirname "$0")" && pwd)/standin"
+HCARGS=()
+[ -n "${DERM_CI_HARNESS_CACHE:-}" ] && HCARGS=(--harness-cache "$DERM_CI_HARNESS_CACHE")
 PH="$(dscl . -read "/Users/$P" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')"
 RUN="$PH/Library/Application Support/derm"
 PASSED=0 FAILED=0 DAEMON=""
@@ -48,31 +53,7 @@ DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 
 echo "== one real account chat (M1-4)"
-sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
-cat >"$S/claude" <<'EOF'
-#!/bin/bash
-# The stand-in harness: never prints the token.
-say() { echo "S $*"; }
-t="$(cat "$DERM_CHAT_TOKEN_FILE" 2>&1)"
-say "user=$(id -un) cwd=$PWD"
-say "token-file=$DERM_CHAT_TOKEN_FILE length=${#t}"
-say "names=$(env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')"
-say "token-in-env=$(env | grep -cF -- "$t")"
-say "token-in-args=$(printf '%s\n' "$@" | grep -cF -- "$t")"
-w() { if (echo x >"$2/derm-ci-x") 2>/dev/null; then say "write-$1=yes"; rm -f "$2/derm-ci-x"; else say "write-$1=no"; fi; }
-w cwd "$PWD"; w tmp "$TMPDIR"; w home "$HOME"
-say "tap=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/models" 2>&1 | tr '\n' ' ')"
-say "otlp=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/logs" 2>&1 | tr '\n' ' ')"
-say "net=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://api.anthropic.com/ 2>&1 | tr '\n' ' ')"
-say "addr=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/ 2>&1 | tr '\n' ' ')"
-say "store=$(ls "$CLAUDE_SECURESTORAGE_CONFIG_DIR" 2>&1 | tr '\n' ' ')"
-say "headers-script=$("$(dirname "$DERM_CHAT_TOKEN_FILE")/otel-headers.sh" 2>&1 | grep -cF -- "$t")"
-say "socket=$(ls -l "$DERM_DAEMON_SOCKET" 2>&1 | tr '\n' ' ')"
-say "hook=$(printf '{"session_id":"s1","transcript_path":"/dev/null","cwd":"%s","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo hi"},"tool_use_id":"toolu_ci"}' "$PWD" | /usr/local/lib/derm/bin/derm hook claude-code pre --run-chat "$DERM_CHAT_ID" 2>&1 | tr '\n' ' ') exit=${PIPESTATUS[1]}"
-i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
-say "done"
-EOF
-install -o root -g wheel -m 0755 "$S/claude" "$LIB/bin/claude"
+sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
 as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
@@ -80,6 +61,21 @@ for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ]
 as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
 # No terminal here, so no one to ask: the sign-in's ask is another test's.
 as "$P" "$DERM_CI_DERM" signin mode claude-code auto || bad "derm signin mode"
+# G2a line 4, test 4: the installed Claude Code with its last byte changed
+# (root's, 0755) is refused by the helper's pin check, naming it, and no
+# harness runs.
+cp "$LIB/bin/claude" "$S/claude.other" && printf 'x' | dd of="$S/claude.other" bs=1 seek="$(($(stat -f %z "$S/claude.other") - 1))" conv=notrunc 2>/dev/null
+cmp -s "$LIB/bin/claude" "$S/claude.other" && bad "the changed copy is the same bytes"
+install -o root -g wheel -m 0755 "$S/claude.other" "$LIB/bin/claude"
+(cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$SLUG" --boundary none -- -p hi </dev/null >"$S/log/other" 2>&1); code=$?
+if [ "$code" != 0 ] && grep -q "derm-macos-account: refused: .*is not the pinned copy of claude" "$S/log/other"; then ok "a Claude Code copy that is not its pin is refused (test 4)"; else
+	bad "a Claude Code copy that is not its pin: exit $code"
+	tail -6 "$S/log/other" | cut -c1-600 | sed 's/^/    /'
+fi
+rm -f "$S/claude.other"
+# The stand-in harness (S5): a root-owned checked-in script under Claude
+# Code's name that says what it finds; the test build pins it as claude.
+install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
 chat() { (cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/chat" 2>&1); echo $? >"$S/code"; }
 chat -p hi &
 for _ in $(seq 1 100); do ls "$H"/chats/*/token >/dev/null 2>&1 && break; [ -s "$S/code" ] && break; sleep 0.1; done
