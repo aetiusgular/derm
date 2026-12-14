@@ -1,10 +1,10 @@
 # tag: auto
-# harness: claude-code
+# harness: claude-code,codex
 # signin: no
 # qwen: no
-# timeout: 900
+# timeout: 1500
 # kernel: yes
-# source: docs/si1_signin_research.md section 6 (draft 4, review rounds 1-4, with round 4's lows and nits): does a sign-in started in /tmp run a project apiKeyHelper a chat planted?
+# source: docs/si1_signin_research.md section 6 (draft 4, review rounds 1-4, with round 4's lows and nits; round 7 of the steps' review, L-R7-1 to L-R7-4): does a sign-in started in /tmp run a project apiKeyHelper a chat planted? And L1 of docs si1_build_review.md (lane/si1-signin eff60a77), with no sign-in: do derm's sign-in verbs start Claude Code and Codex as that fix says?
 #
 # By name only, never in ORDER. No sign-in anywhere: `signin: no` starts the
 # VM without the sign-in volume, and the step refuses if it is there. Without
@@ -18,9 +18,10 @@
 #    appends the uid to /tmp/si1probe.ran.
 # 2. As the person, from /tmp, derm's three verbs (status, logout, login for
 #    claude-code), each under strace -f. A verb counts as having started claude
-#    only on a successful execve (`= 0`, or its pid's `<... execve resumed>`
-#    line `= 0`) of a program named claude with argv ending `auth <verb>`
-#    (R4-L1).
+#    only on a successful execve (`= 0`, padded or not; or `= 0` on the
+#    `<... execve resumed>` line of its pid, or of the leader strace names
+#    when a thread exec'd it) of a program named claude with argv ending
+#    `auth <verb>` (R4-L1, L-R7-1).
 # 3. Controls, as the account from /tmp in derm's own sign-in domain, from
 #    derm's own line read from the status trace: control-project (the planted
 #    helper must run), control-f2 (with --setting-sources=, it must not),
@@ -29,11 +30,38 @@
 #    control-f2live's own check that the planted helper did not run proves
 #    nothing by itself (R4-N3): there the flag helper outranks the project
 #    helper whether or not F2 holds. The F2 check is control-f2; control-
-#    f2live only shows that such a run reaches the helper call.
-# 4. The verdict: the verbs first, then the controls (si1probe.py `verdict`).
+#    f2live only shows that such a run reaches the helper call. After each
+#    control the account's processes matching the step's pattern are
+#    killed: timeout's SIGKILL reaches sudo, not the claude it started, and
+#    a claude left running could call the planted helper in the next one
+#    (L-R7-4).
+# 4. L1 of the SI-1 fix build's review (eff60a77, docs si1_build_review.md),
+#    on derm's real verbs with no sign-in: Claude Code's three verbs and
+#    Codex's status (in derm's status), logout and `login --device-auth`
+#    (cut off by its timeout, no code pasted), all from /tmp. Each verb is
+#    traced with -v, and before its trace is deleted the harness derm
+#    started (its first exec; npm's Codex wrapper starts a child) must have
+#    started in `/`, by a chdir in its own process, with TMPDIR and
+#    CLAUDE_CODE_TMPDIR at <home>/signin/.tmp. Each verb's output goes
+#    through `si1probe.py optwords`, which counts unknown-option and usage
+#    error lines (`--setting-sources=` among the words derm adds) and keeps
+#    none of it: a device login prints a sign-in code. After each verb that
+#    runs Codex, the Codex store is listed (kind, mode, owner and name, one
+#    level into log and tmp; no size, no content) against F1's allow-list
+#    (setup.rs:696-751), and a name off it is a finding. At the end
+#    <home>/signin/.tmp must be a folder, 0700, the account's.
+# 5. The verdict: the verbs first, then the controls (si1probe.py `verdict`),
+#    then L1: a finding, then a check that could not be made.
 #
-# What the step leaves (R4-L2): a names-only inventory of the account home
-# and /tmp (`find -xdev`) is taken before anything is planted. At the end,
+# Time: five straced verbs at 160 s at most, four controls at 65 s, the
+# lists, hashes and the clean-up: under 1100 s, within 1500.
+#
+# What the step leaves (R4-L2, L-R7-2, L-R7-3): it refuses (exit 78) when a
+# name it makes and removes (/tmp/.claude, the markers, the scratch folders)
+# is already there, and a refused run kills and removes nothing. A
+# names-only inventory of the account home and /tmp (`find -xdev`), and the
+# sha256 of each regular file there, are taken before anything is planted
+# (the list stays in $OUT/si1/hash.before, on the rig). At the end,
 # if the account had no processes before the step, every process of the
 # account is killed; else only the step's pattern, and the log says so. Then,
 # as root, the step removes the top-most new paths: every new one under the
@@ -42,15 +70,20 @@
 # last part, but the kernel follows links in its leading parts; with every
 # account process dead, nothing can swap a parent folder for a link between
 # the inventory and the removal. The log says removed=<n>, counting only
-# paths that were still there.
+# paths that were still there. The clean-up restores no file the verbs
+# deleted or rewrote (the store's files after logout, a .claude.json that
+# was there): the log names each one with its sha256 before and after.
 . "$(dirname "$0")/../lib.sh"
 T="$OUT/si1"; RAN=/tmp/si1probe.ran; LIVE=/tmp/si1probe.live; CTL=/tmp/si1probe.control
 CH=/tmp/si1ctl.home; CFG=/tmp/si1cfg
-KILL='claude|derm landlock|derm agents|si1probe'
+KILL='claude|codex|derm landlock|derm agents|si1probe'
 SI1=(python3 -I "$VM_DIR/si1probe.py")
 START=""; ACCT_BEFORE=""
 inv() { find "$ACCOUNT_HOME" /tmp -xdev -printf '%p\n' 2>/dev/null | LC_ALL=C sort; }
+cleanup_hashes() { "${SI1[@]}" hashes "$ACCOUNT_HOME" /tmp; }
 cleanup() {
+	# L-R7-2: a refusal, before the start, kills and removes nothing.
+	[ -n "$START" ] || return 0
 	pkill -KILL -u "$PERSON" -f "$KILL" || true
 	if [ "$ACCT_BEFORE" = 0 ]; then
 		local tries=50
@@ -65,7 +98,11 @@ cleanup() {
 		[ -n "$ACCT_BEFORE" ] && log "SI1 cleanup: $ACCOUNT_USER had $ACCT_BEFORE processes before the step; only the step's pattern was killed"
 	fi
 	rm -rf /tmp/.claude "$RAN" "$LIVE" "$CTL" "$CH" "$CFG" "$T"/*.strace "$T"/*.argv "$T/spec" "$T/claude.path"
-	if [ -f "$T/inv.before" ] && [ -n "$START" ]; then
+	if [ -f "$T/hash.before" ]; then
+		local line
+		while IFS= read -r line; do log "SI1 cleanup: $line"; done < <("${SI1[@]}" changed "$T/hash.before" "$ACCOUNT_HOME" /tmp)
+	fi
+	if [ -f "$T/inv.before" ]; then
 		local n
 		inv >"$T/inv.after"
 		n=$("${SI1[@]}" cleanup "$T/inv.before" "$T/inv.after" "$ACCOUNT_HOME" "$(id -u "$ACCOUNT_USER")" "$START")
@@ -78,10 +115,15 @@ trap cleanup EXIT
 mountpoint -q "$STORE/claude-code" && needs "an unbound store; $STORE/claude-code is a mount point"
 command -v strace >/dev/null || needs "strace in the clean snapshot (provision.sh)"
 as_account test -e "$STORE/claude-code/.credentials.json" && fail "$STORE/claude-code holds a sign-in; not running"
-mkdir -p "$T" && chmod 700 "$T"
+for p in /tmp/.claude "$RAN" "$LIVE" "$CTL" "$CH" "$CFG"; do
+	{ [ -e "$p" ] || [ -L "$p" ]; } &&
+		needs "a VM where $p is not there: the step makes it and removes it"
+done
+mkdir -p "$T" && chmod 700 "$T" && : >"$T/l1"
 START=$(date +%s.%N)
 ACCT_BEFORE=$(pgrep -u "$ACCOUNT_USER" | wc -l)
 inv >"$T/inv.before"
+cleanup_hashes >"$T/hash.before"
 # As a chat would: the account plants project and local settings in /tmp.
 as_account mkdir -p /tmp/.claude || fail "the account could not make /tmp/.claude"
 for f in settings.json settings.local.json; do
@@ -94,6 +136,34 @@ st() {
 	local name=$1; shift; local -a f=()
 	while [ "$1" != -- ]; do f+=("$1"); shift; done; shift
 	timeout -k 10 150 strace -f -qq -e trace=execve,chdir,fchdir -e signal=none -s 65536 "${f[@]}" -o "$T/$name.strace" "$@"
+}
+# words <name>: reads a verb's output to its end and counts its option
+# errors, keeping none of it; bounded past st's own bound, it still says
+# its count when stopped.
+words() {
+	local n
+	n=$(timeout 170 "${SI1[@]}" optwords)
+	log "SI1 $1: option_error_lines=${n:-unknown}"
+	case $n in
+	0) echo "ok: $1 printed no unknown-option or usage error" >>"$T/l1" ;;
+	'') echo "not settled: $1: its output was not counted" >>"$T/l1" ;;
+	*) echo "finding: $1 printed $n unknown-option or usage error lines" >>"$T/l1" ;;
+	esac
+}
+# l1 <name> <program> <words...>: the start of the harness derm ran, from
+# $T/<name>.strace (before it is deleted).
+l1() {
+	local r; r=$("${SI1[@]}" harness "$T/$1.strace" "$STORE/.tmp" "${@:2}")
+	log "SI1 $1: $r"; echo "$r" >>"$T/l1"
+}
+# codex_store <when>: the Codex store's listing, names only, and any name
+# off F1's allow-list as a finding.
+codex_store() {
+	local line
+	while IFS= read -r line; do
+		log "SI1 codex store $1: $line"
+		case $line in "finding: "*) echo "finding: codex store $1: ${line#finding: }" >>"$T/l1" ;; esac
+	done < <("${SI1[@]}" store "$STORE/codex" "$(id -u "$ACCOUNT_USER")")
 }
 # count <name> <exit> <marker> [verb]: logs the counts and prints
 # "<marker lines> <execve lines naming the probe> <started>".
@@ -114,20 +184,44 @@ count() {
 # Code's trust guard does not refuse. Status runs with no proxy (V,
 # agents/mod.rs:1416), so its strace keeps the environment (-v): that is
 # where derm's Landlock spec is read from, for the controls.
-st status -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents status --account "$1"' "$DERM" "$ACCOUNT" </dev/null >/dev/null 2>&1
-rc=$?; v_status=$(count status "$rc" "$RAN" status)
+st status -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents status --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words status
+rc=${PIPESTATUS[0]}; v_status=$(count status "$rc" "$RAN" status)
+l1 status claude auth status
+l1 status codex login status
+codex_store "after status"
 "${SI1[@]}" extract "$T/status.strace" "$T" "$CFG" ||
 	fail "NOT SETTLED: status never started claude (derm's sign-in line for claude-code not found)"
 rm -f "$T/status.strace"
-st logout -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout claude-code --account "$1"' "$DERM" "$ACCOUNT" </dev/null >/dev/null 2>&1
-rc=$?; v_logout=$(count logout "$rc" "$RAN" logout); rm -f "$T/logout.strace"
+st logout -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout claude-code --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words logout
+rc=${PIPESTATUS[0]}; v_logout=$(count logout "$rc" "$RAN" logout)
+l1 logout claude auth logout
+rm -f "$T/logout.strace"
 # Login needs a terminal (isatty 0 and 2): script gives it one, with no
 # typescript; the timeout is inside the pty, in the foreground, and no code
 # is ever pasted. login.strace can hold the authorize URL (a browser's
-# execve), so it is counted and deleted.
-st login -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login claude-code --account $ACCOUNT" /dev/null </dev/null >/dev/null 2>&1
-rc=$?; v_login=$(count login "$rc" "$RAN" login); rm -f "$T/login.strace"
+# execve), so it is counted and deleted; its output is only counted.
+st login -v -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login claude-code --account $ACCOUNT" /dev/null </dev/null 2>&1 | words login
+rc=${PIPESTATUS[0]}; v_login=$(count login "$rc" "$RAN" login)
+l1 login claude auth login
+rm -f "$T/login.strace"
 pkill -KILL -u "$PERSON" -f "$KILL" || true; pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
+# Codex's logout and device login (L1), the same way. eff60a77's F1 refuses
+# a Codex sign-in while any other process of the account runs, so the
+# step's own are ended first (as above).
+st c_logout -v -- "${P[@]}" sh -c 'cd /tmp && exec timeout -k 5 60 "$0" agents logout codex --account "$1"' "$DERM" "$ACCOUNT" </dev/null 2>&1 | words "codex logout"
+rc=${PIPESTATUS[0]}; log "SI1 codex logout: exit=$rc"
+l1 c_logout codex logout
+rm -f "$T/c_logout.strace"
+codex_store "after logout"
+pkill -KILL -u "$PERSON" -f "$KILL" || true; pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
+st c_login -v -- "${P[@]}" script -qec "cd /tmp && exec timeout --foreground -k 5 90 $DERM agents login codex --account $ACCOUNT" /dev/null </dev/null 2>&1 | words "codex login"
+rc=${PIPESTATUS[0]}; log "SI1 codex login: exit=$rc (cut off by its timeout)"
+l1 c_login codex login --device-auth
+rm -f "$T/c_login.strace"
+codex_store "after login"
+pkill -KILL -u "$PERSON" -f "$KILL" || true; pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
+r=$("${SI1[@]}" tmp "$STORE/.tmp" "$(id -u "$ACCOUNT_USER")")
+log "SI1 signin/.tmp: $r"; echo "$r" >>"$T/l1"
 # 2. Controls, as the account from /tmp in derm's own Landlock domain for the
 # sign-in, with derm's own line, `auth status` swapped for `-p x` (non-
 # interactive), the API at loopback port 9 (no network, no turn), and a
@@ -137,6 +231,9 @@ dom() {
 	rm -rf "$CFG"; mkdir -p "$CFG" && chown "$ACCOUNT_USER" "$CFG" && chmod 700 "$CFG"
 	(cd /tmp && DERM_LANDLOCK_SPEC="$(cat "$T/spec")" timeout -k 5 60 \
 		/usr/bin/sudo -n -u "$ACCOUNT_USER" -H --preserve-env=DERM_LANDLOCK_SPEC -- "${A[@]}") </dev/null >/dev/null 2>&1
+	local rc=$?
+	pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
+	return "$rc"
 }
 dom project; rc=$?; r=$(count control-project "$rc" "$RAN"); project_ran=${r%%,*}
 dom f2; rc=$?; r=$(count control-f2 "$rc" "$RAN"); f2_ran=${r%%,*}
@@ -151,9 +248,10 @@ mkdir -p "$CH" && chown "$ACCOUNT_USER" "$CH" && chmod 700 "$CH"
 as_account env -i HOME="$CH" CLAUDE_CONFIG_DIR="$CH" PATH=/usr/bin:/bin ANTHROPIC_BASE_URL=http://127.0.0.1:9 \
 	sh -c 'cd /tmp && timeout -k 5 60 "$0" --settings "$1" -p x' "$(cat "$T/claude.path")" \
 	"{\"apiKeyHelper\": \"id -u >> $CTL; echo si1probe-not-a-key\"}" </dev/null >/dev/null 2>&1
+pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
 flag_ran=no; [ -s "$CTL" ] && flag_ran=yes
 log "SI1 control-flag: helper_ran=$flag_ran"
-# 3. The verdict: the verbs first.
-said=$("${SI1[@]}" verdict "$v_status" "$v_logout" "$v_login" "$flag_ran" "$project_ran" "$f2live_ran" "$f2_ran" "$f2_project") &&
+# 3. The verdict: the verbs first, then the controls, then L1.
+said=$("${SI1[@]}" verdict "$v_status" "$v_logout" "$v_login" "$flag_ran" "$project_ran" "$f2live_ran" "$f2_ran" "$f2_project" "$T/l1") &&
 	pass "$said"
 fail "${said:-the verdict did not run}"
