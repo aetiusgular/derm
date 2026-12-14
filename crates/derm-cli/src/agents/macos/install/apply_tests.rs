@@ -1001,52 +1001,59 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
     }
 }
 
+/// The installer as a real run (no `--dry-run`), with only `PATH` and,
+/// when given, `SUDO_USER` in its environment.
+#[cfg(unix)]
+fn real_install(path: &str, sudo_user: Option<&str>) -> (Option<i32>, String, String) {
+    let derm = std::env::current_exe().unwrap();
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/macos/agent-user");
+    let mut c = std::process::Command::new("/bin/sh");
+    c.arg(dir.join("install.sh"))
+        .args(["--account", "max", "--subscription", "CI", "--derm"])
+        .arg(&derm)
+        .arg("--yes")
+        .env_clear()
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null());
+    if let Some(u) = sudo_user {
+        c.env("SUDO_USER", u);
+    }
+    let out = c.output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// This test process's own login name, by `/usr/bin/id -un`.
+#[cfg(unix)]
+fn login_name() -> String {
+    let out = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
 /// G2a line 6: step 4b makes the person's own daemon bridges folder, so a
-/// real run must come through sudo from a person who is not root. With no
-/// `SUDO_USER`, or `SUDO_USER=root`, it refuses before any change: before
-/// the build is asked (`/private/var/root/.derm-ask.*`) and before step 1.
-/// The system checks are stubs here (`uname` says Darwin, `id -u` says 0);
-/// CI's root-macos-chat.sh runs the same two as root on macOS.
+/// real run must come through sudo from a person who is a real user and
+/// not root. With no `SUDO_USER`, `SUDO_USER=root`, an empty one, or one
+/// that names no user (item 4 review N1), it refuses before any change:
+/// before the build is asked (`/private/var/root/.derm-ask.*`) and before
+/// step 1. The check comes first, so it runs on any system. CI's
+/// root-macos-chat.sh runs the same cases as root on macOS.
+///
+/// Changed for review L4, recorded: the test no longer plants `uname` and
+/// `id` on `PATH` to reach the check (the installer now calls them by full
+/// path, which no stub can stand in for); the check moved before them.
 #[cfg(unix)]
 #[test]
 fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
-    use std::os::unix::fs::PermissionsExt;
-    let derm = std::env::current_exe().unwrap();
-    let derm = derm.to_str().unwrap();
-    let stubs = std::env::temp_dir().join(format!("derm-g2a6-sudo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&stubs);
-    std::fs::create_dir_all(&stubs).unwrap();
-    for (name, body) in [("uname", "echo Darwin"), ("id", "echo 0")] {
-        let f = stubs.join(name);
-        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/macos/agent-user");
-    for sudo_user in [None, Some("root"), Some("")] {
-        let mut c = std::process::Command::new("/bin/sh");
-        c.arg(dir.join("install.sh"))
-            .args([
-                "--account",
-                "max",
-                "--subscription",
-                "CI",
-                "--derm",
-                derm,
-                "--yes",
-            ])
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
-            .stdin(std::process::Stdio::null());
-        if let Some(u) = sudo_user {
-            c.env("SUDO_USER", u);
-        }
-        let out = c.output().unwrap();
-        let (stdout, err) = (
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
-        );
-        assert_eq!(out.status.code(), Some(1), "{sudo_user:?}: {stdout} {err}");
+    for sudo_user in [None, Some("root"), Some(""), Some("derm-no-such-user-n1")] {
+        let (code, stdout, err) = real_install("/usr/bin:/bin", sudo_user);
+        assert_eq!(code, Some(1), "{sudo_user:?}: {stdout} {err}");
         assert!(
             err.contains("run through sudo as the person"),
             "{sudo_user:?}: {err}"
@@ -1054,7 +1061,49 @@ fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
         assert!(!stdout.contains("== "), "{sudo_user:?}: {stdout}");
         assert!(!err.contains("could not be asked"), "{sudo_user:?}: {err}");
     }
+    // A real person passes this check and stops at the next one (not
+    // macOS, or not root): the check refuses only what it names.
+    let me = login_name();
+    if me != "root" {
+        let (code, stdout, err) = real_install("/usr/bin:/bin", Some(&me));
+        assert_eq!(code, Some(1), "{stdout} {err}");
+        assert!(!err.contains("run through sudo as the person"), "{err}");
+        assert!(
+            err.contains("this installer is for macOS") || err.contains("run as root"),
+            "{err}"
+        );
+    }
+}
+
+/// Item 4 review L4: under macOS's sudo the person's `PATH` is kept (rules
+/// case 380), so the installer's first checks, run as root, call `uname`
+/// and `id` by full path. A `uname` and an `id` planted first on `PATH`
+/// are never run.
+#[cfg(unix)]
+#[test]
+fn l4_the_installer_runs_no_uname_or_id_from_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let me = login_name();
+    if me == "root" {
+        return; // as root on macOS the run would go on to make changes
+    }
+    let stubs = std::env::temp_dir().join(format!("derm-l4-path-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stubs);
+    std::fs::create_dir_all(&stubs).unwrap();
+    let ran = stubs.join("ran");
+    for (name, out) in [("uname", "Darwin"), ("id", "0")] {
+        let f = stubs.join(name);
+        let body = format!("#!/bin/sh\necho {name} >>'{}'\necho {out}\n", ran.display());
+        std::fs::write(&f, body).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (code, stdout, err) =
+        real_install(&format!("{}:/usr/bin:/bin", stubs.display()), Some(&me));
+    let planted = std::fs::read_to_string(&ran).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&stubs);
+    assert_eq!(planted, "", "a planted program ran: {planted}");
+    assert_eq!(code, Some(1), "{stdout} {err}");
+    assert!(!stdout.contains("== "), "{stdout}");
 }
 
 #[test]

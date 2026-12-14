@@ -1307,6 +1307,46 @@ mod tests {
         assert_eq!(got.len(), 1, "{got:?}");
     }
 
+    /// G2a line 6, review L3: with the macOS rule (placed after the hello),
+    /// peers whose hello is not in yet share eight places as unplaced Linux
+    /// peers do: a ninth silent peer is told busy at once and counted, and
+    /// once the eight are gone the chat's own hello passes.
+    #[test]
+    fn g2a_6_l3_silent_peers_before_their_hello_share_eight_places() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let rules = Rules {
+            after_hello: true,
+            ..Rules::default()
+        };
+        let b = open_placed(
+            &spec(&base, &sock, &policy, euid()),
+            |_, _| Place::Ours,
+            rules,
+        )
+        .unwrap();
+        let mut held = Vec::new();
+        for _ in 0..MAX_UNPLACED {
+            held.push(UnixStream::connect(b.socket()).unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let ninth = UnixStream::connect(b.socket()).unwrap();
+        ninth
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let t0 = std::time::Instant::now();
+        assert!(told_busy(&ninth), "the ninth is told busy, then closed");
+        assert!(
+            t0.elapsed() < Duration::from_millis(900),
+            "the ninth is not held: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(b.refused(), 1, "and it is counted (LOG-1)");
+        drop(held);
+        std::thread::sleep(Duration::from_millis(300));
+        let got = talk(b.socket(), &[&hello(TOKEN)]);
+        assert_eq!(got.len(), 1, "the chat's own hello passes: {got:?}");
+    }
+
     /// I-2, with the real rule: a process this test started is ours; one
     /// that left the tree (its parent exited, so init took it) is another
     /// chat's and is dropped at once, not after the 5 s deadline.
