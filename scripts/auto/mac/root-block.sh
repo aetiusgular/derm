@@ -371,7 +371,9 @@ ck_lines() { # <key>: one pass line for each line of stdin that is not blank,
 	[ "$_n" -gt 0 ] || printf 'pass %s: (none)\n' "$1"
 }
 check_only() {
-	echo "derm-runner check: read-only; nothing is changed"
+	# Review round 31's nit: the paste's own outer sudo writes Tony's sudo
+	# timestamp and its log line before main runs, in either mode.
+	echo "derm-runner check: read-only; nothing the block reads or installs is changed (the paste's own sudo still writes your sudo timestamp and a log line, as any sudo does)"
 	ck pass mode check
 	if [ "$(id -u)" = 0 ]; then ck pass uid 0; else ck stop uid "$(id -u)" "run it as root (sudo)"; fi
 	if [ "$(uname -s)" = Darwin ]; then ck pass os Darwin; else
@@ -444,9 +446,17 @@ check_only() {
 	# answer for the admin running this from the rig's address, by the
 	# readers the read-back uses (sshd_t, sshd_key).
 	ck pass sshd_version "$(sshd -V 2>&1 | head -n 1)"
+	# Apple's stock file has one sum on 26.7.3 and 27.0.1 (review round 31).
+	if [ -f /private/etc/ssh/sshd_config ]; then
+		ck pass sshd_config_sha256 "$(shasum -a 256 /private/etc/ssh/sshd_config | awk '{print $1}')"
+	else
+		ck pass sshd_config_sha256 absent
+	fi
 	sshd_layout /private/etc/ssh | ck_lines sshd_layout
 	host_key_names /private/etc/ssh | ck_lines host_key
 	_adm=${SUDO_USER:-root}
+	_kws="port allowusers forcecommand authorizedkeysfile authenticationmethods passwordauthentication
+		kbdinteractiveauthentication disableforwarding permittty permituserrc permittunnel usepam"
 	# With no host key, sshd -t and -T exit before they print (OpenSSH
 	# 10.3p1 sshd.c:1670-1673), and the check writes no key to get past it.
 	if [ -z "$(host_key_names /private/etc/ssh)" ]; then
@@ -456,13 +466,28 @@ check_only() {
 	elif _T=$(sshd_t "$_adm" "$RIG_ADDR"); then
 		ck pass sshd_t "user=$_adm,host=$RIG_ADDR,addr=$RIG_ADDR"
 		ck pass sshd_t.keyword_case "$(printf '%s\n' "$_T" | awk 'NR == 1 {print ($1 ~ /^[a-z]+$/) ? "lower" : "mixed"}')"
-		for _k in port allowusers forcecommand authorizedkeysfile authenticationmethods passwordauthentication \
-			kbdinteractiveauthentication disableforwarding permittty permituserrc permittunnel usepam; do
+		for _k in $_kws; do
 			ck pass "sshd_t.$_k" "$(printf '%s\n' "$_T" | sshd_key "$_k" | sed 's/^[^ ]* *//' | paste -sd'|' -)"
 		done
 	else
 		printf '%s\n' "$_T" | ck_lines sshd_t.said
 		ck stop sshd_t "no configuration" "sshd's answer for derm-runner is not the drop-in's (the lines above)"
+	fi
+	# Review round 31, RC-4: sshd -G -C, for the same spec, always. It
+	# parses and prints the configuration before host keys are loaded
+	# (OpenSSH 10.3p1 sshd.c:1566-1567, before :1670-1673), so on a Mac with
+	# no host keys it alone shows sshd's keyword case and values. It writes
+	# nothing. It is not what the block reads: step 8 reads sshd -T.
+	_spec="user=$_adm,host=$RIG_ADDR,addr=$RIG_ADDR"
+	_G=$(sshd -G -C "$_spec" 2>/dev/null)
+	if [ -n "$(printf '%s\n' "$_G" | sshd_key port)" ]; then
+		ck pass sshd_g "$_spec (sshd -G: parsed without host keys; not what the block reads)"
+		ck pass sshd_g.keyword_case "$(printf '%s\n' "$_G" | awk 'NR == 1 {print ($1 ~ /^[a-z]+$/) ? "lower" : "mixed"}')"
+		for _k in $_kws; do
+			ck pass "sshd_g.$_k" "$(printf '%s\n' "$_G" | sshd_key "$_k" | sed 's/^[^ ]* *//' | paste -sd'|' -)"
+		done
+	else
+		ck skip sshd_g "sshd -G -C did not answer with a configuration; not what the block reads"
 	fi
 	# sudo: its version, the current files as visudo reads them, and what
 	# the admin running this may run (rules, not secrets).

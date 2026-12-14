@@ -142,8 +142,30 @@ sed -e "s|^MODE=.*|MODE='install'|" "$S/block-body.sh" >"$S/block.sh"
 log "the block's read-only check"
 echo "== the block's read-only check (MODE check)"
 inv_check=$(inventory)
+# Review round 31, RC-1 (c): nothing under these changed while the check
+# ran, by mtime or ctime (ctime takes chmod, chown and xattr), as root on a
+# real Mac. The marker is taken a second before the check starts.
+CHANGED_UNDER="/private/etc /private/var/db/dslocal /usr/local /Library"
+touch "$S/check.marker"
+sleep 1
+t0=$(date +%s)
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
+t1=$(date +%s)
+hits=$(find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/check.marker" -o -cnewer "$S/check.marker" \) -print 2>/dev/null)
+if [ -z "$hits" ]; then
+	ok "the check changed nothing under $CHANGED_UNDER (find -newer, -cnewer)"
+else
+	bad "the check's window changed these under $CHANGED_UNDER:"
+	printf '%s\n' "$hits" | head -n 50 | sed 's/^/    /'
+	# For the reader only, not a pass: what changes there in as long a
+	# window with no check running.
+	touch "$S/control.marker"
+	sleep $((t1 - t0 + 1))
+	echo "    with no check running, in $((t1 - t0 + 1)) s, these changed:"
+	find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/control.marker" -o -cnewer "$S/control.marker" \) -print 2>/dev/null |
+		head -n 50 | sed 's/^/      /'
+fi
 [ "$rc" = 0 ] && grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
 grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: inventory unchanged" || bad "the check: inventory changed"
 [ "$(inventory)" = "$inv_check" ] && ok "the check changed nothing (this script's inventory, before and after)" ||

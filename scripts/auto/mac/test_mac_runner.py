@@ -17,7 +17,9 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -1337,13 +1339,18 @@ KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBk5u5b7c0bWq0n8m2C8bXo1d0nQd8Bh6x0aV
 # Every command that writes, as the block calls it: each is a stand-in that
 # logs in the run test, and none may come before the check's exit.
 WRITERS = ("sysadminctl", "dseditgroup", "launchctl", "mkdir", "install", "cp", "mv", "rm", "chmod", "chown", "tee",
-           "mktemp", "ln", "touch", "createhomedir", "rmdir", "chflags", "defaults", "pwpolicy", "dd")
-WRITE_LINE = re.compile(
-    r"(?:^|[|;&({]|\$\(|\bthen\b|\bdo\b|\belse\b)\s*(?:lim \d+\s+)?"
-    r"(?:sysadminctl|dseditgroup -o (?:edit|create|delete)|systemsetup(?: -f)? -set\w*|dscl \. -(?:create|append|delete|merge|passwd)"
-    r"|launchctl|createhomedir|ssh-keygen -A|visudo -cf|mkdir|install|cp|mv|rm|rmdir|chmod|chown|chflags|tee|mktemp|ln|touch"
-    r"|defaults write|pwpolicy|dd)\b"
-    r"|>>?\s*\"?(?:\$[A-Za-z_{]|/(?!dev/null))")
+           "mktemp", "ln", "touch", "createhomedir", "rmdir", "chflags", "defaults", "pwpolicy", "dd", "chgrp", "xattr")
+# Review round 31, RC-1: the reviewer's six writes, each put as the first line
+# of host_key_names, a function the check calls. The old tests caught only
+# the last one. Each must now fail both no-write tests.
+SIX_WRITES = (
+    '/bin/mkdir -p "$HOME/r31-made"',
+    "dscl . create /Users/r31x",
+    'chgrp staff "$HOME"',
+    'xattr -w r31 x "$HOME"',
+    """/usr/bin/perl -e 'open(F, ">", "$ENV{HOME}/r31-perl") or die; print F "x"; close F'""",
+    ': >"$HOME/r31-file"',
+)
 STANDINS = {
     "id": 'case "$1" in -u) echo 0 ;; -Gn) echo staff admin ;; *) echo "uid=0(root) gid=0(wheel)" ;; esac',
     "uname": 'case "$1" in -s) echo Darwin ;; -r) echo 27.2.0 ;; -m) echo arm64 ;; *) echo Darwin ;; esac',
@@ -1358,13 +1365,16 @@ STANDINS = {
             '". -read /Groups/com.apple.access_ssh") echo "GroupMembership: tony" ;;\n'
             '". -read /Groups/com.apple.access_ssh GroupMembership") echo "GroupMembership: tony" ;;\n'
             '". -read /Groups/com.apple.access_ssh NestedGroups") [ -n "${NESTED:-}" ] && echo "NestedGroups: $NESTED" ;;\n'
-            '". -read /Users/derm-runner"*) exit 56 ;;\n*) exit 0 ;; esac',
+            '". -read /Users/derm-runner"*) exit 56 ;;\n". -read "* | ". -list "*) exit 0 ;;\n'
+            '*) echo "dscl $*" >>"$WLOG" ;; esac',
     "systemsetup": 'case "$*" in -getremotelogin) echo "${RL-Remote Login: Off}" ;; *) echo "systemsetup $*" >>"$WLOG" ;; esac',
     "sharing": 'printf "name:\\t\\tPublic\\n"',
     "stat": 'echo "drwxr-xr-x root:wheel"',
     "df": 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3s1 976490576 1 524288000 1%% /\\n"',
     "sshd": 'echo "sshd $*" >>"${SSHDLOG:-/dev/null}"; '
-            'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; *) exit 0 ;; esac',
+            'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; '
+            '-G) [ "${SSHD_G:-}" = fail ] && exit 255; printf "port 22\\nusepam yes\\n" ;; '
+            '-t) exit 0 ;; *) echo "sshd $*" >>"$WLOG" ;; esac',
     "sudo": 'case "$*" in -V) echo "Sudo version 1.9.17p2" ;; "-l -U "*) printf "User %s may run the following commands on mac:\\n'
             '    (ALL) ALL\\n" "$3" ;; *) echo "sudo $*" >>"$WLOG" ;; esac',
     "visudo": 'case "$*" in -c) echo "/etc/sudoers: parsed OK" ;; *) echo "visudo $*" >>"$WLOG" ;; esac',
@@ -1381,6 +1391,489 @@ def check_body(mode="check"):
     return body
 
 
+# Review round 31, RC-1 (a): an allow-list for the check. A small reader of
+# the shell the block is written in: words, quotes, $( ) and ${ }, here-
+# documents, redirects, case, for, and the reserved words. Each simple
+# command the check can run is listed, with those in every $( ).
+SH_ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
+SH_RESERVED_CMDPOS = {"if", "then", "elif", "else", "do", "while", "until", "!", "{", "time"}
+SH_RESERVED_END = {"fi", "done", "esac", "}"}
+SH_REDIR = re.compile(r"[0-9]*(?:&>>|&>|>>|>\||>&|<<<|<<-|<<|<&|<>|>|<)")
+
+
+def _match_close(s, i, open_ch, close_ch):
+    """Index just past the close that matches s[i] (an open), minding quotes."""
+    depth = 0
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and open_ch != "{":
+            j = s.index("'", i + 1)
+            i = j + 1
+            continue
+        if c == '"':
+            i = _dq_end(s, i + 1, [])
+            continue
+        if c == open_ch:
+            depth += 1
+        elif c == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise ValueError("unbalanced %s at %d" % (open_ch, i))
+
+
+def _dollar(s, i, subs):
+    """s[i] == '$': index past the expansion; command substitutions go to subs."""
+    if s.startswith("$((", i):
+        return _match_close(s, i + 1, "(", ")")
+    if s.startswith("$(", i):
+        j = _match_close(s, i + 1, "(", ")")
+        subs.append(s[i + 2:j - 1])
+        return j
+    if s.startswith("${", i):
+        return _match_close(s, i + 1, "{", "}")
+    return i + 1
+
+
+def _dq_end(s, i, subs):
+    """Inside a double-quoted string from i: index past the closing quote."""
+    while True:
+        c = s[i]
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i + 1
+        elif c == "$":
+            i = _dollar(s, i, subs)
+        elif c == "`":
+            j = s.index("`", i + 1)
+            subs.append(s[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+
+
+def sh_lex(s):
+    """Tokens: ("w", text, subs), ("op", text), ("nl",)."""
+    toks, i, n = [], 0, len(s)
+    word, subs, inword = [], [], False
+    heredocs = []
+
+    def end():
+        nonlocal word, subs, inword
+        if inword:
+            toks.append(("w", "".join(word), subs))
+        word, subs, inword = [], [], False
+
+    while i < n:
+        c = s[i]
+        if c == "\\" and i + 1 < n and s[i + 1] == "\n":
+            i += 2
+            continue
+        if c in " \t":
+            end()
+            i += 1
+            continue
+        if c == "\n":
+            end()
+            toks.append(("nl",))
+            i += 1
+            while heredocs:  # skip each here-document's body
+                delim = heredocs.pop(0)
+                while i < n:
+                    j = s.find("\n", i)
+                    j = n if j < 0 else j
+                    line = s[i:j]
+                    i = j + 1
+                    if line.strip("\t") == delim:
+                        break
+            continue
+        if c == "#" and not inword:
+            j = s.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        m = SH_REDIR.match(s, i) if (not inword or "".join(word).isdigit()) else None
+        if m is None and c in "<>":
+            m = SH_REDIR.match(s, i)
+        if m:
+            if inword and "".join(word).isdigit():
+                fd = "".join(word)
+                word, subs, inword = [], [], False
+                op = fd + m.group(0)
+            else:
+                end()
+                op = m.group(0)
+            toks.append(("op", op))
+            i = m.end()
+            if op.endswith("<<") or op.endswith("<<-"):
+                k = i
+                while s[k] in " \t":
+                    k += 1
+                mm = re.match(r"(['\"]?)([^'\"\s;|&<>()]+)\1", s[k:])
+                heredocs.append(mm.group(2))
+            continue
+        two = s[i:i + 2]
+        if two in (";;", "&&", "||"):
+            end()
+            toks.append(("op", two))
+            i += 2
+            continue
+        if c in ";|&()":
+            end()
+            toks.append(("op", c))
+            i += 1
+            continue
+        inword = True
+        if c == "'":
+            j = s.index("'", i + 1)
+            word.append(s[i:j + 1])
+            i = j + 1
+        elif c == '"':
+            j = _dq_end(s, i + 1, subs)
+            word.append(s[i:j])
+            i = j
+        elif c == "$":
+            j = _dollar(s, i, subs)
+            word.append(s[i:j])
+            i = j
+        elif c == "`":
+            j = s.index("`", i + 1)
+            subs.append(s[i + 1:j])
+            word.append(s[i:j + 1])
+            i = j + 1
+        elif c == "\\":
+            word.append(s[i:i + 2])
+            i += 2
+        else:
+            word.append(c)
+            i += 1
+    end()
+    return toks
+
+
+def sh_unquote(w):
+    """A word's literal text, or None if any part of it is an expansion."""
+    out, i = [], 0
+    while i < len(w):
+        c = w[i]
+        if c == "'":
+            j = w.index("'", i + 1)
+            out.append(w[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            j = w.index('"', i + 1) if "\\" not in w[i:] else None
+            inner = w[i + 1:(j if j is not None else len(w) - 1)]
+            if "$" in inner or "`" in inner:
+                return None
+            out.append(inner.replace('\\"', '"'))
+            i = (j if j is not None else len(w) - 1) + 1
+        elif c in "$`":
+            return None
+        elif c == "\\":
+            out.append(w[i + 1:i + 2])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def sh_commands(s):
+    """Each simple command in s, nested substitutions included, as
+    {"argv": [raw words], "redirs": [(op, raw target)]}."""
+    out = []
+    toks = sh_lex(s)
+    i, n = 0, len(toks)
+    cmdpos = True
+    case_stack = []  # each: "subject", "in", "pattern", "body"
+    cur = None
+
+    def flush():
+        nonlocal cur
+        if cur is not None and (cur["argv"] or cur["redirs"]):
+            out.append(cur)
+        cur = None
+
+    def subs_of(t):
+        for sub in t[2]:
+            out.extend(sh_commands(sub))
+
+    while i < n:
+        t = toks[i]
+        if case_stack and case_stack[-1] in ("subject", "in", "pattern"):
+            st = case_stack[-1]
+            if t[0] == "nl":
+                i += 1
+                continue
+            if st == "subject":
+                if t[0] == "w":
+                    subs_of(t)
+                case_stack[-1] = "in"
+            elif st == "in":
+                case_stack[-1] = "pattern"
+            else:  # pattern: words, | and ( until ), or esac
+                if t[0] == "w" and t[1] == "esac":
+                    case_stack.pop()
+                    cmdpos = False
+                elif t == ("op", ")"):
+                    case_stack[-1] = "body"
+                    cmdpos = True
+                elif t[0] == "w":
+                    subs_of(t)
+            i += 1
+            continue
+        if t[0] == "nl" or (t[0] == "op" and t[1] in (";", "&", "&&", "||", "|", "(", ")", ";;")):
+            flush()
+            if t == ("op", ";;") and case_stack:
+                case_stack[-1] = "pattern"
+            cmdpos = True
+            i += 1
+            continue
+        if t[0] == "op":  # a redirect
+            if cur is None:
+                cur = {"argv": [], "redirs": []}
+            tgt = toks[i + 1]
+            cur["redirs"].append((t[1], tgt[1]))
+            subs_of(tgt)
+            i += 2
+            continue
+        w = t[1]
+        subs_of(t)
+        if cur is None and cmdpos:
+            if w in SH_RESERVED_CMDPOS:
+                i += 1
+                continue
+            if w in SH_RESERVED_END:
+                cmdpos = False
+                if w == "esac" and case_stack:
+                    case_stack.pop()
+                i += 1
+                continue
+            if w == "case":
+                case_stack.append("subject")
+                i += 1
+                continue
+            if w == "for":
+                # for NAME [in WORDS]; do
+                i += 2
+                while i < n and toks[i][0] == "w":
+                    subs_of(toks[i])
+                    i += 1
+                continue
+            if SH_ASSIGN.match(w):
+                i += 1
+                continue
+            cur = {"argv": [w], "redirs": []}
+            i += 1
+            continue
+        if cur is None:
+            cur = {"argv": [], "redirs": []}
+        cur["argv"].append(w)
+        i += 1
+    flush()
+    return out
+
+
+SH_FUNC = re.compile(r"^(\t*)([A-Za-z_][A-Za-z0-9_]*)\(\) \{(.*)$")
+
+
+def sh_functions(text):
+    """{name: body} for each function defined in text (one per line start)."""
+    lines = text.split("\n")
+    out = {}
+    for k, line in enumerate(lines):
+        m = SH_FUNC.match(line)
+        if not m:
+            continue
+        indent, name, rest = m.groups()
+        if rest.rstrip().endswith("}") and rest.strip():
+            out[name] = rest.rstrip()[:-1]
+            continue
+        end = next(j for j in range(k + 1, len(lines)) if lines[j] == indent + "}")
+        out[name] = "\n".join(lines[k + 1:end])
+    return out
+
+
+def check_reach(paste):
+    """The commands the check can run, as (function, argv, redirects): main
+    up to the check's exit, then each function they call, and so on. Only
+    functions defined before the exit count: the install path's files come
+    after it."""
+    body = "".join(paste.splitlines(True)[2:-3])
+    exit_line = '[ "$CHECK" = 1 ] && { check_only; exit $?; }'
+    region = body[body.index("main() {\n") + len("main() {\n"):body.index(exit_line) + len(exit_line)]
+    fns = sh_functions(region)
+    lines, keep, k = region.split("\n"), [], 0
+    while k < len(lines):
+        m = SH_FUNC.match(lines[k])
+        if m and not (m.group(3).rstrip().endswith("}") and m.group(3).strip()):
+            k = next(j for j in range(k + 1, len(lines)) if lines[j] == m.group(1) + "}") + 1
+            continue
+        if not m:
+            keep.append(lines[k])
+        k += 1
+    seen, queue, out = set(), [("main", "\n".join(keep))], []
+    while queue:
+        name, text = queue.pop()
+        for c in sh_commands(text):
+            out.append((name, c["argv"], c["redirs"]))
+            w = sh_unquote(c["argv"][0]) if c["argv"] else None
+            if w in fns and w not in seen:
+                seen.add(w)
+                queue.append((w, fns[w]))
+    return out, seen
+
+
+def _lit(args):
+    return [sh_unquote(a) for a in args]
+
+
+def _sed_ok(args):
+    a = _lit(args)
+    if any(x is None or x in ("-i", "-I", "-E", "-f") or (x or "").startswith(("-i", "--in-place")) for x in a):
+        return False
+    for x in a:
+        if x.startswith("-"):
+            continue
+        rest = re.sub(r"s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1[gpI0-9]*", "", x)
+        rest = re.sub(r"/(?:\\.|[^/])*/", "", rest)
+        if set(rest) - set("0123456789,$ pdnq!;"):
+            return False
+    return True
+
+
+def _awk_ok(args):
+    a = _lit(args)
+    i = 0
+    while i < len(a) and a[i] == "-v":
+        i += 2
+    prog = a[i] if i < len(a) else None
+    if prog is None or prog.startswith("-"):
+        return False
+    return not re.search(r"system\s*\(|\|\s*\"|\|&|close\s*\(|fflush|printf?\b[^;}]*[^=!<>]>[^=]|getline\s*<", prog)
+
+
+def _perl_ok(args):
+    a = _lit(args)
+    return len(a) >= 2 and a[0] == "-e" and a[1] is not None and not re.search(
+        r"\b(open|sysopen|unlink|mkdir|rmdir|rename|chmod|chown|utime|link|symlink|truncate|system|qx|syscall)\b|`",
+        a[1])
+
+
+ANY = None
+# The check's read-only words. ANY: any arguments; else a test on them.
+READ_ONLY = {
+    **dict.fromkeys(("[", "test", "echo", "printf", "read", "return", "exit", "set", "export", "shift", "true", "false",
+                     "continue", "break", "umask", "unset", "local", ":", "id", "uname", "sw_vers", "stat", "ls", "df",
+                     "head", "tail", "tr", "cut", "paste", "grep", "wc", "uniq", "seq", "date", "basename", "dirname",
+                     "shasum", "cat"), ANY),
+    "command": lambda a: _lit(a)[:1] == ["-v"],
+    "sort": lambda a: not any((x or "-o").startswith(("-o", "--output")) for x in _lit(a)),
+    "find": lambda a: not any(x is not None and re.match(r"-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$", x)
+                              for x in _lit(a)),
+    "sed": _sed_ok,
+    "awk": _awk_ok,
+    "ssh-keygen": lambda a: _lit(a) == ["-l", "-f", "-"],
+    "dscl": lambda a: _lit(a)[:2] in (["."] + ["-read"], ["."] + ["-list"]),
+    "systemsetup": lambda a: _lit(a) == ["-getremotelogin"],
+    "sharing": lambda a: _lit(a) == ["-l"],
+    "sudo": lambda a: _lit(a) == ["-V"] or (_lit(a)[:2] == ["-l", "-U"] and len(a) == 3),
+    "visudo": lambda a: _lit(a) == ["-c"],
+    "sshd": lambda a: _lit(a) in (["-V"], ["-t"], ["-T"]) or (_lit(a)[:2] in (["-T", "-C"], ["-G", "-C"]) and len(a) == 3),
+}
+
+
+def check_violations(paste):
+    """Each command or redirect the check can reach that is not on the
+    read-only list: (function, the command as written, why)."""
+    cmds, fns = check_reach(paste)
+    bad = []
+    for name, argv, redirs in cmds:
+        for op, tgt in redirs:
+            if ">" in op and not (op.endswith(">&") and re.fullmatch(r"[0-9-]", tgt)) and sh_unquote(tgt) != "/dev/null":
+                bad.append((name, " ".join(argv), "a redirect to %s" % tgt))
+        if not argv:
+            continue
+        word = sh_unquote(argv[0])
+        args = argv[1:]
+        if word == "lim" and "lim" in fns:  # lim <seconds> <command>: the command is checked
+            word, args = sh_unquote(args[1]) if len(args) > 1 else None, args[2:]
+        if word is None:
+            bad.append((name, " ".join(argv), "the command is not a literal word"))
+            continue
+        if word in fns:
+            continue
+        base = os.path.basename(word)
+        if base == "perl" and name == "lim":
+            ok = _perl_ok(args)
+        else:
+            ok = base in READ_ONLY and (READ_ONLY[base] is ANY or READ_ONLY[base](args))
+        if not ok:
+            bad.append((name, " ".join(argv), "not on the read-only list"))
+    return bad, cmds, fns
+
+
+# The check's first line (review round 31's nit).
+FIRST_LINE = ("derm-runner check: read-only; nothing the block reads or installs is changed (the paste's own sudo "
+              "still writes your sudo timestamp and a log line, as any sudo does)")
+STRACE = shutil.which("strace") if sys.platform.startswith("linux") else None
+# Every syscall that names a file, and those that change a file by its fd.
+TRACED = "%file,fchmod,fchown,ftruncate,fsetxattr,fremovexattr"
+CHANGES = {"creat", "mkdir", "mkdirat", "unlink", "unlinkat", "rmdir", "rename", "renameat", "renameat2", "link",
+           "linkat", "symlink", "symlinkat", "chmod", "fchmod", "fchmodat", "fchmodat2", "chown", "fchown", "fchownat",
+           "lchown", "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr", "truncate",
+           "ftruncate", "utime", "utimes", "utimensat", "futimesat", "mknod", "mknodat"}
+OPEN_WRITE = re.compile(r"O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND")
+
+
+def traced_writes(trace, logs):
+    """Each traced call that writes, tried or done: an open for writing or a
+    call that changes a file, except to /dev/null, /dev/tty and the test's
+    own logs (the stand-ins write those)."""
+    out = []
+    for line in trace.splitlines():
+        m = re.match(r"^\d+\s+(?:<\.\.\. )?(\w+)\(?(.*)$", line)
+        if not m or "resumed>" in line:
+            continue
+        name, args = m.groups()
+        path = re.search(r'"((?:[^"\\]|\\.)*)"', args)
+        path = path.group(1) if path else ""
+        if path in ("/dev/null", "/dev/tty") or path in logs:
+            continue
+        if name in CHANGES or (name in ("open", "openat", "openat2") and OPEN_WRITE.search(args)):
+            out.append(line)
+    return out
+
+
+def changed_since(since, *roots):
+    """Each file or folder under roots (the roots too) whose mtime or ctime
+    is later than `since`."""
+    out = []
+    for root in roots:
+        for top, dirs, files in os.walk(root):
+            for f in [top] + [os.path.join(top, x) for x in dirs + files]:
+                try:
+                    st = os.lstat(f)
+                except FileNotFoundError:
+                    continue
+                if st.st_mtime_ns > since or st.st_ctime_ns > since:
+                    out.append(f)
+    return sorted(set(out))
+
+
+def inject_into_host_key_names(body, line):
+    """The body with `line` first in host_key_names, as the check reaches it
+    (the first definition, inside main before the check's exit)."""
+    head = "host_key_names() {\n"
+    i = body.index(head) + len(head)
+    return body[:i] + "\t" + line + "\n" + body[i:]
+
+
 class Check(unittest.TestCase):
     """The block's read-only check (Tony, 13 Dec 22:54 PST): MODE='check' in
     the same pinned root-block.sh runs only reads, makes no write at all
@@ -1388,7 +1881,7 @@ class Check(unittest.TestCase):
     value it parsed as one "pass key: value" or "stop key: value" line, in a
     fixed order, with no secret (condition 2)."""
 
-    def run_check(self, env=None, mode="check", host_keys=True):
+    def run_check(self, env=None, mode="check", host_keys=True, inject=None):
         """The body with every command a stand-in: the writers log to wlog.
         The host key names come from a folder of the test's own, with an
         ed25519 key's names or empty, not from the host's /private/etc/ssh."""
@@ -1411,18 +1904,44 @@ class Check(unittest.TestCase):
         body, n = re.subn(r"(?m)^export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C$",
                           f"export PATH={b}:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C", body)
         self.assertEqual(n, 1)
+        if inject is not None:
+            body = inject_into_host_key_names(body, inject)
         if mode == "check":
             # check_only's two reads of the names; the inventory keeps its own.
             body, n = re.subn(r"host_key_names /private/etc/ssh(?= \| ck_lines host_key$|\))",
                               f"host_key_names {keys}", body, flags=re.M)
             self.assertEqual(n, 2)
         (d / "b.sh").write_text(body)
-        self.sshd_log = d / "sshd.log"
-        e = {"WLOG": str(d / "writes.log"), "CNT": str(d / "count"), "HOME": str(d), "SSHDLOG": str(self.sshd_log)}
+        # Review round 31, RC-1 (b): every write is seen, whatever its path or
+        # command. The logs live apart; HOME and TMPDIR are empty folders of
+        # their own, and anything changed under them after the marker counts.
+        logs, home, tmp = d / "logs", d / "home", d / "tmp"
+        for f in (logs, home, tmp):
+            f.mkdir()
+        self.sshd_log = logs / "sshd.log"
+        wlog, cnt, trace = logs / "writes.log", logs / "count", logs / "trace"
+        e = {"WLOG": str(wlog), "CNT": str(cnt), "HOME": str(home), "TMPDIR": str(tmp), "SSHDLOG": str(self.sshd_log)}
         e.update(env or {})
-        p = subprocess.run(["/bin/bash", str(d / "b.sh")], capture_output=True, text=True, env=e, timeout=120)
-        log = (d / "writes.log").read_text() if (d / "writes.log").exists() else ""
-        return p, log
+        cmd = ["/bin/bash", str(d / "b.sh")]
+        if STRACE:
+            cmd = [STRACE, "-f", "-qq", "-o", str(trace), "-e", "trace=" + TRACED] + cmd
+        marker = logs / "marker"
+        marker.write_text("")
+        time.sleep(0.05)
+        since = marker.stat().st_mtime_ns
+        p = subprocess.run(cmd, capture_output=True, text=True, env=e, timeout=120)
+        found = [wlog.read_text()] if wlog.exists() else []
+        found += ["changed: %s\n" % c for c in changed_since(since, home, tmp, d / "bin", d / "ssh")]
+        if STRACE:
+            found += ["traced: %s\n" % t for t in traced_writes(trace.read_text(), {str(wlog), str(cnt), str(self.sshd_log)})]
+        found += ["stderr: %s\n" % x for x in p.stderr.splitlines() if re.search(r"command not found|: not found$", x)]
+        return p, "".join(found)
+
+    def writes_seen(self, inject=None):
+        """What the run test sees as written in check mode: the writers'
+        log (any channel: stand-ins, files changed, the trace)."""
+        p, log = self.run_check(inject=inject)
+        return log
 
     def lines(self, out):
         return [x for x in out.splitlines() if re.match(r"^(pass|stop|skip) ", x)]
@@ -1450,34 +1969,63 @@ class Check(unittest.TestCase):
         for n in names:
             self.assertIn(n, lines[0])
 
-    def test_no_write_is_reachable_in_check_mode_by_text(self):
-        """Every line of the block that writes comes after the check's exit,
-        and nothing the check runs (its function, the inventory's) writes."""
-        body = (HERE / "block-body.sh").read_text().splitlines()
-        exit_at = body.index('[ "$CHECK" = 1 ] && { check_only; exit $?; }')
-        writes = []
-        for i, line in enumerate(body):
-            code = line.split(" #")[0].strip()
-            if not code or code.startswith("#"):
-                continue
-            if WRITE_LINE.search(code):
-                writes.append((i, code))
-        self.assertGreater(len(writes), 20, writes)  # the block's own writes are seen
-        early = [(i, c) for i, c in writes if i < exit_at]
-        self.assertEqual(early, [], "a write before the check's exit")
-        fn = (HERE / "block-body.sh").read_text().split("check_only() {")[1].split("\n}\n")[0]
-        for text, name in ((fn, "check_only"), (LIB.read_text(), "inventory.sh")):
-            for line in text.splitlines():
-                code = line.split(" #")[0].strip()
-                if code and not code.startswith("#"):
-                    self.assertIsNone(WRITE_LINE.search(code), "%s writes: %s" % (name, code))
+    def test_rc1_the_check_runs_only_commands_on_the_read_only_list(self):
+        """Review round 31, RC-1 (a), replacing the old text test: every
+        command main runs before the check's exit, in check_only and in every
+        function they call, is on READ_ONLY with its arguments, and every
+        output redirect goes to /dev/null. A new command fails here until it
+        is added to the list on purpose."""
+        bad, cmds, fns = check_violations((HERE / "root-block.sh").read_text())
+        self.assertEqual(bad, [])
+        self.assertGreater(len(cmds), 250)  # the reader sees the check
+        self.assertLessEqual({"check_only", "inventory", "lim", "sshd_t", "host_key_names", "root_only", "dscl_read",
+                              "sshd_layout", "ck", "ck_lines", "stop"}, fns)
+
+    def test_rc1_each_of_the_reviewers_six_writes_fails_the_allow_list(self):
+        paste = (HERE / "root-block.sh").read_text()
+        for line in SIX_WRITES:
+            with self.subTest(line=line):
+                bad, _, _ = check_violations(inject_into_host_key_names(paste, line))
+                want = line.split(" >")[0] if line.startswith(":") else line
+                self.assertEqual([(f, c) for f, c, _ in bad], [("host_key_names", want)])
+
+    def test_rc1_a_new_command_or_a_write_before_the_exit_fails_and_after_it_does_not(self):
+        paste = (HERE / "root-block.sh").read_text()
+        exit_line = '[ "$CHECK" = 1 ] && { check_only; exit $?; }'
+        self.assertTrue(check_violations(inject_into_host_key_names(paste, "whoami >/dev/null"))[0])
+        self.assertTrue(check_violations(paste.replace(exit_line, "mkdir -p /private/var/tmp/x\n" + exit_line))[0])
+        self.assertTrue(check_violations(paste.replace(exit_line, "sed -i s/a/b/ /etc/x\n" + exit_line))[0])
+        self.assertTrue(check_violations(paste.replace(exit_line, 'echo x >"$LIB/y"\n' + exit_line))[0])
+        self.assertTrue(check_violations(paste.replace(exit_line, "awk '{print > \"/tmp/z\"}' /etc/hosts\n" + exit_line))[0])
+        self.assertEqual(check_violations(paste.replace(exit_line, exit_line + "\nmkdir -p /private/var/tmp/x"))[0], [])
+
+    def test_rc1_the_trace_runs_where_ci_asks_for_it(self):
+        """CI's Linux job installs strace and sets DERM_TEST_STRACE=1, so the
+        trace cannot be skipped there unnoticed."""
+        if os.environ.get("DERM_TEST_STRACE") == "1":
+            self.assertTrue(STRACE, "DERM_TEST_STRACE=1 and no strace")
+        wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertIn("sudo apt-get install -y strace", wf)
+        self.assertIn("DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'", wf)
+
+    @unittest.skipUnless(STRACE, "needs strace (Linux)")
+    def test_rc1_the_trace_sees_a_write_tried_by_full_path(self):
+        _, log = self.run_check(inject='/bin/chgrp nogroup "$HOME" 2>/dev/null; /usr/bin/touch "$TMPDIR/t"')
+        self.assertIn("traced: ", log)
+        self.assertRegex(log, r"traced: .*chown")
+        self.assertIn("changed: ", log)
 
     def test_no_write_is_reachable_in_check_mode_by_run(self):
         p, log = self.run_check()
         self.assertEqual(log, "", p.stdout + p.stderr)
-        self.assertIn("derm-runner check: read-only; nothing is changed", p.stdout)
+        self.assertEqual(p.stdout.splitlines()[0], FIRST_LINE)
         p, log = self.run_check(mode="install")
         self.assertNotEqual(log, "", "the stand-ins see the real block's writes")
+
+    def test_rc1_each_of_the_reviewers_six_writes_fails_the_run_test(self):
+        for line in SIX_WRITES:
+            with self.subTest(line=line):
+                self.assertTrue(self.writes_seen(line), "not seen: " + line)
 
     def test_it_prints_each_value_in_a_fixed_order_with_no_secret(self):
         p, _ = self.run_check()
@@ -1492,7 +2040,8 @@ class Check(unittest.TestCase):
         want = ["mode", "uid", "os", "macos_version", "macos_build", "darwin_release", "arch", "rig_key", "rig_addr",
                 "floor_gb", "tool", "lim", "inventory_before_sha256", "inventory", "derm_runner", "free_id",
                 "access_ssh_group", "access_ssh_member", "access_ssh_nested", "remote_login", "folder", "root_only",
-                "sshd_version", "sshd_layout", "host_key", "sshd_t", "sudo_version", "visudo_c", "admin", "sudo_l_admin",
+                "sshd_version", "sshd_config_sha256", "sshd_layout", "host_key", "sshd_t", "sshd_g", "sudo_version",
+                "visudo_c", "admin", "sudo_l_admin",
                 "free_gb", "inventory_after_sha256", "inventory_unchanged", "check"]
         self.assertEqual([k for k in keys if k in want], [k for k in want if k in keys])
         for k in ("mode", "uid", "macos_version", "rig_key", "inventory_unchanged", "check"):
@@ -1516,13 +2065,42 @@ class Check(unittest.TestCase):
                          ["skip sshd_t: not read: no host keys yet; the block makes them in step 5 with ssh-keygen -A "
                           "and reads sshd back in step 8"])
         said = self.sshd_log.read_text() if self.sshd_log.exists() else ""
-        self.assertEqual([x for x in said.splitlines() if x.split()[1:2] != ["-V"]], [])
+        # sshd -G is read always (review round 31, RC-4); -t and -T are not.
+        self.assertEqual([x for x in said.splitlines() if x.split()[1:2] not in (["-V"], ["-G"])], [])
         self.assertEqual(got[-1], "pass check: done, 1 not read: sshd_t; nothing changed")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         fn = (HERE / "block-body.sh").read_text().split("check_only() {", 1)[1].split("\n}\n", 1)[0]
         fn = re.sub(r'"[^"$\n]*"', '""', fn)  # message text, with no $( ) in it, is not run
         self.assertNotIn("ssh-keygen -A", fn)
         self.assertNotRegex(fn, r"sshd -T[^\n]* -h|sshd -h|ssh-keygen -t")
+
+    def test_rc4_sshd_g_is_read_with_no_host_keys_and_marked_not_the_blocks_read(self):
+        """Review round 31, RC-4: sshd -G -C prints the parsed configuration
+        before host keys are loaded (OpenSSH 10.3p1 sshd.c:1566-1567, before
+        :1670-1673), so with no host keys it alone shows sshd's keyword case
+        and values. It is not what the block reads (step 8 reads -T)."""
+        for keys in (False, True):
+            with self.subTest(host_keys=keys):
+                p, log = self.run_check(host_keys=keys)
+                got = self.lines(p.stdout)
+                self.assertEqual(log, "")
+                self.assertIn("pass sshd_g: user=root,host=100.101.102.103,addr=100.101.102.103 "
+                              "(sshd -G: parsed without host keys; not what the block reads)", got)
+                self.assertIn("pass sshd_g.keyword_case: lower", got)
+                self.assertIn("pass sshd_g.port: 22", got)
+                self.assertIn("pass sshd_g.usepam: yes", got)
+                self.assertIn("sshd -G -C user=root,host=100.101.102.103,addr=100.101.102.103", self.sshd_log.read_text())
+                self.assertEqual(p.returncode, 0)
+        p, _ = self.run_check(env={"SSHD_G": "fail"})
+        got = self.lines(p.stdout)
+        self.assertIn("skip sshd_g: sshd -G -C did not answer with a configuration; not what the block reads", got)
+        self.assertEqual(got[-1], "pass check: done, 1 not read: sshd_g; nothing changed")
+
+    def test_rc3_sshd_config_s_sha256_is_its_own_key(self):
+        p, _ = self.run_check()
+        got = [x for x in self.lines(p.stdout) if x.startswith("pass sshd_config_sha256: ")]
+        self.assertEqual(len(got), 1)
+        self.assertRegex(got[0], r"^pass sshd_config_sha256: ([0-9a-f]{64}|absent)$")
 
     def test_with_host_keys_sshd_is_read(self):
         p, _ = self.run_check(host_keys=True)
@@ -1583,6 +2161,11 @@ class Check(unittest.TestCase):
         self.assertIn("grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' \"$S/check.out\"", ci)
         self.assertIn('[ "$(inventory)" = "$inv_check" ]', ci)
         self.assertIn('cp "$S/check.out" "$REPO_TOP/block-check.txt"', ci)
+        # Review round 31, RC-1 (c): on the Mac, nothing under these changed.
+        self.assertIn('touch "$S/check.marker"', ci)
+        self.assertLess(ci.index('touch "$S/check.marker"'), check)
+        self.assertIn('find /private/etc /private/var/db/dslocal /usr/local /Library -xdev '
+                      '\\( -newer "$S/check.marker" -o -cnewer "$S/check.marker" \\) -print', ci)
         wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: block-check-${{ matrix.image }}", wf)
         self.assertIn("path: block-check.txt", wf)
@@ -1612,17 +2195,56 @@ class Compare(unittest.TestCase):
         self.assertIn("differ macos_version: pass 27.0.1 | pass 27.2.1", out)
         self.assertIn("only-a host_key: pass /private/etc/ssh/ssh_host_ed25519_key", out)
         self.assertIn("only-b remote_login: stop unreadable [the block would stop: x]", out)
-        self.assertFalse([x for x in out if " free_gb:" in x or " inventory:" in x])
-        self.assertTrue([x for x in out if x.startswith("left out (expected to differ): ") and "free_gb" in x])
+        self.assertFalse([x for x in out if (" free_gb:" in x or " inventory:" in x) and not x.startswith("left out ")])
+        self.assertIn("left out free_gb: free space differs from Mac to Mac", out)
         self.assertEqual(p.returncode, 1)
         self.assertEqual(self.run_compare(a, a).returncode, 0)
+
+    def test_rc3_what_is_compared_what_is_expected_to_differ_and_what_is_left_out(self):
+        """Review round 31, RC-3."""
+        a = ("pass floor_gb: 0\npass rig_key: 256 SHA256:aaa (ED25519)\npass rig_addr: 100.64.0.1\n"
+             "pass remote_login: On\npass sshd_config_sha256: 9cf7\npass host_key: /private/etc/ssh/ssh_host_ed25519_key\n"
+             "pass sshd_t.allowusers: (none)\npass sshd_g.allowusers: (none)\npass sshd_g.keyword_case: lower\n"
+             "pass visudo_c: /private/etc/sudoers: parsed OK\npass visudo_c: /private/etc/sudoers.d/runner: parsed OK\n"
+             "pass check: done, 0 not read; nothing changed\n")
+        b = ("pass floor_gb: 23\npass rig_key: 256 SHA256:bbb (ED25519)\npass rig_addr: 100.101.102.103\n"
+             "pass remote_login: Off\npass sshd_config_sha256: 9cf7\npass host_key: (none)\n"
+             "pass sshd_t.allowusers: (none)\npass sshd_g.allowusers: tony\npass sshd_g.keyword_case: mixed\n"
+             "pass visudo_c: /private/etc/sudoers: parsed OK\npass check: done, 1 not read: sshd_t; nothing changed\n")
+        p = self.run_compare(a, b)
+        out = p.stdout.splitlines()
+        self.assertIn("equal sshd_t.allowusers: pass (none)", out)
+        self.assertIn("differ sshd_g.allowusers: pass (none) | pass tony", out)
+        self.assertIn("differ sshd_g.keyword_case: pass lower | pass mixed", out)
+        self.assertIn("equal sshd_config_sha256: pass 9cf7", out)
+        self.assertIn("expected-differ remote_login: pass On | pass Off "
+                      "(Remote Login is On on the CI runners; a Mac where it was never on reads Off)", out)
+        self.assertIn("expected-differ host_key: pass /private/etc/ssh/ssh_host_ed25519_key | pass (none) "
+                      "(the runners have host keys; a Mac where Remote Login was never on may have none)", out)
+        self.assertTrue([x for x in out if x.startswith("expected-differ visudo_c: ") and
+                         x.endswith("(the runners have sudoers.d/anka and runner)")], out)
+        self.assertIn("expected-differ check: pass done, 0 not read; nothing changed | pass done, 1 not read: sshd_t; "
+                      "nothing changed (it counts the reads not made; see not-read)", out)
+        self.assertFalse([x for x in out if x.split(" ", 2)[1] in ("floor_gb:", "rig_key:", "rig_addr:")], out)
+        self.assertIn("left out floor_gb: CI runs with FLOOR_GB 0, Tony with 23", out)
+        self.assertIn("left out rig_key: checked against the rig, not CI: it must equal "
+                      "ssh-keygen -lf <the rig key>.pub on the rig", out)
+        self.assertIn("left out rig_addr: checked against the rig, not CI: it must equal tailscale ip -4 on the rig", out)
+        self.assertEqual(p.returncode, 1)  # sshd_g's two differ lines
+        same = b.replace("tony", "(none)").replace("mixed", "lower")
+        self.assertEqual(self.run_compare(a, same).returncode, 0, self.run_compare(a, same).stdout)
+        stopped = same.replace("pass check: done, 1 not read: sshd_t; nothing changed", "stop check: STOPPED: x")
+        q = self.run_compare(a, stopped)
+        self.assertIn("differ check: pass done, 0 not read; nothing changed | stop STOPPED: x", q.stdout.splitlines())
+        self.assertEqual(q.returncode, 1)
 
     def test_a_read_not_made_on_one_mac_is_named_with_the_keys_that_depend_on_it(self):
         ci = ("pass sshd_version: OpenSSH_10.3p1\npass sshd_t: user=runner,host=100.64.0.1,addr=100.64.0.1\n"
               "pass sshd_t.keyword_case: lower\npass sshd_t.port: 22\npass sshd_t.usepam: yes\n"
               "pass check: done, 0 not read; nothing changed\n")
         tony = ("pass sshd_version: OpenSSH_10.5p1\nskip sshd_t: not read: no host keys yet; the block makes them in "
-                "step 5 with ssh-keygen -A and reads sshd back in step 8\npass check: done, 1 not read: sshd_t; nothing changed\n")
+                "step 5 with ssh-keygen -A and reads sshd back in step 8\n"
+                "pass check: done, 1 not read: sshd_t; nothing changed\n")
         p = self.run_compare(ci, tony)
         out = p.stdout.splitlines()
         self.assertIn("not-read sshd_t: not read on this Mac (b); the keys that depend on it, read only in a: "

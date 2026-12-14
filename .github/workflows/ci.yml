@@ -357,7 +357,10 @@ jobs:
       - run: npx vitest run
       - run: node scripts/lane-scope.test.mjs
       # The Mac runner's mac-run, on Linux too (G2a P1b): no root, no Mac.
-      - run: python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
+      # strace: the check's no-write run test traces every file write here
+      # (review round 31, RC-1 (b)).
+      - run: sudo apt-get update -q && sudo apt-get install -y strace
+      - run: DERM_TEST_STRACE=1 python3 -m unittest discover -s scripts/auto/mac -p 'test_*.py'
       # vitest skips scripts/windows-held.json's files on Windows only; this
       # fails when a test in them has no Rust holder (note BF section 4.1).
       # It runs here, not on Windows, where some of those files cannot even

@@ -14,6 +14,11 @@ prints one line:
   differ <key>: <a's> | <b's>         both have it, with other values
   only-a <key>: <a's>                 only the first output has it
   only-b <key>: <b's>                 only the second has it
+  expected-differ <key>: <a's> | <b's> (why)
+                                      both have it, with other values, and
+                                      CI and a fresh Mac are expected to
+                                      differ there (EXPECTED): read it, it
+                                      is not counted
   not-read <key>: not read on this Mac (a, b, or a and b); the keys that
          depend on it, read only in the other: ...
 
@@ -21,15 +26,15 @@ A not-read key and the keys that depend on it (DEPENDS) are not compared
 and do not count as a difference: that Mac did not read them, so nothing
 is known either way. The block itself reads them later (sshd_t: step 8).
 
-Left out, and named once at the end: the keys expected to differ from one
-Mac to another, which say nothing about whether the block will run the same:
-the inventory and its sums (user, group and share names, ids, files), the
-members of Remote Login's group, the admin who ran it and their sudo rules,
-the free id and the user ids, the free space, and the rig's key and address
-(CI's are made up). Every other key is compared.
+Left out, each named at the end with its reason (LEFT_OUT): the keys that
+differ from one Mac to another and say nothing about whether the block
+will run the same there, and the rig's key and address, which are checked
+against the rig itself, not against CI. Every other key is compared,
+sshd_t.allowusers and sshd_g.* included (review round 31, RC-3, RC-4).
 
-Exit 0 when every compared key is equal, else 1. The last line, check,
-is compared too: it counts the reads not made.
+Exit 0 when every compared key is equal or an expected difference, else 1.
+The last line, check, is an expected difference while both pass (it counts
+the reads not made); a stop on either side is a difference.
 """
 
 import re
@@ -37,9 +42,29 @@ import sys
 
 LINE = re.compile(r"^(pass|stop|skip) ([a-z0-9_.]+): (.*)$")
 # A skipped key, and the prefix of the keys read from it.
-DEPENDS = {"sshd_t": "sshd_t."}
-LEFT_OUT = ("inventory", "inventory_before_sha256", "inventory_after_sha256", "access_ssh_member", "admin",
-            "sudo_l_admin", "free_id", "derm_runner", "free_gb", "rig_key", "rig_addr", "sshd_t")
+DEPENDS = {"sshd_t": "sshd_t.", "sshd_g": "sshd_g."}
+LEFT_OUT = {
+    "inventory": "this Mac's user, group and share names, ids and file sums",
+    "inventory_before_sha256": "the sum of this Mac's inventory",
+    "inventory_after_sha256": "the sum of this Mac's inventory",
+    "access_ssh_member": "this Mac's users",
+    "admin": "who ran it",
+    "sudo_l_admin": "the sudo rules of who ran it",
+    "free_id": "this Mac's ids",
+    "derm_runner": "this Mac's ids",
+    "free_gb": "free space differs from Mac to Mac",
+    "floor_gb": "CI runs with FLOOR_GB 0, Tony with 23",
+    "rig_key": "checked against the rig, not CI: it must equal ssh-keygen -lf <the rig key>.pub on the rig",
+    "rig_addr": "checked against the rig, not CI: it must equal tailscale ip -4 on the rig",
+    "sshd_t": "its spec names the admin; its values are the sshd_t.* keys",
+    "sshd_g": "its spec names the admin; its values are the sshd_g.* keys",
+}
+EXPECTED = {
+    "remote_login": "Remote Login is On on the CI runners; a Mac where it was never on reads Off",
+    "visudo_c": "the runners have sudoers.d/anka and runner",
+    "host_key": "the runners have host keys; a Mac where Remote Login was never on may have none",
+    "check": "it counts the reads not made; see not-read",
+}
 
 
 def read(path):
@@ -51,10 +76,6 @@ def read(path):
             if m:
                 keys.setdefault(m.group(2), []).append("%s %s" % (m.group(1), m.group(3)))
     return keys
-
-
-def left_out(key):
-    return key in LEFT_OUT or key.startswith("sshd_t.allowusers")
 
 
 def main(argv):
@@ -80,12 +101,14 @@ def main(argv):
             tail = "the keys that depend on it, read only in %s: %s" % (other, ", ".join(deps) or "(none)")
         print("not-read %s: not read on this Mac (%s); %s" % (k, " and ".join(sides), tail))
     for k in order:
-        if k in not_read or left_out(k):
+        if k in not_read or k in LEFT_OUT:
             continue
         va, vb = a.get(k), b.get(k)
         if va is not None and vb is not None:
             if va == vb:
                 print("equal %s: %s" % (k, " ; ".join(va)))
+            elif k in EXPECTED and not (k == "check" and any(v.startswith("stop ") for v in va + vb)):
+                print("expected-differ %s: %s | %s (%s)" % (k, " ; ".join(va), " ; ".join(vb), EXPECTED[k]))
             else:
                 print("differ %s: %s | %s" % (k, " ; ".join(va), " ; ".join(vb)))
                 same = False
@@ -95,7 +118,8 @@ def main(argv):
         else:
             print("only-b %s: %s" % (k, " ; ".join(vb)))
             same = False
-    print("left out (expected to differ): %s" % ", ".join(LEFT_OUT + ("sshd_t.allowusers",)))
+    for k, why in LEFT_OUT.items():
+        print("left out %s: %s" % (k, why))
     return 0 if same else 1
 
 
