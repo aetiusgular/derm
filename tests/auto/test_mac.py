@@ -876,9 +876,11 @@ class UndoGrant(unittest.TestCase):
         rec = json.loads(self.spent.read_text())
         m = os.stat(self.pins / "mac.json")
         import hashlib
-        self.assertEqual(rec, {"id": "m-20261213-1900", "at": "2026-12-13T19:00:00Z",
+        # Changed in review round 23: no ctime (the nit), and "done" once its
+        # steps have run (AU-1).
+        self.assertEqual(rec, {"id": "m-20261213-1900", "at": "2026-12-13T19:00:00Z", "done": True,
                                "sha256": hashlib.sha256((self.pins / "mac.json").read_bytes()).hexdigest(),
-                               "mtime_ns": m.st_mtime_ns, "ctime_ns": m.st_ctime_ns})
+                               "mtime_ns": m.st_mtime_ns})
 
     def test_a_later_undo_under_the_same_grant_is_refused_and_runs_nothing(self):
         self.handle("m-20261213-1900")
@@ -911,7 +913,32 @@ class UndoGrant(unittest.TestCase):
     def test_a_request_held_for_an_unreachable_mac_keeps_its_own_grant(self):
         for n in range(1, rig.TRIES):
             self.assertEqual(self.handle("m-20261213-1900", {"undo": (255, "ssh: connect to host x")})[0], "held", n)
+            self.assertIs(json.loads(self.spent.read_text())["done"], False)
         self.assertEqual(self.handle("m-20261213-1900")[0], "done")
+        self.assertEqual(self.handle("m-20261213-2000")[0], "refused")
+
+    def test_au1_a_finished_id_queued_again_after_its_result_is_deleted_is_refused(self):
+        """Review round 23, AU-1 (the reviewer's case, /tmp/r23): one grant ran
+        undo for m-...1900 and refused m-...1901; then results/m-...1900 was
+        deleted and the same id queued again, and undo ran a second time."""
+        self.assertEqual(self.handle("m-20261213-1900")[0], "done")
+        self.assertEqual(self.handle("m-20261213-1901")[0], "refused")
+        import shutil
+        shutil.rmtree(self.repo / "results" / "m-20261213-1900")
+        self.calls = []
+        self.assertEqual(self.handle("m-20261213-1900"), ("refused", "m-20261213-1900"))
+        self.assertEqual(self.calls, [])
+        self.assertIn("allowUndo was used by m-20261213-1900", " ".join(self.why("m-20261213-1900")))
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:m-20261213-1900"])
+
+    def test_root_changing_only_mac_jsons_mode_or_owner_is_no_new_grant(self):
+        """Round 23 nit: the grant is mac.json's sha256 and mtime, not its
+        ctime, so a chmod or chown by root gives no second undo. A touch
+        sets mtime, so it is a new grant (touch(1))."""
+        self.handle("m-20261213-1900")
+        p = self.pins / "mac.json"
+        p.chmod(0o640)
+        os.chown(p, os.getuid(), os.getgid())
         self.assertEqual(self.handle("m-20261213-2000")[0], "refused")
 
     def test_after_the_undo_tony_is_told_with_the_one_command(self):

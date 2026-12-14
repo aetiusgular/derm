@@ -78,14 +78,15 @@ def tailnet_v4(a):
 
 def _read_grant(path):
     """mac.json's bytes and its grant: the sha256 of those bytes and the
-    file's mtime and ctime, from one descriptor that follows no link."""
+    file's mtime, from one descriptor that follows no link. Not its ctime:
+    a chmod or chown by root is no new grant (review round 23)."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
         if not stat.S_ISREG(st.st_mode):
             raise OSError("not a plain file")
         data = f.read()
-    return data, {"sha256": hashlib.sha256(data).hexdigest(), "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
+    return data, {"sha256": hashlib.sha256(data).hexdigest(), "mtime_ns": st.st_mtime_ns}
 
 
 def load_conf(pins=PINS):
@@ -256,10 +257,13 @@ def _save_kept(path, obj):
 # Tony, 13 Dec 2026 (confirmed 16:00): "allowUndo only when I set it in root's
 # mac.json, and the run that uses it sets it back to false." derm-auto cannot
 # write root's mac.json, so the grant is one-shot from its side: the first
-# undo under it is recorded here as spent, keyed to mac.json's sha256, mtime
-# and ctime, and every later undo is refused until mac.json changes (and
-# says true again). Then Tony is told, with the one command.
-SPENT_KEYS = {"id", "at", "sha256", "mtime_ns", "ctime_ns"}
+# undo under it is recorded here as spent, keyed to mac.json's sha256 and
+# mtime, and every later undo is refused until mac.json changes (and says
+# true again). Only that request's own retries pass, and only until its steps
+# have run: then the record is done, and its id is refused too, even queued
+# again with its result deleted (review round 23, AU-1). Then Tony is told.
+GRANT = ("sha256", "mtime_ns")
+SPENT_KEYS = {"id", "at", *GRANT, "done"}
 RESET = "sudo sed -i -E 's/(\"allowUndo\" *: *)true/\\1false/' /etc/derm-auto/mac/mac.json"
 
 
@@ -292,7 +296,7 @@ def _undo_refused(conf, spent_path, rid):
     rec = _read_spent(spent_path)
     if rec == "bad":
         return "undo: the spent record %s is not a plain 0600 file of derm-auto's own form; no undo runs" % spent_path
-    if rec and rec["id"] != rid and all(rec[k] == grant.get(k) for k in ("sha256", "mtime_ns", "ctime_ns")):
+    if rec and (rec["id"] != rid or rec["done"] is not False) and all(rec[k] == grant.get(k) for k in GRANT):
         return ("undo: this grant of allowUndo was used by %s; set allowUndo to false and then true in root's mac.json "
                 "for another" % rec["id"])
     return None
@@ -497,7 +501,7 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             if undo:
                 # Spent before any step runs: a run that dies cannot leave
                 # the grant to be used again. Its own retries keep it.
-                _save_kept(spent, {"id": rid, "at": at, **{k: conf["grant"][k] for k in ("sha256", "mtime_ns", "ctime_ns")}})
+                _save_kept(spent, {"id": rid, "at": at, "done": False, **{k: conf["grant"][k] for k in GRANT}})
             # Review RG-8: this request is this run's until its result is written.
             _mark(mark, rid)
     try:
@@ -505,6 +509,12 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             kept = _run(conf, runner, tries_path, at, qp, req, rid, mark)
             if kept is None:
                 return "held", rid
+            if "undo" in req["steps"]:
+                # Its steps have run: from here its result is written from the
+                # kept file and nothing runs again, so the id is done (AU-1).
+                rec = _read_spent(spent)
+                if isinstance(rec, dict) and rec["id"] == rid:
+                    _save_kept(spent, dict(rec, done=True))
             _save_kept(pending, kept)
         what = _write(repo, conf, locked, kept, mark, pending)
         _undo_said(alert, kept)
