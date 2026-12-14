@@ -468,6 +468,68 @@ class RigBlock(unittest.TestCase):
         self.assertIn("PINS=/etc/derm-auto/mac", text)
         self.assertIn('"allowUndo": false', text)
 
+    # Tony's rig block on 14 Dec stopped at step 2 with "gave 2 host key lines,
+    # not one ed25519 key": OpenSSH 9.8 and later print the server's banner as a
+    # comment line on stdout (ssh-keyscan.c, `fprintf(stdout, "%c %s:%d %s\n",`
+    # under `!quiet`; V_9_7_P1 printed it on stderr). The output below is the
+    # shape his scan gave, with a key made here. Step 2 runs as written in the
+    # block, with stand-ins for ssh-keyscan and ssh-keygen -lf only.
+    KEY_B64 = "AAAAC3NzaC1lZDI1NTE5AAAAIGl0IGlzIGEgdGVzdCBrZXkgZm9yIHRoZSByaWcgYmxvY2s="
+
+    def step2(self, scan_out, fp=None):
+        import base64
+        import hashlib
+        text = self.BLOCK.read_text()
+        start = text.index('\techo "== 2. the Mac\'s host key')
+        end = text.index('[ "$fp" = "$MAC_FP" ] || stop')
+        end = text.index("\n", end)
+        body = text[start:end]
+        want = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(self.KEY_B64)).digest()).decode().rstrip("=")
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "ssh-keyscan").write_text("#!/bin/sh\ncat <<'X'\n" + scan_out + "X\n")
+            # ssh-keygen -lf: the fingerprint of each key line, comments skipped, as OpenSSH does.
+            (d / "ssh-keygen").write_text(
+                "#!/usr/bin/env python3\nimport base64, hashlib, sys\n"
+                "for l in open(sys.argv[2]):\n"
+                "    if l.startswith('#') or not l.strip(): continue\n"
+                "    b = base64.b64decode(l.split()[2])\n"
+                "    print('256', 'SHA256:' + base64.b64encode(hashlib.sha256(b).digest()).decode().rstrip('='), "
+                "'no comment (ED25519)')\n")
+            for f in ("ssh-keyscan", "ssh-keygen"):
+                (d / f).chmod(0o755)
+            script = ("set -u\nt=''\nstop() { echo \"STOPPED: $*\"; exit 1; }\n"
+                      f"MAC_ADDR={ADDR}\nMAC_FP='{fp or want}'\n" + body +
+                      '\necho "scan holds: $(cat "$t/scan")"\necho OK\n')
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                               env={"PATH": f"{d}:/usr/bin:/bin"}, check=False)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_step2_reads_openssh_10_5s_banner_line_and_pins_the_key_line_alone(self):
+        key = f"{ADDR} ssh-ed25519 {self.KEY_B64}"
+        rc, out = self.step2(f"# {ADDR}:22 SSH-2.0-OpenSSH_10.5\n{key}\n")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("OK", out)
+        # known_hosts must stay one line: mac.load_conf refuses any other count.
+        self.assertIn(f"scan holds: {key}\n", out)
+
+    def test_step2_still_refuses_every_other_answer(self):
+        key = f"{ADDR} ssh-ed25519 {self.KEY_B64}"
+        for name, scan, fp in (
+            ("two keys", f"{key}\n{key}\n", None),
+            ("two keys after a banner", f"# {ADDR}:22 SSH-2.0-OpenSSH_10.5\n{key}\n{key}\n", None),
+            ("a banner alone", f"# {ADDR}:22 SSH-2.0-OpenSSH_10.5\n", None),
+            ("nothing", "", None),
+            ("not ed25519", f"{ADDR} ssh-rsa {self.KEY_B64}\n", None),
+            ("another address", f"100.64.0.9 ssh-ed25519 {self.KEY_B64}\n", None),
+            ("another fingerprint", f"# {ADDR}:22 SSH-2.0-OpenSSH_10.5\n{key}\n", "SHA256:" + "A" * 43),
+        ):
+            with self.subTest(name):
+                rc, out = self.step2(scan, fp)
+                self.assertEqual(rc, 1, out)
+                self.assertIn("STOPPED", out)
+                self.assertNotIn("OK", out)
+
     def test_rg_block_root_prints_the_public_key_as_derm_auto_after_a_link_check(self):
         text = self.BLOCK.read_text()
         links = text.index('[ ! -L "$VAR/.ssh" ] && [ ! -L "$KEY" ] && [ ! -L "$KEY.pub" ] ||')
