@@ -380,6 +380,19 @@ pub(crate) fn helper_profile(
              (deny file-write* (literal \"{ph}/Library\") (literal \"{ph}/Library/Preferences\"))\n"
         ));
     }
+    // Item 3's review Q3: the write roots' own names (the chat folder and
+    // the project home) are closed to writes, so a chat cannot rename,
+    // unlink, replace or chmod either folder itself; `subpath` allowed the
+    // name too. What is inside them stays writable: a new name inside is a
+    // write on its own path. After every allow.
+    let lits: String = roots
+        .iter()
+        .map(|r| format!(" (literal \"{r}\")"))
+        .collect();
+    text.push_str(
+        "; The write roots' own names: no rename, unlink, link or mode change (G2a line 5, review Q3)\n",
+    );
+    text.push_str(&format!("(deny file-write*{lits})\n"));
     Ok(text)
 }
 
@@ -619,6 +632,16 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
         ("PATH".into(), CHAT_PATH.into()),
         ("SHELL".into(), SHELL.into()),
         ("TMPDIR".into(), format!("{}/tmp", spec.chat_dir)),
+        // Item 3's review Q1: Claude Code 2.1.322 writes an inline
+        // `--settings` value under `CLAUDE_CODE_TMPDIR`, else under
+        // `/tmp/claude-<uid>`, which this profile refuses, and then exits 1
+        // ("Error processing settings"; probe run 49221127756). The chat's
+        // own TMPDIR is a write root, the account's 0700 folder made by
+        // root before the drop, and not a link, as Claude Code requires.
+        (
+            "CLAUDE_CODE_TMPDIR".into(),
+            format!("{}/tmp", spec.chat_dir),
+        ),
         ("LANG".into(), LANG.into()),
         ("TERM".into(), TERM.into()),
         ("DERM_CHAT_ID".into(), spec.chat.into()),
