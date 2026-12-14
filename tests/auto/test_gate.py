@@ -131,6 +131,45 @@ class Gate(unittest.TestCase):
             text = ci.replace(at, self.STEP + at)
             self.assertEqual(gate.drift(text, ["rust", "node"], gate.RUST + gate.NODE), want)
 
+    def test_a_failed_unittest_run_shows_each_tracebacks_end(self):
+        """r-20261209-0128 named two errors and cut their cause off."""
+        code = """import subprocess, unittest
+print("error: noise\\n" * 60 + "-" * 70 + "\\nRan 1 test in 1s", flush=True)
+class T(unittest.TestCase):
+    def test_a(self):
+        try:
+            1 / 0
+        except ZeroDivisionError as e:
+            raise OSError("the cause") from e
+    def test_b(self):
+        \"\"\"Its own words.\"\"\"
+        for n in range(2):
+            with self.subTest(n=n):
+                self.assertEqual([n], [5], "Not logged in")
+    def test_c(self):
+        subprocess.run(["false"], check=True)
+unittest.main()
+"""
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "t.py").write_text(code)
+            p = subprocess.run(
+                [sys.executable, d + "/t.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+            )
+        _, text = self.said([("unittest", "x")], lambda c: (1, p.stdout))
+        self.assertRegex(text, r"ERROR: test_a .*\n +t\.py:8: OSError: the cause\n")
+        self.assertRegex(
+            text, r"FAIL: test_b .*\(n=1\)\n +t\.py:13: AssertionError: Lists differ: \[1\] != \[5\](?:\n|$)"
+        )
+        self.assertRegex(
+            text, r"ERROR: test_c .*\n +\S+: subprocess\.CalledProcessError: Command .* non-zero exit status 1\.\n"
+        )
+        self.assertNotIn("noise", text)
+        head, ran, tail = p.stdout.rpartition("-" * 70 + "\nRan")
+        many = head + ("=" * 70 + "\nERROR: more\nOSError: x\n\n") * 60 + ran + tail
+        _, text = self.said([("unittest", "x")], lambda c: (1, many))
+        self.assertLess(len(text.splitlines()), gate.FIRST + 5)
+        self.assertIn("and 45 more failures", text)
+
     def test_c36r1_root_runs_no_file_the_gates_user_can_write(self):
         """Every program gate.py starts, in a whole run of each step, with all
         of them stubbed. Once the gate's user has run, root starts one thing:
@@ -141,7 +180,18 @@ class Gate(unittest.TestCase):
             r"if \[ -d /srv/signin \]; then mount -t tmpfs -o mode=0755 none /srv/signin \|\| exit 97; fi; "
             r"exec runuser -u gate -- env -i [^;|&]*? /bin/bash -c (?:'.*'|\S+)"
         )
-        exists, isdir = os.path.exists, os.path.isdir
+        # The VM's own /home/gate is there when this runs in gate-suite, and
+        # nowhere else: both are played here, and one that is there stops the
+        # step before root starts anything (C19R-3).
+        exists, isdir, lexists = os.path.exists, os.path.isdir, os.path.lexists
+        with (
+            mock.patch.object(os.path, "lexists", lambda p: p == gate.HOME or lexists(p)),
+            mock.patch.object(os.path, "exists", lambda p: p != "/etc/derm/agents.json" and exists(p)),
+            mock.patch.object(subprocess, "run", side_effect=AssertionError("root started a program")),
+            mock.patch.object(os, "makedirs", side_effect=AssertionError("root made a folder")),
+        ):
+            for suite in (False, True):
+                self.assertIn("is there already", gate.prepare("/nonesuch", suite))
         for step in ("gate", "gate-suite"):
             for text in (ci, ci.replace(at, self.STEP + at)):
                 ran, wrong = [], []
@@ -179,6 +229,7 @@ class Gate(unittest.TestCase):
                         mock.patch.object(
                             os.path, "isdir", lambda p: str(p).startswith("/root/.rustup/") or isdir(p)
                         ),
+                        mock.patch.object(os.path, "lexists", lambda p: p != gate.HOME and lexists(p)),
                         mock.patch.object(gate, "log") as log,
                         mock.patch("builtins.print"),
                     ):

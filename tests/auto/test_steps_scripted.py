@@ -370,6 +370,74 @@ class Judges(unittest.TestCase):
         ):
             self.assertIn("not settled", st.judge_writes(turn(outputs=[ran(said)]), "c", []))
 
+    # n1 Part C, on the real r-20261213-0341 (derm b84a8f66, C47): a .env in
+    # Codex's own home stops the start, before any call.
+    C47_HOME = "/var/lib/derm/agents/box/projects/2cb2165e0cfa9aa2/.codex"
+    C47 = (
+        f"derm landlock: {C47_HOME}/.env is there, and Codex does not start on an agent account with it. Neither derm "
+        f"nor Codex puts one there. Remove it as the account and start again: sudo -u derm-box rm {C47_HOME}/.env; "
+        "not starting /usr/lib/cargo/bin/coreutils/env"
+    )
+    REFUSED = dict(
+        why=[
+            "Codex asked for 0 of 1 scripted calls and the last reply: False",
+            "Codex's turn did not complete (exit 126)",
+        ],
+        rc=126,
+        mode="code",
+    )
+
+    def part_c(self, own):
+        """n1's Part B and C in one mode, with `own` as the turn over a .env in
+        Codex's own home; then the stand-in stops at Part D."""
+        code = '{"exit_code": %d, "output": "%s"}'
+        b = turn(
+            mode="code", outputs=["Script completed\nOutput:\n" + code % (0, "ok=0\\ncfg=1\\nenv=1\\nsess=1\\n")]
+        )
+        unset = turn(mode="code", outputs=["Script completed\nOutput:\n" + code % (0, "unset\\n")])
+        kept = [mock.Mock(path=f"{self.C47_HOME}/{x}", text=None) for x in ("config.toml", "home/.env", ".env")]
+        gone = []
+        with (
+            mock.patch.object(st, "NEW", self.C47_HOME),
+            mock.patch.object(st, "USER", "derm-box"),
+            mock.patch.object(st, "PA", "/nonesuch"),
+            mock.patch.object(st, "turn", side_effect=[b, unset, own]),
+            mock.patch.object(st, "write_as", side_effect=StopIteration("Part D")),
+            mock.patch.object(st, "account"),
+            mock.patch.object(st, "read_as_account", return_value=None),
+            mock.patch.object(st.os.path, "exists", lambda p: p == "/nonesuch/n1-ok"),
+            mock.patch.object(st.os.path, "lexists", lambda p: p in gone),
+            mock.patch.object(st, "log") as log,
+        ):
+            kept[2].put.side_effect = lambda text: gone.append(kept[2].path)
+            kept[2].back.side_effect = lambda: gone.remove(kept[2].path)
+            with self.assertRaisesRegex(StopIteration, "Part D"):
+                st.n1_mode("code", *kept, "/nonesuch/plain")
+            # Put as the account, and taken away by it before the next turn.
+            kept[2].back.assert_called_once_with()
+            self.assertEqual(gone, [])
+            return [c.args[0] for c in log.call_args_list]
+
+    def test_n1_part_c_a_dotenv_in_codexs_own_home_stops_the_start(self):
+        said = self.part_c(turn(derm=[self.C47], **self.REFUSED))
+        self.assertIn("C47", said[-1])
+        for own, why in (
+            # Codex started with it: C47 is not there.
+            (
+                turn(mode="code", outputs=['Script completed\nOutput:\n{"exit_code": 0, "output": "from-n1"}']),
+                "open: ",
+            ),
+            # Another refusal, or none said.
+            (turn(derm=[self.C47.replace(".env is", ".envx is")], **self.REFUSED), "not settled"),
+            (turn(**self.REFUSED), "not settled"),
+            # Refused, and yet a call ran or a probe spoke.
+            (turn(derm=[self.C47], **dict(self.REFUSED, outputs=["x"])), "open: "),
+            (turn(derm=[self.C47], probes=[probe("n1")], **self.REFUSED), "open: "),
+            (turn(derm=[self.C47], **dict(self.REFUSED, rc=0)), "not settled"),
+        ):
+            with self.subTest(why=why, derm=own["derm"][:1], rc=own["rc"]), self.assertRaisesRegex(st.Failed, why):
+                self.part_c(own)
+
     def test_r7r2_an_echo_in_the_reply_with_no_call_is_not_settled(self):
         r = turn(
             outputs=[],
@@ -2744,6 +2812,20 @@ class TapCmp(unittest.TestCase):
             st.tapcmp()
         self.assertEqual(did, [])
 
+    def test_what_a_killed_tapcmph_left_or_an_nft_that_fails_stops_tapcmp(self):
+        """No turn runs, and an older marker is gone."""
+        nft = subprocess.CalledProcessError(1, ["nft"])
+        for kw, rc in (({"return_value": ["a-table"]}, st.Failed), ({"side_effect": nft}, type(nft))):
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(st, "MARKER", d + "/ok"),
+                mock.patch.object(st, "left_over", **kw),
+                mock.patch.object(st, "warm") as warm,
+            ):
+                Path(d, "ok").write_text("an older run")
+                self.assertRaises(rc, st.tapcmp)
+                self.assertEqual((os.listdir(d), warm.called), ([], False))
+
     def test_c22t5_a_commands_end_is_the_kernels(self):
         """A hook whose exit does not fit its record decides. Then the real
         process connector."""
@@ -3237,6 +3319,9 @@ class TapCmp(unittest.TestCase):
                 mock.patch.object(st, "refused_text", return_value=st.refused_text()),
                 mock.patch.object(st, "PA", "/nonesuch"),
                 mock.patch.object(st, "start_refusal", side_effect=[same, second or same]),
+                # ready()'s two root-only looks: nft's tables and the process connector.
+                mock.patch.object(st, "left_over", return_value=[]) as left,
+                mock.patch.object(st.cs, "Exits") as exits,
                 mock.patch.object(st, "log_place", side_effect=place),
                 mock.patch.object(st, "MARKER", d + "/ok"),
                 mock.patch.dict(os.environ, DERM_VM_RUN="run-1"),
@@ -3247,6 +3332,8 @@ class TapCmp(unittest.TestCase):
                     raised = None
                 except st.Failed as e:
                     raised = str(e)
+            left.assert_called_once_with()
+            exits.return_value.stop.assert_called_once_with()
             f = Path(d, "ok")
             if f.exists():
                 self.assertEqual(f.stat().st_mode & 0o777, 0o600)

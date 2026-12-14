@@ -31,6 +31,7 @@ KINDS = {"", ".json", ".jsonc", ".toml", ".yaml", ".yml", ".sh", ".bash", ".zsh"
 SKIP = {"sessions", "file-history", "shell-snapshots", "log", "logs"}
 SECRET = {".credentials.json", "auth.json", "oauth_creds.json", "secrets.yaml"}
 NAME = re.compile(r"/derm[a-z-]*(?![\w./-])")
+HOME = r"(~|\$HOME|\$\{HOME\}|%h)"
 LETTER = re.compile(r"[\w.@+/-]")
 MOST, LONGEST = 64 << 20, 4096
 
@@ -38,7 +39,8 @@ MOST, LONGEST = 64 << 20, 4096
 def named(text):
     """The paths that end in derm*. Plain path letters only, so no text beside
     the path is printed with it. A relative path is none (F-7): derm's own
-    tests name `target/debug/derm`. One after a variable or `~name` counts."""
+    tests name `target/debug/derm`. One after a variable, `~name` or
+    a systemd specifier (`%h`, F-8) counts."""
     for m in NAME.finditer(text):
         i, least = m.start(), max(0, m.start() - LONGEST)
         while i > least and LETTER.match(text[i - 1]):
@@ -46,9 +48,10 @@ def named(text):
         start, i = i, text.index("/", i)
         lead, before = text[start:i], text[max(0, start - 1):start]
         if re.search(r"[\w.]$", lead) and before not in ("$", "~") and not (least and start == least):
-            if before != "\\" or not re.fullmatch(r"[nrt]|u[0-9a-fA-F]{4}", lead):  # "\n/srv/..." in JSON
+            # "\n/srv/..." in JSON, and "%h/..." in a unit.
+            if not re.fullmatch(r"\\([nrt]|u[0-9a-fA-F]{4})|%[A-Za-z]", before + lead):
                 continue
-        home = re.search(r"(~|\$HOME|\$\{HOME\})$", text[max(0, i - 7):i])
+        home = re.search(HOME + "$", text[max(0, i - 7):i])
         yield (home[0] if home else "") + text[i:m.end()]
 
 
@@ -119,7 +122,7 @@ def find(root="/", path=None):
         for f in files(top, unread):
             seen += 1
             for m in named(text(f, unread)):
-                if in_build(re.sub(r"^(~|\$HOME|\$\{HOME\})", lambda _, h=home: h, m)):
+                if in_build(re.sub("^" + HOME, lambda _, h=home: h, m)):
                     found.add((f, m))
     dirs = (path or "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin").split(":")
     for d in {*dirs, *(h + x for h in all_homes for x in ("/.local/bin", "/bin", "/.cargo/bin"))}:
