@@ -123,13 +123,13 @@ const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it co
 
 /// C47: the refusal of one of Codex's words that let another program drive it.
 fn no_codex_driver(word: &str) -> String {
-    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run codex -- -- <prompt>); not starting the harness")
+    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
 }
 
 /// Finding B of the lane 4 review (G4): the refusal of Claude Code's Remote
 /// Control words on an account.
 fn no_remote_control(word: &str) -> String {
-    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words, or after a second -- (derm run claude-code -- -- <prompt>); not starting the harness")
+    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
 }
 
 /// Whether a program drives the chat, or why such a chat does not start on an
@@ -2457,6 +2457,8 @@ mod tests {
             &["-p", "hi", "--remote-control", "n"],
             &["remote-control"],
             &["rc", "--name", "x"],
+            // Second high finding of the lane 4 review: every word is read.
+            &["--append-system-prompt", "--", "--rc"],
         ] {
             let (code, why) = driven_by_program(None, "claude-code", &w(line))
                 .err()
@@ -2478,7 +2480,6 @@ mod tests {
         }
         for line in [
             &["-p", "fix the rc file"][..],
-            &["--", "--rc"],
             &["--remote-control-session-name-prefix", "box"],
         ] {
             assert_eq!(
@@ -2525,7 +2526,7 @@ mod tests {
     }
 
     /// C47 (red first): on an account Codex's words that let another program
-    /// drive it are refused wherever they stand before a `--`, and the text
+    /// drive it are refused wherever they stand, past a `--` too, and the text
     /// says what to do. A prompt that holds one among other words starts. One
     /// driving Claude Code starts with C38 (b)'s line.
     #[test]
@@ -2563,11 +2564,14 @@ mod tests {
                     "save a sign-in that later Codex chats use",
                     ".env",
                     "in quotes with other words",
-                    "after a second --",
                 ] {
                     assert!(why.contains(w), "{w}: {why}");
                 }
                 assert!(!why.contains("or without an account"), "{why}");
+                // Changed for the lane 4 review's second high finding: a
+                // second `--` no longer hides a word, so the refusal does not
+                // offer one (it held "after a second --").
+                assert!(!why.contains("after a second --"), "{why}");
                 assert!(!why.contains(UNGATED_FLAG), "{why}");
                 // The kernel's refusal is the one given (`admit`).
                 assert_eq!(by(Some("old"), "codex", line), Ok(false));
@@ -2578,8 +2582,9 @@ mod tests {
             &["fix the app-server tests"],
             &["exec", "--json", "why does remote-control fail?"],
             &["exec", "say", "hi"],
-            &["--", "app-server"],
-            &["exec", "--json", "--", "app-server"],
+            // (It held `["--", "app-server"]` and `["exec", "--json", "--",
+            // "app-server"]`, now refused: every word is read, the lane 4
+            // review's second high finding.)
             &["-C", "app-server/src", "go"],
             &["resume", "--last"],
         ] {
@@ -2627,7 +2632,9 @@ mod tests {
         for line in [
             &["-p", "hi"][..],
             &["-p", "stream-json"],
-            &["--", "--input-format", "stream-json"],
+            // (It held `["--", "--input-format", "stream-json"]`, now
+            // refused: every word is read, the lane 4 review's second high
+            // finding.)
         ] {
             assert_eq!(
                 driven_by_program(None, "claude-code", &words(line)),

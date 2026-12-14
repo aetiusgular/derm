@@ -100,11 +100,13 @@ fn pins(pair: &str) -> bool {
 }
 
 /// Why `words` (the person's own, after `derm run codex ... --`) start Codex
-/// without derm's gate, or `None`. Options are read at every level, up to
-/// `--`.
+/// without derm's gate, or `None`. Options are read at every level, past a
+/// `--` too: whether Codex's clap ever takes `--` as an option's value is not
+/// settled (no Codex option sets `allow_hyphen_values`, by search of
+/// `cli/src`, `utils/cli/src`, `tui/src/cli.rs` and `exec/src/cli.rs`; clap
+/// 4.5.58's own parser not read here), so every word is read (the lane 4
+/// review's second high finding).
 pub(crate) fn gate_off(words: &[String]) -> Option<String> {
-    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
-    let words = &words[..end];
     let pinned = |what: String| {
         Some(format!(
             "{what} changes derm's own Codex settings, which hold its gate"
@@ -256,6 +258,21 @@ mod tests {
         for (h, line) in [
             ("claude-code", &["-p", "--input-format", "stream-json"][..]),
             ("claude-code", &["--input-format=stream-json", "-p"]),
+            // Second high finding of the lane 4 review: Claude Code 2.1.322's
+            // commander checks for `--` only at the top of its loop, so a
+            // value option takes `--` as its value and the words after it
+            // are still options. Every word is read.
+            (
+                "claude-code",
+                &[
+                    "--append-system-prompt",
+                    "--",
+                    "--input-format",
+                    "stream-json",
+                    "-p",
+                ],
+            ),
+            ("claude-code", &["--", "--input-format=stream-json"]),
         ] {
             assert!(by(h, line), "{h} {line:?}");
         }
@@ -266,11 +283,26 @@ mod tests {
                 &["-p", "hi", "--output-format", "stream-json"],
             ),
             ("claude-code", &["--input-format", "text"]),
-            ("claude-code", &["--", "--input-format", "stream-json"]),
+            // (It held `["--", "--input-format", "stream-json"]`, now driven:
+            // every word is read, see above.)
             ("pi", &["--mode", "rpc"]),
         ] {
             assert!(!by(h, line), "{h} {line:?}");
         }
+    }
+
+    /// Second high finding of the lane 4 review: a `--` that an option could
+    /// take as its value does not end what derm reads. Whether Codex's clap
+    /// ever does is not settled here, so every word is read.
+    #[test]
+    fn words_after_a_double_dash_are_read_too() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            driver_word(&w(&["-m", "--", "app-server"])),
+            Some("app-server")
+        );
+        assert!(gate_off(&w(&["-m", "--", "-c", "features.hooks=false"])).is_some());
+        assert!(gate_off(&w(&["--", "--disable", "hooks"])).is_some());
     }
 
     /// Review U-1 (red first).
@@ -350,8 +382,9 @@ mod tests {
             &["--enable", "goals"],
             &["-c", "mcp_servers.hooks.command=\"x\""],
             &["-c", "model_provider=\"standin\""],
-            &["exec", "--", "-c", "features.hooks=false"],
-            &["--", "sandbox"],
+            // (It held `["exec", "--", "-c", "features.hooks=false"]` and
+            // `["--", "sandbox"]`, now refused: every word is read, see
+            // `words_after_a_double_dash_are_read_too`.)
         ] {
             assert_eq!(off(line), None, "{line:?}");
         }

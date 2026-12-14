@@ -51,7 +51,7 @@ fn a_driven_codex_chat_of_your_own_is_told_and_not_refused() {
     for line in [
         &[][..],
         &["exec", "--json", "fix it"],
-        &["--", "app-server"],
+        // (It held `["--", "app-server"]`, now driven: every word is read.)
         &["fix the app-server tests"],
     ] {
         assert_eq!(driver_word(&w(line)), None, "{line:?}");
@@ -202,7 +202,8 @@ fn a_driven_claude_code_chat_of_your_own_is_told_and_not_refused() {
     for line in [
         &["-p", "hi"][..],
         &["-p", "hi", "--output-format", "stream-json"],
-        &["--", "--input-format", "stream-json"],
+        // (It held `["--", "--input-format", "stream-json"]`, now driven:
+        // every word is read, the lane 4 review's second high finding.)
     ] {
         assert!(!claude_driven(&w(line)), "{line:?}");
         assert!(lines_for("claude-code", false, false, &w(line), &dir).is_empty());

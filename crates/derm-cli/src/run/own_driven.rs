@@ -44,13 +44,14 @@ use std::path::{Path, PathBuf};
 pub(crate) const CODEX_DRIVER_WORDS: &[&str] =
     &["app-server", "exec-server", "remote-control", "mcp-server"];
 
-/// The first of [`CODEX_DRIVER_WORDS`] in `words` (the person's own) before a
-/// `--`, as a word of its own. Wherever it stands: derm does not tell a
-/// subcommand from a prompt or an option's value here.
+/// The first of [`CODEX_DRIVER_WORDS`] in `words` (the person's own), as a
+/// word of its own. Wherever it stands, past a `--` too: derm does not tell a
+/// subcommand from a prompt or an option's value here, and whether Codex's
+/// clap ever takes `--` as an option's value is not settled (the lane 4
+/// review's second high finding).
 pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
     words
         .iter()
-        .take_while(|w| *w != "--")
         .map(String::as_str)
         .find(|w| CODEX_DRIVER_WORDS.contains(w))
 }
@@ -60,10 +61,12 @@ pub(crate) fn driver_word(words: &[String]) -> Option<&str> {
 pub(crate) const DRIVEN_OWN: &str = "derm run: a program drives this chat: in a Codex chat of your own, with no agent account, that program can turn derm's gate off, save a sign-in that later Codex chats use, and write .env in your Codex home, which every later Codex start reads; derm does not stop it.";
 
 /// Whether a program drives the Claude Code chat `words` (the person's own)
-/// start, by its stream input (C38 (b)), up to a `--`.
+/// start, by its stream input (C38 (b)). Every word is read: Claude Code
+/// 2.1.322's commander checks for `--` only at the top of its loop, so a
+/// value option (`--append-system-prompt`, `--model`, `--settings`) takes
+/// `--` as its value and the words after it are still options (the lane 4
+/// review's second high finding, by read of the bundled parser).
 pub(crate) fn claude_driven(words: &[String]) -> bool {
-    let end = words.iter().position(|w| w == "--").unwrap_or(words.len());
-    let words = &words[..end];
     words.iter().any(|w| w == "--input-format=stream-json")
         || words
             .windows(2)
@@ -71,20 +74,17 @@ pub(crate) fn claude_driven(words: &[String]) -> bool {
 }
 
 /// The first of Claude Code's Remote Control words in `words` (the
-/// person's own) before a `--`, wherever it stands, as C47 reads Codex's.
+/// person's own), wherever it stands, past a `--` too, as [`claude_driven`]
+/// reads.
 /// 2.1.322 (by strings of the linux-x64 binary): `--remote-control [name]`
 /// and `--rc [name]` (commander options, so `=` forms too), and the
 /// `remote-control` subcommand with its alias `rc`.
 /// `--remote-control-session-name-prefix` only names sessions.
 pub(crate) fn claude_rc_word(words: &[String]) -> Option<&str> {
-    words
-        .iter()
-        .take_while(|w| *w != "--")
-        .map(String::as_str)
-        .find(|w| {
-            let flag = w.split('=').next().unwrap_or(w);
-            matches!(flag, "--remote-control" | "--rc") || matches!(*w, "remote-control" | "rc")
-        })
+    words.iter().map(String::as_str).find(|w| {
+        let flag = w.split('=').next().unwrap_or(w);
+        matches!(flag, "--remote-control" | "--rc") || matches!(*w, "remote-control" | "rc")
+    })
 }
 
 /// The one line for a Claude Code chat of your own that a program drives.

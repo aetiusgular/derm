@@ -5,8 +5,11 @@
 /// Why `words` (the person's own, after `derm run pi ... --`) would start Pi
 /// without derm's gate, or `None`.
 ///
-/// Pi stops reading options at `--` (`args.js:24-33`); before it, a word is
-/// read wherever it stands, as C47 reads Codex's. Of Pi's options only
+/// Every word is read, wherever it stands: Pi stops reading options at `--`
+/// (`args.js:24-33`), but its value options take the next word whatever it
+/// is (`args[++i]`, e.g. `--append-system-prompt`, `args.js:75-77`), so a
+/// `--` can be a value and the words after it options (the lane 4 review's
+/// second high finding, by run). A message that is `-e` is refused too. Of Pi's options only
 /// `-e`/`--extension` load code (`args.js:156-158`; the loader, `core/
 /// resource-loader.js:406-429`, puts the line's extensions first, then the
 /// settings' ones). `-ex` is not one: Pi refuses a short word it does not
@@ -21,7 +24,6 @@
 pub(crate) fn gate_off(words: &[String]) -> Option<String> {
     let w = words
         .iter()
-        .take_while(|w| *w != "--")
         .find(|w| *w == "-e" || *w == "--extension" || w.starts_with("--extension="))?;
     let flag = w.split('=').next().unwrap_or(w);
     Some(format!(
@@ -50,6 +52,12 @@ mod tests {
             &["--extension=./y.ts"],
             &["-p", "hi", "-e", "npm:x"],
             &["--model", "m", "--extension", "git:x"],
+            // Second high finding of the lane 4 review: Pi's value options
+            // take the next word whatever it is (`args.js`, `args[++i]`), so
+            // a `--` there is a value and the `-e` after it loads (shown by
+            // run with Pi 1.6.0).
+            &["--append-system-prompt", "--", "-e", "./y.ts"],
+            &["--", "-e", "x"],
         ] {
             let why = gate_off(&w(line)).unwrap_or_else(|| panic!("{line:?} started"));
             assert!(why.contains("another Pi extension"), "{why}");
@@ -64,7 +72,7 @@ mod tests {
         for line in [
             &[][..],
             &["-p", "hi"],
-            &["--", "-e", "x"],
+            // (It held `["--", "-e", "x"]`, which is now refused: see above.)
             &["--no-extensions"],
             &[
                 "--skill",
