@@ -4,6 +4,16 @@
 # Tony's own terminal; a browser step per harness. No API keys (revision 9).
 #
 #   sudo /usr/local/lib/derm-auto/vm/signin.sh [--rotate] [--commit <full sha>] <derm branch> [claude-code] [codex] [pi]
+#   sudo /usr/local/lib/derm-auto/vm/signin.sh --end [claude-code] [codex]
+#
+# --end ends each stored sign-in with --rotate's proof and makes no new one:
+# before rig-undo.sh deletes the sign-in volume (research note
+# vm2_research.md section 7). For each harness it shows ENDED, it writes a
+# root record, /var/lib/derm-auto-root/ended/signin.<harness>.json (0600),
+# bound to the store file's device, inode, size and mtime as the host sees
+# it, after the VM is stopped (scripts/auto/lib/autolib/ended.py). It exits 0
+# only when each harness was ENDED or had no sign-in stored. Any new sign-in
+# (T4, --rotate) deletes the harness's record first (review R3-1).
 #
 # --commit builds that commit, which must be on the branch, and not its head.
 # --rotate ends each stored sign-in first: the harness's own logout, which asks
@@ -46,17 +56,33 @@ set -euo pipefail
 export LC_ALL=C
 [ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 2; }
 ROTATE=0
+END=0
 COMMIT=""
 while :; do
 	case "${1:-}" in
 	--rotate) ROTATE=1; shift ;;
+	--end) END=1; shift ;;
 	--commit) COMMIT="${2:-}"; [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "--commit takes a full sha" >&2; exit 2; }; shift 2 ;;
 	*) break ;;
 	esac
 done
-BRANCH="${1:?usage: signin.sh [--rotate] [--commit <sha>] <derm branch> [claude-code] [codex] [pi]}"
-shift
+if [ "$END" = 1 ]; then
+	[ "$ROTATE" = 0 ] && [ -z "$COMMIT" ] || { echo "--end takes no --rotate or --commit" >&2; exit 2; }
+	BRANCH=""
+else
+	BRANCH="${1:?usage: signin.sh [--rotate] [--commit <sha>] <derm branch> [claude-code] [codex] [pi], or signin.sh --end [claude-code] [codex]}"
+	shift
+fi
 VMDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+# The ENDED records (section 7): root's own folder, which derm-auto cannot
+# write (rig-setup.sh), and the volume's files as the host sees them, where
+# Incus keeps a custom volume of the default project (v6.0.5:
+# storage/drivers/utils.go:248-254, project/project.go:16, :57-58).
+ENDED_DIR=/var/lib/derm-auto-root/ended
+ENDED_PY="$VMDIR/../lib/autolib/ended.py"
+HOSTVOL=/var/lib/incus/storage-pools/derm/custom/default_signin
+ENDED_ONES=""
+NOT_ENDED=""
 HARNESSES=("$@")
 [ ${#HARNESSES[@]} -gt 0 ] || HARNESSES=(claude-code codex)
 PERSON=tester
@@ -65,7 +91,11 @@ CFG=/etc/derm-auto/config.json
 VM="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("vm","derm-vm"))' "$CFG")"
 URL="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1])).get("derm_url","https://github.com/aetiusgular/derm"))' "$CFG")"
 MIRROR=/var/lib/derm-auto/mirror.git
-[[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$ && "$BRANCH" != *..* ]] || { echo "bad branch" >&2; exit 2; }
+[ "$END" = 1 ] || [[ "$BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$ && "$BRANCH" != *..* ]] || { echo "bad branch" >&2; exit 2; }
+if [ "$END" = 1 ]; then
+	[ -d "$HOSTVOL" ] && [ ! -L "$HOSTVOL" ] || { echo "the sign-in volume's files are not at $HOSTVOL: stopped" >&2; exit 1; }
+	[ -f "$ENDED_PY" ] || { echo "$ENDED_PY is not there: stopped" >&2; exit 1; }
+fi
 for h in "${HARNESSES[@]}"; do
 	case "$h" in claude-code | codex | pi) ;; *) echo "no such harness: $h" >&2; exit 2 ;; esac
 done
@@ -121,6 +151,7 @@ up() {
 }
 printf 'signin\n' >/run/derm-auto-egress.class
 
+if [ "$END" = 0 ]; then
 echo "1. Restore $VM to clean and start it without the sign-in volume."
 incus stop "$VM" --force 2>/dev/null || true
 incus snapshot restore "$VM" clean
@@ -160,6 +191,15 @@ up
 incus exec "$VM" -- mountpoint -q /srv/signin || { echo "/srv/signin is not mounted in the VM: stopped" >&2; exit 1; }
 [ "$(incus exec "$VM" -- id -u derm-box)" = "$uid" ] || { echo "derm-box changed its uid: stopped" >&2; exit 1; }
 incus file push "$VMDIR/old_signin.py" "$VM/root/old_signin.py"
+else
+echo "1. Restore $VM to clean and start it with the sign-in volume, to end the sign-ins on it; no build, no new sign-in."
+incus stop "$VM" --force 2>/dev/null || true
+incus snapshot restore "$VM" clean
+volume on
+up
+incus exec "$VM" -- mountpoint -q /srv/signin || { echo "/srv/signin is not mounted in the VM: stopped" >&2; exit 1; }
+incus file push "$VMDIR/old_signin.py" "$VM/root/old_signin.py"
+fi
 
 old() { incus exec "$VM" -- python3 -I /root/old_signin.py "$@"; }
 # A stop loses at most a renewal in progress: the store holds the old sign-in
@@ -169,12 +209,28 @@ vm_off() {
 	incus stop "$VM" --force
 	incus snapshot restore "$VM" clean
 }
+ENDED_LINE="ENDED. The provider renewed it in this run, its logout succeeded, and the provider refuses it now."
+# --end: a record for each harness that said ENDED, from the host's own view
+# of its store file, once the VM is stopped and nothing writes the volume.
+write_records() {
+	local h f
+	for h in $ENDED_ONES; do
+		case "$h" in claude-code) f=.credentials.json ;; codex) f=auth.json ;; *) continue ;; esac
+		/usr/bin/python3 -I "$ENDED_PY" write "$ENDED_DIR" signin derm "$VM" "$h" "$HOSTVOL/$h/$f" "$h: $ENDED_LINE"
+		echo "   $h: ENDED recorded in $ENDED_DIR/signin.$h.json"
+	done
+}
 quit() {
 	echo
 	echo "   STOPPED: $1"
-	echo "   $h was not signed in anew, and nothing after it was touched. The stored $h file is still there: run this"
-	echo "   again to go on, or tell the lead."
+	if [ "$END" = 1 ]; then
+		echo "   $h is not shown ENDED, and has no record. The stored $h file is still there: run --end again, or tell the lead."
+	else
+		echo "   $h was not signed in anew, and nothing after it was touched. The stored $h file is still there: run this"
+		echo "   again to go on, or tell the lead."
+	fi
 	vm_off
+	[ "$END" = 0 ] || write_records
 	exit 1
 }
 # What a person can do at the provider: the cost first, then how (sources:
@@ -203,13 +259,15 @@ choose() {
 	at_provider
 	while :; do
 		echo "   again: ask the provider once more.   stop: leave it stored and stop here."
-		echo "   Or, to sign in anew without proof: give up the old $h sign-in unproven"
+		# --end makes no new sign-in, so it has no way on without proof.
+		[ "$END" = 1 ] || echo "   Or, to sign in anew without proof: give up the old $h sign-in unproven"
 		read -r -p "   > " answer || quit "$1"
 		case "$answer" in
 		again) return 0 ;;
 		stop) quit "$1" ;;
-		"give up the old $h sign-in unproven") return 1 ;;
-		*) echo "   not one of the three" ;;
+		*)
+			if [ "$END" = 0 ] && [ "$answer" = "give up the old $h sign-in unproven" ]; then return 1; fi
+			echo "   not one of them" ;;
 		esac
 	done
 }
@@ -227,7 +285,7 @@ end_old() {
 			rc=0; old keep "$h" || rc=$?
 			case "$rc" in
 			0) ;;
-			10) echo "   $h: no sign-in is stored, so there is none to end"; return 0 ;;
+			10) echo "   $h: no sign-in is stored, so there is none to end"; OUTCOME=none; return 0 ;;
 			11) choose "$maybe" || return 0; continue ;; # emptied by the harness after a refusal
 			*) quit "the old $h sign-in could not be kept (exit $rc). It is NOT KNOWN whether it still works; take it that it does." ;;
 			esac
@@ -246,7 +304,9 @@ end_old() {
 		rc=0; old check "$h" || rc=$?
 		case "$rc:$out" in
 		5:0)
-			echo "   $h: ENDED. The provider renewed it in this run, its logout succeeded, and the provider refuses it now."
+			echo "   $h: $ENDED_LINE"
+			ENDED_ONES="$ENDED_ONES $h"
+			OUTCOME=ended
 			echo "   A token given out before can work until it expires (Claude Code's: 8 hours)."
 			return 0 ;;
 		5:*) held=0; choose "$maybe" || return 0 ;;
@@ -270,6 +330,16 @@ for h in "${HARNESSES[@]}"; do
 		continue
 	fi
 	s="/srv/signin/$h"
+	# Whatever this run writes to the store, an ENDED record of the sign-in
+	# before stands no longer (review R3-1): it goes first.
+	/usr/bin/python3 -I "$ENDED_PY" forget "$ENDED_DIR" signin "$h"
+	if [ "$END" = 1 ]; then
+		echo "3. $h: end the stored sign-in, with --rotate's proof; no new one"
+		OUTCOME=""
+		end_old
+		case "$OUTCOME" in ended | none) ;; *) NOT_ENDED="$NOT_ENDED $h" ;; esac
+		continue
+	fi
 	echo "3. $h: store $s, through derm's sign-in tunnel"
 	incus exec "$VM" -- install -d -o "$uid" -g "$uid" -m 0700 "$s"
 	incus exec "$VM" -- mount --bind "$s" "$STORE/$h"
@@ -296,4 +366,10 @@ incus exec "$VM" -- sync
 echo "5. Stop $VM and restore clean; /srv/signin stays."
 incus stop "$VM" --force
 incus snapshot restore "$VM" clean
+if [ "$END" = 1 ]; then
+	write_records
+	[ -z "$NOT_ENDED" ] || { echo "   NOT ENDED:$NOT_ENDED. No record for them; nothing was deleted." >&2; exit 1; }
+	echo "Done. Each sign-in on the volume is ENDED or was not there: rig-undo.sh may now delete the volume."
+	exit 0
+fi
 echo "Done. The probe: sudo -u derm-auto auto-worker probe claude-code (and codex)."

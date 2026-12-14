@@ -460,6 +460,7 @@ class Rotation(unittest.TestCase):
             Path(d, "codes").write_text("\n".join(map(str, codes)) + "\n")
             pre = f"""set -euo pipefail
 VM=v STORE=/s PERSON=p PERSON_UID=1 uid=1 ROTATE=1 HARNESSES=(claude-code codex)
+END=0 ENDED_DIR={d}/ended ENDED_PY={REPO}/scripts/auto/lib/autolib/ended.py ENDED_ONES="" NOT_ENDED=""
 incus() {{
   case "$*" in
   *old_signin.py*) local rc; echo "${{*: -2:1}} ${{*: -1}}" >>{d}/did

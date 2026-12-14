@@ -32,6 +32,13 @@ ETC="$PREFIX/etc/derm-auto"
 UNDO="$ETC/undo"
 UNITS="$PREFIX/etc/systemd/system"
 
+INCUS=/usr/bin/incus
+# Tests only: a stand-in Incus under a prefix, which the rig never passes.
+TEST_INCUS=0
+if [ -n "$PREFIX" ] && [ -n "${DERM_AUTO_TEST_INCUS:-}" ]; then INCUS="$DERM_AUTO_TEST_INCUS"; TEST_INCUS=1; fi
+ENDED_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/autolib/ended.py"
+ENDED="$PREFIX/var/lib/derm-auto-root/ended"
+
 say() { printf '== %s\n' "$*"; }
 run() {
 	printf '+ %s\n' "$*"
@@ -43,6 +50,57 @@ lines() { [ -f "$UNDO/$1" ] && cat "$UNDO/$1"; }
 
 if [ "$SYSTEM" = 1 ] && [ "$DRY" = 0 ]; then
 	[ "$(id -u)" = 0 ] || { echo "run as root (sudo)" >&2; exit 2; }
+fi
+
+# The sign-in volume's sign-ins, before anything is removed (research note
+# vm2_research.md section 7; reviews R2-2, R3-1, R3-4, R3-5). Deleting the
+# volume leaves its sign-ins valid at the vendors, so each harness with a store
+# on it needs the ENDED record `signin.sh --end` writes (root's, 0600, bound to
+# the store file as it is now), or Tony's typed sentence for that harness, read
+# only from the terminal: no flag, variable or pipe can give it. A refusal here
+# is a plain exit, never through run (which goes on after a failure), so the
+# rig is left as it was. The volume's files are where Incus keeps a custom
+# volume of the default project (v6.0.5: storage/drivers/utils.go:248-254,
+# project/project.go:16, :57-58).
+if [ "$SYSTEM" = 1 ] || [ "$TEST_INCUS" = 1 ]; then
+	vms=$(lines incus | awk '$1 == "vm" { print $2 }')
+	while read -r _ pool name; do
+		folder="$PREFIX/var/lib/incus/storage-pools/$pool/custom/default_$name"
+		say "0. the sign-ins on volume $pool/$name, before anything is removed"
+		# shellcheck disable=SC2086
+		out=$(/usr/bin/python3 -I "$ENDED_PY" check "$ENDED" "$name" "$pool" "$folder" $vms)
+		rc=$?
+		printf '%s\n' "$out" | sed 's/^/   /'
+		case $rc in
+		0) continue ;;
+		3) ;;
+		*) echo "rig-undo: the check of $name failed (exit $rc); nothing removed" >&2; exit 1 ;;
+		esac
+		for h in $(printf '%s\n' "$out" | sed -n 's/^missing \([a-z-]*\):.*/\1/p'); do
+			sentence="give up the old $h sign-in unproven"
+			if [ "$DRY" = 1 ]; then
+				echo "   would refuse unless typed at the terminal: $sentence"
+				continue
+			fi
+			if ! { exec 3<>/dev/tty; } 2>/dev/null; then
+				echo "rig-undo: $h's sign-in on $name is not shown ENDED, and there is no terminal to ask; nothing removed." >&2
+				echo "  End it first: sudo /usr/local/lib/derm-auto/vm/signin.sh --end" >&2
+				exit 1
+			fi
+			printf '%s\n' "rig-undo: $h's sign-in on $name is not shown ENDED; deleting the volume leaves it valid at the vendor." \
+				"  To delete it anyway, as the old $h sign-in unproven, type it for $h:" "  $sentence" >&3
+			printf '> ' >&3
+			answer=""
+			IFS= read -r answer <&3
+			exec 3>&-
+			if [ "$answer" != "$sentence" ]; then
+				echo "rig-undo: not the sentence for $h; nothing removed." >&2
+				exit 1
+			fi
+			/usr/bin/python3 -I "$ENDED_PY" unproven "$ENDED" "$name" "$h" || { echo "rig-undo: could not write $h's answer; nothing removed" >&2; exit 1; }
+			echo "   $h: given up unproven, by the sentence typed at the terminal"
+		done
+	done < <(lines incus | grep '^volume ')
 fi
 
 say "1. timers and units"
@@ -79,15 +137,15 @@ if [ "$SYSTEM" = 1 ]; then
 fi
 
 say "4. Incus: what setup made"
-if [ "$SYSTEM" = 1 ]; then
-	lines incus | grep '^vm ' | while read -r _ name; do run /usr/bin/incus delete --force "$name"; done
-	lines incus | grep '^volume ' | while read -r _ pool name; do run /usr/bin/incus storage volume delete "$pool" "$name"; done
+if [ "$SYSTEM" = 1 ] || [ "$TEST_INCUS" = 1 ]; then
+	lines incus | grep '^vm ' | while read -r _ name; do run "$INCUS" delete --force "$name"; done
+	lines incus | grep '^volume ' | while read -r _ pool name; do run "$INCUS" storage volume delete "$pool" "$name"; done
 	lines incus | grep '^acl ' | while read -r _ name; do
-		run /usr/bin/incus network unset dermvm security.acls
-		run /usr/bin/incus network acl delete "$name"
+		run "$INCUS" network unset dermvm security.acls
+		run "$INCUS" network acl delete "$name"
 	done
-	lines incus | grep '^network ' | while read -r _ name; do run /usr/bin/incus network delete "$name"; done
-	lines incus | grep '^storage ' | while read -r _ name; do run /usr/bin/incus storage delete "$name"; done
+	lines incus | grep '^network ' | while read -r _ name; do run "$INCUS" network delete "$name"; done
+	lines incus | grep '^storage ' | while read -r _ name; do run "$INCUS" storage delete "$name"; done
 fi
 
 say "5. files"
