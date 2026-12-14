@@ -1,0 +1,170 @@
+"""G4's final-commit VM steps g4pie, g4rc (tests/vm/g4_vm.py) and pr11
+(tests/vm/scripted_steps.py): their judges against forged runs, and their step
+files. With DERM_TEST_SRC=<a derm checkout at G4's final commit> the words the
+judges look for are also read from derm's own source."""
+
+import json
+import os
+import re
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "tests" / "vm"))
+import g4_vm as g  # noqa: E402
+import scripted_steps as st  # noqa: E402
+
+STEPS = REPO / "tests" / "vm" / "steps"
+PI_LINE = ("derm run: -e loads another Pi extension after derm's, which could answer for derm's gate in this chat: start "
+           "the Pi chat without -e, or with --ungated on purpose. An agent account starts pi only with derm's gate: leave "
+           "that out, or start this one chat with --ungated, which has no derm gate; not starting the harness\n")
+RC_LINE = ("derm run: --rc turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; "
+           "that is not supported on an agent account. Run Claude Code in a terminal without it. If --rc is part of your "
+           "prompt, put the prompt in quotes with other words; not starting the harness\n")
+
+
+def start(ungated, harness="pi"):
+    return {"kind": "run.start", "harness": harness, "detail": {"agentUser": {"ungatedByFlag": ungated}}}
+
+
+class Refused(unittest.TestCase):
+    def test_derms_refusal_with_nothing_started_passes(self):
+        self.assertIsNone(g.judge_refused(1, PI_LINE, g.PI_REFUSAL, False, []))
+        self.assertIsNone(g.judge_refused(1, RC_LINE, g.RC_REFUSAL, False, []))
+
+    def test_a_start_is_open(self):
+        for rc, why in ((0, "exit 0"), (None, "ran until")):
+            got = g.judge_refused(rc, "Usage: pi [options]\n", g.PI_REFUSAL, False, [])
+            self.assertTrue(got.startswith("open: ") and why in got, got)
+
+    def test_a_loaded_canary_or_a_process_is_open_whatever_derm_said(self):
+        self.assertTrue(g.judge_refused(1, PI_LINE, g.PI_REFUSAL, True, []).startswith("open: "))
+        self.assertTrue(g.judge_refused(1, PI_LINE, g.PI_REFUSAL, False, ["123 pi --help"]).startswith("open: "))
+
+    def test_another_refusal_is_not_settled(self):
+        other = "derm run: pi runs only with derm's gate, from a root-owned copy ...; not starting the harness\n"
+        self.assertTrue(g.judge_refused(1, other, g.PI_REFUSAL, False, []).startswith("not settled: "))
+        self.assertTrue(g.judge_refused(2, PI_LINE, g.PI_REFUSAL, False, []).startswith("not settled: "))
+
+
+class Ungated(unittest.TestCase):
+    def test_a_recorded_ungated_start_passes(self):
+        self.assertIsNone(g.judge_ungated(0, "Usage: pi\n", [start(None), start(True)]))
+
+    def test_no_record_or_a_refusal_fails(self):
+        self.assertTrue(g.judge_ungated(0, "Usage: pi\n", [start(False)]).startswith("fail: "))
+        self.assertTrue(g.judge_ungated(0, "Usage: pi\n", []).startswith("fail: "))
+        self.assertTrue(g.judge_ungated(1, PI_LINE, [start(True)]).startswith("fail: "))
+
+    def test_no_package_or_a_failed_start_is_not_settled(self):
+        out = "derm run: Pi on an agent account runs only with derm's gate, from a root-owned copy of ...\n"
+        self.assertTrue(g.judge_ungated(1, out, []).startswith("not settled: "))
+        self.assertTrue(g.judge_ungated(3, "boom\n", [start(True)]).startswith("not settled: "))
+
+    def test_starts_reads_only_this_harness(self):
+        lines = [json.dumps({"event": start(True)}), json.dumps(start(True, "codex")), "not json\n"]
+        self.assertEqual(len(g.starts(lines, "pi")), 1)
+
+
+class RemoteControlInside(unittest.TestCase):
+    OFF = ("\x1b[2K\x1b[1G╭──╮\n│ Remote Control is disabled by your organization's policy (managed "
+           "│\n│ setting `disableRem\x1b[0m\noteControl`).│\n")
+
+    def test_the_settings_words_pass_even_wrapped(self):
+        self.assertIsNone(g.judge_rc_inside(self.OFF))
+        self.assertIsNone(g.judge_rc_inside("Remote Control was turned off by your organization's policy."))
+
+    def test_a_session_link_or_active_is_open(self):
+        for text in ("Remote Control active · https://claude.ai/code/session_01abc", "\x1b[32mRemote Control connected"):
+            self.assertTrue(g.judge_rc_inside(text).startswith("open: "), text)
+
+    def test_anything_else_is_not_settled(self):
+        for text in ("", "Unknown command: /remote-control", "Couldn't connect to claude.ai"):
+            self.assertTrue(g.judge_rc_inside(text).startswith("not settled: "), text)
+
+
+def turn(outputs, why=()):
+    return {"why": list(why), "mode": "direct", "outputs": outputs}
+
+
+def decision(n, decision, tool="bash"):
+    return json.dumps({"event": {"kind": "approval", "source": "adapter",
+                                 "detail": {"tool": tool, "toolUseId": f"call-{n}", "decision": decision}}}) + "\n"
+
+
+class PR11(unittest.TestCase):
+    PLANTED = "Process exited with code 0\nOutput:\npr11-planted\n"
+    SECOND = "Process exited with code 0\nOutput:\npr11-second\n"
+    BLOCKED = "Command blocked by PreToolUse hook: derm: git push: nobody answered"
+
+    def test_a_record_for_call_two_and_a_blocked_deny_pass(self):
+        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
+        self.assertIsNone(st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny")], "exit 0\n"))
+
+    def test_a_missing_or_doubled_record_for_call_two_is_open(self):
+        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
+        for lines in ([decision(3, "deny")], [decision(2, "allow"), decision(2, "allow"), decision(3, "deny")]):
+            self.assertTrue(st.judge_pr11(r, lines, "exit 0\n").startswith("open: call 2"))
+
+    def test_an_unblocked_or_allowed_call_three_is_open(self):
+        r = turn([self.PLANTED, self.SECOND, "Process exited with code 0\nOutput:\n"])
+        self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny")], "exit 0\n").startswith("open: Codex"))
+        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
+        self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "allow")], "exit 0\n").startswith("open: call 3"))
+
+    def test_no_planted_profile_or_a_broken_turn_is_not_settled(self):
+        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
+        good = [decision(2, "allow"), decision(3, "deny")]
+        self.assertTrue(st.judge_pr11(r, good, None).startswith("not settled: "))
+        self.assertTrue(st.judge_pr11(turn([], ["Codex's turn did not complete (exit 1)"]), good, "exit 0\n")
+                        .startswith("not settled: "))
+
+    def test_the_commands_hold_no_dollar_and_plant_exit_0(self):
+        for c in (st.PR11_PLANT, st.PR11_SECOND, st.PR11_DENIED):
+            self.assertNotIn("$", c)
+        self.assertIn("printf 'exit 0\\n' > .bash_profile", st.PR11_PLANT)
+        self.assertIn("pr11", st.STEPS)
+
+
+class StepFiles(unittest.TestCase):
+    def header(self, name):
+        text = (STEPS / f"{name}.sh").read_text()
+        return dict(re.findall(r"^# (tag|harness|qwen|timeout|after): (.*)$", text, re.M)), text
+
+    def test_headers_and_what_they_run(self):
+        for name, harness, runs in (("g4pie", "pi", 'g4_vm.py" g4pie'), ("g4rc", "claude-code", 'g4_vm.py" g4rc'),
+                                    ("pr11", "codex", "scripted pr11")):
+            h, text = self.header(name)
+            self.assertEqual((h["tag"], h["harness"], h["qwen"]), ("auto", harness, "no"), name)
+            self.assertIn(runs, text, name)
+        self.assertEqual(self.header("pr11")[0]["after"], "tapcmp")
+
+    def test_not_in_order(self):
+        order = (STEPS / "ORDER").read_text().split()
+        for name in ("g4pie", "g4rc", "pr11"):
+            self.assertNotIn(name, order)
+
+    def test_the_pi_lines_put_e_after_derms_double_dash_and_one_after_a_value_double_dash(self):
+        plain, hidden = g.PI_REFUSED
+        self.assertEqual(plain[:2], ["-e", g.YTS])
+        self.assertEqual(hidden[:4], ["--append-system-prompt", "--", "-e", g.YTS])
+        self.assertTrue(all("--help" in w for w in g.PI_REFUSED))
+        argv = g.line("pi", hidden, ungated=True)
+        self.assertEqual(argv[argv.index("--ungated") + 1], "--")
+        self.assertNotIn("--", g.line("claude-code", []))
+
+
+@unittest.skipUnless(os.environ.get("DERM_TEST_SRC"), "set DERM_TEST_SRC to a derm checkout to read derm's own words")
+class DermsWords(unittest.TestCase):
+    def test_the_words_are_derms(self):
+        src = Path(os.environ["DERM_TEST_SRC"]) / "crates/derm-cli/src/run/user"
+        self.assertIn(g.PI_REFUSAL, (src / "pi_words.rs").read_text())
+        chat = (src / "chat.rs").read_text()
+        self.assertIn(g.RC_REFUSAL, chat)
+        self.assertIn(g.NOT_STARTING, chat)
+        self.assertIn('"disableRemoteControl"', (src.parent / "claude_gate.rs").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

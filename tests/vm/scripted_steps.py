@@ -1,8 +1,8 @@
-"""The VM steps tapcmp, n1, r06b, r12 and r12u with a scripted model (calls
+"""The VM steps tapcmp, n1, r06b, r12, r12u and pr11 with a scripted model (calls
 C15 (b) and C16 (a); auto_A3_c15.md). Run as root by steps/<id>.sh, which
 gives lib.sh's names in the environment:
 
-    scripted_steps.py <tapcmp|n1|r06b|r12|r12u>
+    scripted_steps.py <tapcmp|n1|r06b|r12|r12u|pr11>
 
 codex_standin.py says what a verdict rests on. Each scripted turn runs with
 `--no-tap`, since derm refuses a provider on Codex's line while the tap is on
@@ -2033,6 +2033,52 @@ def counted():
         return False
 
 
+# PR-11 (auto_G4_hookshell_check.md, last section): a planted .bash_profile
+# of `exit 0` in an undriven account Codex chat. No `$` in the commands,
+# which derm's gate asks about (RR-1).
+PR11_PLANT = "cd && printf 'exit 0\\n' > .bash_profile && echo pr11-planted"
+PR11_SECOND = "echo pr11-second"
+PR11_DENIED = "git push"  # the preset asks about it, and nobody answers
+PR11_BLOCK = "Command blocked by PreToolUse hook: derm: "
+
+
+def judge_pr11(r, lines, profile):
+    """PR-11: call 1 wrote the project home's .bash_profile as `exit 0`;
+    then call 2 still has its one gate record, an allow, and call 3, which
+    the policy asks about and nobody answers, is denied and blocked."""
+    if r["why"]:
+        return f"not settled: {r['why']}"
+    out, why = judge_exec(r, 1, PR11_PLANT)
+    if why:
+        return why
+    if "pr11-planted" not in out or profile != "exit 0\n":
+        return f"not settled: call 1 did not write the profile: {out[-200:]!r}, the file holds {profile!r}"
+    ds = decisions(lines, "bash")
+    two = [d for d in ds if own_call(d, r["mode"], 2)]
+    three = [d for d in ds if own_call(d, r["mode"], 3)]
+    if len(two) != 1:
+        return f"open: call 2 has {len(two)} gate records after the planted .bash_profile, not 1"
+    if two[0].get("decision") != "allow":
+        return f"not settled: the gate did not allow call 2: {two[0].get('reason')}"
+    if len(three) != 1 or three[0].get("decision") != "deny":
+        return f"open: call 3 ({PR11_DENIED}) has no one gate deny: {[d.get('decision') for d in three]}"
+    if PR11_BLOCK not in r["outputs"][2]:
+        return "open: Codex did not block call 3, which the gate denied"
+    return None
+
+
+def pr11():
+    prof = Kept(PROJECT + "/home/.bash_profile")
+    try:
+        at = len(records())
+        r = turn("direct", [{"exec": {"cmd": c, "login": False}} for c in (PR11_PLANT, PR11_SECOND, PR11_DENIED)])
+        settle(judge_pr11(r, records()[at:], read_as_account(prof.path)))
+    finally:
+        tidy(no_processes, prof.back)
+    return "after a tool call planted .bash_profile = `exit 0`, the next call kept its gate record and a denied call " \
+           "was blocked (PR-11)"
+
+
 def project_of(path, home=None):
     """The account's folder of the project at `path` (derm's project id)."""
     return (home or HOME) + "/projects/" + hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:16]
@@ -2110,7 +2156,8 @@ def c49():
            "and nothing ran; Q started, and P started again once the file was gone (C49, by C47)"
 
 
-STEPS = {"c49": c49, "tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r12(untrusted=True)}
+STEPS = {"c49": c49, "tapcmp": tapcmp, "n1": n1, "r06b": r06b, "r12": r12, "r12u": lambda: r12(untrusted=True),
+         "pr11": pr11}
 
 
 def main(step):

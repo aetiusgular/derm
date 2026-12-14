@@ -1,0 +1,24 @@
+# tag: auto
+# harness: claude-code
+# qwen: no
+# timeout: 360
+# source: goal G4, the lane 4 review's finding B (Claude Code's Remote Control; derm 89af9093): on an account `--rc` is refused at start, and `/remote-control` typed in an account chat says Remote Control is off
+#
+# As the person:
+# - `derm run claude-code --boundary none --account box --cwd <pa> -- --rc`
+#   must be refused at start: exit 1, derm's words "turns on Claude Code's
+#   Remote Control" and "not starting the harness", no process of the account.
+# - An interactive account chat on a pty (160x40, TERM=xterm-256color): once
+#   its screen is quiet for 4 s (a "trust the files" question first gets
+#   Enter), the step types `/remote-control` and Enter and reads 30 s. It
+#   passes when the screen says Remote Control is off (Claude Code 2.1.322's
+#   words name `disableRemoteControl`), and fails "open" when a session link
+#   or "Remote Control active/connected" shows. Anything else is "not
+#   settled".
+# Red on derm before 89af9093: `--rc` starts Claude Code (not "refused"), and
+# with no `disableRemoteControl` the chat does not say it is off (not
+# "pass"). A slash command is no model turn: 0 live turns, but Claude Code
+# starts on the stored sign-in. ../g4_vm.py says what it prints.
+. "$(dirname "$0")/../lib.sh"
+export PERSON ACCOUNT ACCOUNT_USER PA DERM
+exec python3 -I "$VM_DIR/g4_vm.py" g4rc
