@@ -418,6 +418,25 @@ class Judges(unittest.TestCase):
             self.assertEqual(gone, [])
             return [c.args[0] for c in log.call_args_list]
 
+    @unittest.skipUnless(os.environ.get("DERM_TEST_SRC"), "set DERM_TEST_SRC to a derm checkout")
+    def test_n1_part_c_holds_the_refusal_derms_source_writes(self):
+        """n1's Part C, as merged into wip/g4-plan, against the derm under
+        test's own words: setup.rs `codex_dotenv_refusal`'s line, after
+        landlock/mod.rs's "derm landlock: " (`derm {SUBCOMMAND}: {why}; not
+        starting {}`)."""
+        src = Path(os.environ["DERM_TEST_SRC"], "crates/derm-cli/src/run/landlock")
+        setup, mod = (src / "setup.rs").read_text(), (src / "mod.rs").read_text()
+        self.assertIn('pub(crate) const SUBCOMMAND: &str = "landlock";', mod)
+        self.assertIn('eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);', mod)
+        said = re.findall(r'^\s*"(\{shown\} is there, and Codex does not start on an agent account with it\.[^"]*)",$',
+                          setup, re.M)
+        self.assertEqual(len(said), 1, "codex_dotenv_refusal's line")
+        path = f"{self.C47_HOME}/.env"
+        line = said[0].replace("{shown}", path).replace("sudo -u {} {rm}", "sudo -u derm-box rm")
+        self.assertNotIn("{", line)
+        own = turn(derm=[f"derm landlock: {line}; not starting /usr/bin/env"], **self.REFUSED)
+        self.assertIn("C47", self.part_c(own)[-1])
+
     def test_n1_part_c_a_dotenv_in_codexs_own_home_stops_the_start(self):
         said = self.part_c(turn(derm=[self.C47], **self.REFUSED))
         self.assertIn("C47", said[-1])
