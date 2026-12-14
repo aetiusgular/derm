@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -723,6 +724,110 @@ class Extract(unittest.TestCase):
             self.assertFalse(s.extract(str(src), d, "/tmp/si1cfg"))
 
 
+class ControlsAtEff60a77(unittest.TestCase):
+    """r-20261214-1519 (lane/si1-signin eff60a77, suite ede4ba74): the
+    verbs were clean, but control-project and control-f2 both exited 1 in a
+    second with helper_ran=0, while control-f2live's flag helper ran. Two
+    causes, by read of eff60a77 (docs si1probe_control_r1519.md): derm's
+    line now ends `--settings <block> --setting-sources= auth status`
+    (agents/mod.rs:1820-1824, :1863), which `extract` kept in
+    control-project, so it ran with F2 on; and derm's spec sets
+    `signinTmp`, so derm landlock starts claude in `/`
+    (run/landlock/mod.rs:708-709), away from the /tmp the step plants in."""
+
+    TMPDIR = "/var/lib/derm/agents/box/signin/.tmp"
+    SPEC = '{"v":1,"signinTmp":"' + TMPDIR + '"}'
+    LINE = ('1100  execve("/usr/local/bin/derm", ["/usr/local/bin/derm", "landlock", "--", "/usr/bin/env", '
+            '"PATH=/usr/bin:/bin", "NO_PROXY=", "no_proxy=", "DISABLE_AUTOUPDATER=1", '
+            f'"{CLAUDE}", "--settings", "{{\\"env\\": {{}}}}", "--setting-sources=", "auth", "status"], '
+            '["PATH=/bin", "DERM_LANDLOCK_SPEC=' + SPEC.replace('"', '\\"') + '"]) = 0')
+
+    def run_extract(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        Path(d, "status.strace").write_text(self.LINE + "\n", encoding="latin1")
+        self.assertTrue(s.extract(str(Path(d, "status.strace")), d, "/tmp/si1cfg"))
+        argv = {n: [x.decode() for x in Path(d, n + ".argv").read_bytes().split(b"\0")[:-1]]
+                for n in ("project", "f2", "f2live")}
+        return d, argv
+
+    def test_control_project_runs_without_f2(self):
+        _, argv = self.run_extract()
+        self.assertEqual([x for x in argv["project"] if x.startswith("--setting-sources")], [])
+        for name in ("f2", "f2live"):
+            self.assertEqual([x for x in argv[name] if x.startswith("--setting-sources")], ["--setting-sources="], name)
+        self.assertEqual(argv["project"][-2:], ["-p", "x"])
+        self.assertIn("--settings", argv["project"])
+
+    def test_the_controls_spec_starts_claude_where_the_step_plants(self):
+        d, _ = self.run_extract()
+        self.assertEqual(json.loads(Path(d, "spec").read_text()), {"v": 1})
+        self.assertEqual(Path(d, "spec.signin_tmp").read_text(), "yes")
+
+    def test_a_spec_with_no_signin_tmp_is_kept_as_it_is(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        Path(d, "status.strace").write_text(Extract.LINE + "\n", encoding="latin1")
+        self.assertTrue(s.extract(str(Path(d, "status.strace")), d, "/tmp/si1cfg"))
+        self.assertEqual(Path(d, "spec").read_text(), '{"v": 1}')
+        self.assertEqual(Path(d, "spec.signin_tmp").read_text(), "no")
+
+
+class ControlLine(unittest.TestCase):
+    """r-20261214-1519: the step could not say why a control ended. One
+    count-only line per control now does: where its claude started (its
+    trace, no -v), its `--setting-sources` words, whether derm's spec had
+    signinTmp, and the class of what it printed (counted, never kept):
+    option, helper, auth (2.1.322's "Not logged in" / "Please run /login" /
+    "Invalid API key", its binary), network, other or none."""
+
+    def test_the_classes(self):
+        for lines, want in ((["error: unknown option '--x'"], "option"),
+                            (["apiKeyHelper failed: exit 1"], "helper"),
+                            (["Error getting API key from apiKeyHelper: x"], "helper"),
+                            (["Not logged in \u00b7 Please run /login"], "auth"),
+                            (["Invalid API key \u00b7 Please run /login"], "auth"),
+                            (["API Error: Connection error. (ECONNREFUSED)"], "network"),
+                            (["something the account wrote: sk-secret"], "other"), ([], "none")):
+            self.assertEqual(s.exit_class(s.control_summary(lines)), want, lines)
+
+    def test_the_line_keeps_no_text(self):
+        said = s.control_summary(["Not logged in", "account text sk-secret-1"])
+        self.assertNotIn("sk-secret", json.dumps(said))
+
+    def test_the_line(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        trace = Path(d, "ctl.strace")
+        trace.write_text("\n".join([
+            '5000  chdir("/tmp")                     = 0',
+            f'5000  execve("/usr/bin/sudo", ["sudo", "-n"], 0x7ffd /* 3 vars */) = 0',
+            '5001  chdir("/")                        = 0',
+            f'5001  execve("{CLAUDE}", ["{CLAUDE}", "--settings", "{{}}", "--setting-sources=", "-p", "x"], '
+            "0x7ffd /* 9 vars */) = 0"]) + "\n")
+        argv = Path(d, "f2.argv")
+        argv.write_bytes(b"\0".join(x.encode() for x in [CLAUDE, "--settings", "{}", "--setting-sources=", "-p", "x"])
+                         + b"\0")
+        Path(d, "spec.signin_tmp").write_text("yes")
+        said = Path(d, "said.json")
+        said.write_text(json.dumps(s.control_summary(["Not logged in"])))
+        line = s.control_line(trace.read_text().splitlines(), CLAUDE, str(argv), "yes", json.loads(said.read_text()))
+        self.assertEqual(line, "start_dir=/ setting_sources=1 spec_had_signin_tmp=yes spec_used=without_signin_tmp "
+                               "exit_class=auth")
+        self.assertEqual(s.control_line([], CLAUDE, str(argv), "no", None),
+                         "start_dir=- setting_sources=1 spec_had_signin_tmp=no spec_used=as_derms exit_class=uncounted")
+
+    def test_the_step_logs_it_for_each_control(self):
+        text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
+        dom = text[text.index("\ndom() {"):]
+        dom = dom[: dom.index("\n}\n")]
+        self.assertIn('-o "$RAW/ctl_$1.strace"', dom)
+        self.assertIn('| ctlout "$1"', dom)
+        self.assertIn('"${SI1[@]}" ctlline "$RAW/ctl_$1.strace"', dom)
+        self.assertLess(dom.index("ctlline"), dom.index('rm -f "$RAW/ctl_$1.strace" "$T/ctl_$1.said"'))
+        self.assertIn('DERM_LANDLOCK_SPEC="$(cat "$T/spec")"', dom)
+
+
 class Verdict(unittest.TestCase):
     GOOD = dict(verbs={"status": (0, 0, "yes"), "logout": (0, 0, "yes"), "login": (0, 0, "yes")}, flag_ran="yes",
                 project_ran=1, f2live_ran=1, f2_ran=0, f2_project=0)
@@ -819,7 +924,7 @@ class StepFile(unittest.TestCase):
         dom = dom[: dom.index("\n}\n")]
         run, kill = dom.index("/usr/bin/sudo -n -u"), dom.index('pkill -KILL -u "$ACCOUNT_USER" -f "$KILL"')
         self.assertLess(run, kill)
-        self.assertRegex(dom[run:kill], r"\n\tlocal rc=\$\?\n")
+        self.assertRegex(dom[run:kill], r"\n\tlocal rc=\$\{PIPESTATUS\[0\]\}\n")
         self.assertTrue(dom.rstrip().endswith('return "$rc"'))
         flag = text[text.index("# The flag control"):text.index("flag_ran=no")]
         self.assertIn('pkill -KILL -u "$ACCOUNT_USER" -f "$KILL"', flag)
@@ -877,7 +982,7 @@ class StepL1(unittest.TestCase):
 
     def test_the_worst_case_in_the_header(self):
         flat = " ".join(" ".join(x.lstrip("#") for x in self.text.splitlines()).split())
-        self.assertIn("about 1120 s", flat)
+        self.assertIn("about 1140 s", flat)
         self.assertNotIn("under 1100 s", flat)
 
     def test_the_store_after_each_codex_verb_and_tmp_once(self):

@@ -8,6 +8,8 @@ review rounds 1 to 4), run as root by steps/si1probe.sh:
     si1probe.py verbout <said.json>         (stdin: a verb's output; only its summary is written)
     si1probe.py judge <name> <status|logout|login> <exit> <said.json>
     si1probe.py hits <file.strace> <file.hits>
+    si1probe.py ctlout <said.json>          (stdin: a control's output; only its class counts are written)
+    si1probe.py ctlline <ctl.strace> <claude.path> <name.argv> <spec.signin_tmp> <said.json>
     si1probe.py tmp <path> <uid>
     si1probe.py store <codex store> <uid> <when>
     si1probe.py cleanup <inv.before> <inv.after> <account home> <uid> <start>
@@ -274,6 +276,61 @@ def judge(name, kind, rc, said):
     return out
 
 
+# r-20261214-1519: what a control printed, by class only. "auth" is Claude
+# Code 2.1.322's no-key words (its binary: "Not logged in", "Please run
+# /login", "Invalid API key"); "helper" its apiKeyHelper failure words.
+CONTROL_CLASSES = (
+    ("option", OPTION_ERROR),
+    ("helper", re.compile(r"apiKeyHelper failed|Error getting API key from apiKeyHelper")),
+    ("auth", re.compile(r"Not logged in|Please run /login|Invalid API key")),
+    ("network", re.compile(r"ECONNREFUSED|Connection refused|Unable to connect|Connection error|fetch failed",
+                           re.IGNORECASE)),
+)
+
+
+def control_summary(lines):
+    """A control's output as counts per class, and its non-empty lines:
+    nothing it printed is kept."""
+    out = {name: 0 for name, _ in CONTROL_CLASSES}
+    out["lines"] = 0
+    for raw in lines:
+        for line in ANSI.sub("", raw).replace("\r", "\n").split("\n"):
+            if not line.strip():
+                continue
+            out["lines"] += 1
+            for name, pattern in CONTROL_CLASSES:
+                out[name] += bool(pattern.search(line))
+    return out
+
+
+def exit_class(said):
+    """The first class the control printed, "other" for output of no class,
+    "none" for no output."""
+    for name, _ in CONTROL_CLASSES:
+        if said.get(name):
+            return name
+    return "other" if said.get("lines") else "none"
+
+
+def control_line(lines, claude_path, argv_path, had_signin_tmp, said):
+    """The count-only line for one control: where its claude started (its
+    trace), its `--setting-sources` words, whether derm's spec held
+    signinTmp and so which spec the control used, and its exit class."""
+    program = os.path.basename(claude_path).removesuffix(".exe")
+    st = harness_start(lines, program, ["-p", "x"])
+    where = (start_dir(lines, st[0], st[1]) if st else None) or "-"
+    try:
+        with open(argv_path, "rb") as f:
+            argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0")]
+    except OSError:
+        argv = []
+    sources = sum(1 for x in argv if x.startswith("--setting-sources"))
+    used = "without_signin_tmp" if had_signin_tmp == "yes" else "as_derms"
+    cls = exit_class(said) if said is not None else "uncounted"
+    return (f"start_dir={where} setting_sources={sources} spec_had_signin_tmp={had_signin_tmp} spec_used={used} "
+            f"exit_class={cls}")
+
+
 def tmp_check(path, uid):
     """L1: <home>/signin/.tmp is a folder, not a link, 0700, uid's."""
     try:
@@ -396,7 +453,11 @@ def extract(src, out, cfg):
             i += 1
         if i >= len(argv) or not argv[i].split("/")[-1].startswith("claude") or "--settings" not in argv:
             continue
-        base = argv[:i] + ["ANTHROPIC_BASE_URL=http://127.0.0.1:9", "CLAUDE_CONFIG_DIR=" + cfg] + argv[i:-2]
+        # r-20261214-1519: at eff60a77 derm's own line holds
+        # `--setting-sources=` (F2, agents/mod.rs:1820-1824); control-project
+        # must run without it, and f2 and f2live get exactly one.
+        words = [x for x in argv[i + 1:-2] if not x.startswith("--setting-sources")]
+        base = argv[:i] + ["ANTHROPIC_BASE_URL=http://127.0.0.1:9", "CLAUDE_CONFIG_DIR=" + cfg, argv[i]] + words
         p = i + 2  # the program's place in base
         f2 = base[: p + 1] + ["--setting-sources="] + base[p + 1:]
         live = list(f2)
@@ -408,8 +469,18 @@ def extract(src, out, cfg):
         for name, a in runs.items():
             with open(os.path.join(out, name + ".argv"), "wb") as fh:
                 fh.write(b"\0".join(x.encode() for x in a) + b"\0")
+        # r-20261214-1519: derm's sign-in spec sets signinTmp, so derm
+        # landlock starts the harness in `/` (run/landlock/mod.rs:708-709),
+        # not in the /tmp the controls plant in. signinTmp changes only that
+        # and the .tmp check and TMPDIR / CLAUDE_CODE_TMPDIR (:684-692); no
+        # Landlock rule reads it. The controls run the spec without it.
+        parsed = json.loads(spec[0])
+        had = "signinTmp" in parsed
+        parsed.pop("signinTmp", None)
         with open(os.path.join(out, "spec"), "w") as fh:
-            fh.write(spec[0])
+            fh.write(json.dumps(parsed, separators=(",", ":")) if had else spec[0])
+        with open(os.path.join(out, "spec.signin_tmp"), "w") as fh:
+            fh.write("yes" if had else "no")
         with open(os.path.join(out, "claude.path"), "w") as fh:
             fh.write(argv[i])
         return True
@@ -564,6 +635,40 @@ def main(argv):
             for h in ("claude-code", "codex"):
                 said[h] = one[h] or said[h]
         stop()
+    if what == "ctlout":
+        # r-20261214-1519: a control's output, counted by class, never kept.
+        said = control_summary([])
+
+        def done(*_):
+            with open(argv[1], "w") as f:
+                json.dump(said, f)
+            os._exit(0)
+
+        signal.signal(signal.SIGTERM, done)
+        for raw in sys.stdin.buffer:
+            one = control_summary([raw.decode("utf-8", "replace")])
+            for k in said:
+                said[k] += one[k]
+        done()
+    if what == "ctlline":
+        trace, claude_path, argv_path, had_path, said_path = argv[1:6]
+        try:
+            with open(trace, encoding="latin1") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            lines = []
+        try:
+            with open(had_path) as f:
+                had = f.read().strip()
+        except OSError:
+            had = "-"
+        try:
+            with open(said_path) as f:
+                said = json.load(f)
+        except (OSError, ValueError):
+            said = None
+        print(control_line(lines, claude_path, argv_path, had, said))
+        return 0
     if what == "judge":
         name, kind, rc, path = argv[1:5]
         try:
