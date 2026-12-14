@@ -403,15 +403,31 @@ class RealProc(unittest.TestCase):
         p = subprocess.Popen([link, "-c", "import time; time.sleep(60)", *args])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
-        for _ in range(100):  # until the kernel shows its exec'd name
+        # Until the kernel shows the exec'd name and the test's own arguments
+        # (review round 31, RG-19: comm is set before the command line).
+        want = [a.encode() for a in args]
+        for _ in range(250):
             try:
                 with open("/proc/%d/comm" % p.pid) as f:
-                    if f.read().strip() == name[:15]:
-                        break
+                    comm = f.read().strip()
+                with open("/proc/%d/cmdline" % p.pid, "rb") as f:
+                    argv = f.read().split(b"\0")[:-1]
             except OSError:
-                pass
+                comm, argv = "", []
+            if comm == name[:15] and argv[len(argv) - len(want):] == want:
+                return p.pid
             time.sleep(0.02)
-        return p.pid
+        self.fail("pid %d never showed %s with %s" % (p.pid, name[:15], args))
+
+    def test_rg19_start_returns_once_the_kernel_shows_the_arguments(self):
+        """Review round 31, RG-19: comm is set before the command line, so a
+        scan right after start() could read an empty cmdline (24 of 300 in
+        the review). start() now waits for the test's own arguments."""
+        for i in range(40):
+            pid = self.start("--alias", "qwen4-35b-%d" % i)
+            with open("/proc/%d/cmdline" % pid, "rb") as f:
+                argv = f.read().split(b"\0")
+            self.assertIn(("qwen4-35b-%d" % i).encode(), argv, i)
 
     def scan(self, *pids):
         """Review round 30, RG-18: the kernel's own files for pid 1 and the

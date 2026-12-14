@@ -40,8 +40,18 @@ vmhelper.EGRESS_CLASS = str(Path(tempfile.mkdtemp(prefix="derm-auto-test-")) / "
 atexit.register(shutil.rmtree, str(Path(vmhelper.EGRESS_CLASS).parent), ignore_errors=True)
 
 
+class GitError(subprocess.CalledProcessError):
+    """A failed git, with git's own words (review round 31, RG-20)."""
+
+    def __str__(self):
+        return "%s\ngit said: %s" % (super().__str__(), (self.stderr or "").strip() or "(nothing)")
+
+
 def git(cwd, *args):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if p.returncode:
+        raise GitError(p.returncode, p.args, p.stdout, p.stderr)
+    return p.stdout
 
 
 class AutoCase(unittest.TestCase):
@@ -61,10 +71,16 @@ class AutoCase(unittest.TestCase):
         # load_cfg refuses a config naming a real host (common.RealHostError).
         # Set first, and undone by addCleanup, which runs even when a setUp
         # (this one or a subclass's) fails after it (review round 18, TG-1).
-        was = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST")}
+        # No global or system git config either, as autolib/agent.py's own git
+        # (agent.py:286-287): a session's may sign every commit through a
+        # signer of its own (review round 31, RG-20).
+        was = {k: os.environ.get(k) for k in ("GIT_ALLOW_PROTOCOL", "DERM_AUTO_TEST", "GIT_CONFIG_GLOBAL",
+                                               "GIT_CONFIG_NOSYSTEM")}
         self.addCleanup(self._restore_env, was)
         os.environ["GIT_ALLOW_PROTOCOL"] = "file"
         os.environ["DERM_AUTO_TEST"] = "1"
+        os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.tmp = Path(self._tmp.name)
