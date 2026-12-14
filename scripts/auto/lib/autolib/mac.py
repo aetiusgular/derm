@@ -310,10 +310,53 @@ def _spent_done(spent_path, rid):
         _save_kept(spent_path, dict(rec, done=True))
 
 
-def _undo_said(alert, kept):
-    """After an undo request's result is written: Tony sets allowUndo back."""
-    if alert is None or not any(r.get("step") == "undo" for r in kept.get("runs", [])):
+def _read_outbox(path):
+    """The alerts that wait: a list of {key, line, priority}; nothing when
+    there is no outbox or it is a link or not its own form."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        with os.fdopen(fd) as f:
+            box = json.loads(f.read())
+    except (OSError, ValueError):
+        return []
+    return [e for e in box if isinstance(e, dict) and {"key", "line", "priority"} <= set(e)] if isinstance(box, list) else []
+
+
+def _queue(path, alert):
+    """An alert put in the outbox (0600, written whole: _save_kept), once per
+    key, before what it is about can be lost (review round 25, AU-3)."""
+    box = _read_outbox(path)
+    if alert["key"] not in {e["key"] for e in box}:
+        _save_kept(path, box + [alert])
+
+
+def _flush(path, alert):
+    """Sends what waits in the outbox. An alert leaves it once sent, or once
+    the alerter says it was told already (None); one that cannot leave
+    (False) waits for the next run, and blocks nothing."""
+    box = _read_outbox(path)
+    if alert is None or not box:
         return
+    keep = []
+    for e in box:
+        try:
+            ok = alert(e["key"], e["line"], e["priority"])
+        except ValueError:
+            journal("auto-mac: an alert the alerter refuses: %s" % e["line"][:200])
+            continue
+        if ok is False:
+            journal("auto-mac: could not send, kept for the next run: %s" % e["line"])
+            keep.append(e)
+    _save_kept(path, keep)
+
+
+def _undo_alert(kept):
+    """The alert for an undo request whose result is written, or None."""
+    if not any(r.get("step") == "undo" for r in kept.get("runs", [])):
+        return None
     rid = kept["id"]
     undo = next(r for r in kept["runs"] if r.get("step") == "undo")
     if undo.get("result") in ("unreachable", "not run"):
@@ -322,8 +365,7 @@ def _undo_said(alert, kept):
             rid, RESET)
     else:
         line = "Mac undo %s used the allowUndo grant. Set it back to false: %s" % (rid, RESET)
-    if alert("mac-undo-spent:" + rid, line, "high") is not True:
-        journal("auto-mac: could not send: %s" % line)
+    return {"key": "mac-undo-spent:" + rid, "line": line, "priority": "high"}
 
 
 def _own_request(repo, name, rid):
@@ -461,6 +503,8 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
     mark = Path(tries_path).with_name("mac-inflight.json")
     pending = Path(tries_path).with_name("mac-pending.json")
     spent = Path(tries_path).with_name("mac-undo-spent.json")
+    outbox = Path(tries_path).with_name("mac-outbox.json")
+    _flush(outbox, alert)  # what an earlier run could not send, or died sending
     with locked("take"):
         try:
             busy = json.loads(mark.read_text())
@@ -529,8 +573,10 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             _save_kept(pending, kept)
             if "undo" in req["steps"]:
                 _spent_done(spent, rid)
-        what = _write(repo, conf, locked, kept, mark, pending)
-        _undo_said(alert, kept)
+        said = _undo_alert(kept) if alert is not None else None
+        what = _write(repo, conf, locked, kept, mark, pending,
+                      on_written=(lambda: _queue(outbox, said)) if said else None)
+        _flush(outbox, alert)
         return what
     finally:
         with locked("clear"):
@@ -560,10 +606,11 @@ def _run(conf, runner, tries_path, at, qp, req, rid, mark):
     return {"id": rid, "status": status, "at": at, "queue": qp.name, "runs": runs}
 
 
-def _write(repo, conf, locked, kept, mark, pending):
+def _write(repo, conf, locked, kept, mark, pending, on_written=None):
     """The write hold: the kept result into results/<id>, the request out of
     the queue; the kept file goes only once the hold (and its commit and push)
-    has ended without an error (review AM-1)."""
+    has ended without an error (review AM-1). `on_written` runs after the
+    hold and before the kept file goes (AU-3)."""
     rid = kept["id"]
     name = kept.get("queue")
     with locked("write"):
@@ -577,6 +624,8 @@ def _write(repo, conf, locked, kept, mark, pending):
         if _own_request(repo, name, rid):
             (Path(repo) / QUEUE / name).unlink()
         _mark(mark, rid)  # review RG-9: and again before the commit and push
+    if on_written:
+        on_written()
     pending.unlink(missing_ok=True)
     return kept["status"], rid
 

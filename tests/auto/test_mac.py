@@ -979,6 +979,45 @@ class UndoGrant(unittest.TestCase):
         self.assertLessEqual(len(line), 200)
         self.assertTrue(line.endswith(rig.RESET), line)
 
+    def test_au3_a_run_killed_as_it_sends_the_alert_sends_it_next_run(self):
+        """Review round 25, AU-3: once the kept result was removed, a run that
+        died before the alert left it lost for good. It is queued in the
+        outbox before the kept result goes, and sent from there."""
+        class Killed(BaseException):
+            pass
+
+        def dying(key, line, priority="default"):
+            raise Killed(key)
+        rid = "m-20261213-1900"
+        (self.repo / rig.QUEUE / (rid + ".json")).write_text(json.dumps({"id": rid, "steps": ["undo"]}))
+        with self.assertRaises(Killed):
+            rig.handle(self.repo, rig.load_conf(self.pins), lambda argv, limit: (0, UNDO_OUT), self.tries,
+                       "2026-12-13T19:00:00Z", alert=dying)
+        self.assertFalse((self.d / "mac-pending.json").exists())
+        self.assertEqual(self.handle("m-20261213-2000", steps=("versions",))[0], "done")
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:" + rid])
+        self.handle("m-20261213-2100", steps=("versions",))
+        self.assertEqual(len(self.sent), 1, "sent once")
+
+    def test_au3_an_alert_that_cannot_leave_waits_in_the_outbox_and_blocks_nothing(self):
+        down = []
+
+        def no_network(key, line, priority="default"):
+            down.append(key)
+            return False
+        rid = "m-20261213-1900"
+        (self.repo / rig.QUEUE / (rid + ".json")).write_text(json.dumps({"id": rid, "steps": ["undo"]}))
+        rig.handle(self.repo, rig.load_conf(self.pins), lambda argv, limit: (0, UNDO_OUT), self.tries,
+                   "2026-12-13T19:00:00Z", alert=no_network)
+        self.assertEqual(down, ["mac-undo-spent:" + rid])
+        box = self.d / "mac-outbox.json"
+        self.assertEqual(os.lstat(box).st_mode & 0o777, 0o600)
+        self.assertEqual([e["key"] for e in json.loads(box.read_text())], ["mac-undo-spent:" + rid])
+        # The next run runs its own request and sends what waited, once.
+        self.assertEqual(self.handle("m-20261213-2000", steps=("versions",)), ("done", "m-20261213-2000"))
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:" + rid])
+        self.assertEqual(json.loads(box.read_text()), [])
+
     def test_after_the_undo_tony_is_told_with_the_one_command(self):
         self.handle("m-20261213-1900")
         self.assertEqual(len(self.sent), 1, self.sent)
