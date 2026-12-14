@@ -823,3 +823,164 @@ class Kept(unittest.TestCase):
         self.assertEqual(json.loads(self.pending.read_text())["id"], "m-20261213-1900")
         self.assertFalse(tmp.is_symlink())
         self.assertEqual(os.stat(self.pending).st_mode & 0o777, 0o600)
+
+
+UNDO_OUT = "mac-run: step undo as root\nundo: started\nmac-run: step undo exit 0\n"
+
+
+class UndoGrant(unittest.TestCase):
+    """Tony, 13 Dec (confirmed 16:00): "allowUndo only when I set it in root's
+    mac.json, and the run that uses it sets it back to false." derm-auto
+    cannot write root's mac.json, so the grant is one-shot from its side: an
+    undo under allowUndo true is recorded as spent, keyed to mac.json's
+    sha256, mtime and ctime, and any later undo is refused until mac.json
+    changes and says true again. Then Tony is told, with the one command."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = Path(t.name)
+        self.repo = self.d / "repo"
+        (self.repo / rig.QUEUE).mkdir(parents=True)
+        self.pins = Path(pins(self.d, conf={"addr": ADDR, "user": "derm-runner", "allowUndo": True}))
+        self.tries = self.d / "mac-tries.json"
+        self.spent = self.d / "mac-undo-spent.json"
+        self.calls, self.sent = [], []
+
+    def alert(self, key, line, priority="default"):
+        self.sent.append((key, line, priority))
+        return True
+
+    def handle(self, rid, answers=None, steps=("undo",)):
+        (self.repo / rig.QUEUE / (rid + ".json")).write_text(json.dumps({"id": rid, "steps": list(steps)}))
+        answers = answers or {"undo": (0, UNDO_OUT), "versions": (0, OK_OUT)}
+
+        def run(argv, limit):
+            self.calls.append(argv[-1])
+            return answers[argv[-1]]
+        return rig.handle(self.repo, rig.load_conf(self.pins), run, self.tries, "2026-12-13T19:00:00Z", alert=self.alert)
+
+    def regrant(self, allow=True, at=1800000000):
+        p = self.pins / "mac.json"
+        p.write_text(json.dumps({"addr": ADDR, "user": "derm-runner", "allowUndo": allow}))
+        os.utime(p, ns=(at * 10**9, at * 10**9))
+
+    def why(self, rid):
+        return json.loads((self.repo / "results" / rid / "result.json").read_text()).get("why")
+
+    def test_the_first_undo_runs_and_is_recorded_as_spent_against_mac_json(self):
+        self.assertEqual(self.handle("m-20261213-1900"), ("done", "m-20261213-1900"))
+        self.assertEqual(self.calls, ["undo"])
+        st = os.lstat(self.spent)
+        self.assertTrue(stat_is_reg(st) and st.st_mode & 0o777 == 0o600)
+        rec = json.loads(self.spent.read_text())
+        m = os.stat(self.pins / "mac.json")
+        import hashlib
+        self.assertEqual(rec, {"id": "m-20261213-1900", "at": "2026-12-13T19:00:00Z",
+                               "sha256": hashlib.sha256((self.pins / "mac.json").read_bytes()).hexdigest(),
+                               "mtime_ns": m.st_mtime_ns, "ctime_ns": m.st_ctime_ns})
+
+    def test_a_later_undo_under_the_same_grant_is_refused_and_runs_nothing(self):
+        self.handle("m-20261213-1900")
+        self.calls = []
+        self.assertEqual(self.handle("m-20261213-2000"), ("refused", "m-20261213-2000"))
+        self.assertEqual(self.calls, [])
+        self.assertIn("allowUndo was used by m-20261213-1900", " ".join(self.why("m-20261213-2000")))
+        # Other steps still run under the same pins.
+        self.assertEqual(self.handle("m-20261213-2100", steps=("versions",)), ("done", "m-20261213-2100"))
+
+    def test_a_new_grant_after_mac_json_changes_and_says_true_again_runs_one_more(self):
+        self.handle("m-20261213-1900")
+        self.regrant(False, 1800000000)
+        self.assertEqual(self.handle("m-20261213-2000"), ("refused", "m-20261213-2000"))
+        self.regrant(True, 1800000100)
+        self.calls = []
+        self.assertEqual(self.handle("m-20261213-2100"), ("done", "m-20261213-2100"))
+        self.assertEqual(self.calls, ["undo"])
+        self.assertEqual(json.loads(self.spent.read_text())["id"], "m-20261213-2100")
+        self.assertEqual(self.handle("m-20261213-2200")[0], "refused")
+
+    def test_only_the_same_bytes_and_times_are_the_same_grant(self):
+        self.handle("m-20261213-1900")
+        p = self.pins / "mac.json"
+        m = os.stat(p)
+        # Same bytes, another mtime (a touch by root): a new grant.
+        os.utime(p, ns=(m.st_atime_ns, m.st_mtime_ns + 10**9))
+        self.assertEqual(self.handle("m-20261213-2000")[0], "done")
+
+    def test_a_request_held_for_an_unreachable_mac_keeps_its_own_grant(self):
+        for n in range(1, rig.TRIES):
+            self.assertEqual(self.handle("m-20261213-1900", {"undo": (255, "ssh: connect to host x")})[0], "held", n)
+        self.assertEqual(self.handle("m-20261213-1900")[0], "done")
+        self.assertEqual(self.handle("m-20261213-2000")[0], "refused")
+
+    def test_after_the_undo_tony_is_told_with_the_one_command(self):
+        self.handle("m-20261213-1900")
+        self.assertEqual(len(self.sent), 1, self.sent)
+        key, line, priority = self.sent[0]
+        self.assertEqual((key, priority), ("mac-undo-spent:m-20261213-1900", "high"))
+        self.assertLessEqual(len(line), 200)
+        self.assertNotIn("\n", line)
+        self.assertIn("m-20261213-1900", line)
+        self.assertIn("/etc/derm-auto/mac/mac.json", line)
+        cmd = line.split("Set it back to false: ", 1)[1]
+        self.assertTrue(cmd.startswith("sudo "), cmd)
+        # The command, without sudo, on mac.json as the rig block writes it and
+        # as Tony may type it: allowUndo false after, nothing else changed.
+        for text in ('{"addr": "%s", "user": "derm-runner", "allowUndo": true}\n' % ADDR,
+                     '{"addr":"%s","user":"derm-runner","allowUndo":true}\n' % ADDR,
+                     '{"addr": "%s", "user": "derm-runner", "allowUndo" :  true }\n' % ADDR):
+            with self.subTest(text=text):
+                p = self.pins / "mac.json"
+                p.write_text(text)
+                subprocess.run(["sh", "-c", cmd[len("sudo "):].replace("/etc/derm-auto/mac/mac.json", str(p))],
+                               check=True)
+                c = rig.load_conf(self.pins)
+                self.assertEqual((c["addr"], c["user"], c["allowUndo"]), (ADDR, "derm-runner", False))
+
+    def test_an_undo_that_never_reached_the_mac_still_spends_the_grant_and_says_so(self):
+        for _ in range(rig.TRIES):
+            self.handle("m-20261213-1900", {"undo": (255, "ssh: connect to host x")})
+        self.assertEqual(json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())["status"],
+                         "unreachable")
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:m-20261213-1900"])
+        self.assertEqual(self.handle("m-20261213-2000")[0], "refused")
+
+    def test_a_spent_record_that_is_a_link_or_not_0600_refuses_every_undo(self):
+        target = self.d / "elsewhere.json"
+        target.write_text("{}\n")
+        cases = {"a link": lambda: self.spent.symlink_to(target),
+                 "mode 0644": lambda: (self.spent.write_text('{"id": "m-20261201-0000"}\n'), self.spent.chmod(0o644)),
+                 "not JSON": lambda: (self.spent.write_text("x"), self.spent.chmod(0o600))}
+        for name, make in cases.items():
+            with self.subTest(name):
+                if os.path.lexists(self.spent):
+                    os.unlink(self.spent)
+                make()
+                rid = "m-20261213-19%02d" % len(self.calls)
+                self.calls = []
+                self.assertEqual(self.handle(rid)[0], "refused")
+                self.assertEqual(self.calls, [])
+                self.assertIn("spent record", " ".join(self.why(rid)))
+                self.assertEqual(target.read_text(), "{}\n")
+
+    def test_the_spent_record_is_written_new_never_through_a_link(self):
+        target = self.d / "elsewhere"
+        target.write_text("keep me\n")
+        (self.d / "mac-undo-spent.json.new").symlink_to(target)
+        self.handle("m-20261213-1900")
+        self.assertEqual(target.read_text(), "keep me\n")
+        self.assertFalse(self.spent.is_symlink())
+
+    def test_without_a_readable_grant_no_undo_runs(self):
+        p = self.pins / "mac.json"
+        real = self.d / "real-mac.json"
+        os.replace(p, real)
+        p.symlink_to(real)
+        with self.assertRaises(rig.ConfError):
+            rig.load_conf(self.pins)
+
+
+def stat_is_reg(st):
+    import stat as st_
+    return st_.S_ISREG(st.st_mode)

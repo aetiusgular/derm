@@ -15,6 +15,7 @@ config key mac_key moves the runner key:
 """
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -75,11 +76,25 @@ def tailnet_v4(a):
     return o[0] == 100 and 64 <= o[1] <= 127 and all(x <= 255 for x in o)
 
 
+def _read_grant(path):
+    """mac.json's bytes and its grant: the sha256 of those bytes and the
+    file's mtime and ctime, from one descriptor that follows no link."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a plain file")
+        data = f.read()
+    return data, {"sha256": hashlib.sha256(data).hexdigest(), "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
+
+
 def load_conf(pins=PINS):
     """Root's pins: the Mac's address, the user, the undo flag, and exactly one
-    ed25519 host key for that address (sshd.8 SSH_KNOWN_HOSTS FILE FORMAT)."""
+    ed25519 host key for that address (sshd.8 SSH_KNOWN_HOSTS FILE FORMAT).
+    `grant` names this mac.json: an undo spends it (allowUndo, Tony 13 Dec)."""
     try:
-        conf = json.loads(Path(pins, "mac.json").read_text())
+        data, grant = _read_grant(Path(pins, "mac.json"))
+        conf = json.loads(data.decode())
         lines = Path(pins, "known_hosts").read_text().splitlines()
     except (OSError, ValueError) as e:
         raise ConfError("the pins in %s cannot be read: %s" % (pins, e)) from None
@@ -96,7 +111,7 @@ def load_conf(pins=PINS):
     f = lines[0].split()
     if len(f) != 3 or f[0] != conf["addr"] or f[1] != "ssh-ed25519" or not B64.match(f[2]):
         raise ConfError("known_hosts is not one ssh-ed25519 key for the Mac's address")
-    return conf
+    return dict(conf, grant=grant)
 
 
 def validate(req, conf):
@@ -238,6 +253,61 @@ def _save_kept(path, obj):
         os.close(dfd)
 
 
+# Tony, 13 Dec 2026 (confirmed 16:00): "allowUndo only when I set it in root's
+# mac.json, and the run that uses it sets it back to false." derm-auto cannot
+# write root's mac.json, so the grant is one-shot from its side: the first
+# undo under it is recorded here as spent, keyed to mac.json's sha256, mtime
+# and ctime, and every later undo is refused until mac.json changes (and
+# says true again). Then Tony is told, with the one command.
+SPENT_KEYS = {"id", "at", "sha256", "mtime_ns", "ctime_ns"}
+RESET = "sudo sed -i -E 's/(\"allowUndo\" *: *)true/\\1false/' /etc/derm-auto/mac/mac.json"
+
+
+def _read_spent(path):
+    """The spent record: None when there is none, else the record, or the
+    string "bad" when it is a link, not a plain file of ours with mode 0600,
+    or not the record's own form. A bad record refuses every undo."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "bad"
+    try:
+        with os.fdopen(fd) as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+                return "bad"
+            rec = json.loads(f.read())
+    except (OSError, ValueError):
+        return "bad"
+    return rec if isinstance(rec, dict) and set(rec) == SPENT_KEYS else "bad"
+
+
+def _undo_refused(conf, spent_path, rid):
+    """Why an undo under allowUndo may not run now, or None."""
+    grant = conf.get("grant")
+    if not isinstance(grant, dict):
+        return "undo: mac.json's grant cannot be read; no undo runs"
+    rec = _read_spent(spent_path)
+    if rec == "bad":
+        return "undo: the spent record %s is not a plain 0600 file of derm-auto's own form; no undo runs" % spent_path
+    if rec and rec["id"] != rid and all(rec[k] == grant.get(k) for k in ("sha256", "mtime_ns", "ctime_ns")):
+        return ("undo: this grant of allowUndo was used by %s; set allowUndo to false and then true in root's mac.json "
+                "for another" % rec["id"])
+    return None
+
+
+def _undo_said(alert, kept):
+    """After an undo request's result is written: Tony sets allowUndo back."""
+    if alert is None or not any(r.get("step") == "undo" for r in kept.get("runs", [])):
+        return
+    rid = kept["id"]
+    line = "Mac undo %s used the allowUndo grant. Set it back to false: %s" % (rid, RESET)
+    if alert("mac-undo-spent:" + rid, line, "high") is not True:
+        journal("auto-mac: could not send: %s" % line)
+
+
 def _own_request(repo, name, rid):
     """Whether queue/mac/<name> is a plain file holding request `rid` itself
     (review AM-4): only then does the kept result remove it."""
@@ -360,7 +430,7 @@ def _mark(mark, rid):
     _write_json(mark, {"id": rid, "since": time.time()})
 
 
-def handle(repo, conf, runner, tries_path, at, locked=_nolock):
+def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
     """One request: ("done" | "held" | "unreachable" | "refused" | "busy", id),
     or None. `locked(phase)` holds the results lock for "take" (read the
     queue, refuse), "write" (write the result) and "clear"; never while a step
@@ -372,6 +442,7 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
     no Mac step again."""
     mark = Path(tries_path).with_name("mac-inflight.json")
     pending = Path(tries_path).with_name("mac-pending.json")
+    spent = Path(tries_path).with_name("mac-undo-spent.json")
     with locked("take"):
         try:
             busy = json.loads(mark.read_text())
@@ -402,6 +473,11 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
             rid = req.get("id") if isinstance(req, dict) and isinstance(req.get("id"), str) \
                 and MAC_ID.match(req["id"]) else None
             errs = validate(req, conf)
+            undo = not errs and "undo" in req["steps"]
+            if undo:
+                why = _undo_refused(conf, spent, rid)
+                if why:
+                    errs.append(why)
             if rid:
                 try:
                     _no_links(repo, "results", "results/" + rid)
@@ -418,6 +494,10 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
                     # Round 16 nit: scrubbed as any other result.
                     write_result(repo, rid, "refused", at, why=errs, secrets=conf.get("secrets"))
                 return "refused", rid
+            if undo:
+                # Spent before any step runs: a run that dies cannot leave
+                # the grant to be used again. Its own retries keep it.
+                _save_kept(spent, {"id": rid, "at": at, **{k: conf["grant"][k] for k in ("sha256", "mtime_ns", "ctime_ns")}})
             # Review RG-8: this request is this run's until its result is written.
             _mark(mark, rid)
     try:
@@ -426,7 +506,9 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock):
             if kept is None:
                 return "held", rid
             _save_kept(pending, kept)
-        return _write(repo, conf, locked, kept, mark, pending)
+        what = _write(repo, conf, locked, kept, mark, pending)
+        _undo_said(alert, kept)
+        return what
     finally:
         with locked("clear"):
             mark.unlink(missing_ok=True)
@@ -498,7 +580,9 @@ def run(cfg, runner=run_ssh):
                 commit_push(repo, cfg, "mac: %s, %s" % (phase, at))
 
     try:
-        return handle(repo, conf, runner, root / "mac-tries.json", at, locked=locked)
+        from .alert import send
+        return handle(repo, conf, runner, root / "mac-tries.json", at, locked=locked,
+                      alert=lambda key, line, priority: send(key, line, priority))
     except LinkError as e:
         journal("auto-mac: %s; nothing run" % e)
         return None
