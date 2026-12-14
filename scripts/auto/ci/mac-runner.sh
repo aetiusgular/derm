@@ -154,22 +154,67 @@ inv_check=$(inventory)
 # long with no check and the check again; a gated path that changes in a
 # window with no check is named, for the driver.
 GATED="/private/etc /private/var/db/dslocal /private/var/db/derm-runner-undo.txt /private/var/db/com.apple.xpc.launchd /usr/local /Library/LaunchDaemons"
-gated_changed() { # <marker>
-	# shellcheck disable=SC2086 # GATED: one path per word
-	find $GATED -xdev \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
-	find /Users -xdev -maxdepth 1 \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
-	find /private/tmp -maxdepth 1 \( -name 'derm-runner-key.*' -o -name 'derm-runner-block.*' \) -print 2>/dev/null
+# Review round 32, RC-7 (b): a find error on a gated place is a failure,
+# not hidden; a gated path that is absent when the find runs was not made.
+FIND_ERR="$S/gated.find.err"
+gated_changed() { # <marker>: each changed gated path; find's errors to $FIND_ERR
+	: >"$FIND_ERR"
+	_g=""
+	for _p in $GATED; do [ -e "$_p" ] && _g="$_g $_p"; done
+	# shellcheck disable=SC2086 # the gated paths that are there, one per word
+	find $_g -xdev \( -newer "$1" -o -cnewer "$1" \) -print 2>>"$FIND_ERR"
+	find /Users -xdev -maxdepth 1 \( -newer "$1" -o -cnewer "$1" \) -print 2>>"$FIND_ERR"
+	find /private/tmp -maxdepth 1 \( -name 'derm-runner-key.*' -o -name 'derm-runner-block.*' \) -print 2>>"$FIND_ERR"
 }
+find_ok() { # after gated_changed: fail on any error it hid nowhere
+	if [ -s "$FIND_ERR" ]; then
+		bad "a find on a gated place failed:"
+		head -n 20 "$FIND_ERR" | sed 's/^/    /'
+	fi
+}
+# Review round 32, RC-7 (a): a temp file made and removed inside the window
+# leaves nothing for find. fs_usage, the kernel's file system trace (root
+# only; fs_usage(1): -w wide, -f pathname, -t a run timeout), names every
+# path any process touches. A probe first shows that it sees such a file.
+fsu_start() { # <output file>
+	/usr/bin/fs_usage -w -f pathname -t 900 >"$1" 2>&1 &
+	FSU=$!
+	sleep 3
+}
+fsu_stop() {
+	sleep 1
+	kill -INT "$FSU" 2>/dev/null
+	wait "$FSU" 2>/dev/null
+}
+fsu_start "$S/fsu.probe"
+: >/private/tmp/derm-runner-key.probe
+rm -f /private/tmp/derm-runner-key.probe
+fsu_stop
+if grep -q 'derm-runner-key\.probe' "$S/fsu.probe"; then
+	ok "fs_usage sees a temp file made and removed (the probe, $(grep -c 'derm-runner-key\.probe' "$S/fsu.probe") lines)"
+else
+	bad "fs_usage did not see the probe's temp file; its first lines:"
+	head -n 20 "$S/fsu.probe" | sed 's/^/    /'
+fi
 library_changed() { # <marker>: the rest of /Library, for the reader
 	find /Library -xdev -path /Library/LaunchDaemons -prune -o \( -newer "$1" -o -cnewer "$1" \) -print 2>/dev/null
 }
+fsu_start "$S/fsu.check"
 touch "$S/check.marker"
 sleep 1
 t0=$(date +%s)
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
 t1=$(date +%s)
+fsu_stop
+if grep -E 'derm-runner-(key|block)\.' "$S/fsu.check" >"$S/fsu.hits"; then
+	bad "fs_usage saw the block's temp names in the check's window:"
+	head -n 20 "$S/fsu.hits" | sed 's/^/    /'
+else
+	ok "fs_usage saw none of the block's temp names in the check's window ($(wc -l <"$S/fsu.check" | tr -d ' ') lines traced)"
+fi
 hits=$(gated_changed "$S/check.marker")
+find_ok
 if [ -z "$hits" ]; then
 	ok "the check changed nothing under the gated places ($GATED, /Users at depth 1, the block's temp names)"
 else
@@ -183,6 +228,7 @@ for round in 1 2 3; do
 	touch "$S/control.marker"
 	sleep $((t1 - t0 + 1))
 	h=$(gated_changed "$S/control.marker")
+	find_ok
 	echo "    round $round, no check, $((t1 - t0 + 1)) s: gated: ${h:-(none)}"
 	[ -z "$h" ] || { quiet=1; echo "    GATED HIT IN A CONTROL WINDOW (round $round): $h"; }
 	library_changed "$S/control.marker" | head -n 50 | sed 's/^/      /'
@@ -190,6 +236,7 @@ for round in 1 2 3; do
 	sleep 1
 	DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null >/dev/null 2>&1
 	h=$(gated_changed "$S/again.marker")
+	find_ok
 	if [ -z "$h" ]; then ok "round $round: the check again changed nothing gated"; else
 		bad "round $round: the check again changed these gated places: $h"
 	fi

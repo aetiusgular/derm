@@ -1431,16 +1431,44 @@ def _match_close(s, i, open_ch, close_ch):
     raise ValueError("unbalanced %s at %d" % (open_ch, i))
 
 
+def _scan_subs(text, subs, quotes=True):
+    """Each command substitution in text, at any depth, to subs: inside
+    ${ } and $(( )) (review round 32, RC-5) and, with quotes=False, in an
+    unquoted here-document's body, where quotes are plain characters."""
+    k = 0
+    while k < len(text):
+        c = text[k]
+        if c == "\\":
+            k += 2
+        elif quotes and c == "'":
+            k = text.index("'", k + 1) + 1
+        elif quotes and c == '"':
+            k = _dq_end(text, k + 1, subs)
+        elif c == "$":
+            k = _dollar(text, k, subs)
+        elif c == "`":
+            j = text.index("`", k + 1)
+            subs.append(text[k + 1:j])
+            k = j + 1
+        else:
+            k += 1
+
+
 def _dollar(s, i, subs):
-    """s[i] == '$': index past the expansion; command substitutions go to subs."""
+    """s[i] == '$': index past the expansion; command substitutions go to
+    subs, those inside ${ } and $(( )) too."""
     if s.startswith("$((", i):
-        return _match_close(s, i + 1, "(", ")")
+        j = _match_close(s, i + 1, "(", ")")
+        _scan_subs(s[i + 3:j - 2], subs)
+        return j
     if s.startswith("$(", i):
         j = _match_close(s, i + 1, "(", ")")
         subs.append(s[i + 2:j - 1])
         return j
     if s.startswith("${", i):
-        return _match_close(s, i + 1, "{", "}")
+        j = _match_close(s, i + 1, "{", "}")
+        _scan_subs(s[i + 2:j - 1], subs)
+        return j
     return i + 1
 
 
@@ -1487,8 +1515,9 @@ def sh_lex(s):
             end()
             toks.append(("nl",))
             i += 1
-            while heredocs:  # skip each here-document's body
-                delim = heredocs.pop(0)
+            while heredocs:  # each here-document's body
+                delim, quoted, at = heredocs.pop(0)
+                start = i
                 while i < n:
                     j = s.find("\n", i)
                     j = n if j < 0 else j
@@ -1496,10 +1525,19 @@ def sh_lex(s):
                     i = j + 1
                     if line.strip("\t") == delim:
                         break
+                if not quoted:  # the shell expands it (review round 32, RC-5)
+                    _scan_subs(s[start:i], toks[at][2], quotes=False)
             continue
         if c == "#" and not inword:
             j = s.find("\n", i)
             i = n if j < 0 else j
+            continue
+        if c in "<>" and s.startswith("(", i + 1):  # <( ) and >( ) (review round 32, RC-5)
+            j = _match_close(s, i + 1, "(", ")")
+            subs.append(s[i + 2:j - 1])
+            word.append(s[i:j])
+            inword = True
+            i = j
             continue
         m = SH_REDIR.match(s, i) if (not inword or "".join(word).isdigit()) else None
         if m is None and c in "<>":
@@ -1518,8 +1556,9 @@ def sh_lex(s):
                 k = i
                 while s[k] in " \t":
                     k += 1
-                mm = re.match(r"(['\"]?)([^'\"\s;|&<>()]+)\1", s[k:])
-                heredocs.append(mm.group(2))
+                mm = re.match(r"(\\?)(['\"]?)([^'\"\s;|&<>()\\]+)\2", s[k:])
+                # The delimiter word is the next token.
+                heredocs.append((mm.group(3), bool(mm.group(1) or mm.group(2)), len(toks)))
             continue
         two = s[i:i + 2]
         if two in (";;", "&&", "||"):
@@ -1759,7 +1798,8 @@ def _awk_ok(args):
     prog = a[i] if i < len(a) else None
     if prog is None or prog.startswith("-"):
         return False
-    return not re.search(r"system\s*\(|\|\s*\"|\|&|close\s*\(|fflush|printf?\b[^;}]*[^=!<>]>[^=]|getline\s*<", prog)
+    return not re.search(r"system\s*\(|\|\s*\"|\|&|close\s*\(|fflush|printf?\b[^;}]*[^=!<>]>[^=]|\|\s*getline|getline\s*<",
+                         prog)
 
 
 def _perl_ok(args):
@@ -1774,9 +1814,13 @@ ANY = None
 READ_ONLY = {
     **dict.fromkeys(("[", "test", "echo", "printf", "read", "return", "exit", "set", "export", "shift", "true", "false",
                      "continue", "break", "umask", "unset", "local", ":", "id", "uname", "sw_vers", "stat", "ls", "df",
-                     "head", "tail", "tr", "cut", "paste", "grep", "wc", "uniq", "seq", "date", "basename", "dirname",
+                     "head", "tail", "tr", "cut", "paste", "grep", "wc", "seq", "basename", "dirname",
                      "shasum", "cat"), ANY),
     "command": lambda a: _lit(a)[:1] == ["-v"],
+    # Review round 32, RC-5: uniq writes its second operand; date with an
+    # operand sets the clock.
+    "uniq": lambda a: len([x for x in _lit(a) if x is None or not x.startswith("-")]) <= 1,
+    "date": lambda a: all(x is not None and (x == "-u" or x.startswith("+")) for x in _lit(a)),
     "sort": lambda a: not any((x or "-o").startswith(("-o", "--output")) for x in _lit(a)),
     "find": lambda a: not any(x is not None and re.match(r"-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$", x)
                               for x in _lit(a)),
@@ -1890,8 +1934,9 @@ def resolve(word, var):
 
 def install_writes(paste):
     """(command as written, [targets]) for each write after the check's exit
-    in main, and the commands there that are neither a known read nor a
-    known write."""
+    in main, and in each function defined before the exit that it calls
+    (review round 32, RC-7), and the commands there that are neither a known
+    read nor a known write."""
     body = "".join(paste.splitlines(True)[2:-3])
     exit_line = '[ "$CHECK" = 1 ] && { check_only; exit $?; }'
     a = body.index(exit_line) + len(exit_line)
@@ -1899,7 +1944,17 @@ def install_writes(paste):
     var = block_vars(body)
     fns = sh_functions(body[:a])
     writes, unknown = [], []
-    for c in sh_commands(install):
+    queue, seen, cmds = [install], set(), []
+    while queue:
+        for c in sh_commands(queue.pop()):
+            cmds.append(c)
+            w = sh_unquote(c["argv"][0]) if c["argv"] else None
+            # lim's own body is checked by READ_ONLY's perl rule; its command is
+            # read below.
+            if w in fns and w != "lim" and w not in seen:
+                seen.add(w)
+                queue.append(fns[w])
+    for c in cmds:
         argv, reds = c["argv"], c["redirs"]
         targets = [resolve(t, var) for op, t in reds if ">" in op and not op.endswith(">&") and sh_unquote(t) != "/dev/null"]
         if not argv:
@@ -1965,9 +2020,10 @@ def traced_writes(trace, logs):
         if not m or "resumed>" in line:
             continue
         name, args = m.groups()
-        path = re.search(r'"((?:[^"\\]|\\.)*)"', args)
-        path = path.group(1) if path else ""
-        if path in ("/dev/null", "/dev/tty") or path in logs:
+        # Every path of the call (review round 32, RC-6): symlink, link and
+        # rename name the file they make second.
+        paths = re.findall(r'"((?:[^"\\]|\\.)*)"', args)
+        if paths and all(x in ("/dev/null", "/dev/tty") or x in logs for x in paths):
             continue
         if name in CHANGES or (name in ("open", "openat", "openat2") and OPEN_WRITE.search(args)):
             out.append(line)
@@ -2155,6 +2211,55 @@ class Check(unittest.TestCase):
                 outside = [t for _, ts in writes for t in ts if not gated_covers(gated, t)]
                 self.assertTrue(unknown if why == "unknown" else outside, (writes[-3:], unknown))
 
+    def test_rc5_the_reader_sees_inside_every_expansion_and_the_list_is_narrow(self):
+        """Review round 32, RC-5: $( ) inside ${ } and $(( )), an unquoted
+        here-document's body, <( ), uniq's output operand, date's operand
+        and awk's "cmd" | getline. Each is a violation; the quoted forms and
+        the plain reads are not."""
+        paste = (HERE / "root-block.sh").read_text()
+        bad = (': "${x:-$(mkdir /opt/a)}"', ": $(( $(touch /opt/b) + 1 ))", "cat <<EOF\n$(rm -f /opt/c)\nEOF",
+               "cat <(touch /opt/d)", "cat >(touch /opt/d2)", "uniq /etc/hosts /opt/e", "date 0101000026",
+               """awk 'BEGIN { "touch /opt/f" | getline x }'""", ': "${x:-`mkdir /opt/g`}"')
+        for line in bad:
+            with self.subTest(line=line):
+                self.assertTrue(check_violations(inject_into_host_key_names(paste, line))[0])
+        good = ("cat <<'EOF'\n$(rm -f /opt/c)\nEOF", 'printf %s "${x:-none}"', ": $(( 1 + 2 ))", "uniq -c",
+                "uniq /etc/hosts", "date -u +%H:%M:%S", "awk '{print $1}'")
+        for line in good:
+            with self.subTest(line=line):
+                self.assertEqual(check_violations(inject_into_host_key_names(paste, line))[0], [])
+
+    def test_rc6_the_trace_judges_every_path_of_a_call(self):
+        """Review round 32, RC-6: symlink("/dev/null", <target>) was skipped
+        as a write to /dev/null; link and rename likewise by their first path."""
+        logs = {"/t/logs/writes.log"}
+        for line in ('123 symlink("/dev/null", "/tmp/x/lnk") = 0',
+                     '123 symlinkat("/dev/null", AT_FDCWD, "/tmp/x/lnk") = 0',
+                     '123 link("/t/logs/writes.log", "/tmp/x/hard") = 0',
+                     '123 rename("/t/logs/writes.log", "/etc/x") = 0',
+                     '123 renameat2(AT_FDCWD, "/t/logs/writes.log", AT_FDCWD, "/etc/x", 0) = 0'):
+            with self.subTest(line=line):
+                self.assertEqual(traced_writes(line, logs), [line])
+        for line in ('123 openat(AT_FDCWD, "/t/logs/writes.log", O_WRONLY|O_CREAT|O_APPEND, 0666) = 3',
+                     '123 openat(AT_FDCWD, "/dev/null", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 3',
+                     '123 openat(AT_FDCWD, "/etc/hosts", O_RDONLY|O_CLOEXEC) = 3'):
+            with self.subTest(line=line):
+                self.assertEqual(traced_writes(line, logs), [])
+
+    def test_rc7_install_writes_reads_the_functions_it_calls(self):
+        """Review round 32, RC-7: a write inside a function defined before the
+        exit and called after it (sudo_rules, random_password,
+        sshd_readback) reaches the gated list."""
+        paste = (HERE / "root-block.sh").read_text()
+        gated, _ = ci_gated()
+        for fn in ("sudo_rules", "random_password", "sshd_readback"):
+            with self.subTest(fn=fn):
+                head = fn + "() {\n"
+                i = paste.index(head) + len(head)
+                writes, unknown = install_writes(paste[:i] + "\tmkdir -p /opt/derm-x\n" + paste[i:])
+                self.assertIn("/opt/derm-x", [t for _, ts in writes for t in ts])
+                self.assertFalse(all(gated_covers(gated, t) for _, ts in writes for t in ts))
+
     def test_rc1_the_trace_runs_where_ci_asks_for_it(self):
         """CI's Linux job installs strace and sets DERM_TEST_STRACE=1, so the
         trace cannot be skipped there unnoticed."""
@@ -2336,6 +2441,17 @@ class Check(unittest.TestCase):
         self.assertIn('hits=$(gated_changed "$S/check.marker")', ci)
         self.assertLess(check, ci.index('hits=$(gated_changed "$S/check.marker")'))
         self.assertIn('GATED HIT IN A CONTROL WINDOW', ci)
+        # Review round 32, RC-7 (a): the kernel's file trace (fs_usage, as
+        # root) sees a temp file made and removed in the window, checked by
+        # a probe first; (b): a find error on a gated place fails the step.
+        self.assertIn("/usr/bin/fs_usage -w -f pathname", ci)
+        self.assertIn("derm-runner-key.probe", ci)
+        self.assertLess(ci.index("derm-runner-key.probe"), check)
+        self.assertIn('fs_usage saw the block\'s temp names in the check\'s window', ci)
+        gated_fn = ci[ci.index("gated_changed() {"):]
+        gated_fn = gated_fn[:gated_fn.index("\n}\n")]
+        self.assertNotIn("2>/dev/null", gated_fn)
+        self.assertIn("a find on a gated place failed", ci)
         wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: block-check-${{ matrix.image }}", wf)
         self.assertIn("path: block-check.txt", wf)
