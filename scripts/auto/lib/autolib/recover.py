@@ -570,13 +570,20 @@ def _did(name, argv, timeout):
     return rc, err
 
 
+def _failed_line(head, err, tail=""):
+    """head + err + tail as one alert line of at most 200 characters (the
+    alerter's limit, alert.Alerter._check): only err is cut."""
+    room = 200 - len(head) - len(tail)
+    return head + (err if len(err) <= room else err[: max(room - 3, 0)] + "...") + tail
+
+
 def _restart(cfg, alert, unit, timeout=120):
     """systemctl restart; one that fails is said at once, high. True if it
     worked."""
     rc, err = _did("systemctl restart " + unit, [bin_path(cfg, "systemctl"), "restart", unit + ".service"], timeout)
     if rc:
-        _send(cfg, alert, "restart-failed:" + unit, "rig could not restart %s: %s" % (unit, err or "exit %d" % rc),
-              priority="high")
+        _send(cfg, alert, "restart-failed:" + unit,
+              _failed_line("rig could not restart %s: " % unit, err or "exit %d" % rc), priority="high")
     return rc == 0
 
 
@@ -633,7 +640,8 @@ def act(cfg, acts, alert, st=None, t=None):
                 more = ("one more try in %d min" % (RETRY[what].total_seconds() // 60)
                         if n < REBOOT_TRIES and what in RETRY else "no more tries until it clears or the rig boots")
                 _send(cfg, alert, "reboot-failed:" + what + ("" if n == 1 else ":%d" % n),
-                      "rig could not reboot itself: %s: %s; %s" % (what, err or "exit %d" % rc, more), priority="high")
+                      _failed_line("rig could not reboot itself: %s: " % what, err or "exit %d" % rc, "; " + more),
+                      priority="high")
 
 
 def net_rules(cfg, alert=None):

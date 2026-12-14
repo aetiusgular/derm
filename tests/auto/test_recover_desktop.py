@@ -650,6 +650,38 @@ class ARebootThatFailed(AutoCase):
         self.assertNotIn("rebootFails", recover.new_boot_state(st))
 
 
+class ALongRefusal(AutoCase):
+    """A refusal's stderr is kept up to 200 characters (_did), and the
+    alerter takes one line of at most 200 (alert.Alerter._check raises
+    ValueError past it): the failed-restart and failed-reboot lines keep
+    their start and their end, and cut the stderr to fit."""
+
+    def test_the_failure_lines_fit_the_alerter(self):
+        from autolib import alert as al
+        rs = self.tmp / "rs"
+        rs.mkdir()
+        p = self.tmp / "systemctl"
+        p.write_text("#!/bin/sh\nprintf '%0250d' 0 | tr 0 x >&2; exit 1\n")
+        p.chmod(0o755)
+        self.write_cfg(bins={"systemctl": str(p)}, root_state=str(rs))
+        sent = []
+
+        def alert(key, line, priority="default", **kw):
+            al.Alerter._check(line, priority)
+            sent.append((key, line))
+            return True
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            recover.act(recover.load_cfg(), ["restart:tailscaled", "reboot:network"], alert,
+                        {"rebootedAt": {}, "netActs": ["reboot"]}, T0)
+        lines = dict(sent)
+        self.assertTrue(lines["restart-failed:tailscaled"].startswith("rig could not restart tailscaled: xxx"))
+        self.assertTrue(lines["reboot-failed:network"].startswith("rig could not reboot itself: network: xxx"))
+        self.assertTrue(lines["reboot-failed:network"].endswith("; one more try in 30 min"))
+        for line in lines.values():
+            self.assertLessEqual(len(line), 200)
+
+
 class AfterARecoveryReboot(AutoCase):
     """The paused drill (4 Dec, cut 11:07:19, nine checks during the cut)
     did nothing: no restart, no held alert. recover.json still held the sixth
