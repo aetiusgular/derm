@@ -741,19 +741,47 @@ def nobody_of(src):
     return re.sub(r"\\(?:\n\s*|(.))", lambda m: {"n": "\n", "t": "\t"}.get(m[1], m[1]) or "", out)
 
 
+GATE_SOURCE_STALE = "derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source"
+# G4 59203bfd on: codex_gate_args hands its lines to codex_hook_lines, with
+# exactly this call; main's derm still writes them in codex_gate_args.
+HOOK_LINES_CALL = 'codex_hook_lines(derm, bridge.map(|b| ["--bridge", b]))?'
+
+
+def hook_lines_source(text, quoted):
+    """(pre, post, what derm puts for {bridge}, the two timeouts) from
+    project.rs `codex_hook_lines`, with its `{named}` as `{bridge}`, so the
+    result has gate_source's shape. Anything else is the stale error."""
+    body = re.search(r"^fn codex_hook_lines\(derm: &str, named: Option<\[&str; 2\]>\).*?^}$", text, re.S | re.M)
+    code = re.sub(r"^\s*//.*$", "", body[0], flags=re.M) if body else ""
+    pre, post = (re.findall(rf"let {n} = format!\(\s*{quoted}\s*,?\s*\);", code, re.S) for n in ("pre", "post"))
+    named = re.findall(rf"let named = named\.map_or_else\(String::new, \|\[flag, path\]\| format!\({quoted}\)\);", code)
+    waits = [int(x) for x in re.findall(r'"(?:pre|post)_tool_use", (?:pre|post), (\d+)(?:u64)?\)', code)]
+    own = re.sub(r"\\(.)", r"\1", named[0]).replace("{flag}", "--bridge").replace("{path}", "{b}") if len(named) == 1 else ""
+    form = len(waits), [x.count("{named}") for x in (*pre, *post)], len(named), re.findall(r"\{[^{}]*\}", own)
+    if form != (2, [1, 1], 1, ["{b}"]):
+        raise ValueError(GATE_SOURCE_STALE)
+    return *(re.sub(r"\\(.)", r"\1", x).replace("{named}", "{bridge}") for x in (*pre, *post)), own, waits
+
+
 @functools.cache
 def gate_source(src):
     """(derm's line for the gate hook, for the result hook, what it puts for
-    {bridge} or None, the two timeouts) as project.rs `codex_gate_args` writes them."""
-    body = re.search(r"^pub\(crate\) fn codex_gate_args\(.*?^}$", source(CLI + "run/user/project.rs"), re.S | re.M)
+    {bridge} or None, the two timeouts) as project.rs `codex_gate_args` writes
+    them, or `codex_hook_lines` when codex_gate_args hands its lines to it."""
+    text = source(CLI + "run/user/project.rs")
+    body = re.search(r"^pub\(crate\) fn codex_gate_args\(.*?^}$", text, re.S | re.M)
     quoted = r'"((?:[^"\\]|\\.)*)"'
     code = re.sub(r"^\s*//.*$", "", body[0], flags=re.M) if body else ""
+    if "codex_hook_lines" in code:
+        if code.count("codex_hook_lines") != 1 or HOOK_LINES_CALL not in code:
+            raise ValueError(GATE_SOURCE_STALE)
+        return hook_lines_source(text, quoted)
     pre, post = (re.findall(rf"let {n} = format!\(\s*{quoted}\s*,?\s*\);", code, re.S) for n in ("pre", "post"))
     own = re.findall(rf"let bridge = bridge\.map_or_else\(String::new, \|b\| format!\({quoted}\)\);", code)
     waits = [int(x) for x in re.findall(r"_tool_use\", (?:pre|post), (\d+)u64\)", code)]
     form = len(waits), [x.count("{bridge}") for x in (*pre, *post)], len(own), "bridge" in code
     if form not in ((2, [0, 0], 0, False), (2, [1, 1], 1, True)):
-        raise ValueError("derm's project.rs no longer writes Codex's hooks as gate_source reads them: update gate_source")
+        raise ValueError(GATE_SOURCE_STALE)
     return *(re.sub(r"\\(.)", r"\1", x) for x in (*pre, *post)), own[0] if own else None, waits
 
 

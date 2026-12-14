@@ -2315,6 +2315,80 @@ class TapCmp(unittest.TestCase):
                         (st.di.bridged(), st.di.gate_lines("/usr/local/bin/derm", "/b")), (name == "with", want)
                     )
 
+    # project.rs as G4 writes it from 59203bfd on (49cdf9fb, the two
+    # functions, comments cut): codex_gate_args hands its lines to
+    # codex_hook_lines, which names the folder by a flag and a path.
+    HOOK_LINES = (
+        "pub(crate) fn codex_gate_args(derm: &str, bridge: Option<&str>) -> Option<Vec<String>> {\n"
+        "    let events = codex_hook_lines(derm, bridge.map(|b| [\"--bridge\", b]))?;\n"
+        "    let mut hooks = toml_edit::InlineTable::new();\n"
+        "    Some(vec![\"-c\".into()])\n"
+        "}\n"
+        "\n"
+        "fn codex_hook_lines(derm: &str, named: Option<[&str; 2]>) -> Option<[CodexHook; 2]> {\n"
+        "    let plain = |p: &str| p.starts_with('/');\n"
+        "    if !plain(derm) || !named.is_none_or(|[_, path]| plain(path)) {\n"
+        "        return None;\n"
+        "    }\n"
+        "    let named = named.map_or_else(String::new, |[flag, path]| format!(\" {flag} '{path}'\"));\n"
+        "    // A derm that does not start would exit 127.\n"
+        "    let pre = format!(\n"
+        "        \"'{derm}' hook codex pre{named}; s=$?; [ \\\"$s\\\" -eq 0 ] || "
+        "[ \\\"$s\\\" -eq 2 ] || {{ echo 'derm gate: no decision, blocked' >&2; s=2; }}; exit \\\"$s\\\"\"\n"
+        "    );\n"
+        "    let post = format!(\"'{derm}' hook codex post{named}\");\n"
+        "    Some([\n"
+        "        (\"PreToolUse\", \"pre_tool_use\", pre, 120),\n"
+        "        (\"PostToolUse\", \"post_tool_use\", post, 30),\n"
+        "    ])\n"
+        "}\n"
+    )
+
+    def test_the_hook_line_is_read_from_codex_hook_lines(self):
+        """G4 59203bfd moved the lines into codex_hook_lines; gate_source
+        reads them there, byte for byte, and still refuses what it cannot
+        read (r-20261214-0607's tapcmp: "update gate_source")."""
+        path = "crates/derm-cli/src/run/user/project.rs"
+        text = self.HOOK_LINES
+        with_b = [GATE_PRE.replace(" pre;", " pre --bridge '/b';"), GATE_POST + " --bridge '/b'"]
+        for name, src, want in (
+            ("delegates", text, with_b),
+            ("with u64 waits", text.replace("pre, 120)", "pre, 120u64)").replace("post, 30)", "post, 30u64)"), with_b),
+            ("no folder in post", text.replace("hook codex post{named}", "hook codex post"), None),
+            ("another flag", text.replace('["--bridge", b]', '["--chat", b]'), None),
+            ("another call", text.replace('bridge.map(|b| ["--bridge", b])', "None"), None),
+            ("another named text", text.replace("\" {flag} '{path}'\"", "\" {flag}={path} {x}\""), None),
+            ("no codex_hook_lines", text.split("\n\nfn codex_hook_lines")[0] + "\n", None),
+            ("one wait", text.replace("        (\"PostToolUse\", \"post_tool_use\", post, 30),\n", ""), None),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d, mock.patch.object(st.di, "SRC", d):
+                os.makedirs(os.path.dirname(f"{d}/{path}"))
+                Path(d, path).write_text(src)
+                if want is None:
+                    self.assertRaisesRegex(ValueError, "update gate_source", st.di.bridged)
+                else:
+                    self.assertEqual((st.di.bridged(), st.di.gate_lines("/usr/local/bin/derm", "/b")), (True, want))
+                    self.assertEqual(st.di.gate_source(d)[2:], (" --bridge '{b}'", [120, 30]))
+
+    @unittest.skipUnless(os.environ.get("DERM_TEST_SRC"), "set DERM_TEST_SRC to a derm checkout")
+    def test_the_hook_lines_are_derms_own(self):
+        """Against a real derm tree (G4's 49cdf9fb or main's b84a8f66): the
+        lines gate_source reads are the ones derm's own project.rs test
+        holds for a chat with no folder, and the folder's text is derm's
+        `" --bridge '<path>'"`, byte for byte."""
+        src = os.environ["DERM_TEST_SRC"]
+        text = Path(src, "crates/derm-cli/src/run/user/project.rs").read_text()
+        held = re.findall(r'^\s*"(\'/usr/local/bin/derm\' hook codex pre; (?:[^"\\]|\\.)*)"\s*$', text, re.M)
+        self.assertEqual(len(held), 1, "derm's own test of the pre line")
+        with mock.patch.object(st.di, "SRC", src):  # source() reads SRC
+            pre, post, own, waits = st.di.gate_source(src)
+            lines = st.di.gate_lines("/usr/local/bin/derm", "/b")
+        bare = [re.sub(r"\{\{|\}\}", lambda m: m[0][0], x.replace("{derm}", "/usr/local/bin/derm").replace("{bridge}", ""))
+                for x in (pre, post)]
+        self.assertEqual(bare, [re.sub(r"\\(.)", r"\1", held[0]), "'/usr/local/bin/derm' hook codex post"])
+        self.assertEqual((own, waits), (" --bridge '{b}'", [120, 30]))
+        self.assertEqual(lines, [bare[0].replace(" pre;", " pre --bridge '/b';"), bare[1] + " --bridge '/b'"])
+
     def test_c22x_the_real_records_have_derms_words(self):
         """account-records.jsonl, from real turns."""
         with open(REPO / "tests/auto/standins/audit/account-records.jsonl") as f:
