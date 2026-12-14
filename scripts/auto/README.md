@@ -14,6 +14,25 @@ git takes only local paths, and `load_cfg` refuses a config that names a real
 host. `tests/auto/helpers.py` sets both when they are unset, so a run without
 them is guarded too; CI and this line set them for the whole run anyway.
 
+## The RAM gate
+
+Before each VM start the worker asks llama-swap's `/running` what is loaded,
+and starts no VM while a model on `vm_blocking_models` (root's config;
+default `qwen-flashnext`) is, or while MemAvailable is under
+`vm_mem_floor_gib` (20). When llama-swap does not answer at all, it reads the
+llama-server command lines instead (`lib/autolib/ramgate.py`). Install
+checks, on the rig, with Flash-Next loaded:
+
+    curl -s http://10.211.77.1:8080/running | python3 -c 'import json,sys; print(" ".join(e["model"] for e in json.load(sys.stdin)["running"]))'
+    ps -C llama-server -o pid=,args=
+
+The first lists the ids `/running` returns: Flash-Next's must be on
+`vm_blocking_models`. The second shows each llama-server's command line: with
+llama-swap stopped, a VM starts only if none names a blocking id, so
+Flash-Next's must name it (for example `--alias qwen-flashnext` in its
+llama-swap.yaml entry); a command line that names only a model file is not
+seen.
+
 ## auto-tony
 
 Tony's call C2 (a), 5 Dec 2026: "the command that starts the `tony` steps",

@@ -67,7 +67,12 @@ class Gate(AutoCase):
         self.addCleanup(self.llama.close)
         self.meminfo = self.tmp / "meminfo"
         self.mem(64)
-        self.write_cfg(vm_llama_url=self.llama.url, meminfo=str(self.meminfo))
+        # A stand-in /proc (pid 1, no llama-server): never the host's.
+        proc = self.tmp / "proc" / "1"
+        proc.mkdir(parents=True, exist_ok=True)
+        (proc / "comm").write_text("systemd\n")
+        (proc / "cmdline").write_bytes(b"/sbin/init\0")
+        self.write_cfg(vm_llama_url=self.llama.url, meminfo=str(self.meminfo), proc=str(self.tmp / "proc"))
 
     def mem(self, gib):
         self.meminfo.write_text("MemTotal:       131072000 kB\nMemFree:          1000000 kB\n"
@@ -136,7 +141,8 @@ class Gate(AutoCase):
     def test_what_cannot_be_read_fails_closed(self):
         cases = {"no meminfo line": lambda: self.meminfo.write_text("MemTotal: 1 kB\n"),
                  "no meminfo": lambda: self.meminfo.unlink(),
-                 "llama-swap down": lambda: self.write_cfg(vm_llama_url="http://127.0.0.1:9/"),
+                 # Changed in review round 28 (RG-10): llama-swap down is no
+                 # longer refused at once; Down covers it, with its scan.
                  "HTTP 401": lambda: setattr(self.llama, "status", 401),
                  "not JSON's type": lambda: setattr(self.llama, "ctype", "text/html"),
                  "too long": lambda: setattr(self.llama, "body", "x" * (ramgate.MAX_BODY + 1))}
@@ -153,6 +159,113 @@ class Gate(AutoCase):
         why = self.refusal()
         self.assertLessEqual(len(why), 150)
         self.assertNotIn("\n", why)
+
+
+class Down(AutoCase):
+    """Review round 28, RG-10: when /running gives no answer at all (refused,
+    or timed out), the gate scans /proc as recover.gpu_users does and lets the
+    start through only if no llama-server names a blocking model and
+    MemAvailable clears the floor. A live but wrong answer is refused as
+    before, and the scan fails closed."""
+
+    RAM_GATE = "real"
+
+    def setUp(self):
+        super().setUp()
+        self.proc = self.tmp / "proc"
+        self.ps(1, "systemd", "/sbin/init")
+        self.ps(4242, "bash", "-bash")
+        self.meminfo = self.tmp / "meminfo"
+        self.meminfo.write_text("MemAvailable:   %d kB\n" % (64 * 1024 * 1024))
+        # Nothing listens on port 9: refused at once.
+        self.write_cfg(vm_llama_url="http://127.0.0.1:9", meminfo=str(self.meminfo), proc=str(self.proc))
+
+    def ps(self, pid, comm, *argv):
+        d = self.proc / str(pid)
+        d.mkdir(parents=True)
+        (d / "comm").write_text(comm + "\n")
+        (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+        return d
+
+    def refusal(self):
+        return ramgate.refusal(common.load_cfg())
+
+    FLASH = ("/opt/llama.cpp/bin/llama-server", "--port", "5801", "--alias", "Qwen-FlashNext", "-m", "/m/next.gguf")
+
+    def test_down_with_no_llama_server_lets_it_start(self):
+        self.assertIsNone(self.refusal())
+
+    def test_down_with_a_llama_server_naming_flash_next_is_refused(self):
+        self.ps(5801, "llama-server", *self.FLASH)
+        why = self.refusal()
+        self.assertIn("did not answer", why)
+        self.assertIn("qwen-flashnext", why)
+
+    def test_down_with_another_model_in_llama_server_lets_it_start(self):
+        self.ps(5802, "llama-server", "/opt/llama-server", "--alias", "qwen4-35b", "-m", "/m/q4.gguf")
+        self.assertIsNone(self.refusal())
+
+    def test_a_cmdline_or_comm_that_cannot_be_read_is_refused(self):
+        d = self.ps(5803, "llama-server", "x")
+        (d / "cmdline").unlink()
+        (d / "cmdline").mkdir()  # reading it fails, for root too
+        self.assertIn("5803", self.refusal())
+        (d / "cmdline").rmdir()
+        (d / "cmdline").write_bytes(b"")
+        self.assertIn("5803", self.refusal())  # a llama-server with no cmdline: not shown harmless
+        (d / "comm").unlink()
+        (d / "comm").mkdir()
+        self.assertIn("5803", self.refusal())
+
+    def test_a_proc_that_hides_other_users_or_cannot_be_read_is_refused(self):
+        import shutil
+        shutil.rmtree(self.proc / "1")  # hidepid: pid 1 is not to be seen
+        self.assertIn("/proc", self.refusal())
+        self.write_cfg(proc=str(self.tmp / "no-proc"))
+        self.assertIn("/proc", self.refusal())
+
+    def test_down_and_under_the_floor_is_refused(self):
+        self.meminfo.write_text("MemAvailable:   %d kB\n" % (10 * 1024 * 1024))
+        self.assertIn("MemAvailable", self.refusal())
+
+    def test_a_timeout_is_no_answer_too(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)  # the kernel completes the handshake; nothing answers
+        self.addCleanup(s.close)
+        self.write_cfg(vm_llama_url="http://127.0.0.1:%d" % s.getsockname()[1])
+        with mock.patch.object(ramgate, "TIMEOUT", 0.5):
+            self.assertIsNone(self.refusal())
+            self.ps(5801, "llama-server", *self.FLASH)
+            self.assertIn("qwen-flashnext", self.refusal())
+
+    def test_a_live_but_wrong_answer_is_refused_and_no_scan_lets_it_through(self):
+        llama = StandIn(status=401)
+        self.addCleanup(llama.close)
+        self.write_cfg(vm_llama_url=llama.url)
+        self.assertIn("HTTP 401", self.refusal())
+        for status, body, ctype in ((200, b"{}", "application/json"), (200, running(), "text/plain"),
+                                    (200, "x" * (ramgate.MAX_BODY + 1), "application/json"), (500, b"", "application/json")):
+            with self.subTest(status=status, ctype=ctype, n=len(body)):
+                llama.status, llama.body, llama.ctype = status, body, ctype
+                self.assertIn("cannot be read", self.refusal())
+
+    def test_nit_ids_match_whatever_their_case_and_surrounding_space(self):
+        llama = StandIn(running((" QWEN-FlashNext ", "ready")))
+        self.addCleanup(llama.close)
+        self.write_cfg(vm_llama_url=llama.url)
+        self.assertIn("QWEN-FlashNext", self.refusal())
+        self.write_cfg(vm_blocking_models=[" Qwen-FlashNext\t"])
+        llama.body = running(("qwen-flashnext", "ready"))
+        self.assertIn("qwen-flashnext", self.refusal())
+
+    def test_nit_the_install_check_lists_running_ids(self):
+        from helpers import REPO
+        readme = (REPO / "scripts/auto/README.md").read_text()
+        self.assertIn("curl -s http://10.211.77.1:8080/running | python3 -c 'import json,sys; "
+                      "print(\" \".join(e[\"model\"] for e in json.load(sys.stdin)[\"running\"]))'", readme)
+        self.assertIn("ps -C llama-server -o pid=,args=", readme)
 
 
 class WorkerGate(WorkerBase):
