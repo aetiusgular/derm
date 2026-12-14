@@ -941,6 +941,44 @@ class UndoGrant(unittest.TestCase):
         os.chown(p, os.getuid(), os.getgid())
         self.assertEqual(self.handle("m-20261213-2000")[0], "refused")
 
+    def test_au2_a_run_killed_between_the_kept_result_and_the_done_mark_is_finished_next_run(self):
+        """Review round 24, AU-2 (the reviewer's /tmp/r24/crash): a run killed
+        between its two writes after the steps (the kept result and the spent
+        record's done mark) must leave the next run to finish the job: the
+        result is the undo's, Tony is told once, and the id is done."""
+        class Killed(BaseException):
+            pass
+        real, after = rig._save_kept, []
+
+        def save(path, obj):
+            if self.calls:  # the steps have run
+                after.append(Path(path).name)
+                if len(after) == 2:
+                    raise Killed(path)
+            return real(path, obj)
+        with unittest.mock.patch.object(rig, "_save_kept", save), self.assertRaises(Killed):
+            self.handle("m-20261213-1900")
+        self.assertEqual(self.calls, ["undo"])
+        self.calls = []
+        self.assertEqual(self.handle("m-20261213-1900"), ("done", "m-20261213-1900"))
+        self.assertEqual(self.calls, [])
+        r = json.loads((self.repo / "results/m-20261213-1900/result.json").read_text())
+        self.assertEqual((r["status"], r["steps"]["undo"]["result"]), ("done", "pass"))
+        self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:m-20261213-1900"])
+        self.assertIs(json.loads(self.spent.read_text())["done"], True)
+        import shutil
+        shutil.rmtree(self.repo / "results/m-20261213-1900")
+        self.assertEqual(self.handle("m-20261213-1900")[0], "refused")
+
+    def test_an_undo_that_never_reached_the_mac_says_the_grant_was_spent_without_it(self):
+        for _ in range(rig.TRIES):
+            self.handle("m-20261213-1900", {"undo": (255, "ssh: connect to host x")})
+        (key, line, priority), = self.sent
+        self.assertIn("never reached the Mac", line)
+        self.assertIn("grant is spent", line)
+        self.assertLessEqual(len(line), 200)
+        self.assertTrue(line.endswith(rig.RESET), line)
+
     def test_after_the_undo_tony_is_told_with_the_one_command(self):
         self.handle("m-20261213-1900")
         self.assertEqual(len(self.sent), 1, self.sent)

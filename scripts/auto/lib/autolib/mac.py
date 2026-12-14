@@ -302,12 +302,26 @@ def _undo_refused(conf, spent_path, rid):
     return None
 
 
+def _spent_done(spent_path, rid):
+    """The spent record of request `rid` marked done: its steps have run and
+    its result is kept, so nothing runs it again (AU-1, AU-2)."""
+    rec = _read_spent(spent_path)
+    if isinstance(rec, dict) and rec["id"] == rid and rec["done"] is not True:
+        _save_kept(spent_path, dict(rec, done=True))
+
+
 def _undo_said(alert, kept):
     """After an undo request's result is written: Tony sets allowUndo back."""
     if alert is None or not any(r.get("step") == "undo" for r in kept.get("runs", [])):
         return
     rid = kept["id"]
-    line = "Mac undo %s used the allowUndo grant. Set it back to false: %s" % (rid, RESET)
+    undo = next(r for r in kept["runs"] if r.get("step") == "undo")
+    if undo.get("result") in ("unreachable", "not run"):
+        # Review round 24: fail-closed, the grant is spent all the same.
+        line = "Mac undo %s never reached the Mac; the allowUndo grant is spent anyway. Set it back to false: %s" % (
+            rid, RESET)
+    else:
+        line = "Mac undo %s used the allowUndo grant. Set it back to false: %s" % (rid, RESET)
     if alert("mac-undo-spent:" + rid, line, "high") is not True:
         journal("auto-mac: could not send: %s" % line)
 
@@ -464,6 +478,7 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             kept = None
         if isinstance(kept, dict) and isinstance(kept.get("id"), str) and MAC_ID.match(kept["id"]):
             _mark(mark, kept["id"])
+            _spent_done(spent, kept["id"])
         else:
             kept = None
             try:
@@ -509,13 +524,11 @@ def handle(repo, conf, runner, tries_path, at, locked=_nolock, alert=None):
             kept = _run(conf, runner, tries_path, at, qp, req, rid, mark)
             if kept is None:
                 return "held", rid
-            if "undo" in req["steps"]:
-                # Its steps have run: from here its result is written from the
-                # kept file and nothing runs again, so the id is done (AU-1).
-                rec = _read_spent(spent)
-                if isinstance(rec, dict) and rec["id"] == rid:
-                    _save_kept(spent, dict(rec, done=True))
+            # The kept result first, then the done mark (AU-2): a run that dies
+            # between them leaves the kept result, whose path marks it done.
             _save_kept(pending, kept)
+            if "undo" in req["steps"]:
+                _spent_done(spent, rid)
         what = _write(repo, conf, locked, kept, mark, pending)
         _undo_said(alert, kept)
         return what
