@@ -83,6 +83,9 @@ pub(crate) fn claude_driven(words: &[String]) -> bool {
 /// and `--rc [name]` (commander options, so `=` forms too), and the
 /// `remote-control` subcommand with its alias `rc`.
 /// `--remote-control-session-name-prefix` only names sessions.
+/// Only an agent account's chat refuses these (`run/user/chat.rs`, which is
+/// Linux-only), so the function is too.
+#[cfg(target_os = "linux")]
 pub(crate) fn claude_rc_word(words: &[String]) -> Option<&str> {
     words.iter().map(String::as_str).find(|w| {
         let flag = w.split('=').next().unwrap_or(w);
