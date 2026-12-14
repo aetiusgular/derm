@@ -45,6 +45,7 @@ HEAD_MAX, HEAD_WAIT = 8192, 10
 HELLO_MAX, HELLO_WAIT = 64 * 1024, 15
 DIAL_WAIT, IDLE = 20, 900
 MAX_CONNS, REPORT_EVERY = 64, 60
+MAX_REFUSED = 256  # distinct hosts counted between two reports; the rest as one (review B-N2)
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 NAME = re.compile(r"(?=.{1,253}\Z)%s(?:\.%s)+" % (LABEL, LABEL))
 IPV4 = re.compile(r"(?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3}")
@@ -220,6 +221,8 @@ def server_name(buf):
                     kind, ln = v[q], int.from_bytes(v[q + 1:q + 3], "big")
                     if kind != 0:
                         raise Refused("a name that is not a host name")
+                    if q + 3 + ln > len(v):
+                        raise Refused("a name longer than its bytes")  # review B-L1
                     names.append(v[q + 3:q + 3 + ln])
                     q += 3 + ln
             p += 4 + n
@@ -234,6 +237,9 @@ def server_name(buf):
     if not name or name.endswith("."):
         raise Refused("a bad name")
     return name
+
+
+OTHERS = ("(other hosts)", "-")
 
 
 def public(ip):
@@ -275,13 +281,18 @@ class Proxy:
 
     def refuse(self, host, port, why):
         key = (clean(host), port)
+        if key not in self.refused and len(self.refused) >= MAX_REFUSED:
+            key = OTHERS
         self.refused[key] = self.refused.get(key, 0) + 1
         raise Refused(why)
 
     def report(self):
         """One line a host and port for what was refused since the last."""
+        others = self.refused.pop(OTHERS, 0)
         for (host, port), n in sorted(self.refused.items(), key=lambda x: (x[0][0], x[0][1] or 0)):
             self.log(f"refused {host} {port} x{n}")
+        if others:
+            self.log(f"refused (other hosts) - x{others}")
         self.refused = {}
 
     async def head(self, r):

@@ -44,6 +44,17 @@ def sni(names, kind=0):
     return struct.pack(">H", len(body)) + body
 
 
+def long_entry():
+    """Review B-L1: the list's length is right, but its one entry says 26 bytes
+    and holds 17."""
+    v = b"\x00" + struct.pack(">H", 26) + b"api.anthropic.com"
+    ext = struct.pack(">HH", 0, len(v) + 2) + struct.pack(">H", len(v)) + v
+    body = b"\x03\x03" + bytes(32) + b"\x20" + bytes(32) + b"\x00\x02\x13\x01" + b"\x01\x00"
+    body += struct.pack(">H", len(ext)) + ext
+    hs = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack(">H", len(hs)) + hs
+
+
 def hello(name=b"api.anthropic.com", types=None, names=None, extra=(), records=1):
     """A ClientHello in TLS records: the recorded order of extension types, the
     server_name extension holding `names` (default [name])."""
@@ -202,6 +213,7 @@ class Hello(unittest.TestCase):
             ("a trailing dot", hello(b"a.com.")),
             ("not a handshake", b"\x17\x03\x03\x00\x05hello"),
             ("over 64 KiB", hello(extra=list(range(0x4000, 0x4000 + 70)))[:5] + b"\x00" * (70 * 1024)),
+            ("a name longer than its bytes", long_entry()),
         ):
             with self.subTest(why), self.assertRaises(ap.Refused):
                 ap.server_name(h)
@@ -377,6 +389,22 @@ class Proxying(unittest.TestCase):
         second, rest = run(go())
         self.assertTrue(second[0].startswith(b"HTTP/1.1 403"), second)
         self.assertEqual(rest, hello(b"chatgpt.com"))
+
+
+class RefusalCounts(unittest.TestCase):
+    """Review B-N2: the per-host counts between two reports are bounded."""
+
+    def test_the_counts_are_capped(self):
+        lines = []
+        proxy = ap.Proxy(set(), log=lines.append)
+        for n in range(ap.MAX_REFUSED * 3):
+            with self.assertRaises(ap.Refused):
+                proxy.refuse(f"h{n}.example", 443, "x")
+        self.assertLessEqual(len(proxy.refused), ap.MAX_REFUSED + 1)
+        proxy.report()
+        self.assertEqual(len(lines), ap.MAX_REFUSED + 1)
+        self.assertEqual(lines[-1], f"refused (other hosts) - x{ap.MAX_REFUSED * 2}")
+        self.assertEqual(sum(int(x.rsplit("x", 1)[1]) for x in lines), ap.MAX_REFUSED * 3)
 
 
 class Activation(unittest.TestCase):

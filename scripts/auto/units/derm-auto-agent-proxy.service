@@ -3,7 +3,10 @@
 # and passes only the hosts net/agent-hosts has in force. A throwaway user of
 # systemd's with no secret and no file of derm-auto's. Exit 2: no socket from
 # systemd; 3: the list is wrong; 4: config.json's llama_url is missing or not
-# the list's IPv4 line. Those do not restart.
+# the list's IPv4 line. Restart= does not start it again after those, but the
+# socket does at the next connection, until its trigger limit fails the socket
+# (review B-L3): after a fix, `systemctl reset-failed` both and restart the
+# socket. It fails closed each time.
 [Unit]
 Description=derm auto: the agents' proxy
 Requires=derm-auto-agent-proxy.socket

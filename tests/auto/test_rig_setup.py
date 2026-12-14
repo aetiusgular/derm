@@ -287,6 +287,28 @@ class CrashLoop(unittest.TestCase):
         self.assertIn("derm-auto-agent-proxy.socket; do", undo)
         self.assertIn("'derm-auto-agent@*.service' derm-auto-agent-proxy.service", undo)
 
+    def test_undo_stops_what_runs_and_takes_an_unknown_unit_as_nothing_to_stop(self):
+        # Review B-L2: the units every version has stop on a line of their own;
+        # a newer unit this rig does not know is nothing to stop, never a fault.
+        text = UNDO.read_text()
+        stop = [x for x in text.replace("\\\n", " ").splitlines() if x.startswith("sys /usr/bin/systemctl stop")]
+        self.assertEqual(len(stop), 1, stop)
+        self.assertEqual(stop[0].split()[3:], ["'derm-auto-vm@*.service'", "derm-auto-worker.service",
+                                               "derm-auto-watch.service"])
+        self.assertIn("stop_known derm-auto-mac.service 'derm-auto-agent@*.service' derm-auto-agent-proxy.service", text)
+        fn = text[text.index("stop_known() {"):text.index("\n}\n", text.index("stop_known() {")) + 3]
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "systemctl"
+            stub.write_text('#!/bin/sh\n[ "$1" = cat ] && [ "$2" = derm-auto-mac.service ]\n')
+            stub.chmod(0o755)
+            code = 'SYSTEM=1\nsys() { echo "STOP $*"; }\n' + fn.replace("/usr/bin/systemctl cat", str(stub) + " cat")
+            code += "\nstop_known derm-auto-mac.service derm-auto-agent-proxy.service\necho rc=$?"
+            p = subprocess.run(["bash", "-c", code], capture_output=True, text=True)
+        self.assertIn("STOP /usr/bin/systemctl stop derm-auto-mac.service", p.stdout)
+        self.assertNotIn("STOP /usr/bin/systemctl stop derm-auto-agent-proxy.service", p.stdout)
+        self.assertIn("nothing to stop) derm-auto-agent-proxy.service", p.stdout)
+        self.assertIn("rc=0", p.stdout)
+
     def test_the_pause_stops_the_services_waiting_to_restart(self):
         text = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()
         body = text[text.index("pause_worker() {"):text.index("\n}\n", text.index("pause_worker() {"))]

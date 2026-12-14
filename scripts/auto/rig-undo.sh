@@ -110,8 +110,20 @@ for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-mac.timer derm-a
 	sys /usr/bin/systemctl disable --now "$u"
 done
 # What already runs: a helper instance, a worker, a watcher or a Mac run mid-run.
-sys /usr/bin/systemctl stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service \
-	derm-auto-mac.service 'derm-auto-agent@*.service' derm-auto-agent-proxy.service
+# The units every version has stop on a line of their own; a newer unit this
+# rig does not know is nothing to stop (review B-L2).
+stop_known() {
+	local u
+	for u in "$@"; do
+		if [ "$SYSTEM" = 0 ] || /usr/bin/systemctl cat "$u" >/dev/null 2>&1; then
+			sys /usr/bin/systemctl stop "$u"
+		else
+			printf '  (not on this rig, nothing to stop) %s\n' "$u"
+		fi
+	done
+}
+sys /usr/bin/systemctl stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service
+stop_known derm-auto-mac.service 'derm-auto-agent@*.service' derm-auto-agent-proxy.service
 # And the VM itself, before the host's rules for it go (step 3).
 if [ "$SYSTEM" = 1 ] && [ -x /usr/bin/incus ] && /usr/bin/incus info derm-vm >/dev/null 2>&1; then
 	run /usr/bin/incus stop --force derm-vm
