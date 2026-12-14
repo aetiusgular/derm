@@ -45,6 +45,10 @@ class Setup(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o755, f)
             for f in (lib / "lib/autolib").iterdir():
                 self.assertEqual(stat.S_IMODE(f.stat().st_mode), 0o644, f)
+            # S-10: the agents' list, as shipped: no line in force.
+            hosts = lib / "net/agent-hosts"
+            self.assertEqual(stat.S_IMODE(hosts.stat().st_mode), 0o644)
+            self.assertEqual(hosts.read_text(), (REPO / "scripts/auto/net/agent-hosts").read_text())
             sums = (root / "etc/derm-auto/install.sha256").read_text()
             self.assertIn("./bin/auto-watch", sums)
             cfg = json.loads((root / "etc/derm-auto/config.json").read_text())
@@ -218,6 +222,27 @@ class CrashLoop(unittest.TestCase):
     def test_a_running_unit_is_busy(self):
         self.assertTrue(self.busy("activating", "start"))
         self.assertTrue(self.busy("active", "running"))
+
+    def test_the_pause_waits_for_a_running_agent_too(self):
+        # S-10, test 16: an agent's files are copied from under it as well.
+        text = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()
+        body = text[text.index("pause_worker() {"):text.index("\n}\n", text.index("pause_worker() {"))]
+        self.assertEqual(body.count("agents_busy"), 2)
+        fn = text[text.index("agents_busy() {"):text.index("\n}\n", text.index("agents_busy() {")) + 3]
+        for listed, busy in (("", False), ("derm-auto-agent@pi.one.service loaded active running x\n", True)):
+            with tempfile.TemporaryDirectory() as d:
+                stub = Path(d) / "systemctl"
+                stub.write_text("#!/bin/sh\nprintf '%s'\n" % listed)
+                stub.chmod(0o755)
+                code = fn.replace("/usr/bin/systemctl", str(stub)) + "\nagents_busy"
+                self.assertEqual(subprocess.run(["bash", "-c", code]).returncode == 0, busy, listed)
+
+    def test_setup_starts_the_agents_proxy_socket_and_undo_stops_it(self):
+        setup = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()
+        undo = (REPO / "scripts" / "auto" / "rig-undo.sh").read_text()
+        self.assertIn("systemctl enable --now derm-auto-agent-proxy.socket", setup)
+        self.assertIn("derm-auto-agent-proxy.socket; do", undo)
+        self.assertIn("'derm-auto-agent@*.service' derm-auto-agent-proxy.service", undo)
 
     def test_the_pause_stops_the_services_waiting_to_restart(self):
         text = (REPO / "scripts" / "auto" / "rig-setup.sh").read_text()

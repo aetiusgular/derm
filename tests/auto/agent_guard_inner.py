@@ -10,9 +10,11 @@ import hashlib
 import json
 import os
 import pwd
+import shutil
 import socket
 import subprocess
 import sys
+import threading
 
 HOME = "/home/tony"
 STATE = "/var/lib/derm-auto"
@@ -62,7 +64,7 @@ def check_place():
     with open("/proc/self/mountinfo") as f:
         for line in f:
             at, opts, kind = line.split()[4], line.split()[5].split(","), line.split(" - ")[1].split()[0]
-            if "rw" not in opts or at in ("/home", "/root", STATE) or at.startswith("/dev/"):
+            if "rw" not in opts or at in ("/home", "/root", "/run", STATE) or at.startswith("/dev/"):
                 continue
             if kind not in ("tmpfs", "proc", "devpts", "mqueue"):
                 refuse(at + " can be written")
@@ -129,6 +131,93 @@ SIGHT = """
 import json, os, pwd
 print(json.dumps([os.environ['HOME'], pwd.getpwuid(os.getuid()).pw_dir, os.getcwd(), os.listdir('/'), os.listdir('/etc')]))
 """
+
+
+# S-10: an agent's stand-in. It asks the relay for llama-swap's line and says
+# what it was answered.
+STAND_IN_AGENT = r"""#!/usr/bin/python3
+import os, socket
+open("/work/started", "w").close()
+print("HTTPS_PROXY=" + os.environ.get("HTTPS_PROXY", ""))
+s = socket.create_connection(("127.0.0.1", 3128), 10)
+s.sendall(b"CONNECT 10.211.77.1:8080 HTTP/1.1\r\nHost: 10.211.77.1:8080\r\n\r\n")
+print(s.recv(200).decode(errors="replace").splitlines()[0])
+"""
+SOCKET = "/run/derm-auto-agent/proxy.sock"
+SPOILED_PROXY = {
+    "spoiled: the socket can be written":
+        "become(lambda a: ['--bind' if x == '--ro-bind' and i + 1 < len(a) and a[i + 1] == agent.SOCKET else x "
+        "for i, x in enumerate(a)])",
+    "spoiled: another socket at the path": "more('--ro-bind', '/run/other.sock', agent.IN_LAYER)",
+    "spoiled: the socket at its host path": "more('--ro-bind', agent.SOCKET, agent.SOCKET)",
+}
+
+
+def stand_in_proxy(saw):
+    """The proxy's stand-in on the socket's path: it notes each request line
+    and answers 403. Nothing here reaches a host."""
+    os.makedirs(os.path.dirname(SOCKET), exist_ok=True)
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(SOCKET)
+    srv.listen()
+
+    def loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            with c, c.makefile("rb") as f:
+                saw.append(f.readline().decode(errors="replace").strip())
+                while f.readline() not in (b"\r\n", b""):
+                    pass
+                c.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+    threading.Thread(target=loop, daemon=True).start()
+    return srv
+
+
+def proxy(out, note):
+    """S-10 through a copy of scripts/auto whose agent-hosts the case writes."""
+    auto = STATE + "/auto"
+    shutil.copytree("/repo/scripts/auto", auto)
+    hosts, ag = auto + "/net/agent-hosts", auto + "/bin/auto-agent"
+
+    def run(*argv):
+        p = subprocess.run([ag, *argv], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        return p.returncode, p.stdout + p.stderr
+    for n in ("pi", "claude", "codex", "gemini"):
+        with open(f"{WORK}/{n}", "w") as f:
+            f.write(STAND_IN_AGENT)
+        os.chmod(f"{WORK}/{n}", 0o755)
+    with socket.socket(socket.AF_UNIX) as other:
+        other.bind("/run/other.sock")
+        saw = []
+        srv = stand_in_proxy(saw)
+        note("shipped list: pi", *run("--work", WORK, "--", "/work/pi"))
+        note("shipped list: sh", *run("--work", WORK, "--", "sh", "-c", 'touch started; echo "HTTPS_PROXY=$HTTPS_PROXY"'))
+        with open(hosts, "w") as f:
+            f.write("10.211.77.1 8080\n")
+        saw.clear()
+        note("llama line: pi", *run("--work", WORK, "--", "/work/pi"))
+        out["llama line: pi"]["saw"] = list(saw)
+        for n in ("claude", "codex", "gemini"):
+            note("llama line: " + n, *run("--work", WORK, "--", "/work/" + n))
+        a, b = socket.create_server(("127.0.0.1", 18077)), socket.socket(socket.AF_UNIX)
+        b.bind("\0derm-guard-test")
+        b.listen()
+        out["network with the socket"] = {"layer": json.loads(run("--work", WORK, "--", "python3", "-c", PROBE)[1])}
+        a.close()
+        b.close()
+        for name, pre in SPOILED_PROXY.items():
+            argv = ["python3", "-I", "-c", f"{SPOIL}\n{pre}\nsys.exit(agent.main(sys.argv[1:]))", "--work", WORK]
+            argv += ["--", "touch", "started"]
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+            note(name, p.returncode, p.stderr)
+        srv.close()
+    os.unlink(SOCKET)
+    note("no socket: pi", *run("--work", WORK, "--", "/work/pi"))
+    open(SOCKET, "w").close()
+    note("a plain file at the socket's path: pi", *run("--work", WORK, "--", "/work/pi"))
 
 
 def agent(*argv):
@@ -203,6 +292,8 @@ def main():
         b.close()
     elif WHAT == "results":
         results(out)
+    elif WHAT == "proxy":
+        proxy(out, note)
     elif WHAT == "person":
         note("a person's login user", *agent("--work", WORK, "--", "touch", "started"))
         note("--as-person", *agent("--work", WORK, "--as-person", "--", "touch", "started"))

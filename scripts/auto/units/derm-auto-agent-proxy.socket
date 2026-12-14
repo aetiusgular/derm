@@ -1,0 +1,17 @@
+# The agents' proxy's socket (S-10; lane_1_s10_research.md 4.4). The folder is
+# root's and 0700, so no derm-auto process reaches the socket at this path;
+# derm-auto-agent@.service binds it in (BindReadOnlyPaths=), and the group
+# derm-auto connects there. Installed by scripts/auto/rig-setup.sh.
+[Unit]
+Description=derm auto: the agents' proxy socket
+
+[Socket]
+ListenStream=/run/derm-auto-agent/proxy.sock
+SocketUser=root
+SocketGroup=derm-auto
+SocketMode=0660
+DirectoryMode=0700
+Accept=no
+
+[Install]
+WantedBy=sockets.target

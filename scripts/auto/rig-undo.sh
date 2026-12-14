@@ -47,12 +47,13 @@ fi
 
 say "1. timers and units"
 for u in derm-auto-watch.timer derm-auto-worker.timer derm-auto-mac.timer derm-auto-recover.timer derm-auto-boot.service \
-	derm-auto-net.service derm-auto-egress.service derm-auto-watchdog.service derm-auto-vm.socket; do
+	derm-auto-net.service derm-auto-egress.service derm-auto-watchdog.service derm-auto-vm.socket \
+	derm-auto-agent-proxy.socket; do
 	sys /usr/bin/systemctl disable --now "$u"
 done
 # What already runs: a helper instance, a worker, a watcher or a Mac run mid-run.
 sys /usr/bin/systemctl stop 'derm-auto-vm@*.service' derm-auto-worker.service derm-auto-watch.service \
-	derm-auto-mac.service
+	derm-auto-mac.service 'derm-auto-agent@*.service' derm-auto-agent-proxy.service
 # And the VM itself, before the host's rules for it go (step 3).
 if [ "$SYSTEM" = 1 ] && [ -x /usr/bin/incus ] && /usr/bin/incus info derm-vm >/dev/null 2>&1; then
 	run /usr/bin/incus stop --force derm-vm

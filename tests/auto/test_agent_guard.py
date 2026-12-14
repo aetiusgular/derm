@@ -19,6 +19,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -64,7 +65,7 @@ mount --make-rprivate /
 mkdir "$top/r"
 mount -t tmpfs -o mode=0755 none "$top/r"
 cd "$top/r"
-mkdir -p usr etc proc dev tmp repo home root var/lib/derm-auto old
+mkdir -p usr etc proc dev tmp repo home root run var/lib/derm-auto old
 for x in bin sbin lib lib64; do if [ -L "/$x" ]; then ln -s "$(readlink "/$x")" "$x"; fi; done
 ro() { mount --bind "$1" "$2"; mount -o remount,bind,ro,nosuid "$2"; }
 ro /usr usr
@@ -73,7 +74,7 @@ mkdir etc/alternatives
 ro "$top/passwd" etc/passwd; ro "$top/nsswitch" etc/nsswitch.conf; ro /etc/ld.so.cache etc/ld.so.cache
 ro /etc/alternatives etc/alternatives; ro "$top/repo" repo
 for x in null zero full random urandom tty; do touch "dev/$x"; mount --bind "/dev/$x" "dev/$x"; done
-for x in home root; do mount --bind "$top/$x" "$x"; done
+for x in home root run; do mount --bind "$top/$x" "$x"; done
 mount --bind "$top/state" var/lib/derm-auto
 mount -t tmpfs -o mode=1777 none tmp
 mount -t proc none proc
@@ -108,7 +109,7 @@ class Guard(unittest.TestCase):
                 self.fail("not this test's own mktemp folder: " + d)
             nonce = secrets.token_hex(16)
             # home/home: a spoiled layer mounts there, and bubblewrap would make it.
-            for p in ("home/tony/project", "home/tony/.derm", "home/home", "root", "state/tasks/one", "state/.ssh"):
+            for p in ("home/tony/project", "home/tony/.derm", "home/home", "root", "state/tasks/one", "state/.ssh", "run"):
                 (top / p).mkdir(parents=True)
             (top / "home/STAND-IN").write_text(nonce)
             (top / "home/tony/KEEP").write_text("Tony's file, a stand-in\n")
@@ -139,7 +140,7 @@ class Guard(unittest.TestCase):
             for x in ("/etc/ld.so.cache", "/etc/alternatives"):
                 a += ["--ro-bind-try", x, x]
             a += ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", str(top / "repo"), "/repo"]
-            for x, at in (("home", "/home"), ("root", "/root"), ("state", "/var/lib/derm-auto")):
+            for x, at in (("home", "/home"), ("root", "/root"), ("state", "/var/lib/derm-auto"), ("run", "/run")):
                 a += ["--bind", str(top / x), at]
             a += ["--setenv", "HOME", "/home/tony", "--setenv", "PATH", "/usr/bin:/bin", "--chdir", "/"]
             run = ["/usr/bin/python3", "-I", "/repo/tests/auto/agent_guard_inner.py", nonce, str(s.st_dev), str(s.st_ino), *what]
@@ -205,6 +206,33 @@ class Guard(unittest.TestCase):
         self.assertEqual(r["got"], r["task"])
         self.assertRegex(r["got"], "^[0-9a-f]{40}$")
         self.assertEqual((r["no repository"][0], r["into the task"][0]), (97, 97), r)
+
+    def test_9_agents_reach_only_the_proxy_and_only_with_a_line_in_force(self):
+        # S-10, tests 9 to 12, T-11, T-8 (by its reason). Red on b2709eaf: every
+        # agent is refused by name, whatever the socket and the list.
+        r, keep = self.inner("proxy")
+        for what, x in r.items():
+            print(f"proxy               {what:48} started: {x.get('started')}, exit {x.get('rc')}")
+        self.assertIsNotNone(keep)
+        shipped, llama = r["shipped list: pi"], r["llama line: pi"]
+        self.assertEqual((shipped["started"], shipped["rc"]), (False, 97), shipped)
+        self.assertIn("none of the hosts", shipped["out"])
+        self.assertEqual((llama["started"], llama["rc"]), (True, 0), llama)
+        self.assertEqual(llama["saw"], ["CONNECT 10.211.77.1:8080 HTTP/1.1"], llama)
+        self.assertIn("403", llama["out"])
+        self.assertIn("HTTPS_PROXY=http://127.0.0.1:3128", llama["out"])
+        for name in ("llama line: claude", "llama line: codex", "llama line: gemini"):
+            self.assertEqual((r[name]["started"], r[name]["rc"]), (False, 97), name)
+        for name in ("no socket: pi", "a plain file at the socket's path: pi"):
+            self.assertEqual((r[name]["started"], r[name]["rc"]), (False, 97), name)
+            self.assertIn("proxy socket", r[name]["out"], name)
+        self.assertEqual((r["shipped list: sh"]["started"], r["shipped list: sh"]["rc"]), (True, 0))
+        self.assertIn("HTTPS_PROXY=http://127.0.0.1:3128", r["shipped list: sh"]["out"])
+        self.assertNotIn("reached", r["network with the socket"]["layer"])
+        for name in ("spoiled: the socket can be written", "spoiled: another socket at the path",
+                     "spoiled: the socket at its host path"):
+            self.assertEqual((r[name]["started"], r[name]["rc"]), (False, 97), name)
+            self.assertIn("not started", r[name]["out"], name)
 
     def test_8_a_persons_login_user_needs_a_flag(self):
         r, _ = self.inner("person", person=True)
@@ -273,6 +301,159 @@ class Units(unittest.TestCase):
                 self.assertNotIn(k, got, name)
             self.assertEqual(got["ReadWritePaths"], ["/var/lib/derm-auto"], name)
             self.assertNotRegex(" ".join(got["ExecStart"]), r"^[-@:]*[+!]")
+
+
+def service(name):
+    text = (AUTO / "units" / name).read_text()
+    got = {}
+    for k, v in re.findall(r"(?m)^(\w+)=(.*)$", text.split("[Service]", 1)[1].split("\n[", 1)[0]):
+        got.setdefault(k, []).append(v.strip())
+    return text, got
+
+
+class AgentUnits(unittest.TestCase):
+    """S-10, tests 13 and 14 (lane_1_s10_research.md 4.4 and 6.2)."""
+
+    def test_the_mac_units_wall_stays_too(self):
+        self.assertEqual(set(" ".join(service("derm-auto-mac.service")[1]["NoExecPaths"]).split()), Units.NOEXEC)
+
+    def test_the_agents_unit(self):
+        text, got = service("derm-auto-agent@.service")
+        for k, v in (("User", "derm-auto"), ("Group", "derm-auto"), ("ProtectHome", "yes"), ("NoNewPrivileges", "yes"),
+                     ("ProtectSystem", "strict"), ("PrivateTmp", "yes"), ("PrivateNetwork", "yes"),
+                     ("TemporaryFileSystem", "/run:ro"), ("BindReadOnlyPaths", "-/run/derm-auto-agent/proxy.sock"),
+                     ("ReadWritePaths", "/var/lib/derm-auto/tasks"),
+                     ("ExecStart", "/usr/local/lib/derm-auto/bin/auto-agent unit %i"),
+                     ("RestrictAddressFamilies", "AF_UNIX AF_INET AF_INET6 AF_NETLINK")):
+            self.assertEqual(got.get(k), [v], k)
+        self.assertEqual(set(got["InaccessiblePaths"][0].split()),
+                         {"-/var/lib/derm-auto/.ssh", "-/etc/derm-auto", "-/var/lib/derm-auto/results"})
+        for k in ("NoExecPaths", "ExecPaths", "BindPaths", "SupplementaryGroups", "AmbientCapabilities",
+                  "RestrictNamespaces", "Environment=GIT_SSH_COMMAND"):
+            self.assertNotIn(k, got, k)
+        self.assertNotIn("GIT_SSH_COMMAND", text)
+        self.assertIn("ConditionPathExists=!/var/lib/derm-auto-root/bootloop", text)
+
+    def test_the_proxys_units(self):
+        text, got = service("derm-auto-agent-proxy.service")
+        for k, v in (("DynamicUser", "yes"), ("NoNewPrivileges", "yes"), ("ProtectSystem", "strict"),
+                     ("ProtectHome", "yes"), ("PrivateTmp", "yes"), ("PrivateDevices", "yes"),
+                     ("CapabilityBoundingSet", ""), ("RestrictAddressFamilies", "AF_INET AF_UNIX"),
+                     ("IPAddressAllow", "10.211.77.1/32 127.0.0.53/32"),
+                     ("ExecStart", "/usr/local/lib/derm-auto/bin/auto-agent-proxy"),
+                     ("RestartPreventExitStatus", "2 3 4")):
+            self.assertEqual(got.get(k), [v], k)
+        self.assertNotIn(got["User"][0], ("root", "derm-auto"))
+        self.assertEqual(set(got["IPAddressDeny"][0].split()), {"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12",
+                         "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "224.0.0.0/4"})
+        self.assertIn("-/var/lib/derm-auto", got["InaccessiblePaths"][0].split())
+        sock = (AUTO / "units/derm-auto-agent-proxy.socket").read_text()
+        for line in ("ListenStream=/run/derm-auto-agent/proxy.sock", "SocketUser=root", "SocketGroup=derm-auto",
+                     "SocketMode=0660", "DirectoryMode=0700"):
+            self.assertIn(line + "\n", sock)
+        self.assertEqual(agent.SOCKET, "/run/derm-auto-agent/proxy.sock")
+
+
+class AgentTable(unittest.TestCase):
+    """Which agent the layer lets start (T-11, R2-L2, R2-N2), without a layer."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.hosts = Path(t.name) / "agent-hosts"
+        from autolib import agentproxy
+        p = mock.patch.object(agentproxy, "HOSTS", self.hosts)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def reach(self, text):
+        self.hosts.write_text(text)
+        return {n: agent.reaches(n) for n in ("claude", "codex", "pi", "gemini")}
+
+    def test_the_shipped_list_lets_none_start(self):
+        shipped = (AUTO / "net/agent-hosts").read_text()
+        self.assertEqual(self.reach(shipped), dict.fromkeys(("claude", "codex", "pi", "gemini"), False))
+
+    def test_each_line_and_who_it_lets_start(self):
+        self.assertEqual(self.reach("10.211.77.1 8080\n"), {"claude": False, "codex": False, "pi": True, "gemini": False})
+        self.assertEqual(self.reach("api.anthropic.com 443\n"),
+                         {"claude": True, "codex": False, "pi": True, "gemini": False})
+        self.assertEqual(self.reach("chatgpt.com 443\n"), {"claude": False, "codex": True, "pi": False, "gemini": False})
+        self.assertEqual(self.reach("*.x 443\n"), dict.fromkeys(("claude", "codex", "pi", "gemini"), False))
+
+    def test_no_socket_no_agent(self):
+        self.hosts.write_text("10.211.77.1 8080\n")
+        with mock.patch.object(agent, "proxy_socket", return_value=None), mock.patch("os.geteuid", return_value=990), \
+                mock.patch("os.getuid", return_value=990):
+            for name in ("pi", "/usr/local/bin/claude"):
+                with self.assertRaisesRegex(agent.Refused, "proxy socket"):
+                    agent.start(agent.TASKS + "/one", [name, "-p", "x"])
+
+    def test_the_unit_takes_its_program_from_the_table(self):
+        got = []
+        with mock.patch.object(agent, "start", lambda w, c, **k: got.append((w, c, k))):
+            agent.unit("pi.one")
+            agent.unit("codex.t-2")
+        self.assertEqual(got[0][0], agent.TASKS + "/one")
+        self.assertEqual(got[0][1][:3], ["pi", "--offline", "-p"])
+        self.assertEqual(got[0][2], {"env_more": {"PI_CODING_AGENT_DIR": "/work/.agent/pi"}})
+        self.assertEqual(got[1][1][:2], ["codex", "exec"])
+        for bad in ("pi", "sh.one", "bash.one", ".one", "one", "Pi.one"):
+            with self.subTest(bad), self.assertRaises(agent.Refused):
+                agent.unit(bad)
+
+    def test_an_instance_with_dots_or_a_slash_is_no_task_folder(self):
+        got = []
+        with mock.patch.object(agent, "start", lambda w, c, **k: got.append(w)):
+            for inst in ("pi..", "pi...", "pi.", "pi.a/b", "pi./etc"):
+                agent.unit(inst)
+        for w in got:
+            with self.subTest(w), self.assertRaises(agent.Refused):
+                agent.task_folder(w)
+
+
+@unittest.skipUnless(ROOT and os.access(BWRAP, os.X_OK), "needs root and bubblewrap")
+class SocketReach(unittest.TestCase):
+    """T-7, T-8: the kernel's rules the design rests on. A socket in a root 0700
+    folder cannot be reached by the group's uid at its path; bound read-only
+    into a layer, the group reaches it and another uid does not."""
+
+    PROBE = "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect(sys.argv[1]); print('reached')\n" \
+            "except OSError as e: print(type(e).__name__)"
+
+    def test_the_folder_and_the_group(self):
+        uid, other = 64990, 64991
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d, 0o755)
+            folder = Path(d) / "derm-auto-agent"
+            folder.mkdir(mode=0o700)
+            path = str(folder / "proxy.sock")
+            with socket.socket(socket.AF_UNIX) as s:
+                s.bind(path)
+                s.listen()
+                os.chown(path, 0, uid)
+                os.chmod(path, 0o660)
+
+                def probe(u, layer):
+                    a = drop(u)
+                    if layer:
+                        a += [BWRAP, "--unshare-user", "--unshare-net", "--ro-bind", "/usr", "/usr"]
+                        for x in ("/bin", "/lib", "/lib64"):
+                            a += ["--symlink", os.readlink(x), x] if os.path.islink(x) else ["--ro-bind-try", x, x]
+                        a += ["--ro-bind-try", "/etc/alternatives", "/etc/alternatives"]
+                        a += ["--ro-bind", path, "/s.sock", "--proc", "/proc", "--"]
+                    a += ["/usr/bin/python3", "-I", "-c", self.PROBE, "/s.sock" if layer else path]
+                    p = subprocess.run(a, capture_output=True, text=True, timeout=60, cwd="/")
+                    return p.stdout.strip() or p.stderr
+
+                if not layers(False):
+                    if os.environ.get("DERM_GUARD_MUST_RUN") == "1":
+                        self.fail("no layer here")
+                    self.skipTest("no layer here")
+                self.assertEqual(probe(uid, False), "PermissionError")  # T-8: the 0700 folder
+                os.chmod(folder, 0o711)  # the bind's source must be found to be bound
+                self.assertEqual(probe(uid, True), "reached")  # T-7: the group, through the layer
+                self.assertEqual(probe(other, True), "PermissionError")
 
 
 NAMES = {"claude", "codex", "pi", "gemini", "opencode", "amp", "cursor-agent"}

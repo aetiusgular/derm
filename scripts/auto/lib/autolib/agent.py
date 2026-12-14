@@ -21,9 +21,21 @@ Before the command starts, INSIDE looks at all this from within the same layer
 and then becomes the command, so what was checked is what the command gets.
 A failed check, no bubblewrap, root as the caller: exit 97, nothing started.
 
-There is NO NETWORK yet. An agent's program needs one, so it is refused by name
-until a way out to named hosts exists (auto-egress's list over a socket). The
-names are a convenience; the missing network is the wall.
+The layer's network is its own loopback and nothing else. In the agents'
+unit (derm-auto-agent@.service, S-10) one more thing is there: the agents'
+proxy socket, bound read-only at /agent/proxy.sock, with a relay from
+127.0.0.1:3128 to it and HTTPS_PROXY pointing at the relay. Behind it,
+auto-agent-proxy passes only the hosts net/agent-hosts has in force
+(autolib/agentproxy.py). Elsewhere the socket cannot be reached (its folder is
+root's, 0700), so an agent's program is refused by name; where it can, an
+agent is refused unless one of its hosts is in force. The names are a
+convenience; the proxy is the wall.
+
+    auto-agent unit <harness>.<task>
+
+is the agents' unit's start: the program and its fixed switches come from
+HARNESSES, and the prompt is the task's own /work/.agent/prompt.md, read by
+the agent inside the layer. The host reads nothing in the task folder.
 
 The host never runs git, a build or a script in a task folder, and follows no
 link there: a config or a hook the command left would run outside the layer.
@@ -59,6 +71,33 @@ WRITABLE = [WORK, *SIZES, *DEV]  # by mount point
 AGENTS = {"claude", "codex", "pi", "gemini", "opencode", "amp", "cursor-agent"}
 BUNDLE = b"# v2 git bundle\n"
 MOST, SECONDS = 512 << 20, 600  # `take`'s limits: derm's whole history is 20 MiB
+# The agents' proxy (S-10): the socket in a root 0700 folder, bound only into
+# derm-auto-agent@.service, and where the layer finds it.
+SOCKET, IN_LAYER, RELAY = "/run/derm-auto-agent/proxy.sock", "/agent/proxy.sock", ("127.0.0.1", 3128)
+PROXY_URL = "http://%s:%d" % RELAY
+PROXY_ENV = {
+    "HTTPS_PROXY": PROXY_URL, "HTTP_PROXY": PROXY_URL, "https_proxy": PROXY_URL, "http_proxy": PROXY_URL,
+    "NO_PROXY": "", "no_proxy": "",
+    # Quiet switches: hosts a turn does not need (note 2.1 to 2.3). The list
+    # refuses them anyway.
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+    "PI_OFFLINE": "1",
+}
+# Which list lines each agent needs to reach a model (note 2.5). "llama" is
+# the one IPv4 line. The other names in AGENTS are always refused.
+NEEDS = {"claude": [("api.anthropic.com", 443)], "codex": [("chatgpt.com", 443)],
+         "pi": ["llama", ("api.anthropic.com", 443)]}
+ASK = "Read /work/.agent/prompt.md and do what it asks."
+# The agents' unit's programs (review R2-L2): the program, its switches, and
+# the fixed prompt. Nothing of it comes from the task or the instance name.
+HARNESSES = {
+    "claude": {"argv": ("claude", "-p", ASK), "env": {}},
+    "codex": {"argv": ("codex", "exec", "--skip-git-repo-check", "-c", "features.plugins=false", "-c",
+                       "features.apps=false", "-c", "analytics.enabled=false", ASK), "env": {}},
+    # Pi reads models.json from PI_CODING_AGENT_DIR (tests/vm/lib.sh:98-100):
+    # the task's own, for Qwen on llama-swap.
+    "pi": {"argv": ("pi", "--offline", "-p", ASK), "env": {"PI_CODING_AGENT_DIR": "/work/.agent/pi"}},
+}
 
 INSIDE = r"""
 import json, os, pwd, socket, stat, sys
@@ -124,6 +163,50 @@ for fd in range(want["fds"]):
 if bad:
     print("auto-agent: not started: " + "; ".join(bad), file=sys.stderr, flush=True)
     os._exit(97)
+if want["proxy"]:
+    # The relay to the proxy's socket: a grandchild, left to the layer's PID 1,
+    # so the command never waits for it; it ends with the layer.
+    import threading
+    ls = socket.socket()
+    ls.bind(tuple(want["relay"]))
+    ls.listen(64)
+    if os.fork() == 0:
+        try:
+            os.setsid()
+            if os.fork() == 0:
+                null = os.open("/dev/null", os.O_RDWR)
+                for fd in (0, 1, 2):
+                    os.dup2(null, fd)
+                def pump(a, b):
+                    try:
+                        while True:
+                            d = a.recv(65536)
+                            if not d:
+                                break
+                            b.sendall(d)
+                        b.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                def one(c):
+                    u = socket.socket(socket.AF_UNIX)
+                    try:
+                        u.connect(want["proxy"])
+                    except OSError:
+                        c.close()
+                        return
+                    t = threading.Thread(target=pump, args=(u, c), daemon=True)
+                    t.start()
+                    pump(c, u)
+                    t.join()
+                    c.close()
+                    u.close()
+                while True:
+                    c, _ = ls.accept()
+                    threading.Thread(target=one, args=(c,), daemon=True).start()
+        finally:
+            os._exit(0)
+    os.wait()
+    ls.close()
 try:
     os.execvp(sys.argv[2], sys.argv[2:])
 except OSError as e:
@@ -189,8 +272,31 @@ def task_folder(path):
     return work, [st.st_dev, st.st_ino]
 
 
+def proxy_socket():
+    """[st_dev, st_ino] of the agents' proxy socket, or None where this
+    process cannot reach it (its folder is root's and 0700 outside the agents'
+    unit, so stat fails there)."""
+    try:
+        s = os.stat(SOCKET)
+    except OSError:
+        return None
+    return [s.st_dev, s.st_ino] if stat.S_ISSOCK(s.st_mode) else None
+
+
+def reaches(name):
+    """Whether one of the lines `name` needs is in force in net/agent-hosts."""
+    from autolib import agentproxy
+    try:
+        entries = agentproxy.load_list(agentproxy.HOSTS.read_text())
+    except (OSError, ValueError, agentproxy.ListError):
+        return False
+    return any((agentproxy.literal_line(entries) if x == "llama" else x in entries) for x in NEEDS.get(name, ()))
+
+
 def layer(work):
-    """bubblewrap's arguments, and the host's paths they show read-only."""
+    """bubblewrap's arguments, and the host's paths they show read-only. The
+    proxy's socket is bound when this process can reach it; should that differ
+    from what start() saw, INSIDE finds a mount it was not told of and refuses."""
     a = ["--unshare-user", "--uid", str(UID), "--gid", str(UID), "--unshare-pid", "--unshare-ipc", "--unshare-uts",
          "--unshare-net", "--unshare-cgroup-try", "--die-with-parent", "--new-session", "--cap-drop", "ALL"]
     shown = ["/usr"]
@@ -205,6 +311,8 @@ def layer(work):
     a += ["--dev", "/dev", "--proc", "/proc"]
     for at, size in SIZES.items():
         a += ["--size", str(size), "--tmpfs", at]
+    if proxy_socket() is not None:
+        a += ["--ro-bind", SOCKET, IN_LAYER]
     return a + ["--bind", work, WORK, "--chdir", WORK], shown
 
 
@@ -219,14 +327,20 @@ def same(shown):
     return out
 
 
-def start(work, command, person=False):
+def start(work, command, person=False, env_more=None):
     """Becomes bubblewrap, or raises."""
     if os.geteuid() == 0 or os.getuid() == 0:
         raise Refused("never as root")
     if 1000 <= os.getuid() < 65000 and not person:
         raise Refused("this is a person's login user; the worker's is derm-auto (--as-person: go on all the same)")
-    if os.path.basename(command[0]) in AGENTS:
-        raise Refused(f"{os.path.basename(command[0])} needs the network, and the layer has none yet")
+    sock = proxy_socket()
+    name = os.path.basename(command[0])
+    if name in AGENTS:
+        if sock is None:
+            raise Refused(f"{name} needs the agents' proxy socket ({SOCKET}), which is not here: agents run in "
+                          "derm-auto-agent@.service")
+        if not reaches(name):
+            raise Refused(f"{name}: none of the hosts it needs is in force in net/agent-hosts")
     for fd in (0, 1, 2):
         m = os.fstat(fd).st_mode
         if not (stat.S_ISFIFO(m) or stat.S_ISSOCK(m) or stat.S_ISCHR(m)):
@@ -243,8 +357,12 @@ def start(work, command, person=False):
             continue
     args, shown = layer(work)
     top = max(256, *(int(x) + 1 for x in os.listdir("/proc/self/fd")))
-    want = {"home": HOME, "work": WORK, "host": host, "task": task, "writable": WRITABLE, "sizes": SIZES, "same": same(shown),
-            "net": os.readlink("/proc/self/ns/net"), "fds": top}
+    seen = same(shown)
+    if sock is not None:
+        seen[IN_LAYER] = sock  # keyed by where the layer has it (review N-3)
+    want = {"home": HOME, "work": WORK, "host": host, "task": task, "writable": WRITABLE, "sizes": SIZES, "same": seen,
+            "net": os.readlink("/proc/self/ns/net"), "fds": top, "proxy": IN_LAYER if sock is not None else None,
+            "relay": list(RELAY)}
     # No open file goes along but the three above and the made-up ones, which
     # bubblewrap reads and closes: a folder left open would lead back out.
     os.closerange(3, top)
@@ -254,7 +372,8 @@ def start(work, command, person=False):
         os.lseek(fd, 0, os.SEEK_SET)
         args += ["--file", str(fd), at]
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "SHELL": "/bin/bash", "LANG": "C.UTF-8", "TMPDIR": "/tmp",
-           "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb"}
+           "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "dumb", **(PROXY_ENV if sock is not None else {}),
+           **(env_more or {})}
     os.execve(BWRAP, [BWRAP, *args, "--remount-ro", "/", "--", "/usr/bin/python3", "-I", "-c", INSIDE, json.dumps(want),
                       *command], env)
 
@@ -325,7 +444,26 @@ def take(work, into, name, person=False):
     return 0
 
 
+def unit(instance):
+    """derm-auto-agent@<harness>.<task>.service's start (review R2-L2, R2-N2):
+    the harness from HARNESSES, the task one folder in TASKS."""
+    harness, dot, task = instance.partition(".")
+    if not dot or harness not in HARNESSES:
+        raise Refused("the instance is <harness>.<task>, the harness one of " + ", ".join(sorted(HARNESSES)))
+    h = HARNESSES[harness]
+    start(os.path.join(TASKS, task), list(h["argv"]), env_more=h["env"])
+
+
 def main(argv):
+    if argv[:1] == ["unit"]:
+        if len(argv) != 2:
+            print("usage: auto-agent unit <harness>.<task>", file=sys.stderr)
+            return 2
+        try:
+            unit(argv[1])
+        except (Refused, OSError) as e:
+            print(f"auto-agent: not started: {e}", file=sys.stderr)
+        return REFUSED
     got, i = {}, 1 if argv[:1] == ["take"] else 0
     takes = {"--work", "--into", "--as"} if i else {"--work"}
     while i < len(argv) and (argv[i] in takes or argv[i] == "--as-person"):
@@ -342,7 +480,8 @@ def main(argv):
     bad = i != len(argv) if argv[:1] == ["take"] else argv[i:i + 1] != ["--"] or not command
     if bad or set(got) != takes:
         print("usage: auto-agent --work <task> [--as-person] -- <command> [argument]...\n"
-              "       auto-agent take --work <task> --into <repository> --as <name> [--as-person]", file=sys.stderr)
+              "       auto-agent take --work <task> --into <repository> --as <name> [--as-person]\n"
+              "       auto-agent unit <harness>.<task>", file=sys.stderr)
         return 2
     try:
         if argv[0] == "take":
