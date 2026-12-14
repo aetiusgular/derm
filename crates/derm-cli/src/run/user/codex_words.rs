@@ -384,10 +384,19 @@ mod tests {
             &["-c", "model_provider=\"standin\""],
             // (It held `["exec", "--", "-c", "features.hooks=false"]` and
             // `["--", "sandbox"]`, now refused: every word is read, see
-            // `words_after_a_double_dash_are_read_too`.)
+            // `words_after_a_double_dash_are_read_too`; asserted below.)
         ] {
             assert_eq!(off(line), None, "{line:?}");
         }
+        // L-3 of the v6 review: the moved cases, by their exact words.
+        assert_eq!(
+            off(&["exec", "--", "-c", "features.hooks=false"]).as_deref(),
+            Some("-c features.hooks=false changes derm's own Codex settings, which hold its gate")
+        );
+        assert_eq!(
+            off(&["--", "sandbox"]).as_deref(),
+            Some("codex sandbox is not a chat, so derm's gate is not in it")
+        );
     }
 
     /// Against the real Codex: every form it reads as hooks off after derm's

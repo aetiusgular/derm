@@ -2459,6 +2459,9 @@ mod tests {
             &["rc", "--name", "x"],
             // Second high finding of the lane 4 review: every word is read.
             &["--append-system-prompt", "--", "--rc"],
+            // L-3 of the v6 review: this was in the start list before
+            // 7f59005b and was dropped there without a note; it is refused.
+            &["--", "--rc"],
         ] {
             let (code, why) = driven_by_program(None, "claude-code", &w(line))
                 .err()
@@ -2584,11 +2587,22 @@ mod tests {
             &["exec", "say", "hi"],
             // (It held `["--", "app-server"]` and `["exec", "--json", "--",
             // "app-server"]`, now refused: every word is read, the lane 4
-            // review's second high finding.)
+            // review's second high finding; asserted below.)
             &["-C", "app-server/src", "go"],
             &["resume", "--last"],
         ] {
             assert_eq!(by(None, "codex", line), Ok(false), "{line:?}");
+        }
+        // L-3 of the v6 review: the moved cases, by their exact refusal.
+        for line in [
+            &["--", "app-server"][..],
+            &["exec", "--json", "--", "app-server"],
+        ] {
+            assert_eq!(
+                by(None, "codex", line),
+                Err((1, no_codex_driver("app-server"))),
+                "{line:?}"
+            );
         }
         // Changed for C48 (Tony, 12 Dec): a driven Claude Code chat is
         // refused on an account (C48; Tony's (b)) (was `Ok(true)`).
