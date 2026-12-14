@@ -19,19 +19,24 @@ them is guarded too; CI and this line set them for the whole run anyway.
 Before each VM start the worker asks llama-swap's `/running` what is loaded,
 and starts no VM while a model on `vm_blocking_models` (root's config;
 default `qwen-flashnext`) is, or while MemAvailable is under
-`vm_mem_floor_gib` (20). When llama-swap does not answer at all, it reads the
-llama-server command lines instead (`lib/autolib/ramgate.py`). Install
-checks, on the rig, with Flash-Next loaded:
+`vm_mem_floor_gib` (20). Any answer that is not v266's, a timeout, or one
+that stops short, refuses. Only when llama-swap refuses the connection
+(stopped) does it read the llama-server command lines instead
+(`lib/autolib/ramgate.py`), and then a start goes on only if every
+llama-server (any binary whose name starts with `llama-server`) carries
+`--alias`, none of them blocking. Install checks, on the rig, with Flash-Next
+loaded:
 
     curl -s http://10.211.77.1:8080/running | python3 -c 'import json,sys; print(" ".join(e["model"] for e in json.load(sys.stdin)["running"]))'
     ps -C llama-server -o pid=,args=
+    ps -eo pid=,args= | grep '[l]lama-server'
 
 The first lists the ids `/running` returns: Flash-Next's must be on
-`vm_blocking_models`. The second shows each llama-server's command line: with
-llama-swap stopped, a VM starts only if none names a blocking id, so
-Flash-Next's must name it (for example `--alias qwen-flashnext` in its
-llama-swap.yaml entry); a command line that names only a model file is not
-seen.
+`vm_blocking_models`. The other two show each llama-server's command line,
+the second also for llama-swap's renamed binaries (`llama-server-<hash>`).
+Each must carry `--alias <its id>` (in its llama-swap.yaml entry, for example
+`--alias ${MODEL_ID}`): with llama-swap stopped, a llama-server with no
+alias stops every VM start, since its model cannot be told.
 
 ## auto-tony
 

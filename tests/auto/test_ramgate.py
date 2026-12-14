@@ -10,7 +10,13 @@ else fails closed, with the reason. A stand-in llama-swap and a stand-in
 meminfo here; nothing else is reached."""
 
 import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
@@ -228,17 +234,87 @@ class Down(AutoCase):
         self.meminfo.write_text("MemAvailable:   %d kB\n" % (10 * 1024 * 1024))
         self.assertIn("MemAvailable", self.refusal())
 
-    def test_a_timeout_is_no_answer_too(self):
+    def partial(self, sent, close=False):
+        """A listener that accepts and sends `sent`, then holds the connection
+        (or closes it). The gate's URL points at it."""
         import socket
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        s.listen(1)  # the kernel completes the handshake; nothing answers
-        self.addCleanup(s.close)
-        self.write_cfg(vm_llama_url="http://127.0.0.1:%d" % s.getsockname()[1])
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(4)
+        self.addCleanup(srv.close)
+        held = []
+
+        def serve():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                if sent:
+                    c.sendall(sent)
+                if close:
+                    c.close()
+                else:
+                    held.append(c)
+        threading.Thread(target=serve, daemon=True).start()
+        self.addCleanup(lambda: [c.close() for c in held])
+        self.write_cfg(vm_llama_url="http://127.0.0.1:%d" % srv.getsockname()[1])
+
+    def test_rg11_a_silent_or_half_answering_llama_swap_is_refused_not_scanned(self):
+        """Review round 29, RG-11 (reverses round 28's test that a timeout is
+        no answer): a port that accepts is a live llama-swap, whose children
+        run. Only a refused connection is a stopped one; every timeout and
+        every answer that stops short is refused, with no scan."""
+        cases = (b"", b"HTTP/1.1 2", b"HTTP/1.1 200 OK\r\n", b"HTTP/1.1 200 OK\r\nContent-Type: appl",
+                 b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n{\"running\": [")
         with mock.patch.object(ramgate, "TIMEOUT", 0.5):
-            self.assertIsNone(self.refusal())
-            self.ps(5801, "llama-server", *self.FLASH)
-            self.assertIn("qwen-flashnext", self.refusal())
+            for sent in cases:
+                for close in (False, True):
+                    with self.subTest(sent=sent, close=close):
+                        self.partial(sent, close)
+                        why = self.refusal()
+                        self.assertIsNotNone(why, (sent, close))
+                        self.assertIn("cannot be read", why)
+                        self.assertNotIn("did not answer, and", why)
+
+    def test_rg11_only_a_refused_connection_reaches_the_scan(self):
+        self.assertIsNone(self.refusal())  # port 9: refused, and a clean /proc
+        with self.assertRaises(ramgate.GateDown):
+            ramgate.fetch_running("http://127.0.0.1:9")
+
+    def test_rg12_a_renamed_llama_server_is_seen_by_its_prefix(self):
+        # comm is cut to 15 bytes: llama-server-ec9e0301 shows as llama-server-ec.
+        self.ps(5810, "llama-server-ec", "/opt/llama-server-ec9e0301", "--port", "5810", "--alias", "qwen-flashnext")
+        self.assertIn("5810", self.refusal())
+
+    def test_rg12_a_prefix_in_argv0_alone_is_seen_too(self):
+        self.ps(5811, "llama", "/opt/bin/llama-server-ec9e0301", "-a", "Qwen-FlashNext", "-m", "/m/x.gguf")
+        self.assertIn("5811", self.refusal())
+
+    def test_rg13_a_llama_server_with_no_alias_refuses_and_says_why(self):
+        self.ps(5812, "llama-server", "/opt/llama-server", "--port", "5812", "-m", "/m/Qwen3-Next-80B-A3B.gguf")
+        why = self.refusal()
+        self.assertIn("5812", why)
+        self.assertIn("no --alias", why)
+        self.assertIn("README", why)
+
+    def test_rg13_every_alias_form_is_read(self):
+        for argv in (("--alias", "qwen4-35b"), ("--alias=qwen4-35b",), ("-a", "qwen4-35b")):
+            with self.subTest(argv=argv):
+                d = self.ps(5813, "llama-server", "/opt/llama-server", "--port", "5813", *argv)
+                self.assertIsNone(self.refusal())
+                import shutil
+                shutil.rmtree(d)
+        for argv in (("--alias", "QWEN-flashnext"), ("--alias= qwen-flashnext",), ("-a", "qwen-flashnext")):
+            with self.subTest(blocking=argv):
+                d = self.ps(5814, "llama-server", "/opt/llama-server", *argv)
+                self.assertIn("5814", self.refusal())
+                shutil.rmtree(d)
+
+    def test_rg13_one_llama_server_without_an_alias_among_others_refuses(self):
+        self.ps(5815, "llama-server", "/opt/llama-server", "--alias", "qwen4-35b")
+        self.ps(5816, "llama-server", "/opt/llama-server", "-m", "/m/next.gguf")
+        self.assertIn("5816", self.refusal())
 
     def test_a_live_but_wrong_answer_is_refused_and_no_scan_lets_it_through(self):
         llama = StandIn(status=401)
@@ -266,6 +342,47 @@ class Down(AutoCase):
         self.assertIn("curl -s http://10.211.77.1:8080/running | python3 -c 'import json,sys; "
                       "print(\" \".join(e[\"model\"] for e in json.load(sys.stdin)[\"running\"]))'", readme)
         self.assertIn("ps -C llama-server -o pid=,args=", readme)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/proc/self/comm"),
+                     "needs Linux's /proc")
+class RealProc(unittest.TestCase):
+    """Review round 29, RG-15: the scan against the kernel's own /proc, not
+    a hand-built tree: a real process started through a link named as
+    llama-swap names its binaries (llama-server-ec9e0301), so its comm is the
+    link's name cut to 15 bytes, with --alias on its command line."""
+
+    def start(self, *args):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        link = os.path.join(d, "llama-server-ec9e0301")
+        os.symlink(sys.executable, link)
+        p = subprocess.Popen([link, "-c", "import time; time.sleep(60)", *args])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        for _ in range(100):  # until the kernel shows its exec'd name
+            try:
+                if open("/proc/%d/comm" % p.pid).read().strip() == "llama-server-ec":
+                    break
+            except OSError:
+                pass
+            time.sleep(0.02)
+        return p.pid
+
+    def test_a_real_renamed_llama_server_with_a_blocking_alias_is_seen(self):
+        pid = self.start("--alias", "Qwen-FlashNext")
+        why = ramgate.scan_llama("/proc", ["qwen-flashnext"])
+        self.assertIsNotNone(why)
+        self.assertIn(str(pid), why)
+        self.assertIn("qwen-flashnext", why)
+
+    def test_a_real_llama_server_with_another_alias_passes_and_one_with_none_refuses(self):
+        self.start("--alias", "qwen4-35b")
+        self.assertIsNone(ramgate.scan_llama("/proc", ["qwen-flashnext"]))
+        pid = self.start("-m", "/m/next.gguf")
+        why = ramgate.scan_llama("/proc", ["qwen-flashnext"])
+        self.assertIn(str(pid), why)
+        self.assertIn("no --alias", why)
 
 
 class WorkerGate(WorkerBase):
