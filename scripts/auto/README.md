@@ -36,7 +36,12 @@ The first lists the ids `/running` returns: Flash-Next's must be on
 the second also for llama-swap's renamed binaries (`llama-server-<hash>`).
 Each must carry `--alias <its id>` (in its llama-swap.yaml entry, for example
 `--alias ${MODEL_ID}`): with llama-swap stopped, a llama-server with no
-alias stops every VM start, since its model cannot be told.
+alias, or an empty one, stops every VM start, since its model cannot be
+told. The alias must equal llama-swap's id for that entry, character for
+character (Flash-Next's: `qwen-flashnext`, the id on `vm_blocking_models`).
+No code can check this while llama-swap is stopped: an alias such as
+`flashnext` would let a VM start while Flash-Next is loaded. Check it in
+the yaml by eye.
 
 ## auto-tony
 

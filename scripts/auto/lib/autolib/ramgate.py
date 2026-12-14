@@ -164,18 +164,24 @@ def scan_llama(proc, blocking):
             continue  # it ended meanwhile
         except OSError:
             return "process %s's name or command line cannot be read (/proc)" % pid
-        argv = [a.decode("utf-8", "replace") for a in raw.split(b"\0") if a]
+        # Every argument, empty ones too (review round 30's nit: dropping them
+        # read `--alias "" -m x` as the alias -m). cmdline ends with a NUL.
+        args = [a.decode("utf-8", "replace") for a in (raw[:-1] if raw.endswith(b"\0") else raw).split(b"\0")]
+        argv = args if raw else []
         # By prefix (RG-12): comm is cut to 15 bytes, which keeps the 12 of
         # "llama-server"; llama-swap's binaries are often llama-server-<hash>.
         if not comm.startswith("llama-server") and not (argv and os.path.basename(argv[0]).startswith("llama-server")):
             continue
-        if not argv:
+        if not any(argv):
             return "llama-server (pid %s) shows no command line (/proc)" % pid
-        line = _norm(" ".join(argv))
+        line = _norm(" ".join(a for a in argv if a))
         hits = [b for b in blocking if b in line]
         if hits:
             return "llama-server (pid %s) names %s" % (pid, ", ".join(hits))
         aliases = _aliases(argv[1:])
+        if "" in aliases:
+            return ("llama-server (pid %s) has an empty --alias, so its model cannot be told; "
+                    "scripts/auto/README.md, The RAM gate" % pid)
         if not aliases:
             return ("llama-server (pid %s) has no --alias, so its model cannot be told; "
                     "scripts/auto/README.md, The RAM gate" % pid)
@@ -186,14 +192,15 @@ def scan_llama(proc, blocking):
 
 
 def _aliases(args):
-    """llama-server's --alias / --alias= / -a values, normalized (RG-13)."""
+    """llama-server's --alias / --alias= / -a values, normalized (RG-13).
+    An empty or blank one stays in, as "", and refuses (review round 30)."""
     out = []
     for i, a in enumerate(args):
-        if a in ("--alias", "-a") and i + 1 < len(args):
-            out.append(_norm(args[i + 1]))
+        if a in ("--alias", "-a"):
+            out.append(_norm(args[i + 1]) if i + 1 < len(args) else "")
         elif a.startswith("--alias="):
             out.append(_norm(a[len("--alias="):]))
-    return [a for a in out if a]
+    return out
 
 
 def mem_available_gib(path="/proc/meminfo"):

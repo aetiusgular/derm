@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
@@ -241,7 +242,6 @@ class Down(AutoCase):
         srv = socket.socket()
         srv.bind(("127.0.0.1", 0))
         srv.listen(4)
-        self.addCleanup(srv.close)
         held = []
 
         def serve():
@@ -256,9 +256,35 @@ class Down(AutoCase):
                     c.close()
                 else:
                     held.append(c)
-        threading.Thread(target=serve, daemon=True).start()
-        self.addCleanup(lambda: [c.close() for c in held])
+        t = threading.Thread(target=serve, name="ramgate-partial", daemon=True)
+        t.start()
+
+        def stop():
+            """Review round 30, RG-17: close() alone does not wake a thread
+            blocked in accept(), which then took later tests' connections.
+            shutdown() wakes it (Linux: EINVAL), and it must have ended."""
+            for c in held:
+                c.close()
+            try:
+                srv.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # not connected (a listener, on some systems): close() below
+            t.join(5)
+            srv.close()
+            t.join(5)
+            self.assertFalse(t.is_alive(), "partial()'s accept thread still runs")
+        self.addCleanup(stop)
         self.write_cfg(vm_llama_url="http://127.0.0.1:%d" % srv.getsockname()[1])
+
+    def test_rg17_a_partial_listener_leaves_no_thread_after_its_cleanup(self):
+        """Review round 30, RG-17: the accept threads partial() starts end
+        with their test, so none can take a later test's connection."""
+        before = set(threading.enumerate())
+        for sent, close in ((b"", False), (b"", True), (b"HTTP/1.1 2", False)):
+            self.partial(sent, close)
+        self.doCleanups()
+        time.sleep(0.2)
+        self.assertEqual([t.name for t in set(threading.enumerate()) - before if t.is_alive()], [])
 
     def test_rg11_a_silent_or_half_answering_llama_swap_is_refused_not_scanned(self):
         """Review round 29, RG-11 (reverses round 28's test that a timeout is
@@ -311,6 +337,21 @@ class Down(AutoCase):
                 self.assertIn("5814", self.refusal())
                 shutil.rmtree(d)
 
+    def test_nit_an_empty_alias_refuses(self):
+        """Review round 30's nit: an empty argument was dropped, so in
+        `--alias "" -m x` the alias read as -m. An empty alias refuses."""
+        for argv in (("--alias", "", "-m", "/m/x.gguf"), ("--alias=", "-m", "/m/x.gguf"), ("-a", "", "--port", "1"),
+                     ("--alias", " ", "-m", "/m/x.gguf"), ("--alias", "qwen4-35b", "--alias", "")):
+            with self.subTest(argv=argv):
+                d = self.ps(5817, "llama-server", "/opt/llama-server", *argv)
+                try:
+                    why = self.refusal()
+                finally:
+                    shutil.rmtree(d)
+                self.assertIsNotNone(why)
+                self.assertIn("5817", why)
+                self.assertIn("empty --alias", why)
+
     def test_rg13_one_llama_server_without_an_alias_among_others_refuses(self):
         self.ps(5815, "llama-server", "/opt/llama-server", "--alias", "qwen4-35b")
         self.ps(5816, "llama-server", "/opt/llama-server", "-m", "/m/next.gguf")
@@ -342,6 +383,8 @@ class Down(AutoCase):
         self.assertIn("curl -s http://10.211.77.1:8080/running | python3 -c 'import json,sys; "
                       "print(\" \".join(e[\"model\"] for e in json.load(sys.stdin)[\"running\"]))'", readme)
         self.assertIn("ps -C llama-server -o pid=,args=", readme)
+        # Review round 30, RG-16 (Tony's yaml check): the alias is llama-swap's id.
+        self.assertIn("must equal llama-swap's id for that entry, character for character", " ".join(readme.split()))
 
 
 @unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/proc/self/comm"),
@@ -352,37 +395,59 @@ class RealProc(unittest.TestCase):
     llama-swap names its binaries (llama-server-ec9e0301), so its comm is the
     link's name cut to 15 bytes, with --alias on its command line."""
 
-    def start(self, *args):
+    def start(self, *args, name="llama-server-ec9e0301"):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        link = os.path.join(d, "llama-server-ec9e0301")
+        link = os.path.join(d, name)
         os.symlink(sys.executable, link)
         p = subprocess.Popen([link, "-c", "import time; time.sleep(60)", *args])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         for _ in range(100):  # until the kernel shows its exec'd name
             try:
-                if open("/proc/%d/comm" % p.pid).read().strip() == "llama-server-ec":
-                    break
+                with open("/proc/%d/comm" % p.pid) as f:
+                    if f.read().strip() == name[:15]:
+                        break
             except OSError:
                 pass
             time.sleep(0.02)
         return p.pid
 
+    def scan(self, *pids):
+        """Review round 30, RG-18: the kernel's own files for pid 1 and the
+        given pids alone, so another llama-server on the host (the rig's,
+        with no alias) changes no answer here. Links, not copies: the scan
+        still reads what the kernel shows for each."""
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for pid in (1,) + pids:
+            os.symlink("/proc/%d" % pid, os.path.join(d, str(pid)))
+        return ramgate.scan_llama(d, ["qwen-flashnext"])
+
     def test_a_real_renamed_llama_server_with_a_blocking_alias_is_seen(self):
         pid = self.start("--alias", "Qwen-FlashNext")
-        why = ramgate.scan_llama("/proc", ["qwen-flashnext"])
+        why = self.scan(pid)
         self.assertIsNotNone(why)
         self.assertIn(str(pid), why)
         self.assertIn("qwen-flashnext", why)
 
     def test_a_real_llama_server_with_another_alias_passes_and_one_with_none_refuses(self):
-        self.start("--alias", "qwen4-35b")
-        self.assertIsNone(ramgate.scan_llama("/proc", ["qwen-flashnext"]))
+        other = self.start("--alias", "qwen4-35b")
+        self.assertIsNone(self.scan(other))
         pid = self.start("-m", "/m/next.gguf")
-        why = ramgate.scan_llama("/proc", ["qwen-flashnext"])
+        why = self.scan(other, pid)
         self.assertIn(str(pid), why)
         self.assertIn("no --alias", why)
+
+    def test_rg18_another_llama_server_on_the_host_changes_no_answer(self):
+        """Review round 30, RG-18: on the rig an alias-less llama-server may
+        run while these tests do; the scan here reads only the processes the
+        test starts (and pid 1)."""
+        self.start("-m", "/m/other.gguf", name="llama-server")  # the host's, alias-less
+        mine = self.start("--alias", "qwen4-35b")
+        self.assertIsNone(self.scan(mine))
+        hot = self.start("--alias", "Qwen-FlashNext")
+        self.assertIn(str(hot), self.scan(mine, hot))
 
 
 class WorkerGate(WorkerBase):
@@ -397,12 +462,21 @@ class WorkerGate(WorkerBase):
         self.addCleanup(self.llama.close)
         meminfo = self.tmp / "meminfo"
         meminfo.write_text("MemAvailable:   %d kB\n" % (64 * 1024 * 1024))
-        self.write_cfg(vm_llama_url=self.llama.url, meminfo=str(meminfo))
+        # Review round 30, RG-17: a stand-in /proc, so a fallback here never
+        # reads the host's process list.
+        proc = self.tmp / "proc" / "1"
+        proc.mkdir(parents=True, exist_ok=True)
+        (proc / "comm").write_text("systemd\n")
+        (proc / "cmdline").write_bytes(b"/sbin/init\0")
+        self.write_cfg(vm_llama_url=self.llama.url, meminfo=str(meminfo), proc=str(self.tmp / "proc"))
         self.alerts = []
         p = mock.patch.object(worker, "_alert", lambda key, line, priority="default", clear=False:
                               self.alerts.append((key, line, clear)) or True)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_rg17_the_gate_here_reads_a_stand_in_proc(self):
+        self.assertEqual(Path(worker.load_cfg()["proc"]), self.tmp / "proc")
 
     def test_no_vm_starts_while_flash_next_is_loaded_and_the_request_waits(self):
         self.req("r-20261213-2200")
