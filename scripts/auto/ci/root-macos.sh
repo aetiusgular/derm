@@ -443,6 +443,10 @@ once_block() {
 		'exit 1' >"$d/derm"
 	chmod 0755 "$d/derm"
 	want="$(shasum -a 256 <"$d/derm" | cut -d' ' -f1)"
+	# Changed set-up (review F1), recorded: this --derm prints no pins, so the
+	# install stops in step 1b, and a run that made $LIB takes step 1 back.
+	# $LIB made first, as an upgrade finds it, keeps step 1's copy to read.
+	install -d -o root -g wheel -m 0755 "$LIB"
 	out="$(sh "$pkg/install.sh" --account "$ISLUG" --subscription CI --derm "$d/derm" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
 	have="$(shasum -a 256 <"$LIB/bin/derm" 2>/dev/null | cut -d' ' -f1)"
 	[ "$have" = "$want" ] && ok "the root copy is the bytes the gate asked" || bad "the root copy is not what the gate asked (${have:-none}; exit $code): $(printf '%s' "$out" | tail -3 | tr '\n' ';')"
