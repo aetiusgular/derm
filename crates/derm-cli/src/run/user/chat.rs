@@ -2505,6 +2505,10 @@ mod tests {
             for w in ["Team or Enterprise", "not starting"] {
                 assert!(why.contains(w), "{w}: {why}");
             }
+            // Tony, 13 Dec 15:48 (G4 v6): the cost of a chat without an
+            // account, not "or without an account".
+            assert!(!why.contains("or without an account"), "{why}");
+            assert!(why.contains("Without an account, a program that drives Claude Code can turn derm's gate off"), "{why}");
             // L-A (Tony's (b)): no "yet" in C48's refusal.
             assert!(
                 !why.split(|c: char| !c.is_alphanumeric())

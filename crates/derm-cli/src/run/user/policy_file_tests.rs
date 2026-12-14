@@ -233,6 +233,15 @@ fn g4_b1_a_driven_claude_code_chat_is_refused_on_an_account() {
     ] {
         assert!(e.contains(w), "{w}: {e}");
     }
+    // Tony, 13 Dec 15:48 (G4 v6): "without an account" is not offered as the
+    // safe choice; one sentence says what it costs, as C47's does.
+    assert!(!e.contains("or without an account"), "{e}");
+    assert!(
+        e.contains(
+            "Without an account, a program that drives Claude Code can turn derm's gate off"
+        ),
+        "{e}"
+    );
     // L-A (Tony's (b)): the refusal is not a promise of a later version, so
     // it has no "yet". C47's refusal keeps its "yet" for now.
     assert!(
