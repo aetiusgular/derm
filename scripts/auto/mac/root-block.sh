@@ -473,21 +473,22 @@ check_only() {
 		printf '%s\n' "$_T" | ck_lines sshd_t.said
 		ck stop sshd_t "no configuration" "sshd's answer for derm-runner is not the drop-in's (the lines above)"
 	fi
-	# Review round 31, RC-4: sshd -G -C, for the same spec, always. It
-	# parses and prints the configuration before host keys are loaded
-	# (OpenSSH 10.3p1 sshd.c:1566-1567, before :1670-1673), so on a Mac with
-	# no host keys it alone shows sshd's keyword case and values. It writes
-	# nothing. It is not what the block reads: step 8 reads sshd -T.
+	# Review round 31, RC-4: sshd -G -T -C, for the same spec, always. -G
+	# prints the configuration before host keys are loaded (OpenSSH 10.3p1
+	# sshd.c:1566-1567, before :1670-1673), so on a Mac with no host keys it
+	# alone shows sshd's keyword case and values. -C needs -T, -G or not
+	# (sshd.c:1506-1508; CI run 49246108006: -G -C gave nothing on 27.0.1).
+	# It writes nothing. It is not what the block reads: step 8 reads -T.
 	_spec="user=$_adm,host=$RIG_ADDR,addr=$RIG_ADDR"
-	_G=$(sshd -G -C "$_spec" 2>/dev/null)
+	_G=$(sshd -G -T -C "$_spec" 2>/dev/null)
 	if [ -n "$(printf '%s\n' "$_G" | sshd_key port)" ]; then
-		ck pass sshd_g "$_spec (sshd -G: parsed without host keys; not what the block reads)"
+		ck pass sshd_g "$_spec (sshd -G -T: parsed without host keys; not what the block reads)"
 		ck pass sshd_g.keyword_case "$(printf '%s\n' "$_G" | awk 'NR == 1 {print ($1 ~ /^[a-z]+$/) ? "lower" : "mixed"}')"
 		for _k in $_kws; do
 			ck pass "sshd_g.$_k" "$(printf '%s\n' "$_G" | sshd_key "$_k" | sed 's/^[^ ]* *//' | paste -sd'|' -)"
 		done
 	else
-		ck skip sshd_g "sshd -G -C did not answer with a configuration; not what the block reads"
+		ck skip sshd_g "sshd -G -T -C did not answer with a configuration; not what the block reads"
 	fi
 	# sudo: its version, the current files as visudo reads them, and what
 	# the admin running this may run (rules, not secrets).

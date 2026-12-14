@@ -1373,7 +1373,11 @@ STANDINS = {
     "df": 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3s1 976490576 1 524288000 1%% /\\n"',
     "sshd": 'echo "sshd $*" >>"${SSHDLOG:-/dev/null}"; '
             'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; '
-            '-G) [ "${SSHD_G:-}" = fail ] && exit 255; printf "port 22\\nusepam yes\\n" ;; '
+            # OpenSSH 10.3p1 sshd.c:1506-1508: -C without -T is fatal, -G or not
+            # (CI run 49246108006 on 27.0.1: sshd -G -C gave nothing).
+            '-G) case " $* " in *" -C "*) case " $* " in *" -T "*) ;; *) echo "Config test connection parameter (-C) '
+            'provided without test mode (-T)" >&2; exit 255 ;; esac ;; esac; '
+            '[ "${SSHD_G:-}" = fail ] && exit 255; printf "port 22\\nusepam yes\\n" ;; '
             '-t) exit 0 ;; *) echo "sshd $*" >>"$WLOG" ;; esac',
     "sudo": 'case "$*" in -V) echo "Sudo version 1.9.17p2" ;; "-l -U "*) printf "User %s may run the following commands on mac:\\n'
             '    (ALL) ALL\\n" "$3" ;; *) echo "sudo $*" >>"$WLOG" ;; esac',
@@ -1784,7 +1788,7 @@ READ_ONLY = {
     "sharing": lambda a: _lit(a) == ["-l"],
     "sudo": lambda a: _lit(a) == ["-V"] or (_lit(a)[:2] == ["-l", "-U"] and len(a) == 3),
     "visudo": lambda a: _lit(a) == ["-c"],
-    "sshd": lambda a: _lit(a) in (["-V"], ["-t"], ["-T"]) or (_lit(a)[:2] in (["-T", "-C"], ["-G", "-C"]) and len(a) == 3),
+    "sshd": lambda a: _lit(a) in (["-V"], ["-t"], ["-T"]) or (_lit(a)[:2] == ["-T", "-C"] and len(a) == 3) or (_lit(a)[:3] == ["-G", "-T", "-C"] and len(a) == 4),
 }
 
 
@@ -2075,7 +2079,7 @@ class Check(unittest.TestCase):
         self.assertNotRegex(fn, r"sshd -T[^\n]* -h|sshd -h|ssh-keygen -t")
 
     def test_rc4_sshd_g_is_read_with_no_host_keys_and_marked_not_the_blocks_read(self):
-        """Review round 31, RC-4: sshd -G -C prints the parsed configuration
+        """Review round 31, RC-4: sshd -G -T -C prints the parsed configuration
         before host keys are loaded (OpenSSH 10.3p1 sshd.c:1566-1567, before
         :1670-1673), so with no host keys it alone shows sshd's keyword case
         and values. It is not what the block reads (step 8 reads -T)."""
@@ -2085,15 +2089,15 @@ class Check(unittest.TestCase):
                 got = self.lines(p.stdout)
                 self.assertEqual(log, "")
                 self.assertIn("pass sshd_g: user=root,host=100.101.102.103,addr=100.101.102.103 "
-                              "(sshd -G: parsed without host keys; not what the block reads)", got)
+                              "(sshd -G -T: parsed without host keys; not what the block reads)", got)
                 self.assertIn("pass sshd_g.keyword_case: lower", got)
                 self.assertIn("pass sshd_g.port: 22", got)
                 self.assertIn("pass sshd_g.usepam: yes", got)
-                self.assertIn("sshd -G -C user=root,host=100.101.102.103,addr=100.101.102.103", self.sshd_log.read_text())
+                self.assertIn("sshd -G -T -C user=root,host=100.101.102.103,addr=100.101.102.103", self.sshd_log.read_text())
                 self.assertEqual(p.returncode, 0)
         p, _ = self.run_check(env={"SSHD_G": "fail"})
         got = self.lines(p.stdout)
-        self.assertIn("skip sshd_g: sshd -G -C did not answer with a configuration; not what the block reads", got)
+        self.assertIn("skip sshd_g: sshd -G -T -C did not answer with a configuration; not what the block reads", got)
         self.assertEqual(got[-1], "pass check: done, 1 not read: sshd_g; nothing changed")
 
     def test_rc3_sshd_config_s_sha256_is_its_own_key(self):
