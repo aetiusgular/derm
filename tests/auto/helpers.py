@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,7 +27,7 @@ sys.path.insert(0, str(REPO / "scripts" / "auto" / "lib"))
 STANDIN_BIN = HERE / "standins" / "bin"
 LIMITS = HERE / "standins" / "limits"
 
-from autolib import vmhelper  # noqa: E402
+from autolib import ramgate, vmhelper  # noqa: E402
 from autolib.common import DEFAULTS as _DEFAULTS  # noqa: E402
 
 # The DEFAULTS that name a place to connect to, but the results remote: each a
@@ -47,8 +48,15 @@ class AutoCase(unittest.TestCase):
     """A temporary install: config at <tmp>/etc/config.json, state at <tmp>/var."""
 
     now = datetime(2026, 12, 4, 10, 0, 0, tzinfo=timezone.utc)
+    # The RAM gate before a VM start (ramgate.py) is open in a test unless it
+    # says "real": its own tests give it a stand-in llama-swap and meminfo.
+    RAM_GATE = "open"
 
     def setUp(self):
+        if self.RAM_GATE == "open":
+            p = mock.patch.object(ramgate, "refusal", lambda cfg: None)
+            p.start()
+            self.addCleanup(p.stop)
         # Git refuses ssh and https outright, whatever a test forgets; and
         # load_cfg refuses a config naming a real host (common.RealHostError).
         # Set first, and undone by addCleanup, which runs even when a setUp

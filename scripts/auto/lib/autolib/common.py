@@ -34,6 +34,13 @@ DEFAULTS = {
     "vm_kernel_file": "/etc/derm-auto/vm-kernel",
     "qwen_model": "qwen4-35b",  # Tony, 5 Dec: Qwen4-35B-A3B replaces Qwen 3.8 27B
     "vm": "derm-vm",
+    # llama-swap as the VM reaches it (worker.qwen_up), and the RAM gate before
+    # a VM start (ramgate.py; Tony, 13 Dec): no VM starts while one of these
+    # models is loaded (qwen-flashnext is Flash-Next's id on the rig), or with
+    # MemAvailable under the floor.
+    "vm_llama_url": "http://10.211.77.1:8080",
+    "vm_blocking_models": ["qwen-flashnext"],
+    "vm_mem_floor_gib": 20,
     "mac_host": "Tony’s MacBook Pro",
     "tz": "America/Los_Angeles",
     "vram_log": "/var/log/vram-watchdog.log",

@@ -26,7 +26,7 @@ import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
-from . import labels, limits, state, triage, vmhelper
+from . import labels, limits, ramgate, state, triage, vmhelper
 from .budget import Budget
 from .common import (bin_path, commit_push, ensure_results, git, iso, journal, known_secrets, load_cfg,  # noqa: F401
                      now, read_json, results_lock, run, sync, write_json)
@@ -58,7 +58,7 @@ def suite_order(text):
 def qwen_up(cfg):
     """llama-swap as the VM reaches it: the bridge address, not the host's
     loopback (the review's finding 9)."""
-    url = cfg.get("vm_llama_url", "http://10.211.77.1:8080")
+    url = cfg["vm_llama_url"]
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/running", timeout=5) as r:
             return r.status == 200
@@ -479,6 +479,23 @@ def _alert(key, line, priority="default", clear=False):
     return alert.send(key, line, priority, clear)
 
 
+def _ram_ok(cfg, what):
+    """The RAM gate (ramgate.py): no VM start while it refuses. The request
+    waits in the queue, nothing is counted, and Tony is told once; told again
+    when it clears."""
+    why = ramgate.refusal(cfg)
+    held = Path(cfg["root"]) / "ram-gate.json"
+    if why:
+        journal("held %s: %s" % (what, why))
+        write_json(held, {"why": why, "at": iso(now())})
+        _alert("vm-ram", "derm test VM not started: %s" % why)
+        return False
+    if held.exists():
+        _alert("vm-ram", "derm test VM: the RAM gate lets it start again", clear=True)
+        held.unlink()
+    return True
+
+
 def _restore(vm, root):
     """`clean`, else `clean-prev` (3.8 row 8): told once when `clean` fails
     and once when it works again; both failing is the machine's error."""
@@ -735,6 +752,8 @@ def _take(cfg, jev_mode):
     if not marker.exists():
         journal("held %s: the VM's network rules are not loaded (%s missing)" % (rid, marker))
         return None
+    if not _ram_ok(cfg, rid):
+        return None
     write_json(root / "inflight.json", {"id": rid, "at": iso(now())})
     return req, qp, qp.read_text()
 
@@ -898,6 +917,8 @@ def probe(cfg, kind, vm=None):
     with Lock(cfg) as got:
         if not got:
             return None  # the worker is running: not probed, not failed
+        if not _ram_ok(cfg, "probe " + kind):
+            return None  # no VM start now: not probed, not failed
         try:
             _restore(vm, Path(cfg["root"]))
             vm.start()
