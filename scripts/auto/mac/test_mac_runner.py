@@ -2470,6 +2470,14 @@ class Check(unittest.TestCase):
         self.assertIn("buffer overrun", ci)
         self.assertIn("etc/ssh/sshd_config", ci[check:])
         self.assertNotIn('fsu_start "$S/fsu.probe"', ci)
+        # Review round 34, RC-11: say only what fs_usage shows. It leaves out
+        # a default list of processes and drops events whose path it cannot
+        # resolve, without a line; it reports only buffer overruns.
+        self.assertNotIn("names every path any process touches", ci)
+        self.assertNotIn("traced the whole check", ci)
+        self.assertIn("traced from before to after the check", ci)
+        self.assertIn("fs_usage leaves out sh, zsh, csh, tcsh, sshd, Terminal, telnet, telnetd and rlogind", ci)
+        self.assertIn("drops an event whose path it cannot resolve", ci)
         self.assertIn('fs_usage saw the block\'s temp names in the check\'s window', ci)
         gated_fn = ci[ci.index("gated_changed() {"):]
         gated_fn = gated_fn[:gated_fn.index("\n}\n")]

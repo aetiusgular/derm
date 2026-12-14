@@ -175,11 +175,15 @@ find_ok() { # after gated_changed: fail on any error it hid nowhere
 # Review round 32, RC-7 (a), and round 33, RC-10: a temp file made and
 # removed inside the window leaves nothing for find. fs_usage, the kernel's
 # file system trace (root only; fs_usage(1): -w wide, -f pathname, -e not
-# itself, -t a run timeout), names every path any process touches. Inside
-# the check's own session a probe file is made and removed at its start and
-# at its end, and both must show, with sshd_config, which the check reads,
-# between them; a dropped-events line ("buffer overrun", fs_usage.c) or any
-# other line fs_usage prints as itself fails.
+# itself, -t a run timeout), shows the paths of the processes it traces.
+# Review round 34, RC-11, from fs_usage.c: fs_usage leaves out sh, zsh, csh,
+# tcsh, sshd, Terminal, telnet, telnetd and rlogind by default, and drops an
+# event whose path it cannot resolve without a line; the one loss it
+# reports is a buffer overrun. So this is a backstop behind the allow-list
+# and the Linux trace, not a full record. Inside the check's own session a
+# probe file is made and removed at its start and at its end, and both must
+# show, with sshd_config, which the check reads, between them; a "buffer
+# overrun" line, or any other line fs_usage prints as itself, fails.
 fsu_start() { # <output file>
 	/usr/bin/fs_usage -e -w -f pathname -t 900 >"$1" 2>&1 &
 	FSU=$!
@@ -214,16 +218,16 @@ l_start=$(fsu_line 'derm-fsu-probe\.start' "$S/fsu.check")
 l_read=$(fsu_line 'etc/ssh/sshd_config( |$)' "$S/fsu.check")
 l_end=$(fsu_line 'derm-fsu-probe\.end' "$S/fsu.check")
 if [ "$l_start" -gt 0 ] && [ "$l_read" -gt "$l_start" ] && [ "$l_end" -gt "$l_read" ]; then
-	ok "fs_usage traced the whole check: its start probe (line $l_start), sshd_config read (line $l_read), its end probe (line $l_end)"
+	ok "fs_usage traced from before to after the check: its start probe (line $l_start), sshd_config read (line $l_read), its end probe (line $l_end); fs_usage leaves out sh, zsh, csh, tcsh, sshd, Terminal, telnet, telnetd and rlogind, and drops an event whose path it cannot resolve"
 else
-	bad "fs_usage did not trace the whole check: start probe line $l_start, sshd_config line $l_read, end probe line $l_end"
+	bad "fs_usage did not trace from before to after the check: start probe line $l_start, sshd_config line $l_read, end probe line $l_end"
 	head -n 20 "$S/fsu.check" | sed 's/^/    /'
 fi
 if grep -E 'buffer overrun|^fs_usage:|ktrace_' "$S/fsu.check" >"$S/fsu.errors"; then
 	bad "fs_usage reported lost events or an error:"
 	head -n 20 "$S/fsu.errors" | sed 's/^/    /'
 else
-	ok "fs_usage reported no lost events and no error"
+	ok "fs_usage reported no buffer overrun and no error (the only loss it reports)"
 fi
 if grep -E 'derm-runner-(key|block)\.' "$S/fsu.check" >"$S/fsu.hits"; then
 	bad "fs_usage saw the block's temp names in the check's window:"
