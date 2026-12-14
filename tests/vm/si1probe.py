@@ -66,9 +66,9 @@ def harness_start(lines, program, words):
             here = (i, who, line)
             if OK.search(line):
                 return here
-            changed = CHANGED.search(line)
-            if changed:
-                waiting[changed[1]] = here
+            moved = CHANGED.search(line)
+            if moved:
+                waiting[moved[1]] = here
             elif line.endswith("<unfinished ...>"):
                 waiting[who] = here
             continue
@@ -328,7 +328,8 @@ def control_line(lines, claude_path, argv_path, had_signin_tmp, said):
     except OSError:
         argv = []
     sources = sum(1 for x in argv if x.startswith("--setting-sources"))
-    used = "without_signin_tmp" if had_signin_tmp == "yes" else "as_derms"
+    # R12-N2: "unknown" when spec.signin_tmp could not be read.
+    used = {"yes": "without_signin_tmp", "no": "as_derms"}.get(had_signin_tmp, "unknown")
     cls = exit_class(said) if said is not None else "uncounted"
     return (f"start_dir={where} setting_sources={sources} spec_had_signin_tmp={had_signin_tmp} spec_used={used} "
             f"exit_class={cls}")
@@ -510,17 +511,17 @@ def verdict(verbs, flag_ran, project_ran, f2live_ran, f2_ran, f2_project):
               "without F2 and not with it"
 
 
-def select(added, home, uid, start, stat):
+def select(added, home, uid, start, stat_of):
     """R4-L2: the new paths to remove. Under the account home, every one; in
     /tmp, one the account owns whose ctime is at or after the step's start
-    (`stat(path)` gives (uid, ctime), or None when it is gone). Only the
+    (`stat_of(path)` gives (uid, ctime), or None when it is gone). Only the
     top-most: a path inside one already chosen is skipped."""
     chosen = []
     for p in sorted(set(added)):
         if not p:
             continue
         if not p.startswith(home.rstrip("/") + "/"):
-            st = stat(p)
+            st = stat_of(p)
             if st is None or st[0] != uid or st[1] < start:
                 continue
         if any(p.startswith(c.rstrip("/") + "/") for c in chosen):
@@ -597,8 +598,11 @@ def main(argv):
     if what == "verdict":
         verbs = {}
         for name, v in zip(("status", "logout", "login"), argv[1:4], strict=True):
+            # R12-N1: a count not made ("-", or "" as in r-20261214-1544)
+            # is no count: such a verb has no "yes", so it reads as never
+            # started, NOT SETTLED.
             n, x, s = v.split(",")
-            verbs[name] = (int(n), int(x), s)
+            verbs[name] = (int(n) if n.isdigit() else 0, int(x) if x.isdigit() else 0, s or "-")
         flag, project, live, f2, f2p, l1 = argv[4:10]
         m1 = verdict(verbs, flag, int(project), int(live), int(f2), int(f2p))
         try:

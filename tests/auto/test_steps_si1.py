@@ -816,6 +816,7 @@ class ControlLine(unittest.TestCase):
                                "exit_class=auth")
         self.assertEqual(s.control_line([], CLAUDE, str(argv), "no", None),
                          "start_dir=- setting_sources=1 spec_had_signin_tmp=no spec_used=as_derms exit_class=uncounted")
+        self.assertIn(" spec_used=unknown ", s.control_line([], CLAUDE, str(argv), "-", None))
         # Review round 11's L2: started with no chdir in its own process,
         # as the controls' claude does (r-20261214-1544): "inherited".
         lines = [x for x in trace.read_text().splitlines() if 'chdir("/")' not in x]
@@ -890,6 +891,111 @@ class MainAsTheStepCallsIt(unittest.TestCase):
         import inspect
         funcs = {n for n, v in vars(s).items() if inspect.isfunction(v)}
         self.assertEqual(sorted(set(s.main.__code__.co_varnames) & funcs), [])
+
+    def test_no_local_anywhere_shadows_a_module_name(self):
+        """R12-L1 (round 12): no local or parameter of any function, nested
+        ones too, is named like a module-level name (a function, module or
+        constant): `harness_start`'s `changed` and `select`'s `stat` were."""
+        import inspect
+        import types
+        names = {n for n in vars(s) if not n.startswith("__")}
+
+        def codes(code, owner):
+            yield owner, code
+            for c in code.co_consts:
+                if isinstance(c, types.CodeType):
+                    yield from codes(c, f"{owner}.{c.co_name}")
+
+        hits = {owner: sorted(set(code.co_varnames) & names)
+                for n, f in vars(s).items() if inspect.isfunction(f) and f.__module__ == s.__name__
+                for owner, code in codes(f.__code__, n) if set(code.co_varnames) & names}
+        self.assertEqual(hits, {})
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff is not installed here")
+    def test_ruff_finds_no_name_used_before_it_is_bound(self):
+        """R12-L1: pyflakes' checks (ruff F) over tests/vm, F823 among them,
+        which names e2f622a1's `trace` at main:591."""
+        p = subprocess.run(["ruff", "check", "--isolated", "--select", "F", str(REPO / "tests/vm")],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    # R12-L2: the rest of the subcommands the step calls, through main().
+    def test_hashes_and_changed(self):
+        home, tmp = self.d / "home", self.d / "tmp"
+        home.mkdir()
+        tmp.mkdir()
+        (home / "a").write_text("a")
+        (tmp / "b").write_text("b")
+        p = self.cli("hashes", str(home), str(tmp))  # cleanup_hashes: hashes "$ACCOUNT_HOME" /tmp
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        before = self.d / "hash.before"
+        before.write_text(p.stdout)
+        self.assertEqual(sorted(json.loads(p.stdout)), [str(home / "a"), str(tmp / "b")])
+        (home / "a").write_text("rewritten")
+        p = self.cli("changed", str(before), str(home), str(tmp))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(p.stdout.splitlines()[-1], "of 2 files there before: rewritten=1 gone=0; none restored")
+
+    def test_cleanup(self):
+        home = self.d / "home"
+        (home / "new").mkdir(parents=True)
+        inv_before, inv_after = self.d / "inv.before", self.d / "inv.after"
+        inv_before.write_text(f"{home}\n")
+        inv_after.write_text(f"{home}\n{home / 'new'}\n")
+        p = self.cli("cleanup", str(inv_before), str(inv_after), str(home), str(os.getuid()), "1765000000.123456789")
+        self.assertEqual((p.returncode, p.stderr, p.stdout), (0, "", "1\n"))
+        self.assertFalse((home / "new").exists())
+
+    def test_hits(self):
+        f = self.d / "logout.strace"
+        f.write_text("\n".join([
+            '4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran"], ["HTTPS_PROXY=x"]) = 0',
+            '4100  chdir("/tmp")                     = 0']) + "\n")
+        out = self.d / "logout.hits"
+        p = self.cli("hits", str(f), str(out))
+        self.assertEqual((p.returncode, p.stderr, p.stdout), (0, "", ""))
+        self.assertEqual(out.read_text().splitlines(), [
+            '4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran"], [...]) = 0',
+            '4100  chdir("/tmp")                     = 0'])
+
+    def test_ctlout_and_ctlline(self):
+        said = self.d / "ctl_project.said"
+        p = self.cli("ctlout", str(said), stdin="Not logged in \u00b7 Please run /login\n")
+        self.assertEqual((p.returncode, p.stderr, p.stdout), (0, "", ""))
+        argv = self.d / "project.argv"
+        argv.write_bytes(b"\0".join(x.encode() for x in [CLAUDE, "--settings", "{}", "-p", "x"]) + b"\0")
+        had = self.d / "spec.signin_tmp"
+        had.write_text("yes")
+        trace = self.d / "ctl_project.strace"
+        trace.write_text(f'5001  execve("{CLAUDE}", ["{CLAUDE}", "--settings", "{{}}", "-p", "x"], '
+                         "0x7ffd /* 9 vars */) = 0\n")
+        p = self.cli("ctlline", str(trace), CLAUDE, str(argv), str(had), str(said))
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(p.stdout, "start_dir=inherited setting_sources=0 spec_had_signin_tmp=yes "
+                                   "spec_used=without_signin_tmp exit_class=auth\n")
+        # Every file missing: nothing counted, and said so (R12-N2: unknown).
+        none = str(self.d / "none")
+        p = self.cli("ctlline", none, CLAUDE, none, none, none)
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        self.assertEqual(p.stdout, "start_dir=- setting_sources=0 spec_had_signin_tmp=- spec_used=unknown "
+                                   "exit_class=uncounted\n")
+
+    def test_a_verdict_on_counts_that_were_not_made(self):
+        """R12-N1: a verb with no trace prints "-" for its counts (and
+        r-20261214-1544 gave empty ones); the verdict reads either as never
+        started, NOT SETTLED, and never dies."""
+        l1 = self.d / "l1"
+        l1.write_text("ok: a\n")
+        for bad in ("0,-,-", "0,,"):
+            p = self.cli("verdict", bad, "0,0,yes", "0,0,yes", "yes", "1", "1", "0", "0", str(l1))
+            self.assertEqual((p.returncode, p.stderr), (1, ""), bad)
+            self.assertIn("NOT SETTLED: status never started claude", p.stdout, bad)
+
+    def test_a_count_with_no_trace_prints_dashes(self):
+        """R12-N1: a control's line has no trace to count, so its
+        execve_with_helper is "-", not 0."""
+        text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
+        self.assertIn('local n=0 s="$RAW/$1.strace" t="- - - -"', text)
 
 
 class Verdict(unittest.TestCase):

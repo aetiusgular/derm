@@ -195,7 +195,8 @@ codex_store() {
 # count <name> <exit> <marker> [verb]: logs the counts and prints
 # "<marker lines> <execve lines naming the probe> <started>".
 count() {
-	local n=0 s="$RAW/$1.strace" t="0 - - -"
+	# R12-N1: no trace (a control's, or a missing one) counts nothing: "-".
+	local n=0 s="$RAW/$1.strace" t="- - - -"
 	[ -f "$3" ] && n=$(wc -l <"$3")
 	if [ -f "$s" ]; then
 		"${SI1[@]}" hits "$s" "$T/$1.hits"
