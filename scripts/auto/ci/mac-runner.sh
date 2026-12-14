@@ -156,15 +156,26 @@ hits=$(find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -n
 if [ -z "$hits" ]; then
 	ok "the check changed nothing under $CHANGED_UNDER (find -newer, -cnewer)"
 else
-	bad "the check's window changed these under $CHANGED_UNDER:"
-	printf '%s\n' "$hits" | head -n 50 | sed 's/^/    /'
-	# For the reader only, not a pass: what changes there in as long a
-	# window with no check running.
-	touch "$S/control.marker"
-	sleep $((t1 - t0 + 1))
-	echo "    with no check running, in $((t1 - t0 + 1)) s, these changed:"
-	find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/control.marker" -o -cnewer "$S/control.marker" \) -print 2>/dev/null |
-		head -n 50 | sed 's/^/      /'
+	bad "the check's window ($(date -r "$t0" +%H:%M:%S) to $(date -r "$t1" +%H:%M:%S)) changed these under $CHANGED_UNDER:"
+	printf '%s\n' "$hits" | head -n 50 | while IFS= read -r f; do
+		echo "    $f (mtime $(stat -f %Sm -t %H:%M:%S "$f"), ctime $(stat -f %Sc -t %H:%M:%S "$f"))"
+	done
+	# For the reader only, not a pass: three more rounds, each a window of
+	# as long with no check running, then the check again in its own window,
+	# so a path that changes either way is told from one only the check moves.
+	for round in 1 2 3; do
+		touch "$S/control.marker"
+		sleep $((t1 - t0 + 1))
+		echo "    round $round, no check, $((t1 - t0 + 1)) s:"
+		find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/control.marker" -o -cnewer "$S/control.marker" \) -print 2>/dev/null |
+			head -n 50 | sed 's/^/      /'
+		touch "$S/again.marker"
+		sleep 1
+		DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null >/dev/null 2>&1
+		echo "    round $round, the check again:"
+		find /private/etc /private/var/db/dslocal /usr/local /Library -xdev \( -newer "$S/again.marker" -o -cnewer "$S/again.marker" \) -print 2>/dev/null |
+			head -n 50 | sed 's/^/      /'
+	done
 fi
 [ "$rc" = 0 ] && grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
 grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: inventory unchanged" || bad "the check: inventory changed"
