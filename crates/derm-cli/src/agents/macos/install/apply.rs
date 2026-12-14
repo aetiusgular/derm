@@ -365,8 +365,42 @@ pub(crate) fn cron_left(host: &dyn Host, name: &str, uid: u32) -> Result<(), Str
 /// is there, V by run, probe 2) and its `at` jobs, before its deny line
 /// goes. False, with the failure named, when one stays: the line stays too.
 fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) -> bool {
-    let _ = (host, name, uid, done);
-    true
+    use super::cron::{JOBS, TABS};
+    let mut gone = true;
+    let tab = format!("{TABS}/{name}");
+    let jobs = match super::cron::View::owned_by(&HostView(&*host), JOBS, uid) {
+        Ok(j) => j,
+        Err(e) => {
+            done.failures
+                .push(format!("{JOBS}: {e}; {name}'s deny lines kept"));
+            return false;
+        }
+    };
+    for path in std::iter::once(tab).chain(jobs) {
+        match host.lstat(&path) {
+            None => continue,
+            Some(s) if s.link || s.dir => {
+                done.failures.push(format!(
+                    "{path} is a link or a folder: not removed (look at it and remove it by hand); {name}'s deny lines kept"
+                ));
+                gone = false;
+                continue;
+            }
+            Some(_) => {}
+        }
+        let r = host.run(&[RM.to_string(), "-f".into(), path.clone()], None);
+        if r.code != 0 || host.lstat(&path).is_some() {
+            done.failures.push(format!(
+                "{path} was not removed ({}): {}; {name}'s deny lines kept",
+                r.code,
+                r.out.trim()
+            ));
+            gone = false;
+        } else {
+            done.notes.push(format!("{path}: removed"));
+        }
+    }
+    gone
 }
 
 /// Names the accounts in the cron and `at` deny files (contract C2 (2)),

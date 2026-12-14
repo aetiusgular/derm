@@ -15,9 +15,9 @@
 //!   and an `at` job is a file in `jobs/` owned by its caller's uid
 //!   (`at.c:355`).
 
-/// The folder crontab(1) and at(1) read, a link SIP protects to
-/// `/private/var/at` (V by run on 26.7.3 and 27.0.1).
-pub(crate) const CRON_DIR: &str = "/usr/lib/cron";
+// Every path is under `/usr/lib/cron`, the folder crontab(1) and at(1)
+// read: a link SIP protects to `/private/var/at` (V by run on 26.7.3 and
+// 27.0.1).
 pub(crate) use super::apply::{AT_DENY, CRON_DENY};
 pub(crate) const CRON_ALLOW: &str = "/usr/lib/cron/cron.allow";
 pub(crate) const AT_ALLOW: &str = "/usr/lib/cron/at.allow";
@@ -45,27 +45,76 @@ pub(crate) trait View {
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String>;
 }
 
-/// cron's match: a line, one `\n` stripped, equal to `name`.
+/// cron's match (`misc.c:328-340`): a line as `fgets` reads it, one `\n`
+/// stripped, equal to `name`. A last line with no newline counts; a `\r`
+/// does not go.
 pub(crate) fn cron_lists(text: &str, name: &str) -> bool {
-    let _ = (text, name);
-    true
+    text.split_inclusive('\n')
+        .any(|l| l.strip_suffix('\n').unwrap_or(l) == name)
 }
 
-/// at's match: a line that is `name` followed by `\n`.
+/// at's match (`perm.c:84-86`): `name` followed by `\n`. derm counts only a
+/// whole line, so a line at reads otherwise is never taken as a deny.
 pub(crate) fn at_lists(text: &str, name: &str) -> bool {
-    let _ = (text, name);
-    true
+    text.split_inclusive('\n')
+        .any(|l| l.strip_suffix('\n') == Some(name))
 }
 
-/// Rule (a): the permission files keep `name` from crontab and at.
+/// One program's rule (a): its allow file decides when it is there; else
+/// its deny file must name the account.
+fn one_program(
+    view: &dyn View,
+    name: &str,
+    (allow, deny, program): (&str, &str, &str),
+    lists: fn(&str, &str) -> bool,
+) -> Result<(), String> {
+    match view.file(allow) {
+        Got::Bad(why) => return Err(why),
+        Got::Text(t) if lists(&t, name) => {
+            return Err(format!(
+                "{allow} names {name}, which lets it use {program} outside any chat; take that line out (as root)"
+            ))
+        }
+        Got::Text(_) => return Ok(()),
+        Got::Missing => {}
+    }
+    let add = format!("add it back: echo {name} | sudo tee -a {deny}");
+    match view.file(deny) {
+        Got::Bad(why) => Err(why),
+        Got::Missing => Err(format!(
+            "{deny} is not there, so nothing keeps {name} from {program}; {add}"
+        )),
+        Got::Text(t) if lists(&t, name) => Ok(()),
+        Got::Text(_) => Err(format!(
+            "{deny} has no line {name} (a macOS upgrade or a hand edit may have taken it), so {name} can use {program}; {add}"
+        )),
+    }
+}
+
+/// Rule (a), with (b) for the files: the permission files keep `name`
+/// from crontab and at, each by the program's own order and match.
 pub(crate) fn lines_hold(view: &dyn View, name: &str) -> Result<(), String> {
-    let _ = (view, name);
-    Ok(())
+    one_program(view, name, (CRON_ALLOW, CRON_DENY, "crontab"), cron_lists)?;
+    one_program(view, name, (AT_ALLOW, AT_DENY, "at"), at_lists)
 }
 
-/// Rules (c) and (d): `name` has no crontab and `uid` no `at` job.
+/// Rules (c) and (d): `name` has no crontab and `uid` no `at` job. Either
+/// runs outside any chat; derm removes neither here, since one is evidence
+/// that something ran as the account outside a chat, or that root put it
+/// there (the note, section 5, item 6).
 pub(crate) fn nothing_left(view: &dyn View, name: &str, uid: u32) -> Result<(), String> {
-    let _ = (view, name, uid);
+    let tab = format!("{TABS}/{name}");
+    if view.there(&tab) {
+        return Err(format!(
+            "{name} has a crontab, {tab}, which cron runs outside any chat whatever the deny files say; look at it, then remove it: sudo rm {tab} (crontab -r -u is refused while the deny line is there)"
+        ));
+    }
+    let jobs = view.owned_by(JOBS, uid)?;
+    if let Some(job) = jobs.first() {
+        return Err(format!(
+            "uid {uid} ({name}) has an at job, {job}; look at it, then remove it: sudo rm {job}"
+        ));
+    }
     Ok(())
 }
 
