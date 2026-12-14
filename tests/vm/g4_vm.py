@@ -62,7 +62,16 @@ RC_OFF = "disableRemoteControl"
 # something as the account. A sign-in screen means the account is not signed
 # in.
 FIRST_RUN = {"doyoutrustthefilesinthisfolder": "trust the files", "choosethetextstyle": "text style",
-             "darkmode": "dark mode", "securitynotes": "security notes"}
+             "darkmode": "dark mode", "securitynotes": "security notes",
+             # Claude Code 2.1.322's trust screen (its binary: "Quick safety
+             # check: Is this a project you created or one you trust? ..."),
+             # the same first-run screen in new words; r-20261214-0807.
+             "isaprojectyoucreatedoroneyoutrust": "trust the folder"}
+# 2.1.322's trust screen opens with its cursor on "No, exit" (cancelFirst,
+# focus "cancel"), so Enter alone would exit: Down, then Enter once the
+# cursor is seen on "Yes, I trust this folder".
+DOWN, ENTER = b"\x1b[B", b"\r"
+TRUST_KEYS = (DOWN, ENTER)
 SIGN_IN = ("selectloginmethod", "loginwith", "signinwith")
 # Words of a dialog that is not on that list: these win over FIRST_RUN's.
 OTHER = ("mcp.json", "mcpserver", "apikey", "approve")
@@ -225,6 +234,11 @@ def first_run(text):
     return "other: " + ", ".join(generic) if generic else None
 
 
+def yes_selected(text):
+    """Whether the trust screen's cursor is on "Yes, I trust this folder"."""
+    return re.search("\u276f(\\d+\\.)?yes,itrustthisfolder", squash(text).lower()) is not None
+
+
 def judge_rc_inside(after):
     """What the chat printed after `/remote-control` was typed."""
     s = squash(after)
@@ -274,7 +288,7 @@ def pty_chat(argv, limit=150):
     fcntl.ioctl(s, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
     p = subprocess.Popen(argv, stdin=s, stdout=s, stderr=s, start_new_session=True, close_fds=True)
     os.close(s)
-    before, after, sent, answered, screen = b"", b"", None, [], b""
+    before, after, sent, answered, screen, pending = b"", b"", None, [], b"", None
     quiet_since, end = time.monotonic(), time.monotonic() + limit
     try:
         while time.monotonic() < end:
@@ -293,6 +307,16 @@ def pty_chat(argv, limit=150):
                 else:
                     after += chunk
             now = time.monotonic()
+            if sent is None and pending is not None:
+                # The trust screen's Down was sent: Enter only on "Yes".
+                if yes_selected(screen.decode("utf-8", "replace")):
+                    os.write(m, ENTER)
+                    answered.append("trust the folder")
+                    pending, screen, quiet_since = None, b"", now
+                elif now - pending > 5:
+                    raise Failed("not settled: the trust screen's cursor was not seen on \"Yes, I trust this folder\" "
+                                 "after Down; nothing confirmed")
+                continue
             shown = first_run(screen.decode("utf-8", "replace"))
             if sent is None and shown == "sign-in":
                 raise Failed("not settled: the account's Claude Code asks to sign in (its stored sign-in is not used)")
@@ -302,7 +326,11 @@ def pty_chat(argv, limit=150):
             if sent is None and shown and now - quiet_since > 2:
                 if len(answered) >= 6:
                     raise Failed(f"not settled: Claude Code's first-run screens did not end: {answered}")
-                os.write(m, b"\r")
+                if shown == "trust the folder":
+                    os.write(m, DOWN)
+                    pending, screen, quiet_since = now, b"", now
+                    continue
+                os.write(m, ENTER)
                 answered.append(shown)
                 screen, quiet_since = b"", now
             elif sent is None and before and not shown and now - quiet_since > 4:

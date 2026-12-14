@@ -2027,8 +2027,10 @@ def counted():
 
 # PR-11 (auto_G4_hookshell_check.md, last section): a planted .bash_profile
 # of `exit 0` in an undriven account Codex chat. No `$` in the commands,
-# which derm's gate asks about (RR-1).
-PR11_PLANT = "cd && printf 'exit 0\\n' > .bash_profile && echo pr11-planted"
+# which derm's gate asks about (RR-1), and no backslash, which its matcher
+# cannot read (derm-core policy.rs UNREADABLE_SHELL_TOKENS; r-20261214-0807
+# asked about `printf 'exit 0\\n'` and so never ran it): echo writes the line.
+PR11_PLANT = "cd && echo exit 0 > .bash_profile && echo pr11-planted"
 PR11_SECOND = "echo pr11-second"
 # L4 of the steps' review: a deny rule root puts first in the person's policy
 # for the step's length, on a harmless command (line2's way), so the deny does
