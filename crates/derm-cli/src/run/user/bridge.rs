@@ -208,11 +208,16 @@ fn open_placed(
     if !super::anchor::plain_name(&chat_part(spec.chat)) {
         return Err(format!("chat id {:?} cannot name a folder", spec.chat));
     }
-    let dir = spec.base.join(format!(
-        "{}-{}",
-        chat_part(spec.chat),
-        uuid::Uuid::new_v4().simple()
-    ));
+    // macOS: 16 hex (64 bits), so the longest socket path stays inside
+    // `bind()`'s 103 bytes (the bridge note section 5 (A)); the name is not
+    // a secret there (`netstat` lists bound paths, P-5).
+    let random = uuid::Uuid::new_v4().simple().to_string();
+    let random = if cfg!(target_os = "macos") {
+        &random[..16]
+    } else {
+        &random[..]
+    };
+    let dir = spec.base.join(format!("{}-{random}", chat_part(spec.chat)));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)

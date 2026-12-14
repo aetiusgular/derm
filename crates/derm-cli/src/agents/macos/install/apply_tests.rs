@@ -1001,6 +1001,62 @@ fn p3a_the_installer_takes_the_subscription_and_hands_it_to_the_root_copy() {
     }
 }
 
+/// G2a line 6: step 4b makes the person's own daemon bridges folder, so a
+/// real run must come through sudo from a person who is not root. With no
+/// `SUDO_USER`, or `SUDO_USER=root`, it refuses before any change: before
+/// the build is asked (`/private/var/root/.derm-ask.*`) and before step 1.
+/// The system checks are stubs here (`uname` says Darwin, `id -u` says 0);
+/// CI's root-macos-chat.sh runs the same two as root on macOS.
+#[cfg(unix)]
+#[test]
+fn g2a_6_a_real_install_refuses_without_a_person_through_sudo() {
+    use std::os::unix::fs::PermissionsExt;
+    let derm = std::env::current_exe().unwrap();
+    let derm = derm.to_str().unwrap();
+    let stubs = std::env::temp_dir().join(format!("derm-g2a6-sudo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stubs);
+    std::fs::create_dir_all(&stubs).unwrap();
+    for (name, body) in [("uname", "echo Darwin"), ("id", "echo 0")] {
+        let f = stubs.join(name);
+        std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/macos/agent-user");
+    for sudo_user in [None, Some("root"), Some("")] {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg(dir.join("install.sh"))
+            .args([
+                "--account",
+                "max",
+                "--subscription",
+                "CI",
+                "--derm",
+                derm,
+                "--yes",
+            ])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", stubs.display()))
+            .stdin(std::process::Stdio::null());
+        if let Some(u) = sudo_user {
+            c.env("SUDO_USER", u);
+        }
+        let out = c.output().unwrap();
+        let (stdout, err) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert_eq!(out.status.code(), Some(1), "{sudo_user:?}: {stdout} {err}");
+        assert!(
+            err.contains("run through sudo as the person"),
+            "{sudo_user:?}: {err}"
+        );
+        assert!(!stdout.contains("== "), "{sudo_user:?}: {stdout}");
+        assert!(!err.contains("could not be asked"), "{sudo_user:?}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&stubs);
+}
+
 #[test]
 fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
     let derm = std::env::current_exe().unwrap();

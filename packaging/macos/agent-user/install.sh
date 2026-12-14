@@ -440,8 +440,10 @@ run "$ROOT_DERM" agents macos-install --account "$SLUG" --subscription "$LABEL" 
 # in it, 0711: derm run makes each chat's bridge there, and the gate in an
 # account chat trusts the folder's owner. An upgrade (code 3) gets it too.
 # The last undo removes /private/var/lib/derm whole.
-if [ "$code" = 0 ] || [ "$code" = 3 ]; then
-	BRIDGES=/private/var/lib/derm/bridges
+BRIDGES=/private/var/lib/derm/bridges
+if [ "$DRY" = 1 ]; then
+	say "4b. the daemon bridges' base: $BRIDGES (root's, 0755) and $BRIDGES/<uid> (the sudo user's, 0711)"
+elif [ "$code" = 0 ] || [ "$code" = 3 ]; then
 	PU="$(/usr/bin/id -u "${SUDO_USER:?}")" && PG="$(/usr/bin/id -g "$SUDO_USER")" || die "no uid for $SUDO_USER"
 	say "4b. the daemon bridges' base: $BRIDGES (root's) and $BRIDGES/$PU ($SUDO_USER's, 0711)"
 	run /usr/bin/install -d -o root -g wheel -m 0755 "$BRIDGES" || die "$BRIDGES was not made"

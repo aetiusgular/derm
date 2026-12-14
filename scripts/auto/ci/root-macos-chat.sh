@@ -57,6 +57,18 @@ install -m 0755 "$DERM_CI_DERM" "$S/built/derm" && install -m 0755 "$DERM_CI_DAE
 DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 
+# G2a line 6: a real install comes through sudo from a person who is not
+# root (step 4b makes the person's bridges folder); with no SUDO_USER, or
+# SUDO_USER=root, it refuses before any change.
+for su in none root; do
+	if [ "$su" = none ]; then out="$(env -u SUDO_USER sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; else out="$(SUDO_USER=root sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; fi
+	code=$?
+	left="$(ls -d "$LIB" /private/etc/derm /private/var/lib/derm /private/var/root/.derm-ask.* 2>/dev/null | tr '\n' ' ')"
+	case "$code:$out" in
+		1:*"run through sudo as the person"*) [ -z "$left" ] && ok "a real install with SUDO_USER $su refuses before any change (line 6)" || bad "SUDO_USER $su: refused, but left $left" ;;
+		*) bad "SUDO_USER $su: exit $code: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')" ;;
+	esac
+done
 echo "== one real account chat (M1-4)"
 sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install.out" 2>&1 || { bad "install.sh"; tail -8 "$S/install.out"; exit 1; }
 as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DERM_CI_DAEMON" "$S/log/daemon" &
