@@ -34,6 +34,8 @@ enum Fail {
     Leave,
     /// G2a line 4: the harness fails its pin.
     Harness,
+    /// G2a line 5: the project home cannot be made ready.
+    Home,
 }
 
 struct Fake {
@@ -63,6 +65,11 @@ struct Fake {
     chats: Result<usize, ChatsErr>,
     /// G2a line 4: the program `harness` was asked about.
     harness_asked: Option<String>,
+    /// G2a line 5: `prepare_home`'s arguments, and the `HOME` the keychain
+    /// check ran with.
+    home_asked: Option<(String, String, u32, bool)>,
+    keychain_home: Option<String>,
+    settings_asked: Option<(String, String)>,
 }
 
 impl Fake {
@@ -121,6 +128,9 @@ impl Fake {
             cwd: None,
             chats: Ok(2),
             harness_asked: None,
+            home_asked: None,
+            keychain_home: None,
+            settings_asked: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -182,9 +192,26 @@ impl Host for Fake {
         assert_eq!((uid, gid), (UID, UID));
         self.step("drop_to", Fail::Drop)
     }
-    fn keychain(&mut self, _home: &str, _expected: &str) -> Result<(String, i32), String> {
+    fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String> {
+        assert_eq!(
+            expected,
+            expected_keychain(HOME),
+            "the account's own keychain"
+        );
+        self.keychain_home = Some(home.to_string());
         self.step("keychain", Fail::Keychain)?;
         Ok((self.default_kc.clone(), self.kc_exit))
+    }
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String> {
+        self.home_asked = Some((account_home.into(), project_home.into(), uid, claude));
+        self.step("prepare_home", Fail::Home)?;
+        Ok(vec![])
     }
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String> {
         assert_eq!(uid, UID);
@@ -233,7 +260,7 @@ impl Host for Fake {
         Ok(())
     }
     fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
-        assert_eq!((home, start), (HOME, PROJECT));
+        self.settings_asked = Some((home.into(), start.into()));
         self.step("claude_settings", Fail::Settings)
     }
     fn chdir(&mut self, dir: &str) -> Result<(), String> {
@@ -310,6 +337,9 @@ fn all() -> Vec<&'static str> {
         "walls",
         "drop_to",
         "leave_folder",
+        // G2a line 5 (changed assertion, recorded): the project home is
+        // made ready as the account, before the keychain check reads it.
+        "prepare_home",
         "keychain",
         "claude_settings",
         "write_token",
@@ -370,6 +400,55 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     );
     assert_eq!(h.said.len(), 1, "{:?}", h.said);
     assert!(h.said[0].contains("ran clean"), "{:?}", h.said);
+    // G2a line 5: HOME is the project home, made ready as the account,
+    // and the keychain check sees what the chat sees.
+    assert!(
+        env.iter().any(|(k, v)| k == "HOME" && v == PROJECT),
+        "{env:?}"
+    );
+    assert_eq!(
+        h.home_asked,
+        Some((HOME.to_string(), PROJECT.to_string(), UID, true))
+    );
+    assert_eq!(h.keychain_home.as_deref(), Some(PROJECT));
+    // G2a line 5 (changed assertion, recorded; was (HOME, PROJECT)):
+    // Claude Code's `~` is the project home now, so the organization
+    // settings copy is read there, not in the account home.
+    assert_eq!(
+        h.settings_asked,
+        Some((PROJECT.to_string(), PROJECT.to_string()))
+    );
+}
+
+/// G2a line 5: a chat the helper is given with no project home (CI's own
+/// transport tests start one so) keeps the account home as `HOME`, and no
+/// project home is made ready.
+#[test]
+fn g2a_5_without_a_project_home_home_stays_the_account_home() {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs::default(),
+    };
+    let line = super::super::helper_argv(&spec, PLAN, STORE, true).unwrap();
+    let mut h = Fake::new();
+    let why = run(&mut h, &line[4..]);
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(
+        !h.calls.iter().any(|c| c == "prepare_home"),
+        "{:?}",
+        h.calls
+    );
+    let (_, env) = h.exec.unwrap();
+    assert!(env.iter().any(|(k, v)| k == "HOME" && v == HOME), "{env:?}");
+    assert_eq!(h.keychain_home.as_deref(), Some(HOME));
+    assert_eq!(h.settings_asked, Some((HOME.to_string(), DIR.to_string())));
 }
 
 #[test]
@@ -397,6 +476,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
         (Fail::Walls, "walls"),
         (Fail::Drop, "drop_to"),
         (Fail::Leave, "leave_folder"),
+        (Fail::Home, "prepare_home"),
         (Fail::Keychain, "keychain"),
         (Fail::Token, "write_token"),
     ] {

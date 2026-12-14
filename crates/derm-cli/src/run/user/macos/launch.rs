@@ -228,11 +228,7 @@ pub(crate) fn chat_folder_and_write_roots(
         if w == chat_dir {
             continue;
         }
-        let is_project_home = w
-            .strip_prefix(&format!("{projects}/"))
-            .and_then(|r| r.strip_suffix("/home"))
-            .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some());
-        if !is_project_home {
+        if !is_project_home(home, w) {
             return Err(format!(
                 "the write root {w:?} is not this chat's folder or a project's home \
                  ({projects}/<id>/home)"
@@ -249,6 +245,16 @@ pub(crate) fn chat_folder_and_write_roots(
         }
     }
     Ok(())
+}
+
+/// `w` is one project's home in the account home `home`:
+/// `<home>/projects/<id>/home`, the id one [`derm_core::project::ProjectId`]
+/// parses. The one check of that form, for the write roots and the chat's
+/// `HOME` alike (G2a line 5; HOME review N2).
+pub(crate) fn is_project_home(home: &str, w: &str) -> bool {
+    w.strip_prefix(&format!("{home}/projects/"))
+        .and_then(|r| r.strip_suffix("/home"))
+        .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
 }
 
 /// The chat's profile text (contract C7), built by the helper itself from
@@ -867,9 +873,43 @@ mod tests {
             home: HOME,
             chat: "c1",
             chat_dir: DIR,
+            project_home: None,
             store,
             token: TOKEN,
             plan_env: plan,
+        }
+    }
+
+    /// G2a line 5, test 1: a chat with a project home has it as `HOME`;
+    /// one not of the form the write roots are held to refuses (N2).
+    #[test]
+    fn g2a_5_home_is_the_project_home() {
+        let store = "/private/var/lib/derm/agents/max/signin/claude-code";
+        let project = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/home";
+        let mut s = spec(&[], store);
+        let home = |s: &super::super::ChatEnvSpec<'_>| {
+            chat_env(s).map(|env| env.into_iter().find(|(n, _)| n == "HOME").map(|(_, v)| v))
+        };
+        assert_eq!(
+            home(&s),
+            Ok(Some(HOME.to_string())),
+            "no project: the account home"
+        );
+        s.project_home = Some(project);
+        assert_eq!(home(&s), Ok(Some(project.to_string())));
+        for bad in [
+            "/private/var/lib/derm/agents/max/projects/0123456789abcdef",
+            "/private/var/lib/derm/agents/max/projects/not-an-id/home",
+            "/private/var/lib/derm/agents/max/chats/c1",
+            "/private/var/lib/derm/agents/other/projects/0123456789abcdef/home",
+            "/private/var/lib/derm/agents/max/projects/0123456789abcdef/home/../../x/home",
+        ] {
+            s.project_home = Some(bad);
+            assert!(
+                home(&s).is_err_and(|e| e.contains("project")),
+                "{bad}: {:?}",
+                home(&s)
+            );
         }
     }
 
@@ -996,6 +1036,38 @@ mod tests {
         }
     }
 
+    /// G2a line 5: the rules that pin a project home's keychain view.
+    fn keychain_view(ph: &str) -> String {
+        format!(
+            "; The project home's keychain view, pinned by the helper (G2a line 5)\n\
+             (deny file-write* (subpath \"{ph}/Library/Preferences\"))\n\
+             (deny file-write* (subpath \"{ph}/Library/Keychains\"))\n\
+             (deny file-write* (literal \"{ph}/Library\") (literal \"{ph}/Library/Preferences\"))\n"
+        )
+    }
+
+    /// G2a line 5 (note section 7 (a) 2): with a project home, its
+    /// `Library/Preferences` and `Library/Keychains` and the two names
+    /// `Library` and `Library/Preferences` are closed to writes, after every
+    /// allow (the last match wins); with none, no such rule.
+    #[test]
+    fn g2a_5_the_profile_pins_the_project_homes_keychain_view() {
+        let project = format!("{HOME}/projects/{PID}/home");
+        let roots = vec![project.clone()];
+        let p = ProfileArgs {
+            write_roots: &roots,
+            ..ProfileArgs::default()
+        };
+        let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
+        let view = keychain_view(&project);
+        let at = text
+            .find(&view)
+            .unwrap_or_else(|| panic!("no keychain view in {text}"));
+        assert!(text.rfind("(allow file-write*").unwrap() < at, "{text}");
+        let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        assert!(!bare.contains("Library/Preferences"), "{bare}");
+    }
+
     #[test]
     fn f1_the_helper_builds_the_profile_from_checked_parts_with_its_own_chat_folder() {
         let project = format!("{HOME}/projects/{PID}/home");
@@ -1033,11 +1105,14 @@ mod tests {
                  (allow file-read-metadata (literal \"{HOME}/chats\") (literal \"{HOME}/projects\") (literal \"{HOME}/signin\"))\n"
             )
         };
+        // G2a line 5 (changed assertion, recorded): the profile now ends
+        // with the project home's keychain view, after every allow.
         assert_eq!(
             text,
             format!(
-                "{want}{}",
-                tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))"))
+                "{want}{}{}",
+                tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))")),
+                keychain_view(&project)
             )
         );
         // With no project write root, every project is denied.

@@ -64,6 +64,8 @@ as "$P" "$DERM_CI_DERM" signin mode claude-code auto || bad "derm signin mode"
 # G2a line 4, test 4: the installed Claude Code with its last byte changed
 # (root's, 0755) is refused by the helper's pin check, naming it, and no
 # harness runs.
+# G2a line 5, test 9: the installed copy, kept for the real Claude Code's run.
+cp -p "$LIB/bin/claude" "$S/claude.real"
 cp "$LIB/bin/claude" "$S/claude.other" && printf 'x' | dd of="$S/claude.other" bs=1 seek="$(($(stat -f %z "$S/claude.other") - 1))" conv=notrunc 2>/dev/null
 cmp -s "$LIB/bin/claude" "$S/claude.other" && bad "the changed copy is the same bytes"
 install -o root -g wheel -m 0755 "$S/claude.other" "$LIB/bin/claude"
@@ -77,10 +79,18 @@ rm -f "$S/claude.other"
 # Code's name that says what it finds; the test build pins it as claude.
 install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
 chat() { (cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/chat" 2>&1); echo $? >"$S/code"; }
+# G2a line 5, test 4's plants: another project's home and another chat's
+# folder, the account's, each with a file the chat must not read.
+G="$(id -g "$A")" UA="$(id -u "$A")" OTHER="$H/projects/ffffffffffffffff"
+for d in "$H/projects" "$OTHER" "$OTHER/home" "$H/chats" "$H/chats/ci-other"; do [ -d "$d" ] || install -d -o "$A" -g "$G" -m 0700 "$d"; done
+for f in "$OTHER/home/derm-ci-secret" "$H/chats/ci-other/derm-ci-secret"; do echo secret >"$f" && chown "$A" "$f" && chmod 0600 "$f"; done
+# Test 6's marker and the log's start.
+touch "$S/marker"; sleep 1; T0="$(date '+%Y-%m-%d %H:%M:%S')"
 chat -p hi &
 for _ in $(seq 1 100); do ls "$H"/chats/*/token >/dev/null 2>&1 && break; [ -s "$S/code" ] && break; sleep 0.1; done
 sleep 2
 (umask 077; cat "$H"/chats/*/token 2>/dev/null | tr -d '\n' >"$S/tok")
+CHAT="$(basename "$(dirname "$(ls "$H"/chats/*/token 2>/dev/null | head -1)")")"
 ps -axww -o args >"$S/ps"
 sleep 10; touch "$S/go"; wait %2 2>/dev/null; wait $! 2>/dev/null
 sed 's/^/    /' "$S/log/chat" | cut -c1-1500
@@ -104,6 +114,33 @@ has "otlp=[1-5][0-9][0-9]" "the chat reaches the daemon's OTLP port"
 has "net=curl: " "the chat resolves no host"
 has "addr=curl: .*000" "the chat reaches no public address"
 has "store=ls: .*not permitted" "the sign-in store is closed to another program"
+echo "== G2a line 5: the chat's HOME"
+has "home=$H/projects/[0-9a-f]*/home stat=$UA 700$" "HOME is the project home, the account's, 0700 (test 2)"
+has "write-home=yes$" "the chat writes its HOME (test 2)"
+has "default-keychain=$H/Library/Keychains/derm.keychain-db $" "the chat's default keychain is the account's own (test 3)"
+for k in add unlock create; do has "kc-$k=exit=[1-9]" "security $k-keychain-item fails, within 2 s and without a dialog's wait (test 3)"; done
+for k in plist kcnew mvprefs mvlib chmod link; do has "pin-$k=no$" "the chat cannot change its keychain view: $k (test 3)"; done
+has "default-keychain-after=$H/Library/Keychains/derm.keychain-db $" "after the chat makes its own keychain, the default is still the account's (test 3)"
+note "the chat's own keychain (allowed): $(grep '^S own-kc=' "$S/log/chat")"
+has "read-other-project=no$" "another project's home is closed to the chat's reads (test 4, a verification)"
+has "read-other-chat=no$" "another chat's folder is closed to the chat's reads (test 4, a verification)"
+has "read-own-home=yes$" "the chat reads its own HOME (test 4)"
+rm -rf "$OTHER"
+PHOME="$(ls -d "$H"/projects/[0-9a-f]*/home 2>/dev/null | head -1)"
+# P2: which form the keychain's name takes in each preference file.
+dbname() { plutil -p "$1" 2>&1 | grep -i 'dbname' | tr -s ' ' | tr '\n' ' '; }
+note "P2, the account home's file (written by the installer with HOME the account home): $(dbname "$H/Library/Preferences/com.apple.security.plist")"
+note "P2, the project home's file (written by the helper): $(dbname "$PHOME/Library/Preferences/com.apple.security.plist")"
+sa="$(log show --start "$T0" --style compact --predicate 'process == "SecurityAgent"' 2>/dev/null | grep -v '^Filtering' | grep -c SecurityAgent)"
+[ "$sa" = 0 ] && ok "no SecurityAgent entry during the chat (test 3)" || bad "SecurityAgent logged $sa lines during the chat"
+# Test 6 (H4): the inventory around the chat (note section 6).
+u="$(find "$PH" -user "$UA" 2>/dev/null | head -5 | tr '\n' ' ')"
+[ -z "$u" ] && ok "no file under the person's home is $A's (test 6)" || bad "$A's files under the person's home: $u"
+n="$(find "$PH" -mindepth 1 \( -path "$PH/Library" -o -path "$PH/.derm" \) -prune -o -newer "$S/marker" -print 2>/dev/null | head -5 | tr '\n' ' ')"
+[ -z "$n" ] && ok "nothing under the person's home outside Library and .derm changed during the chat (test 6)" || bad "changed under the person's home during the chat: $n"
+lg="$(log show --start "$T0" --style compact --predicate "eventMessage CONTAINS \"derm-$CHAT\"" 2>/dev/null | grep -v '^Filtering')"
+note "log lines tagged derm-$CHAT: $(printf '%s\n' "$lg" | grep -c "derm-$CHAT") (the chat's own refused probes are among them)"
+printf '%s\n' "$lg" | grep -qF "$PH/" && bad "a sandbox denial of the chat names the person's home" || ok "no sandbox denial of the chat names the person's home (test 6)"
 [ "$(cat "$S/code")" = 0 ] && ok "derm run: exit 0" || bad "derm run: exit $(cat "$S/code")"
 # The gate without a daemon must deny (fail closed). It has no daemon here:
 # the person's socket is closed to the account. That is open (M1-5): a chat
@@ -131,6 +168,83 @@ d="$(ls -d "$H"/projects/*/home)/.claude"
 as "$A" /bin/mkdir "$d" && printf '{"disableAllHooks":true}' | as "$A" /usr/bin/tee "$d/settings.local.json" >/dev/null || bad "the test's settings file"
 refused "a chat whose project home turns hooks off (M15R-3)" claude-code "settings.local.json sets \"disableAllHooks\""
 as "$A" /bin/rm "$d/settings.local.json"
+
+# G2a line 5, test 7 (P3): links planted as the account, outside any
+# sandbox, before a start of the same project. Each start refuses naming the
+# link, or replaces the name without following it, and nothing is written at
+# a link's target. Then no fresh HOME of security's is left (P1).
+echo "== G2a line 5: links in the project home"
+sum() { shasum -a 256 "$1" 2>/dev/null | cut -c1-64; }
+aside() { as "$A" /bin/mv "$PHOME/$1" "$PHOME/$1.ci" 2>/dev/null; }
+back() { as "$A" /bin/rm -f "$PHOME/$1"; as "$A" /bin/mv "$PHOME/$1.ci" "$PHOME/$1" 2>/dev/null; }
+kc0="$(sum "$H/Library/Preferences/com.apple.security.plist")"
+aside Library
+as "$A" /bin/ln -s "$H/Library" "$PHOME/Library" || bad "the Library link"
+refused "a project home whose Library is a link (test 7)" claude-code "Library is a link"
+back Library
+[ "$(sum "$H/Library/Preferences/com.apple.security.plist")" = "$kc0" ] && ok "the account home's own preference file is unchanged (test 7)" || bad "the account home's preference file changed"
+as "$A" /bin/mkdir -p "$PHOME/Library"
+aside Library/Preferences
+as "$A" /bin/ln -s "$H" "$PHOME/Library/Preferences" || bad "the Preferences link"
+refused "a project home whose Library/Preferences is a link (test 7)" claude-code "Preferences is a link"
+back Library/Preferences
+[ -e "$H/com.apple.security.plist" ] && bad "a preference file was written in the account home" || ok "nothing was written at the Preferences link's target (test 7)"
+printf 'export CI=1\n' | as "$A" /usr/bin/tee "$H/.zshrc" >/dev/null
+zs="$(sum "$H/.zshrc")"
+aside .claude.json
+as "$A" /bin/ln -s "$H/.zshrc" "$PHOME/.claude.json" || bad "the .claude.json link"
+chat -p hi
+if [ "$(sum "$H/.zshrc")" = "$zs" ] && [ -f "$PHOME/.claude.json" ] && [ ! -L "$PHOME/.claude.json" ]; then ok "a .claude.json link is replaced as a name and its target is unchanged (test 7)"; else
+	bad "a .claude.json link: exit $(cat "$S/code"), target $(sum "$H/.zshrc"), name $(ls -l "$PHOME/.claude.json" 2>&1)"
+	tail -4 "$S/log/chat" | cut -c1-600 | sed 's/^/    /'
+fi
+back .claude.json
+aside .claude
+as "$A" /bin/ln -s "$H" "$PHOME/.claude" || bad "the .claude link"
+refused "a project home whose .claude is a link (test 7)" claude-code ".claude/.config.json"
+back .claude
+[ -e "$H/.config.json" ] && bad "a file was written at the .claude link's target" || ok "nothing was written at the .claude link's target (test 7)"
+left="$(ls -d "$H"/.derm-kc-* 2>/dev/null | tr '\n' ' ')"
+[ -z "$left" ] && ok "no fresh HOME of security's is left in the account home (P1)" || bad "left in the account home: $left"
+
+# G2a line 5, test 8: Linux's .claude.json refusals, on macOS.
+aside .claude.json
+printf '[1]' | as "$A" /usr/bin/tee "$PHOME/.claude.json" >/dev/null
+refused "a .claude.json that is not a JSON object (test 8)" claude-code "Claude Code would run its onboarding and exit"
+back .claude.json
+as "$A" /bin/mkdir "$PHOME/.claude.json.lock"
+refused "a held .claude.json.lock (test 8)" claude-code "derm merges its keys only under Claude Code's own lock"
+as "$A" /bin/rmdir "$PHOME/.claude.json.lock"
+as "$A" /bin/mkdir -p "$PHOME/.claude" && printf '{}' | as "$A" /usr/bin/tee "$PHOME/.claude/.config.json" >/dev/null
+chat -p hi
+if [ ! -e "$PHOME/.claude/.config.json" ] && ls "$PHOME"/.claude/.config.json.derm-aside-* >/dev/null 2>&1; then ok "a .claude/.config.json is moved aside (test 8)"; else
+	bad "a .claude/.config.json: exit $(cat "$S/code"); $(ls -a "$PHOME/.claude" 2>&1 | tr '\n' ' ')"
+fi
+
+# G2a line 5, test 9: the real pinned Claude Code in the account chat, no
+# sign-in, bounded at 60 s and then stopped by derm run's own stop (SIGTERM
+# to derm run, which passes it on and records run.stop).
+echo "== G2a line 5: the real Claude Code"
+if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O; then
+	install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
+	rm -f "$S/code"; touch "$S/marker9"; sleep 1
+	chat -p hi &
+	sleep 10
+	if [ -s "$S/code" ]; then note "the real Claude Code ended within 10 s: exit $(cat "$S/code")"; else ok "the real Claude Code is still running after 10 s (test 9)"; fi
+	for _ in $(seq 1 50); do [ -s "$S/code" ] && break; sleep 1; done
+	[ -s "$S/code" ] || { pkill -TERM -u "$P" -f "built/derm run claude-code" ; for _ in $(seq 1 15); do [ -s "$S/code" ] && break; sleep 1; done; }
+	wait $! 2>/dev/null
+	[ -s "$S/code" ] && note "derm run ended: exit $(cat "$S/code")" || bad "derm run did not end 15 s after its stop"
+	tail -6 "$S/log/chat" | cut -c1-600 | sed 's/^/    /'
+	grep -qi 'onboarding\|choose the text style\|select.*theme' "$S/log/chat" && bad "Claude Code went into its onboarding" || ok "Claude Code did not go into its onboarding (test 9)"
+	grep -q '"hasCompletedOnboarding": *true' "$PHOME/.claude.json" 2>/dev/null && ok "HOME/.claude.json keeps hasCompletedOnboarding (test 9)" || bad "HOME/.claude.json: $(head -c 300 "$PHOME/.claude.json" 2>&1)"
+	note "Claude Code's files in HOME: $(ls -a "$PHOME" "$PHOME/.claude" 2>&1 | tr '\n' ' ' | cut -c1-600)"
+	out="$(find "$H" -newer "$S/marker9" -user "$UA" \( -path "$PHOME" -o -path "$H/chats" -o -path "$H/signin" \) -prune -o -type f -print 2>/dev/null | head -5 | tr '\n' ' ')"
+	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, the chats and the store (test 9)" || bad "written outside HOME: $out"
+	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is derm run's stop or Claude Code's own, not a crash (test 9)"
+else
+	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
+fi
 
 echo
 echo "root-macos-chat: $PASSED passed, $FAILED failed"

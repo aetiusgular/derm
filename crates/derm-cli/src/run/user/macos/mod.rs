@@ -33,6 +33,8 @@
 /// `derm run`'s side of an account chat (I-3): `chat::prepare`, `chat::finish`.
 pub(crate) mod chat;
 pub(crate) mod helper;
+/// G2a line 5: the project home made ready as the chat's `HOME`.
+pub(crate) mod home;
 /// The per-account lock (C2 (5)): `lock::lock_account`.
 /// The plan's values to the helper (the design), the line, the
 /// environment: `launch.rs`.
@@ -169,6 +171,11 @@ pub(crate) struct ChatEnvSpec<'a> {
     pub chat: &'a str,
     /// The chat's own folder, by its real path.
     pub chat_dir: &'a str,
+    /// G2a line 5: the project's home `<home>/projects/<id>/home`, the
+    /// chat's `HOME` when there is one (a chat `derm run` starts always has
+    /// one); `None` keeps the account home, as the helper's own transport
+    /// tests start it.
+    pub project_home: Option<&'a str>,
     /// The harness's sign-in store folder (contract C10); Claude Code reads
     /// it from `CLAUDE_SECURESTORAGE_CONFIG_DIR` (B0 R5, V by run).
     pub store: &'a str,

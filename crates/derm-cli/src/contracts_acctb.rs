@@ -415,6 +415,7 @@ fn env_spec<'a>(plan: &'a [(String, String)]) -> ChatEnvSpec<'a> {
         home: HOME,
         chat: CHAT,
         chat_dir: CHAT_DIR,
+        project_home: None,
         store: STORE,
         token: TOKEN,
         plan_env: plan,

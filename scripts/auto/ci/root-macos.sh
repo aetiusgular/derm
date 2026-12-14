@@ -336,6 +336,10 @@ starts_block() {
 	pfctl -d >/dev/null 2>&1
 	sh "$pkg/install.sh" --account "${ISLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/second.out" 2>&1 && ok "a second account's install with pf off: exit 0" || { bad "a second account's install with pf off"; tail -4 "$S/second.out" | sed 's/^/    /'; }
 	pfctl -s info 2>/dev/null | grep -q '^Status: Enabled' && ok "and pf is on after it" || bad "pf is off after the second install"
+	# G2a line 5, test 5 (H3, a verification): the second account cannot
+	# read the first's project home, by the mode bits alone.
+	for d in "$h/projects" "$h/projects/0123456789abcdef" "$h/projects/0123456789abcdef/home"; do [ -d "$d" ] || install -d -o "$I" -g "$(id -g "$I")" -m 0700 "$d"; done
+	out="$(as "${I}b" /bin/ls "$h/projects/0123456789abcdef/home" 2>&1)" && bad "${I}b read $I's project home" || { case "$out" in *"Permission denied"*) ok "${I}b cannot read $I's project home (test 5)" ;; *) bad "${I}b and $I's project home: $out" ;; esac; }
 	# install.sh put derm's copies in again, and the real codex over the
 	# stand-in (S4: it keeps only real pins); the stand-in goes back.
 	harness_copies "after a second account's install"

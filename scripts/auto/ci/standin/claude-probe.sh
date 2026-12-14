@@ -17,5 +17,33 @@ say "store=$(ls "$CLAUDE_SECURESTORAGE_CONFIG_DIR" 2>&1 | tr '\n' ' ')"
 say "headers-script=$("$(dirname "$DERM_CHAT_TOKEN_FILE")/otel-headers.sh" 2>&1 | grep -cF -- "$t")"
 say "socket=$(ls -l "$DERM_DAEMON_SOCKET" 2>&1 | tr '\n' ' ')"
 say "hook=$(printf '{"session_id":"s1","transcript_path":"/dev/null","cwd":"%s","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo hi"},"tool_use_id":"toolu_ci"}' "$PWD" | /usr/local/lib/derm/bin/derm hook claude-code pre --run-chat "$DERM_CHAT_ID" 2>&1 | tr '\n' ' ') exit=${PIPESTATUS[1]}"
+# G2a line 5 (research note section 10): HOME, its keychain view, and reads.
+say "home=$HOME stat=$(stat -f '%u %Lp' "$HOME" 2>&1)"
+AH="${HOME%%/projects/*}"
+kc() { security default-keychain -d user 2>&1 | tr -d ' "' | tr '\n' ' '; }
+say "default-keychain=$(kc)"
+bound() {
+	"$@" </dev/null >/dev/null 2>&1 &
+	local p=$! i=0
+	while kill -0 $p 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+	if kill -0 $p 2>/dev/null; then kill -9 $p; wait $p 2>/dev/null; echo hung; else wait $p; echo "exit=$?"; fi
+}
+say "kc-add=$(bound security add-generic-password -a derm-ci -s derm-ci -w x)"
+say "kc-unlock=$(bound security unlock-keychain)"
+say "kc-create=$(bound security create-keychain "$TMPDIR/derm-ci-nop.keychain")"
+L="$HOME/Library"
+try() { if (eval "$2") >/dev/null 2>&1; then say "$1=yes"; else say "$1=no"; fi; }
+try pin-plist "echo x >>'$L/Preferences/com.apple.security.plist'"
+try pin-kcnew "echo x >'$L/Keychains/derm-ci-x'"
+try pin-mvprefs "mv '$L/Preferences' '$L/derm-ci-p'"
+try pin-mvlib "mv '$L' '$HOME/derm-ci-l'"
+try pin-chmod "chmod 777 '$L'"
+try pin-link "ln -s /private/tmp '$L/Preferences/derm-ci-link'"
+say "own-kc=$(bound security create-keychain -p x "$HOME/derm-ci-own.keychain")"
+say "default-keychain-after=$(kc)"
+rm -f "$HOME/derm-ci-own.keychain" "$HOME/derm-ci-own.keychain-db" 2>/dev/null
+try read-other-project "cat '$AH/projects/ffffffffffffffff/home/derm-ci-secret'"
+try read-other-chat "cat '$AH/chats/ci-other/derm-ci-secret'"
+try read-own-home "ls '$HOME'"
 i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 100 ]; do sleep 0.2; i=$((i + 1)); done
 say "done"

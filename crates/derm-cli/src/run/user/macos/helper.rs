@@ -119,6 +119,18 @@ pub(crate) trait Host {
     /// `security default-keychain -d user`'s path and `security
     /// show-keychain-info <expected>`'s exit, as the account.
     fn keychain(&mut self, home: &str, expected: &str) -> Result<(String, i32), String>;
+    /// G2a line 5, as the account after the drop: the project home made
+    /// ready as the chat's `HOME` (`home::prepare_home_at`): its `Library`
+    /// folders, the keychain preference file pinning the account's own
+    /// keychain, and for Claude Code (`claude`) `.claude.json`'s merge.
+    /// Returns the notes to say.
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String>;
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String>;
     /// P3B-R2, as root before the drop: makes `<home>/<rel>`'s last part
     /// a folder of the account's (`uid`, `gid`), 0700, reaching it from
@@ -692,6 +704,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         home: &a.home,
         chat: &a.chat,
         chat_dir: &a.chat_dir,
+        project_home: None,
         store: &a.store,
         token: &token,
         plan_env: &plan_env,
@@ -1249,6 +1262,23 @@ impl Host for RealHost {
             .to_string();
         let i = run(&["show-keychain-info", expected])?;
         Ok((path, i.status.code().unwrap_or(-1)))
+    }
+
+    fn prepare_home(
+        &mut self,
+        account_home: &str,
+        project_home: &str,
+        uid: u32,
+        claude: bool,
+    ) -> Result<Vec<String>, String> {
+        super::home::prepare_home_at(
+            account_home,
+            project_home,
+            uid,
+            &expected_keychain(account_home),
+            claude,
+            &mut super::home::run_security,
+        )
     }
 
     fn write_token(&mut self, path: &str, token: &str, uid: u32) -> Result<(), String> {
