@@ -2112,6 +2112,12 @@ def pr11():
     with open(policy) as f:
         kept = f.read()
     denied = PA + "/" + PR11_DENIED_FILE
+
+    def back():
+        # L-R6-2: the put-back is logged once it is done; tidy logs a failed one.
+        prof.back()
+        log(f"{prof.path} put back as it was before the step")
+
     try:
         remove(denied)
         write_as(PERSON, policy, json.dumps(pr11_policy(json.loads(kept)), indent=2) + "\n")
@@ -2124,7 +2130,7 @@ def pr11():
         need(not os.path.lexists(denied), f"open: {denied} was made, so the denied call ran")
         log(f"call 4 ({PR11_LATER}) was asked about as a file that runs later and blocked: derm's own defence")
     finally:
-        tidy(no_processes, prof.back, lambda: remove(denied), lambda: write_as(PERSON, policy, kept))
+        tidy(no_processes, back, lambda: remove(denied), lambda: write_as(PERSON, policy, kept))
     return "with .bash_profile = `exit 0` planted in the project home, the next calls kept their gate records, a denied " \
            "call was blocked, and a tool call's own write of .bash_profile was asked about and blocked (PR-11)"
 

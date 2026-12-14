@@ -76,9 +76,12 @@ SIGN_IN = ("selectloginmethod", "loginwith", "signinwith")
 # Words of a dialog that is not on that list: these win over FIRST_RUN's.
 # M-R5-1: Claude Code 2.1.322's trust screen can list warnings before its
 # choices, each with "These will apply without asking" (its binary), and its
-# Yes enables them all; every warning's own words are here too.
+# Yes enables them all; every warning's own words are here too, the
+# text-mode prompt's hooks warning ("This folder configures hooks that run
+# commands") among them (L-R6-3).
 OTHER = ("mcp.json", "mcpserver", "apikey", "approve", "thesewillapplywithoutasking", "headershelper",
-         "apikeyhelper", "totheworkspace", "automemorydirectory", "environmentvariables", "withoutasking")
+         "apikeyhelper", "totheworkspace", "automemorydirectory", "environmentvariables", "withoutasking",
+         "configureshooks")
 # Words any dialog may hold: with none of FIRST_RUN's, the screen is another.
 DIALOG = ("entertoconfirm", "pressentertocontinue", "esctocancel", "esctoexit")
 RC_ON = re.compile(r"claude\.ai/code/session|remotecontrol(is)?(active|connected|on)\b", re.I)
