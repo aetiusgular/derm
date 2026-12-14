@@ -144,20 +144,16 @@ pub(crate) fn lines_for(
         return Vec::new();
     }
     let driven = match harness {
+        "codex" if !sbx => return start_lines(words, codex_home),
         "codex" => driver_word(words).is_some(),
         "claude-code" => claude_driven(words),
         _ => false,
     };
-    let line = match (driven, sbx, harness) {
-        (false, ..) => None,
-        (true, true, _) => Some(DRIVEN_SBX),
-        (true, false, "codex") => Some(DRIVEN_OWN),
-        (true, false, _) => Some(DRIVEN_OWN_CLAUDE),
-    };
-    let env = (harness == "codex" && !sbx)
-        .then(|| env_line(codex_home))
-        .flatten();
-    line.map(str::to_string).into_iter().chain(env).collect()
+    match (driven, sbx) {
+        (false, _) => Vec::new(),
+        (true, true) => vec![DRIVEN_SBX.to_string()],
+        (true, false) => vec![DRIVEN_OWN_CLAUDE.to_string()],
+    }
 }
 
 #[cfg(test)]
