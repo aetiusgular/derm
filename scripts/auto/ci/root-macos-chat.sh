@@ -334,9 +334,18 @@ case "$(sline a-base hook-a)" in *'"permissionDecision":"allow"'*) ok "control: 
 case "$(sline a-base hook-d)" in *'"permissionDecision":"deny"'*) ok "this chat's hook gets the daemon's deny (test 6)" ;; *) bad "hook-d: $(sline a-base hook-d)" ;; esac
 case "$(sline a-base hook-n)" in *'"permissionDecision":"deny"'*) ok "with no approver, the hook gets the daemon's no (test 6)" ;; *) bad "hook-n: $(sline a-base hook-n)" ;; esac
 note "the approver: $(tr '\n' ' ' <"$S/log/approver-base" | cut -c1-400)"
+# The gate's record is an `approval` with the call's toolUseId
+# (gate/serve/mod.rs:640-646); the harness's own `tool.call` comes after a
+# call runs, and the stand-in runs none.
 for id in toolu_ci_a toolu_ci_d toolu_ci_n; do
-	n="$(printf '%s\n' "$TAIL" | grep '"tool.call"' | grep -c "$id")"
-	[ "$n" = 1 ] && ok "one record for $id (test 6)" || bad "$n records for $id"
+	n="$(printf '%s\n' "$TAIL" | python3 -c 'import json,sys
+n=0
+for l in sys.stdin:
+    try: e=json.loads(l).get("event") or {}
+    except ValueError: continue
+    if e.get("kind")=="approval" and (e.get("detail") or {}).get("toolUseId")==sys.argv[1]: n+=1
+print(n)' "$id")"
+	[ "$n" = 1 ] && ok "one gate record for $id (test 6)" || bad "$n gate records for $id: $(printf '%s\n' "$TAIL" | grep -o '"kind":"[^"]*"' | sort | uniq -c | tr '\n' ' ')"
 done
 [ "$(cnt unplaced)" = 0 ] && [ "$(cnt refused)" = 0 ] && [ "${COUNTS:+x}" = x ] && [ "$(cnt ours)" -ge 3 ] 2>/dev/null && ok "every connection of the chat's own was placed as ours: $COUNTS (test 6, M-3)" || bad "placement: $COUNTS"
 got_reply "$R7O" && bad "another account's process reached the daemon: $R7O" || ok "another account's process outside any sandbox gets nothing (test 7)"
