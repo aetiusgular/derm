@@ -533,8 +533,8 @@ class CodexPrompt(unittest.TestCase):
 
     def test_the_prompts(self):
         self.assertEqual(s.summary(self.TEXT.splitlines())["prompts"], 1)
-        claude = "Opening browser to sign in\u2026\r\nBrowser didn't open? Use the url below to sign in\r\n\x1b[2mhttps://x\x1b[0m\r\n" \
-                 "\x1b[1mPaste code here > \x1b[0m"
+        claude = ("Opening browser to sign in\u2026\r\nBrowser didn't open? Use the url below to sign in\r\n"
+                  "\x1b[2mhttps://x\x1b[0m\r\n\x1b[1mPaste code here > \x1b[0m")
         self.assertEqual(s.summary(claude.splitlines())["prompts"], 1)
         self.assertEqual(s.summary(["Not logged in", "error sending request"])["prompts"], 0)
 
@@ -801,7 +801,7 @@ class ControlLine(unittest.TestCase):
         trace = Path(d, "ctl.strace")
         trace.write_text("\n".join([
             '5000  chdir("/tmp")                     = 0',
-            f'5000  execve("/usr/bin/sudo", ["sudo", "-n"], 0x7ffd /* 3 vars */) = 0',
+            '5000  execve("/usr/bin/sudo", ["sudo", "-n"], 0x7ffd /* 3 vars */) = 0',
             '5001  chdir("/")                        = 0',
             f'5001  execve("{CLAUDE}", ["{CLAUDE}", "--settings", "{{}}", "--setting-sources=", "-p", "x"], '
             "0x7ffd /* 9 vars */) = 0"]) + "\n")
@@ -911,7 +911,8 @@ class MainAsTheStepCallsIt(unittest.TestCase):
                 for owner, code in codes(f.__code__, n) if set(code.co_varnames) & names}
         self.assertEqual(hits, {})
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff is not installed here")
+    @unittest.skipUnless(shutil.which("ruff"), "ruff is not installed here; CI's auto job installs it "
+                                               "(ci.yml: pip install ruff==0.16.9), so it runs there")
     def test_ruff_finds_no_name_used_before_it_is_bound(self):
         """R12-L1: pyflakes' checks (ruff F) over tests/vm, F823 among them,
         which names e2f622a1's `trace` at main:591."""
@@ -990,6 +991,20 @@ class MainAsTheStepCallsIt(unittest.TestCase):
             p = self.cli("verdict", bad, "0,0,yes", "0,0,yes", "yes", "1", "1", "0", "0", str(l1))
             self.assertEqual((p.returncode, p.stderr), (1, ""), bad)
             self.assertIn("NOT SETTLED: status never started claude", p.stdout, bad)
+
+    def test_a_helper_count_not_made_is_not_settled(self):
+        """R13-L1 (round 13): a helper_ran that is not digits was never
+        counted, so it never reads as 0 (the helper did not run): NOT
+        SETTLED, with the verbs' trace counts as they are."""
+        l1 = self.d / "l1"
+        l1.write_text("ok: a\n")
+        for bad in ("-,0,yes", ",0,yes"):
+            p = self.cli("verdict", "0,0,yes", bad, "0,0,yes", "yes", "1", "1", "0", "0", str(l1))
+            self.assertEqual((p.returncode, p.stderr), (1, ""), bad)
+            self.assertIn("NOT SETTLED: logout: helper_ran was not counted", p.stdout, bad)
+        # A helper counted as run elsewhere still reads M1 first.
+        p = self.cli("verdict", "1,0,yes", "-,0,yes", "0,0,yes", "yes", "1", "1", "0", "0", str(l1))
+        self.assertIn("M1 reachable", p.stdout)
 
     def test_a_count_with_no_trace_prints_dashes(self):
         """R12-N1: a control's line has no trace to count, so its

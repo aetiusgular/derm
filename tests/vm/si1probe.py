@@ -495,6 +495,10 @@ def verdict(verbs, flag_ran, project_ran, f2live_ran, f2_ran, f2_project):
     """(exit code, message): the verbs first, then the controls."""
     if any(n or x for n, x, _ in verbs.values()):
         return 1, "a sign-in verb ran the planted project apiKeyHelper (M1 reachable)"
+    uncounted = [v for v, (n, _, _) in verbs.items() if n is None]
+    if uncounted:
+        # R13-L1: a helper count that was not made says nothing either way.
+        return 1, "NOT SETTLED: " + "; ".join(f"{v}: helper_ran was not counted" for v in uncounted)
     never = [v for v, (_, _, s) in verbs.items() if s != "yes"]
     if never:
         return 1, f"NOT SETTLED: {' '.join(never)} never started claude"
@@ -602,7 +606,8 @@ def main(argv):
             # is no count: such a verb has no "yes", so it reads as never
             # started, NOT SETTLED.
             n, x, s = v.split(",")
-            verbs[name] = (int(n) if n.isdigit() else 0, int(x) if x.isdigit() else 0, s or "-")
+            # R13-L1: a helper_ran not counted is None, never 0.
+            verbs[name] = (int(n) if n.isdigit() else None, int(x) if x.isdigit() else 0, s or "-")
         flag, project, live, f2, f2p, l1 = argv[4:10]
         m1 = verdict(verbs, flag, int(project), int(live), int(f2), int(f2p))
         try:
