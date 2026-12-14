@@ -162,9 +162,13 @@ fn the_lines_are_for_a_codex_chat_of_your_own_only() {
     // Changed for Tony's word of 13 Dec 15:48 (G4 v6): under sbx the
     // driven-chat line is said too, in its sbx wording; the .env notice is
     // not, since the VM's Codex home is not yours (this said "empty").
+    // Changed again for V-1 of the v6 review: a Codex chat under sbx gets
+    // its own VM line, since the VM's Codex gate is derm's plugin in the
+    // agent's own config.toml, which the program can turn off (this said
+    // DRIVEN_SBX, the Claude Code line).
     assert_eq!(
         lines_for("codex", false, true, &words, &dir),
-        vec![DRIVEN_SBX.to_string()]
+        vec![DRIVEN_SBX_CODEX.to_string()]
     );
     assert!(lines_for("codex", false, true, &[], &dir).is_empty());
     // A Codex word does not make another agent's chat a driven one.
@@ -231,6 +235,33 @@ fn the_claude_code_line_says_what_the_program_can_do() {
     assert!(
         !DRIVEN_OWN_CLAUDE.contains("sign-in"),
         "{DRIVEN_OWN_CLAUDE}"
+    );
+}
+
+/// V-1 of the v6 review: in sbx's VM Codex's gate is derm's plugin in the
+/// agent's own `config.toml` (`run/boundary/sbx.rs:659`;
+/// `packaging/sbx-kit/codex/setup.sh:17-25`), so the program can turn it off
+/// through `thread/start`'s `config` map, as outside (Codex
+/// `config_manager.rs:704-711`). The line says DRIVEN_OWN's content, worded
+/// for the VM.
+#[test]
+fn codexs_sbx_line_says_the_program_can_turn_the_gate_off_in_the_vm() {
+    assert!(DRIVEN_SBX_CODEX.starts_with("derm run: a program drives this chat: "));
+    for words in [
+        "sbx's VM",
+        "turn derm's gate off",
+        "save a sign-in",
+        ".env in the VM's Codex home",
+        "the VM stays the boundary",
+    ] {
+        assert!(
+            DRIVEN_SBX_CODEX.contains(words),
+            "{words}: {DRIVEN_SBX_CODEX}"
+        );
+    }
+    assert!(
+        !DRIVEN_SBX_CODEX.contains("your Codex home"),
+        "{DRIVEN_SBX_CODEX}"
     );
 }
 

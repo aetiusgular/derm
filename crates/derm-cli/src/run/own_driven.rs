@@ -22,6 +22,9 @@
 //!   claude/install.sh`), which held against the same message in C41
 //!   (`claude-2-file`); derm already says the agent has sudo in the VM and
 //!   could remove it (`run/boundary/sbx.rs`). The sbx line says that.
+//!   Codex's gate in the VM is derm's plugin in the agent's own
+//!   `config.toml` (`run/boundary/sbx.rs:659`), which the program can turn
+//!   off, so Codex gets its own VM line (V-1 of the v6 review).
 //!
 //! Codex:
 //! What the program can do, V by read at Codex `rust-v0.167.2`
@@ -90,7 +93,13 @@ pub(crate) fn claude_rc_word(words: &[String]) -> Option<&str> {
 /// The one line for a Claude Code chat of your own that a program drives.
 pub(crate) const DRIVEN_OWN_CLAUDE: &str = "derm run: a program drives this chat: in a Claude Code chat of your own, with no agent account, that program can turn derm's gate off and answer Claude Code's permission asks itself, so the chat can change settings and hooks that later Claude Code chats read; derm does not stop it.";
 
-/// The one line for a driven chat under sbx, Codex or Claude Code.
+/// The one line for a driven Codex chat under sbx (V-1 of the v6 review).
+/// In the VM Codex's gate is derm's plugin in the agent's own `config.toml`
+/// (`run/boundary/sbx.rs:659`), which `thread/start`'s `config` map can turn
+/// off as it can outside.
+pub(crate) const DRIVEN_SBX_CODEX: &str = "derm run: a program drives this chat: in sbx's VM that program can turn derm's gate off, save a sign-in there and write .env in the VM's Codex home, which later Codex starts in that VM read; derm does not stop it; the VM stays the boundary.";
+
+/// The one line for a driven Claude Code chat under sbx.
 pub(crate) const DRIVEN_SBX: &str = "derm run: a program drives this chat: in sbx's VM the agent has sudo and could remove derm's gate, and that program, not you, tells the agent what to do; what the program does by itself, derm does not gate; the VM stays the boundary.";
 
 /// The Codex home as Codex finds it (`utils/home-dir/src/lib.rs:13-60`):
@@ -168,6 +177,7 @@ pub(crate) fn lines_for(
     };
     match (driven, sbx) {
         (false, _) => Vec::new(),
+        (true, true) if harness == "codex" => vec![DRIVEN_SBX_CODEX.to_string()],
         (true, true) => vec![DRIVEN_SBX.to_string()],
         (true, false) => vec![DRIVEN_OWN_CLAUDE.to_string()],
     }
