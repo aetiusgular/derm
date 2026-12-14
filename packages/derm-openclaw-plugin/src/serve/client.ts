@@ -678,16 +678,22 @@ export class GateServe {
   }
 }
 
-const REGISTRY = Symbol.for("derm.gateServe.v1");
+/**
+ * This module's own co-processes, by agent and folder. Never on `globalThis`:
+ * the shared registry there (`Symbol.for("derm.gateServe.v1")`) let an
+ * extension loaded after derm's put its own co-process in, and every call
+ * then got its "allow", with no record (high finding of the lane 4 review,
+ * G3). Pi loads each extension file on its own (jiti, no module cache), so
+ * the gate and the memory extension now start one co-process each.
+ */
+const OWN = new Map<string, GateServe>();
 
 /**
- * One co-process per agent per host process, shared by every extension of
- * the package that asks (Pi loads each extension file on its own; the
- * registry on `globalThis` keeps them to one co-process).
+ * One co-process per agent and folder for the extension that loaded this
+ * module, made here and held in this module alone.
  */
 export function sharedServe(options: ServeOptions): GateServe {
-  const g = globalThis as unknown as { [REGISTRY]?: Map<string, GateServe> };
-  const map = (g[REGISTRY] ??= new Map());
+  const map = OWN;
   const key = `${options.agent}\0${options.cwd()}`;
   let s = map.get(key);
   if (s === undefined || s.closed) {
