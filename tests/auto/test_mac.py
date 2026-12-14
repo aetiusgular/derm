@@ -1018,6 +1018,22 @@ class UndoGrant(unittest.TestCase):
         self.assertEqual([k for k, _, _ in self.sent], ["mac-undo-spent:" + rid])
         self.assertEqual(json.loads(box.read_text()), [])
 
+    def test_an_undo_the_mac_refused_says_it_never_ran_and_the_grant_is_spent(self):
+        """Review round 25: mac-run's refusal (64, its list has no undo) or
+        its floor (75) is before the step runs, so the undo never ran."""
+        for rc, word in ((64, "refused"), (75, "floor")):
+            with self.subTest(rc=rc):
+                self.sent = []
+                rid = "m-20261213-19%02d" % rc
+                self.regrant(True, 1800000000 + rc)
+                self.handle(rid, {"undo": (rc, "mac-run: %s: no step run\n" % word)})
+                (key, line, priority), = self.sent
+                self.assertIn("never ran", line)
+                self.assertIn("grant is spent anyway", line)
+                self.assertNotIn("used the allowUndo grant", line)
+                self.assertLessEqual(len(line), 200)
+                self.assertTrue(line.endswith(rig.RESET), line)
+
     def test_after_the_undo_tony_is_told_with_the_one_command(self):
         self.handle("m-20261213-1900")
         self.assertEqual(len(self.sent), 1, self.sent)

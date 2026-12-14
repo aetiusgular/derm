@@ -363,6 +363,11 @@ def _undo_alert(kept):
         # Review round 24: fail-closed, the grant is spent all the same.
         line = "Mac undo %s never reached the Mac; the allowUndo grant is spent anyway. Set it back to false: %s" % (
             rid, RESET)
+    elif undo.get("result") in ("refused", "floor"):
+        # Review round 25: mac-run refused it (64) or its floor (75) before
+        # the step ran, so the undo never ran; the grant is spent all the same.
+        line = "Mac undo %s never ran (the Mac refused it); the allowUndo grant is spent anyway. Set it back to false: %s" % (
+            rid, RESET)
     else:
         line = "Mac undo %s used the allowUndo grant. Set it back to false: %s" % (rid, RESET)
     return {"key": "mac-undo-spent:" + rid, "line": line, "priority": "high"}
