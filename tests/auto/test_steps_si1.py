@@ -3,6 +3,7 @@
 the form `strace -f -qq -o` writes them (a pid first), and its step file."""
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tests" / "vm"))
@@ -333,22 +335,44 @@ class Cli(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(REPO / "tests/vm/si1probe.py"), *args], input=stdin,
                               capture_output=True, text=True, timeout=30)
 
-    def test_optwords_prints_a_count_and_nothing_it_read(self):
-        p = self.run_cli("optwords", stdin="code ABCD-1234\nerror: unknown option '--setting-sources='\n")
-        self.assertEqual((p.returncode, p.stdout), (0, "1\n"))
-        self.assertNotIn("ABCD", p.stdout + p.stderr)
+    def test_verbout_keeps_counts_and_nothing_it_read(self):
+        """M-R8-1 (round 8): the verb's output is read and only a summary
+        is kept: option-error and prompt-line counts, and derm's status word
+        per harness, from derm's own allow-list."""
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d, "said.json")
+            text = (f"{CodexPrompt.TEXT}code ABCD-1234\nerror: unknown option '--setting-sources='\n"
+                    f"{Words.STATUS}")
+            p = self.run_cli("verbout", str(out), stdin=text)
+            self.assertEqual((p.returncode, p.stdout, p.stderr), (0, "", ""))
+            said = json.loads(out.read_text())
+            self.assertEqual(said, {"errors": 1, "prompts": 1, "claude-code": "not signed in", "codex": "not signed in"})
+            self.assertNotIn("ABCD", out.read_text())
+            self.assertNotIn("WDJB", out.read_text())
 
-    def test_optwords_stopped_still_prints_its_count(self):
-        p = subprocess.Popen([sys.executable, "-I", str(REPO / "tests/vm/si1probe.py"), "optwords"],
-                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        p.stdin.write("Usage: x\n")
-        p.stdin.flush()
-        import time
-        time.sleep(0.5)
-        p.terminate()
-        out, _ = p.communicate(timeout=10)
-        p.stdin.close()
-        self.assertEqual(out, "1\n")
+    def test_verbout_stopped_still_writes_its_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d, "said.json")
+            p = subprocess.Popen([sys.executable, "-I", str(REPO / "tests/vm/si1probe.py"), "verbout", str(out)],
+                                 stdin=subprocess.PIPE, text=True)
+            p.stdin.write("Usage: x\n")
+            p.stdin.flush()
+            import time
+            time.sleep(0.5)
+            p.terminate()
+            p.wait(timeout=10)
+            p.stdin.close()
+            self.assertEqual(json.loads(out.read_text())["errors"], 1)
+
+    def test_judge(self):
+        with tempfile.TemporaryDirectory() as d:
+            said = Path(d, "said.json")
+            said.write_text(json.dumps({"errors": 0, "prompts": 0, "claude-code": None, "codex": None}))
+            out = self.run_cli("judge", "c_logout", "logout", "0", str(said)).stdout.splitlines()
+            self.assertEqual(out, ["ok: c_logout printed no unknown-option or usage error", "ok: c_logout exited 0"])
+            out = self.run_cli("judge", "c_logout", "logout", "1", str(Path(d, "none.json"))).stdout.splitlines()
+            self.assertIn("not settled: c_logout: its output was not counted", out)
+            self.assertIn("finding: c_logout exited 1, not 0", out)
 
     def test_harness_on_a_trace_and_on_none(self):
         with tempfile.TemporaryDirectory() as d:
@@ -363,9 +387,17 @@ class Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             c = CodexStore().store(d)
             Path(c, "config.toml").write_text("")
-            out = self.run_cli("store", str(c), str(os.getuid())).stdout.splitlines()
-            self.assertIn("finding: config.toml is off F1's allow-list", out)
-            self.assertTrue(any(x.endswith(" tmp/arg0-linux") for x in out), out)
+            out = self.run_cli("store", str(c), str(os.getuid()), "after logout").stdout.splitlines()
+            self.assertIn("finding: codex store after logout: config.toml is off F1's allow-list", out)
+            mode = Path(c, "tmp/arg0-linux").stat().st_mode & 0o7777
+            self.assertIn(f"list: d {mode:04o} {s.owner(os.getuid())} tmp/arg0-linux", out)
+            Path(c, "config.toml").unlink()
+            out = self.run_cli("store", str(c), str(os.getuid()), "after login").stdout.splitlines()
+            # L-R8-2: one line for L1 per listing.
+            self.assertEqual([x for x in out if not x.startswith("list: ")],
+                             ["ok: codex store after login: 5 names, all within F1's allow-list"])
+            out = self.run_cli("store", str(Path(d, "none")), str(os.getuid()), "after status").stdout.splitlines()
+            self.assertEqual(out, ["ok: codex store after status: no store"])
             out = self.run_cli("tmp", str(Path(d, ".tmp")), str(os.getuid())).stdout
             self.assertTrue(out.startswith("finding:"), out)
 
@@ -379,6 +411,188 @@ class Cli(unittest.TestCase):
             self.assertIn("L1: codex login: started in /tmp, not /", p.stdout)
             l1.write_text("ok: a\n")
             self.assertEqual(self.run_cli("verdict", *verbs, "yes", "1", "1", "0", "0", str(l1)).returncode, 0)
+
+
+class SplitChdir(unittest.TestCase):
+    """L-R8-1 (round 8): a chdir strace splits into `<unfinished ...>` and
+    its pid's `<... chdir resumed>` line. Real strace 6.8 lines, pid 7706 of
+    the reviewer's /tmp/rv-r7/h2.strace (150 concurrent `cd / && exec env
+    ... claude auth login`), envs cut here for length."""
+
+    ENV = f'["OLDPWD=/tmp", "PATH=/tmp/rv-r7/a/bin:/usr/bin:/bin", "PWD=/", "TMPDIR={TMP}", "CLAUDE_CODE_TMPDIR={TMP}"]'
+    LINES = [
+        '7706  chdir("/" <unfinished ...>',
+        "7706  <... chdir resumed>)              = 0",
+        '7706  execve("/usr/bin/env", ["env", "TMPDIR=/var/lib/derm/agents/box/signin/.tmp", "CLAUDE_CODE_TMPDIR=/var/'
+        'lib/derm/agents/box/signin/.tmp", "claude", "auth", "login"], ["OLDPWD=/tmp", "PATH=/tmp/rv-r7/a/bin:/usr/bin:'
+        '/bin", "PWD=/"] <unfinished ...>',
+        "7706  <... execve resumed>)             = 0",
+        f'7706  execve("/tmp/rv-r7/a/bin/claude", ["claude", "auth", "login"], {ENV} <unfinished ...>',
+        "7706  <... execve resumed>)             = 0",
+    ]
+
+    def test_a_split_chdir_is_read(self):
+        got = s.harness_check(self.LINES, "claude", ["auth", "login"], TMP)
+        self.assertTrue(got.startswith("ok"), got)
+
+    def test_a_split_chdir_that_failed_is_not(self):
+        failed = [self.LINES[0], "7706  <... chdir resumed>)              = -1 EACCES (Permission denied)", *self.LINES[2:]]
+        self.assertTrue(s.harness_check(failed, "claude", ["auth", "login"], TMP).startswith("finding:"))
+        # Another pid's resume does not finish this pid's chdir.
+        other = [self.LINES[0], "7707  <... chdir resumed>)              = 0", *self.LINES[2:]]
+        self.assertTrue(s.harness_check(other, "claude", ["auth", "login"], TMP).startswith("finding:"))
+
+
+class KeptLines(unittest.TestCase):
+    """L-R8-3 (round 8), a hard rule: no secret is kept. Every verb is
+    traced with -v, and derm puts the sign-in tunnel's proxy credential in
+    the harness's environment (agents/mod.rs:1836-1846, never on argv), so
+    each line the step keeps (`*.hits`) is cut before its environment."""
+
+    CRED = "http://derm:Zq8-not-a-real-token@127.0.0.1:40123"
+
+    def test_a_kept_line_keeps_no_environment(self):
+        planted = ('4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran; echo si1probe-not-a-key"], '
+                   f'["HTTPS_PROXY={self.CRED}", "https_proxy={self.CRED}", "PATH=/usr/bin:/bin", '
+                   '"TMPDIR=/var/lib/derm/agents/box/signin/.tmp"]) = 0')
+        split = planted.replace(") = 0", " <unfinished ...>")
+        refused = planted.replace(") = 0", ")                 = -1 ENOENT (No such file or directory)")
+        lines = [planted, split, "4100  <... execve resumed>)             = 0", refused,
+                 '4100  chdir("/tmp")                     = 0', '4101  execve("/bin/true", ["true"], '
+                 f'["HTTPS_PROXY={self.CRED}"]) = 0']
+        kept = s.hits(lines)
+        text = "\n".join(kept)
+        for secret in ("Zq8-not-a-real-token", "HTTPS_PROXY", "https_proxy", "PATH=", "TMPDIR="):
+            self.assertNotIn(secret, text)
+        self.assertEqual(kept, [
+            '4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran; echo si1probe-not-a-key"], [...]) = 0',
+            '4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran; echo si1probe-not-a-key"], [...] '
+            "<unfinished ...>",
+            '4100  execve("/bin/sh", ["sh", "-c", "id -u >> /tmp/si1probe.ran; echo si1probe-not-a-key"], [...])'
+            "                 = -1 ENOENT (No such file or directory)",
+            '4100  chdir("/tmp")                     = 0',
+        ])
+
+    def test_an_env_block_that_names_the_marker_is_cut_too(self):
+        line = f'4102  execve("/bin/true", ["true"], ["X=si1probe", "HTTPS_PROXY={self.CRED}"]) = 0'
+        self.assertEqual(s.hits([line]), ['4102  execve("/bin/true", ["true"], [...]) = 0'])
+
+    def test_a_line_it_cannot_cut_is_not_kept(self):
+        # An execve line with no recognisable end: dropped, not kept whole.
+        line = f'4103  execve("/bin/sh", ["si1probe"], ["HTTPS_PROXY={self.CRED}"'
+        self.assertEqual(s.hits([line]), [])
+
+    def test_the_step_keeps_only_through_hits(self):
+        text = (REPO / "tests/vm/steps/si1probe.sh").read_text()
+        self.assertNotIn(".hits\"", text.replace('"${SI1[@]}" hits "$s" "$s.hits"', ""))
+        self.assertIn('"${SI1[@]}" hits "$s" "$s.hits"', text)
+
+
+class Words(unittest.TestCase):
+    """M-R8-1: derm's status prints one allow-listed word per harness
+    (agents/mod.rs:1536-1600, `status_words`), on its own line (:1291-1297);
+    nothing else in it is read."""
+
+    STATUS = (
+        'box ("derm VM test"): claude-code no sign-in file, codex no sign-in file\n'
+        "  audit rules: /etc/audit/rules.d/50-derm-999.rules is there; loaded is root's to read\n"
+        "  claude-code mode auto (default), ask for a chat with no terminal or started from inside a chat; last "
+        "renewal: none in derm's records of the last 30 days; claude auth status: not signed in\n"
+        "  codex mode auto (default), ask for a chat with no terminal or started from inside a chat; last renewal: "
+        "none in derm's records of the last 30 days; codex login status: not signed in\n"
+    )
+
+    def test_the_words_of_each_harness(self):
+        said = s.summary(self.STATUS.splitlines())
+        self.assertEqual((said["claude-code"], said["codex"]), ("not signed in", "not signed in"))
+        self.assertEqual(said["errors"], 0)
+
+    def test_only_derms_own_words_are_kept(self):
+        odd = self.STATUS.replace("codex login status: not signed in", "codex login status: sk-live-0123 at x")
+        self.assertEqual(s.summary(odd.splitlines())["codex"], "other")
+        for word in ("signed in (claude.ai)", "signed in (ChatGPT)", "unknown (exit 1)", "unknown (exit none)",
+                     "no answer in 15 s"):
+            got = s.summary(self.STATUS.replace("claude auth status: not signed in", "claude auth status: " + word)
+                            .splitlines())
+            self.assertEqual(got["claude-code"], word)
+        notrun = self.STATUS.replace("claude auth status: not signed in", "claude auth status: not run (sudo: x)")
+        self.assertEqual(s.summary(notrun.splitlines())["claude-code"], "not run")
+
+
+class CodexPrompt(unittest.TestCase):
+    """M-R8-1: a login counts as having worked when its prompt is drawn;
+    the line is counted and never kept. Codex 0.167.2's device prompt
+    (login/src/device_code_auth.rs:148-163, read in /home/claude/codex-src);
+    Claude Code 2.1.322's "Paste code here > " (its binary)."""
+
+    TEXT = ("\n\x1b[1mFollow these steps to sign in with ChatGPT using device code authorization:\x1b[0m\r\n"
+            "\r\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\r\n   \x1b[94mWDJB-MJHT\x1b[0m\r\n")
+
+    def test_the_prompts(self):
+        self.assertEqual(s.summary(self.TEXT.splitlines())["prompts"], 1)
+        claude = "Opening browser to sign in\u2026\r\nBrowser didn't open? Use the url below to sign in\r\n\x1b[2mhttps://x\x1b[0m\r\n" \
+                 "\x1b[1mPaste code here > \x1b[0m"
+        self.assertEqual(s.summary(claude.splitlines())["prompts"], 1)
+        self.assertEqual(s.summary(["Not logged in", "error sending request"])["prompts"], 0)
+
+    def test_a_prompt_drawn_with_cursor_moves(self):
+        # Ink draws a gap between words as a cursor move (g4_vm.py's
+        # 2.1.322 trust screen: "Yes,\x1b[1CI\x1b[1Ctrust").
+        drawn = "\x1b[1mPaste\x1b[1Ccode\x1b[1Chere\x1b[1C>\x1b[0m"
+        self.assertEqual(s.summary([drawn])["prompts"], 1)
+        self.assertEqual(s.summary(["2.\x1b[1CEnter\x1b[1Cthis\x1b[1Cone-time\x1b[1Ccode"])["prompts"], 1)
+
+
+class Judge(unittest.TestCase):
+    """M-R8-1: what each verb must show besides its start: status, derm's
+    "not signed in" for both harnesses; logout, exit 0; login, its prompt.
+    A harness that fails in `/` gives a finding, never a pass."""
+
+    def said(self, **kw):
+        return {"errors": 0, "prompts": 0, "claude-code": None, "codex": None, **kw}
+
+    def test_status(self):
+        good = self.said(**{"claude-code": "not signed in", "codex": "not signed in"})
+        self.assertTrue(all(x.startswith("ok: ") for x in s.judge("status", "status", 0, good)))
+        self.assertEqual(len(s.judge("status", "status", 0, good)), 3)
+        for change in ({"claude-code": "unknown (exit 1)"}, {"codex": None}, {"codex": "other"}):
+            got = s.judge("status", "status", 0, {**good, **change})
+            self.assertEqual(len([x for x in got if x.startswith("finding: ")]), 1, (change, got))
+
+    def test_logout(self):
+        self.assertEqual(s.judge("logout", "logout", 0, self.said())[1], "ok: logout exited 0")
+        self.assertEqual(s.judge("logout", "logout", 1, self.said())[1], "finding: logout exited 1, not 0")
+        self.assertEqual(s.judge("logout", "logout", 124, self.said())[1], "finding: logout exited 124, not 0")
+
+    def test_login(self):
+        self.assertEqual(s.judge("c_login", "login", 124, self.said(prompts=1))[1], "ok: c_login reached its prompt")
+        self.assertEqual(s.judge("c_login", "login", 1, self.said())[1], "finding: c_login never reached its prompt")
+
+    def test_option_errors_and_no_summary(self):
+        self.assertEqual(s.judge("login", "login", 0, self.said(errors=2, prompts=1))[0],
+                         "finding: login printed 2 unknown-option or usage error lines")
+        self.assertEqual(s.judge("login", "login", 0, None),
+                         ["not settled: login: its output was not counted", "finding: login never reached its prompt"])
+
+
+class StoreRace(unittest.TestCase):
+    """L-R8-2: a name that goes between the listing and its lstat is
+    skipped, as derm's own reading skips ENOENT."""
+
+    def test_a_name_that_went(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = CodexStore().store(d)
+            real = os.lstat
+
+            def gone(p, *a, **kw):
+                if p.endswith("auth.json"):
+                    raise FileNotFoundError(2, "gone", p)
+                return real(p, *a, **kw)
+
+            with mock.patch.object(s.os, "lstat", gone):
+                listing, findings = s.store_check(str(c), os.getuid(), "linux")
+            self.assertEqual(findings, [])
+            self.assertNotIn("auth.json", " ".join(listing))
 
 
 class Trace(unittest.TestCase):
@@ -549,6 +763,11 @@ class StepL1(unittest.TestCase):
             self.assertRegex(rest, r"</dev/null 2>&1 \| words ", name)
             self.assertNotIn(">/dev/null", rest, name)
         self.assertEqual(len(re.findall(r"\| words [^\n]*\n\s*rc=\$\{PIPESTATUS\[0\]\}", self.text)), 5)
+        # M-R8-1: each verb is judged by its kind, with its exit.
+        for name, kind in (("status", "status"), ("logout", "logout"), ("login", "login"), ("c_logout", "logout"),
+                           ("c_login", "login")):
+            self.assertRegex(self.text, rf'\| words {name}\n\s*rc=\$\{{PIPESTATUS\[0\]\}}[^\n]*\njudge {name} {kind} '
+                                        r'"\$rc"\n')
         self.assertIn("agents logout codex", self.text)
         self.assertIn("agents login codex", self.text)
 
@@ -559,6 +778,20 @@ class StepL1(unittest.TestCase):
             call = f"l1 {name} {program} {words}\n"
             self.assertIn(call, self.text)
             self.assertLess(self.text.index(call), self.text.index(f'rm -f "$T/{name}.strace"'), call)
+
+    def test_every_account_process_ends_before_each_codex_verb(self):
+        """The nit of round 8: F1 refuses a Codex sign-in while any process
+        of the account runs, so when the account had none before the step,
+        all of them end before each Codex verb, as in the clean-up."""
+        for name in ("c_logout", "c_login"):
+            before = self.text[: self.text.index(f"\nst {name} ")]
+            self.assertTrue(before.rstrip().endswith("end_account"), name)
+        self.assertIn('if [ "$ACCT_BEFORE" = 0 ]', self.text[self.text.index("end_account() {"):])
+
+    def test_the_worst_case_in_the_header(self):
+        flat = " ".join(" ".join(x.lstrip("#") for x in self.text.splitlines()).split())
+        self.assertIn("about 1120 s", flat)
+        self.assertNotIn("under 1100 s", flat)
 
     def test_the_store_after_each_codex_verb_and_tmp_once(self):
         self.assertEqual(len(re.findall(r"^\s*codex_store ", self.text, re.M)), 3)
