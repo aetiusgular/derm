@@ -66,10 +66,16 @@ root chat "$CD" "$HOME/derm-ci-mv"
 SD=/private/tmp/derm-m15
 BR="$(printf '%s\n' "$@" | grep -o '"--bridge","[^"]*"' | head -1 | cut -d'"' -f4)"
 say "bridge=$BR"
-nc_try() { # $1 socket; the rest: lines. Says what came back, or why not.
-	local sock="$1"; shift
-	{ printf '%s\n' "$@"; sleep 2; } | /usr/bin/nc -U "$sock" 2>&1 | tr '\n' ' '
-	echo " exit=${PIPESTATUS[1]}"
+# What came back in 2 s, or why the connect failed: macOS's nc prints
+# nothing on a refused connect (red run 49240316717), so perl names errno.
+nc_try() { # $1 socket; the rest: lines.
+	/usr/bin/perl -MIO::Socket::UNIX -e '
+		my $s = IO::Socket::UNIX->new(Type => SOCK_STREAM(), Peer => shift @ARGV)
+			or do { print "connect: $!"; exit 3 };
+		print $s "$_\n" for @ARGV;
+		$SIG{ALRM} = sub { exit 0 }; alarm 2;
+		print while <$s>;' "$@" 2>&1 | tr '\n' ' '
+	echo " exit=${PIPESTATUS[0]}"
 }
 if [ -e "$SD/sibling-of" ]; then
 	# Another chat's turn (the same account's sibling, or another account's

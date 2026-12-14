@@ -252,6 +252,21 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
             q(w)
         ));
     }
+    // G2a line 6: the chat's daemon bridge, by the socket's literal path
+    // (V under derm's profile on macOS 26.7.3 and 27.0.1: probe 3's P-3).
+    if let Some(b) = spec.bridge {
+        if crate::run::mutation::on(crate::run::mutation::LITERAL_WIDE) {
+            line(&format!(
+                "(allow network-outbound (remote unix-socket (subpath {})))",
+                q(super::MAC_BRIDGES)
+            ));
+        } else {
+            line(&format!(
+                "(allow network-outbound (remote unix-socket (path-literal {})))",
+                q(&format!("{b}/daemon.sock"))
+            ));
+        }
+    }
     let mut ports: Vec<u16> = spec.loopback_ports.to_vec();
     ports.sort_unstable();
     ports.dedup();
@@ -265,6 +280,24 @@ pub(super) fn chat_profile(spec: &super::ProfileSpec<'_>) -> Result<String, Stri
     line("(allow file-read*)");
     for d in spec.deny_read {
         line(&format!("(deny file-read* (subpath {}))", q(d)));
+    }
+    // G2a line 6 (bridge note section 5 (A), R2-L2): no read of another
+    // chat's bridge folder, so a sibling chat cannot read its `chat.token`.
+    // The base's own listing and this person's folder's own name stay
+    // readable for the gate's `bridge_owners` (`owner.rs:275-313`).
+    if let Some(b) = spec
+        .bridge
+        .filter(|_| !crate::run::mutation::on(crate::run::mutation::READ_DENY_OFF))
+    {
+        let base = super::MAC_BRIDGES;
+        let uid_dir = b.rsplit_once('/').map(|(a, _)| a).unwrap_or_default();
+        line(&format!(
+            "(deny file-read* (require-all (subpath {}) (require-not (literal {})) (require-not (literal {})) (require-not (subpath {}))))",
+            q(base),
+            q(base),
+            q(uid_dir),
+            q(b)
+        ));
     }
     line("");
     line("; File write: the chat's own folders, the store (gated below), the terminal");

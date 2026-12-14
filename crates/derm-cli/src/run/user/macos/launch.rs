@@ -600,6 +600,12 @@ fn launch_argv_inner(
         }
         flag("--port", &p.to_string());
     }
+    if let Some(b) = spec.profile.bridge {
+        if !bridge_folder_ok(spec.chat, b) {
+            return bad("bridge folder", b);
+        }
+        flag("--bridge", b);
+    }
     if let Some(p) = plan {
         if !plain_abs(p) {
             return bad("plan file", p);

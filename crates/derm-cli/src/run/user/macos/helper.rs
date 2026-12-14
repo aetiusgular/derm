@@ -443,7 +443,47 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
 /// the chat's folder the caller's, 0711; `daemon.sock` a socket of the
 /// caller's. Anything else refuses, naming it, so the profile never admits
 /// a socket nothing guards.
-fn check_bridge(_host: &mut dyn Host, _a: &Args, _caller: u32) -> Result<(), String> {
+fn check_bridge(host: &mut dyn Host, a: &Args, caller: u32) -> Result<(), String> {
+    let Some(b) = a.bridge.as_deref() else {
+        return Ok(());
+    };
+    let base = crate::run::seatbelt::MAC_BRIDGES;
+    let mine = format!("{base}/{caller}");
+    if b.rsplit_once('/').map(|(p, _)| p) != Some(mine.as_str()) {
+        return bad(format!(
+            "the bridge folder {b:?} is not in {mine}, the caller's"
+        ));
+    }
+    let sock = format!("{b}/daemon.sock");
+    type Check<'a> = (&'a str, &'a dyn Fn(&FileStat) -> bool, &'a str);
+    let checks: [Check<'_>; 4] = [
+        (
+            base,
+            &|st| st.dir && st.owner == 0 && st.mode & 0o022 == 0,
+            "a folder of root's that no one else can write",
+        ),
+        (
+            &mine,
+            &|st| st.dir && st.owner == caller && st.mode & 0o7777 == 0o711,
+            "a folder of the caller's at 0711",
+        ),
+        (
+            b,
+            &|st| st.dir && st.owner == caller && st.mode & 0o7777 == 0o711,
+            "a folder of the caller's at 0711",
+        ),
+        (
+            &sock,
+            &|st| st.owner == caller && st.mode & 0o170000 == 0o140000,
+            "a socket of the caller's",
+        ),
+    ];
+    for (path, ok, what) in checks {
+        match host.lstat(path)? {
+            Some(st) if ok(&st) => {}
+            other => return bad(format!("{path} is not {what} ({other:?})")),
+        }
+    }
     Ok(())
 }
 

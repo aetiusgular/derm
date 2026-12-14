@@ -287,10 +287,13 @@ round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling c
 		apid=$!
 		sleep 1; touch "$S/approver-on"
 	fi
+	# Chat A's bridge is the folder this round's chat made (a folder left by
+	# an earlier chat is test 12's, red run 49240316717).
+	ls -d "$BB"/*/ 2>/dev/null | sort >"$S/bridges-before"
 	chat_as "$SLUG" "a-$R" -p hi &
 	local cpid=$!
 	FB=""
-	for _ in $(seq 1 150); do FB="$(ls -d "$BB"/*/ 2>/dev/null | head -1)"; FB="${FB%/}"; [ -S "$FB/daemon.sock" ] && break; sleep 0.2; done
+	for _ in $(seq 1 150); do FB="$(ls -d "$BB"/*/ 2>/dev/null | sort | comm -13 "$S/bridges-before" - | head -1)"; FB="${FB%/}"; [ -n "$FB" ] && [ -S "$FB/daemon.sock" ] && break; sleep 0.2; done
 	CHATA="$(basename "$FB" | sed 's/-[0-9a-f]\{16\}$//')"
 	note "round $R: chat A's bridge $FB"
 	if [ -n "$apid" ]; then for _ in $(seq 1 100); do kill -0 "$apid" 2>/dev/null || break; sleep 0.2; done; kill "$apid" 2>/dev/null; touch "$S/approver-gone"; fi

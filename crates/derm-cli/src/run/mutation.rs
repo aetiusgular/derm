@@ -19,6 +19,10 @@ pub(crate) const UID_OFF: &str = "uid";
 pub(crate) const PLACE_OFF: &str = "place";
 /// The relay's token check: any well-formed `hello` passes.
 pub(crate) const TOKEN_OFF: &str = "token";
+/// The profile's bridge line, widened to the whole bridge base.
+pub(crate) const LITERAL_WIDE: &str = "literal";
+/// The profile's deny of reads of other chats' bridge folders.
+pub(crate) const READ_DENY_OFF: &str = "read";
 
 /// Whether the switch file turns `wall` off. Always false in a default build.
 pub(crate) fn on(wall: &str) -> bool {

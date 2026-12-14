@@ -43,6 +43,10 @@ use std::time::Duration;
 pub const BASE_ROOT: &str = "/run/derm-agent";
 #[cfg(target_os = "macos")]
 pub const BASE_ROOT: &str = crate::run::seatbelt::MAC_BRIDGES;
+/// The longest socket path `bind()` takes: 103 bytes, `sun_path`'s 104
+/// with its NUL (V in Python and in Rust std's `UnixListener::bind` on
+/// macOS 26.7.3 and 27.0.1, probe 3; Linux's is 107).
+const MAX_SOCKET_PATH: usize = 103;
 /// The first line must arrive this fast, and be no longer than this.
 const HELLO_DEADLINE: Duration = Duration::from_secs(5);
 const MAX_HELLO_BYTES: u64 = 64 * 1024;
@@ -189,7 +193,7 @@ impl Rules {
     fn here() -> Rules {
         use crate::run::mutation::{on, PLACE_OFF, TOKEN_OFF, UID_OFF};
         Rules {
-            after_hello: false,
+            after_hello: cfg!(target_os = "macos"),
             uid_off: on(UID_OFF),
             place_off: on(PLACE_OFF),
             token_off: on(TOKEN_OFF),
@@ -218,6 +222,13 @@ fn open_placed(
         &random[..]
     };
     let dir = spec.base.join(format!("{}-{random}", chat_part(spec.chat)));
+    let sock_len = dir.join("daemon.sock").as_os_str().len();
+    if sock_len > MAX_SOCKET_PATH {
+        return Err(format!(
+            "{}/daemon.sock is {sock_len} bytes, past the {MAX_SOCKET_PATH} a socket path may have",
+            dir.display()
+        ));
+    }
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)
@@ -266,6 +277,7 @@ fn open_placed(
         root: std::process::id(),
         place,
         rules,
+        counts: bridge.counts.clone(),
     };
     std::thread::Builder::new()
         .name("derm-agent-bridge".into())
@@ -279,7 +291,16 @@ impl Drop for Bridge {
         self.stop.store(true, Ordering::SeqCst);
         // Wake the accept loop so it sees `stop`.
         let _ = UnixStream::connect(&self.socket);
-        for f in [&self.socket, &self.policy, &self.asks, &self.token_file] {
+        // The vars file too (`give`): with it left, the folder's rmdir
+        // failed and every chat's folder stayed (G2a line 6, test 12).
+        let vars = self.dir.join(crate::gate::given::VARS_FILE);
+        for f in [
+            &self.socket,
+            &self.policy,
+            &self.asks,
+            &self.token_file,
+            &vars,
+        ] {
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir(&self.dir);
@@ -444,6 +465,7 @@ struct Relay {
     root: u32,
     place: fn(&UnixStream, u32) -> Place,
     rules: Rules,
+    counts: Arc<Counts>,
 }
 
 /// Where a connecting process sits relative to this chat (I-2).
@@ -513,8 +535,9 @@ fn place_by_tokens(
     again: Option<(u32, u32)>,
     root: u32,
 ) -> Place {
-    let _ = again;
-    if first.0 == root || ancestors.contains(&root) {
+    if again != Some(first) {
+        Place::Unplaced
+    } else if first.0 == root || ancestors.contains(&root) {
         Place::Ours
     } else if ancestors.is_empty() {
         Place::Unplaced
@@ -564,6 +587,7 @@ impl Relay {
             return Ok(());
         };
         if peer.uid != self.agent_uid && !self.rules.uid_off {
+            self.counts.uid.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
         // macOS places the peer after its hello (`serve_one`).
@@ -571,8 +595,14 @@ impl Relay {
             return self.serve_one(client, HELLO_DEADLINE);
         }
         let deadline = match (self.place)(&client, self.root) {
-            Place::Ours => HELLO_DEADLINE,
-            Place::Other => return Ok(()),
+            Place::Ours => {
+                self.counts.ours.fetch_add(1, Ordering::SeqCst);
+                HELLO_DEADLINE
+            }
+            Place::Other => {
+                self.counts.other.fetch_add(1, Ordering::SeqCst);
+                return Ok(());
+            }
             Place::Unplaced => {
                 if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
                     self.unplaced.fetch_sub(1, Ordering::SeqCst);
@@ -605,8 +635,11 @@ impl Relay {
             return Ok(());
         }
         // macOS: placed now, while the hello's sender waits for its reply.
-        if self.rules.after_hello && !self.rules.place_off && !self.placed(&client) {
-            return Ok(());
+        if self.rules.after_hello && !self.rules.place_off {
+            if !self.placed(&client) {
+                return Ok(());
+            }
+            self.counts.ours.fetch_add(1, Ordering::SeqCst);
         }
         let Some(turn) = self.turns.take() else {
             self.busy(&client);
@@ -738,7 +771,14 @@ impl Relay {
     fn placed(&self, client: &UnixStream) -> bool {
         match (self.place)(client, self.root) {
             Place::Ours => true,
-            Place::Other | Place::Unplaced => false,
+            Place::Other => {
+                self.counts.other.fetch_add(1, Ordering::SeqCst);
+                false
+            }
+            Place::Unplaced => {
+                self.counts.unplaced.fetch_add(1, Ordering::SeqCst);
+                false
+            }
         }
     }
 }
@@ -936,6 +976,23 @@ mod tests {
         let dir = b.dir().to_path_buf();
         drop(b);
         assert!(!dir.exists(), "dropping the bridge removes its folder");
+    }
+
+    /// G2a line 6, test 12 (red run 49240316717: every chat's folder was
+    /// left on macOS): dropping a bridge that was given its vars file
+    /// removes that file too, and so the folder.
+    #[test]
+    fn g2a_6_a_given_bridge_leaves_no_folder() {
+        let (_t, base, sock, policy, _rx) = setup();
+        let b = open(&spec(&base, &sock, &policy, euid())).unwrap();
+        b.give([(crate::gate::given::STARTED_HOME, "/x")].into_iter())
+            .unwrap();
+        let vars = b.dir().join(crate::gate::given::VARS_FILE);
+        assert!(vars.exists(), "give writes the vars file");
+        let dir = b.dir().to_path_buf();
+        drop(b);
+        assert!(!vars.exists(), "dropping the bridge removes its vars file");
+        assert!(!dir.exists(), "and its folder");
     }
 
     /// G2a line 6, U4: a socket path past 103 bytes is refused, naming it,

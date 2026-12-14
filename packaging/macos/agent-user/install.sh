@@ -112,6 +112,8 @@ esac
 if [ "$DRY" = 0 ]; then
 	[ "$(uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
 	[ "$(id -u)" = 0 ] || die "run as root (or with --dry-run)"
+	# G2a line 6: step 4b makes the person's own daemon bridges folder.
+	{ [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; } || die "run through sudo as the person whose chats use the account (step 4b makes their bridges folder)"
 fi
 if [ -z "$DERM" ]; then DERM="$(command -v derm || true)"; fi
 [ -n "$DERM" ] || die "no derm on PATH; name it with --derm <path>"
@@ -444,7 +446,7 @@ BRIDGES=/private/var/lib/derm/bridges
 if [ "$DRY" = 1 ]; then
 	say "4b. the daemon bridges' base: $BRIDGES (root's, 0755) and $BRIDGES/<uid> (the sudo user's, 0711)"
 elif [ "$code" = 0 ] || [ "$code" = 3 ]; then
-	PU="$(/usr/bin/id -u "${SUDO_USER:?}")" && PG="$(/usr/bin/id -g "$SUDO_USER")" || die "no uid for $SUDO_USER"
+	PU="$(/usr/bin/id -u "$SUDO_USER")" && PG="$(/usr/bin/id -g "$SUDO_USER")" || die "no uid for $SUDO_USER"
 	say "4b. the daemon bridges' base: $BRIDGES (root's) and $BRIDGES/$PU ($SUDO_USER's, 0711)"
 	run /usr/bin/install -d -o root -g wheel -m 0755 "$BRIDGES" || die "$BRIDGES was not made"
 	run /usr/bin/install -d -o "$PU" -g "$PG" -m 0711 "$BRIDGES/$PU" || die "$BRIDGES/$PU was not made"

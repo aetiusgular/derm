@@ -33,8 +33,8 @@ mod codex_store;
 // the macOS account helper (G2a line 5).
 #[cfg(unix)]
 pub(crate) mod claude_json;
-// G2a line 6: the bridge's mutation switches, read only in the test build.
 pub(crate) mod harness;
+// G2a line 6: the bridge's mutation switches, read only in the test build.
 pub(crate) mod mutation;
 pub(crate) mod plan;
 mod policy_log;
