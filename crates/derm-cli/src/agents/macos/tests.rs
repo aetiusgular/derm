@@ -237,6 +237,14 @@ fn the_login_line_is_c5s_root_step_with_no_secret() {
     assert!(!argv
         .iter()
         .any(|w| w.contains("PROXY") || w.contains("proxy")));
+    // SI-1 F2 on macOS (red first; docs/si1_signin_research.md section 5):
+    // `--setting-sources=`, one word with an empty list, right after the
+    // block and before `auth`, so the sign-in reads no user, project or
+    // local settings, as on Linux.
+    assert_eq!(
+        &argv[at("--settings") + 2..],
+        ["--setting-sources=", "auth", "login"]
+    );
 }
 
 #[test]
@@ -613,6 +621,8 @@ fn handwritten_logout_runs_the_harness_logout_and_names_the_revoke() {
     assert_eq!(o.code, 0, "{}", o.err);
     let (argv, _) = &h.ran[0];
     assert_eq!(&argv[argv.len() - 2..], ["auth", "logout"]);
+    // SI-1 F2 on macOS (red first): nor does the logout.
+    assert_eq!(argv[argv.len() - 3], "--setting-sources=");
     assert!(o.out.contains(claude().revoke));
 }
 
