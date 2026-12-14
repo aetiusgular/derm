@@ -232,6 +232,33 @@ pub(crate) struct Wrap<'a> {
 /// goes to the helper in the plan file (C5), so the launch keeps none.
 /// Refuses, naming why, with no daemon (the running list cannot be read:
 /// C2 (5)), with no project, and for a harness with no root-owned install.
+/// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
+/// socket the chat is given is the bridge's; Claude Code's hooks name the
+/// bridge folder (`--bridge`); and what the hook reads in the folder is the
+/// plan's variables with `HOME` the project home (PC-1; item 3). Returns
+/// those variables, for [`crate::run::user::bridge::Bridge::give`].
+pub(crate) fn wire_bridge(
+    launch: &mut Plan,
+    store_id: &str,
+    bridge_dir: &str,
+    bridge_socket: &str,
+    project_home: &str,
+) -> Result<Vec<(String, String)>, String> {
+    launch.env_set.retain(|(k, _)| k != "DERM_DAEMON_SOCKET");
+    launch
+        .env_set
+        .push(("DERM_DAEMON_SOCKET".to_string(), bridge_socket.to_string()));
+    if store_id == "claude-code" {
+        crate::run::claude_gate::name_bridge(&mut launch.args, bridge_dir)?;
+    }
+    let mut vars = launch.env_set.clone();
+    vars.push((
+        crate::gate::given::STARTED_HOME.to_string(),
+        project_home.to_string(),
+    ));
+    Ok(vars)
+}
+
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
@@ -272,26 +299,17 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     })
     .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
     let bridge_dir = b.dir().to_string_lossy().into_owned();
-    launch.env_set.retain(|(k, _)| k != "DERM_DAEMON_SOCKET");
-    launch.env_set.push((
-        "DERM_DAEMON_SOCKET".to_string(),
-        b.socket().to_string_lossy().into_owned(),
-    ));
-    if store_id == "claude-code" {
-        crate::run::claude_gate::name_bridge(&mut launch.args, &bridge_dir).map_err(fail)?;
-    }
     let project_home = format!("{home}/projects/{project}/home");
-    // PC-1, as on Linux: what the hook reads in the bridge folder its
-    // arguments name, with the chat's own `HOME` (item 3: the project home).
-    let started_home = [(crate::gate::given::STARTED_HOME, project_home.as_str())];
-    b.give(
-        launch
-            .env_set
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain(started_home),
+    let vars = wire_bridge(
+        launch,
+        store_id,
+        &bridge_dir,
+        &b.socket().to_string_lossy(),
+        &project_home,
     )
-    .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
+    .map_err(fail)?;
+    b.give(vars.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
     if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
         *slot = Some(b);
     }

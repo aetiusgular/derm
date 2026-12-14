@@ -7,6 +7,7 @@ a tail of one chat's records, and chat-scope ops on the daemon socket.
   mint <sock> <token-file> <chat> <project>  print a minted chat token
   tail <sock> <token-file> <chat> <since-ms> <seconds>  print that chat's events
   chat <sock> <chat-token> <line>...        send lines with a chat token, print replies
+  screen <sock> <token-file> <chat> <text>  put a screen for a chat (daemon scope)
 """
 import json
 import socket
@@ -72,6 +73,11 @@ def main():
             if not line:
                 break
             print(line.decode().strip(), flush=True)
+    elif cmd == "screen":
+        s, f = conn(sock, token_of(sys.argv[3]))
+        send(f, {"op": "screen.put", "chat": sys.argv[4], "rows": 24, "cols": 80,
+                 "text": sys.argv[5], "scrollbackLines": 0, "at": int(time.time() * 1000)})
+        print(f.readline().decode().strip(), flush=True)
     elif cmd == "chat":
         s, f = conn(sock, sys.argv[3])
         for l in sys.argv[4:]:

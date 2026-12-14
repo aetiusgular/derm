@@ -110,10 +110,17 @@ case "$LABEL" in
 esac
 
 if [ "$DRY" = 0 ]; then
-	[ "$(uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
-	[ "$(id -u)" = 0 ] || die "run as root (or with --dry-run)"
-	# G2a line 6: step 4b makes the person's own daemon bridges folder.
-	{ [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; } || die "run through sudo as the person whose chats use the account (step 4b makes their bridges folder)"
+	# G2a line 6: step 4b makes the person's own daemon bridges folder, so
+	# the person is a real user who is not root (review N1: a name that
+	# resolves to no user stops here, before any change). First, so a unit
+	# test reaches it on any system.
+	PERSON_UID="$(/usr/bin/id -u "${SUDO_USER:-}" 2>/dev/null)" || PERSON_UID=""
+	{ [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -n "$PERSON_UID" ] && [ "$PERSON_UID" != 0 ]; } || die "run through sudo as the person whose chats use the account (step 4b makes their bridges folder)"
+	# By full path: macOS's sudo keeps the person's PATH (rules case 380),
+	# so a bare name would run whatever `id` comes first on it, as root
+	# (item 4 review L4).
+	[ "$(/usr/bin/uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
+	[ "$(/usr/bin/id -u)" = 0 ] || die "run as root (or with --dry-run)"
 fi
 if [ -z "$DERM" ]; then DERM="$(command -v derm || true)"; fi
 [ -n "$DERM" ] || die "no derm on PATH; name it with --derm <path>"

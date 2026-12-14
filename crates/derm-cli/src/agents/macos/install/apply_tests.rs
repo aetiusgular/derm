@@ -1150,13 +1150,14 @@ fn the_installer_refuses_a_slug_that_is_not_plain_or_is_reserved() {
         ],
     );
     assert_eq!(code, 1);
+    // Changed set-up, recorded (item 4 review N1): the person check now
+    // comes first, so this run names a real user who is not root
+    // (`nobody`) to reach the system check it is about.
+    #[cfg(unix)]
     if !cfg!(target_os = "macos") {
-        let (code, out, err) = script(
-            "install.sh",
-            &["--account", "max", "--subscription", "Max", "--derm", derm],
-        );
-        assert_eq!(code, 1);
-        assert!(err.contains("for macOS") && !out.contains("== 1."));
+        let (code, out, err) = real_install("/usr/bin:/bin", Some("nobody"));
+        assert_eq!(code, Some(1));
+        assert!(err.contains("for macOS") && !out.contains("== 1."), "{err}");
     }
 }
 

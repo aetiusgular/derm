@@ -590,9 +590,18 @@ impl Relay {
             self.counts.uid.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
-        // macOS places the peer after its hello (`serve_one`).
+        // macOS places the peer after its hello (`serve_one`). Until its
+        // hello is in, it shares MAX_UNPLACED places, as an unplaced peer
+        // does on Linux, so silent peers of the account's cannot hold every
+        // place and turn the chat's own hooks away (review L3).
         if self.rules.after_hello || self.rules.place_off {
-            return self.serve_one(client, HELLO_DEADLINE);
+            if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
+                self.unplaced.fetch_sub(1, Ordering::SeqCst);
+                self.busy(&client);
+                return Ok(());
+            }
+            let pre = PreHello(&self.unplaced);
+            return self.serve_one(client, HELLO_DEADLINE, Some(pre));
         }
         let deadline = match (self.place)(&client, self.root) {
             Place::Ours => {
@@ -609,16 +618,23 @@ impl Relay {
                     self.busy(&client);
                     return Ok(());
                 }
-                let r = self.serve_one(client, UNPLACED_DEADLINE);
+                let r = self.serve_one(client, UNPLACED_DEADLINE, None);
                 self.unplaced.fetch_sub(1, Ordering::SeqCst);
                 return r;
             }
         };
-        self.serve_one(client, deadline)
+        self.serve_one(client, deadline, None)
     }
 
-    /// The first line within `deadline`, then the copy.
-    fn serve_one(&self, client: UnixStream, deadline: Duration) -> std::io::Result<()> {
+    /// The first line within `deadline`, then the copy. `pre`, a place
+    /// among the peers whose hello is not in yet, is given back once the
+    /// first line is read.
+    fn serve_one(
+        &self,
+        client: UnixStream,
+        deadline: Duration,
+        pre: Option<PreHello<'_>>,
+    ) -> std::io::Result<()> {
         client.set_read_timeout(Some(deadline))?;
         let mut reader = BufReader::new(client.try_clone()?);
         let mut line = Vec::new();
@@ -626,6 +642,7 @@ impl Relay {
             .by_ref()
             .take(MAX_HELLO_BYTES)
             .read_until(b'\n', &mut line)?;
+        drop(pre);
         let hello_ok = if self.rules.token_off {
             hello_like(&line)
         } else {
@@ -763,6 +780,16 @@ impl Relay {
                 return true;
             }
         }
+    }
+}
+
+/// A place among the peers whose hello is not in yet (macOS; review L3),
+/// given back when dropped, on every way out.
+struct PreHello<'a>(&'a AtomicUsize);
+
+impl Drop for PreHello<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

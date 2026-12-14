@@ -481,3 +481,87 @@ fn m15r_2_a_plan_with_a_proxy_does_not_start_as_a_macos_account() {
     let e = wrapped(&[("DERM_HARNESS", "claude-code"), ("NO_PROXY", "localhost")]);
     assert!(e.contains("start the daemon"), "{e}");
 }
+
+/// G2a line 6, U6 (review L5): the bridge's wiring. The chat's daemon
+/// socket is the bridge's and no other; Claude Code's two hooks name the
+/// bridge folder; the hook's variables are the plan's with `HOME` the
+/// project home. A harness that is not Claude Code keeps its arguments.
+#[test]
+fn g2a_6_u6_the_plan_carries_the_bridges_socket_and_folder() {
+    let block = serde_json::json!({"hooks": {
+        "PreToolUse": [{"hooks": [{"type": "command", "command": "/usr/local/lib/derm/bin/derm",
+            "args": ["hook", "claude-code", "pre"]}]}],
+        "PostToolUse": [{"hooks": [{"type": "command", "command": "/usr/local/lib/derm/bin/derm",
+            "args": ["hook", "claude-code", "post"]}]}],
+    }});
+    let plan = || Plan {
+        args: vec![
+            "--settings".into(),
+            block.to_string(),
+            "-p".into(),
+            "hi".into(),
+        ],
+        env_set: vec![
+            (
+                "DERM_DAEMON_SOCKET".into(),
+                "/Users/p/Library/Application Support/derm/daemon.sock".into(),
+            ),
+            ("DERM_CHAT_ID".into(), "c1".into()),
+        ],
+        ..Plan::default()
+    };
+    const DIR: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
+    const SOCK: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef/daemon.sock";
+    const HOME: &str = "/private/var/lib/derm/agents/max/projects/p/home";
+    let mut p = plan();
+    let vars = wire_bridge(&mut p, "claude-code", DIR, SOCK, HOME).unwrap();
+    let sockets: Vec<&str> = p
+        .env_set
+        .iter()
+        .filter(|(k, _)| k == "DERM_DAEMON_SOCKET")
+        .map(|(_, v)| v.as_str())
+        .collect();
+    assert_eq!(sockets, [SOCK], "the bridge's socket, and only it");
+    let v: serde_json::Value = serde_json::from_str(&p.args[1]).unwrap();
+    for event in ["PreToolUse", "PostToolUse"] {
+        let args = v["hooks"][event][0]["hooks"][0]["args"].to_string();
+        assert!(
+            args.ends_with(&format!(r#""--bridge","{DIR}"]"#)),
+            "{event}: {args}"
+        );
+    }
+    assert_eq!(
+        &p.args[2..],
+        ["-p", "hi"],
+        "Claude Code's own arguments stay"
+    );
+    assert!(
+        vars.contains(&("DERM_DAEMON_SOCKET".into(), SOCK.into())),
+        "{vars:?}"
+    );
+    assert!(
+        vars.contains(&("DERM_CHAT_ID".into(), "c1".into())),
+        "{vars:?}"
+    );
+    assert!(
+        vars.contains(&(crate::gate::given::STARTED_HOME.into(), HOME.into())),
+        "{vars:?}"
+    );
+    // Another harness: the socket still the bridge's; its arguments kept.
+    let mut p = plan();
+    wire_bridge(&mut p, "codex", DIR, SOCK, HOME).unwrap();
+    assert_eq!(
+        p.args[1],
+        block.to_string(),
+        "no --bridge for a harness that is not Claude Code"
+    );
+    assert!(p
+        .env_set
+        .contains(&("DERM_DAEMON_SOCKET".into(), SOCK.into())));
+    // A Claude Code plan with no derm hooks is refused, never run unbridged.
+    let mut p = Plan {
+        args: vec!["-p".into(), "hi".into()],
+        ..Plan::default()
+    };
+    assert!(wire_bridge(&mut p, "claude-code", DIR, SOCK, HOME).is_err());
+}

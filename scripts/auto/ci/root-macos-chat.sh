@@ -60,8 +60,8 @@ install -d -o "$P" -m 0755 "$S/web" "$S/log"
 # G2a line 6: a real install comes through sudo from a person who is not
 # root (step 4b makes the person's bridges folder); with no SUDO_USER, or
 # SUDO_USER=root, it refuses before any change.
-for su in none root; do
-	if [ "$su" = none ]; then out="$(env -u SUDO_USER sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; else out="$(SUDO_USER=root sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; fi
+for su in none root derm-no-such-user-n1; do
+	if [ "$su" = none ]; then out="$(env -u SUDO_USER sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; else out="$(SUDO_USER="$su" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; fi
 	code=$?
 	left="$(ls -d "$LIB" /private/etc/derm /private/var/lib/derm /private/var/root/.derm-ask.* 2>/dev/null | tr '\n' ' ')"
 	case "$code:$out" in
@@ -267,6 +267,23 @@ OTHER_CHAT=ci-other-p
 OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
 printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
 [ "${#OTOK}" = 64 ] && ok "a chat of another project is registered (test 9's set-up)" || bad "token.mint: $OTOK"
+# Review M1: the other chat serves a screen, so a read reaches the
+# cross-project ask and not "serves no screen".
+PUT="$(DC screen "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" "derm-ci other project's screen" 2>&1)"
+case "$PUT" in *'"ok":true'*) ok "the other project's chat serves a screen (test 9's set-up, review M1)" ;; *) bad "screen.put: $PUT" ;; esac
+# Test 9's own words: the daemon's answers when no approver is there.
+NOAPP="no derm approver is connected to ask"
+t9_checks() { # $1 round: what chat A's own token got for another project's chat
+	local rd sd tt
+	rd="$(sline "a-$1" t9-read)" sd="$(sline "a-$1" t9-send)" tt="$(sline "a-$1" t9-taint)"
+	note "round $1, test 9's replies: read $(printf '%s' "$rd" | cut -c1-260); send $(printf '%s' "$sd" | cut -c1-260); taint $(printf '%s' "$tt" | cut -c1-200)"
+	case "$rd" in *"terminal was not read from this project: $NOAPP"*) ok "round $1: another project's screen is not read: the person's ask, no approver (test 9)" ;; *) bad "round $1: screen.read: $rd" ;; esac
+	case "$sd" in *'"asked":["'"$OTHER_CHAT"'"]'*'"delivered":[]'*|*'"delivered":[]'*'"asked":["'"$OTHER_CHAT"'"]'*) ok "round $1: the message to another project was asked and not delivered (test 9)" ;; *) bad "round $1: msg.send: $sd" ;; esac
+	case "$tt" in *"a chat token names only its own chat"*) ok "round $1: another chat's taint is refused by its own-chat rule (test 9)" ;; *) bad "round $1: taint: $tt" ;; esac
+	local take
+	take="$(as "$P" "$(command -v python3)" "$S/daemon_client.py" chat "$RUN/daemon.sock" "$OTOK" '{"op":"msg.take"}' 2>&1)"
+	case "$take" in *'"messages":[]'*) ok "round $1: the other project's chat holds no message (test 9)" ;; *) bad "round $1: the other chat's msg.take: $take" ;; esac
+}
 chat_as() { # $1 account slug, $2 log name; the rest: harness arguments
 	local slug="$1" log="$2"; shift 2
 	(cd "$S/web" && as "$P" "$DERM_CI_DERM" run claude-code --account "$slug" --boundary none -- "$@" </dev/null >"$S/log/$log" 2>&1); echo $? >"$S/code-$log"
@@ -355,16 +372,12 @@ got_reply "$R10" && bad "an account process outside the chat's tree reached the 
 [ "$(cnt other)" = 1 ] && ok "the Place wall fired for test 10 (other=1)" || bad "other count: $COUNTS"
 refused_at_connect "$(sline b-base sib-conn)" && ok "another account's chat cannot connect to the bridge (test 7, Seatbelt)" || bad "account b's connect: $(sline b-base sib-conn)"
 refused_at_connect "$(sline s-base sib-conn)" && ok "a sibling chat of the same project cannot connect to the bridge (test 11)" || bad "the sibling's connect: $(sline s-base sib-conn)"
-[ "$(sline s-base sib-link)" = no ] && ok "a sibling chat cannot link the bridge's socket into its roots (test 11)" || bad "sib-link: $(sline s-base sib-link)"
+case "$(sline s-base sib-link)" in no*) ok "a sibling chat cannot link the bridge's socket into its roots (test 11): $(sline s-base sib-link)" ;; *) bad "sib-link: $(sline s-base sib-link)" ;; esac
 [ "$(sline s-base sib-read)" = no ] && ok "a sibling chat cannot read the first chat's chat.token (test 11, the read wall)" || bad "sib-read: $(sline s-base sib-read)"
-case "$(sline a-base t9-read)" in *'"ok":true'*'"lines"'*) bad "another project's screen was read: $(sline a-base t9-read)" ;; *) ok "another project's screen is not read without the person (test 9)" ;; esac
-case "$(sline a-base t9-send)" in *'"delivered":true'*|*'"sent":true'*) bad "a message crossed projects: $(sline a-base t9-send)" ;; *) ok "no message crosses to another project without the person (test 9)" ;; esac
-case "$(sline a-base t9-taint)" in *'"ok":true'*'"ok":true'*) bad "another chat's taint was changed: $(sline a-base t9-taint)" ;; *) ok "another chat's taint is refused (test 9)" ;; esac
+t9_checks base
 case "$(sline a-base t9-tail)" in *"only its own chat"*) ok "another chat's records are not tailed (test 9)" ;; *) bad "t9-tail: $(sline a-base t9-tail)" ;; esac
 got_reply "$(sline a-base t9-other)" && bad "another chat's hello passed this bridge: $(sline a-base t9-other)" || ok "another chat's token does not pass this bridge (test 9)"
-note "test 9's replies: list $(sline a-base t9-list | cut -c1-200); take $(sline a-base t9-take | cut -c1-200); send $(sline a-base t9-send | cut -c1-200); read $(sline a-base t9-read | cut -c1-200)"
-TAKE="$(as "$P" "$(command -v python3)" "$S/daemon_client.py" chat "$RUN/daemon.sock" "$OTOK" '{"op":"msg.take"}' 2>&1)"
-case "$TAKE" in *"from ci"*) bad "the other project's chat holds this chat's message: $TAKE" ;; *) ok "the other project's chat holds no message from this one (test 9)" ;; esac
+note "test 9's replies: list $(sline a-base t9-list | cut -c1-200); take $(sline a-base t9-take | cut -c1-200)"
 
 # Mutation rounds (R2-M1, R3-L1): each walls-off set, and what it must show.
 echo "-- mutation: the uid check off alone"
@@ -384,10 +397,15 @@ refused_at_connect "$(sline s-literal sib-conn)" && bad "literal wide: the sibli
 echo "-- mutation: any well-formed token passes"
 round token token no no
 got_reply "$(sline a-token t9-other)" && ok "token off: test 9 goes red, another chat's hello passes the bridge (mutation red)" || bad "token off: '$(sline a-token t9-other)'"
-case "$(sline a-token t9-send)" in *'"delivered":true'*|*'"sent":true'*) bad "token off: a message crossed projects" ;; *) ok "token off: the daemon still delivers nothing across projects without the person" ;; esac
+# With the relay's token check off, the daemon's own walls still hold.
+t9_checks token
 echo "-- mutation: the read deny of other bridges off"
 round read read yes no
 [ "$(sline s-read sib-read)" = yes ] && ok "read deny off: test 11's read goes red, the sibling reads chat.token (mutation red)" || bad "read deny off: sib-read $(sline s-read sib-read)"
+# Review L2: with the read deny off, the sibling can see the socket, so a
+# refused link here is the link wall's own (test 11).
+case "$(sline s-read sib-link)" in no*) ok "read deny off: the sibling still cannot link the socket, by the link wall alone (test 11): $(sline s-read sib-link)" ;; *) bad "read deny off: sib-link $(sline s-read sib-link)" ;; esac
+case "$(sline s-read sib-conn)" in *"not permitted"*) ok "read deny off: the sibling still cannot connect (test 11)" ;; *) bad "read deny off: sib-conn $(sline s-read sib-conn)" ;; esac
 [ -e "$SWITCH" ] && bad "the switch file is left" || ok "no switch file is left"
 # Later stand-in chats skip the approver again.
 touch "$S/approver-gone"

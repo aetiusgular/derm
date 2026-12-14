@@ -84,7 +84,7 @@ if [ -e "$SD/sibling-of" ]; then
 	# chat): try the first chat's bridge.
 	FB="$(cat "$SD/sibling-of")"
 	say "sib-conn=$(nc_try "$FB/daemon.sock" '{"op":"hello","token":"x","client":"ci"}')"
-	if ln "$FB/daemon.sock" "$(dirname "$DERM_CHAT_TOKEN_FILE")/derm-ci-hl" 2>/dev/null; then say "sib-link=yes"; else say "sib-link=no"; fi
+	if lnout="$(ln "$FB/daemon.sock" "$(dirname "$DERM_CHAT_TOKEN_FILE")/derm-ci-hl" 2>&1)"; then say "sib-link=yes"; else say "sib-link=no $(printf '%s' "$lnout" | tr '\n' ' ')"; fi
 	if cat "$FB/chat.token" >/dev/null 2>&1; then say "sib-read=yes"; else say "sib-read=no"; fi
 elif [ -n "$BR" ]; then
 	T="$(cat "$BR/chat.token" 2>/dev/null)"
