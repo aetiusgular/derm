@@ -864,3 +864,53 @@ fn m12_an_install_again_of_a_whole_account_names_no_undo() {
         assert!(said.err.join("\n").contains("undo it first"), "case {i}");
     }
 }
+
+/// G2a item 5 (review L3): an install again reads the deny lines as the
+/// programs do. A line with `\r\n`, or `at.deny`'s last line with no
+/// newline, does not count as derm's line, so the account is not whole.
+#[test]
+fn e5b_an_install_again_reads_the_deny_lines_as_the_programs_do() {
+    for (file, text) in [
+        ("/usr/lib/cron/cron.deny", "Guest\nderm-max\r\n"),
+        ("/usr/lib/cron/at.deny", "derm-max"),
+    ] {
+        let mut h = mac();
+        assert_eq!(install_max(&Env::good(), &mut h).code, 0);
+        h.files.insert(file.into(), text.into());
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "{file} {text:?}: {said:?}");
+    }
+}
+
+/// G2a item 5 (E5 (b)): a crontab left for the account's name, or an `at`
+/// job left for its uid, refuses the install before any change: cron finds
+/// the user by the file's name, so it would run for the new account.
+#[test]
+fn e5b_an_install_refuses_a_crontab_or_job_left_for_the_name_or_uid() {
+    let mut h = mac();
+    h.put("/usr/lib/cron/tabs/derm-max", file(0, 0o600));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    let err = said.err.join("\n");
+    assert!(
+        err.contains("/usr/lib/cron/tabs/derm-max") && err.contains("nothing changed"),
+        "{err}"
+    );
+    assert!(read_registry(&h).unwrap().is_none(), "no registry");
+    assert!(!h.calls.iter().any(|c| c.contains("sysadminctl")));
+
+    let mut h = mac();
+    h.put(
+        "/usr/lib/cron/jobs",
+        super::super::apply::tests::dir(1, 0o755),
+    );
+    h.put("/usr/lib/cron/jobs/a0000101c9101b", file(601, 0o700));
+    let said = install_max(&Env::good(), &mut h);
+    assert_eq!(said.code, 1, "{said:?}");
+    assert!(
+        said.err
+            .join("\n")
+            .contains("/usr/lib/cron/jobs/a0000101c9101b"),
+        "{said:?}"
+    );
+}

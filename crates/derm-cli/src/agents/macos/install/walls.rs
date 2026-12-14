@@ -370,7 +370,11 @@ pub(crate) fn both_up(name: &str, uid: u32, gid: u32) -> Result<(), String> {
     let mut run = |argv: &[&str]| run_until(argv, until);
     let token = read_root_file(super::PF_TOKEN_FILE);
     pf_up(&mut run, token.as_deref(), uid, gid)?;
-    account_closed(&mut run, name)
+    account_closed(&mut run, name)?;
+    // G2a item 5 (E5 (b)): the cron and `at` walls, read now, since an
+    // upgrade or a hand edit can drop them, and a crontab or a job of the
+    // account's runs outside any chat.
+    super::cron::closed(&super::cron::System, name, uid)
 }
 
 /// A small file of root's, never through a link.

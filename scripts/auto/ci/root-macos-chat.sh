@@ -43,6 +43,10 @@ cleanup() {
 	set +e
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	rm -f "$SWITCH"
+	# G2a item 5: what this run planted for cron and at, and the deny files.
+	rm -f /usr/lib/cron/tabs/derm-cim15 /usr/lib/cron/tabs/derm-cim15b /usr/lib/cron/tabs/derm-cim15c /usr/lib/cron/jobs/a00ci5b /usr/lib/cron/jobs/a00ci5bb /private/tmp/derm-e5b-b-ran
+	[ -f "$S/cron.deny.saved" ] && cat "$S/cron.deny.saved" >/usr/lib/cron/cron.deny
+	[ -f "$S/at.deny.saved" ] && cat "$S/at.deny.saved" >/usr/lib/cron/at.deny
 	[ -x "$LIB/agent-user/uninstall.sh" ] && id "${A}b" >/dev/null 2>&1 && { "$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >/dev/null 2>&1 || echo "  LEFT: the second account's undo failed"; }
 	[ -x "$LIB/agent-user/uninstall.sh" ] && { "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >/dev/null 2>&1 || echo "  LEFT: the undo failed"; }
 	rm -rf "$S"
@@ -411,6 +415,50 @@ case "$(sline s-read sib-conn)" in *"not permitted"*) ok "read deny off: the sib
 # Later stand-in chats skip the approver again.
 touch "$S/approver-gone"
 
+# G2a item 5 (E5 (b); lane_2_e5b_research.md section 5): the cron and at
+# walls are read at every start. Each case breaks one wall as an upgrade, a
+# hand edit or a planted job would, requires the start to refuse naming it,
+# mends it, and requires the next start to pass.
+echo "== G2a item 5: the cron and at walls at each start"
+CD=/usr/lib/cron
+cp "$CD/cron.deny" "$S/cron.deny.saved" && cp "$CD/at.deny" "$S/at.deny.saved"
+touch "$S/go" "$S/approver-gone"; rm -f "$S/sibling-of" "$S/approver-on"
+e5b_case() { # $1 case, $2 the refusal's words, $3 what is checked
+	chat_as "$SLUG" "e5b-$1" -p hi
+	local code; code="$(cat "$S/code-e5b-$1")"
+	if [ "$code" != 0 ] && grep -qF -- "$2" "$S/log/e5b-$1"; then ok "$3: the start refuses, naming it (item 5)"; else
+		bad "$3: exit $code: $(grep -m1 'refused' "$S/log/e5b-$1" | cut -c1-300)"
+	fi
+}
+e5b_mended() { # $1 case, $2 what was mended
+	chat_as "$SLUG" "e5b-$1-ok" -p hi
+	[ "$(cat "$S/code-e5b-$1-ok")" = 0 ] && ok "$2: once mended, the next start passes (item 5)" || bad "$2, mended: exit $(cat "$S/code-e5b-$1-ok"): $(grep -m1 'refused' "$S/log/e5b-$1-ok" | cut -c1-300)"
+}
+: >"$CD/at.deny"
+e5b_case atdeny "$CD/at.deny" "at.deny back to the system's own (empty)"
+cat "$S/at.deny.saved" >"$CD/at.deny"; e5b_mended atdeny "at.deny"
+printf 'Guest\n' >"$CD/cron.deny"
+e5b_case crondeny "$CD/cron.deny" "cron.deny back to the system's own (Guest)"
+cat "$S/cron.deny.saved" >"$CD/cron.deny"; e5b_mended crondeny "cron.deny"
+printf '%s\n' "$A" >>"$CD/cron.allow"
+e5b_case cronallow "$CD/cron.allow" "a cron.allow that names $A"
+rm -f "$CD/cron.allow"; e5b_mended cronallow "cron.allow"
+# A crontab root writes as cron reads it (V by run, probe 2), with the deny
+# line in place: crontab -r -u is refused then, so the mend is rm.
+printf '* * * * * /usr/bin/true\n' >"$CD/tabs/$A" && chmod 0600 "$CD/tabs/$A" && touch "$CD/tabs"
+e5b_case crontab "sudo rm $CD/tabs/$A" "a crontab of $A's"
+rm -f "$CD/tabs/$A"; e5b_mended crontab "the crontab"
+install -o "$A" -m 0700 /dev/null "$CD/jobs/a00ci5b"
+e5b_case atjob "$CD/jobs/a00ci5b" "an at job of $A's uid"
+rm -f "$CD/jobs/a00ci5b"; e5b_mended atjob "the at job"
+# The install refuses a crontab left for the name it would make.
+printf '* * * * * /usr/bin/true\n' >"$CD/tabs/${A}c" && chmod 0600 "$CD/tabs/${A}c"
+out="$(sh "$PKG/install.sh" --account "${SLUG}c" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes 2>&1)"; code=$?
+if [ "$code" != 0 ] && printf '%s' "$out" | grep -qF "$CD/tabs/${A}c" && ! id "${A}c" >/dev/null 2>&1 && ! grep -q "${A}c" /private/etc/derm/agents.json; then ok "an install refuses a crontab left for its name, before the account or the registry (item 5)"; else
+	bad "the install with a crontab left for ${A}c: exit $code, user: $(id "${A}c" 2>&1), registry: $(grep -c "${A}c" /private/etc/derm/agents.json): $(printf '%s' "$out" | tail -3 | tr '\n' ' ' | cut -c1-400)"
+fi
+rm -f "$CD/tabs/${A}c"
+
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under
@@ -453,7 +501,21 @@ fi
 echo "== G2a line 6, test 12: nothing of the bridges is left"
 left="$(find "$BB" -mindepth 1 -maxdepth 1 2>/dev/null | head -5 | tr '\n' ' ')"
 [ -z "$left" ] && ok "every chat's bridge folder went with its chat (test 12)" || bad "bridge folders left after their chats: $left"
+# G2a item 5 (review R2-L1, R2-N1): the second account's undo, not the
+# last, removes its own crontab and at job before its deny line goes, and
+# cron stops running the crontab once it is gone.
+echo "== G2a item 5: an account's undo removes its own crontab and at jobs"
+CD=/usr/lib/cron
+rm -f /private/tmp/derm-e5b-b-ran
+printf '* * * * * /usr/bin/touch /private/tmp/derm-e5b-b-ran\n' >"$CD/tabs/${A}b" && chmod 0600 "$CD/tabs/${A}b" && touch "$CD/tabs"
+install -o "${A}b" -m 0700 /dev/null "$CD/jobs/a00ci5bb"
+for _ in $(seq 1 80); do [ -e /private/tmp/derm-e5b-b-ran ] && break; sleep 1; done
+[ -e /private/tmp/derm-e5b-b-ran ] && ok "the planted crontab runs as ${A}b with its deny line in place (item 5's set-up)" || bad "the planted crontab of ${A}b did not run within 80 s"
 "$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >"$S/undo-b.out" 2>&1 || { bad "the second account's undo"; tail -5 "$S/undo-b.out"; }
+[ ! -e "$CD/tabs/${A}b" ] && [ ! -e "$CD/jobs/a00ci5bb" ] && ok "the second account's undo removed its crontab and its at job (item 5, R2-L1)" || bad "after ${A}b's undo: $(ls -l "$CD/tabs/${A}b" "$CD/jobs/a00ci5bb" 2>&1 | tr '\n' ' ')"
+grep -qx "${A}b" "$CD/cron.deny" "$CD/at.deny" && bad "${A}b's deny line is left" || ok "${A}b's deny lines went with it"
+rm -f /private/tmp/derm-e5b-b-ran; sleep 65
+[ ! -e /private/tmp/derm-e5b-b-ran ] && ok "cron no longer runs the removed crontab, 65 s on (item 5, R2-N1)" || bad "cron ran ${A}b's removed crontab again"
 "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 || { bad "the undo"; tail -5 "$S/undo.out"; }
 [ ! -e /private/var/lib/derm/bridges ] && ok "the undo removed the bridges' base (test 12)" || bad "after the undo: $(ls -ld /private/var/lib/derm/bridges 2>&1)"
 n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"

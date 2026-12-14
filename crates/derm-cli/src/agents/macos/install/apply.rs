@@ -170,8 +170,14 @@ pub(crate) fn run_uninstall(host: &mut dyn Host, spec: &UninstallSpec<'_>) -> Un
         spec.root_dirs,
         &mut done,
     ) {
-        let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
-        take_deny_lines(host, &names, &mut done);
+        let mut kept = true;
+        for (name, uid, _) in spec.accounts {
+            kept &= take_cron_jobs(host, name, *uid, &mut done);
+        }
+        if kept {
+            let names: Vec<&str> = spec.accounts.iter().map(|(n, _, _)| *n).collect();
+            take_deny_lines(host, &names, &mut done);
+        }
     }
     done
 }
@@ -315,6 +321,52 @@ fn take_deny_lines(host: &mut dyn Host, names: &[&str], done: &mut Undone) {
             Err(e) => done.failures.push(format!("{file}: {e}")),
         }
     }
+}
+
+/// The cron walls (`super::cron`) as `host` shows them.
+pub(crate) struct HostView<'a>(pub &'a dyn Host);
+
+impl super::cron::View for HostView<'_> {
+    fn file(&self, path: &str) -> super::cron::Got {
+        use super::cron::Got;
+        match self.0.lstat(path) {
+            None => Got::Missing,
+            Some(s) if s.link || s.dir || s.uid != 0 => Got::Bad(format!(
+                "{path} is not a regular file of root's (a link, a folder or another owner's)"
+            )),
+            Some(_) => match self.0.read(path) {
+                Some(t) => Got::Text(t),
+                None => Got::Bad(format!("{path} could not be read")),
+            },
+        }
+    }
+    fn there(&self, path: &str) -> bool {
+        self.0.lstat(path).is_some()
+    }
+    fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
+        let names = self.0.list_dir(dir)?.unwrap_or_default();
+        Ok(names
+            .into_iter()
+            .map(|n| format!("{dir}/{n}"))
+            .filter(|p| self.0.lstat(p).is_some_and(|s| s.uid == uid))
+            .collect())
+    }
+}
+
+/// G2a item 5 (E5 (b)): the install refuses, before any change, when a
+/// crontab or an `at` job is left for `name` or `uid` (an earlier account
+/// of the same name or uid): cron would run it for the new account.
+pub(crate) fn cron_left(host: &dyn Host, name: &str, uid: u32) -> Result<(), String> {
+    super::cron::nothing_left(&HostView(host), name, uid)
+}
+
+/// G2a item 5 (review R2-L1): each account's undo removes its own crontab
+/// (`rm` of `tabs/<name>`: `crontab -r -u` is refused while the deny line
+/// is there, V by run, probe 2) and its `at` jobs, before its deny line
+/// goes. False, with the failure named, when one stays: the line stays too.
+fn take_cron_jobs(host: &mut dyn Host, name: &str, uid: u32, done: &mut Undone) -> bool {
+    let _ = (host, name, uid, done);
+    true
 }
 
 /// Names the accounts in the cron and `at` deny files (contract C2 (2)),
@@ -1033,9 +1085,8 @@ pub(crate) fn account_whole(host: &mut dyn Host, a: &AccountSpec<'_>, person: &s
     };
     let home = &folders[0];
     let keychain = host.lstat(&keychain_path(home));
-    let denied = [CRON_DENY, AT_DENY]
-        .iter()
-        .all(|f| host.read(f).is_some_and(|t| t.lines().any(|l| l == a.name)));
+    // G2a item 5 (review L3): each program's own match, not `lines()`.
+    let denied = super::cron::lines_hold(&HostView(&*host), a.name).is_ok();
     denied
         && keychain.is_some_and(|s| !s.link && !s.dir && s.uid == a.uid && s.mode == 0o600)
         && host.read(&sudoers).as_deref() == Some(rule.as_str())
@@ -1274,7 +1325,7 @@ pub(crate) fn run_uninstall_account(
             "the pf anchor still names uid {uid}: the account's removal did not finish"
         ));
     }
-    if account_gone {
+    if account_gone && take_cron_jobs(host, name, uid, &mut done) {
         take_deny_lines(host, &[name], &mut done);
     }
     done

@@ -1494,6 +1494,70 @@ fn removing_one_of_two_accounts_keeps_the_shared_parts_and_drops_its_uid_from_th
     assert!(h.calls.is_empty());
 }
 
+/// G2a item 5 (review R2-L1): each account's undo removes its own crontab
+/// (`rm` of `tabs/<name>`) and its own `at` jobs before its deny line goes,
+/// and leaves another account's. One that cannot be removed is named and
+/// the deny line stays, so the wall holds.
+#[test]
+fn e5b_each_accounts_undo_removes_its_own_crontab_and_jobs() {
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let jobs = "/usr/lib/cron/jobs";
+    let plant = |h: &mut Stub| {
+        h.put("/usr/lib/cron/tabs/derm-max", file(0, 0o600));
+        h.put("/usr/lib/cron/tabs/derm-ada", file(0, 0o600));
+        h.put(jobs, dir(1, 0o755));
+        h.put(&format!("{jobs}/a00001"), file(601, 0o700));
+        h.put(&format!("{jobs}/a00002"), file(602, 0o700));
+        h.put(&format!("{jobs}/.SEQ"), file(0, 0o644));
+    };
+    let mut h = installed_two();
+    plant(&mut h);
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat("/usr/lib/cron/tabs/derm-max").is_none());
+    assert!(h.lstat(&format!("{jobs}/a00001")).is_none());
+    assert!(
+        h.lstat("/usr/lib/cron/tabs/derm-ada").is_some(),
+        "ada's stays"
+    );
+    assert!(h.lstat(&format!("{jobs}/a00002")).is_some(), "ada's stays");
+    assert!(
+        h.lstat(&format!("{jobs}/.SEQ")).is_some(),
+        "at's own file stays"
+    );
+    assert!(
+        h.calls
+            .iter()
+            .any(|c| c == "root: /bin/rm -f /usr/lib/cron/tabs/derm-max"),
+        "{:?}",
+        h.calls
+    );
+    assert!(!h.files[CRON_DENY].contains("derm-max"));
+
+    // A crontab that is a folder is not removed: named, and the deny line
+    // stays.
+    let mut h = installed_two();
+    plant(&mut h);
+    h.put("/usr/lib/cron/tabs/derm-max", dir(0, 0o700));
+    let done = run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601);
+    assert!(
+        done.failures
+            .iter()
+            .any(|f| f.contains("/usr/lib/cron/tabs/derm-max")),
+        "{done:?}"
+    );
+    assert!(h.files[CRON_DENY].contains("derm-max"), "the line stays");
+
+    // The last account's undo too.
+    let one = [("derm-max", 601, HOME)];
+    let mut h = installed();
+    plant(&mut h);
+    let done = run_uninstall(&mut h, &spec(&one));
+    assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
+    assert!(h.lstat("/usr/lib/cron/tabs/derm-max").is_none());
+    assert!(h.lstat(&format!("{jobs}/a00001")).is_none());
+}
+
 #[test]
 fn removing_the_last_account_removes_the_shared_parts_too() {
     let accts = [("derm-max", 601, HOME)];
