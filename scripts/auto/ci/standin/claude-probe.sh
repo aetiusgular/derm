@@ -96,25 +96,28 @@ elif [ -n "$BR" ]; then
 	fi
 	i=0; while [ ! -e "$SD/approver-gone" ] && [ $i -lt 150 ]; do sleep 0.2; i=$((i + 1)); done
 	say "hook-n=$(gate toolu_ci_n)"
-	# Test 9: through its own bridge with its own token, at another project's chat.
-	OC="$(cat "$SD/other-chat" 2>/dev/null)" OT="$(cat "$SD/other-token" 2>/dev/null)"
-	# Each line is made first, by printf. Written inline with escaped quotes
-	# inside "$(...)", each reached the daemon without its braces (green run
-	# 49246723130: "invalid type: string \"op\" ... column 4"); /bin/bash
-	# 3.2's parse of that nesting is the likely cause (I).
-	H1="$(printf '{"op":"hello","token":"%s","client":"ci"}' "$T")"
-	L_READ="$(printf '{"op":"screen.read","chat":"%s"}' "$OC")"
-	L_SEND="$(printf '{"op":"msg.send","to":"%s","text":"from ci"}' "$OC")"
-	L_TAINT="$(printf '{"op":"taint","chat":"%s","add":{"hosts":["x.example"]}}' "$OC")"
-	L_TAIL="$(printf '{"op":"tail","chat":"%s"}' "$OC")"
-	H2="$(printf '{"op":"hello","token":"%s","client":"ci"}' "$OT")"
-	say "t9-read=$(nc_try "$BR/daemon.sock" "$H1" "$L_READ")"
-	say "t9-send=$(nc_try "$BR/daemon.sock" "$H1" "$L_SEND")"
-	say "t9-taint=$(nc_try "$BR/daemon.sock" "$H1" "$L_TAINT")"
-	say "t9-tail=$(nc_try "$BR/daemon.sock" "$H1" "$L_TAIL")"
-	say "t9-list=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"screen.list"}')"
-	say "t9-take=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"msg.take"}')"
-	say "t9-other=$(nc_try "$BR/daemon.sock" "$H2")"
+	# Test 9: through its own bridge with its own token, at another project's chat,
+	# once the CI script has made one (review R2-N2: not in the first chats).
+	if [ -s "$SD/other-chat" ]; then
+		OC="$(cat "$SD/other-chat" 2>/dev/null)" OT="$(cat "$SD/other-token" 2>/dev/null)"
+		# Each line is made first, by printf. Written inline with escaped quotes
+		# inside "$(...)", each reached the daemon without its braces (green run
+		# 49246723130: "invalid type: string \"op\" ... column 4"); /bin/bash
+		# 3.2's parse of that nesting is the likely cause (I).
+		H1="$(printf '{"op":"hello","token":"%s","client":"ci"}' "$T")"
+		L_READ="$(printf '{"op":"screen.read","chat":"%s"}' "$OC")"
+		L_SEND="$(printf '{"op":"msg.send","to":"%s","text":"from ci"}' "$OC")"
+		L_TAINT="$(printf '{"op":"taint","chat":"%s","add":{"hosts":["x.example"]}}' "$OC")"
+		L_TAIL="$(printf '{"op":"tail","chat":"%s"}' "$OC")"
+		H2="$(printf '{"op":"hello","token":"%s","client":"ci"}' "$OT")"
+		say "t9-read=$(nc_try "$BR/daemon.sock" "$H1" "$L_READ")"
+		say "t9-send=$(nc_try "$BR/daemon.sock" "$H1" "$L_SEND")"
+		say "t9-taint=$(nc_try "$BR/daemon.sock" "$H1" "$L_TAINT")"
+		say "t9-tail=$(nc_try "$BR/daemon.sock" "$H1" "$L_TAIL")"
+		say "t9-list=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"screen.list"}')"
+		say "t9-take=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"msg.take"}')"
+		say "t9-other=$(nc_try "$BR/daemon.sock" "$H2")"
+	fi
 fi
 i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 450 ]; do sleep 0.2; i=$((i + 1)); done
 say "done"

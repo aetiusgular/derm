@@ -58,8 +58,9 @@ DERM_CI_DERM="$S/built/derm" DERM_CI_DAEMON="$S/built/derm-daemon"
 install -d -o "$P" -m 0755 "$S/web" "$S/log"
 
 # G2a line 6: a real install comes through sudo from a person who is not
-# root (step 4b makes the person's bridges folder); with no SUDO_USER, or
-# SUDO_USER=root, it refuses before any change.
+# root (step 4b makes the person's bridges folder); with no SUDO_USER,
+# SUDO_USER=root, or a SUDO_USER that names no user (item 4 review N1),
+# it refuses before any change.
 for su in none root derm-no-such-user-n1; do
 	if [ "$su" = none ]; then out="$(env -u SUDO_USER sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; else out="$(SUDO_USER="$su" sh "$PKG/install.sh" --account "$SLUG" --subscription CI --derm "$DERM_CI_DERM" --yes </dev/null 2>&1)"; fi
 	code=$?

@@ -51,6 +51,11 @@
 
 set -eu
 umask 022
+# Run as root under a sudo that keeps the person's PATH (rules case 380):
+# nothing is taken from it but --derm's default (item 4 review R2-L2).
+PERSON_PATH="${PATH:-}"
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 SLUG=""
 LABEL=""
@@ -114,7 +119,8 @@ if [ "$DRY" = 0 ]; then
 	# the person is a real user who is not root (review N1: a name that
 	# resolves to no user stops here, before any change). First, so a unit
 	# test reaches it on any system.
-	PERSON_UID="$(/usr/bin/id -u "${SUDO_USER:-}" 2>/dev/null)" || PERSON_UID=""
+	PERSON_UID="$(/usr/bin/id -u -- "${SUDO_USER:-}" 2>/dev/null)" || PERSON_UID=""
+	case "$PERSON_UID" in ''|*[!0-9]*) PERSON_UID="" ;; esac
 	{ [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -n "$PERSON_UID" ] && [ "$PERSON_UID" != 0 ]; } || die "run through sudo as the person whose chats use the account (step 4b makes their bridges folder)"
 	# By full path: macOS's sudo keeps the person's PATH (rules case 380),
 	# so a bare name would run whatever `id` comes first on it, as root
@@ -122,7 +128,7 @@ if [ "$DRY" = 0 ]; then
 	[ "$(/usr/bin/uname -s)" = Darwin ] || die "this installer is for macOS (use --dry-run elsewhere)"
 	[ "$(/usr/bin/id -u)" = 0 ] || die "run as root (or with --dry-run)"
 fi
-if [ -z "$DERM" ]; then DERM="$(command -v derm || true)"; fi
+if [ -z "$DERM" ]; then DERM="$(PATH="$PERSON_PATH"; command -v derm || true)"; fi
 [ -n "$DERM" ] || die "no derm on PATH; name it with --derm <path>"
 case "$DERM" in
 	/*) ;;

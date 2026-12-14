@@ -596,18 +596,24 @@ impl Relay {
             self.counts.uid.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
-        // macOS places the peer after its hello (`serve_one`). Until its
-        // hello is in, it shares MAX_UNPLACED places, as an unplaced peer
-        // does on Linux, so silent peers of the account's cannot hold every
-        // place and turn the chat's own hooks away (review L3).
+        // macOS places the peer after its hello (`serve_one`). At accept
+        // it takes a provisional place by `LOCAL_PEERPID` (review R2-L1): a
+        // peer that walks to this `derm run` keeps the normal pool; any
+        // other shares MAX_UNPLACED places with the short deadline, as an
+        // unplaced peer does on Linux, so silent peers of the account's
+        // cannot hold every place (review L3) nor the chat's own hooks out.
         if self.rules.after_hello || self.rules.place_off {
+            let pre_place = self.rules.pre_place.unwrap_or(pre_place_by_pid);
+            if !self.rules.place_off && pre_place(&client, self.root) == Place::Ours {
+                return self.serve_one(client, HELLO_DEADLINE, None);
+            }
             if self.unplaced.fetch_add(1, Ordering::SeqCst) >= MAX_UNPLACED {
                 self.unplaced.fetch_sub(1, Ordering::SeqCst);
                 self.busy(&client);
                 return Ok(());
             }
             let pre = PreHello(&self.unplaced);
-            return self.serve_one(client, HELLO_DEADLINE, Some(pre));
+            return self.serve_one(client, UNPLACED_DEADLINE, Some(pre));
         }
         let deadline = match (self.place)(&client, self.root) {
             Place::Ours => {
@@ -786,6 +792,22 @@ impl Relay {
                 return true;
             }
         }
+    }
+}
+
+/// macOS, at accept (review R2-L1): the connector by `LOCAL_PEERPID`
+/// (the connecting process until a write moves the socket's `last_pid`; V
+/// in the bridge note's probe 3), and whether its ancestry reaches `root`.
+/// Provisional only: the binding place comes after the hello, by the audit
+/// token. A peer it cannot read is a stranger.
+fn pre_place_by_pid(stream: &UnixStream, root: u32) -> Place {
+    let Some(pid) = derm_core::peer::of(stream).and_then(|p| p.pid) else {
+        return Place::Unplaced;
+    };
+    if pid == root || derm_core::peer::ancestors(pid).contains(&root) {
+        Place::Ours
+    } else {
+        Place::Other
     }
 }
 

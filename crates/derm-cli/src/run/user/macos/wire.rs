@@ -227,11 +227,6 @@ pub(crate) struct Wrap<'a> {
     pub own_prompt: bool,
 }
 
-/// The macOS arm of `wrap_with` (P3B-R4): the I-3 start, and the launch
-/// rewritten to `/usr/bin/sudo -n -- <helper> ...`. Every value of the plan
-/// goes to the helper in the plan file (C5), so the launch keeps none.
-/// Refuses, naming why, with no daemon (the running list cannot be read:
-/// C2 (5)), with no project, and for a harness with no root-owned install.
 /// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
 /// socket the chat is given is the bridge's; Claude Code's hooks name the
 /// bridge folder (`--bridge`); and what the hook reads in the folder is the
@@ -259,6 +254,11 @@ pub(crate) fn wire_bridge(
     Ok(vars)
 }
 
+/// The macOS arm of `wrap_with` (P3B-R4): the I-3 start, and the launch
+/// rewritten to `/usr/bin/sudo -n -- <helper> ...`. Every value of the plan
+/// goes to the helper in the plan file (C5), so the launch keeps none.
+/// Refuses, naming why, with no daemon (the running list cannot be read:
+/// C2 (5)), with no project, and for a harness with no root-owned install.
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
