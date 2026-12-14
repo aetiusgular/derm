@@ -70,8 +70,9 @@
 #    then L1: a finding, then a check that could not be made.
 #
 # Time: five verbs, each a pipeline of strace (160 s at most) and its
-# reader (170 s), so 850 s; four controls at 65 s, 260 s; the lists,
-# hashes and kill loops: about 1120 s at worst, within 1500.
+# reader (170 s), so 850 s; three domain controls, each a pipeline bounded
+# at 70 s, and the flag control at 65 s, 275 s; the lists, hashes and kill
+# loops: about 1140 s at worst, within 1500.
 #
 # What the step leaves (R4-L2, L-R7-2, L-R7-3): it refuses (exit 78) when a
 # name it makes and removes (/tmp/.claude, the markers, the scratch folders)
@@ -122,7 +123,7 @@ cleanup() {
 	if [ "$ACCT_BEFORE" != 0 ] && [ -n "$ACCT_BEFORE" ]; then
 		log "SI1 cleanup: $ACCOUNT_USER had $ACCT_BEFORE processes before the step; only the step's pattern was killed"
 	fi
-	rm -rf /tmp/.claude "$RAN" "$LIVE" "$CTL" "$CH" "$CFG" "$RAW" "$T"/*.argv "$T/spec" "$T/claude.path"
+	rm -rf /tmp/.claude "$RAN" "$LIVE" "$CTL" "$CH" "$CFG" "$RAW" "$T"/*.argv "$T/spec" "$T/spec.signin_tmp" "$T/claude.path"
 	if [ -f "$T/hash.before" ]; then
 		local line
 		while IFS= read -r line; do log "SI1 cleanup: $line"; done < <("${SI1[@]}" changed "$T/hash.before" "$ACCOUNT_HOME" /tmp)
@@ -258,14 +259,29 @@ log "SI1 signin/.tmp: $r"; echo "$r" >>"$T/l1"
 # 2. Controls, as the account from /tmp in derm's own Landlock domain for the
 # sign-in, with derm's own line, `auth status` swapped for `-p x` (non-
 # interactive), the API at loopback port 9 (no network, no turn), and a
-# scratch CLAUDE_CONFIG_DIR, so the account home is not written.
+# scratch CLAUDE_CONFIG_DIR, so the account home is not written. Since
+# eff60a77 (r-20261214-1519, docs si1probe_control_r1519.md) derm's line
+# holds --setting-sources=, which control-project drops (f2 and f2live keep
+# one), and derm's spec sets signinTmp, which starts the harness in `/`:
+# the controls run the spec without it, the same Landlock domain (no rule
+# reads it) with claude started in /tmp, where the step plants.
+# ctlout <name>: a control's output, counted by class only ($T/ctl_<name>.said).
+ctlout() { timeout 70 "${SI1[@]}" ctlout "$T/ctl_$1.said" || true; }
+# dom <name>: one domain control. r-20261214-1519: each one is traced (no
+# -v) and logs one count-only line: where its claude started, its
+# --setting-sources words, which spec it ran, and the class of what it
+# printed; its trace is deleted after.
 dom() {
 	local -a A; mapfile -d '' A <"$T/$1.argv"
 	rm -rf "$CFG"; mkdir -p "$CFG" && chown "$ACCOUNT_USER" "$CFG" && chmod 700 "$CFG"
 	(cd /tmp && DERM_LANDLOCK_SPEC="$(cat "$T/spec")" timeout -k 5 60 \
-		/usr/bin/sudo -n -u "$ACCOUNT_USER" -H --preserve-env=DERM_LANDLOCK_SPEC -- "${A[@]}") </dev/null >/dev/null 2>&1
-	local rc=$?
+		strace -f -qq -e trace=execve,chdir,fchdir -e signal=none -s 65536 -o "$RAW/ctl_$1.strace" \
+		/usr/bin/sudo -n -u "$ACCOUNT_USER" -H --preserve-env=DERM_LANDLOCK_SPEC -- "${A[@]}") </dev/null 2>&1 | ctlout "$1"
+	local rc=${PIPESTATUS[0]}
 	pkill -KILL -u "$ACCOUNT_USER" -f "$KILL" || true
+	log "SI1 control-$1: $("${SI1[@]}" ctlline "$RAW/ctl_$1.strace" "$(cat "$T/claude.path")" "$T/$1.argv" \
+		"$T/spec.signin_tmp" "$T/ctl_$1.said")"
+	rm -f "$RAW/ctl_$1.strace" "$T/ctl_$1.said"
 	return "$rc"
 }
 dom project; rc=$?; r=$(count control-project "$rc" "$RAN"); project_ran=${r%%,*}
