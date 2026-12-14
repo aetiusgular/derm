@@ -1815,6 +1815,8 @@ def check_violations(paste):
         base = os.path.basename(word)
         if base == "perl" and name == "lim":
             ok = _perl_ok(args)
+        elif base == "perl":
+            ok = _lit(args) == ["-v"]
         else:
             ok = base in READ_ONLY and (READ_ONLY[base] is ANY or READ_ONLY[base](args))
         if not ok:
@@ -2042,7 +2044,7 @@ class Check(unittest.TestCase):
             if k not in keys:
                 keys.append(k)
         want = ["mode", "uid", "os", "macos_version", "macos_build", "darwin_release", "arch", "rig_key", "rig_addr",
-                "floor_gb", "tool", "lim", "inventory_before_sha256", "inventory", "derm_runner", "free_id",
+                "floor_gb", "tool", "lim", "perl_version", "inventory_before_sha256", "inventory", "derm_runner", "free_id",
                 "access_ssh_group", "access_ssh_member", "access_ssh_nested", "remote_login", "folder", "root_only",
                 "sshd_version", "sshd_config_sha256", "sshd_layout", "host_key", "sshd_t", "sshd_g", "sudo_version",
                 "visudo_c", "admin", "sudo_l_admin",
@@ -2099,6 +2101,17 @@ class Check(unittest.TestCase):
         got = self.lines(p.stdout)
         self.assertIn("skip sshd_g: sshd -G -T -C did not answer with a configuration; not what the block reads", got)
         self.assertEqual(got[-1], "pass check: done, 1 not read: sshd_g; nothing changed")
+
+    def test_perl_version_is_usr_bin_perl_s_own(self):
+        """The driver: Tony's 27.2.1 has /usr/bin/perl v5.34.1, while CI's
+        `perl -v` may be Homebrew's. The check prints /usr/bin/perl's, which
+        lim runs, and CI's versions step prints both."""
+        p, _ = self.run_check()
+        got = [x for x in self.lines(p.stdout) if x.startswith("pass perl_version: ")]
+        self.assertEqual(len(got), 1)
+        self.assertRegex(got[0], r"^pass perl_version: v5\.[0-9]+\.[0-9]+$")
+        wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
+        self.assertIn("/usr/bin/perl -v | sed -n 2p", wf)
 
     def test_rc3_sshd_config_s_sha256_is_its_own_key(self):
         p, _ = self.run_check()

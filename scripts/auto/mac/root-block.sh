@@ -398,6 +398,11 @@ check_only() {
 		_w=$(command -v "$_t") && ck pass tool "$_t $_w" || ck stop tool "$_t absent" "$_t is not there"
 	done
 	if lim 10 /usr/bin/true; then ck pass lim "perl's time limit runs"; else ck stop lim "does not run" "perl's time limit (lim) does not run"; fi
+	# The perl lim runs, /usr/bin/perl, not one earlier on a PATH (Tony's
+	# 27.2.1: v5.34.1). lim uses only core functions: fork, setpgrp, exec,
+	# alarm, kill, waitpid and %SIG (perlfunc, Perl 5.34.1).
+	_pv=$(/usr/bin/perl -v 2>/dev/null | sed -n 's/.*(\(v[0-9][0-9.]*\)).*/\1/p' | head -n 1)
+	ck pass perl_version "${_pv:-unreadable}"
 	_before=$(inventory) || ck stop inventory failed "the inventory failed"
 	ck pass inventory_before_sha256 "$(printf '%s\n' "$_before" | shasum -a 256 | awk '{print $1}')"
 	printf '%s\n' "$_before" | ck_lines inventory

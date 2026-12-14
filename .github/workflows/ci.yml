@@ -300,6 +300,9 @@ jobs:
           sudo /usr/sbin/sshd -V 2>&1 | head -1 || echo "(sshd -V exit $?)"
           sudo -V | head -1
           perl -v | head -2
+          # The perl the block's lim runs (Tony's 27.2.1: v5.34.1); the one
+          # above may be Homebrew's, first on PATH.
+          /usr/bin/perl -v | sed -n 2p
           sudo /usr/sbin/sshd -T 2>&1 | head -5 || echo "(sshd -T exit $?)"
       - uses: actions/checkout@v4
       # derm and its unit-test binary, built as the runner's user, for the
