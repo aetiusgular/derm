@@ -37,7 +37,13 @@ LOOP_MAX = 3
 # long: the boot-loop guard counts unplanned boots only (plan 3.9), so
 # nothing else stops a reboot every 35 minutes on a network that stays dead.
 REBOOT_AGAIN = timedelta(hours=6)
-LADDER = ("netDown", "netActs", "gpuBad", "gpuActs", "held", "heldBy", "againSaid")
+LADDER = ("netDown", "netActs", "gpuBad", "gpuActs", "held", "heldBy", "againSaid", "rebootFails")
+# Review round 22, RB-1: a reboot systemctl refused did not happen. One more
+# try per outage, this long after the failure; then none until it clears or
+# the rig boots.
+REBOOT_TRIES = 2
+RETRY = {"network": NET_REBOOT, "gpu": WAIT}
+DONE = {"network": "netActs", "gpu": "gpuActs"}
 
 
 def new_boot_state(st):
@@ -60,6 +66,9 @@ def decide(o, st, t):
 
     def reboot(reason):
         wanted.append(reason)
+        fail = (st.get("rebootFails") or {}).get(reason)
+        if fail and (fail["n"] >= REBOOT_TRIES or t - parse_iso(fail["at"]) < RETRY[reason]):
+            return []
         for g in ("paused", "active_login", "foreign_gpu_job", "bootloop"):
             if o.get(g):
                 key = "alert:reboot-held:" + g
@@ -85,6 +94,7 @@ def decide(o, st, t):
     if o["net_ok"]:
         st.pop("netDown", None)
         st.pop("netActs", None)
+        (st.get("rebootFails") or {}).pop("network", None)
     elif o.get("inet_ok"):
         since = parse_iso(st.setdefault("netDown", iso(t)))
         done = st.setdefault("netActs", [])
@@ -113,6 +123,7 @@ def decide(o, st, t):
     if o["gpu_ok"]:
         st.pop("gpuBad", None)
         st.pop("gpuActs", None)
+        (st.get("rebootFails") or {}).pop("gpu", None)
     else:
         since = parse_iso(st.setdefault("gpuBad", iso(t)))
         done = st.setdefault("gpuActs", [])
@@ -569,9 +580,10 @@ def _restart(cfg, alert, unit, timeout=120):
     return rc == 0
 
 
-def act(cfg, acts, alert, st=None):
+def act(cfg, acts, alert, st=None, t=None):
     """Carries out `acts`; an alert that cannot leave waits in the outbox."""
     rs = Path(cfg.get("root_state", ROOT_STATE))
+    t = t or now()
     for a in acts:
         journal("auto-recover: " + a)
         kind, _, what = a.partition(":")
@@ -604,11 +616,24 @@ def act(cfg, acts, alert, st=None):
             if rc:
                 with contextlib.suppress(FileNotFoundError):
                     (rs / "last-reboot.json").unlink()
+                n = 1
                 if st is not None:
+                    # Not this outage's reboot (RB-1): out of its done list,
+                    # and not the last reboot made; counted, for one retry.
                     (st.get("rebootedAt") or {}).pop(what, None)
+                    if st.get("rebooted") == what:
+                        st.pop("rebooted")
+                    done = st.get(DONE.get(what, ""), [])
+                    if "reboot" in done:
+                        done.remove("reboot")
+                    fails = st.setdefault("rebootFails", {})
+                    n = (fails.get(what) or {}).get("n", 0) + 1
+                    fails[what] = {"n": n, "at": iso(t)}
                     write_json(rs / "recover.json", st)
-                _send(cfg, alert, "reboot-failed:" + what,
-                      "rig could not reboot itself: %s: %s" % (what, err or "exit %d" % rc), priority="high")
+                more = ("one more try in %d min" % (RETRY[what].total_seconds() // 60)
+                        if n < REBOOT_TRIES and what in RETRY else "no more tries until it clears or the rig boots")
+                _send(cfg, alert, "reboot-failed:" + what + ("" if n == 1 else ":%d" % n),
+                      "rig could not reboot itself: %s: %s; %s" % (what, err or "exit %d" % rc, more), priority="high")
 
 
 def net_rules(cfg, alert=None):
@@ -657,7 +682,7 @@ def check_with(cfg, o, t, alert):
     st = read_json(rs / "recover.json", {}) or {}
     acts = decide(o, st, t)
     write_json(rs / "recover.json", st)
-    act(cfg, acts, alert, st)
+    act(cfg, acts, alert, st, t)
     return acts
 
 

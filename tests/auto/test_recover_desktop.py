@@ -562,6 +562,94 @@ class AnActionThatFails(AutoCase):
         self.assertIn("auto-recover: systemctl restart derm-auto-net: rc 1", out.getvalue())
 
 
+class ARebootThatFailed(AutoCase):
+    """Review round 22, RB-1: a reboot that systemctl refused did not
+    happen, so it does not count as the outage's reboot. One more try comes
+    after NET_REBOOT (network) or WAIT (GPU) past the failure, through the
+    same holds; a second failure is said too, and then no more tries until
+    the outage clears or the rig boots."""
+
+    DOWN = {"net_ok": False, "inet_ok": False, "gpu_ok": True, "disk_pct": 50, "paused": False,
+            "active_login": False, "foreign_gpu_job": False, "upgrade_running": False, "bootloop": False}
+
+    def setUp(self):
+        super().setUp()
+        self.rs = self.tmp / "rs"
+        self.rs.mkdir()
+        self.calls = self.tmp / "systemctl.calls"
+        self.sent = []
+
+    def systemctl(self, fail_reboots):
+        """A stand-in whose first `fail_reboots` reboots are refused."""
+        p = self.tmp / "systemctl"
+        p.write_text('#!/bin/sh\necho "$@" >>"%s"\n[ "$1" = reboot ] || exit 0\n'
+                     'n=$(grep -c "^reboot" "%s")\n[ "$n" -gt %d ] && exit 0\n'
+                     'echo "Call to Reboot failed: Access denied" >&2; exit 1\n' % (self.calls, self.calls, fail_reboots))
+        p.chmod(0o755)
+        self.write_cfg(bins={"systemctl": str(p)}, root_state=str(self.rs))
+        return recover.load_cfg()
+
+    def alert(self, key, line, priority="default", **kw):
+        self.sent.append((key, line, priority))
+        return True
+
+    def run_checks(self, cfg, o, start, minutes, every=5):
+        for m in range(0, minutes, every):
+            recover.check_with(cfg, o, start + timedelta(minutes=m), self.alert)
+
+    def reboots(self):
+        return [x for x in (self.calls.read_text().splitlines() if self.calls.exists() else []) if x == "reboot"]
+
+    def st(self):
+        return json.loads((self.rs / "recover.json").read_text())
+
+    def test_a_refused_network_reboot_is_tried_once_more_after_net_reboot_and_then_said_twice(self):
+        cfg = self.systemctl(fail_reboots=5)
+        self.run_checks(cfg, self.DOWN, T0, 30 + 1)          # the first try, at 30 min
+        self.assertEqual(len(self.reboots()), 1)
+        self.assertNotIn("rebooted", self.st())
+        self.run_checks(cfg, self.DOWN, T0 + timedelta(minutes=35), 25)  # 35 to 55: waits
+        self.assertEqual(len(self.reboots()), 1)
+        self.run_checks(cfg, self.DOWN, T0 + timedelta(minutes=60), 120)  # 60: the second try, then none
+        self.assertEqual(len(self.reboots()), 2)
+        failed = [(k, p) for k, _, p in self.sent if k.startswith("reboot-failed")]
+        self.assertEqual(failed, [("reboot-failed:network", "high"), ("reboot-failed:network:2", "high")])
+        lines = [ln for k, ln, _ in self.sent if k.startswith("reboot-failed")]
+        self.assertIn("one more try in 30 min", lines[0])
+        self.assertIn("no more tries until it clears or the rig boots", lines[1])
+        self.assertNotIn("rebooted", self.st())
+
+    def test_a_refused_gpu_reboot_is_tried_once_more_after_wait(self):
+        cfg = self.systemctl(fail_reboots=5)
+        gpu = dict(self.DOWN, net_ok=True, inet_ok=True, gpu_ok=False)
+        self.run_checks(cfg, gpu, T0, 120)
+        self.assertEqual(len(self.reboots()), 2)
+        at = [k for k, _, _ in self.sent if k.startswith("reboot-failed")]
+        self.assertEqual(at, ["reboot-failed:gpu", "reboot-failed:gpu:2"])
+
+    def test_the_second_try_waits_on_the_same_holds(self):
+        cfg = self.systemctl(fail_reboots=1)
+        self.run_checks(cfg, self.DOWN, T0, 31)
+        paused = dict(self.DOWN, paused=True)
+        self.run_checks(cfg, paused, T0 + timedelta(minutes=35), 60)
+        self.assertEqual(len(self.reboots()), 1)
+        self.assertIn("reboot-held:paused", [k for k, _, _ in self.sent])
+        self.run_checks(cfg, self.DOWN, T0 + timedelta(minutes=95), 10)
+        self.assertEqual(len(self.reboots()), 2)
+        self.assertTrue((self.rs / "last-reboot.json").exists())  # the second was queued
+        self.assertEqual(self.st()["rebooted"], "network")
+        self.assertIn("network", self.st()["rebootedAt"])
+
+    def test_an_outage_that_clears_or_a_boot_forgets_the_failures(self):
+        cfg = self.systemctl(fail_reboots=5)
+        self.run_checks(cfg, self.DOWN, T0, 31)
+        self.assertIn("network", self.st()["rebootFails"])
+        recover.check_with(cfg, dict(self.DOWN, net_ok=True, inet_ok=True), T0 + timedelta(minutes=40), self.alert)
+        self.assertNotIn("network", self.st().get("rebootFails", {}))
+        st = {"rebootFails": {"gpu": {"n": 2, "at": "2026-12-04T07:00:00Z"}}}
+        self.assertNotIn("rebootFails", recover.new_boot_state(st))
+
+
 class AfterARecoveryReboot(AutoCase):
     """The paused drill (4 Dec, cut 11:07:19, nine checks during the cut)
     did nothing: no restart, no held alert. recover.json still held the sixth
