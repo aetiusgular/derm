@@ -144,7 +144,7 @@ echo "== the block's read-only check (MODE check)"
 inv_check=$(inventory)
 DERM_RUNNER_CI=1 limit 300 /bin/bash "$S/block-check.sh" </dev/null 2>&1 | tee "$S/check.out" | sed 's/^/    /'
 rc=${PIPESTATUS[0]}
-[ "$rc" = 0 ] && grep -qx "pass check: done; nothing changed" "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
+[ "$rc" = 0 ] && grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' "$S/check.out" && ok "the check passed" || bad "the check (exit $rc)"
 grep -qx "pass inventory_unchanged: yes" "$S/check.out" && ok "the check: inventory unchanged" || bad "the check: inventory changed"
 [ "$(inventory)" = "$inv_check" ] && ok "the check changed nothing (this script's inventory, before and after)" ||
 	bad "the check changed the inventory"

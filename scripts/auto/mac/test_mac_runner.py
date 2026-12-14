@@ -1363,7 +1363,8 @@ STANDINS = {
     "sharing": 'printf "name:\\t\\tPublic\\n"',
     "stat": 'echo "drwxr-xr-x root:wheel"',
     "df": 'printf "Filesystem 1024-blocks Used Available Capacity Mounted\\n/dev/disk3s1 976490576 1 524288000 1%% /\\n"',
-    "sshd": 'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; *) exit 0 ;; esac',
+    "sshd": 'echo "sshd $*" >>"${SSHDLOG:-/dev/null}"; '
+            'case "$1" in -V) echo "OpenSSH_10.5p1, LibreSSL 3.3.6" >&2 ;; -T) printf "port 22\\nusepam yes\\n" ;; *) exit 0 ;; esac',
     "sudo": 'case "$*" in -V) echo "Sudo version 1.9.17p2" ;; "-l -U "*) printf "User %s may run the following commands on mac:\\n'
             '    (ALL) ALL\\n" "$3" ;; *) echo "sudo $*" >>"$WLOG" ;; esac',
     "visudo": 'case "$*" in -c) echo "/etc/sudoers: parsed OK" ;; *) echo "visudo $*" >>"$WLOG" ;; esac',
@@ -1387,10 +1388,17 @@ class Check(unittest.TestCase):
     value it parsed as one "pass key: value" or "stop key: value" line, in a
     fixed order, with no secret (condition 2)."""
 
-    def run_check(self, env=None, mode="check"):
-        """The body with every command a stand-in: the writers log to wlog."""
+    def run_check(self, env=None, mode="check", host_keys=True):
+        """The body with every command a stand-in: the writers log to wlog.
+        The host key names come from a folder of the test's own, with an
+        ed25519 key's names or empty, not from the host's /private/etc/ssh."""
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
+        keys = d / "ssh"
+        keys.mkdir()
+        if host_keys:
+            for n in ("ssh_host_ed25519_key", "ssh_host_ed25519_key.pub"):
+                (keys / n).write_text("")
         b = d / "bin"
         b.mkdir()
         for w in WRITERS:
@@ -1403,15 +1411,21 @@ class Check(unittest.TestCase):
         body, n = re.subn(r"(?m)^export PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C$",
                           f"export PATH={b}:/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C", body)
         self.assertEqual(n, 1)
+        if mode == "check":
+            # check_only's two reads of the names; the inventory keeps its own.
+            body, n = re.subn(r"host_key_names /private/etc/ssh(?= \| ck_lines host_key$|\))",
+                              f"host_key_names {keys}", body, flags=re.M)
+            self.assertEqual(n, 2)
         (d / "b.sh").write_text(body)
-        e = {"WLOG": str(d / "writes.log"), "CNT": str(d / "count"), "HOME": str(d)}
+        self.sshd_log = d / "sshd.log"
+        e = {"WLOG": str(d / "writes.log"), "CNT": str(d / "count"), "HOME": str(d), "SSHDLOG": str(self.sshd_log)}
         e.update(env or {})
         p = subprocess.run(["/bin/bash", str(d / "b.sh")], capture_output=True, text=True, env=e, timeout=120)
         log = (d / "writes.log").read_text() if (d / "writes.log").exists() else ""
         return p, log
 
     def lines(self, out):
-        return [x for x in out.splitlines() if re.match(r"^(pass|stop) ", x)]
+        return [x for x in out.splitlines() if re.match(r"^(pass|stop|skip) ", x)]
 
     def test_the_mode_is_picked_by_tony_and_nothing_else_runs(self):
         body = (HERE / "block-body.sh").read_text()
@@ -1469,7 +1483,7 @@ class Check(unittest.TestCase):
         p, _ = self.run_check()
         got = self.lines(p.stdout)
         for line in got:
-            self.assertRegex(line, r"^(pass|stop) [a-z0-9_.]+: \S")
+            self.assertRegex(line, r"^(pass|stop|skip) [a-z0-9_.]+: \S")
         keys = []
         for line in got:
             k = line.split(" ", 2)[1][:-1]
@@ -1486,8 +1500,38 @@ class Check(unittest.TestCase):
         self.assertNotIn(KEY.split()[1], p.stdout)  # no key material
         self.assertIn("pass rig_key: 256 SHA256:Zm9vYmFy (ED25519)", got)
         self.assertIn("pass inventory_unchanged: yes", got)
-        self.assertEqual(got[-1], "pass check: done; nothing changed")
+        self.assertEqual(got[-1], "pass check: done, 0 not read; nothing changed")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    def test_with_no_host_keys_sshd_is_not_read_and_the_last_line_counts_it(self):
+        """The driver, on 84b59d32: a Mac that never had Remote Login on may
+        have no ssh_host_* files. Then sshd -t and -T are not run (sshd exits
+        on no host keys, OpenSSH 10.3p1 sshd.c:1670-1673), nothing writes a
+        key to read them, and the skipped read is "skip", counted on the last
+        line. It is not a stop: the block makes the keys in step 5."""
+        p, log = self.run_check(host_keys=False)
+        got = self.lines(p.stdout)
+        self.assertEqual(log, "")
+        self.assertEqual([x for x in got if x.split(" ", 2)[1].startswith("sshd_t")],
+                         ["skip sshd_t: not read: no host keys yet; the block makes them in step 5 with ssh-keygen -A "
+                          "and reads sshd back in step 8"])
+        said = self.sshd_log.read_text() if self.sshd_log.exists() else ""
+        self.assertEqual([x for x in said.splitlines() if x.split()[1:2] != ["-V"]], [])
+        self.assertEqual(got[-1], "pass check: done, 1 not read: sshd_t; nothing changed")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        fn = (HERE / "block-body.sh").read_text().split("check_only() {", 1)[1].split("\n}\n", 1)[0]
+        fn = re.sub(r'"[^"$\n]*"', '""', fn)  # message text, with no $( ) in it, is not run
+        self.assertNotIn("ssh-keygen -A", fn)
+        self.assertNotRegex(fn, r"sshd -T[^\n]* -h|sshd -h|ssh-keygen -t")
+
+    def test_with_host_keys_sshd_is_read(self):
+        p, _ = self.run_check(host_keys=True)
+        got = self.lines(p.stdout)
+        self.assertIn("pass sshd_t: user=root,host=100.101.102.103,addr=100.101.102.103", got)
+        self.assertIn("pass sshd_t.port: 22", got)
+        self.assertIn("sshd -T -C user=root,host=100.101.102.103,addr=100.101.102.103", self.sshd_log.read_text())
+        self.assertFalse([x for x in got if x.startswith("skip ")])
+        self.assertEqual(got[-1], "pass check: done, 0 not read; nothing changed")
 
     def test_each_line_of_a_read_is_one_key_value_line(self):
         """ck_lines, for reads of many lines (sshd -T's own words, visudo -c):
@@ -1536,6 +1580,7 @@ class Check(unittest.TestCase):
         check = ci.index('/bin/bash "$S/block-check.sh"')
         self.assertLess(check, ci.index('log "the block, first run"'))
         self.assertIn('grep -qx "pass inventory_unchanged: yes" "$S/check.out"', ci)
+        self.assertIn("grep -qxE 'pass check: done, [0-9]+ not read(: [a-z0-9_. ]+)?; nothing changed' \"$S/check.out\"", ci)
         self.assertIn('[ "$(inventory)" = "$inv_check" ]', ci)
         self.assertIn('cp "$S/check.out" "$REPO_TOP/block-check.txt"', ci)
         wf = (HERE.parents[2] / ".github/workflows/ci.yml").read_text()
@@ -1571,6 +1616,27 @@ class Compare(unittest.TestCase):
         self.assertTrue([x for x in out if x.startswith("left out (expected to differ): ") and "free_gb" in x])
         self.assertEqual(p.returncode, 1)
         self.assertEqual(self.run_compare(a, a).returncode, 0)
+
+    def test_a_read_not_made_on_one_mac_is_named_with_the_keys_that_depend_on_it(self):
+        ci = ("pass sshd_version: OpenSSH_10.3p1\npass sshd_t: user=runner,host=100.64.0.1,addr=100.64.0.1\n"
+              "pass sshd_t.keyword_case: lower\npass sshd_t.port: 22\npass sshd_t.usepam: yes\n"
+              "pass check: done, 0 not read; nothing changed\n")
+        tony = ("pass sshd_version: OpenSSH_10.5p1\nskip sshd_t: not read: no host keys yet; the block makes them in "
+                "step 5 with ssh-keygen -A and reads sshd back in step 8\npass check: done, 1 not read: sshd_t; nothing changed\n")
+        p = self.run_compare(ci, tony)
+        out = p.stdout.splitlines()
+        self.assertIn("not-read sshd_t: not read on this Mac (b); the keys that depend on it, read only in a: "
+                      "sshd_t.keyword_case, sshd_t.port, sshd_t.usepam", out)
+        self.assertFalse([x for x in out if x.startswith(("only-a sshd_t", "differ sshd_t", "only-b sshd_t"))], out)
+        self.assertIn("differ sshd_version: pass OpenSSH_10.3p1 | pass OpenSSH_10.5p1", out)
+        self.assertEqual(p.returncode, 1)
+        same = self.run_compare(tony, tony.replace("OpenSSH_10.5p1", "OpenSSH_10.3p1"))
+        self.assertIn("not-read sshd_t: not read on this Mac (a and b); the keys that depend on it: (none read)",
+                      same.stdout.splitlines())
+        flipped = self.run_compare(tony.replace("10.5p1", "10.3p1"), ci).stdout.splitlines()
+        self.assertIn("not-read sshd_t: not read on this Mac (a); the keys that depend on it, read only in b: "
+                      "sshd_t.keyword_case, sshd_t.port, sshd_t.usepam", flipped)
+        self.assertEqual(self.run_compare(ci, ci.replace("sshd_t.port: 22", "sshd_t.port: 2222")).returncode, 1)
 
 
 if __name__ == "__main__":

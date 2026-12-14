@@ -345,11 +345,16 @@ inventory() {
 # block would stop: <the block's own stop text>]", in a fixed order with fixed
 # keys: names, ids, modes, sha256 sums and parsed settings, never a key, a
 # password or a file's content (condition 2). check-compare.py compares two.
-ck_stop=""
-ck() { # <pass|stop> <key> <value> [the block's stop text]
+# A read the check cannot make without writing is "skip key: why" (the
+# driver, on 84b59d32), and the last line counts the skipped reads.
+ck_stop="" ck_skipped=""
+ck() { # <pass|stop|skip> <key> <value> [the block's stop text]
 	if [ "$1" = stop ]; then
 		printf 'stop %s: %s [the block would stop: %s]\n' "$2" "${3:-(none)}" "$4"
 		[ -n "$ck_stop" ] || ck_stop=$4
+	elif [ "$1" = skip ]; then
+		printf 'skip %s: %s\n' "$2" "$3"
+		ck_skipped="${ck_skipped:+$ck_skipped }$2"
 	else
 		printf 'pass %s: %s\n' "$2" "${3:-(none)}"
 	fi
@@ -442,8 +447,10 @@ check_only() {
 	sshd_layout /private/etc/ssh | ck_lines sshd_layout
 	host_key_names /private/etc/ssh | ck_lines host_key
 	_adm=${SUDO_USER:-root}
+	# With no host key, sshd -t and -T exit before they print (OpenSSH
+	# 10.3p1 sshd.c:1670-1673), and the check writes no key to get past it.
 	if [ -z "$(host_key_names /private/etc/ssh)" ]; then
-		ck pass sshd_t "not read: no host keys yet (the block makes them in step 5, ssh-keygen -A)"
+		ck skip sshd_t "not read: no host keys yet; the block makes them in step 5 with ssh-keygen -A and reads sshd back in step 8"
 	elif ! sshd -t >/dev/null 2>&1; then
 		ck stop sshd_t "sshd -t fails" "sshd -t refuses the configuration"
 	elif _T=$(sshd_t "$_adm" "$RIG_ADDR"); then
@@ -480,7 +487,9 @@ check_only() {
 		echo "derm-runner check: STOPPED: $ck_stop" >&2
 		return 1
 	fi
-	echo "pass check: done; nothing changed"
+	# shellcheck disable=SC2086 # one word per skipped key, on purpose
+	set -- $ck_skipped
+	echo "pass check: done, $# not read${ck_skipped:+: $ck_skipped}; nothing changed"
 	return 0
 }
 # The inputs first, before anything is read or changed.
