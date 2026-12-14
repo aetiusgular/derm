@@ -51,6 +51,11 @@ pub(crate) struct Stub {
     pf_rules: String,
     pf_daemon_prints: Option<String>,
     pauses: u32,
+    /// G2a item 5 (review M1): paths whose `lstat` fails with this error
+    /// (as root's does behind Full Disk Access). [`Host::lstat`] answers
+    /// `None` for them, as `SystemHost::lstat`'s `.ok()?` does;
+    /// [`Host::lstat_checked`] and [`Host::list_dir`] answer the error.
+    pub(crate) denied: BTreeMap<String, String>,
 }
 
 /// The token the stand-in's LaunchDaemon gets.
@@ -231,6 +236,13 @@ impl Stub {
             };
         }
         if argv[0] == "/bin/rm" {
+            // A reply set for this `rm` is its failure: nothing goes.
+            if let Some(r) = self.replies.get(&joined) {
+                return Ran {
+                    code: r.0,
+                    out: r.1.clone(),
+                };
+            }
             let p = argv[2].clone();
             let under = format!("{p}/");
             self.stat.retain(|k, _| *k != p && !k.starts_with(&under));
@@ -419,12 +431,24 @@ impl Host for Stub {
         self.answer(argv, stdin)
     }
     fn lstat(&self, path: &str) -> Option<Stat> {
+        if self.denied.contains_key(path) {
+            return None;
+        }
         self.stat.get(path).copied()
+    }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        if let Some(e) = self.denied.get(path) {
+            return Err(format!("{path} could not be read: {e}"));
+        }
+        Ok(self.stat.get(path).copied())
     }
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).cloned()
     }
     fn list_dir(&self, path: &str) -> Result<Option<Vec<String>>, String> {
+        if let Some(e) = self.denied.get(path) {
+            return Err(format!("{path}: {e}"));
+        }
         if !self.stat.get(path).is_some_and(|s| s.dir) {
             return Ok(None);
         }
@@ -1533,6 +1557,7 @@ fn e5b_each_accounts_undo_removes_its_own_crontab_and_jobs() {
         h.calls
     );
     assert!(!h.files[CRON_DENY].contains("derm-max"));
+    assert!(!h.files[AT_DENY].contains("derm-max"), "review N2");
 
     // A crontab that is a folder is not removed: named, and the deny line
     // stays.
@@ -1547,6 +1572,7 @@ fn e5b_each_accounts_undo_removes_its_own_crontab_and_jobs() {
         "{done:?}"
     );
     assert!(h.files[CRON_DENY].contains("derm-max"), "the line stays");
+    assert!(h.files[AT_DENY].contains("derm-max"), "the at line stays");
 
     // The last account's undo too.
     let one = [("derm-max", 601, HOME)];
@@ -1556,6 +1582,74 @@ fn e5b_each_accounts_undo_removes_its_own_crontab_and_jobs() {
     assert_eq!(done.failures, Vec::<String>::new(), "{done:?}");
     assert!(h.lstat("/usr/lib/cron/tabs/derm-max").is_none());
     assert!(h.lstat(&format!("{jobs}/a00001")).is_none());
+}
+
+/// G2a item 5, review M1 and N2: an undo that cannot tell whether the
+/// account's crontab or `at` jobs are gone keeps both deny lines and says
+/// why. Only "not found" means gone: a permission error reading
+/// `tabs/<name>`, the `jobs/` listing or one job, or an `rm` that fails,
+/// is named, with the error, and the lines stay. For one account of two
+/// and for the last.
+#[test]
+fn e5b_m1_the_undo_keeps_the_deny_lines_when_it_cannot_tell() {
+    const EPERM: &str = "Operation not permitted (os error 1)";
+    let accts = [("derm-max", 601, HOME), ("derm-ada", 602, ADA)];
+    let one = [("derm-max", 601, HOME)];
+    let jobs = "/usr/lib/cron/jobs";
+    let tab = "/usr/lib/cron/tabs/derm-max";
+    let job = format!("{jobs}/a00001");
+    let plant = |h: &mut Stub| {
+        h.put(tab, file(0, 0o600));
+        h.put(jobs, dir(1, 0o755));
+        h.put(&job, file(601, 0o700));
+    };
+    let rm_fails = format!("/bin/rm -f {tab}");
+    // (what breaks, the path the failure must name, the words it must hold)
+    let cases: [(&str, &str, &str); 4] = [
+        ("tab", tab, "Operation not permitted"),
+        ("jobs", jobs, "Operation not permitted"),
+        ("job", &job, "Operation not permitted"),
+        ("rm", tab, "Operation not permitted"),
+    ];
+    for last in [false, true] {
+        for (what, path, words) in cases {
+            let mut h = if last { installed() } else { installed_two() };
+            plant(&mut h);
+            match what {
+                "tab" => {
+                    h.denied.insert(tab.into(), EPERM.into());
+                }
+                "jobs" => {
+                    h.denied.insert(jobs.into(), EPERM.into());
+                }
+                "job" => {
+                    h.denied.insert(job.clone(), EPERM.into());
+                }
+                _ => h.reply(&rm_fails, 1, &format!("rm: {tab}: {EPERM}")),
+            }
+            let done = if last {
+                run_uninstall(&mut h, &spec(&one))
+            } else {
+                run_uninstall_account(&mut h, &spec_two(&accts), "derm-max", 601)
+            };
+            let hit = done
+                .failures
+                .iter()
+                .find(|f| f.contains(path) && f.contains(words));
+            assert!(hit.is_some(), "last {last}, {what}: {done:?}");
+            assert!(
+                hit.unwrap().contains("deny lines kept"),
+                "last {last}, {what}: says why: {done:?}"
+            );
+            for deny in [CRON_DENY, AT_DENY] {
+                assert!(
+                    h.files[deny].lines().any(|l| l == "derm-max"),
+                    "last {last}, {what}: {deny} keeps derm-max: {:?}",
+                    h.files[deny]
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -2057,6 +2151,9 @@ fn m11_an_add_whose_tool_echoes_the_password_does_not_put_it_in_the_error() {
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
         }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
+        }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)
         }
@@ -2198,6 +2295,9 @@ fn m11_a_read_after_the_delete_that_cannot_be_understood_is_not_gone() {
         }
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
+        }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
         }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)

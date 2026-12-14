@@ -39,10 +39,22 @@ pub(crate) enum Got {
 pub(crate) trait View {
     /// The file at `path`, its last part not followed.
     fn file(&self, path: &str) -> Got;
-    /// Whether anything is at `path` (not followed).
-    fn there(&self, path: &str) -> bool;
-    /// The entries of the folder `dir` owned by `uid`, as full paths.
+    /// Whether anything is at `path` (not followed). Only "not found" is
+    /// `Ok(false)`; any other error is `Err`, naming the path and the error
+    /// (review M1: an unreadable folder is not an empty one).
+    fn there(&self, path: &str) -> Result<bool, String>;
+    /// The entries of the folder `dir` owned by `uid`, as full paths. An
+    /// entry whose owner cannot be read is `Err`, not skipped (review M1).
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String>;
+}
+
+/// An `lstat`'s answer read one way (review M1): "not found" is
+/// `Ok(None)`, nothing there; any other error, such as `EPERM` from a
+/// folder behind Full Disk Access, is `Err`, naming `path` and the error.
+pub(crate) fn found<T>(path: &str, r: std::io::Result<T>) -> Result<Option<T>, String> {
+    // Red: the old reading, every error taken as "not there".
+    let _ = path;
+    Ok(r.ok())
 }
 
 /// cron's match (`misc.c:328-340`): a line as `fgets` reads it, one `\n`
@@ -104,7 +116,7 @@ pub(crate) fn lines_hold(view: &dyn View, name: &str) -> Result<(), String> {
 /// there (the note, section 5, item 6).
 pub(crate) fn nothing_left(view: &dyn View, name: &str, uid: u32) -> Result<(), String> {
     let tab = format!("{TABS}/{name}");
-    if view.there(&tab) {
+    if view.there(&tab).unwrap_or(false) {
         return Err(format!(
             "{name} has a crontab, {tab}, which cron runs outside any chat whatever the deny files say; look at it, then remove it: sudo rm {tab} (crontab -r -u is refused while the deny line is there)"
         ));
@@ -156,8 +168,12 @@ impl View for System {
             Err(e) => Got::Bad(format!("{path} could not be read: {e}")),
         }
     }
-    fn there(&self, path: &str) -> bool {
-        std::fs::symlink_metadata(path).is_ok()
+    fn there(&self, path: &str) -> Result<bool, String> {
+        // Red: the old reading, any error taken as "not there".
+        Ok(found(path, std::fs::symlink_metadata(path))
+            .ok()
+            .flatten()
+            .is_some())
     }
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
         use std::os::unix::fs::MetadataExt;

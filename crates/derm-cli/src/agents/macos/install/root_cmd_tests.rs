@@ -83,6 +83,9 @@ impl Host for NoDrop {
     fn lstat(&self, path: &str) -> Option<Stat> {
         self.0.lstat(path)
     }
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        self.0.lstat_checked(path)
+    }
     fn read(&self, path: &str) -> Option<String> {
         self.0.read(path)
     }
@@ -705,6 +708,9 @@ fn n4_a_failed_registry_write_takes_out_the_person_record_it_just_wrote() {
         fn lstat(&self, path: &str) -> Option<Stat> {
             self.0.lstat(path)
         }
+        fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+            self.0.lstat_checked(path)
+        }
         fn read(&self, path: &str) -> Option<String> {
             self.0.read(path)
         }
@@ -913,4 +919,38 @@ fn e5b_an_install_refuses_a_crontab_or_job_left_for_the_name_or_uid() {
             .contains("/usr/lib/cron/jobs/a0000101c9101b"),
         "{said:?}"
     );
+}
+
+/// G2a item 5, review M1: an install that cannot read `tabs/<name>`, the
+/// `jobs/` folder or one job refuses before any change, naming the path and
+/// the error. Only "not found" means nothing is left for the name or uid.
+#[test]
+fn e5b_m1_an_install_refuses_when_it_cannot_read_the_crontab_or_jobs() {
+    const EPERM: &str = "Operation not permitted (os error 1)";
+    let jobs = "/usr/lib/cron/jobs";
+    for path in [
+        "/usr/lib/cron/tabs/derm-max",
+        jobs,
+        "/usr/lib/cron/jobs/a0000101c9101b",
+    ] {
+        let mut h = mac();
+        h.put(jobs, super::super::apply::tests::dir(1, 0o755));
+        // Another uid's job: readable, it holds nothing back.
+        h.put("/usr/lib/cron/jobs/a0000101c9101b", file(602, 0o700));
+        h.denied.insert(path.into(), EPERM.into());
+        let said = install_max(&Env::good(), &mut h);
+        assert_eq!(said.code, 1, "{path}: {said:?}");
+        let err = said.err.join("\n");
+        assert!(
+            err.contains(path)
+                && err.contains("Operation not permitted")
+                && err.contains("nothing changed"),
+            "{path}: {err}"
+        );
+        assert!(read_registry(&h).unwrap().is_none(), "{path}: no registry");
+        assert!(
+            !h.calls.iter().any(|c| c.contains("sysadminctl")),
+            "{path}: no account made"
+        );
+    }
 }

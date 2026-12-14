@@ -44,7 +44,7 @@ cleanup() {
 	[ -n "$DAEMON" ] && pkill -u "$P" -x derm-daemon
 	rm -f "$SWITCH"
 	# G2a item 5: what this run planted for cron and at, and the deny files.
-	rm -f /usr/lib/cron/tabs/derm-cim15 /usr/lib/cron/tabs/derm-cim15b /usr/lib/cron/tabs/derm-cim15c /usr/lib/cron/jobs/a00ci5b /usr/lib/cron/jobs/a00ci5bb /private/tmp/derm-e5b-b-ran
+	rm -f /usr/lib/cron/tabs/derm-cim15 /usr/lib/cron/tabs/derm-cim15b /usr/lib/cron/tabs/derm-cim15c /usr/lib/cron/jobs/a00ci5b /usr/lib/cron/jobs/a00ci5bb /private/tmp/derm-e5b-b-ran /private/tmp/derm-e5b-a-ran
 	[ -f "$S/cron.deny.saved" ] && cat "$S/cron.deny.saved" >/usr/lib/cron/cron.deny
 	[ -f "$S/at.deny.saved" ] && cat "$S/at.deny.saved" >/usr/lib/cron/at.deny
 	[ -x "$LIB/agent-user/uninstall.sh" ] && id "${A}b" >/dev/null 2>&1 && { "$LIB/agent-user/uninstall.sh" --account "${SLUG}b" --yes >/dev/null 2>&1 || echo "  LEFT: the second account's undo failed"; }
@@ -437,17 +437,45 @@ e5b_mended() { # $1 case, $2 what was mended
 : >"$CD/at.deny"
 e5b_case atdeny "$CD/at.deny" "at.deny back to the system's own (empty)"
 cat "$S/at.deny.saved" >"$CD/at.deny"; e5b_mended atdeny "at.deny"
+# Review N4: a sign-in reads the walls too (the helper's run_login, as a
+# chat's 8b). derm agents logout runs the helper's --login mode with no
+# terminal, so CI can run it.
+: >"$CD/at.deny"
+out="$(cd "$S/web" && as "$P" "$DERM_CI_DERM" agents logout claude-code --account "$SLUG" </dev/null 2>&1)"; code=$?
+if [ "$code" != 0 ] && printf '%s' "$out" | grep -qF "$CD/at.deny"; then ok "a sign-in's --login run refuses with at.deny emptied, naming it (item 5, review N4)"; else
+	bad "the --login run with at.deny emptied: exit $code: $(printf '%s' "$out" | grep -m3 'refused\|derm' | tr '\n' ' ' | cut -c1-500)"
+fi
+cat "$S/at.deny.saved" >"$CD/at.deny"
 printf 'Guest\n' >"$CD/cron.deny"
 e5b_case crondeny "$CD/cron.deny" "cron.deny back to the system's own (Guest)"
 cat "$S/cron.deny.saved" >"$CD/cron.deny"; e5b_mended crondeny "cron.deny"
+# Review L2: a hand-edited cron.deny whose last line has no newline. The
+# refusal's mend must hold then (printf '\n%s\n', not echo, which would
+# append to that line); it is run here as the refusal words it.
+printf 'Guest' >"$CD/cron.deny"
+e5b_case crondeny-nl "printf '\n%s\n' $A | sudo tee -a $CD/cron.deny" "cron.deny as Guest with no last newline: the refusal names a mend that holds"
+printf '\n%s\n' "$A" | /usr/bin/sudo -n tee -a "$CD/cron.deny" >/dev/null
+e5b_mended crondeny-nl "cron.deny, by the refusal's own mend"
+cat "$S/cron.deny.saved" >"$CD/cron.deny"
 printf '%s\n' "$A" >>"$CD/cron.allow"
 e5b_case cronallow "$CD/cron.allow" "a cron.allow that names $A"
 rm -f "$CD/cron.allow"; e5b_mended cronallow "cron.allow"
 # A crontab root writes as cron reads it (V by run, probe 2), with the deny
 # line in place: crontab -r -u is refused then, so the mend is rm.
-printf '* * * * * /usr/bin/true\n' >"$CD/tabs/$A" && chmod 0600 "$CD/tabs/$A" && touch "$CD/tabs"
+rm -f /private/tmp/derm-e5b-a-ran
+printf '* * * * * /usr/bin/touch /private/tmp/derm-e5b-a-ran\n' >"$CD/tabs/$A" && chmod 0600 "$CD/tabs/$A" && touch "$CD/tabs"
+for _ in $(seq 1 80); do [ -e /private/tmp/derm-e5b-a-ran ] && break; sleep 1; done
+[ -e /private/tmp/derm-e5b-a-ran ] && ok "a crontab planted for $A runs as $A, with its deny line in place (item 5's set-up)" || bad "the crontab planted for $A did not run within 80 s"
 e5b_case crontab "sudo rm $CD/tabs/$A" "a crontab of $A's"
-rm -f "$CD/tabs/$A"; e5b_mended crontab "the crontab"
+# Review L1 (R2-N1 by run): the refusal's mend alone, sudo rm, while the
+# account still exists, so cron's getpwnam (cron/database.c:256) would
+# still find it. No run in the next 65 s shows cron reloaded on the rm.
+/usr/bin/sudo -n /bin/rm "$CD/tabs/$A"
+sleep 3; rm -f /private/tmp/derm-e5b-a-ran
+id "$A" >/dev/null 2>&1 && ok "$A still exists after the rm, so only the file's removal can stop cron (review L1)" || bad "$A is gone: the 65 s check cannot show R2-N1"
+sleep 65
+[ ! -e /private/tmp/derm-e5b-a-ran ] && ok "cron no longer runs $A's crontab 65 s after sudo rm, with $A still there (item 5, R2-N1, review L1)" || bad "cron ran $A's crontab after sudo rm: $(ls -l /private/tmp/derm-e5b-a-ran 2>&1)"
+e5b_mended crontab "the crontab"
 install -o "$A" -m 0700 /dev/null "$CD/jobs/a00ci5b"
 e5b_case atjob "$CD/jobs/a00ci5b" "an at job of $A's uid"
 rm -f "$CD/jobs/a00ci5b"; e5b_mended atjob "the at job"
@@ -515,7 +543,7 @@ for _ in $(seq 1 80); do [ -e /private/tmp/derm-e5b-b-ran ] && break; sleep 1; d
 [ ! -e "$CD/tabs/${A}b" ] && [ ! -e "$CD/jobs/a00ci5bb" ] && ok "the second account's undo removed its crontab and its at job (item 5, R2-L1)" || bad "after ${A}b's undo: $(ls -l "$CD/tabs/${A}b" "$CD/jobs/a00ci5bb" 2>&1 | tr '\n' ' ')"
 grep -qx "${A}b" "$CD/cron.deny" "$CD/at.deny" && bad "${A}b's deny line is left" || ok "${A}b's deny lines went with it"
 rm -f /private/tmp/derm-e5b-b-ran; sleep 65
-[ ! -e /private/tmp/derm-e5b-b-ran ] && ok "cron no longer runs the removed crontab, 65 s on (item 5, R2-N1)" || bad "cron ran ${A}b's removed crontab again"
+[ ! -e /private/tmp/derm-e5b-b-ran ] && ok "cron runs nothing of ${A}b's 65 s after its undo (its user is gone too; R2-N1 itself is shown above for $A)" || bad "cron ran ${A}b's removed crontab again"
 "$LIB/agent-user/uninstall.sh" --account "$SLUG" --yes >"$S/undo.out" 2>&1 || { bad "the undo"; tail -5 "$S/undo.out"; }
 [ ! -e /private/var/lib/derm/bridges ] && ok "the undo removed the bridges' base (test 12)" || bad "after the undo: $(ls -ld /private/var/lib/derm/bridges 2>&1)"
 n="$(netstat -f unix -n 2>/dev/null | grep -c '/private/var/lib/derm/bridges')"

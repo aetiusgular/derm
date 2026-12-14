@@ -8,20 +8,31 @@ struct Fake {
     files: BTreeMap<String, Got>,
     there: Vec<String>,
     owned: BTreeMap<u32, Vec<String>>,
+    /// Review M1: paths whose read fails with this error, not "not found".
+    errs: BTreeMap<String, String>,
 }
 
 impl View for Fake {
     fn file(&self, path: &str) -> Got {
         self.files.get(path).cloned().unwrap_or(Got::Missing)
     }
-    fn there(&self, path: &str) -> bool {
-        self.there.iter().any(|p| p == path)
+    fn there(&self, path: &str) -> Result<bool, String> {
+        if let Some(e) = self.errs.get(path) {
+            return Err(format!("{path} could not be read: {e}"));
+        }
+        Ok(self.there.iter().any(|p| p == path))
     }
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
         assert_eq!(dir, JOBS);
+        if let Some(e) = self.errs.get(dir) {
+            return Err(format!("{dir} could not be read: {e}"));
+        }
         Ok(self.owned.get(&uid).cloned().unwrap_or_default())
     }
 }
+
+/// What root's `lstat` gets in a folder behind Full Disk Access (review M1).
+const EPERM: &str = "Operation not permitted (os error 1)";
 
 const NAME: &str = "derm-max";
 
@@ -152,4 +163,81 @@ fn e5b_an_at_job_of_the_accounts_uid_refuses() {
     let mut f = installed();
     f.owned.insert(602, vec![format!("{JOBS}/a00002")]);
     assert_eq!(closed(&f, NAME, 601), Ok(()), "another uid's job");
+}
+
+/// Review M1: only "not found" means nothing is there. Any other error
+/// reading `tabs/` or `jobs/` refuses at a start and a sign-in (both run
+/// `closed`, `walls::both_up`), naming the path and the error.
+#[test]
+fn e5b_m1_a_permission_error_refuses_a_start_naming_the_path() {
+    let tab = format!("{TABS}/{NAME}");
+    let mut f = installed();
+    f.errs.insert(tab.clone(), EPERM.into());
+    let why = closed(&f, NAME, 601).expect_err("an unreadable crontab path refuses");
+    assert!(
+        why.contains(&tab) && why.contains("Operation not permitted"),
+        "{why}"
+    );
+    let mut f = installed();
+    f.errs.insert(JOBS.into(), EPERM.into());
+    let why = closed(&f, NAME, 601).expect_err("an unreadable jobs folder refuses");
+    assert!(
+        why.contains(JOBS) && why.contains("Operation not permitted"),
+        "{why}"
+    );
+}
+
+/// Review M1, the real system's reading: `found` takes "not found" as
+/// nothing there and any other error as a refusal naming the path.
+#[test]
+fn e5b_m1_found_takes_only_not_found_as_absent() {
+    use std::io::{Error, ErrorKind};
+    let p = "/usr/lib/cron/tabs/derm-max";
+    assert_eq!(found(p, Ok(7)), Ok(Some(7)));
+    assert_eq!(
+        found::<u8>(p, Err(Error::from(ErrorKind::NotFound))),
+        Ok(None)
+    );
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::Other,
+        ErrorKind::Interrupted,
+    ] {
+        let e = Error::from(kind);
+        let shown = e.to_string();
+        let got = found::<u8>(p, Err(e)).expect_err("refused");
+        assert!(got.contains(p) && got.contains(&shown), "{kind:?}: {got}");
+    }
+    let eperm = Error::from_raw_os_error(libc::EPERM);
+    let got = found::<u8>(p, Err(eperm)).expect_err("EPERM refuses");
+    assert!(got.contains("Operation not permitted"), "{got}");
+}
+
+/// Review L2: the deny line's mend is safe when the file's last line has
+/// no newline (a hand-edited `Guest`): `printf '\n%s\n'`, never `echo`,
+/// which would append to that line. Applied, it passes. No mend offers to
+/// run the install again, which refuses an account that is not whole.
+#[test]
+fn e5b_l2_the_deny_mend_is_safe_without_a_last_newline() {
+    for (file, text) in [(CRON_DENY, "Guest"), (AT_DENY, "")] {
+        let mut f = installed();
+        f.files.insert(file.into(), Got::Text(text.into()));
+        let why = refused(&f);
+        let mend = format!("printf '\\n%s\\n' {NAME} | sudo tee -a {file}");
+        assert!(why.contains(&mend), "{file}: {why}");
+        assert!(!why.contains("echo") && !why.contains("install"), "{why}");
+        // The mend, as the shell does it.
+        f.files
+            .insert(file.into(), Got::Text(format!("{text}\n{NAME}\n")));
+        assert_eq!(closed(&f, NAME, 601), Ok(()), "{file} mended");
+    }
+    let mut f = installed();
+    f.files.remove(CRON_DENY);
+    let why = refused(&f);
+    assert!(
+        why.contains(&format!(
+            "printf '\\n%s\\n' {NAME} | sudo tee -a {CRON_DENY}"
+        )),
+        "{why}"
+    );
 }

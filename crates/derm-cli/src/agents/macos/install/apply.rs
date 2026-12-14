@@ -41,6 +41,12 @@ pub(crate) trait Host {
     fn run_as_account(&mut self, uid: u32, argv: &[String], stdin: Option<&str>) -> Ran;
     /// `lstat(path)`; `None` when nothing is there.
     fn lstat(&self, path: &str) -> Option<Stat>;
+    /// `lstat(path)` with its error (G2a item 5, review M1): `Ok(None)`
+    /// only when nothing is there ("not found"); any other error is `Err`,
+    /// naming the path and the error. The cron walls read through this.
+    fn lstat_checked(&self, path: &str) -> Result<Option<Stat>, String> {
+        Ok(self.lstat(path))
+    }
     /// The whole file, `None` when it is not there.
     fn read(&self, path: &str) -> Option<String>;
     /// Writes `text` to `path` in place of what is there (root's, `mode`).
@@ -340,8 +346,9 @@ impl super::cron::View for HostView<'_> {
             },
         }
     }
-    fn there(&self, path: &str) -> bool {
-        self.0.lstat(path).is_some()
+    fn there(&self, path: &str) -> Result<bool, String> {
+        // Red: the old reading, any error taken as "not there".
+        Ok(self.0.lstat_checked(path).ok().flatten().is_some())
     }
     fn owned_by(&self, dir: &str, uid: u32) -> Result<Vec<String>, String> {
         let names = self.0.list_dir(dir)?.unwrap_or_default();
