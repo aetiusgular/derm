@@ -55,11 +55,19 @@ NOT_STARTING = "not starting the harness"
 # taken out, since the TUI wraps.
 RC_OFF = "disableRemoteControl"
 # First-run screens Claude Code may show before its prompt (L3 of the steps'
-# review), each answered with Enter, its default; matched squashed and
-# lower-cased. A sign-in screen means the account is not signed in.
-FIRST_RUN = ("trustthefiles", "textstyle", "darkmode", "securitynotes", "pressentertocontinue", "entertoconfirm",
-             "apikey")
+# review), each matched by its own words, squashed and lower-cased, and
+# answered with Enter, its default. Only these four (L-R2-1): any other
+# dialog, such as approving a project's MCP servers or using a found API key,
+# reads "not settled" with nothing pressed, since its default could start
+# something as the account. A sign-in screen means the account is not signed
+# in.
+FIRST_RUN = {"doyoutrustthefilesinthisfolder": "trust the files", "choosethetextstyle": "text style",
+             "darkmode": "dark mode", "securitynotes": "security notes"}
 SIGN_IN = ("selectloginmethod", "loginwith", "signinwith")
+# Words of a dialog that is not on that list: these win over FIRST_RUN's.
+OTHER = ("mcp.json", "mcpserver", "apikey", "approve")
+# Words any dialog may hold: with none of FIRST_RUN's, the screen is another.
+DIALOG = ("entertoconfirm", "pressentertocontinue", "esctocancel", "esctoexit")
 RC_ON = re.compile(r"claude\.ai/code/session|remotecontrol(is)?(active|connected|on)\b", re.I)
 
 # Pi's line: --help, so no model turn whether or not derm starts it.
@@ -201,12 +209,20 @@ def squash(text):
 
 
 def first_run(text):
-    """Which first-run screen `text` (the screen since the last key) shows:
-    a FIRST_RUN marker, "sign-in", or None."""
+    """What `text` (the screen since the last key) shows: the name of a
+    FIRST_RUN screen, "sign-in", "other: <words>" for any other dialog, or
+    None for no dialog."""
     s = squash(text).lower()
     if any(k in s for k in SIGN_IN):
         return "sign-in"
-    return next((k for k in FIRST_RUN if k in s), None)
+    other = [k for k in OTHER if k in s]
+    if other:
+        return "other: " + ", ".join(other)
+    known = next((name for k, name in FIRST_RUN.items() if k in s), None)
+    if known:
+        return known
+    generic = [k for k in DIALOG if k in s]
+    return "other: " + ", ".join(generic) if generic else None
 
 
 def judge_rc_inside(after):
@@ -280,6 +296,9 @@ def pty_chat(argv, limit=150):
             shown = first_run(screen.decode("utf-8", "replace"))
             if sent is None and shown == "sign-in":
                 raise Failed("not settled: the account's Claude Code asks to sign in (its stored sign-in is not used)")
+            if sent is None and shown and shown.startswith("other: ") and now - quiet_since > 2:
+                seen = ANSI.sub("", screen.decode("utf-8", "replace"))[-300:]
+                raise Failed(f"not settled: a dialog that is not a first-run screen, nothing pressed ({shown}): {seen!r}")
             if sent is None and shown and now - quiet_since > 2:
                 if len(answered) >= 6:
                     raise Failed(f"not settled: Claude Code's first-run screens did not end: {answered}")

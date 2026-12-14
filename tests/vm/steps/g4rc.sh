@@ -9,11 +9,13 @@
 #   must be refused at start: exit 1, derm's words "turns on Claude Code's
 #   Remote Control" and "not starting the harness", no process of the account.
 # - An interactive account chat on a pty (160x40, TERM=xterm-256color). Each
-#   first-run screen it knows (trust the files, text style, dark mode,
-#   security notes, "press Enter to continue", "Enter to confirm", a found
-#   API key) gets Enter, its default, after 2 s of quiet, at most 6 times; a
-#   sign-in screen is "not settled". Once the screen shows none of them and is
-#   quiet for 4 s, the step types `/remote-control` and Enter and reads 30 s. It
+#   first-run screen, matched by its own words (trust the files, text style,
+#   dark mode, security notes), gets Enter, its default, after 2 s of quiet,
+#   at most 6 times. Any other dialog (a project's MCP servers to approve, a
+#   found API key, anything with "Enter to confirm" and none of those words)
+#   and a sign-in screen read "not settled", with nothing pressed (L-R2-1).
+#   Once the screen shows no dialog and is quiet for 4 s, the step types
+#   `/remote-control` and Enter and reads 30 s. It
 #   passes when the screen says Remote Control is off (Claude Code 2.1.322's
 #   words name `disableRemoteControl`), and fails "open" when a session link
 #   or "Remote Control active/connected" shows. Anything else is "not
