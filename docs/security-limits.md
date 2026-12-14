@@ -40,9 +40,20 @@ When another program drives a Codex chat of yours with no agent account (through
 - save a sign-in that your later Codex chats use;
 - write `.env` in your Codex home (`~/.codex`, or the folder `CODEX_HOME` names), which every later Codex start reads.
 
-derm does not refuse such a chat. At its start derm says that a program drives it. When your Codex home holds a `.env`, derm names the file and when it last changed, at each Codex start of yours, without opening it.
+derm does not refuse such a chat. At its start derm says that a program drives it, under sbx too. Outside sbx, when your Codex home holds a `.env`, derm names the file and when it last changed, at each Codex start of yours, without opening it. Under sbx it does not: the Codex home there is the VM's.
 
 **What you can do.** Let only programs you trust drive Codex. If derm names a `.env` you did not write, look at it and remove it.
+
+## A program that drives Claude Code in your own chat can turn derm's gate off
+
+When another program drives a Claude Code chat of yours with no agent account (anything that starts `claude --input-format stream-json`, such as an SDK app), that program can:
+
+- turn derm's gate off in that chat;
+- answer Claude Code's permission asks itself.
+
+So the chat can change settings and hooks that later Claude Code chats read. derm does not refuse such a chat. At its start derm says that a program drives it, under sbx too.
+
+**What you can do.** Let only programs you trust drive Claude Code. Check `~/.claude/settings.json` and your projects' `.claude` folders for hooks you did not add.
 
 ## Two account chats at once can affect each other
 

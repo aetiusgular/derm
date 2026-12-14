@@ -737,6 +737,8 @@ fn the_shims_question_writes_them_and_prints_the_path_line_and_orcas_override() 
         "Pi chats that Orca drives on an agent account are not yet shown to keep derm's gate",
         // Tony, 13 Dec 09:54, point 2: what a chat without an account costs.
         "Without an account, a program that drives Codex can turn derm's gate off",
+        // Tony, 13 Dec 15:48 (G4 v6): the same for Claude Code.
+        "a program that drives Claude Code can turn derm's gate off",
         // Review T-2 of d96c0990: Pi's `--mode rpc` is not refused.
         "a Claude Code or Codex chat",
         "refuses Codex's app-server there",
