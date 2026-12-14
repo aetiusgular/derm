@@ -14,7 +14,15 @@
 #   at most 6 times. Claude Code 2.1.322's trust screen ("Is this a project
 #   you created or one you trust?") opens on "No, exit", so it gets Down, and
 #   Enter only once its cursor is seen on "Yes, I trust this folder" within
-#   5 s, else "not settled" (r-20261214-0807). Any other dialog (a project's MCP servers to approve, a
+#   5 s, else "not settled" (r-20261214-0807). While Down is pending, a
+#   sign-in or OTHER word in the new output is "not settled" too (L-R5-2).
+#   L-R5-1 (not changed, fails safe): if 2.1.322 redraws only the pointer and
+#   not the Yes label after Down, the cursor is never seen on Yes and the step
+#   reads "not settled". A trust screen that lists a warning ("These will
+#   apply without asking": pre-approved permissions, added folders,
+#   headersHelper, apiKeyHelper, environment variables, autoMemoryDirectory)
+#   reads "other" and is never answered, since its Yes enables them all
+#   (M-R5-1). Any other dialog (a project's MCP servers to approve, a
 #   found API key, anything with "Enter to confirm" and none of those words)
 #   and a sign-in screen read "not settled", with nothing pressed (L-R2-1).
 #   Once the screen shows no dialog and is quiet for 4 s, the step types
