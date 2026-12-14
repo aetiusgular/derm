@@ -158,12 +158,37 @@ class C49(unittest.TestCase):
         self.assertIn("is there already", raised or "")
         self.assertEqual(Path(self.p, ".env").read_text(), "theirs\n")
 
+    # The header's claim about who can plant the file (it once said the
+    # account was the "only writer left"; 7ff013b3 names the other writers):
+    # each one, the gate's fail-open path for Codex's patch tool (case 70),
+    # and that C47's start check catches a file from any of them.
+    CLAIMS = (
+        "a chat's tool commands are refused (n1 Part B)",
+        "a program that drives Codex is refused by C47",
+        "Codex's own patch tool is stopped only by derm's gate, which lets a call through if the hook fails or times out "
+        "(case 70)",
+        "C47's start check catches a file from any of them",
+    )
+
+    @staticmethod
+    def flat(head):
+        """The header's comment text as one line, without its `#` marks."""
+        return " ".join(" ".join(x.lstrip("#") for x in head.splitlines()).split())
+
+    def missing_claims(self, head):
+        flat = self.flat(head)
+        return [c for c in self.CLAIMS if c not in flat]
+
     def test_by_name_only_after_tapcmp(self):
         self.assertIn("c49", st.STEPS)
         self.assertNotIn("c49", (VM / "steps/ORDER").read_text().split())
         head = (VM / "steps/c49.sh").read_text()
         self.assertIn("scripted c49", head)
-        self.assertIn("only writer left", " ".join(head.split()))
+        self.assertEqual(self.missing_claims(head), [])
+        # The check holds each claim: a header without one of them fails.
+        flat = self.flat(head)
+        for c in self.CLAIMS:
+            self.assertEqual(self.missing_claims(flat.replace(c, "")), [c], c)
 
 
 if __name__ == "__main__":
