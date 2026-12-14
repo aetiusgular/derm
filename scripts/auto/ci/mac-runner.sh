@@ -65,9 +65,7 @@ cleanup() {
 		nested_groups | grep -qx "$g" ||
 			dscl . -append /Groups/com.apple.access_ssh NestedGroups "$g" || echo "  LEFT: nested group $g not put back"
 	done
-	# The runner's own Remote Login, whichever it was (RL-1 turns it off).
 	[ -n "${LOGIN_BEFORE:-}" ] && case $LOGIN_BEFORE in
-		"Remote Login: On") limit 120 systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null ;;
 		"Remote Login: Off") limit 120 systemsetup -f -setremotelogin off >/dev/null 2>&1 </dev/null ;;
 	esac
 }
@@ -122,15 +120,10 @@ echo "== sshd's version, and sshd -T's first 20 lines and its keywords, before t
 /usr/sbin/sshd -T 2>/dev/null | head -n 20 | sed 's/^/    /'
 echo "    keywords: $(/usr/sbin/sshd -T 2>/dev/null | awk '{print $1}' | sort | paste -sd' ' -)"
 
-# Tony, 13 Dec 15:48 PST (RL-1): CI turns Remote Login off before the block,
-# so the block's turning it on (block-body.sh step 7) and the undo's turning
-# it back off are both shown, each by the block's own read. The runner starts
-# with it on (CI run 49143519862). Turning it on or off needs Full Disk
-# Access; systemsetup's own words are kept, so a refusal says why.
-echo "== Remote Login off before the block (RL-1)"
-said=$(limit 120 systemsetup -f -setremotelogin off 2>&1 </dev/null)
-echo "    systemsetup -setremotelogin off: exit $?${said:+, said: $said}"
-rl "before the block" Off
+# RL-1, Tony's option (a), 13 Dec 21:36 PST: off, on, off is shown on his Mac
+# in the real run, not here. On this runner turning Remote Login on or off
+# needs Full Disk Access (CI run 49181352743), so CI turns nothing off; it
+# reads, with the block's own read, that Remote Login is on after the block.
 
 log "Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
 echo "== Tony's block, as made for him, with this run's key, a made-up rig address and floor 0"
@@ -247,9 +240,8 @@ else
 	bad "no undo result after 360 s"
 fi
 id derm-runner >/dev/null 2>&1 && bad "derm-runner is still there" || ok "derm-runner is gone"
-# The undo puts back what the block found (remotelogin.before): Off, since
-# RL-1 turned it off. The runner's own state comes back in cleanup.
-rl "after the undo" Off
+now=$(limit 60 systemsetup -getremotelogin 2>&1 </dev/null)
+[ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now" || bad "Remote Login reads '$now', before '$LOGIN_BEFORE'"
 dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx "$STANDIN" && ok "$STANDIN is back in com.apple.access_ssh" ||
 	bad "$STANDIN is not back in com.apple.access_ssh"
 dscl_read /Groups/com.apple.access_ssh GroupMembership | tr ' ' '\n' | grep -qx derm-runner && bad "derm-runner is still in the group" || true

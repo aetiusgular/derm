@@ -1274,34 +1274,35 @@ class Block(unittest.TestCase):
         self.assertIn('"User derm-runner from 127.0.0.2 not allowed because not listed in AllowUsers"', ci)
         self.assertIn("ifconfig lo0 -alias 127.0.0.2", ci.split("cleanup() {")[1].split("\n}\n")[0])
 
-    def test_rl1_ci_turns_remote_login_off_and_shows_off_on_off_with_the_blocks_read(self):
-        """Tony, 13 Dec 15:48 PST (RL-1): CI turns Remote Login off before the
-        block, so the block's turning it on and the undo's turning it back
-        off are both shown. The runner starts with it on (CI run 49143519862:
-        "before: Remote Login: On"). The read is the block's own:
-        systemsetup -getremotelogin through remote_login_state."""
+    def test_rl1a_ci_reads_the_block_turning_remote_login_on_and_turns_nothing_off(self):
+        """Tony, 13 Dec 21:36 PST, RL-1 option (a): off, on, off is shown on his
+        Mac in the real run, not in CI. On GitHub's runner turning Remote Login
+        on or off needs Full Disk Access (CI run 49181352743:
+        "setremotelogin: Turning Remote Login on or off requires Full Disk
+        Access privileges."), so CI turns nothing off. It keeps the block's own
+        read after the block (On), and after the undo the check that Remote
+        Login is back as it was before (0c48ac14's). Replaces 1cf61163's RL-1
+        test, whose off before the block and off after the undo are gone."""
         ci = (HERE.parent / "ci/mac-runner.sh").read_text()
         body = (HERE / "block-body.sh").read_text()
         read = "systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state"
         self.assertIn(read, body)
         self.assertIn("remote_login() { limit 60 %s || echo unreadable; }" % read, ci)
-        off = "said=$(limit 120 systemsetup -f -setremotelogin off 2>&1 </dev/null)"
-        block = ci.index('log "the block, first run"')
-        self.assertLess(ci.index("LOGIN_BEFORE=$(limit 60 systemsetup -getremotelogin"), ci.index(off))
-        self.assertLess(ci.index(off), block)
-        shown = ['rl "before the block" Off', 'rl "after the block" On', 'rl "after the undo" Off']
-        at = [ci.index(s) for s in shown]
-        self.assertLess(at[0], block)
-        self.assertLess(block, at[1])
-        self.assertLess(at[1], ci.index('log "(e) the undo, through the runner"'))
-        self.assertLess(ci.index('log "(e) the undo, through the runner"'), at[2])
-        self.assertIn('rl() { now=$(remote_login); [ "$now" = "$2" ] && ok "Remote Login $1: $now (the block\'s read)" ||'
-                      ' bad "Remote Login $1: $now, not $2"; }', ci)
-        # The runner's own state comes back in cleanup, whichever it was.
         clean = ci.split("cleanup() {")[1].split("\n}\n")[0]
-        self.assertIn('"Remote Login: On") limit 120 systemsetup -f -setremotelogin on', clean)
+        rest = ci.replace(clean, "")
+        self.assertNotIn("setremotelogin off", rest)
+        self.assertNotIn('rl "before the block"', ci)
+        self.assertNotIn('rl "after the undo"', ci)
+        block = ci.index('log "the block, first run"')
+        undo = ci.index('log "(e) the undo, through the runner"')
+        self.assertLess(block, ci.index('rl "after the block" On'))
+        self.assertLess(ci.index('rl "after the block" On'), undo)
+        back = '[ "$now" = "$LOGIN_BEFORE" ] && ok "Remote Login is back as before: $now"'
+        self.assertLess(undo, ci.index(back))
+        # cleanup as before RL-1: it turns Remote Login back off only if the
+        # runner had it off.
+        self.assertNotIn("setremotelogin on", clean)
         self.assertIn('"Remote Login: Off") limit 120 systemsetup -f -setremotelogin off', clean)
-
 
 if __name__ == "__main__":
     unittest.main()
