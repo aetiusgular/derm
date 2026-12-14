@@ -693,6 +693,148 @@ fn codex_dotenv_refusal(codex: &OwnedFd, codex_home: &str) -> Result<(), String>
     ))
 }
 
+/// SI-1 F1: the plain files Codex 0.167.2's own sign-in commands make in
+/// their home: `auth.json` (`login/src/auth/storage.rs:168`, written by a
+/// rename from a `.auth-*` temp file, `storage_file.rs:62-67`), `auth.lock`
+/// (`storage.rs:206`) and `auth.json.lock` (`storage_commit.rs:29-38`).
+const CODEX_STORE_FILES: &[&str] = &["auth.json", "auth.lock", "auth.json.lock"];
+/// SI-1 F1: the folders they make there: `log` (the login log's folder,
+/// `cli/src/login.rs:60-75`, `log_dir`'s default) and `tmp` (`tmp/arg0-
+/// <os>`, made by every Codex start, `arg0/src/lib.rs:343-352`).
+const CODEX_STORE_DIRS: &[&str] = &["log", "tmp"];
+/// SI-1 F1: the one file the sign-in writes in `log` (`cli/src/login.rs:91`).
+const CODEX_LOG_FILES: &[&str] = &["codex-login.log"];
+
+/// SI-1 F1 (docs/si1_signin_research.md section 5; review L2, R2-L4): a
+/// Codex sign-in command (`derm agents login`, `logout`, `status`) does not
+/// start while its home, the account's store at `path`, holds anything but
+/// what the sign-in itself makes. The listing is read with `readdir` from a
+/// folder opened with no link followed ([`super::rule_fd`]), and any name
+/// not byte-equal to an allowed one is refused and named, so `config.toml`,
+/// `.env`, `.ENV` or a stray `.auth-*` all stop it. Each allowed entry is
+/// then `lstat`ed: no link, a plain file (or the `log` and `tmp` folders),
+/// this account's. `log` is read the same way, one level; what is inside
+/// `tmp` is Codex's own (`arg0` link folders with random names, I) and is
+/// not listed. No store: nothing to read (C47 the same; `login` checks
+/// that the store is there). C47's `.env` check ([`codex_home_refusal`])
+/// runs first and keeps its words.
+pub(crate) fn codex_store_refusal(path: &str) -> Result<(), String> {
+    let Some(dir) = super::rule_fd(path)? else {
+        return Ok(());
+    };
+    let dir: OwnedFd = dir.into();
+    store_listing_refusal(&dir, path, CODEX_STORE_FILES, CODEX_STORE_DIRS)?;
+    match open_dir_no_follow(dir.as_raw_fd(), "log", &format!("{path}/log"))? {
+        Some(log) => store_listing_refusal(&log, &format!("{path}/log"), CODEX_LOG_FILES, &[]),
+        None => Ok(()),
+    }
+}
+
+/// The folder `name` in `dir`, opened to be read, with no link followed;
+/// `None` when it is not there.
+fn open_dir_no_follow(dir: RawFd, name: &str, shown: &str) -> Result<Option<OwnedFd>, String> {
+    let c = cname(name)?;
+    // SAFETY: `c` lives across the call; `dir` is an open folder.
+    let fd = unsafe {
+        libc::openat(
+            dir,
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOENT) => Ok(None),
+            _ => Err(format!(
+                "{shown}: {e}; a link there is refused, never followed"
+            )),
+        };
+    }
+    // SAFETY: a new descriptor that nothing else owns.
+    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// Every name in the open folder `dir` (shown as `shown`) must be one of
+/// `files` (a plain file) or `dirs` (a folder), byte for byte, not a link,
+/// and this account's; the first that is not, in byte order, is named.
+fn store_listing_refusal(
+    dir: &OwnedFd,
+    shown: &str,
+    files: &[&str],
+    dirs: &[&str],
+) -> Result<(), String> {
+    // `names_in` reads through a dup; an `O_PATH` descriptor cannot be read,
+    // so the folder is opened again by `.`, which follows no link.
+    let readable = open_dir_no_follow(dir.as_raw_fd(), ".", shown)?
+        .ok_or_else(|| format!("{shown}: gone while it was read"))?;
+    let mut names = names_in(readable.as_raw_fd()).map_err(|e| format!("{shown}: {e}"))?;
+    names.sort();
+    let me = euid();
+    for n in names {
+        let bytes = n.to_bytes();
+        let file = files.iter().any(|f| f.as_bytes() == bytes);
+        let folder = dirs.iter().any(|d| d.as_bytes() == bytes);
+        let entry = format!("{shown}/{}", String::from_utf8_lossy(bytes));
+        // SAFETY: `st` is written by the kernel; `n` lives across the call.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::fstatat(
+                readable.as_raw_fd(),
+                n.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if r != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::ENOENT) {
+                continue;
+            }
+            return Err(format!("{entry}: {e}; Codex's sign-in does not start"));
+        }
+        let kind = st.st_mode & libc::S_IFMT;
+        let what = if !(file || folder) {
+            "is there, and Codex's sign-in commands start with nothing in their home but what they make themselves (auth.json, auth.lock, auth.json.lock, log/codex-login.log, tmp/)"
+        } else if kind == libc::S_IFLNK {
+            "is a link, and Codex's sign-in commands follow no link in their home"
+        } else if (file && kind != libc::S_IFREG) || (folder && kind != libc::S_IFDIR) {
+            "is not what Codex's sign-in makes there (a plain file, or the log and tmp folders)"
+        } else if st.st_uid != me {
+            "is not this account's, and Codex's sign-in commands start only with their own"
+        } else {
+            continue;
+        };
+        let rm = if kind == libc::S_IFDIR { "rm -r" } else { "rm" };
+        return Err(format!(
+            "{entry} {what}. A chat may have put it there. Remove it as the account and start again: sudo -u {} {rm} {entry}",
+            my_name()
+        ));
+    }
+    Ok(())
+}
+
+/// SI-1 F1 (review L2): a Codex sign-in command does not start while any
+/// other process of this account runs (`others`, its pids, this process
+/// and zombies left out): a chat of the account can write the store after
+/// [`codex_store_refusal`] read it and before Codex does (the race C47
+/// shares). On Linux every process of an agent account is a chat's or a
+/// sign-in's, so the person ends them, or waits, and runs it again.
+pub(crate) fn account_busy_refusal(others: &[u32]) -> Result<(), String> {
+    if others.is_empty() {
+        return Ok(());
+    }
+    let mut pids = others.to_vec();
+    pids.sort_unstable();
+    pids.dedup();
+    let shown: Vec<String> = pids.iter().map(u32::to_string).collect();
+    Err(format!(
+        "other processes of {} run (pid {}), a chat's or another sign-in's, which could write Codex's home after it is checked; Codex's sign-in commands start only when the account runs nothing else. End the account's chats, or wait for them, and start again",
+        my_name(),
+        shown.join(", ")
+    ))
+}
+
 /// SI-1 F3 (docs/si1_signin_research.md section 5; review R3-N2, R4-L3):
 /// the sign-in's own temporary folder at `path`, `<home>/signin/.tmp`, as
 /// the account and before the domain. `<home>/signin` is opened with no
@@ -1669,6 +1811,168 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(super::super::codex_home_stops(&spec, &none), None);
         assert_eq!(codex_home_refusal("/nowhere/at/all"), Ok(()));
+    }
+
+    /// The account's Codex store, 0700, under a `signin` folder.
+    fn codex_store(a: &Tmp) -> std::path::PathBuf {
+        let store = a.0.join("signin/codex");
+        std::fs::create_dir_all(&store).unwrap();
+        for d in [a.0.join("signin"), store.clone()] {
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        store
+    }
+
+    /// What Codex 0.167.2's own sign-in commands make in their home
+    /// (docs/si1_build.md): `auth.json` (`login/src/auth/storage.rs:168`),
+    /// `auth.lock` (`:206`), `auth.json.lock` (`storage_commit.rs:29-38`),
+    /// `log/codex-login.log` (`cli/src/login.rs:60-117`) and `tmp/`
+    /// (`arg0/src/lib.rs:343-352`, every start).
+    fn what_codex_makes(store: &std::path::Path) {
+        for f in ["auth.json", "auth.lock", "auth.json.lock"] {
+            std::fs::write(store.join(f), "{}").unwrap();
+        }
+        std::fs::create_dir_all(store.join("log")).unwrap();
+        std::fs::write(store.join("log/codex-login.log"), "x\n").unwrap();
+        std::fs::create_dir_all(store.join("tmp/arg0-linux/codex-arg0Ab12")).unwrap();
+    }
+
+    /// SI-1 F1 (red first): a Codex sign-in command's home may hold only
+    /// what the sign-in itself makes. The listing is read with `readdir`, so
+    /// any other name, compared by its bytes (`.ENV`, `AUTH.JSON`, a
+    /// trailing space), stops the command and is named with how to remove
+    /// it; each allowed name is then `lstat`ed, so one that is a link, of the
+    /// wrong type or another user's stops it too.
+    #[test]
+    fn si1_f1_a_codex_sign_in_home_holds_only_what_the_sign_in_makes() {
+        let a = account();
+        let store = codex_store(&a);
+        let at = store.to_str().unwrap();
+        assert_eq!(codex_store_refusal(at), Ok(()), "an empty store");
+        what_codex_makes(&store);
+        assert_eq!(codex_store_refusal(at), Ok(()), "what the sign-in makes");
+        let refused = |what: &str, shown: &std::path::Path, rm: &str| {
+            let e = codex_store_refusal(at).expect_err(what);
+            assert!(
+                e.ends_with(&format!(" {rm} {}", shown.display())),
+                "{what}: {e}"
+            );
+            assert!(e.contains("sudo -u "), "{what}: {e}");
+        };
+        for name in [
+            "config.toml",
+            ".env",
+            ".ENV",
+            "hooks.json",
+            "AUTH.JSON",
+            "auth.json ",
+            ".auth-Ab12Cd",
+            "requirements.toml",
+        ] {
+            let p = store.join(name);
+            std::fs::write(&p, "x").unwrap();
+            refused(name, &p, "rm");
+            std::fs::remove_file(&p).unwrap();
+        }
+        for name in ["rules", "skills", "plugins"] {
+            let p = store.join(name);
+            std::fs::create_dir(&p).unwrap();
+            refused(name, &p, "rm -r");
+            std::fs::remove_dir(&p).unwrap();
+        }
+        let p = store.join("profile.toml");
+        std::os::unix::fs::symlink("/dev/null", &p).unwrap();
+        refused("a link of another name", &p, "rm");
+        std::fs::remove_file(&p).unwrap();
+        // An allowed name that is not what the sign-in makes.
+        let auth = store.join("auth.json");
+        std::fs::remove_file(&auth).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &auth).unwrap();
+        refused("auth.json a link", &auth, "rm");
+        std::fs::remove_file(&auth).unwrap();
+        std::fs::create_dir(&auth).unwrap();
+        refused("auth.json a folder", &auth, "rm -r");
+        std::fs::remove_dir(&auth).unwrap();
+        std::fs::write(&auth, "{}").unwrap();
+        let log = store.join("log");
+        let other = log.join("codex-tui.log");
+        std::fs::write(&other, "x").unwrap();
+        refused("another file in log", &other, "rm");
+        std::fs::remove_file(&other).unwrap();
+        let login_log = log.join("codex-login.log");
+        std::fs::remove_file(&login_log).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", &login_log).unwrap();
+        refused("log/codex-login.log a link", &login_log, "rm");
+        std::fs::remove_file(&login_log).unwrap();
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, "x").unwrap();
+        refused("log a file", &log, "rm");
+        std::fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(&store, &log).unwrap();
+        refused("log a link", &log, "rm");
+        std::fs::remove_file(&log).unwrap();
+        let tmp = store.join("tmp");
+        std::fs::remove_dir_all(&tmp).unwrap();
+        std::os::unix::fs::symlink("/tmp", &tmp).unwrap();
+        refused("tmp a link", &tmp, "rm");
+        std::fs::remove_file(&tmp).unwrap();
+        what_codex_makes(&store);
+        assert_eq!(codex_store_refusal(at), Ok(()), "made again");
+        // Another user's (only root can make one).
+        if euid() == 0 {
+            std::os::unix::fs::chown(&auth, Some(65534), None).unwrap();
+            refused("auth.json another user's", &auth, "rm");
+            std::os::unix::fs::chown(&auth, Some(0), None).unwrap();
+            std::os::unix::fs::chown(&login_log, Some(65534), None).unwrap();
+            refused("log/codex-login.log another user's", &login_log, "rm");
+            std::os::unix::fs::chown(&login_log, Some(0), None).unwrap();
+            assert_eq!(codex_store_refusal(at), Ok(()));
+        }
+        // No store: nothing to read (C47 the same; `login` checks the store).
+        assert_eq!(codex_store_refusal("/nowhere/at/all"), Ok(()));
+    }
+
+    /// SI-1 F1 (red first): a Codex sign-in command does not start while
+    /// any other process of the account runs, since a chat could write its
+    /// home after the check (the race C47 shares, review L2), nor when the
+    /// list cannot be read. C47's `.env` refusal still comes first, with
+    /// its own words; a command that is not a Codex sign-in is not stopped.
+    #[test]
+    fn si1_f1_a_codex_sign_in_does_not_start_while_the_account_runs_anything_else() {
+        assert_eq!(account_busy_refusal(&[]), Ok(()));
+        let e = account_busy_refusal(&[4242, 77]).unwrap_err();
+        assert!(e.contains("pid 77, 4242"), "{e}");
+        let a = account();
+        let store = codex_store(&a);
+        what_codex_makes(&store);
+        let spec = super::super::Spec {
+            codex_home: Some(store.to_str().unwrap().into()),
+            ..Default::default()
+        };
+        let none = ["/nowhere/codex".to_string()];
+        let idle = || -> Result<Vec<u32>, String> { Ok(Vec::new()) };
+        let busy = || -> Result<Vec<u32>, String> { Ok(vec![4242]) };
+        let unread = || -> Result<Vec<u32>, String> { Err("/proc: refused".into()) };
+        let stops =
+            |f: &dyn Fn() -> Result<Vec<u32>, String>| super::super::sign_in_stops(&spec, &none, f);
+        assert_eq!(stops(&idle), None);
+        assert_eq!(stops(&busy), Some(126));
+        assert_eq!(stops(&unread), Some(126));
+        std::fs::write(store.join("config.toml"), "x").unwrap();
+        assert_eq!(stops(&idle), Some(126));
+        std::fs::remove_file(store.join("config.toml")).unwrap();
+        std::fs::write(store.join(".env"), "A=1\n").unwrap();
+        assert_eq!(stops(&idle), Some(126));
+        assert!(codex_home_refusal(store.to_str().unwrap())
+            .unwrap_err()
+            .contains("Codex does not start on an agent account with it"));
+        std::fs::remove_file(store.join(".env")).unwrap();
+        assert_eq!(stops(&idle), None);
+        let chat = super::super::Spec::default();
+        assert_eq!(super::super::sign_in_stops(&chat, &none, &busy), None);
+        // The real list leaves this process out, and its zombies.
+        let others = super::super::other_processes().unwrap();
+        assert!(!others.contains(&std::process::id()), "{others:?}");
     }
 
     /// SI-1 F3 (red first; review R4-L3): the sign-in's own temporary

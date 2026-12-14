@@ -635,6 +635,45 @@ fn codex_home_stops(spec: &Spec, argv: &[String]) -> Option<u8> {
     Some(126)
 }
 
+/// SI-1 F1: what stops a Codex sign-in command ([`Spec::codex_home`] set)
+/// before anything else runs: C47's `.env` first, with its own words
+/// ([`codex_home_stops`]); then anything in the store the sign-in does not
+/// make itself ([`setup::codex_store_refusal`]); then any other process of
+/// the account, from `others` ([`other_processes`]), which could write the
+/// store after this check ([`setup::account_busy_refusal`]), or a list that
+/// cannot be read. A chat's command is not stopped here.
+fn sign_in_stops(
+    spec: &Spec,
+    argv: &[String],
+    others: &dyn Fn() -> Result<Vec<u32>, String>,
+) -> Option<u8> {
+    if let Some(code) = codex_home_stops(spec, argv) {
+        return Some(code);
+    }
+    let home = spec.codex_home.as_deref()?;
+    let why = setup::codex_store_refusal(home)
+        .and_then(|()| others())
+        .and_then(|pids| setup::account_busy_refusal(&pids))
+        .err()?;
+    eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
+    Some(126)
+}
+
+/// Every other process of this account: its pids by real, effective or
+/// saved uid (`kinfo::processes_of`, `/proc/<pid>/status`), not this one,
+/// and not a zombie, which runs no code. An error when `/proc` cannot be
+/// read: the caller refuses.
+fn other_processes() -> Result<Vec<u32>, String> {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let this = std::process::id();
+    Ok(derm_core::kinfo::processes_of(me)?
+        .into_iter()
+        .filter(|o| o.pid != this && !o.zombie)
+        .map(|o| o.pid)
+        .collect())
+}
+
 /// SI-1 F3: for a sign-in command ([`Spec::signin_tmp`] set), its own
 /// temporary folder made or checked as the account ([`setup::signin_tmp`]),
 /// and the variables that send the harness's temporary files there in place
@@ -674,7 +713,7 @@ fn harness_command(
 
 pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     use std::os::unix::process::CommandExt;
-    if let Some(code) = codex_home_stops(spec, argv) {
+    if let Some(code) = sign_in_stops(spec, argv, &other_processes) {
         return code;
     }
     let mut extra = match signin_start(spec) {
