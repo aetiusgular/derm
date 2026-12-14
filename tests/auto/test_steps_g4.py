@@ -74,11 +74,23 @@ class FirstRun(unittest.TestCase):
     """L3 of the steps' review: Claude Code's first-run screens."""
 
     def test_each_known_screen_is_named_through_escapes_and_wraps(self):
-        for text, want in (("Do you trust the\x1b[0m files in this folder?", "trustthefiles"),
-                           ("Choose the text style that looks best", "textstyle"),
-                           ("\u2502 Security notes: \u2502", "securitynotes"),
-                           ("Press Enter to continue\u2026", "pressentertocontinue")):
+        for text, want in (("Do you trust the\x1b[0m files in this folder?\nEnter to confirm", "trust the files"),
+                           ("Choose the text style that looks best", "text style"),
+                           ("\u276f 1. Dark mode", "dark mode"),
+                           ("\u2502 Security notes: \u2502\nPress Enter to continue\u2026", "security notes")):
             self.assertEqual(g.first_run(text), want, text)
+
+    def test_other_dialogs_are_not_first_run_screens(self):
+        # L-R2-1: Enter on these could start something as the account.
+        for text in ("New MCP server found in .mcp.json: probe\n\u276f 1. Use this and all future MCP servers"
+                     "\nEnter to confirm \u00b7 Esc to cancel",
+                     "Detected a custom API key in your environment. Do you want to use this API key?",
+                     "Approve the hooks in this project?",
+                     "Some new dialog\nEnter to confirm \u00b7 Esc to cancel",
+                     "Press Enter to continue\u2026",
+                     "Do you trust the files in this folder?\n.mcp.json servers will start"):
+            got = g.first_run(text)
+            self.assertTrue(got and got.startswith("other: "), (text, got))
 
     def test_a_sign_in_screen_and_the_prompt(self):
         self.assertEqual(g.first_run("Select login method:"), "sign-in")
