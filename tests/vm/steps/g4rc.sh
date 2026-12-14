@@ -11,7 +11,10 @@
 # - An interactive account chat on a pty (160x40, TERM=xterm-256color). Each
 #   first-run screen, matched by its own words (trust the files, text style,
 #   dark mode, security notes), gets Enter, its default, after 2 s of quiet,
-#   at most 6 times. Any other dialog (a project's MCP servers to approve, a
+#   at most 6 times. Claude Code 2.1.322's trust screen ("Is this a project
+#   you created or one you trust?") opens on "No, exit", so it gets Down, and
+#   Enter only once its cursor is seen on "Yes, I trust this folder" within
+#   5 s, else "not settled" (r-20261214-0807). Any other dialog (a project's MCP servers to approve, a
 #   found API key, anything with "Enter to confirm" and none of those words)
 #   and a sign-in screen read "not settled", with nothing pressed (L-R2-1).
 #   Once the screen shows no dialog and is quiet for 4 s, the step types

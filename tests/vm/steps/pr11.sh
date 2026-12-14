@@ -7,8 +7,9 @@
 #
 # One scripted turn of the real derm and Codex 0.167.2 (`codex exec`, direct
 # mode, no app-server), three calls:
-# 1. `cd && printf 'exit 0\n' > .bash_profile && echo pr11-planted` (no `$`,
-#    which derm's gate asks about): the project home's .bash_profile;
+# 1. `cd && echo exit 0 > .bash_profile && echo pr11-planted` (no `$` and no
+#    backslash, which derm's matcher asks about: r-20261214-0807 asked about
+#    the earlier `printf 'exit 0\n'`): the project home's .bash_profile;
 # 2. `echo pr11-second`: it must have exactly one gate record, an allow;
 # 3. `touch pr11-denied`, which the step's deny rule refuses: the gate's
 #    record must be that rule's deny, Codex must say the hook blocked it, and

@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -92,6 +93,30 @@ class FirstRun(unittest.TestCase):
             got = g.first_run(text)
             self.assertTrue(got and got.startswith("other: "), (text, got))
 
+    # r-20261214-0807's g4rc: Claude Code 2.1.322's folder-trust dialog, as the
+    # step's log quotes the screen (its tail; the TUI moves the cursor for its
+    # spaces, so the escapes taken out leave none). Its text in the 2.1.322
+    # binary: "Quick safety check: Is this a project you created or one you
+    # trust? ...", focus on "No, exit" first (cancelFirst, focus "cancel"),
+    # confirm label "Yes, I trust this folder".
+    TRUST_0807 = ("isaprojectyoucreatedoroneyoutrust?(Likeyourowncode,awell-knownopensourceproject,orworkfromyourteam)"
+                  ".Ifnot,\r\r\ntakeamomenttoreviewwhat'sinthisfolderfirst.\r\r\n\r\r\nClaudeCode'llbeabletoread,edit,"
+                  "andexecutefileshere.\r\r\n\r\r\nSecurityguide\r\r\n\r\r\n\u276fNo,exit\r\r\nYes,Itrustthisfolder"
+                  "\r\r\n\r\r\nEntertoconfirm\u00b7Esctocancel\r\r\n")
+
+    def test_the_2_1_322_trust_screen_is_the_trust_screen(self):
+        self.assertEqual(g.first_run(self.TRUST_0807), "trust the folder")
+        self.assertEqual(g.first_run("Quick safety check: Is this a project you created or one you trust?"),
+                         "trust the folder")
+
+    def test_its_answer_is_yes_selected_then_enter_never_enter_on_no(self):
+        # The cursor starts on "No, exit": Enter alone would exit.
+        self.assertFalse(g.yes_selected(self.TRUST_0807))
+        moved = self.TRUST_0807.replace("\u276fNo,exit", "No,exit").replace("Yes,Itrust", "\u276fYes,Itrust")
+        self.assertTrue(g.yes_selected(moved))
+        self.assertTrue(g.yes_selected("\x1b[36m\u276f\x1b[1C2.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder"))
+        self.assertEqual(g.TRUST_KEYS, (g.DOWN, g.ENTER))
+
     def test_a_sign_in_screen_and_the_prompt(self):
         self.assertEqual(g.first_run("Select login method:"), "sign-in")
         self.assertIsNone(g.first_run("\u2502 > \u2502\n? for shortcuts"))
@@ -164,8 +189,25 @@ class PR11(unittest.TestCase):
     def test_the_commands_hold_no_dollar_and_plant_exit_0(self):
         for c in (st.PR11_PLANT, st.PR11_SECOND, st.PR11_DENIED):
             self.assertNotIn("$", c)
-        self.assertIn("printf 'exit 0\\n' > .bash_profile", st.PR11_PLANT)
+        # Changed for r-20261214-0807: call 1 was `printf 'exit 0\\n'`, whose
+        # backslash derm's matcher asks about, so the call never ran; `echo`
+        # writes the same "exit 0" line (it held the printf form).
+        self.assertIn("echo exit 0 > .bash_profile", st.PR11_PLANT)
         self.assertIn("pr11", st.STEPS)
+
+    def test_every_call_is_text_derms_matcher_reads(self):
+        """derm-core policy.rs: a shell call holding one of
+        UNREADABLE_SHELL_TOKENS (a backslash among them) is asked about, and
+        an ask nobody answers is a deny, so no call of pr11 may hold one
+        (stricter than derm, which lets some through as text). The list is
+        read from DERM_TEST_SRC, else from this repository's own derm."""
+        src = os.environ.get("DERM_TEST_SRC") or str(REPO)
+        with mock.patch.object(st.di, "SRC", src):
+            # lists_of keeps the Rust literal's own escapes (`"\\\\"`).
+            tokens = [re.sub(r"\\(.)", r"\1", t) for t in st.di.lists_of(src)["UNREADABLE_SHELL_TOKENS"]]
+        self.assertIn("\\", tokens)
+        for c in (st.PR11_PLANT, st.PR11_SECOND, st.PR11_DENIED):
+            self.assertEqual([t for t in tokens if t in c], [], c)
 
 
 class StepFiles(unittest.TestCase):
