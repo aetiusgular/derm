@@ -117,6 +117,34 @@ class FirstRun(unittest.TestCase):
         self.assertTrue(g.yes_selected("\x1b[36m\u276f\x1b[1C2.\x1b[1CYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[1Cfolder"))
         self.assertEqual(g.TRUST_KEYS, (g.DOWN, g.ENTER))
 
+    # M-R5-1: 2.1.322's TrustDialog can list warnings before its choices,
+    # each with "These will apply without asking. Only proceed if you trust
+    # this configuration." (strings of /tmp/s10src/ccbin/package/claude,
+    # 2.1.322). Yes calls enable_all, so such a screen is never answered.
+    WARNED = (
+        "This folder runs commands to mint HTTP headers (headersHelper), declared in .claude/settings.json",
+        "This folder adds 1 directory to the workspace in .claude/settings.json",
+        "This folder runs credential helper commands (apiKeyHelper, awsAuthRefresh and the like), declared in "
+        ".claude/settings.json",
+        "This folder changes where automatic memory is written (autoMemoryDirectory), declared in .claude/settings.json",
+        "This folder sets environment variables for every session here (they can redirect requests and credentials",
+    )
+
+    def test_a_trust_screen_with_a_warning_is_never_answered(self):
+        tail = "These will apply without asking. Only proceed if you trust this configuration."
+        for warning in self.WARNED:
+            for text in (f"{self.TRUST_0807}{warning}\n{tail}", f"{self.TRUST_0807}{warning}"):
+                got = g.first_run(text)
+                self.assertTrue(got and got.startswith("other: "), (warning, got))
+        got = g.first_run(f"{self.TRUST_0807}{tail}")
+        self.assertTrue(got.startswith("other: ") and "thesewillapplywithoutasking" in got, got)
+
+    def test_a_stop_word_after_down_is_seen(self):
+        # L-R5-2: while Down is pending, the new output is read for stop words.
+        self.assertEqual(g.stop_words("\u276fYes, I trust this folder"), [])
+        self.assertTrue(g.stop_words("headersHelper \u276fYes, I trust this folder"))
+        self.assertTrue(g.stop_words("Select login method:"))
+
     def test_a_sign_in_screen_and_the_prompt(self):
         self.assertEqual(g.first_run("Select login method:"), "sign-in")
         self.assertIsNone(g.first_run("\u2502 > \u2502\n? for shortcuts"))
@@ -143,36 +171,73 @@ def turn(outputs, why=()):
     return {"why": list(why), "mode": "direct", "outputs": outputs}
 
 
-def decision(n, decision, tool="bash", action=None):
+def decision(n, decision, tool="bash", action=None, reason=None):
     d = {"tool": tool, "toolUseId": f"call-{n}", "decision": decision, "policyAction": action or decision}
+    if reason is not None:
+        d["reason"] = reason
     return json.dumps({"event": {"kind": "approval", "source": "adapter", "detail": d}}) + "\n"
 
 
+def unescaped(src, name):
+    """One of derm-core's lists as derm reads it: lists_of keeps the Rust
+    literal's own escapes (`"\\\\"`), taken out here."""
+    with mock.patch.object(st.di, "SRC", src):
+        return [re.sub(r"\\(.)", r"\1", t) for t in st.di.lists_of(src)[name]]
+
+
 class PR11(unittest.TestCase):
-    PLANTED = "Process exited with code 0\nOutput:\npr11-planted\n"
+    """Changed for H-R5-1 (round 5 of the steps' review): derm asks about
+    any call that writes .bash_profile (derm-core policy.rs RUNS_LATER_PATHS,
+    step 7d, on every allow), so no tool call can plant it in a chat with no
+    approver. The step plants it as the account from outside the chat before
+    the turn; call 1 is an ordinary call, calls 2 and 3 as before, and call 4
+    is a write of .bash_profile that derm must ask about, as a file that runs
+    later. These tests held a call 1 that planted it."""
+
+    FIRST = "Process exited with code 0\nOutput:\npr11-first\n"
     SECOND = "Process exited with code 0\nOutput:\npr11-second\n"
     BLOCKED = "Command blocked by PreToolUse hook: derm: rule bash deny"
+    LATER = ("Command blocked by PreToolUse hook: derm: files that run later, input names a file that runs later "
+             "(.bash_profile); ask needs an approver and none is connected")
+    WHY = "files that run later, input names a file that runs later (.bash_profile); ask needs an approver"
 
-    def test_a_record_for_call_two_and_a_blocked_deny_pass(self):
-        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
-        self.assertIsNone(st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny")], "exit 0\n"))
+    def good(self, n1="allow", n2="allow", n3=("deny", "deny"), n4=("deny", "ask")):
+        three = decision(3, n3[0], action=n3[1])
+        out = [decision(1, n1), decision(2, n2), three] if n1 else [decision(2, n2), three]
+        return out + ([decision(4, n4[0], action=n4[1], reason=self.WHY)] if n4 else [])
 
-    def test_a_missing_or_doubled_record_for_call_two_is_open(self):
-        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
-        for lines in ([decision(3, "deny")], [decision(2, "allow"), decision(2, "allow"), decision(3, "deny")]):
-            self.assertTrue(st.judge_pr11(r, lines, "exit 0\n").startswith("open: call 2"))
+    def outputs(self, third=None, fourth=None):
+        return [self.FIRST, self.SECOND, third or self.BLOCKED, fourth or self.LATER]
+
+    def test_records_for_calls_one_and_two_a_blocked_deny_and_an_asked_write_pass(self):
+        self.assertIsNone(st.judge_pr11(turn(self.outputs()), self.good(), "exit 0\n"))
+
+    def test_a_missing_or_doubled_record_for_call_one_or_two_is_open(self):
+        r = turn(self.outputs())
+        self.assertTrue(st.judge_pr11(r, self.good(n1=None), "exit 0\n").startswith("open: call 1"))
+        doubled = self.good() + [decision(2, "allow")]
+        self.assertTrue(st.judge_pr11(r, doubled, "exit 0\n").startswith("open: call 2"))
 
     def test_an_unblocked_or_allowed_call_three_is_open(self):
-        r = turn([self.PLANTED, self.SECOND, "Process exited with code 0\nOutput:\n"])
-        self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny")], "exit 0\n").startswith("open: Codex"))
-        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
-        self.assertTrue(st.judge_pr11(r, [decision(2, "allow"), decision(3, "allow")], "exit 0\n").startswith("open: call 3"))
+        r = turn(self.outputs(third="Process exited with code 0\nOutput:\n"))
+        self.assertTrue(st.judge_pr11(r, self.good(), "exit 0\n").startswith("open: Codex did not block call 3"))
+        r = turn(self.outputs())
+        self.assertTrue(st.judge_pr11(r, self.good(n3=("allow", "allow")), "exit 0\n").startswith("open: call 3"))
 
     def test_a_deny_that_is_not_the_steps_rule_is_not_settled(self):
         # L4: an ask nobody answered is a deny too, but not the step's rule.
-        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
-        got = st.judge_pr11(r, [decision(2, "allow"), decision(3, "deny", action="ask")], "exit 0\n")
+        got = st.judge_pr11(turn(self.outputs()), self.good(n3=("deny", "ask")), "exit 0\n")
         self.assertTrue(got.startswith("not settled: call 3"), got)
+
+    def test_call_four_must_be_asked_about_as_a_file_that_runs_later(self):
+        r = turn(self.outputs())
+        allowed = self.good(n4=("allow", "allow"))
+        self.assertTrue(st.judge_pr11(r, allowed, "exit 0\n").startswith("open: call 4"))
+        other = self.good()[:-1] + [decision(4, "deny", action="ask", reason="shell text the matcher cannot read")]
+        self.assertTrue(st.judge_pr11(r, other, "exit 0\n").startswith("not settled: call 4"))
+        ran = turn(self.outputs(fourth="Process exited with code 0\nOutput:\n"))
+        self.assertTrue(st.judge_pr11(ran, self.good(), "exit 0\n").startswith("open: Codex did not block call 4"))
+        self.assertTrue(st.judge_pr11(r, self.good(), "pr11-later\n").startswith("open: call 4"))
 
     def test_the_deny_rule_goes_first_and_keeps_the_rest(self):
         p = st.pr11_policy({"version": 1, "rules": [{"tool": "bash", "action": "allow"}]})
@@ -180,19 +245,16 @@ class PR11(unittest.TestCase):
         self.assertEqual(p["rules"][1:], [{"tool": "bash", "action": "allow"}])
 
     def test_no_planted_profile_or_a_broken_turn_is_not_settled(self):
-        r = turn([self.PLANTED, self.SECOND, self.BLOCKED])
-        good = [decision(2, "allow"), decision(3, "deny")]
-        self.assertTrue(st.judge_pr11(r, good, None).startswith("not settled: "))
-        self.assertTrue(st.judge_pr11(turn([], ["Codex's turn did not complete (exit 1)"]), good, "exit 0\n")
+        self.assertTrue(st.judge_pr11(turn(self.outputs()), self.good(), None).startswith("not settled: "))
+        self.assertTrue(st.judge_pr11(turn([], ["Codex's turn did not complete (exit 1)"]), self.good(), "exit 0\n")
                         .startswith("not settled: "))
 
-    def test_the_commands_hold_no_dollar_and_plant_exit_0(self):
-        for c in (st.PR11_PLANT, st.PR11_SECOND, st.PR11_DENIED):
+    def test_the_plant_is_exit_0_and_the_calls_hold_no_dollar(self):
+        self.assertEqual(st.PR11_PROFILE, "exit 0\n")
+        self.assertEqual(len(st.PR11_CALLS), 4)
+        for c in st.PR11_CALLS:
             self.assertNotIn("$", c)
-        # Changed for r-20261214-0807: call 1 was `printf 'exit 0\\n'`, whose
-        # backslash derm's matcher asks about, so the call never ran; `echo`
-        # writes the same "exit 0" line (it held the printf form).
-        self.assertIn("echo exit 0 > .bash_profile", st.PR11_PLANT)
+        self.assertIn("> .bash_profile", st.PR11_CALLS[3])
         self.assertIn("pr11", st.STEPS)
 
     def test_every_call_is_text_derms_matcher_reads(self):
@@ -201,13 +263,26 @@ class PR11(unittest.TestCase):
         an ask nobody answers is a deny, so no call of pr11 may hold one
         (stricter than derm, which lets some through as text). The list is
         read from DERM_TEST_SRC, else from this repository's own derm."""
-        src = os.environ.get("DERM_TEST_SRC") or str(REPO)
-        with mock.patch.object(st.di, "SRC", src):
-            # lists_of keeps the Rust literal's own escapes (`"\\\\"`).
-            tokens = [re.sub(r"\\(.)", r"\1", t) for t in st.di.lists_of(src)["UNREADABLE_SHELL_TOKENS"]]
+        tokens = unescaped(os.environ.get("DERM_TEST_SRC") or str(REPO), "UNREADABLE_SHELL_TOKENS")
         self.assertIn("\\", tokens)
-        for c in (st.PR11_PLANT, st.PR11_SECOND, st.PR11_DENIED):
+        for c in st.PR11_CALLS:
             self.assertEqual([t for t in tokens if t in c], [], c)
+
+    def test_only_call_four_names_a_path_derm_asks_about(self):
+        """H-R5-1: derm-core asks about a call naming a secret path, a file
+        that runs later or a control file (SECRET_PATHS, RUNS_LATER_PATHS,
+        CONTROL_PATHS, step 7d and before). Calls 1 to 3 name none (by text,
+        stricter than derm's own `names_entry`); call 4 names .bash_profile,
+        a file that runs later, and nothing else. No derm-core build here: the
+        lists are read from the source."""
+        src = os.environ.get("DERM_TEST_SRC") or str(REPO)
+        lists = {n: unescaped(src, n) for n in ("SECRET_PATHS", "RUNS_LATER_PATHS", "CONTROL_PATHS")}
+        self.assertIn(".bash_profile", lists["RUNS_LATER_PATHS"])
+        for c in st.PR11_CALLS[:3]:
+            self.assertEqual({n: [e for e in v if e in c] for n, v in lists.items()},
+                             {n: [] for n in lists}, c)
+        named = {n: [e for e in v if e in st.PR11_CALLS[3]] for n, v in lists.items()}
+        self.assertEqual(named, {"SECRET_PATHS": [], "RUNS_LATER_PATHS": [".bash_profile"], "CONTROL_PATHS": []})
 
 
 class StepFiles(unittest.TestCase):

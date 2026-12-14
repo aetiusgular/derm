@@ -74,7 +74,11 @@ DOWN, ENTER = b"\x1b[B", b"\r"
 TRUST_KEYS = (DOWN, ENTER)
 SIGN_IN = ("selectloginmethod", "loginwith", "signinwith")
 # Words of a dialog that is not on that list: these win over FIRST_RUN's.
-OTHER = ("mcp.json", "mcpserver", "apikey", "approve")
+# M-R5-1: Claude Code 2.1.322's trust screen can list warnings before its
+# choices, each with "These will apply without asking" (its binary), and its
+# Yes enables them all; every warning's own words are here too.
+OTHER = ("mcp.json", "mcpserver", "apikey", "approve", "thesewillapplywithoutasking", "headershelper",
+         "apikeyhelper", "totheworkspace", "automemorydirectory", "environmentvariables", "withoutasking")
 # Words any dialog may hold: with none of FIRST_RUN's, the screen is another.
 DIALOG = ("entertoconfirm", "pressentertocontinue", "esctocancel", "esctoexit")
 RC_ON = re.compile(r"claude\.ai/code/session|remotecontrol(is)?(active|connected|on)\b", re.I)
@@ -217,6 +221,13 @@ def squash(text):
     return re.sub(r"[\s─-╿]+", "", ANSI.sub("", text))
 
 
+def stop_words(text):
+    """The sign-in and OTHER words `text` holds (L-R5-2: read while the trust
+    screen's Down is pending)."""
+    s = squash(text).lower()
+    return [k for k in (*SIGN_IN, *OTHER) if k in s]
+
+
 def first_run(text):
     """What `text` (the screen since the last key) shows: the name of a
     FIRST_RUN screen, "sign-in", "other: <words>" for any other dialog, or
@@ -308,7 +319,11 @@ def pty_chat(argv, limit=150):
                     after += chunk
             now = time.monotonic()
             if sent is None and pending is not None:
-                # The trust screen's Down was sent: Enter only on "Yes".
+                # The trust screen's Down was sent: Enter only on "Yes", and
+                # never once a stop word shows (L-R5-2).
+                stop = stop_words(screen.decode("utf-8", "replace"))
+                if stop:
+                    raise Failed(f"not settled: after Down the screen showed {stop}; nothing confirmed")
                 if yes_selected(screen.decode("utf-8", "replace")):
                     os.write(m, ENTER)
                     answered.append("trust the folder")
