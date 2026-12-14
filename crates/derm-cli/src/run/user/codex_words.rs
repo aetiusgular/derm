@@ -142,6 +142,45 @@ pub(crate) fn gate_off(words: &[String]) -> Option<String> {
     subcommand(words).map(|w| format!("codex {w} is not a chat, so derm's gate is not in it"))
 }
 
+/// L-4 of the v6 review: why a `--` followed by one of the options derm
+/// reads for Codex's folder and config chain stops the start, or `None`.
+///
+/// `codex_cd` (`chat.rs`, `"--" => break`) and `codex_mcp::scan_line`
+/// (`"--" => { s.end = i; break }`) read `-C`/`--cd`, `-c`/`--config`,
+/// `-p`/`--profile`, `--enable`/`--disable` and the options the listing
+/// refuses only before the first `--`. Whether Codex's clap (4.5.58) can take
+/// that `--` as an option's value is not settled: no Codex option sets
+/// `allow_hyphen_values` (by search of `cli/src`, `utils/cli/src`,
+/// `tui/src/cli.rs`, `exec/src/cli.rs` at `rust-v0.167.2`), and clap's own
+/// parser was not read. If it can, `-m -- -C /other` would have Codex read
+/// `/other`'s config chain while derm checks and covers the chat folder's.
+/// So such a start stops, `--ungated` or not.
+pub(crate) fn option_after_double_dash(words: &[String]) -> Option<String> {
+    const LONG: &[&str] = &[
+        "--cd",
+        "--config",
+        "--profile",
+        "--enable",
+        "--disable",
+        "--ignore-user-config",
+        "--worktree",
+        "--remote",
+        "--remote-auth-token-env",
+    ];
+    let at = words.iter().position(|w| w == "--")?;
+    let w = words[at + 1..].iter().find(|w| {
+        let flag = w.split_once('=').map_or(w.as_str(), |(f, _)| f);
+        LONG.contains(&flag)
+            || matches!(flag, "-C" | "-c" | "-p")
+            || ["-C", "-c", "-p"]
+                .iter()
+                .any(|s| w.starts_with(s) && w.len() > 2 && !w.starts_with("--"))
+    })?;
+    Some(format!(
+        "{w} comes after a --, and Codex's parser might still read it as an option (an option can take -- as its value) while derm reads Codex's folder and config options only before the --; put {w} before the --, or leave it out; not starting the harness"
+    ))
+}
+
 /// The first of Codex's words that let another program drive it (C47), in
 /// `words` (the person's own) before a `--`. One reading for an account chat
 /// and a chat of your own: [`crate::run::own_driven::driver_word`].
@@ -303,6 +342,40 @@ mod tests {
         );
         assert!(gate_off(&w(&["-m", "--", "-c", "features.hooks=false"])).is_some());
         assert!(gate_off(&w(&["--", "--disable", "hooks"])).is_some());
+    }
+
+    /// L-4 of the v6 review: `codex_cd` (`chat.rs`) and `scan_line`
+    /// (`codex_mcp.rs`) read Codex's folder and config options only before a
+    /// `--`. If Codex's clap took that `--` as an option's value, the options
+    /// after it would move Codex to another folder's config chain than the one
+    /// derm covers. Whether it can is not settled, so such a start stops.
+    #[test]
+    fn l4_a_folder_or_config_option_after_a_double_dash_stops_the_start() {
+        let w = |l: &[&str]| l.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        for line in [
+            &["-m", "--", "-C", "/other"][..],
+            &["--", "--cd", "/other"],
+            &["--", "--cd=/other"],
+            &["--", "-C/other"],
+            &["-m", "--", "-c", "model=\"x\""],
+            &["--", "--config=model=\"x\""],
+            &["--", "-p", "prof"],
+            &["--", "--profile=prof"],
+            &["--", "--enable", "goals"],
+            &["--", "--worktree"],
+        ] {
+            let why =
+                option_after_double_dash(&w(line)).unwrap_or_else(|| panic!("{line:?} started"));
+            assert!(why.contains("before the --"), "{why}");
+        }
+        for line in [
+            &[][..],
+            &["-C", "/p", "-c", "model=\"x\"", "go"],
+            &["--", "fix the config"],
+            &["exec", "--json", "--", "hi"],
+        ] {
+            assert_eq!(option_after_double_dash(&w(line)), None, "{line:?}");
+        }
     }
 
     /// Review U-1 (red first).

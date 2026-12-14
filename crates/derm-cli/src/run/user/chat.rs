@@ -557,6 +557,10 @@ pub(crate) fn wrap(
         // this chat's own domain stops the start (`codex_project`). Codex's
         // `-C`/`--cd` moves where it looks, so that folder is read too.
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        // L-4 of the v6 review: `codex_cd` and `scan_line` stop at `--`.
+        if let Some(why) = super::codex_words::option_after_double_dash(&launch.args[at..]) {
+            return Err((1, why));
+        }
         for dir in std::iter::once(PathBuf::from(ctx.cwd))
             .chain(codex_cd(&launch.args[at..]).map(|d| Path::new(ctx.cwd).join(d)))
         {
