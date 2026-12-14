@@ -97,6 +97,11 @@ pub(crate) fn pins_for(arch: &str) -> Vec<&'static Pin> {
     PINS.iter().filter(|p| p.arch == arch).collect()
 }
 
+/// Review F5: the pins for a build of `os` and `arch` (red-test stub).
+pub(crate) fn pins_for_target(_os: &str, arch: &str) -> Vec<&'static Pin> {
+    pins_for(arch)
+}
+
 /// `derm agents macos-harness-pins`: one line per pin, nine fields split by
 /// one space (`install.sh` checks each field's shape again, N4).
 pub(crate) fn pins_text(pins: &[&Pin]) -> String {

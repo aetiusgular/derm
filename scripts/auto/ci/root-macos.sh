@@ -479,6 +479,14 @@ cache_block() {
 		[ -e "$LIB/bin/$f" ] && bad "$LIB/bin/$f was installed from it" || ok "no $f copy was installed"
 		[ -n "$(work_left)" ] && bad "a harness work file is left: $(work_left)" || ok "no harness work file is left"
 		id "$I" >/dev/null 2>&1 && bad "the install made $I"
+		# Review F1: this run made $LIB, so the stop takes step 1 back too:
+		# no root copy, no undo and no install.sha256 left for an undo that
+		# has no registry to work from.
+		if [ -e "$LIB" ] || [ -e "$REGDIR" ]; then
+			bad "a stop in step 1b left: $(find "$LIB" "$REGDIR" 2>/dev/null | tr '\n' ' ')"
+		else
+			ok "a stop in step 1b leaves no root copy and no install.sha256 (F1)"
+		fi
 		rm -rf "$LIB" "$REGDIR" "$bad_hc" /private/etc/ssh/sshd_config.d/100-derm.conf
 	done
 }

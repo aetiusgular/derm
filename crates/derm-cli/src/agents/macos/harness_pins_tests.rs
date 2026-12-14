@@ -118,6 +118,18 @@ fn g2a4_the_pins_are_the_rig_lines_arm64_builds_with_their_shape() {
     assert!(pins_for("x86_64").is_empty(), "D1: no x86_64 pin");
 }
 
+/// Review F5: the pins are macOS's alone; a Linux build of any arch has
+/// none to print or check against.
+#[test]
+fn g2a4_f5_the_pins_are_for_macos_builds_only() {
+    assert_eq!(pins_for_target("macos", "aarch64").len(), 2);
+    assert!(pins_for_target("macos", "x86_64").is_empty());
+    for arch in ["aarch64", "x86_64"] {
+        assert!(pins_for_target("linux", arch).is_empty(), "{arch}");
+        assert!(pins_for_target("windows", arch).is_empty(), "{arch}");
+    }
+}
+
 /// S4: the installer's list is the real pins alone, in every build.
 #[test]
 fn g2a4_the_printed_pins_are_the_real_ones_only() {
