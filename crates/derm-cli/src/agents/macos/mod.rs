@@ -6,6 +6,10 @@
 //! (`plans/parallel/acctB_B3.md`, Part 2, requests).
 
 pub(crate) mod cli;
+/// G2a line 4: the harnesses' pinned root copies, the check of an installed
+/// copy and the installer's bounded copy (`take`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod harness_pins;
 pub(crate) mod install;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod off;

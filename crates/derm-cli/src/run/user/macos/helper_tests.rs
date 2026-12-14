@@ -32,6 +32,8 @@ enum Fail {
     Token,
     Walls,
     Leave,
+    /// G2a line 4: the harness fails its pin.
+    Harness,
 }
 
 struct Fake {
@@ -59,6 +61,8 @@ struct Fake {
     cwd: Option<String>,
     /// P3B-R1: what `remove_chats` answers.
     chats: Result<usize, ChatsErr>,
+    /// G2a line 4: the program `harness` was asked about.
+    harness_asked: Option<String>,
 }
 
 impl Fake {
@@ -116,6 +120,7 @@ impl Fake {
             script: None,
             cwd: None,
             chats: Ok(2),
+            harness_asked: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -248,6 +253,10 @@ impl Host for Fake {
     fn leave_folder(&mut self) -> Result<(), String> {
         self.step("leave_folder", Fail::Leave)
     }
+    fn harness(&mut self, program: &str) -> Result<(), String> {
+        self.harness_asked = Some(program.to_string());
+        self.step("harness", Fail::Harness)
+    }
 }
 
 /// The project home the examples' chats may write (inside the home).
@@ -282,7 +291,10 @@ fn argv(idle: bool) -> Vec<String> {
 const MADE: [&str; 3] = ["lstat", "make_folder", "lstat"];
 
 fn all() -> Vec<&'static str> {
-    let mut v = vec!["clear_env", "audit_uid", "account", "real_path"];
+    // G2a line 4 (changed assertion, recorded): `harness`, the pin check,
+    // now runs as root right after the account is read, before any folder
+    // is made or any plan is read (note section 5).
+    let mut v = vec!["clear_env", "audit_uid", "account", "harness", "real_path"];
     // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
     for _ in 0..6 {
         v.extend(MADE);
@@ -376,6 +388,7 @@ fn each_failing_step_refuses_and_nothing_after_it_runs() {
     for (fail, last) in [
         (Fail::Audit, "audit_uid"),
         (Fail::Account, "account"),
+        (Fail::Harness, "harness"),
         (Fail::RealPath, "real_path"),
         (Fail::Plan, "read_plan"),
         (Fail::Session, "session_create"),
@@ -725,6 +738,8 @@ fn login_mode_checks_like_a_start_and_execs_the_plan_env_without_a_sweep_or_prof
             "clear_env",
             "audit_uid",
             "account",
+            // G2a line 4 (changed assertion, recorded): the pin check.
+            "harness",
             "real_path",
             "real_path",
             "lstat",
@@ -2047,4 +2062,29 @@ fn c18_with_accounts_off_the_helper_only_signs_out_reads_and_sweeps() {
             assert_eq!(stays_on(&line[4..]), stays, "{id} {words:?}");
         }
     }
+}
+
+/// G2a line 4 (note section 5; review L3): the harness's pin is checked as
+/// root right after the account is read, for a chat and a sign-in, with the
+/// program the line names; a refusal makes no folder, reads no plan and runs
+/// nothing as the account.
+#[test]
+fn g2a4_a_harness_that_fails_its_pin_refuses_a_chat_and_a_sign_in_before_anything_else() {
+    for args in [argv(true), argv(false), login_args()] {
+        let mut h = Fake::new();
+        if args[0] == LOGIN {
+            h.plan_text = login_plan();
+        }
+        h.fail = Fail::Harness;
+        let (code, why) = run_mode(&mut h, &args);
+        assert_eq!((code, why.as_str()), (1, "harness failed"), "{args:?}");
+        assert_eq!(h.calls, ["clear_env", "audit_uid", "account", "harness"], "{args:?}");
+        assert_eq!(h.harness_asked.as_deref(), Some(HARNESS), "{args:?}");
+        assert!(h.exec.is_none());
+    }
+    // --sweep-only runs no harness and asks nothing.
+    let mut h = Fake::new();
+    h.fail = Fail::Harness;
+    let _ = run_mode(&mut h, &sweep_args());
+    assert!(h.harness_asked.is_none());
 }

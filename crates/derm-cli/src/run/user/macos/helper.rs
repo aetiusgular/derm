@@ -152,6 +152,11 @@ pub(crate) trait Host {
     fn walls(&mut self, account: &str, acct: &Account) -> Result<(), String>;
     /// [`super::stage::leave_folder`], as the account, right after the drop.
     fn leave_folder(&mut self) -> Result<(), String>;
+    /// G2a line 4, as root, before anything is made or read for the
+    /// account: the harness program (one of [`launch::HARNESSES`]) is a
+    /// root copy with this derm's pinned bytes, or in a test build its own
+    /// stand-in; no pin refuses (`agents::macos::harness_pins`).
+    fn harness(&mut self, program: &str) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -1281,6 +1286,12 @@ impl Host for RealHost {
 
     fn leave_folder(&mut self) -> Result<(), String> {
         super::stage::leave_folder()
+    }
+
+    fn harness(&mut self, program: &str) -> Result<(), String> {
+        use crate::agents::macos::harness_pins::{check_installed, Trust};
+        check_installed(std::path::Path::new(program), &Trust::real())
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
     }
 }
 

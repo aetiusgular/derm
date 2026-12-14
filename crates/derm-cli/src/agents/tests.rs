@@ -664,6 +664,8 @@ fn b3r1_off_linux_the_verbs_go_to_the_macos_commands_on_its_host() {
         lib_root: d.0.clone(),
         lib_owner: me(),
         plans: d.0.join("plans"),
+        pins: vec![],
+        standins: &[],
     };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut y = Yes(false, 0);

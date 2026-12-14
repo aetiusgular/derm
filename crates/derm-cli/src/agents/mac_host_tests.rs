@@ -29,7 +29,27 @@ fn host(d: &Dir) -> MacHost {
         lib_root: d.0.clone(),
         lib_owner: me(),
         plans: d.0.join("plans"),
+        pins: vec![claude_pin(CLAUDE_BYTES)],
+        standins: &[],
     }
+}
+
+/// G2a line 4: the stand-in `claude` these tests install, and a pin of it.
+const CLAUDE_BYTES: &[u8] = b"#!/bin/sh\n";
+fn claude_pin(bin: &[u8]) -> &'static crate::agents::macos::harness_pins::Pin {
+    use sha2::{Digest, Sha256};
+    let h: String = Sha256::digest(bin).iter().map(|x| format!("{x:02x}")).collect();
+    Box::leak(Box::new(crate::agents::macos::harness_pins::Pin {
+        program: "claude",
+        arch: std::env::consts::ARCH,
+        url: "https://registry.npmjs.org/x/-/x-1.tgz",
+        tgz_bytes: 1,
+        tgz_sha256: "00",
+        member: "package/claude",
+        bin_bytes: bin.len() as u64,
+        bin_sha256: Box::leak(h.into_boxed_str()),
+        version: "1",
+    }))
 }
 
 #[test]
@@ -628,4 +648,26 @@ fn f3b_root_gets_the_derm_read_before_the_yes_not_the_file_after() {
     };
     let why = bad.prepare_install().unwrap_err();
     assert!(why.contains("gone"), "{why}");
+}
+
+/// G2a line 4 (note section 5): `derm agents login`'s side refuses before
+/// sudo a copy whose bytes are not the pin, and a harness with no pin.
+#[test]
+fn g2a4_a_harness_that_is_not_its_pin_is_refused_before_sudo() {
+    let d = dir();
+    let h = host(&d);
+    std::fs::create_dir_all(d.0.join("lib/bin")).unwrap();
+    for f in ["lib", "lib/bin"] {
+        std::fs::set_permissions(d.0.join(f), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let p = d.0.join("lib/bin/claude");
+    std::fs::write(&p, "#!/bin/sh\necho other\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let why = h.harness_path("claude").unwrap_err();
+    assert!(why.contains("pinned") && why.contains("install"), "{why}");
+    let c = d.0.join("lib/bin/codex");
+    std::fs::write(&c, CLAUDE_BYTES).unwrap();
+    std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let why = h.harness_path("codex").unwrap_err();
+    assert!(why.contains("no pinned copy of codex"), "{why}");
 }

@@ -34,6 +34,10 @@ pub(crate) struct MacHost {
     pub lib_owner: u32,
     /// The person's folder for sign-in plan files (0700, theirs).
     pub plans: PathBuf,
+    /// G2a line 4: the pins a harness's bytes must match (this build's
+    /// arch), and in a test build the stand-ins (`harness_pins`).
+    pub pins: Vec<&'static super::macos::harness_pins::Pin>,
+    pub standins: &'static [(&'static str, &'static [u8])],
 }
 
 impl MacHost {
@@ -49,6 +53,8 @@ impl MacHost {
             lib_root: PathBuf::from("/"),
             lib_owner: 0,
             plans: home.join(".derm").join("plans"),
+            pins: super::macos::harness_pins::pins_for(std::env::consts::ARCH),
+            standins: super::macos::harness_pins::STANDINS,
         }
     }
 
