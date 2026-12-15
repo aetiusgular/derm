@@ -573,6 +573,16 @@ pub(crate) fn wrap(
         let daemon = entry_rel.as_ref().and(daemon.as_deref());
         gate.args.extend(project::codex_pins(daemon, &launch.args));
     }
+    if harness == "claude-code" {
+        // 0.2.1 (home collision research, option 1 (a)): derm's own MCP
+        // server inline on Claude Code's line, beside `--setting-sources=`
+        // and `--strict-mcp-config` (`project::harness_gate`); the person's
+        // own words that would undo them stop the start.
+        let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
+        crate::run::claude_gate::account_words_refusal(&launch.args[at..]).map_err(|e| (1, e))?;
+        gate.args
+            .extend(project::claude_mcp_config(daemon.as_deref()));
+    }
     if harness == "pi" {
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
         if let Some(flag) =

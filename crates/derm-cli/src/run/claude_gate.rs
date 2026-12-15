@@ -146,10 +146,29 @@ pub fn check_user_settings(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 0.2.1, option 1 (a): the person's own words that would undo derm's line
-/// for an account Claude Code chat. Red commit: not built yet.
-#[allow(dead_code)]
-pub fn account_words_refusal(_rest: &[String]) -> Result<(), String> {
+/// 0.2.1 (home collision research, option 1 (a), 6.2): an account Claude
+/// Code chat's line starts with derm's `--setting-sources=`,
+/// `--strict-mcp-config` and `--mcp-config=<derm's entry>`
+/// (`run/user/project.rs` `harness_gate`, `claude_mcp_config`), and Claude
+/// Code takes the last value of an option, so the person's own
+/// `--setting-sources` would turn the settings files back on, and their
+/// `--mcp-config` would add a server, or name a file a chat can write
+/// (R3-L2). Both are refused, in any form, among the options before a
+/// `--`; the words after it are the prompt.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
+    for w in options(rest) {
+        let flag = w.split('=').next().unwrap_or(w);
+        match flag {
+            "--setting-sources" => return Err(
+                "--setting-sources: an agent account's Claude Code chat reads no user, project or local settings file, since its chats can write them; derm sets the sources, so start the chat without it".into(),
+            ),
+            "--mcp-config" => return Err(
+                "--mcp-config: an agent account's Claude Code chat has derm's own MCP server and no other, since a chat can write a config file it would read; start the chat without it".into(),
+            ),
+            _ => {}
+        }
+    }
     Ok(())
 }
 

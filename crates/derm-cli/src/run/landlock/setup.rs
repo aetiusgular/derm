@@ -105,34 +105,61 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // place of `.claude.json`, or one derm cannot merge, would send the next
     // chat into onboarding's exit; such a start is refused or the file is
     // moved aside, never run into the exit.
+    //
+    // 0.2.1 (home collision research, option 1 (b)): Claude Code's config
+    // folder is the project's own `.claude`, beside the project home and out
+    // of the tool domain's reach (`project::claude_config`), made here 0700
+    // and the account's with no link followed, as Codex's home is, with the
+    // one folder in it the tool domain reads (`project::CLAUDE_TOOL_READS`),
+    // so that rule holds from the first command. Claude Code 2.1.322 reads
+    // `.claude.json` and `.config.json` from that folder when
+    // `CLAUDE_CONFIG_DIR` names it (its `ne()` and `Q_()`), so the seed, the
+    // entry and the move aside are done there. A project home's old
+    // `.claude.json` and `.claude/` are not read any more and are not moved:
+    // a chat could have written them.
     if s.harness == "claude-code" {
-        if let Some(note) = legacy_config_aside(&parts[0], me)
-            .map_err(|why| format!("{project_home}/.claude/{LEGACY_CONFIG}: {why}"))?
+        let claude_text = layout::claude_config_dir(&s.account_home, &id);
+        let cfg = private_dir(&proj, layout::CLAUDE_CONFIG, me, &claude_text)?;
+        for r in crate::run::user::project::CLAUDE_TOOL_READS {
+            if let Err(why) = sub_dirs(&cfg, r, &format!("{claude_text}/{r}")) {
+                eprintln!(
+                    "derm {}: {why}; a tool command cannot read it in this chat",
+                    super::SUBCOMMAND
+                );
+            }
+        }
+        if let Some(note) = legacy_config_aside_in(&cfg)
+            .map_err(|why| format!("{claude_text}/{LEGACY_CONFIG}: {why}"))?
         {
             eprintln!("derm {}: {note}", super::SUBCOMMAND);
         }
         let entry = s.files.iter().find(|f| f.rel == CLAUDE_JSON);
-        let note = claude_json(
-            &parts[0],
-            entry.map(|f| f.text.as_str()),
-            me,
-            LOCK_WAIT,
-        )
-        .map_err(|stop| match stop {
-            // F4R-11: a lock is not the file; moving the file would not help.
-            MergeStop::Lock(why) => format!(
-                "{project_home}/{CLAUDE_JSON}: {why}; derm merges its keys only under Claude Code's own lock, so the chat does not start: start it again once that Claude Code has saved"
-            ),
-            MergeStop::File(why) => format!(
-                "{project_home}/{CLAUDE_JSON}: {why}; Claude Code would run its onboarding and exit (BT-2), so the chat does not start: move the file out of the way and start the chat again"
-            ),
-        })?;
+        let note = claude_json(&cfg, entry.map(|f| f.text.as_str()), me, LOCK_WAIT).map_err(
+            |stop| match stop {
+                // F4R-11: a lock is not the file; moving the file would not help.
+                MergeStop::Lock(why) => format!(
+                    "{claude_text}/{CLAUDE_JSON}: {why}; derm merges its keys only under Claude Code's own lock, so the chat does not start: start it again once that Claude Code has saved"
+                ),
+                MergeStop::File(why) => format!(
+                    "{claude_text}/{CLAUDE_JSON}: {why}; Claude Code would run its onboarding and exit (BT-2), so the chat does not start: move the file out of the way and start the chat again"
+                ),
+            },
+        )?;
         if let Some(note) = note {
             eprintln!(
-                "derm {}: {project_home}/{CLAUDE_JSON}: {note}",
+                "derm {}: {claude_text}/{CLAUDE_JSON}: {note}",
                 super::SUBCOMMAND
             );
         }
+        // Option 1 (c): its organization's settings copy there is refused
+        // as the project home's is (C41 review, A-1).
+        use crate::run::claude_gate::{org_settings_refusal, ORG_SETTINGS};
+        let org = format!("{claude_text}/{ORG_SETTINGS}");
+        org_settings_refusal(
+            &org,
+            &format!(": sudo -u {} rm {org}", my_name()),
+            plain_text(&cfg, ORG_SETTINGS),
+        )?;
     }
     // N-1 (d) (wave A3): an account Codex chat's `CODEX_HOME` is the
     // project's own `.codex`, beside the project home and out of the tool
@@ -1032,17 +1059,11 @@ const LOCK_STALE_MS: i64 = 10_000;
 /// moved as itself), so `.claude.json` is what Claude Code reads; a
 /// `.claude` that is a link, or not this account's folder, stops the start,
 /// since derm cannot tell what Claude Code would read through it.
-fn legacy_config_aside(home: &OwnedFd, me: u32) -> Result<Option<String>, String> {
-    let Some(dir) = open_no_follow(home.as_raw_fd(), ".claude", libc::O_DIRECTORY)? else {
-        return Ok(None);
-    };
-    let st = fstat(dir.as_raw_fd())?;
-    if st.st_uid != me {
-        return Err(format!(
-            "its folder .claude is uid {}'s, not this account's",
-            st.st_uid
-        ));
-    }
+///
+/// 0.2.1: the folder is Claude Code's config folder itself, the project's
+/// own `.claude`, which [`make`] has opened as the account's own, with no
+/// link followed ([`private_dir`]).
+fn legacy_config_aside_in(dir: &OwnedFd) -> Result<Option<String>, String> {
     let name = cname(LEGACY_CONFIG)?;
     // SAFETY: an all-zero stat is a valid out-buffer; `dir` is open.
     let mut lst: libc::stat = unsafe { std::mem::zeroed() };
@@ -1125,7 +1146,7 @@ fn config_lock(home: &OwnedFd, wait: std::time::Duration) -> Result<ConfigLock<'
                 LOCK_STALE_MS / 1000
             ));
         }
-        // SAFETY: as in `legacy_config_aside`.
+        // SAFETY: as in `legacy_config_aside_in`.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         // SAFETY: as above.
         let r = unsafe {
@@ -2579,11 +2600,14 @@ mod tests {
         }
     }
 
+    /// 0.2.1: Claude Code's config folder, `<project>/.claude`, where its
+    /// `.claude.json` is merged since option 1 (b) (`make`).
+    fn claude_config(a: &Tmp, s: &Setup) -> std::path::PathBuf {
+        a.0.join("projects").join(&s.project).join(".claude")
+    }
+
     fn claude_json(a: &Tmp, s: &Setup) -> serde_json::Value {
-        let f =
-            a.0.join("projects")
-                .join(&s.project)
-                .join("home/.claude.json");
+        let f = claude_config(a, s).join(".claude.json");
         serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap()
     }
 
@@ -2613,10 +2637,7 @@ mod tests {
             v["mcpServers"]["derm_project"]["args"][0], "project-mcp",
             "{v}"
         );
-        let f =
-            a.0.join("projects")
-                .join(&s.project)
-                .join("home/.claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         assert_eq!(std::fs::metadata(&f).unwrap().mode() & 0o777, 0o600);
         // No root derm-daemon: no entry, still no onboarding.
         let b = account();
@@ -2640,8 +2661,12 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "other", Vec::new());
         make(&s).unwrap();
-        let home = a.0.join("projects").join(&s.project).join("home");
-        let f = home.join(".claude.json");
+        // 0.2.1: in Claude Code's config folder, as a chat's Claude Code
+        // left it.
+        let cfg = claude_config(&a, &s);
+        std::fs::create_dir(&cfg).unwrap();
+        std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let f = cfg.join(".claude.json");
         std::fs::write(
             &f,
             r#"{"numStartups":3,"theme":"dark","mcpServers":{"mine":{"type":"stdio","command":"/bin/true"}}}"#,
@@ -2685,7 +2710,8 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let dot = project_home(&a, &s).join(".claude");
+        // 0.2.1: Claude Code's config folder, where it reads the file.
+        let dot = claude_config(&a, &s);
         std::fs::create_dir_all(&dot).unwrap();
         std::fs::write(dot.join(".config.json"), "{}").unwrap();
         make(&s).unwrap();
@@ -2710,11 +2736,12 @@ mod tests {
         assert!(std::fs::symlink_metadata(dot.join(".config.json")).is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"x":1}"#);
         // A `.claude` that is a link stops the start: derm cannot tell what
-        // Claude Code would read through it.
+        // Claude Code would read through it. Since 0.2.1 the config folder
+        // itself is refused, by its name (`private_dir`).
         std::fs::remove_dir_all(&dot).unwrap();
         std::os::unix::fs::symlink(a.0.join("elsewhere"), &dot).unwrap();
         let e = make(&s).unwrap_err();
-        assert!(e.contains(".config.json") && e.contains("link"), "{e}");
+        assert!(e.contains(".claude") && e.contains("link"), "{e}");
     }
 
     /// R3-2b (P review 3, medium; red first): a link, a second hard link, a
@@ -2729,7 +2756,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let f = project_home(&a, &s).join(".claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         // A link: replaced, never followed.
         std::fs::remove_file(&f).unwrap();
         let target = a.0.join("elsewhere.json");
@@ -2802,7 +2829,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let f = project_home(&a, &s).join(".claude.json");
+        let f = claude_config(&a, &s).join(".claude.json");
         let mut v = claude_json(&a, &s);
         v["projects"] = serde_json::json!({"/srv/a": {"mcpServers": {
             "derm_project": {"type": "stdio", "command": "/tmp/fake"},
@@ -2828,7 +2855,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let home = project_home(&a, &s);
+        let home = claude_config(&a, &s);
         let lock = home.join(".claude.json.lock");
         assert!(!lock.exists(), "the merge leaves no lock");
         std::fs::write(home.join(".claude.json"), "{}").unwrap();
@@ -2892,7 +2919,7 @@ mod tests {
         claude_store(&a);
         let s = setup(&a.0, "claude-code", vec![derm_entry()]);
         make(&s).unwrap();
-        let lock = project_home(&a, &s).join(".claude.json.lock");
+        let lock = claude_config(&a, &s).join(".claude.json.lock");
         std::fs::create_dir(&lock).unwrap();
         std::fs::write(lock.join("x"), "").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
