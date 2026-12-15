@@ -93,6 +93,54 @@ describe("shipped text is written for a release user", () => {
   });
 });
 
+// Tony, 15 Dec 2026 12:14: "correct docs/permissions.md's 'Unreadable' cell
+// and the policy.rs comment". The page said secrets and sign-in files are
+// "Unreadable" under gate and srt, and policy.rs that SECRET_PATHS are also
+// in srt's denyRead. Read: the list derm hands srt
+// (crates/derm-cli/src/run/plan.rs, `deny_read`) has no Library/Keychains,
+// .config/gcloud, .azure or .env, and leaves out the running harness's own
+// sign-in file. Run: under srt 0.0.82 with no keychain deny a sandboxed
+// command read a dummy login-keychain item with `security
+// find-generic-password`, on macOS 26.7.3 and 27.0.1 (run 49641769747 of
+// probe/srt-keychain). srt's own profile allows the keychain daemon's
+// lookups (macos-sandbox-utils.js:785, 907 at 0.0.82).
+describe("the permissions page says what srt hides and what it does not", () => {
+  const page = text("docs/permissions.md");
+  const row = page.split("\n").find((l) => l.startsWith("| **Secrets**")) ?? "";
+  const cells = row.split("|").map((c) => c.trim());
+
+  it("the Secrets row's srt cell is not a bare Unreadable", () => {
+    expect(row, "the Secrets row").not.toBe("");
+    expect(cells[3]).not.toBe("Unreadable");
+    expect(cells[3]).toMatch(/own sign-in/);
+    expect(cells[3]).toContain("(#secrets-under-srt)");
+  });
+
+  it("a note names the keychain read and how sure each part is", () => {
+    const at = page.indexOf("### Secrets under srt");
+    expect(at, "the note").toBeGreaterThan(-1);
+    const note = page.slice(at, page.indexOf("\n## ", at));
+    expect(note).toContain("security find-generic-password");
+    expect(note).toContain("`~/Library/Keychains`");
+    expect(note).toContain("`~/.config/gcloud`");
+    expect(note).toContain("`~/.azure`");
+    expect(note).toContain("srt 0.0.82");
+    expect(note).toMatch(/\*\*Run:\*\*/);
+    expect(note).toMatch(/\*\*Read, not run:\*\*/);
+    expect(note).toContain("(security-limits.md)");
+    expect(note).toContain("SR-5");
+  });
+
+  it("policy.rs no longer says srt hides every secret path", () => {
+    const rs = text("crates/derm-core/src/policy.rs");
+    const at = rs.indexOf("pub const SECRET_PATHS");
+    const comment = rs.slice(rs.lastIndexOf("\n\n", at), at);
+    expect(comment).not.toMatch(/these paths are\s*\/\/\/ also unreadable/);
+    expect(comment).toMatch(/shorter/);
+    expect(comment).toMatch(/Library\/Keychains/);
+  });
+});
+
 describe("the macOS zip has one top folder (RC5)", () => {
   const script = text("packaging/macos/build-zip.sh");
 
