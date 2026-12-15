@@ -397,6 +397,12 @@ fn p5e_a_sweep_that_ignores_sigterm_is_still_running_and_exit_2_is_left() {
 /// `wrap` on a plan, with no daemon: a plan that is ready gets as far as the
 /// refusal for that.
 fn wrapped(env: &[(&str, &str)]) -> String {
+    wrapped_words(env, &[])
+}
+
+/// [`wrapped`] with the person's own words (G2b PA-1).
+fn wrapped_words(env: &[(&str, &str)], words: &[&str]) -> String {
+    let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
     let mut p = Plan {
         env_set: env
             .iter()
@@ -415,6 +421,7 @@ fn wrapped(env: &[(&str, &str)]) -> String {
         chat_token: None,
         policy: "/nonexistent/policy.json",
         own_prompt: false,
+        words: &words,
     };
     let (code, why) = wrap(&mut p, &w).unwrap_err();
     assert_eq!(code, 1);
@@ -564,4 +571,136 @@ fn g2a_6_u6_the_plan_carries_the_bridges_socket_and_folder() {
         ..Plan::default()
     };
     assert!(wire_bridge(&mut p, "claude-code", DIR, SOCK, HOME).is_err());
+}
+
+/// G2b PA-1 (design section 3.1; contract line 1): C48 on a macOS account.
+/// A Claude Code chat whose words give it stream input is driven by a
+/// program; it is refused before anything else (here: before the daemon's
+/// refusal, which a ready plan with no daemon gets), with C48's reason, the
+/// one Linux gives (`driven::CLAUDE_DRIVEN`). PR-1 (run 49186745282): on
+/// the base such a chat started as the account.
+#[test]
+fn g2b_a_a_driven_claude_code_chat_is_refused_on_a_macos_account() {
+    let claude = [("DERM_HARNESS", "claude-code")];
+    for words in [
+        &["-p", "hi", "--input-format", "stream-json"][..],
+        &["--input-format=stream-json", "-p"],
+        &[
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+        ],
+        &["-p", "hi", "--input-format", "stream-json", "--", "x"],
+    ] {
+        let e = wrapped_words(&claude, words);
+        assert!(
+            e.contains(crate::run::user::driven::CLAUDE_DRIVEN),
+            "{words:?}: {e}"
+        );
+        assert!(!e.contains("start the daemon"), "{words:?}: {e}");
+        // macOS has no root policy file (design section 5): not named.
+        assert!(!e.contains("root's policy file"), "{words:?}: {e}");
+    }
+    // Undriven: on to the next refusal, the daemon's.
+    for words in [
+        &["-p", "hi"][..],
+        &["-p", "stream-json"],
+        &["--input-format", "text", "-p"],
+    ] {
+        let e = wrapped_words(&claude, words);
+        assert!(e.contains("start the daemon"), "{words:?}: {e}");
+    }
+}
+
+/// G2b PA-1, G4's every-word rule (`7f59005b`; design Look out for 1, RR-2):
+/// a value option takes `--` as its value in Claude Code 2.1.322's
+/// commander, so the words after it are still options, and a `--` hides
+/// nothing.
+#[test]
+fn g2b_a_a_dashdash_value_does_not_hide_a_driven_chat_on_macos() {
+    let claude = [("DERM_HARNESS", "claude-code")];
+    for words in [
+        &[
+            "--append-system-prompt",
+            "--",
+            "--input-format",
+            "stream-json",
+            "-p",
+        ][..],
+        &["--", "--input-format", "stream-json"],
+        &["-p", "--", "--input-format=stream-json"],
+    ] {
+        let e = wrapped_words(&claude, words);
+        assert!(
+            e.contains(crate::run::user::driven::CLAUDE_DRIVEN),
+            "{words:?}: {e}"
+        );
+    }
+}
+
+/// G2b PA-1: C47 on a macOS account. Each of Codex's driver words, wherever
+/// it stands, past a `--` too, is refused with C47's words, before the
+/// readiness check (`ready`), so the refusal names the word whatever the
+/// readiness table says. PR-1 (run 49189343620): with Codex in a probe
+/// build's table, `codex ... -- app-server` started.
+#[test]
+fn g2b_a_codexs_driver_words_are_refused_on_a_macos_account() {
+    use crate::run::user::driven::no_codex_driver;
+    let codex = [("DERM_HARNESS", "codex")];
+    for word in ["app-server", "exec-server", "remote-control", "mcp-server"] {
+        for words in [
+            vec![word],
+            vec!["--", word],
+            vec!["exec", "--json", "--", word],
+            vec!["-m", "o3", word, "--listen", "stdio://"],
+        ] {
+            let e = wrapped_words(&codex, &words);
+            assert_eq!(e, no_codex_driver(word), "{words:?}");
+        }
+    }
+    // A prompt that holds the word inside one argument is not a driver word.
+    let e = wrapped_words(&codex, &["exec", "--json", "why does remote-control fail?"]);
+    assert!(!e.contains("lets another program drive Codex"), "{e}");
+}
+
+/// G2b PA-1 and PA-2: Remote Control on a macOS account. Its words
+/// (`--rc`, `--remote-control`, their `=` forms, and the subcommands
+/// `remote-control` and `rc`; `own_driven::claude_rc_word`) are refused as
+/// on Linux (`89af9093`); and derm's block for an account chat holds
+/// `disableRemoteControl: true`. `derm run` registers that block with
+/// `on_account` = the macOS account (`run/mod.rs`, the `--settings` step),
+/// which the root-macos chat checks from the stand-in's own arguments.
+#[test]
+fn g2b_a_the_macos_account_block_turns_remote_control_off() {
+    use crate::run::user::driven::no_remote_control;
+    let claude = [("DERM_HARNESS", "claude-code")];
+    for (words, word) in [
+        (&["--rc"][..], "--rc"),
+        (&["--rc=box"], "--rc=box"),
+        (&["--remote-control"], "--remote-control"),
+        (&["-p", "hi", "--remote-control", "n"], "--remote-control"),
+        (&["remote-control"], "remote-control"),
+        (&["rc"], "rc"),
+        (&["--append-system-prompt", "--", "--rc"], "--rc"),
+    ] {
+        let e = wrapped_words(&claude, words);
+        assert_eq!(e, no_remote_control(word), "{words:?}");
+    }
+    // Only names sessions: on to the daemon's refusal.
+    let e = wrapped_words(&claude, &["--remote-control-session-name-prefix", "box"]);
+    assert!(e.contains("start the daemon"), "{e}");
+    let mut p = Plan {
+        program: "claude".into(),
+        args: vec![
+            "--settings".into(),
+            r#"{"disableRemoteControl":false}"#.into(),
+        ],
+        ..Plan::default()
+    };
+    crate::run::claude_gate::register(&mut p, ROOT_DERM, Some(["--run-chat", "c1"]), true).unwrap();
+    let at = p.args.iter().rposition(|a| a == "--settings").unwrap();
+    let block: Value = serde_json::from_str(&p.args[at + 1]).unwrap();
+    assert_eq!(block["disableRemoteControl"], true, "{block}");
 }

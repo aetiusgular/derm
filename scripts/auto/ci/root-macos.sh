@@ -625,6 +625,20 @@ derm_blocks() {
 			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
 		fi
 	done
+	# G2b L-A (design lane_3_g2b_design.md section 6): PA-3's forced Codex
+	# preference (PR-6d's steps) and PA-16's harness running itself as rg
+	# (PR-14b's), each as root against the real profile and the real run-as.
+	cc -O0 -o "$S/g2b-reader" "$SA/../g2b/reader.c" && chmod 0755 "$S/g2b-reader" || bad "cc the G2b reader"
+	for t in g2b_a_a_forced_codex_preference_refuses_the_chat g2b_a_the_harness_program_may_run_itself_as_rg; do
+		out="$(env -i PATH="$PATH" DERM_ROOT_MACOS_TEST=1 DERM_TEST_HOME=record DERM_CI_ACCOUNT="$C" DERM_CI_READER="$S/g2b-reader" "$S/derm-tests" --ignored --exact "run::user::macos::g2b_root_tests::$t" 2>&1)"
+		if printf '%s\n' "$out" | grep -Fxq "test run::user::macos::g2b_root_tests::$t ... ok" &&
+			printf '%s\n' "$out" | grep -Eq '^test result: ok\. 1 passed; 0 failed; '; then
+			ok "$t"
+		else
+			bad "$t"
+			printf '%s\n' "$out" | tail -25 | sed 's/^/    /'
+		fi
+	done
 	# Where `security` keeps the account's default (fix 2): the file, or why not.
 	note "after the recipe: $(ls -ld "$CH/Library/Preferences" "$CH/Library/Preferences/com.apple.security.plist" 2>&1 | tr '\n' ';')"
 	# The run-as is root's alone: the person gets a refusal.

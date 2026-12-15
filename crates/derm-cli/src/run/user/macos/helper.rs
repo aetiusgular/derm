@@ -173,6 +173,13 @@ pub(crate) trait Host {
     /// root copy with this derm's pinned bytes, or in a test build its own
     /// stand-in; no pin refuses (`agents::macos::harness_pins`).
     fn harness(&mut self, program: &str) -> Result<(), String>;
+    /// G2b PA-3, as root before anything is made for the chat: whether
+    /// anything is at `path` (`lstat`, no link followed, never opened).
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
+    /// G2b PA-3, as root: Codex's forced preferences, read in a fresh
+    /// process as the account `uid` (`derm agents macos-codex-prefs`
+    /// through derm's run-as): its exit and what it printed.
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -1407,6 +1414,13 @@ impl Host for RealHost {
         use crate::agents::macos::harness_pins::{check_installed, Trust};
         check_installed(std::path::Path::new(program), &Trust::real())
             .map_err(|e| format!("derm-macos-account: refused: {e}"))
+    }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.lstat(path).map(|st| st.is_some())
+    }
+    fn codex_prefs(&mut self, _uid: u32) -> Result<(i32, String), String> {
+        // Red commit: not read yet.
+        Ok((0, String::new()))
     }
 }
 

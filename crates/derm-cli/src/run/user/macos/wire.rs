@@ -225,6 +225,8 @@ pub(crate) struct Wrap<'a> {
     pub policy: &'a str,
     /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
     pub own_prompt: bool,
+    /// The harness's own words as the person gave them (G2b PA-1).
+    pub words: &'a [String],
 }
 
 /// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon

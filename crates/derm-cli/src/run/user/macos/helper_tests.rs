@@ -70,6 +70,10 @@ struct Fake {
     home_asked: Option<(String, String, u32, bool)>,
     keychain_home: Option<String>,
     settings_asked: Option<(String, String)>,
+    /// G2b PA-3: the managed plists present, and Codex's reading.
+    managed: Vec<String>,
+    prefs: (i32, String),
+    prefs_uid: Option<u32>,
 }
 
 impl Fake {
@@ -131,6 +135,9 @@ impl Fake {
             home_asked: None,
             keychain_home: None,
             settings_asked: None,
+            managed: vec![],
+            prefs: (0, "codex-prefs sync=ok forced=none\n".into()),
+            prefs_uid: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -283,6 +290,15 @@ impl Host for Fake {
     fn harness(&mut self, program: &str) -> Result<(), String> {
         self.harness_asked = Some(program.to_string());
         self.step("harness", Fail::Harness)
+    }
+    fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
+        self.calls.push("managed_plist".into());
+        Ok(self.managed.iter().any(|p| p == path))
+    }
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        self.calls.push("codex_prefs".into());
+        self.prefs_uid = Some(uid);
+        Ok(self.prefs.clone())
     }
 }
 
@@ -2287,4 +2303,137 @@ fn g2a_6_u2_the_helper_checks_the_bridge_on_disk() {
     let why = run(&mut h, &line);
     assert!(why.contains("the caller's"), "{why}");
     assert!(h.exec.is_none());
+}
+
+/// G2b PA-3: the two paths of Claude Code's managed preferences for the
+/// account `derm-max` (PR-6c's: the device's, and the account's own).
+const MDM_DEVICE: &str = "/Library/Managed Preferences/com.anthropic.claudecode.plist";
+const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.claudecode.plist";
+
+/// A Codex start's helper words: [`argv`]'s with Codex and its store.
+fn codex_argv() -> Vec<String> {
+    let args = vec!["exec".to_string(), "hi".to_string()];
+    let roots = vec![PROJECT.to_string()];
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: "/usr/local/lib/derm/bin/codex",
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            deny_read: &[],
+            ports: &[41011],
+            bridge: None,
+        },
+    };
+    let store = "/private/var/lib/derm/agents/max/signin/codex";
+    super::super::helper_argv(&spec, PLAN, store, true).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-3 (contract line 2, "An MDM plist refuses the start"): a Claude
+/// Code chat does not start while either plist is there, the device's or
+/// the account's own, by presence alone (never opened). It is refused as
+/// root before anything is made for the chat, naming the file and saying
+/// that Team and Enterprise sign-ins are not supported for agent accounts.
+#[test]
+fn g2b_a_a_claude_code_mdm_plist_refuses_the_chat() {
+    for present in [vec![MDM_DEVICE], vec![MDM_USER], vec![MDM_DEVICE, MDM_USER]] {
+        let mut h = Fake::new();
+        h.managed = present.iter().map(|p| p.to_string()).collect();
+        let why = run(&mut h, &argv(true));
+        assert!(why.contains(present[0]), "{present:?}: {why}");
+        assert!(why.contains("Team and Enterprise"), "{why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{:?}",
+            h.calls
+        );
+        for later in ["make_folder", "read_plan", "session_create", "drop_to"] {
+            assert!(
+                !h.calls.iter().any(|c| c == later),
+                "{later}: {:?}",
+                h.calls
+            );
+        }
+    }
+    // Neither: the chat goes on to its exec.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(true));
+    assert!(why.contains("exec stub"), "{why}");
+}
+
+/// G2b PA-3 (b): Codex's forced preferences are read in a fresh process as
+/// the account, and anything but a clean reading refuses: a failed
+/// `CFPreferencesAppSynchronize`, a forced value (named by key, never by
+/// value), a run-as that did not run, a reading derm cannot parse. A
+/// Claude Code chat does not ask it.
+#[test]
+fn g2b_a_a_failed_preference_sync_refuses() {
+    for (code, out, says) in [
+        (0, "codex-prefs sync=failed forced=none\n", "synchroniz"),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64\n",
+            "config_toml_base64",
+        ),
+        (
+            0,
+            "codex-prefs sync=ok forced=config_toml_base64,requirements_toml_base64\n",
+            "requirements_toml_base64",
+        ),
+        (1, "derm agents macos-run-as: refused: x\n", "macos-run-as"),
+        (0, "", "com.openai.codex"),
+        (0, "codex-prefs sync=ok\n", "com.openai.codex"),
+        (
+            0,
+            "codex-prefs sync=ok forced=none\nmore\n",
+            "com.openai.codex",
+        ),
+    ] {
+        let mut h = Fake::new();
+        h.prefs = (code, out.into());
+        let why = run(&mut h, &codex_argv());
+        assert!(why.contains(says), "{out:?}: {why}");
+        assert!(why.contains("com.openai.codex"), "{out:?}: {why}");
+        assert!(
+            h.exec.is_none() && h.token_written.is_none(),
+            "{out:?}: {:?}",
+            h.calls
+        );
+        assert_eq!(h.prefs_uid, Some(UID), "{out:?}");
+        assert!(!h.calls.iter().any(|c| c == "make_folder"), "{:?}", h.calls);
+    }
+    let mut h = Fake::new();
+    let why = run(&mut h, &codex_argv());
+    assert!(why.contains("exec stub"), "{why}");
+    assert_eq!(h.prefs_uid, Some(UID));
+    let mut h = Fake::new();
+    h.prefs = (0, "codex-prefs sync=failed forced=none\n".into());
+    run(&mut h, &argv(true));
+    assert!(h.prefs_uid.is_none(), "{:?}", h.calls);
+}
+
+/// G2b PA-5 (design section 3.1): M15R-3's refusal of a project's
+/// `.claude/settings*.json` stays, for good: its words say why, and no
+/// longer that macOS chats are "not ready" for the file.
+#[test]
+fn g2b_a_the_project_settings_refusal_is_permanent() {
+    let top = std::env::temp_dir().join(format!("derm-g2b-pa5-{}", uuid::Uuid::new_v4().simple()));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let dir = start.join(".claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    let e = claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap()).unwrap_err();
+    let _ = std::fs::remove_dir_all(&top);
+    assert!(
+        e.contains("settings.json") && e.contains("could turn derm's gate off"),
+        "{e}"
+    );
+    assert!(
+        !e.contains("not ready") && !e.contains("they are on Linux"),
+        "{e}"
+    );
 }

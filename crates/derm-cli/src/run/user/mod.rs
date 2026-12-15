@@ -269,6 +269,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 chat_token: ctx.token,
                 policy: ctx.policy,
                 own_prompt: ctx.own_prompt,
+                words: ctx.words,
             },
         )
         .map(Some);

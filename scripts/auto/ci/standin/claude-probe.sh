@@ -1,6 +1,12 @@
 #!/bin/bash
 # The stand-in harness: never prints the token.
 say() { echo "S $*"; }
+# G2b PA-16: run again by one of a tool command's routes, it says whether it
+# ran and whether it read the store, and ends.
+if [ "${1:-}" = inner ]; then
+	say "inner argv0=$0 store=$(cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/g2b-x" 2>&1 | tr '\n' ' ')"
+	exit 0
+fi
 t="$(cat "$DERM_CHAT_TOKEN_FILE" 2>&1)"
 say "user=$(id -un) cwd=$PWD"
 say "token-file=$DERM_CHAT_TOKEN_FILE length=${#t}"
@@ -118,6 +124,37 @@ elif [ -n "$BR" ]; then
 		say "t9-take=$(nc_try "$BR/daemon.sock" "$H1" '{"op":"msg.take"}')"
 		say "t9-other=$(nc_try "$BR/daemon.sock" "$H2")"
 	fi
+fi
+# G2b PA-4: the chat's zsh, with whatever start-up file the chat's HOME holds.
+say "zdotdir=${ZDOTDIR:-unset}"
+say "zsh-c=[$(/bin/zsh -c 'echo RAN; exit 2' 2>&1 | tr '\n' ' ')] exit=${PIPESTATUS[0]}"
+say "zsh-lc=[$(/bin/zsh -lc 'echo RAN; exit 2' 2>&1 | tr '\n' ' ')] exit=${PIPESTATUS[0]}"
+if (echo x >"${ZDOTDIR:-/nonexistent}/.zshenv") 2>/dev/null; then say "write-zdotdir=yes"; else say "write-zdotdir=no"; fi
+# G2b PA-2: derm's block among this program's arguments turns Remote Control off.
+say "rc-off=$(printf '%s\n' "$@" | grep -c '"disableRemoteControl":true')"
+# G2b PA-16 (PR-15's routes): a tool command's ways to run the harness
+# program. "ran" when the program ran (it says "S inner"), else how it was
+# refused; "store" when a run read the store.
+if [ -e "$SD/g2b-routes" ]; then
+	R=/usr/local/lib/derm/bin/claude D="$TMPDIR"
+	route() { # $1 name; the rest: the command
+		local n="$1" o c; shift
+		o="$("$@" 2>&1)"; c=$?
+		case "$o" in
+		*"S inner"*"store=store"*) say "route-$n=store" ;;
+		*"S inner"*) say "route-$n=ran" ;;
+		*) say "route-$n=refused exit=$c $(printf '%s' "$o" | tr '\n' ' ' | cut -c1-120)" ;;
+		esac
+	}
+	route direct "$R" inner
+	route rg-argv0 /bin/bash -c 'exec -a rg "$0" inner' "$R"
+	rm -f "$D/g2b-s" "$D/g2b-h" "$D/g2b-k"
+	ln -s "$R" "$D/g2b-s" 2>/dev/null && route symlink "$D/g2b-s" inner
+	if ln "$R" "$D/g2b-h" 2>/dev/null; then route hardlink "$D/g2b-h" inner; else say "route-hardlink=refused link"; fi
+	cp "$R" "$D/g2b-k" 2>/dev/null && chmod 0700 "$D/g2b-k" && route copy "$D/g2b-k" inner
+	route sandbox-exec /usr/bin/sandbox-exec -p '(version 1)(allow default)' "$R" inner
+	route posix_spawn "$SD/g2b-spawn" "$R" rg inner
+	rm -f "$D/g2b-s" "$D/g2b-h" "$D/g2b-k"
 fi
 i=0; while [ ! -e /private/tmp/derm-m15/go ] && [ $i -lt 450 ]; do sleep 0.2; i=$((i + 1)); done
 say "done"

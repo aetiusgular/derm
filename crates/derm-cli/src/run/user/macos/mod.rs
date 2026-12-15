@@ -40,6 +40,8 @@ pub(crate) mod home;
 /// environment: `launch.rs`.
 pub(crate) mod launch;
 pub(crate) mod lock;
+/// G2b PA-3: managed preferences that refuse an account chat.
+pub(crate) mod managed;
 /// The root-only `derm agents macos-run-as` entry and `FreshDrop`, lane
 /// B2's `SessionDrop` (design p3c (a), part 3 slice d).
 pub(crate) mod run_as;
@@ -54,6 +56,11 @@ pub(crate) mod sweep_log;
 pub(crate) mod wire;
 
 pub(crate) use launch::ProfileArgs;
+
+/// G2b lane L-A's root tests, run as root by `root-macos.sh` only.
+#[cfg(all(test, target_os = "macos"))]
+#[path = "g2b_root_tests.rs"]
+mod g2b_root_tests;
 
 /// What a chat's launch is built from. Every program is a root-owned copy
 /// named by its absolute path (contract C6; rules cases 37 and 227).

@@ -1675,4 +1675,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         assert!(bad.is_empty(), "{bad:#?}\n{profile}");
     }
+
+    /// G2b PA-4 (design section 3.1; Look out for 2): a chat's zsh reads
+    /// `$ZDOTDIR/.zshenv`, else `$HOME/.zshenv`, for every shell, `-c`
+    /// included (zsh manual, Startup/Shutdown Files; PR-2), and `HOME` is
+    /// the chat's to write. `ZDOTDIR` is a constant: an empty folder of
+    /// root's that the installer makes. A plan's own `ZDOTDIR` does not
+    /// change it.
+    #[test]
+    fn g2b_a_zdotdir_is_a_constant_empty_root_folder() {
+        let plan: Vec<(String, String)> = vec![("ZDOTDIR".into(), "/Users/p/z".into())];
+        for store in [STORE, "/private/var/lib/derm/agents/max/signin/codex"] {
+            let env = chat_env(&spec(&plan, store)).unwrap();
+            let z: Vec<&str> = env
+                .iter()
+                .filter(|(n, _)| n == "ZDOTDIR")
+                .map(|(_, v)| v.as_str())
+                .collect();
+            assert_eq!(z, ["/usr/local/lib/derm/zdotdir"], "{env:?}");
+        }
+    }
+
+    /// G2b PA-16 (design section 3.2; Look out for 5; PR-14, PR-14b, PR-15):
+    /// after every allow, only `sandbox-exec` (starting the harness) or the
+    /// harness itself (Claude Code's Grep and Glob run its own program as
+    /// `rg`) may run the harness program; any other process of the chat may
+    /// not, by any route.
+    #[test]
+    fn g2b_a_the_profile_lets_only_sandbox_exec_or_the_harness_run_it() {
+        let codex_store = "/private/var/lib/derm/agents/max/signin/codex";
+        let codex = "/usr/local/lib/derm/bin/codex";
+        for (store, reader) in [(STORE, CLAUDE), (codex_store, codex)] {
+            let text =
+                helper_profile("c1", DIR, HOME, store, reader, &ProfileArgs::default()).unwrap();
+            let line = format!(
+                "(deny process-exec (require-all (literal \"{reader}\") (require-not (process-path \"/usr/bin/sandbox-exec\")) (require-not (process-path \"{reader}\"))))"
+            );
+            let at = text.find(&line).unwrap_or_else(|| panic!("{text}"));
+            let last_allow = [
+                "(allow file-read*",
+                "(allow file-write*",
+                "(allow process-exec",
+            ]
+            .iter()
+            .filter_map(|a| text.rfind(a))
+            .max()
+            .unwrap();
+            assert!(at > last_allow, "{text}");
+            assert_eq!(
+                text.matches("(deny process-exec (require-all").count(),
+                1,
+                "{text}"
+            );
+        }
+    }
 }

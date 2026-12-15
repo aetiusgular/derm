@@ -487,6 +487,69 @@ if [ "$code" != 0 ] && printf '%s' "$out" | grep -qF "$CD/tabs/${A}c" && ! id "$
 fi
 rm -f "$CD/tabs/${A}c"
 
+# G2b lane L-A (design lane_3_g2b_design.md sections 3.1 and 6; contract
+# G2-macos-accounts.md lines 1 and 2): what a macOS account chat refuses, and
+# the walls it starts inside. The stand-in is still Claude Code's.
+echo "== G2b L-A: driven chats, Remote Control, managed preferences, zsh, the harness program"
+g2b_refused() { # $1 the test's name, $2 the harness, $3 the words it must say; the rest: the harness's words
+	local t="$1" h="$2" w="$3"; shift 3
+	(cd "$S/web" && as "$P" "$DERM_CI_DERM" run "$h" --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/g2b" 2>&1); local code=$?
+	if [ "$code" != 0 ] && grep -qF -- "$w" "$S/log/g2b" && ! grep -q "^S \|started anyway" "$S/log/g2b"; then ok "$t: $h $* is refused"; else
+		bad "$t: $h $*: exit $code"
+		tail -6 "$S/log/g2b" | cut -c1-600 | sed 's/^/    /'
+	fi
+}
+# PA-1: C48, every word (PR-1: on the base this chat started as the account).
+C48="a program cannot drive a Claude Code chat on an agent account"
+g2b_refused g2b_a_a_driven_claude_code_chat_is_refused_on_a_macos_account claude-code "$C48" -p hi --input-format stream-json
+g2b_refused g2b_a_a_driven_claude_code_chat_is_refused_on_a_macos_account claude-code "$C48" --input-format=stream-json -p
+g2b_refused g2b_a_a_dashdash_value_does_not_hide_a_driven_chat_on_macos claude-code "$C48" --append-system-prompt -- --input-format stream-json -p
+# PA-1 and PA-2: the Remote Control words.
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" --rc
+g2b_refused g2b_a_the_macos_account_block_turns_remote_control_off claude-code "turns on Claude Code's Remote Control" remote-control
+# PA-1: C47 (codex is the "started anyway" script from M15R-1's round).
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "app-server lets another program drive Codex" app-server
+g2b_refused g2b_a_codexs_driver_words_are_refused_on_a_macos_account codex "mcp-server lets another program drive Codex" -- mcp-server
+# PA-3: Claude Code's managed preferences, PR-6c's steps: a root-written
+# plist with disableAllHooks, at the device's path, then at the account's.
+MP="/Library/Managed Preferences"
+[ -e "$MP/com.anthropic.claudecode.plist" ] || [ -e "$MP/$A" ] && bad "$MP already holds what this test writes"
+MPNEW=""; [ -d "$MP" ] || MPNEW=1
+for at in "$MP/com.anthropic.claudecode.plist" "$MP/$A/com.anthropic.claudecode.plist"; do
+	[ -d "$MP" ] || install -d -o root -g wheel -m 0755 "$MP"
+	[ -d "$(dirname "$at")" ] || install -d -o root -g wheel -m 0755 "$(dirname "$at")"
+	printf '{"disableAllHooks":true}' | plutil -convert binary1 -o "$at" - && chmod 0644 "$at" || bad "plutil $at"
+	g2b_refused g2b_a_a_claude_code_mdm_plist_refuses_the_chat claude-code "$at" -p hi
+	grep -q "Team and Enterprise" "$S/log/g2b" && ok "g2b_a_a_claude_code_mdm_plist_refuses_the_chat: the refusal says Team and Enterprise sign-ins are not supported" || bad "the MDM refusal's words: $(tail -2 "$S/log/g2b" | tr '\n' ' ' | cut -c1-400)"
+	rm -f "$at"
+done
+rmdir "$MP/$A" 2>/dev/null
+[ -n "$MPNEW" ] && rmdir "$MP" 2>/dev/null
+# PA-4: the installer's empty root folder, and one chat whose HOME holds a
+# .zshenv that would end every zsh at once (PR-2: zsh read it, -c too).
+[ "$(stat -f '%Su %Sg %Lp' "$LIB/zdotdir" 2>&1)" = "root wheel 755" ] && [ -z "$(ls -A "$LIB/zdotdir" 2>/dev/null)" ] && ok "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: $LIB/zdotdir is root's, 0755, empty" || bad "$LIB/zdotdir: $(ls -ld "$LIB/zdotdir" 2>&1)"
+printf 'exit 0\n' | as "$A" /usr/bin/tee "$PHOME/.zshenv" >/dev/null || bad "plant $PHOME/.zshenv"
+# PA-16 (PR-15's routes): the store file a route would read, and the
+# posix_spawn helper.
+printf store >"$H/signin/claude-code/g2b-x" && chown "$A" "$H/signin/claude-code/g2b-x" && chmod 0600 "$H/signin/claude-code/g2b-x" || bad "the store file"
+cc -O0 -o "$S/g2b-spawn" "$SA/../g2b/spawn.c" && chmod 0755 "$S/g2b-spawn" || bad "cc the spawn helper"
+touch "$S/g2b-routes"
+rm -f "$S/code"
+chat -p hi
+rm -f "$S/g2b-routes" "$H/signin/claude-code/g2b-x"
+as "$A" /bin/rm -f "$PHOME/.zshenv"
+grep '^S \(zdotdir\|zsh-\|write-zdotdir\|rc-off\|route-\)' "$S/log/chat" | cut -c1-300 | sed 's/^/    /'
+has "zdotdir=$LIB/zdotdir$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: ZDOTDIR is the root folder"
+has "zsh-c=\[RAN \] exit=2$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: zsh -c ran its command past HOME's .zshenv"
+has "zsh-lc=\[RAN \] exit=2$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: zsh -lc too"
+has "write-zdotdir=no$" "g2b_a_the_chats_zsh_reads_no_startup_file_the_chat_can_write: the chat cannot write in ZDOTDIR"
+has "rc-off=[1-9]" "g2b_a_the_macos_account_block_turns_remote_control_off: derm's block holds disableRemoteControl: true"
+for r in direct rg-argv0 symlink posix_spawn; do has "route-$r=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_program: $r"; done
+has "route-hardlink=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_program: hardlink"
+has "route-sandbox-exec=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_program: sandbox-exec"
+grep -q "^S route-.*=store" "$S/log/chat" && bad "g2b_a_no_process_in_the_chat_runs_the_harness_program: a route read the store" || ok "g2b_a_no_process_in_the_chat_runs_the_harness_program: no route read the store (a copy runs, and cannot)"
+[ "$(cat "$S/code")" = 0 ] && ok "the G2b chat: derm run exit 0" || bad "the G2b chat: derm run exit $(cat "$S/code")"
+
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
 # inline --settings (which it writes under CLAUDE_CODE_TMPDIR, else under

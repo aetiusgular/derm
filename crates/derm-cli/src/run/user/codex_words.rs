@@ -227,6 +227,12 @@ fn subcommand(words: &[String]) -> Option<String> {
     None
 }
 
+/// G2b PA-18 (design section 3.2): Code Mode and its process host off on
+/// Codex's line, beside PA-8's pins, for a macOS account chat (L-B puts
+/// them on the line). Red commit: empty.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const CODE_MODE_PINS: &[&str] = &[];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,5 +509,29 @@ mod tests {
         let last = ["--disable", "hooks", "features", "list"];
         assert_eq!(hooks(&[&last[..], &pin].concat()), Some(false));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// G2b PA-18 (with L-B): all three keys, each `false`. Codex 0.167.2's
+    /// `normalize_dependencies` turns Code Mode on whenever
+    /// `code_mode_only` is on, after the overrides (`features/src/lib.rs:
+    /// 820-834`), and its thread manager starts the process host when
+    /// `code_mode_host` is on (`core/src/thread_manager.rs:681-691`), which
+    /// it is by default (`features/src/lib.rs:1282-1287`).
+    #[test]
+    fn g2b_b_codex_mode_and_its_host_are_pinned_off() {
+        for key in [
+            "features.code_mode",
+            "features.code_mode_only",
+            "features.code_mode_host",
+        ] {
+            let pair = format!("{key}=false");
+            assert!(
+                CODE_MODE_PINS
+                    .windows(2)
+                    .any(|w| w[0] == "-c" && w[1] == pair),
+                "{pair}: {CODE_MODE_PINS:?}"
+            );
+        }
+        assert_eq!(CODE_MODE_PINS.len(), 6, "{CODE_MODE_PINS:?}");
     }
 }
