@@ -229,9 +229,19 @@ fn subcommand(words: &[String]) -> Option<String> {
 
 /// G2b PA-18 (design section 3.2): Code Mode and its process host off on
 /// Codex's line, beside PA-8's pins, for a macOS account chat (L-B puts
-/// them on the line). Red commit: empty.
+/// them on the line). Codex 0.167.2 has no `codex-code-mode-host` beside
+/// derm's root copy (`install-context/src/lib.rs:175-205`; G2a's hand-off,
+/// `lane_2_rootcopies_research.md`), and Code Mode is "under development",
+/// off by default (`features/src/lib.rs:1264-1269`).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const CODE_MODE_PINS: &[&str] = &[];
+pub(crate) const CODE_MODE_PINS: &[&str] = &[
+    "-c",
+    "features.code_mode=false",
+    "-c",
+    "features.code_mode_only=false",
+    "-c",
+    "features.code_mode_host=false",
+];
 
 #[cfg(test)]
 mod tests {

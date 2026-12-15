@@ -338,7 +338,17 @@ fn all() -> Vec<&'static str> {
     // G2a line 4 (changed assertion, recorded): `harness`, the pin check,
     // now runs as root right after the account is read, before any folder
     // is made or any plan is read (note section 5).
-    let mut v = vec!["clear_env", "audit_uid", "account", "harness", "real_path"];
+    // G2b PA-3 (changed assertion, recorded): Claude Code's two managed
+    // plists, by presence, as root before anything is made.
+    let mut v = vec![
+        "clear_env",
+        "audit_uid",
+        "account",
+        "harness",
+        "managed_plist",
+        "managed_plist",
+        "real_path",
+    ];
     // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
     for _ in 0..6 {
         v.extend(MADE);
@@ -2080,7 +2090,12 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
         ] {
             std::fs::write(&f, bad).unwrap();
             let e = check().unwrap_err();
-            assert!(e.contains(name) && e.contains("not ready"), "{e}");
+            // G2b PA-5 (changed assertion, recorded; was "not ready"): the
+            // refusal stays for good and says why.
+            assert!(
+                e.contains(name) && e.contains("could turn derm's gate off"),
+                "{e}"
+            );
         }
         // A link, a FIFO (never waited on) and a folder.
         std::fs::remove_file(&f).unwrap();

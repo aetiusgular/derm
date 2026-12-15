@@ -180,6 +180,35 @@ fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
     Ok(())
 }
 
+/// G2b PA-1 (design section 3.1; contract line 1): why a macOS account chat
+/// of `id` that the person's own `words` start is one a program drives, or
+/// opens to one, and so does not start, read as Linux reads it
+/// (`chat::driven_by_program`): Codex's driver words (C47), Claude Code's
+/// Remote Control words, then its stream input (C48). Every word is read,
+/// past a `--` too (G4's `7f59005b`). macOS has no carrier for a driven
+/// Claude Code chat (design section 5), so C48 refuses it outright, with
+/// Linux's reason.
+fn driven_refusal(id: &str, words: &[String]) -> Result<(), String> {
+    use crate::run::own_driven::{claude_driven, claude_rc_word};
+    use crate::run::user::driven::{no_codex_driver, no_remote_control, CLAUDE_DRIVEN};
+    match id {
+        "codex" => match crate::run::user::codex_words::driver_word(words) {
+            Some(w) => Err(no_codex_driver(w)),
+            None => Ok(()),
+        },
+        "claude-code" => {
+            if let Some(w) = claude_rc_word(words) {
+                return Err(no_remote_control(w));
+            }
+            if claude_driven(words) {
+                return Err(CLAUDE_DRIVEN.to_string());
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What `derm run` keeps of a started account chat until its end.
 struct Held {
     prepared: Prepared<AccountLock>,
@@ -226,7 +255,6 @@ pub(crate) struct Wrap<'a> {
     /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
     pub own_prompt: bool,
     /// The harness's own words as the person gave them (G2b PA-1).
-    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     pub words: &'a [String],
 }
 
@@ -265,6 +293,9 @@ pub(crate) fn wire_bridge(
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
+    // G2b PA-1: a chat a program drives is refused first, by the words
+    // Linux refuses it with, whatever the readiness table says.
+    driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
     ready(store_id, &launch.env_set).map_err(fail)?;
     let (Some(socket), Some(daemon_token), Some(token)) =
         (w.daemon_socket, w.daemon_token, w.chat_token)
