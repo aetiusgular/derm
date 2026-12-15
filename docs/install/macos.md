@@ -6,11 +6,14 @@ With Homebrew, from the tap `aetiusgular/homebrew-tap`: `brew install aetiusgula
 
 On macOS 27 those checks need current developer tools: Xcode 27 or later (or no Xcode), and the current Command Line Tools from Software Update. Without them Homebrew refuses derm's formula before installing anything ("Your Xcode ... is too outdated", "Your Command Line Tools are too outdated").
 
-Homebrew 6 and later trust a third-party tap only when you say so ([Tap trust](https://docs.brew.sh/Tap-Trust)). The install line above names the formula in full, which trusts that formula alone. `brew update` does not update a tap you have not trusted, so `brew upgrade` stays on your old derm without an error. To update, trust derm's tap once, then update:
+Homebrew 6 and later trust a third-party tap only when you say so ([Tap trust](https://docs.brew.sh/Tap-Trust)). The install line above names the formula in full, which trusts that formula alone. To update:
 
 ```sh
-brew trust aetiusgular/tap && brew update && brew upgrade aetiusgular/tap/derm
+brew update && brew upgrade aetiusgular/tap/derm
+derm --version
 ```
+
+`brew upgrade` can stay on your old derm without an error. If `derm --version` still shows the old version, run a full update check and upgrade again: `brew update --force && brew upgrade aetiusgular/tap/derm`. If Homebrew refuses derm's formula as untrusted, trust it and try again: `brew trust --formula aetiusgular/tap/derm` (or the whole tap, `brew trust aetiusgular/tap`).
 
 ## Download and check
 
