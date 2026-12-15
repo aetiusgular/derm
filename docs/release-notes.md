@@ -1,6 +1,6 @@
 # derm v0.2.1
 
-**A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and the chat's own commands could then send what it copied out through derm's tap. derm rates this critical.
+**A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and code planted the same way, such as a hook, could then send what it copied out through derm's tap. derm rates this critical.
 
 - **Who is exposed: agent accounts on Linux, on v0.2.0 only.** No earlier release shipped agent-account code: v0.1.4 was a patch cut from v0.1.3 and never carried it. Agent accounts are Linux x86_64 only, so no released derm made one on a Mac.
 - **macOS has none of this fix.** macOS agent accounts (the G2b work) are not in this release either, and need their own fix before they ship. On a Mac this release changes only the version number.
@@ -14,7 +14,7 @@ An account chat's home (`<account home>/projects/<id>/home`) and the project fol
 - **An `apiKeyHelper`** in any of those settings files ran at the next start with no gate, where the account's sign-in store can be read, and could copy the store into the home.
 - **A `.bashrc` or `.bash_profile`** in the home ran in that same place, at the next chat's first Bash call.
 - **Hooks, `env` entries and MCP servers** from those files ran with no gate in every later chat, where the store cannot be read.
-- **What was copied could leave.** The chat's commands could send it through derm's tap, which passes a request on to api.anthropic.com byte for byte.
+- **What was copied could leave.** A planted hook sent it through derm's tap, which passes a request on to api.anthropic.com byte for byte.
 
 Writing such a file needed no question under v0.2.0's default rules: a test module the chat wrote, run by `python3 -m unittest`, wrote one. Whether those bytes can go on from api.anthropic.com to a third party was not shown; the rating takes the reading that fails safe.
 
