@@ -12,7 +12,10 @@ try() { # $1 the key; the rest: the command
 C="${CODEX_HOME:-}"
 say "codex-home=$C user=$(id -un) cwd=$PWD"
 [ -n "$C" ] || exit 0
-[ -f "$C/config.toml" ] || { say "codex-probe=no-plant"; exit 0; }
+# The plants are known by the file left in HOME: a look inside Codex's
+# home is itself refused to this program (green run 49506351103 on
+# xcode-27: `[ -f "$C/config.toml" ]` was false, so no step ran).
+[ -f "$HOME/derm-ci-in" ] || { say "codex-probe=no-plant"; exit 0; }
 try read cat "$C/config.toml"
 try list ls "$C"
 try write sh -c ': >"$1/derm-ci-w"' _ "$C"
