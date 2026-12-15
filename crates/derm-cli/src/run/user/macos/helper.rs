@@ -937,6 +937,17 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// The account's slug in a path under its home, for the refusal's undo
+/// line. Since G2a line 5 `home` here is the project home
+/// (`<home>/projects/<id>/home`), whose last part is `home`: red run
+/// 49490888825 printed `sudo -u derm-home`. Else the last part.
+fn account_slug_of(home: &str) -> &str {
+    match home.strip_prefix("/private/var/lib/derm/agents/") {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => home.rsplit('/').next().unwrap_or_default(),
+    }
+}
+
 /// M15R-3: `derm run`'s own check reads the person's folder, but the harness
 /// starts in `start`. Each of `start`'s two Claude Code settings files must
 /// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
@@ -946,7 +957,7 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
 /// missing or empty (C41 review, A-1).
 pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
     // As the account, never as root: `.claude` may be a link a chat made.
-    let slug = home.rsplit('/').next().unwrap_or_default();
+    let slug = account_slug_of(home);
     for name in ["settings.json", "settings.local.json"] {
         let path = format!("{start}/.claude/{name}");
         let refuse = |why: String| {

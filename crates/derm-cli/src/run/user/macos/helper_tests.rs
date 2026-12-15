@@ -2452,3 +2452,12 @@ fn g2b_a_the_project_settings_refusal_is_permanent() {
         "{e}"
     );
 }
+
+/// G2b PA-5, found by red run 49490888825: the refusal's undo line names
+/// the account, not the project home's last part (`derm-home`).
+#[test]
+fn g2b_a_the_settings_refusal_names_the_account() {
+    assert_eq!(account_slug_of(PROJECT), "max");
+    assert_eq!(account_slug_of(HOME), "max");
+    assert_eq!(account_slug_of("/tmp/x/home"), "home");
+}
