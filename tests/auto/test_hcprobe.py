@@ -60,6 +60,18 @@ class StepFailsOnASkip(unittest.TestCase):
         self.assertIn("writesh_verdict", text)
         self.assertRegex(text, r'fail "NOT SETTLED: writesh')
 
+    def test_the_writesh_turn_runs_untapped(self):
+        # r-20261215-0956: derm refused both variants before Claude Code
+        # started: "--settings sets ANTHROPIC_BASE_URL, so claude-code would
+        # not reach the model tap" (v0.2.0 run/tap/mod.rs:208-216). With
+        # --no-tap derm skips the tap's environment (run/mod.rs:2092-2096).
+        import re
+        text = STEP.read_text()
+        call = re.search(r'^\s*CHAT_FLAGS=\(([^)]*)\) chat "writesh-\$v-1"', text, re.M)
+        self.assertIsNotNone(call, "the stand-in turn's chat must be started with derm run flags")
+        self.assertIn("--no-tap", call.group(1))
+        self.assertIn('"${CHAT_FLAGS[@]}"', text)
+
     def test_the_step_keeps_derms_own_lines_for_writesh(self):
         self.assertIn("dermlines", STEP.read_text())
 
