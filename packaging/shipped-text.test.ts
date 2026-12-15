@@ -131,6 +131,24 @@ describe("the permissions page says what srt hides and what it does not", () => 
     expect(note).toContain("SR-5");
   });
 
+  // Review round 1, L-3: that `.env`, `~/.config/gcloud` and `~/.azure` are
+  // off the list derm hands srt is read (plan.rs `deny_read`); that a program
+  // under srt can then read them was not run, and srt's own code was not read
+  // for a read deny of its own. The page marks it so, and does not state it
+  // as a fact.
+  it("the paths off srt's list are marked read, not run", () => {
+    const at = page.indexOf("### Secrets under srt");
+    const note = page.slice(at, page.indexOf("\n## ", at));
+    expect(note, "stated as a fact").not.toMatch(/but a program the agent starts can read it\./);
+    const line = note.split("\n").find((l) => l.startsWith("- **Read, not run:**") && l.includes("`.env`")) ?? "";
+    expect(line, "a Read, not run line for the paths off the list").not.toBe("");
+    expect(line).toContain("`~/.config/gcloud`");
+    expect(line).toContain("`~/.azure`");
+    expect(line).toContain("plan.rs");
+    expect(line).toMatch(/srt's own code was not read/);
+    expect(cells[3], "the cell states it as a fact").not.toMatch(/can be read by a program/);
+  });
+
   it("policy.rs no longer says srt hides every secret path", () => {
     const rs = text("crates/derm-core/src/policy.rs");
     const at = rs.indexOf("pub const SECRET_PATHS");
