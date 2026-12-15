@@ -19,7 +19,7 @@ New in this release. An agent account is a separate Linux user your agents run a
 - **Claude Code's Remote Control is off in agent-account chats.** derm sets `disableRemoteControl` in the settings it gives an account chat and in root's policy file, and refuses `--remote-control`, `--rc` and the `remote-control` (or `rc`) subcommand on an account.
 - **Signing an account in or out reads no settings a chat could have planted, and starts outside `/tmp`.** `derm agents login`, `logout` and `status` run Claude Code with derm's own settings and managed policy only (`--setting-sources=`), and start in `/` with the account's own temporary folder, not in your current folder or the `/tmp` every chat of the account writes. For Codex they first check that the account's Codex sign-in folder holds only what Codex's own sign-in makes, and that the account runs nothing else. If not, they stop and name what to remove or end.
 - derm reads every word of the harness's command line, past a `--` too, since an option can take `--` as its value.
-- The two high findings fixed here, a caller's Pi extension that could stand in for derm's gate and words placed after a `--` that got round derm's checks of the harness's command line, are in the agent-account code and the Pi package changes made after v0.1.4. The released v0.1.4 has neither: it has no agent accounts and no such checks, and its Pi gate keeps no shared state another extension could replace.
+- The holes were in agent-account code on main that no release has shipped. v0.1.4 was a patch cut from v0.1.3 and never carried it.
 
 ## Driven chats on your own account
 
