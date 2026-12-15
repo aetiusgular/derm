@@ -7,11 +7,11 @@ service; rule 12's exception, named here. It decides nothing about a model:
 it only drives Claude Code 2.1.322 through two fixed tool calls, so derm's
 gate decides each one as it would for a model's.
 
-  python3 -I hc_standin.py <port> <log> <script path> <script text>
+  python3 -I hc_standin.py <port> <log> <file path> <file text> [<command>]
 
 Each POST /v1/messages answers by how many tool results the request holds:
   0: Write {file_path: <script path>, content: <script text>}
-  1: Bash {command: "sh <script path>"}
+  1: Bash {command: <command>, by default "sh <file path>"}
   2 or more: end_turn text.
 The log gets one line per request: the count and whether a key was sent
 (never the key). No content is logged.
@@ -21,6 +21,8 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT, LOG, PATH, TEXT = int(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
+# Round 4: the Bash call's command, when it is not `sh <path>`.
+CMD = sys.argv[5] if len(sys.argv) > 5 else f"sh {PATH}"
 
 
 def results(body):
@@ -107,7 +109,7 @@ class H(BaseHTTPRequestHandler):
         elif r == 0:
             ev = events(model, ("tool", "Write", {"file_path": PATH, "content": TEXT}), "tool_use")
         elif r == 1:
-            ev = events(model, ("tool", "Bash", {"command": f"sh {PATH}", "description": "run it"}), "tool_use")
+            ev = events(model, ("tool", "Bash", {"command": CMD, "description": "run it"}), "tool_use")
         else:
             ev = events(model, ("text",), "end_turn")
         if body.get("stream"):
