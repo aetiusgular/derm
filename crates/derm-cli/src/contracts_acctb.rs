@@ -296,13 +296,16 @@ fn b1_the_macos_launch_passes_no_environment_through_sudo() {
 /// and the OTLP header variables (`harness_env.rs:125-130, 192-198`), which
 /// carry the chat token by value; `DERM_GATEWAY_URL` (a URL the person
 /// gives, `plan.rs:778-783`; whether it can hold a credential is NF here).
-const B_C4_NAMES: [&str; 40] = [
+const B_C4_NAMES: [&str; 41] = [
     // Constants and checked arguments (C5; B0 R5).
     "HOME",
     "USER",
     "LOGNAME",
     "PATH",
     "SHELL",
+    // G2b PA-4 (Tony's lock of 14 Dec; changed list, recorded): zsh's
+    // start-up folder, an empty folder of root's.
+    "ZDOTDIR",
     "TMPDIR",
     // Item 3's review Q1 (changed list, recorded): Claude Code's own
     // temporary folder, the chat's TMPDIR.

@@ -45,6 +45,8 @@ pub(crate) fn allowed_argvs(home: &str) -> Vec<Vec<String>> {
         v(&["/usr/bin/security", "default-keychain", "-d", "user"]),
         v(&["/usr/bin/security", "show-keychain-info", &kc]),
         v(&[ROOT_DERM, "agents", "macos-probe"]),
+        // G2b PA-3: Codex's forced preferences, read as the account.
+        v(&[ROOT_DERM, "agents", "macos-codex-prefs"]),
     ]
 }
 

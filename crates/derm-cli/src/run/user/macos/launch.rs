@@ -31,6 +31,17 @@ use std::fmt::Write as _;
 /// The root-owned folders on a chat's `PATH` (contract C6).
 pub(crate) const CHAT_PATH: &str = "/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const SHELL: &str = "/bin/zsh";
+/// G2b PA-4 (design section 3.1; Look out for 2): the chat's `ZDOTDIR`, an
+/// empty folder of root's, 0755, that `install.sh` makes and the last undo
+/// removes with `/usr/local/lib/derm`. zsh 5.9 reads `$ZDOTDIR/.zshenv`
+/// (else `$HOME/.zshenv`) for every shell, `-c` included, and `.zprofile`,
+/// `.zshrc` and `.zlogin` there for login and interactive ones (zsh
+/// manual, Startup/Shutdown Files; PR-2 on CI's Apple zsh, run
+/// 49186745282). Codex runs its hooks through zsh on a macOS account
+/// (PR-12), and the chat's `HOME` is the project home, which the chat
+/// writes. If the folder is missing (an older install), zsh finds no file
+/// there either. A constant: the plan cannot set it (`PLAN_NAMES`).
+pub(crate) const ZDOTDIR: &str = "/usr/local/lib/derm/zdotdir";
 const LANG: &str = "en_US.UTF-8";
 const TERM: &str = "xterm-256color";
 /// The chat token's file in the chat's own folder (B-C4 (ii)).
@@ -754,6 +765,9 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
         ("LOGNAME".into(), spec.account.into()),
         ("PATH".into(), CHAT_PATH.into()),
         ("SHELL".into(), SHELL.into()),
+        // G2b PA-4: zsh reads its start-up files from here, never from the
+        // chat's own HOME.
+        ("ZDOTDIR".into(), ZDOTDIR.into()),
         ("TMPDIR".into(), format!("{}/tmp", spec.chat_dir)),
         // Item 3's review Q1: Claude Code 2.1.322 writes an inline
         // `--settings` value under `CLAUDE_CODE_TMPDIR`, else under

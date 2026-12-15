@@ -127,8 +127,12 @@ elif [ -n "$BR" ]; then
 fi
 # G2b PA-4: the chat's zsh, with whatever start-up file the chat's HOME holds.
 say "zdotdir=${ZDOTDIR:-unset}"
-say "zsh-c=[$(/bin/zsh -c 'echo RAN; exit 2' 2>&1 | tr '\n' ' ')] exit=${PIPESTATUS[0]}"
-say "zsh-lc=[$(/bin/zsh -lc 'echo RAN; exit 2' 2>&1 | tr '\n' ' ')] exit=${PIPESTATUS[0]}"
+# (Each exit is read where zsh ran: green run 49499041134 read PIPESTATUS
+# outside the command substitution, which holds an older pipeline's.)
+zo="$(/bin/zsh -c 'echo RAN; exit 2' 2>&1)"; zc=$?
+say "zsh-c=[$(printf '%s\n' "$zo" | tr '\n' ' ')] exit=$zc"
+zo="$(/bin/zsh -lc 'echo RAN; exit 2' 2>&1)"; zc=$?
+say "zsh-lc=[$(printf '%s\n' "$zo" | tr '\n' ' ')] exit=$zc"
 if (echo x >"${ZDOTDIR:-/nonexistent}/.zshenv") 2>/dev/null; then say "write-zdotdir=yes"; else say "write-zdotdir=no"; fi
 # G2b PA-2: derm's block among this program's arguments turns Remote Control off.
 say "rc-off=$(printf '%s\n' "$@" | grep -c '"disableRemoteControl":true')"

@@ -175,12 +175,10 @@ pub(crate) trait Host {
     fn harness(&mut self, program: &str) -> Result<(), String>;
     /// G2b PA-3, as root before anything is made for the chat: whether
     /// anything is at `path` (`lstat`, no link followed, never opened).
-    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
     /// G2b PA-3, as root: Codex's forced preferences, read in a fresh
     /// process as the account `uid` (`derm agents macos-codex-prefs`
     /// through derm's run-as): its exit and what it printed.
-    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
     /// G2b PA-6 and PA-6b, as the account after the drop, for a Codex chat:
     /// its own Codex home made ready (`run::user::codex_home::ready`): no
@@ -738,6 +736,14 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
     host.harness(&a.harness)?;
     // G2a line 6: the bridge the profile admits is the caller's own.
     check_bridge(host, &a, caller)?;
+    // G2b PA-3, as root before anything is made for the chat: managed
+    // preferences the harness puts above derm's gate.
+    super::managed::refusal(
+        host,
+        launch::harness_entry(&a.harness)?.0,
+        &a.account,
+        acct.uid,
+    )?;
     // 5. Real paths, as named: the home first; then P3B-R2's folders, made
     // the account's as root before the drop (the person cannot write the
     // account's 0700 home, and the real-path checks need them there); then
@@ -962,6 +968,17 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// The account's slug in a path under its home, for the refusal's undo
+/// line. Since G2a line 5 `home` here is the project home
+/// (`<home>/projects/<id>/home`), whose last part is `home`: red run
+/// 49490888825 printed `sudo -u derm-home`. Else the last part.
+fn account_slug_of(home: &str) -> &str {
+    match home.strip_prefix("/private/var/lib/derm/agents/") {
+        Some(rest) => rest.split('/').next().unwrap_or_default(),
+        None => home.rsplit('/').next().unwrap_or_default(),
+    }
+}
+
 /// M15R-3: `derm run`'s own check reads the person's folder, but the harness
 /// starts in `start`. Each of `start`'s two Claude Code settings files must
 /// be missing, or a plain file holding only [`CLAUDE_KEYS`]; one that cannot
@@ -971,15 +988,15 @@ fn plain_text(path: &str) -> Result<Option<String>, String> {
 /// missing or empty (C41 review, A-1).
 pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> {
     // As the account, never as root: `.claude` may be a link a chat made.
-    let slug = home.rsplit('/').next().unwrap_or_default();
+    let slug = account_slug_of(home);
     for name in ["settings.json", "settings.local.json"] {
         let path = format!("{start}/.claude/{name}");
         let refuse = |why: String| {
             Err(format!(
                 "derm-macos-account: refused: {path} {why}, and a chat wrote it: Claude Code \
-                 would read it at its start, and it could turn derm's gate off. macOS account \
-                 chats are not ready for settings there (they are on Linux); remove it as the \
-                 account: sudo -u derm-{slug} rm {path}"
+                 would read it at its start, and it could turn derm's gate off, so no chat of \
+                 this project starts while it is there; remove it as the account: sudo -u \
+                 derm-{slug} rm {path}"
             ))
         };
         let text = match plain_text(&path) {
@@ -1460,9 +1477,11 @@ impl Host for RealHost {
     fn managed_plist(&mut self, path: &str) -> Result<bool, String> {
         self.lstat(path).map(|st| st.is_some())
     }
-    fn codex_prefs(&mut self, _uid: u32) -> Result<(i32, String), String> {
-        // Red commit: not read yet.
-        Ok((0, String::new()))
+    fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String> {
+        use crate::agents::macos::install::apply::SessionDrop as _;
+        let argv = super::managed::codex_prefs_argv();
+        let ran = super::run_as::FreshDrop.run_as(uid, &argv, None);
+        Ok((ran.code, ran.out))
     }
     fn codex_home(
         &mut self,

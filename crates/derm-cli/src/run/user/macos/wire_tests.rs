@@ -783,6 +783,10 @@ fn g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust() {
         "notify=[]",
         "project_root_markers=[\".git\"]",
         "mcp_oauth_credentials_store=\"file\"",
+        // PA-18, L-A's `CODE_MODE_PINS`, on the line.
+        "features.code_mode=false",
+        "features.code_mode_only=false",
+        "features.code_mode_host=false",
     ] {
         assert!(pairs.iter().any(|p| p == want), "{want}: {pairs:?}");
     }

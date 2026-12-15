@@ -615,6 +615,17 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         };
         return macos_probe_why(&args[1..], ctx.out, ctx.err, &report);
     }
+    // G2b PA-3: Codex's forced managed preferences, read as whoever runs it
+    // (the root helper runs it as the account, through `macos-run-as`).
+    #[cfg(target_os = "macos")]
+    if verb == Some("macos-codex-prefs") && args.len() == 1 {
+        let _ = writeln!(
+            ctx.out,
+            "{}",
+            crate::run::user::macos::managed::codex_prefs_line()
+        );
+        return 0;
+    }
     // G2a line 4: the pins the installer takes from derm's root copy (the
     // real ones only, S4), and its bounded copy (root only; refused in a
     // default build on macOS by `off::verb` in `main`, and by itself).

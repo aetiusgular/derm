@@ -192,8 +192,15 @@ fn g2b_a_the_harness_program_may_run_itself_as_rg() {
         1,
         "only the self-run ran: {out}"
     );
+    // Refused by the kernel's sandbox, whatever exit `/bin/sh` then takes
+    // (green run 49499041134, xcode-27: exit 1, "Operation not
+    // permitted"; PR-15's 126 was bash's own direct exec).
     assert!(
-        out.contains("S via-sh: exit=126"),
+        out.contains("S via-sh: exit=") && !out.contains("S via-sh: exit=0"),
+        "a tool command's exec: {out}"
+    );
+    assert!(
+        out.contains("Operation not permitted"),
         "a tool command's exec: {out}"
     );
 }

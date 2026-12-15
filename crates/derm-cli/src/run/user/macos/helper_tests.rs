@@ -358,7 +358,17 @@ fn all() -> Vec<&'static str> {
     // G2a line 4 (changed assertion, recorded): `harness`, the pin check,
     // now runs as root right after the account is read, before any folder
     // is made or any plan is read (note section 5).
-    let mut v = vec!["clear_env", "audit_uid", "account", "harness", "real_path"];
+    // G2b PA-3 (changed assertion, recorded): Claude Code's two managed
+    // plists, by presence, as root before anything is made.
+    let mut v = vec![
+        "clear_env",
+        "audit_uid",
+        "account",
+        "harness",
+        "managed_plist",
+        "managed_plist",
+        "real_path",
+    ];
     // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
     for _ in 0..6 {
         v.extend(MADE);
@@ -2100,7 +2110,12 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
         ] {
             std::fs::write(&f, bad).unwrap();
             let e = check().unwrap_err();
-            assert!(e.contains(name) && e.contains("not ready"), "{e}");
+            // G2b PA-5 (changed assertion, recorded; was "not ready"): the
+            // refusal stays for good and says why.
+            assert!(
+                e.contains(name) && e.contains("could turn derm's gate off"),
+                "{e}"
+            );
         }
         // A link, a FIFO (never waited on) and a folder.
         std::fs::remove_file(&f).unwrap();
@@ -2331,9 +2346,11 @@ const MDM_DEVICE: &str = "/Library/Managed Preferences/com.anthropic.claudecode.
 const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.claudecode.plist";
 
 /// A Codex start's helper words: [`argv`]'s with Codex and its store.
+/// G2b merge of L-A and L-B (L-B's PA-6): with its Codex home, a write root
+/// every Codex chat `derm run` starts has, else the helper refuses it.
 fn codex_argv() -> Vec<String> {
     let args = vec!["exec".to_string(), "hi".to_string()];
-    let roots = vec![PROJECT.to_string()];
+    let roots = vec![PROJECT.to_string(), G2B_CODEX_HOME.to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -2547,4 +2564,13 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     assert!(why.contains("exec stub"), "{why}");
     assert!(h.codex_asked.is_none());
     assert!(h.exec.unwrap().1.iter().all(|(k, _)| k != "CODEX_HOME"));
+}
+
+/// G2b PA-5, found by red run 49490888825: the refusal's undo line names
+/// the account, not the project home's last part (`derm-home`).
+#[test]
+fn g2b_a_the_settings_refusal_names_the_account() {
+    assert_eq!(account_slug_of(PROJECT), "max");
+    assert_eq!(account_slug_of(HOME), "max");
+    assert_eq!(account_slug_of("/tmp/x/home"), "home");
 }

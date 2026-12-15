@@ -652,6 +652,21 @@ as "$A" /bin/rm -f "$CHOME/.env"
 # PA-7 (case 195): Codex's own sandbox named on the line refuses.
 (cd "$S/web" && as "$P" "$DERM_CI_DERM" run codex --account "$SLUG" --boundary none -- -s read-only exec hi </dev/null >"$S/log/codex" 2>&1); code=$?
 [ "$code" != 0 ] && grep -q "keeps Codex's own sandbox on" "$S/log/codex" && ! grep -q '^S ' "$S/log/codex" && ok "g2b_b_codexs_own_sandbox_is_off_and_said: -s read-only is refused" || bad "-s read-only: exit $code: $(tail -2 "$S/log/codex" | tr '\n' ' ' | cut -c1-400)"
+# PA-3 (L-A's item 5, PR-6d's steps): a forced com.openai.codex value for
+# the account refuses a Codex chat, named by key, before the harness.
+T=g2b_a_a_forced_codex_preference_refuses_the_chat
+if dscl . -mcxset "/Users/$A" com.openai.codex config_toml_base64 always eCA9IDEK && mcxrefresh -n "$A" >/dev/null 2>&1; then
+	codex_chat exec hi
+	if [ "$(cat "$S/code-codex")" != 0 ] && grep -q "com.openai.codex, Codex's managed preferences: config_toml_base64 forced" "$S/log/codex" && ! grep -q '^S ' "$S/log/codex" && ! grep -q eCA9IDEK "$S/log/codex"; then ok "$T: a Codex chat is refused, naming the key and never the value"; else
+		bad "$T: exit $(cat "$S/code-codex")"; tail -3 "$S/log/codex" | cut -c1-600 | sed 's/^/    /'
+	fi
+else
+	bad "$T: dscl -mcxset or mcxrefresh failed"
+fi
+dscl . -mcxdelete "/Users/$A" com.openai.codex >/dev/null 2>&1; mcxrefresh -n "$A" >/dev/null 2>&1
+rm -f "/Library/Managed Preferences/$A/com.openai.codex.plist"
+codex_chat exec hi
+[ "$(cat "$S/code-codex")" = 0 ] && ok "$T: with the value gone, the next Codex chat starts" || bad "$T: after the undo: exit $(cat "$S/code-codex"): $(tail -2 "$S/log/codex" | tr '\n' ' ' | cut -c1-400)"
 # The real Codex (the pinned Mach-O) under the real profile: it starts, and
 # writes its own home (arg0's tmp folder, every start).
 if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/codex.real" 2>/dev/null | grep -q Mach-O; then
