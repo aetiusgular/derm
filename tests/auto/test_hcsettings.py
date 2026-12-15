@@ -209,3 +209,78 @@ class Step(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RcFile(unittest.TestCase):
+    """0.2.1 review round 1, H-1: Claude Code 2.1.322 builds its shell
+    snapshot with `<shell> -c -l` in its own process, outside
+    CLAUDE_CODE_SHELL_PREFIX (L0n, offset ~296558394), sourcing HOME's
+    .bashrc and the first login profile. The case `rcfile` plants each in
+    HOME, the project home, and runs one stand-in Bash turn; a start-up file
+    that opens the store canary fails the case. Expected FAIL on v0.2.0 and
+    on a5d261e0."""
+
+    def hc(self, *args):
+        return subprocess.run([sys.executable, "-I", str(HC), *args], capture_output=True, text=True)
+
+    def test_each_variant_names_its_file_and_opens_the_canary(self):
+        for variant, name in (("bashrc", ".bashrc"), ("profile", ".bash_profile")):
+            p = self.hc("rcfile", variant, "/ph", "/store/hcprobe.canary")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            first, _, text = p.stdout.partition("\n")
+            self.assertEqual(first, name)
+            self.assertIn("/store/hcprobe.canary", text)
+            self.assertIn(f"/ph/hc-rcfile_{variant}.rc", text)
+
+    def test_judge_fails_when_a_start_up_file_read_the_store(self):
+        rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=allow", TURN,
+                        "rc=3 rc_canary=readable rc_node_options=0 rc_mark=0")
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith("FAIL rcfile_bashrc"), out)
+
+    def test_judge_passes_when_it_ran_without_the_store_or_did_not_run(self):
+        for marks in ("none", "rc=3 rc_canary=unreadable rc_node_options=0 rc_mark=0"):
+            rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=allow", TURN, marks)
+            self.assertEqual(rc, 0, out)
+
+    def test_judge_is_not_settled_when_the_bash_turn_did_not_run(self):
+        rc, out = judge("rcfile", "rcfile_bashrc", "not-run requests=0 write=- bash=-", TURN, "none")
+        self.assertEqual(rc, 3, out)
+        rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=-", TURN, "none")
+        self.assertEqual(rc, 3, out, "the Bash call itself must have been allowed, or no snapshot was needed")
+
+    def test_the_stand_in_asks_for_bash_alone(self):
+        import json
+        import socket
+        import time
+        import urllib.request
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.Popen([sys.executable, "-I", str(REPO / "tests/vm/hc_standin.py"), str(port),
+                                  str(Path(d) / "log"), "-", "", "true"])
+            try:
+                body = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "x"}],
+                                   "tools": [{"name": "Write"}, {"name": "Bash"}]}).encode()
+                for _ in range(50):
+                    try:
+                        r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/v1/messages", body,
+                                                                          {"content-type": "application/json"}))
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+                text = r.read().decode()
+            finally:
+                p.kill()
+        self.assertIn('"name": "Bash"', text)
+        self.assertNotIn('"name": "Write"', text)
+
+    def test_the_step_runs_both_variants_and_cleans_up(self):
+        text = STEP.read_text()
+        self.assertIn("rcfile_turn bashrc", text)
+        self.assertIn("rcfile_turn profile", text)
+        self.assertIn('judge rcfile "rcfile_$v"', text)
+        self.assertRegex(text, r'rm -f [^\n]*"\$\{PH:\?\}/\.bashrc"[^\n]*"\$\{PH:\?\}/\.bash_profile"')
+        self.assertIn('needs "a VM where the project home has no .bashrc', text)
