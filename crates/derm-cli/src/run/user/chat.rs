@@ -3130,6 +3130,17 @@ mod tests {
             "the refusal is called once in wrap"
         );
         assert_eq!(body.matches("let tool_dir").count(), 1, "one tool_dir");
+        // Review round 4, N-7: a statement of `wrap`'s own block, on a line
+        // of its own at the block's indent, so not commented out and not
+        // under an `if`, a `match` arm or a closure (rustfmt, which CI
+        // checks, would indent those deeper), and with no attribute such
+        // as `#[cfg(..)]` on it.
+        let line = format!("\n    {call}\n");
+        let at_line = body
+            .find(&line)
+            .expect("the call is a statement of wrap's block");
+        let before = body[..at_line].rsplit('\n').next().unwrap_or("");
+        assert!(!before.trim_start().starts_with("#["), "{before}");
         let dir = body.find("let tool_dir = ").expect("tool_dir");
         let at = body.find(call).expect("the call");
         let laid = body.find("project::with_layer(").expect("with_layer");
