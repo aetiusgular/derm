@@ -635,8 +635,10 @@ pub(crate) fn wrap(
     // settings, whose `env` would outrank argv; every variable derm sets
     // that is not a secret goes into derm's flag block too.
     if harness == "claude-code" {
-        crate::run::claude_gate::chat_folder_settings_refusal(Path::new(ctx.cwd))
-            .map_err(|e| (1, e))?;
+        // 0.2.1, review round 1, L-3: unread now, so a note, not a stop.
+        if let Some(note) = crate::run::claude_gate::old_settings_note(Path::new(ctx.cwd)) {
+            eprintln!("{note}");
+        }
         let mut env_now: Vec<(String, String)> = launch.env_set.clone();
         env_now.extend(set.iter().cloned());
         let store = vec![(

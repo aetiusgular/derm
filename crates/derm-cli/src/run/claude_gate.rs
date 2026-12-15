@@ -146,38 +146,143 @@ pub fn check_user_settings(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 0.2.1 (home collision research, option 1 (a), 6.2): an account Claude
-/// Code chat's line starts with derm's `--setting-sources=`,
-/// `--strict-mcp-config` and `--mcp-config=<derm's entry>`
-/// (`run/user/project.rs` `harness_gate`, `claude_mcp_config`), and Claude
-/// Code takes the last value of an option, so the person's own
-/// `--setting-sources` would turn the settings files back on, and their
-/// `--mcp-config` would add a server, or name a file a chat can write
-/// (R3-L2). Both are refused, in any form, among the options before a
-/// `--`; the words after it are the prompt.
+/// 0.2.1 (home collision research, option 1 (a), 6.2; review round 1, M-1,
+/// L-1, L-2): an account Claude Code chat's line starts with derm's
+/// `--setting-sources=`, `--strict-mcp-config` and `--mcp-config=<derm's
+/// entry>` (`run/user/project.rs` `harness_gate`, `claude_mcp_config`), and
+/// Claude Code takes the last value of an option, so the person's own words
+/// may not name these. Refused, in any form and in any position (Claude
+/// Code reads a `--` that is an option's value as that value, its early
+/// reader `hy` and commander alike; derm's guard word before the first
+/// `--` makes that `--` real, run with 2.1.322, and the refusal holds
+/// without it):
+/// - the flags in [`ACCOUNT_REFUSED_FLAGS`]: the sources, derm's MCP
+///   choice, the ones that leave derm's gate out, and plugins from a folder
+///   or URL (a plugin's hooks run with the sources off, run by the review);
+/// - a `--settings` after the first `--`, which derm neither merges nor
+///   reads (`check_user_settings` reads those before it);
+/// - an `--agents` that is not inline JSON: a file a chat could write, as
+///   R3-L2's MCP file;
+/// - in the person's `--settings` env, the variables in
+///   [`ACCOUNT_CONFIG_VARS`], which move the folders derm gives Claude Code
+///   or its policy sources (research 6.2; `CLAUDE_CODE_MANAGED_SETTINGS_PATH`
+///   names "this machine's policy folder (or the one ... names)", 2.1.322's
+///   text at offset 287974325; `CLAUDE_CODE_REMOTE_SETTINGS_PATH` is an
+///   "override" of the remote settings' storage, offset 284093127). derm
+///   pins the first two in its block anyway (`pin_account_env`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
-    for w in options(rest) {
+    let end = rest.iter().position(|w| w == "--");
+    let refused = |flag: &str, why: &str| {
+        Err(format!(
+            "{flag}: {why}; an agent account's Claude Code chat does not take it, so start the chat without it"
+        ))
+    };
+    for (i, w) in rest.iter().enumerate() {
         let flag = w.split('=').next().unwrap_or(w);
-        match flag {
-            "--setting-sources" => return Err(
-                "--setting-sources: an agent account's Claude Code chat reads no user, project or local settings file, since its chats can write them; derm sets the sources, so start the chat without it".into(),
-            ),
-            "--mcp-config" => return Err(
-                "--mcp-config: an agent account's Claude Code chat has derm's own MCP server and no other, since a chat can write a config file it would read; start the chat without it".into(),
-            ),
-            _ => {}
+        if let Some((_, why)) = ACCOUNT_REFUSED_FLAGS.iter().find(|(f, _)| *f == flag) {
+            return refused(flag, why);
+        }
+        if flag == "--settings" && end.is_some_and(|e| i > e) {
+            return refused(
+                flag,
+                "after a -- derm neither merges nor reads it, and Claude Code may still take it",
+            );
+        }
+        if flag == "--agents" {
+            let value = w
+                .strip_prefix("--agents=")
+                .or_else(|| rest.get(i + 1).map(String::as_str))
+                .unwrap_or("");
+            if !value.trim_start().starts_with('{') {
+                return refused(
+                    flag,
+                    "a file of agents is one a chat can write; give them as inline JSON",
+                );
+            }
+        }
+    }
+    for v in settings_values(rest) {
+        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(v) else {
+            continue;
+        };
+        if let Some(env) = m.get("env").and_then(Value::as_object) {
+            if let Some(name) = ACCOUNT_CONFIG_VARS.iter().find(|n| env.contains_key(**n)) {
+                return refused(
+                    &format!("--settings env {name}"),
+                    "it moves a folder derm gives Claude Code, or its policy settings",
+                );
+            }
         }
     }
     Ok(())
 }
 
-/// 0.2.1, review round 1, L-3: the chat folder's old settings, as a note.
-/// Red commit: not built yet.
+/// The flags [`account_words_refusal`] refuses, with why.
+pub const ACCOUNT_REFUSED_FLAGS: &[(&str, &str)] = &[
+    (
+        "--setting-sources",
+        "derm sets the settings sources: none of the files a chat can write",
+    ),
+    (
+        "--mcp-config",
+        "derm's own MCP server is the only one, and a config file is one a chat can write",
+    ),
+    ("--strict-mcp-config", "derm sets it"),
+    (
+        "--bare",
+        "it starts Claude Code with no hooks, derm's gate included",
+    ),
+    (
+        "--safe-mode",
+        "it starts Claude Code with no hooks, derm's gate included",
+    ),
+    (
+        "--managed-settings",
+        "it gives settings that outrank derm's",
+    ),
+    (
+        "--managed-settings-in-initialize",
+        "it gives settings that outrank derm's",
+    ),
+    (
+        "--plugin-dir",
+        "a plugin's hooks run, and its folder is one a chat can write",
+    ),
+    (
+        "--plugin-dir-no-mcp",
+        "a plugin's hooks run, and its folder is one a chat can write",
+    ),
+    ("--plugin-url", "a plugin's hooks run"),
+];
+
+/// The variables a person's `--settings` env may not set in an account
+/// chat ([`account_words_refusal`]).
+pub const ACCOUNT_CONFIG_VARS: &[&str] = &[
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+    "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
+];
+
+/// 0.2.1, review round 1, L-3: the chat folder's old Claude Code settings
+/// ([`chat_folder_settings_refusal`]'s files: `.claude/settings.json`,
+/// `settings.local.json` and `.mcp.json` up the folder chain), which an
+/// account chat's Claude Code no longer reads (option 1 (a); VM run
+/// r-20261215-1121), as a note and not a stop: a chat could write one to
+/// stop every later start. Kept as a tripwire, since a file there with a
+/// refused name was most likely written by a chat for an older derm.
+/// `None` when the reader finds nothing.
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn old_settings_note(_cwd: &std::path::Path) -> Option<String> {
-    None
+pub fn old_settings_note(cwd: &std::path::Path) -> Option<String> {
+    let why = chat_folder_settings_refusal(cwd).err()?;
+    let what = why
+        .rsplit_once("; ")
+        .filter(|(_, tail)| tail.contains("start the chat"))
+        .map_or(why.as_str(), |(head, _)| head);
+    Some(format!(
+        "derm run: a note, not a stop: {what}. Since derm 0.2.1 an agent account's Claude Code does not read a project's settings files or .mcp.json, so the chat starts; a chat may have written it"
+    ))
 }
 
 /// The variables `--bare` and `--safe-mode` set, which start Claude Code
@@ -489,7 +594,13 @@ pub(crate) fn check_settings_files_for(
             break;
         }
     }
-    let files = if cwd.ancestors().any(|d| d.join(".git").exists()) {
+    // 0.2.1, review round 1, L-3: on Linux an account chat's Claude Code
+    // reads no project or local settings file (`--setting-sources=`,
+    // option 1 (a)), so they are not read here either; `derm run` notes
+    // them instead (`old_settings_note`). macOS has no such fix.
+    let files = if of == ChatOf::Account && cfg!(target_os = "linux") {
+        files[..above].to_vec()
+    } else if cwd.ancestors().any(|d| d.join(".git").exists()) {
         files
     } else {
         files[..above + 2].to_vec()

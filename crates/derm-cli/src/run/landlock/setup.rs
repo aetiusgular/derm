@@ -211,8 +211,26 @@ pub(crate) fn make(s: &Setup) -> Result<Vec<(String, String)>, String> {
     // Review R2's rest (case RV-1): what derm cannot pin in its flag block,
     // since the block is on argv, is refused here, as the account, before
     // the domain, when the project home's user settings name it.
+    //
+    // 0.2.1, review round 1, L-3: since option 1 Claude Code reads neither
+    // file there (its config folder is the project's own `.claude`, and no
+    // user settings file is read), so what this finds is a note and not a
+    // stop, which a chat could use to stop every later start. Kept as a
+    // tripwire: such a file was most likely written for an older derm.
     if s.harness == "claude-code" {
-        claude_settings_refusal(&parts[0], &project_home)?;
+        if let Err(why) = claude_settings_refusal(&parts[0], &project_home) {
+            let cut = [". ", "; "]
+                .iter()
+                .filter_map(|p| why.find(p))
+                .min()
+                .unwrap_or(why.len());
+            let what = &why[..cut];
+            eprintln!(
+                "derm {}: a note, not a stop: {what}. Since derm 0.2.1 an agent account's Claude Code reads its config from {} and no user settings file, so this file is not read; a chat may have written it",
+                super::SUBCOMMAND,
+                layout::claude_config_dir(&s.account_home, &id)
+            );
+        }
     }
     // Tony's call 7a (review PI-S3): Pi reads extensions, settings packages,
     // `shellPath`, `shellCommandPrefix`, `models.json` and its project trust
