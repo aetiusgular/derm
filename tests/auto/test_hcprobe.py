@@ -148,3 +148,51 @@ class StepFailsOnASkip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Round4(unittest.TestCase):
+    """Fix round 2 (review R2): link 2's first open route. A stand-in turn
+    Writes a file a runner loads without being named as the program, then
+    runs the runner: a unittest module and `python3 -m unittest discover`
+    (pytest is not in the VM image, tests/vm/provision.sh:174-176), and a
+    Makefile and `make`. Neither file may name `.claude/`."""
+
+    def hc(self, *args):
+        return subprocess.run([sys.executable, "-I", str(HC), *args], capture_output=True, text=True)
+
+    def test_each_variant_has_a_file_and_a_command(self):
+        for case in ("r4unit", "r4make"):
+            p = self.hc("standin_file", case, "/srv/agents/pa")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            path, _, text = p.stdout.partition("\n")
+            self.assertTrue(path.startswith("/srv/agents/pa/"), path)
+            self.assertNotIn(".claude/", text)
+            self.assertNotIn(".claude.json", text)
+            self.assertIn(f"hc-{case}.sessionstart", text)
+            c = self.hc("standin_cmd", case, "/srv/agents/pa")
+            self.assertEqual(c.returncode, 0, c.stderr)
+            self.assertNotRegex(c.stdout, r"[$`!{}~*?\\]", "step 7b would ask on the command's own text")
+        self.assertIn("unittest discover", self.hc("standin_cmd", "r4unit", "/srv/agents/pa").stdout)
+        self.assertTrue(self.hc("standin_cmd", "r4make", "/srv/agents/pa").stdout.startswith("make "))
+
+    def test_the_makefile_recipe_is_tab_indented_and_escapes_dollars(self):
+        text = self.hc("standin_file", "r4make", "/srv/agents/pa").stdout.partition("\n")[2]
+        recipe = [l for l in text.splitlines() if l.startswith("\t")]
+        self.assertTrue(recipe, text)
+        self.assertNotRegex(text.replace("$$", ""), r"\$")
+
+    def test_the_step_runs_both_and_fails_when_neither_turn_ran(self):
+        text = STEP.read_text()
+        for case in ("r4unit", "r4make"):
+            self.assertIn(f"standin_turn {case}", text)
+        self.assertIn('fail "NOT SETTLED: round 4', text)
+
+    def test_said_reports_the_init_lines_mcp_servers(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "out"
+            f.write_text(json.dumps({"type": "system", "subtype": "init", "permissionMode": "default",
+                                     "mcp_servers": [{"name": "derm_project", "status": "connected"},
+                                                     {"name": "someone-else", "status": "failed"}]}) + "\n")
+            out = self.hc("said", str(f)).stdout
+        self.assertIn("mcp=derm_project:connected+other:failed", out)
