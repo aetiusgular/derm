@@ -5,9 +5,16 @@
 # the host's other services. A drop here holds whatever other tables accept.
 # Ports 1053, 1054 and 1443 are auto-egress's: DNS, its report, and TCP
 # (derm_egress.nft).
+# The bridge address itself is closed to every interface but lo (the rig's
+# own programs: a packet from the host to one of its own addresses goes over
+# lo) and the bridge: Linux takes a packet for any of its addresses on any
+# interface, so a LAN or tailnet machine with a route to 10.211.77.0/24
+# through the rig reached llama-swap, its UI, logs and unload included
+# (Tony's probe from his Mac, 15 Dec 2026; tests/auto/lan_net.py).
 table inet derm_auto {
 	chain input {
 		type filter hook input priority filter - 1; policy accept;
+		ip daddr 10.211.77.1 iifname != { "lo", "dermvm" } counter drop
 		iifname "dermvm" udp dport 67 accept
 		iifname "dermvm" ip daddr 10.211.77.1 udp dport 53 accept
 		iifname "dermvm" ip daddr 10.211.77.1 tcp dport 53 accept
