@@ -164,4 +164,41 @@ mod tests {
         assert_eq!(m["sweep"], SWEEP_ASKED);
         assert_eq!(agent_user_fields("ab12", false)["sweep"], SWEEP_NOT_ASKED);
     }
+
+    /// G2b PA-10 (design Look out for 7, L-3): the two start lines say the
+    /// route and the wall. A macOS account chat renews on derm's route, its
+    /// own tunnel, never "straight to the vendor" (pf blocks the account);
+    /// its other chats can read its proxy credential but cannot reach its
+    /// tunnel, whose port only its own profile admits (PR-5's wall).
+    #[test]
+    fn g2b_c_the_start_lines_say_the_route_and_the_wall() {
+        use crate::run::{account_on_sign_in_route, signin_start_line};
+        use crate::signin::{Mode, Resolved, Why};
+        let auto = Resolved {
+            mode: Mode::Auto,
+            why: Why::AtTerminal,
+        };
+        // The route: a macOS account chat is on derm's route.
+        let on = account_on_sign_in_route(false, true, "claude-code");
+        assert!(on, "a macOS account chat renews through its own tunnel");
+        let l = signin_start_line("claude-code", auto, on, false, "none", false, None);
+        assert!(!l.contains("straight to the vendor"), "{l}");
+        assert!(l.contains("its renewals pass derm's route"), "{l}");
+        assert!(account_on_sign_in_route(false, true, "codex"));
+        // A harness with no sign-in host has no route; Linux is unchanged.
+        assert!(!account_on_sign_in_route(false, true, "pi"));
+        assert!(account_on_sign_in_route(true, false, "claude-code"));
+        assert!(!account_on_sign_in_route(false, false, "claude-code"));
+        // The wall: the credential is readable, the port is not reachable.
+        let w = start_line("derm-max", "web", false).unwrap();
+        assert!(
+            !w.contains("use its proxy credential to send through"),
+            "{w}"
+        );
+        assert!(!w.contains("derm-egress"), "no broker on macOS: {w}");
+        assert!(w.contains("proxy credential"), "{w}");
+        assert!(w.contains("cannot reach its sign-in tunnel"), "{w}");
+        assert!(w.contains("admits only its own tunnel's port"), "{w}");
+        assert!(w.contains("tap records"), "{w}");
+    }
 }

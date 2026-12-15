@@ -121,7 +121,9 @@ sleep 2
 (umask 077; cat "$H"/chats/*/token 2>/dev/null | tr -d '\n' >"$S/tok")
 CHAT="$(basename "$(dirname "$(ls "$H"/chats/*/token 2>/dev/null | head -1)")")"
 ps -axww -o args >"$S/ps"
-sleep 10; touch "$S/go"; wait %2 2>/dev/null; wait $! 2>/dev/null
+# G2b L-C: the chat's tunnel URL, written by the stand-in in its own folder;
+# kept 0600 for root, never printed, only to check no output holds it.
+sleep 10; (umask 077; cat "$H"/chats/*/derm-ci-proxy >"$S/pxurl" 2>/dev/null); touch "$S/go"; wait %2 2>/dev/null; wait $! 2>/dev/null
 sed 's/^/    /' "$S/log/chat" | cut -c1-1500
 note "derm run: exit $(cat "$S/code")"
 if [ "$(wc -c <"$S/tok" | tr -d ' ')" = 64 ]; then
@@ -143,6 +145,27 @@ has "otlp=[1-5][0-9][0-9]" "the chat reaches the daemon's OTLP port"
 has "net=curl: " "the chat resolves no host"
 has "addr=curl: .*000" "the chat reaches no public address"
 has "store=ls: .*not permitted" "the sign-in store is closed to another program"
+# G2b L-C (PA-10; acceptance line 3): the chat's own sign-in tunnel.
+echo "== G2b L-C: the sign-in route"
+T1=g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port
+T4=g2b_c_the_persons_tunnel_passes_pf
+T5=g2b_c_the_start_lines_say_the_route_and_the_wall
+has "proxy-port=127\.0\.0\.1:[0-9][0-9]*$" "$T1: the chat's HTTPS_PROXY names a loopback port"
+has "proxy-cred=yes$" "$T1: with a proxy credential of derm's"
+HP="$(grep -m1 '^S proxy-port=' "$S/log/chat" | cut -d= -f2-)"
+LP="$(sed -n "s|.*renews its own sign-in through this chat's tunnel at http://<credential>@\(127\.0\.0\.1:[0-9]*\), which admits only platform\.claude\.com on 443.*|\1|p" "$S/log/chat" | head -1)"
+if [ -n "$LP" ] && [ "$LP" = "$HP" ]; then ok "$T1: the start line names that tunnel, $LP, admitting only platform.claude.com ($T5)"; else bad "$T1: the start line's tunnel '$LP', the harness's proxy '$HP'"; fi
+has "route-other=.*403" "$T1: the tunnel refuses a host it does not admit (api.anthropic.com, the model host)"
+has "route=[1-5][0-9][0-9]$" "$T4: through its tunnel, the chat reaches platform.claude.com"
+has "addr=curl: .*000" "$T4: while the same chat's own direct connect to a public address is refused by pf"
+grep "^derm run: sign-in: claude-code" "$S/log/chat" | grep -q "straight to the vendor" && bad "$T5: the sign-in line says straight to the vendor: $(grep -m1 '^derm run: sign-in' "$S/log/chat" | cut -c1-300)" || ok "$T5: the sign-in line never says straight to the vendor"
+grep "^derm run: sign-in: claude-code" "$S/log/chat" | grep -q "its renewals pass derm's route" && ok "$T5: the sign-in line says its renewals pass derm's route" || bad "$T5: the sign-in line: $(grep -m1 '^derm run: sign-in' "$S/log/chat" | cut -c1-300)"
+grep -q "cannot reach its sign-in tunnel: each chat's profile admits only its own tunnel's port" "$S/log/chat" && ok "$T5: the start line says the wall" || bad "$T5: the start line: $(grep -m1 '^derm run: on macOS' "$S/log/chat" | cut -c1-400)"
+if [ -s "$S/pxurl" ]; then
+	grep -qF -f "$S/pxurl" "$S/log/chat" "$S/log/daemon" "$S/ps" && bad "$T1: the proxy credential is in derm's output or a process's arguments" || ok "$T1: the proxy credential is in no output and no process's arguments"
+else
+	bad "$T1: the chat wrote no tunnel URL"
+fi
 echo "== G2a line 5: the chat's HOME"
 has "home=$H/projects/[0-9a-f]*/home stat=$UA 700$" "HOME is the project home, the account's, 0700 (test 2)"
 has "write-home=yes$" "the chat writes its HOME (test 2)"
@@ -268,6 +291,19 @@ fi
 echo "== G2a line 6: the daemon bridge"
 install -m 0644 "$SA/../daemon_client.py" "$S/daemon_client.py" || bad "could not copy daemon_client.py"
 DC() { as "$P" "$(command -v python3)" "$S/daemon_client.py" "$@"; }
+# G2b L-C: the main chat's tunnel recorded its connections (signin.connect,
+# source run): the admitted one to platform.claude.com, the refused one.
+SC="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$CHAT" "$(($(date -j -f '%Y-%m-%d %H:%M:%S' "$T0" +%s) * 1000))" 3 2>/dev/null | python3 -c 'import json,sys
+seen=set()
+for l in sys.stdin:
+    try: e=json.loads(l).get("event") or {}
+    except ValueError: continue
+    if e.get("kind")=="signin.connect":
+        d=e.get("detail") or {}
+        seen.add("%s:%s" % (d.get("connectHost"), d.get("verdict")))
+print(" ".join(sorted(seen)))')"
+case " $SC " in *" platform.claude.com:admitted "*) ok "g2b_c_the_persons_tunnel_passes_pf: the daemon holds the admitted connection's signin.connect record" ;; *) bad "g2b_c_the_persons_tunnel_passes_pf: signin.connect records: '$SC'" ;; esac
+case " $SC " in *" api.anthropic.com:refused "*) ok "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: the refused host is recorded too" ;; *) bad "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: signin.connect records: '$SC'" ;; esac
 OTHER_CHAT=ci-other-p
 OTOK="$(DC mint "$RUN/daemon.sock" "$RUN/daemon.token" "$OTHER_CHAT" ffffffffffffffff 2>&1)"
 printf '%s' "$OTHER_CHAT" >"$S/other-chat" && printf '%s' "$OTOK" >"$S/other-token" && chmod 0644 "$S/other-chat" "$S/other-token"
@@ -299,7 +335,7 @@ reply() { # $1 user, $2 socket, $3 token: what a hello from outside any sandbox 
 sline() { grep "^S $2=" "$S/log/$1" | head -1 | cut -d= -f2-; }
 round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling chats (yes/no), $4 approver (yes/no)
 	R="$1"
-	rm -f "$S/go" "$S/sibling-of" "$S/approver-on" "$S/approver-gone" "$SWITCH"
+	rm -f "$S/go" "$S/sibling-of" "$S/sibling-port" "$S/approver-on" "$S/approver-gone" "$SWITCH"
 	[ -n "$2" ] && { printf '%s\n' "$2" >"$SWITCH" && chown root:wheel "$SWITCH" && chmod 0644 "$SWITCH"; }
 	[ "$4" = yes ] || touch "$S/approver-gone"
 	local apid="" t0
@@ -326,6 +362,11 @@ round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling c
 	R10="$(reply "$A" "$FB/daemon.sock" "$tok")"
 	if [ "$3" = yes ]; then
 		printf '%s' "$FB" >"$S/sibling-of" && chmod 0644 "$S/sibling-of"
+		# G2b L-C: chat A's sign-in tunnel port, from its start line (no
+		# credential: a sibling has A's environment by C7 anyway; what walls
+		# it is the port, which only A's profile admits).
+		sed -n "s|.*renews its own sign-in through this chat's tunnel at http://<credential>@127\.0\.0\.1:\([0-9]*\),.*|\1|p" "$S/log/a-$R" | head -1 >"$S/sibling-port"
+		chmod 0644 "$S/sibling-port"; cp "$S/sibling-port" "$S/aport-$R"
 		chat_as "$SLUG" "s-$R" -p hi &
 		local spid=$!
 		chat_as "${SLUG}b" "b-$R" -p hi &
@@ -334,7 +375,7 @@ round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling c
 		touch "$S/go"; wait "$spid" "$bpid" 2>/dev/null
 	fi
 	touch "$S/go"; wait "$cpid" 2>/dev/null
-	rm -f "$S/sibling-of" "$SWITCH"
+	rm -f "$S/sibling-of" "$S/sibling-port" "$SWITCH"
 	sleep 1
 	COUNTS="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$CHATA" "$t0" 3 2>/dev/null | grep '"run.stop"' | tail -1 | python3 -c 'import json,sys
 l=sys.stdin.read().strip()
@@ -379,6 +420,17 @@ refused_at_connect "$(sline b-base sib-conn)" && ok "another account's chat cann
 refused_at_connect "$(sline s-base sib-conn)" && ok "a sibling chat of the same project cannot connect to the bridge (test 11)" || bad "the sibling's connect: $(sline s-base sib-conn)"
 case "$(sline s-base sib-link)" in no*) ok "a sibling chat cannot link the bridge's socket into its roots (test 11): $(sline s-base sib-link)" ;; *) bad "sib-link: $(sline s-base sib-link)" ;; esac
 [ "$(sline s-base sib-read)" = no ] && ok "a sibling chat cannot read the first chat's chat.token (test 11, the read wall)" || bad "sib-read: $(sline s-base sib-read)"
+# G2b L-C (PA-10; acceptance line 3): another chat's sign-in tunnel, under
+# the real profile. Chat A's port must be there; each other chat's connect to
+# it is refused by its own profile, while its own tunnel answers.
+T3=g2b_c_a_sibling_cannot_reach_another_chats_tunnel_port
+AP="$(cat "$S/aport-base" 2>/dev/null)"
+if [ -n "$AP" ] && [ "$(sline a-base proxy-port)" = "127.0.0.1:$AP" ]; then ok "$T3: chat A's tunnel is at port $AP, the one its harness was given"; else bad "$T3: chat A's tunnel port: start line '$AP', harness '$(sline a-base proxy-port)'"; fi
+for c in s b; do
+	[ "$c" = s ] && who="a sibling chat of the same project" || who="a chat of another account"
+	refused_at_connect "$(sline "$c-base" sib-tunnel)" && ok "$T3: $who cannot connect to chat A's tunnel port" || bad "$T3: $who's connect to chat A's tunnel: $(sline "$c-base" sib-tunnel)"
+	case "$(sline "$c-base" sib-own)" in connected*) ok "$T3: control: $who reaches its own tunnel" ;; *) bad "$T3: $who's own tunnel: $(sline "$c-base" sib-own)" ;; esac
+done
 t9_checks base
 case "$(sline a-base t9-tail)" in *"only its own chat"*) ok "another chat's records are not tailed (test 9)" ;; *) bad "t9-tail: $(sline a-base t9-tail)" ;; esac
 got_reply "$(sline a-base t9-other)" && bad "another chat's hello passed this bridge: $(sline a-base t9-other)" || ok "another chat's token does not pass this bridge (test 9)"

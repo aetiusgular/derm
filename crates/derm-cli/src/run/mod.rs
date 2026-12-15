@@ -2471,7 +2471,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
             }
         }
     }
-    let on_route = (account_name.is_some() && !harness::sign_in_hosts(a.harness.id).is_empty())
+    // G2b PA-10: a macOS account chat has derm's route too, its own tunnel.
+    #[cfg(target_os = "macos")]
+    let mac_on_route = mac_account.is_some();
+    #[cfg(not(target_os = "macos"))]
+    let mac_on_route = false;
+    let on_route = account_on_sign_in_route(account_name.is_some(), mac_on_route, a.harness.id)
         || chat_broker
             .record
             .as_ref()
@@ -3378,6 +3383,19 @@ pub(crate) fn decide_renewal(
         }),
         Err(e) => Err(format!("derm: the renewal ask did not reach the approver ({e})")),
     }
+}
+
+/// Whether an agent account's chat renews its sign-in on derm's own route,
+/// its tunnel (case 283): a Linux account chat, and since G2b's PA-10 a
+/// macOS one (`user::macos::wire::sign_in_into`), for a harness with a
+/// sign-in host.
+pub(crate) fn account_on_sign_in_route(
+    linux_account: bool,
+    mac_account: bool,
+    harness_id: &str,
+) -> bool {
+    let _ = mac_account;
+    linux_account && !harness::sign_in_hosts(harness_id).is_empty()
 }
 
 /// Step S's start line for a chat that uses a sign-in: its mode and why,

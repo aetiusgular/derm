@@ -157,8 +157,14 @@ const GATED: [&str; 1] = ["claude-code"];
 /// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
 /// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
 /// proxy in the plan; the broker does not know a macOS account, so its
-/// derm-egress would admit every host past pf.
-fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
+/// derm-egress would admit every host past pf. `route`: the chat's own
+/// sign-in route's variables (G2b PA-10), the only proxy it may hold.
+fn ready(
+    id: &str,
+    plan_env: &[(String, String)],
+    route: &[(String, String)],
+) -> Result<(), String> {
+    let _ = route;
     if !GATED.contains(&id) {
         return Err(format!(
             "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
@@ -225,6 +231,28 @@ pub(crate) struct Wrap<'a> {
     pub policy: &'a str,
     /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
     pub own_prompt: bool,
+    /// Where the chat's sign-in tunnel posts its records, as source `run`
+    /// (Tony's call 3b); `None` with no daemon.
+    pub sign_in_sink: Option<derm_egress::Sink>,
+    /// Step S3: the renewal ask the chat's tunnel holds a CONNECT for.
+    pub renewal: Option<crate::agents::tunnel::RenewalGate>,
+}
+
+/// G2b PA-10: a macOS account chat's sign-in route, its own per-chat tunnel
+/// only (`run::user::sign_in`, case 283's). Opens the tunnel for the plan's
+/// harness and puts its four variables in the plan; `None` for a harness
+/// with no sign-in host. A plan that already holds any other proxy is
+/// refused (the broker's derm-egress, a person's own): `ready` admits the
+/// route's own variables and nothing else.
+pub(crate) fn sign_in_into(
+    launch: &mut Plan,
+    store_id: &str,
+    person_env: &dyn Fn(&str) -> Option<String>,
+    record: Option<crate::agents::tunnel::Recorder>,
+    renewal: Option<crate::agents::tunnel::RenewalGate>,
+) -> Result<Option<crate::run::user::sign_in::SignInRoute>, String> {
+    let _ = (launch, store_id, person_env, record, renewal);
+    Ok(None)
 }
 
 /// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
@@ -262,7 +290,7 @@ pub(crate) fn wire_bridge(
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
-    ready(store_id, &launch.env_set).map_err(fail)?;
+    ready(store_id, &launch.env_set, &[]).map_err(fail)?;
     let (Some(socket), Some(daemon_token), Some(token)) =
         (w.daemon_socket, w.daemon_token, w.chat_token)
     else {
@@ -313,6 +341,21 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
         *slot = Some(b);
     }
+    // G2b PA-10: the chat's own sign-in tunnel, after the bridge took its
+    // variables (the credential stays in the plan file only), before the
+    // profile's ports are read from the plan.
+    let person_env = |k: &str| std::env::var(k).ok();
+    let record = w
+        .sign_in_sink
+        .clone()
+        .map(|sink| crate::agents::tunnel::Recorder {
+            sink,
+            chat: w.chat.to_string(),
+            harness: store_id.to_string(),
+        });
+    let route =
+        sign_in_into(launch, store_id, &person_env, record, w.renewal.clone()).map_err(fail)?;
+    let route_hosts = route.as_ref().map(|r| r.hosts.clone());
     let roots = vec![dir.clone(), project_home];
     let ports = loopback_ports(&launch.env_set);
     let store = format!("{home}/signin/{store_id}");
@@ -374,11 +417,13 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     launch.env_set.clear();
     launch.program = argv[0].clone();
     launch.args = argv[1..].to_vec();
+    crate::run::user::sign_in::keep(route.map(|r| r.tunnel));
     Ok(agent_user_record(
         w.account,
         harness,
         &sha256_hex(&profile),
         idle,
+        route_hosts.as_deref(),
     ))
 }
 
@@ -396,7 +441,9 @@ pub(crate) fn agent_user_record(
     harness: &str,
     profile_sha256: &str,
     idle: bool,
+    sign_in_tunnel: Option<&[String]>,
 ) -> Value {
+    let _ = sign_in_tunnel;
     let mut record = super::start::agent_user_fields(profile_sha256, idle);
     record.insert("user".into(), json!(account.name));
     record.insert("uid".into(), json!(account.uid));
