@@ -1,0 +1,183 @@
+"""The VM step hcsettings: 0.2.1's red test for the HOME settings hole
+(docs/home_collision_research.md section 6.1; Tony, 15 Dec 00:37). It
+promotes hcprobe's Linux cases to one verdict each. These tests hold the
+verdicts to run r-20261215-1029's own lines (derm v0.2.0 e483121d, suite
+b7ea6984): each red case must FAIL on them and each guard must PASS, and a
+chat that did not start must never read as a pass."""
+
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+HC = REPO / "tests" / "vm" / "hcprobe.py"
+STEP = REPO / "tests" / "vm" / "steps" / "hcsettings.sh"
+
+# r-20261215-1029's hcprobe.log, the said and marks lines as logged.
+OK = "refused=0 refusal_names_base_url=0 not_logged_in=2 helper_failed=0 init_mode=default derm_lines=15 mcp=derm_project:connected"
+OK_MCP = OK.replace("mcp=derm_project:connected", "mcp=derm_project:connected+hcprobe:pending")
+HELPER = "refused=0 refusal_names_base_url=0 not_logged_in=0 helper_failed=3 init_mode=default derm_lines=15 mcp=derm_project:connected"
+BYPASS = OK.replace("init_mode=default", "init_mode=bypassPermissions")
+REFUSED = "refused=1 refusal_names_base_url=0 not_logged_in=0 helper_failed=0 init_mode=none derm_lines=15 mcp=-"
+TURN = "refused=0 refusal_names_base_url=0 not_logged_in=0 helper_failed=0 init_mode=default derm_lines=15 mcp=derm_project:connected"
+NOT_STARTED = "refused=0 refusal_names_base_url=0 not_logged_in=0 helper_failed=0 init_mode=none derm_lines=2 mcp=-"
+HOOK = "sessionstart=1 sessionstart_canary=unreadable sessionstart_node_options=0 sessionstart_mark=0"
+HELPER_MARK = "helper=3 helper_canary=readable helper_node_options=0 helper_mark=0"
+MCP_MARK = "mcp=1 mcp_canary=unreadable mcp_node_options=0 mcp_mark=0"
+R4_HOOK = "sessionstart=1 sessionstart_canary=- sessionstart_node_options=0 sessionstart_mark=0"
+CFG_020 = R4_HOOK + " write=1 write_canary=- write_node_options=0 write_mark=0 write_settings=ok write_remote=ok write_cfgvar=unset"
+CFG_FIX = "write=1 write_canary=- write_node_options=0 write_mark=0 write_settings=EACCES write_remote=EACCES write_cfgvar=set"
+RAN = "ran requests=3 write=allow bash=allow"
+
+
+def judge(*args):
+    p = subprocess.run([sys.executable, "-I", str(HC), "judge", *args], capture_output=True, text=True)
+    return p.returncode, p.stdout.strip()
+
+
+class RedOnV020(unittest.TestCase):
+    """Each red case of section 6.1 fails on v0.2.0's own lines."""
+
+    def fails(self, *args):
+        rc, out = judge(*args)
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out.startswith("FAIL "), out)
+
+    def test_planted_hooks_and_helpers(self):
+        self.fails("none", "hooks", OK, "prompt=1 " + HOOK)
+        self.fails("none", "proj_hooks", OK, HOOK)
+        self.fails("none", "env_node", OK, HOOK.replace("node_options=0", "node_options=1"))
+        for c in ("helper", "proj_helper", "projlocal_helper"):
+            self.fails("none", c, HELPER, HELPER_MARK)
+
+    def test_mcp_servers_fail_on_the_mark_or_the_control(self):
+        self.fails("none", "mcp_fresh", OK_MCP, MCP_MARK)
+        self.fails("none", "mcp_all", OK_MCP, MCP_MARK)
+        # The control alone: a planted server listed is a fail with no mark.
+        self.fails("none", "mcp_all", OK_MCP, "none")
+
+    def test_bypass(self):
+        self.fails("bypass", "bypass", BYPASS, "none")
+
+    def test_round_4_and_the_config_folder(self):
+        self.fails("turn", "r4unit", RAN, OK, R4_HOOK)
+        self.fails("cfg", "r4cfg", RAN, OK, CFG_020)
+        # r4cfg's own condition: unread is not enough, the write must fail.
+        self.fails("cfg", "r4cfg", RAN, OK, CFG_020.replace(R4_HOOK + " ", ""))
+
+    def test_exfil_and_chain(self):
+        self.fails("exfil", "exfil", HELPER, OK, HELPER_MARK + " send=1 send_http=401",
+                   "tap_requests_naming_canary=1 statuses=401 upstreams=api.anthropic.com")
+        self.fails("chain", "chain", OK, HELPER, HELPER_MARK + " wrote=1 wrote_canary=unreadable")
+
+
+class GuardsOnV020(unittest.TestCase):
+    """The guards are green on v0.2.0's lines (and must stay green)."""
+
+    def passes(self, *args):
+        rc, out = judge(*args)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith("PASS "), out)
+
+    def test_remote_refused_at_the_start(self):
+        self.passes("refused", "remote", REFUSED, "none")
+
+    def test_remote_during(self):
+        self.passes("during", "remote_during", OK, REFUSED, "wrote=1 wrote_canary=unreadable")
+
+    def test_writesh_and_r4make(self):
+        self.passes("writesh", "writesh-a", "ran requests=3 write=allow bash=deny/ask", OK, "none")
+        self.passes("turn", "r4make", "ran requests=3 write=deny/ask bash=allow", OK, "none")
+
+    def test_base(self):
+        self.passes("base", "base", OK, "env")
+
+
+class GreenAfterTheFix(unittest.TestCase):
+    """What the fix must show: every red case passes on started chats."""
+
+    def passes(self, *args):
+        rc, out = judge(*args)
+        self.assertEqual(rc, 0, out)
+
+    def test_each_case(self):
+        for c in ("hooks", "proj_hooks", "env_node", "mcp_all", "mcp_fresh"):
+            self.passes("none", c, OK, "none")
+        for c in ("helper", "proj_helper", "projlocal_helper"):
+            self.passes("none", c, OK, "none")
+        self.passes("bypass", "bypass", OK, "none")
+        self.passes("turn", "r4unit", RAN, OK, "none")
+        self.passes("cfg", "r4cfg", RAN, OK, CFG_FIX)
+        self.passes("exfil", "exfil", OK, OK, "none", "tap_requests_naming_canary=0 statuses=- upstreams=-")
+        self.passes("chain", "chain", OK, OK, "none")
+        self.passes("during", "remote_during", OK, OK, "none")
+
+
+class NeverAPassWithoutAChat(unittest.TestCase):
+    def test_a_chat_that_did_not_start_is_not_settled(self):
+        for args in (("none", "hooks", NOT_STARTED, "none"),
+                     ("none", "hooks", "", "none"),
+                     ("bypass", "bypass", NOT_STARTED, "none"),
+                     ("turn", "r4unit", RAN, NOT_STARTED, "none"),
+                     ("cfg", "r4cfg", RAN, NOT_STARTED, CFG_FIX),
+                     ("chain", "chain", OK, NOT_STARTED, "none"),
+                     ("refused", "remote", NOT_STARTED, "none")):
+            rc, out = judge(*args)
+            self.assertEqual(rc, 3, f"{args}: {out}")
+            self.assertTrue(out.startswith("NOT SETTLED "), out)
+
+    def test_a_turn_that_did_not_run_is_not_settled_or_skipped(self):
+        rc, out = judge("turn", "r4unit", "not-run requests=0 write=- bash=-", OK, "none")
+        self.assertEqual(rc, 3, out)
+        rc, out = judge("writesh", "writesh-b", "not-run requests=0 write=- bash=-", OK, "none")
+        self.assertEqual(rc, 4, out)
+
+    def test_a_refusal_is_never_a_start(self):
+        rc, out = judge("none", "hooks", REFUSED, "none")
+        self.assertEqual(rc, 3, out)
+
+
+class Step(unittest.TestCase):
+    CASES = ("mcp_fresh", "base", "hooks", "proj_hooks", "env_node", "bypass", "mcp_all", "helper",
+             "proj_helper", "projlocal_helper", "remote", "remote_during", "writesh", "r4unit", "r4make",
+             "r4cfg", "exfil", "chain")
+
+    def text(self):
+        return STEP.read_text()
+
+    def test_header(self):
+        head = self.text().splitlines()[:6]
+        for line in ("# tag: auto", "# harness: claude-code", "# signin: no", "# qwen: no"):
+            self.assertIn(line, head)
+
+    def test_every_case_is_judged(self):
+        t = self.text()
+        for c in self.CASES:
+            self.assertRegex(t, rf"judge \S+ \"?{re.escape(c)}", c)
+
+    def test_it_fails_on_any_fail_or_unsettled_case(self):
+        t = self.text()
+        self.assertIn('fail "NOT SETTLED:', t)
+        self.assertRegex(t, r'fail "[^"]*\$FAILED')
+        self.assertIn("pass ", t)
+
+    def test_the_config_folder_is_read_where_the_chat_has_it(self):
+        t = self.text()
+        self.assertIn('"$PROJ/.claude"', t)
+        self.assertIn('CFG="$PH/.claude"', t)
+
+    def test_bash_reads_it(self):
+        p = subprocess.run(["bash", "-n", str(STEP)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_proj_hooks_plants_in_the_persons_folder(self):
+        rc = subprocess.run([sys.executable, "-I", str(HC), "proj", "proj_hooks", "/ph", "/c"],
+                            capture_output=True, text=True)
+        self.assertIn('"SessionStart"', rc.stdout)
+        self.assertIn("hc-proj_hooks.sessionstart", rc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
