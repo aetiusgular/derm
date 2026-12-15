@@ -2163,8 +2163,12 @@ mod tests {
                 .collect()
         };
         let entry = format!("{dir}/bash");
-        assert_eq!(all("SHELL"), [entry.clone()], "{env:?}");
-        assert_eq!(all("CLAUDE_CODE_SHELL"), [entry.clone()], "{env:?}");
+        assert_eq!(all("SHELL"), std::slice::from_ref(&entry), "{env:?}");
+        assert_eq!(
+            all("CLAUDE_CODE_SHELL"),
+            std::slice::from_ref(&entry),
+            "{env:?}"
+        );
         assert_eq!(all("CLAUDE_CODE_SHELL_PREFIX"), [format!("{dir}/prefix")]);
         // The entry is there, and it is the tool shell (`mount::Role::Shell`:
         // the tool domain, then `/bin/bash` with the caller's words).
