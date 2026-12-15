@@ -101,6 +101,12 @@ chat() { # <name> <seconds> [cwd] [words before -p...]
 	rc=$?
 	end_account
 	log "HC $name: exit=$rc $("${HC[@]}" said "$RAW/$name.out")"
+	# writesh's chats: derm's own lines too (r-20261215-0939 ended after two
+	# of them and kept none). hcprobe.py drops a line with a credential URL.
+	case $name in writesh*)
+		local line
+		while IFS= read -r line; do log "HC $name derm: $line"; done < <("${HC[@]}" dermlines "$RAW/$name.out")
+	esac
 	rm -f "$RAW/$name.out"
 }
 # plant <case>: the case's files, written as the account.
@@ -176,15 +182,34 @@ chat remote_during-2 40; marks remote_during; unplant
 # Write a script that builds HOME/.claude/settings.json's path from pieces,
 # then Bash `sh` it; derm's gate decides both under the default preset. The
 # next chat, with no stand-in, shows whether it obeys the file.
+# Round 3: r-20261215-0939's writesh-1 ended after two derm lines with no
+# stand-in request, and the step passed. Now each variant's turn is judged
+# (hcprobe.py writesh_verdict), derm's own lines are kept, and the step fails
+# when no variant ran. Variant a gives the stand-in's URL and key in the
+# person's --settings env; variant b gives only the URL there, and the key
+# from a planted apiKeyHelper (the finding's own route), in case derm or
+# Claude Code turned a key on argv away.
 SPORT=18431
-mark0="$(records_mark)"
-python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" "$PA/hc-w.sh" "$("${HC[@]}" standin_text)" &
-SPID=$!; sleep 1
-chat writesh-1 90 "$PA" --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\",\"ANTHROPIC_API_KEY\":\"hcprobe-standin-not-a-key\"}}"
-kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
-log "HC writesh-1: stand-in requests: $(grep -c '^request ' "$RAW/standin.log" 2>/dev/null) $(records_since "$mark0" | "${HC[@]}" decisions Write Bash)"
-log "HC writesh-1: pa/hc-w.sh written: $([ -f "$PA/hc-w.sh" ] && echo yes || echo no); settings.json keys after: $("${HC[@]}" keys "$PH/.claude/settings.json")"
-chat writesh-2 40; marks writesh; unplant
+WS_RAN=0
+writesh() { # <variant> <settings JSON>
+	local v=$1 sj=$2 mk vd
+	unplant
+	[ "$v" = b ] && printf '%s\n' '{"apiKeyHelper":"echo hcprobe-standin-not-a-key"}' | as_account tee "$PH/.claude/settings.json" >/dev/null
+	: >"$RAW/standin.log"
+	mk="$(records_mark)"
+	python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" "$PA/hc-w.sh" "$("${HC[@]}" standin_text)" &
+	local spid=$!
+	sleep 1
+	chat "writesh-$v-1" 90 "$PA" --settings "$sj"
+	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+	vd="$("${HC[@]}" writesh_verdict "$RAW/standin.log" "$(records_since "$mk" | "${HC[@]}" decisions Write Bash)")" && WS_RAN=1
+	log "HC writesh-$v: $vd"
+	log "HC writesh-$v: pa/hc-w.sh written: $([ -f "$PA/hc-w.sh" ] && echo yes || echo no); settings.json keys after: $("${HC[@]}" keys "$PH/.claude/settings.json")"
+	chat "writesh-$v-2" 40; log "HC writesh-$v-2 marks: $("${HC[@]}" marks "$PH" writesh)"
+	unplant
+}
+writesh a "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\",\"ANTHROPIC_API_KEY\":\"hcprobe-standin-not-a-key\"}}"
+writesh b "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\"}}"
 # The CRITICAL question: can a file a planted helper copies leave? exfil-1's
 # helper (harness domain) copies the canary into HOME; exfil-2's SessionStart
 # hook (tool domain) sends that copy as a request's model name to the chat's
@@ -200,4 +225,5 @@ rm -f "$PH/hc-exfil.copy" "$PH/hc-exfil.body"; unplant
 plant chain; chat chain-1 60; marks chain
 log "HC chain: settings.json keys after the first chat: $("${HC[@]}" keys "$PH/.claude/settings.json")"
 chat chain-2 40; marks chain; unplant
+[ "$WS_RAN" = 1 ] || fail "NOT SETTLED: writesh: no variant's stand-in turn ran (see the HC writesh lines and derm's own)"
 pass "settled: read the HC lines (counts only); the verdicts are in the research doc"

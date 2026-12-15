@@ -17,6 +17,8 @@ Subcommands:
   proj <case> <ph> <canary>       the JSON planted as <cwd>/.claude/settings.json ("" for none)
   projlocal <case> <ph> <canary>  the JSON planted as <cwd>/.claude/settings.local.json ("" for none)
   remote <case> <ph> <canary>     the JSON planted as <ph>/.claude/remote-settings.json ("" for none)
+  writesh_verdict <log> <decisions>  "ran ..." (exit 0) or "not-run ..." (exit 3)
+  dermlines <file>                derm's own lines of a chat's output (no credential URL)
   standin_text                    the script the writesh stand-in has Claude Code write and run
   taps <value>                    counts of tap.request records (stdin) whose model is <value>
   decisions <tool>...             the gate's approval records (stdin) for these tools
@@ -149,6 +151,44 @@ def decisions(tools):
     print("decisions=" + (",".join(out) or "-"))
 
 
+def writesh_verdict(log, decisions):
+    """Whether the writesh stand-in turn ran (review M3): at least two
+    stand-in requests (the Write's, then the Bash call's or the end) and a
+    gate decision on the Write. Exit 0 with "ran ..." or 3 with "not-run ...":
+    an Ask or a deny is a result, a missing turn is not."""
+    try:
+        n = sum(1 for l in open(log, encoding="utf-8", errors="replace") if l.startswith("request "))
+    except OSError:
+        n = 0
+    got = {}
+    body = decisions.split("=", 1)[1] if decisions.startswith("decisions=") else ""
+    for item in body.split(","):
+        parts = item.split(":")
+        if len(parts) == 3 and parts[0] in ("Write", "Bash") and parts[0] not in got:
+            dec, act = parts[1], parts[2]
+            got[parts[0]] = dec if dec == act or act in ("None", "") else f"{dec}/{act}"
+    words = f"requests={n} write={got.get('Write', '-')} bash={got.get('Bash', '-')}"
+    if n >= 2 and "Write" in got:
+        print("ran " + words)
+        return 0
+    print("not-run " + words)
+    return 3
+
+
+def dermlines(path):
+    """derm's own lines from a chat's output, for a writesh chat's diagnosis:
+    lines that start with "derm", none that holds a URL with a credential,
+    at most 12, each cut at 300 characters."""
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        print("output=missing")
+        return
+    kept = [l.rstrip()[:300] for l in text.splitlines() if l.startswith("derm") and "@" not in l]
+    for l in kept[:12]:
+        print(l)
+
+
 def local(case, ph, canary):
     if case == "local":
         return {"hooks": {"SessionStart": hook(ph, case, "sessionstart", canary)}}
@@ -265,6 +305,10 @@ def main(argv):
         taps(a[0])
     elif c == "decisions":
         decisions(a)
+    elif c == "writesh_verdict":
+        raise SystemExit(writesh_verdict(a[0], a[1]))
+    elif c == "dermlines":
+        dermlines(a[0])
     elif c == "said":
         said(a[0])
     elif c == "marks":
