@@ -491,6 +491,15 @@ rm -f "$CD/tabs/${A}c"
 # G2-macos-accounts.md lines 1 and 2): what a macOS account chat refuses, and
 # the walls it starts inside. The stand-in is still Claude Code's.
 echo "== G2b L-A: driven chats, Remote Control, managed preferences, zsh, the harness program"
+# The third account's install (item 5, above) re-made the root copies from
+# their pins, so Claude Code's is the real program again (red run
+# 49490888825: "Error: --input-format=stream-json requires
+# output-format=stream-json"). These chats are the stand-in's.
+install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
+# What a chat's own settings file holds, if it is there (M15R-3 refuses a
+# chat on any key but permissions): its keys, never its values.
+g2b_settings() { [ -e "$PHOME/.claude/settings.json" ] && note "$1: $PHOME/.claude/settings.json holds the keys $(plutil -convert json -o - "$PHOME/.claude/settings.json" 2>/dev/null | /usr/bin/python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)))' 2>&1)"; }
+g2b_settings "before G2b's chats"
 g2b_refused() { # $1 the test's name, $2 the harness, $3 the words it must say; the rest: the harness's words
 	local t="$1" h="$2" w="$3"; shift 3
 	(cd "$S/web" && as "$P" "$DERM_CI_DERM" run "$h" --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/g2b" 2>&1); local code=$?
@@ -549,6 +558,7 @@ has "route-hardlink=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_prog
 has "route-sandbox-exec=refused" "g2b_a_no_process_in_the_chat_runs_the_harness_program: sandbox-exec"
 grep -q "^S route-.*=store" "$S/log/chat" && bad "g2b_a_no_process_in_the_chat_runs_the_harness_program: a route read the store" || ok "g2b_a_no_process_in_the_chat_runs_the_harness_program: no route read the store (a copy runs, and cannot)"
 [ "$(cat "$S/code")" = 0 ] && ok "the G2b chat: derm run exit 0" || bad "the G2b chat: derm run exit $(cat "$S/code")"
+g2b_settings "after G2b's chats"
 
 # G2a line 5, test 9 (rewritten for item 3's review Q1): the real pinned
 # Claude Code in the account chat, with no sign-in. It must get past derm's
