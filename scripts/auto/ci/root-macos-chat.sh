@@ -372,6 +372,19 @@ round() { # $1 the round's name, $2 the switch words ("" for none), $3 sibling c
 		chat_as "${SLUG}b" "b-$R" -p hi &
 		local bpid=$!
 		for _ in $(seq 1 300); do grep -q "^S sib-read=" "$S/log/s-$R" 2>/dev/null && grep -q "^S sib-read=" "$S/log/b-$R" 2>/dev/null && break; sleep 0.2; done
+		# G2b L-C review L2: while chat A, the sibling and the other account's
+		# chat all run, each one's tunnel URL (a secret, kept 0600 for root,
+		# one per line), the processes' arguments and the bridge folders'
+		# files that hold any of them.
+		(umask 077
+		# This round's chats only: each new bridge folder is <chat>-<16 hex>.
+		for id in $(ls -d "$BB"/*/ 2>/dev/null | sort | comm -13 "$S/bridges-before" - | sed 's|/$||; s|.*/||; s/-[0-9a-f]\{16\}$//'); do
+			# The folder name is at most 24 characters of the chat id
+			# (bridge::chat_part), so it is matched as a prefix.
+			for f in "$H/chats/$id"*/derm-ci-proxy "${H}b/chats/$id"*/derm-ci-proxy; do [ -s "$f" ] && { cat "$f"; echo; }; done
+		done >"$S/pxurls-$R"
+		ps -axww -o args >"$S/ps-$R"
+		[ -s "$S/pxurls-$R" ] && grep -rlF -D skip -f "$S/pxurls-$R" "$BB" >"$S/bb-hits-$R" 2>/dev/null)
 		touch "$S/go"; wait "$spid" "$bpid" 2>/dev/null
 	fi
 	touch "$S/go"; wait "$cpid" 2>/dev/null
@@ -424,6 +437,14 @@ case "$(sline s-base sib-link)" in no*) ok "a sibling chat cannot link the bridg
 # the real profile. Chat A's port must be there; each other chat's connect to
 # it is refused by its own profile, while its own tunnel answers.
 T3=g2b_c_a_sibling_cannot_reach_another_chats_tunnel_port
+# Review L2: no chat of the round shows its credential anywhere derm writes
+# or any process's arguments, and each chat's credential is its own.
+nu="$(sort -u "$S/pxurls-base" 2>/dev/null | grep -c 'http://derm:.*@127\.0\.0\.1:')"
+[ "$nu" = 3 ] && ok "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: chat A, the sibling and the other account's chat each have their own tunnel URL (3 different, review L2)" || bad "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: the round's tunnel URLs: $nu different, not 3"
+if [ "$nu" -gt 0 ] 2>/dev/null; then
+	hits="$( { grep -lF -f "$S/pxurls-base" "$S"/log/* "$S/ps-base" 2>/dev/null; cat "$S/bb-hits-base" 2>/dev/null; } | tr '\n' ' ')"
+	[ -z "$hits" ] && ok "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: no round chat's proxy credential is in any derm or daemon log, a process's arguments or a bridge folder (review L2)" || bad "g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port: a round chat's proxy credential is in: $hits"
+fi
 AP="$(cat "$S/aport-base" 2>/dev/null)"
 if [ -n "$AP" ] && [ "$(sline a-base proxy-port)" = "127.0.0.1:$AP" ]; then ok "$T3: chat A's tunnel is at port $AP, the one its harness was given"; else bad "$T3: chat A's tunnel port: start line '$AP', harness '$(sline a-base proxy-port)'"; fi
 for c in s b; do
