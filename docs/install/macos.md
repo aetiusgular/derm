@@ -10,10 +10,10 @@ Homebrew 6 and later trust a third-party tap only when you say so ([Tap trust](h
 
 ```sh
 brew update && brew upgrade aetiusgular/tap/derm
-derm --version
+brew list --versions derm
 ```
 
-`brew upgrade` can stay on your old derm without an error. If `derm --version` still shows the old version, run a full update check and upgrade again: `brew update --force && brew upgrade aetiusgular/tap/derm`. If Homebrew refuses derm's formula as untrusted, trust it and try again: `brew trust --formula aetiusgular/tap/derm` (or the whole tap, `brew trust aetiusgular/tap`).
+`brew list --versions derm` names the version Homebrew installed; plain `derm --version` may answer from another derm earlier on your `PATH`. `brew upgrade` can stay on your old derm without an error. If `brew list --versions derm` still shows the old version, run a full update check and upgrade again: `brew update --force && brew upgrade aetiusgular/tap/derm`. If Homebrew refuses derm's formula as untrusted, trust it and try again: `brew trust --formula aetiusgular/tap/derm` (or the whole tap, `brew trust aetiusgular/tap`).
 
 ## Download and check
 
