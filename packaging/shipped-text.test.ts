@@ -141,6 +141,52 @@ describe("the permissions page says what srt hides and what it does not", () => 
   });
 });
 
+// Tony, 15 Dec 2026 13:29: "option 1, leave api.anthropic.com refused ... say
+// plainly that an organization's server-pushed Claude Code settings and
+// policy limits are not applied in an account chat." His 0.2.1 box smoke turn
+// showed about ten `signin.connect refused api.anthropic.com:443` records in
+// a working account Claude Code chat. Read: an account chat's tunnel admits
+// only `account_sign_in_hosts` (crates/derm-cli/src/run/harness.rs:68-74,
+// 98-103; run/user/chat.rs `sign_in_route`), for Claude Code
+// platform.claude.com:443 alone, and the chat's last line names what it
+// refused (`sign_in_route_lines`). Claude Code 2.1.322 builds its settings
+// and policy limits requests from a fixed `BASE_API_URL`,
+// "https://api.anthropic.com", not from ANTHROPIC_BASE_URL, which is the tap.
+describe("the pages say Claude Code's own api.anthropic.com calls are refused in an account chat", () => {
+  const section = (page: string, heading: RegExp) => {
+    const m = heading.exec(page);
+    if (!m) return "";
+    const end = page.indexOf("\n## ", m.index + 1);
+    return page.slice(m.index, end === -1 ? undefined : end);
+  };
+  const pages = {
+    "README.md, agent accounts": () => section(text("README.md"), /^## Agent accounts \(Linux\)$/m),
+    "docs/security-limits.md": () => section(text("docs/security-limits.md"), /^## .*api\.anthropic\.com.*$/m),
+  };
+
+  it.each(Object.keys(pages))("%s", (k) => {
+    const t = pages[k as keyof typeof pages]();
+    expect(t, "the section").not.toBe("");
+    expect(t).toContain("`signin.connect refused api.anthropic.com:443`");
+    expect(t).toMatch(/by design/);
+    expect(t).toMatch(/through derm's tap/);
+    expect(t).toMatch(/organization's server-pushed Claude Code settings and policy limits are not applied in an account chat/);
+    expect(t).toMatch(/blank or stale \(not run\)/);
+  });
+
+  it("the limits page names the calls, the sign-in host and what was not run", () => {
+    const t = pages["docs/security-limits.md"]();
+    for (const w of ["account", "usage", "telemetry", "feature flags"]) expect(t).toContain(w);
+    expect(t).toContain("`platform.claude.com`");
+    expect(t).toContain("Claude Code 2.1.322");
+    expect(t).toMatch(/\*\*What you can do\.\*\*/);
+  });
+
+  it("the README points at the limits page", () => {
+    expect(pages["README.md, agent accounts"]()).toContain("(docs/security-limits.md)");
+  });
+});
+
 describe("the macOS zip has one top folder (RC5)", () => {
   const script = text("packaging/macos/build-zip.sh");
 
