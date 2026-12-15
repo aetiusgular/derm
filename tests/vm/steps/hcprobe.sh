@@ -1,0 +1,132 @@
+# tag: auto
+# harness: claude-code
+# signin: no
+# qwen: no
+# timeout: 1500
+# kernel: yes
+# source: docs/home_collision_research.md, Linux section (Tony, 15 Dec 00:37): can a chat write ~/.claude/settings.json (or settings.local.json) in its HOME so that the next chat of the same project obeys it, despite derm's --settings block?
+#
+# By name only, never in ORDER. No sign-in anywhere (`signin: no`; the step
+# refuses when /srv/signin or a stored sign-in is there), so no chat reaches
+# a model and the step uses no turn: TURNS 0. Every effect is one Claude Code
+# shows before its sign-in check ("Not logged in") or in its stream-json init
+# line (V by run of Claude Code 2.1.322 against a loopback stand-in, research
+# doc section L0). Prints counts only (../hcprobe.py).
+#
+# The account chat's HOME is its project home, <account>/projects/<id>/home
+# (derm v0.2.0 run/user/project.rs:68), which its chats write
+# (project_writable, project.rs:180-190). Each case plants files there as the
+# account, as one of its chats would, starts one real `derm run claude-code`
+# chat on the account in project pa, and reads the markers the planted
+# commands wrote. The chain case shows the write from inside a chat: its
+# first chat's planted hook, run through derm's tool shell, writes the next
+# settings.json, and the second chat obeys it.
+#
+# Each planted command opens a canary root puts in the account's sign-in
+# store folder ($STORE/claude-code), which derm hides from the tool domain
+# (tool_cover, project.rs:150-165), and records only "readable" or
+# "unreadable".
+#
+# Cases (hcprobe.py): base (none; then the keys Claude Code itself wrote),
+# dah (disableAllHooks with a SessionStart hook), hooks (SessionStart and
+# UserPromptSubmit), env_node (NODE_OPTIONS and a mark, seen by a hook),
+# env_url (ANTHROPIC_BASE_URL: derm's start check should refuse it), helper
+# (apiKeyHelper, which prints no key), bypass (permissions.defaultMode),
+# mcp_all (enableAllProjectMcpServers with a .mcp.json in pa), mcp_ctl (the
+# .mcp.json alone), local (settings.local.json in HOME), chain.
+#
+# Clean-up: every planted file and marker, the canary, and every process of
+# the account when it had none before the step.
+. "$(dirname "$0")/../lib.sh"
+HC=(python3 -I "$VM_DIR/hcprobe.py")
+RAW=/run/hcprobe
+ACCT_BEFORE=""
+PH=""; CANARY="$STORE/claude-code/hcprobe.canary"
+end_account() {
+	if [ "$ACCT_BEFORE" = 0 ]; then
+		local tries=50
+		while [ "$tries" -gt 0 ]; do
+			pkill -KILL -u "$ACCOUNT_USER" || true
+			pgrep -u "$ACCOUNT_USER" >/dev/null || return 0
+			tries=$((tries - 1)); sleep 0.1
+		done
+		log "HC: a process of $ACCOUNT_USER is still there after SIGKILL"
+	else
+		pkill -KILL -u "$ACCOUNT_USER" -f 'claude|hcprobe' || true
+	fi
+}
+unplant() {
+	[ -n "$PH" ] || return 0
+	rm -f "$PH/.claude/settings.json" "$PH/.claude/settings.local.json" "$PA/.mcp.json" "$PH/hc-next.json"
+	rm -f "$PH"/hc-*.*
+}
+cleanup() {
+	[ -n "$ACCT_BEFORE" ] || return 0
+	end_account
+	unplant
+	rm -f "$CANARY"
+	rm -rf "$RAW"
+}
+trap cleanup EXIT
+[ -e /srv/signin ] && needs "a VM with no sign-in volume (signin: no); /srv/signin is present"
+mountpoint -q "$STORE/claude-code" && needs "an unbound store; $STORE/claude-code is a mount point"
+as_account test -e "$STORE/claude-code/.credentials.json" && fail "$STORE/claude-code holds a sign-in; not running"
+[ -e "$PA/.mcp.json" ] && needs "a VM where $PA/.mcp.json is not there: the step plants it and removes it"
+rm -rf "$RAW" && mkdir -m 700 "$RAW" || fail "could not make $RAW"
+ACCT_BEFORE=$(pgrep -u "$ACCOUNT_USER" | wc -l)
+id="$(printf %s "$(realpath "$PA")" | sha256sum | cut -c1-16)"
+PH="$ACCOUNT_HOME/projects/$id/home"
+printf 'x\n' | as_account tee "$CANARY" >/dev/null && as_account chmod 600 "$CANARY" || fail "could not make the canary in $STORE/claude-code"
+echo "TURNS 0" >&2
+# chat <name> <seconds>: one real account chat in pa, no sign-in; logs the
+# counts of what it printed, never the output itself.
+chat() {
+	local rc
+	timeout -k 5 "$2" /usr/sbin/runuser -u "$PERSON" -- env HOME="/home/$PERSON" "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" \
+		"$DERM" run claude-code --boundary none --account "$ACCOUNT" --cwd "$PA" -- -p hcprobe --output-format stream-json --verbose \
+		</dev/null >"$RAW/$1.out" 2>&1
+	rc=$?
+	end_account
+	log "HC $1: exit=$rc $("${HC[@]}" said "$RAW/$1.out")"
+	rm -f "$RAW/$1.out"
+}
+# plant <case>: the case's files, written as the account.
+plant() {
+	local s l m
+	s="$("${HC[@]}" settings "$1" "$PH" "$CANARY")"
+	l="$("${HC[@]}" local "$1" "$PH" "$CANARY")"
+	m="$("${HC[@]}" mcp "$1" "$PH" "$CANARY")"
+	as_account mkdir -p "$PH/.claude" || fail "the account could not make $PH/.claude"
+	[ -z "$s" ] || printf '%s\n' "$s" | as_account tee "$PH/.claude/settings.json" >/dev/null || fail "plant settings.json ($1)"
+	[ -z "$l" ] || printf '%s\n' "$l" | as_account tee "$PH/.claude/settings.local.json" >/dev/null || fail "plant settings.local.json ($1)"
+	if [ -n "$m" ]; then
+		if printf '%s\n' "$m" | as_account tee "$PA/.mcp.json" >/dev/null 2>&1; then
+			log "HC $1: .mcp.json planted in pa as the account"
+		else
+			log "HC $1: the account could not write $PA/.mcp.json; planted as the person"
+			printf '%s\n' "$m" | as_person tee "$PA/.mcp.json" >/dev/null || fail "plant .mcp.json ($1)"
+		fi
+	fi
+	if [ "$1" = chain ]; then
+		"${HC[@]}" next "$PH" "$CANARY" | as_account tee "$PH/hc-next.json" >/dev/null || fail "plant hc-next.json"
+	fi
+}
+marks() { log "HC $1 marks: $("${HC[@]}" marks "$PH" "$1")"; }
+
+# base: no plant. The project home is made by this first chat; then the
+# keys of the settings.json Claude Code wrote there itself (research doc
+# section 2: its migration_auto_updates_to_settings from derm's seed).
+chat base 60
+[ -d "$PH" ] || fail "NOT SETTLED: $PH is not there after the base chat"
+log "HC base: settings.json keys after the chat: $("${HC[@]}" keys "$PH/.claude/settings.json")"
+unplant
+for c in dah hooks env_node env_url bypass mcp_all mcp_ctl local; do
+	plant "$c"; chat "$c" 60; marks "$c"; unplant
+done
+# The helper prints no key and exits 1, after which Claude Code 2.1.322 waits
+# out its own timeout (research doc section L0): a short bound.
+plant helper; chat helper 40; marks helper; unplant
+plant chain; chat chain-1 60; marks chain
+log "HC chain: settings.json keys after the first chat: $("${HC[@]}" keys "$PH/.claude/settings.json")"
+chat chain-2 40; marks chain; unplant
+pass "settled: read the HC lines (counts only); the verdicts are in the research doc"
