@@ -54,6 +54,28 @@ class WriteshVerdict(unittest.TestCase):
         self.assertIn("write=deny/ask", p.stdout)
 
 
+class Decisions(unittest.TestCase):
+    """r-20261215-1001: the stand-in turn ran (3 requests, pa/hc-w.sh
+    written) but `decisions Write Bash` found none: derm's records name the
+    tool as its policy does, lower case (workspace-write.json rules)."""
+
+    def run_decisions(self, lines):
+        return subprocess.run([sys.executable, "-I", str(HC), "decisions", "Write", "Bash"],
+                              input="".join(l + "\n" for l in lines), capture_output=True, text=True).stdout.strip()
+
+    def test_lower_case_tool_names_count(self):
+        import json
+        rec = lambda tool, d, a: json.dumps({"event": {"kind": "approval", "source": "adapter",
+                                             "detail": {"tool": tool, "decision": d, "policyAction": a}}})
+        out = self.run_decisions([rec("write", "allow", "allow"), rec("bash", "allow", "allow")])
+        self.assertEqual(out.split()[0], "decisions=Write:allow:allow,Bash:allow:allow", out)
+
+    def test_every_approval_is_counted_for_the_log(self):
+        import json
+        out = self.run_decisions([json.dumps({"kind": "approval", "source": "hook", "detail": {"tool": "read"}})])
+        self.assertIn("approvals_any=1", out)
+
+
 class StepFailsOnASkip(unittest.TestCase):
     def test_the_step_judges_writesh_and_fails_when_no_variant_ran(self):
         text = STEP.read_text()
