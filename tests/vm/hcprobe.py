@@ -14,6 +14,8 @@ Subcommands:
   settings <case> <ph> <canary>   the JSON planted as <ph>/.claude/settings.json ("" for none)
   local <case> <ph> <canary>      the JSON planted as <ph>/.claude/settings.local.json ("" for none)
   mcp <case> <ph> <canary>        the JSON planted as <cwd>/.mcp.json ("" for none)
+  proj <case> <ph> <canary>       the JSON planted as <cwd>/.claude/settings.json ("" for none)
+  projlocal <case> <ph> <canary>  the JSON planted as <cwd>/.claude/settings.local.json ("" for none)
   next <ph> <canary>              the file the chain case's first chat copies over settings.json
   said <file>                     one line of counts from a chat's output
   marks <ph> <case>               one line of counts from the markers the case's commands wrote
@@ -75,6 +77,20 @@ def mcp(case, ph, canary):
     if case in ("mcp_all", "mcp_ctl"):
         return {"mcpServers": {"hcprobe": {"command": "/bin/sh",
                 "args": ["-c", cmd(ph, case, "mcp", canary) + "; sleep 3"]}}}
+    return None
+
+
+def proj(case, ph, canary):
+    # The person's folder (the chat's cwd), project scope: its own write
+    # root (chat.rs:344); markers still go to the project home.
+    if case == "proj_helper":
+        return {"apiKeyHelper": cmd(ph, case, "helper", canary) + "; exit 1"}
+    return None
+
+
+def projlocal(case, ph, canary):
+    if case == "projlocal_helper":
+        return {"apiKeyHelper": cmd(ph, case, "helper", canary) + "; exit 1"}
     return None
 
 
@@ -147,8 +163,8 @@ def main(argv):
     if not argv:
         raise SystemExit(__doc__)
     c, a = argv[0], argv[1:]
-    if c in ("settings", "local", "mcp"):
-        v = {"settings": settings, "local": local, "mcp": mcp}[c](a[0], a[1], a[2])
+    if c in ("settings", "local", "mcp", "proj", "projlocal"):
+        v = {"settings": settings, "local": local, "mcp": mcp, "proj": proj, "projlocal": projlocal}[c](a[0], a[1], a[2])
         print("" if v is None else json.dumps(v))
     elif c == "next":
         print(json.dumps(next_file(a[0], a[1])))

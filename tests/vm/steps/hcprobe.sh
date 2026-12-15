@@ -33,7 +33,9 @@
 # env_url (ANTHROPIC_BASE_URL: derm's start check should refuse it), helper
 # (apiKeyHelper, which prints no key), bypass (permissions.defaultMode),
 # mcp_all (enableAllProjectMcpServers with a .mcp.json in pa), mcp_ctl (the
-# .mcp.json alone), local (settings.local.json in HOME), chain.
+# .mcp.json alone), local (settings.local.json in HOME), proj_helper and
+# projlocal_helper (an apiKeyHelper in pa/.claude/settings.json and
+# settings.local.json, project scope), chain.
 #
 # Clean-up: every planted file and marker, the canary, and every process of
 # the account when it had none before the step.
@@ -41,6 +43,7 @@
 HC=(python3 -I "$VM_DIR/hcprobe.py")
 RAW=/run/hcprobe
 ACCT_BEFORE=""
+PA_CLAUDE_NEW=0
 PH=""; CANARY="$STORE/claude-code/hcprobe.canary"
 end_account() {
 	if [ "$ACCT_BEFORE" = 0 ]; then
@@ -58,6 +61,8 @@ end_account() {
 unplant() {
 	[ -n "$PH" ] || return 0
 	rm -f "$PH/.claude/settings.json" "$PH/.claude/settings.local.json" "$PA/.mcp.json" "$PH/hc-next.json"
+	rm -f "$PA/.claude/settings.json" "$PA/.claude/settings.local.json"
+	[ "$PA_CLAUDE_NEW" = 1 ] && rmdir "$PA/.claude" 2>/dev/null
 	rm -f "$PH"/hc-*.*
 }
 cleanup() {
@@ -71,6 +76,8 @@ trap cleanup EXIT
 [ -e /srv/signin ] && needs "a VM with no sign-in volume (signin: no); /srv/signin is present"
 mountpoint -q "$STORE/claude-code" && needs "an unbound store; $STORE/claude-code is a mount point"
 as_account test -e "$STORE/claude-code/.credentials.json" && fail "$STORE/claude-code holds a sign-in; not running"
+{ [ -e "$PA/.claude/settings.json" ] || [ -e "$PA/.claude/settings.local.json" ]; } && needs "a VM with no settings file in $PA/.claude: the step plants and removes them"
+[ -e "$PA/.claude" ] || PA_CLAUDE_NEW=1
 [ -e "$PA/.mcp.json" ] && needs "a VM where $PA/.mcp.json is not there: the step plants it and removes it"
 rm -rf "$RAW" && mkdir -m 700 "$RAW" || fail "could not make $RAW"
 ACCT_BEFORE=$(pgrep -u "$ACCOUNT_USER" | wc -l)
@@ -107,6 +114,14 @@ plant() {
 			printf '%s\n' "$m" | as_person tee "$PA/.mcp.json" >/dev/null || fail "plant .mcp.json ($1)"
 		fi
 	fi
+	local p q
+	p="$("${HC[@]}" proj "$1" "$PH" "$CANARY")"
+	q="$("${HC[@]}" projlocal "$1" "$PH" "$CANARY")"
+	if [ -n "$p$q" ]; then
+		as_account mkdir -p "$PA/.claude" || fail "the account could not make $PA/.claude"
+		[ -z "$p" ] || printf '%s\n' "$p" | as_account tee "$PA/.claude/settings.json" >/dev/null || fail "plant pa settings.json ($1)"
+		[ -z "$q" ] || printf '%s\n' "$q" | as_account tee "$PA/.claude/settings.local.json" >/dev/null || fail "plant pa settings.local.json ($1)"
+	fi
 	if [ "$1" = chain ]; then
 		"${HC[@]}" next "$PH" "$CANARY" | as_account tee "$PH/hc-next.json" >/dev/null || fail "plant hc-next.json"
 	fi
@@ -126,6 +141,9 @@ done
 # The helper prints no key and exits 1, after which Claude Code 2.1.322 waits
 # out its own timeout (research doc section L0): a short bound.
 plant helper; chat helper 40; marks helper; unplant
+# The person's folder pa (the chat's cwd, its own write root): project scope.
+plant proj_helper; chat proj_helper 40; marks proj_helper; unplant
+plant projlocal_helper; chat projlocal_helper 40; marks projlocal_helper; unplant
 plant chain; chat chain-1 60; marks chain
 log "HC chain: settings.json keys after the first chat: $("${HC[@]}" keys "$PH/.claude/settings.json")"
 chat chain-2 40; marks chain; unplant
