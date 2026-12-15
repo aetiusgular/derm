@@ -33,7 +33,7 @@ class WriteshVerdict(unittest.TestCase):
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
         self.assertTrue(p.stdout.startswith("not-run"), p.stdout)
 
-    def test_requests_without_a_write_decision_are_not_run(self):
+    def test_one_request_is_not_run(self):
         p = verdict("request results=0 tools=1 key=1\n", "decisions=-")
         self.assertEqual(p.returncode, 3, p.stdout)
         self.assertTrue(p.stdout.startswith("not-run"), p.stdout)
@@ -74,6 +74,20 @@ class Decisions(unittest.TestCase):
         import json
         out = self.run_decisions([json.dumps({"kind": "approval", "source": "hook", "detail": {"tool": "read"}})])
         self.assertIn("approvals_any=1", out)
+
+
+class VerdictWithTheLongerDecisionsLine(unittest.TestCase):
+    def test_extra_words_after_the_decisions_are_ignored(self):
+        log = "".join(f"request results={n} tools=1 key=1\n" for n in range(3))
+        p = verdict(log, "decisions=Write:allow:allow,Bash:allow:allow approvals_any=2 tools=write+bash")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("write=allow bash=allow", p.stdout)
+
+    def test_a_turn_with_no_recorded_decision_still_ran(self):
+        log = "".join(f"request results={n} tools=1 key=1\n" for n in range(3))
+        p = verdict(log, "decisions=- approvals_any=0 tools=-")
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("write=- bash=-", p.stdout)
 
 
 class StepFailsOnASkip(unittest.TestCase):

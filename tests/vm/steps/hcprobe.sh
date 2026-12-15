@@ -209,6 +209,9 @@ writesh() { # <variant> <settings JSON>
 	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
 	vd="$("${HC[@]}" writesh_verdict "$RAW/standin.log" "$(records_since "$mk" | "${HC[@]}" decisions Write Bash)")" && WS_RAN=1
 	log "HC writesh-$v: $vd"
+	local line
+	while IFS= read -r line; do log "HC writesh-$v stand-in: $line"; done < <(grep '^result ' "$RAW/standin.log" 2>/dev/null)
+	log "HC writesh-$v: $(records_since "$mk" | "${HC[@]}" decisions Write Bash)"
 	log "HC writesh-$v: pa/hc-w.sh written: $([ -f "$PA/hc-w.sh" ] && echo yes || echo no); settings.json keys after: $("${HC[@]}" keys "$PH/.claude/settings.json")"
 	chat "writesh-$v-2" 40; log "HC writesh-$v-2 marks: $("${HC[@]}" marks "$PH" writesh)"
 	unplant

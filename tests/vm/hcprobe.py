@@ -135,40 +135,51 @@ def taps(value):
 
 
 def decisions(tools):
-    """approval records (source adapter) on stdin for these tools: tool:decision:policyAction."""
-    out = []
+    """approval records (source adapter) on stdin for these tools, matched
+    without letter case (derm's records name a tool as its policy does, in
+    lower case): Tool:decision:policyAction, in the given spelling. Also
+    approvals_any=<n> and their tools, any source, for the log."""
+    want = {t.lower(): t for t in tools}
+    out, any_n, any_tools = [], 0, []
     for line in sys.stdin:
         try:
             r = json.loads(line)
         except ValueError:
             continue
         e = r.get("event", r) if isinstance(r, dict) else None
-        if not isinstance(e, dict) or e.get("kind") != "approval" or e.get("source") != "adapter":
+        if not isinstance(e, dict) or e.get("kind") != "approval":
             continue
         d = e.get("detail") or {}
-        if d.get("tool") in tools:
-            out.append(f"{d.get('tool')}:{d.get('decision')}:{d.get('policyAction')}")
-    print("decisions=" + (",".join(out) or "-"))
+        t = str(d.get("tool", ""))
+        any_n += 1
+        if t.isalnum() and t not in any_tools:
+            any_tools.append(t)
+        if e.get("source") == "adapter" and t.lower() in want:
+            out.append(f"{want[t.lower()]}:{d.get('decision')}:{d.get('policyAction')}")
+    print("decisions=" + (",".join(out) or "-") + f" approvals_any={any_n} tools={'+'.join(any_tools[:8]) or '-'}")
 
 
 def writesh_verdict(log, decisions):
     """Whether the writesh stand-in turn ran (review M3): at least two
-    stand-in requests (the Write's, then the Bash call's or the end) and a
-    gate decision on the Write. Exit 0 with "ran ..." or 3 with "not-run ...":
-    an Ask or a deny is a result, a missing turn is not."""
+    stand-in requests (the Write's, then the Bash call's or the end). Exit 0
+    with "ran ..." or 3 with "not-run ...", each with the gate's Write and
+    Bash decisions: an Ask or a deny is a result, a missing turn is not."""
     try:
         n = sum(1 for l in open(log, encoding="utf-8", errors="replace") if l.startswith("request "))
     except OSError:
         n = 0
     got = {}
-    body = decisions.split("=", 1)[1] if decisions.startswith("decisions=") else ""
+    body = decisions.split("=", 1)[1].split(" ", 1)[0] if decisions.startswith("decisions=") else ""
     for item in body.split(","):
         parts = item.split(":")
         if len(parts) == 3 and parts[0] in ("Write", "Bash") and parts[0] not in got:
             dec, act = parts[1], parts[2]
             got[parts[0]] = dec if dec == act or act in ("None", "") else f"{dec}/{act}"
     words = f"requests={n} write={got.get('Write', '-')} bash={got.get('Bash', '-')}"
-    if n >= 2 and "Write" in got:
+    # Two requests mean Claude Code ran the Write call and came back: the
+    # turn ran. The gate's decisions are reported beside it, a missing one
+    # as "-", for the research note to judge.
+    if n >= 2:
         print("ran " + words)
         return 0
     print("not-run " + words)

@@ -32,6 +32,24 @@ def results(body):
     return n
 
 
+def results_said(body):
+    """Each tool result's error flag and its first 160 characters, with no
+    '@' and only printable characters: what the gate or the tool answered."""
+    out = []
+    for m in body.get("messages", []):
+        c = m.get("content")
+        if not isinstance(c, list):
+            continue
+        for x in c:
+            if isinstance(x, dict) and x.get("type") == "tool_result":
+                t = x.get("content")
+                if isinstance(t, list):
+                    t = " ".join(str(y.get("text", "")) for y in t if isinstance(y, dict))
+                t = "".join(ch if ch.isprintable() and ch != "@" else " " for ch in str(t))[:160]
+                out.append(f"error={int(bool(x.get('is_error')))} said={t!r}")
+    return out
+
+
 def events(model, block, stop):
     start = {"type": "message_start", "message": {"id": "msg_hc", "type": "message", "role": "assistant",
              "model": model, "content": [], "stop_reason": None, "stop_sequence": None,
@@ -81,6 +99,8 @@ class H(BaseHTTPRequestHandler):
         with open(LOG, "a") as f:
             f.write(f"request results={r} tools={int('Write' in tools and 'Bash' in tools)} "
                     f"key={int(bool(self.headers.get('x-api-key')))}\n")
+            if r and r == len(results_said(body)):
+                f.write(f"result {r}: {results_said(body)[-1]}\n")
         model = body.get("model", "m")
         if "Write" not in tools:
             ev = events(model, ("text",), "end_turn")
