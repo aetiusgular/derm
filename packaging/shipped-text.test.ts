@@ -52,6 +52,31 @@ describe("shipped text is written for a release user", () => {
     expect(mac).toMatch(/cd derm-<version>-macos/);
     expect(mac).not.toMatch(/unzip derm-<version>-macos\.zip -d derm\b/);
   });
+
+  // v0.2.0's check after publishing (15 Dec 2026): on Tony's Mac `brew update`
+  // left the tap at the old formula while only the formula was trusted
+  // (Homebrew 6's tap trust, docs.brew.sh/Tap-Trust), so `brew upgrade` stayed
+  // on 0.1.4 with no error; and on macOS 27 Homebrew refused derm's formula
+  // until Xcode 27 and current Command Line Tools were in place. Tony's words
+  // in the published v0.2.0 notes, 00:05 and 00:14 PST.
+  const TRUST_UPDATE = "brew trust aetiusgular/tap && brew update && brew upgrade aetiusgular/tap/derm";
+
+  it("the Mac install page says how to update through Homebrew 6's tap trust", () => {
+    const mac = text("docs/install/macos.md");
+    expect(mac).toContain(TRUST_UPDATE);
+    expect(mac).toMatch(/macOS 27/);
+    expect(mac).toMatch(/Xcode 27 or later/);
+  });
+
+  it("v0.2.0's notes carry the Homebrew paragraph before the update lines", () => {
+    const notes = text("docs/release-notes.md");
+    const v020 = notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));
+    const para = v020.indexOf("**On a Mac with Homebrew:**");
+    expect(para, "the paragraph").toBeGreaterThan(-1);
+    expect(v020).toContain(TRUST_UPDATE);
+    expect(para).toBeLessThan(v020.indexOf("First derm itself:"));
+    expect(para).toBeGreaterThan(v020.indexOf("## How to update"));
+  });
 });
 
 describe("the macOS zip has one top folder (RC5)", () => {
