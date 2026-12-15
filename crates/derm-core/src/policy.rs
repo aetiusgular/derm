@@ -923,6 +923,10 @@ pub fn no_pre_hook_tool(harness: &str, tool: &str) -> bool {
 /// `noGateRecord` check reads it (review F6R-1).
 pub const GATE_ROUTE_SESSION_FLAGS: &str = "session-flags";
 
+/// `run.start`'s `gate.route` where derm's gate is in root's policy file,
+/// bound read-only into an account chat that a program drives (G4).
+pub const GATE_ROUTE_POLICY_FILE: &str = "policy-file";
+
 /// Whether `tool` (a normalized name) is a code tool of `harness`.
 pub fn code_tool(harness: &str, tool: &str) -> bool {
     CODE_TOOLS

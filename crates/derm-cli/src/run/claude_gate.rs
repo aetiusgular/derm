@@ -638,6 +638,14 @@ pub fn block_for(words: &[String], derm: &str, chat: Option<[&str; 2]>, account:
             }
         }
         out.insert("disableClaudeAiConnectors".into(), Value::Bool(true));
+        // Finding B of the lane 4 review (G4): Remote Control is a driver
+        // channel. 2.1.322's settings table: "Disable Remote Control
+        // (claude.ai/code, `claude remote-control`, `--remote-control`/`--rc`,
+        // auto-start, and the in-session toggle)", a restrictive key
+        // (`{path:["disableRemoteControl"],restrictive:!0}`); each way in
+        // reads the merged settings (`getSettingsWithErrors().settings.
+        // disableRemoteControl===!0`), which hold this flag source.
+        out.insert("disableRemoteControl".into(), Value::Bool(true));
     }
     // C41, run against 2.1.339: empty here, each is off whatever derm's own
     // environment or the person's settings file says, also when the file is
@@ -1001,6 +1009,71 @@ pub fn name_bridge(args: &mut [String], folder: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// G4: what derm's policy file sets for an agent account's chats that a
+/// program drives: the gate, with `layer` in its arguments, and the parts of
+/// [`block_for`] such a program could change on its own. Claude Code puts a
+/// policy file's `env` over every other source's.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn policy_settings(derm: &str, layer: [&str; 2], prefix: &str) -> Value {
+    let mut env = Map::new();
+    for (k, v) in ACCOUNT_ENV {
+        env.insert(k.to_string(), json!(v));
+    }
+    for k in ACCOUNT_LOADER.iter().chain(&HOOKS_OFF_VARS) {
+        env.insert(k.to_string(), json!(""));
+    }
+    env.insert("CLAUDE_CODE_SHELL_PREFIX".into(), json!(prefix));
+    json!({
+        "hooks": hooks(derm, Some(layer)),
+        "env": env,
+        "enabledPlugins": {PLUGIN: false},
+        "disableAllHooks": false,
+        "crossSessionInbound": "refuse",
+        "disableClaudeAiConnectors": true,
+        // Finding B of the lane 4 review: no Remote Control (`block_for`).
+        "disableRemoteControl": true,
+        // C50: no hook of the driver's, the project's or a plugin's runs.
+        "allowManagedHooksOnly": true,
+    })
+}
+
+/// G4: takes derm's own hooks out of its block, the last `--settings` before
+/// any `--`, since root's policy file holds them: one gate, one record for
+/// each call. The person's hooks stay.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn drop_own_hooks(args: &mut [String]) -> Result<(), String> {
+    let end = args.iter().position(|w| w == "--").unwrap_or(args.len());
+    let at = args[..end].iter().rposition(|w| w == "--settings");
+    let text = at.and_then(|i| args[..end].get_mut(i + 1));
+    let text = text.ok_or("internal: derm's --settings block is not in Claude Code's arguments")?;
+    let mut block: Value = serde_json::from_str(text)
+        .map_err(|e| format!("internal: derm's --settings block: {e}"))?;
+    let own = |h: &Value| {
+        let words = h.get("args").and_then(Value::as_array);
+        words.is_some_and(|w| w.starts_with(&["hook".into(), "claude-code".into()]))
+    };
+    let mut dropped = 0;
+    for event in ["PreToolUse", "PostToolUse"] {
+        let Some(groups) = block["hooks"][event].as_array_mut() else {
+            continue;
+        };
+        groups.retain_mut(|g| {
+            let Some(list) = g.get_mut("hooks").and_then(Value::as_array_mut) else {
+                return true;
+            };
+            let before = list.len();
+            list.retain(|h| !own(h));
+            dropped += before - list.len();
+            before == 0 || !list.is_empty()
+        });
+    }
+    if dropped < 2 {
+        return Err("internal: derm's hooks are not in its --settings block".into());
+    }
+    *text = block.to_string();
+    Ok(())
+}
+
 /// Adds derm's block as the last `--settings` of Claude Code's arguments.
 /// Call it after every other edit of Claude Code's `--settings`: the
 /// Standard tier's and the OTel export's.
@@ -1103,6 +1176,37 @@ mod tests {
         assert_eq!(b["env"]["DISABLE_AUTOUPDATER"], "0", "{b}");
         assert!(b["env"].get("DISABLE_UPDATES").is_none(), "{b}");
         assert_eq!(b["disableClaudeAiConnectors"], false, "{b}");
+    }
+
+    /// Finding B of the lane 4 review (G4): Claude Code 2.1.322's Remote
+    /// Control is a driver channel. `disableRemoteControl` turns off every way
+    /// it opens (its settings table describes it so) and is a restrictive key
+    /// (`{path:["disableRemoteControl"],restrictive:!0}`). derm's flag block
+    /// for an account chat and root's policy file for a driven one set it
+    /// true, whatever the chat's own `--settings` says.
+    #[test]
+    fn g4_b_an_account_chats_block_and_roots_policy_turn_remote_control_off() {
+        let words = vec![
+            "--settings".to_string(),
+            r#"{"disableRemoteControl":false}"#.to_string(),
+        ];
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            true,
+        );
+        assert_eq!(b["disableRemoteControl"], true, "{b}");
+        // A person's own chat: unchanged.
+        let b = block_for(
+            &words,
+            "/usr/local/bin/derm",
+            Some(["--run-chat", "c1"]),
+            false,
+        );
+        assert_eq!(b["disableRemoteControl"], false, "{b}");
+        let p = policy_settings("/usr/local/bin/derm", ["--layer", "g"], "/p");
+        assert_eq!(p["disableRemoteControl"], true, "{p}");
     }
 
     /// Review R1 and R2 (red first; rules case RV-1): the variables derm
@@ -2053,5 +2157,27 @@ mod tests {
             assert_eq!(read(&json!({"env": {name: "0"}}).to_string()), Ok(()));
         }
         assert_eq!(read(r#"{"env":{"KEEP":"1"}}"#), Ok(()));
+    }
+
+    /// G4: derm's block without derm's hooks, whose place root's policy file
+    /// takes. Every other setting and the person's own hooks stay.
+    #[test]
+    fn g4_only_derms_own_hooks_leave_its_block() {
+        let theirs = json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]});
+        let user = json!({"hooks": {"PreToolUse": [theirs]}, "model": "m"}).to_string();
+        let whole = block(
+            &s(&["--settings", &user]),
+            "/d/derm",
+            Some(["--run-chat", "c"]),
+        );
+        let mut args = s(&["-p", "x", "--settings", &whole.to_string(), "--", "y"]);
+        drop_own_hooks(&mut args).unwrap();
+        let got: Value = serde_json::from_str(&args[3]).unwrap();
+        let mut want = whole;
+        want["hooks"] = json!({"PreToolUse": [theirs], "PostToolUse": []});
+        assert_eq!(got, want);
+        assert_eq!((args[2].as_str(), args[5].as_str()), ("--settings", "y"));
+        assert!(drop_own_hooks(&mut args).is_err(), "none of derm's left");
+        assert!(drop_own_hooks(&mut s(&["-p", "x"])).is_err());
     }
 }

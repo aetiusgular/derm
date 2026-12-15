@@ -3090,3 +3090,205 @@ fn f1_the_tool_spec_carries_no_codex_listing() {
     assert!(st.inner.codex_mcp.is_some());
     assert_eq!(st.tool.unwrap().codex_mcp, None);
 }
+
+/// G4: root's policy folder goes into the layer read-only, after every other
+/// bind, with the hook's own chat in the tool folder; with none, the layer
+/// is what it was.
+#[test]
+fn g4_the_policy_file_is_bound_last_and_the_chat_is_in_the_tool_folder() {
+    let plain = argv(&layer(true), &[], None);
+    let gate = LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    };
+    let with = Layer {
+        policy: Some(["/r/codex".into(), "/etc/codex".into()]),
+        gate: Some(gate.clone()),
+        ..layer(true)
+    };
+    let a = argv(&with, &[], None);
+    assert_eq!(a[..plain.len()], plain);
+    assert_eq!(a[plain.len()..], ["--ro-bind", "/r/codex", "/etc/codex"]);
+    let json = serde_json::to_value(layer(true)).unwrap();
+    assert!(json.get("policy").is_none() && json.get("gate").is_none());
+    let back: Layer = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
+    let of = |l: &Layer| {
+        let mut files = tool_files(l, "/d", "/t", vec![]).into_iter();
+        files.find(|(n, _)| *n == GATE_FILE).map(|(_, b)| b)
+    };
+    assert_eq!(of(&layer(true)), None);
+    let read: LayerChat = serde_json::from_slice(&of(&with).unwrap()).unwrap();
+    assert_eq!(read, gate);
+}
+
+/// G4, run with the real bubblewrap and the chat's Landlock
+/// domain: the chat reads root's file at its place in `/etc`, and can
+/// neither write, replace nor unmount it.
+#[test]
+fn g4_a_chat_reads_the_bound_policy_file_and_cannot_change_it() {
+    let Some(derm) = ready() else { return };
+    let at = "/etc/opt";
+    if !std::path::Path::new(at).is_dir() {
+        eprintln!("not run: no {at} to bind over");
+        return;
+    }
+    let t = Tree::new();
+    t.own();
+    let from = t.p("policy");
+    std::fs::create_dir(&from).unwrap();
+    std::fs::write(format!("{from}/p"), "roots-policy").unwrap();
+    let mut spec = chat(&t, true);
+    let dir = spec.mount.as_ref().unwrap().tool_dir().unwrap();
+    let script = format!(
+        "echo read=$(cat {at}/p); \
+         (echo x >> {at}/p) 2>/dev/null && echo write=1 || echo write=0; \
+         mv {at}/p {at}/q 2>/dev/null && echo move=1 || echo move=0; \
+         touch {at}/new 2>/dev/null && echo make=1 || echo make=0; \
+         umount {at} 2>/dev/null && echo umount=1 || echo umount=0; \
+         echo gate=$({dir}/bash -c 'cat {dir}/{GATE_FILE}'); \
+         echo mount=$({dir}/bash -c 'grep \" {dir}/{GATE_FILE} ro\" /proc/self/mountinfo | wc -l'); \
+         (echo x > {dir}/{GATE_FILE}) 2>/dev/null && echo forge=1 || echo forge=0; \
+         mv {dir}/{GATE_FILE} {dir}/g 2>/dev/null && echo swap=1 || echo swap=0; \
+         mv {dir} {dir}2 2>/dev/null && echo away=1 || echo away=0"
+    );
+    let without = run_chat(&derm, &spec, &script).unwrap();
+    assert_ne!(kv(&without.1)["read"], "roots-policy", "{without:?}");
+    let layer = spec.mount.as_mut().unwrap();
+    layer.policy = Some([from.clone(), at.into()]);
+    layer.gate = Some(LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    });
+    let (code, text) = run_chat(&derm, &spec, &script).unwrap();
+    let got = kv(&text);
+    assert_eq!((code, got["read"].as_str()), (0, "roots-policy"), "{text}");
+    for k in ["write", "move", "make", "umount", "forge", "swap", "away"] {
+        assert_eq!(got[k], "0", "{k}: {text}");
+    }
+    assert_eq!(got["gate"], r#"{"bridge":"/b","chat":"c"}"#, "{text}");
+    assert_eq!(got["mount"], "1", "a read-only mount of its own: {text}");
+    let now = std::fs::read_to_string(format!("{from}/p")).unwrap();
+    assert_eq!(now, "roots-policy");
+}
+
+/// Review B-2: a driven Codex chat's tool folder holds derm's hook shell, an
+/// entry like the others; no other chat's does.
+#[test]
+fn g4_b2_a_driven_codex_layer_has_derms_hook_shell() {
+    let gate = Some(LayerChat {
+        bridge: "/b".into(),
+        chat: "c".into(),
+    });
+    let driven = Layer {
+        gate: gate.clone(),
+        ..layer(true).for_codex()
+    };
+    let has = |l: &Layer| {
+        l.entry_names()
+            .iter()
+            .any(|(n, r)| *n == HOOK_SHELL && *r == Role::Hook)
+    };
+    assert!(has(&driven));
+    assert!(!has(&layer(true).for_codex()), "not driven");
+    assert!(
+        !has(&Layer {
+            gate,
+            ..layer(true)
+        }),
+        "not Codex"
+    );
+    let files = tool_files(&driven, "/d/derm", "/t", vec![]);
+    let (_, script) = files.iter().find(|(n, _)| *n == HOOK_SHELL).unwrap();
+    assert!(String::from_utf8_lossy(script).starts_with("#!/d/derm --derm-tool-entry=hook:/t\n"));
+}
+
+/// Review B-2, run with the real helper, bubblewrap and Landlock: derm's hook
+/// shell runs the line it is given and nothing else, in the tool domain. A
+/// login start-up file in the home, `BASH_ENV` and an exported function, each
+/// of which a plain `bash -lc` runs first (shown here, the control), do not
+/// run, and the sign-in store is out of reach.
+#[test]
+fn g4_b2_derms_hook_shell_reads_no_start_up_file() {
+    let Some(derm) = ready() else { return };
+    let t = Tree::new();
+    let home = t.p("acct/projects/aaaaaaaaaaaaaaaa/home");
+    let seen = t.p("chat/seen");
+    for f in [".bash_profile", ".bash_login", ".profile", "env.sh"] {
+        std::fs::write(format!("{home}/{f}"), format!("printf '{f} ' >> {seen}\n")).unwrap();
+    }
+    t.own();
+    let mut spec = chat(&t, true);
+    let l = spec.mount.take().unwrap().for_codex();
+    spec.mount = Some(Layer {
+        gate: Some(LayerChat {
+            bridge: "/b".into(),
+            chat: "c".into(),
+        }),
+        ..l
+    });
+    let dir = spec.mount.as_ref().unwrap().tool_dir().unwrap();
+    let store = t.p("acct/signin/claude-code/.credentials.json");
+    let line =
+        format!("true; echo line; cat {store} >/dev/null 2>&1 && echo store=1 || echo store=0");
+    let run = |shell: &str| {
+        format!(
+            "env HOME={home} BASH_ENV={home}/env.sh 'BASH_FUNC_true%%=() {{ printf \"fn \" >> {seen}; }}' {shell} -lc '{line}'"
+        )
+    };
+    let script = format!(
+        "{}; echo ---; {}",
+        run("/bin/bash"),
+        run(&format!("{dir}/{HOOK_SHELL}"))
+    );
+    let (code, out) = run_chat_as(&derm, &spec, "/bin/bash", &script).expect("ran");
+    let (plain, ours) = out.split_once("---\n").unwrap_or_else(|| panic!("{out}"));
+    let seen_now = std::fs::read_to_string(&seen).unwrap_or_default();
+    // The control: a plain login bash ran each of them first.
+    for f in [".bash_profile", "env.sh", "fn"] {
+        assert!(
+            seen_now.contains(f),
+            "the control did not run {f}: {seen_now:?} {plain}"
+        );
+    }
+    assert!(
+        plain.contains("store=1"),
+        "the control is in the chat's domain: {plain}"
+    );
+    std::fs::remove_file(&seen).unwrap();
+    let (_, again) = run_chat_as(
+        &derm,
+        &spec,
+        "/bin/bash",
+        &run(&format!("{dir}/{HOOK_SHELL}")),
+    )
+    .expect("ran");
+    assert_eq!(code, 0, "{out}");
+    for o in [ours, again.as_str()] {
+        assert_eq!(o, "line\nstore=0\n", "{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&seen).ok(),
+        None,
+        "nothing ran first"
+    );
+}
+
+/// G4 v3, item 2: the cover over the project home's `remote-settings.json`
+/// is dropped (kept on `opt/g4-cover-kept`). With driven Claude Code chats
+/// refused on accounts (C48), it reached only undriven chats, where it hid a
+/// Team or Enterprise organization's saved settings from C41's start check
+/// (review: standing high on `mount/mod.rs:348`). An account chat's layer
+/// binds nothing over the project home's `.claude`.
+#[test]
+fn v3_2_an_account_chats_layer_lays_nothing_over_the_project_homes_claude_folder() {
+    let l = layer(true);
+    let json = serde_json::to_string(&l).unwrap();
+    assert!(!json.contains("home/.claude"), "{json}");
+    let a = argv(&l, &[], None);
+    assert!(
+        !a.iter()
+            .any(|w| w.ends_with("/home/.claude") || w.contains("remote-settings")),
+        "{a:?}"
+    );
+}

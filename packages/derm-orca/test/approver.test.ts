@@ -282,16 +282,22 @@ describe("derm-orca (step S5)", () => {
     expect(dm.lines.filter((l) => (l as { op: string }).op === "approver")).toEqual([]);
   });
 
-  it("c38 the status bar says a chat's gate can be turned off, within Orca's limits", () => {
+  it("c38 the status bar names a chat a program drives and where its gate comes from, within Orca's limits", () => {
     expect(statusItem(0, true, 0).text).toBe("derm");
     expect(statusItem(2, true, 0).text).toBe("derm: 2 asks");
+    // Changed for G4 v3 (review X-1 of a7a8c9d1): a chat a program drives
+    // on an account has root's policy file as its gate, which the program
+    // cannot change, as derm's own start line says; it said the gate "can be
+    // turned off", true before G4.
     const one = statusItem(0, true, 1);
-    expect(one.text).toBe("derm: 1 chat's gate can be turned off");
+    expect(one.text).toBe("derm: 1 chat driven by a program");
     expect(one.tone).toBe("warning");
-    expect(one.tooltip).toContain("derm: 1 chat's gate can be turned off by the program driving it");
+    expect(one.tooltip).toContain("derm: 1 chat driven by a program: its gate is root's policy file, which the program cannot change");
+    expect(one.tooltip).toContain("what the program does by itself is not gated");
+    expect(one.tooltip).not.toContain("can be turned off");
     const both = statusItem(2, true, 3);
-    expect(both.text).toBe("derm: 2 asks, 3 chats' gate can be turned off");
-    expect(both.tooltip).toContain("derm: 3 chats' gate can be turned off by the program driving them");
+    expect(both.text).toBe("derm: 2 asks, 3 chats driven by a program");
+    expect(both.tooltip).toContain("derm: 3 chats driven by a program: its gate is root's policy file");
     expect(both.tooltip).toContain("Open the derm panel to answer");
     // Not connected: nothing is known of any chat.
     expect(statusItem(0, false, 3).text).toBe("derm: not connected");
@@ -322,11 +328,13 @@ describe("derm-orca (step S5)", () => {
     };
     const a = activate(orca, { HOME: home }, 30)!;
     cleanups.push(() => a.stop());
-    await until(() => bar.at(-1)?.text === "derm: 1 chat's gate can be turned off");
+    // Changed for G4 v3 (review X-1 of a7a8c9d1): the item names the chat as
+    // driven; it said its gate "can be turned off".
+    await until(() => bar.at(-1)?.text === "derm: 1 chat driven by a program");
     expect(posts.at(-1)?.driven).toBe(1);
     // An ask still comes and is still answered in order.
     dm.push(signinPush);
-    await until(() => bar.at(-1)?.text === "derm: 1 ask, 1 chat's gate can be turned off");
+    await until(() => bar.at(-1)?.text === "derm: 1 ask, 1 chat driven by a program");
     dm.reply({ ok: false, error: "no such request, or it was answered or timed out" });
     expect((await a.answer("signin-1", "derm-c1", false)).error).toContain("no such request");
     // The chat ends.

@@ -108,6 +108,15 @@ pub(crate) struct Spec {
     /// its setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_home: Option<String>,
+    /// SI-1 F3: set for a sign-in command only (`derm agents login`,
+    /// `logout`, `status`): its own temporary folder, `<account home>/
+    /// signin/.tmp`. As the account and before the domain, `derm landlock`
+    /// makes it when it is missing and refuses one that is a link, not a
+    /// folder, not the account's or not 0700 (`setup::signin_tmp`); the
+    /// command then starts in `/`, not the person's working folder, with
+    /// `TMPDIR` and `CLAUDE_CODE_TMPDIR` set to it ([`harness_command`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signin_tmp: Option<String>,
 }
 
 /// What [`apply`] put in place.
@@ -250,6 +259,7 @@ pub(crate) fn project_spec(p: &ProjectPaths) -> Spec {
         resolved: false,
         codex_mcp: None,
         codex_home: None,
+        signin_tmp: None,
     }
 }
 
@@ -301,6 +311,7 @@ pub(crate) fn chat_spec(p: &ChatPaths) -> Spec {
         resolved: false,
         codex_mcp: None,
         codex_home: None,
+        signin_tmp: None,
     }
 }
 
@@ -624,11 +635,94 @@ fn codex_home_stops(spec: &Spec, argv: &[String]) -> Option<u8> {
     Some(126)
 }
 
+/// SI-1 F1: what stops a Codex sign-in command ([`Spec::codex_home`] set)
+/// before anything else runs: C47's `.env` first, with its own words
+/// ([`codex_home_stops`]); then anything in the store the sign-in does not
+/// make itself ([`setup::codex_store_refusal`]); then any other process of
+/// the account, from `others` ([`other_processes`]), which could write the
+/// store after this check ([`setup::account_busy_refusal`]), or a list that
+/// cannot be read. A chat's command is not stopped here.
+fn sign_in_stops(
+    spec: &Spec,
+    argv: &[String],
+    others: &dyn Fn() -> Result<Vec<u32>, String>,
+) -> Option<u8> {
+    if let Some(code) = codex_home_stops(spec, argv) {
+        return Some(code);
+    }
+    let home = spec.codex_home.as_deref()?;
+    let why = setup::codex_store_refusal(home)
+        .and_then(|()| others())
+        .and_then(|pids| setup::account_busy_refusal(&pids))
+        .err()?;
+    eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
+    Some(126)
+}
+
+/// Every other process of this account: its pids by real, effective or
+/// saved uid (`kinfo::processes_of`, `/proc/<pid>/status`), not this one,
+/// and not a zombie, which runs no code. An error when `/proc` cannot be
+/// read: the caller refuses.
+fn other_processes() -> Result<Vec<u32>, String> {
+    // SAFETY: geteuid takes no arguments and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let this = std::process::id();
+    Ok(derm_core::kinfo::processes_of(me)?
+        .into_iter()
+        .filter(|o| o.pid != this && !o.zombie)
+        .map(|o| o.pid)
+        .collect())
+}
+
+/// SI-1 F3: for a sign-in command ([`Spec::signin_tmp`] set), its own
+/// temporary folder made or checked as the account ([`setup::signin_tmp`]),
+/// and the variables that send the harness's temporary files there in place
+/// of the `/tmp` every chat of the account shares: `TMPDIR`, and Claude
+/// Code's own `CLAUDE_CODE_TMPDIR` (docs/si1_signin_research.md, review
+/// L3). Nothing for a chat's command.
+fn signin_start(spec: &Spec) -> Result<Vec<(String, String)>, String> {
+    let Some(tmp) = &spec.signin_tmp else {
+        return Ok(Vec::new());
+    };
+    setup::signin_tmp(tmp)?;
+    Ok(["TMPDIR", "CLAUDE_CODE_TMPDIR"]
+        .iter()
+        .map(|k| (k.to_string(), tmp.clone()))
+        .collect())
+}
+
+/// The harness's command: `argv` with `extra` in its environment and the
+/// spec variable removed. SI-1 F3: a sign-in command starts in `/`, which
+/// only root changes, never in the person's working folder, whose
+/// `.claude/settings.json` a chat of the account may have written (`/tmp`,
+/// `/var/tmp`, `/dev/shm`); a chat's keeps its own working folder.
+fn harness_command(
+    spec: &Spec,
+    argv: &[String],
+    extra: &[(String, String)],
+) -> std::process::Command {
+    let mut c = std::process::Command::new(&argv[0]);
+    c.args(&argv[1..])
+        .envs(extra.iter().cloned())
+        .env_remove(SPEC_VAR);
+    if spec.signin_tmp.is_some() {
+        c.current_dir("/");
+    }
+    c
+}
+
 pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     use std::os::unix::process::CommandExt;
-    if let Some(code) = codex_home_stops(spec, argv) {
+    if let Some(code) = sign_in_stops(spec, argv, &other_processes) {
         return code;
     }
+    let mut extra = match signin_start(spec) {
+        Ok(env) => env,
+        Err(why) => {
+            eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
+            return 126;
+        }
+    };
     if spec.check_network {
         if let Err(why) = netcheck::check() {
             eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
@@ -637,10 +731,9 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
     }
     // As the account, before the domain: the project's folders, the
     // sign-in links and the gateway entries (lane PA, step P2).
-    let mut extra: Vec<(String, String)> = Vec::new();
     if let Some(s) = &spec.setup {
         match setup::make(s) {
-            Ok(env) => extra = env,
+            Ok(env) => extra.extend(env),
             Err(why) => {
                 eprintln!("derm {SUBCOMMAND}: {why}; not starting {}", argv[0]);
                 return 126;
@@ -703,11 +796,7 @@ pub(crate) fn enter(spec: &Spec, argv: &[String]) -> u8 {
         }
         None => argv,
     };
-    let err = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .envs(extra)
-        .env_remove(SPEC_VAR)
-        .exec();
+    let err = harness_command(spec, argv, &extra).exec();
     eprintln!("derm {SUBCOMMAND}: {}: {err}", argv[0]);
     127
 }

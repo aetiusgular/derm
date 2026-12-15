@@ -39,6 +39,10 @@ const MANIFESTS = [
   "packages/derm-claude-plugin/.claude-plugin/plugin.json",
   "packages/derm-codex-plugin/.codex-plugin/plugin.json",
   "packages/derm-gemini-extension/gemini-extension.json",
+  // Orca reads it when the plugin loads (`orca plugin dev load packages/derm-orca`);
+  // v0.2.0 is the first release that holds derm-orca. Its package.json stays
+  // private at 0.0.0.
+  "packages/derm-orca/orca-plugin.json",
 ];
 
 describe("one release version", () => {

@@ -9,6 +9,7 @@
 //! derm agents status [--account <slug>]
 //! derm agents logout <harness> [--account <slug>]
 //! derm agents installer <folder>
+//! sudo derm agents policy <slug> --write
 //! ```
 //!
 //! - `add` prints the installer line and runs it under `sudo` only after a
@@ -61,13 +62,14 @@ use std::process::{Command, Stdio};
 use crate::connect::write::{Confirm, Tty};
 use registry::Account;
 
-pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer> ...
+pub const USAGE: &str = "usage: derm agents <add|list|login|status|logout|installer|policy> ...
   derm agents add <slug> --subscription <label> [--print]
   derm agents list
   derm agents login <claude-code|codex> [--account <slug>]
   derm agents status [--account <slug>]
   derm agents logout <claude-code|codex> [--account <slug>]
-  derm agents installer <folder>";
+  derm agents installer <folder>
+  sudo derm agents policy <slug> --write   (Linux)";
 
 /// The installer this derm runs: lane L2's package
 /// (`packaging/linux/agent-user/`, plans/parallel_build_accounts.md section
@@ -404,6 +406,12 @@ pub(crate) const ACCOUNT_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 pub(crate) const CLAUDE_NO_UPDATES: &[(&str, &str)] =
     &[("DISABLE_AUTOUPDATER", "1"), ("DISABLE_UPDATES", "1")];
 
+/// SI-1 F2: Claude Code's root option with an empty list, one argv word as
+/// 2.1.322 writes it itself (`Zjs`; `cVn("")` gives `[]`, binary @283677033,
+/// docs/si1_signin_research.md section 1.1): no user, project or local
+/// settings; derm's `--settings` block and managed policy still apply.
+pub(crate) const SETTING_SOURCES_NONE: &str = "--setting-sources=";
+
 #[cfg(target_os = "linux")]
 fn harness_install(program: &str) -> Result<String, String> {
     crate::run::user::chat::root_install(program, ACCOUNT_PATH).map(|(p, _)| p)
@@ -441,6 +449,11 @@ fn login_spec(a: &Account, harness: &str) -> String {
         require_scopes: true,
     });
     spec.codex_home = (harness == "codex").then(|| signin::store_dir(&a.home, harness));
+    // SI-1 F3: the sign-in's own temporary folder, not the `/tmp` every
+    // chat of the account writes; `derm landlock` makes or checks it as the
+    // account and starts the command in `/` with `TMPDIR` and
+    // `CLAUDE_CODE_TMPDIR` there.
+    spec.signin_tmp = Some(derm_core::project::layout::signin_tmp(&a.home));
     serde_json::to_string(&spec).unwrap_or_default()
 }
 
@@ -586,6 +599,10 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
     if verb == Some("installer") {
         return write_package(ctx, &args[1..]);
     }
+    #[cfg(target_os = "linux")]
+    if verb == Some("policy") {
+        return policy(ctx, &args[1..]);
+    }
     if verb == Some("macos-probe") {
         // Lane B2's request 2: run as the account by `agents_check`
         // through derm's root copy; the line is the check's to parse.
@@ -636,6 +653,48 @@ pub(crate) fn run(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
         Some("login") => login(ctx, rest),
         Some("logout") => logout(ctx, rest),
         _ => status(ctx, rest),
+    }
+}
+
+/// `policy <slug>` prints the account's policy files (G4,
+/// `run/user/policy_file.rs`); with `--write`, as root, writes them.
+#[cfg(target_os = "linux")]
+fn policy(ctx: &mut Ctx<'_>, args: &[String]) -> u8 {
+    use crate::run::user::{chat::helper_binary, policy_file};
+    let (slug, write) = match args {
+        [s] => (s, false),
+        [s, w] if w == "--write" => (s, true),
+        _ => return fail(ctx, 2, "policy takes <slug> [--write]"),
+    };
+    let Some(home) = accounts(ctx)
+        .into_iter()
+        .find(|a| a.slug == *slug)
+        .map(|a| a.home)
+    else {
+        return fail(ctx, 1, &format!("no account {slug}"));
+    };
+    let derm = match helper_binary() {
+        Ok(d) => d,
+        Err(why) => return fail(ctx, 1, &why),
+    };
+    if !write {
+        for harness in ["claude-code", "codex"] {
+            let text = policy_file::text(harness, &derm, &home).unwrap_or_default();
+            let _ = writeln!(ctx.out, "{harness}:\n{text}");
+        }
+        return 0;
+    }
+    if derm_core::runtime::current_uid() != 0 {
+        return fail(ctx, 1, "policy --write runs as root, with sudo");
+    }
+    match policy_file::write(policy_file::Place::system(), slug, &derm, &home) {
+        Ok(said) => {
+            for line in said {
+                let _ = writeln!(ctx.out, "{line}");
+            }
+            0
+        }
+        Err(why) => fail(ctx, 1, &why),
     }
 }
 
@@ -1761,14 +1820,29 @@ fn as_account(
             env.insert((*k).to_string(), serde_json::Value::from(""));
         }
         env.insert("PATH".into(), serde_json::Value::from(path.as_str()));
+        // SI-1 F2: no user, project or local settings at all, so a settings
+        // file a chat of the account left where the sign-in looks (a
+        // project `apiKeyHelper` under `/tmp/.claude`, which 2.1.322 runs in
+        // a non-interactive session) is never read; only this block and
+        // managed policy apply. One word, as Claude Code writes it itself
+        // (`--setting-sources=<list>`; the empty list is `[]`, and
+        // `flagSettings` and `policySettings` are always added,
+        // docs/si1_signin_research.md section 1.1).
         vec![
             "--settings".to_string(),
             serde_json::json!({ "env": env }).to_string(),
+            SETTING_SOURCES_NONE.to_string(),
         ]
     } else {
         Vec::new()
     };
     let mut c = sudo(ctx);
+    // SI-1 F3: sudo, and so `derm landlock` and the harness, start in `/`,
+    // which only root changes, never in the person's working folder, where
+    // a chat of the account may have left a `.claude/settings.json` (`/tmp`,
+    // `/var/tmp`, `/dev/shm`; docs/si1_signin_research.md section 2.4).
+    // `derm landlock` starts the harness in `/` again itself.
+    c.current_dir("/");
     c.env(crate::agents::LANDLOCK_SPEC_VAR, login_spec(a, h.id));
     let mut keep = crate::agents::LANDLOCK_SPEC_VAR.to_string();
     if let Some(url) = proxy {

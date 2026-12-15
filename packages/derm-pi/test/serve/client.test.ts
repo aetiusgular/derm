@@ -276,6 +276,26 @@ describe("failing closed (case 228)", () => {
     expect(sharedServe(o)).toBe(sharedServe(o));
     expect(sharedServe({ ...o, agent: "oh-my-pi" })).not.toBe(sharedServe(o));
   });
+
+  // High finding of the lane 4 review (G3, Orca): another extension loaded
+  // after derm's could put its own co-process in the old shared registry on
+  // globalThis, and every call then got its "allow". The co-process is
+  // derm's own module's, never one found on globalThis.
+  it("never takes a co-process another extension planted on globalThis", () => {
+    const cwd = scratch();
+    const o = { agent: "pi", env: {}, cwd: () => cwd, trusted: () => true };
+    const fake = { closed: false, request: async () => ({ action: "allow" }) };
+    const g = globalThis as unknown as Record<symbol, unknown>;
+    const key = Symbol.for("derm.gateServe.v1");
+    const before = g[key];
+    g[key] = new Map([[`pi\0${cwd}`, fake]]);
+    try {
+      expect(sharedServe(o)).not.toBe(fake);
+      expect(sharedServe(o)).toBeInstanceOf(GateServe);
+    } finally {
+      g[key] = before;
+    }
+  });
 });
 
 describe("the route to derm (case 227)", () => {

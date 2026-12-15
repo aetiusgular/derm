@@ -80,7 +80,7 @@ export interface GateOptions {
   home?: string;
 }
 
-/** The co-process this host process shares for `cwd` (src/serve/client.ts). */
+/** This extension's own co-process for `cwd` (src/serve/client.ts), never one found on globalThis. */
 export function defaultServe(env: Record<string, string | undefined>, cwd: string, harness: string): GateServe {
   return sharedServe({ agent: harness, env, cwd: () => cwd, trusted: ownedByTrusted });
 }

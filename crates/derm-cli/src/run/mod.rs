@@ -36,6 +36,8 @@ pub(crate) mod claude_json;
 pub(crate) mod harness;
 // G2a line 6: the bridge's mutation switches, read only in the test build.
 pub(crate) mod mutation;
+// Tony's contract changes to G4 (13 Dec 09:54, 15:48): a driven chat of your own.
+pub(crate) mod own_driven;
 pub(crate) mod plan;
 mod policy_log;
 mod preflight;
@@ -1881,6 +1883,31 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
         }
     } else {
         eprintln!("derm run: --no-daemon: no chat token, no feed, nothing recorded");
+    }
+    // Tony's contract changes to G4 (13 Dec 09:54, 15:48): a Codex or
+    // Claude Code chat of your own that a program drives is said, not
+    // refused, under sbx too, and so is a `.env` in your Codex home outside
+    // sbx, by its last-changed time only (`own_driven`).
+    {
+        #[cfg(target_os = "linux")]
+        let on_account = account.is_some();
+        #[cfg(target_os = "macos")]
+        let on_account = mac_account.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let on_account = false;
+        let codex_home = own_driven::codex_home(
+            std::env::var("CODEX_HOME").ok().as_deref(),
+            Path::new(&home),
+        );
+        for line in own_driven::lines_for(
+            a.harness.id,
+            on_account,
+            a.boundary == Boundary::Sbx,
+            &a.rest,
+            &codex_home,
+        ) {
+            eprintln!("{line}");
+        }
     }
     let gateway = a
         .gateway_url

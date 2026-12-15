@@ -241,12 +241,14 @@ pub(crate) struct LoginSpec<'a> {
 
 /// The line `derm agents login` (and `logout`) runs: `/usr/bin/sudo -n --
 /// <helper> --login --account derm-<slug> --home <home> --store <store>
-/// --plan <file> -- <harness> [<Claude Code's flag block>] <words>`. Every
-/// program by its root-owned path (C6), every path plain; no sudo option but
-/// `-n`, no `NAME=value` word, no secret (C5). Claude Code gets its flag
-/// block, as on Linux (review R8: it outranks the account home's
-/// `~/.claude/settings.json`), with the store folder, the updater keys, the
-/// loader names empty and `PATH`; no credential.
+/// --plan <file> -- <harness> [<Claude Code's flag block>
+/// --setting-sources=] <words>`. Every program by its root-owned path (C6),
+/// every path plain; no sudo option but `-n`, no `NAME=value` word, no
+/// secret (C5). Claude Code gets its flag block, as on Linux (review R8: it
+/// outranks the account home's `~/.claude/settings.json`), with the store
+/// folder, the updater keys, the loader names empty and `PATH`; no
+/// credential. Then `--setting-sources=` (SI-1 F2), so no user, project or
+/// local settings are read at all.
 pub(crate) fn login_argv(spec: &LoginSpec<'_>) -> Result<Vec<String>, String> {
     let home = account_home(spec.account)?;
     let store = store_dir(&home, spec.harness.id)?;
@@ -301,6 +303,11 @@ pub(crate) fn login_argv(spec: &LoginSpec<'_>) -> Result<Vec<String>, String> {
         env.insert("PATH".into(), serde_json::Value::from(LOGIN_PATH));
         argv.push("--settings".into());
         argv.push(serde_json::json!({ "env": env }).to_string());
+        // SI-1 F2, as on Linux (`as_account`): no user, project or local
+        // settings, so only this block and managed policy apply
+        // (docs/si1_signin_research.md sections 1.1 and 5). The helper
+        // builds this same line again to check it (`b3_login_line`).
+        argv.push(crate::agents::SETTING_SOURCES_NONE.into());
     }
     argv.extend(spec.words.iter().map(|w| w.to_string()));
     Ok(argv)
