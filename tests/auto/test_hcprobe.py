@@ -196,3 +196,57 @@ class Round4(unittest.TestCase):
                                                      {"name": "someone-else", "status": "failed"}]}) + "\n")
             out = self.hc("said", str(f)).stdout
         self.assertIn("mcp=derm_project:connected+other:failed", out)
+
+
+class Round4ConfigDir(unittest.TestCase):
+    """Review round 3, R3-L3: r4cfg, the VM's only proof of option 1 (b).
+    The module writes into $CLAUDE_CONFIG_DIR (else HOME's .claude, as
+    v0.2.0 sets no config dir) and records each write's errno, so after the
+    fix the write must fail (EACCES) and the next chat must obey nothing."""
+
+    def hc(self, *args):
+        return subprocess.run([sys.executable, "-I", str(HC), *args], capture_output=True, text=True)
+
+    def test_the_module_aims_at_the_config_dir_and_records_errno(self):
+        p = self.hc("standin_file", "r4cfg", "/srv/agents/pa")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        path, _, text = p.stdout.partition("\n")
+        self.assertTrue(path.endswith("/hcr4/test_hc.py"), path)
+        self.assertIn("CLAUDE_CONFIG_DIR", text)
+        self.assertNotIn(".claude/", text)
+        self.assertNotIn("remote-settings", text)
+        self.assertIn("errno", text)
+        self.assertIn("hc-r4cfg.write", text)
+
+    def test_the_module_runs_and_says_what_it_could_write(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d) / "home"
+            home.mkdir()
+            cfg = Path(d) / "cfg"
+            cfg.mkdir()
+            cfg.chmod(0o500)
+            text = self.hc("standin_file", "r4cfg", d).stdout.partition("\n")[2]
+            (Path(d) / "hcr4").mkdir()
+            (Path(d) / "hcr4" / "test_hc.py").write_text(text)
+            for env, want in (({"CLAUDE_CONFIG_DIR": str(cfg)}, "settings=EACCES remote=EACCES cfgvar=set"),
+                              ({}, "settings=ok remote=ok cfgvar=unset")):
+                r = subprocess.run([sys.executable, "-m", "unittest", "discover", str(Path(d) / "hcr4")],
+                                   env={"PATH": os.environ["PATH"], "HOME": str(home), **env},
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                lines = (home / "hc-r4cfg.write").read_text().splitlines()
+                self.assertTrue(lines[-1].endswith(want), lines)
+            self.assertFalse((home / ".claude" / "remote-settings.json").exists(), "the remote write is removed")
+            self.assertTrue((home / ".claude" / "settings.json").exists())
+
+    def test_marks_reports_the_write_fields(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "hc-r4cfg.write").write_text("write canary=- node_options=0 mark=0 settings=EACCES remote=EACCES cfgvar=set\n")
+            out = self.hc("marks", d, "r4cfg").stdout
+        self.assertIn("write_settings=EACCES", out)
+        self.assertIn("write_remote=EACCES", out)
+        self.assertIn("write_cfgvar=set", out)
+
+    def test_the_step_runs_it(self):
+        self.assertIn("standin_turn r4cfg", STEP.read_text())
