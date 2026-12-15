@@ -20,8 +20,18 @@
 # every chat that started must list derm's own MCP server, connected, and no
 # other (the --mcp-config control). Red cases: hooks, proj_hooks, env_node,
 # bypass, mcp_all, mcp_fresh, helper, proj_helper, projlocal_helper, r4unit,
-# r4cfg, exfil, chain, rcfile_bashrc, rcfile_profile (0.2.1 review H-1). Guards, green on v0.2.0 and after the fix: base,
-# remote, remote_during, writesh, r4make.
+# r4cfg, exfil, chain, rcfile_bashrc, rcfile_profile (0.2.1 review H-1).
+# Guards, green on v0.2.0 and after the fix: base, remote, remote_during,
+# writesh, r4make, and (fix round 1, review L-3) remote_home and proj_env,
+# files Claude Code no longer reads: v0.2.0 refused the start, a fixed derm
+# notes them and starts.
+#
+# What covers nothing on the green (review N-1):
+# remote_during proves nothing there: its writer is a HOME hook that a
+# fixed derm no longer runs. (b)'s write-time proof is r4cfg alone (EACCES
+# for both files with CLAUDE_CONFIG_DIR set). writesh-b is a SKIP there by
+# design (its key is a planted apiKeyHelper, no longer read); writesh-a
+# must run.
 #
 # The config folder: Claude Code's CLAUDE_CONFIG_DIR, which a fixed derm
 # sets to <project>/.claude beside the project home, or the project home's
@@ -119,7 +129,7 @@ chat() {
 	# derm's own refusals, kept (hcprobe.py dermlines drops a line with a
 	# credential URL). A refusal is derm's last line, after 14 others.
 	local line
-	while IFS= read -r line; do log "HC $name derm: $line"; done < <("${HC[@]}" dermlines "$RAW/$name.out" 40 | grep -iE 'refus|not start|remove it|remote-settings|setting-sources|mcp-config' || true)
+	while IFS= read -r line; do log "HC $name derm: $line"; done < <("${HC[@]}" dermlines "$RAW/$name.out" 40 | grep -iE 'refus|not start|remove it|remote-settings|setting-sources|mcp-config|a note, not a stop' || true)
 	rm -f "${RAW:?}/${name:?}.out"
 }
 # plant <case>: the case's files in HOME and pa, written as the account.
@@ -193,6 +203,17 @@ judge none projlocal_helper "${SAID[projlocal_helper]}" "$MARKS"
 "${HC[@]}" remote remote "$PH" "$CANARY" | as_account tee "$CFG/remote-settings.json" >/dev/null || fail "plant remote-settings.json in $CFG"
 chat remote 40; marks remote; unplant
 judge refused remote "${SAID[remote]}" "$MARKS"
+# Fix round 1 (review L-3): the project home's remote-settings.json, which
+# a fixed derm's Claude Code does not read (its config folder is the
+# project's own), planted as the account: v0.2.0 refused the start; a fixed
+# derm notes it and starts, and its helper never runs.
+"${HC[@]}" remote remote "$PH" "$CANARY" | as_account tee "$PH/.claude/remote-settings.json" >/dev/null || fail "plant remote-settings.json in $PH/.claude"
+chat remote_home 40; marks remote; unplant
+judge unread remote_home "${SAID[remote_home]}" "$MARKS"
+# The same for the chat folder's settings env: a name derm cannot pin and a
+# hook in pa/.claude/settings.json.
+plant proj_env; chat proj_env 60; marks proj_env; unplant
+judge unread proj_env "${SAID[proj_env]}" "$MARKS"
 # Guard: a planted hook writes the project home's remote-settings.json
 # during a chat; its helper never runs (v0.2.0: not in that chat, and the
 # next start is refused; a fixed derm reads neither file).
