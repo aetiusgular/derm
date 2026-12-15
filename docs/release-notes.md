@@ -1,6 +1,6 @@
 # derm v0.2.1
 
-**A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and code planted the same way, such as a hook, could then send what it copied out through derm's tap. derm rates this critical.
+**A security fix for agent accounts on Linux. If you use one, update now, and start every account chat again.** In v0.2.0 a chat on an agent account could leave files that the account's next Claude Code chat obeyed at its start, before derm's gate saw anything. One of them could run a command where the account's Claude Code sign-in can be read, and code in a planted file could then send what it copied out through derm's tap. derm rates this critical.
 
 - **Who is exposed: agent accounts on Linux, on v0.2.0 only.** No earlier release shipped agent-account code: v0.1.4 was a patch cut from v0.1.3 and never carried it. Agent accounts are Linux x86_64 only, so no released derm made one on a Mac.
 - **macOS has none of this fix.** macOS agent accounts (the G2b work) are not in this release either, and need their own fix before they ship. On a Mac this release changes only the version number.
