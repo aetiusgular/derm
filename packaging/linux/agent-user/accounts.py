@@ -112,6 +112,11 @@ dev.tty.legacy_tiocsti = 0
 # and 0700, made by the installer. A project's own folders are the helper's.
 SIGNIN = "signin"
 SIGNIN_HARNESSES = ("claude-code", "codex", "pi")
+# SI-1 F3: the sign-in commands' own temporary folder, signin/.tmp, beside
+# the harness folders (never inside one, which a project chat may write).
+# derm landlock makes it as the account when it is missing, so the check
+# names it only when it is there and wrong.
+SIGNIN_TMP = ".tmp"
 PROJECTS = "projects"
 GROUP = "derm-agents"
 PREFIX = "derm-"
@@ -559,8 +564,9 @@ def cmd_tiocsti_restore():
 
 
 def layout_problems(home, uid, gid=None, make=False):
-    """The account's signin/, signin/<harness>/ and projects/ under its
-    home: real folders (no link), the account's, 0700. With `make` (root),
+    """The account's signin/, signin/<harness>/, signin/.tmp and projects/
+    under its home: real folders (no link), the account's, 0700. A missing
+    signin/.tmp is not a problem (the sign-in makes it). With `make` (root),
     a missing one is made and an existing one given that owner and mode,
     every step through an open folder and never through a link
     (contracts/projects.md 2.2; the shape of case 273). Returns the
@@ -584,13 +590,14 @@ def layout_problems(home, uid, gid=None, make=False):
         if st.st_uid != uid or stat.S_IMODE(st.st_mode) & 0o077:
             return [f"{home} is not its own 0700 folder"]
 
-        def one(dfd, name, where):
+        def one(dfd, name, where, optional=False):
             flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
             try:
                 fd = os.open(name, flags, dir_fd=dfd)
             except FileNotFoundError:
                 if not make:
-                    problems.append(f"{where} is missing")
+                    if not optional:
+                        problems.append(f"{where} is missing")
                     return None
                 os.mkdir(name, 0o700, dir_fd=dfd)
                 fd = os.open(name, flags, dir_fd=dfd)
@@ -617,6 +624,9 @@ def layout_problems(home, uid, gid=None, make=False):
                 fd = one(sfd, h, f"{home}/{SIGNIN}/{h}")
                 if fd is not None:
                     os.close(fd)
+            fd = one(sfd, SIGNIN_TMP, f"{home}/{SIGNIN}/{SIGNIN_TMP}", optional=True)
+            if fd is not None:
+                os.close(fd)
             os.close(sfd)
         pfd = one(hfd, PROJECTS, f"{home}/{PROJECTS}")
         if pfd is not None:
@@ -788,7 +798,7 @@ def check_layout(rep, name, home, uid):
     elif problems:
         rep.fail(f"folders of {name}", "; ".join(problems), "run " + UNDO.replace("<slug>", slug))
     else:
-        rep.ok(f"folders of {name}", f"{SIGNIN}/ ({', '.join(SIGNIN_HARNESSES)}) and {PROJECTS}/, its own, 0700")
+        rep.ok(f"folders of {name}", f"{SIGNIN}/ ({', '.join(SIGNIN_HARNESSES)}, {SIGNIN_TMP} when made) and {PROJECTS}/, its own, 0700")
 
 
 def check_machine(rep):

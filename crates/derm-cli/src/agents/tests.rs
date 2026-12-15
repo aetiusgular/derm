@@ -995,6 +995,9 @@ fn login_runs_the_harnesss_own_sign_in_as_the_account_and_opens_nothing_it_wrote
     // for its `auth` commands too (run: the block's folder was opened, the
     // user file's not).
     let args = std::fs::read_to_string(seen.with_extension("args")).unwrap();
+    // SI-1 F2 (red first): `--setting-sources=`, one word with an empty
+    // list, between derm's block and `auth`, so no user, project or local
+    // settings are read (docs/si1_signin_research.md section 5).
     let (block, rest) = args
         .trim_end()
         .strip_prefix("--settings ")
@@ -1003,8 +1006,12 @@ fn login_runs_the_harnesss_own_sign_in_as_the_account_and_opens_nothing_it_wrote
             b.rsplit_once(' ')
                 .map(|(b, auth)| (b, format!("{auth} {last}")))
         })
+        .and_then(|(b, rest)| {
+            b.rsplit_once(' ')
+                .map(|(b, sources)| (b, format!("{sources} {rest}")))
+        })
         .expect("a --settings block before the sign-in's words");
-    assert_eq!(rest, "auth login", "{args}");
+    assert_eq!(rest, "--setting-sources= auth login", "{args}");
     let v: serde_json::Value = serde_json::from_str(block).unwrap();
     assert_eq!(
         v["env"]["CLAUDE_SECURESTORAGE_CONFIG_DIR"], "/var/lib/derm/agents/max/signin/claude-code",
@@ -1255,6 +1262,77 @@ fn c47_codexs_sign_in_commands_have_their_home_checked() {
     };
     assert_eq!(home("codex"), "/var/lib/derm/agents/plus/signin/codex");
     assert!(home("claude-code").is_null() && home("pi").is_null());
+}
+
+/// SI-1 F3 (red first): every sign-in command names its own temporary
+/// folder, `<home>/signin/.tmp`, to `derm landlock`, which sets `TMPDIR`
+/// and `CLAUDE_CODE_TMPDIR` to it in place of the `/tmp` every chat of the
+/// account shares. No chat's domain may write that folder: it is in no
+/// `project_writable` result and under no path of a project chat's `write`.
+#[cfg(target_os = "linux")]
+#[test]
+fn si1_f3_sign_in_commands_get_a_temp_folder_no_chat_writes() {
+    use crate::run::user::project::{project_chat_spec, project_writable, ProjectChat};
+    let a = Account {
+        slug: "plus".into(),
+        name: "derm-plus".into(),
+        uid: 1,
+        subscription: "Plus".into(),
+        home: "/var/lib/derm/agents/plus".into(),
+    };
+    let tmp = "/var/lib/derm/agents/plus/signin/.tmp";
+    assert_eq!(derm_core::project::layout::signin_tmp(&a.home), tmp);
+    for h in ["claude-code", "codex", "pi"] {
+        let v: serde_json::Value = serde_json::from_str(&login_spec(&a, h)).unwrap();
+        assert_eq!(v["signinTmp"], tmp, "{h}: {v}");
+    }
+    let id = derm_core::project::ProjectId::of_real_path("/home/u/work");
+    let folders = ["/home/u/work".to_string()];
+    let covers = |w: &str| tmp == w || tmp.starts_with(&format!("{}/", w.trim_end_matches('/')));
+    for h in ["claude-code", "codex", "pi", "opencode"] {
+        let c = ProjectChat {
+            account_home: &a.home,
+            project: &id,
+            folders: &folders,
+            harness: h,
+            bridge: Some("/run/derm-agent/1/c-x"),
+            require_scopes: true,
+        };
+        for w in project_writable(&c)
+            .iter()
+            .chain(project_chat_spec(&c).write.iter())
+        {
+            assert!(!covers(w), "{h}: {w} covers {tmp}");
+        }
+    }
+}
+
+/// SI-1 F3 (red first): the sign-in commands start in `/`, which only root
+/// changes, not in the person's working folder, where a chat of the account
+/// could have left a `.claude/settings.json` (`/tmp`, `/var/tmp`,
+/// `/dev/shm`; docs/si1_signin_research.md section 2.4).
+#[cfg(target_os = "linux")]
+#[test]
+fn si1_f3_the_sign_in_commands_start_in_root_not_the_persons_folder() {
+    let st = setup("si1-cwd", false);
+    std::fs::create_dir_all(st.home.join("signin/claude-code")).unwrap();
+    std::fs::create_dir_all(st.home.join("signin/codex")).unwrap();
+    let seen = st.d.0.join("cwd");
+    for prog in ["claude", "codex"] {
+        script(
+            &st.d.0,
+            prog,
+            &format!(
+                "pwd -P >> '{}'\necho 'Not logged in'\nexit 1",
+                seen.display()
+            ),
+        );
+    }
+    assert_ne!(std::env::current_dir().unwrap(), Path::new("/"));
+    let r = go(&st, &["status", "--account", "max"], |_| {});
+    assert_eq!(r.code, 0, "{} {}", r.out, r.err);
+    let got = std::fs::read_to_string(&seen).unwrap();
+    assert_eq!(got, "/\n/\n", "both status commands: {got:?}");
 }
 
 // ---- the tunnel ----
@@ -1715,6 +1793,9 @@ fn s6_status_names_each_sign_ins_mode_last_renewal_and_the_harnesss_own_status()
         "{cc}"
     );
     assert!(cc.contains("--settings"), "{cc}");
+    // SI-1 F2 (red first): the status reads no user, project or local
+    // settings either.
+    assert!(cc.ends_with(" --setting-sources= auth status"), "{cc}");
     let cx = line("codex");
     assert!(
         cx.ends_with("/bin/codex login status") && cx.contains("-u derm-max"),
@@ -1942,6 +2023,12 @@ fn s7_logout_runs_the_harnesss_own_logout_as_the_account_and_says_what_it_revoke
     let args = std::fs::read_to_string(seen.with_extension("cc")).unwrap();
     assert!(args.trim_end().ends_with(" auth logout"), "{args}");
     assert!(args.starts_with("--settings "), "{args}");
+    // SI-1 F2 (red first): nor does the logout.
+    assert!(
+        args.trim_end()
+            .ends_with("} --setting-sources= auth logout"),
+        "{args}"
+    );
     assert!(!args.contains("127.0.0.1"), "no proxy URL on argv: {args}");
     // Review SR-2: this stand-in logout never reached Anthropic through the
     // tunnel, so derm claims no revoke.
