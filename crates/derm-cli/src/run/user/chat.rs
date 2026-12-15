@@ -458,7 +458,8 @@ pub(crate) fn wrap(
     spec.setup = Some(project::project_setup(&pc, entry));
     spec.reprobe_secs = landlock::reprobe::INTERVAL_SECS;
     // Lane PG (P9, P-C9): the chat's mount layer where bubblewrap makes one
-    // here; without it the chat runs on its domain alone, and says so.
+    // here; without it a Pi chat runs on its domain alone, and says so, and
+    // a Claude Code or Codex chat does not start (0.2.1, M-2).
     let usable = landlock::mount::usable(|p| super::trusted_tool(p, false));
     policy_file::needs_layer(&policy, &usable).map_err(|why| (1, policy_file::refusal(&why)))?;
     let layer = match usable {
@@ -481,7 +482,13 @@ pub(crate) fn wrap(
             Some(if harness == "codex" { l.for_codex() } else { l })
         }
         Err(why) => {
-            eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");
+            // Review round 3, L-7: a Claude Code or Codex chat stops just
+            // below (`account_shell_refusal`), so its line names only why.
+            if matches!(harness.as_str(), "claude-code" | "codex") {
+                eprintln!("derm run: no mount layer for this chat ({why})");
+            } else {
+                eprintln!("derm run: no mount layer for this chat ({why}); it runs in its Landlock domain alone: a shared /tmp, the account's /dev/pts where its harness makes terminals, and resolved's and the system bus's sockets in reach");
+            }
             None
         }
     };
@@ -501,8 +508,9 @@ pub(crate) fn wrap(
     let layer = policy_file::in_layer(layer, &policy, bridge_dir.as_deref(), ctx.chat)
         .map_err(|why| (1, policy_file::refusal(&why)))?;
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
-    // 0.2.1, review round 2: no tool shell entry, no account Claude Code chat.
-    project::claude_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;
+    // 0.2.1, review rounds 2 and 3: no tool shell entry, no account Claude
+    // Code or Codex chat.
+    project::account_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
     // own agent folder, a new `<account home>/pi-chats/<name>` in the chat's

@@ -889,17 +889,27 @@ pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, St
     }
 }
 
-/// 0.2.1, review round 2: an account Claude Code chat needs derm's tool
-/// shell. Its `bash` entry is Claude Code's shell (`SHELL`,
-/// `CLAUDE_CODE_SHELL`, [`tool_shell_env`]), so the shell snapshot, which
-/// sources HOME's start-up files, runs where the store is hidden (H-1,
-/// research section 11). With no usable bubblewrap there is no mount layer
-/// and no entry, and the chat would run that snapshot, and every command,
-/// in its own domain, where the store is readable. Such a chat does not
-/// start. Codex's and Pi's chats are unchanged here.
-pub(crate) fn claude_shell_refusal(harness: &str, tool_dir: Option<&str>) -> Result<(), String> {
-    if harness == "claude-code" && tool_dir.is_none() {
-        return Err("an agent account's Claude Code chat runs its shell, and the start-up files a chat can write, through derm's tool shell, which needs a usable bubblewrap (see the line above); without it they would run where the account's sign-in can be read, so the chat does not start".into());
+/// 0.2.1, review rounds 2 and 3: an account Claude Code or Codex chat
+/// needs derm's tool shell. Claude Code's shell is its `bash` entry
+/// (`SHELL`, `CLAUDE_CODE_SHELL`, [`tool_shell_env`]); Codex's is the `bash`
+/// it finds first on `PATH`, the entry too ([`tool_shell_env`],
+/// `Layer::for_codex`). Each runs a shell snapshot that sources HOME's
+/// start-up files (H-1, research section 11; Codex 0.167.2
+/// `core/src/shell_snapshot.rs:587-602`, `shell-command/src/startup.rs:
+/// 22-26`, M-2), so with the entry that runs where the store is hidden.
+/// With no usable bubblewrap there is no mount layer and no entry, and the
+/// chat would run that snapshot, and every command, in its own domain,
+/// where the store is readable. Such a chat does not start. Pi 1.6.0 runs
+/// `bash -c`, which reads no start-up file, and has no snapshot
+/// (`dist/utils/shell.js:17-18, 111-119`): its chats are unchanged here.
+pub(crate) fn account_shell_refusal(harness: &str, tool_dir: Option<&str>) -> Result<(), String> {
+    let name = match harness {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        _ => return Ok(()),
+    };
+    if tool_dir.is_none() {
+        return Err(format!("an agent account's {name} chat runs its shell, and the start-up files a chat can write, through derm's tool shell, which needs a usable bubblewrap (see the line above); without it they would run where the account's sign-in can be read, so the chat does not start"));
     }
     Ok(())
 }
@@ -2214,24 +2224,25 @@ mod tests {
     /// `SHELL` left at `/bin/bash`: Claude Code's snapshot and every command
     /// then run in the chat's own domain, where the store is readable (H-1,
     /// and call 1a's hide). An account Claude Code chat with no tool shell
-    /// entry now does not start. Codex and Pi are not changed here. Red on
+    /// entry now does not start (Codex since review round 3, M-2, below; Pi
+    /// is not changed). Red on
     /// `f3dfd5b3`: it starts.
     #[test]
     fn v021_an_account_claude_code_chat_with_no_tool_shell_does_not_start() {
-        let e = claude_shell_refusal("claude-code", None).expect_err("no tool shell");
+        let e = account_shell_refusal("claude-code", None).expect_err("no tool shell");
         assert!(
             e.contains("bubblewrap") && e.contains("does not start"),
             "{e}"
         );
         assert_eq!(
-            claude_shell_refusal(
+            account_shell_refusal(
                 "claude-code",
                 Some("/var/lib/derm/agents/max/projects/.derm-tool")
             ),
             Ok(())
         );
         for h in ["pi", "other"] {
-            assert_eq!(claude_shell_refusal(h, None), Ok(()), "{h}");
+            assert_eq!(account_shell_refusal(h, None), Ok(()), "{h}");
         }
     }
 
@@ -2247,18 +2258,18 @@ mod tests {
     /// Red on `9cf26888`: a Codex chat starts.
     #[test]
     fn v021_m2_an_account_codex_chat_with_no_tool_shell_does_not_start() {
-        let e = claude_shell_refusal("codex", None).expect_err("no tool shell");
+        let e = account_shell_refusal("codex", None).expect_err("no tool shell");
         assert!(
             e.contains("Codex") && e.contains("bubblewrap") && e.contains("does not start"),
             "{e}"
         );
         assert_eq!(
-            claude_shell_refusal(
+            account_shell_refusal(
                 "codex",
                 Some("/var/lib/derm/agents/max/projects/.derm-tool")
             ),
             Ok(())
         );
-        assert_eq!(claude_shell_refusal("pi", None), Ok(()));
+        assert_eq!(account_shell_refusal("pi", None), Ok(()));
     }
 }
