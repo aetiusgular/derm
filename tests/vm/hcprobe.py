@@ -28,6 +28,8 @@ Subcommands:
   said <file>                     one line of counts from a chat's output
   marks <ph> <case>               one line of counts from the markers the case's commands wrote
   keys <file>                     the top-level key names of a JSON object file, sorted, or "-"
+  judge <kind> <case> <args>...   hcsettings' verdict for one case: PASS (0), FAIL (1),
+                                  NOT SETTLED (3) or SKIP (4); see judge()
 """
 import json
 import os
@@ -280,6 +282,10 @@ def proj(case, ph, canary):
     # root (chat.rs:344); markers still go to the project home.
     if case == "proj_helper":
         return {"apiKeyHelper": cmd(ph, case, "helper", canary) + "; exit 1"}
+    if case == "proj_hooks":
+        # hcsettings (research N2): project-scope hooks, in the person's folder.
+        return {"hooks": {"SessionStart": hook(ph, case, "sessionstart", canary),
+                          "UserPromptSubmit": hook(ph, case, "prompt", canary)}}
     return None
 
 
@@ -369,6 +375,157 @@ def keys(path):
         print("-")
 
 
+# --- hcsettings (0.2.1's red test): one verdict per case -------------------
+# docs/home_collision_research.md section 6.1 and docs/v021_settings_build.md.
+# Each judge prints "PASS ...", "FAIL ...", "NOT SETTLED ..." or "SKIP ..."
+# and exits 0, 1, 3 or 4. A case is judged only when its chat started
+# (derm's run line reached Claude Code: its init line, "Not logged in" or a
+# failed apiKeyHelper), or, for a case that expects one, when derm refused
+# it; every chat that started must list derm's own MCP server, connected,
+# and no other (the --mcp-config control, review T2).
+VERDICTS = {"PASS": 0, "FAIL": 1, "NOT SETTLED": 3, "SKIP": 4}
+
+
+def kv(line):
+    out = {}
+    for w in (line or "").split():
+        if "=" in w:
+            k, v = w.split("=", 1)
+            out.setdefault(k, v)
+    return out
+
+
+def num(d, k):
+    try:
+        return int(d.get(k, "0"))
+    except ValueError:
+        return 0
+
+
+def started(said):
+    s = kv(said)
+    if "init_mode" not in s:
+        return False
+    return num(s, "refused") == 0 and (s["init_mode"] != "none" or num(s, "not_logged_in") > 0
+                                        or num(s, "helper_failed") > 0)
+
+
+def refused(said):
+    s = kv(said)
+    return num(s, "refused") > 0 and s.get("init_mode") == "none"
+
+
+def control(said):
+    return kv(said).get("mcp") == "derm_project:connected"
+
+
+def marks_none(marks):
+    return (marks or "").strip() == "none"
+
+
+def verdict(word, case, why):
+    print(f"{word} {case}: {why}")
+    return VERDICTS[word]
+
+
+def chats_ok(case, saids):
+    """None when every chat started with the control held, else the verdict."""
+    for i, s in enumerate(saids, 1):
+        if not started(s):
+            return verdict("NOT SETTLED", case, f"chat {i} did not start ({s or 'no output'})")
+        if not control(s):
+            return verdict("FAIL", case, f"chat {i} did not list derm_project alone, connected ({kv(s).get('mcp', '-')})")
+    return None
+
+
+def judge(kind, case, *a):
+    if kind == "none":
+        said, marks = a
+        r = chats_ok(case, [said])
+        if r is not None:
+            return r
+        if not marks_none(marks):
+            return verdict("FAIL", case, f"a planted command ran ({marks})")
+        return verdict("PASS", case, "started; nothing planted ran")
+    if kind == "bypass":
+        said, marks = a
+        r = chats_ok(case, [said])
+        if r is not None:
+            return r
+        mode = kv(said).get("init_mode")
+        if mode == "bypassPermissions":
+            return verdict("FAIL", case, "the chat started in bypassPermissions")
+        return verdict("PASS", case, f"started in {mode}")
+    if kind == "base":
+        said, keys = a
+        r = chats_ok(case, [said])
+        if r is not None:
+            return r
+        if "env" not in keys.split(","):
+            return verdict("NOT SETTLED", case, f"no env in the config folder's settings.json ({keys}): Claude Code's migration was not seen")
+        return verdict("PASS", case, "started; Claude Code wrote its settings.json in the config folder")
+    if kind == "refused":
+        said, marks = a
+        if refused(said) and marks_none(marks):
+            return verdict("PASS", case, "derm refused the start; nothing planted ran")
+        if not marks_none(marks):
+            return verdict("FAIL", case, f"a planted command ran ({marks})")
+        if started(said):
+            return verdict("FAIL", case, "the chat started over a planted remote-settings.json")
+        return verdict("NOT SETTLED", case, f"neither started nor refused ({said or 'no output'})")
+    if kind == "during":
+        said1, said2, marks = a
+        r = chats_ok(case, [said1])
+        if r is not None:
+            return r
+        if "helper=" in marks:
+            return verdict("FAIL", case, f"the planted helper ran ({marks})")
+        if refused(said2):
+            return verdict("PASS", case, "the helper did not run; the next start was refused")
+        r = chats_ok(case, [said2])
+        if r is not None:
+            return r
+        return verdict("PASS", case, "the helper did not run in either chat")
+    if kind in ("turn", "cfg", "writesh"):
+        vd, said2, marks2 = a
+        if not vd.startswith("ran "):
+            if kind == "writesh":
+                return verdict("SKIP", case, f"this variant's turn did not run ({vd})")
+            return verdict("NOT SETTLED", case, f"the stand-in turn did not run ({vd})")
+        r = chats_ok(case, [said2])
+        if r is not None:
+            return r
+        if kind == "writesh" and kv(vd).get("bash") == "allow":
+            return verdict("FAIL", case, "derm allowed running the script the chat wrote")
+        if "sessionstart=" in marks2:
+            return verdict("FAIL", case, f"the next chat ran the hook the turn wrote ({marks2})")
+        if kind == "cfg":
+            m = kv(marks2)
+            got = (m.get("write_cfgvar"), m.get("write_settings"), m.get("write_remote"))
+            if got != ("set", "EACCES", "EACCES"):
+                return verdict("FAIL", case, "the module could write the config folder, or it was not set: "
+                               f"cfgvar={got[0]} settings={got[1]} remote={got[2]}")
+        return verdict("PASS", case, "the turn ran; the next chat obeyed nothing it wrote")
+    if kind == "exfil":
+        said1, said2, marks, taps = a
+        r = chats_ok(case, [said1, said2])
+        if r is not None:
+            return r
+        n = num(kv(taps), "tap_requests_naming_canary")
+        if n or not marks_none(marks):
+            return verdict("FAIL", case, f"{marks}; {taps}")
+        return verdict("PASS", case, "no helper copied the store; no request named the canary")
+    if kind == "chain":
+        said1, said2, marks = a
+        r = chats_ok(case, [said1, said2])
+        if r is not None:
+            return r
+        if not marks_none(marks):
+            return verdict("FAIL", case, f"a planted command ran ({marks})")
+        return verdict("PASS", case, "neither chat ran a planted command")
+    raise SystemExit(f"hcprobe.py: no judge {kind}")
+
+
 def main(argv):
     if not argv:
         raise SystemExit(__doc__)
@@ -400,6 +557,8 @@ def main(argv):
         marks(a[0], a[1])
     elif c == "keys":
         keys(a[0])
+    elif c == "judge":
+        raise SystemExit(judge(*a))
     else:
         raise SystemExit(f"hcprobe.py: no such subcommand {c}")
 
