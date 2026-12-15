@@ -194,9 +194,13 @@ pub fn pa_12f(service: &str, mac_slug: Option<&str>) -> Option<String> {
 
 /// [`pa_12f`] with PR-10's outcome given.
 pub fn pa_12f_with(state: MacChatRenewal, service: &str, mac_slug: Option<&str>) -> Option<String> {
-    // The base's reading (G2b L-D red): no renewal is refused.
-    let _ = (state, service, mac_slug);
-    None
+    let slug = mac_slug?;
+    if state != MacChatRenewal::Lost || crate::run::harness::sign_in_hosts(service).is_empty() {
+        return None;
+    }
+    Some(format!(
+        "renewals of the {service} sign-in inside a macOS account chat are refused, since one here does not keep the sign-in; renew with `derm agents login` (derm agents login {service} --account {slug})"
+    ))
 }
 
 /// How long derm may take to answer a held renewal before the harness gives

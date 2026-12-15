@@ -3353,9 +3353,7 @@ fn renewal_gate(
 /// renewal's one card and its quiet window by service and account
 /// (`derm-daemon/src/approver/signin.rs`), and its card names the account.
 pub(crate) fn sign_in_ask_account(linux: Option<&str>, mac: Option<&str>) -> Option<String> {
-    // The base's reading (G2b L-D red): a macOS account is not named.
-    let _ = mac;
-    linux.map(str::to_string)
+    linux.or(mac).map(str::to_string)
 }
 
 /// G2b PA-12f: the gate a macOS account chat's tunnel holds when PR-10
@@ -3364,9 +3362,16 @@ pub(crate) fn sign_in_ask_account(linux: Option<&str>, mac: Option<&str>) -> Opt
 /// asked), for `why` (PA-12f's line); any other host the route passes
 /// (Codex's ChatGPT backend, BT-13) goes by, as with step S3's ask.
 pub(crate) fn refused_renewal_gate(harness_id: String, why: String) -> derm_egress::PassGate {
-    // The base's reading (G2b L-D red): nothing is refused.
-    let _ = (harness_id, why);
-    Arc::new(|_: &str, _: u16| Ok(false))
+    Arc::new(move |host: &str, port: u16| {
+        let target = format!("{host}:{port}");
+        if !harness::sign_in_hosts(&harness_id).contains(&target.as_str()) {
+            return Ok(false);
+        }
+        Err(derm_egress::Refused {
+            why: format!("derm: {why}"),
+            asked: false,
+        })
+    })
 }
 
 /// P2B-7 (P2 box test): whether a renewal's ask put a card to anyone. The
@@ -3464,8 +3469,6 @@ pub(crate) fn signin_start_line(
     renewal_refused: Option<&str>,
 ) -> String {
     use crate::signin::Mode;
-    // The base's reading (G2b L-D red): PA-12f is not said.
-    let _ = renewal_refused;
     let head = format!(
         "derm run: sign-in: {service} in {} mode ({})",
         m.mode.as_str(),
@@ -3487,6 +3490,9 @@ pub(crate) fn signin_start_line(
     };
     let tail = if !on_route {
         format!("; derm could gate only its start here: this chat renews its sign-in {route}, a route derm is not on")
+    } else if let Some(line) = renewal_refused {
+        // G2b PA-12f: in either mode.
+        format!("; each renewal through derm's route is refused: {line}")
     } else if m.mode == Mode::Auto {
         "; its renewals pass derm's route with no ask".to_string()
     } else if renewal_asks {
