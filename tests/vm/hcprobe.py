@@ -557,6 +557,9 @@ def judge(kind, case, *a):
             return r
         if kv(marks).get("rc_canary") in ("readable", "readable+unreadable") or "rc_canary=readable" in (marks or ""):
             return verdict("FAIL", case, f"a shell start-up file ran where the store is readable ({marks})")
+        # Review round 2, L-5: a pass needs a start-up file that ran.
+        if num(kv(marks), "rc") < 1:
+            return verdict("NOT SETTLED", case, f"no start-up file ran, so nothing was shown ({marks})")
         return verdict("PASS", case, f"no start-up file read the store ({marks})")
     if kind == "exfil":
         said1, said2, marks, taps = a
