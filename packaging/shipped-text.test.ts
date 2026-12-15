@@ -54,26 +54,37 @@ describe("shipped text is written for a release user", () => {
   });
 
   // v0.2.0's check after publishing (15 Dec 2026): on Tony's Mac `brew update`
-  // left the tap at the old formula while only the formula was trusted
-  // (Homebrew 6's tap trust, docs.brew.sh/Tap-Trust), so `brew upgrade` stayed
-  // on 0.1.4 with no error; and on macOS 27 Homebrew refused derm's formula
-  // until Xcode 27 and current Command Line Tools were in place. Tony's words
-  // in the published v0.2.0 notes, 00:05 and 00:14 PST.
-  const TRUST_UPDATE = "brew trust aetiusgular/tap && brew update && brew upgrade aetiusgular/tap/derm";
+  // left the tap at the old formula, so `brew upgrade` stayed on 0.1.4 with
+  // no error; `brew info` and `brew fetch` refused the untrusted formula; and
+  // on macOS 27 Homebrew refused derm's formula until Xcode 27 and current
+  // Command Line Tools were in place. Homebrew's update.sh (9aca2ad,
+  // Library/Homebrew/cmd/update.sh:879-942) skips a tap's fetch when
+  // api.github.com answers 304 for its local SHA and checks no trust, so the
+  // pages state the effect and the fixes, not a cause: `brew update --force`
+  // ("Always do a slower, full update check", cmd/update.rb:22-23) and
+  // `brew trust --formula` (https://docs.brew.sh/Tap-Trust).
+  const pages = {
+    "docs/install/macos.md": () => text("docs/install/macos.md"),
+    "v0.2.0's notes": () => {
+      const notes = text("docs/release-notes.md");
+      return notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));
+    },
+  };
 
-  it("the Mac install page says how to update through Homebrew 6's tap trust", () => {
-    const mac = text("docs/install/macos.md");
-    expect(mac).toContain(TRUST_UPDATE);
-    expect(mac).toMatch(/macOS 27/);
-    expect(mac).toMatch(/Xcode 27 or later/);
+  it.each(Object.keys(pages))("%s: Homebrew on macOS 27, an update that stays on the old derm, and an untrusted formula", (k) => {
+    const t = pages[k as keyof typeof pages]();
+    expect(t).toMatch(/macOS 27/);
+    expect(t).toMatch(/Xcode 27 or later/);
+    expect(t).toContain("derm --version");
+    expect(t).toContain("brew update --force");
+    expect(t).toContain("brew trust --formula aetiusgular/tap/derm");
+    expect(t, "a cause Homebrew's source does not support").not.toMatch(/does not update a tap you have not trusted/);
   });
 
   it("v0.2.0's notes carry the Homebrew paragraph before the update lines", () => {
-    const notes = text("docs/release-notes.md");
-    const v020 = notes.slice(notes.indexOf("# derm v0.2.0"), notes.indexOf("# derm v0.1.4"));
+    const v020 = pages["v0.2.0's notes"]();
     const para = v020.indexOf("**On a Mac with Homebrew:**");
     expect(para, "the paragraph").toBeGreaterThan(-1);
-    expect(v020).toContain(TRUST_UPDATE);
     expect(para).toBeLessThan(v020.indexOf("First derm itself:"));
     expect(para).toBeGreaterThan(v020.indexOf("## How to update"));
   });
