@@ -226,6 +226,7 @@ pub(crate) struct Wrap<'a> {
     /// `askFallback: "harness"` counts for the person (`run::user::bridge`).
     pub own_prompt: bool,
     /// The harness's own words as the person gave them (G2b PA-1).
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     pub words: &'a [String],
 }
 

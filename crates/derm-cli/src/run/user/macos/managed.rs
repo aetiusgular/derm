@@ -18,6 +18,7 @@
 
 /// What `derm agents macos-codex-prefs` printed, and its exit: `Ok` only
 /// for a clean reading.
+#[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
 pub(crate) fn codex_prefs_verdict(_code: i32, _out: &str) -> Result<(), String> {
     Ok(())
 }

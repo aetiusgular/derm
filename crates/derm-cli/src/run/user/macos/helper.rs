@@ -175,10 +175,12 @@ pub(crate) trait Host {
     fn harness(&mut self, program: &str) -> Result<(), String>;
     /// G2b PA-3, as root before anything is made for the chat: whether
     /// anything is at `path` (`lstat`, no link followed, never opened).
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn managed_plist(&mut self, path: &str) -> Result<bool, String>;
     /// G2b PA-3, as root: Codex's forced preferences, read in a fresh
     /// process as the account `uid` (`derm agents macos-codex-prefs`
     /// through derm's run-as): its exit and what it printed.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
 }
 
