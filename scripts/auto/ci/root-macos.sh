@@ -300,7 +300,7 @@ starts_block() {
 			case "$2:$code:$out" in
 			run:0:"$want") ok "$1: a $m starts" ;;
 			refuse:0:*) bad "$1: a $m started" ;;
-			refuse:1:*"derm-macos-account: refused: "*"$3"*) ok "$1: a $m is refused ($3)" ;;
+			refuse:1:*"derm-macos-account: refused: "*"${3:-}"*) ok "$1: a $m is refused (${3:-})" ;;
 			*) bad "$1: a $m: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
 			esac
 		done
