@@ -172,6 +172,14 @@ pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// 0.2.1, review round 1, L-3: the chat folder's old settings, as a note.
+/// Red commit: not built yet.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn old_settings_note(_cwd: &std::path::Path) -> Option<String> {
+    None
+}
+
 /// The variables `--bare` and `--safe-mode` set, which start Claude Code
 /// with no hooks on their own too. derm keeps them from the chat's
 /// environment and sets them empty in its block ([`block`]).
@@ -2142,7 +2150,14 @@ mod tests {
         std::fs::write(&own, "{}").unwrap();
         let project = cwd.join(".claude/settings.local.json");
         std::fs::write(&project, r#"{"disableAllHooks": true}"#).unwrap();
-        assert!(check(ChatOf::Account).is_err(), "the chat's folder counts");
+        // 0.2.1, review round 1, L-3: on Linux an account chat's Claude
+        // Code reads no project or local settings file (option 1 (a)), so
+        // the chat's folder no longer counts there; macOS has no such fix.
+        if cfg!(target_os = "linux") {
+            assert_eq!(check(ChatOf::Account), Ok(()), "unread since 0.2.1");
+        } else {
+            assert!(check(ChatOf::Account).is_err(), "the chat's folder counts");
+        }
         std::fs::remove_file(&project).unwrap();
 
         let fragment =
@@ -2239,18 +2254,130 @@ mod tests {
             ),
             ("--mcp-config", vec!["--mcp-config", r#"{"mcpServers":{}}"#]),
             ("--mcp-config", vec!["--model", "m", "--mcp-config={}"]),
+            // Review round 1, M-1: in any position. Claude Code reads a `--`
+            // that is an option's value as that value (its early reader
+            // `hy`, offset 284492804; run by the review), so a word after a
+            // `--` may still be an option. derm's own guard word before the
+            // first `--` already makes that `--` real (run here), and the
+            // names are refused there too.
+            (
+                "--setting-sources",
+                vec!["--model", "--", "--setting-sources=user", "-p", "hi"],
+            ),
+            (
+                "--setting-sources",
+                vec!["--append-system-prompt", "--", "--setting-sources", "user"],
+            ),
+            (
+                "--mcp-config",
+                vec!["-p", "--", "--mcp-config", "x", "--setting-sources=user"],
+            ),
+            ("--bare", vec!["--model", "--", "--bare", "-p", "hi"]),
+            ("--safe-mode", vec!["-p", "--", "--safe-mode"]),
+            (
+                "--managed-settings",
+                vec!["--model", "--", "--managed-settings", "{}"],
+            ),
+            (
+                "--settings",
+                vec!["--model", "--", "--settings", r#"{"model":"m"}"#],
+            ),
+            ("--settings", vec!["-p", "--", "--settings={}"]),
+            (
+                "--strict-mcp-config",
+                vec!["--strict-mcp-config", "-p", "go"],
+            ),
+            (
+                "--strict-mcp-config",
+                vec!["--model", "--", "--strict-mcp-config"],
+            ),
+            // L-1: a plugin folder's hooks run with the sources off (run by
+            // the review, `plug1`); a folder or URL is the person's to name,
+            // but a chat can write a folder.
+            ("--plugin-dir", vec!["--plugin-dir", "/srv/agents/pa/plug"]),
+            ("--plugin-dir", vec!["--plugin-dir=/srv/agents/pa/plug"]),
+            ("--plugin-dir-no-mcp", vec!["--plugin-dir-no-mcp", "/x"]),
+            (
+                "--plugin-url",
+                vec!["--plugin-url", "http://127.0.0.1:9/p.zip"],
+            ),
+            ("--plugin-dir", vec!["--model", "--", "--plugin-dir", "/x"]),
+            // An agents file a chat can write, as R3-L2's MCP file.
+            ("--agents", vec!["--agents", "/srv/agents/pa/agents.json"]),
+            ("--agents", vec!["--agents=/srv/agents/pa/agents.json"]),
+            // L-2: the person's --settings may not move the folders derm
+            // gives Claude Code (research 6.2), nor its policy sources.
+            (
+                "CLAUDE_CONFIG_DIR",
+                vec![
+                    "--settings",
+                    r#"{"env":{"CLAUDE_CONFIG_DIR":"/srv/agents/pa/c"}}"#,
+                ],
+            ),
+            (
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+                vec!["--settings={\"env\":{\"CLAUDE_SECURESTORAGE_CONFIG_DIR\":\"/x\"}}"],
+            ),
+            (
+                "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
+                vec![
+                    "--settings",
+                    r#"{"env":{"CLAUDE_CODE_MANAGED_SETTINGS_PATH":"/x"}}"#,
+                ],
+            ),
+            (
+                "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
+                vec![
+                    "--settings",
+                    r#"{"env":{"CLAUDE_CODE_REMOTE_SETTINGS_PATH":"/x"}}"#,
+                ],
+            ),
         ] {
             let e = account_words_refusal(&s(&words)).expect_err(&format!("{words:?}"));
             assert!(e.contains(flag), "{words:?}: {e}");
         }
         for words in [
             vec!["-p", "go"],
-            vec!["--strict-mcp-config", "-p", "go"],
             vec!["--model", "m", "--output-format", "stream-json"],
-            vec!["-p", "--", "--mcp-config", "x", "--setting-sources=user"],
-            vec!["--settings", r#"{"model":"m"}"#],
+            vec!["--settings", r#"{"model":"m","env":{"KEEP":"1"}}"#],
+            vec!["--model", "--", "explain", "the", "sandbox"],
+            vec!["--agents", r#"{"r":{"description":"d","prompt":"p"}}"#],
+            vec!["--restricted", "-p", "go"],
         ] {
             assert_eq!(account_words_refusal(&s(&words)), Ok(()), "{words:?}");
         }
+    }
+
+    /// 0.2.1, review round 1, L-3 (red first): an account chat's Claude Code
+    /// reads none of the chat folder's `.claude/settings.json`,
+    /// `settings.local.json` or `.mcp.json` (option 1 (a); VM run
+    /// r-20261215-1121), so one there no longer stops the start, which a
+    /// chat could use to stop every later one. derm still reads them as a
+    /// tripwire and says what it found. Red on `a5d261e0`: no such note.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn v021_the_chat_folders_old_settings_are_a_note_not_a_refusal() {
+        let d = std::env::temp_dir().join(format!("derm-cg-l3-{}", std::process::id()));
+        let cwd = d.join("work");
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        assert_eq!(old_settings_note(&cwd), None);
+        let f = cwd.join(".claude/settings.json");
+        std::fs::write(&f, r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#).unwrap();
+        assert!(
+            chat_folder_settings_refusal(&cwd).is_err(),
+            "the reader still finds it"
+        );
+        let n = old_settings_note(&cwd).expect("a note");
+        assert!(n.contains(&f.display().to_string()), "{n}");
+        assert!(n.contains("does not read"), "{n}");
+        assert!(!n.contains("start the chat again"), "{n}");
+        std::fs::remove_file(&f).unwrap();
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            r#"{"mcpServers":{"derm_project":{}}}"#,
+        )
+        .unwrap();
+        assert!(old_settings_note(&cwd).is_some());
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

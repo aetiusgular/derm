@@ -1674,10 +1674,15 @@ mod tests {
             .exists());
     }
 
-    /// Review R2's rest (case RV-1): a project home whose Claude Code user
-    /// settings name a variable derm sets and cannot pin stops the start.
+    /// Review R2's rest (case RV-1), until 0.2.1: a project home whose Claude
+    /// Code user settings named a variable derm sets and cannot pin stopped
+    /// the start. 0.2.1, review round 1, L-3 (red first): Claude Code reads
+    /// no user settings file in an account chat (option 1 (a), and its
+    /// config folder is no longer the project home's `.claude`, (b)), so
+    /// such a file, or one derm cannot read, is a note and the chat starts;
+    /// a chat could write one to stop every later start. Red on `a5d261e0`.
     #[test]
-    fn rv_1_a_project_home_settings_env_derm_cannot_pin_stops_the_start() {
+    fn rv_1_l3_a_project_home_settings_file_no_longer_stops_the_start() {
         let a = account();
         let store = a.0.join("signin").join("claude-code");
         std::fs::create_dir_all(&store).unwrap();
@@ -1689,9 +1694,8 @@ mod tests {
         let claude = a.0.join("projects").join(&s.project).join("home/.claude");
         std::fs::create_dir_all(&claude).unwrap();
         let file = claude.join("settings.json");
-        std::fs::write(&file, r#"{"env":{"DERM_POLICY":"/x","KEEP":"1"}}"#).unwrap();
-        assert!(make(&s).is_ok(), "a name derm pins in its block is fine");
         for planted in [
+            r#"{"env":{"DERM_POLICY":"/x","KEEP":"1"}}"#,
             r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
             r#"{"env":{"HTTPS_PROXY":"http://127.0.0.1:9"}}"#,
             r#"{"env":{"DERM_CHAT_TOKEN":"x"}}"#,
@@ -1699,12 +1703,11 @@ mod tests {
             "{not json",
         ] {
             std::fs::write(&file, planted).unwrap();
-            let e = make(&s).unwrap_err();
-            assert!(e.contains("settings.json"), "{planted}: {e}");
+            assert!(make(&s).is_ok(), "{planted}: {:?}", make(&s).err());
         }
         std::fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink("/etc/hostname", &file).unwrap();
-        assert!(make(&s).unwrap_err().contains("link"));
+        assert!(make(&s).is_ok());
         std::fs::remove_file(&file).unwrap();
         assert!(make(&s).is_ok());
     }
@@ -1713,7 +1716,7 @@ mod tests {
     /// settings in the project home, which a chat writes, and ranks it above
     /// derm's block. Only an empty one starts a chat.
     #[test]
-    fn c41_a1_an_organizations_settings_in_the_project_home_stop_the_start() {
+    fn c41_a1_l3_an_organizations_settings_stop_the_start_where_claude_code_reads_them() {
         let a = account();
         let store = a.0.join("signin").join("claude-code");
         std::fs::create_dir_all(&store).unwrap();
@@ -1722,7 +1725,11 @@ mod tests {
         }
         let s = setup(&a.0, "claude-code", Vec::new());
         make(&s).unwrap();
-        let claude = a.0.join("projects").join(&s.project).join("home/.claude");
+        // 0.2.1: Claude Code reads the copy in its config folder, the
+        // project's own `.claude` (option 1 (b), (c)); the cases below hold
+        // there. The project home's copy, no longer read, is a note
+        // (review round 1, L-3), at the end.
+        let claude = a.0.join("projects").join(&s.project).join(".claude");
         std::fs::create_dir_all(&claude).unwrap();
         let file = claude.join("remote-settings.json");
         for empty in ["{}", "{ }\n"] {
@@ -1769,6 +1776,12 @@ mod tests {
         refused("a FIFO, never waited on");
         std::fs::remove_file(&file).unwrap();
         assert!(make(&s).is_ok());
+        // The project home's old copy: not read, so not a stop.
+        let old = a.0.join("projects").join(&s.project).join("home/.claude");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("remote-settings.json"), r#"{"apiKeyHelper":"x"}"#).unwrap();
+        assert!(make(&s).is_ok(), "{:?}", make(&s).err());
+        std::fs::remove_file(old.join("remote-settings.json")).unwrap();
         // Another harness does not read it.
         std::fs::write(&file, "[]").unwrap();
         let codex = a.0.join("signin").join("codex");
@@ -2741,7 +2754,11 @@ mod tests {
         std::fs::remove_dir_all(&dot).unwrap();
         std::os::unix::fs::symlink(a.0.join("elsewhere"), &dot).unwrap();
         let e = make(&s).unwrap_err();
-        assert!(e.contains(".claude") && e.contains("link"), "{e}");
+        assert!(
+            e.starts_with(&dot.display().to_string())
+                && e.contains("(a link there is refused, never followed)"),
+            "{e}"
+        );
     }
 
     /// R3-2b (P review 3, medium; red first): a link, a second hard link, a
