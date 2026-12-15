@@ -168,6 +168,15 @@ class Step(unittest.TestCase):
         self.assertIn('"$PROJ/.claude"', t)
         self.assertIn('CFG="$PH/.claude"', t)
 
+    def test_derms_own_refusal_names_the_file_it_refused(self):
+        # r-20261215-1108: remote was refused, and the log kept no derm line
+        # to say which file (the refusal says "Remove it", capital R).
+        t = self.text()
+        m = re.search(r'dermlines "\$RAW/\$name\.out" \| grep -(\w+) \'([^\']*)\'', t)
+        self.assertIsNotNone(m, "the chat keeps derm's own refusal lines")
+        self.assertIn("i", m.group(1), "without letter case")
+        self.assertIn("remote-settings", m.group(2))
+
     def test_bash_reads_it(self):
         p = subprocess.run(["bash", "-n", str(STEP)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
