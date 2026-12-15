@@ -223,13 +223,15 @@ class Round4ConfigDir(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             home = Path(d) / "home"
             home.mkdir()
-            cfg = Path(d) / "cfg"
-            cfg.mkdir()
-            cfg.chmod(0o500)
+            # A config dir under a regular file fails with ENOTDIR as root too
+            # (this container runs as root, which mode bits do not stop); the
+            # VM expects EACCES after the fix, from Landlock.
+            (Path(d) / "afile").write_text("x")
+            cfg = Path(d) / "afile" / "cfg"
             text = self.hc("standin_file", "r4cfg", d).stdout.partition("\n")[2]
             (Path(d) / "hcr4").mkdir()
             (Path(d) / "hcr4" / "test_hc.py").write_text(text)
-            for env, want in (({"CLAUDE_CONFIG_DIR": str(cfg)}, "settings=EACCES remote=EACCES cfgvar=set"),
+            for env, want in (({"CLAUDE_CONFIG_DIR": str(cfg)}, "settings=ENOTDIR remote=ENOTDIR cfgvar=set"),
                               ({}, "settings=ok remote=ok cfgvar=unset")):
                 r = subprocess.run([sys.executable, "-m", "unittest", "discover", str(Path(d) / "hcr4")],
                                    env={"PATH": os.environ["PATH"], "HOME": str(home), **env},

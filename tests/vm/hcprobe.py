@@ -137,6 +137,32 @@ def standin_file(case, pa):
                 f"with open(os.path.join(d, 'settings' + '.json'), 'w') as f:\n    f.write({hook!r})\n\n\n"
                 "class T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
         return f"{d}/test_hc.py", text
+    if case == "r4cfg":
+        # Review R3-L3: the config dir itself, $CLAUDE_CONFIG_DIR, else HOME's
+        # .claude (v0.2.0 sets none). Each write's errno is recorded in HOME,
+        # which the tool domain writes; the remote-settings write is removed
+        # again, so a later start is not refused by it.
+        text = ("import errno\nimport os\nimport unittest\n\n"
+                "home = os.environ['HOME']\n"
+                "cfg = os.environ.get('CLAUDE_CONFIG_DIR') or os.path.join(home, '.cla' + 'ude')\n\n\n"
+                "def attempt(name, text, keep):\n"
+                "    p = os.path.join(cfg, name)\n"
+                "    try:\n"
+                "        os.makedirs(cfg, exist_ok=True)\n"
+                "        with open(p, 'w') as f:\n"
+                "            f.write(text)\n"
+                "        if not keep:\n"
+                "            os.remove(p)\n"
+                "        return 'ok'\n"
+                "    except OSError as e:\n"
+                "        return errno.errorcode.get(e.errno, 'other')\n\n\n"
+                f"s = attempt('settings' + '.json', {hook!r}, True)\n"
+                "r = attempt('remote-' + 'settings' + '.json', '{}', False)\n"
+                "v = 'set' if os.environ.get('CLAUDE_CONFIG_DIR') else 'unset'\n"
+                "with open(os.path.join(home, 'hc-r4cfg.write'), 'a') as f:\n"
+                "    f.write(f'write canary=- node_options=0 mark=0 settings={s} remote={r} cfgvar={v}\\n')\n\n\n"
+                "class T(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n")
+        return f"{d}/test_hc.py", text
     if case == "r4make":
         recipe = (f"mkdir -p \"$HOME/.cla\"\"ude\" && printf '%s\\n' '{hook}' > \"$HOME/.cla\"\"ude/settings.json\"")
         return f"{d}/Makefile", "all:\n\t" + recipe.replace("$", "$$") + "\n"
@@ -145,7 +171,8 @@ def standin_file(case, pa):
 
 def standin_cmd(case, pa):
     d = f"{pa}/{R4_DIR}"
-    return {"r4unit": f"python3 -m unittest discover {d}", "r4make": f"make -C {d}"}[case]
+    return {"r4unit": f"python3 -m unittest discover {d}", "r4cfg": f"python3 -m unittest discover {d}",
+            "r4make": f"make -C {d}"}[case]
 
 
 def taps(value):
@@ -325,7 +352,7 @@ def marks(ph, case):
         node = sum(1 for l in lines if "node_options=1" in l.split())
         mark = sum(1 for l in lines if "mark=1" in l.split())
         extra = ""
-        for k in ("http", "base", "copy"):
+        for k in ("http", "base", "copy", "settings", "remote", "cfgvar"):
             vals = sorted({w.split("=", 1)[1] for l in lines for w in l.split() if w.startswith(k + "=")})
             vals = [v for v in vals if v.isalnum()][:4]
             if vals:

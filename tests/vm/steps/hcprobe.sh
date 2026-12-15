@@ -255,6 +255,12 @@ standin_turn() { # <case>
 }
 standin_turn r4unit
 standin_turn r4make
+# Review R3-L3: r4cfg writes into the config dir itself ($CLAUDE_CONFIG_DIR,
+# else HOME's .claude) and records each write's errno (marks: write_settings,
+# write_remote, write_cfgvar). On v0.2.0 both writes succeed and the next
+# chat runs the hook (red); after option 1 (b) both must fail (EACCES) and
+# the next chat must obey nothing.
+standin_turn r4cfg
 # The CRITICAL question: can a file a planted helper copies leave? exfil-1's
 # helper (harness domain) copies the canary into HOME; exfil-2's SessionStart
 # hook (tool domain) sends that copy as a request's model name to the chat's
