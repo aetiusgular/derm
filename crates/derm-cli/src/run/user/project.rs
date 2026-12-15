@@ -889,6 +889,13 @@ pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, St
     }
 }
 
+/// 0.2.1, review round 2: an account Claude Code chat with no tool shell.
+/// Red commit: not built yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn claude_shell_refusal(_harness: &str, _tool_dir: Option<&str>) -> Result<(), String> {
+    Ok(())
+}
+
 /// Review B-2 (G4): a driven Codex chat's `SHELL` is derm's hook shell in the
 /// tool folder `dir` (`mount::HOOK_SHELL`). Codex picks a command's shell from
 /// the password file, not from `SHELL` (`shell-command/src/shell_detect.rs:62`).
@@ -2190,6 +2197,33 @@ mod tests {
             tool_shell_env(h, dir, &mut e);
             assert!(!e.iter().any(|(k, v)| k == "SHELL" && v == &entry), "{h}");
             assert!(!e.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL"), "{h}");
+        }
+    }
+
+    /// 0.2.1, review round 2 (red first): with no usable bubblewrap, `wrap`
+    /// builds no mount layer and so no tool shell (`chat.rs`, "no mount
+    /// layer for this chat"), and an account chat used to start anyway, with
+    /// `SHELL` left at `/bin/bash`: Claude Code's snapshot and every command
+    /// then run in the chat's own domain, where the store is readable (H-1,
+    /// and call 1a's hide). An account Claude Code chat with no tool shell
+    /// entry now does not start. Codex and Pi are not changed here. Red on
+    /// `f3dfd5b3`: it starts.
+    #[test]
+    fn v021_an_account_claude_code_chat_with_no_tool_shell_does_not_start() {
+        let e = claude_shell_refusal("claude-code", None).expect_err("no tool shell");
+        assert!(
+            e.contains("bubblewrap") && e.contains("does not start"),
+            "{e}"
+        );
+        assert_eq!(
+            claude_shell_refusal(
+                "claude-code",
+                Some("/var/lib/derm/agents/max/projects/.derm-tool")
+            ),
+            Ok(())
+        );
+        for h in ["codex", "pi", "other"] {
+            assert_eq!(claude_shell_refusal(h, None), Ok(()), "{h}");
         }
     }
 }
