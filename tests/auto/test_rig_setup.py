@@ -138,6 +138,65 @@ class HostRulesStayInTheirNamespace(unittest.TestCase):
         self.assertTrue(p.stdout.rstrip().endswith("kept"), p.stdout)
 
 
+def input_chain():
+    """The rule lines of derm_auto's input chain, in order."""
+    text = (REPO / "scripts/auto/net/derm_auto.nft").read_text()
+    body = text.split("chain input {", 1)[1].split("}\n\tchain ", 1)[0]
+    return [x.strip() for x in body.splitlines() if x.strip() and not x.strip().startswith(("#", "type "))]
+
+
+class LanDropText(unittest.TestCase):
+    """Tony, 15 Dec 2026 13:37: "add the drop for 10.211.77.1 from any
+    interface but lo and dermvm". Needs no root, so the plain `auto` job reads
+    it too; LanDrop below is the proof with packets."""
+
+    def test_the_input_chain_drops_the_bridge_address_from_any_interface_but_lo_and_the_bridge(self):
+        rules = input_chain()
+        drop = [r for r in rules if r.startswith("ip daddr 10.211.77.1 iifname != ")]
+        self.assertEqual(len(drop), 1, rules)
+        m = re.fullmatch(r'ip daddr 10\.211\.77\.1 iifname != \{ ([^}]*) \} counter drop', drop[0])
+        self.assertTrue(m, drop[0])
+        self.assertEqual(sorted(x.strip() for x in m.group(1).split(",")), ['"dermvm"', '"lo"'])
+        # No protocol or port word: every port on the address, and UDP too.
+        self.assertFalse(re.search(r"\b(tcp|udp|dport|sport)\b", drop[0]), drop[0])
+
+
+@unittest.skipUnless(can_netns(), "needs root, nft and network namespaces (cloud or CI)")
+class LanDrop(unittest.TestCase):
+    """The real table between three network namespaces of this test's own
+    (the rig, the VM on `dermvm`, a machine on the LAN with a route to the
+    bridge's subnet through the rig's LAN address): Tony's probe of 15 Dec
+    2026, which answered "OK" from his Mac."""
+
+    @classmethod
+    def setUpClass(cls):
+        p = subprocess.run(["unshare", "-n", sys.executable, "-I", str(REPO / "tests/auto/lan_net.py"), str(REPO)],
+                           capture_output=True, text=True, timeout=90)
+        if p.returncode != 0:
+            raise AssertionError(p.stdout + p.stderr)
+        cls.r = json.loads(next(x for x in p.stdout.splitlines() if x.startswith("{")))
+
+    def test_without_the_table_the_lan_reaches_the_bridge_address(self):
+        # The stand-in is the rig as Tony probed it: were this None, the
+        # tests below would pass on a broken route, not on the rule.
+        self.assertEqual(self.r["lan_before"]["10.211.77.1:8080"], "llama-swap")
+
+    def test_the_lan_no_longer_reaches_any_port_on_the_bridge_address(self):
+        self.assertIsNone(self.r["lan"]["10.211.77.1:8080"])
+        self.assertIsNone(self.r["lan"]["10.211.77.1:1054"])
+
+    def test_the_vm_still_reaches_llama_swap(self):
+        self.assertEqual(self.r["vm"]["10.211.77.1:8080"], "llama-swap")
+
+    def test_the_rig_itself_still_reaches_llama_swap_and_over_lo(self):
+        self.assertEqual(self.r["rig"]["10.211.77.1:8080"], "llama-swap")
+        self.assertRegex(self.r["route"], r"^local 10\.211\.77\.1 dev lo ")
+
+    def test_the_rigs_own_lan_address_is_left_as_it_was(self):
+        self.assertEqual(self.r["lan_before"]["10.0.0.47:8080"], "rig-lan-address")
+        self.assertEqual(self.r["lan"]["10.0.0.47:8080"], "rig-lan-address")
+
+
 class Units(unittest.TestCase):
     def test_every_unit_names_installed_paths_only_and_the_timers_have_services(self):
         units = REPO / "scripts/auto/units"
