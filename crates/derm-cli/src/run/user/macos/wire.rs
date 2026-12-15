@@ -154,7 +154,7 @@ fn harness_of(launch: &Plan) -> Result<(&'static str, &'static str), String> {
 /// [`launch::HARNESSES`] refuses until it has a gate here.
 /// G2b (PA-6 to PA-8, PA-18): Codex too, by derm's hooks on its own command
 /// line ([`codex_gate`]); its lift in a default build is L-E's (PA-9).
-const GATED: [&str; 1] = ["claude-code"];
+const GATED: [&str; 2] = ["claude-code", "codex"];
 
 /// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
 /// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
@@ -426,8 +426,30 @@ pub(crate) fn codex_refusal(
     words: &[String],
     etc: &Path,
 ) -> Result<(), String> {
-    // Red commit: no refusal yet.
-    let _ = (args, at, words, etc);
+    if let Some(why) = crate::run::user::codex_words::gate_off(words) {
+        return Err(format!(
+            "derm run: {why}; a macOS account chat has no --ungated, so it does not start"
+        ));
+    }
+    let own = &args[at.unwrap_or(0).min(args.len())..];
+    if let Some(why) = crate::run::user::codex_words::option_after_double_dash(own) {
+        return Err(format!("derm run: {why}"));
+    }
+    if let crate::run::plan::CodexOwnSandbox::On(how) = crate::run::plan::codex_own_sandbox(own) {
+        return Err(format!(
+            "derm run: {how} keeps Codex's own sandbox on, and it cannot start inside a macOS \
+             account chat's Seatbelt profile (macOS refuses a second profile: sandbox_apply, \
+             case 195), so every command would fail; leave it out, so derm's profile is its only \
+             sandbox"
+        ));
+    }
+    if let Some(why) = crate::run::codex_store::managed_sandbox_in(etc) {
+        return Err(format!(
+            "derm run: {why}, which keeps Codex's own sandbox on, and it cannot start inside a \
+             macOS account chat's Seatbelt profile (case 195); derm turns it off with -c, and a \
+             managed file wins over -c"
+        ));
+    }
     Ok(())
 }
 
@@ -453,8 +475,7 @@ pub(crate) fn codex_gate(
     words.extend(cg::codex_extra_args());
     words.extend(cg::codex_pins(None, args));
     words.extend(cg::macos_pins());
-    // Red commit: not put on the line yet.
-    let _ = (args, at, words);
+    cg::place_gate_args(args, at, "codex", &words);
     Ok(json!({"expected": false, "how": derm_core::policy::GATE_ROUTE_SESSION_FLAGS}))
 }
 

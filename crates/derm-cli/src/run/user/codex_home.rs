@@ -17,7 +17,6 @@
 //! written after the start changed nothing in that session.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-#[cfg(test)]
 use std::path::{Path, PathBuf};
 
 /// C47 (Linux) and G2b PA-6b (macOS): Codex does not start on an account
@@ -109,9 +108,15 @@ pub(crate) fn ready(
     start: &str,
     cds: &[String],
 ) -> Result<(), String> {
-    // Red commit: the folder only.
-    let _ = (account_home, start, cds);
-    open_own(codex_home)?;
+    let fd = open_own(codex_home)?;
+    dotenv_refusal(&fd, codex_home)?;
+    let covered = vec![start.to_string()];
+    let mut cwds: Vec<PathBuf> = vec![PathBuf::from(start)];
+    cwds.extend(cds.iter().map(|d| Path::new(start).join(d)));
+    for cwd in &cwds {
+        super::codex_project::layer_candidates(cwd, &covered, Some(Path::new(codex_home)))?;
+    }
+    crate::agents::signin::link_codex_home(Path::new(account_home), Path::new(codex_home))?;
     Ok(())
 }
 

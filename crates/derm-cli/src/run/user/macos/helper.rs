@@ -187,7 +187,6 @@ pub(crate) trait Host {
     /// `.env` there, no project layer Codex would read for `start` or the
     /// line's `-C` (`cds`) that `codex_project` refuses, and the two links
     /// into the store.
-    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn codex_home(
         &mut self,
         account_home: &str,
@@ -807,8 +806,10 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
                 a.home
             ));
         };
-        // Red commit: not made ready yet.
-        let _ = ch;
+        let cds: Vec<String> = crate::run::user::codex_gate::codex_cd(&a.harness_args)
+            .into_iter()
+            .collect();
+        host.codex_home(&a.home, ch, start_folder(&a), &cds)?;
     }
     // 12 before 11: the environment's checks (the token's length, a kept
     // value holding it) refuse before the token is written anywhere.
@@ -818,7 +819,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         chat: &a.chat,
         chat_dir: &a.chat_dir,
         project_home,
-        codex_home: None,
+        codex_home: codex_home.filter(|_| codex),
         store: &a.store,
         token: &token,
         plan_env: &plan_env,

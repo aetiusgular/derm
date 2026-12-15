@@ -189,7 +189,6 @@ fn sandbox_reason(path: &Path) -> Option<String> {
 /// `managed_config.toml`) keep Codex's own sandbox on, if they do. The
 /// account's managed preferences are PA-3's (`macos::managed`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
 pub(crate) fn managed_sandbox_in(etc: &Path) -> Option<String> {
     first(
         ["requirements.toml", "managed_config.toml"]

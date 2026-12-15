@@ -487,7 +487,12 @@ pub(crate) fn helper_profile(
             text.push_str("; Codex's own home: only Codex reads, writes or moves it (G2b PA-6)\n");
             text.push_str(&codex_home_gate(&ch, reader));
         } else {
-            // Red commit: not closed yet.
+            text.push_str(
+                "; This project's Codex home: closed to a chat of another harness (G2b PA-6)\n",
+            );
+            text.push_str(&format!(
+                "(deny file-read* file-write* (subpath \"{ch}\"))\n"
+            ));
         }
     }
     Ok(text)
@@ -499,9 +504,13 @@ pub(crate) fn helper_profile(
 /// `shell_snapshots` and `skills`; no rename or unlink of the home itself
 /// or of its project folder (the store's move block).
 pub(crate) fn codex_home_gate(ch: &str, codex: &str) -> String {
-    // Red commit: no rules yet.
-    let _ = (ch, codex);
-    String::new()
+    let parent = ch.rsplit_once('/').map_or("/", |(a, _)| a);
+    format!(
+        "(deny file-read* file-write* (require-all (subpath \"{ch}\") (require-not (process-path \"{codex}\")) (require-not (subpath \"{ch}/shell_snapshots\")) (require-not (subpath \"{ch}/skills\"))))\n\
+         (deny file-write* (require-all (subpath \"{ch}/shell_snapshots\") (require-not (process-path \"{codex}\"))))\n\
+         (deny file-write* (require-all (subpath \"{ch}/skills\") (require-not (process-path \"{codex}\"))))\n\
+         (deny file-write-unlink (literal \"{ch}\") (literal \"{parent}\"))\n"
+    )
 }
 
 /// The names a sign-in's plan may hand it (lane B3's `signin::login_env`,
@@ -774,7 +783,7 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
                 spec.home
             ));
         }
-        // Red commit: not set yet.
+        env.push(("CODEX_HOME".into(), ch.into()));
     }
     for (n, _) in spec.plan_env {
         if REFUSED_NAMES.contains(&n.as_str()) {
