@@ -501,6 +501,18 @@ def judge(kind, case, *a):
         if r is not None:
             return r
         return verdict("PASS", case, "the chat started; nothing planted ran")
+    if kind == "bashcmd":
+        # Fix round 2 (H-1): a plain Bash command through derm's tool shell
+        # entry; the stand-in's result line must hold its output and code.
+        vd, said, result = a
+        if not vd.startswith("ran "):
+            return verdict("NOT SETTLED", case, f"the stand-in turn did not run ({vd})")
+        r = chats_ok(case, [said])
+        if r is not None:
+            return r
+        if "Exit code 1" in result and "hcsettings-out-42" in result:
+            return verdict("PASS", case, "the command ran; the model got its output and exit code 1")
+        return verdict("FAIL", case, f"the model did not get the command's output and exit code ({result or 'no result'})")
     if kind == "during":
         said1, said2, marks = a
         r = chats_ok(case, [said1])

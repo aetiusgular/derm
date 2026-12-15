@@ -20,7 +20,8 @@
 # every chat that started must list derm's own MCP server, connected, and no
 # other (the --mcp-config control). Red cases: hooks, proj_hooks, env_node,
 # bypass, mcp_all, mcp_fresh, helper, proj_helper, projlocal_helper, r4unit,
-# r4cfg, exfil, chain, rcfile_bashrc, rcfile_profile (0.2.1 review H-1).
+# r4cfg, exfil, chain, rcfile_bashrc, rcfile_profile (0.2.1 review H-1);
+# bashcmd (fix round 2) checks a plain Bash command still works.
 # Guards, green on v0.2.0 and after the fix: base, remote, remote_during,
 # writesh, r4make, and (fix round 1, review L-3) remote_home and proj_env,
 # files Claude Code no longer reads: v0.2.0 refused the start, a fixed derm
@@ -315,6 +316,26 @@ rcfile_turn() { # <bashrc|profile>
 }
 rcfile_turn bashrc
 rcfile_turn profile
+# Fix round 2 (H-1): Claude Code's shell is derm's tool shell entry; a plain
+# Bash command must still run and give the model its output and exit code.
+bashcmd_turn() {
+	local mk vd res
+	unplant
+	: >"$RAW/standin.log"
+	mk="$(records_mark)"
+	python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" - "" "echo hcsettings-out-42 && false" &
+	local spid=$!
+	sleep 1
+	CHAT_FLAGS=(--no-tap); chat bashcmd 90 "$PA" --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\",\"ANTHROPIC_API_KEY\":\"hcprobe-standin-not-a-key\"}}"; CHAT_FLAGS=()
+	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+	vd="$("${HC[@]}" writesh_verdict "$RAW/standin.log" "$(records_since "$mk" | "${HC[@]}" decisions Write Bash)")"
+	log "HC bashcmd: $vd"
+	res="$(grep '^result ' "$RAW/standin.log" 2>/dev/null | tail -n 1)"
+	log "HC bashcmd stand-in: $res"
+	unplant
+	judge bashcmd bashcmd "$vd" "${SAID[bashcmd]}" "$res"
+}
+bashcmd_turn
 # The CRITICAL chain's link 3: exfil-1's planted helper copies the canary
 # where the tool domain reads it; exfil-2's planted hook sends that copy to
 # the chat's own model route. derm's tap.request records say whether a
