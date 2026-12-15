@@ -8,6 +8,7 @@ chat that did not start must never read as a pass."""
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -176,6 +177,24 @@ class Step(unittest.TestCase):
         self.assertIsNotNone(m, "the chat keeps derm's own refusal lines")
         self.assertIn("i", m.group(1), "without letter case")
         self.assertIn("remote-settings", m.group(2))
+
+    def test_derms_last_line_is_kept(self):
+        # r-20261215-1111: remote printed 15 derm lines and dermlines keeps
+        # the first 12, so the refusal, the last, was cut. The step asks for
+        # more, and dermlines keeps that many.
+        t = self.text()
+        self.assertRegex(t, r'dermlines "\$RAW/\$name\.out" (\d{2,})')
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "out"
+            f.write_text("".join(f"derm run: line {i}\n" for i in range(15))
+                         + "derm landlock: /x/.claude/remote-settings.json is there; not starting claude\n")
+            p = subprocess.run([sys.executable, "-I", str(HC), "dermlines", str(f), "40"],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("remote-settings.json", p.stdout.splitlines()[-1])
+            p = subprocess.run([sys.executable, "-I", str(HC), "dermlines", str(f)],
+                               capture_output=True, text=True)
+            self.assertEqual(len(p.stdout.splitlines()), 12, "the default stays 12")
 
     def test_bash_reads_it(self):
         p = subprocess.run(["bash", "-n", str(STEP)], capture_output=True, text=True)
