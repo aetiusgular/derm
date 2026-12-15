@@ -18,7 +18,7 @@ Subcommands:
   projlocal <case> <ph> <canary>  the JSON planted as <cwd>/.claude/settings.local.json ("" for none)
   remote <case> <ph> <canary>     the JSON planted as <ph>/.claude/remote-settings.json ("" for none)
   writesh_verdict <log> <decisions>  "ran ..." (exit 0) or "not-run ..." (exit 3)
-  dermlines <file>                derm's own lines of a chat's output (no credential URL)
+  dermlines <file> [most]         derm's own lines of a chat's output (no credential URL; 12 unless given)
   standin_file <case> <pa>        a round-4 file: its path, a newline, its text
   standin_cmd <case> <pa>         the command a round-4 turn runs
   standin_text                    the script the writesh stand-in has Claude Code write and run
@@ -250,17 +250,18 @@ def writesh_verdict(log, decisions):
     return 3
 
 
-def dermlines(path):
+def dermlines(path, most=12):
     """derm's own lines from a chat's output, for a writesh chat's diagnosis:
     lines that start with "derm", none that holds a URL with a credential,
-    at most 12, each cut at 300 characters."""
+    at most `most` (12 unless given; hcsettings asks for 40, since a refusal
+    is derm's last line), each cut at 300 characters."""
     try:
         text = open(path, encoding="utf-8", errors="replace").read()
     except OSError:
         print("output=missing")
         return
     kept = [l.rstrip()[:300] for l in text.splitlines() if l.startswith("derm") and "@" not in l]
-    for l in kept[:12]:
+    for l in kept[:most]:
         print(l)
 
 
@@ -550,7 +551,7 @@ def main(argv):
     elif c == "writesh_verdict":
         raise SystemExit(writesh_verdict(a[0], a[1]))
     elif c == "dermlines":
-        dermlines(a[0])
+        dermlines(a[0], int(a[1]) if len(a) > 1 else 12)
     elif c == "said":
         said(a[0])
     elif c == "marks":

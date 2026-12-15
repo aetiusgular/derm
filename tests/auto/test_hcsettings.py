@@ -173,7 +173,7 @@ class Step(unittest.TestCase):
         # r-20261215-1108: remote was refused, and the log kept no derm line
         # to say which file (the refusal says "Remove it", capital R).
         t = self.text()
-        m = re.search(r'dermlines "\$RAW/\$name\.out" \| grep -(\w+) \'([^\']*)\'', t)
+        m = re.search(r'dermlines "\$RAW/\$name\.out"(?: \d+)? \| grep -(\w+) \'([^\']*)\'', t)
         self.assertIsNotNone(m, "the chat keeps derm's own refusal lines")
         self.assertIn("i", m.group(1), "without letter case")
         self.assertIn("remote-settings", m.group(2))
