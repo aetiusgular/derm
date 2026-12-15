@@ -121,16 +121,9 @@ fn off_words(harness: &str, words: &[String]) -> Option<String> {
 /// C38 (b): the one line for a chat a program drives.
 const DRIVEN: &str = "derm run: a program drives this chat: derm's gate in it comes from root's policy file, which that program cannot change; what the program does by itself, with no agent call, derm does not gate.";
 
-/// C47: the refusal of one of Codex's words that let another program drive it.
-fn no_codex_driver(word: &str) -> String {
-    format!("{word} lets another program drive Codex, which is not supported on an agent account yet. Run Codex in a terminal. Without an account, a program that drives Codex can turn derm's gate off, save a sign-in that later Codex chats use and write .env in your Codex home, which every later Codex start reads. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
-}
-
-/// Finding B of the lane 4 review (G4): the refusal of Claude Code's Remote
-/// Control words on an account.
-fn no_remote_control(word: &str) -> String {
-    format!("{word} turns on Claude Code's Remote Control, which lets claude.ai or the Claude app drive the chat; that is not supported on an agent account. Run Claude Code in a terminal without it. If {word} is part of your prompt, put the prompt in quotes with other words; not starting the harness")
-}
+// C47 and the Remote Control refusal: `driven.rs`, shared with macOS
+// (G2b PA-1).
+use super::driven::{no_codex_driver, no_remote_control};
 
 /// Whether a program drives the chat, or why such a chat does not start on an
 /// account: Codex's words for it (C47), and a driven Claude Code chat, which
