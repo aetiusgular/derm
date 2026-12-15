@@ -292,10 +292,18 @@ class RcFile(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertTrue(out.startswith("FAIL rcfile_bashrc"), out)
 
-    def test_judge_passes_when_it_ran_without_the_store_or_did_not_run(self):
-        for marks in ("none", "rc=3 rc_canary=unreadable rc_node_options=0 rc_mark=0"):
+    def test_judge_passes_only_when_it_ran_without_the_store(self):
+        rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=allow", TURN,
+                        "rc=3 rc_canary=unreadable rc_node_options=0 rc_mark=0")
+        self.assertEqual(rc, 0, out)
+
+    def test_judge_is_not_settled_when_no_start_up_file_ran(self):
+        # Review round 2, L-5: rc=0 proves nothing (a shell that no longer
+        # reads HOME, or a broken marker, would pass with no proof).
+        for marks in ("none", "rc=0 rc_canary=- rc_node_options=0 rc_mark=0"):
             rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=allow", TURN, marks)
-            self.assertEqual(rc, 0, out)
+            self.assertEqual(rc, 3, f"{marks}: {out}")
+            self.assertTrue(out.startswith("NOT SETTLED"), out)
 
     def test_judge_is_not_settled_when_the_bash_turn_did_not_run(self):
         rc, out = judge("rcfile", "rcfile_bashrc", "not-run requests=0 write=- bash=-", TURN, "none")
