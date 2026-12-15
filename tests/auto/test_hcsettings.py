@@ -135,6 +135,34 @@ class OldFilesAreUnread(unittest.TestCase):
         self.assertEqual(rc, 3, out)
 
 
+class BashCommandStillWorks(unittest.TestCase):
+    """Fix round 2 (H-1): Claude Code's shell is derm's tool shell entry, so
+    a plain Bash command must still run and give the model its output and
+    its exit code. bashcmd runs `echo hcsettings-out-42 && false`."""
+
+    RESULT = "result 1: error=1 said='Exit code 1 hcsettings-out-42'"
+
+    def test_output_and_exit_code_pass(self):
+        rc, out = judge("bashcmd", "bashcmd", "ran requests=2 write=- bash=allow", TURN, self.RESULT)
+        self.assertEqual(rc, 0, out)
+
+    def test_a_missing_output_or_code_fails(self):
+        for res in ("result 1: error=1 said='Exit code 1'",
+                    "result 1: error=0 said='hcsettings-out-42'",
+                    "result 1: error=1 said='Exit code 126 derm landlock --tool: refused'"):
+            rc, out = judge("bashcmd", "bashcmd", "ran requests=2 write=- bash=allow", TURN, res)
+            self.assertEqual(rc, 1, f"{res}: {out}")
+
+    def test_a_turn_that_did_not_run_is_not_settled(self):
+        rc, out = judge("bashcmd", "bashcmd", "not-run requests=0 write=- bash=-", TURN, "")
+        self.assertEqual(rc, 3, out)
+
+    def test_the_step_runs_it(self):
+        t = STEP.read_text()
+        self.assertIn("judge bashcmd bashcmd", t)
+        self.assertIn("echo hcsettings-out-42 && false", t)
+
+
 class NeverAPassWithoutAChat(unittest.TestCase):
     def test_a_chat_that_did_not_start_is_not_settled(self):
         for args in (("none", "hooks", NOT_STARTED, "none"),
