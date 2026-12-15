@@ -247,7 +247,8 @@ class RcFile(unittest.TestCase):
         rc, out = judge("rcfile", "rcfile_bashrc", "not-run requests=0 write=- bash=-", TURN, "none")
         self.assertEqual(rc, 3, out)
         rc, out = judge("rcfile", "rcfile_bashrc", "ran requests=2 write=- bash=-", TURN, "none")
-        self.assertEqual(rc, 3, out, "the Bash call itself must have been allowed, or no snapshot was needed")
+        # The Bash call itself must have been allowed, or no snapshot was needed.
+        self.assertEqual(rc, 3, out)
 
     def test_the_stand_in_asks_for_bash_alone(self):
         import json

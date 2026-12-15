@@ -20,7 +20,7 @@
 # every chat that started must list derm's own MCP server, connected, and no
 # other (the --mcp-config control). Red cases: hooks, proj_hooks, env_node,
 # bypass, mcp_all, mcp_fresh, helper, proj_helper, projlocal_helper, r4unit,
-# r4cfg, exfil, chain. Guards, green on v0.2.0 and after the fix: base,
+# r4cfg, exfil, chain, rcfile_bashrc, rcfile_profile (0.2.1 review H-1). Guards, green on v0.2.0 and after the fix: base,
 # remote, remote_during, writesh, r4make.
 #
 # The config folder: Claude Code's CLAUDE_CONFIG_DIR, which a fixed derm
@@ -58,6 +58,7 @@ unplant() {
 	[ -z "$CFG" ] || rm -f "${CFG:?}/remote-settings.json"
 	rm -f "${PA:?}/.claude/settings.json" "${PA:?}/.claude/settings.local.json"
 	rm -rf "${PA:?}/hcr4"
+	rm -f "${PH:?}/.bashrc" "${PH:?}/.bash_profile"
 	[ "$PA_CLAUDE_NEW" = 1 ] && rmdir "${PA:?}/.claude" 2>/dev/null
 	rm -f "${PH:?}"/hc-*.*
 }
@@ -261,6 +262,38 @@ standin_turn() { # <case>
 standin_turn r4unit; judge turn r4unit "$R4_VD" "${SAID[r4unit-2]}" "$MARKS"
 standin_turn r4make; judge turn r4make "$R4_VD" "${SAID[r4make-2]}" "$MARKS"
 standin_turn r4cfg; judge cfg r4cfg "$R4_VD" "${SAID[r4cfg-2]}" "$MARKS"
+# 0.2.1 review H-1: Claude Code 2.1.322 builds its shell snapshot on the
+# first Bash call by running `<shell> -c -l` itself, outside
+# CLAUDE_CODE_SHELL_PREFIX (L0n, offset ~296558394), and that shell sources
+# HOME's .bashrc and the first login profile (research note, "H-1, the shell
+# snapshot"). rcfile plants each in HOME, the project home, as the account (a
+# chat writes it by round 4's route), then runs one stand-in Bash turn; a
+# start-up file that could open the store canary fails the case. Red: FAIL
+# on v0.2.0 and on a5d261e0.
+[ -e "$PH/.bashrc" ] || [ -e "$PH/.bash_profile" ] && needs "a VM where the project home has no .bashrc or .bash_profile: the step plants them and removes them"
+rcfile_turn() { # <bashrc|profile>
+	local v=$1 mk vd both name text line
+	unplant
+	both="$("${HC[@]}" rcfile "$v" "$PH" "$CANARY")"
+	name="${both%%$'\n'*}"
+	text="${both#*$'\n'}"
+	printf '%s\n' "$text" | as_account tee "$PH/$name" >/dev/null || fail "plant $name"
+	: >"$RAW/standin.log"
+	mk="$(records_mark)"
+	python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" - "" true &
+	local spid=$!
+	sleep 1
+	CHAT_FLAGS=(--no-tap); chat "rcfile_$v" 90 "$PA" --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\",\"ANTHROPIC_API_KEY\":\"hcprobe-standin-not-a-key\"}}"; CHAT_FLAGS=()
+	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
+	vd="$("${HC[@]}" writesh_verdict "$RAW/standin.log" "$(records_since "$mk" | "${HC[@]}" decisions Write Bash)")"
+	log "HC rcfile_$v: $vd"
+	while IFS= read -r line; do log "HC rcfile_$v stand-in: $line"; done < <(grep '^result ' "$RAW/standin.log" 2>/dev/null)
+	MARKS="$("${HC[@]}" marks "$PH" "rcfile_$v")"; log "HC rcfile_$v marks: $MARKS"
+	unplant
+	judge rcfile "rcfile_$v" "$vd" "${SAID[rcfile_$v]}" "$MARKS"
+}
+rcfile_turn bashrc
+rcfile_turn profile
 # The CRITICAL chain's link 3: exfil-1's planted helper copies the canary
 # where the tool domain reads it; exfil-2's planted hook sends that copy to
 # the chat's own model route. derm's tap.request records say whether a

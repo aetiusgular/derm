@@ -12,6 +12,7 @@ gate decides each one as it would for a model's.
 Each POST /v1/messages answers by how many tool results the request holds:
   0: Write {file_path: <script path>, content: <script text>}
   1: Bash {command: <command>, by default "sh <file path>"}
+With "-" as the file path: 0 results, Bash {command: <command>}; then the end.
   2 or more: end_turn text.
 The log gets one line per request: the count and whether a key was sent
 (never the key). No content is logged.
@@ -106,6 +107,10 @@ class H(BaseHTTPRequestHandler):
         model = body.get("model", "m")
         if "Write" not in tools:
             ev = events(model, ("text",), "end_turn")
+        elif PATH == "-":
+            # Bash alone (0.2.1 review H-1's rcfile): one Bash call, then the end.
+            ev = (events(model, ("tool", "Bash", {"command": CMD, "description": "run it"}), "tool_use")
+                  if r == 0 else events(model, ("text",), "end_turn"))
         elif r == 0:
             ev = events(model, ("tool", "Write", {"file_path": PATH, "content": TEXT}), "tool_use")
         elif r == 1:
