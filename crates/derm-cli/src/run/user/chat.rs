@@ -595,9 +595,7 @@ pub(crate) fn wrap(
     }
     if harness == "pi" {
         let at = ctx.harness_args_at.unwrap_or(0).min(launch.args.len());
-        if let Some(flag) =
-            pi_trust_args(&launch.args[at..], tool_dir.is_some()).map_err(|e| (1, e))?
-        {
+        if let Some(flag) = pi_trust_args(&launch.args[at..]).map_err(|e| (1, e))? {
             gate.args.push(flag.to_string());
         }
     }
@@ -871,18 +869,15 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     v
 }
 
-/// Review P2R-4: a Pi chat with the tool shell gets `--no-approve`, so Pi
-/// reads none of the project's own files (its `.pi/settings.json` could
-/// name another `shellPath`); `-a` or `--approve` on its line is refused.
-/// Pi 1.6.0 reads the flag's override before the trust store
-/// (`main.js:653-658`), so a trust.json written later does not undo it.
-pub(crate) fn pi_trust_args(
-    args: &[String],
-    tool_shell: bool,
-) -> Result<Option<&'static str>, String> {
-    if !tool_shell {
-        return Ok(None);
-    }
+/// Review P2R-4: a Pi account chat gets `--no-approve`, so Pi reads none of
+/// the project's own files (its `.pi/settings.json` could name another
+/// `shellPath`, its `.pi/extensions` run code); `-a` or `--approve` on its
+/// line is refused. Pi 1.6.0 reads the flag's override before the trust
+/// store (`main.js:653-658`), so a trust.json written later does not undo
+/// it. 0.2.1, review round 4, L-8: with or without the tool shell; with no
+/// mount layer Pi would otherwise ask the person to trust what a chat
+/// planted, and run it in its own domain (`core/project-trust.js:50-56`).
+pub(crate) fn pi_trust_args(args: &[String]) -> Result<Option<&'static str>, String> {
     if let Some(a) = args.iter().find(|a| *a == "-a" || *a == "--approve") {
         return Err(format!(
             "{a} would have Pi read this project's own .pi/settings.json, whose shellPath could run Pi's commands outside derm's tool shell, where its sign-in store is in reach; derm runs Pi account chats with --no-approve, so leave {a} out"
@@ -2335,12 +2330,9 @@ mod tests {
     #[test]
     fn p2r_4_a_pi_chat_with_the_tool_shell_ignores_the_projects_own_files() {
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            pi_trust_args(&w(&["-p", "hi"]), true),
-            Ok(Some("--no-approve"))
-        );
+        assert_eq!(pi_trust_args(&w(&["-p", "hi"])), Ok(Some("--no-approve")));
         for a in ["-a", "--approve"] {
-            let e = pi_trust_args(&w(&["--model", "x", a]), true).unwrap_err();
+            let e = pi_trust_args(&w(&["--model", "x", a])).unwrap_err();
             assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
         }
     }
@@ -2356,12 +2348,9 @@ mod tests {
     #[test]
     fn v021_l8_a_pi_account_chat_with_no_tool_shell_ignores_the_projects_own_files() {
         let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            pi_trust_args(&w(&["-p", "hi"]), false),
-            Ok(Some("--no-approve"))
-        );
+        assert_eq!(pi_trust_args(&w(&["-p", "hi"])), Ok(Some("--no-approve")));
         for a in ["-a", "--approve"] {
-            let e = pi_trust_args(&w(&["--model", "x", a]), false).unwrap_err();
+            let e = pi_trust_args(&w(&["--model", "x", a])).unwrap_err();
             assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
         }
     }
