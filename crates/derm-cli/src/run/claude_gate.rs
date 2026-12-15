@@ -2443,6 +2443,16 @@ mod tests {
                     r#"{"env":{"CLAUDE_CODE_REMOTE_SETTINGS_PATH":"/x"}}"#,
                 ],
             ),
+            // H-1: derm names Claude Code's shell, the tool shell's `bash`
+            // entry, so its snapshot and env probe run in the tool domain.
+            (
+                "CLAUDE_CODE_SHELL",
+                vec!["--settings", r#"{"env":{"CLAUDE_CODE_SHELL":"/bin/bash"}}"#],
+            ),
+            (
+                "SHELL",
+                vec!["--settings", r#"{"env":{"SHELL":"/bin/bash"}}"#],
+            ),
         ] {
             let e = account_words_refusal(&s(&words)).expect_err(&format!("{words:?}"));
             assert!(e.contains(flag), "{words:?}: {e}");

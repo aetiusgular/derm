@@ -2117,4 +2117,57 @@ mod tests {
         // No root-owned daemon: no entry.
         assert_eq!(claude_mcp_config(None), None);
     }
+
+    /// 0.2.1, review round 1, H-1 (red first; research section 11): Claude
+    /// Code 2.1.322 spawns its shell three times outside
+    /// `CLAUDE_CODE_SHELL_PREFIX`, by `execFile` as its own child: the
+    /// snapshot (`bash -c -l <script>`, which sources `HOME/.bashrc` and the
+    /// login profile), the env probe (`bash -c env`) and each command's outer
+    /// shell. Its shell is `CLAUDE_CODE_SHELL`, else `SHELL`, when the path
+    /// holds "bash" and runs (offset 291100714). Both name the tool shell's
+    /// `bash` entry, so all three run in the tool domain, where the store is
+    /// hidden: run here with the real derm entry and the pinned Claude Code
+    /// (strace: `<tool>/bash -c -l SNAPSHOT_FILE=...`, `<tool>/bash -c env`,
+    /// each passed to `/bin/bash` as given). Red on `0044dc63`: `SHELL` is
+    /// `/bin/bash`, and the VM's rcfile cases read the canary
+    /// (r-20261215-1224).
+    #[test]
+    fn v021_h1_claude_codes_shell_is_the_tool_shells_bash_entry() {
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let dir = "/var/lib/derm/agents/max/projects/.derm-tool";
+        let mut env = project_env(&chat(&id, &f, "claude-code"));
+        tool_shell_env("claude-code", dir, &mut env);
+        let all = |k: &str| -> Vec<String> {
+            env.iter()
+                .filter(|(n, _)| n == k)
+                .map(|(_, v)| v.clone())
+                .collect()
+        };
+        let entry = format!("{dir}/bash");
+        assert_eq!(all("SHELL"), [entry.clone()], "{env:?}");
+        assert_eq!(all("CLAUDE_CODE_SHELL"), [entry.clone()], "{env:?}");
+        assert_eq!(all("CLAUDE_CODE_SHELL_PREFIX"), [format!("{dir}/prefix")]);
+        // The entry is there, and it is the tool shell (`mount::Role::Shell`:
+        // the tool domain, then `/bin/bash` with the caller's words).
+        let layer = crate::run::mount::project_layer(
+            crate::run::mount::BWRAP,
+            &crate::run::mount::ProjectLayer {
+                account_home: ACCOUNT,
+                project_dir: &layout::project_dir(ACCOUNT, &id),
+                tool_hides: tool_cover(&chat(&id, &f, "claude-code")).hides,
+                tool_reads: Vec::new(),
+            },
+        );
+        assert!(layer
+            .entry_names()
+            .contains(&("bash", crate::run::mount::Role::Shell)));
+        // Pi's and Codex's shells are not touched.
+        for h in ["pi", "codex"] {
+            let mut e = project_env(&chat(&id, &f, h));
+            tool_shell_env(h, dir, &mut e);
+            assert!(!e.iter().any(|(k, v)| k == "SHELL" && v == &entry), "{h}");
+            assert!(!e.iter().any(|(k, _)| k == "CLAUDE_CODE_SHELL"), "{h}");
+        }
+    }
 }
