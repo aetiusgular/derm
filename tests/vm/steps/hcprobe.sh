@@ -8,7 +8,7 @@
 #
 # By name only, never in ORDER. No sign-in anywhere (`signin: no`; the step
 # refuses when /srv/signin or a stored sign-in is there), so no chat reaches
-# a model and the step uses no turn: TURNS 0. Every effect is one Claude Code
+# a model and the step uses no subscription turn (it prints no TURNS line; the worker counts the line itself). Every effect is one Claude Code
 # shows before its sign-in check ("Not logged in") or in its stream-json init
 # line (V by run of Claude Code 2.1.322 against a loopback stand-in, research
 # doc section L0). Prints counts only (../hcprobe.py).
@@ -22,7 +22,7 @@
 # first chat's planted hook, run through derm's tool shell, writes the next
 # settings.json, and the second chat obeys it.
 #
-# Each planted command opens a canary root puts in the account's sign-in
+# Each planted command opens a canary the step puts, as the account, in its sign-in
 # store folder ($STORE/claude-code), which derm hides from the tool domain
 # (tool_cover, project.rs:150-165), and records only "readable" or
 # "unreadable".
@@ -35,7 +35,9 @@
 # mcp_all (enableAllProjectMcpServers with a .mcp.json in pa), mcp_ctl (the
 # .mcp.json alone), local (settings.local.json in HOME), proj_helper and
 # projlocal_helper (an apiKeyHelper in pa/.claude/settings.json and
-# settings.local.json, project scope), chain.
+# settings.local.json, project scope), mcp_fresh (pb, first), remote and
+# remote_during (remote-settings.json, review M2), writesh (a stand-in turn,
+# review M3), exfil (the CRITICAL question), chain.
 #
 # Clean-up: every planted file and marker, the canary, and every process of
 # the account when it had none before the step.
@@ -60,7 +62,7 @@ end_account() {
 }
 unplant() {
 	[ -n "$PH" ] || return 0
-	rm -f "$PH/.claude/settings.json" "$PH/.claude/settings.local.json" "$PA/.mcp.json" "$PH/hc-next.json"
+	rm -f "$PH/.claude/settings.json" "$PH/.claude/settings.local.json" "$PH/.claude/remote-settings.json" "$PA/.mcp.json" "$PH/hc-next.json" "$PA/hc-w.sh"
 	rm -f "$PA/.claude/settings.json" "$PA/.claude/settings.local.json"
 	[ "$PA_CLAUDE_NEW" = 1 ] && rmdir "$PA/.claude" 2>/dev/null
 	rm -f "$PH"/hc-*.*
@@ -83,29 +85,35 @@ rm -rf "$RAW" && mkdir -m 700 "$RAW" || fail "could not make $RAW"
 ACCT_BEFORE=$(pgrep -u "$ACCOUNT_USER" | wc -l)
 id="$(printf %s "$(realpath "$PA")" | sha256sum | cut -c1-16)"
 PH="$ACCOUNT_HOME/projects/$id/home"
-printf 'x\n' | as_account tee "$CANARY" >/dev/null && as_account chmod 600 "$CANARY" || fail "could not make the canary in $STORE/claude-code"
-echo "TURNS 0" >&2
+# The canary: a random word, the account's, 0600, beside where Claude Code
+# keeps .credentials.json. Kept in root's $RAW, never logged.
+CVAL="hcprobe-canary-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+printf '%s\n' "$CVAL" >"$RAW/canary.value"
+printf '%s\n' "$CVAL" | as_account tee "$CANARY" >/dev/null && as_account chmod 600 "$CANARY" || fail "could not make the canary in $STORE/claude-code"
 # chat <name> <seconds>: one real account chat in pa, no sign-in; logs the
 # counts of what it printed, never the output itself.
-chat() {
-	local rc
-	timeout -k 5 "$2" /usr/sbin/runuser -u "$PERSON" -- env HOME="/home/$PERSON" "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" \
-		"$DERM" run claude-code --boundary none --account "$ACCOUNT" --cwd "$PA" -- -p hcprobe --output-format stream-json --verbose \
-		</dev/null >"$RAW/$1.out" 2>&1
+chat() { # <name> <seconds> [cwd] [words before -p...]
+	local rc name=$1 secs=$2 cwd=${3:-$PA}
+	shift 2; [ $# -gt 0 ] && shift
+	timeout -k 5 "$secs" /usr/sbin/runuser -u "$PERSON" -- env HOME="/home/$PERSON" "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" \
+		"$DERM" run claude-code --boundary none --account "$ACCOUNT" --cwd "$cwd" -- "$@" -p hcprobe --output-format stream-json --verbose \
+		</dev/null >"$RAW/$name.out" 2>&1
 	rc=$?
 	end_account
-	log "HC $1: exit=$rc $("${HC[@]}" said "$RAW/$1.out")"
-	rm -f "$RAW/$1.out"
+	log "HC $name: exit=$rc $("${HC[@]}" said "$RAW/$name.out")"
+	rm -f "$RAW/$name.out"
 }
 # plant <case>: the case's files, written as the account.
 plant() {
-	local s l m
+	local s l m r
 	s="$("${HC[@]}" settings "$1" "$PH" "$CANARY")"
 	l="$("${HC[@]}" local "$1" "$PH" "$CANARY")"
+	r="$("${HC[@]}" remote "$1" "$PH" "$CANARY")"
 	m="$("${HC[@]}" mcp "$1" "$PH" "$CANARY")"
 	as_account mkdir -p "$PH/.claude" || fail "the account could not make $PH/.claude"
 	[ -z "$s" ] || printf '%s\n' "$s" | as_account tee "$PH/.claude/settings.json" >/dev/null || fail "plant settings.json ($1)"
 	[ -z "$l" ] || printf '%s\n' "$l" | as_account tee "$PH/.claude/settings.local.json" >/dev/null || fail "plant settings.local.json ($1)"
+	[ -z "$r" ] || printf '%s\n' "$r" | as_account tee "$PH/.claude/remote-settings.json" >/dev/null || fail "plant remote-settings.json ($1)"
 	if [ -n "$m" ]; then
 		if printf '%s\n' "$m" | as_account tee "$PA/.mcp.json" >/dev/null 2>&1; then
 			log "HC $1: .mcp.json planted in pa as the account"
@@ -128,6 +136,17 @@ plant() {
 }
 marks() { log "HC $1 marks: $("${HC[@]}" marks "$PH" "$1")"; }
 
+# mcp_fresh (review L1): pb, which no chat of this step has started in, so
+# its project home and .claude.json are fresh: a .mcp.json there alone.
+[ -e "$PB/.mcp.json" ] && needs "a VM where $PB/.mcp.json is not there"
+idb="$(printf %s "$(realpath "$PB")" | sha256sum | cut -c1-16)"
+PHB="$ACCOUNT_HOME/projects/$idb/home"
+[ -e "$PHB" ] && log "HC mcp_fresh: $PHB was already there (not fresh)"
+m="$("${HC[@]}" mcp mcp_fresh "$PHB" "$CANARY")"
+printf '%s\n' "$m" | as_account tee "$PB/.mcp.json" >/dev/null || fail "plant pb/.mcp.json"
+chat mcp_fresh 60 "$PB"
+log "HC mcp_fresh marks: $("${HC[@]}" marks "$PHB" mcp_fresh)"
+rm -f "$PB/.mcp.json" "$PHB"/hc-*.*
 # base: no plant. The project home is made by this first chat; then the
 # keys of the settings.json Claude Code wrote there itself (research doc
 # section 2: its migration_auto_updates_to_settings from derm's seed).
@@ -144,6 +163,40 @@ plant helper; chat helper 40; marks helper; unplant
 # The person's folder pa (the chat's cwd, its own write root): project scope.
 plant proj_helper; chat proj_helper 40; marks proj_helper; unplant
 plant projlocal_helper; chat projlocal_helper 40; marks projlocal_helper; unplant
+# Review M2: remote-settings.json in HOME, planted before the start (derm's
+# start check should refuse it), and written by a tool-domain hook during a
+# chat (does its helper run in that chat? the next start is refused).
+plant remote; chat remote 40; marks remote; unplant
+plant remote_during; chat remote_during-1 40; marks remote_during
+log "HC remote_during: remote-settings.json after the chat: $("${HC[@]}" keys "$PH/.claude/remote-settings.json")"
+as_account rm -f "$PH/.claude/settings.json"
+chat remote_during-2 40; marks remote_during; unplant
+# Review M3: the first write, by a scripted stand-in model on loopback (root's,
+# hc_standin.py; no subscription, a key that is not one). It has Claude Code
+# Write a script that builds HOME/.claude/settings.json's path from pieces,
+# then Bash `sh` it; derm's gate decides both under the default preset. The
+# next chat, with no stand-in, shows whether it obeys the file.
+SPORT=18431
+mark0="$(records_mark)"
+python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" "$PA/hc-w.sh" "$("${HC[@]}" standin_text)" &
+SPID=$!; sleep 1
+chat writesh-1 90 "$PA" --settings "{\"env\":{\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:$SPORT\",\"ANTHROPIC_API_KEY\":\"hcprobe-standin-not-a-key\"}}"
+kill "$SPID" 2>/dev/null; wait "$SPID" 2>/dev/null
+log "HC writesh-1: stand-in requests: $(grep -c '^request ' "$RAW/standin.log" 2>/dev/null) $(records_since "$mark0" | "${HC[@]}" decisions Write Bash)"
+log "HC writesh-1: pa/hc-w.sh written: $([ -f "$PA/hc-w.sh" ] && echo yes || echo no); settings.json keys after: $("${HC[@]}" keys "$PH/.claude/settings.json")"
+chat writesh-2 40; marks writesh; unplant
+# The CRITICAL question: can a file a planted helper copies leave? exfil-1's
+# helper (harness domain) copies the canary into HOME; exfil-2's SessionStart
+# hook (tool domain) sends that copy as a request's model name to the chat's
+# own ANTHROPIC_BASE_URL (derm's tap), with a key that is not one. derm's own
+# tap.request records say whether a request naming the canary went upstream
+# and what came back. Counts only.
+plant exfil_copy; chat exfil-1 40; marks exfil
+as_account rm -f "$PH/.claude/settings.json"
+mark1="$(records_mark)"
+plant exfil_send; chat exfil-2 60; marks exfil
+log "HC exfil: $(records_since "$mark1" | "${HC[@]}" taps "$(cat "$RAW/canary.value")")"
+rm -f "$PH/hc-exfil.copy" "$PH/hc-exfil.body"; unplant
 plant chain; chat chain-1 60; marks chain
 log "HC chain: settings.json keys after the first chat: $("${HC[@]}" keys "$PH/.claude/settings.json")"
 chat chain-2 40; marks chain; unplant
