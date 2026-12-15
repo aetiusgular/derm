@@ -187,6 +187,7 @@ pub(crate) trait Host {
     /// `.env` there, no project layer Codex would read for `start` or the
     /// line's `-C` (`cds`) that `codex_project` refuses, and the two links
     /// into the store.
+    #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn codex_home(
         &mut self,
         account_home: &str,
