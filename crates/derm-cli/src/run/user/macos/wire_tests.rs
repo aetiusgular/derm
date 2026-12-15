@@ -688,19 +688,28 @@ fn g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port() {
 fn g2b_c_any_other_proxy_is_still_refused() {
     use crate::secret::chain;
     let none = |_: &str| None;
+    // Review L1: the route's four variables as `sign_in_route` makes them
+    // (run/user/sign_in.rs), built by hand, so `ready`'s own admission is
+    // tested apart from the tunnel's opening.
+    let url = "http://derm:route-pw@127.0.0.1:50001".to_string();
+    let loopback = "localhost,127.0.0.1,::1".to_string();
+    let route: Vec<(String, String)> = vec![
+        ("HTTPS_PROXY".into(), url.clone()),
+        ("https_proxy".into(), url.clone()),
+        ("NO_PROXY".into(), loopback.clone()),
+        ("no_proxy".into(), loopback),
+    ];
     let mut p = whole_tier_plan("claude-code");
-    let r = sign_in_into(&mut p, "claude-code", &none, None, None)
-        .unwrap()
-        .expect("the route");
-    assert!(ready("claude-code", &p.env_set, &r.env).is_ok());
-    let url = r.tunnel.url();
+    p.env_set.extend(route.iter().cloned());
+    ready("claude-code", &p.env_set, &route)
+        .expect("the route's own four variables, as made, pass");
     let with = |extra: &[(&str, &str)]| {
         let mut env = p.env_set.clone();
         env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         env
     };
     let refused = |env: &[(String, String)], what: &str| {
-        let e = ready("claude-code", env, &r.env).expect_err(what);
+        let e = ready("claude-code", env, &route).expect_err(what);
         assert!(
             e.contains("not ready for derm's secrets proxy"),
             "{what}: {e}"
