@@ -467,6 +467,52 @@ case "$(sline s-read sib-conn)" in *"not permitted"*) ok "read deny off: the sib
 # Later stand-in chats skip the approver again.
 touch "$S/approver-gone"
 
+# G2b L-D (PA-12; acceptance line 4): a renewal in ask mode inside a macOS
+# account chat. The CI approver answers the start card yes and the renewal
+# card no after 3 s; the stand-in's route= is the renewal, through its own
+# tunnel. The cards and the daemon's records must name the account, and the
+# tunnel must hold the CONNECT until the card's answer.
+echo "== G2b L-D: a renewal in ask mode waits for the card"
+T1D=g2b_d_a_renewal_in_ask_mode_waits_for_the_card_on_macos
+as "$P" "$DERM_CI_DERM" signin mode claude-code ask >/dev/null || bad "$T1D: derm signin mode claude-code ask"
+rm -f "$S/go" "$S/approver-on" "$S/sibling-of" "$S/sibling-port" "$S/code-d-ask"
+DC approver "$RUN/daemon.sock" "$RUN/daemon.token" yes no@3 >"$S/log/approver-d" 2>&1 &
+dapid=$!
+sleep 1
+td="$(($(date +%s) * 1000 - 5000))"
+chat_as "$SLUG" d-ask -p hi &
+dcpid=$!
+for _ in $(seq 1 300); do grep -q "^S route-other=" "$S/log/d-ask" 2>/dev/null && break; [ -s "$S/code-d-ask" ] && break; sleep 0.2; done
+touch "$S/go"; wait "$dcpid" 2>/dev/null
+kill "$dapid" 2>/dev/null
+touch "$S/approver-gone"
+as "$P" "$DERM_CI_DERM" signin mode claude-code auto >/dev/null || bad "$T1D: derm signin mode claude-code auto"
+note "the approver: $(tr '\n' ' ' <"$S/log/approver-d" | cut -c1-900)"
+grep '^derm run: sign-in\|^S route' "$S/log/d-ask" | cut -c1-400 | sed 's/^/    /'
+DCHAT="$(sed -n 's/.*start chat \([^ ]*\) (claude-code).*/\1/p' "$S/log/approver-d" | head -1)"
+[ -n "$DCHAT" ] && ok "$T1D: the chat's start asked the approver (ask mode)" || bad "$T1D: no start card for the chat: $(head -c 400 "$S/log/approver-d")"
+grep "^derm run: sign-in: claude-code in ask mode" "$S/log/d-ask" | grep -q "each renewal through derm's route asks too" && ok "$T1D: the sign-in line says each renewal through derm's route asks" || bad "$T1D: the sign-in line: $(grep -m1 '^derm run: sign-in' "$S/log/d-ask" | cut -c1-300)"
+grep -q "^card .*derm.signin: start chat $DCHAT (claude-code) with the claude-code sign-in of $A;" "$S/log/approver-d" && ok "$T1D: the start card names $A" || bad "$T1D: the start card does not name $A"
+grep -q "^card .*derm.signin: a connection to the claude-code sign-in host, account $A (a renewal" "$S/log/approver-d" && ok "$T1D: the renewal card names $A" || bad "$T1D: the renewal card does not name $A: $(grep '^card' "$S/log/approver-d" | tail -1 | cut -c1-300)"
+case "$(sline d-ask route)" in *403*) ok "$T1D: after the approver's no, the chat's renewal got the tunnel's 403" ;; *) bad "$T1D: route=$(sline d-ask route)" ;; esac
+DREC="$(DC tail "$RUN/daemon.sock" "$RUN/daemon.token" "$DCHAT" "$td" 3 2>/dev/null | python3 -c 'import json,sys
+out=[]
+for l in sys.stdin:
+    try: e=json.loads(l).get("event") or {}
+    except ValueError: continue
+    d=e.get("detail") or {}
+    if e.get("kind")=="signin.ask" and d.get("answer"):
+        out.append("ask:%s:%s:%s:%s" % (d.get("at"), d.get("account"), d.get("answer"), d.get("by")))
+    if e.get("kind")=="signin.connect" and d.get("connectHost")=="platform.claude.com":
+        out.append("conn:%s:%s:%s:%s" % (d.get("verdict"), d.get("asked"), d.get("answer"), (d.get("endedAt") or 0)-(d.get("startedAt") or 0)))
+print(" ".join(out))')"
+note "$T1D: the chat's sign-in records: $DREC"
+case " $DREC " in *" ask:start:$A:yes:approver "*) ok "$T1D: the daemon's start record names $A" ;; *) bad "$T1D: no start record naming $A" ;; esac
+case " $DREC " in *" ask:renewal:$A:no:approver "*) ok "$T1D: the daemon's renewal record names $A, the approver's no" ;; *) bad "$T1D: no renewal record naming $A" ;; esac
+held="$(printf '%s\n' $DREC | sed -n 's/^conn:refused:True:no:\([0-9]*\)$/\1/p' | head -1)"
+if [ -n "$held" ] && [ "$held" -ge 2500 ]; then ok "$T1D: the tunnel held the renewal's CONNECT $held ms, until the card's answer, then refused it"; else bad "$T1D: the tunnel's record of the renewal: '$DREC'"; fi
+[ "$(cat "$S/code-d-ask" 2>/dev/null)" = 0 ] && ok "$T1D: derm run: exit 0" || bad "$T1D: derm run: exit $(cat "$S/code-d-ask" 2>/dev/null)"
+
 # G2a item 5 (E5 (b); lane_2_e5b_research.md section 5): the cron and at
 # walls are read at every start. Each case breaks one wall as an upgrade, a
 # hand edit or a planted job would, requires the start to refuse naming it,

@@ -182,7 +182,7 @@ mod tests {
         // The route: a macOS account chat is on derm's route.
         let on = account_on_sign_in_route(false, true, "claude-code");
         assert!(on, "a macOS account chat renews through its own tunnel");
-        let l = signin_start_line("claude-code", auto, on, false, "none", false, None);
+        let l = signin_start_line("claude-code", auto, on, false, "none", false, None, None);
         assert!(!l.contains("straight to the vendor"), "{l}");
         assert!(l.contains("its renewals pass derm's route"), "{l}");
         assert!(account_on_sign_in_route(false, true, "codex"));

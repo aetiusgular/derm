@@ -52,9 +52,21 @@ def main():
             req = v.get("approve")
             if not req:
                 continue
-            word = words.pop(0)
-            send(f, {"op": "answer", "id": req["id"], "chat": req["chat"], "answer": word})
-            print("answered %s %s: %s" % (req["id"], word, f.readline().decode().strip()), flush=True)
+            # G2b L-D: a word may carry a wait, "no@3", and the card's own
+            # summary is printed; a sign-in card takes no yes in its first
+            # second ("too soon", derm-daemon approver/signin.rs), so a yes
+            # is sent again after it.
+            word, _, wait = words.pop(0).partition("@")
+            print("card %s %s: %s" % (req["id"], req.get("tool", ""), req.get("summary", "")), flush=True)
+            if wait:
+                time.sleep(float(wait))
+            for _ in range(5):
+                send(f, {"op": "answer", "id": req["id"], "chat": req["chat"], "answer": word})
+                got = f.readline().decode().strip()
+                print("answered %s %s: %s" % (req["id"], word, got), flush=True)
+                if "too soon" not in got:
+                    break
+                time.sleep(1.2)
     elif cmd == "mint":
         s, f = conn(sock, token_of(sys.argv[3]))
         send(f, {"op": "token.mint", "chat": sys.argv[4], "harness": "claude-code", "project": sys.argv[5]})

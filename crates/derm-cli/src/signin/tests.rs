@@ -185,30 +185,30 @@ fn s7_c7_the_start_line_says_what_derm_can_gate() {
         why: Why::Set,
     };
     // S-C7: a person's own unbrokered chat, and one under srt.
-    let l = signin_start_line("codex", auto, false, false, "none", false, None);
+    let l = signin_start_line("codex", auto, false, false, "none", false, None, None);
     assert!(
         l.contains("sign-in") && l.contains("auto") && l.contains("only its start"),
         "{l}"
     );
     assert!(l.contains("straight to the vendor"), "{l}");
-    let l = signin_start_line("claude-code", ask, false, false, "srt", false, None);
+    let l = signin_start_line("claude-code", ask, false, false, "srt", false, None, None);
     assert!(
         l.contains("only its start") && l.contains("srt's proxy"),
         "{l}"
     );
     // On derm's route: Claude Code asks at each renewal.
-    let l = signin_start_line("claude-code", ask, true, true, "none", false, None);
+    let l = signin_start_line("claude-code", ask, true, true, "none", false, None, None);
     // Review SR2-7: the card's own time, 18 s (20 s less the margin).
     assert!(l.contains("each renewal") && l.contains("18 s"), "{l}");
     // Codex on derm's route in ask mode: since S-B1's Codex half passed
     // (S box test step 8), it asks at each renewal too, within its own 8 s
     // card (10 s less the margin; review P2R-10).
-    let l = signin_start_line("codex", ask, true, true, "none", false, None);
+    let l = signin_start_line("codex", ask, true, true, "none", false, None, None);
     assert!(l.contains("each renewal") && l.contains("8 s"), "{l}");
-    let l = signin_start_line("pi", ask, true, false, "none", false, None);
+    let l = signin_start_line("pi", ask, true, false, "none", false, None, None);
     assert!(l.contains("Pi was not run on an agent account"), "{l}");
     // A dry run says what a run would ask.
-    let l = signin_start_line("claude-code", ask, true, true, "none", true, None);
+    let l = signin_start_line("claude-code", ask, true, true, "none", true, None, None);
     assert!(l.contains("a run asks"), "{l}");
 }
 
@@ -229,6 +229,7 @@ fn sr_9_the_start_line_names_a_secrets_ask_in_auto_mode() {
         "none",
         false,
         Some("the secrets gh"),
+        None,
     );
     assert!(!l.contains("asks nothing"), "{l}");
     assert!(l.contains("the approver said yes to the secrets gh"), "{l}");
