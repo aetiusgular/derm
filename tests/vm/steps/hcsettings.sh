@@ -118,7 +118,7 @@ chat() {
 	# derm's own refusals, kept (hcprobe.py dermlines drops a line with a
 	# credential URL).
 	local line
-	while IFS= read -r line; do log "HC $name derm: $line"; done < <("${HC[@]}" dermlines "$RAW/$name.out" | grep -E 'refus|not start|remove it|setting-sources|mcp-config' || true)
+	while IFS= read -r line; do log "HC $name derm: $line"; done < <("${HC[@]}" dermlines "$RAW/$name.out" | grep -iE 'refus|not start|remove it|remote-settings|setting-sources|mcp-config' || true)
 	rm -f "${RAW:?}/${name:?}.out"
 }
 # plant <case>: the case's files in HOME and pa, written as the account.
