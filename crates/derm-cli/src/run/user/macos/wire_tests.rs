@@ -422,6 +422,7 @@ fn wrapped_words(env: &[(&str, &str)], words: &[&str]) -> String {
         policy: "/nonexistent/policy.json",
         own_prompt: false,
         words: &words,
+        harness_args_at: Some(0),
     };
     let (code, why) = wrap(&mut p, &w).unwrap_err();
     assert_eq!(code, 1);
@@ -429,9 +430,15 @@ fn wrapped_words(env: &[(&str, &str)], words: &[&str]) -> String {
 }
 
 /// M15R-1: a macOS account chat starts only a harness derm gates there.
+/// G2b L-B (changed assertion, recorded): Codex has derm's gate there now
+/// (`codex_gate`), so a Codex chat goes on to the daemon's refusal; Pi does
+/// not (PA-13).
 #[test]
 fn m15r_1_a_harness_with_no_derm_gate_does_not_start_as_a_macos_account() {
-    for id in ["codex", "pi"] {
+    let e = wrapped(&[("DERM_HARNESS", "codex")]);
+    assert!(e.contains("start the daemon"), "{e}");
+    {
+        let id = "pi";
         let e = wrapped(&[("DERM_HARNESS", id)]);
         assert!(
             e.contains(&format!("macOS account chats are not ready for {id}"))
@@ -703,4 +710,152 @@ fn g2b_a_the_macos_account_block_turns_remote_control_off() {
     let at = p.args.iter().rposition(|a| a == "--settings").unwrap();
     let block: Value = serde_json::from_str(&p.args[at + 1]).unwrap();
     assert_eq!(block["disableRemoteControl"], true, "{block}");
+}
+
+/// The `-c` pairs on a Codex line, in order.
+fn pairs_of(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == "-c")
+        .map(|w| w[1].clone())
+        .collect()
+}
+
+const G2B_BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
+
+/// G2b L-B (design section 3.2; PA-6 to PA-8; acceptance line 5): a macOS
+/// account Codex chat starts (Codex is in the readiness list of a test
+/// build) with derm's two hooks on Codex's own line, each naming the chat's
+/// bridge and trusted by Codex's own hash, `features.hooks=true`, Linux's
+/// pins, and `mcp_oauth_credentials_store="file"`, all before the person's
+/// words and past a session subcommand; `run.start`'s `gate.expected` is
+/// false (case 326).
+#[test]
+fn g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust() {
+    use crate::run::user::codex_gate::codex_hook_hash;
+    assert_eq!(ready("codex", &[]), Ok(()));
+    let mut args: Vec<String> = ["-c", "model_provider=\"derm-tap\"", "exec", "hi"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let gate = codex_gate(&mut args, Some(2), G2B_BRIDGE).unwrap();
+    assert_eq!(gate, json!({"expected": false, "how": "session-flags"}));
+    assert_eq!(
+        args[..3],
+        ["-c", "model_provider=\"derm-tap\"", "exec"],
+        "{args:?}"
+    );
+    assert_eq!(args.last().map(String::as_str), Some("hi"), "{args:?}");
+    let pairs = pairs_of(&args);
+    let hooks = pairs
+        .iter()
+        .find(|p| p.starts_with("hooks="))
+        .unwrap_or_else(|| panic!("no hooks pair: {args:?}"));
+    let doc: toml_edit::DocumentMut = hooks.parse().unwrap();
+    for (event, label, timeout, sub) in [
+        ("PreToolUse", "pre_tool_use", 120, "pre"),
+        ("PostToolUse", "post_tool_use", 30, "post"),
+    ] {
+        let cmd = doc["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            cmd.starts_with(&format!(
+                "'{ROOT_DERM}' hook codex {sub} --bridge '{G2B_BRIDGE}'"
+            )),
+            "{cmd}"
+        );
+        let state = &doc["hooks"]["state"][&format!("/<session-flags>/config.toml:{label}:0:0")];
+        assert_eq!(state["enabled"].as_bool(), Some(true), "{hooks}");
+        assert_eq!(
+            state["trusted_hash"].as_str(),
+            Some(codex_hook_hash(label, "*", &cmd, timeout).as_str()),
+            "{hooks}"
+        );
+    }
+    for want in [
+        "features.hooks=true",
+        "sandbox_mode=\"danger-full-access\"",
+        "check_for_update_on_startup=false",
+        "features.plugins=false",
+        "features.apps=false",
+        "features.skill_mcp_dependency_install=false",
+        "notify=[]",
+        "project_root_markers=[\".git\"]",
+        "mcp_oauth_credentials_store=\"file\"",
+    ] {
+        assert!(pairs.iter().any(|p| p == want), "{want}: {pairs:?}");
+    }
+    // The tap names the provider, so derm names none.
+    assert!(
+        !pairs.iter().any(|p| p == "model_provider=\"openai\""),
+        "{pairs:?}"
+    );
+    // With no provider named, derm pins OpenAI's.
+    let mut bare = vec!["hi".to_string()];
+    codex_gate(&mut bare, Some(0), G2B_BRIDGE).unwrap();
+    assert!(
+        pairs_of(&bare)
+            .iter()
+            .any(|p| p == "model_provider=\"openai\""),
+        "{bare:?}"
+    );
+    assert_eq!(bare.last().map(String::as_str), Some("hi"));
+}
+
+/// G2b PA-7 (case 195; acceptance line 5): Codex's own sandbox is off on
+/// its line and the start line says derm's profile is the chat's only
+/// sandbox; a word or a managed file that keeps it on refuses, and so does
+/// a word that would leave derm's gate (a macOS account chat has no
+/// `--ungated`).
+#[test]
+fn g2b_b_codexs_own_sandbox_is_off_and_said() {
+    let mut args = vec!["hi".to_string()];
+    codex_gate(&mut args, Some(0), G2B_BRIDGE).unwrap();
+    assert!(
+        pairs_of(&args)
+            .iter()
+            .any(|p| p == crate::run::plan::CODEX_SANDBOX_OFF),
+        "{args:?}"
+    );
+    for said in [
+        "Codex's own sandbox is off here",
+        "derm's profile is this chat's only sandbox",
+    ] {
+        assert!(CODEX_GATE_LINE.contains(said), "{said}: {CODEX_GATE_LINE}");
+    }
+    let etc = std::env::temp_dir().join(format!("derm-g2b-etc-{}", std::process::id()));
+    std::fs::create_dir_all(&etc).unwrap();
+    let w = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    for line in [
+        &["-s", "read-only"][..],
+        &["--sandbox=workspace-write"],
+        &["-c", "sandbox_mode=\"read-only\""],
+        &["-c", "default_permissions=\"workspace\""],
+        &["--approve-for-me"],
+        &["exec", "-s", "workspace-write", "hi"],
+    ] {
+        let e = codex_refusal(&w(line), Some(0), &w(line), &etc).unwrap_err();
+        assert!(e.contains("keeps Codex's own sandbox on"), "{line:?}: {e}");
+    }
+    let e = codex_refusal(
+        &w(&["--disable", "hooks"]),
+        Some(0),
+        &w(&["--disable", "hooks"]),
+        &etc,
+    )
+    .unwrap_err();
+    assert!(e.contains("no --ungated"), "{e}");
+    assert_eq!(
+        codex_refusal(&w(&["hi"]), Some(0), &w(&["hi"]), &etc),
+        Ok(())
+    );
+    std::fs::write(
+        etc.join("requirements.toml"),
+        "sandbox_mode = \"read-only\"\n",
+    )
+    .unwrap();
+    let e = codex_refusal(&w(&["hi"]), Some(0), &w(&["hi"]), &etc).unwrap_err();
+    assert!(e.contains("requirements.toml sets sandbox_mode"), "{e}");
+    let _ = std::fs::remove_dir_all(&etc);
 }

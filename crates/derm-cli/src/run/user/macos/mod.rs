@@ -183,6 +183,9 @@ pub(crate) struct ChatEnvSpec<'a> {
     /// one); `None` keeps the account home, as the helper's own transport
     /// tests start it.
     pub project_home: Option<&'a str>,
+    /// G2b PA-6: a Codex chat's own Codex home `<home>/projects/<id>/codex`,
+    /// its `CODEX_HOME`; `None` for any other harness.
+    pub codex_home: Option<&'a str>,
     /// The harness's sign-in store folder (contract C10); Claude Code reads
     /// it from `CLAUDE_SECURESTORAGE_CONFIG_DIR` (B0 R5, V by run).
     pub store: &'a str,

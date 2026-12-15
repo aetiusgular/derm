@@ -87,6 +87,11 @@ pub(crate) const STANDINS: &[(&str, &[u8])] = &[
         "codex",
         include_bytes!("../../../../../scripts/auto/ci/standin/codex-echo.sh"),
     ),
+    // G2b lane L-B: PR-4b's steps on Codex's own home.
+    (
+        "codex",
+        include_bytes!("../../../../../scripts/auto/ci/standin/codex-probe.sh"),
+    ),
 ];
 /// A default build accepts no stand-in.
 #[cfg(not(feature = "macos-accounts-test"))]

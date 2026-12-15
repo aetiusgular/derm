@@ -1024,32 +1024,9 @@ pub(crate) fn sign_in_route_lines(
     out
 }
 
-/// Puts derm's gate words before the harness's own (request PA-2): for
-/// Codex past a session subcommand, beside the tap's and the export's `-c`
-/// pairs, so every `-c` derm adds is on one side of it (case 184).
-///
-/// Returns where the words after derm's start (F-1 puts its route pairs
-/// there).
-pub(crate) fn place_gate_args(
-    args: &mut Vec<String>,
-    words_at: Option<usize>,
-    harness: &str,
-    gate: &[String],
-) -> usize {
-    let mut at = words_at.unwrap_or(0).min(args.len());
-    if gate.is_empty() {
-        return at;
-    }
-    if harness == "codex"
-        && args
-            .get(at)
-            .is_some_and(|w| super::super::tap::CODEX_SESSION_SUBCOMMANDS.contains(&w.as_str()))
-    {
-        at += 1;
-    }
-    args.splice(at..at, gate.iter().cloned());
-    at + gate.len()
-}
+// G2b: `place_gate_args` and `codex_cd` are OS-free and live in
+// `codex_gate`, for macOS too.
+pub(crate) use super::codex_gate::{codex_cd, place_gate_args};
 
 /// F-1 (PG-F2): what the helper's inner stage needs to start a Codex
 /// chat's stdio MCP servers through the tool shell's prefix. The helper's
@@ -1227,43 +1204,6 @@ pub(crate) fn codex_binary_inside(pkg: &Path) -> Result<(), String> {
         "{} is not a plain file inside Codex's package: without it Codex's launcher looks for its native binary outside the package derm checked (a sibling package, or the project home's .node_modules, which the chat writes); reinstall Codex as root with its optional packages (`sudo npm install -g @openai/codex`), then run the chown line derm names, and start the chat again",
         manifest.display()
     ))
-}
-
-/// N-1 (d), review C-4: the folder Codex's `-C`/`--cd` names on the chat's
-/// line, if any (Codex 0.167.2 `utils/cli/src/shared_options.rs:67`, `--cd`,
-/// short `-C`), as written: relative to the chat's folder when not
-/// absolute. The one Codex uses (fix round 2, review RR-3): the last before
-/// `--`, since a subcommand's `-C` wins over the root's
-/// (`apply_subcommand_overrides`, `shared_options.rs:205-207`) and one level
-/// takes one ("cannot be used multiple times"; V by run); clap reads
-/// `-C=DIR` as `DIR` (run). The values of `-c`, `-p` and the feature flags
-/// are skipped, as [`crate::run::user::landlock::codex_mcp::scan_line`]
-/// reads them.
-pub(crate) fn codex_cd(args: &[String]) -> Option<String> {
-    let mut cd = None;
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
-        match a {
-            "--" => break,
-            "-C" | "--cd" => {
-                cd = args.get(i + 1).cloned();
-                i += 1;
-            }
-            "-c" | "--config" | "-p" | "--profile" | "--enable" | "--disable" => i += 1,
-            _ => {
-                if let Some(v) = a.strip_prefix("--cd=").or_else(|| {
-                    a.strip_prefix("-C")
-                        .filter(|r| !r.is_empty())
-                        .map(|r| r.strip_prefix('=').unwrap_or(r))
-                }) {
-                    cd = Some(v.to_string());
-                }
-            }
-        }
-        i += 1;
-    }
-    cd
 }
 
 /// F-1 fix round 3, review RR2-1: in a Codex chat with the tool shell, the

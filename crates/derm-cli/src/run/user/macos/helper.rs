@@ -182,6 +182,18 @@ pub(crate) trait Host {
     /// through derm's run-as): its exit and what it printed.
     #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     fn codex_prefs(&mut self, uid: u32) -> Result<(i32, String), String>;
+    /// G2b PA-6 and PA-6b, as the account after the drop, for a Codex chat:
+    /// its own Codex home made ready (`run::user::codex_home::ready`): no
+    /// `.env` there, no project layer Codex would read for `start` or the
+    /// line's `-C` (`cds`) that `codex_project` refuses, and the two links
+    /// into the store.
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String>;
 }
 
 /// `name`'s entry in the macOS registry (C1): its uid, the file's `gid`
@@ -781,6 +793,22 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         expected: &expected,
         show_info_exit,
     })?;
+    // G2b PA-6 and PA-6b: a Codex chat's own Codex home, as the account,
+    // before anything is written for the chat; a Codex chat with none
+    // refuses (fail safe: Codex would take a home the chat can write).
+    let codex = launch::harness_entry(&a.harness)?.0 == "codex";
+    let codex_home = codex_home(&a);
+    if codex {
+        let Some(ch) = codex_home else {
+            return Err(format!(
+                "derm-macos-account: refused: a Codex chat needs its own Codex home, \
+                 {}/projects/<id>/codex, among its write roots",
+                a.home
+            ));
+        };
+        // Red commit: not made ready yet.
+        let _ = ch;
+    }
     // 12 before 11: the environment's checks (the token's length, a kept
     // value holding it) refuse before the token is written anywhere.
     let env = super::chat_env(&ChatEnvSpec {
@@ -789,6 +817,7 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
         chat: &a.chat,
         chat_dir: &a.chat_dir,
         project_home,
+        codex_home: None,
         store: &a.store,
         token: &token,
         plan_env: &plan_env,
@@ -976,9 +1005,18 @@ pub(crate) fn claude_settings_at(home: &str, start: &str) -> Result<(), String> 
 /// G2a line 5: the chat's project home, its write root other than its own
 /// folder (the parse held it to `<home>/projects/<id>/home`), if any.
 fn project_home(a: &Args) -> Option<&str> {
+    // G2b PA-6: a Codex chat's Codex home is a write root too.
     a.write_roots
         .iter()
-        .find(|w| **w != a.chat_dir)
+        .find(|w| **w != a.chat_dir && launch::is_project_home(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2b PA-6: a Codex chat's own Codex home write root, if any.
+fn codex_home(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_codex_home(&a.home, w))
         .map(String::as_str)
 }
 
@@ -1423,6 +1461,16 @@ impl Host for RealHost {
     fn codex_prefs(&mut self, _uid: u32) -> Result<(i32, String), String> {
         // Red commit: not read yet.
         Ok((0, String::new()))
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        crate::run::user::codex_home::ready(account_home, codex_home, start, cds)
+            .map_err(|e| format!("derm-macos-account: refused: {e}"))
     }
 }
 

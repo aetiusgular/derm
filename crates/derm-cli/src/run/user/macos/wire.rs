@@ -150,8 +150,10 @@ fn harness_of(launch: &Plan) -> Result<(&'static str, &'static str), String> {
 }
 
 /// The harnesses derm's gate runs for in a macOS account chat: Claude Code,
-/// by derm's `--settings` block. An allowlist, so a harness added to
+/// by derm's `--settings` block, and Codex. An allowlist, so a harness added to
 /// [`launch::HARNESSES`] refuses until it has a gate here.
+/// G2b (PA-6 to PA-8, PA-18): Codex too, by derm's hooks on its own command
+/// line ([`codex_gate`]); its lift in a default build is L-E's (PA-9).
 const GATED: [&str; 1] = ["claude-code"];
 
 /// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
@@ -228,6 +230,9 @@ pub(crate) struct Wrap<'a> {
     /// The harness's own words as the person gave them (G2b PA-1).
     #[cfg_attr(target_os = "macos", allow(dead_code))] // red commit only: read in the green
     pub words: &'a [String],
+    /// G2b: where the harness's own words start in the launch's arguments
+    /// (`run::words_at`), so derm's Codex words go before them.
+    pub harness_args_at: Option<usize>,
 }
 
 /// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
@@ -266,6 +271,15 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     let fail = |why: String| (1, format!("{why}; not starting the harness"));
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
     ready(store_id, &launch.env_set).map_err(fail)?;
+    if store_id == "codex" {
+        codex_refusal(
+            &launch.args,
+            w.harness_args_at,
+            w.words,
+            Path::new(ETC_CODEX),
+        )
+        .map_err(fail)?;
+    }
     let (Some(socket), Some(daemon_token), Some(token)) =
         (w.daemon_socket, w.daemon_token, w.chat_token)
     else {
@@ -316,7 +330,15 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     if let Ok(mut slot) = crate::run::user::BRIDGE.lock() {
         *slot = Some(b);
     }
-    let roots = vec![dir.clone(), project_home];
+    // G2b PA-6 to PA-8: derm's hooks, trusted, and its pins on Codex's own
+    // line, naming this chat's bridge; its own Codex home a write root.
+    let mut roots = vec![dir.clone(), project_home.clone()];
+    let mut gate: Option<Value> = None;
+    if store_id == "codex" {
+        gate = Some(codex_gate(&mut launch.args, w.harness_args_at, &bridge_dir).map_err(fail)?);
+        roots.extend(launch::codex_home_of(&project_home));
+        eprintln!("{CODEX_GATE_LINE}");
+    }
     let ports = loopback_ports(&launch.env_set);
     let store = format!("{home}/signin/{store_id}");
     let spec = LaunchSpec {
@@ -377,12 +399,63 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     launch.env_set.clear();
     launch.program = argv[0].clone();
     launch.args = argv[1..].to_vec();
-    Ok(agent_user_record(
-        w.account,
-        harness,
-        &sha256_hex(&profile),
-        idle,
-    ))
+    let mut record = agent_user_record(w.account, harness, &sha256_hex(&profile), idle);
+    if let (Some(g), Some(o)) = (gate, record.as_object_mut()) {
+        o.insert("gate".into(), g);
+    }
+    Ok(record)
+}
+
+/// `/etc/codex`, where Codex reads its managed files (`codex_store`).
+const ETC_CODEX: &str = "/etc/codex";
+
+/// G2b PA-7's start line beside the gate's (case 195, case 376): Codex's
+/// own sandbox is off, and derm's profile is the chat's only sandbox.
+pub(crate) const CODEX_GATE_LINE: &str = "derm run: derm's gate reaches Codex on its own command line (-c hooks, trusted there), which the chat cannot edit; Codex lets a call through when the hook fails or times out (case 70). Codex's own sandbox is off here (-c sandbox_mode=\"danger-full-access\"): it cannot start inside the account's Seatbelt profile, so derm's profile is this chat's only sandbox. Codex loads no plugins, apps or a skill's MCP servers, Code Mode is off, and its MCP sign-ins stay in its own home (mcp_oauth_credentials_store=\"file\")";
+
+/// G2b PA-7 (case 195's refusals) and Codex's gate words (U-1, L-4), before
+/// anything is made for a macOS account Codex chat: the person's own words
+/// that leave derm's gate (`codex_words::gate_off`; a macOS account chat
+/// has no `--ungated`), an option after a `--`, Codex's own sandbox named on
+/// the line (`plan::codex_own_sandbox`), or kept on by a managed file in
+/// `etc` (`/etc/codex`; `codex_store`). `at` is where the harness's own
+/// words start in `args`.
+pub(crate) fn codex_refusal(
+    args: &[String],
+    at: Option<usize>,
+    words: &[String],
+    etc: &Path,
+) -> Result<(), String> {
+    // Red commit: no refusal yet.
+    let _ = (args, at, words, etc);
+    Ok(())
+}
+
+/// G2b PA-6 to PA-8 and PA-18: derm's gate on Codex's own line in a macOS
+/// account chat, put before the harness's own words (past a session
+/// subcommand, as on Linux): derm's two hooks naming the chat's bridge and
+/// their trust with `features.hooks=true` and Codex's sandbox off
+/// (`codex_gate::codex_gate_args`), Linux's other pins
+/// (`codex_gate::codex_extra_args`, `codex_gate::codex_pins` with no
+/// gateway entry), then macOS's ([`codex_gate::MACOS_PINS`]: MCP sign-ins
+/// in a file, Code Mode and its host off). Returns `run.start`'s
+/// `agentUser.gate`: `expected` false (case 326: Codex lets a call through
+/// when its hook fails), `how` `session-flags`.
+pub(crate) fn codex_gate(
+    args: &mut Vec<String>,
+    at: Option<usize>,
+    bridge: &str,
+) -> Result<Value, String> {
+    use crate::run::user::codex_gate as cg;
+    let mut words = cg::codex_gate_args(ROOT_DERM, Some(bridge)).ok_or_else(|| {
+        format!("derm run: the bridge folder {bridge:?} is not a plain path for Codex's hooks")
+    })?;
+    words.extend(cg::codex_extra_args());
+    words.extend(cg::codex_pins(None, args));
+    words.extend(cg::macos_pins());
+    // Red commit: not put on the line yet.
+    let _ = (args, at, words);
+    Ok(json!({"expected": false, "how": derm_core::policy::GATE_ROUTE_SESSION_FLAGS}))
 }
 
 /// `run.start`'s `agentUser` for a macOS account chat: Linux's keys

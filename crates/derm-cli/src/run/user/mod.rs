@@ -54,9 +54,22 @@ pub(crate) mod anchor;
 pub(crate) mod bridge;
 #[cfg(target_os = "linux")]
 pub(crate) mod chat;
+/// G2b (design section 3.2, "Code location"): derm's gate words on Codex's
+/// line, OS-free, for Linux's account route and macOS's.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_gate;
+/// G2b PA-6 and PA-6b: a macOS account Codex chat's own Codex home, made
+/// ready as the account (its `.env` refusal, its project layers, its links
+/// into the store); the `.env` refusal is Linux's too.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod codex_home;
 /// N-1 (d), review condition C-4: a project's own `.codex/config.toml`
-/// that reaches an account Codex chat's own domain stops its start.
-#[cfg(target_os = "linux")]
+/// that reaches an account Codex chat's own domain stops its start. G2b:
+/// on every Unix; the macOS helper reads the project layers as the account.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod codex_project;
 /// G2b (design section 3.2, "Code location"): OS-free, so on every Unix;
 /// macOS reads Codex's driver words from here (PA-1) and L-B its gate words.
@@ -270,6 +283,7 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 policy: ctx.policy,
                 own_prompt: ctx.own_prompt,
                 words: ctx.words,
+                harness_args_at: ctx.harness_args_at,
             },
         )
         .map(Some);

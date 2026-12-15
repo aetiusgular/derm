@@ -908,6 +908,7 @@ fn m1_4_the_plan_derm_run_builds_with_a_daemon_starts_and_keeps_the_token_out_of
             chat: "c1",
             chat_dir: DIR,
             project_home: None,
+            codex_home: None,
             store: &store,
             token: &tok,
             plan_env: &rest,

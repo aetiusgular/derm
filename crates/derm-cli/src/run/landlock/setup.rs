@@ -651,38 +651,10 @@ pub(crate) fn codex_home_refusal(path: &str) -> Result<(), String> {
     }
 }
 
-/// C47: Codex does not start on an account while anything named `.env` is in
-/// the Codex home it gets, whatever it is; no link is followed. Neither derm nor
-/// Codex makes one there (Codex 0.167.2 only reads it, `arg0/src/lib.rs`).
+/// C47's `.env` refusal: `run::user::codex_home::dotenv_refusal`, shared
+/// with macOS (G2b PA-6b).
 fn codex_dotenv_refusal(codex: &OwnedFd, codex_home: &str) -> Result<(), String> {
-    let name = cname(".env")?;
-    // SAFETY: `st` is written by the kernel; `name` lives across the call.
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let r = unsafe {
-        libc::fstatat(
-            codex.as_raw_fd(),
-            name.as_ptr(),
-            &mut st,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    let shown = format!("{codex_home}/.env");
-    if r != 0 {
-        let e = std::io::Error::last_os_error();
-        return match e.raw_os_error() {
-            Some(libc::ENOENT) => Ok(()),
-            _ => Err(format!("{shown}: {e}; Codex does not start")),
-        };
-    }
-    let rm = if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-        "rm -r"
-    } else {
-        "rm"
-    };
-    Err(format!(
-        "{shown} is there, and Codex does not start on an agent account with it. Neither derm nor Codex puts one there. Remove it as the account and start again: sudo -u {} {rm} {shown}",
-        my_name()
-    ))
+    crate::run::user::codex_home::dotenv_refusal(codex, codex_home)
 }
 
 /// SI-1 F1: the plain files Codex 0.167.2's own sign-in commands make in

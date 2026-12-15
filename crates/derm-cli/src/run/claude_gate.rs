@@ -820,7 +820,9 @@ pub fn chat_folder_settings_refusal(cwd: &std::path::Path) -> Result<(), String>
 /// and the harness as the account, so only "not found" means no. Any other
 /// error refuses the start: "permission denied" (the account may see it),
 /// and ENOTDIR, ELOOP and the rest, which do not say what the harness does.
-#[cfg(target_os = "linux")]
+// G2b: on every Unix, for `codex_project` in the macOS helper.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn git_there(p: &std::path::Path) -> Result<bool, String> {
     match std::fs::metadata(p) {
         Ok(_) => Ok(true),
@@ -841,7 +843,9 @@ pub(crate) fn git_there(p: &std::path::Path) -> Result<bool, String> {
 /// chain that is a file: no chat can start in it, or it was swapped). A
 /// folder above swapped for a link between the look and the open is not
 /// caught (low).
-#[cfg(target_os = "linux")]
+// G2b: on every Unix, for `codex_project` in the macOS helper.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn read_chat_file(
     f: &std::path::Path,
     folder: &std::path::Path,

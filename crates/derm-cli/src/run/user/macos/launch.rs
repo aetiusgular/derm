@@ -220,6 +220,7 @@ pub(crate) fn chat_folder_and_write_roots(
     }
     let projects = format!("{home}/projects");
     let mut project_home: Option<&str> = None;
+    let mut codex_home: Option<&str> = None;
     for w in write_roots {
         if !plain_abs(w) || !inside(w, home) {
             return Err(format!("the write root {w:?} is not inside {home}"));
@@ -232,10 +233,23 @@ pub(crate) fn chat_folder_and_write_roots(
         if w == chat_dir {
             continue;
         }
+        // G2b PA-6: a Codex chat's own Codex home, `<home>/projects/<id>/
+        // codex`, beside its project's home, at most one.
+        if is_codex_home(home, w) {
+            match codex_home {
+                Some(c) if c != w => {
+                    return Err(format!(
+                        "the write root {w:?} is a second Codex home besides {c}"
+                    ))
+                }
+                _ => codex_home = Some(w),
+            }
+            continue;
+        }
         if !is_project_home(home, w) {
             return Err(format!(
                 "the write root {w:?} is not this chat's folder or a project's home \
-                 ({projects}/<id>/home)"
+                 ({projects}/<id>/home) or its Codex home ({projects}/<id>/codex)"
             ));
         }
         match project_home {
@@ -246,6 +260,16 @@ pub(crate) fn chat_folder_and_write_roots(
                 ))
             }
             _ => project_home = Some(w),
+        }
+    }
+    // G2b PA-6: a Codex home only beside its own project's home.
+    if let Some(c) = codex_home {
+        let id = |p: &str| p.rsplit_once('/').map(|(a, _)| a.to_string());
+        if project_home.map(id) != Some(id(c)) {
+            return Err(format!(
+                "the write root {c:?} is a Codex home with no write root of its own \
+                 project's home beside it"
+            ));
         }
     }
     Ok(())
@@ -259,6 +283,22 @@ pub(crate) fn is_project_home(home: &str, w: &str) -> bool {
     w.strip_prefix(&format!("{home}/projects/"))
         .and_then(|r| r.strip_suffix("/home"))
         .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
+}
+
+/// G2b PA-6: `w` is one project's Codex home in the account home `home`,
+/// `<home>/projects/<id>/codex` (Linux's `<project>/.codex` without the
+/// dot), the id one [`derm_core::project::ProjectId`] parses.
+pub(crate) fn is_codex_home(home: &str, w: &str) -> bool {
+    w.strip_prefix(&format!("{home}/projects/"))
+        .and_then(|r| r.strip_suffix("/codex"))
+        .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
+}
+
+/// G2b PA-6: the Codex home of the project whose home is `project_home`.
+pub(crate) fn codex_home_of(project_home: &str) -> Option<String> {
+    project_home
+        .strip_suffix("/home")
+        .map(|p| format!("{p}/codex"))
 }
 
 /// G2a line 6: `b` is this chat's bridge folder in form: the bridge base,
@@ -431,7 +471,37 @@ pub(crate) fn helper_profile(
         "; The write roots' own names: no rename, unlink, link or mode change (G2a line 5, review Q3)\n",
     );
     text.push_str(&format!("(deny file-write*{lits})\n"));
+    // G2b PA-6 (design section 3.2): the project's Codex home. In a Codex
+    // chat, where it is a write root, only Codex itself reads, writes or
+    // moves it, except that other programs may read `shell_snapshots`
+    // (Codex's tool shell sources its snapshot from there before each
+    // command, `core/src/tools/runtimes/mod.rs:286-319` at `rust-v0.167.2`)
+    // and `skills`; in a chat of any other harness it is closed whole.
+    // After every allow (the last match wins), as the store's gate.
+    if let Some(ch) = roots
+        .iter()
+        .find(|w| is_project_home(home, w))
+        .and_then(|ph| codex_home_of(ph))
+    {
+        if id == "codex" && roots.contains(&ch) {
+            text.push_str("; Codex's own home: only Codex reads, writes or moves it (G2b PA-6)\n");
+            text.push_str(&codex_home_gate(&ch, reader));
+        } else {
+            // Red commit: not closed yet.
+        }
+    }
     Ok(text)
+}
+
+/// G2b PA-6: the rules that keep Codex's home `ch` to the program `codex`,
+/// as the store's gate keeps the store to its reader (`seatbelt::profile`):
+/// reads and writes by any other program refused, but for reads of
+/// `shell_snapshots` and `skills`; no rename or unlink of the home itself
+/// or of its project folder (the store's move block).
+pub(crate) fn codex_home_gate(ch: &str, codex: &str) -> String {
+    // Red commit: no rules yet.
+    let _ = (ch, codex);
+    String::new()
 }
 
 /// The names a sign-in's plan may hand it (lane B3's `signin::login_env`,
@@ -695,6 +765,17 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
         ),
         ("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), spec.store.into()),
     ];
+    // G2b PA-6: a Codex chat's own Codex home, held to its one form. A
+    // constant: the plan cannot name `CODEX_HOME` (`PLAN_NAMES`).
+    if let Some(ch) = spec.codex_home {
+        if !plain_abs(ch) || !is_codex_home(spec.home, ch) {
+            return refuse(format!(
+                "its Codex home {ch:?} is not {}/projects/<id>/codex",
+                spec.home
+            ));
+        }
+        // Red commit: not set yet.
+    }
     for (n, _) in spec.plan_env {
         if REFUSED_NAMES.contains(&n.as_str()) {
             return refuse(format!(
@@ -967,6 +1048,7 @@ mod tests {
             chat: "c1",
             chat_dir: DIR,
             project_home: None,
+            codex_home: None,
             store,
             token: TOKEN,
             plan_env: plan,
@@ -1352,14 +1434,17 @@ mod tests {
         };
         // G2a line 5 (changed assertion, recorded): the profile now ends
         // with the project home's keychain view, then (review Q3, changed
-        // assertion, recorded) the write roots' own names, after every allow.
+        // assertion, recorded) the write roots' own names, after every allow;
+        // then (G2b PA-6, changed assertion, recorded) the project's Codex
+        // home, closed whole to a chat of another harness.
         assert_eq!(
             text,
             format!(
-                "{want}{}{}{}",
+                "{want}{}{}{}{}",
                 tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))")),
                 keychain_view(&project),
-                roots_named(&[DIR, &project])
+                roots_named(&[DIR, &project]),
+                format_args!("; This project's Codex home: closed to a chat of another harness (G2b PA-6)\n(deny file-read* file-write* (subpath \"{HOME}/projects/{PID}/codex\"))\n")
             )
         );
         // With no project write root, every project is denied (review Q3,
@@ -1728,5 +1813,99 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    /// G2b PA-6 (design section 3.2): a Codex chat writes its own Codex
+    /// home `<home>/projects/<id>/codex` beside its project's home, and
+    /// after every allow only Codex itself reads, writes or moves it (other
+    /// programs may read `shell_snapshots` and `skills`); a chat of another
+    /// harness cannot touch it at all. `CODEX_HOME` is that folder.
+    #[test]
+    fn g2b_b_the_codex_home_gate_is_in_the_profile() {
+        let ph = format!("{HOME}/projects/0123456789abcdef/home");
+        let ch = format!("{HOME}/projects/0123456789abcdef/codex");
+        let codex = "/usr/local/lib/derm/bin/codex";
+        let codex_store = format!("{HOME}/signin/codex");
+        let roots = vec![ph.clone(), ch.clone()];
+        let text = helper_profile(
+            "c1",
+            DIR,
+            HOME,
+            &codex_store,
+            codex,
+            &ProfileArgs {
+                write_roots: &roots,
+                ..ProfileArgs::default()
+            },
+        )
+        .unwrap();
+        let gate = codex_home_gate(&ch, codex);
+        for line in gate.lines() {
+            let at = text.find(line).unwrap_or_else(|| panic!("{line}\n{text}"));
+            let last_allow = ["(allow file-read*", "(allow file-write*"]
+                .iter()
+                .filter_map(|a| text.rfind(a))
+                .max()
+                .unwrap();
+            assert!(at > last_allow, "{line}");
+        }
+        assert!(gate.contains(&format!(
+            "(deny file-read* file-write* (require-all (subpath \"{ch}\") (require-not (process-path \"{codex}\")) (require-not (subpath \"{ch}/shell_snapshots\")) (require-not (subpath \"{ch}/skills\"))))"
+        )));
+        assert!(gate.contains(&format!(
+            "(deny file-write-unlink (literal \"{ch}\") (literal \"{HOME}/projects/0123456789abcdef\"))"
+        )));
+        assert!(
+            text.contains(&format!("(allow file-write* (subpath \"{ch}\"))")),
+            "{text}"
+        );
+        // A Claude Code chat of the same project: closed whole.
+        let text = helper_profile(
+            "c1",
+            DIR,
+            HOME,
+            STORE,
+            CLAUDE,
+            &ProfileArgs {
+                write_roots: std::slice::from_ref(&ph),
+                ..ProfileArgs::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            text.contains(&format!("(deny file-read* file-write* (subpath \"{ch}\"))")),
+            "{text}"
+        );
+        // The write roots: a Codex home only beside its own project's home.
+        assert_eq!(chat_folder_and_write_roots("c1", DIR, HOME, &roots), Ok(()));
+        for bad in [
+            vec![ch.clone()],
+            vec![
+                ph.clone(),
+                format!("{HOME}/projects/fedcba9876543210/codex"),
+            ],
+            vec![
+                ph.clone(),
+                format!("{HOME}/projects/0123456789abcdef/.codex"),
+            ],
+        ] {
+            assert!(
+                chat_folder_and_write_roots("c1", DIR, HOME, &bad).is_err(),
+                "{bad:?}"
+            );
+        }
+        // CODEX_HOME, a constant the plan cannot set.
+        let plan = vec![("CODEX_HOME".to_string(), "/tmp/x".to_string())];
+        let mut sp = spec(&plan, &codex_store);
+        sp.codex_home = Some(&ch);
+        let env = chat_env(&sp).unwrap();
+        let got: Vec<&str> = env
+            .iter()
+            .filter(|(n, _)| n == "CODEX_HOME")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(got, [ch.as_str()], "{env:?}");
+        sp.codex_home = Some("/tmp/x");
+        assert!(chat_env(&sp).is_err());
     }
 }

@@ -95,6 +95,8 @@ as "$P" "$DERM_CI_DERM" signin mode claude-code auto || bad "derm signin mode"
 # harness runs.
 # G2a line 5, test 9: the installed copy, kept for the real Claude Code's run.
 cp -p "$LIB/bin/claude" "$S/claude.real"
+# G2b L-B: the installed Codex (the pinned Mach-O), kept for its own run.
+cp -p "$LIB/bin/codex" "$S/codex.real" 2>/dev/null
 cp "$LIB/bin/claude" "$S/claude.other" && printf 'x' | dd of="$S/claude.other" bs=1 seek="$(($(stat -f %z "$S/claude.other") - 1))" conv=notrunc 2>/dev/null
 cmp -s "$LIB/bin/claude" "$S/claude.other" && bad "the changed copy is the same bytes"
 install -o root -g wheel -m 0755 "$S/claude.other" "$LIB/bin/claude"
@@ -196,10 +198,16 @@ refused() { # $1 what, $2 the harness, $3 the refusal's words
 		tail -6 "$S/log/refused" | cut -c1-600 | sed 's/^/    /'
 	fi
 }
+# G2b L-B (changed check, recorded): Codex has derm's gate in a test build
+# now, so a Codex copy that is not its pin is refused by the helper's pin
+# check; Pi is still not ready (M15R-1, PA-13).
 for h in codex pi; do
 	printf '#!/bin/bash\necho started anyway\n' >"$S/h" && install -o root -g wheel -m 0755 "$S/h" "$LIB/bin/$h"
 	as "$P" "$DERM_CI_DERM" signin mode "$h" auto >/dev/null 2>&1
-	refused "a $h chat (M15R-1)" "$h" "macOS account chats are not ready for $h"
+	case "$h" in
+		codex) refused "a codex chat whose copy is not its pin (G2b L-B)" "$h" "is not the pinned copy of codex" ;;
+		*) refused "a $h chat (M15R-1)" "$h" "macOS account chats are not ready for $h" ;;
+	esac
 done
 d="$(ls -d "$H"/projects/*/home)/.claude"
 as "$A" /bin/mkdir "$d" && printf '{"disableAllHooks":true}' | as "$A" /usr/bin/tee "$d/settings.local.json" >/dev/null || bad "the test's settings file"
@@ -595,6 +603,65 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is Claude Code's own or derm run's stop, not a crash (test 9)"
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
+fi
+
+# G2b lane L-B (design lane_3_g2b_design.md sections 3.2 and 6; contract
+# G2-macos-accounts.md line 5): Codex's own home, its gate and its .env. The
+# stand-in is codex-probe.sh, a script, so the process the profile sees is
+# /bin/sh: a program that is not Codex (PR-4b's "other").
+echo "== G2b L-B: Codex's home, its links, its .env"
+CHOME="$(dirname "$PHOME")/codex"
+install -o root -g wheel -m 0755 "$SA/codex-probe.sh" "$LIB/bin/codex"
+as "$P" "$DERM_CI_DERM" signin mode codex auto >/dev/null 2>&1
+codex_chat() { (cd "$S/web" && as "$P" "$DERM_CI_DERM" run codex --account "$SLUG" --boundary none -- "$@" </dev/null >"$S/log/codex" 2>&1); echo $? >"$S/code-codex"; }
+hasc() { grep -q "^S $1" "$S/log/codex" && ok "$2" || bad "$2: $(grep "^S ${1%%=*}=" "$S/log/codex" | head -1)"; }
+# The first start makes the Codex home (root, before the drop) and, as the
+# account, its links into the store.
+codex_chat exec hi
+sed 's/^/    /' "$S/log/codex" | cut -c1-400 | tail -12
+T=g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust
+[ "$(cat "$S/code-codex")" = 0 ] && ok "$T: a Codex chat starts as $A (exit 0)" || bad "$T: derm run codex: exit $(cat "$S/code-codex")"
+hasc "codex-home=$CHOME user=$A cwd=$PHOME$" "$T: CODEX_HOME is the project's Codex home, the chat runs as $A in the project home"
+grep -q "derm's gate reaches Codex on its own command line" "$S/log/codex" && ok "$T: the start line names derm's gate on Codex's line" || bad "$T: no gate line"
+T=g2b_b_codexs_own_sandbox_is_off_and_said
+grep -q "derm's profile is this chat's only sandbox" "$S/log/codex" && ok "$T: the start line says derm's profile is the only sandbox" || bad "$T: the start line does not say it"
+[ "$(stat -f '%Su %Lp' "$CHOME" 2>&1)" = "$A 700" ] && ok "the Codex home is $A's, 0700 (PA-6)" || bad "the Codex home: $(ls -ld "$CHOME" 2>&1)"
+T=g2b_b_codex_home_links_reach_the_store
+for f in auth.json auth.lock; do
+	[ "$(as "$A" /usr/bin/readlink "$CHOME/$f" 2>&1)" = "$H/signin/codex/$f" ] && ok "$T: $f is a link to the store's" || bad "$T: $f: $(as "$A" /bin/ls -l "$CHOME/$f" 2>&1)"
+done
+# PR-4b's plants, as the account outside any sandbox.
+as "$A" /bin/sh -c 'umask 077; echo x >"$1/config.toml"; mkdir -p "$1/shell_snapshots" "$1/skills"; echo x >"$1/shell_snapshots/derm-ci.sh"; echo x >"$1/skills/derm-ci.md"; echo in >"$2/derm-ci-in"' _ "$CHOME" "$PHOME" || bad "the Codex home's plants"
+codex_chat exec hi
+grep '^S ch-' "$S/log/codex" | tr '\n' ' ' | cut -c1-900 | sed 's/^/    /'; echo
+T=g2b_b_a_tool_command_cannot_read_write_or_move_codexs_home
+for k in read list write ln cp clone mv mvdir symlink-read ln-in clone-in mv-in auth-read snap-write skills-write; do hasc "ch-$k=no$" "$T: $k refused"; done
+for k in snap-read skills-read; do hasc "ch-$k=yes$" "$T: $k (the carve-out for other programs' reads)"; done
+left="$(as "$A" /bin/ls -d "$PHOME"/derm-ci-l1 "$PHOME"/derm-ci-c1 "$PHOME"/derm-ci-c2 "$PHOME"/derm-ci-m1 "$PHOME"/derm-ci-moved "$CHOME"/derm-ci-in1 "$CHOME"/derm-ci-in2 "$CHOME"/derm-ci-in3 "$CHOME"/derm-ci-w 2>/dev/null | tr '\n' ' ')"
+[ -z "$left" ] && ok "$T: nothing left Codex's home and nothing came in" || bad "$T: $left"
+as "$A" /bin/test -f "$CHOME/config.toml" && ok "$T: config.toml is still in Codex's home" || bad "$T: config.toml is gone"
+as "$A" /bin/rm -f "$PHOME/derm-ci-in" "$PHOME/derm-ci-s1" "$CHOME/config.toml"
+# PA-6b (PR-12's vector): a .env in Codex's home refuses the start.
+T=g2b_b_a_codex_dotenv_refuses_the_start
+printf 'ZDOTDIR=/private/tmp\n' | as "$A" /usr/bin/tee "$CHOME/.env" >/dev/null || bad "plant .env"
+codex_chat exec hi
+if [ "$(cat "$S/code-codex")" != 0 ] && grep -qF "$CHOME/.env is there, and Codex does not start on an agent account with it" "$S/log/codex" && ! grep -q '^S ' "$S/log/codex"; then ok "$T: refused, in Linux's words, before the harness"; else
+	bad "$T: exit $(cat "$S/code-codex")"; tail -4 "$S/log/codex" | cut -c1-600 | sed 's/^/    /'
+fi
+as "$A" /bin/rm -f "$CHOME/.env"
+# PA-7 (case 195): Codex's own sandbox named on the line refuses.
+(cd "$S/web" && as "$P" "$DERM_CI_DERM" run codex --account "$SLUG" --boundary none -- -s read-only exec hi </dev/null >"$S/log/codex" 2>&1); code=$?
+[ "$code" != 0 ] && grep -q "keeps Codex's own sandbox on" "$S/log/codex" && ! grep -q '^S ' "$S/log/codex" && ok "g2b_b_codexs_own_sandbox_is_off_and_said: -s read-only is refused" || bad "-s read-only: exit $code: $(tail -2 "$S/log/codex" | tr '\n' ' ' | cut -c1-400)"
+# The real Codex (the pinned Mach-O) under the real profile: it starts, and
+# writes its own home (arg0's tmp folder, every start).
+if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/codex.real" 2>/dev/null | grep -q Mach-O; then
+	install -o root -g wheel -m 0755 "$S/codex.real" "$LIB/bin/codex"
+	as "$A" /bin/rm -rf "$CHOME/tmp"
+	codex_chat --version
+	grep -q '^codex-cli 0.167.2' "$S/log/codex" && ok "the real Codex 0.167.2 starts in a macOS account chat under derm's profile" || bad "the real Codex: exit $(cat "$S/code-codex"): $(tail -3 "$S/log/codex" | tr '\n' ' ' | cut -c1-500)"
+	as "$A" /bin/test -d "$CHOME/tmp" && ok "the real Codex writes its own home (its tmp folder)" || note "the real Codex made no tmp folder in its home: $(as "$A" /bin/ls -a "$CHOME" 2>&1 | tr '\n' ' ')"
+else
+	note "the real Codex not run: no pinned Codex (DERM_CI_HARNESS_CACHE unset)"
 fi
 
 # G2a line 6, test 12: no chat's bridge outlives its chat, and the undo

@@ -36,6 +36,8 @@ enum Fail {
     Harness,
     /// G2a line 5: the project home cannot be made ready.
     Home,
+    /// G2b PA-6b: the Codex home cannot be made ready (its `.env`).
+    CodexHome,
 }
 
 struct Fake {
@@ -74,6 +76,8 @@ struct Fake {
     managed: Vec<String>,
     prefs: (i32, String),
     prefs_uid: Option<u32>,
+    /// G2b PA-6: `codex_home`'s arguments.
+    codex_asked: Option<(String, String, String, Vec<String>)>,
 }
 
 impl Fake {
@@ -138,6 +142,7 @@ impl Fake {
             managed: vec![],
             prefs: (0, "codex-prefs sync=ok forced=none\n".into()),
             prefs_uid: None,
+            codex_asked: None,
         }
     }
     fn step(&mut self, name: &str, f: Fail) -> Result<(), String> {
@@ -299,6 +304,21 @@ impl Host for Fake {
         self.calls.push("codex_prefs".into());
         self.prefs_uid = Some(uid);
         Ok(self.prefs.clone())
+    }
+    fn codex_home(
+        &mut self,
+        account_home: &str,
+        codex_home: &str,
+        start: &str,
+        cds: &[String],
+    ) -> Result<(), String> {
+        self.codex_asked = Some((
+            account_home.into(),
+            codex_home.into(),
+            start.into(),
+            cds.to_vec(),
+        ));
+        self.step("codex_home", Fail::CodexHome)
     }
 }
 
@@ -2436,4 +2456,95 @@ fn g2b_a_the_project_settings_refusal_is_permanent() {
         !e.contains("not ready") && !e.contains("they are on Linux"),
         "{e}"
     );
+}
+
+const G2B_CODEX: &str = "/usr/local/lib/derm/bin/codex";
+const G2B_CODEX_STORE: &str = "/private/var/lib/derm/agents/max/signin/codex";
+const G2B_CODEX_HOME: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/codex";
+
+/// A Codex chat's helper line with these write roots and words.
+fn g2b_codex_argv(roots: &[&str], words: &[&str]) -> Vec<String> {
+    let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: G2B_CODEX,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    super::super::helper_argv(&spec, PLAN, G2B_CODEX_STORE, false).unwrap()[4..].to_vec()
+}
+
+/// G2b PA-6 and PA-6b (design section 3.2): for a Codex chat the helper
+/// makes its Codex home as root before the drop, as the chat's folders,
+/// then makes it ready as the account (the `.env` refusal, the project
+/// layers, the links) before the token is written, and gives it to Codex
+/// as `CODEX_HOME`. A refusal there runs nothing after it; a Codex chat
+/// with no Codex home refuses; a Claude Code chat gets none.
+#[test]
+fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["-C", "sub", "exec", "hi"]),
+    );
+    assert!(why.contains("exec stub"), "{why}");
+    let at = |h: &Fake, n: &str| h.calls.iter().position(|c| c == n);
+    let codex = at(&h, "codex_home").unwrap_or_else(|| panic!("{:?}", h.calls));
+    assert!(at(&h, "drop_to").unwrap() < codex, "{:?}", h.calls);
+    assert!(codex < at(&h, "write_token").unwrap(), "{:?}", h.calls);
+    assert_eq!(
+        h.codex_asked,
+        Some((
+            HOME.to_string(),
+            G2B_CODEX_HOME.to_string(),
+            PROJECT.to_string(),
+            vec!["sub".to_string()]
+        ))
+    );
+    assert!(
+        h.made
+            .iter()
+            .any(|(p, u, _)| p == G2B_CODEX_HOME && *u == UID),
+        "{:?}",
+        h.made
+    );
+    let (_, env) = h.exec.clone().unwrap();
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "CODEX_HOME" && v == G2B_CODEX_HOME),
+        "{env:?}"
+    );
+    assert!(
+        env.iter().any(|(k, v)| k == "HOME" && v == PROJECT),
+        "{env:?}"
+    );
+    // The step refuses: nothing after it runs.
+    let mut h = Fake::new();
+    h.fail = Fail::CodexHome;
+    let why = run(&mut h, &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["hi"]));
+    assert!(why.contains("codex_home failed"), "{why}");
+    assert!(
+        at(&h, "write_token").is_none() && h.exec.is_none(),
+        "{:?}",
+        h.calls
+    );
+    // A Codex chat with no Codex home refuses before the token.
+    let mut h = Fake::new();
+    let why = run(&mut h, &g2b_codex_argv(&[PROJECT], &["hi"]));
+    assert!(why.contains("needs its own Codex home"), "{why}");
+    assert!(h.exec.is_none());
+    // A Claude Code chat: no Codex home asked for, no CODEX_HOME.
+    let mut h = Fake::new();
+    let why = run(&mut h, &argv(false));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(h.codex_asked.is_none());
+    assert!(h.exec.unwrap().1.iter().all(|(k, _)| k != "CODEX_HOME"));
 }
