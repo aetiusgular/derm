@@ -3099,4 +3099,35 @@ mod tests {
         assert!(same_bytes(&me, &me));
         assert!(!same_bytes(&me, Path::new("/bin/sh")));
     }
+
+    /// 0.2.1, review round 3, N-6: `wrap` itself stops an account Claude Code
+    /// or Codex chat with no tool shell. A unit test cannot drive `wrap` (it
+    /// needs root's installs, sudo and an agent account) and the VM always
+    /// has bubblewrap, so this reads `wrap`'s own text: the refusal is
+    /// called on the one `tool_dir`, returns on its error, and comes before
+    /// the layer is laid on the chat (`with_layer`) and before the launch's
+    /// environment is set. Dropping or moving the call fails here.
+    #[test]
+    fn v021_n6_wrap_stops_an_account_chat_with_no_tool_shell_before_laying_it_out() {
+        let src = include_str!("chat.rs");
+        let start = src.find("pub(crate) fn wrap(").expect("wrap");
+        let body = &src[start..];
+        let body = &body[..body.find("\n}\n").expect("wrap's end")];
+        let call =
+            "project::account_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;";
+        assert_eq!(
+            body.matches(call).count(),
+            1,
+            "the refusal is called once in wrap"
+        );
+        assert_eq!(body.matches("let tool_dir").count(), 1, "one tool_dir");
+        let dir = body.find("let tool_dir = ").expect("tool_dir");
+        let at = body.find(call).expect("the call");
+        let laid = body.find("project::with_layer(").expect("with_layer");
+        let spec = body.find("landlock::SPEC_VAR").expect("the spec is set");
+        assert!(
+            dir < at && at < laid && at < spec,
+            "{dir} {at} {laid} {spec}"
+        );
+    }
 }
