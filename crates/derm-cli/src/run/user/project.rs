@@ -854,11 +854,29 @@ pub(crate) fn tool_shell_route(harness: &str) -> bool {
 pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, String)>) {
     match harness {
         "claude-code" => {
-            env.retain(|(k, _)| k != "CLAUDE_CODE_SHELL_PREFIX");
+            // 0.2.1, review round 1, H-1 (research section 11, fix (iii)):
+            // Claude Code 2.1.322 runs its shell snapshot (`bash -c -l`,
+            // which sources `HOME/.bashrc` and the login profile), its env
+            // probe (`bash -c env`) and each command's outer shell as its own
+            // children, outside the prefix, with `CLAUDE_CODE_SHELL`, else
+            // `SHELL`, as the shell (offsets 296558667, 296560574,
+            // 291100714). Both name the tool shell's `bash` entry
+            // (`mount::Role::Shell`: the tool domain, then `/bin/bash` with
+            // the same words; run with strace), so a start-up file the chat
+            // wrote runs where the store is hidden.
+            let shell = format!("{dir}/bash");
+            env.retain(|(k, _)| {
+                !matches!(
+                    k.as_str(),
+                    "CLAUDE_CODE_SHELL_PREFIX" | "SHELL" | "CLAUDE_CODE_SHELL"
+                )
+            });
             env.push((
                 "CLAUDE_CODE_SHELL_PREFIX".into(),
                 format!("{dir}/{}", crate::run::mount::PREFIX),
             ));
+            env.push(("SHELL".into(), shell.clone()));
+            env.push(("CLAUDE_CODE_SHELL".into(), shell));
         }
         "codex" => {
             for (k, v) in env.iter_mut() {

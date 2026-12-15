@@ -210,7 +210,7 @@ pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
             if let Some(name) = ACCOUNT_CONFIG_VARS.iter().find(|n| env.contains_key(**n)) {
                 return refused(
                     &format!("--settings env {name}"),
-                    "it moves a folder derm gives Claude Code, or its policy settings",
+                    "it moves a folder or the shell derm gives Claude Code, or its policy settings",
                 );
             }
         }
@@ -263,6 +263,10 @@ pub const ACCOUNT_CONFIG_VARS: &[&str] = &[
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_MANAGED_SETTINGS_PATH",
     "CLAUDE_CODE_REMOTE_SETTINGS_PATH",
+    // H-1 (research section 11): derm names Claude Code's shell, the tool
+    // shell's `bash` entry (`run/user/project.rs` `tool_shell_env`).
+    "CLAUDE_CODE_SHELL",
+    "SHELL",
 ];
 
 /// 0.2.1, review round 1, L-3: the chat folder's old Claude Code settings
