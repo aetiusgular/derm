@@ -1126,8 +1126,11 @@ pub const CONTROL_PATHS: &[&str] = &[
 /// (`:1336-1338`). Matched by `names_entry`. The only copy since `bb30281`
 /// removed the hook core's and derm-pi's `SECRET_PATHS`.
 ///
-/// Permission: secrets (`docs/permissions.md`). Under srt these paths are
-/// also unreadable (`denyRead` in `derm-cli`'s `run/plan.rs`).
+/// Permission: secrets (`docs/permissions.md`). srt's own list (`denyRead`
+/// in `derm-cli`'s `run/plan.rs`) is shorter than this one: it has no
+/// `Library/Keychains`, `.config/gcloud`, `.azure` or `.env`, and it leaves
+/// out the running harness's own sign-in. Under srt only what that list
+/// names is unreadable; for the rest this list's ask is the only check.
 pub const SECRET_PATHS: &[&str] = &[
     ".ssh/",
     ".aws/",
