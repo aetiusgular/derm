@@ -60,7 +60,7 @@ The fix is in derm itself. Close every account chat first.
   ```
 
   Before you open a project folder your accounts used in your own Claude Code, check its `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json` for entries you did not add: your own chats read them ([Known security limits](security-limits.md)).
-- **The sign-in.** derm cannot tell whether a planted helper ran on your account. If you cannot rule it out, treat that account's Claude Code sign-in as copied and sign it in again: `derm agents logout claude-code --account <slug>`, then `derm agents login claude-code --account <slug>`. Whether that ends the old sign-in is Anthropic's to say; derm has not checked it.
+- **The sign-in.** Where auditd runs with the account's own rules ([Linux](install/linux.md)), `derm watch report` names, per account chat, `signin.read` records (a sign-in file opened by a process that is not the chat's harness) and `project.control` records (a write in the project home to a file a harness or a shell runs later). A planted helper's read should show as the first; that was not checked against one. Without those records you cannot rule it out. If you cannot, treat that account's Claude Code sign-in as copied and sign it in again: `derm agents logout claude-code --account <slug>`, then `derm agents login claude-code --account <slug>`. Whether that ends the old sign-in is Anthropic's to say; derm has not checked it.
 
 # derm v0.2.0
 
