@@ -82,7 +82,6 @@ pub(crate) mod policy_file;
 pub(crate) mod project;
 /// An account chat's sign-in route (case 283; G2b PA-10 on macOS).
 #[cfg(unix)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod sign_in;
 pub(crate) mod slug;
 
@@ -437,7 +436,7 @@ pub(crate) fn finish() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
+    // Case 283's lines at the chat's end, on Linux and (G2b PA-10) macOS.
     sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish();
@@ -452,7 +451,6 @@ pub(super) extern "C" fn finish_at_exit() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
     sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish_at_exit();

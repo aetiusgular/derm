@@ -3394,8 +3394,7 @@ pub(crate) fn account_on_sign_in_route(
     mac_account: bool,
     harness_id: &str,
 ) -> bool {
-    let _ = mac_account;
-    linux_account && !harness::sign_in_hosts(harness_id).is_empty()
+    (linux_account || mac_account) && !harness::sign_in_hosts(harness_id).is_empty()
 }
 
 /// Step S's start line for a chat that uses a sign-in: its mode and why,

@@ -40,9 +40,10 @@ pub(crate) fn start_line(account: &str, project: &str, codex: bool) -> Result<St
     let mut s = format!(
         "derm run: on macOS, {account} runs only {project}'s chats while this chat runs (one \
          project per account at a time). Its other chats of {project} can read this chat's \
-         environment, arguments and open files: they can use its proxy credential to send \
-         through its derm-egress or sign-in tunnel, and send model calls the tap records under \
-         this chat. Its chat token and other projects' secrets stay walled off. Its sign-in \
+         environment, arguments and open files, its sign-in tunnel's proxy credential among \
+         them, but cannot reach its sign-in tunnel: each chat's profile admits only its own \
+         tunnel's port. They can send model calls the tap records under this chat. Its chat \
+         token and other projects' secrets stay walled off. Its sign-in \
          store is walled off from other programs, not from its other chats: the harness \
          program reads it in every chat of {account}."
     );
