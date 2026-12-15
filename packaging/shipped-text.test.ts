@@ -75,7 +75,10 @@ describe("shipped text is written for a release user", () => {
     const t = pages[k as keyof typeof pages]();
     expect(t).toMatch(/macOS 27/);
     expect(t).toMatch(/Xcode 27 or later/);
-    expect(t).toContain("derm --version");
+    // Review round 5, R5-L3: plain `derm --version` reads the first derm on
+    // PATH, which on Tony's Mac is ~/.local/bin/derm 0.1.3, not Homebrew's.
+    expect(t).toContain("brew list --versions derm");
+    expect(t, "a version check another derm on PATH can answer").not.toMatch(/check `derm --version`|If `derm --version`|brew upgrade aetiusgular\/tap\/derm\nderm --version/);
     expect(t).toContain("brew update --force");
     expect(t).toContain("brew trust --formula aetiusgular/tap/derm");
     expect(t, "a cause Homebrew's source does not support").not.toMatch(/does not update a tap you have not trusted/);
