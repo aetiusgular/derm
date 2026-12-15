@@ -4932,7 +4932,12 @@ mod end_to_end {
                 "{l}"
             );
             assert!(l.contains(LOGIN), "{l}");
-            assert!(!l.contains("auto mode") && !l.contains("no ask"), "{l}");
+            // The head names the mode; the tail never says the renewals run
+            // in auto mode or pass with no ask.
+            assert!(
+                !l.contains("renewals run in auto mode") && !l.contains("with no ask"),
+                "{l}"
+            );
         }
         // Without PA-12f the line is as before.
         let ask = Resolved {
