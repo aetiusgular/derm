@@ -1,19 +1,79 @@
-# Next release
+# derm v0.2.0
 
-- **On Linux, after this version Orca cannot drive Claude Code, Codex or Pi on an agent account.** Orca's own Claude Code, Codex and Pi chats on an agent account do not start: Orca adds its own extension (`--extension`) to its Pi chats, which derm refuses there. Run them in a terminal.
-- **On Linux, a Claude Code chat that another program drives no longer starts on an agent account.** Until this version such a chat (Orca's own chats, an SDK app, anything that starts `claude --input-format stream-json`) started with a warning that the program can turn derm's gate off. `derm run` now refuses it, `--ungated` too, and says why: derm cannot ask Anthropic which plan the account is signed in with, and a Team or Enterprise organization's settings would outrank derm's gate. Claude Code chats you start yourself on an account are not affected. A driven chat with no account still starts, as the bullets below say.
-- **A program that drives Codex in your own chats, with no agent account, can turn derm's gate off, save a sign-in that later Codex chats use, and write `~/.codex/.env`, which every later Codex start reads.** derm does not refuse such a chat. It now says at the start that a program drives it, under sbx too, and outside sbx names a `.env` in your Codex home with when it last changed, without opening it. See [Known security limits](security-limits.md).
-- **A program that drives Claude Code in your own chats, with no agent account, can turn derm's gate off and answer Claude Code's permission asks itself, so the chat can change settings and hooks that later Claude Code chats read.** derm does not refuse such a chat. It now says so at the start, under sbx too. See [Known security limits](security-limits.md).
-- **On Linux, a Pi chat on an agent account whose own words load another extension (`-e`, `--extension`) no longer starts**, unless you start it with `--ungated`, which has no derm gate and is recorded. Such an extension loaded after derm's and could answer for derm's gate. derm's Pi package also no longer shares its gate's co-process through a global another extension could reach.
-- **On Linux, Claude Code's Remote Control is off in agent-account chats.** derm sets `disableRemoteControl` in the settings it gives an account chat and in root's policy file, and refuses `--remote-control`, `--rc` and the `remote-control` (or `rc`) subcommand on an account.
-- **On Linux, a Codex chat that another program drives still does not start on an agent account** (`app-server`, `exec-server`, `remote-control`, `mcp-server`), `--ungated` or not, as before.
+**Read this before you update.** This release is everything on `main` since v0.1.3 that v0.1.4 did not carry. v0.1.4 was a patch made from v0.1.3; this release is made from `main`, so it holds much more: agent accounts on Linux, gates for 16 more agents, `derm init`, `derm setup` and the rest below.
+
+- **Linux and macOS.** Linux x86_64 as a static tarball and a `.deb`; macOS as a signed, notarized zip and through Homebrew. New: a Linux aarch64 tarball that holds `derm` alone. It is the gate derm's sbx kit carries into the Linux VM on an Apple silicon Mac, and on a Mac the Homebrew formula installs it beside derm ([macOS](install/macos.md)).
+- **Windows stays unsupported until the Windows work (lane Z) lands.** The release has no Windows build, and nothing derm ships runs on Windows ([Windows](install/windows.md)).
+- **Agent accounts are Linux only.** macOS agent accounts are not in this release: on a Mac, `derm run --account`, `derm agents add` and `login`, and the macOS installer refuse. Use `--boundary srt` or `sbx` there.
+- **Orca cannot drive Claude Code, Codex or Pi on an agent account.** Orca adds its own extension (`--extension`) to its Pi chats, which derm refuses there. Run them in a terminal.
+- **Update derm first, then its plugins, and close every chat before you do** ([Upgrading to this version](install/agents.md#upgrading-to-this-version)). A newer plugin with an older derm refuses every call. A chat an older `derm run` started has its calls refused until you start it again.
+
+## Agent accounts on Linux
+
+New in this release. An agent account is a separate Linux user your agents run as, one per subscription (`derm-<slug>`), so a chat cannot read your files, your sign-ins or derm's own token. Each chat on it runs in its own Landlock domain and mount layer, and the account's firewall table lets it reach loopback only. It needs Linux 6.12 or newer with Landlock on. `derm init` offers one on Linux as a second question, and `derm agents add <slug> --subscription <label>` makes one on its own; `derm project add <folder>` gives the accounts a project ([Agent accounts](../README.md#agent-accounts-linux)).
+
+- **What runs on one.** Claude Code, Codex and Pi, with derm's gate. `derm run` refuses any other agent or command on an account. `--ungated` starts one such chat with no derm gate, and says what is then not protected.
+- **A Claude Code chat that another program drives does not start on an agent account**, `--ungated` or not: Orca's own chats, an SDK app, anything that starts `claude --input-format stream-json`. derm cannot ask Anthropic which plan the account is signed in with, and a Team or Enterprise organization's settings would outrank derm's gate. Builds of `main` before this release started such a chat with a warning that the program can turn derm's gate off; now it is refused, so Orca's Claude Code chats on an account stop working. Claude Code chats you start yourself on an account are not affected.
+- **A Codex chat that another program drives does not start on an agent account** (`app-server`, `exec-server`, `remote-control`, `mcp-server`), `--ungated` or not. Nor does Codex start there while its home on the account holds a `.env`; the refusal gives the command that removes it.
+- **A Pi chat on an agent account whose own words load another extension (`-e`, `--extension`) does not start**, unless you start it with `--ungated`, which has no derm gate and is recorded. Such an extension loaded after derm's and could answer for derm's gate. derm's Pi package also no longer shares its gate's co-process through a global another extension could reach.
+- **Claude Code's Remote Control is off in agent-account chats.** derm sets `disableRemoteControl` in the settings it gives an account chat and in root's policy file, and refuses `--remote-control`, `--rc` and the `remote-control` (or `rc`) subcommand on an account.
+- **Signing an account in or out reads no settings a chat could have planted, and starts outside `/tmp`.** `derm agents login`, `logout` and `status` run Claude Code with derm's own settings and managed policy only (`--setting-sources=`), and start in `/` with the account's own temporary folder, not in your current folder or the `/tmp` every chat of the account writes. For Codex they first check that the account's Codex sign-in folder holds only what Codex's own sign-in makes, and that the account runs nothing else. If not, they stop and name what to remove or end.
+- derm reads every word of the harness's command line, past a `--` too, since an option can take `--` as its value.
 - The two high findings fixed here, a caller's Pi extension that could stand in for derm's gate and words placed after a `--` that got round derm's checks of the harness's command line, are in the agent-account code and the Pi package changes made after v0.1.4. The released v0.1.4 has neither: it has no agent accounts and no such checks, and its Pi gate keeps no shared state another extension could replace.
+
+## Driven chats on your own account
+
+- **A program that drives Codex in your own chats, with no agent account, can turn derm's gate off, save a sign-in that later Codex chats use, and write `~/.codex/.env`, which every later Codex start reads.** derm does not refuse such a chat. It says at the start that a program drives it, under sbx too, and outside sbx names a `.env` in your Codex home with when it last changed, without opening it. See [Known security limits](security-limits.md).
+- **A program that drives Claude Code in your own chats, with no agent account, can turn derm's gate off and answer Claude Code's permission asks itself, so the chat can change settings and hooks that later Claude Code chats read.** derm does not refuse such a chat. It says so at the start, under sbx too. See [Known security limits](security-limits.md).
+
+## The gate
 
 - **derm's gate reads your policy, daemon and token from your own files, not from variables, on your own account.** Close every chat before you upgrade, and see [Upgrading](install/agents.md#upgrading-to-this-version) if you set `DERM_POLICY`.
 - **One exception, on macOS under `--boundary srt`.** There the gates of agents other than Claude Code find their chat by `DERM_CHAT_ID`. The sandbox opens only that chat's own file, so another chat's name gets every call refused.
 - **With no policy file, an ask nobody answers goes to the agent's own prompt**, where it has one. Once `~/.derm/policy.json` exists it is refused ([With no policy file](install/agents.md#with-no-policy-file)).
+- **Every gate runs derm itself by its absolute path, never from `PATH`** (`derm hook <agent>`, or `derm gate serve` in Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw and Cline CLI). The plugins run only an installed derm: `~/.local/bin`, Homebrew's folder, `/usr/local/bin` or `/usr/bin` ([the agents](install/agents.md)).
 - **derm does not protect you from a project you trust.** Such a project can run commands as you through its own Claude Code hooks, and derm's gate does not see or stop those. `claude -p` does not ask whether you trust a folder, so running it in one you have not checked is unsafe, with derm or without it.
 - **OpenCode, Kilo Code, OpenClaw and oh-my-pi are unverified for edits under a policy file.** Nobody has yet checked, with the real agents, that derm's gate decides their file edits as your policy says.
+
+## Also new since v0.1.4
+
+- **Gates for 16 more agents:** OpenClaude, Qwen Code, Droid, Command Code, Kimi Code, Auggie, GitHub Copilot CLI, Grok Build, Cursor, Antigravity CLI, goose, Mistral Vibe, Crush, Kiro CLI, Amp and Cline CLI. [The agents page](install/agents.md) gives each one's install line, says which fail open and which are unverified.
+- **`derm init`**, the light tier: derm's gate for the agents you have in one command, with no root, no daemon and no Docker sign-in ([Quick start](install/quick.md)).
+- **`derm setup`** finds your agents and asks one question each: a policy, the tap, content capture, computer use, the pre-install check, each agent's gate and a shim that runs it through `derm run`. It prints every change ([derm setup](install/setup.md)).
+- **`derm audit verify` and `derm audit anchor`** check the light tier's log: the first broken line, and a cut at the end against an anchor the agent cannot write ([Quick start](install/quick.md)).
+- **A secrets broker**, derm-egress, for a chat with entries in `~/.derm/secrets.json`, under `--tier standard` or srt, never under sbx ([Privacy](privacy.md)).
+- **Two new pages:** [Permissions](permissions.md), the eight things derm checks with and without a sandbox, and [Known security limits](security-limits.md).
+
+## How to update
+
+**Updating derm alone is not enough if you already have a plugin.** Until you update the plugin too, the old gate stays in place, and `derm status` still says that it is installed. Update derm first: a newer plugin with an older derm refuses every call.
+
+First derm itself: on Linux `sudo apt install ./derm_0.2.0_amd64.deb`, on a Mac `brew update && brew upgrade aetiusgular/tap/derm`, or the new archive over the old one ([Linux](install/linux.md), [macOS](install/macos.md)). Then the plugin, by the way you installed it, and start the agent again:
+
+- **Claude Code, from the marketplace.** It follows this repository's main branch, not the release, so take the tag by name. Removing the marketplace also removes derm's plugin, so no gate runs until the last line is done:
+
+  ```sh
+  claude plugin marketplace remove derm
+  claude plugin marketplace add 'aetiusgular/derm#v0.2.0'
+  claude plugin install derm@derm
+  ```
+
+- **Codex, from the marketplace.** Then trust both hooks again in `/hooks`:
+
+  ```sh
+  codex plugin marketplace remove derm
+  codex plugin marketplace add aetiusgular/derm --ref v0.2.0
+  codex plugin add derm@derm
+  ```
+
+- **From a clone** (Pi, oh-my-pi, OpenCode, Kilo Code, OpenClaw): `git fetch --tags && git checkout v0.2.0` in the folder you installed from. From a source archive: unpack v0.2.0's and install from that folder again.
+- **Gemini CLI**: check out v0.2.0 as above, then `gemini extensions update derm`.
+- **Hermes Agent**: check out v0.2.0 as above, then `cp -r packages/derm-hermes-plugin/. ~/.hermes/plugins/derm/` and `derm connect hermes --gate --write`, which writes the path of the derm the plugin runs.
+- **The agents new in this release** install as [the agents page](install/agents.md) says.
+
+## What derm does not do
+
+The README's [open security items](../README.md#open-security-items) and [Known security limits](security-limits.md) list what derm does not protect against today, with what to do meanwhile. Read them before you rely on derm.
 
 # derm v0.1.4
 
