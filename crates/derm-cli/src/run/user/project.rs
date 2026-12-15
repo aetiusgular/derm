@@ -2230,8 +2230,35 @@ mod tests {
             ),
             Ok(())
         );
-        for h in ["codex", "pi", "other"] {
+        for h in ["pi", "other"] {
             assert_eq!(claude_shell_refusal(h, None), Ok(()), "{h}");
         }
+    }
+
+    /// 0.2.1, review round 3, M-2 (red first): Codex 0.167.2's shell snapshot
+    /// is on by default (`features/src/lib.rs:1194-1199`) and, with no
+    /// credential broker, runs `<shell> -lc` with a script that sources
+    /// `$HOME/.bashrc` (`core/src/shell_snapshot.rs:587-602`,
+    /// `shell-command/src/startup.rs:22-26`). With no layer that shell is the
+    /// system bash in the chat's own domain, where the Codex sign-in folder
+    /// is in reach: H-1's route. An account Codex chat with no tool shell now
+    /// does not start either. Pi 1.6.0 runs `bash -c` and has no snapshot
+    /// (`dist/utils/shell.js:17-18, 111-119`), so a Pi chat still starts.
+    /// Red on `9cf26888`: a Codex chat starts.
+    #[test]
+    fn v021_m2_an_account_codex_chat_with_no_tool_shell_does_not_start() {
+        let e = claude_shell_refusal("codex", None).expect_err("no tool shell");
+        assert!(
+            e.contains("Codex") && e.contains("bubblewrap") && e.contains("does not start"),
+            "{e}"
+        );
+        assert_eq!(
+            claude_shell_refusal(
+                "codex",
+                Some("/var/lib/derm/agents/max/projects/.derm-tool")
+            ),
+            Ok(())
+        );
+        assert_eq!(claude_shell_refusal("pi", None), Ok(()));
     }
 }
