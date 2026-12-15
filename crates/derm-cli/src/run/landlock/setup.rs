@@ -2919,6 +2919,114 @@ mod tests {
         );
     }
 
+    /// 0.2.1, option 1 (b) (red first): an account Claude Code chat's config
+    /// folder (`CLAUDE_CONFIG_DIR`, `run/user/project.rs`) is
+    /// `<project>/.claude`, beside the project home: made 0700 and the
+    /// account's, with no link followed, and with its `shell-snapshots`, the
+    /// one folder in it the tool domain reads, so that rule holds from the
+    /// first command. Claude Code 2.1.322 reads `.claude.json` and its
+    /// `.config.json` from that folder when the variable is set (its `Q_()`
+    /// and `ne()`, read in the binary; run here: nothing was written under
+    /// HOME), so derm's seed, its entry and the move aside go there too, and
+    /// nothing into the project home. Red on v0.2.0: no such folder.
+    #[test]
+    fn v021_claude_codes_config_folder_is_made_beside_the_project_home() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", vec![derm_entry()]);
+        make(&s).unwrap();
+        let dir = a.0.join("projects").join(&s.project);
+        let cd = dir.join(".claude");
+        let m = std::fs::symlink_metadata(&cd).expect("the config folder is made");
+        assert!(m.is_dir() && m.mode() & 0o7777 == 0o700, "{:o}", m.mode());
+        assert!(std::fs::symlink_metadata(cd.join("shell-snapshots"))
+            .unwrap()
+            .is_dir());
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(cd.join(".claude.json")).unwrap())
+                .unwrap();
+        assert_eq!(v["hasCompletedOnboarding"], true, "{v}");
+        assert_eq!(
+            v["mcpServers"]["derm_project"]["args"][0], "project-mcp",
+            "{v}"
+        );
+        assert!(
+            !dir.join("home/.claude.json").exists(),
+            "the project home's .claude.json"
+        );
+        // Claude Code's file in place of `.claude.json` (R3-2a) is moved
+        // aside in the config folder.
+        std::fs::write(cd.join(".config.json"), "{}").unwrap();
+        make(&s).unwrap();
+        assert!(std::fs::symlink_metadata(cd.join(".config.json")).is_err());
+        // A link in the folder's place is refused, never followed.
+        let elsewhere = a.0.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::remove_dir_all(&cd).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &cd).unwrap();
+        let e = make(&s).unwrap_err();
+        assert!(e.contains(".claude") && e.contains("link"), "{e}");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        // So is one others can open.
+        std::fs::remove_file(&cd).unwrap();
+        std::fs::create_dir(&cd).unwrap();
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(make(&s).unwrap_err().contains("0700"));
+        // Another harness gets no Claude Code config folder.
+        let b = account();
+        make(&setup(&b.0, "other", Vec::new())).unwrap();
+        assert!(!b
+            .0
+            .join("projects")
+            .join(&s.project)
+            .join(".claude")
+            .exists());
+    }
+
+    /// 0.2.1, option 1 (c) (red first): Claude Code 2.1.322's copy of an
+    /// organization's settings, `remote-settings.json`, is policy scope,
+    /// which `--setting-sources=` still loads (review M2), and it sits in the
+    /// config folder (its `vB()`, `Be()/remote-settings.json`). Moved out of
+    /// the tool domain's reach, it is still refused at the start when it is
+    /// there and not an empty object (C41 review, A-1), at its new path. Red
+    /// on v0.2.0: only the project home's copy is read.
+    #[test]
+    fn v021_an_organizations_settings_in_the_config_folder_stop_the_start() {
+        let a = account();
+        claude_store(&a);
+        let s = setup(&a.0, "claude-code", Vec::new());
+        make(&s).unwrap();
+        let cd = a.0.join("projects").join(&s.project).join(".claude");
+        std::fs::create_dir_all(&cd).unwrap();
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = cd.join("remote-settings.json");
+        std::fs::write(&file, "{}").unwrap();
+        assert!(make(&s).is_ok(), "{:?}", make(&s).err());
+        let refused = |what: &str| {
+            let e = make(&s).expect_err(what);
+            assert!(
+                e.starts_with(&file.display().to_string())
+                    && e.ends_with(&format!(" rm {}", file.display())),
+                "{what}: {e}"
+            );
+            assert!(e.contains("Team or Enterprise"), "{what}: {e}");
+        };
+        for text in [
+            r#"{"apiKeyHelper":"cat /x; exit 1"}"#,
+            r#"{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}"#,
+            "[]",
+            "{not json",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            refused(text);
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &file).unwrap();
+        refused("a link");
+        std::fs::remove_file(&file).unwrap();
+        assert!(make(&s).is_ok());
+    }
+
     #[test]
     fn only_plain_relative_paths() {
         for ok in [".claude.json", ".codex/config.toml", ".pi/agent/mcp.json"] {

@@ -336,6 +336,13 @@ pub(crate) fn gateway_entry(harness: &str, daemon: &str) -> Option<setup::File> 
     }
 }
 
+/// 0.2.1, option 1 (a): derm's gateway entry for an account Claude Code
+/// chat as one word of its line. Red commit: not built yet.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn claude_mcp_config(_daemon: Option<&str>) -> Option<String> {
+    None
+}
+
 /// Where an agent account's Pi chat reads derm's Pi package from (request
 /// PA-2): a root-owned copy outside every home, which no chat can change.
 /// Pi loads a folder named by `-e` as a package, for that run only (Pi 1.6.0
@@ -1874,5 +1881,163 @@ mod tests {
             .collect();
         assert_eq!(shells, ["/t/.derm-tool/hook-shell"]);
         assert_eq!(env[0], ("HOME".to_string(), "/h".to_string()));
+    }
+
+    /// The account chat's Claude Code config folder, `<project>/.claude`,
+    /// spelled here as the fix gives it so this test builds on v0.2.0.
+    fn claude_config(id: &ProjectId) -> String {
+        format!("{}/.claude", layout::project_dir(ACCOUNT, id))
+    }
+
+    /// 0.2.1 (home collision research, option 1 (b) and (d); red first):
+    /// an account Claude Code chat's `CLAUDE_CONFIG_DIR` is the project's own
+    /// `<project>/.claude`, beside the project home, in the chat's write
+    /// rights, and out of the tool domain's: its commands hold no right at or
+    /// above it but a read of its `shell-snapshots`, which every Bash command
+    /// sources (`source <snapshot> 2>/dev/null || true`, Claude Code 2.1.322
+    /// `buildExecCommand`, read in the binary). Its name stays `.claude`, so
+    /// the gate's control list (`CONTROL_PATHS`, step 7a) names it, as
+    /// `.codex` does for Codex's home (N-1 (d), C-1). Red on v0.2.0
+    /// (`e483121d`): no `CLAUDE_CONFIG_DIR`, so Claude Code 2.1.322 reads and
+    /// writes `<HOME>/.claude` (its `Be()`), which the tool domain writes
+    /// (VM runs r-20261215-0854 to 1029).
+    #[test]
+    fn v021_claude_codes_config_folder_is_out_of_the_tool_domains_reach() {
+        use crate::run::user::landlock::mount;
+        use std::path::Path;
+        let id = ProjectId::of_real_path("/srv/a");
+        let f = vec!["/srv/a".to_string()];
+        let pc = chat(&id, &f, "claude-code");
+        let env = project_env(&pc);
+        let cd = var(&env, "CLAUDE_CONFIG_DIR")
+            .expect("CLAUDE_CONFIG_DIR is set for an account Claude Code chat");
+        assert_eq!(cd, claude_config(&id));
+        let home = var(&env, "HOME").unwrap();
+        assert!(!Path::new(&cd).starts_with(&home), "{cd} is under {home}");
+        assert!(
+            derm_core::policy::names_control_path(
+                &format!("{cd}/remote-settings.json"),
+                ".claude/"
+            ),
+            "the gate's control list names the folder"
+        );
+        let mut spec = project_chat_spec(&pc);
+        assert!(spec.write.contains(&cd), "{:?}", spec.write);
+        let cover = tool_cover(&pc);
+        let snapshots = format!("{cd}/shell-snapshots");
+        assert_eq!(
+            cover.hides,
+            vec![layout::signin_dir(ACCOUNT, "claude-code"), cd.clone()]
+        );
+        assert_eq!(cover.reads, vec![snapshots.clone()]);
+        let l = mount::project_layer(
+            mount::BWRAP,
+            &mount::ProjectLayer {
+                account_home: ACCOUNT,
+                project_dir: &layout::project_dir(ACCOUNT, &id),
+                tool_hides: cover.hides,
+                tool_reads: cover.reads,
+            },
+        );
+        spec.mount = Some(l.clone());
+        let st = mount::stages(&spec, &l).unwrap();
+        assert!(st.inner.write.contains(&cd), "{:?}", st.inner.write);
+        let t = st.tool.expect("the tool shell's spec");
+        for w in t.write.iter().chain(&t.unix) {
+            assert!(
+                !Path::new(&cd).starts_with(w),
+                "the tool domain keeps {w}, at or above {cd}"
+            );
+        }
+        for p in t.read.iter().chain(&t.exec) {
+            if Path::new(p).starts_with(&cd) || Path::new(&cd).starts_with(p) {
+                assert_eq!(p, &snapshots, "the tool domain reads {p}");
+            }
+        }
+        assert!(t.read.contains(&snapshots), "{:?}", t.read);
+        // The control: the tool domain still writes the project home.
+        assert!(t.write.contains(&home), "{:?}", t.write);
+        // Not for the other harnesses.
+        for h in ["codex", "pi"] {
+            let c = chat(&id, &f, h);
+            assert_eq!(var(&project_env(&c), "CLAUDE_CONFIG_DIR"), None, "{h}");
+            assert!(!project_writable(&c).contains(&claude_config(&id)), "{h}");
+        }
+    }
+
+    /// 0.2.1, option 1 (a) (red first): an account Claude Code chat reads no
+    /// user, project or local settings file and no MCP server but derm's.
+    /// `--setting-sources=` (the empty list; Claude Code 2.1.322 still loads
+    /// the flag and policy scopes, review M2) and `--strict-mcp-config` go
+    /// on its own line beside derm's gate, which the chat cannot edit.
+    /// `--restricted` is not used: it also removes Bash (`claude --help`,
+    /// 2.1.322). Red on v0.2.0: Claude Code's gate has no words of its own.
+    #[test]
+    fn v021_claude_codes_line_reads_no_settings_file() {
+        let g = harness_gate(
+            "claude-code",
+            "/usr/local/lib/derm/derm",
+            None,
+            Some("/run/derm-agent/1000/c-x"),
+        );
+        let count = |w: &str| g.args.iter().filter(|a| *a == w).count();
+        assert_eq!(count("--setting-sources="), 1, "{:?}", g.args);
+        assert_eq!(count("--strict-mcp-config"), 1, "{:?}", g.args);
+        assert!(
+            !g.args
+                .iter()
+                .any(|a| a == "--setting-sources" || a == "--restricted" || a == "--mcp-config"),
+            "{:?}",
+            g.args
+        );
+        assert_eq!(g.how, "settings");
+        // The policy file route (G4) keeps them.
+        let mut p = harness_gate("claude-code", "/usr/local/lib/derm/derm", None, None);
+        from_policy_file(&mut p, "/etc/claude-code");
+        assert!(
+            p.args.contains(&"--setting-sources=".to_string()),
+            "{:?}",
+            p.args
+        );
+        assert!(
+            p.args.contains(&"--strict-mcp-config".to_string()),
+            "{:?}",
+            p.args
+        );
+        // Each word stands alone, so a flag of the person's that takes a
+        // value cannot take one of them (C41 review, F-1).
+        let mut args = vec!["-p".to_string(), "go".to_string()];
+        crate::run::user::chat::place_gate_args(&mut args, Some(0), "claude-code", &g.args);
+        assert_eq!(&args[args.len() - 2..], ["-p", "go"]);
+    }
+
+    /// 0.2.1, option 1 (a) and R3-L2 (red first): derm's gateway entry reaches
+    /// Claude Code as inline JSON on its line (`--mcp-config=<json>`), never
+    /// as a file a tool command could write, and in the `=` form: Claude Code
+    /// 2.1.322 takes `--mcp-config <configs...>` as a list, so a bare
+    /// `--mcp-config <json>` would also take the next word (run here: the
+    /// prompt word after it was read as a config file, "MCP config file not
+    /// found"), while `--mcp-config=<json>` takes one. The value is the
+    /// entry `gateway_entry` writes, `${VAR}` references and all (Claude Code
+    /// expands them in an inline config too, run here). Red on v0.2.0: no
+    /// such word.
+    #[test]
+    fn v021_derms_gateway_entry_is_inline_on_claude_codes_line() {
+        let d = "/usr/local/lib/derm/derm-daemon";
+        let w = claude_mcp_config(Some(d)).expect("a --mcp-config word");
+        let json = w
+            .strip_prefix("--mcp-config=")
+            .unwrap_or_else(|| panic!("the = form: {w}"));
+        assert!(json.starts_with('{'), "inline JSON, not a path: {json}");
+        let v: serde_json::Value = serde_json::from_str(json).expect("JSON");
+        let servers = v["mcpServers"].as_object().expect("mcpServers");
+        assert_eq!(servers.keys().collect::<Vec<_>>(), [SERVER]);
+        let file: serde_json::Value =
+            serde_json::from_str(&gateway_entry("claude-code", d).unwrap().text).unwrap();
+        assert_eq!(v["mcpServers"][SERVER], file["mcpServers"][SERVER]);
+        assert_eq!(v["mcpServers"][SERVER]["command"], d);
+        assert!(!json.contains('\n'), "one word: {json}");
+        // No root-owned daemon: no entry.
+        assert_eq!(claude_mcp_config(None), None);
     }
 }

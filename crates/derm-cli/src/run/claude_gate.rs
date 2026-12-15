@@ -146,6 +146,13 @@ pub fn check_user_settings(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// 0.2.1, option 1 (a): the person's own words that would undo derm's line
+/// for an account Claude Code chat. Red commit: not built yet.
+#[allow(dead_code)]
+pub fn account_words_refusal(_rest: &[String]) -> Result<(), String> {
+    Ok(())
+}
+
 /// The variables `--bare` and `--safe-mode` set, which start Claude Code
 /// with no hooks on their own too. derm keeps them from the chat's
 /// environment and sets them empty in its block ([`block`]).
@@ -2179,5 +2186,52 @@ mod tests {
         assert_eq!((args[2].as_str(), args[5].as_str()), ("--settings", "y"));
         assert!(drop_own_hooks(&mut args).is_err(), "none of derm's left");
         assert!(drop_own_hooks(&mut s(&["-p", "x"])).is_err());
+    }
+
+    /// 0.2.1, option 1 (a) (red first): derm puts `--setting-sources=`,
+    /// `--strict-mcp-config` and its own `--mcp-config=` first among an
+    /// account Claude Code chat's words, and Claude Code takes the last
+    /// value of an option (commander), so the person's own
+    /// `--setting-sources` would turn the files back on and their
+    /// `--mcp-config` could name a file a chat writes (R3-L2). Both are
+    /// refused before the start; the person's other words, a repeated
+    /// `--strict-mcp-config`, and every word after `--` (the prompt) pass.
+    /// Red on v0.2.0: nothing is refused.
+    #[test]
+    fn v021_an_account_chats_own_words_cannot_undo_derms_line() {
+        for (flag, words) in [
+            (
+                "--setting-sources",
+                vec!["--setting-sources", "user,project,local"],
+            ),
+            ("--setting-sources", vec!["--setting-sources=user"]),
+            ("--setting-sources", vec!["--setting-sources="]),
+            (
+                "--setting-sources",
+                vec!["-p", "go", "--setting-sources", ""],
+            ),
+            (
+                "--mcp-config",
+                vec!["--mcp-config", "/srv/agents/pa/.mcp.json"],
+            ),
+            (
+                "--mcp-config",
+                vec!["--mcp-config=/srv/agents/pa/.mcp.json"],
+            ),
+            ("--mcp-config", vec!["--mcp-config", r#"{"mcpServers":{}}"#]),
+            ("--mcp-config", vec!["--model", "m", "--mcp-config={}"]),
+        ] {
+            let e = account_words_refusal(&s(&words)).expect_err(&format!("{words:?}"));
+            assert!(e.contains(flag), "{words:?}: {e}");
+        }
+        for words in [
+            vec!["-p", "go"],
+            vec!["--strict-mcp-config", "-p", "go"],
+            vec!["--model", "m", "--output-format", "stream-json"],
+            vec!["-p", "--", "--mcp-config", "x", "--setting-sources=user"],
+            vec!["--settings", r#"{"model":"m"}"#],
+        ] {
+            assert_eq!(account_words_refusal(&s(&words)), Ok(()), "{words:?}");
+        }
     }
 }
