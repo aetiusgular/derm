@@ -2339,9 +2339,29 @@ mod tests {
             pi_trust_args(&w(&["-p", "hi"]), true),
             Ok(Some("--no-approve"))
         );
-        assert_eq!(pi_trust_args(&w(&["-a"]), false), Ok(None));
         for a in ["-a", "--approve"] {
             let e = pi_trust_args(&w(&["--model", "x", a]), true).unwrap_err();
+            assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
+        }
+    }
+
+    /// 0.2.1, review round 4, L-8 (red first): with no mount layer a Pi
+    /// account chat used to run without `--no-approve`, so Pi 1.6.0 asked the
+    /// person whether to trust the project's `.pi/settings.json` and
+    /// `.pi/extensions` (`core/trust-manager.js:8-16`,
+    /// `core/project-trust.js:50-56`), which a chat can plant; a yes ran that
+    /// code in Pi's own domain, where its store is readable. Every Pi
+    /// account chat now gets `--no-approve`, and `-a` is refused, layer or
+    /// not. Red on `41aa5e6e`: with no tool shell it got nothing.
+    #[test]
+    fn v021_l8_a_pi_account_chat_with_no_tool_shell_ignores_the_projects_own_files() {
+        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            pi_trust_args(&w(&["-p", "hi"]), false),
+            Ok(Some("--no-approve"))
+        );
+        for a in ["-a", "--approve"] {
+            let e = pi_trust_args(&w(&["--model", "x", a]), false).unwrap_err();
             assert!(e.contains(a) && e.contains("--no-approve"), "{e}");
         }
     }
