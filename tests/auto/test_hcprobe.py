@@ -67,10 +67,32 @@ class StepFailsOnASkip(unittest.TestCase):
         # --no-tap derm skips the tap's environment (run/mod.rs:2092-2096).
         import re
         text = STEP.read_text()
-        call = re.search(r'^\s*CHAT_FLAGS=\(([^)]*)\) chat "writesh-\$v-1"', text, re.M)
+        call = re.search(r'^\s*CHAT_FLAGS=\(([^)]*)\); chat "writesh-\$v-1"[^\n]*; CHAT_FLAGS=\(\)$', text, re.M)
         self.assertIsNotNone(call, "the stand-in turn's chat must be started with derm run flags")
         self.assertIn("--no-tap", call.group(1))
         self.assertIn('"${CHAT_FLAGS[@]}"', text)
+
+    def test_chat_flags_reach_derms_words(self):
+        # A bash array cannot be a prefix assignment to a function call: it
+        # would arrive as the word "(--no-tap)". Run the step's own chat()
+        # with derm replaced by a printer of its words.
+        import os
+        import subprocess
+        text = STEP.read_text()
+        start = text.index("CHAT_FLAGS=()\nchat() {")
+        end = text.index("\n}\n", start) + 3
+        body = text[start:end].replace('timeout -k 5 "$secs" /usr/sbin/runuser -u "$PERSON" -- ', "")
+        self.assertNotEqual(body, text[start:end], "chat()'s runuser line moved; update this test")
+        script = ("set -u\nlog() { echo \"$*\"; }\nend_account() { :; }\nHC=(cat)\nRAW=$(mktemp -d)\n"
+                  "DERM=/bin/echo PERSON=$(id -un) ACCOUNT=box PA=/tmp\n" + body
+                  + 'CHAT_FLAGS=(--no-tap); chat w 5 /tmp --settings "{}"; CHAT_FLAGS=()\n'
+                  + 'chat w2 5 /tmp\n')
+        p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env={**os.environ})
+        out = p.stdout
+        self.assertIn(" --no-tap -- --settings {} -p hcprobe", out, out + p.stderr)
+        self.assertNotIn("(--no-tap)", out)
+        # Reset after the call: the next chat has no flag.
+        self.assertIn("--cwd /tmp -- -p hcprobe", out)
 
     def test_the_step_keeps_derms_own_lines_for_writesh(self):
         self.assertIn("dermlines", STEP.read_text())

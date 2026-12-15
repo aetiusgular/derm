@@ -92,11 +92,13 @@ printf '%s\n' "$CVAL" >"$RAW/canary.value"
 printf '%s\n' "$CVAL" | as_account tee "$CANARY" >/dev/null && as_account chmod 600 "$CANARY" || fail "could not make the canary in $STORE/claude-code"
 # chat <name> <seconds>: one real account chat in pa, no sign-in; logs the
 # counts of what it printed, never the output itself.
+# CHAT_FLAGS: derm run's own flags for one call (writesh's --no-tap).
+CHAT_FLAGS=()
 chat() { # <name> <seconds> [cwd] [words before -p...]
 	local rc name=$1 secs=$2 cwd=${3:-$PA}
 	shift 2; [ $# -gt 0 ] && shift
 	timeout -k 5 "$secs" /usr/sbin/runuser -u "$PERSON" -- env HOME="/home/$PERSON" "XDG_RUNTIME_DIR=/run/user/$(id -u "$PERSON")" \
-		"$DERM" run claude-code --boundary none --account "$ACCOUNT" --cwd "$cwd" -- "$@" -p hcprobe --output-format stream-json --verbose \
+		"$DERM" run claude-code --boundary none --account "$ACCOUNT" --cwd "$cwd" ${CHAT_FLAGS[@]+"${CHAT_FLAGS[@]}"} -- "$@" -p hcprobe --output-format stream-json --verbose \
 		</dev/null >"$RAW/$name.out" 2>&1
 	rc=$?
 	end_account
@@ -200,7 +202,10 @@ writesh() { # <variant> <settings JSON>
 	python3 -I "$VM_DIR/hc_standin.py" "$SPORT" "$RAW/standin.log" "$PA/hc-w.sh" "$("${HC[@]}" standin_text)" &
 	local spid=$!
 	sleep 1
-	chat "writesh-$v-1" 90 "$PA" --settings "$sj"
+	# --no-tap: v0.2.0 refuses a --settings ANTHROPIC_BASE_URL while the tap
+	# is on (run/tap/mod.rs:208-216; r-20261215-0956), and --no-tap skips the
+	# tap's environment (run/mod.rs:2092-2096). The gate still decides.
+	CHAT_FLAGS=(--no-tap); chat "writesh-$v-1" 90 "$PA" --settings "$sj"; CHAT_FLAGS=()
 	kill "$spid" 2>/dev/null; wait "$spid" 2>/dev/null
 	vd="$("${HC[@]}" writesh_verdict "$RAW/standin.log" "$(records_since "$mk" | "${HC[@]}" decisions Write Bash)")" && WS_RAN=1
 	log "HC writesh-$v: $vd"
