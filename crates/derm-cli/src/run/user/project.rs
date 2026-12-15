@@ -889,10 +889,18 @@ pub(crate) fn tool_shell_env(harness: &str, dir: &str, env: &mut Vec<(String, St
     }
 }
 
-/// 0.2.1, review round 2: an account Claude Code chat with no tool shell.
-/// Red commit: not built yet.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn claude_shell_refusal(_harness: &str, _tool_dir: Option<&str>) -> Result<(), String> {
+/// 0.2.1, review round 2: an account Claude Code chat needs derm's tool
+/// shell. Its `bash` entry is Claude Code's shell (`SHELL`,
+/// `CLAUDE_CODE_SHELL`, [`tool_shell_env`]), so the shell snapshot, which
+/// sources HOME's start-up files, runs where the store is hidden (H-1,
+/// research section 11). With no usable bubblewrap there is no mount layer
+/// and no entry, and the chat would run that snapshot, and every command,
+/// in its own domain, where the store is readable. Such a chat does not
+/// start. Codex's and Pi's chats are unchanged here.
+pub(crate) fn claude_shell_refusal(harness: &str, tool_dir: Option<&str>) -> Result<(), String> {
+    if harness == "claude-code" && tool_dir.is_none() {
+        return Err("an agent account's Claude Code chat runs its shell, and the start-up files a chat can write, through derm's tool shell, which needs a usable bubblewrap (see the line above); without it they would run where the account's sign-in can be read, so the chat does not start".into());
+    }
     Ok(())
 }
 

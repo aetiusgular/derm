@@ -501,6 +501,8 @@ pub(crate) fn wrap(
     let layer = policy_file::in_layer(layer, &policy, bridge_dir.as_deref(), ctx.chat)
         .map_err(|why| (1, policy_file::refusal(&why)))?;
     let tool_dir = layer.as_ref().and_then(landlock::mount::Layer::tool_dir);
+    // 0.2.1, review round 2: no tool shell entry, no account Claude Code chat.
+    project::claude_shell_refusal(&harness, tool_dir.as_deref()).map_err(|e| (1, e))?;
     // Request PG-4 and call F-5 (a′; P2R-4's rest), in one place (fix round
     // 1, R-3): the layer, a Pi chat's `shellPath` (the tool shell), and its
     // own agent folder, a new `<account home>/pi-chats/<name>` in the chat's
