@@ -848,6 +848,7 @@ fn real_plan(harness: &str, token: &str) -> crate::run::plan::Plan {
             inherited: Vec::new(),
             claude_managed: dir.join("none"),
             preview: false,
+            account: false,
         },
     );
     let _ = std::fs::remove_dir_all(&dir);

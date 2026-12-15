@@ -37,6 +37,10 @@ pub(crate) struct Inputs {
     /// built as the real run's, with a stand-in route (Mac test w6 retest,
     /// MW6R-1).
     pub preview: bool,
+    /// 0.2.1, review round 1, L-3: a chat on an agent account (Linux).
+    /// Red commit: not read yet.
+    #[allow(dead_code)]
+    pub account: bool,
 }
 
 impl Inputs {
@@ -58,6 +62,7 @@ impl Inputs {
                 "/etc/claude-code/managed-settings.json"
             }),
             preview: false,
+            account: false,
         }
     }
 }
@@ -173,6 +178,7 @@ pub(crate) fn environment_with(
             inherited: Vec::new(),
             claude_managed: PathBuf::new(),
             preview: i.preview,
+            account: i.account,
         };
         let why = base_url_already_set(harness, plan, &in_vm).or_else(|| {
             (harness == "gemini")
