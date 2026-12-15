@@ -1,0 +1,28 @@
+name: probe-taskport-content
+
+# Throwaway probe (docs/macos_taskport.md section 6; content-route test): does
+# any Apple /usr/bin tool with com.apple.system-task-ports.read print the bytes
+# of a referenced heap block, or only a leaked one? Test programs only, no
+# Claude Code, no root. Not part of the build; never merged.
+on:
+  push:
+    branches: ["probe/taskport-content"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe-content:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26, xcode-27]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: content route probe
+        shell: bash
+        run: |
+          chmod +x scripts/probe/content_probe.sh
+          bash scripts/probe/content_probe.sh
