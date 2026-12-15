@@ -48,6 +48,8 @@ New in this release. An agent account is a separate Linux user your agents run a
 
 **Updating derm alone is not enough if you already have a plugin.** Until you update the plugin too, the old gate stays in place, and `derm status` still says that it is installed. Update derm first: a newer plugin with an older derm refuses every call.
 
+**On a Mac with Homebrew:** on macOS 27, `brew install` and `brew upgrade` of derm need current developer tools: Xcode 27 or later (or no Xcode), and the current Command Line Tools from Software Update. Without them Homebrew refuses derm's formula before installing anything. Homebrew 6 and later trust a third-party tap only when you say so, and `brew update` does not update a tap you have not trusted, so `brew upgrade` stays on your old derm without an error. Trust derm's tap once, then update: `brew trust aetiusgular/tap && brew update && brew upgrade aetiusgular/tap/derm`. A new install by the full name, `brew install aetiusgular/tap/derm`, trusts that formula itself.
+
 First derm itself: on Linux `sudo apt install ./derm_0.2.0_amd64.deb`, on a Mac `brew update && brew upgrade aetiusgular/tap/derm`, or the new archive over the old one ([Linux](install/linux.md), [macOS](install/macos.md)). Then the plugin, by the way you installed it, and start the agent again:
 
 - **Claude Code, from the marketplace.** It follows this repository's main branch, not the release, so take the tag by name. Removing the marketplace also removes derm's plugin, so no gate runs until the last line is done:
