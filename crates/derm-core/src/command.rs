@@ -64,7 +64,7 @@ pub fn command_problem(words: &[String]) -> Option<String> {
 const WRAPPERS: &[&str] = &[
     "sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "stdbuf", "chronic",
     "unbuffer", "nice", "ionice", "chrt", "taskset", "timeout", "xargs", "corepack", "busybox",
-    "parallel", "setsid", "flock", "unshare", "run0", "watch", "strace", "ltrace",
+    "parallel", "setsid", "flock", "unshare", "run0", "watch", "strace", "ltrace", "runuser",
 ];
 const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash",
@@ -451,6 +451,16 @@ impl Split {
 /// to every command inside it, and a process substitution feeds the command
 /// it sits in, before or after its program word (W6C-R1).
 fn fed_commands(text: &str, base: Feed) -> Vec<(Vec<String>, Feed)> {
+    // Here-document bodies split on their own (`crate::shell_text`, G6
+    // part 0); the operator stays on its line, so the command it feeds keeps
+    // its `here_doc` mark.
+    crate::shell_text::segments(text)
+        .iter()
+        .flat_map(|seg| fed_commands_in(seg, base))
+        .collect()
+}
+
+fn fed_commands_in(text: &str, base: Feed) -> Vec<(Vec<String>, Feed)> {
     let chars: Vec<char> = text.chars().collect();
     let mut s = Split {
         out: Vec::new(),
@@ -470,6 +480,15 @@ fn fed_commands(text: &str, base: Feed) -> Vec<(Vec<String>, Feed)> {
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
+            } else if q == '"'
+                && ch == '\\'
+                && matches!(chars.get(i + 1), Some('$' | '`' | '"' | '\\' | '\n'))
+            {
+                if chars[i + 1] != '\n' {
+                    s.word.push(chars[i + 1]);
+                }
+                i += 2;
+                continue;
             } else {
                 s.word.push(ch);
             }
@@ -477,6 +496,21 @@ fn fed_commands(text: &str, base: Feed) -> Vec<(Vec<String>, Feed)> {
             continue;
         }
         match ch {
+            '\\' => {
+                match chars.get(i + 1) {
+                    Some('\n') => {}
+                    Some(&next) => {
+                        s.word.push(next);
+                        s.in_word = true;
+                    }
+                    None => {
+                        s.word.push('\\');
+                        s.in_word = true;
+                    }
+                }
+                i += 2;
+                continue;
+            }
             '\'' | '"' => {
                 quote = Some(ch);
                 s.in_word = true;

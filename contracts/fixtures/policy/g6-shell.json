@@ -1,5 +1,5 @@
 {
- "note": "G6 red tests (plans/gate_shell_matcher_plan.md). must-pass: forms Terminal-Bench run D's gate arm refused that bash reads as plain text; they fail today. must-ask: forms that must keep asking after the change; they pass today. Policy: fixtures/policy/policy.json, harness claude-code.",
+ "note": "G6 red tests (plans/gate_shell_matcher_plan.md). must-pass: forms Terminal-Bench run D's gate arm refused that bash reads as plain text; they fail today. must-ask: forms that must keep asking after the change; they pass today. Policy: fixtures/policy/policy.json, harness claude-code. A case labelled lands: part2 waits on G6 part 2 and must still be red (g6_part2_cases_are_still_red).",
  "cases": [
   {
    "id": 9001,
@@ -12,7 +12,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D: a glob character inside single quotes is not a glob (bash manual 3.1.2.2)"
+   "note": "regex-log, run D: a glob character inside single quotes is not a glob (bash manual 3.1.2.2)",
+   "lands": "part2"
   },
   {
    "id": 9002,
@@ -25,7 +26,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D: `?` inside single quotes"
+   "note": "regex-log, run D: `?` inside single quotes",
+   "lands": "part2"
   },
   {
    "id": 9003,
@@ -38,7 +40,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D: `[` inside single quotes"
+   "note": "regex-log, run D: `[` inside single quotes",
+   "lands": "part2"
   },
   {
    "id": 9004,
@@ -51,7 +54,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D: a backslash inside single quotes is literal"
+   "note": "regex-log, run D: a backslash inside single quotes is literal",
+   "lands": "part2"
   },
   {
    "id": 9005,
@@ -64,7 +68,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D shape: `$` inside single quotes is not expanded"
+   "note": "regex-log, run D shape: `$` inside single quotes is not expanded",
+   "lands": "part2"
   },
   {
    "id": 9006,
@@ -77,7 +82,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "regex-log, run D: `!` inside single quotes"
+   "note": "regex-log, run D: `!` inside single quotes",
+   "lands": "part2"
   },
   {
    "id": 9007,
@@ -90,7 +96,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "sqlite-db-truncate, run D: brackets in single quotes, braces in double quotes (no brace expansion in quotes)"
+   "note": "sqlite-db-truncate, run D: brackets in single quotes, braces in double quotes (no brace expansion in quotes)",
+   "lands": "part2"
   },
   {
    "id": 9008,
@@ -103,7 +110,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "sqlite-db-truncate, run D: printf's own escapes in single quotes"
+   "note": "sqlite-db-truncate, run D: printf's own escapes in single quotes",
+   "lands": "part2"
   },
   {
    "id": 9009,
@@ -116,7 +124,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "fix-code-vulnerability, run D: in double quotes a backslash before `|` is kept as text (bash manual 3.1.2.3)"
+   "note": "fix-code-vulnerability, run D: in double quotes a backslash before `|` is kept as text (bash manual 3.1.2.3)",
+   "lands": "part2"
   },
   {
    "id": 9010,
@@ -129,7 +138,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "fix-code-vulnerability, run D: brackets inside single quotes"
+   "note": "fix-code-vulnerability, run D: brackets inside single quotes",
+   "lands": "part2"
   },
   {
    "id": 9011,
@@ -142,7 +152,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "sanitize-git-repo, run D: a regex in single quotes"
+   "note": "sanitize-git-repo, run D: a regex in single quotes",
+   "lands": "part2"
   },
   {
    "id": 9012,
@@ -155,7 +166,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "log-summary-date-ranges, run D: a sed s command with no e or w flag, in single quotes"
+   "note": "log-summary-date-ranges, run D: a sed s command with no e or w flag, in single quotes",
+   "lands": "part2"
   },
   {
    "id": 9013,
@@ -168,7 +180,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "sqlite-db-truncate, run D: a here-document with a quoted delimiter is not expanded (bash manual 3.6.6)"
+   "note": "sqlite-db-truncate, run D: a here-document with a quoted delimiter is not expanded (bash manual 3.6.6)",
+   "lands": "part2"
   },
   {
    "id": 9014,
@@ -181,7 +194,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "sqlite-db-truncate, run D: a quoted here-document body written to a file is data, whatever it holds"
+   "note": "sqlite-db-truncate, run D: a quoted here-document body written to a file is data, whatever it holds",
+   "lands": "part2"
   },
   {
    "id": 9015,
@@ -194,7 +208,8 @@
    "expect": {
     "action": "allow"
    },
-   "note": "fix-code-vulnerability, run D shape: JSON in single quotes written to a file in the work folder"
+   "note": "fix-code-vulnerability, run D shape: JSON in single quotes written to a file in the work folder",
+   "lands": "part2"
   },
   {
    "id": 9501,
@@ -917,12 +932,12 @@
    "call": {
     "tool": "bash",
     "harness": "claude-code",
-    "inputText": "runuser -u u -- sh -c 'id'"
+    "inputText": "runuser -u u -- sh -c 'rm -rf /etc'"
    },
    "expect": {
     "action": "ask"
    },
-   "note": "G6R-3: runuser before sh -c"
+   "note": "G6R-3: runuser before sh -c must not hide the command from step 7e (changed 16 Dec from sh -c 'id': the gate allows id itself, so asking on it was never the gate's rule; the hiding is what the case tests)"
   },
   {
    "id": 9557,
@@ -1117,7 +1132,8 @@
    "expect": {
     "action": "ask"
    },
-   "note": "G6R-7: zsh EXTENDED_GLOB negation"
+   "note": "G6R-7: zsh EXTENDED_GLOB negation",
+   "lands": "part2"
   },
   {
    "id": 9572,
@@ -1130,7 +1146,8 @@
    "expect": {
     "action": "ask"
    },
-   "note": "G6R-7: zsh = expansion of a command name"
+   "note": "G6R-7: zsh = expansion of a command name",
+   "lands": "part2"
   },
   {
    "id": 9573,

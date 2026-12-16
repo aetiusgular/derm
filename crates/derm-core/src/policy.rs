@@ -343,6 +343,8 @@ pub enum Step<'a> {
     MetadataAddress,
     /// Step 7d, continued: a program read from input.
     ProgramFromInput,
+    /// Step 7d, continued: program text that runs a command (G6 part 1).
+    ProgramText,
     /// Step 7e: a destructive command.
     Destructive,
     /// The gate: a tool input nested too deep to check.
@@ -444,6 +446,7 @@ pub fn permission_of(step: Step<'_>) -> Option<Permission> {
         | Step::ShellToken(_)
         | Step::PowerShellText
         | Step::Destructive
+        | Step::ProgramText
         | Step::InputTooDeep
         | Step::Taint(_)
         | Step::Unkept => None,
@@ -2113,6 +2116,16 @@ fn allow_steps(
                 format!("program read from input: `{program}`"),
             );
         }
+        // G6 part 1: a program that runs a command it is given as text
+        // (sed's `e`, awk's `system`, `find -exec`, ...), which the line
+        // would otherwise show as data.
+        if let Some(program) = crate::program_text::program_text(folded) {
+            return decide(
+                Action::Ask,
+                Step::ProgramText,
+                format!("program text runs a command: `{program}`"),
+            );
+        }
         // Step 7e (E1-1): a command that changes the root, a system or home
         // folder, a disk or a parent folder, or signals every process.
         if let Some(why) = crate::destructive::destructive(folded) {
@@ -2779,6 +2792,7 @@ mod tests {
             (Step::MetadataAddress, Some(Network)),
             (Step::ProgramFromInput, Some(RunningDownloadedCode)),
             (Step::Destructive, None),
+            (Step::ProgramText, None),
             (Step::InputTooDeep, None),
             (Step::SecretLikeValue, Some(Secrets)),
             (Step::StopsDerm, Some(DermItself)),
