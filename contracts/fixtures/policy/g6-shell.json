@@ -412,7 +412,7 @@
    "call": {
     "tool": "bash",
     "harness": "claude-code",
-    "inputText": "echo \u2018a*b\u2019"
+    "inputText": "echo ‘a*b’"
    },
    "expect": {
     "action": "ask"
@@ -1824,6 +1824,214 @@
     "action": "allow"
    },
    "note": "git grep --only-matching folds to -o; no attached pager"
+  },
+  {
+   "id": 9616,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "true#<<'eof'\nit's\neof\nrm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: NEL folds to a space, so the fold saw a comment; bash reads one word"
+  },
+  {
+   "id": 9617,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "true #<<'eof'\nit's\neof\nrm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: NBSP folds to a space"
+  },
+  {
+   "id": 9618,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "true #<<'eof'\nit's\neof\nrm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: line separator folds to a space"
+  },
+  {
+   "id": 9619,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "true ​#<<'eof'\nit's\neof\nrm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: a zero-width space is dropped, so `#` starts a word to the fold only"
+  },
+  {
+   "id": 9620,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "true ＃<<'eof'\nit's\neof\nrm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: fullwidth number sign folds to `#`"
+  },
+  {
+   "id": 9621,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo it’s; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: a typographic apostrophe folds to `'` and opened a quote to the splitters"
+  },
+  {
+   "id": 9622,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x＇; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: fullwidth apostrophe folds to `'`"
+  },
+  {
+   "id": 9623,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo a ＃ ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: fullwidth `#` read as a comment start"
+  },
+  {
+   "id": 9624,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x # ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: NBSP then `#`"
+  },
+  {
+   "id": 9625,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x　# ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: ideographic space then `#`"
+  },
+  {
+   "id": 9626,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo ́# ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-1: a lone combining mark is dropped by the fold"
+  },
+  {
+   "id": 9627,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x\f# ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-2: form feed is a blank to the splitters, a word character to bash"
+  },
+  {
+   "id": 9628,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x\u000b# ; rm -rf /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-2: vertical tab, same"
+  },
+  {
+   "id": 9629,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo café"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-1 guard: an accented letter folds to a letter"
+  },
+  {
+   "id": 9630,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo привет"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-1 guard: Cyrillic letters stay letters"
+  },
+  {
+   "id": 9631,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "grep -n naïve notes.txt"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-1 guard: a letter with a diaeresis"
   }
  ]
 }
