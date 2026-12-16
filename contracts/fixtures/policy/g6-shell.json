@@ -533,6 +533,162 @@
     "action": "ask"
    },
    "note": "find -exec reaching rm -rf on the root: step 7e does not read find -exec (destructive.rs:26)"
+  },
+  {
+   "id": 9527,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "bash -c 'echo $HOME'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "a quoted string a shell runs is shell text: scanned again as a command"
+  },
+  {
+   "id": 9528,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "eval 'cat /etc/*'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "eval runs its quoted argument as shell text"
+  },
+  {
+   "id": 9529,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sh -c \"rm -rf ~/x\""
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "a double-quoted -c string: the inner shell expands the tilde"
+  },
+  {
+   "id": 9530,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "watch -n1 'ls /tmp/*'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "watch runs its command through sh -c (procps watch(1))"
+  },
+  {
+   "id": 9531,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh h 'echo $HOME'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "the remote shell expands the quoted command"
+  },
+  {
+   "id": 9532,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "su -c 'echo $HOME'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "su -c hands the string to a shell"
+  },
+  {
+   "id": 9533,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "script -qc 'echo $HOME' /dev/null"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "script -c runs the string in a shell"
+  },
+  {
+   "id": 9534,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "flock /tmp/l -c 'echo $HOME'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "flock -c runs the string through sh -c"
+  },
+  {
+   "id": 9535,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "nohup sh -c 'echo $HOME'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "a wrapper before sh -c"
+  },
+  {
+   "id": 9536,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel 'echo {} $HOME' ::: a"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "GNU parallel runs its command words as shell text"
+  },
+  {
+   "id": 9537,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git rebase -x 'echo $HOME' HEAD~1"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "git rebase -x runs the string in a shell"
+  },
+  {
+   "id": 9538,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -S 'sh -c \"echo $HOME\"'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "env -S splits its string into a command"
   }
  ]
 }
