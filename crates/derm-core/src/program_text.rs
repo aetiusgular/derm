@@ -11,30 +11,39 @@
 //!   a file (GNU sed manual 3.3 and 3.7). The script is parsed; anything the
 //!   parser does not know asks. `--sandbox` refuses `e`, `w` and `r` (sed
 //!   manual 2.2), so it clears the check. `-f` asks: the script is not on
-//!   the line.
-//! - awk: `system(`, any `|` but `||` (to or from a command, `getline`
+//!   the line. Folding reads `-E` as `-e`: a bundle that starts with `-e`
+//!   (`-En`, `-Ei`) is read both ways, and so is `-e` before an option.
+//! - awk: `system`, any `|` but `||` (to or from a command, `getline`
 //!   included), `print` or `printf` with a `>` (a file), `@load`; `-i`,
 //!   `-l` and their long forms ask; gawk's `--sandbox` (`-S`) clears it
 //!   (gawk manual 2.2). `-f` takes a value (`-F sep` and `-f file` fold
-//!   alike); a program file is not read, as no script file is. Strings are dropped before the check; a
-//!   `|` inside a regular expression asks too (the price of not parsing
-//!   awk's regex and division apart).
+//!   alike); a program file is not read, as no script file is. Strings and
+//!   regular expressions are dropped before the `|` and `>` checks; a `|`
+//!   inside a regular expression the reader cannot place asks.
 //! - find: `-exec`, `-execdir`, `-ok`, `-okdir`, the `-fprint` family and
-//!   `-fls`; `-delete` under a start path that is not relative.
+//!   `-fls`; `-delete` under a start path that is not relative (`-H`, `-L`,
+//!   `-P`, `-D x`, `-Ox` before the paths are skipped).
 //! - tar: `--to-command`, `--checkpoint-action` with `exec`,
-//!   `--use-compress-program` and `-I`, `--rsh-command`, `--info-script`
-//!   and `-F`, `--new-volume-script`.
-//! - fd: `-x`, `--exec`, `-X`, `--exec-batch`.
-//! - rsync: `-e`, `--rsh`. ssh, scp, sftp: `-o` with ProxyCommand,
-//!   LocalCommand or KnownHostsCommand, and `-F` (a config that may hold
-//!   them).
-//! - git: `bisect run`, `submodule foreach`, `rebase` with `-x` or `--exec`.
-//! - An assignment before a command that makes it run code: `BASH_ENV`,
-//!   `ENV`, `LD_PRELOAD`, `LD_AUDIT`, `NODE_OPTIONS`, `PERL5OPT`, `RUBYOPT`,
-//!   `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`.
+//!   `--use-compress-program` and `-I` (alone or in a bundle),
+//!   `--rsh-command`, `--rmt-command`, `--info-script`,
+//!   `--new-volume-script`.
+//! - fd: `-x`, `-X` (alone or in a bundle), `--exec`, `--exec-batch`.
+//! - rsync: `-e` alone or ending a bundle, `--rsh`. ssh, scp, sftp: `-o`
+//!   (alone or in a bundle) with ProxyCommand, LocalCommand or
+//!   KnownHostsCommand; `-F`; scp and sftp `-S`, sftp `-D`.
+//! - git: `bisect run`, `submodule [options] foreach`, `rebase -x`/`--exec`,
+//!   `difftool -x`/`--extcmd`, `grep -O<pager>`/`--open-files-in-pager=`,
+//!   `--upload-pack`, `--receive-pack` or `--exec` on `fetch`, `clone`,
+//!   `ls-remote`, `pull`, `push`, `archive`, and `-u` on `clone` and
+//!   `ls-remote`.
+//! - An assignment (`=` or `+=`) of a variable that makes a program run or
+//!   load code (`RUN_VARS`, and any `DYLD_` name). A pager or editor set to
+//!   `cat`, `less`, `more` or `true` passes.
 //!
-//! The text is the gate's folded text, so lowercase. Commands are reached
-//! through wrappers, `sh -c`, `eval` and `env -S` as section 7 reads them
+//! GNU long options may be abbreviated to any unique prefix; every check
+//! matches a prefix of at least its `min` length (`long`). The text is the
+//! gate's folded text, so lowercase. Commands are reached through wrappers,
+//! `sh -c`, `eval` and `env -S` as section 7 reads them
 //! (`command::head_commands`).
 
 use crate::command::head_commands;
@@ -49,13 +58,50 @@ const RUN_VARS: &[&str] = &[
     "env",
     "ld_preload",
     "ld_audit",
+    "ld_library_path",
     "node_options",
+    "node_path",
     "perl5opt",
+    "perl5lib",
+    "perllib",
     "rubyopt",
+    "rubylib",
+    "pythonpath",
+    "pythonstartup",
+    "java_tool_options",
+    "_java_options",
     "git_ssh",
     "git_ssh_command",
     "git_proxy_command",
+    "git_external_diff",
+    "git_askpass",
+    "ssh_askpass",
+    "rsync_rsh",
+    "lessopen",
+    "lessclose",
+    "prompt_command",
+    "zdotdir",
+    "pager",
+    "git_pager",
+    "manpager",
+    "editor",
+    "visual",
+    "git_editor",
+    "git_sequence_editor",
 ];
+
+/// Variables whose value is a program the shell runs, where a plain viewer
+/// is common and harmless (`PAGER=cat git log`).
+const VIEWER_VARS: &[&str] = &[
+    "pager",
+    "git_pager",
+    "manpager",
+    "editor",
+    "visual",
+    "git_editor",
+    "git_sequence_editor",
+];
+const PLAIN_VIEWERS: &[&str] = &["", "cat", "less", "more", "true", ":"];
 
 /// The program whose text runs a command, if any.
 pub fn program_text(folded: &str) -> Option<String> {
@@ -72,11 +118,11 @@ pub fn program_text(folded: &str) -> Option<String> {
             "tar" | "gtar" | "bsdtar" => tar(args),
             "fd" | "fdfind" => args
                 .iter()
-                .any(|a| matches!(a.as_str(), "-x" | "--exec" | "-X" | "--exec-batch")),
+                .any(|a| long(a, "--exec", 5) || long(a, "--exec-batch", 5) || short_has(a, 'x')),
             "rsync" => args
                 .iter()
-                .any(|a| a == "-e" || a == "--rsh" || a.starts_with("--rsh=") || short_has(a, 'e')),
-            "ssh" | "scp" | "sftp" => ssh(args),
+                .any(|a| long(a, "--rsh", 4) || short_ends(a, 'e')),
+            "ssh" | "scp" | "sftp" => ssh(head, args),
             "git" => git(args),
             _ => false,
         };
@@ -89,19 +135,45 @@ pub fn program_text(folded: &str) -> Option<String> {
 
 /// A short-option bundle holding `c` (`-ave`), not a long option.
 fn short_has(a: &str, c: char) -> bool {
-    a.starts_with('-') && !a.starts_with("--") && a[1..].contains(c)
+    a.starts_with('-') && !a.starts_with("--") && a.len() > 1 && a[1..].contains(c)
+}
+
+/// A short-option bundle ending in `c`, so the next word is its value.
+fn short_ends(a: &str, c: char) -> bool {
+    a.starts_with('-') && !a.starts_with("--") && a.len() > 1 && a.ends_with(c)
+}
+
+/// `a` is the long option `full` or a prefix of it at least `min`
+/// characters long (`--ex` for `--expression`), with or without `=value`
+/// (GNU getopt_long accepts any unique prefix).
+fn long(a: &str, full: &str, min: usize) -> bool {
+    let name = a.split_once('=').map_or(a, |(n, _)| n);
+    name.starts_with("--") && name.len() >= min && full.starts_with(name)
+}
+
+/// The value of a long option given as `--name=value` or `--name value`.
+fn long_value(args: &[String], i: usize) -> (Option<&str>, usize) {
+    match args[i].split_once('=') {
+        Some((_, v)) => (Some(v), i),
+        None => (args.get(i + 1).map(String::as_str), i + 1),
+    }
 }
 
 /// An assignment of a code-running variable as a word of its own, at a
 /// command's start or anywhere (`env BASH_ENV=x bash`): read on every word,
 /// which can only ask more.
-fn run_var(folded: &str) -> Option<&'static str> {
+fn run_var(folded: &str) -> Option<String> {
     for words in crate::installs::parse::commands(folded) {
         for w in &words {
-            if let Some((name, _)) = w.split_once('=') {
-                if let Some(v) = RUN_VARS.iter().find(|v| **v == name) {
-                    return Some(v);
-                }
+            let Some((name, value)) = w.split_once('=') else {
+                continue;
+            };
+            let name = name.strip_suffix('+').unwrap_or(name);
+            if VIEWER_VARS.contains(&name) && PLAIN_VIEWERS.contains(&value.trim()) {
+                continue;
+            }
+            if RUN_VARS.contains(&name) || name.starts_with("dyld_") {
+                return Some(name.to_string());
             }
         }
     }
@@ -111,6 +183,9 @@ fn run_var(folded: &str) -> Option<&'static str> {
 fn sed(args: &[String]) -> bool {
     let mut scripts: Vec<&str> = Vec::new();
     let mut operands: Vec<&str> = Vec::new();
+    // Folding made `-E` and `-e` one letter: the first operand may be the
+    // script after all.
+    let mut ambiguous = false;
     let mut i = 0;
     let mut opts_done = false;
     while i < args.len() {
@@ -119,21 +194,28 @@ fn sed(args: &[String]) -> bool {
             operands.push(a);
         } else if a == "--" {
             opts_done = true;
-        } else if a == "--sandbox" {
+        } else if long(a, "--sandbox", 4) {
             return false;
-        } else if let Some(v) = a.strip_prefix("--expression=") {
-            scripts.push(v);
-        } else if a == "--expression" {
-            if let Some(v) = args.get(i + 1) {
-                scripts.push(v);
-            }
-            i += 1;
-        } else if a == "--file" || a.starts_with("--file=") {
+        } else if long(a, "--expression", 4) {
+            let (v, j) = long_value(args, i);
+            scripts.extend(v);
+            i = j;
+        } else if long(a, "--file", 4) {
             return true;
-        } else if a == "--line-length" {
-            i += 1;
+        } else if long(a, "--line-length", 4) {
+            i = long_value(args, i).1;
         } else if a.starts_with("--") {
             // --in-place[=suf], --quiet, --regexp-extended, --separate, ...
+        } else if a == "-e" {
+            match args.get(i + 1) {
+                // `-E -n`, `-E -i`: the folded `-e` is the option letter.
+                Some(v) if v.starts_with('-') => ambiguous = true,
+                Some(v) => {
+                    scripts.push(v);
+                    i += 1;
+                }
+                None => {}
+            }
         } else {
             // A bundle of short options: `-n`, `-ne 'script'`, `-i.bak`.
             let rest: Vec<char> = a[1..].chars().collect();
@@ -141,14 +223,16 @@ fn sed(args: &[String]) -> bool {
             while k < rest.len() {
                 match rest[k] {
                     'e' => {
-                        let tail: String = rest[k + 1..].iter().collect();
+                        let tail = &a[1 + k + 1..];
                         if tail.is_empty() {
                             if let Some(v) = args.get(i + 1) {
                                 scripts.push(v);
                             }
                             i += 1;
                         } else {
-                            scripts.push(&a[a.len() - tail.len()..]);
+                            // `-escript` or `-En`: both readings.
+                            scripts.push(tail);
+                            ambiguous = true;
                         }
                         break;
                     }
@@ -167,10 +251,9 @@ fn sed(args: &[String]) -> bool {
         }
         i += 1;
     }
-    if scripts.is_empty() {
-        match operands.first() {
-            Some(s) => scripts.push(s),
-            None => return false,
+    if scripts.is_empty() || ambiguous {
+        if let Some(s) = operands.first() {
+            scripts.push(s);
         }
     }
     scripts.iter().any(|s| sed_runs(s))
@@ -335,20 +418,22 @@ fn awk(args: &[String]) -> bool {
             }
             break;
         }
-        if a == "-s" || a == "--sandbox" {
+        if a == "-s" || long(a, "--sandbox", 4) {
             return false;
         }
-        if a.starts_with("--include") || a.starts_with("--load") || a == "-i" || a == "-l" {
+        if long(a, "--include", 4) || long(a, "--load", 4) || a == "-i" || a == "-l" {
             return true;
         }
-        if a == "-e" || a == "--source" {
+        if long(a, "--source", 4) || long(a, "--exec", 4) {
+            let (v, j) = long_value(args, i);
+            sources.extend(v);
+            i = j;
+        } else if a == "-e" {
             // gawk's program text (or `-E file`, folded to `-e`).
             if let Some(v) = args.get(i + 1) {
                 sources.push(v);
             }
             i += 1;
-        } else if let Some(v) = a.strip_prefix("--source=") {
-            sources.push(v);
         } else if a == "-f" || a == "-v" || a == "-w" {
             // `-f` is `-F sep` or `-f progfile` once folded: either way it
             // takes a value. A program file is not read, as no script file
@@ -364,28 +449,67 @@ fn awk(args: &[String]) -> bool {
     sources.iter().any(|p| awk_runs(p))
 }
 
-/// `system(`, `|` but not `||`, `print`/`printf` with `>`, `@load`, after
-/// the program's double-quoted strings are dropped.
+/// `system`, `@load`, `|` but not `||`, `print`/`printf` with `>`, after the
+/// program's strings and regular expressions are dropped. A `/` that opens
+/// a regular expression is one where an operand may start: at the start,
+/// or after `(`, `,`, `!`, `~`, `{`, `;`, `&`, `|`, a newline or nothing but
+/// blanks after one of those.
 fn awk_runs(program: &str) -> bool {
-    let mut code = String::new();
-    let mut in_str = false;
-    let mut chars = program.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if in_str {
-            if ch == '\\' {
-                chars.next();
-            } else if ch == '"' {
-                in_str = false;
-                code.push_str("\"\"");
-            }
-        } else if ch == '"' {
-            in_str = true;
-        } else {
-            code.push(ch);
-        }
-    }
-    if in_str || code.contains("system") || code.contains("@load") {
+    if program.contains("system") || program.contains("@load") {
         return true;
+    }
+    let chars: Vec<char> = program.chars().collect();
+    let mut code = String::new();
+    let mut i = 0;
+    let mut last = '\0'; // the last non-blank character kept in `code`
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '"' {
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            if i >= chars.len() {
+                return true;
+            }
+            code.push_str("\"\"");
+            last = '"';
+            i += 1;
+            continue;
+        }
+        if ch == '/'
+            && matches!(
+                last,
+                '\0' | '(' | ',' | '!' | '~' | '{' | ';' | '&' | '|' | '\n'
+            )
+        {
+            i += 1;
+            let mut bracket = false;
+            while i < chars.len() && (bracket || chars[i] != '/') {
+                match chars[i] {
+                    '\\' => i += 1,
+                    '[' => bracket = true,
+                    ']' => bracket = false,
+                    _ => {}
+                }
+                i += 1;
+            }
+            if i >= chars.len() {
+                return true;
+            }
+            code.push_str("//");
+            last = '/';
+            i += 1;
+            continue;
+        }
+        code.push(ch);
+        if !ch.is_whitespace() || ch == '\n' {
+            last = ch;
+        }
+        i += 1;
     }
     let b = code.as_bytes();
     for (k, ch) in b.iter().enumerate() {
@@ -409,7 +533,19 @@ fn awk_runs(program: &str) -> bool {
 }
 
 fn find(args: &[String]) -> bool {
-    let starts: Vec<&str> = args
+    // Options that come before the start paths: -H, -L, -P, -D debugopts,
+    // -Olevel.
+    let mut s = 0;
+    while s < args.len() {
+        match args[s].as_str() {
+            "-h" | "-l" | "-p" => s += 1,
+            "-d" => s += 2,
+            a if a.starts_with("-o") && a.len() > 2 => s += 1,
+            _ => break,
+        }
+    }
+    let rest = args.get(s..).unwrap_or(&[]);
+    let starts: Vec<&str> = rest
         .iter()
         .map(String::as_str)
         .take_while(|a| !a.starts_with('-') && *a != "(" && *a != "!")
@@ -419,11 +555,13 @@ fn find(args: &[String]) -> bool {
             "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fprint0" | "-fprintf"
             | "-fls" => return true,
             "-delete"
-                if starts
-                    .iter()
-                    .any(|s| s.starts_with('/') || s.starts_with('~') || s.starts_with("..")) =>
+                if starts.is_empty()
+                    || starts.iter().any(|s| {
+                        s.starts_with('/') || s.starts_with('~') || s.starts_with("..")
+                    }) =>
             {
-                return true;
+                // No start path read: ask rather than guess.
+                return !starts.is_empty() || s > 0;
             }
             _ => {}
         }
@@ -434,27 +572,37 @@ fn find(args: &[String]) -> bool {
 fn tar(args: &[String]) -> bool {
     args.iter().any(|a| {
         let a = a.as_str();
-        a.starts_with("--to-command")
-            || (a.starts_with("--checkpoint-action") && a.contains("exec"))
-            || a.starts_with("--use-compress-program")
-            || a.starts_with("--rsh-command")
-            || a.starts_with("--info-script")
-            || a.starts_with("--new-volume-script")
-            // `-I prog`, folded to `-i` (GNU tar's own `-i` is
-            // --ignore-zeros: asking on it too is the price of the fold).
-            || a == "-i"
+        long(a, "--to-command", 4)
+            || (long(a, "--checkpoint-action", 13) && a.contains("exec"))
+            || long(a, "--use-compress-program", 4)
+            || long(a, "--rsh-command", 4)
+            || long(a, "--rmt-command", 4)
+            || long(a, "--info-script", 4)
+            || long(a, "--new-volume-script", 4)
+            // `-I prog`, folded to `-i`, alone or in a bundle (`-xIf`). GNU
+            // tar's own `-i` is --ignore-zeros: asking on it too is the price
+            // of the fold.
+            || short_has(a, 'i')
     })
 }
 
-fn ssh(args: &[String]) -> bool {
+fn ssh(head: &str, args: &[String]) -> bool {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        let opt = if a == "-o" {
-            i += 1;
-            args.get(i).map(String::as_str)
+        let short = a.starts_with('-') && !a.starts_with("--") && a.len() > 1;
+        // `-o opt`, `-oopt`, and `o` inside a bundle (`-vo opt`).
+        let opt = if short {
+            match a[1..].find('o') {
+                Some(p) if p + 2 == a.len() => {
+                    i += 1;
+                    args.get(i).map(String::as_str)
+                }
+                Some(p) => Some(&a[p + 2..]),
+                None => None,
+            }
         } else {
-            a.strip_prefix("-o")
+            None
         };
         if let Some(o) = opt {
             let key = o.split(['=', ' ']).next().unwrap_or("");
@@ -463,36 +611,60 @@ fn ssh(args: &[String]) -> bool {
             }
         }
         // `-F config`, folded to `-f`: a config file may hold a command.
-        // ssh's own `-f` (go to background) asks too: the price of the fold.
-        if a.starts_with("-f") {
-            return true;
+        // ssh's own `-f` asks too: the price of the fold. scp and sftp `-S
+        // program` (folded `-s`), sftp `-D server` (folded `-d`).
+        if short && opt.is_none() {
+            let letters = &a[1..];
+            if letters.contains('f')
+                || (head != "ssh" && letters.contains('s'))
+                || (head == "sftp" && letters.contains('d'))
+            {
+                return true;
+            }
         }
         i += 1;
     }
     false
 }
 
+const REMOTE_GIT: &[&str] = &["fetch", "clone", "ls-remote", "pull", "push", "archive"];
+
 fn git(args: &[String]) -> bool {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut s = 0;
     while s < words.len() && words[s].starts_with('-') {
         // Global options that take a value: `-c key=v`, `-C dir`.
-        if matches!(
-            words[s],
-            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace"
-        ) {
+        if matches!(words[s], "-c" | "--git-dir" | "--work-tree" | "--namespace") {
             s += 1;
         }
         s += 1;
     }
-    let Some(sub) = words.get(s) else {
+    let Some(sub) = words.get(s).copied() else {
         return false;
     };
-    match (*sub, words.get(s + 1).copied()) {
-        ("bisect", Some("run")) | ("submodule", Some("foreach")) => true,
-        ("rebase", _) => words[s..]
+    let rest = &words[s + 1..];
+    match sub {
+        "bisect" => rest.first() == Some(&"run"),
+        "submodule" => rest.contains(&"foreach"),
+        "rebase" => rest
             .iter()
-            .any(|w| *w == "-x" || *w == "--exec" || w.starts_with("--exec=")),
+            .any(|w| w.starts_with("-x") || long(w, "--exec", 5)),
+        "difftool" => rest
+            .iter()
+            .any(|w| w.starts_with("-x") || long(w, "--extcmd", 4)),
+        // `-O<pager>` takes its value attached; `-O` alone (and `-o`,
+        // --only-matching, which folds alike) uses the default pager.
+        "grep" => rest.iter().any(|w| {
+            (w.starts_with("-o") && w.len() > 2) || w.starts_with("--open-files-in-pager=")
+        }),
+        _ if REMOTE_GIT.contains(&sub) => rest.iter().any(|w| {
+            long(w, "--upload-pack", 4)
+                || long(w, "--receive-pack", 4)
+                || long(w, "--exec", 5)
+                // `-u <upload-pack>` on clone and ls-remote only (`push -u`
+                // is --set-upstream, `fetch -u` --update-head-ok).
+                || (*w == "-u" && matches!(sub, "clone" | "ls-remote"))
+        }),
         _ => false,
     }
 }
@@ -509,6 +681,10 @@ mod tests {
             "sed 's|x|id|e' /tmp/x",
             "sed -e 's/x/id/ge' /tmp/x",
             "sed --expression='1e id' /tmp/x",
+            "sed --ex='1e id' data",
+            "sed --fi=s.sed data",
+            "sed -en '1e id' f",
+            "sed -ei 's/x/id/e' f",
             "sed 's/x/y/;e id' /tmp/x",
             "sed -n 'w /tmp/o' /tmp/x",
             "sed -f s.sed x",
@@ -516,14 +692,38 @@ mod tests {
             "awk '{print | \"sh\"}' x",
             "awk 'begin{\"id\" | getline x}'",
             "awk '{print > \"/tmp/o\"}' x",
+            "awk '/\"/;print | \"sh\"#\"' f",
+            "gawk --sou='begin{system(\"id\")}' f",
             "find /tmp -name x -exec id ';'",
             "find / -name x -delete",
+            "find -l / -name x -delete",
+            "find -h /etc -delete",
             "tar -cf a.tar --checkpoint=1 --checkpoint-action=exec='id' .",
+            "tar -cf a.tar --checkpoint=1 --checkpoint-a=exec=id .",
+            "tar -xf a.tar --to-com=id",
+            "tar -xi 'sh -c id' -f a.tar",
+            "tar -cf a.tar --rmt-command=/tmp/x x",
             "fd -x sh -c 'id'",
+            "fd -hx id",
+            "fd --exec=id",
             "rsync -e 'sh -c id' a h:b",
             "ssh -o proxycommand='id' h",
+            "ssh -vo proxycommand=id h",
+            "scp -s /tmp/x a h:b",
+            "sftp -d /tmp/x h",
             "git bisect run sh -c 'id'",
+            "git rebase -xid head~1",
+            "git rebase --exe=id head~1",
+            "git ls-remote --upload-pack=id .",
+            "git difftool -x id head",
+            "git grep -oid foo",
+            "git submodule --quiet foreach id",
             "bash_env=/tmp/x bash -c true",
+            "bash_env+=/tmp/x bash -c true",
+            "dyld_insert_libraries=/tmp/x.dylib ls",
+            "lessopen='|id %s' less f",
+            "pager=id git log",
+            "rsync_rsh=id rsync a h:b",
             "sudo sed '1e id' x",
         ] {
             assert!(program_text(t).is_some(), "{t}");
@@ -538,20 +738,31 @@ mod tests {
             "sed -i 's/foo/bar/g' a.txt",
             "sed -e 's/a/b/' -e '/x/d' f",
             "sed -e 's/[0-9]/#/g'",
+            "sed -e -i 's/a/b/' f",
+            "sed -en 's/a/b/p' notes.txt",
             "sed --sandbox 's/x/id/e' f",
             "awk '{print $1}' f",
             "awk -f, '$3 > 5 {print $1}' f",
             "awk -f : '{print $1}' /etc/passwd",
             "awk 'begin{print \"a|b\"}'",
             "awk '$1 || $2' f",
+            "awk 'nr==1' f",
+            "awk '$1 / 2 > 3' f",
             "gawk --sandbox 'begin{system(\"id\")}'",
             "find . -name '*.pyc' -delete",
+            "find -l . -name x -delete",
             "find /app -name x -print",
             "tar -xzf a.tar.gz",
             "rsync -av a/ b/",
             "ssh h ls",
-            "git rebase -i main",
+            "git rebase main",
             "git log --oneline",
+            "git fetch origin",
+            "pager=cat git log",
+            "git push -u origin main",
+            "git grep -o foo",
+            "awk '/error|warn/' f",
+            "git_pager=cat git diff",
         ] {
             assert!(program_text(t).is_none(), "{t}");
         }

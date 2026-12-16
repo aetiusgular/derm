@@ -137,7 +137,8 @@ fn segments_at(text: &str, depth: usize) -> Vec<String> {
         }
         word_start = matches!(
             ch,
-            ' ' | '\t' | '\n' | '\r' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
+            // Not `\r`: bash reads a carriage return as part of a word (G6F-1).
+            ' ' | '\t' | '\n' | ';' | '&' | '|' | '(' | ')' | '<' | '>'
         );
         i += 1;
     }

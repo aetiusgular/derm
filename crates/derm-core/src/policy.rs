@@ -2049,6 +2049,15 @@ fn allow_steps(
                 "shell text the matcher cannot read: `\\`".to_string(),
             );
         }
+        // G6F-1: bash reads a carriage return as part of a word, the
+        // splitters as a break, so `x\r#` hid what followed as a comment.
+        if folded.contains('\r') {
+            return decide(
+                Action::Ask,
+                Step::ShellToken("\r"),
+                "shell text the matcher cannot read: a carriage return".to_string(),
+            );
+        }
         // E1-5: a quoted brace in a text program's argument and a tilde
         // after a revision's name are text (`command::token_is_text`).
         if let Some(t) = UNREADABLE_SHELL_TOKENS
