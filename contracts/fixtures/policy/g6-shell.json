@@ -2032,6 +2032,435 @@
     "action": "allow"
    },
    "note": "G6RR-1 guard: a letter with a diaeresis"
+  },
+  {
+   "id": 9632,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "printf -v PAGER id; export PAGER; git log"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-3: a variable set by printf -v, not name="
+  },
+  {
+   "id": 9633,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "read PAGER <<< id; export PAGER; git log"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-3: a variable set by read"
+  },
+  {
+   "id": 9634,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "for PAGER in id; do export PAGER; git log; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-3: a variable set by for"
+  },
+  {
+   "id": 9635,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "mapfile -t LD_PRELOAD < /tmp/l; export LD_PRELOAD; ls"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-3: a variable set by mapfile"
+  },
+  {
+   "id": 9636,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "TAR_OPTIONS=--to-command=id tar xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-4: TAR_OPTIONS holds tar options, --to-command among them"
+  },
+  {
+   "id": 9637,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "GIT_CONFIG_GLOBAL=/tmp/x git log"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-4: a config file can set core.pager"
+  },
+  {
+   "id": 9638,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "GIT_DIR=/tmp/x/.git git status"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-4: another repository's config and hooks"
+  },
+  {
+   "id": 9639,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "GIT_TEMPLATE_DIR=/tmp/t git init r"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-4: templates copy hooks"
+  },
+  {
+   "id": 9640,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed --e='1e id' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-5: --e is the only sed long option starting with e, so --expression"
+  },
+  {
+   "id": 9641,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar cIf id a.tar f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-6: old-style tar options without a dash, I is --use-compress-program"
+  },
+  {
+   "id": 9642,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -c -M -L 1 -F id -f a.tar big"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-6: -F is --info-script and folds to -f"
+  },
+  {
+   "id": 9643,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git send-email --smtp-server=/tmp/x a.patch"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-7: an absolute smtp server is a program"
+  },
+  {
+   "id": 9644,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git send-email --to-cmd=id a.patch"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-7: --to-cmd runs a command"
+  },
+  {
+   "id": 9645,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git grep --open=id foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-7: --open is --open-files-in-pager"
+  },
+  {
+   "id": 9646,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git filter-branch --tree-filter id HEAD"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-7: every filter-branch filter is shell text"
+  },
+  {
+   "id": 9647,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git clone --template=/tmp/t https://example.invalid/r"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-7: templates copy hooks"
+  },
+  {
+   "id": 9648,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -o 'ProxyCommand\tid' h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: ssh splits an option at a tab too"
+  },
+  {
+   "id": 9649,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -o ' ProxyCommand=id' h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: leading blanks before the key"
+  },
+  {
+   "id": 9650,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -o PKCS11Provider=/tmp/x.so h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: loads a library"
+  },
+  {
+   "id": 9651,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -o SecurityKeyProvider=/tmp/x.so h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: loads a library"
+  },
+  {
+   "id": 9652,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -F/tmp/o h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: an attached -F value holding an o"
+  },
+  {
+   "id": 9653,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "scp -S/tmp/foo a h:b"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: an attached -S value holding an o"
+  },
+  {
+   "id": 9654,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "rsync -ve'sh -c id' a h:b"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: -e with its value attached inside a bundle"
+  },
+  {
+   "id": 9655,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sftp -b /tmp/batch h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-8: a batch file's ! lines run local commands"
+  },
+  {
+   "id": 9656,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk '#\"\n(\"id\"|getline)>0#\"' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-9: a quote inside an awk comment"
+  },
+  {
+   "id": 9657,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk --assign x=1 '(\"id\"|getline)>0' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-9: --assign takes the next word as its value"
+  },
+  {
+   "id": 9658,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "gawk -s '(\"id\"|getline)>0' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-9: -s is --no-optimize; folding made it read as -S, --sandbox"
+  },
+  {
+   "id": 9659,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk 'f=\"sys\" \"tem\"; @f(\"id\")' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6RR-9: an indirect call"
+  },
+  {
+   "id": 9660,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xvf a.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-6 guard: one -f"
+  },
+  {
+   "id": 9661,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar xvf a.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-6 guard: old-style without I"
+  },
+  {
+   "id": 9662,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -p 2222 h ls"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-8 guard: a port"
+  },
+  {
+   "id": 9663,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -l u h ls"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-8 guard: a login name"
+  },
+  {
+   "id": 9664,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "printf -v line hi"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6RR-3 guard: printf -v of a plain name"
   }
  ]
 }
