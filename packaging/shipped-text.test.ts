@@ -200,6 +200,24 @@ describe("the pages say Claude Code's own api.anthropic.com calls are refused in
     expect(t).toMatch(/\*\*What you can do\.\*\*/);
   });
 
+  // Review round 1, L-1; Tony, 15 Dec 2026 17:21: "(b) now, add the pointer
+  // sentence marked "read, not run"". The older Team or Enterprise section
+  // says an organization's settings can turn the gate off in an account
+  // chat; the tunnel section says they are not applied there. The older one
+  // points at the newer, says that claim is read and not run on such a
+  // sign-in, and that it stands until a run shows it.
+  it("the Team or Enterprise section points at the tunnel section and says which reading stands", () => {
+    const older = section(text("docs/security-limits.md"), /^## On a Team or Enterprise sign-in.*$/m);
+    expect(older, "the older section").not.toBe("");
+    expect(older).toContain("(#in-an-account-chat-claude-codes-own-calls-to-apianthropiccom-are-refused)");
+    const line = older.split("\n").find((l) => l.includes("(#in-an-account-chat-")) ?? "";
+    expect(line).toMatch(/server-pushed settings and policy limits are not applied in an account chat/);
+    expect(line).toMatch(/read, not run/);
+    expect(line).toMatch(/Team or Enterprise sign-in/);
+    expect(line).toMatch(/fails safe/);
+    expect(older.indexOf(line)).toBeLessThan(older.indexOf("**What you can do.**"));
+  });
+
   it("the README points at the limits page", () => {
     expect(pages["README.md, agent accounts"]()).toContain("(docs/security-limits.md)");
   });
