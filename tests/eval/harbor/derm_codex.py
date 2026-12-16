@@ -92,6 +92,9 @@ def wrap_exec(command: str, arm: str, logs: str, tap: bool = False) -> str:
             f"if ! derm watch report >/dev/null 2>&1; then (derm-daemon --foreground >> {lg}/derm-daemon.log 2>&1 &); fi",
             "i=0; while [ $i -lt 40 ] && ! derm watch report >/dev/null 2>&1; do sleep 0.25; i=$((i+1)); done",
             f"derm watch report >/dev/null 2>&1 || echo 'derm-daemon did not start' >> {lg}/derm-setup.log",
+            # derm 0.2.x asks before a chat uses a sign-in when no terminal is attached; the
+            # task container has no approver, so the throwaway container's mode is auto.
+            f"derm signin mode codex auto >> {lg}/derm-setup.log 2>&1",
             'export DERM_TB_CHAT="tb-$(date +%s)-$$"',
             f'printf "%s\\n" "$DERM_TB_CHAT" > {lg}/derm-chat.txt',
             f"derm --version >> {lg}/derm-setup.log 2>&1",
