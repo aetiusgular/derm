@@ -1754,6 +1754,13 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
     // E1R-2: `echo \u0027; rm -rf /; echo \u0027` read as one quoted word).
     let escaped = decoded != call.input_text;
     let plain = decoded.is_ascii() && !escaped;
+    // G6RR-1: a character the fold turns into a blank, a shell symbol or
+    // nothing reads one way to the splitters and another to the shell.
+    let fold_hides = if decoded.is_ascii() {
+        None
+    } else {
+        char_fold_hides(&decoded)
+    };
     let folded = fold_text(&decoded);
     if let Some(key) = reject_hit(&folded) {
         return decide(
@@ -1890,6 +1897,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             &folded,
             plain,
             escaped,
+            fold_hides,
             crate::command::command_reason(&words_of(rule)),
         );
         if d.action == Action::Allow {
@@ -1998,18 +2006,34 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         &folded,
         plain,
         escaped,
+        fold_hides,
         rule_reason(winner),
     )
 }
 
 /// Step 7 for an allow that stands so far: control files, shell text the
 /// matcher cannot read, an install of section 6, PowerShell's plain words.
+/// G6RR-1: the first character outside ASCII whose fold is empty or holds an
+/// ASCII character other than a letter, a digit or one of `-_./:,+@%^`: the
+/// splitters would read a blank, a quote, a `#` or nothing where bash reads a
+/// word character.
+fn char_fold_hides(text: &str) -> Option<char> {
+    let mut one = [0u8; 4];
+    text.chars().filter(|c| !c.is_ascii()).find(|c| {
+        let f = fold_text(c.encode_utf8(&mut one));
+        f.is_empty()
+            || f.chars()
+                .any(|x| x.is_ascii() && !(x.is_ascii_alphanumeric() || "-_./:,+@%^".contains(x)))
+    })
+}
+
 fn allow_steps(
     own: &OwnPaths,
     normalized: &str,
     folded: &str,
     plain: bool,
     escaped: bool,
+    fold_hides: Option<char>,
     reason: String,
 ) -> Decision {
     let decide =
@@ -2049,13 +2073,25 @@ fn allow_steps(
                 "shell text the matcher cannot read: `\\`".to_string(),
             );
         }
-        // G6F-1: bash reads a carriage return as part of a word, the
-        // splitters as a break, so `x\r#` hid what followed as a comment.
-        if folded.contains('\r') {
+        // G6F-1, G6RR-2: bash reads a carriage return, a vertical tab or a
+        // form feed as part of a word, the splitters as a break, so `x\r#`
+        // hid what followed as a comment. Any control but tab and newline.
+        if let Some(c) = folded
+            .chars()
+            .find(|c| c.is_ascii_control() && *c != '\t' && *c != '\n')
+        {
+            let (token, what) = if c == '\r' {
+                ("\r", "a carriage return".to_string())
+            } else {
+                (
+                    "control",
+                    format!("a control character (U+{:04X})", c as u32),
+                )
+            };
             return decide(
                 Action::Ask,
-                Step::ShellToken("\r"),
-                "shell text the matcher cannot read: a carriage return".to_string(),
+                Step::ShellToken(token),
+                format!("shell text the matcher cannot read: {what}"),
             );
         }
         // E1-5: a quoted brace in a text program's argument and a tilde
@@ -2073,6 +2109,20 @@ fn allow_steps(
                 format!(
                     "shell text the matcher cannot read: `{t}`{}",
                     if glob { " (a glob)" } else { "" }
+                ),
+            );
+        }
+        // G6RR-1: the fold made a character a blank, a shell symbol or
+        // nothing, which bash reads as part of a word. After the token
+        // list, so a token keeps its reason; PowerShell reads typographic
+        // quotes and Unicode spaces as the fold does (its own step below).
+        if let Some(c) = fold_hides.filter(|_| !POWERSHELL_TOOLS.contains(&normalized)) {
+            return decide(
+                Action::Ask,
+                Step::ShellToken("fold"),
+                format!(
+                    "shell text the matcher cannot read: `{c}` (U+{:04X}, which the matcher reads as another character)",
+                    c as u32
                 ),
             );
         }
