@@ -3072,6 +3072,240 @@
     "action": "allow"
    },
    "note": "case guard: -o is --only-matching, not -O"
+  },
+  {
+   "id": 9712,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xpf a.tar; tar -xPf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-1: a second command with the same lowercase words was never read (regression in 1011a684)"
+  },
+  {
+   "id": 9713,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -F , 1 f; awk -f , 1 f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-1: awk -f program file after a -F twin"
+  },
+  {
+   "id": 9714,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git grep -oid foo; git grep -Oid foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-1: git grep -O pager after a -o twin"
+  },
+  {
+   "id": 9715,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf a.tar -c /etc; tar -xf a.tar -C /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-1: tar -C after a -c twin"
+  },
+  {
+   "id": 9716,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sh -c 'tar -xpf a.tar; tar -xPf a.tar'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-1: inside one shell string"
+  },
+  {
+   "id": 9717,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find -H link -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-2: -H follows a symlinked start path"
+  },
+  {
+   "id": 9718,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find link/ -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-2: a trailing slash resolves a symlinked start path"
+  },
+  {
+   "id": 9719,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "script -c \"sed '1e id' f\""
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-4: script -c runs its string"
+  },
+  {
+   "id": 9720,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "flock l -c 'sed 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-4: flock -c runs its string"
+  },
+  {
+   "id": 9721,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "runuser -c 'sed 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-4: runuser -c runs its string"
+  },
+  {
+   "id": 9722,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel sed ::: 1eid"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-4: parallel joins its command and arguments"
+  },
+  {
+   "id": 9723,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "chroot / sed 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-4: chroot runs the command after its folder"
+  },
+  {
+   "id": 9724,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf h:a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-5: an archive on host h, through a remote shell"
+  },
+  {
+   "id": 9725,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -cf h:a.tar ."
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R5-5: sends the folder to host h"
+  },
+  {
+   "id": 9726,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed 'N;P;D' f"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R5-6 guard: N, P, D"
+  },
+  {
+   "id": 9727,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed G f"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R5-6 guard: G"
+  },
+  {
+   "id": 9728,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed '/a/N' f"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R5-6 guard: an address and N"
+  },
+  {
+   "id": 9729,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xzf a.tgz -C /tmp/x"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R5-6 guard: -C under /tmp"
   }
  ]
 }
