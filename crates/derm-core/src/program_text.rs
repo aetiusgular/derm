@@ -1246,3 +1246,46 @@ mod tests {
         }
     }
 }
+
+/// A folder a command writes through, for the gate front end to resolve on
+/// disk (research note CP item 2). `whole`: the path is followed to its end
+/// (tar changes into `-C`'s folder); otherwise only its parent is (find
+/// deletes a start path that is a link as the link itself, without -H or
+/// -L, which ask anyway).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WritePath {
+    pub path: String,
+    pub whole: bool,
+}
+
+/// The folders `tar -C`/`--directory` changes into and the start paths of
+/// `find ... -delete`, read from the text as written (case kept).
+pub fn write_paths(raw: &str) -> Vec<WritePath> {
+    let _ = raw;
+    Vec::new()
+}
+
+#[cfg(test)]
+mod write_path_tests {
+    use super::{write_paths, WritePath};
+
+    #[test]
+    fn tar_folders_and_find_delete_starts_are_listed() {
+        let w = |p: &str, whole| WritePath {
+            path: p.into(),
+            whole,
+        };
+        assert_eq!(write_paths("tar -xf a.tar -C Dst"), vec![w("Dst", true)]);
+        assert_eq!(
+            write_paths("tar -xf a.tar --directory=Dst"),
+            vec![w("Dst", true)]
+        );
+        assert_eq!(write_paths("tar -xzCdst -f a.tgz"), vec![w("dst", true)]);
+        assert_eq!(
+            write_paths("find Link/sub -name x -delete"),
+            vec![w("Link/sub", false)]
+        );
+        assert!(write_paths("find Link/sub -name x").is_empty());
+        assert!(write_paths("tar -xf a.tar").is_empty());
+    }
+}
