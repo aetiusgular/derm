@@ -1352,5 +1352,14 @@ mod write_path_tests {
         );
         assert!(write_paths("find Link/sub -name x").is_empty());
         assert!(write_paths("tar -xf a.tar").is_empty());
+        // G6R8-6: a second relative `-C` is relative to the first; a `cd`
+        // before a tar or a find -delete moves where it writes.
+        assert_eq!(
+            write_paths("tar -xf a.tar -C a -C l"),
+            vec![w("a", true), w("a/l", true)]
+        );
+        assert!(write_paths("cd Link && tar -xf x.tar").contains(&w("Link", true)));
+        assert!(write_paths("pushd Link; find sub -delete").contains(&w("Link", true)));
+        assert!(write_paths("cd Link && ls").is_empty());
     }
 }

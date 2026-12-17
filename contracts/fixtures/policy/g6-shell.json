@@ -4229,6 +4229,201 @@
     "action": "ask"
    },
    "note": "CP-1 guard: without -- it still asks"
+  },
+  {
+   "id": 9801,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo 1eid | xargs sed -l 5 --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-1: -l's value is not a script; the first added word would be"
+  },
+  {
+   "id": 9802,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo 1eid | xargs sed --line-length 5 --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-1: --line-length's value"
+  },
+  {
+   "id": 9803,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo 1eid | xargs sed -E -l 5 --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-1: -l after -E"
+  },
+  {
+   "id": 9804,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x | xargs tar cf --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-2: old-style cf takes -- as the archive"
+  },
+  {
+   "id": 9805,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x | xargs tar tf --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-2: old-style tf"
+  },
+  {
+   "id": 9806,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo -H -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-3: -H folds to -h, which takes a value"
+  },
+  {
+   "id": 9807,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo -P -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-3: -P folds to -p"
+  },
+  {
+   "id": 9808,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo -D / -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-3: -D folds to -d; its value is not a command"
+  },
+  {
+   "id": 9809,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo -C 3 -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-3: -C folds to -c; its value is not a command"
+  },
+  {
+   "id": 9810,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | run0"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-4: run0 with no command runs a shell"
+  },
+  {
+   "id": 9811,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | pkexec"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-4: pkexec with no command runs a shell"
+  },
+  {
+   "id": 9812,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | machinectl shell"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R8-4: machinectl shell with no command"
+  },
+  {
+   "id": 9813,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo f | xargs sed -n -l 5 -e p --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R8 guard: -l with a value and a script by -e"
+  },
+  {
+   "id": 9814,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo y | sudo -H apt-get install jq"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R8 guard: sudo -H with a command"
+  },
+  {
+   "id": 9815,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pkexec whoami"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R8 guard: pkexec with a command"
   }
  ]
 }

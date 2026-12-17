@@ -1292,6 +1292,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_reaches_a_shell_through_a_group_or_a_descriptor() {
+        // G6R8-5: a redirect on a group, a loop or `exec` feeds the shell
+        // inside it; `/dev/stdin` names the input (V in node:24-trixie).
+        for cmd in [
+            "(sh) < x.sh",
+            "while read l; do sh; done < x.sh",
+            "if true; then sh; fi < x.sh",
+            "{ sh; } < x.sh",
+            "exec 0<x.sh; sh",
+            "bash /dev/stdin < x.sh",
+            "sh /proc/self/fd/0 < x.sh",
+            "pkexec < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        for cmd in ["(cat) < x.sh", "while read l; do echo hi; done < x.sh"] {
+            assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
     fn a_program_read_from_an_input_file_is_run() {
         // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
         // research note CP item 3).

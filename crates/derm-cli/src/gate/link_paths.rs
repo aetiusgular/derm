@@ -130,6 +130,29 @@ mod tests {
     }
 
     #[test]
+    fn a_second_c_and_a_cd_through_a_link_ask() {
+        let d = scratch("chain");
+        let proj = d.join("proj");
+        let outside = d.join("outside");
+        fs::create_dir_all(proj.join("a")).unwrap();
+        fs::create_dir_all(proj.join("real")).unwrap();
+        fs::create_dir_all(outside.join("sub")).unwrap();
+        symlink(&outside, proj.join("a/l")).unwrap();
+        symlink(&outside, proj.join("link")).unwrap();
+        let f = [proj.clone()];
+        let asks = |t: &str| check("bash", t, Some(&proj), &f).is_some();
+        let results = [
+            asks("tar -xf a.tar -C a -C l"),
+            asks("cd link && find sub -delete"),
+            asks("cd link && tar -xf x.tar"),
+            !asks("cd real && tar -xf x.tar"),
+            !asks("cd link && ls"),
+        ];
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(results, [true; 5]);
+    }
+
+    #[test]
     fn a_link_under_tmp_is_followed() {
         let d = scratch("tmp");
         let victim = d.join("victim");
