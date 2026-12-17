@@ -4021,6 +4021,214 @@
     "action": "allow"
    },
    "note": "CP-3 guard: jq with an input file"
+  },
+  {
+   "id": 9785,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git diff --name-only | xargs git add --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: words xargs adds after -- are paths"
+  },
+  {
+   "id": 9786,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo a b | xargs git rm --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: git rm with -- last"
+  },
+  {
+   "id": 9787,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git grep -l foo | xargs sed -i s/foo/bar/g --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: sed with a script and -- last"
+  },
+  {
+   "id": 9788,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cat list | xargs -0 tar -czf out.tgz --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: tar create with -- last"
+  },
+  {
+   "id": 9789,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -a list sed -n s/a/b/p --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: parallel -a adds at the end too"
+  },
+  {
+   "id": 9790,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git ls-files | xargs git log --format=%h --"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "CP-1: an option with its value attached before --"
+  },
+  {
+   "id": 9791,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs sed -n --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: no script, the first added word would be the script"
+  },
+  {
+   "id": 9792,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs sed -i -e --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: -e takes -- as its script"
+  },
+  {
+   "id": 9793,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs git -c x --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: a git global option before the subcommand"
+  },
+  {
+   "id": 9794,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs tar -cf --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: -f takes -- as the archive name"
+  },
+  {
+   "id": 9795,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs tar -xf a.tar --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: extraction is not relieved"
+  },
+  {
+   "id": 9796,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs -I X sed X f --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: -I puts the added word anywhere"
+  },
+  {
+   "id": 9797,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs find . --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: find is not relieved"
+  },
+  {
+   "id": 9798,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs awk 1 --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: awk is not relieved"
+  },
+  {
+   "id": 9799,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -a list -I X sed X f --"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1: parallel -I puts the added word anywhere"
+  },
+  {
+   "id": 9800,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs git add"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "CP-1 guard: without -- it still asks"
   }
  ]
 }
