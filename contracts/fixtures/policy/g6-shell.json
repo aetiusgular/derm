@@ -1762,16 +1762,16 @@
   },
   {
    "id": 9020,
-   "group": "must-pass",
+   "group": "must-ask",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "find -L . -name x -delete"
    },
    "expect": {
-    "action": "allow"
+    "action": "ask"
    },
-   "note": "G6F-3: relative start path"
+   "note": "was must-pass (G6F); G6R4-4: -L follows symlinks out of the folder, and -delete deletes there (V, docker)"
   },
   {
    "id": 9021,
@@ -2825,6 +2825,253 @@
     "action": "allow"
    },
    "note": "G6R3 guard: old-style list"
+  },
+  {
+   "id": 9693,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk 'NR==1 && \"4\" / 2 && (\"id\" | getline r) >= 0 && 1 / 1' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-1: a / after a string read as a regular expression hid the pipe (regression in 6f5118e8)"
+  },
+  {
+   "id": 9694,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xPf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-2: -P keeps absolute names (folded to the listed p)"
+  },
+  {
+   "id": 9695,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar xvPf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-2: old-style -P"
+  },
+  {
+   "id": 9696,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf a.tar -C /etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-3: -C to a system folder (folded to the listed c)"
+  },
+  {
+   "id": 9697,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf a.tar --directory=/etc"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-3: --directory to a system folder"
+  },
+  {
+   "id": 9698,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf a.tar -C ../up"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-3: -C to a parent folder"
+  },
+  {
+   "id": 9699,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find -L . -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-4: -L with -delete"
+  },
+  {
+   "id": 9700,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find . -follow -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-4: -follow with -delete"
+  },
+  {
+   "id": 9701,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed --follow-symlinks -i s/a/b/ link"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-5: writes through the link"
+  },
+  {
+   "id": 9702,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -f _ f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-6: a program file named _"
+  },
+  {
+   "id": 9703,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -f- f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-6: a program from standard input"
+  },
+  {
+   "id": 9704,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf v1.tar -F x.sh"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R4-7: -F runs a script (folded to f)"
+  },
+  {
+   "id": 9705,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "TAR -xPf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "case-insensitive program name (macOS file systems): options still read with case"
+  },
+  {
+   "id": 9706,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -I /tmp/x.so h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "ssh -I loads a PKCS#11 library"
+  },
+  {
+   "id": 9707,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xpf a.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "case guard: -p is --preserve-permissions"
+  },
+  {
+   "id": 9708,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "rsync -avE a/ b/"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "case guard: -E is --executability, not -e"
+  },
+  {
+   "id": 9709,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -f h ls"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "case guard: -f is background, not -F"
+  },
+  {
+   "id": 9710,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -F: 'NR==1' f"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "case guard: -F sep"
+  },
+  {
+   "id": 9711,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "git grep -o foo bar.py"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "case guard: -o is --only-matching, not -O"
   }
  ]
 }
