@@ -188,7 +188,17 @@ pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, bool
 /// `--session-command`, as `--name v` or `--name=v`, under any prefix GNU
 /// getopt_long accepts (`--comm`; G6R6-1). A `c` read where it is not the
 /// option only reads one word more.
-fn c_strings(rest: &[String]) -> Vec<String> {
+fn c_strings(head: &str, rest: &[String]) -> Vec<String> {
+    // Short options that take a value: a `c` inside that value is not `-c`
+    // (`su -gcdrom`, `script -O/tmp/logc -c ...`; G6R7-2). util-linux
+    // su(1), runuser(1), script(1), flock(1).
+    let valued = match head {
+        "su" => "sgGw",
+        "runuser" => "sgGwu",
+        "script" => "OIBTEm",
+        "flock" => "wE",
+        _ => "",
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < rest.len() {
@@ -209,13 +219,20 @@ fn c_strings(rest: &[String]) -> Vec<String> {
                     }
                 }
             }
-        } else if let Some(k) = w.strip_prefix('-').and_then(|l| l.find('c')) {
-            let after = &w[k + 2..];
-            if after.is_empty() {
-                out.extend(rest.get(i + 1).cloned());
-                i += 1;
-            } else {
-                out.push(after.to_string());
+        } else if let Some(letters) = w.strip_prefix('-') {
+            for (k, ch) in letters.char_indices() {
+                let after = &letters[k + ch.len_utf8()..];
+                if ch == 'c' || valued.contains(ch) {
+                    if after.is_empty() {
+                        if ch == 'c' {
+                            out.extend(rest.get(i + 1).cloned());
+                        }
+                        i += 1;
+                    } else if ch == 'c' {
+                        out.push(after.to_string());
+                    }
+                    break;
+                }
             }
         }
         i += 1;
@@ -226,7 +243,7 @@ fn c_strings(rest: &[String]) -> Vec<String> {
 /// `sg group [-c] command`: every word after the options is read as a
 /// shell string (sg runs its command through `/bin/sh -c`; G6R6-6).
 fn sg_strings(rest: &[String]) -> Vec<String> {
-    let mut out = c_strings(rest);
+    let mut out = c_strings("sg", rest);
     out.extend(rest.iter().filter(|w| !w.starts_with('-')).cloned());
     out
 }
@@ -245,7 +262,12 @@ fn is_head(word: &str, heads: &[&str]) -> bool {
     // is lowercase already.
     let b = command_base(word).to_ascii_lowercase();
     let b = b.as_str();
-    heads.contains(&b) || WRAPPERS.contains(&b) || SHELLS.contains(&b) || b == "eval"
+    // su, script and sg run a shell string or start a shell (G6R7-1:
+    // `sudo su -c ...`).
+    heads.contains(&b)
+        || WRAPPERS.contains(&b)
+        || SHELLS.contains(&b)
+        || matches!(b, "eval" | "su" | "script" | "sg")
 }
 
 fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, bool)>) {
@@ -302,7 +324,7 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<Strin
             let strings = if head == "sg" {
                 sg_strings(&rest)
             } else {
-                c_strings(&rest)
+                c_strings(&head, &rest)
             };
             for v in strings {
                 walk(&v, heads, depth + 1, out);
@@ -349,10 +371,15 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<Strin
             appended = true;
         }
         if head == "parallel" {
-            appended |= !rest.iter().any(|w| w == ":::")
-                || rest
-                    .iter()
-                    .any(|w| w == "::::" || w.starts_with("-a") || w.starts_with("--arg-file"));
+            // Arguments from a file or input: no inline `:::`/`:::+`, any
+            // `::::` form (`::::+`), `-a` in a bundle (`-ka`), or a `--a...`
+            // long option (G6R6-4, G6R7-4).
+            appended |= !rest.iter().any(|w| w == ":::" || w == ":::+")
+                || rest.iter().any(|w| {
+                    w.starts_with("::::")
+                        || w.starts_with("--a")
+                        || (w.starts_with('-') && !w.starts_with("--") && w.contains('a'))
+                });
         }
         words = rest[next..].to_vec();
     }
@@ -1185,7 +1212,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             let strings = if head == "sg" {
                 sg_strings(&rest)
             } else {
-                c_strings(&rest)
+                c_strings(&head, &rest)
             };
             // The string's shell reads the same input as su does: `echo id
             // | su -c sh` runs `id` (G6R6-2).
@@ -1199,6 +1226,13 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
             let shell_on_input = match head.as_str() {
                 "su" | "script" => strings.is_empty(),
+                // Without `-u` runuser works as su (runuser(1); G6R7-3).
+                "runuser" => {
+                    strings.is_empty()
+                        && !rest
+                            .iter()
+                            .any(|w| w.starts_with("-u") || w.starts_with("--u"))
+                }
                 "sg" => strings.len() <= 1,
                 _ => false,
             };
@@ -1241,7 +1275,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 && (WRAPPERS.contains(&b)
                     || SHELLS.contains(&b)
                     || interpreter(b)
-                    || matches!(b, "source" | "." | "eval"))
+                    || matches!(b, "source" | "." | "eval" | "su" | "script" | "sg"))
         })?;
         words = rest[next..].to_vec();
     }
