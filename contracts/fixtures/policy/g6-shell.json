@@ -3696,6 +3696,188 @@
     "action": "allow"
    },
    "note": "G6R6 guard: fakeroot"
+  },
+  {
+   "id": 9760,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sudo su -c 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-1: su behind a wrapper"
+  },
+  {
+   "id": 9761,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sudo -u bob script -qc 'sed -n 1eid f' /dev/null"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-1: script behind sudo"
+  },
+  {
+   "id": 9762,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "nohup sg wheel 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-1: sg behind a wrapper"
+  },
+  {
+   "id": 9763,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo su"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-1: su behind sudo starts a shell on the pipe"
+  },
+  {
+   "id": 9764,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | nohup script -q"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-1: script behind nohup starts a shell on the pipe"
+  },
+  {
+   "id": 9765,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | su -gcdrom"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-2: a -g value holding c is not -c"
+  },
+  {
+   "id": 9766,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | script -q -O/tmp/c.log"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-2: a -O value holding c is not -c"
+  },
+  {
+   "id": 9767,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "su -gstaffc -c 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-2: a value ending in c does not swallow the real -c"
+  },
+  {
+   "id": 9768,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "script -O/tmp/logc -c 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-2: script -O value ending in c"
+  },
+  {
+   "id": 9769,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | runuser root"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-3: runuser without -u starts a shell on the pipe"
+  },
+  {
+   "id": 9770,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -ka g sed -n 1p ::: f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-4: parallel -a inside a bundle"
+  },
+  {
+   "id": 9771,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel sed -n 1p ::: f ::::+ g"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R7-4: parallel ::::+ reads a file"
+  },
+  {
+   "id": 9772,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -k gzip ::: a b"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R7 guard: parallel -k with inline arguments"
+  },
+  {
+   "id": 9773,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo x | flock /tmp/l make"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R7 guard: flock with a command"
   }
  ]
 }
