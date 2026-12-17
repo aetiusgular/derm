@@ -139,19 +139,20 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     if let Some(v) = run_var(folded) {
         return Some(format!("{v}="));
     }
-    // G6R9-1 to G6R12: a `cd`, `pushd` or `popd` before a write moves where
+    // G6R9-1 to G6R14: a `cd`, `pushd` or `popd` before a write moves where
     // it writes (a tar extract, a tar writing a relative archive, find
-    // -delete, rm, rmdir, unlink). Only on a line that is one `&&` chain do
-    // relative `cd`s join into a running folder (`cd a && cd .. && rm x`
-    // stays in the folder): there each ran, in the same shell, before the
-    // next. On any other line a `cd` may not have run, or ran in another
-    // shell (`cd nope; cd ..`, `(cd a); cd ..`, `cd a &`), so each `cd`
-    // before a write is judged alone (G6R12-a1). A loop or a trap, as a
-    // command, runs earlier text again after a later `cd`: every `cd` on the
-    // line counts for every write. `popd`, `pushd +N` and a `..` read
-    // physically (`cd -P`, `set -P`) leave the folder unknown (G6R12-a2,
-    // -a3). `CDPATH` and `cdable_vars`, with quotes removed, make any `cd`
-    // before a write ask.
+    // -delete, rm, rmdir, unlink). The folder is tracked only on a line that
+    // is one plain `&&` chain (no `;`, `|`, `&`, newline, parenthesis or
+    // backquote once `&&` is removed) holding none of the words that run
+    // text again or elsewhere (`for`, `while`, `until`, `select`, `trap`,
+    // `coproc`, `eval`, `time`, `pushd`, `popd`, `function`): there each
+    // `cd` ran, in the same shell, before the next (`cd a && cd .. && rm x`
+    // stays in the folder). On any other line a write together with a
+    // folder change asks, the change read inside quoted strings too (a
+    // `trap` or `eval` string). Option B of the fourteenth review (Tony, 17
+    // Dec 12:41): reading every shell form that moves the folder did not
+    // converge over six review rounds. `CDPATH` and `cdable_vars`, with
+    // quotes removed, make any folder change before a write ask.
     {
         let heads = [
             "find", "tar", "gtar", "bsdtar", "rm", "rmdir", "unlink", "cd", "pushd", "popd",
@@ -167,40 +168,29 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
             .filter(|c| !matches!(c, '\'' | '"' | '\\'))
             .collect();
         let changed = unquoted.contains("cdpath") || unquoted.contains("cdable_vars");
-        // The first word of each command, so a loop word inside quotes does
-        // not count (G6R12 over-ask).
-        let firsts: Vec<String> = crate::installs::parse::commands(folded)
+        // Every word of every command, a quoted string as one word: a loop
+        // word inside quotes does not count, one after `then`, `time --` or
+        // `coproc` does (G6R14).
+        let words: Vec<String> = crate::installs::parse::commands(folded)
             .into_iter()
-            .filter_map(|w| w.into_iter().find(|x| !x.contains('=')))
+            .flatten()
             .collect();
-        // The first word after reserved words and `time` (G6R13-1:
-        // `then for ...`, `time -p while ...`).
-        let reserved = |x: &str| {
+        let risky = words.iter().any(|w| {
             matches!(
-                x,
-                "then"
-                    | "else"
-                    | "elif"
-                    | "do"
+                w.as_str(),
+                "for"
+                    | "while"
+                    | "until"
+                    | "select"
+                    | "trap"
+                    | "coproc"
+                    | "eval"
                     | "time"
-                    | "-p"
-                    | "!"
-                    | "{"
-                    | "if"
-                    | "fi"
-                    | "done"
-                    | "esac"
-                    | "("
+                    | "pushd"
+                    | "popd"
+                    | "function"
             )
-        };
-        let leads: Vec<String> = crate::installs::parse::commands(folded)
-            .into_iter()
-            .filter_map(|w| w.into_iter().find(|x| !x.contains('=') && !reserved(x)))
-            .collect();
-        let looped = firsts
-            .iter()
-            .chain(leads.iter())
-            .any(|w| matches!(w.as_str(), "for" | "while" | "until" | "select" | "trap"));
+        });
         let physical = folded.contains("set -p")
             || folded.contains("physical")
             || crate::command::head_commands(folded, &["set"])
@@ -217,69 +207,40 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                         .iter()
                         .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
                 });
-        let chain = {
-            let t = folded.replace("&&", " ");
-            !t.contains([';', '|', '&', '(', ')', '\n', '`'])
-                && !firsts.iter().any(|w| {
-                    matches!(
-                        w.as_str(),
-                        "if" | "case" | "for" | "while" | "until" | "select" | "trap" | "popd"
-                    )
-                })
-        };
+        let chain = !folded
+            .replace("&&", " ")
+            .contains([';', '|', '&', '(', ')', '\n', '`']);
+        // Commands inside a quoted string (a `trap` or `eval` string).
+        let inner: Vec<Vec<String>> = words
+            .iter()
+            .filter(|w| w.contains(' '))
+            .flat_map(|w| crate::command::head_commands_in_order(w, &heads))
+            .collect();
         let plain = folded.replace('\\', "");
         for text in [folded, plain.as_str()] {
             let commands = crate::command::head_commands_in_order(text, &heads);
-            let alone: Vec<Where> = commands
-                .iter()
-                .filter(|w| is_move(w))
-                .map(|w| moved(None, w, physical))
-                .collect();
-            // A trap's string, past `--` (G6R13-2). A `cd` inside one can
-            // run before any write (DEBUG, ERR, RETURN; G6R13-3).
-            let traps: Vec<String> = head_commands_fed(text, &["trap"])
-                .into_iter()
-                .filter_map(|(t, _)| t[1..].iter().find(|a| a.as_str() != "--").cloned())
-                .collect();
-            let trap_moves = traps.iter().any(|s| {
-                !crate::command::head_commands_in_order(s, &["cd", "pushd", "popd"]).is_empty()
-            });
+            let Some(first) = commands.iter().chain(inner.iter()).find(|w| writes_at(w)) else {
+                continue;
+            };
+            let moves = commands.iter().chain(inner.iter()).any(&is_move);
+            if !moves {
+                continue;
+            }
+            if changed || risky || !chain {
+                return Some(format!("cd` before `{}", first[0]));
+            }
             let mut cur: Option<Where> = None;
-            let mut seen: Vec<Where> = Vec::new();
             for w in &commands {
                 if is_move(w) {
                     cur = Some(moved(cur.as_ref(), w, physical));
-                    seen.push(moved(None, w, physical));
                     continue;
                 }
                 if !writes_at(w) {
                     continue;
                 }
-                let wheres: Vec<&Where> = if looped {
-                    alone.iter().collect()
-                } else if chain {
-                    cur.iter().collect()
-                } else {
-                    seen.iter().collect()
-                };
-                if trap_moves {
-                    return Some(format!("cd` before `{}", w[0]));
-                }
-                for wh in wheres {
-                    if changed || !where_ok(wh, w) {
+                if let Some(wh) = &cur {
+                    if !where_ok(wh, w) {
                         return Some(format!("cd` before `{}", w[0]));
-                    }
-                }
-            }
-            // A trap's command runs at exit, after every `cd` on the line
-            // (G6R12-b2).
-            for s in &traps {
-                for iw in crate::command::head_commands_in_order(s, &heads) {
-                    if is_move(&iw) || !writes_at(&iw) {
-                        continue;
-                    }
-                    if changed || trap_moves || alone.iter().any(|wh| !where_ok(wh, &iw)) {
-                        return Some(format!("cd` before `{}", iw[0]));
                     }
                 }
             }
@@ -1638,14 +1599,6 @@ enum Where {
 fn moved(cur: Option<&Where>, words: &[String], physical: bool) -> Where {
     if words[0] == "popd" {
         return Where::Unknown;
-    }
-    // `pushd -n` adds to the stack without moving (G6R13-4).
-    if words[0] == "pushd"
-        && words[1..]
-            .iter()
-            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('n'))
-    {
-        return cur.cloned().unwrap_or(Where::Inside(Vec::new()));
     }
     let Some(t) = words[1..]
         .iter()
