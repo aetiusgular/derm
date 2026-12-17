@@ -5620,6 +5620,162 @@
     "action": "allow"
    },
    "note": "G6R13 guard: plain env"
+  },
+  {
+   "id": 9908,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd -- -n/../../.. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-1: pushd -- then a word starting -n moves"
+  },
+  {
+   "id": 9909,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "mkdir -- -n && pushd -- -n/../../.. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-1: the line makes the -n folder"
+  },
+  {
+   "id": 9910,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd -- -nope/../../.. && tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-1: pushd -- with tar"
+  },
+  {
+   "id": 9911,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "time -- for i in 1 2; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-2: a loop after time --"
+  },
+  {
+   "id": 9912,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "time -p -- for i in 1 2; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-2: a loop after time -p --"
+  },
+  {
+   "id": 9913,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "if :; then time -- for i in 1 2; do rm -rf x; cd ..; done; fi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-2: time -- after then"
+  },
+  {
+   "id": 9914,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "coproc for i in 1 2; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-3: a loop in a coprocess"
+  },
+  {
+   "id": 9915,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "coproc while :; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14-3: while in a coprocess"
+  },
+  {
+   "id": 9916,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "eval 'cd ..'; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14 option B: a cd inside eval"
+  },
+  {
+   "id": 9917,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd sub; cd ..; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R14 option B: cds off a plain && chain"
+  },
+  {
+   "id": 9918,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd frontend && npm run build && cd .. && rm -rf dist"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R14 guard: a plain && chain keeps the running folder"
+  },
+  {
+   "id": 9919,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd build && make && popd"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R14 guard: pushd and popd without a write"
   }
  ]
 }
