@@ -151,16 +151,21 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     } else {
         Vec::new()
     };
-    for folded_words in &folded_commands {
-        let paired = raw_commands.iter().find(|r| {
-            r.len() == folded_words.len()
-                && r.iter()
-                    .zip(folded_words)
-                    .all(|(a, b)| a.to_ascii_lowercase() == *b)
-        });
-        let Some(words) = paired else {
+    // Paired by position: both readings walk the same text in the same
+    // order. A first-match pairing read `tar -xpf a.tar; tar -xPf a.tar` as
+    // the first command twice (G6R5-1).
+    if raw_commands.len() != folded_commands.len() {
+        return Some(folded_commands[0][0].clone());
+    }
+    for (folded_words, words) in folded_commands.iter().zip(&raw_commands) {
+        let same = words.len() == folded_words.len()
+            && words
+                .iter()
+                .zip(folded_words)
+                .all(|(a, b)| a.to_ascii_lowercase() == *b);
+        if !same {
             return Some(folded_words[0].clone());
-        };
+        }
         let head = folded_words[0].as_str();
         let args = &words[1..];
         let runs = match head {
@@ -424,13 +429,14 @@ fn sed_runs(script: &str) -> bool {
         let cmd = c[i];
         i += 1;
         match cmd {
-            '{' | '}' | '=' | 'd' | 'g' | 'h' | 'n' | 'p' | 'x' | 'z' | 'f' => {}
-            'q' | 'l' => {
+            '{' | '}' | '=' | 'd' | 'g' | 'h' | 'n' | 'p' | 'x' | 'z' | 'f' | 'D' | 'G' | 'H'
+            | 'N' | 'P' | 'F' => {}
+            'q' | 'l' | 'Q' | 'L' => {
                 while i < n && (ws(c[i]) || c[i].is_ascii_digit()) {
                     i += 1;
                 }
             }
-            '#' | 'a' | 'i' | 'c' | 'r' => {
+            '#' | 'a' | 'i' | 'c' | 'r' | 'R' => {
                 // To the end of the line; `a\` text continues over escaped
                 // newlines. `r` reads a file: step 7d reads its name.
                 while i < n && c[i] != '\n' {
@@ -440,7 +446,7 @@ fn sed_runs(script: &str) -> bool {
                     i += 1;
                 }
             }
-            ':' | 'b' | 't' | 'v' => {
+            ':' | 'b' | 't' | 'T' | 'v' => {
                 while i < n && c[i] != ';' && c[i] != '\n' && c[i] != '}' {
                     i += 1;
                 }
@@ -751,10 +757,10 @@ const FIND_PLAIN: &[&str] = &[
 fn find(args: &[String]) -> bool {
     let mut s = 0;
     // Leading -H, -L, -P; -D and -O ask by the list below. `-L` follows
-    // links out of the folder (G6R4-4).
+    // links out of the folder (G6R4-4), `-H` a linked start path (G6R5-2).
     let mut follows = false;
     while s < args.len() && matches!(args[s].as_str(), "-H" | "-L" | "-P") {
-        follows |= args[s] == "-L";
+        follows |= args[s] != "-P";
         s += 1;
     }
     if args.get(s).map(String::as_str) == Some("--") {
@@ -785,12 +791,36 @@ fn find(args: &[String]) -> bool {
     }
     // `-delete` under a start path that is absolute, under home or holds a
     // `..` component (G6R3-1, G6R3-2). No start path is the current folder.
-    deletes && (follows || starts.iter().any(|p| outside(p)))
+    // A start path ending in `/` or `/.` resolves a link to its folder
+    // (`find link/ -delete`, G6R5-2). A link named plainly is followed
+    // only with -H or -L; whether a path is a link is not on the line.
+    deletes
+        && (follows
+            || starts.iter().any(|p| {
+                outside(p) || (p.ends_with('/') || p.ends_with("/.")) && !matches!(*p, "./" | "/")
+            }))
 }
 
 /// A path that leaves the folder: absolute, under home, or holding `..`.
+/// A folder under `/tmp/` stays in (temporary folders are work, as step 7e
+/// reads them). A link inside the folder is not seen (contract section 4).
 fn outside(p: &str) -> bool {
-    p.starts_with('/') || p.starts_with('~') || p.split('/').any(|c| c == "..")
+    if p.split('/').any(|c| c == "..") || p.starts_with('~') {
+        return true;
+    }
+    p.starts_with('/') && !(p.starts_with("/tmp/") && p.len() > "/tmp/".len())
+}
+
+/// A tar archive name GNU tar reads as `host:file`, reached through a
+/// remote shell (`--rsh-command`, default `rsh`), unless `--force-local`.
+fn remote_archive(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--force-local") {
+        return false;
+    }
+    args.iter().any(|a| {
+        let a = a.strip_prefix("--file=").unwrap_or(a);
+        !a.starts_with('-') && a.find(':').is_some_and(|c| !a[..c].contains('/'))
+    })
 }
 
 /// tar long options that pass, by exact name; `true` takes a value.
@@ -830,6 +860,7 @@ const TAR_LONG: &[(&str, bool)] = &[
     ("--no-recursion", false),
     ("--one-file-system", false),
     ("--sparse", false),
+    ("--force-local", false),
     ("--file", true),
     ("--exclude", true),
     ("--exclude-from", true),
@@ -848,6 +879,11 @@ const TAR_LONG: &[(&str, bool)] = &[
 const TAR_SHORT: &str = "cxtruavzjJfpkhoOs";
 
 fn tar(args: &[String]) -> bool {
+    // G6R5-5: `tar -xf h:a.tar` runs a remote shell and sends or fetches
+    // the archive.
+    if remote_archive(args) {
+        return true;
+    }
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();

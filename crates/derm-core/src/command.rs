@@ -65,6 +65,7 @@ const WRAPPERS: &[&str] = &[
     "sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "stdbuf", "chronic",
     "unbuffer", "nice", "ionice", "chrt", "taskset", "timeout", "xargs", "corepack", "busybox",
     "parallel", "setsid", "flock", "unshare", "run0", "watch", "strace", "ltrace", "runuser",
+    "chroot",
 ];
 const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash",
@@ -202,14 +203,23 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
             walk(&rest.join(" "), heads, depth + 1, out);
             return;
         }
-        // `su [user] -c <string>`: the string is a shell's (E1R-8).
-        if head == "su" {
+        // `su [user] -c <string>`: the string is a shell's (E1R-8); so is
+        // `script -c`, `flock ... -c` and `runuser -c` (G6R5-4). flock and
+        // runuser are wrappers too: their command after the options is read
+        // below.
+        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser") {
             let mut i = 0;
             while i < rest.len() {
                 let w = rest[i].as_str();
                 if let Some(v) = w.strip_prefix("--command=") {
                     walk(v, heads, depth + 1, out);
-                } else if w == "-c" || w == "--command" || w == "--session-command" {
+                } else if w == "-c"
+                    || w == "--command"
+                    || w == "--session-command"
+                    // `script -qc '...'`: `c` ends a bundle and takes the
+                    // next word.
+                    || (w.len() > 2 && w.starts_with('-') && !w.starts_with("--") && w.ends_with('c'))
+                {
                     if let Some(v) = rest.get(i + 1) {
                         walk(v, heads, depth + 1, out);
                     }
@@ -217,7 +227,9 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
                 }
                 i += 1;
             }
-            return;
+            if matches!(head.as_str(), "su" | "script") {
+                return;
+            }
         }
         // GNU parallel runs its command words and its `:::` arguments
         // through a shell (`parallel ::: 'git push --force'`; W6C-R3).
@@ -225,6 +237,14 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
             for w in rest.iter().filter(|w| !w.starts_with('-')) {
                 walk(w, heads, depth + 1, out);
             }
+            // The command with its arguments joined, as parallel runs it
+            // (`parallel sed ::: 1eid` runs `sed 1eid`, G6R5-4).
+            let joined: Vec<&str> = rest
+                .iter()
+                .map(String::as_str)
+                .filter(|w| !w.starts_with('-') && !w.starts_with(":::"))
+                .collect();
+            walk(&joined.join(" "), heads, depth + 1, out);
         }
         if SHELLS.contains(&head.as_str()) {
             if let Some(c) = shell_command_string(&rest) {
@@ -1065,6 +1085,36 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 || xargs.is_some()
                 || (feed.here_doc && !shellish);
             return (fed && reads_its_input(&head, &rest)).then_some(head);
+        }
+        // `su -c`, `script -c`, `flock -c`, `runuser -c`: a shell's string
+        // (G6R5-4), read with its own pipes.
+        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser") {
+            let mut i = 0;
+            while i < rest.len() {
+                let w = rest[i].as_str();
+                let s = if let Some(v) = w.strip_prefix("--command=") {
+                    Some(v.to_string())
+                } else if w == "-c"
+                    || w == "--command"
+                    || w == "--session-command"
+                    || (w.len() > 2
+                        && w.starts_with('-')
+                        && !w.starts_with("--")
+                        && w.ends_with('c'))
+                {
+                    i += 1;
+                    rest.get(i).cloned()
+                } else {
+                    None
+                };
+                if let Some(p) = s.and_then(|s| stdin_walk(&s, depth + 1, Feed::default())) {
+                    return Some(p);
+                }
+                i += 1;
+            }
+            if matches!(head.as_str(), "su" | "script") {
+                return None;
+            }
         }
         if head == "parallel" {
             // GNU parallel runs each input line as a command when its line
