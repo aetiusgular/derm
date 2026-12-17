@@ -56,7 +56,7 @@
 //! `sh -c`, `eval` and `env -S` as section 7 reads them
 //! (`command::head_commands`).
 
-use crate::command::head_commands;
+use crate::command::head_commands_fed;
 
 const HEADS: &[&str] = &[
     "sed", "gsed", "awk", "gawk", "mawk", "nawk", "find", "tar", "gtar", "bsdtar", "fd", "fdfind",
@@ -64,6 +64,8 @@ const HEADS: &[&str] = &[
 ];
 
 const RUN_VARS: &[&str] = &[
+    // GNU tar's default archive; `h:a.tar` reaches a remote shell (G6R6-5).
+    "tape",
     "bash_env",
     "env",
     "ld_preload",
@@ -142,12 +144,12 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     // command read in the text before the fold. A command the two readings
     // do not agree on, or any non-ASCII text, asks: the fold changes
     // lengths there, and the words cannot be paired.
-    let folded_commands = head_commands(folded, HEADS);
+    let folded_commands = head_commands_fed(folded, HEADS);
     if folded_commands.is_empty() {
         return None;
     }
     let raw_commands = if raw.is_ascii() {
-        head_commands(raw, HEADS)
+        head_commands_fed(raw, HEADS)
     } else {
         Vec::new()
     };
@@ -155,15 +157,18 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     // order. A first-match pairing read `tar -xpf a.tar; tar -xPf a.tar` as
     // the first command twice (G6R5-1).
     if raw_commands.len() != folded_commands.len() {
-        return Some(folded_commands[0][0].clone());
+        return Some(folded_commands[0].0[0].clone());
     }
-    for (folded_words, words) in folded_commands.iter().zip(&raw_commands) {
+    for ((folded_words, appended), (words, _)) in folded_commands.iter().zip(&raw_commands) {
         let same = words.len() == folded_words.len()
             && words
                 .iter()
                 .zip(folded_words)
                 .all(|(a, b)| a.to_ascii_lowercase() == *b);
-        if !same {
+        // xargs or parallel adds words the line does not show, and any of
+        // them can be an option or a script (`echo 1eid f | xargs sed -n`;
+        // G6R6-4).
+        if !same || *appended {
             return Some(folded_words[0].clone());
         }
         let head = folded_words[0].as_str();
@@ -808,7 +813,14 @@ fn outside(p: &str) -> bool {
     if p.split('/').any(|c| c == "..") || p.starts_with('~') {
         return true;
     }
-    p.starts_with('/') && !(p.starts_with("/tmp/") && p.len() > "/tmp/".len())
+    // One name under `/tmp/` only: `/tmp` is shared, and a link another
+    // user plants there (`/tmp/h -> /root/x`) is followed through
+    // `/tmp/h/sub` (G6R6-7).
+    p.starts_with('/')
+        && !p.strip_prefix("/tmp/").is_some_and(|r| {
+            let r = r.trim_end_matches('/');
+            !r.is_empty() && !r.contains('/')
+        })
 }
 
 /// A tar archive name GNU tar reads as `host:file`, reached through a

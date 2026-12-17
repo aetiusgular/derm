@@ -62,10 +62,41 @@ pub fn command_problem(words: &[String]) -> Option<String> {
 }
 
 const WRAPPERS: &[&str] = &[
-    "sudo", "doas", "env", "command", "exec", "builtin", "nohup", "time", "stdbuf", "chronic",
-    "unbuffer", "nice", "ionice", "chrt", "taskset", "timeout", "xargs", "corepack", "busybox",
-    "parallel", "setsid", "flock", "unshare", "run0", "watch", "strace", "ltrace", "runuser",
+    "sudo",
+    "doas",
+    "env",
+    "command",
+    "exec",
+    "builtin",
+    "nohup",
+    "time",
+    "stdbuf",
+    "chronic",
+    "unbuffer",
+    "nice",
+    "ionice",
+    "chrt",
+    "taskset",
+    "timeout",
+    "xargs",
+    "corepack",
+    "busybox",
+    "parallel",
+    "setsid",
+    "flock",
+    "unshare",
+    "run0",
+    "watch",
+    "strace",
+    "ltrace",
+    "runuser",
     "chroot",
+    "fakeroot",
+    "setpriv",
+    "nsenter",
+    "systemd-run",
+    "xvfb-run",
+    "bwrap",
 ];
 const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash",
@@ -133,6 +164,17 @@ fn shell_command_string(words: &[String]) -> Option<String> {
 /// (a rule's first word), its first word the bare program name. Read as
 /// written and with every backslash removed; backticks end a command.
 pub fn head_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
+    head_commands_fed(folded, heads)
+        .into_iter()
+        .map(|(c, _)| c)
+        .collect()
+}
+
+/// [`head_commands`], each command with whether xargs or parallel adds
+/// arguments to it that the line does not show: xargs always (from its
+/// input or `-a`), parallel unless every argument is on the line after
+/// `:::` (G6R6-4).
+pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, bool)> {
     let mut out = Vec::new();
     let plain = folded.replace('\\', "");
     for text in [folded, plain.as_str()] {
@@ -141,7 +183,55 @@ pub fn head_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
     out
 }
 
-fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<Vec<String>>) {
+/// The shell strings of `su`, `script`, `flock`, `runuser` and `sg -c`:
+/// `-c v`, `-cv`, a bundle `-qc v` or `-qcv`, and `--command` or
+/// `--session-command`, as `--name v` or `--name=v`, under any prefix GNU
+/// getopt_long accepts (`--comm`; G6R6-1). A `c` read where it is not the
+/// option only reads one word more.
+fn c_strings(rest: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        let w = rest[i].as_str();
+        if let Some(long) = w.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v)),
+                None => (long, None),
+            };
+            if !name.is_empty()
+                && ("command".starts_with(name) || "session-command".starts_with(name))
+            {
+                match value {
+                    Some(v) => out.push(v.to_string()),
+                    None => {
+                        out.extend(rest.get(i + 1).cloned());
+                        i += 1;
+                    }
+                }
+            }
+        } else if let Some(k) = w.strip_prefix('-').and_then(|l| l.find('c')) {
+            let after = &w[k + 2..];
+            if after.is_empty() {
+                out.extend(rest.get(i + 1).cloned());
+                i += 1;
+            } else {
+                out.push(after.to_string());
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `sg group [-c] command`: every word after the options is read as a
+/// shell string (sg runs its command through `/bin/sh -c`; G6R6-6).
+fn sg_strings(rest: &[String]) -> Vec<String> {
+    let mut out = c_strings(rest);
+    out.extend(rest.iter().filter(|w| !w.starts_with('-')).cloned());
+    out
+}
+
+fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, bool)>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -158,8 +248,9 @@ fn is_head(word: &str, heads: &[&str]) -> bool {
     heads.contains(&b) || WRAPPERS.contains(&b) || SHELLS.contains(&b) || b == "eval"
 }
 
-fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String>>) {
+fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, bool)>) {
     let mut words: Vec<String> = input.to_vec();
+    let mut appended = false;
     for _ in 0..16 {
         // Assignments, and the reserved words a simple command may start
         // with before its program (`then rm`, `do git push`): the splitter
@@ -181,7 +272,7 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
         if heads.contains(&head.as_str()) {
             let mut c = vec![head];
             c.extend(rest);
-            out.push(c);
+            out.push((c, appended));
             return;
         }
         if head == "env" {
@@ -207,27 +298,16 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
         // `script -c`, `flock ... -c` and `runuser -c` (G6R5-4). flock and
         // runuser are wrappers too: their command after the options is read
         // below.
-        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser") {
-            let mut i = 0;
-            while i < rest.len() {
-                let w = rest[i].as_str();
-                if let Some(v) = w.strip_prefix("--command=") {
-                    walk(v, heads, depth + 1, out);
-                } else if w == "-c"
-                    || w == "--command"
-                    || w == "--session-command"
-                    // `script -qc '...'`: `c` ends a bundle and takes the
-                    // next word.
-                    || (w.len() > 2 && w.starts_with('-') && !w.starts_with("--") && w.ends_with('c'))
-                {
-                    if let Some(v) = rest.get(i + 1) {
-                        walk(v, heads, depth + 1, out);
-                    }
-                    i += 1;
-                }
-                i += 1;
+        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser" | "sg") {
+            let strings = if head == "sg" {
+                sg_strings(&rest)
+            } else {
+                c_strings(&rest)
+            };
+            for v in strings {
+                walk(&v, heads, depth + 1, out);
             }
-            if matches!(head.as_str(), "su" | "script") {
+            if matches!(head.as_str(), "su" | "script" | "sg") {
                 return;
             }
         }
@@ -244,7 +324,11 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
                 .map(String::as_str)
                 .filter(|w| !w.starts_with('-') && !w.starts_with(":::"))
                 .collect();
-            walk(&joined.join(" "), heads, depth + 1, out);
+            // Every suffix: an option's value (`-j 4`) is not the command
+            // (G6R6-3).
+            for k in 0..joined.len() {
+                walk(&joined[k..].join(" "), heads, depth + 1, out);
+            }
         }
         if SHELLS.contains(&head.as_str()) {
             if let Some(c) = shell_command_string(&rest) {
@@ -261,6 +345,15 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
         else {
             return;
         };
+        if head == "xargs" {
+            appended = true;
+        }
+        if head == "parallel" {
+            appended |= !rest.iter().any(|w| w == ":::")
+                || rest
+                    .iter()
+                    .any(|w| w == "::::" || w.starts_with("-a") || w.starts_with("--arg-file"));
+        }
         words = rest[next..].to_vec();
     }
 }
@@ -1088,31 +1181,31 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         }
         // `su -c`, `script -c`, `flock -c`, `runuser -c`: a shell's string
         // (G6R5-4), read with its own pipes.
-        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser") {
-            let mut i = 0;
-            while i < rest.len() {
-                let w = rest[i].as_str();
-                let s = if let Some(v) = w.strip_prefix("--command=") {
-                    Some(v.to_string())
-                } else if w == "-c"
-                    || w == "--command"
-                    || w == "--session-command"
-                    || (w.len() > 2
-                        && w.starts_with('-')
-                        && !w.starts_with("--")
-                        && w.ends_with('c'))
-                {
-                    i += 1;
-                    rest.get(i).cloned()
-                } else {
-                    None
-                };
-                if let Some(p) = s.and_then(|s| stdin_walk(&s, depth + 1, Feed::default())) {
+        if matches!(head.as_str(), "su" | "script" | "flock" | "runuser" | "sg") {
+            let strings = if head == "sg" {
+                sg_strings(&rest)
+            } else {
+                c_strings(&rest)
+            };
+            // The string's shell reads the same input as su does: `echo id
+            // | su -c sh` runs `id` (G6R6-2).
+            for v in &strings {
+                if let Some(p) = stdin_walk(v, depth + 1, feed) {
                     return Some(p);
                 }
-                i += 1;
             }
-            if matches!(head.as_str(), "su" | "script") {
+            // With no command su and script start a shell, and sg with only
+            // a group does, on the same input (`echo id | su`).
+            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+            let shell_on_input = match head.as_str() {
+                "su" | "script" => strings.is_empty(),
+                "sg" => strings.len() <= 1,
+                _ => false,
+            };
+            if fed && shell_on_input {
+                return Some(head);
+            }
+            if matches!(head.as_str(), "su" | "script" | "sg") {
                 return None;
             }
         }
