@@ -4671,6 +4671,188 @@
     "action": "allow"
    },
    "note": "G6R9 guard: tar create after cd writes no files there"
+  },
+  {
+   "id": 9835,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "CDPATH=.. cd x && tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b1: CDPATH changes where a plain cd leads"
+  },
+  {
+   "id": 9836,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "export CDPATH=..; cd x && tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b1: CDPATH exported"
+  },
+  {
+   "id": 9837,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "shopt -s cdable_vars; d=sub; cd d && tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b7: cdable_vars"
+  },
+  {
+   "id": 9838,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -C .. tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b2: env -C moves the write like cd"
+  },
+  {
+   "id": 9839,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env --chdir=.. tar -xf a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b2: env --chdir"
+  },
+  {
+   "id": 9840,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "f() ( sh ); cat x.sh | f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b4: a pipe into a function the line defines"
+  },
+  {
+   "id": 9841,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cat x.sh | machinectl -qM h shell"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b6: a cluster ending in M takes a value"
+  },
+  {
+   "id": 9842,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cat x.sh | machinectl shell .host /usr/bin/nice bash"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b6: a wrapper as the program"
+  },
+  {
+   "id": 9843,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cat x.sh | systemd-run -qS"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-b8: S in a cluster"
+  },
+  {
+   "id": 9844,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd .. && rm -rf proj"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10: a cd before rm moves what it deletes"
+  },
+  {
+   "id": 9845,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd .. && tar -cf o.tar proj"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10-a3: a tar create writes its archive where the cd leads"
+  },
+  {
+   "id": 9846,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xf a.tar && cd .."
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R10 guard: a cd after the write"
+  },
+  {
+   "id": 9847,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd sub && rm -rf build"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R10 guard: rm after a cd into the project"
+  },
+  {
+   "id": 9848,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd build && tar -czf out.tgz ."
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R10 guard: a tar create inside the project"
   }
  ]
 }

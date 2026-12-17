@@ -1475,6 +1475,33 @@ mod tests {
     }
 
     #[test]
+    fn the_tenth_review_s_taint_cases() {
+        // G6R10-a1 (a regression): a sudo whose command is a shell reads
+        // the group's input. G6R10-b3: wrapper options that take a value.
+        // G6R10-b5: `..` and relative names for the input.
+        for cmd in [
+            "{ sudo sh; } < x.sh",
+            "{ sudo -u root sh; } < x.sh",
+            "while :; do doas sh; done < x.sh",
+            "{ pkexec sh; } < x.sh",
+            "{ nice -n 5 sh; } < x.sh",
+            "{ env -u x sh; } < x.sh",
+            "{ timeout -s kill 5 sh; } < x.sh",
+            "{ timeout -k 1 5 sh; } < x.sh",
+            "{ exec -a n sh; } < x.sh",
+            "{ stdbuf -o 0 sh; } < x.sh",
+            "{ ionice -c 3 sh; } < x.sh",
+            "sh /dev/../dev/stdin < x.sh",
+            "sh /proc/self/../self/fd/0 < x.sh",
+            "sh ../../../../../dev/stdin < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        let cmd = "while read f; do sudo -u bob cat f; done < x.sh";
+        assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+    }
+
+    #[test]
     fn a_program_read_from_an_input_file_is_run() {
         // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
         // research note CP item 3).

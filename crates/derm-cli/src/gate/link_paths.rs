@@ -175,6 +175,28 @@ mod tests {
     }
 
     #[test]
+    fn the_tenth_review_s_link_cases() {
+        // G6R10-a2: a cd that does not run, or runs in a subshell, still
+        // leaves the path as written. (G6R10-a3, an archive written through
+        // a link, is a known limit: contract section 4, tenth review.)
+        let d = scratch("r10");
+        let proj = d.join("proj");
+        let outside = d.join("outside");
+        fs::create_dir_all(proj.join("a")).unwrap();
+        fs::create_dir_all(outside.join("sub")).unwrap();
+        symlink(&outside, proj.join("link")).unwrap();
+        let f = [proj.clone()];
+        let asks = |t: &str| check("bash", t, Some(&proj), &f).is_some();
+        let results = [
+            asks("cd nope; tar -xf x.tar -C link"),
+            asks("(cd a) && find link/sub -delete"),
+            !asks("cd a && tar -cf o.tar ."),
+        ];
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(results, [true; 3]);
+    }
+
+    #[test]
     fn a_link_under_tmp_is_followed() {
         let d = scratch("tmp");
         let victim = d.join("victim");
