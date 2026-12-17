@@ -145,9 +145,13 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     // is one plain `&&` chain (no `;`, `|`, `&`, newline, parenthesis or
     // backquote once `&&` is removed) holding none of the words that run
     // text again or elsewhere (`for`, `while`, `until`, `select`, `trap`,
-    // `coproc`, `eval`, `time`, `pushd`, `popd`, `function`): there each
-    // `cd` ran, in the same shell, before the next (`cd a && cd .. && rm x`
-    // stays in the folder). On any other line a write together with a
+    // `coproc`, `eval`, `time`, `pushd`, `popd`, `function`, `setopt`,
+    // `unsetopt`) and every `cd` a command at the top of the line: there each
+    // `cd` ran, in this shell, before the next (`cd a && cd .. && rm x`
+    // stays in the folder). A `cd` in a `sh -c` string or behind a wrapper
+    // runs in another shell or process, so it takes the line off (G6R15).
+    // No pipe stays on the chain (round 8's `| tail` exception was removed
+    // in round 9, G6R16-1). On any other line a write together with a
     // folder change asks, the change read inside quoted strings too (a
     // `trap` or `eval` string). Option B of the fourteenth review (Tony, 17
     // Dec 12:41): reading every shell form that moves the folder did not
@@ -167,7 +171,11 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
             .chars()
             .filter(|c| !matches!(c, '\'' | '"' | '\\'))
             .collect();
-        let changed = unquoted.contains("cdpath") || unquoted.contains("cdable_vars");
+        // zsh option names ignore case and `_` (zsh manual, Options), so
+        // `set -o CdAble__Vars` and `unsetopt nocdablevars` are CDABLE_VARS too
+        // (G6R16-2).
+        let squashed = unquoted.replace('_', "");
+        let changed = squashed.contains("cdpath") || squashed.contains("cdablevars");
         // Every word of every command, a quoted string as one word: a loop
         // word inside quotes does not count, one after `then`, `time --` or
         // `coproc` does (G6R14).
@@ -190,6 +198,7 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                     | "popd"
                     | "function"
                     | "setopt"
+                    | "unsetopt"
             )
         });
         let physical = folded.contains("set -p")
@@ -208,25 +217,7 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                         .iter()
                         .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
                 });
-        // A trailing read-only pipe (`| tail -5`, `2>&1 | head`) stays on the
-        // chain: it reads the output and runs after every write (G6R15-3).
-        let trimmed: String = {
-            let t = folded.replace("2>&1", " ");
-            let keep = t.rsplit_once('|').filter(|(before, after)| {
-                let w: Vec<&str> = after.split_whitespace().collect();
-                !before.ends_with('|')
-                    && !after.starts_with('|')
-                    && matches!(w.first(), Some(&"tail") | Some(&"head"))
-                    && w[1..]
-                        .iter()
-                        .all(|a| a.starts_with('-') || a.chars().all(|c| c.is_ascii_digit()))
-            });
-            match keep {
-                Some((before, _)) => before.to_string(),
-                None => t,
-            }
-        };
-        let chain = !trimmed
+        let chain = !folded
             .replace("&&", " ")
             .contains([';', '|', '&', '(', ')', '\n', '`']);
         // zsh: `set -T` is CDABLE_VARS (the fold reads it as `-t`), and
