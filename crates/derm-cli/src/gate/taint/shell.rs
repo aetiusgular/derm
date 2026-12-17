@@ -25,6 +25,8 @@ use derm_tap::results::hosts;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cmd {
     pub words: Vec<String>,
+    /// Files on its input (`< f`, `0< f`, `<> f`; not a here-string).
+    pub inputs: Vec<String>,
 }
 
 /// What [`read`] found in a shell call.
@@ -146,6 +148,10 @@ struct Lex {
     next_is: Option<bool>,
     /// The next word is a here-document's delimiter (`true`: `<<-`).
     delimiter_next: Option<bool>,
+    /// The next target is also read (`<`, `<>`), not a here-string.
+    input_file_next: bool,
+    /// Files on the current command's input.
+    ins: Vec<String>,
 }
 
 impl Lex {
@@ -156,9 +162,20 @@ impl Lex {
                 self.heredocs.push((w, strip));
                 self.next_is = None;
             } else {
+                let input = std::mem::take(&mut self.input_file_next);
                 match self.next_is.take() {
-                    Some(true) => self.outs.push(w),
-                    Some(false) => {}
+                    Some(true) => {
+                        // `<>` opens its file for reading too.
+                        if input {
+                            self.ins.push(w.clone());
+                        }
+                        self.outs.push(w)
+                    }
+                    Some(false) => {
+                        if input {
+                            self.ins.push(w);
+                        }
+                    }
                     None => self.words.push(w),
                 }
             }
@@ -169,9 +186,10 @@ impl Lex {
 
     fn end_cmd(&mut self) {
         self.end_word();
+        let inputs = std::mem::take(&mut self.ins);
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
-            self.cmds.push(Cmd { words });
+            self.cmds.push(Cmd { words, inputs });
         }
     }
 }
@@ -283,8 +301,10 @@ pub fn split(text: &str) -> (Vec<Cmd>, Vec<String>) {
                     l.delimiter_next = Some(op == "<<-");
                 } else if op.starts_with('>') || op == "<>" {
                     l.next_is = Some(true);
+                    l.input_file_next = op == "<>";
                 } else {
                     l.next_is = Some(false);
+                    l.input_file_next = op == "<";
                 }
             }
             c if c.is_whitespace() => l.end_word(),
@@ -574,11 +594,11 @@ fn expand_text(text: &str, depth: usize, acc: &mut Acc) {
     let (cmds, o) = split(text);
     acc.outs.extend(o);
     for c in cmds {
-        expand(c.words, depth, acc);
+        expand(c.words, c.inputs, depth, acc);
     }
 }
 
-fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
+fn expand(mut words: Vec<String>, inputs: Vec<String>, depth: usize, acc: &mut Acc) {
     for _ in 0..16 {
         while words.first().is_some_and(|w| is_assignment(w)) {
             words.remove(0);
@@ -598,6 +618,7 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             };
             acc.out.push(Cmd {
                 words: words.clone(),
+                inputs: inputs.clone(),
             });
             if let Some((s, encoded)) = inner {
                 if encoded {
@@ -611,15 +632,22 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             if let Some(s) = command_string(&words[1..]) {
                 acc.out.push(Cmd {
                     words: words.clone(),
+                    inputs: inputs.clone(),
                 });
                 expand_text(&s, depth + 1, acc);
                 return;
             }
-            acc.out.push(Cmd { words });
+            acc.out.push(Cmd {
+                words,
+                inputs: inputs.clone(),
+            });
             return;
         }
         let Some(values) = wrapper_values(&head) else {
-            acc.out.push(Cmd { words });
+            acc.out.push(Cmd {
+                words,
+                inputs: inputs.clone(),
+            });
             return;
         };
         if head == "env" {
@@ -656,6 +684,11 @@ fn expand(mut words: Vec<String>, depth: usize, acc: &mut Acc) {
             j += 1;
         }
         if j >= words.len() {
+            // `sudo -s < x.sh`: a wrapper left with no command keeps its
+            // input, read in `read` (research note CP item 3).
+            if !inputs.is_empty() {
+                acc.out.push(Cmd { words, inputs });
+            }
             return;
         }
         words = words[j..].to_vec();
@@ -1129,6 +1162,25 @@ pub fn read(folded: &str) -> Shell {
         } else if w[0].contains('/') {
             s.runs.push(w[0].clone());
         }
+        // A shell or interpreter given no script, and su, script, sg,
+        // runuser or sudo with no command, read their program from a file
+        // on their input: `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1),
+        // Invoking Bash; research note CP item 3).
+        if !c.inputs.is_empty() {
+            let reads_program = match interpreter(&head) {
+                Some(it) => {
+                    let (script, code) = interpreter_parts(w, &it);
+                    script.is_none() && code.is_none()
+                }
+                None => matches!(
+                    head.as_str(),
+                    "su" | "script" | "sg" | "runuser" | "sudo" | "doas" | "run0"
+                ),
+            };
+            if reads_program {
+                s.runs.extend(c.inputs.iter().cloned());
+            }
+        }
         // Writes.
         match head.as_str() {
             "tee" => s
@@ -1256,10 +1308,18 @@ mod tests {
         ] {
             assert_eq!(read(cmd).runs, vec![file.to_string()], "{cmd}");
         }
-        for cmd in ["wc -l < x.sh", "sort < x.sh", "bash run.sh < in.txt", "cat <<< x.sh"] {
+        for cmd in [
+            "wc -l < x.sh",
+            "sort < x.sh",
+            "bash run.sh < in.txt",
+            "cat <<< x.sh",
+        ] {
             assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
         }
-        assert_eq!(read("bash run.sh < in.txt").runs, vec!["run.sh".to_string()]);
+        assert_eq!(
+            read("bash run.sh < in.txt").runs,
+            vec!["run.sh".to_string()]
+        );
     }
 
     #[test]

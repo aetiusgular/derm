@@ -483,6 +483,9 @@ struct Feed {
     here_doc: bool,
     /// `<(`: a process substitution as an operand or input.
     process: bool,
+    /// `< file`, `0< file`, `<> file`: a file on the input (research note
+    /// CP item 3: `sh < x.sh` runs x.sh).
+    file: bool,
 }
 
 impl Feed {
@@ -493,6 +496,7 @@ impl Feed {
             here_string: self.here_string || o.here_string,
             here_doc: self.here_doc || o.here_doc,
             process: self.process || o.process,
+            file: self.file || o.file,
         }
     }
 }
@@ -722,6 +726,8 @@ fn fed_commands_in(text: &str, base: Feed) -> Vec<(Vec<String>, Feed)> {
                 if ch == '<' {
                     let run = chars[i..].iter().take_while(|c| **c == '<').count();
                     match run {
+                        // `<&3`, `<&-` name a descriptor, not a file.
+                        1 if chars.get(i + 1) != Some(&'&') => s.feed.file = true,
                         2 => s.feed.here_doc = true,
                         n if n >= 3 => s.feed.here_string = true,
                         _ => {}
@@ -1203,6 +1209,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 || feed.here_string
                 || feed.process
                 || xargs.is_some()
+                || feed.file
                 || (feed.here_doc && !shellish);
             return (fed && reads_its_input(&head, &rest)).then_some(head);
         }
@@ -1223,7 +1230,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             }
             // With no command su and script start a shell, and sg with only
             // a group does, on the same input (`echo id | su`).
-            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process || feed.file;
             let shell_on_input = match head.as_str() {
                 "su" | "script" => strings.is_empty(),
                 // Without `-u` runuser works as su (runuser(1); G6R7-3).
@@ -1247,7 +1254,7 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             // GNU parallel runs each input line as a command when its line
             // names none, and runs its command words and `:::` arguments
             // through a shell (GNU parallel 20231122, run; W6C-R3).
-            let fed = feed.piped || feed.here_string || feed.process;
+            let fed = feed.piped || feed.here_string || feed.process || feed.file;
             let command = rest
                 .iter()
                 .take_while(|w| *w != ":::" && *w != "::::")
@@ -1263,6 +1270,33 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         }
         if !WRAPPERS.contains(&head.as_str()) {
             return None;
+        }
+        // `sudo -s`, `sudo -i` (and doas, run0) with no command start a shell
+        // on the same input (sudo(8); research note CP item 3).
+        if matches!(head.as_str(), "sudo" | "doas" | "run0") {
+            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process || feed.file;
+            let mut shell = false;
+            let mut command = false;
+            let mut i = 0;
+            while i < rest.len() {
+                let w = rest[i].as_str();
+                if w == "--shell" || w == "--login" {
+                    shell = true;
+                } else if let Some(letters) = w.strip_prefix('-').filter(|_| !w.starts_with("--")) {
+                    shell |= letters.contains('s') || letters.contains('i');
+                    // sudo's options that take a value (sudo(8)).
+                    if letters.ends_with(['u', 'g', 'C', 'D', 'h', 'p', 'r', 't', 'T', 'U']) {
+                        i += 1;
+                    }
+                } else if !w.starts_with("--") {
+                    command = true;
+                    break;
+                }
+                i += 1;
+            }
+            if fed && shell && !command {
+                return Some(head);
+            }
         }
         if head == "xargs" {
             xargs = Some(xargs_tokens(&rest));
