@@ -1569,6 +1569,20 @@ mod tests {
     }
 
     #[test]
+    fn the_twelfth_review_s_taint_cases() {
+        // G6R12-c: unambiguous long-option prefixes; env --split-string's
+        // value is the command.
+        for cmd in [
+            "{ sudo --u root sh; } < x.sh",
+            "{ sudo --g wheel sh; } < x.sh",
+            "{ stdbuf --o 0 sh; } < x.sh",
+            "{ env --split-string=sh; } < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
     fn a_program_read_from_an_input_file_is_run() {
         // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
         // research note CP item 3).

@@ -5087,6 +5087,227 @@
     "action": "allow"
    },
    "note": "G6R11 guard: rm after an absolute cd to the project"
+  },
+  {
+   "id": 9867,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd nonexist; cd ..; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: a cd that fails does not carry the folder"
+  },
+  {
+   "id": 9868,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd a & cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: a cd in the background"
+  },
+  {
+   "id": 9869,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "(cd a); cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: a cd in a subshell"
+  },
+  {
+   "id": 9870,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "false && cd a; cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: a cd that does not run"
+  },
+  {
+   "id": 9871,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd a || true; cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: cd then ||"
+  },
+  {
+   "id": 9872,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd a | true; cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: cd in a pipeline"
+  },
+  {
+   "id": 9873,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd a; cd ..; find . -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a1: ; between cds"
+  },
+  {
+   "id": 9874,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd /etc && pushd /tmp/a && popd && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a2: popd"
+  },
+  {
+   "id": 9875,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd /etc; pushd /tmp/a; pushd +1; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a2: pushd +N"
+  },
+  {
+   "id": 9876,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd -P link && cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a3: .. after cd -P follows the link's parent"
+  },
+  {
+   "id": 9877,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd -P link/.. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-a3: -P with .. in the target"
+  },
+  {
+   "id": 9878,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -S '-C /etc rm -rf x'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-b1: env -S splits a -C"
+  },
+  {
+   "id": 9879,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env --split-string='-C /etc rm -rf x'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-b1: --split-string"
+  },
+  {
+   "id": 9880,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env env -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-b1: env inside env"
+  },
+  {
+   "id": 9881,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "trap 'rm -rf x' EXIT; cd .."
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R12-b2: a trap's rm runs after the cd"
+  },
+  {
+   "id": 9882,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo 'fix for cd' && cd frontend && npm run build && cd .. && rm -rf dist"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R12 over-ask fix: a loop word inside quotes"
+  },
+  {
+   "id": 9883,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd packages/core && cargo build && cd ../.. && rm -rf target/tmp"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R12 guard: a && chain joins"
   }
  ]
 }
