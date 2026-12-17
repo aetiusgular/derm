@@ -4424,6 +4424,253 @@
     "action": "allow"
    },
    "note": "G6R8 guard: pkexec with a command"
+  },
+  {
+   "id": 9816,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd .. && find . -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-1: a cd out of the folder before find -delete"
+  },
+  {
+   "id": 9817,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /etc && find . -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-1: a cd to an absolute folder before find -delete"
+  },
+  {
+   "id": 9818,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /etc && tar -xf /tmp/x.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-1: a cd before a tar extract"
+  },
+  {
+   "id": 9819,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd && find . -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-1: cd with no folder goes home"
+  },
+  {
+   "id": 9820,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd - && tar -xf x.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-1: cd - goes to the last folder"
+  },
+  {
+   "id": 9821,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | machinectl shell .host /bin/bash"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-4: machinectl shell naming a shell"
+  },
+  {
+   "id": 9822,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | machinectl shell --uid root .host"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-4: --uid's value is not an operand"
+  },
+  {
+   "id": 9823,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | machinectl -q shell"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-4: an option before the verb"
+  },
+  {
+   "id": 9824,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo --logi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-7: a prefix of --login"
+  },
+  {
+   "id": 9825,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo --she"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-7: a prefix of --shell"
+  },
+  {
+   "id": 9826,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | sudo -a bsdauth -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-7: -a takes a value"
+  },
+  {
+   "id": 9827,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | doas -a x -s"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-7: doas -a takes a value"
+  },
+  {
+   "id": 9828,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | systemd-run -S"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-8: systemd-run -S starts a shell"
+  },
+  {
+   "id": 9829,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | systemd-run --shell"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R9-8: systemd-run --shell"
+  },
+  {
+   "id": 9830,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd build && tar -xf x.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R9 guard: cd into a folder in the project"
+  },
+  {
+   "id": 9831,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd build && find . -name x.o -delete"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R9 guard: find -delete after cd into the project"
+  },
+  {
+   "id": 9832,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /tmp/x && tar -xf a.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R9 guard: one name under /tmp"
+  },
+  {
+   "id": 9833,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /app && ls"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R9 guard: cd with no write after it"
+  },
+  {
+   "id": 9834,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /app && tar -cf /tmp/o.tar ."
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R9 guard: tar create after cd writes no files there"
   }
  ]
 }

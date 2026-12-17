@@ -153,6 +153,28 @@ mod tests {
     }
 
     #[test]
+    fn an_old_style_c_and_paths_after_a_cd_are_resolved() {
+        let d = scratch("cdrel");
+        let proj = d.join("proj");
+        let outside = d.join("outside");
+        fs::create_dir_all(proj.join("a")).unwrap();
+        fs::create_dir_all(outside.join("sub")).unwrap();
+        symlink(&outside, proj.join("a/l")).unwrap();
+        symlink(&outside, proj.join("link")).unwrap();
+        let f = [proj.clone()];
+        let asks = |t: &str| check("bash", t, Some(&proj), &f).is_some();
+        let results = [
+            asks("tar xCf link a.tar"),
+            asks("cd a && tar -xf x.tar -C l"),
+            asks("cd a && find l/sub -delete"),
+            asks("cd a; cd l; tar -xf x.tar"),
+            !asks("cd link && tar -cf /tmp/o.tar ."),
+        ];
+        fs::remove_dir_all(&d).unwrap();
+        assert_eq!(results, [true; 5]);
+    }
+
+    #[test]
     fn a_link_under_tmp_is_followed() {
         let d = scratch("tmp");
         let victim = d.join("victim");

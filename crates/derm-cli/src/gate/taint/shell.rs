@@ -1367,6 +1367,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shell_behind_a_wrapper_or_a_function_or_another_stdin_name() {
+        // G6R9-2, G6R9-3 (V in bash: each ran x.sh).
+        for cmd in [
+            "{ time sh; } < x.sh",
+            "{ env sh; } < x.sh",
+            "{ command sh; } < x.sh",
+            "{ nice sh; } < x.sh",
+            "f() { sh; }; f < x.sh",
+            "sh //dev/stdin < x.sh",
+            "sh /dev/./stdin < x.sh",
+            "sh /proc/thread-self/fd/0 < x.sh",
+            "sh /dev/fd/3 3<x.sh",
+            "exec 3<x.sh; sh /dev/fd/3",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        // A sudo with a command reads no program from its input.
+        let cmd = "while read f; do sudo -u bob cat f; done < x.sh";
+        assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+    }
+
+    #[test]
     fn a_program_read_from_an_input_file_is_run() {
         // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
         // research note CP item 3).

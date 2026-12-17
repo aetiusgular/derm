@@ -1416,5 +1416,12 @@ mod write_path_tests {
         assert!(write_paths("cd Link && tar -xf x.tar").contains(&w("Link", true)));
         assert!(write_paths("pushd Link; find sub -delete").contains(&w("Link", true)));
         assert!(write_paths("cd Link && ls").is_empty());
+        // G6R9-5, -6: an old-style `C`; paths after a `cd` are read
+        // against it; a tar that only creates writes nothing there.
+        assert!(write_paths("tar xCf Dst a.tar").contains(&w("Dst", true)));
+        assert!(write_paths("cd a && tar -xf x.tar -C l").contains(&w("a/l", true)));
+        assert!(write_paths("cd a; cd l; tar -xf x.tar").contains(&w("a/l", true)));
+        assert!(write_paths("cd a && find l/sub -delete").contains(&w("a/l/sub", false)));
+        assert!(write_paths("cd Link && tar -cf o.tar .").is_empty());
     }
 }
