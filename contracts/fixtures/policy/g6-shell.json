@@ -3306,6 +3306,396 @@
     "action": "allow"
    },
    "note": "G6R5-6 guard: -C under /tmp"
+  },
+  {
+   "id": 9730,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "script -qc'sed -n 1eid f' /dev/null"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-1: script, -c value attached to a bundle"
+  },
+  {
+   "id": 9731,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "su --comm='sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-1: su, --command abbreviated"
+  },
+  {
+   "id": 9732,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "su -lc'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-1: su, -c value attached"
+  },
+  {
+   "id": 9733,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "runuser -c'sed -n 1eid f' u"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-1: runuser, -c value attached"
+  },
+  {
+   "id": 9734,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | su -c sh"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-2: su -c sh reads its program from the pipe"
+  },
+  {
+   "id": 9735,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | script -qc sh /dev/null"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-2: script -c sh reads its program from the pipe"
+  },
+  {
+   "id": 9736,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | flock /tmp/l -c sh"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-2: flock -c sh reads its program from the pipe"
+  },
+  {
+   "id": 9737,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo id | su"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-2: su with no command starts a shell on the pipe"
+  },
+  {
+   "id": 9738,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -j 4 sed -n ::: 1eid ::: f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-3: parallel option value before the command"
+  },
+  {
+   "id": 9739,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs -a args.txt sed -n"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-4: xargs arguments from a file"
+  },
+  {
+   "id": 9740,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xargs sed -n < args.txt"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-4: xargs arguments from a redirect"
+  },
+  {
+   "id": 9741,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "echo 1eid f | xargs sed -n"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-4: xargs arguments from a pipe"
+  },
+  {
+   "id": 9742,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel sed -n :::: args.txt"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-4: parallel arguments from a file (::::)"
+  },
+  {
+   "id": 9743,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel -a args.txt sed -n"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-4: parallel arguments from a file (-a)"
+  },
+  {
+   "id": 9744,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "TAPE=h:a.tar tar t"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-5: TAPE names a remote archive"
+  },
+  {
+   "id": 9745,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "fakeroot sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: fakeroot runs its command"
+  },
+  {
+   "id": 9746,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sg grp 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: sg runs its command string through sh"
+  },
+  {
+   "id": 9747,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sg grp -c 'sed -n 1eid f'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: sg -c"
+  },
+  {
+   "id": 9748,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "setpriv --reuid=1000 sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: setpriv runs its command"
+  },
+  {
+   "id": 9749,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "nsenter -t 1 -m sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: nsenter runs its command"
+  },
+  {
+   "id": 9750,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "systemd-run --user sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: systemd-run runs its command"
+  },
+  {
+   "id": 9751,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "xvfb-run sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: xvfb-run runs its command"
+  },
+  {
+   "id": 9752,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "bwrap --bind / / sed -n 1eid f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-6: bwrap runs its command"
+  },
+  {
+   "id": 9753,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find /tmp/h/sub -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R6-7: a link planted in shared /tmp is followed through /tmp/h/sub"
+  },
+  {
+   "id": 9754,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "flock -n /tmp/lock -c 'npm test'"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: flock -c"
+  },
+  {
+   "id": 9755,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "runuser -l app -c 'npm run build'"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: runuser -c"
+  },
+  {
+   "id": 9756,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "script -q -c ls /dev/null"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: script -c"
+  },
+  {
+   "id": 9757,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "parallel gzip ::: a b"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: parallel with inline arguments"
+  },
+  {
+   "id": 9758,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find /tmp/x -delete"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: one name under /tmp (find does not follow a start-point link)"
+  },
+  {
+   "id": 9759,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "fakeroot make"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R6 guard: fakeroot"
   }
  ]
 }
