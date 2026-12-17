@@ -5776,6 +5776,201 @@
     "action": "allow"
    },
    "note": "G6R14 guard: pushd and popd without a write"
+  },
+  {
+   "id": 9920,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sh -c 'cd sub' && cd .. && tar -xf ws/a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: a cd in a child shell does not move"
+  },
+  {
+   "id": 9921,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "bash -c 'cd sub' && cd .. && rm -rf build"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: bash -c"
+  },
+  {
+   "id": 9922,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "timeout 5 bash -c 'cd sub' && cd .. && rm -rf build"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: a wrapper before bash -c"
+  },
+  {
+   "id": 9923,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sh -c 'pushd sub' && cd .. && rm -rf build"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: pushd in a child shell"
+  },
+  {
+   "id": 9924,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sh -c 'cd sub' && cd .. && find . -name x -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: find -delete"
+  },
+  {
+   "id": 9925,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "nice cd sub && cd .. && rm -rf build"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-1: cd behind a wrapper runs in another process"
+  },
+  {
+   "id": 9926,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "setopt cdablevars && cd x && rm -rf foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-2: zsh option spelling"
+  },
+  {
+   "id": 9927,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "setopt CDABLEVARS && cd x && rm -rf foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-2: zsh option in capitals"
+  },
+  {
+   "id": 9928,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set -T && cd x && rm -rf foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-2: zsh -T is cdable_vars"
+  },
+  {
+   "id": 9929,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd ws /etc && tar -xf /tmp/a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-2: zsh two-argument cd"
+  },
+  {
+   "id": 9930,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd proj proj/../../../../etc && rm -rf foo"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-2: zsh two-argument cd with dots"
+  },
+  {
+   "id": 9931,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd .. && rm -rf x 2>&1 | tail -5"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R15-3 guard: a trailing pipe keeps the rule"
+  },
+  {
+   "id": 9932,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd frontend && rm -rf dist 2>&1 | tail -5"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R15-3: a trailing read-only pipe stays on the chain"
+  },
+  {
+   "id": 9933,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd frontend && npm run build && cd .. && rm -rf dist | tail -3"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R15-3: tail after the chain"
+  },
+  {
+   "id": 9934,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd frontend && rm -rf dist | head"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R15-3: head after the chain"
   }
  ]
 }
