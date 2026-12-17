@@ -707,31 +707,108 @@ fn expand(mut words: Vec<String>, inputs: Vec<String>, depth: usize, acc: &mut A
 /// (research note CP item 3, G6R8-4). The reserved words a command may
 /// start with inside a loop or a group are skipped (`do sh`, `{ sh`).
 fn reads_program(words: &[String]) -> bool {
-    let k = words
-        .iter()
-        .take_while(|x| {
-            matches!(
-                x.as_str(),
-                "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
-            )
-        })
-        .count();
-    let w = &words[k..];
-    let Some(first) = w.first() else {
-        return false;
-    };
-    let head = base(first);
+    let mut w: &[String] = words;
+    loop {
+        let Some(first) = w.first() else {
+            return false;
+        };
+        let f = first.as_str();
+        if matches!(
+            f,
+            "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+        ) {
+            w = &w[1..];
+            continue;
+        }
+        if f == "function" {
+            w = w.get(2..).unwrap_or(&[]);
+            continue;
+        }
+        // Wrappers that run the rest as the command (G6R9-2): their options
+        // and assignments, and timeout's duration, are skipped.
+        let b = base(f);
+        if matches!(
+            b,
+            "time"
+                | "env"
+                | "command"
+                | "exec"
+                | "nice"
+                | "nohup"
+                | "stdbuf"
+                | "builtin"
+                | "timeout"
+                | "ionice"
+                | "setsid"
+                | "chronic"
+        ) {
+            let mut k = 1;
+            while k < w.len() && (w[k].starts_with('-') || w[k].contains('=')) {
+                k += 1;
+            }
+            if b == "timeout" && k < w.len() {
+                k += 1;
+            }
+            w = &w[k..];
+            continue;
+        }
+        break;
+    }
+    let head = base(&w[0]);
     match interpreter(head) {
         Some(it) => {
             let (script, code) = interpreter_parts(w, &it);
             script.is_none() && code.is_none()
         }
-        None => {
-            matches!(
-                head,
-                "su" | "script" | "sg" | "runuser" | "sudo" | "doas" | "run0" | "pkexec"
-            ) || (head == "machinectl" && w.get(1).is_some_and(|x| x == "shell"))
+        None => match head {
+            "su" | "script" | "sg" | "runuser" => true,
+            "sudo" | "doas" | "run0" | "pkexec" => !has_command(&w[1..]),
+            "machinectl" => w.iter().any(|x| x == "shell"),
+            _ => false,
+        },
+    }
+}
+
+/// Whether sudo's (doas's, run0's, pkexec's) words name a command after
+/// their options; an option letter that may take a value takes the next
+/// word when it is not an option (the text is folded).
+fn has_command(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if let Some(l) = a.strip_prefix('-').filter(|_| !a.starts_with("--")) {
+            if l.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't', 'a'])
+                && args.get(i + 1).is_some_and(|n| !n.starts_with('-'))
+            {
+                i += 1;
+            }
+        } else if !a.starts_with('-') {
+            return true;
         }
+        i += 1;
+    }
+    false
+}
+
+/// A path that names a descriptor of the process (`/dev/stdin`,
+/// `/dev/fd/3`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`), with `//`
+/// and `/./` read as the kernel reads them (G6R9-3).
+fn input_name(p: &str) -> bool {
+    if !p.starts_with('/') {
+        return false;
+    }
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let parts: Vec<&str> = p
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    match parts.as_slice() {
+        ["dev", "stdin"] => true,
+        ["dev", "fd", n] => digits(n),
+        ["proc", who, "fd", n] => {
+            (*who == "self" || *who == "thread-self" || digits(who)) && digits(n)
+        }
+        _ => false,
     }
 }
 
@@ -1149,18 +1226,26 @@ pub fn read(folded: &str) -> Shell {
     // the shells inside it (`while ...; do sh; done < x.sh`,
     // `exec 0<x.sh; sh`): when the line holds one that reads its program
     // from its input, that file runs.
+    let functions: Vec<&str> = cmds
+        .iter()
+        .filter_map(|c| match c.words.as_slice() {
+            // `f() { ...; }` reads as `f`, then the group.
+            [name] if c.inputs.is_empty() && !name.starts_with('-') => Some(name.as_str()),
+            [kw, name, ..] if kw == "function" => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
     let group_inputs: Vec<String> = cmds
         .iter()
         .filter(|c| {
-            matches!(
-                c.words[0].as_str(),
-                ")" | "done" | "fi" | "esac" | "}" | "exec"
-            )
+            matches!(c.words[0].as_str(), ")" | "done" | "fi" | "esac" | "}" | "exec")
+                // `f < x.sh`: a call to a function the line defines (G6R9-2).
+                || functions.contains(&c.words[0].as_str())
         })
         .flat_map(|c| c.inputs.iter().cloned())
         .collect();
     if !group_inputs.is_empty() && cmds.iter().any(|c| reads_program(&c.words)) {
-        s.runs.extend(group_inputs);
+        s.runs.extend(group_inputs.iter().cloned());
     }
     for c in &cmds {
         let w = &c.words;
@@ -1230,8 +1315,9 @@ pub fn read(folded: &str) -> Shell {
         // (G6R8-5).
         if let Some(it) = interpreter(&head) {
             if let (Some(f), None) = interpreter_parts(w, &it) {
-                if matches!(f.as_str(), "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
+                if input_name(&f) {
                     s.runs.extend(c.inputs.iter().cloned());
+                    s.runs.extend(group_inputs.iter().cloned());
                 }
             }
         }

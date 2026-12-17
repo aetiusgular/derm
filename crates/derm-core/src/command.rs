@@ -188,6 +188,14 @@ pub enum Added {
 /// arguments to it that the line does not show: xargs always (from its
 /// input or `-a`), parallel unless every argument is on the line after
 /// `:::` (G6R6-4).
+/// [`head_commands`] over `text` as written only, in the order the
+/// commands come (no second reading with backslashes removed).
+pub fn head_commands_in_order(text: &str, heads: &[&str]) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    walk(&text.replace('`', "\n"), heads, 0, &mut out);
+    out.into_iter().map(|(c, _)| c).collect()
+}
+
 pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, Added)> {
     let mut out = Vec::new();
     let plain = folded.replace('\\', "");
@@ -1208,12 +1216,51 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         if head == "eval" {
             return stdin_walk(&rest.join(" "), depth + 1, feed);
         }
-        // `machinectl shell [machine]` with no command starts a shell on the
-        // input (machinectl(1); G6R8-4).
-        if head == "machinectl" && rest.first().is_some_and(|w| w == "shell") {
-            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
-            if fed && rest[1..].iter().filter(|w| !w.starts_with('-')).count() <= 1 {
-                return Some(head);
+        // `machinectl [options] shell [machine] [program]` with no program, or
+        // with a shell or interpreter as the program, runs a shell on the
+        // input (machinectl(1); G6R8-4, G6R9-4). Option values are skipped;
+        // the fold reads `-M` as `-m`, `-E` as `-e`.
+        if head == "machinectl" {
+            let valued = |w: &str| {
+                matches!(
+                    w,
+                    "-m" | "--machine"
+                        | "-e"
+                        | "--setenv"
+                        | "--uid"
+                        | "-h"
+                        | "--host"
+                        | "-p"
+                        | "--property"
+                        | "-o"
+                        | "--output"
+                        | "-n"
+                        | "--lines"
+                )
+            };
+            let mut words: Vec<&str> = Vec::new();
+            let mut i = 0;
+            while i < rest.len() {
+                let w = rest[i].as_str();
+                if valued(w) {
+                    i += 2;
+                    continue;
+                }
+                if !w.starts_with('-') {
+                    words.push(w);
+                }
+                i += 1;
+            }
+            if words.first() == Some(&"shell") {
+                let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+                let runs_shell = words.len() <= 2
+                    || words.get(2).is_some_and(|p| {
+                        let b = command_base(p);
+                        SHELLS.contains(&b) || interpreter(b) || b == "env"
+                    });
+                if fed && runs_shell {
+                    return Some(head);
+                }
             }
         }
         let program = SHELLS.contains(&head.as_str())
@@ -1308,6 +1355,18 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         if !WRAPPERS.contains(&head.as_str()) {
             return None;
         }
+        // `systemd-run -S`/`--shell` starts a shell (systemd-run(1); the fold
+        // reads `-S` as `-s`; G6R9-8).
+        if head == "systemd-run" {
+            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+            if fed
+                && rest
+                    .iter()
+                    .any(|w| w == "-s" || (w.len() >= 4 && "--shell".starts_with(w.as_str())))
+            {
+                return Some(head);
+            }
+        }
         // `sudo -s`, `sudo -i` (and doas) with no command start a shell on
         // the same input (sudo(8)); `run0` and `pkexec` with no command run the
         // user's shell by themselves (run0(1), pkexec(1); G6R8-4). Research
@@ -1321,7 +1380,8 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             while i < rest.len() {
                 let w = rest[i].as_str();
                 let value_next = rest.get(i + 1).is_some_and(|n| !n.starts_with('-'));
-                if w == "--shell" || w == "--login" {
+                // Any prefix getopt_long takes (`--she`, `--logi`; G6R9-7).
+                if w.len() >= 4 && ("--shell".starts_with(w) || "--login".starts_with(w)) {
                     shell = true;
                 } else if w.starts_with("--") {
                     // A long option's value, when not after `=`, may be the
@@ -1334,7 +1394,9 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                     // Options that take a value, in folded text: `-H` reads
                     // as `-h`, `-C` as `-c`, `-D` as `-d`, `-P` as `-p`
                     // (G6R8-3). A value never starts with `-`.
-                    if letters.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't']) && value_next {
+                    if letters.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't', 'a'])
+                        && value_next
+                    {
                         i += 1;
                     }
                 } else {
