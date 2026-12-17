@@ -2014,7 +2014,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
 /// Step 7 for an allow that stands so far: control files, shell text the
 /// matcher cannot read, an install of section 6, PowerShell's plain words.
 /// G6RR-1: the first character outside ASCII whose fold is empty or holds an
-/// ASCII character other than a letter, a digit or one of `-_./:,+@%^`: the
+/// ASCII character other than a letter, a digit or one of `_./:,+@%^` (not `-`: a folded dash can end option reading, G6R3-3): the
 /// splitters would read a blank, a quote, a `#` or nothing where bash reads a
 /// word character.
 fn char_fold_hides(text: &str) -> Option<char> {
@@ -2023,7 +2023,7 @@ fn char_fold_hides(text: &str) -> Option<char> {
         let f = fold_text(c.encode_utf8(&mut one));
         f.is_empty()
             || f.chars()
-                .any(|x| x.is_ascii() && !(x.is_ascii_alphanumeric() || "-_./:,+@%^".contains(x)))
+                .any(|x| x.is_ascii() && !(x.is_ascii_alphanumeric() || "_./:,+@%^".contains(x)))
     })
 }
 
