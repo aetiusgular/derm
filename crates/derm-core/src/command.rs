@@ -75,11 +75,12 @@ fn is_assignment(w: &str) -> bool {
     let Some((name, _)) = w.split_once('=') else {
         return false;
     };
+    // Any case (`PAGER=cat`): `program_text` reads the text before the fold
+    // too (G6R4). Folded text has no capitals, so nothing else changes.
     let b = name.as_bytes();
     !b.is_empty()
-        && (b[0].is_ascii_lowercase() || b[0] == b'_')
-        && b.iter()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 /// A word's program name: no folder, no `.exe` or `.cmd`.
@@ -110,14 +111,14 @@ fn shell_command_string(words: &[String]) -> Option<String> {
         if !w.starts_with('-') && !w.starts_with('+') {
             return if saw_c { Some(w.to_string()) } else { None };
         }
-        if matches!(w, "-o" | "+o" | "--rcfile" | "--init-file") {
+        if matches!(w, "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") {
             i += 2;
             continue;
         }
         let letters = &w[1..];
         if w.starts_with('-')
             && !letters.is_empty()
-            && letters.bytes().all(|b| b.is_ascii_lowercase())
+            && letters.bytes().all(|b| b.is_ascii_alphabetic())
             && letters.contains('c')
         {
             saw_c = true;
@@ -149,7 +150,10 @@ fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<Vec<String>>) {
 }
 
 fn is_head(word: &str, heads: &[&str]) -> bool {
-    let b = command_base(word);
+    // Any case: macOS file systems find `SED` as `sed` (G6R4). Folded text
+    // is lowercase already.
+    let b = command_base(word).to_ascii_lowercase();
+    let b = b.as_str();
     heads.contains(&b) || WRAPPERS.contains(&b) || SHELLS.contains(&b) || b == "eval"
 }
 
@@ -171,7 +175,7 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<Vec<String
         let Some(first) = words.first() else {
             return;
         };
-        let head = command_base(first).to_string();
+        let head = command_base(first).to_ascii_lowercase();
         let rest: Vec<String> = words[1..].to_vec();
         if heads.contains(&head.as_str()) {
             let mut c = vec![head];
@@ -1111,7 +1115,7 @@ fn has_c_flag(args: &[String]) -> bool {
         if w == "--" || !(w.starts_with('-') || w.starts_with('+')) {
             return false;
         }
-        if matches!(w, "-o" | "+o" | "--rcfile" | "--init-file") {
+        if matches!(w, "-o" | "+o" | "-O" | "+O" | "--rcfile" | "--init-file") {
             i += 2;
             continue;
         }

@@ -1754,13 +1754,6 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
     // E1R-2: `echo \u0027; rm -rf /; echo \u0027` read as one quoted word).
     let escaped = decoded != call.input_text;
     let plain = decoded.is_ascii() && !escaped;
-    // G6RR-1: a character the fold turns into a blank, a shell symbol or
-    // nothing reads one way to the splitters and another to the shell.
-    let fold_hides = if decoded.is_ascii() {
-        None
-    } else {
-        char_fold_hides(&decoded)
-    };
     let folded = fold_text(&decoded);
     if let Some(key) = reject_hit(&folded) {
         return decide(
@@ -1897,7 +1890,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
             &folded,
             plain,
             escaped,
-            fold_hides,
+            &decoded,
             crate::command::command_reason(&words_of(rule)),
         );
         if d.action == Action::Allow {
@@ -2006,7 +1999,7 @@ pub fn evaluate(policy: &PolicyFile, call: &Call) -> Decision {
         &folded,
         plain,
         escaped,
-        fold_hides,
+        &decoded,
         rule_reason(winner),
     )
 }
@@ -2033,9 +2026,16 @@ fn allow_steps(
     folded: &str,
     plain: bool,
     escaped: bool,
-    fold_hides: Option<char>,
+    raw: &str,
     reason: String,
 ) -> Decision {
+    // G6RR-1: a character the fold turns into a blank, a shell symbol or
+    // nothing reads one way to the splitters and another to the shell.
+    let fold_hides = if raw.is_ascii() {
+        None
+    } else {
+        char_fold_hides(raw)
+    };
     let decide =
         |action: Action, step: Step<'_>, why: String| decision(normalized, action, step, why);
     // Control files before shell text (contract, section 4, step 7).
@@ -2178,7 +2178,9 @@ fn allow_steps(
         // G6 part 1: a program that runs a command it is given as text
         // (sed's `e`, awk's `system`, `find -exec`, ...), which the line
         // would otherwise show as data.
-        if let Some(program) = crate::program_text::program_text(folded) {
+        // Options are read from the text before the fold, where `-P` and
+        // `-p` differ (G6R4); names and variables from the folded text.
+        if let Some(program) = crate::program_text::program_text(folded, raw) {
             return decide(
                 Action::Ask,
                 Step::ProgramText,
