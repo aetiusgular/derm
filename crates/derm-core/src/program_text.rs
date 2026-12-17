@@ -173,11 +173,43 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
             .into_iter()
             .filter_map(|w| w.into_iter().find(|x| !x.contains('=')))
             .collect();
+        // The first word after reserved words and `time` (G6R13-1:
+        // `then for ...`, `time -p while ...`).
+        let reserved = |x: &str| {
+            matches!(
+                x,
+                "then"
+                    | "else"
+                    | "elif"
+                    | "do"
+                    | "time"
+                    | "-p"
+                    | "!"
+                    | "{"
+                    | "if"
+                    | "fi"
+                    | "done"
+                    | "esac"
+                    | "("
+            )
+        };
+        let leads: Vec<String> = crate::installs::parse::commands(folded)
+            .into_iter()
+            .filter_map(|w| w.into_iter().find(|x| !x.contains('=') && !reserved(x)))
+            .collect();
         let looped = firsts
             .iter()
+            .chain(leads.iter())
             .any(|w| matches!(w.as_str(), "for" | "while" | "until" | "select" | "trap"));
         let physical = folded.contains("set -p")
             || folded.contains("physical")
+            || crate::command::head_commands(folded, &["set"])
+                .iter()
+                .any(|w| {
+                    w[1..]
+                        .iter()
+                        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
+                })
             || crate::command::head_commands(folded, &["cd", "pushd"])
                 .iter()
                 .any(|w| {
@@ -203,6 +235,15 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                 .filter(|w| is_move(w))
                 .map(|w| moved(None, w, physical))
                 .collect();
+            // A trap's string, past `--` (G6R13-2). A `cd` inside one can
+            // run before any write (DEBUG, ERR, RETURN; G6R13-3).
+            let traps: Vec<String> = head_commands_fed(text, &["trap"])
+                .into_iter()
+                .filter_map(|(t, _)| t[1..].iter().find(|a| a.as_str() != "--").cloned())
+                .collect();
+            let trap_moves = traps.iter().any(|s| {
+                !crate::command::head_commands_in_order(s, &["cd", "pushd", "popd"]).is_empty()
+            });
             let mut cur: Option<Where> = None;
             let mut seen: Vec<Where> = Vec::new();
             for w in &commands {
@@ -221,6 +262,9 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                 } else {
                     seen.iter().collect()
                 };
+                if trap_moves {
+                    return Some(format!("cd` before `{}", w[0]));
+                }
                 for wh in wheres {
                     if changed || !where_ok(wh, w) {
                         return Some(format!("cd` before `{}", w[0]));
@@ -229,15 +273,12 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
             }
             // A trap's command runs at exit, after every `cd` on the line
             // (G6R12-b2).
-            for (t, _) in head_commands_fed(text, &["trap"]) {
-                let Some(s) = t.get(1) else {
-                    continue;
-                };
+            for s in &traps {
                 for iw in crate::command::head_commands_in_order(s, &heads) {
                     if is_move(&iw) || !writes_at(&iw) {
                         continue;
                     }
-                    if changed || alone.iter().any(|wh| !where_ok(wh, &iw)) {
+                    if changed || trap_moves || alone.iter().any(|wh| !where_ok(wh, &iw)) {
                         return Some(format!("cd` before `{}", iw[0]));
                     }
                 }
@@ -1579,6 +1620,7 @@ fn writes_here(words: &[String]) -> bool {
 
 /// The folder a shell is in after a `cd`, as far as the text shows
 /// (G6R11).
+#[derive(Clone)]
 enum Where {
     /// No target, `-`, or an earlier unknown folder.
     Unknown,
@@ -1596,6 +1638,14 @@ enum Where {
 fn moved(cur: Option<&Where>, words: &[String], physical: bool) -> Where {
     if words[0] == "popd" {
         return Where::Unknown;
+    }
+    // `pushd -n` adds to the stack without moving (G6R13-4).
+    if words[0] == "pushd"
+        && words[1..]
+            .iter()
+            .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('n'))
+    {
+        return cur.cloned().unwrap_or(Where::Inside(Vec::new()));
     }
     let Some(t) = words[1..]
         .iter()
@@ -1696,7 +1746,7 @@ fn env_chdir(args: &[String], c: char) -> Option<String> {
                     None => args.get(i + 1).cloned(),
                 };
             }
-            if name.len() >= 2 && "split-string".starts_with(name) {
+            if !name.is_empty() && "split-string".starts_with(name) {
                 let v = match value {
                     Some(v) => Some(v.to_string()),
                     None => {
@@ -1710,7 +1760,10 @@ fn env_chdir(args: &[String], c: char) -> Option<String> {
                 i += 1;
                 continue;
             }
-            if value.is_none() && !name.is_empty() && "unset".starts_with(name) {
+            if value.is_none()
+                && !name.is_empty()
+                && ("unset".starts_with(name) || "argv0".starts_with(name))
+            {
                 i += 1;
             }
             i += 1;
@@ -1738,7 +1791,7 @@ fn env_chdir(args: &[String], c: char) -> Option<String> {
                     }
                     break;
                 }
-                if ch == 'u' {
+                if ch == 'u' || ch == 'a' {
                     if rest.is_empty() {
                         i += 1;
                     }
@@ -1754,10 +1807,16 @@ fn env_chdir(args: &[String], c: char) -> Option<String> {
     while j < args.len() && args[j].contains('=') && !args[j].starts_with('-') {
         j += 1;
     }
-    match args.get(j) {
-        Some(p) if p.rsplit('/').next() == Some("env") => env_chdir(&args[j + 1..], c),
-        _ => None,
+    // An `env` further on, as the command or behind another wrapper
+    // (`env -i nice env -C /etc ...`; G6R13-7).
+    for k in j..args.len() {
+        if args[k].rsplit('/').next() == Some("env") {
+            if let Some(d) = env_chdir(&args[k + 1..], c) {
+                return Some(d);
+            }
+        }
     }
+    None
 }
 
 /// The archive a tar that creates, appends or updates writes (`-cf a.tar`,

@@ -746,7 +746,7 @@ fn reads_program(words: &[String]) -> bool {
             if b == "env" {
                 let split = w[1..].iter().find_map(|x| {
                     x.split_once('=')
-                        .filter(|(n, _)| n.len() >= 4 && "--split-string".starts_with(*n))
+                        .filter(|(n, _)| n.len() >= 3 && "--split-string".starts_with(*n))
                         .map(|(_, v)| v.to_string())
                 });
                 if let Some(v) = split {
@@ -759,7 +759,7 @@ fn reads_program(words: &[String]) -> bool {
                 "nice" => &["-n", "--adjustment"],
                 // `-S` (folded `-s`) splits its string into the command: not a
                 // value to skip (G6R11-a2).
-                "env" => &["-u", "--unset", "-c", "--chdir"],
+                "env" => &["-u", "--unset", "-c", "--chdir", "-a", "--argv0"],
                 "timeout" => &["-s", "--signal", "-k", "--kill-after"],
                 "exec" => &["-a"],
                 "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
