@@ -1526,6 +1526,22 @@ mod tests {
     }
 
     #[test]
+    fn the_eleventh_review_s_taint_cases() {
+        // G6R11-a2 (a regression): `env -S` (folded `-s`) does not take
+        // `sh` as a value. G6R11-b6, -b7: long options and assignments.
+        for cmd in [
+            "{ env -s sh; } < x.sh",
+            "{ sudo --user root sh; } < x.sh",
+            "{ pkexec --user root sh; } < x.sh",
+            "{ sudo foo=1 sh; } < x.sh",
+            "{ stdbuf --output 0 sh; } < x.sh",
+            "{ ionice --class 3 sh; } < x.sh",
+        ] {
+            assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+    }
+
+    #[test]
     fn a_program_read_from_an_input_file_is_run() {
         // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
         // research note CP item 3).
