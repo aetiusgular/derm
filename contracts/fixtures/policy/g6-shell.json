@@ -5308,6 +5308,318 @@
     "action": "allow"
    },
    "note": "G6R12 guard: a && chain joins"
+  },
+  {
+   "id": 9884,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "if :; then for i in 1 2; do rm -rf x; cd ..; done; fi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: a loop after then"
+  },
+  {
+   "id": 9885,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "if false; then :; else for i in 1 2; do rm -rf x; cd ..; done; fi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: a loop after else"
+  },
+  {
+   "id": 9886,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "if false; then :; elif :; then until false; do rm -rf x; cd ..; done; fi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: a loop after elif then"
+  },
+  {
+   "id": 9887,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "time for i in 1 2; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: a loop after time"
+  },
+  {
+   "id": 9888,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "time -p for i in 1 2; do rm -rf x; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: a loop after time -p"
+  },
+  {
+   "id": 9889,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "time while :; do find . -delete; cd ..; done"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: while after time"
+  },
+  {
+   "id": 9890,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "if :; then select i in a; do tar xf a.tar; cd ..; done; fi"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-1: select after then"
+  },
+  {
+   "id": 9891,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "trap -- 'rm -rf x' EXIT; cd .."
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-2: trap --"
+  },
+  {
+   "id": 9892,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "trap -- 'tar xf a.tar' EXIT; cd .."
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-2: trap -- with tar"
+  },
+  {
+   "id": 9893,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "trap 'cd ..' DEBUG; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-3: a cd in a DEBUG trap"
+  },
+  {
+   "id": 9894,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "trap 'cd ..' ERR; false; rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-3: a cd in an ERR trap"
+  },
+  {
+   "id": 9895,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "pushd -n sub && cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-4: pushd -n does not move"
+  },
+  {
+   "id": 9896,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -a foo -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-5: env -a takes a value"
+  },
+  {
+   "id": 9897,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env --argv0 foo -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-5: env --argv0 takes a value"
+  },
+  {
+   "id": 9898,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -S '-a foo -C /etc' rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-5: -a inside -S"
+  },
+  {
+   "id": 9899,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env --s '-C /etc' rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-6: --s is --split-string"
+  },
+  {
+   "id": 9900,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env --s='-C /etc rm -rf x'"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-6: --s= is --split-string"
+  },
+  {
+   "id": 9901,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -i nice env -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-7: env through nice"
+  },
+  {
+   "id": 9902,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -i timeout 5 env -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-7: env through timeout"
+  },
+  {
+   "id": 9903,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env -i sudo env -C /etc rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-7: env through sudo"
+  },
+  {
+   "id": 9904,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set -eP && cd sub && cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-8: set -P bundled"
+  },
+  {
+   "id": 9905,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set -o errexit -P && cd sub && cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R13-8: set -P after -o"
+  },
+  {
+   "id": 9906,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set -e && cd sub && cd .. && rm -rf x"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R13 guard: set -e is not physical"
+  },
+  {
+   "id": 9907,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "env LANG=C ls -la"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R13 guard: plain env"
   }
  ]
 }

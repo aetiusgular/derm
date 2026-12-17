@@ -1594,6 +1594,9 @@ mod tests {
             "{ sudo --g wheel sh; } < x.sh",
             "{ stdbuf --o 0 sh; } < x.sh",
             "{ env --split-string=sh; } < x.sh",
+            // G6R13: env -a takes a value; --s is --split-string.
+            "{ env -a foo sh; } < x.sh",
+            "{ env --s=sh; } < x.sh",
         ] {
             assert!(read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
         }
