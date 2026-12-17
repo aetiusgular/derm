@@ -1261,8 +1261,73 @@ pub struct WritePath {
 /// The folders `tar -C`/`--directory` changes into and the start paths of
 /// `find ... -delete`, read from the text as written (case kept).
 pub fn write_paths(raw: &str) -> Vec<WritePath> {
-    let _ = raw;
-    Vec::new()
+    let mut out = Vec::new();
+    for words in crate::command::head_commands(raw, &["find", "tar", "gtar", "bsdtar"]) {
+        let args = &words[1..];
+        if words[0] == "find" {
+            let mut s = 0;
+            while s < args.len() && matches!(args[s].as_str(), "-H" | "-L" | "-P") {
+                s += 1;
+            }
+            if args.get(s).map(String::as_str) == Some("--") {
+                s += 1;
+            }
+            let starts: Vec<&String> = args[s..]
+                .iter()
+                .take_while(|a| !a.starts_with('-') && !matches!(a.as_str(), "(" | "!" | ")"))
+                .collect();
+            if args.iter().any(|a| a == "-delete") {
+                out.extend(starts.into_iter().map(|p| WritePath {
+                    path: p.clone(),
+                    whole: false,
+                }));
+            }
+            continue;
+        }
+        let mut i = 0;
+        while i < args.len() {
+            let a = args[i].as_str();
+            if a == "--" {
+                break;
+            }
+            let v = if let Some(v) = a.strip_prefix("--directory=") {
+                Some(v.to_string())
+            } else if a == "--directory" {
+                i += 1;
+                args.get(i).cloned()
+            } else if a.starts_with('-') && !a.starts_with("--") {
+                a[1..].find('C').map(|k| {
+                    let rest = &a[2 + k..];
+                    if rest.is_empty() {
+                        i += 1;
+                        args.get(i).cloned().unwrap_or_default()
+                    } else {
+                        rest.to_string()
+                    }
+                })
+            } else {
+                None
+            };
+            if let Some(v) = v.filter(|v| !v.is_empty()) {
+                out.push(WritePath {
+                    path: v,
+                    whole: true,
+                });
+            }
+            i += 1;
+        }
+    }
+    // `head_commands` reads the text as written and with backslashes
+    // removed, so a command can come twice.
+    let mut seen: Vec<WritePath> = Vec::new();
+    out.retain(|w| {
+        let new = !seen.contains(w);
+        if new {
+            seen.push(w.clone());
+        }
+        new
+    });
+    out
 }
 
 #[cfg(test)]

@@ -17,8 +17,75 @@ pub fn check(
     cwd: Option<&Path>,
     folders: &[PathBuf],
 ) -> Option<String> {
-    let _ = (normalized, text, cwd, folders);
+    if !derm_core::policy::SHELL_TOOLS.contains(&normalized) {
+        return None;
+    }
+    let mut roots: Vec<PathBuf> = folders
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(cwd)
+        .filter_map(|f| fs::canonicalize(f).ok())
+        .collect();
+    roots.extend(fs::canonicalize("/tmp").ok());
+    for wp in derm_core::program_text::write_paths(text) {
+        if wp.path.starts_with('~') {
+            continue; // asks in the program-text step already
+        }
+        let base = match cwd {
+            Some(c) => c,
+            None if wp.path.starts_with('/') => Path::new("/"),
+            None => continue, // a relative path with no cwd: nothing to resolve against
+        };
+        let lexical = super::patch_paths::lexical(base, &wp.path);
+        let (followed, name) = if wp.whole {
+            (lexical.clone(), None)
+        } else {
+            match (lexical.parent(), lexical.file_name()) {
+                (Some(p), Some(n)) => (p.to_path_buf(), Some(n.to_owned())),
+                _ => continue,
+            }
+        };
+        let mut resolved = resolve(&followed);
+        if let Some(n) = name {
+            resolved.push(n);
+        }
+        if resolved == lexical {
+            continue; // no link on the way: the program-text step read it as it is
+        }
+        if !roots.iter().any(|r| resolved.starts_with(r)) {
+            return Some(
+                "command writes through a link that leads outside the folder: `find` or `tar`"
+                    .to_string(),
+            );
+        }
+    }
     None
+}
+
+/// `p` with every link on the way followed: the nearest part that exists,
+/// canonicalized, with the parts that do not exist yet put back.
+fn resolve(p: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = fs::canonicalize(&cur) {
+            let mut out = c;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        match (
+            cur.file_name().map(|n| n.to_owned()),
+            cur.parent().map(Path::to_path_buf),
+        ) {
+            (Some(n), Some(parent)) => {
+                rest.push(n);
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
