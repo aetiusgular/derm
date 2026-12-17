@@ -1136,11 +1136,46 @@ fn reads_its_input(program: &str, args: &[String]) -> bool {
 pub fn stdin_program(folded: &str) -> Option<String> {
     let plain = folded.replace('\\', "");
     for text in [folded, plain.as_str()] {
-        if let Some(p) = stdin_walk(&text.replace('`', "\n"), 0, Feed::default()) {
+        let text = text.replace('`', "\n");
+        if let Some(p) = stdin_walk(&text, 0, Feed::default()) {
             return Some(p);
+        }
+        // G6R10-b4: a pipe, here-string or here-document into a function the
+        // line defines (`f() ( sh ); cat x.sh | f`): its body may read its
+        // input as a program.
+        let names = function_names(&text);
+        if !names.is_empty() {
+            for (words, feed) in fed_commands(&text, Feed::default()) {
+                let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+                if fed && words.first().is_some_and(|w| names.contains(w)) {
+                    return Some(words[0].clone());
+                }
+            }
         }
     }
     None
+}
+
+/// The names of the shell functions the text defines: `name()`,
+/// `name ()` and `function name`.
+fn function_names(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if let Some(n) = w.strip_suffix("()").filter(|n| !n.is_empty()) {
+            out.push(n.to_string());
+        } else if *w == "()" && i > 0 {
+            out.push(words[i - 1].to_string());
+        } else if *w == "function" {
+            if let Some(n) = words.get(i + 1) {
+                out.push(n.trim_end_matches("()").to_string());
+            }
+        }
+    }
+    out
 }
 
 /// `base` is what feeds the whole text: a `-c`, `env -S` or `eval` string
@@ -1242,7 +1277,13 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
             let mut i = 0;
             while i < rest.len() {
                 let w = rest[i].as_str();
-                if valued(w) {
+                // A short cluster ending in a letter that takes a value
+                // (`-qM host`; G6R10-b6).
+                let cluster = w.starts_with('-')
+                    && !w.starts_with("--")
+                    && w.len() > 2
+                    && w.ends_with(['m', 'e', 'h', 'p', 'o', 'n']);
+                if valued(w) || cluster {
                     i += 2;
                     continue;
                 }
@@ -1256,7 +1297,8 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
                 let runs_shell = words.len() <= 2
                     || words.get(2).is_some_and(|p| {
                         let b = command_base(p);
-                        SHELLS.contains(&b) || interpreter(b) || b == "env"
+                        // A wrapper as the program runs one too (G6R10-b6).
+                        SHELLS.contains(&b) || interpreter(b) || WRAPPERS.contains(&b)
                     });
                 if fed && runs_shell {
                     return Some(head);
@@ -1360,9 +1402,10 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         if head == "systemd-run" {
             let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
             if fed
-                && rest
-                    .iter()
-                    .any(|w| w == "-s" || (w.len() >= 4 && "--shell".starts_with(w.as_str())))
+                && rest.iter().any(|w| {
+                    (w.starts_with('-') && !w.starts_with("--") && w.contains('s'))
+                        || (w.len() >= 4 && "--shell".starts_with(w.as_str()))
+                })
             {
                 return Some(head);
             }

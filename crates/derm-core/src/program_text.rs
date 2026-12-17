@@ -139,23 +139,91 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
     if let Some(v) = run_var(folded) {
         return Some(format!("{v}="));
     }
-    // G6R9-1: a `cd` or `pushd` moves where a later tar extract or find
-    // -delete writes. A target outside the folder asks, as the same path
-    // given to -C or as a start path does; so do `cd`, `cd -` and `cd ~`.
+    // G6R9-1, G6R10: a `cd` or `pushd` before a write moves where it
+    // writes: a tar extract, a tar that writes a relative archive, find
+    // -delete, rm, rmdir, unlink. A target outside the folder asks, as the
+    // same path given to -C does; so do `cd`, `cd -` and `cd ~`, and any
+    // `cd` on a line that sets `CDPATH` or `cdable_vars`, which change where
+    // a plain name leads. A `cd` after the last write moves nothing.
     {
-        let commands = head_commands_fed(folded, &["find", "tar", "gtar", "bsdtar", "cd", "pushd"]);
-        if commands.iter().any(|(w, _)| writes_here(w)) {
-            for (w, _) in commands
-                .iter()
-                .filter(|(w, _)| matches!(w[0].as_str(), "cd" | "pushd"))
-            {
-                match w[1..]
-                    .iter()
-                    .find(|a| !a.starts_with('-') || a.as_str() == "-")
-                {
-                    Some(t) if t != "-" && !outside(t) => {}
-                    _ => return Some(format!("{}` before `tar` or `find -delete", w[0])),
+        let heads = [
+            "find", "tar", "gtar", "bsdtar", "rm", "rmdir", "unlink", "cd", "pushd",
+        ];
+        let changed = folded.contains("cdpath") || folded.contains("cdable_vars");
+        let plain = folded.replace('\\', "");
+        for text in [folded, plain.as_str()] {
+            let mut moves: Vec<Vec<String>> = Vec::new();
+            for w in crate::command::head_commands_in_order(text, &heads) {
+                if matches!(w[0].as_str(), "cd" | "pushd") {
+                    moves.push(w);
+                    continue;
                 }
+                let archive = matches!(w[0].as_str(), "tar" | "gtar" | "bsdtar")
+                    && tar_archive_written(&w[1..]).is_some_and(|a| !a.starts_with('/'));
+                if !writes_here(&w) && !archive {
+                    continue;
+                }
+                let rm = matches!(w[0].as_str(), "rm" | "rmdir" | "unlink");
+                for m in &moves {
+                    let target = m[1..]
+                        .iter()
+                        .find(|a| !a.starts_with('-') || a.as_str() == "-");
+                    let ok = !changed
+                        && target.is_some_and(|t| {
+                            if t == "-" {
+                                false
+                            } else if rm && t.starts_with('/') && !t.split('/').any(|c| c == "..") {
+                                // An absolute folder before rm: each operand
+                                // there is judged by step 7e's classes, as
+                                // if written whole (`cd /app && rm -f x`
+                                // passes, `cd /etc && rm -rf x` asks).
+                                w[1..].iter().filter(|a| !a.starts_with('-')).all(|a| {
+                                    crate::destructive::classify(&format!("{t}/{a}")).is_none()
+                                })
+                            } else {
+                                !outside(t)
+                            }
+                        });
+                    if !ok {
+                        return Some(format!("{}` before `{}", m[0], w[0]));
+                    }
+                }
+            }
+        }
+        // `env -C dir cmd`, `env --chdir=dir cmd` (G6R10-b2; the fold reads
+        // `-C` as `-c`).
+        for (w, _) in head_commands_fed(folded, &["env"]) {
+            let mut dir: Option<String> = None;
+            let mut i = 1;
+            while i < w.len() {
+                let a = w[i].as_str();
+                if a == "-c" || a == "--chdir" {
+                    dir = w.get(i + 1).cloned();
+                    i += 2;
+                    continue;
+                }
+                if let Some(v) = a.strip_prefix("--chdir=") {
+                    dir = Some(v.to_string());
+                } else if let Some(v) = a.strip_prefix("-c").filter(|v| !v.is_empty()) {
+                    dir = Some(v.to_string());
+                } else if !a.starts_with('-') && !a.contains('=') {
+                    break;
+                }
+                i += 1;
+            }
+            let Some(d) = dir else {
+                continue;
+            };
+            let mut inner = w[i..].to_vec();
+            if let Some(first) = inner.first_mut() {
+                *first = first.rsplit('/').next().unwrap_or(first).to_string();
+            }
+            let archive = inner
+                .first()
+                .is_some_and(|h| matches!(h.as_str(), "tar" | "gtar" | "bsdtar"))
+                && tar_archive_written(&inner[1..]).is_some();
+            if !inner.is_empty() && (writes_here(&inner) || archive) && (d == "-" || outside(&d)) {
+                return Some(format!("env` before `{}", inner[0]));
             }
         }
     }
@@ -1318,109 +1386,145 @@ pub struct WritePath {
 pub fn write_paths(raw: &str) -> Vec<WritePath> {
     let mut out: Vec<WritePath> = Vec::new();
     let plain = raw.replace('\\', "");
-    let heads = ["find", "tar", "gtar", "bsdtar", "cd", "pushd"];
+    let heads = [
+        "find", "tar", "gtar", "bsdtar", "rm", "rmdir", "unlink", "cd", "pushd",
+    ];
     for text in [raw, plain.as_str()] {
         let commands = crate::command::head_commands_in_order(text, &heads);
         let writes = commands.iter().any(|w| writes_here(w));
-        // The folder later relative paths are read against, as `cd` and
-        // `pushd` move it (G6R8-6, G6R9-6).
-        let mut cwd: Option<String> = None;
-        for words in &commands {
-            let args = &words[1..];
-            match words[0].as_str() {
-                "cd" | "pushd" => {
-                    let Some(t) = args.iter().find(|a| !a.starts_with('-')) else {
-                        continue;
-                    };
-                    let p = join(cwd.as_deref(), t);
-                    if writes {
-                        out.push(WritePath {
-                            path: p.clone(),
-                            whole: true,
-                        });
-                    }
-                    cwd = Some(p);
-                }
-                "find" => {
-                    if !args.iter().any(|a| a == "-delete") {
-                        continue;
-                    }
-                    let mut s = 0;
-                    while s < args.len() && matches!(args[s].as_str(), "-H" | "-L" | "-P") {
-                        s += 1;
-                    }
-                    if args.get(s).map(String::as_str) == Some("--") {
-                        s += 1;
-                    }
-                    for p in args[s..].iter().take_while(|a| {
-                        !a.starts_with('-') && !matches!(a.as_str(), "(" | "!" | ")")
-                    }) {
-                        out.push(WritePath {
-                            path: join(cwd.as_deref(), p),
-                            whole: false,
-                        });
-                    }
-                }
-                _ => {
-                    let mut dir = cwd.clone();
-                    let mut i = 0;
-                    // An old-style first word (`xCf dir a.tar`): each letter
-                    // that takes a value takes the next word, in order
-                    // (G6R9-5).
-                    if let Some(first) = args.first().filter(|a| !a.starts_with('-')) {
-                        let mut j = 1;
-                        for ch in first.chars() {
-                            if "fbCKNTXgVHIL".contains(ch) {
-                                if ch == 'C' {
-                                    if let Some(v) = args.get(j) {
-                                        let p = join(dir.as_deref(), v);
-                                        dir = Some(p.clone());
-                                        out.push(WritePath {
-                                            path: p,
-                                            whole: true,
-                                        });
-                                    }
-                                }
-                                j += 1;
-                            }
-                        }
-                        i = j;
-                    }
-                    while i < args.len() {
-                        let a = args[i].as_str();
-                        if a == "--" {
-                            break;
-                        }
-                        let v = if let Some(v) = a.strip_prefix("--directory=") {
-                            Some(v.to_string())
-                        } else if a == "--directory" {
-                            i += 1;
-                            args.get(i).cloned()
-                        } else if a.starts_with('-') && !a.starts_with("--") {
-                            a[1..].find('C').map(|k| {
-                                let rest = &a[2 + k..];
-                                if rest.is_empty() {
-                                    i += 1;
-                                    args.get(i).cloned().unwrap_or_default()
-                                } else {
-                                    rest.to_string()
-                                }
-                            })
-                        } else {
-                            None
+        // Read once with every `cd` applied and once with none: a `cd` may
+        // not run (`cd nope; ...`, `cd a || ...`) or may run in a subshell
+        // (`(cd a) && ...`; G6R10-a2).
+        for track in [true, false] {
+            let mut cwd: Option<String> = None;
+            for words in &commands {
+                let args = &words[1..];
+                let base = if track { cwd.clone() } else { None };
+                match words[0].as_str() {
+                    "cd" | "pushd" => {
+                        let Some(t) = args.iter().find(|a| !a.starts_with('-')) else {
+                            continue;
                         };
-                        if let Some(v) = v.filter(|v| !v.is_empty()) {
-                            // A relative `-C` is relative to the one before
-                            // it, or to the `cd` (G6R8-6).
-                            let p = join(dir.as_deref(), &v);
-                            dir = Some(p.clone());
+                        let p = join(base.as_deref(), t);
+                        if writes {
                             out.push(WritePath {
-                                path: p,
+                                path: p.clone(),
                                 whole: true,
                             });
                         }
-                        i += 1;
+                        cwd = Some(p);
                     }
+                    "rm" | "rmdir" | "unlink" => {}
+                    "find" => {
+                        if !args.iter().any(|a| a == "-delete") {
+                            continue;
+                        }
+                        let mut s = 0;
+                        while s < args.len() && matches!(args[s].as_str(), "-H" | "-L" | "-P") {
+                            s += 1;
+                        }
+                        if args.get(s).map(String::as_str) == Some("--") {
+                            s += 1;
+                        }
+                        for p in args[s..].iter().take_while(|a| {
+                            !a.starts_with('-') && !matches!(a.as_str(), "(" | "!" | ")")
+                        }) {
+                            out.push(WritePath {
+                                path: join(base.as_deref(), p),
+                                whole: false,
+                            });
+                        }
+                    }
+                    _ => {
+                        let mut dir = base.clone();
+                        let mut i = 0;
+                        // An old-style first word (`xCf dir a.tar`): each
+                        // letter that takes a value takes the next word, in
+                        // order (G6R9-5).
+                        if let Some(first) = args.first().filter(|a| !a.starts_with('-')) {
+                            let mut j = 1;
+                            for ch in first.chars() {
+                                if "fbCKNTXgVHIL".contains(ch) {
+                                    if ch == 'C' {
+                                        if let Some(v) = args.get(j) {
+                                            let p = join(dir.as_deref(), v);
+                                            dir = Some(p.clone());
+                                            out.push(WritePath {
+                                                path: p,
+                                                whole: true,
+                                            });
+                                        }
+                                    }
+                                    j += 1;
+                                }
+                            }
+                            i = j;
+                        }
+                        while i < args.len() {
+                            let a = args[i].as_str();
+                            if a == "--" {
+                                break;
+                            }
+                            let v = if let Some(v) = a.strip_prefix("--directory=") {
+                                Some(v.to_string())
+                            } else if a == "--directory" {
+                                i += 1;
+                                args.get(i).cloned()
+                            } else if a.starts_with('-') && !a.starts_with("--") {
+                                a[1..].find('C').map(|k| {
+                                    let rest = &a[2 + k..];
+                                    if rest.is_empty() {
+                                        i += 1;
+                                        args.get(i).cloned().unwrap_or_default()
+                                    } else {
+                                        rest.to_string()
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(v) = v.filter(|v| !v.is_empty()) {
+                                // A relative `-C` is relative to the one
+                                // before it, or to the `cd` (G6R8-6).
+                                let p = join(dir.as_deref(), &v);
+                                dir = Some(p.clone());
+                                out.push(WritePath {
+                                    path: p,
+                                    whole: true,
+                                });
+                            }
+                            i += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // `env -C dir`, `env --chdir=dir` before a write (G6R10-b2).
+        if writes {
+            for words in crate::command::head_commands_in_order(text, &["env"]) {
+                let mut i = 1;
+                while i < words.len() {
+                    let a = words[i].as_str();
+                    if a == "-C" || a == "--chdir" {
+                        if let Some(d) = words.get(i + 1) {
+                            out.push(WritePath {
+                                path: d.clone(),
+                                whole: true,
+                            });
+                        }
+                        i += 2;
+                        continue;
+                    }
+                    if let Some(v) = a
+                        .strip_prefix("--chdir=")
+                        .or_else(|| a.strip_prefix("-C").filter(|v| !v.is_empty()))
+                    {
+                        out.push(WritePath {
+                            path: v.to_string(),
+                            whole: true,
+                        });
+                    }
+                    i += 1;
                 }
             }
         }
@@ -1451,6 +1555,7 @@ fn writes_here(words: &[String]) -> bool {
     let args = &words[1..];
     match words[0].as_str() {
         "find" => args.iter().any(|a| a == "-delete"),
+        "rm" | "rmdir" | "unlink" => true,
         "tar" | "gtar" | "bsdtar" => {
             args.iter()
                 .any(|a| short_has(a, 'x') || long(a, "--extract", 4) || long(a, "--get", 4))
@@ -1460,6 +1565,61 @@ fn writes_here(words: &[String]) -> bool {
         }
         _ => false,
     }
+}
+
+/// The archive a tar that creates, appends or updates writes (`-cf a.tar`,
+/// `--file=a.tar`, old-style `cf a.tar`); not `-`, standard output
+/// (G6R10-a3).
+fn tar_archive_written(args: &[String]) -> Option<String> {
+    let modes = |s: &str| s.chars().any(|c| matches!(c, 'c' | 'r' | 'u' | 'A'));
+    let mut writes = args.iter().any(|a| {
+        long(a, "--create", 4)
+            || long(a, "--append", 4)
+            || long(a, "--update", 4)
+            || long(a, "--catenate", 4)
+            || long(a, "--concatenate", 4)
+    });
+    let mut archive: Option<String> = None;
+    let mut i = 0;
+    if let Some(first) = args.first().filter(|a| !a.starts_with('-')) {
+        writes |= modes(first);
+        let mut j = 1;
+        for ch in first.chars() {
+            if "fbCKNTXgVHIL".contains(ch) {
+                if ch == 'f' {
+                    archive = args.get(j).cloned();
+                }
+                j += 1;
+            }
+        }
+        i = j;
+    }
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            break;
+        }
+        if let Some(v) = a.strip_prefix("--file=") {
+            archive = Some(v.to_string());
+        } else if a == "--file" {
+            i += 1;
+            archive = args.get(i).cloned();
+        } else if a.starts_with('-') && !a.starts_with("--") {
+            let l = &a[1..];
+            writes |= modes(l);
+            if let Some(k) = l.find('f') {
+                let rest = &l[k + 1..];
+                archive = if rest.is_empty() {
+                    i += 1;
+                    args.get(i).cloned()
+                } else {
+                    Some(rest.to_string())
+                };
+            }
+        }
+        i += 1;
+    }
+    archive.filter(|a| writes && !a.is_empty() && a != "-")
 }
 
 #[cfg(test)]

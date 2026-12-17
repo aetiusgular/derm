@@ -742,14 +742,28 @@ fn reads_program(words: &[String]) -> bool {
                 | "setsid"
                 | "chronic"
         ) {
+            // Options that take a value, by wrapper (G6R10-b3).
+            let valued: &[&str] = match b {
+                "nice" => &["-n", "--adjustment"],
+                "env" => &["-u", "--unset", "-c", "--chdir", "-s", "--split-string"],
+                "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+                "exec" => &["-a"],
+                "stdbuf" => &["-i", "-o", "-e"],
+                "ionice" => &["-c", "-n", "-p"],
+                _ => &[],
+            };
             let mut k = 1;
             while k < w.len() && (w[k].starts_with('-') || w[k].contains('=')) {
-                k += 1;
+                k += if valued.contains(&w[k].as_str()) {
+                    2
+                } else {
+                    1
+                };
             }
             if b == "timeout" && k < w.len() {
                 k += 1;
             }
-            w = &w[k..];
+            w = w.get(k..).unwrap_or(&[]);
             continue;
         }
         break;
@@ -762,17 +776,22 @@ fn reads_program(words: &[String]) -> bool {
         }
         None => match head {
             "su" | "script" | "sg" | "runuser" => true,
-            "sudo" | "doas" | "run0" | "pkexec" => !has_command(&w[1..]),
+            "sudo" | "doas" | "run0" | "pkexec" => match command_at(&w[1..]) {
+                None => true,
+                // `{ sudo sh; } < x.sh`: the command reads the input
+                // (G6R10-a1).
+                Some(k) => reads_program(&w[1 + k..]),
+            },
             "machinectl" => w.iter().any(|x| x == "shell"),
             _ => false,
         },
     }
 }
 
-/// Whether sudo's (doas's, run0's, pkexec's) words name a command after
+/// Where sudo's (doas's, run0's, pkexec's) command starts after
 /// their options; an option letter that may take a value takes the next
 /// word when it is not an option (the text is folded).
-fn has_command(args: &[String]) -> bool {
+fn command_at(args: &[String]) -> Option<usize> {
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -783,33 +802,38 @@ fn has_command(args: &[String]) -> bool {
                 i += 1;
             }
         } else if !a.starts_with('-') {
-            return true;
+            return Some(i);
         }
         i += 1;
     }
-    false
+    None
 }
 
 /// A path that names a descriptor of the process (`/dev/stdin`,
 /// `/dev/fd/3`, `/proc/self/fd/0`, `/proc/thread-self/fd/0`), with `//`
 /// and `/./` read as the kernel reads them (G6R9-3).
 fn input_name(p: &str) -> bool {
-    if !p.starts_with('/') {
-        return false;
-    }
     let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    let parts: Vec<&str> = p
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    match parts.as_slice() {
-        ["dev", "stdin"] => true,
-        ["dev", "fd", n] => digits(n),
-        ["proc", who, "fd", n] => {
-            (*who == "self" || *who == "thread-self" || digits(who)) && digits(n)
+    let mut parts: Vec<&str> = Vec::new();
+    for s in p.split('/') {
+        match s {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(s),
         }
-        _ => false,
     }
+    // A relative name (`../../dev/stdin`) is matched by its end
+    // (G6R10-b5).
+    let n = parts.len();
+    let tail = |k: usize| if n >= k { &parts[n - k..] } else { &parts[..0] };
+    matches!(tail(2), ["dev", "stdin"])
+        || matches!(tail(3), ["dev", "fd", d] if digits(d))
+        || matches!(
+            tail(4),
+            ["proc", who, "fd", d] if (*who == "self" || *who == "thread-self" || digits(who)) && digits(d)
+        )
 }
 
 /// `-c <string>` of a shell, as `derm_core::command` reads it.

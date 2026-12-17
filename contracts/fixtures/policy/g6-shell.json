@@ -4853,6 +4853,32 @@
     "action": "allow"
    },
    "note": "G6R10 guard: a tar create inside the project"
+  },
+  {
+   "id": 9849,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /etc && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R10: rm after a cd to a system folder, judged by step 7e's classes"
+  },
+  {
+   "id": 9850,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd /app && rm -f report.jsonl.bak"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R10 guard: rm after a cd to the project's absolute folder (run D)"
   }
  ]
 }
