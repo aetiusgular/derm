@@ -1165,7 +1165,8 @@ fn function_names(text: &str) -> Vec<String> {
         .collect();
     let mut out = Vec::new();
     for (i, w) in words.iter().enumerate() {
-        if let Some(n) = w.strip_suffix("()").filter(|n| !n.is_empty()) {
+        // `f()`, and `f()(sh)` written as one word (G6R11-b5).
+        if let Some(n) = w.find("()").map(|k| &w[..k]).filter(|n| !n.is_empty()) {
             out.push(n.to_string());
         } else if *w == "()" && i > 0 {
             out.push(words[i - 1].to_string());

@@ -349,11 +349,11 @@ fn wrapper_values(head: &str) -> Option<&'static [&'static str]> {
         "env" => &["-u", "-C", "--unset", "--chdir"],
         "timeout" => &["-s", "--signal", "-k", "--kill-after"],
         "nice" => &["-n", "--adjustment"],
-        "ionice" => &["-c", "-n", "-p"],
+        "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
         "xargs" => &[
             "-n", "-I", "-i", "-P", "-L", "-l", "-d", "-a", "-E", "-e", "-s",
         ],
-        "stdbuf" => &["-i", "-o", "-e"],
+        "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
         "taskset" | "chrt" => &[],
         "command" | "exec" | "builtin" | "nohup" | "time" | "chronic" | "unbuffer" | "npx"
         | "bunx" | "pnpx" | "corepack" | "busybox" => &[],
@@ -745,11 +745,13 @@ fn reads_program(words: &[String]) -> bool {
             // Options that take a value, by wrapper (G6R10-b3).
             let valued: &[&str] = match b {
                 "nice" => &["-n", "--adjustment"],
-                "env" => &["-u", "--unset", "-c", "--chdir", "-s", "--split-string"],
+                // `-S` (folded `-s`) splits its string into the command: not a
+                // value to skip (G6R11-a2).
+                "env" => &["-u", "--unset", "-c", "--chdir"],
                 "timeout" => &["-s", "--signal", "-k", "--kill-after"],
                 "exec" => &["-a"],
-                "stdbuf" => &["-i", "-o", "-e"],
-                "ionice" => &["-c", "-n", "-p"],
+                "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+                "ionice" => &["-c", "-n", "-p", "--class", "--classdata", "--pid"],
                 _ => &[],
             };
             let mut k = 1;
@@ -792,18 +794,43 @@ fn reads_program(words: &[String]) -> bool {
 /// their options; an option letter that may take a value takes the next
 /// word when it is not an option (the text is folded).
 fn command_at(args: &[String]) -> Option<usize> {
+    // sudo's, doas's, run0's and pkexec's long options that take a value
+    // as the next word (G6R11-b6).
+    const LONG: &[&str] = &[
+        "--user",
+        "--group",
+        "--chdir",
+        "--role",
+        "--type",
+        "--host",
+        "--prompt",
+        "--other-user",
+        "--close-from",
+        "--command-timeout",
+        "--login-class",
+    ];
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
-        if let Some(l) = a.strip_prefix('-').filter(|_| !a.starts_with("--")) {
-            if l.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't', 'a'])
-                && args.get(i + 1).is_some_and(|n| !n.starts_with('-'))
+        let next_value = args.get(i + 1).is_some_and(|n| !n.starts_with('-'));
+        if a == "--" {
+            return (i + 1 < args.len()).then_some(i + 1);
+        } else if a.starts_with("--") {
+            if !a.contains('=')
+                && a.len() >= 4
+                && LONG.iter().any(|l| l.starts_with(a))
+                && next_value
             {
                 i += 1;
             }
-        } else if !a.starts_with('-') {
+        } else if let Some(l) = a.strip_prefix('-') {
+            if l.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't', 'a']) && next_value {
+                i += 1;
+            }
+        } else if !a.contains('=') {
             return Some(i);
         }
+        // `sudo foo=1 sh`: an assignment before the command is skipped.
         i += 1;
     }
     None
