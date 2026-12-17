@@ -170,11 +170,24 @@ pub fn head_commands(folded: &str, heads: &[&str]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Where xargs or parallel put the words they add to a command (G6R6-4,
+/// research note CP item 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Added {
+    /// None: every word is on the line.
+    No,
+    /// After the line's words (GNU xargs and parallel without a
+    /// replacement string).
+    AtEnd,
+    /// Anywhere: `-I`, `-i` or `--replace` places them in the line.
+    Placed,
+}
+
 /// [`head_commands`], each command with whether xargs or parallel adds
 /// arguments to it that the line does not show: xargs always (from its
 /// input or `-a`), parallel unless every argument is on the line after
 /// `:::` (G6R6-4).
-pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, bool)> {
+pub fn head_commands_fed(folded: &str, heads: &[&str]) -> Vec<(Vec<String>, Added)> {
     let mut out = Vec::new();
     let plain = folded.replace('\\', "");
     for text in [folded, plain.as_str()] {
@@ -248,7 +261,7 @@ fn sg_strings(rest: &[String]) -> Vec<String> {
     out
 }
 
-fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, bool)>) {
+fn walk(text: &str, heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, Added)>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -270,9 +283,9 @@ fn is_head(word: &str, heads: &[&str]) -> bool {
         || matches!(b, "eval" | "su" | "script" | "sg")
 }
 
-fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, bool)>) {
+fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<String>, Added)>) {
     let mut words: Vec<String> = input.to_vec();
-    let mut appended = false;
+    let mut appended = Added::No;
     for _ in 0..16 {
         // Assignments, and the reserved words a simple command may start
         // with before its program (`then rm`, `do git push`): the splitter
@@ -367,19 +380,41 @@ fn read(input: &[String], heads: &[&str], depth: usize, out: &mut Vec<(Vec<Strin
         else {
             return;
         };
+        // A replacement string places the added words anywhere in the
+        // command: xargs `-I`, `-i`, `--replace` (the fold reads `-I` as
+        // `-i`), parallel `-I`, `-i`, `--replace` and its other `*replace`
+        // options.
+        let places = |extra: bool| {
+            rest[..next].iter().any(|w| {
+                (w.starts_with('-') && !w.starts_with("--") && w[1..].contains(['i', 'I']))
+                    || w.starts_with("--r")
+                    || (extra && w.starts_with("--") && w.contains("replace"))
+            })
+        };
         if head == "xargs" {
-            appended = true;
+            appended = appended.max(if places(false) {
+                Added::Placed
+            } else {
+                Added::AtEnd
+            });
         }
         if head == "parallel" {
             // Arguments from a file or input: no inline `:::`/`:::+`, any
             // `::::` form (`::::+`), `-a` in a bundle (`-ka`), or a `--a...`
             // long option (G6R6-4, G6R7-4).
-            appended |= !rest.iter().any(|w| w == ":::" || w == ":::+")
+            let from_file = !rest.iter().any(|w| w == ":::" || w == ":::+")
                 || rest.iter().any(|w| {
                     w.starts_with("::::")
                         || w.starts_with("--a")
                         || (w.starts_with('-') && !w.starts_with("--") && w.contains('a'))
                 });
+            if from_file {
+                appended = appended.max(if places(true) {
+                    Added::Placed
+                } else {
+                    Added::AtEnd
+                });
+            }
         }
         words = rest[next..].to_vec();
     }

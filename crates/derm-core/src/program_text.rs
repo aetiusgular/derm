@@ -56,7 +56,7 @@
 //! `sh -c`, `eval` and `env -S` as section 7 reads them
 //! (`command::head_commands`).
 
-use crate::command::head_commands_fed;
+use crate::command::{head_commands_fed, Added};
 
 const HEADS: &[&str] = &[
     "sed", "gsed", "awk", "gawk", "mawk", "nawk", "find", "tar", "gtar", "bsdtar", "fd", "fdfind",
@@ -168,11 +168,17 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
         // xargs or parallel adds words the line does not show, and any of
         // them can be an option or a script (`echo 1eid f | xargs sed -n`;
         // G6R6-4).
-        if !same || *appended {
+        if !same {
             return Some(folded_words[0].clone());
         }
         let head = folded_words[0].as_str();
         let args = &words[1..];
+        if *appended != Added::No && !(*appended == Added::AtEnd && operands_only(head, args)) {
+            // Fixed text in backticks: the reason never holds the input.
+            return Some(format!(
+                "{head}` with words from xargs or parallel; end the command with `--"
+            ));
+        }
         let runs = match head {
             "sed" | "gsed" => sed(args),
             "awk" | "gawk" | "mawk" | "nawk" => awk(args),
@@ -196,6 +202,57 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether every word xargs or parallel adds after `args` can only be an
+/// operand: the last word is `--`, the word before it waits for no value
+/// (it is not an option, or holds its value after `=`), and the program
+/// reads operands as data: sed with its script on the line, git with its
+/// subcommand first, tar creating or listing. The standard guard against
+/// argument injection (CWE-88; research note CP item 1). find, awk, rsync,
+/// ssh and fd keep asking: their operands are start paths, programs or
+/// hosts.
+fn operands_only(head: &str, args: &[String]) -> bool {
+    let Some((last, fixed)) = args.split_last() else {
+        return false;
+    };
+    if last != "--" {
+        return false;
+    }
+    if fixed
+        .last()
+        .is_some_and(|w| w.starts_with('-') && !w.contains('='))
+    {
+        return false;
+    }
+    if fixed.iter().any(|w| w == "--") {
+        return false;
+    }
+    let short = |w: &str, c: char| w.starts_with('-') && !w.starts_with("--") && w[1..].contains(c);
+    match head {
+        "sed" | "gsed" => {
+            let script_option = fixed.iter().any(|w| {
+                short(w, 'e') || short(w, 'f') || long(w, "--expression", 3) || long(w, "--file", 3)
+            });
+            script_option || fixed.iter().any(|w| !w.starts_with('-'))
+        }
+        "git" => fixed.first().is_some_and(|w| !w.starts_with('-')),
+        "tar" | "gtar" | "bsdtar" => {
+            let extracts = fixed.iter().any(|w| {
+                short(w, 'x')
+                    || long(w, "--extract", 4)
+                    || long(w, "--get", 4)
+                    || (!w.starts_with('-') && std::ptr::eq(w, &fixed[0]) && w.contains('x'))
+            });
+            let creates = fixed.iter().any(|w| {
+                short(w, 'c') || short(w, 't') || long(w, "--create", 4) || long(w, "--list", 4)
+            }) || fixed
+                .first()
+                .is_some_and(|w| !w.starts_with('-') && (w.contains('c') || w.contains('t')));
+            creates && !extracts
+        }
+        _ => false,
+    }
 }
 
 /// A short-option bundle holding `c` (`-ave`), not a long option.
