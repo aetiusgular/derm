@@ -2461,6 +2461,370 @@
     "action": "allow"
    },
    "note": "G6RR-3 guard: printf -v of a plain name"
+  },
+  {
+   "id": 9665,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find -- / -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-1: GNU find takes -- before the start paths"
+  },
+  {
+   "id": 9666,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find ./.. -delete"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-2: a .. component after ./"
+  },
+  {
+   "id": 9667,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed ‐‐ p -e '1e id' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-3: U+2010 folds to -, so the matcher read -- and stopped reading options"
+  },
+  {
+   "id": 9668,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk 'x == /#/ || (\"id\" | getline)' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-4: a # inside a regular expression after = was read as a comment (regression in 0078e6a9)"
+  },
+  {
+   "id": 9669,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -Pv x=1 'system(\"id\")' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-5: -v inside a bundle takes the next word"
+  },
+  {
+   "id": 9670,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "rsync -te 'sh -c id' a h:b"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-6: -T and -t fold together; -e follows"
+  },
+  {
+   "id": 9671,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -cM -L 10 -F 'id' --file=a.tar src"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-7: one short f, which is -F --info-script, with --file="
+  },
+  {
+   "id": 9672,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "TAPE=/tmp/a.tar tar -cM -L 10 -F 'id' src"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-7: the archive from TAPE, -F alone"
+  },
+  {
+   "id": 9673,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "declare -n r=PAGER; r=id; export r; git log"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-8: a nameref to PAGER"
+  },
+  {
+   "id": 9674,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "RUSTC_WRAPPER=/tmp/x cargo build"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-9: cargo runs the wrapper"
+  },
+  {
+   "id": 9675,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "GH_PAGER=id gh pr list"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-9: a *_PAGER variable"
+  },
+  {
+   "id": 9676,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "GCONV_PATH=. iconv -f a -t b f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-9: loads a conversion module"
+  },
+  {
+   "id": 9677,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "RSYNC_CONNECT_PROG=id rsync a rsync://h/m"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3-9: rsync runs it to connect"
+  },
+  {
+   "id": 9678,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "ssh -X -o XAuthLocation=/tmp/x h"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3 not covered: XAuthLocation is run for X forwarding"
+  },
+  {
+   "id": 9679,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed --e 's/x/y/' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3 allowlist: an abbreviated long option asks"
+  },
+  {
+   "id": 9680,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -s 'NR==1' f"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3 allowlist: -s and -S fold together"
+  },
+  {
+   "id": 9681,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find . -name x -fls /tmp/o"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3 allowlist: a primary outside the closed list"
+  },
+  {
+   "id": 9682,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xvif a.tar"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R3 allowlist: a letter outside the closed list"
+  },
+  {
+   "id": 9683,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed -i.bak s/a/b/g notes.txt"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: in-place with a suffix"
+  },
+  {
+   "id": 9684,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "sed -n 1,20p notes.txt"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: print a range"
+  },
+  {
+   "id": 9685,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -F, 'NR==2' data.csv"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: a one-letter separator"
+  },
+  {
+   "id": 9686,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "awk -v n=3 'NR==n' f"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: -v"
+  },
+  {
+   "id": 9687,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find . -name x.pyc -delete"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: -delete under the current folder"
+  },
+  {
+   "id": 9688,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find src -type f -name x.py"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: read-only find"
+  },
+  {
+   "id": 9689,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "find /app -maxdepth 2 -type f -print"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: read-only find from an absolute path"
+  },
+  {
+   "id": 9690,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -czf out.tgz src"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: create"
+  },
+  {
+   "id": 9691,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar -xzf a.tar.gz -C dst"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: extract into a folder (-C folds to -c)"
+  },
+  {
+   "id": 9692,
+   "group": "must-pass",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "tar tvf a.tar"
+   },
+   "expect": {
+    "action": "allow"
+   },
+   "note": "G6R3 guard: old-style list"
   }
  ]
 }
