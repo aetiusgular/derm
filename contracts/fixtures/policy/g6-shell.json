@@ -5934,43 +5934,134 @@
    "note": "G6R15-3 guard: a trailing pipe keeps the rule"
   },
   {
-   "id": 9932,
-   "group": "must-pass",
+   "id": 9935,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd sub && make | tail -5 -&rm -rf -- -/../../x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-1: control operator glued to a tail option"
+  },
+  {
+   "id": 9936,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd nosuch && make | tail -5 -;rm -rf -- -/../../x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-1: ; glued to a tail option"
+  },
+  {
+   "id": 9937,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd sub && make | head -5 -&rmdir -- -/../../x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-1: head"
+  },
+  {
+   "id": 9938,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "cd sub && make | tail -5 -&&rm -rf -- -x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-1: && glued to a tail option"
+  },
+  {
+   "id": 9939,
+   "group": "must-ask",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "cd frontend && rm -rf dist 2>&1 | tail -5"
    },
    "expect": {
-    "action": "allow"
+    "action": "ask"
    },
-   "note": "G6R15-3: a trailing read-only pipe stays on the chain"
+   "note": "G6R16: a trailing pipe is off the chain again (exception removed)"
   },
   {
-   "id": 9933,
-   "group": "must-pass",
+   "id": 9940,
+   "group": "must-ask",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
-    "inputText": "cd frontend && npm run build && cd .. && rm -rf dist | tail -3"
+    "inputText": "set -o cdablevars && cd root && rm -rf x"
    },
    "expect": {
-    "action": "allow"
+    "action": "ask"
    },
-   "note": "G6R15-3: tail after the chain"
+   "note": "G6R16-2: zsh option by set -o"
   },
   {
-   "id": 9934,
-   "group": "must-pass",
+   "id": 9941,
+   "group": "must-ask",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
-    "inputText": "cd frontend && rm -rf dist | head"
+    "inputText": "set -o CdAbLeVaRs && cd HOME && rm -rf x"
    },
    "expect": {
-    "action": "allow"
+    "action": "ask"
    },
-   "note": "G6R15-3: head after the chain"
+   "note": "G6R16-2: any case"
+  },
+  {
+   "id": 9942,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "unsetopt nocdablevars && cd root && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-2: unsetopt no-prefix"
+  },
+  {
+   "id": 9943,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set +o nocdablevars && cd root && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-2: set +o no-prefix"
+  },
+  {
+   "id": 9944,
+   "group": "must-ask",
+   "call": {
+    "tool": "bash",
+    "harness": "claude-code",
+    "inputText": "set -o cdable__vars && cd root && rm -rf x"
+   },
+   "expect": {
+    "action": "ask"
+   },
+   "note": "G6R16-2: extra underscores"
   }
  ]
 }
