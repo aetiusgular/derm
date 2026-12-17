@@ -3881,81 +3881,81 @@
   },
   {
    "id": 9774,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "sh < /tmp/x.sh"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: a shell reads its program from a file on its input"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: a shell reads its program from a file on its input"
   },
   {
    "id": 9775,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "bash <x.sh"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: input redirect written without a space"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: input redirect written without a space"
   },
   {
    "id": 9776,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "sh 0< x.sh"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: descriptor 0 named"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: descriptor 0 named"
   },
   {
    "id": 9777,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "python3 < x.py"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: an interpreter reads its program from a file on its input"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: an interpreter reads its program from a file on its input"
   },
   {
    "id": 9778,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "su root < x.sh"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: su with no command runs a shell on a file"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: su with no command runs a shell on a file"
   },
   {
    "id": 9779,
-   "group": "must-ask",
+   "group": "must-pass",
    "call": {
     "tool": "bash",
     "harness": "claude-code",
     "inputText": "sudo -i < x.sh"
    },
    "expect": {
-    "action": "ask"
+    "action": "allow"
    },
-   "note": "CP-3: sudo -i with no command starts a login shell on its input"
+   "note": "CP-3, option B (Tony, 17 Dec 04:20): step 7d reads `cmd < file` as `cmd file`, which it allows; the taint step asks when this chat wrote the file (taint test a_program_read_from_an_input_file_is_run). Was: CP-3: sudo -i with no command starts a login shell on its input"
   },
   {
    "id": 9780,
