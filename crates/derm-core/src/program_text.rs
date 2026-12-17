@@ -189,6 +189,7 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                     | "pushd"
                     | "popd"
                     | "function"
+                    | "setopt"
             )
         });
         let physical = folded.contains("set -p")
@@ -207,9 +208,39 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
                         .iter()
                         .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('p'))
                 });
-        let chain = !folded
+        // A trailing read-only pipe (`| tail -5`, `2>&1 | head`) stays on the
+        // chain: it reads the output and runs after every write (G6R15-3).
+        let trimmed: String = {
+            let t = folded.replace("2>&1", " ");
+            let keep = t.rsplit_once('|').filter(|(before, after)| {
+                let w: Vec<&str> = after.split_whitespace().collect();
+                !before.ends_with('|')
+                    && !after.starts_with('|')
+                    && matches!(w.first(), Some(&"tail") | Some(&"head"))
+                    && w[1..]
+                        .iter()
+                        .all(|a| a.starts_with('-') || a.chars().all(|c| c.is_ascii_digit()))
+            });
+            match keep {
+                Some((before, _)) => before.to_string(),
+                None => t,
+            }
+        };
+        let chain = !trimmed
             .replace("&&", " ")
             .contains([';', '|', '&', '(', ')', '\n', '`']);
+        // zsh: `set -T` is CDABLE_VARS (the fold reads it as `-t`), and
+        // `cd old new` swaps a part of the folder's path (G6R15-2).
+        let zsh = crate::command::head_commands(folded, &["set"])
+            .iter()
+            .any(|w| {
+                w[1..]
+                    .iter()
+                    .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('t'))
+            })
+            || crate::command::head_commands(folded, &["cd"])
+                .iter()
+                .any(|w| w[1..].iter().filter(|a| !a.starts_with('-')).count() >= 2);
         // Commands inside a quoted string (a `trap` or `eval` string).
         let inner: Vec<Vec<String>> = words
             .iter()
@@ -226,7 +257,21 @@ pub fn program_text(folded: &str, raw: &str) -> Option<String> {
             if !moves {
                 continue;
             }
-            if changed || risky || !chain {
+            // A folder change found below the top level (in a `sh -c`
+            // string, behind a wrapper, in a quoted string) runs in another
+            // shell or process: the line is not one the folder is tracked on
+            // (G6R15-1).
+            let top = crate::installs::parse::commands(text)
+                .into_iter()
+                .filter(|w| {
+                    w.iter()
+                        .find(|x| !x.contains('='))
+                        .is_some_and(|f| matches!(f.as_str(), "cd" | "pushd" | "popd"))
+                })
+                .count();
+            let deep =
+                commands.iter().filter(|w| is_move(w)).count() != top || inner.iter().any(&is_move);
+            if changed || risky || !chain || zsh || deep {
                 return Some(format!("cd` before `{}", first[0]));
             }
             let mut cur: Option<Where> = None;
