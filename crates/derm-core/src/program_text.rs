@@ -231,13 +231,48 @@ fn operands_only(head: &str, args: &[String]) -> bool {
     let short = |w: &str, c: char| w.starts_with('-') && !w.starts_with("--") && w[1..].contains(c);
     match head {
         "sed" | "gsed" => {
-            let script_option = fixed.iter().any(|w| {
-                short(w, 'e') || short(w, 'f') || long(w, "--expression", 3) || long(w, "--file", 3)
-            });
-            script_option || fixed.iter().any(|w| !w.starts_with('-'))
+            // The script on the line: `-e`, `-f`, `--expression`, `--file`,
+            // or a word that is no option's value. `-l N` and
+            // `--line-length N` take a number, not a script (G6R8-1).
+            let mut script = false;
+            let mut i = 0;
+            while i < fixed.len() {
+                let w = fixed[i].as_str();
+                let separate = !w.contains('=');
+                if (w.starts_with('-') && !w.starts_with("--") && w.ends_with('l'))
+                    || (long(w, "--line-length", 3) && separate)
+                {
+                    i += 2;
+                    continue;
+                }
+                if short(w, 'e')
+                    || short(w, 'f')
+                    || long(w, "--expression", 3)
+                    || long(w, "--file", 3)
+                {
+                    script = true;
+                    let takes_next = if w.starts_with("--") {
+                        separate
+                    } else {
+                        w.ends_with('e') || w.ends_with('f')
+                    };
+                    if takes_next {
+                        i += 1;
+                    }
+                } else if !w.starts_with('-') {
+                    script = true;
+                }
+                i += 1;
+            }
+            script
         }
         "git" => fixed.first().is_some_and(|w| !w.starts_with('-')),
         "tar" | "gtar" | "bsdtar" => {
+            // An old-style first word (`cf`, `tf`) takes its values from the
+            // next words, `--` among them (G6R8-2).
+            if fixed.first().is_some_and(|w| !w.starts_with('-')) {
+                return false;
+            }
             let extracts = fixed.iter().any(|w| {
                 short(w, 'x')
                     || long(w, "--extract", 4)
@@ -1284,6 +1319,7 @@ pub fn write_paths(raw: &str) -> Vec<WritePath> {
             }
             continue;
         }
+        let mut dir: Option<String> = None;
         let mut i = 0;
         while i < args.len() {
             let a = args[i].as_str();
@@ -1309,12 +1345,31 @@ pub fn write_paths(raw: &str) -> Vec<WritePath> {
                 None
             };
             if let Some(v) = v.filter(|v| !v.is_empty()) {
+                // A relative `-C` is relative to the one before it (G6R8-6).
+                let path = match &dir {
+                    Some(d) if !v.starts_with('/') && !v.starts_with('~') => format!("{d}/{v}"),
+                    _ => v,
+                };
+                dir = Some(path.clone());
+                out.push(WritePath { path, whole: true });
+            }
+            i += 1;
+        }
+    }
+    // A `cd` or `pushd` on the line moves where a tar or a find -delete
+    // writes: its target is followed whole (G6R8-6). Later relative paths
+    // are still read against the call's cwd (a known limit).
+    let writes = crate::command::head_commands(raw, &["tar", "gtar", "bsdtar", "find"])
+        .iter()
+        .any(|w| w[0] != "find" || w.iter().any(|a| a == "-delete"));
+    if writes {
+        for words in crate::command::head_commands(raw, &["cd", "pushd"]) {
+            if let Some(p) = words[1..].iter().find(|a| !a.starts_with('-')) {
                 out.push(WritePath {
-                    path: v,
+                    path: p.clone(),
                     whole: true,
                 });
             }
-            i += 1;
         }
     }
     // `head_commands` reads the text as written and with backslashes

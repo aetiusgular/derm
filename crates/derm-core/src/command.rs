@@ -97,6 +97,7 @@ const WRAPPERS: &[&str] = &[
     "systemd-run",
     "xvfb-run",
     "bwrap",
+    "pkexec",
 ];
 const SHELLS: &[&str] = &[
     "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "fish", "csh", "tcsh", "rbash", "yash",
@@ -1207,6 +1208,14 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         if head == "eval" {
             return stdin_walk(&rest.join(" "), depth + 1, feed);
         }
+        // `machinectl shell [machine]` with no command starts a shell on the
+        // input (machinectl(1); G6R8-4).
+        if head == "machinectl" && rest.first().is_some_and(|w| w == "shell") {
+            let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
+            if fed && rest[1..].iter().filter(|w| !w.starts_with('-')).count() <= 1 {
+                return Some(head);
+            }
+        }
         let program = SHELLS.contains(&head.as_str())
             || matches!(head.as_str(), "source" | ".")
             || interpreter(&head);
@@ -1299,26 +1308,36 @@ fn stdin_read(input: &[String], feed: Feed, depth: usize) -> Option<String> {
         if !WRAPPERS.contains(&head.as_str()) {
             return None;
         }
-        // `sudo -s`, `sudo -i` (and doas, run0) with no command start a shell
-        // on the same input (sudo(8); research note CP item 3). A named file
-        // on the input is read as a script operand instead (`sudo -s < x.sh`
-        // as `sudo sh x.sh`), which the taint step decides.
-        if matches!(head.as_str(), "sudo" | "doas" | "run0") {
+        // `sudo -s`, `sudo -i` (and doas) with no command start a shell on
+        // the same input (sudo(8)); `run0` and `pkexec` with no command run the
+        // user's shell by themselves (run0(1), pkexec(1); G6R8-4). Research
+        // note CP item 3. A named file on the input is read as a script
+        // operand instead, which the taint step decides.
+        if matches!(head.as_str(), "sudo" | "doas" | "run0" | "pkexec") {
             let fed = feed.piped || feed.here_string || feed.here_doc || feed.process;
-            let mut shell = false;
+            let mut shell = matches!(head.as_str(), "run0" | "pkexec");
             let mut command = false;
             let mut i = 0;
             while i < rest.len() {
                 let w = rest[i].as_str();
+                let value_next = rest.get(i + 1).is_some_and(|n| !n.starts_with('-'));
                 if w == "--shell" || w == "--login" {
                     shell = true;
-                } else if let Some(letters) = w.strip_prefix('-').filter(|_| !w.starts_with("--")) {
-                    shell |= letters.contains('s') || letters.contains('i');
-                    // sudo's options that take a value (sudo(8)).
-                    if letters.ends_with(['u', 'g', 'C', 'D', 'h', 'p', 'r', 't', 'T', 'U']) {
+                } else if w.starts_with("--") {
+                    // A long option's value, when not after `=`, may be the
+                    // next word; reading it so can only ask more.
+                    if !w.contains('=') && value_next {
                         i += 1;
                     }
-                } else if !w.starts_with("--") {
+                } else if let Some(letters) = w.strip_prefix('-') {
+                    shell |= letters.contains('s') || letters.contains('i');
+                    // Options that take a value, in folded text: `-H` reads
+                    // as `-h`, `-C` as `-c`, `-D` as `-d`, `-P` as `-p`
+                    // (G6R8-3). A value never starts with `-`.
+                    if letters.ends_with(['u', 'g', 'c', 'd', 'h', 'p', 'r', 't']) && value_next {
+                        i += 1;
+                    }
+                } else {
                     command = true;
                     break;
                 }

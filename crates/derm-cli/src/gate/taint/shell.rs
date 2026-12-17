@@ -190,6 +190,12 @@ impl Lex {
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
             self.cmds.push(Cmd { words, inputs });
+        } else if !inputs.is_empty() {
+            // `(sh) < x.sh`: a redirect after a group's `)` (G6R8-5).
+            self.cmds.push(Cmd {
+                words: vec![")".to_string()],
+                inputs,
+            });
         }
     }
 }
@@ -695,6 +701,40 @@ fn expand(mut words: Vec<String>, inputs: Vec<String>, depth: usize, acc: &mut A
     }
 }
 
+/// Whether a command reads its program from its input: a shell or an
+/// interpreter given no script and no inline code, and su, script, sg,
+/// runuser, sudo, doas, run0, pkexec with no command, or `machinectl shell`
+/// (research note CP item 3, G6R8-4). The reserved words a command may
+/// start with inside a loop or a group are skipped (`do sh`, `{ sh`).
+fn reads_program(words: &[String]) -> bool {
+    let k = words
+        .iter()
+        .take_while(|x| {
+            matches!(
+                x.as_str(),
+                "do" | "then" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "("
+            )
+        })
+        .count();
+    let w = &words[k..];
+    let Some(first) = w.first() else {
+        return false;
+    };
+    let head = base(first);
+    match interpreter(head) {
+        Some(it) => {
+            let (script, code) = interpreter_parts(w, &it);
+            script.is_none() && code.is_none()
+        }
+        None => {
+            matches!(
+                head,
+                "su" | "script" | "sg" | "runuser" | "sudo" | "doas" | "run0" | "pkexec"
+            ) || (head == "machinectl" && w.get(1).is_some_and(|x| x == "shell"))
+        }
+    }
+}
+
 /// `-c <string>` of a shell, as `derm_core::command` reads it.
 fn command_string(words: &[String]) -> Option<String> {
     let mut saw_c = false;
@@ -1105,6 +1145,23 @@ pub fn read(folded: &str) -> Shell {
             add_host(&mut s, h);
         }
     }
+    // G6R8-5: a redirect on a group, a loop, a conditional or `exec` feeds
+    // the shells inside it (`while ...; do sh; done < x.sh`,
+    // `exec 0<x.sh; sh`): when the line holds one that reads its program
+    // from its input, that file runs.
+    let group_inputs: Vec<String> = cmds
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.words[0].as_str(),
+                ")" | "done" | "fi" | "esac" | "}" | "exec"
+            )
+        })
+        .flat_map(|c| c.inputs.iter().cloned())
+        .collect();
+    if !group_inputs.is_empty() && cmds.iter().any(|c| reads_program(&c.words)) {
+        s.runs.extend(group_inputs);
+    }
     for c in &cmds {
         let w = &c.words;
         let head = base(&w[0]).to_string();
@@ -1166,19 +1223,16 @@ pub fn read(folded: &str) -> Shell {
         // runuser or sudo with no command, read their program from a file
         // on their input: `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1),
         // Invoking Bash; research note CP item 3).
-        if !c.inputs.is_empty() {
-            let reads_program = match interpreter(&head) {
-                Some(it) => {
-                    let (script, code) = interpreter_parts(w, &it);
-                    script.is_none() && code.is_none()
+        if !c.inputs.is_empty() && reads_program(w) {
+            s.runs.extend(c.inputs.iter().cloned());
+        }
+        // `bash /dev/stdin < x.sh`: the script operand names the input
+        // (G6R8-5).
+        if let Some(it) = interpreter(&head) {
+            if let (Some(f), None) = interpreter_parts(w, &it) {
+                if matches!(f.as_str(), "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
+                    s.runs.extend(c.inputs.iter().cloned());
                 }
-                None => matches!(
-                    head.as_str(),
-                    "su" | "script" | "sg" | "runuser" | "sudo" | "doas" | "run0"
-                ),
-            };
-            if reads_program {
-                s.runs.extend(c.inputs.iter().cloned());
             }
         }
         // Writes.
