@@ -1240,6 +1240,29 @@ mod tests {
     }
 
     #[test]
+    fn a_program_read_from_an_input_file_is_run() {
+        // `sh < x.sh` runs x.sh as `sh x.sh` does (bash(1), Invoking Bash;
+        // research note CP item 3).
+        for (cmd, file) in [
+            ("sh < x.sh", "x.sh"),
+            ("bash <x.sh", "x.sh"),
+            ("sh 0< x.sh", "x.sh"),
+            ("python3 < x.py", "x.py"),
+            ("python3 - < x.py", "x.py"),
+            ("su root < x.sh", "x.sh"),
+            ("sudo -s < x.sh", "x.sh"),
+            ("sudo sh < x.sh", "x.sh"),
+            ("timeout 5 bash < x.sh", "x.sh"),
+        ] {
+            assert_eq!(read(cmd).runs, vec![file.to_string()], "{cmd}");
+        }
+        for cmd in ["wc -l < x.sh", "sort < x.sh", "bash run.sh < in.txt", "cat <<< x.sh"] {
+            assert!(!read(cmd).runs.contains(&"x.sh".to_string()), "{cmd}");
+        }
+        assert_eq!(read("bash run.sh < in.txt").runs, vec!["run.sh".to_string()]);
+    }
+
+    #[test]
     fn redirections_are_writes_and_descriptors_are_not() {
         let s = read(&fold(
             "echo 'echo checking' > run.sh; ls 2>&1 >> log.txt; x &> both.out",
