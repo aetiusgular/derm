@@ -742,6 +742,18 @@ fn reads_program(words: &[String]) -> bool {
                 | "setsid"
                 | "chronic"
         ) {
+            // `env --split-string=CMD`: the value is the command (G6R12-c).
+            if b == "env" {
+                let split = w[1..].iter().find_map(|x| {
+                    x.split_once('=')
+                        .filter(|(n, _)| n.len() >= 4 && "--split-string".starts_with(*n))
+                        .map(|(_, v)| v.to_string())
+                });
+                if let Some(v) = split {
+                    let inner: Vec<String> = v.split_whitespace().map(str::to_string).collect();
+                    return reads_program(&inner);
+                }
+            }
             // Options that take a value, by wrapper (G6R10-b3).
             let valued: &[&str] = match b {
                 "nice" => &["-n", "--adjustment"],
@@ -756,11 +768,16 @@ fn reads_program(words: &[String]) -> bool {
             };
             let mut k = 1;
             while k < w.len() && (w[k].starts_with('-') || w[k].contains('=')) {
-                k += if valued.contains(&w[k].as_str()) {
-                    2
-                } else {
-                    1
-                };
+                let x = w[k].as_str();
+                // A long option by any unambiguous prefix (`--o`; G6R12-c).
+                let takes = valued.contains(&x)
+                    || (x.starts_with("--")
+                        && x.len() >= 3
+                        && !x.contains('=')
+                        && valued
+                            .iter()
+                            .any(|v| v.starts_with("--") && v.starts_with(x)));
+                k += if takes { 2 } else { 1 };
             }
             if b == "timeout" && k < w.len() {
                 k += 1;
@@ -817,7 +834,7 @@ fn command_at(args: &[String]) -> Option<usize> {
             return (i + 1 < args.len()).then_some(i + 1);
         } else if a.starts_with("--") {
             if !a.contains('=')
-                && a.len() >= 4
+                && a.len() >= 3
                 && LONG.iter().any(|l| l.starts_with(a))
                 && next_value
             {
