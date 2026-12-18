@@ -1694,6 +1694,8 @@ class Bridge(unittest.TestCase):
             "csrutil": '#!/bin/sh\nprintf "%s\\n" "${FAKE_SIP-System Integrity Protection status: enabled.}"\n',
             "curl": (
                 "#!/bin/sh\n"
+                # Review L3: the step logs curl's version line before the fetch.
+                '[ "$1" = --version ] && { echo "curl 8.7.1 (stand-in) libcurl/8.7.1"; echo "second line"; exit 0; }\n'
                 f'echo "curl $*" >>"{self.calls}"\n'
                 # A header file's content, as curl reads -H @file.
                 f'for a in "$@"; do case $a in @*) cat "${{a#@}}" >>"{d}/curl-headers" ;; esac; done\n'
@@ -1896,7 +1898,16 @@ class Bridge(unittest.TestCase):
         rc, out = self.run_step(FAKE_ZIP=z)
         self.assertEqual(rc, 0, out)
         res = self.result.read_text()
-        self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: PASS (7 passed, 0 failed; inventory equal)")
+        # Review F1: the tests' verdict and the inventory are said apart.
+        self.assertEqual(
+            res.splitlines()[-1],
+            "g2a-bridge: end: PASS (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: equal)",
+        )
+        self.assertIn("\ntests 6 to 12: PASS, 7 passed, 0 failed, exit 0\ninventory: equal to the one before\n", res)
+        # Review L3: curl's version is in the record (the token's header is
+        # kept from the storage host by curl 7.58.0 and later).
+        self.assertIn("\nfetch: curl 8.7.1 (stand-in) libcurl/8.7.1\n", res)
+        self.assertNotIn("second line", res)
         self.assertIn(res, out)
         calls = self.calls.read_text().splitlines()
         self.assertEqual(len(calls), 1, calls)
@@ -2012,7 +2023,7 @@ class Bridge(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertEqual(
             self.result.read_text().splitlines()[-1],
-            "g2a-bridge: end: FAIL (7 passed, 1 failed, tests exit 1; inventory equal: yes)",
+            "g2a-bridge: end: FAIL (tests 6 to 12: FAIL, 7 passed, 1 failed, exit 1; inventory: equal)",
         )
         Path(self.d, "tests-ran").unlink()
         z, size, sha = bridge_bundle(Path(self.d, "b2"), leave=self.derm[2])
@@ -2021,14 +2032,20 @@ class Bridge(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         res = self.result.read_text()
         self.assertIn(f"diff > {self.derm[2]} present", res)
-        self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: FAIL (7 passed, 0 failed, tests exit 0; inventory equal: no)")
+        self.assertEqual(
+            res.splitlines()[-1],
+            "g2a-bridge: end: FAIL (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: NOT equal)",
+        )
+        self.assertIn("\ntests 6 to 12: PASS, 7 passed, 0 failed, exit 0\ninventory: NOT equal to the one before", res)
 
-    def test_m1_5_the_undos_known_traces_are_removed_by_the_step_and_said(self):
-        """M1-5 (auto_M1.md items 10 and 87, V on Tony's Mac 6 Dec): the last
-        undo left 100-derm.conf and the account's cron and at deny lines;
-        Tony removed them as root by hand. The step removes exactly those,
-        only once derm and the accounts are gone, keeps every other line,
-        and names what it did in the result and its end line."""
+    def test_m1_5_the_undos_known_traces_are_reported_never_touched(self):
+        """Review F1 (changed test, recorded: was "removed by the step and
+        said", 19287ad8f): M1-5 (auto_M1.md items 10 and 87) stays off the
+        runner (G2a line 2 v2), and option (a) is tests 6 to 12, then the
+        undo and the inventory. When derm's own undo leaves 100-derm.conf or
+        an account's cron or at deny line, the step touches none of them:
+        it names each as LEFT with Tony's by-hand commands, the inventory is
+        NOT equal, and the tests' own verdict is said apart."""
         run = (
             f'printf "DenyGroups derm-agents\\n" >"{self.dropin}"\n'
             f'printf "derm-cim15\\nderm-cim15b\\n" >>"{self.at}/cron.deny"\n'
@@ -2038,17 +2055,28 @@ class Bridge(unittest.TestCase):
         self.write_pin(size, sha)
         rc, out = self.run_step(FAKE_ZIP=z)
         res = self.result.read_text()
-        self.assertEqual(rc, 0, res)
-        self.assertEqual((self.at / "cron.deny").read_text(), "Guest\n")
-        self.assertEqual((self.at / "at.deny").read_text(), "")
-        self.assertFalse(self.dropin.exists())
-        self.assertIn("M1-5: derm's undo left", res)
+        self.assertEqual(rc, 1, res)
+        self.assertEqual((self.at / "cron.deny").read_text(), "Guest\nderm-cim15\nderm-cim15b\n")
+        self.assertEqual((self.at / "at.deny").read_text(), "derm-cim15\nderm-cim15b\n")
+        self.assertEqual(self.dropin.read_text(), "DenyGroups derm-agents\n")
+        for what in (
+            f"{self.dropin}",
+            f"derm-cim15 in {self.at}/cron.deny",
+            f"derm-cim15b in {self.at}/cron.deny",
+            f"derm-cim15 in {self.at}/at.deny",
+            f"derm-cim15b in {self.at}/at.deny",
+        ):
+            self.assertIn(f"\nLEFT (M1-5, by derm's own undo; the step does not touch it): {what}\n", res)
+        self.assertIn("by hand, as on 6 Dec", res)
+        self.assertNotIn("removed", res)
         self.assertEqual(
             res.splitlines()[-1],
-            "g2a-bridge: end: PASS (7 passed, 0 failed; inventory equal once the step removed what derm's undo left (M1-5): "
-            f"{self.dropin} {self.at}/cron.deny:derm-cim15 {self.at}/cron.deny:derm-cim15b {self.at}/at.deny:derm-cim15 "
-            f"{self.at}/at.deny:derm-cim15b)",
+            "g2a-bridge: end: FAIL (tests 6 to 12: PASS, 7 passed, 0 failed, exit 0; inventory: NOT equal)",
         )
+        # Nowhere in the step a write to the deny files or a removal of the
+        # drop-in.
+        text = BRIDGE.read_text()
+        self.assertNotRegex(text, r'>\s*"?\$AT/|rm [^\n]*\$DERM_SSHD|sed -i')
 
     def test_m1_5_anything_else_left_is_not_touched_and_fails(self):
         run = (
@@ -2062,7 +2090,52 @@ class Bridge(unittest.TestCase):
         self.assertEqual(rc, 1, res)
         self.assertTrue(self.dropin.exists())
         self.assertEqual((self.at / "cron.deny").read_text(), "Guest\nsomeone-else\n")
-        self.assertIn("inventory equal: no", res.splitlines()[-1])
+        self.assertIn("inventory: NOT equal", res.splitlines()[-1])
+        self.assertNotIn("LEFT (M1-5", res)
+
+    def limits(self, limit, grace):
+        text = self.step.read_text()
+        for name, value in (("TEST_LIMIT", limit), ("GRACE", grace)):
+            text, n = re.subn(rf"(?m)^{name}=.*$", f"{name}={value}", text)
+            self.assertEqual(n, 1, name)
+        self.step.write_text(text)
+
+    def test_l1_tests_past_their_limit_get_term_first_so_derms_undo_runs(self):
+        """Review L1: at TEST_LIMIT the tests were killed by SIGKILL, so
+        bridge-mac.sh's EXIT trap (both accounts' uninstall.sh) never ran and
+        the whole install stayed. Now TERM goes to the tests' group first,
+        the trap runs within GRACE, and only then KILL."""
+        mark = Path(self.d, "undo-ran")
+        run = f'trap \'echo undo-ran >>"{mark}"\' EXIT\nsleep 30\n'
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        self.limits(2, 20)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertEqual(mark.read_text(), "undo-ran\n", res)
+        self.assertIn("TIMED OUT after 2s: TERM sent", res)
+        self.assertNotIn("KILL sent", res)
+        self.assertIn("tests 6 to 12: FAIL, ? passed, ? failed, exit 124", res)
+
+    def test_l1_tests_that_outlive_term_by_the_grace_get_kill(self):
+        mark = Path(self.d, "undo-ran")
+        run = f'trap \'echo undo-started >>"{mark}"; sleep 30\' EXIT\nsleep 30\n'
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        self.limits(2, 2)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertEqual(mark.read_text(), "undo-started\n", res)
+        self.assertIn("TIMED OUT after 2s: TERM sent", res)
+        self.assertIn("still running 2s after TERM: KILL sent", res)
+        self.assertEqual(list(self.work.iterdir()), [], "the work folder is left")
+        text = BRIDGE.read_text()
+        grace = int(re.search(r"(?m)^GRACE=(\d+)$", text)[1])
+        limit = int(re.search(r"(?m)^TEST_LIMIT=(\d+)$", text)[1])
+        self.assertGreaterEqual(grace, 120)
+        self.assertLessEqual(limit + grace, 3600)
 
     def test_n2_the_switch_file_is_never_written(self):
         text = BRIDGE.read_text()
