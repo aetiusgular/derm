@@ -154,6 +154,55 @@ pub fn renewal_ask_built(service: &str) -> Result<(), &'static str> {
     }
 }
 
+/// G2b PA-12f (locked 14 Dec 2026): what PR-10, a real renewal inside a
+/// macOS account chat on the Mac, showed for a harness's sign-in
+/// (`docs/lane_3_g2b_design.md` 3.4 and PR-10). macOS keeps Claude Code's
+/// sign-in in the keychain, which fails inside a chat (PR-8), with a file
+/// fallback whose landing in the store only a real renewal shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// `Kept` and `Lost` are the rows PR-10's outcome writes; until it runs only
+// the tests build them.
+#[cfg_attr(not(test), allow(dead_code))]
+pub enum MacChatRenewal {
+    /// PR-10 has not run for it. PA-12f is not in force, so PR-10 can run
+    /// a renewal on the eval's commit; a harness in this state does not
+    /// lift on macOS (acceptance lines 4 and 6; L-E's table).
+    NotRun,
+    /// PR-10 showed the renewal lands in the store.
+    Kept,
+    /// PR-10 showed it does not: PA-12f is in force.
+    Lost,
+}
+
+/// PR-10's outcome per harness. Nothing has run yet: the Mac runner's end
+/// eval does (design section 7, line 8). A PR-10 failure changes the
+/// harness's row to [`MacChatRenewal::Lost`], which is PA-12f in force.
+pub fn mac_chat_renewal(service: &str) -> MacChatRenewal {
+    match service {
+        "claude-code" | "codex" => MacChatRenewal::NotRun,
+        _ => MacChatRenewal::NotRun,
+    }
+}
+
+/// PA-12f's line for a macOS account chat (`mac_slug`, the account's slug;
+/// `None` for any other chat), when PR-10 showed its harness's renewal lost
+/// there: each renewal through the chat's tunnel is refused, with no card,
+/// and the person renews with `derm agents login`. `None` otherwise.
+pub fn pa_12f(service: &str, mac_slug: Option<&str>) -> Option<String> {
+    pa_12f_with(mac_chat_renewal(service), service, mac_slug)
+}
+
+/// [`pa_12f`] with PR-10's outcome given.
+pub fn pa_12f_with(state: MacChatRenewal, service: &str, mac_slug: Option<&str>) -> Option<String> {
+    let slug = mac_slug?;
+    if state != MacChatRenewal::Lost || crate::run::harness::sign_in_hosts(service).is_empty() {
+        return None;
+    }
+    Some(format!(
+        "renewals of the {service} sign-in inside a macOS account chat are refused, since one here does not keep the sign-in; renew with `derm agents login` (derm agents login {service} --account {slug})"
+    ))
+}
+
 /// How long derm may take to answer a held renewal before the harness gives
 /// up on it, with room for the request's own round trip (note CF section 4:
 /// Claude Code 2.1.322 waits 30 s per attempt, `fn(30000, ...)` in its
