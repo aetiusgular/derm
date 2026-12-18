@@ -216,8 +216,12 @@ pub(crate) struct ChatEnvSpec<'a> {
 /// of its own). The constants (`HOME`, `USER`, `LOGNAME` the account's;
 /// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder,
 /// `LANG`, `TERM`, `DERM_CHAT_ID`, `DERM_CHAT_TOKEN_FILE`,
-/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`) win; of the plan only Revise 4's
-/// other 28 names are kept, every other name dropped. Refuses, naming it:
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR`; since G2b decision 40 (b),
+/// `LESSHISTFILE=-`, git's identity, the account's, by `GIT_AUTHOR_*` and
+/// `GIT_COMMITTER_*`, and for a chat of a project its caches and tool
+/// homes in its cache folder, `launch::CACHE_REDIRECTS`) win; of the plan
+/// only Revise 4's other 28 names are kept, every other name dropped.
+/// Refuses, naming it:
 /// `CLAUDE_CODE_OAUTH_TOKEN` in the plan (case 286), a kept value holding
 /// the chat token, a NUL or a newline, a name set twice to two values, a
 /// chat token too short to check for, a folder or store outside the home.

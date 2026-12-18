@@ -1454,6 +1454,68 @@ else
 	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
 
+# G2b L-F round 3: the (b) redirects (decision 40 (b); design
+# g2b_settings_port_design.md 3.2; reviews A F-1 and B M-2). In a real
+# account chat of the L-F project (the stand-in, mode "redirects"): every
+# cache and tool home is the project's cache folder's own subfolder, never
+# HOME's, and a command writes there; LESSHISTFILE is "-"; XDG_CONFIG_HOME
+# and GIT_CONFIG_GLOBAL are unset; git makes a commit with guessing off
+# (user.useConfigOnly), naming the account; HOME still refuses a write;
+# another project's cache folder is closed to reads. Each check is an exact
+# value or "yes"/"no", so an unset variable or one in HOME fails it. npm and
+# python are checked only where they are on the chat's PATH, and a missing
+# one is a note that says it was not run, never a pass.
+echo "== G2b L-F round 3: the (b) redirects"
+if [ -n "$LFP" ]; then
+	LFC="$LFP/cache" LFB="$S/log/lf-b" LFBO="$H/projects/ffffffffffffffff"
+	cp -p "$LIB/bin/claude" "$S/lfb-claude.was"
+	install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
+	for d in "$LFBO" "$LFBO/cache"; do [ -d "$d" ] || install -d -o "$A" -g "$(id -g "$A")" -m 0700 "$d"; done
+	echo secret >"$LFBO/cache/derm-ci-secret" && chown "$A" "$LFBO/cache/derm-ci-secret" && chmod 0600 "$LFBO/cache/derm-ci-secret"
+	echo redirects >"$S/lf-mode"
+	lf_bounded 120 "$LFB" "$DERM_CI_DERM" run $LFD -p hi
+	rm -f "$S/lf-mode"
+	grep '^S \(user\|lfb-\)' "$LFB" | cut -c1-300 | sed 's/^/    /'
+	lfs "user=$A cwd=$LFP/work$" "$LFB" "round 3: the chat started, as $A, in the working folder"
+	if [ "$(stat -f '%Su %Lp' "$LFC" 2>&1)" = "$A 700" ]; then ok "round 3: the helper made the cache folder $LFC, $A's, 0700, beside HOME"; else bad "round 3: the cache folder: $(ls -ld "$LFC" 2>&1)"; fi
+	for pair in XDG_CACHE_HOME:xdg-cache XDG_STATE_HOME:xdg-state XDG_DATA_HOME:xdg-data npm_config_cache:npm PIP_CACHE_DIR:pip CARGO_HOME:cargo RUSTUP_HOME:rustup GOPATH:go GOCACHE:go-build GOMODCACHE:go/pkg/mod GEM_HOME:gem PYTHONUSERBASE:python; do
+		v="${pair%%:*}" sub="${pair#*:}"
+		lfs "lfb-env-$v=$LFC/$sub$" "$LFB" "round 3: $v is the cache folder's $sub, not HOME's"
+		lfs "lfb-w-$v=yes$" "$LFB" "round 3: a command makes a folder and a file under \$$v"
+	done
+	lfs "lfb-env-LESSHISTFILE=-$" "$LFB" "round 3: LESSHISTFILE is - (no history file)"
+	for v in XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM; do
+		lfs "lfb-env-$v=UNSET$" "$LFB" "round 3: $v is unset, so its readers read the read-only HOME"
+	done
+	if grep -q '^S lfb-git=absent' "$LFB"; then
+		bad "round 3: git's identity: not judged: no git on the chat's PATH"
+	else
+		lfs "lfb-git-author=$A <$A@derm\.invalid>$" "$LFB" "round 3: git commit-tree with user.useConfigOnly names the account as author"
+		lfs "lfb-git-committer=$A <$A@derm\.invalid>$" "$LFB" "round 3: and as committer"
+		lfs "lfb-git-global=refused$" "$LFB" "round 3: git config --global cannot write the read-only HOME"
+	fi
+	lfs "lfb-home-w=no$" "$LFB" "round 3: HOME still refuses a file"
+	lfs "lfb-home-mkdir=no$" "$LFB" "round 3: HOME still refuses a folder (\$HOME/.cache)"
+	lfs "lfb-read-other-cache=no$" "$LFB" "round 3: another project's cache folder is closed to the chat's reads"
+	if grep -q '^S lfb-npm-cache=absent$' "$LFB"; then
+		note "round 3: npm is not on the chat's PATH (derm's root folders): npm's own reading of npm_config_cache not run"
+	else
+		lfs "lfb-npm-cache=$LFC/npm$" "$LFB" "round 3: npm config get cache names the cache folder's npm"
+	fi
+	if grep -q '^S lfb-py-userbase=failed' "$LFB"; then
+		note "round 3: python3 did not run in the chat ($(grep -m1 '^S lfb-py-userbase=' "$LFB" | cut -c1-200)): Python's own reading of PYTHONUSERBASE not run"
+	else
+		lfs "lfb-py-userbase=$LFC/python$" "$LFB" "round 3: Python's site.getuserbase() is the cache folder's python"
+	fi
+	if [ "$(lf_code "$LFB")" = none ] || ! grep -q '^S user=' "$LFB"; then lf_show "$LFB"; fi
+	install -o root -g wheel -m 0755 "$S/lfb-claude.was" "$LIB/bin/claude"
+	rm -f "$S/lfb-claude.was"
+	rm -rf "$LFBO"
+	for pair in xdg-cache xdg-state xdg-data npm pip cargo rustup go go-build go/pkg/mod gem python; do as "$A" /bin/rm -rf "$LFC/$pair/lfb-x"; done
+else
+	bad "round 3: the (b) redirects: not judged: no L-F project folder"
+fi
+
 # G2b lane L-B (design lane_3_g2b_design.md sections 3.2 and 6; contract
 # G2-macos-accounts.md line 5): Codex's own home, its gate and its .env. The
 # stand-in is codex-probe.sh, a script, so the process the profile sees is

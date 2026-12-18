@@ -1084,7 +1084,7 @@ fn g2b_f_m12_the_block_pins_are_the_helpers_own_values() {
     let dir = format!("{home}/chats/c1");
     let ph = format!("{home}/projects/0123456789abcdef/home");
     let store = format!("{home}/signin/claude-code");
-    let pins = claude_block_pins(&dir, &ph, &store);
+    let pins = claude_block_pins(&dir, &ph, &store).expect("the pins");
     let names: Vec<&str> = pins.iter().map(|(k, _)| *k).collect();
     assert_eq!(
         names,

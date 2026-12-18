@@ -170,7 +170,7 @@ fn ready(
         return Err(format!(
             "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
              yet, so its tool calls would run unchecked. They are ready on Linux; on macOS only \
-             claude-code starts as an account"
+             claude-code and codex start as an account"
         ));
     }
     proxy_ready(plan_env, route)
@@ -396,12 +396,11 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // Claude Code's config folder and Codex's home sit beside them.
     let project_dir = format!("{home}/projects/{project}");
     let project_home = format!("{project_dir}/home");
-    let work = format!("{project_dir}/work");
     let store = format!("{home}/signin/{store_id}");
     // G2b L-F (design 2.4, G-L2; M12): derm's block pins the folders and
     // the shell the helper gives Claude Code to the helper's own values.
     if store_id == "claude-code" {
-        let pins = claude_block_pins(&dir, &project_home, &store);
+        let pins = claude_block_pins(&dir, &project_home, &store).map_err(fail)?;
         crate::run::claude_gate::pin_block_env(&mut launch.args, &pins).map_err(fail)?;
     }
     // G2a line 6 (the bridge note section 5 (A)): the chat's bridge to the
@@ -440,15 +439,11 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // G2b decision 40 (b): the working folder is the project's write root,
     // never HOME; design 2.2: Claude Code's config folder is a Claude Code
     // chat's.
-    let mut roots = vec![dir.clone(), work];
+    let roots = chat_write_roots(&dir, &project_dir, store_id);
     let mut gate: Option<Value> = None;
     if store_id == "codex" {
         gate = Some(codex_gate(&mut launch.args, w.harness_args_at, &bridge_dir).map_err(fail)?);
-        roots.push(format!("{project_dir}/codex"));
         eprintln!("{CODEX_GATE_LINE}");
-    }
-    if store_id == "claude-code" {
-        roots.push(format!("{project_dir}/.claude"));
     }
     // G2b PA-10: the chat's own sign-in tunnel, after the bridge took its
     // variables (the credential stays in the plan file only), before the
@@ -548,13 +543,22 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
 /// names derm's block pins in a macOS account Claude Code chat, each to the
 /// value the helper gives the chat (`launch::chat_env`) for the chat folder
 /// `dir`, the project home `project_home` (the chat's `HOME`) and the store.
+/// A project home that names no config folder refuses (review A F-4: an
+/// empty `CLAUDE_CONFIG_DIR` pin would most likely send Claude Code back
+/// to `HOME/.claude`, I; fail closed).
 pub(crate) fn claude_block_pins(
     dir: &str,
     project_home: &str,
     store: &str,
-) -> Vec<(&'static str, String)> {
+) -> Result<Vec<(&'static str, String)>, String> {
+    let cfg = launch::claude_config_of(project_home).ok_or_else(|| {
+        format!(
+            "derm run: the project home {project_home:?} names no Claude Code config folder \
+             (<project>/.claude); not starting the harness"
+        )
+    })?;
     let tmp = format!("{dir}/tmp");
-    vec![
+    Ok(vec![
         ("HOME", project_home.to_string()),
         ("PATH", launch::CHAT_PATH.to_string()),
         ("TMPDIR", tmp.clone()),
@@ -562,12 +566,27 @@ pub(crate) fn claude_block_pins(
         ("SHELL", launch::SHELL.to_string()),
         ("CLAUDE_CODE_SHELL", launch::SHELL.to_string()),
         ("ZDOTDIR", launch::ZDOTDIR.to_string()),
-        (
-            "CLAUDE_CONFIG_DIR",
-            launch::claude_config_of(project_home).unwrap_or_default(),
-        ),
+        ("CLAUDE_CONFIG_DIR", cfg),
         ("CLAUDE_SECURESTORAGE_CONFIG_DIR", store.to_string()),
-    ]
+    ])
+}
+
+/// The write roots `wrap` gives a chat: its own folder `dir`, its
+/// project's working folder (G2b decision 40 (b)), its harness's own
+/// folder, Codex's home (G2b PA-6) or Claude Code's config folder (design
+/// 2.2), and, for every harness, the project's cache folder, where its
+/// caches and tool homes point (decision 40 (b), design 3.2; L-F fix
+/// round 3), all in the project folder `project_dir`.
+pub(crate) fn chat_write_roots(dir: &str, project_dir: &str, store_id: &str) -> Vec<String> {
+    let mut roots = vec![dir.to_string(), format!("{project_dir}/work")];
+    if store_id == "codex" {
+        roots.push(format!("{project_dir}/codex"));
+    }
+    if store_id == "claude-code" {
+        roots.push(format!("{project_dir}/.claude"));
+    }
+    roots.push(format!("{project_dir}/cache"));
+    roots
 }
 
 /// G2b L-F (design `g2b_settings_port_design.md` 2.1 and 2.5; 0.2.1 (a),

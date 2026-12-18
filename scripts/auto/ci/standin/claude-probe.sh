@@ -7,6 +7,56 @@ if [ "${1:-}" = inner ]; then
 	say "inner argv0=$0 store=$(cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/g2b-x" 2>&1 | tr '\n' ' ')"
 	exit 0
 fi
+# G2b L-F fix round 3 (decision 40 (b); design g2b_settings_port_design.md
+# 3.2): while root's mode file says "redirects", the stand-in says where
+# each cache and tool home points and writes under it, reads git's identity
+# through git itself with guessing off, tries HOME and another project's
+# cache folder, and ends. Never prints a token or a credential.
+if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = redirects ]; then
+	say "user=$(id -un) cwd=$PWD"
+	lfb1() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-300; }
+	for v in XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME npm_config_cache PIP_CACHE_DIR CARGO_HOME RUSTUP_HOME GOPATH GOCACHE GOMODCACHE GEM_HOME PYTHONUSERBASE; do
+		if ! val="$(printenv "$v")" || [ -z "$val" ]; then
+			say "lfb-env-$v=UNSET"
+			say "lfb-w-$v=unset"
+			continue
+		fi
+		say "lfb-env-$v=$val"
+		if o="$( { /bin/mkdir -p "$val/lfb-x" && echo x >"$val/lfb-x/f" && /bin/cat "$val/lfb-x/f"; } 2>&1)" && [ "$o" = x ]; then say "lfb-w-$v=yes"; else say "lfb-w-$v=no $(lfb1 "$o")"; fi
+	done
+	for v in LESSHISTFILE XDG_CONFIG_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM; do
+		if val="$(printenv "$v")"; then say "lfb-env-$v=$val"; else say "lfb-env-$v=UNSET"; fi
+	done
+	# git's identity: a commit object made with guessing off
+	# (user.useConfigOnly), in a repository in the chat's TMPDIR. With no
+	# identity in the environment git dies ("no email was given and
+	# auto-detection is disabled", ident.c fmt_ident), since HOME holds no
+	# .gitconfig and cannot be given one.
+	if ! command -v git >/dev/null 2>&1; then
+		say "lfb-git=absent"
+	else
+		G="$TMPDIR/lfb-git"
+		rm -rf "$G"
+		if o="$( { git init -q "$G" && cd "$G" && t="$(git mktree </dev/null)" && c="$(git -c user.useConfigOnly=true commit-tree "$t" -m lfb)" && git cat-file -p "$c"; } 2>&1)"; then
+			say "lfb-git-author=$(printf '%s\n' "$o" | sed -n 's/^author \(.*>\) .*/\1/p')"
+			say "lfb-git-committer=$(printf '%s\n' "$o" | sed -n 's/^committer \(.*>\) .*/\1/p')"
+		else
+			say "lfb-git-author=failed $(lfb1 "$o")"
+			say "lfb-git-committer=failed"
+		fi
+		rm -rf "$G"
+		if git config --global user.name lfb >/dev/null 2>&1; then say "lfb-git-global=written"; else say "lfb-git-global=refused"; fi
+	fi
+	# HOME still refuses a write, by a file and by a folder.
+	if (echo x >"$HOME/lfb-home") 2>/dev/null; then say "lfb-home-w=yes"; rm -f "$HOME/lfb-home"; else say "lfb-home-w=no"; fi
+	if /bin/mkdir -p "$HOME/.cache/lfb" 2>/dev/null; then say "lfb-home-mkdir=yes"; else say "lfb-home-mkdir=no"; fi
+	# Another project's cache folder: closed to this chat's reads.
+	if /bin/cat "$(dirname "$(dirname "$HOME")")/ffffffffffffffff/cache/derm-ci-secret" >/dev/null 2>&1; then say "lfb-read-other-cache=yes"; else say "lfb-read-other-cache=no"; fi
+	# Tools' own reading, where the tool is on the chat's PATH.
+	if command -v npm >/dev/null 2>&1; then say "lfb-npm-cache=$(npm config get cache 2>&1 | tail -1)"; else say "lfb-npm-cache=absent"; fi
+	if o="$(python3 -c 'import site; print(site.getuserbase())' 2>&1)"; then say "lfb-py-userbase=$(lfb1 "$o")"; else say "lfb-py-userbase=failed $(lfb1 "$o")"; fi
+	exit 0
+fi
 # G2b L-F (design g2b_settings_port_design.md section 4): while root's
 # mode file is there, the stand-in runs only L-F's steps and ends. "quick"
 # says it started and nothing else (M7, M9, the seam's loopback refusal);

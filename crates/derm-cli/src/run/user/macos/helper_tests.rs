@@ -336,7 +336,9 @@ fn argv(idle: bool) -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
     // G2b decision 40 (b) and design 2.2 (changed roots, recorded; were
     // the project home alone): the working folder and the config folder.
-    let roots = vec![WORK.to_string(), CFG.to_string()];
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
@@ -380,12 +382,17 @@ fn all() -> Vec<&'static str> {
     ];
     // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home;
     // G2b decision 40 (b) and design 2.2 (changed assertion, recorded): its
-    // working folder, its config folder and that folder's shell-snapshots.
-    for _ in 0..9 {
+    // working folder, its config folder and that folder's shell-snapshots;
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed assertion,
+    // recorded): and its cache folder.
+    for _ in 0..10 {
         v.extend(MADE);
     }
-    // The chat folder, the store and the two write roots, by real path.
+    // The chat folder, the store and the three write roots, by real path
+    // (L-F fix round 3: the cache folder the third; changed assertion,
+    // recorded).
     v.extend([
+        "real_path",
         "real_path",
         "real_path",
         "real_path",
@@ -419,7 +426,9 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     assert_eq!(h.calls, want);
     let (x, env) = h.exec.unwrap();
     // F1: the profile is the helper's own, built from the checked parts.
-    let roots = vec![WORK.to_string(), CFG.to_string()];
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let profile = launch::helper_profile(
         "c1",
@@ -1391,6 +1400,9 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
             WORK.to_string(),
             CFG.to_string(),
             format!("{CFG}/shell-snapshots"),
+            // L-F fix round 3 (decision 40 (b), design 3.2; changed
+            // assertion, recorded): the project's cache folder.
+            R3_CACHE.to_string(),
         ]
     );
     assert!(h.made.iter().all(|(_, u, g)| (*u, *g) == (UID, UID)));
@@ -2281,7 +2293,9 @@ const BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
 /// The helper's line for the examples' chat with a bridge.
 fn argv_with_bridge() -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
-    let roots = vec![WORK.to_string(), CFG.to_string()];
+    // L-F fix round 3 (decision 40 (b), design 3.2; changed roots,
+    // recorded): with the project's cache folder.
+    let roots = vec![WORK.to_string(), CFG.to_string(), R3_CACHE.to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -2400,7 +2414,13 @@ const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.clau
 /// every Codex chat `derm run` starts has, else the helper refuses it.
 fn codex_argv() -> Vec<String> {
     let args = vec!["exec".to_string(), "hi".to_string()];
-    let roots = vec![WORK.to_string(), G2B_CODEX_HOME.to_string()];
+    // L-F fix round 3 (decision 40 (b); changed roots, recorded): with the
+    // project's cache folder.
+    let roots = vec![
+        WORK.to_string(),
+        G2B_CODEX_HOME.to_string(),
+        R3_CACHE.to_string(),
+    ];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -2565,7 +2585,11 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     let mut h = Fake::new();
     let why = run(
         &mut h,
-        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["-C", "sub", "exec", "hi"]),
+        &g2b_codex_argv(
+            // L-F fix round 3 (changed roots, recorded): with the cache folder.
+            &[WORK, G2B_CODEX_HOME, R3_CACHE],
+            &["-C", "sub", "exec", "hi"],
+        ),
     );
     assert!(why.contains("exec stub"), "{why}");
     let at = |h: &Fake, n: &str| h.calls.iter().position(|c| c == n);
@@ -2630,4 +2654,72 @@ fn g2b_a_the_settings_refusal_names_the_account() {
     assert_eq!(account_slug_of(PROJECT), "max");
     assert_eq!(account_slug_of(HOME), "max");
     assert_eq!(account_slug_of("/tmp/x/home"), "home");
+}
+
+/// G2b L-F fix round 3 (decision 40 (b), design 3.2): the project's cache
+/// folder, beside its working folder.
+const R3_CACHE: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/cache";
+
+/// A Claude Code chat's helper arguments with these write roots.
+fn r3_claude_argv(roots: &[&str]) -> Vec<String> {
+    let args = vec!["-p".to_string(), "hi".to_string()];
+    let roots: Vec<String> = roots.iter().map(|r| r.to_string()).collect();
+    let spec = super::super::LaunchSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: "c1",
+        chat_dir: DIR,
+        helper: "/usr/local/lib/derm/bin/derm-macos-account",
+        harness: HARNESS,
+        harness_args: &args,
+        profile: super::super::ProfileArgs {
+            write_roots: &roots,
+            ..super::super::ProfileArgs::default()
+        },
+    };
+    super::super::helper_argv(&spec, PLAN, STORE, false).unwrap()[4..].to_vec()
+}
+
+/// Decision 40 (b): a chat of a project has its cache folder among its
+/// write roots, made as root before the drop with the chat's other folders
+/// (the account's, 0700), and its redirects name it; a chat of a project
+/// with none refuses before the token is written and before anything runs
+/// (fail safe: its redirects would name a folder it cannot write). On
+/// `d7fe8f7` the cache folder is refused as a write root and a chat with
+/// none starts.
+#[test]
+fn g2b_f_r3_a_chat_of_a_project_has_its_cache_folder_or_is_refused() {
+    let mut h = Fake::new();
+    let why = run(&mut h, &r3_claude_argv(&[WORK, CFG, R3_CACHE]));
+    assert!(why.contains("exec stub"), "{why}");
+    assert!(
+        h.made
+            .iter()
+            .any(|(p, u, g)| p == R3_CACHE && (*u, *g) == (UID, UID)),
+        "the cache folder was not made: {:?}",
+        h.made
+    );
+    let pos = |h: &Fake, c: &str| h.calls.iter().position(|x| x == c);
+    assert!(pos(&h, "make_folder") < pos(&h, "drop_to"), "{:?}", h.calls);
+    let env = h.exec.clone().expect("exec").1;
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "XDG_CACHE_HOME" && *v == format!("{R3_CACHE}/xdg-cache")),
+        "{env:?}"
+    );
+    let a = parse_args(&r3_claude_argv(&[WORK, CFG, R3_CACHE])).expect("the arguments");
+    assert!(
+        chat_folder_parts(&a).contains(&"projects/0123456789abcdef/cache".to_string()),
+        "{:?}",
+        chat_folder_parts(&a)
+    );
+    // With no cache folder: refused, naming it, before the token.
+    let mut h = Fake::new();
+    let why = run(&mut h, &r3_claude_argv(&[WORK, CFG]));
+    assert!(why.contains("needs its own cache folder"), "{why}");
+    assert!(
+        pos(&h, "write_token").is_none() && h.exec.is_none(),
+        "{:?}",
+        h.calls
+    );
 }

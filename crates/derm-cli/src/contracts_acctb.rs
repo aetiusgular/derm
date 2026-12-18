@@ -296,7 +296,7 @@ fn b1_the_macos_launch_passes_no_environment_through_sudo() {
 /// and the OTLP header variables (`harness_env.rs:125-130, 192-198`), which
 /// carry the chat token by value; `DERM_GATEWAY_URL` (a URL the person
 /// gives, `plan.rs:778-783`; whether it can hold a credential is NF here).
-const B_C4_NAMES: [&str; 43] = [
+const B_C4_NAMES: [&str; 60] = [
     // Constants and checked arguments (C5; B0 R5).
     "HOME",
     "USER",
@@ -320,6 +320,29 @@ const B_C4_NAMES: [&str; 43] = [
     // a Claude Code chat's config folder and its shell, both constants.
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_CODE_SHELL",
+    // G2b L-F fix round 3 (decision 40 (b); design 3.2; reviews A F-1 and B
+    // M-2; changed list, recorded, 43 to 60 names): with HOME write-denied,
+    // a chat of a project's caches and tool homes, each a subfolder of its
+    // cache folder `<home>/projects/<id>/cache` (`launch::CACHE_REDIRECTS`),
+    // less's history off, and git's identity, the account's, by git's own
+    // variables. All constants.
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_DATA_HOME",
+    "npm_config_cache",
+    "PIP_CACHE_DIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "GOPATH",
+    "GOCACHE",
+    "GOMODCACHE",
+    "GEM_HOME",
+    "PYTHONUSERBASE",
+    "LESSHISTFILE",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
     // Project tools (`run/user/project.rs:26-33`).
     "DERM_DAEMON_SOCKET",
     // The proxy: derm-egress's or the sign-in tunnel's URL with its
@@ -485,6 +508,28 @@ fn b1_the_chat_environment_keeps_only_the_b_c4_names() {
     names.sort_unstable();
     names.dedup();
     assert_eq!(names.len(), env.len(), "a name twice: {env:?}");
+}
+
+/// G2b L-F fix round 3 (decision 40 (b), design 3.2; changed list,
+/// recorded): a chat of a project, as `derm run` starts every one, keeps
+/// only B-C4's names too, the redirects and the git identity among them;
+/// (i) above runs with no project home, where none of those is set.
+#[test]
+fn b1_a_project_chats_environment_keeps_only_the_b_c4_names() {
+    let plan = plan_env();
+    let ph = format!("{HOME}/projects/0123456789abcdef/home");
+    let mut spec = env_spec(&plan);
+    spec.project_home = Some(&ph);
+    let env = chat_env(&spec).expect("contract C5: a project chat's environment");
+    for (n, _) in &env {
+        assert!(
+            B_C4_NAMES.contains(&n.as_str()),
+            "{n} is not a chat variable"
+        );
+    }
+    for n in ["XDG_CACHE_HOME", "GIT_AUTHOR_NAME", "LESSHISTFILE"] {
+        assert!(env.iter().any(|(k, _)| k == n), "{n} is not set: {env:?}");
+    }
 }
 
 #[test]

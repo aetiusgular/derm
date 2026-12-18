@@ -830,6 +830,21 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
             .collect();
         host.codex_home(&a.home, ch, start_folder(&a), &cds)?;
     }
+    // G2b decision 40 (b) (design 3.2; L-F fix round 3): a chat of a
+    // project has its cache folder among its write roots, made above with
+    // the chat's other folders, where `chat_env` points its caches and tool
+    // homes; with none it refuses (fail safe: they would name a folder the
+    // chat cannot write).
+    if let Some(ph) = project_home {
+        let want = launch::cache_of(ph);
+        if want.is_none() || cache_folder(&a) != want.as_deref() {
+            return Err(format!(
+                "derm-macos-account: refused: a chat of a project needs its own cache folder, \
+                 {}/projects/<id>/cache, among its write roots",
+                a.home
+            ));
+        }
+    }
     // 12 before 11: the environment's checks (the token's length, a kept
     // value holding it) refuse before the token is written anywhere.
     let env = super::chat_env(&ChatEnvSpec {
@@ -892,9 +907,11 @@ fn run_steps(host: &mut dyn Host, argv: &[String]) -> Result<Never, String> {
 /// (the chat's `TMPDIR`, `launch::chat_env`), and for a project's write
 /// roots `projects`, `projects/<id>`, then `projects/<id>/home` (the chat's
 /// `HOME`, no write root since G2b decision 40 (b), made here all the same)
-/// and each write root: `projects/<id>/work`, and Codex's home or Claude
+/// and each write root: `projects/<id>/work`, Codex's home or Claude
 /// Code's config folder with its `shell-snapshots` (design 2.2: each tool
-/// command reads its snapshot there, and only Claude Code writes it). The
+/// command reads its snapshot there, and only Claude Code writes it), and
+/// the project's cache folder `projects/<id>/cache` (decision 40 (b),
+/// design 3.2; its tools make their own subfolders in it). The
 /// parse already held the chat folder and write roots to these shapes
 /// ([`launch::chat_folder_and_write_roots`]).
 pub(crate) fn chat_folder_parts(a: &Args) -> Vec<String> {
@@ -1091,6 +1108,16 @@ fn claude_config(a: &Args) -> Option<&str> {
     a.write_roots
         .iter()
         .find(|w| launch::is_claude_config(&a.home, w))
+        .map(String::as_str)
+}
+
+/// G2b decision 40 (b): the chat's cache folder write root,
+/// `<home>/projects/<id>/cache`, if any (the parse held it beside its own
+/// project's working folder, at most one).
+fn cache_folder(a: &Args) -> Option<&str> {
+    a.write_roots
+        .iter()
+        .find(|w| launch::is_cache(&a.home, w))
         .map(String::as_str)
 }
 

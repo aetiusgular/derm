@@ -24,7 +24,7 @@
 //! step to confirm), never root's and never the account's. So the person
 //! cannot make root read another user's file into a chat (a confused
 //! deputy), and a chat (the account) cannot plant one. [`decode_plan`]
-//! reads it; [`super::chat_env`] keeps only the 39 names.
+//! reads it; [`super::chat_env`] keeps only B-C4's 60 names.
 
 use std::fmt::Write as _;
 
@@ -90,6 +90,36 @@ const PLAN_NAMES: [&str; 28] = [
 
 /// Names whose presence in the plan refuses the chat (case 286).
 pub(super) const REFUSED_NAMES: [&str; 1] = ["CLAUDE_CODE_OAUTH_TOKEN"];
+
+/// G2b decision 40 (b) (design `g2b_settings_port_design.md` 3.2; L-F fix
+/// round 3, reviews A F-1 and B M-2): with HOME write-denied, the caches
+/// and tool homes a chat's commands write, each a subfolder of its
+/// project's cache folder `<home>/projects/<id>/cache` ([`cache_of`]), one
+/// per name so no two tools share a folder (`go clean -cache` empties
+/// `GOCACHE` whole; `GOMODCACHE` is Go's own default under `GOPATH`, named
+/// as design 3.2 asks). `XDG_CONFIG_HOME` is not among them: it stays
+/// unset, so every XDG config reader reads the read-only HOME. Constants:
+/// the plan cannot set one (`PLAN_NAMES`).
+pub(crate) const CACHE_REDIRECTS: [(&str, &str); 12] = [
+    ("XDG_CACHE_HOME", "xdg-cache"),
+    ("XDG_STATE_HOME", "xdg-state"),
+    ("XDG_DATA_HOME", "xdg-data"),
+    ("npm_config_cache", "npm"),
+    ("PIP_CACHE_DIR", "pip"),
+    ("CARGO_HOME", "cargo"),
+    ("RUSTUP_HOME", "rustup"),
+    ("GOPATH", "go"),
+    ("GOCACHE", "go-build"),
+    ("GOMODCACHE", "go/pkg/mod"),
+    ("GEM_HOME", "gem"),
+    ("PYTHONUSERBASE", "python"),
+];
+
+/// G2b decision 40 (b) (design 3.2, git): the domain of the account's git
+/// address, `<account>@derm.invalid`. `.invalid` is reserved (RFC 2606
+/// section 2, RFC 6761 section 6.4), so the address is never a real
+/// mailbox.
+pub(crate) const GIT_EMAIL_DOMAIN: &str = "derm.invalid";
 
 /// `derm-` and a slug of lower-case letters, digits and `-`.
 pub(super) fn account_name_ok(account: &str) -> bool {
@@ -213,8 +243,9 @@ const MAX_PARTS: usize = 64;
 /// `<home>/projects/<id>/home`, is write-denied and never a write root), and
 /// beside that working folder its harness's own folder: Codex's home
 /// `<id>/codex` (G2b PA-6) or Claude Code's config folder `<id>/.claude`
-/// (design `g2b_settings_port_design.md` 2.2). `Err` names why, without the
-/// caller's prefix.
+/// (design `g2b_settings_port_design.md` 2.2), and the project's cache
+/// folder `<id>/cache` (decision 40 (b), design 3.2), each at most once.
+/// `Err` names why, without the caller's prefix.
 pub(crate) fn chat_folder_and_write_roots(
     chat: &str,
     chat_dir: &str,
@@ -240,6 +271,7 @@ pub(crate) fn chat_folder_and_write_roots(
     let mut work: Option<&str> = None;
     let mut codex_home: Option<&str> = None;
     let mut claude_config: Option<&str> = None;
+    let mut cache: Option<&str> = None;
     for w in write_roots {
         if !plain_abs(w) || !inside(w, home) {
             return Err(format!("the write root {w:?} is not inside {home}"));
@@ -270,6 +302,9 @@ pub(crate) fn chat_folder_and_write_roots(
                 &mut claude_config,
                 "Claude Code config folder",
             ),
+            // G2b decision 40 (b) (design 3.2): the project's cache folder,
+            // `<home>/projects/<id>/cache`, where its redirects point.
+            (is_cache(home, w), &mut cache, "cache folder"),
         ] {
             if !is {
                 continue;
@@ -283,14 +318,15 @@ pub(crate) fn chat_folder_and_write_roots(
                 _ => *slot = Some(w),
             }
         }
-        if is_codex_home(home, w) || is_claude_config(home, w) {
+        if is_codex_home(home, w) || is_claude_config(home, w) || is_cache(home, w) {
             continue;
         }
         if !is_work(home, w) {
             return Err(format!(
                 "the write root {w:?} is not this chat's folder or a project's working folder \
-                 ({projects}/<id>/work), its Codex home ({projects}/<id>/codex) or its Claude \
-                 Code config folder ({projects}/<id>/.claude)"
+                 ({projects}/<id>/work), its Codex home ({projects}/<id>/codex), its Claude \
+                 Code config folder ({projects}/<id>/.claude) or its cache folder \
+                 ({projects}/<id>/cache)"
             ));
         }
         match work {
@@ -308,6 +344,7 @@ pub(crate) fn chat_folder_and_write_roots(
     for (c, what) in [
         (codex_home, "a Codex home"),
         (claude_config, "a Claude Code config folder"),
+        (cache, "a cache folder"),
     ] {
         let Some(c) = c else { continue };
         if work.map(project_dir_of) != Some(project_dir_of(c)) {
@@ -354,6 +391,21 @@ pub(crate) fn is_codex_home(home: &str, w: &str) -> bool {
 /// `layout::claude_config_dir` and name.
 pub(crate) fn is_claude_config(home: &str, w: &str) -> bool {
     is_project_part(home, w, ".claude")
+}
+
+/// G2b decision 40 (b) (design 3.2): `w` is one project's cache folder,
+/// `<home>/projects/<id>/cache`, the write root its redirects point into
+/// ([`CACHE_REDIRECTS`]).
+pub(crate) fn is_cache(home: &str, w: &str) -> bool {
+    is_project_part(home, w, "cache")
+}
+
+/// G2b decision 40 (b): the cache folder of the project whose home is
+/// `project_home`.
+pub(crate) fn cache_of(project_home: &str) -> Option<String> {
+    project_home
+        .strip_suffix("/home")
+        .map(|p| format!("{p}/cache"))
 }
 
 /// The project folder `<home>/projects/<id>` a project's folder is in.
@@ -932,6 +984,38 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
             env.push(("CLAUDE_CONFIG_DIR".into(), cfg));
         }
         env.push(("CLAUDE_CODE_SHELL".into(), SHELL.into()));
+    }
+    // G2b decision 40 (b) (design 3.2; L-F fix round 3): HOME is
+    // write-denied, so every cache and tool home points into the project's
+    // cache folder, a write root beside the working folder that the helper
+    // makes with the chat's other folders and refuses a chat of a project
+    // without (`helper::run_steps`); `XDG_CONFIG_HOME` stays unset (HOME's,
+    // read-only). With no project home (the helper's own transport tests)
+    // there is no cache folder, and none is named.
+    if let Some(cache) = spec.project_home.and_then(cache_of) {
+        for (name, sub) in CACHE_REDIRECTS {
+            env.push((name.into(), format!("{cache}/{sub}")));
+        }
+    }
+    // less(1)'s history file: none (design 3.2), rather than a refused
+    // write in HOME.
+    env.push(("LESSHISTFILE".into(), "-".into()));
+    // Design 3.2 (git): `git config --global` cannot write a read-only HOME,
+    // and `GIT_CONFIG_GLOBAL` never names a writable file (it is not set:
+    // git reads HOME's `.gitconfig` and `.config/git/config`, both
+    // read-only). The identity goes by git's own variables instead, which
+    // win over every config file and over `EMAIL` (git-config(1),
+    // `user.name`; `ident.c` `fmt_ident`, v2.39.0 and v2.43.0: a name or
+    // address given there is never guessed, so `user.useConfigOnly` does not
+    // refuse it). The account's name, and an address at a reserved domain.
+    let email = format!("{}@{GIT_EMAIL_DOMAIN}", spec.account);
+    for (name, value) in [
+        ("GIT_AUTHOR_NAME", spec.account),
+        ("GIT_AUTHOR_EMAIL", email.as_str()),
+        ("GIT_COMMITTER_NAME", spec.account),
+        ("GIT_COMMITTER_EMAIL", email.as_str()),
+    ] {
+        env.push((name.into(), value.into()));
     }
     // G2b PA-6: a Codex chat's own Codex home, held to its one form. A
     // constant: the plan cannot name `CODEX_HOME` (`PLAN_NAMES`).
