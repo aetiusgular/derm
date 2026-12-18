@@ -2025,7 +2025,8 @@ class Bridge(unittest.TestCase):
         self.assertEqual(rc, 64, out)
         self.assertIn("a run is going", out)
         self.assertFalse(self.calls.exists())
-        p = subprocess.Popen(["/bin/true"])
+        # /usr/bin/true: macOS has no /bin/true (CI run 50312727336, macos-26).
+        p = subprocess.Popen(["/usr/bin/true"])
         p.wait()
         (self.lock / "pid").write_text(f"{p.pid}\n")
         rc, out = self.run_step(FAKE_ZIP=z)
