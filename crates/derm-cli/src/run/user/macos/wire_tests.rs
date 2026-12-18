@@ -271,7 +271,13 @@ fn f3a_the_image_read_names_a_child_and_roots_launchd() {
 /// keeps Linux's keys and adds C11's.
 #[test]
 fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
-    let r = agent_user_record(&acct("max"), "/usr/local/lib/derm/bin/claude", "ab12", true);
+    let r = agent_user_record(
+        &acct("max"),
+        "/usr/local/lib/derm/bin/claude",
+        "ab12",
+        true,
+        None,
+    );
     assert_eq!(r["os"], "macos");
     assert_eq!(r["user"], "derm-max");
     assert_eq!(r["account"], "max");
@@ -287,8 +293,15 @@ fn p3b_r4_the_agent_user_record_has_linuxs_keys_and_c11s() {
 /// asked for and never what came of it.
 #[test]
 fn i6_run_start_says_what_was_asked_and_never_a_result() {
-    let rec =
-        |idle| agent_user_record(&acct("max"), "/usr/local/lib/derm/bin/claude", "ab12", idle);
+    let rec = |idle| {
+        agent_user_record(
+            &acct("max"),
+            "/usr/local/lib/derm/bin/claude",
+            "ab12",
+            idle,
+            None,
+        )
+    };
     let asked = rec(true)["sweep"].as_str().unwrap_or_default().to_string();
     assert!(
         asked.starts_with("asked:") && asked.contains("or refuses the start"),
@@ -423,6 +436,8 @@ fn wrapped_words(env: &[(&str, &str)], words: &[&str]) -> String {
         own_prompt: false,
         words: &words,
         harness_args_at: Some(0),
+        sign_in_sink: None,
+        renewal: None,
     };
     let (code, why) = wrap(&mut p, &w).unwrap_err();
     assert_eq!(code, 1);
@@ -446,7 +461,7 @@ fn m15r_1_a_harness_with_no_derm_gate_does_not_start_as_a_macos_account() {
             "{e}"
         );
     }
-    assert!(ready("a-new-one", &[]).is_err(), "an allowlist");
+    assert!(ready("a-new-one", &[], &[]).is_err(), "an allowlist");
     let e = wrapped(&[("DERM_HARNESS", "claude-code")]);
     assert!(e.contains("start the daemon"), "{e}");
 }
@@ -732,7 +747,7 @@ const G2B_BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef"
 #[test]
 fn g2b_b_a_macos_codex_chat_gets_derms_hooks_and_trust() {
     use crate::run::user::codex_gate::codex_hook_hash;
-    assert_eq!(ready("codex", &[]), Ok(()));
+    assert_eq!(ready("codex", &[], &[]), Ok(()));
     let mut args: Vec<String> = ["-c", "model_provider=\"derm-tap\"", "exec", "hi"]
         .iter()
         .map(|s| s.to_string())
@@ -862,4 +877,196 @@ fn g2b_b_codexs_own_sandbox_is_off_and_said() {
     let e = codex_refusal(&w(&["hi"]), Some(0), &w(&["hi"]), &etc).unwrap_err();
     assert!(e.contains("requirements.toml sets sandbox_mode"), "{e}");
     let _ = std::fs::remove_dir_all(&etc);
+}
+
+/// A claude-code plan as `derm run` gives a macOS account chat with
+/// `--tier whole`: the tap's route, no proxy (`run/plan.rs`).
+fn whole_tier_plan(harness: &str) -> Plan {
+    Plan {
+        env_set: vec![
+            ("DERM_HARNESS".into(), harness.into()),
+            ("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:41011".into()),
+        ],
+        ..Plan::default()
+    }
+}
+
+fn values<'a>(env: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+    env.iter()
+        .filter(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// G2b PA-10 (design 3.3; acceptance line 3): a macOS account chat gets its
+/// own sign-in tunnel, as a Linux account chat does (case 283): the four
+/// variables with its own URL and credential, its port among the ports the
+/// profile admits beside the tap's, only its harness's sign-in host, and
+/// `run.start`'s `agentUser.signInTunnel`. A second chat gets another port
+/// and another credential, and its profile does not admit the first one's.
+#[test]
+fn g2b_c_a_macos_account_chat_gets_its_own_tunnel_and_port() {
+    let none = |_: &str| None;
+    let mut p = whole_tier_plan("claude-code");
+    let r = sign_in_into(&mut p, "claude-code", &none, None, None)
+        .unwrap()
+        .expect("a macOS account chat gets its own sign-in tunnel");
+    assert_eq!(r.hosts, ["platform.claude.com:443"]);
+    let url = r.tunnel.url();
+    assert!(
+        url.starts_with("http://derm:") && url.ends_with(&format!("@127.0.0.1:{}", r.tunnel.port)),
+        "the tunnel's own URL, with its credential"
+    );
+    assert_eq!(values(&p.env_set, "HTTPS_PROXY"), [url.as_str()]);
+    assert_eq!(values(&p.env_set, "https_proxy"), [url.as_str()]);
+    assert_eq!(values(&p.env_set, "NO_PROXY"), ["localhost,127.0.0.1,::1"]);
+    assert_eq!(values(&p.env_set, "no_proxy"), ["localhost,127.0.0.1,::1"]);
+    assert!(
+        values(&p.env_set, "HTTP_PROXY").is_empty(),
+        "the tap stays direct"
+    );
+    // The profile's ports: the tunnel's, beside the tap's.
+    let ports = loopback_ports(&p.env_set);
+    let mut want = vec![41011, r.tunnel.port];
+    want.sort_unstable();
+    assert_eq!(ports, want);
+    ready("claude-code", &p.env_set, &r.env).expect("the route's own variables pass");
+    let home = "/private/var/lib/derm/agents/max";
+    let dir = format!("{home}/chats/c1");
+    let store = format!("{home}/signin/claude-code");
+    let claude = "/usr/local/lib/derm/bin/claude";
+    let roots = vec![dir.clone()];
+    let profile = |ports: &[u16]| {
+        launch::helper_profile(
+            "c1",
+            &dir,
+            home,
+            &store,
+            claude,
+            &ProfileArgs {
+                write_roots: &roots,
+                ports,
+                ..ProfileArgs::default()
+            },
+        )
+        .unwrap()
+    };
+    let rule = |port: u16| format!("(allow network-outbound (remote ip \"localhost:{port}\"))");
+    let text = profile(&ports);
+    assert_eq!(text.matches(&rule(r.tunnel.port)).count(), 1, "{text}");
+    // A second chat of the account: its own tunnel, port and credential.
+    let mut q = whole_tier_plan("claude-code");
+    let r2 = sign_in_into(&mut q, "claude-code", &none, None, None)
+        .unwrap()
+        .expect("the second chat's own tunnel");
+    assert_ne!(r2.tunnel.port, r.tunnel.port);
+    assert_ne!(r2.tunnel.url(), url, "another credential");
+    let text2 = profile(&loopback_ports(&q.env_set));
+    assert_eq!(text2.matches(&rule(r2.tunnel.port)).count(), 1, "{text2}");
+    assert!(!text2.contains(&rule(r.tunnel.port)), "{text2}");
+    // run.start's agentUser names the route's hosts (contracts/events.md).
+    let rec = agent_user_record(&acct("max"), claude, "ab12", true, Some(&r.hosts));
+    assert_eq!(rec["signInTunnel"], json!(["platform.claude.com:443"]));
+    let rec = agent_user_record(&acct("max"), claude, "ab12", true, None);
+    assert!(rec["signInTunnel"].is_null(), "{rec}");
+    // Codex's route admits its sign-in host and its ChatGPT backend (BT-13).
+    let mut c = whole_tier_plan("codex");
+    let rc = sign_in_into(&mut c, "codex", &none, None, None)
+        .unwrap()
+        .expect("Codex's tunnel");
+    assert_eq!(rc.hosts, ["auth.openai.com:443", "chatgpt.com:443"]);
+}
+
+/// G2b PA-10: the route is the chat's own tunnel and nothing else. `ready`
+/// admits exactly the route's four variables with the URL `derm run` made;
+/// derm-egress's (a Standard-tier chat, the real broker's plan), any other
+/// proxy name, another value beside the route's, and a plan that already
+/// holds a proxy when the route opens are refused.
+#[test]
+fn g2b_c_any_other_proxy_is_still_refused() {
+    use crate::secret::chain;
+    let none = |_: &str| None;
+    // Review L1: the route's four variables as `sign_in_route` makes them
+    // (run/user/sign_in.rs), built by hand, so `ready`'s own admission is
+    // tested apart from the tunnel's opening.
+    let url = "http://derm:route-pw@127.0.0.1:50001".to_string();
+    let loopback = "localhost,127.0.0.1,::1".to_string();
+    let route: Vec<(String, String)> = vec![
+        ("HTTPS_PROXY".into(), url.clone()),
+        ("https_proxy".into(), url.clone()),
+        ("NO_PROXY".into(), loopback.clone()),
+        ("no_proxy".into(), loopback),
+    ];
+    let mut p = whole_tier_plan("claude-code");
+    p.env_set.extend(route.iter().cloned());
+    ready("claude-code", &p.env_set, &route)
+        .expect("the route's own four variables, as made, pass");
+    let with = |extra: &[(&str, &str)]| {
+        let mut env = p.env_set.clone();
+        env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        env
+    };
+    let refused = |env: &[(String, String)], what: &str| {
+        let e = ready("claude-code", env, &route).expect_err(what);
+        assert!(
+            e.contains("not ready for derm's secrets proxy"),
+            "{what}: {e}"
+        );
+    };
+    refused(&with(&[("HTTP_PROXY", url.as_str())]), "HTTP_PROXY");
+    refused(&with(&[("ALL_PROXY", url.as_str())]), "ALL_PROXY");
+    refused(
+        &with(&[("all_proxy", "socks5://127.0.0.1:1080")]),
+        "all_proxy",
+    );
+    refused(&with(&[("NODE_USE_ENV_PROXY", "1")]), "NODE_USE_ENV_PROXY");
+    refused(
+        &with(&[("HTTPS_PROXY", "http://derm:other@127.0.0.1:4001")]),
+        "a second HTTPS_PROXY",
+    );
+    refused(&with(&[("no_proxy", "*")]), "another no_proxy");
+    // The route's own variable with another value.
+    let mut swapped = p.env_set.clone();
+    for (k, v) in &mut swapped {
+        if k == "https_proxy" {
+            *v = "http://derm:other@127.0.0.1:4001".into();
+        }
+    }
+    refused(&swapped, "https_proxy of another value");
+    // No route: every proxy name is refused, as before.
+    let bare = vec![
+        ("DERM_HARNESS".to_string(), "claude-code".to_string()),
+        ("HTTPS_PROXY".to_string(), url.clone()),
+    ];
+    let e = ready("claude-code", &bare, &[]).expect_err("a proxy with no route");
+    assert!(e.contains("not ready for derm's secrets proxy"), "{e}");
+    // The real broker's plan (derm-egress, a Standard-tier chat's secret):
+    // refused before any tunnel opens, never routed around.
+    let secret: derm_egress::secrets::Entry = serde_json::from_value(
+        json!({"id": "x", "hosts": ["api.example.com"], "from": {"env": "X"}}),
+    )
+    .unwrap();
+    let brokered = chain::plan_for(
+        &chain::Input {
+            harness: "claude-code",
+            tier: "standard",
+            boundary: "none",
+            secrets: &[(secret, "placeholder".to_string())],
+            egress_url: Some("http://derm:cred-1@127.0.0.1:4001"),
+            ca_file: "/t/ca.pem",
+            bundle_file: "/t/bundle.pem",
+            fingerprint: "f",
+        },
+        None,
+    )
+    .unwrap();
+    let mut b = whole_tier_plan("claude-code");
+    b.env_set
+        .extend(brokered.env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let before = b.env_set.clone();
+    let e = sign_in_into(&mut b, "claude-code", &none, None, None)
+        .err()
+        .expect("a brokered plan is refused, not left without a route");
+    assert!(e.contains("not ready for derm's secrets proxy"), "{e}");
+    assert_eq!(b.env_set, before, "nothing was added to a refused plan");
 }

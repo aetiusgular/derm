@@ -159,8 +159,13 @@ const GATED: [&str; 2] = ["claude-code", "codex"];
 /// What a macOS account chat is not ready for (M1-4's review). M15R-1: a
 /// harness with no derm gate; `--ungated` does not open one here. M15R-2: a
 /// proxy in the plan; the broker does not know a macOS account, so its
-/// derm-egress would admit every host past pf.
-fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
+/// derm-egress would admit every host past pf. `route`: the chat's own
+/// sign-in route's variables (G2b PA-10), the only proxy it may hold.
+fn ready(
+    id: &str,
+    plan_env: &[(String, String)],
+    route: &[(String, String)],
+) -> Result<(), String> {
     if !GATED.contains(&id) {
         return Err(format!(
             "derm run: macOS account chats are not ready for {id}: derm has no gate for it there \
@@ -168,15 +173,33 @@ fn ready(id: &str, plan_env: &[(String, String)]) -> Result<(), String> {
              claude-code starts as an account"
         ));
     }
-    let proxy = plan_env.iter().find(|(n, _)| {
-        let n = n.to_ascii_lowercase();
-        n.ends_with("_proxy") && n != "no_proxy"
+    proxy_ready(plan_env, route)
+}
+
+/// G2b PA-10: the only proxy a macOS account chat may hold is its own
+/// sign-in route (`route`, [`sign_in_into`]'s four variables, exactly as
+/// `derm run` made them). Any other name ending `_proxy` refuses (the
+/// broker's derm-egress, `ALL_PROXY`, `NODE_USE_ENV_PROXY`, another value
+/// beside the route's), and a `no_proxy` the route sets refuses with any
+/// other value; with no route, `no_proxy` alone passes, as before.
+fn proxy_ready(plan_env: &[(String, String)], route: &[(String, String)]) -> Result<(), String> {
+    let proxy = plan_env.iter().find(|(n, v)| {
+        let lower = n.to_ascii_lowercase();
+        if !lower.ends_with("_proxy") {
+            return false;
+        }
+        let routed = route.iter().any(|(rn, rv)| rn == n && rv == v);
+        if lower == "no_proxy" {
+            return !routed && route.iter().any(|(rn, _)| rn == n);
+        }
+        !routed
     });
     if let Some((n, _)) = proxy {
         return Err(format!(
             "derm run: macOS account chats are not ready for derm's secrets proxy ({n}): it would \
-             let the account reach every host. They are ready on Linux; here, start the chat \
-             with --tier whole, which takes no secrets"
+             let the account reach every host, and a macOS account chat's only proxy is its own \
+             sign-in tunnel. They are ready on Linux; here, start the chat with --tier whole, \
+             which takes no secrets"
         ));
     }
     Ok(())
@@ -261,6 +284,42 @@ pub(crate) struct Wrap<'a> {
     /// G2b: where the harness's own words start in the launch's arguments
     /// (`run::words_at`), so derm's Codex words go before them.
     pub harness_args_at: Option<usize>,
+    /// Where the chat's sign-in tunnel posts its records, as source `run`
+    /// (Tony's call 3b); `None` with no daemon.
+    pub sign_in_sink: Option<derm_egress::Sink>,
+    /// Step S3: the renewal ask the chat's tunnel holds a CONNECT for.
+    pub renewal: Option<crate::agents::tunnel::RenewalGate>,
+}
+
+/// G2b PA-10: a macOS account chat's sign-in route, its own per-chat tunnel
+/// only (`run::user::sign_in`, case 283's). Opens the tunnel for the plan's
+/// harness and puts its four variables in the plan; `None` for a harness
+/// with no sign-in host. A plan that already holds any other proxy is
+/// refused (the broker's derm-egress, a person's own): `ready` admits the
+/// route's own variables and nothing else.
+pub(crate) fn sign_in_into(
+    launch: &mut Plan,
+    store_id: &str,
+    person_env: &dyn Fn(&str) -> Option<String>,
+    record: Option<crate::agents::tunnel::Recorder>,
+    renewal: Option<crate::agents::tunnel::RenewalGate>,
+) -> Result<Option<crate::run::user::sign_in::SignInRoute>, String> {
+    proxy_ready(&launch.env_set, &[])?;
+    let Some(route) = crate::run::user::sign_in::sign_in_route(
+        store_id,
+        &launch.env_set,
+        person_env,
+        record,
+        renewal,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut env = launch.env_set.clone();
+    env.extend(route.env.iter().cloned());
+    proxy_ready(&env, &route.env)?;
+    launch.env_set = env;
+    Ok(Some(route))
 }
 
 /// G2a line 6 (U6): what the chat's bridge changes in the plan. The daemon
@@ -301,7 +360,7 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // G2b PA-1: a chat a program drives is refused first, by the words
     // Linux refuses it with, whatever the readiness table says.
     driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
-    ready(store_id, &launch.env_set).map_err(fail)?;
+    ready(store_id, &launch.env_set, &[]).map_err(fail)?;
     if store_id == "codex" {
         codex_refusal(
             &launch.args,
@@ -370,6 +429,21 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
         roots.extend(launch::codex_home_of(&project_home));
         eprintln!("{CODEX_GATE_LINE}");
     }
+    // G2b PA-10: the chat's own sign-in tunnel, after the bridge took its
+    // variables (the credential stays in the plan file only), before the
+    // profile's ports are read from the plan.
+    let person_env = |k: &str| std::env::var(k).ok();
+    let record = w
+        .sign_in_sink
+        .clone()
+        .map(|sink| crate::agents::tunnel::Recorder {
+            sink,
+            chat: w.chat.to_string(),
+            harness: store_id.to_string(),
+        });
+    let route =
+        sign_in_into(launch, store_id, &person_env, record, w.renewal.clone()).map_err(fail)?;
+    let route_hosts = route.as_ref().map(|r| r.hosts.clone());
     let ports = loopback_ports(&launch.env_set);
     let store = format!("{home}/signin/{store_id}");
     let spec = LaunchSpec {
@@ -430,7 +504,20 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     launch.env_set.clear();
     launch.program = argv[0].clone();
     launch.args = argv[1..].to_vec();
-    let mut record = agent_user_record(w.account, harness, &sha256_hex(&profile), idle);
+    // G2b PA-10, the start line that says the route (design Look out 7).
+    if let Some(r) = &route {
+        for line in crate::run::user::sign_in::route_lines(store_id, r) {
+            eprintln!("{line}");
+        }
+    }
+    crate::run::user::sign_in::keep(route.map(|r| r.tunnel));
+    let mut record = agent_user_record(
+        w.account,
+        harness,
+        &sha256_hex(&profile),
+        idle,
+        route_hosts.as_deref(),
+    );
     if let (Some(g), Some(o)) = (gate, record.as_object_mut()) {
         o.insert("gate".into(), g);
     }
@@ -518,14 +605,19 @@ pub(crate) fn codex_gate(
 /// run asked the helper to sweep (`--idle`). `sweep` says the same in
 /// words and never a result, which derm run does not have when it posts
 /// `run.start` (I-6, Tony's call (b) of 6 Dec 2026): that is on the
-/// terminal and in the system log ([`super::sweep_log`]).
+/// terminal and in the system log ([`super::sweep_log`]). `signInTunnel`:
+/// the chat's own sign-in tunnel's hosts, or null (case 283; G2b PA-10).
 pub(crate) fn agent_user_record(
     account: &Account,
     harness: &str,
     profile_sha256: &str,
     idle: bool,
+    sign_in_tunnel: Option<&[String]>,
 ) -> Value {
     let mut record = super::start::agent_user_fields(profile_sha256, idle);
+    // Case 283's key (contracts/events.md): the chat's own sign-in
+    // tunnel's hosts, or null (G2b PA-10).
+    record.insert("signInTunnel".into(), json!(sign_in_tunnel));
     record.insert("user".into(), json!(account.name));
     record.insert("uid".into(), json!(account.uid));
     record.insert("how".into(), json!("sudo root helper"));

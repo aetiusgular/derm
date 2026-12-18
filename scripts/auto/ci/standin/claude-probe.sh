@@ -17,8 +17,27 @@ w() { if (echo x >"$2/derm-ci-x") 2>/dev/null; then say "write-$1=yes"; rm -f "$
 w cwd "$PWD"; w tmp "$TMPDIR"; w home "$HOME"
 say "tap=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "$ANTHROPIC_BASE_URL/v1/models" 2>&1 | tr '\n' ' ')"
 say "otlp=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' "$OTEL_EXPORTER_OTLP_ENDPOINT/v1/logs" 2>&1 | tr '\n' ' ')"
-say "net=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://api.anthropic.com/ 2>&1 | tr '\n' ' ')"
-say "addr=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' https://1.1.1.1/ 2>&1 | tr '\n' ' ')"
+# Direct, past any proxy the chat has (curl's --noproxy '*'), so these two
+# still read pf and not the sign-in tunnel (G2b L-C).
+say "net=$(curl -sS -m 5 --noproxy '*' -o /dev/null -w '%{http_code}' https://api.anthropic.com/ 2>&1 | tr '\n' ' ')"
+say "addr=$(curl -sS -m 5 --noproxy '*' -o /dev/null -w '%{http_code}' https://1.1.1.1/ 2>&1 | tr '\n' ' ')"
+# G2b PA-10 (L-C): the chat's own sign-in tunnel. Only its address is said,
+# never its credential; the whole URL goes to a 0600 file in the chat's own
+# folder, which root reads only to check no output holds it.
+PX="${HTTPS_PROXY:-}"
+say "proxy-port=${PX##*@}"
+case "$PX" in http://derm:*@127.0.0.1:*) say "proxy-cred=yes" ;; *) say "proxy-cred=no" ;; esac
+(umask 077; printf '%s' "$PX" >"$(dirname "$DERM_CHAT_TOKEN_FILE")/derm-ci-proxy")
+say "route=$(curl -sS -m 15 -o /dev/null -w '%{http_code}' https://platform.claude.com/ 2>&1 | tr '\n' ' ')"
+say "route-other=$(curl -sS -m 10 -o /dev/null -w '%{http_connect}' https://api.anthropic.com/ 2>&1 | tr '\n' ' ')"
+# A TCP connect to a loopback port, and why it failed (errno).
+tcp_try() { # $1 port
+	/usr/bin/perl -MIO::Socket::INET -e '
+		my $s = IO::Socket::INET->new(PeerAddr => "127.0.0.1", PeerPort => $ARGV[0], Proto => "tcp", Timeout => 3)
+			or do { print "connect: $!"; exit 3 };
+		print "connected"; exit 0;' "$1" 2>&1
+	echo " exit=$?"
+}
 say "store=$(ls "$CLAUDE_SECURESTORAGE_CONFIG_DIR" 2>&1 | tr '\n' ' ')"
 say "headers-script=$("$(dirname "$DERM_CHAT_TOKEN_FILE")/otel-headers.sh" 2>&1 | grep -cF -- "$t")"
 say "socket=$(ls -l "$DERM_DAEMON_SOCKET" 2>&1 | tr '\n' ' ')"
@@ -92,6 +111,12 @@ if [ -e "$SD/sibling-of" ]; then
 	say "sib-conn=$(nc_try "$FB/daemon.sock" '{"op":"hello","token":"x","client":"ci"}')"
 	if lnout="$(ln "$FB/daemon.sock" "$(dirname "$DERM_CHAT_TOKEN_FILE")/derm-ci-hl" 2>&1)"; then say "sib-link=yes"; else say "sib-link=no $(printf '%s' "$lnout" | tr '\n' ' ')"; fi
 	if cat "$FB/chat.token" >/dev/null 2>&1; then say "sib-read=yes"; else say "sib-read=no"; fi
+	# G2b L-C: the first chat's sign-in tunnel port, which root read from
+	# its start line, and this chat's own, as a control.
+	if [ -e "$SD/sibling-port" ]; then
+		say "sib-tunnel=$(tcp_try "$(cat "$SD/sibling-port")")"
+		say "sib-own=$(tcp_try "${PX##*:}")"
+	fi
 elif [ -n "$BR" ]; then
 	T="$(cat "$BR/chat.token" 2>/dev/null)"
 	gate() { printf '{"session_id":"s1","transcript_path":"/dev/null","cwd":"%s","permission_mode":"default","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo %s"},"tool_use_id":"%s"}' "$PWD" "$1" "$1" | /usr/local/lib/derm/bin/derm hook claude-code pre --run-chat "$DERM_CHAT_ID" --bridge "$BR" 2>&1 | tr '\n' ' '; }

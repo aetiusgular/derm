@@ -101,6 +101,9 @@ mod pi_words;
 pub(crate) mod policy_file;
 #[cfg(target_os = "linux")]
 pub(crate) mod project;
+/// An account chat's sign-in route (case 283; G2b PA-10 on macOS).
+#[cfg(unix)]
+pub(crate) mod sign_in;
 pub(crate) mod slug;
 
 /// What `wrap_with` needs from `run_io` (lane V's request V-1).
@@ -284,6 +287,8 @@ pub(crate) fn wrap_with(launch: &mut Plan, ctx: &Context) -> Result<Option<Value
                 own_prompt: ctx.own_prompt,
                 words: ctx.words,
                 harness_args_at: ctx.harness_args_at,
+                sign_in_sink: ctx.sign_in_sink.clone(),
+                renewal: ctx.renewal.clone(),
             },
         )
         .map(Some);
@@ -454,8 +459,8 @@ pub(crate) fn finish() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
-    chat::finish_sign_in_route();
+    // Case 283's lines at the chat's end, on Linux and (G2b PA-10) macOS.
+    sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish();
 }
@@ -469,8 +474,7 @@ pub(super) extern "C" fn finish_at_exit() {
     if let Ok(mut slot) = BRIDGE.lock() {
         slot.take();
     }
-    #[cfg(target_os = "linux")]
-    chat::finish_sign_in_route();
+    sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish_at_exit();
 }
