@@ -190,7 +190,7 @@ fn no_pin(program: &str) -> String {
 /// not group or world writable (`trusted_path`), and no ACL entry but a
 /// deny (R2).
 #[cfg(unix)]
-fn walk(folder: &Path, t: &Trust<'_>) -> Result<(), String> {
+pub(super) fn walk(folder: &Path, t: &Trust<'_>) -> Result<(), String> {
     crate::run::user::anchor::trusted_path(folder, t.from, t.owner)?;
     let rest = folder.strip_prefix(t.from).map_err(|e| e.to_string())?;
     let mut at = t.from.to_path_buf();
@@ -204,7 +204,7 @@ fn walk(folder: &Path, t: &Trust<'_>) -> Result<(), String> {
 
 /// One open, no link followed, never waiting on a FIFO (C1).
 #[cfg(unix)]
-fn open_source(p: &Path) -> Result<std::fs::File, String> {
+pub(super) fn open_source(p: &Path) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
@@ -216,7 +216,7 @@ fn open_source(p: &Path) -> Result<std::fs::File, String> {
 /// `fstat` of an open file: a regular file of `owner`'s that group and
 /// others cannot write.
 #[cfg(unix)]
-fn owned_file(f: &std::fs::File, p: &Path, owner: u32) -> Result<u64, String> {
+pub(super) fn owned_file(f: &std::fs::File, p: &Path, owner: u32) -> Result<u64, String> {
     use std::os::unix::fs::MetadataExt;
     let m = f.metadata().map_err(|e| format!("{}: {e}", p.display()))?;
     if !m.file_type().is_file() {
@@ -234,7 +234,7 @@ fn owned_file(f: &std::fs::File, p: &Path, owner: u32) -> Result<u64, String> {
 /// Reads at most `limit` bytes of `f`, writing each to `out` when given;
 /// the count and the sha256.
 #[cfg(unix)]
-fn stream(
+pub(super) fn stream(
     f: &std::fs::File,
     limit: u64,
     mut out: Option<&mut std::fs::File>,
