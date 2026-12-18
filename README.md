@@ -16,7 +16,7 @@ No account, no telemetry. What derm records stays on your machine.
 > [!TIP]
 > Install on macOS, then connect derm to the agents you already use:
 > ```sh
-> brew install aetiusgular/tap/derm && derm init
+> brew install opone111/tap/derm && derm init
 > ```
 > Linux: [tarball or .deb](docs/install/linux.md). Windows is not installable yet.
 
