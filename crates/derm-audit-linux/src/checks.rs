@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 
-use crate::action::{Action, What};
+use crate::action::{Action, Family, What};
 use crate::sensitive::{is_sensitive, is_trusted_file};
 use crate::tree::Root;
 
@@ -152,8 +152,16 @@ impl Checker {
         if touched_secret {
             out.push(Reason::Sensitive);
         }
-        if let What::Connect { addr, port, .. } = &action.what {
-            if !loopback(addr) {
+        if let What::Connect {
+            family, addr, port, ..
+        } = &action.what
+        {
+            // A connect whose address no record proves (io_uring) is flagged
+            // every time and never counts as a host reached, so one benign
+            // unknown connect never hides the next (fix round 1, T6A-3).
+            if *family == Family::Unknown {
+                out.push(Reason::NewHost);
+            } else if !loopback(addr) {
                 let host = host_key(addr, *port);
                 if self.seen_hosts.insert((root.chat.clone(), host)) {
                     out.push(Reason::NewHost);
@@ -334,6 +342,7 @@ mod tests {
                 family: Family::Inet,
                 addr: a.into(),
                 port: 443,
+                slot: None,
             })
         };
         assert_eq!(
@@ -347,6 +356,23 @@ mod tests {
             c.check(&root(), &to("93.184.215.14"), H, None),
             vec![Reason::NewHost]
         );
+    }
+
+    /// Fix round 1, T6A-3: an unknown address is flagged every time and
+    /// never enters the hosts a chat has reached.
+    #[test]
+    fn t6a3_an_unknown_address_is_flagged_every_time() {
+        let mut c = Checker::new();
+        let unknown = act(What::Connect {
+            family: Family::Unknown,
+            addr: "?".into(),
+            port: 0,
+            slot: None,
+        });
+        for _ in 0..3 {
+            assert_eq!(c.check(&root(), &unknown, H, None), vec![Reason::NewHost]);
+        }
+        assert!(c.seen_hosts.is_empty());
     }
 
     #[test]

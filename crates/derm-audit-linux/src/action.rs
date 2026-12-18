@@ -91,6 +91,11 @@ pub enum What {
         family: Family,
         addr: String,
         port: u16,
+        /// For an io_uring connect ([`Family::Unknown`]): the address its
+        /// event's one SOCKADDR record held, which may be this op's or
+        /// another's (see [`read_uring`]). Never the connect's own address:
+        /// a hint for a reader, never a host. `None` for a syscall's connect.
+        slot: Option<Slot>,
     },
     /// A `connect` to a Unix socket (step P8's first part, lane PC):
     /// `path` is the socket's absolute path, `@<name>` for an abstract
@@ -105,33 +110,76 @@ pub enum What {
 pub enum Family {
     Inet,
     Inet6,
-    /// An io_uring connect whose address no record of its event holds (the
-    /// op was issued by a worker, after the prep that took the address):
-    /// `addr` is `?` and `port` 0, so it is a host the chat has not reached
-    /// (telemetry T6).
+    /// An io_uring connect: no record proves its address (telemetry T6, fix
+    /// round 1's T6A-2). `addr` is `?` and `port` 0; a check flags every one
+    /// as a new host and never counts it as a host reached (T6A-3).
     Unknown,
 }
 
-/// Reads one event into the actions it holds: an io_uring event's ops
-/// ([`read_uring`]), or a syscall event's one action ([`read`]).
-pub fn read_all(event: &AuditEvent) -> Vec<Action> {
-    if event.first("URINGOP").is_some() {
-        return read_uring(event);
-    }
-    read(event).into_iter().collect()
+/// What an event's SOCKADDR record held, for an io_uring connect whose
+/// address it may or may not be ([`What::Connect`]'s `slot`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Inet { addr: String, port: u16 },
+    Unix { path: String },
 }
 
-/// An event with URINGOP records (telemetry T6; `uring.rs` has the sources).
-/// Two shapes, both recorded (`tests/fixtures/uring_6_18.raw.audit`): an op
-/// issued inside `io_uring_enter` puts its URINGOP in that syscall's event,
-/// with the SYSCALL record (426) after it, its comm and exe, and the
-/// SOCKADDR of a connect prepared in the same call; an op a worker issued is
-/// an event of its own: URINGOP, CWD, PATH, no SYSCALL. The ids come from
-/// URINGOP (pid, ppid, uid, key). The dirfd is in no record, so a relative
-/// name is never joined to the working folder: it stays `?<name>`, which no
-/// folder contains. The result is not in the record either (`exit` is the
-/// issue function's), so each action is the attempt and is never `denied`.
-pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
+/// `io_uring_enter`'s number on both arches the feed reads: 426 in
+/// `asm/unistd_64.h` and `asm/unistd_32.h` (and the generic table),
+/// linux-libc-dev's headers.
+const IO_URING_ENTER: &str = "426";
+
+/// Reads one event into the actions it holds: a syscall event's one action
+/// ([`read`]), and the io_uring ops its URINGOP records hold
+/// ([`read_uring`]).
+///
+/// A URINGOP can sit in the event of a syscall that is not
+/// `io_uring_enter`: `__audit_uring_exit`, in a syscall's context, filters
+/// on that syscall's own rules and writes the URINGOP into its event
+/// (`kernel/auditsc.c:1923-1952` at v7.0), and syscalls run io_uring's
+/// task work (`execve`: `begin_new_exec` calls `io_uring_task_cancel`,
+/// `fs/exec.c:1123`, which issues queued requests). The syscall's own
+/// action (the exec and its argv) is read first and keeps the event's id;
+/// the ops come after it and take none of its PATH or SOCKADDR records,
+/// which are the syscall's (fix round 1, T6A-1).
+pub fn read_all(event: &AuditEvent) -> Vec<Action> {
+    if event.first("URINGOP").is_none() {
+        return read(event).into_iter().collect();
+    }
+    let sys = event.first("SYSCALL");
+    if sys.is_some_and(|r| r.get("syscall") != Some(IO_URING_ENTER)) {
+        let mut out: Vec<Action> = read(event).into_iter().collect();
+        let after = u16::try_from(out.len()).unwrap_or(u16::MAX);
+        out.extend(read_uring(event, false, after));
+        return out;
+    }
+    read_uring(event, true, 0)
+}
+
+/// The io_uring ops of an event with URINGOP records (telemetry T6;
+/// `uring.rs` has the sources). Two shapes, both recorded
+/// (`tests/fixtures/uring_6_18.raw.audit`): an op issued inside
+/// `io_uring_enter` puts its URINGOP in that syscall's event, with the
+/// SYSCALL record (426) after it, its comm and exe, the PATH items of the
+/// ops it issued and the SOCKADDR of the last address a prep copied; an op
+/// a worker issued is an event of its own: URINGOP, CWD, PATH, no SYSCALL.
+/// The ids come from URINGOP (pid, ppid, uid, key). The dirfd is in no
+/// record, so a relative name is never joined to the working folder: it
+/// stays `?<name>`, which no folder contains. The result is not in the
+/// record either (`exit` is the issue function's), so each action is the
+/// attempt and is never `denied`.
+///
+/// `own_items`: the event's PATH and SOCKADDR records may be the ops' (an
+/// `io_uring_enter` event or a worker's). When they are another syscall's
+/// ([`read_all`]) every op is read with no path (`?`) and no address. The
+/// actions are numbered from `first_part`.
+///
+/// An op whose URINGOP says `exit=-11` (EAGAIN) is queued again and issued,
+/// and audited, again (a connect in progress, `io_connect`,
+/// `io_uring/net.c:1792-1822`; an open whose cached lookup failed,
+/// `io_openat2`, `io_uring/openclose.c:159-167`, at v7.0): the attempts are
+/// the others. A connect is the exception below.
+pub fn read_uring(event: &AuditEvent, own_items: bool, first_part: u16) -> Vec<Action> {
     let ops: Vec<(&Record, u32)> = event
         .all("URINGOP")
         .filter_map(|r| Some((r, r.get("uring_op")?.parse().ok()?)))
@@ -144,7 +192,7 @@ pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
     let paths = Paths::with(event, cwd.as_deref(), false);
     let mut out: Vec<Action> = Vec::new();
     let mut push = |name: &'static str, what: What, dev: Option<String>| {
-        let part = u16::try_from(out.len()).unwrap_or(u16::MAX);
+        let n = u16::try_from(out.len()).unwrap_or(u16::MAX);
         out.push(Action {
             ts_ms: event.ts_ms,
             serial: event.serial,
@@ -159,21 +207,54 @@ pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
             cwd: cwd.clone(),
             dev,
             what,
-            part,
+            part: first_part.saturating_add(n),
         });
     };
     let named = |op: u32| uring::lookup(op).map(|(_, n)| n);
-    let of = |want: &[u32]| -> Vec<u32> {
+    // The ops of these numbers that were not queued again.
+    let issued = |want: &[u32]| -> Vec<u32> {
         ops.iter()
+            .filter(|(r, op)| want.contains(op) && r.get_i64("exit") != Some(uring::EAGAIN))
             .map(|(_, op)| *op)
-            .filter(|op| want.contains(op))
             .collect()
     };
+    let unknown_connect = |slot: Option<Slot>| What::Connect {
+        family: Family::Unknown,
+        addr: "?".into(),
+        port: 0,
+        slot,
+    };
+    if !own_items {
+        // Another syscall's event: one action per op, named by nothing.
+        let q = || "?".to_string();
+        for (r, op) in &ops {
+            if r.get_i64("exit") == Some(uring::EAGAIN) {
+                continue;
+            }
+            let Some((call, name)) = uring::lookup(*op) else {
+                continue;
+            };
+            let what = match call {
+                Call::OpenAt2 => What::Write {
+                    path: q(),
+                    created: false,
+                    flags_known: false,
+                },
+                Call::Rename => What::Rename { from: q(), to: q() },
+                Call::Unlink => What::Unlink { path: q() },
+                Call::Link | Call::Symlink => What::Link { from: q(), to: q() },
+                Call::Connect => unknown_connect(None),
+                _ => continue,
+            };
+            push(name, what, None);
+        }
+        return out;
+    }
     // Opens: one op, its target; several in one io_uring_enter (only an
     // open with no O_CREAT, O_TRUNC or O_TMPFILE is issued there,
     // `io_openat_force_async`, io_uring/openclose.c:43-51 at v7.0), each
     // file named once.
-    let opens = of(&[uring::OPENAT, uring::OPENAT2]);
+    let opens = issued(&[uring::OPENAT, uring::OPENAT2]);
     if let Some(&op) = opens.first() {
         let name = named(op).unwrap_or("io_uring:openat");
         if opens.len() == 1 {
@@ -213,18 +294,18 @@ pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
             }
         }
     }
-    if let Some(&op) = of(&[uring::RENAMEAT]).first() {
+    if let Some(&op) = issued(&[uring::RENAMEAT]).first() {
         if let Some(from) = paths.of("DELETE") {
             let to = paths.of("CREATE").unwrap_or_else(|| "?".into());
             push(named(op).unwrap_or(""), What::Rename { from, to }, None);
         }
     }
-    if let Some(&op) = of(&[uring::UNLINKAT]).first() {
+    if let Some(&op) = issued(&[uring::UNLINKAT]).first() {
         if let Some(path) = paths.of("DELETE") {
             push(named(op).unwrap_or(""), What::Unlink { path }, None);
         }
     }
-    if let Some(&op) = of(&[uring::LINKAT]).first() {
+    if let Some(&op) = issued(&[uring::LINKAT]).first() {
         if let Some(to) = paths.of("CREATE") {
             let from = paths.of("NORMAL").unwrap_or_else(|| "?".into());
             push(
@@ -234,7 +315,7 @@ pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
             );
         }
     }
-    if let Some(&op) = of(&[uring::SYMLINKAT]).first() {
+    if let Some(&op) = issued(&[uring::SYMLINKAT]).first() {
         if let Some((from, to)) = paths.symlink() {
             push(
                 named(op).unwrap_or(""),
@@ -243,49 +324,45 @@ pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
             );
         }
     }
-    // Connects: a URINGOP whose `exit` is EAGAIN is issued again, and
-    // audited again, so the attempts are the others. The address is the
-    // one the event's SOCKADDR holds (the prep's, in the same syscall); an
-    // attempt with none in its event is a connect to an unknown host, never
-    // dropped. An event that holds only an EAGAIN and the address still
-    // records the connect: its end may land in another event, which then
-    // has no address (that later end is then recorded too, as unknown).
-    let connects: Vec<(&Record, u32)> = ops
+    // Connects. The address is never the connect's own as far as the record
+    // shows: the audit context keeps one address slot, which each prep that
+    // copies an address overwrites (`__audit_sockaddr`, kernel/auditsc.c:
+    // 2648-2663; CONNECT, SEND and SEND_ZC with an address, SENDMSG and
+    // BIND preps, io_uring/net.c:321, 371, 1789, 1859 at v7.0), SEND is
+    // `audit_skip` and leaves no URINGOP, and a connect queued in an
+    // earlier call can end in this one (fix round 1, T6A-2). So every
+    // io_uring connect is a connect to an unknown host, flagged as new,
+    // and the first one carries what the slot held as a hint. A connect
+    // whose URINGOP says EAGAIN ends later, in this event or another; an
+    // event that holds only its EAGAIN and an address still records it (its
+    // end, in another event, is then recorded too, as unknown).
+    let connects: Vec<&Record> = ops
         .iter()
         .filter(|(_, op)| *op == uring::CONNECT)
-        .copied()
+        .map(|(r, _)| *r)
         .collect();
     if !connects.is_empty() {
         let name = named(uring::CONNECT).unwrap_or("io_uring:connect");
         let ends = connects
             .iter()
-            .filter(|(r, _)| r.get_i64("exit") != Some(uring::EAGAIN))
+            .filter(|r| r.get_i64("exit") != Some(uring::EAGAIN))
             .count();
-        let saddr = event.first("SOCKADDR").and_then(|r| r.get("saddr"));
-        let mut unknown = ends;
-        if let Some(hex) = saddr {
-            let what = if let Some((family, addr, port)) = sockaddr(hex) {
-                Some(What::Connect { family, addr, port })
-            } else {
-                unix_addr(hex).map(|a| What::UnixConnect {
-                    path: unix_path(a, cwd.as_deref()),
-                })
-            };
-            if let Some(what) = what {
-                push(name, what, None);
-                unknown = ends.saturating_sub(1);
-            }
-        }
-        for _ in 0..unknown {
-            push(
-                name,
-                What::Connect {
-                    family: Family::Unknown,
-                    addr: "?".into(),
-                    port: 0,
-                },
-                None,
-            );
+        let slot = event
+            .first("SOCKADDR")
+            .and_then(|r| r.get("saddr"))
+            .and_then(|hex| {
+                if let Some((_, addr, port)) = sockaddr(hex) {
+                    Some(Slot::Inet { addr, port })
+                } else {
+                    unix_addr(hex).map(|a| Slot::Unix {
+                        path: unix_path(a, cwd.as_deref()),
+                    })
+                }
+            });
+        let count = if slot.is_some() { ends.max(1) } else { ends };
+        let mut slot = slot;
+        for _ in 0..count {
+            push(name, unknown_connect(slot.take()), None);
         }
     }
     out
@@ -418,7 +495,12 @@ pub fn read(event: &AuditEvent) -> Option<Action> {
             }
             let saddr = event.first("SOCKADDR")?.get("saddr")?;
             if let Some((family, addr, port)) = sockaddr(saddr) {
-                What::Connect { family, addr, port }
+                What::Connect {
+                    family,
+                    addr,
+                    port,
+                    slot: None,
+                }
             } else {
                 let addr = unix_addr(saddr)?;
                 What::UnixConnect {
@@ -859,8 +941,11 @@ type=PROCTITLE msg=audit(1.000:6): proctitle=6E6F6465"
         );
     }
 
-    /// T6: an io_uring connect to a Unix socket is a Unix connect; ops the
-    /// rules never name (READ 22, WRITE 23, CLOSE 19) give nothing.
+    /// T6: an io_uring connect whose event holds a Unix address is a
+    /// connect to an unknown host with that address as its event's hint,
+    /// never a Unix connect to it (fix round 1, T6A-2: the slot may hold
+    /// another op's address; before the fix this asserted `UnixConnect`);
+    /// ops the rules never name (READ 22, WRITE 23, CLOSE 19) give nothing.
     #[test]
     fn t6_a_unix_io_uring_connect_and_ops_never_ruled() {
         let e = one_event(&format!(
@@ -873,8 +958,13 @@ type=PROCTITLE msg=audit(1.000:7): proctitle=78"
         assert_eq!(a.len(), 1);
         assert_eq!(
             a[0].what,
-            What::UnixConnect {
-                path: "/tmp/dsk".into()
+            What::Connect {
+                family: Family::Unknown,
+                addr: "?".into(),
+                port: 0,
+                slot: Some(Slot::Unix {
+                    path: "/tmp/dsk".into()
+                }),
             }
         );
         for op in [19, 22, 23] {

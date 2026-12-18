@@ -15,7 +15,7 @@
 use derm_core::event::{Event, Source};
 use serde_json::{json, Map, Value};
 
-use crate::action::{Action, What};
+use crate::action::{Action, Slot, What};
 use crate::checks::{host_key, Reason};
 use crate::redact;
 use crate::tree::Placement;
@@ -122,13 +122,32 @@ pub fn to_event(action: &Action, placed: &Placement, reasons: &[Reason]) -> Even
             put(&mut d, "path", from);
             put(&mut d, "dest", to);
         }
-        What::Connect { addr, port, .. } => {
+        What::Connect {
+            addr, port, slot, ..
+        } => {
             kind = "net.connect";
             let host = host_key(addr, *port);
-            summary = format!("connect {host}");
             put(&mut d, "host", &host);
             d.insert("addr".into(), json!(addr));
             d.insert("port".into(), json!(port));
+            // An io_uring connect: what its event's one address slot held,
+            // which may be this op's or another's (fix round 1, T6A-2).
+            // Never `host`: a check never reads it as a host reached.
+            summary = match slot {
+                Some(Slot::Inet { addr, port }) => {
+                    d.insert("eventAddr".into(), json!(addr));
+                    d.insert("eventPort".into(), json!(port));
+                    format!(
+                        "connect {host} (its event held {}, maybe another op's)",
+                        host_key(addr, *port)
+                    )
+                }
+                Some(Slot::Unix { path }) => {
+                    put(&mut d, "eventPath", path);
+                    format!("connect {host} (its event held unix {path}, maybe another op's)")
+                }
+                None => format!("connect {host}"),
+            };
         }
         What::UnixConnect { path } => {
             kind = UNIX_CONNECT;

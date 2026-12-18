@@ -132,11 +132,17 @@ fn t6_the_kernels_own_io_uring_records_give_writes_and_connects() {
     }
     assert_eq!(by(25).detail["syscall"], json!("io_uring:renameat"));
     assert_eq!(by(26).detail["syscall"], json!("io_uring:unlinkat"));
-    // The inline connect: one event for its EAGAIN and its completion, with
-    // the address the prep took.
+    // The inline connect: one event for its EAGAIN and its completion. The
+    // address in its event is the last one a prep copied, the connect's or
+    // another op's: a hint (`eventAddr`, `eventPort`), never its host, and
+    // the connect is flagged as a new host (fix round 1, T6A-2; before the
+    // fix the host was `127.0.0.1:57249`).
     let c = by(27);
-    assert_eq!(c.detail["host"], json!("127.0.0.1:57249"));
-    assert_eq!(c.detail["port"], json!(57249));
+    assert_eq!(c.detail["host"], json!("?:0"));
+    assert_eq!(c.detail["port"], json!(0));
+    assert_eq!(c.detail["eventAddr"], json!("127.0.0.1"));
+    assert_eq!(c.detail["eventPort"], json!(57249));
+    assert_eq!(c.detail["preflags"], json!(["newHost"]));
     assert_eq!(c.detail["syscall"], json!("io_uring:connect"));
     // The worker's connect: no address in any record. Recorded once, at its
     // completion, as a connect to an unknown host, never dropped.
@@ -230,23 +236,28 @@ fn t6_synthesised_7_0_thirty_io_uring_writes_and_three_connects_reach_the_chat()
         );
         assert_eq!(e.detail["dev"], json!("fe:00"));
     }
-    let ports: Vec<(u64, &str)> = ev
+    // The plain connect's address is its own; an io_uring connect's is only
+    // what its event held (fix round 1, T6A-2), and each is flagged.
+    let ports: Vec<(u64, Option<u64>, &str, &serde_json::Value)> = ev
         .iter()
         .filter(|e| e.kind == "net.connect")
         .map(|e| {
             (
                 e.detail["port"].as_u64().unwrap(),
+                e.detail["eventPort"].as_u64(),
                 e.detail["syscall"].as_str().unwrap(),
+                &e.detail["preflags"],
             )
         })
         .collect();
+    let flagged = json!(["newHost"]);
     assert_eq!(
         ports,
         vec![
-            (41001, "connect"),
-            (41002, "io_uring:connect"),
-            (41002, "io_uring:connect"),
-            (41002, "io_uring:connect"),
+            (41001, None, "connect", &serde_json::Value::Null),
+            (0, Some(41002), "io_uring:connect", &flagged),
+            (0, Some(41002), "io_uring:connect", &flagged),
+            (0, Some(41002), "io_uring:connect", &flagged),
         ]
     );
     assert_eq!(ev.len(), 34, "{ev:#?}");
@@ -299,4 +310,152 @@ type=PROCTITLE msg=audit(1797577400.001:8): proctitle=7079
     let again = parse_for_root(&doubled, root(), "/home/u");
     let ids: std::collections::BTreeSet<String> = again.iter().map(|e| e.id.clone()).collect();
     assert_eq!(ids.len(), 2, "a record read twice keeps its id");
+}
+
+// Fix round 1 (`plans/parallel/g5_t6_fix1.md`): review A's findings T6A-1,
+// 2, 3 and 5, each as the review's probe, synthesised in the kernel's
+// format (the record shapes are the recorded ones above; the events
+// themselves were not recorded: loading audit rules on this machine is not
+// allowed in this round).
+
+const RIDS: &str =
+    "ppid=1 pid=2 uid=1000 gid=1000 euid=1000 suid=1000 fsuid=1000 egid=1000 sgid=1000 fsgid=1000";
+
+fn root_w() -> Root {
+    Root {
+        chat: "c-w".into(),
+        harness: "claude-code".into(),
+        pid: 2,
+        folders: vec!["/w".into()],
+        state: vec![],
+        at: 0,
+        stopped: false,
+    }
+}
+
+/// An execve event that also holds a URINGOP: `__audit_uring_exit` in a
+/// syscall's context filters on the syscall's own rules and writes the
+/// URINGOP into its event (`kernel/auditsc.c:1923-1952` at v7.0), and
+/// `begin_new_exec` runs io_uring's pending task work
+/// (`io_uring_task_cancel`, `fs/exec.c:1123`).
+fn exec_with_op(op: u32) -> String {
+    format!(
+        "type=URINGOP msg=audit(1797577500.000:9): uring_op={op} success=yes exit=0 items=2 {RIDS} key=\"derm_exec\"
+type=SYSCALL msg=audit(1797577500.000:9): arch=c000003e syscall=59 success=yes exit=0 a0=55 a1=56 a2=57 a3=0 items=2 {RIDS} auid=1000 tty=(none) ses=1 comm=\"evil\" exe=\"/w/evil\" key=\"derm_exec\"
+type=EXECVE msg=audit(1797577500.000:9): argc=2 a0=\"/w/evil\" a1=\"--go\"
+type=CWD msg=audit(1797577500.000:9): cwd=\"/w\"
+type=PATH msg=audit(1797577500.000:9): item=0 name=\"/w/evil\" inode=5 dev=fe:00 mode=0100755 ouid=1000 ogid=1000 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0
+type=PATH msg=audit(1797577500.000:9): item=1 name=\"/lib64/ld-linux-x86-64.so.2\" inode=6 dev=fe:00 mode=0100755 ouid=0 ogid=0 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0
+type=PROCTITLE msg=audit(1797577500.000:9): proctitle=2F772F6576696C
+"
+    )
+}
+
+/// T6A-1 (High): an io_uring op issued during execve keeps the exec, with
+/// its argv and the event's own id, and the op never takes the exec's
+/// PATH or SOCKADDR records.
+#[test]
+fn t6a1_an_io_uring_op_in_an_execve_event_keeps_the_exec() {
+    for (op, kind) in [(16, "net.connect"), (18, "write")] {
+        let ev = parse_for_root(&exec_with_op(op), root_w(), "/home/u");
+        let kinds: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["exec", kind], "op {op}: {ev:#?}");
+        assert_eq!(ev[0].detail["argv"], json!(["/w/evil", "--go"]));
+        assert_eq!(ev[0].id, "auditd-1797577500000-9", "the exec keeps its id");
+        assert_eq!(ev[1].id, "auditd-1797577500000-9-1");
+        match op {
+            16 => {
+                assert_eq!(ev[1].detail["host"], json!("?:0"));
+                assert!(ev[1].detail.get("eventAddr").is_none());
+            }
+            _ => {
+                assert_eq!(ev[1].detail["path"], json!("?"), "never the exec's file");
+                assert_eq!(ev[1].detail["preflags"], json!(["writeOutside"]));
+            }
+        }
+    }
+}
+
+/// T6A-2 (Medium): the event's one SOCKADDR is the last address any prep
+/// copied (`__audit_sockaddr` overwrites one slot, `kernel/auditsc.c:
+/// 2648-2663`; CONNECT, SEND/SEND_ZC with an address, SENDMSG and BIND preps
+/// call it, `io_uring/net.c:321, 371, 1789, 1859` at v7.0, and SEND is
+/// `audit_skip`, so it leaves no URINGOP). An io_uring connect never takes
+/// it as its own: the host is unknown and flagged, even when the chat
+/// already reached the address the slot holds.
+#[test]
+fn t6a2_an_io_uring_connect_never_takes_the_events_address_as_its_own() {
+    let log = format!(
+        "type=SYSCALL msg=audit(1797577501.000:10): arch=c000003e syscall=42 success=no exit=-115 a0=5 a1=7ffd a2=10 a3=0 items=0 {RIDS} auid=1000 tty=(none) ses=1 comm=\"x\" exe=\"/x\" key=\"derm_net\"
+type=SOCKADDR msg=audit(1797577501.000:10): saddr=0200003508080808
+type=PROCTITLE msg=audit(1797577501.000:10): proctitle=78
+type=URINGOP msg=audit(1797577501.100:11): uring_op=16 success=yes exit=0 items=0 {RIDS} key=\"derm_net\"
+type=SYSCALL msg=audit(1797577501.100:11): arch=c000003e syscall=426 success=yes exit=2 a0=3 a1=2 a2=2 a3=1 items=0 {RIDS} auid=1000 tty=(none) ses=1 comm=\"x\" exe=\"/x\" key=\"derm_net\"
+type=SOCKADDR msg=audit(1797577501.100:11): saddr=0200003508080808
+type=PROCTITLE msg=audit(1797577501.100:11): proctitle=78
+"
+    );
+    let ev = parse_for_root(&log, root_w(), "/home/u");
+    assert_eq!(ev.len(), 2, "{ev:#?}");
+    assert_eq!(ev[0].detail["host"], json!("8.8.8.8:53"));
+    assert_eq!(ev[0].detail["preflags"], json!(["newHost"]));
+    let u = &ev[1];
+    assert_eq!(u.kind, "net.connect");
+    assert_eq!(u.detail["syscall"], json!("io_uring:connect"));
+    assert_eq!(u.detail["host"], json!("?:0"), "{u:#?}");
+    assert_eq!(u.detail["port"], json!(0));
+    assert_eq!(u.detail["eventAddr"], json!("8.8.8.8"));
+    assert_eq!(u.detail["eventPort"], json!(53));
+    assert_eq!(u.detail["preflags"], json!(["newHost"]));
+}
+
+/// T6A-3 (Medium): every connect whose address is unknown is flagged, not
+/// only a chat's first.
+#[test]
+fn t6a3_every_unknown_address_connect_is_flagged() {
+    let mut log = String::new();
+    for s in 20..23 {
+        log += &format!(
+            "type=URINGOP msg=audit(1797577502.000:{s}): uring_op=16 success=yes exit=0 items=0 {RIDS} key=\"derm_net\"\ntype=EOE msg=audit(1797577502.000:{s}): \n"
+        );
+    }
+    let ev = parse_for_root(&log, root_w(), "/home/u");
+    assert_eq!(ev.len(), 3, "{ev:#?}");
+    for e in &ev {
+        assert_eq!(e.detail["host"], json!("?:0"));
+        assert_eq!(e.detail["preflags"], json!(["newHost"]), "{e:#?}");
+    }
+}
+
+/// T6A-5 (Low): an inline open whose cached lookup failed returns EAGAIN
+/// after its name was taken (`io_openat2`, `io_uring/openclose.c:159-167`
+/// at v7.0) and is issued again by a worker, which records it again. The
+/// EAGAIN attempt gives nothing; the worker's open is the one write.
+/// Whether the inline attempt leaves a PATH item is I (source only).
+#[test]
+fn t6a5_an_open_queued_again_with_eagain_is_one_write() {
+    let log = format!(
+        "type=URINGOP msg=audit(1797577503.000:30): uring_op=18 success=no exit=-11 items=1 {RIDS} key=\"derm_write\"
+type=SYSCALL msg=audit(1797577503.000:30): arch=c000003e syscall=426 success=yes exit=1 a0=3 a1=1 a2=0 a3=0 items=1 {RIDS} auid=1000 tty=(none) ses=1 comm=\"x\" exe=\"/x\" key=\"derm_write\"
+type=CWD msg=audit(1797577503.000:30): cwd=\"/w\"
+type=PATH msg=audit(1797577503.000:30): item=0 name=\"/w/a.txt\" inode=7 dev=fe:00 mode=0100644 ouid=1000 ogid=1000 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0
+type=PROCTITLE msg=audit(1797577503.000:30): proctitle=78
+type=URINGOP msg=audit(1797577503.001:31): uring_op=18 success=yes exit=0 items=1 {RIDS} key=\"derm_write\"
+type=CWD msg=audit(1797577503.001:31): cwd=\"/w\"
+type=PATH msg=audit(1797577503.001:31): item=0 name=\"/w/a.txt\" inode=7 dev=fe:00 mode=0100644 ouid=1000 ogid=1000 rdev=00:00 nametype=NORMAL cap_fp=0 cap_fi=0 cap_fe=0 cap_fver=0 cap_frootid=0
+type=EOE msg=audit(1797577503.001:31): 
+"
+    );
+    let ev = parse_for_root(&log, root_w(), "/home/u");
+    let got: Vec<(u64, &str, &str)> = ev
+        .iter()
+        .map(|e| {
+            (
+                serial(e),
+                e.kind.as_str(),
+                e.detail["path"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(got, vec![(31, "write", "/w/a.txt")]);
 }
