@@ -176,5 +176,77 @@ class StepFile(unittest.TestCase):
         self.assertNotIn("qwen_", self.text)
 
 
+class FeedWait(unittest.TestCase):
+    """r-20261218-1420: the step read `is-active` once, 0 s after setup
+    started the feed with the daemon, and failed on `activating`. The units
+    (packaging/deb/derm-audit-feed.service) are Type=simple with
+    Restart=on-failure, RestartSec=2: a simple unit is `active` once started,
+    so `activating` there is SubState auto-restart, a feed that exited and is
+    waiting 2 s to start again (the same state test_rig_setup.CrashLoop
+    records from systemd). The step waits, bounded, for a feed that stays
+    up; a feed that is `failed` or `inactive` still fails, with the same
+    text. systemctl, journalctl and sleep are stubs here; the block run is
+    the step's own lines, with lib.sh."""
+
+    def run_block(self, states, restarts=("0",)):
+        import tempfile
+        text = STEP.read_text()
+        start = text.index('feed="$(')
+        end = text.index("\n", text.index("fail \"the person's derm-audit-feed is not running"))
+        block = text[start:end]
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "states").write_text("\n".join(states) + "\n")
+            (d / "restarts").write_text("\n".join(restarts) + "\n")
+            # Each read of the unit's state takes the next line; the last repeats.
+            pop = ('f=%s/$1; n=$(wc -l <"$f"); l=$(head -n 1 "$f"); '
+                   '[ "$n" -gt 1 ] && sed -i 1d "$f"; echo "$l"')
+            (d / "systemctl").write_text(
+                "#!/bin/bash\n"
+                "pop() { %s; }\n"
+                'case "$*" in\n'
+                '*"is-active"*|*"ActiveState"*) pop states ;;\n'
+                '*NRestarts*) pop restarts ;;\n'
+                '*SubState*) echo auto-restart ;;\n'
+                "esac\n" % (pop % d))
+            (d / "journalctl").write_text("#!/bin/sh\necho 'derm-audit-feed: daemon token: missing'\n")
+            (d / "sleep").write_text("#!/bin/sh\nexit 0\n")
+            (d / "id").write_text("#!/bin/sh\necho 2000\n")
+            for n in ("systemctl", "journalctl", "sleep", "id"):
+                (d / n).chmod(0o755)
+            script = '. "%s"\nPATH="%s:$PATH"\n%s\nlog "past the feed check"\n' % (VM / "lib.sh", d, block)
+            return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+
+    def test_a_feed_that_restarts_once_then_runs_passes(self):
+        # Red on 679b5c99: the one-shot read fails on the first `activating`.
+        r = self.run_block(["activating", "activating", "active"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("derm-audit-feed.service: active", r.stdout)
+        self.assertIn("past the feed check", r.stdout)
+
+    def test_red_a_failed_feed_still_fails(self):
+        r = self.run_block(["failed"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL: the person's derm-audit-feed is not running (failed): no OS event can come", r.stdout)
+        self.assertIn("daemon token: missing", r.stdout + r.stderr)
+
+    def test_red_an_inactive_feed_still_fails(self):
+        r = self.run_block(["inactive"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL: the person's derm-audit-feed is not running (inactive)", r.stdout)
+
+    def test_red_a_feed_that_never_comes_up_fails_after_the_wait(self):
+        r = self.run_block(["activating"])
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL: the person's derm-audit-feed is not running (activating)", r.stdout)
+        self.assertIn("daemon token: missing", r.stdout + r.stderr)
+
+    def test_red_a_feed_in_a_crash_loop_is_not_taken_as_up(self):
+        # `active` for an instant, then restarted again: NRestarts moved.
+        r = self.run_block(["active", "active", "activating"], restarts=("0", "1"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL: the person's derm-audit-feed is not running (activating)", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

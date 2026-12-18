@@ -31,7 +31,9 @@ node="$(command -v node)" || fail "environment: no node in the VM"
 [ -x "$CLAUDE" ] || fail "environment: no $CLAUDE in the VM"
 cv="$("$CLAUDE" --version 2>&1)"
 log "node $("$node" --version 2>&1), claude ${cv%%$'\n'*}"
-feed="$(systemctl --user -M "$PERSON@" is-active derm-audit-feed.service 2>&1)"
+# Setup starts the feed with the daemon; one that read no token yet exits and
+# is started again 2 s later (lib.sh user_unit_up), so its state is waited for.
+feed="$(user_unit_up derm-audit-feed.service 60)"
 log "derm-audit-feed.service: $feed"
 [ "$feed" = active ] || fail "the person's derm-audit-feed is not running ($feed): no OS event can come"
 

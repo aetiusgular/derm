@@ -324,3 +324,37 @@ scripted() {
 	export PERSON ACCOUNT ACCOUNT_USER ACCOUNT_HOME STORE PA OUT DERM
 	exec python3 -I "$VM_DIR/scripted_steps.py" "$1"
 }
+
+# user_unit_up <unit> [seconds]: prints the person's user unit's state once it
+# has settled, waiting up to <seconds> (60) for it. derm's units are
+# Type=simple with Restart=on-failure, RestartSec=2 (packaging/deb): a simple
+# unit is `active` once started, so `activating` is SubState auto-restart, a
+# process that exited and waits to be started again (S0-5, 4 Dec 00:26;
+# r-20261218-1420 g5t6, read once right after setup started it). `active`
+# counts only when it holds 3 s later with no restart between; `failed` and
+# `inactive` end the wait at once (nothing starts the unit again). A state
+# other than `active` logs SubState, NRestarts and the unit's last journal
+# lines on stderr, which is the step's log.
+user_unit_up() {
+	local u="$1" secs="${2:-60}" st n0 n1 i
+	for ((i = 0; i < secs; i++)); do
+		st="$(systemctl --user -M "$PERSON@" is-active "$u" 2>&1)"
+		case "$st" in
+		active)
+			n0="$(systemctl --user -M "$PERSON@" show -p NRestarts --value "$u" 2>&1)"
+			sleep 3
+			st="$(systemctl --user -M "$PERSON@" is-active "$u" 2>&1)"
+			n1="$(systemctl --user -M "$PERSON@" show -p NRestarts --value "$u" 2>&1)"
+			[ "$st" = active ] && [ "$n0" = "$n1" ] && { echo active; return 0; }
+			;;
+		failed | inactive) break ;;
+		esac
+		sleep 1
+	done
+	{
+		log "$u: $st ($(systemctl --user -M "$PERSON@" show -p SubState --value "$u" 2>&1)), NRestarts $(systemctl --user -M "$PERSON@" show -p NRestarts --value "$u" 2>&1), after up to ${secs}s; its journal:"
+		journalctl "_SYSTEMD_USER_UNIT=$u" "_UID=$(id -u "$PERSON")" -n 20 --no-pager 2>&1
+	} >&2
+	echo "$st"
+	return 1
+}
