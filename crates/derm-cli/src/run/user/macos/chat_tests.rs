@@ -983,8 +983,25 @@ fn f3_row(pid: u32, alive: bool) -> Value {
 }
 
 /// [`confirm_and_release`] through [`RealSeam`], `sudo_pid` as `derm run`
-/// passes it (`wire::confirm_started`), the daemon's list as given.
+/// passes it (`wire::confirm_started`), the daemon's list as given, for an
+/// idle start.
 fn f3_confirm(name: &str, rows: Vec<Value>, sudo_pid: u32) -> Result<bool, String> {
+    let (out, held) = f3_confirm_start(name, rows, sudo_pid, true);
+    if out.is_ok() {
+        // The chat ended: its lock is kept for `finish`, never let go here.
+        assert!(held, "{name}: the lock went");
+    }
+    out
+}
+
+/// [`f3_confirm`] for an idle or a joining (`idle: false`) start; gives
+/// the result and whether the account's lock is still held after it.
+fn f3_confirm_start(
+    name: &str,
+    rows: Vec<Value>,
+    sudo_pid: u32,
+    idle: bool,
+) -> (Result<bool, String>, bool) {
     let d = std::env::temp_dir().join(format!("f3-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -1003,20 +1020,18 @@ fn f3_confirm(name: &str, rows: Vec<Value>, sudo_pid: u32) -> Result<bool, Strin
     let mut p = Prepared {
         argv: Vec::new(),
         plan: String::new(),
-        idle: true,
+        idle,
         lock: seam.lock("derm-max").ok(),
         account: "derm-max".into(),
         home: HOME.into(),
         chat: "c1".into(),
     };
+    assert!(p.lock.is_some(), "{name}: the lock was not taken");
     let out = confirm_and_release(&mut seam, &mut p, "derm-max", "c1");
-    if out.is_ok() {
-        // The chat ended: its lock is kept for `finish`, never let go here.
-        assert!(p.lock.is_some(), "{name}: the lock went");
-    }
+    let held = p.lock.is_some();
     drop(p);
     let _ = std::fs::remove_dir_all(&d);
-    out
+    (out, held)
 }
 
 /// G2b-F3 (red first): a chat whose harness ended normally before
@@ -1039,6 +1054,22 @@ fn f3_rchk4_2_a_chat_that_ended_before_the_read_is_ended_not_refused() {
     assert_eq!(derm_core::platform::peer::start_time(pid), None);
     let out = f3_confirm("ended", vec![f3_row(pid, false)], pid);
     assert_eq!(out, Ok(false), "a chat that ended was refused");
+    child.wait().unwrap();
+}
+
+/// G2b-F3 fix round 1 (review L1): the same ended chat in a joining
+/// (`idle: false`) start. There no helper sweep keeps the lock, so only
+/// [`confirm_and_release`]'s `Live::Ended` early return does: it must
+/// give `Ok(false)` and keep the account's lock for `finish`, not let it
+/// go while the daemon lists no live holder (C2 (5)).
+#[test]
+fn f3_rchk4_2_an_ended_chat_in_a_joining_start_keeps_the_lock() {
+    let mut child = f3_child("true", &[]);
+    let pid = child.id();
+    f3_wait_exited_unreaped(pid);
+    let (out, held) = f3_confirm_start("ended-joining", vec![f3_row(pid, false)], pid, false);
+    assert_eq!(out, Ok(false), "an ended chat in a joining start");
+    assert!(held, "the account's lock went for an ended chat");
     child.wait().unwrap();
 }
 
