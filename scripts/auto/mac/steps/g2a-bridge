@@ -18,15 +18,19 @@
 #      switch file (/private/etc/derm/test-bridge-walls-off: this step never
 #      writes it, and stops if it is there), no derm installed, no run going;
 #   2. the inventory before (the runner's, and derm's places);
-#   3. the artifact, fetched over HTTPS with no credential, checked against
-#      the pin's size and sha256 before anything in it is read;
+#   3. the artifact, fetched over HTTPS with root's read token if Tony put
+#      one there (GitHub answers 401 with none), checked against the pin's
+#      size and sha256 before anything in it is read;
 #   4. the kernel facts the bridge's placement rests on (bridge-facts, from
 #      the artifact; lane_2_g2a_code.md N3); if either gives less, no test
 #      runs (the bridge would refuse every hook);
 #   5. tests 6 to 12 (the artifact's scripts/auto/ci/bridge-mac.sh, base
 #      round only), with derm-runner as the person; that script installs
 #      two derm accounts and removes them in every case;
-#   6. the inventory after, compared with the one before.
+#   6. the inventory after, compared with the one before. The tests'
+#      verdict and the inventory are said apart; PASS needs both. What
+#      derm's own undo leaves (M1-5, G2a line 2) is named as LEFT and never
+#      touched: cleaning it up is Tony's, by hand.
 # Nothing secret leaves: pass, FAIL and note lines, names, sums and exit
 # codes only.
 
@@ -48,6 +52,7 @@ API=https://api.github.com
 ROOT_UID=0
 WAIT=780
 TEST_LIMIT=3000
+GRACE=300
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
 umask 022
@@ -98,6 +103,33 @@ read_token() {
 # lane_2_e5b_research.md:103; anything but enabled refuses).
 sip_on() {
 	csrutil status 2>/dev/null | sed -n 1p | grep -qxE 'System Integrity Protection status: enabled\.?'
+}
+
+# Like lib/inventory.sh's lim, for the tests alone (review L1): at the
+# limit the tests' process group gets TERM first, so bridge-mac.sh's EXIT
+# trap runs derm's own undo (both accounts' uninstall.sh), and KILL only
+# if it still runs GRACE seconds later. Exit 124 on a timeout.
+lim_grace() {
+	/usr/bin/perl -e '
+		use POSIX ":sys_wait_h";
+		$t = shift; $g = shift; $p = fork; die "fork: $!" unless defined $p;
+		if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+		$SIG{TERM} = sub { kill "TERM", -$p; exit 143 };
+		$end = time + $t; $stage = 0;
+		while (1) {
+			$r = waitpid($p, WNOHANG);
+			last if $r == $p || $r < 0;
+			if ($stage == 0 && time >= $end) {
+				print STDERR "TIMED OUT after ${t}s: TERM sent to the tests, so their own undo runs; KILL after ${g}s more\n";
+				kill "TERM", -$p; $stage = 1; $end = time + $g;
+			} elsif ($stage == 1 && time >= $end) {
+				print STDERR "still running ${g}s after TERM: KILL sent\n";
+				kill "KILL", -$p; $stage = 2;
+			}
+			select(undef, undef, undef, 0.2);
+		}
+		exit 124 if $stage;
+		exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
 }
 
 # derm's places beside the runner's inventory: what an install and its undo
@@ -202,18 +234,23 @@ log "inventory before: sha256 $(printf '%s\n' "$before" | shasum -a 256 | awk '{
 PH=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
 listing() { sudo -n -u "$PERSON" /usr/bin/find "$PH" -maxdepth 4 -mindepth 1 2>/dev/null | sort; }
 home_before=$(listing)
-# For M1-5 below: what derm's undo may leave was not there before.
+# For M1-5 below: what derm's undo may leave, and whether it was there
+# before (read only).
 sshd_before=no
 { [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; } && sshd_before=yes
 deny_before=$(cat "$AT/cron.deny" "$AT/at.deny" 2>/dev/null)
 
-# 3. The artifact: no credential, HTTPS only, at most the pinned size.
+# 3. The artifact: root's read token if there is one, HTTPS only, at most
+# the pinned size.
 W=$(mktemp -d "$WORKTOP/derm-g2a-bridge.XXXXXX") || { why="mktemp"; exit 1; }
 chmod 0700 "$W"
 url="$API/repos/$pin_repo/actions/artifacts/$pin_artifact/zip"
-# The header file (curl -H @file): curl sends a custom header to the first
-# host alone, not to the storage host it is sent on to (I; the storage URL
-# is signed and needs none).
+# The header file (curl -H @file): since curl 7.58.0 a custom
+# Authorization header goes to the first host alone unless
+# --location-trusted, not to the storage host GitHub redirects to (V:
+# curl.se/docs/CVE-2018-1000007.html; the storage URL is signed and needs
+# none). curl's version line goes in the record (review L3).
+log "fetch: $(/usr/bin/env -i PATH="$PATH" curl --version 2>&1 | sed -n 1p | cut -c1-200)"
 if [ -n "$tok" ]; then
 	(umask 077 && printf 'Authorization: Bearer %s\n' "$tok" >"$W/h")
 	tok=""
@@ -259,43 +296,36 @@ fi
 
 # 5. Tests 6 to 12. The script undoes its own install in every case.
 log "== tests 6 to 12 (bridge-mac.sh, base round; no switch file)"
-lim "$TEST_LIMIT" /usr/bin/env -i PATH="$PATH" LC_ALL=C SUDO_USER="$PERSON" DERM_ROOT_MACOS_TEST=1 \
+lim_grace "$TEST_LIMIT" "$GRACE" /usr/bin/env -i PATH="$PATH" LC_ALL=C SUDO_USER="$PERSON" DERM_ROOT_MACOS_TEST=1 \
 	DERM_CI_DERM="$B/bin/derm" DERM_CI_DAEMON="$B/bin/derm-daemon" \
-	/bin/bash "$B/scripts/auto/ci/bridge-mac.sh" </dev/null >"$W/tests" 2>&1
+	/bin/bash "$B/scripts/auto/ci/bridge-mac.sh" </dev/null >"$W/tests" 2>"$W/tests.lim"
 trc=$?
 grep -E '^(  (pass|FAIL|note|LEFT): |== |bridge-mac: )' "$W/tests" | cut -c1-400 >>"$OUT"
+grep -E '^(TIMED OUT after|still running )' "$W/tests.lim" | cut -c1-200 >>"$OUT"
 log "tests: exit $trc"
 counts=$(sed -n 's/^bridge-mac: \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$W/tests" | tail -n 1)
 { [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && log "LEFT: the switch file $SWITCH is there after the tests"
 
 # M1-5 (auto_M1.md items 10 and 87; G2a line 2, not fixed): on this Mac the
-# last undo left 100-derm.conf and the account's cron and at deny lines,
-# and Tony removed them as root by hand (6 Dec). Once derm and both accounts
-# are gone, the step removes exactly those, if they were not there before:
-# the drop-in only when it holds DenyGroups derm-agents alone; a deny line
-# only when it is one of the two accounts' names, by a rewrite in place
-# that keeps the file's owner, mode and flags. Each is named; nothing else
-# is touched.
-m15=""
-gone=yes
-for d in $DERM_DIRS; do { [ -e "$d" ] || [ -L "$d" ]; } && gone=no; done
-for a in derm-cim15 derm-cim15b; do id -u "$a" >/dev/null 2>&1 && gone=no; done
-if [ "$gone" = yes ]; then
-	if [ "$sshd_before" = no ] && [ -f "$DERM_SSHD" ] && [ ! -L "$DERM_SSHD" ] &&
-		[ "$(grep -v '^[[:space:]]*#' "$DERM_SSHD" | grep -v '^[[:space:]]*$')" = "DenyGroups derm-agents" ]; then
-		rm -f "$DERM_SSHD" && m15="$m15 $DERM_SSHD"
-	fi
-	for f in cron.deny at.deny; do
-		for a in derm-cim15 derm-cim15b; do
-			[ -f "$AT/$f" ] && [ ! -L "$AT/$f" ] || continue
-			printf '%s\n' "$deny_before" | grep -qx "$a" && continue
-			grep -qx "$a" "$AT/$f" || continue
-			grep -vx "$a" "$AT/$f" >"$W/deny"
-			if cat "$W/deny" >"$AT/$f"; then m15="$m15 $AT/$f:$a"; else log "LEFT: $a in $AT/$f: the rewrite was refused"; fi
-		done
-	done
+# last undo left 100-derm.conf and the account's cron and at deny lines.
+# They stay off the runner (G2a line 2 v2; review F1): the step only reads
+# them, names each one that was not there before as LEFT, and leaves the
+# cleanup to Tony, by hand, as on 6 Dec. The inventory compare then fails.
+m15=no
+if [ "$sshd_before" = no ] && { [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; }; then
+	log "LEFT (M1-5, by derm's own undo; the step does not touch it): $DERM_SSHD"
+	m15=yes
 fi
-[ -n "$m15" ] && log "M1-5: derm's undo left these, and the step removed them:$m15"
+for f in cron.deny at.deny; do
+	for a in derm-cim15 derm-cim15b; do
+		[ -f "$AT/$f" ] || continue
+		printf '%s\n' "$deny_before" | grep -qx "$a" && continue
+		grep -qx "$a" "$AT/$f" || continue
+		log "LEFT (M1-5, by derm's own undo; the step does not touch it): $a in $AT/$f"
+		m15=yes
+	done
+done
+[ "$m15" = yes ] && log "M1-5: Tony takes these out by hand, as on 6 Dec (auto_M1.md item 87): the file $DERM_SSHD, and the accounts' lines in $AT/cron.deny and $AT/at.deny"
 
 # 6. The person's derm state, then the inventory after.
 for d in "$PH/Library/Application Support/derm" "$PH/.derm" "$PH/.config/derm"; do
@@ -315,7 +345,6 @@ after=$(derm_inventory)
 same=no
 if [ "$before" = "$after" ]; then
 	same=yes
-	log "inventory after: equal to the one before"
 else
 	printf '%s\n' "$before" >"$W/i.a"
 	printf '%s\n' "$after" >"$W/i.b"
@@ -323,10 +352,20 @@ else
 fi
 np=${counts% *} nf=${counts#* }
 [ -n "$counts" ] || np="?" nf="?"
-if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null && [ "$same" = yes ]; then
-	verdict=PASS why="$np passed, 0 failed; inventory equal"
-	[ -n "$m15" ] && why="$why once the step removed what derm's undo left (M1-5):$m15"
+# Review F1: the tests' verdict and the inventory, apart; PASS needs both.
+if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null; then
+	tests="tests 6 to 12: PASS, $np passed, 0 failed, exit 0"
 else
-	why="$np passed, $nf failed, tests exit $trc; inventory equal: $same"
+	tests="tests 6 to 12: FAIL, $np passed, $nf failed, exit $trc"
 fi
+log "$tests"
+if [ "$same" = yes ]; then
+	inv="inventory: equal"
+	log "inventory: equal to the one before"
+else
+	inv="inventory: NOT equal"
+	log "inventory: NOT equal to the one before (the diff lines above; LEFT lines name what derm's undo left)"
+fi
+why="$tests; $inv"
+case $tests in *": PASS, "*) [ "$same" = yes ] && verdict=PASS ;; esac
 exit 0

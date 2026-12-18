@@ -2091,7 +2091,10 @@ class Bridge(unittest.TestCase):
         self.assertTrue(self.dropin.exists())
         self.assertEqual((self.at / "cron.deny").read_text(), "Guest\nsomeone-else\n")
         self.assertIn("inventory: NOT equal", res.splitlines()[-1])
-        self.assertNotIn("LEFT (M1-5", res)
+        # Only derm's own names are called M1-5's; any file at the drop-in's
+        # path is derm's (named, untouched).
+        self.assertNotIn("someone-else in", res)
+        self.assertIn(f"LEFT (M1-5, by derm's own undo; the step does not touch it): {self.dropin}\n", res)
 
     def limits(self, limit, grace):
         text = self.step.read_text()
