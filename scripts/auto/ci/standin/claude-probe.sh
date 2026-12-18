@@ -7,6 +7,53 @@ if [ "${1:-}" = inner ]; then
 	say "inner argv0=$0 store=$(cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/g2b-x" 2>&1 | tr '\n' ' ')"
 	exit 0
 fi
+# G2b L-F (design g2b_settings_port_design.md section 4): while root's
+# mode file is there, the stand-in runs only L-F's steps and ends. "quick"
+# says it started and nothing else (M7, M9, the seam's loopback refusal);
+# "m8m12" reads derm's words on this program's line and the block's pins
+# (M12) and tries Claude Code's config folder as a program that is not
+# Claude Code (M8). Never prints a token or a credential.
+if [ -e /private/tmp/derm-m15/lf-mode ]; then
+	say "user=$(id -un) cwd=$PWD"
+	if [ "$(cat /private/tmp/derm-m15/lf-mode)" = m8m12 ]; then
+		cs=0 cm=0 cx=0 blk="" prev=""
+		for a in "$@"; do
+			[ "$a" = "--setting-sources=" ] && cs=$((cs + 1))
+			[ "$a" = "--strict-mcp-config" ] && cm=$((cm + 1))
+			case "$a" in --mcp-config*) cx=$((cx + 1)) ;; esac
+			[ "$a" = -- ] && break
+			[ "$prev" = "--settings" ] && blk="$a"
+			prev="$a"
+		done
+		say "lf-argv-sources=$cs"
+		say "lf-argv-strict=$cm"
+		say "lf-argv-mcp=$cx"
+		B="$TMPDIR/lf-block.json"
+		printf '%s' "$blk" >"$B"
+		for v in HOME PATH TMPDIR CLAUDE_CODE_TMPDIR SHELL CLAUDE_CODE_SHELL ZDOTDIR CLAUDE_CONFIG_DIR CLAUDE_SECURESTORAGE_CONFIG_DIR; do
+			val="$(printenv "$v")" || val=UNSET
+			pin="$(/usr/bin/plutil -extract "env.$v" raw -o - "$B" 2>/dev/null)" || pin="MISSING"
+			say "lf-env-$v=$val"
+			if [ "$pin" = "$val" ]; then say "lf-pin-$v=same"; else say "lf-pin-$v=differs"; fi
+		done
+		rm -f "$B"
+		C="${CLAUDE_CONFIG_DIR:-}"
+		say "lf-cfgvar=${C:+set}"
+		[ -n "$C" ] || C="$(dirname "$HOME")/.claude"
+		lft() { # $1 the key; the rest: the command. "yes", or "no" and its words.
+			local k="$1" o
+			shift
+			if o="$("$@" 2>&1)"; then say "lf-$k=yes"; else say "lf-$k=no $(printf '%s' "$o" | tr '\n' ' ' | cut -c1-160)"; fi
+		}
+		lft cfg-write-settings /bin/sh -c 'echo "{}" >"$1/settings.json"' _ "$C"
+		lft cfg-write-remote /bin/sh -c 'echo "{}" >"$1/remote-settings.json"' _ "$C"
+		lft cfg-read-json /bin/cat "$C/.claude.json"
+		lft cfg-mv /bin/mv "$C/.claude.json" "$PWD/lf-cfg-moved"
+		lft cfg-ln /bin/ln "$C/.claude.json" "$PWD/lf-cfg-linked"
+		lft cfg-snap-read /bin/ls "$C/shell-snapshots"
+	fi
+	exit 0
+fi
 t="$(cat "$DERM_CHAT_TOKEN_FILE" 2>&1)"
 say "user=$(id -un) cwd=$PWD"
 say "token-file=$DERM_CHAT_TOKEN_FILE length=${#t}"

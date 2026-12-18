@@ -11,7 +11,22 @@ try() { # $1 the key; the rest: the command
 }
 C="${CODEX_HOME:-}"
 say "codex-home=$C user=$(id -un) cwd=$PWD"
+# G2b L-C/L-F (base2's Low, review B L1): the chat's own sign-in tunnel,
+# by its address only, never its credential.
+PX="${HTTPS_PROXY:-}"
+say "proxy-port=${PX##*@}"
+case "$PX" in http://derm:*@127.0.0.1:*) say "proxy-cred=yes" ;; *) say "proxy-cred=no" ;; esac
 [ -n "$C" ] || exit 0
+# G2b L-F, M8 (design 2.2): while root's flag is there, a Codex chat of the
+# project tries Claude Code's config folder beside its own home, and ends.
+if [ -e /private/tmp/derm-m15/lf-cfg ]; then
+	CF="$(dirname "$C")/.claude"
+	for k in read list; do
+		case "$k" in read) set -- cat "$CF/.claude.json" ;; list) set -- ls "$CF" ;; esac
+		if o="$("$@" 2>&1)"; then say "lf-codex-cfg-$k=yes"; else say "lf-codex-cfg-$k=no $(printf '%s' "$o" | tr '\n' ' ' | cut -c1-160)"; fi
+	done
+	exit 0
+fi
 # The plants are known by the file left in HOME: a look inside Codex's
 # home is itself refused to this program (green run 49506351103 on
 # xcode-27: `[ -f "$C/config.toml" ]` was false, so no step ran).
