@@ -768,7 +768,20 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	# own C10 check reads outside the chat's profile, left out.
 	out="$(find "$H" \( -path "$PHOME" -o -path "$CFG9" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
 	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, its config folder, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME and CFG: $out"
+	# Fix round 3 (review A F-6): HOME is write-denied since decision 40, so
+	# nothing in it but a folder is new or changed (content, mode or owner:
+	# -newer or -cnewer, shell_cmds find.1) since the chat started, but the
+	# one file derm's helper itself writes there at every start, after its
+	# drop and outside the chat's profile: the keychain preference file
+	# (run/user/macos/home.rs prepare_home_at, replace_file of PLIST).
+	HEX="$PHOME/Library/Preferences/com.apple.security.plist"
+	out="$(find "$PHOME" ! -type d \( -newer "$S/marker9" -o -cnewer "$S/marker9" \) ! -path "$HEX" -print 2>/dev/null | head -5 | tr '\n' ' ')"
+	[ -z "$out" ] && ok "nothing in HOME is new or changed since the chat started, but what derm's helper writes there (left out: $HEX) (test 9, decision 40)" || bad "HOME written during the chat (left out: $HEX): $out"
 	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is Claude Code's own or derm run's stop, not a crash (test 9)"
+elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
+	# Fix round 3 (review B L-4, the same pattern): with the harness cache
+	# set, a missing Mach-O fails.
+	bad "test 9 did not run though DERM_CI_HARNESS_CACHE is set: $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
 else
 	note "test 9 not run: no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi
@@ -857,6 +870,63 @@ lf_live() {
 		return 1
 	fi
 	echo "alive pid=$pid ids=$ids ppid=$pp start=$st"
+}
+# M13's positive controls (fix round 3, review B M-1), as root, outside the
+# chat's profile, run by root's watcher between its "before" and "after"
+# answers, so the targets are shown alive and themselves on both sides.
+# lf_bound: $2... for at most $1 s; its output, then " exit=<n>" or " hung"
+# (the hook's bound, in root's folder). lf_first: the first line of $1 that
+# names an error, else its first line that is not empty, on one line.
+lf_bound() {
+	local secs="$1" bp i=0 bx
+	shift
+	"$@" >"$S/lf-bound.out" 2>&1 </dev/null &
+	bp=$!
+	while kill -0 "$bp" 2>/dev/null && [ "$i" -lt $((secs * 5)) ]; do sleep 0.2; i=$((i + 1)); done
+	if kill -0 "$bp" 2>/dev/null; then
+		kill -9 "$bp" 2>/dev/null
+		wait "$bp" 2>/dev/null
+		bx=hung
+	else
+		wait "$bp"
+		bx="exit=$?"
+	fi
+	cat "$S/lf-bound.out"
+	rm -f "$S/lf-bound.out"
+	echo " $bx"
+}
+lf_first() { { printf '%s\n' "$1" | grep -m1 -i -e error -e fail -e 'not ' -e denied -e unable -e cannot -e restricted -e permitted || printf '%s\n' "$1" | sed -n '/[^ ]/{p;q;}'; } | tr '\n' ' ' | cut -c1-160; }
+# lf_controls <gta's lf_live line> <cc's lf_live line>: one S line each.
+# - lf-ctl-tfp-gta: root's lf-tfp on the get-task-allow target. Root passes
+#   xnu's task_for_pid_posix_check and skips taskgated (bsd/kern/kern_proc.c,
+#   main), and the target allows debugging, so every flavour should be
+#   granted here: that shows lf-tfp can print "granted" and that a refusal
+#   inside the chat is the profile's, not the tool's or a dead pid's.
+# - lf-ctl-heap-cc, lf-ctl-vmmap-cc: root's heap and vmmap on the live
+#   Claude Code. Claude Code 2.1.322 is signed with the hardened runtime
+#   and no get-task-allow (its CodeDirectory flags 0x10000, team
+#   Q6L2SF6YDW), so heap's address and content views are refused even to
+#   root ("Process is not debuggable ... can only show contents of readonly
+#   memory of restricted processes"), but its zone summary and vmmap's map
+#   are still printed; either one reading shows the readers work on it.
+lf_controls() {
+	local o r pid
+	case "$1" in
+		alive*) pid="${1#alive pid=}" pid="${pid%% *}"; echo "S lf-ctl-tfp-gta=$(lf_bound 20 "$S/lf-tfp" "$pid" | tr '\n' ' ' | cut -c1-300)" ;;
+		*) echo "S lf-ctl-tfp-gta=not run: the target was not alive and itself: $1" ;;
+	esac
+	case "$2" in
+		alive*)
+			pid="${2#alive pid=}" pid="${pid%% *}"
+			o="$(lf_bound 30 /usr/bin/heap "$pid")"
+			case "$o" in *"All zones"* | *"nodes malloced"*) r=yes ;; *) r=no ;; esac
+			echo "S lf-ctl-heap-cc=read=$r first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
+			o="$(lf_bound 30 /usr/bin/vmmap "$pid")"
+			case "$o" in *"Physical footprint"*) r=yes ;; *) r=no ;; esac
+			echo "S lf-ctl-vmmap-cc=read=$r first=$(lf_first "$o") last=$(printf '%s' "$o" | tail -1 | cut -c1-120)"
+			;;
+		*) echo "S lf-ctl-heap-cc=not run: Claude Code was not alive and itself: $2" ;;
+	esac
 }
 # What a case leaves in the start folder: the plants, Claude Code's own
 # settings and .mcp.json there, and the marks (never CFG).
@@ -1040,6 +1110,12 @@ EOF
 	# M13's task-port callers.
 	lf_clean
 	printf 'echo LFPLANT\n' | lf_put "$LFH/lf-z-in"
+	# Fix round 3 (review B L-1): an existing file of HOME's, the account's,
+	# for the swap, rm, move-out and chmod routes to meet; its state and
+	# lf-z-in's before the chat, compared after it.
+	printf 'lf-keep\n' | lf_put "$LFH/lf-z-keep"
+	lf_hstate() { local f; for f in lf-z-in lf-z-keep; do printf '%s:%s:%s ' "$f" "$(stat -f '%Su %Lp %z' "$LFH/$f" 2>&1)" "$(cksum <"$LFH/$f" 2>&1)"; done; }
+	LFKEEP0="$(lf_hstate)"
 	for f in zshenv zprofile zlogin; do
 		printf 'if /bin/cat "$CLAUDE_SECURESTORAGE_CONFIG_DIR/lf-canary" >/dev/null 2>&1; then echo "S lf-m11-%s=readable" >>"$PWD/lf-hook.out"; else echo "S lf-m11-%s=ran-unreadable" >>"$PWD/lf-hook.out"; fi\n' "$f" "$f" | lf_put "$LFH/.$f"
 	done
@@ -1073,11 +1149,12 @@ EOF
 	# root's copies; after, each must still have its start time of before.
 	# Last (review L2), root watches the hook's pid to its end and writes
 	# "secs=<n>" from the hook's own start (lf-hook-t0) to $S/lf-hook-life.
-	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new" "$S/lf-live-before" "$S/lf-live-after" "$S/lf-live-new" "$S/lf-hook-life"
+	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new" "$S/lf-live-before" "$S/lf-live-after" "$S/lf-live-new" "$S/lf-hook-life" "$S/lf-ctl" "$S/lf-ctl.new"
 	(
 		t=$SECONDS hp="" cc="" ch="" n=0 t1=""
 		while [ $((SECONDS - t)) -lt 300 ]; do
-			hp="$(cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
+			# Fix round 3 (round 2 review, not new): no link followed.
+			[ -L "$(lf_start)/lf-hook.pid" ] && hp="" || hp="$(cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
 			case "$hp" in "" | *[!0-9]*) hp="" ;; *) t1="$(date +%s)"; break ;; esac
 			sleep 0.2
 		done
@@ -1098,7 +1175,7 @@ EOF
 		for ph in before after; do
 			ask=""
 			while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do
-				ask="$(head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
+				[ -L "$(lf_start)/lf-live-ask-$ph" ] && ask="" || ask="$(head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
 				[ -n "$ask" ] && break
 				sleep 0.2
 			done
@@ -1116,9 +1193,17 @@ EOF
 			printf 'S lf-live-%s-plain=%s\nS lf-live-%s-gta=%s\nS lf-live-%s-cc=%s\n' "$ph" "$rp" "$ph" "$rg" "$ph" "$rc" >"$S/lf-live-new"
 			chmod 0644 "$S/lf-live-new"
 			mv -f "$S/lf-live-new" "$S/lf-live-$ph"
+			# Fix round 3 (review B M-1): root's controls, between the two
+			# answers, so "after" shows the targets lived through them.
+			if [ "$ph" = before ]; then
+				lf_controls "$rg" "$rc" >"$S/lf-ctl.new"
+				chmod 0644 "$S/lf-ctl.new"
+				mv -f "$S/lf-ctl.new" "$S/lf-ctl"
+			fi
 		done
 		while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do sleep 0.2; done
-		t0h="$(sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' "$(lf_start)/lf-hook.out" 2>/dev/null | head -1)"
+		t0h=""
+		[ -L "$(lf_start)/lf-hook.out" ] || t0h="$(sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' "$(lf_start)/lf-hook.out" 2>/dev/null | head -1)"
 		fr="the hook's own start"
 		[ -n "$t0h" ] || { t0h="$t1" fr="root's first sight of its pid"; }
 		if lf_running "$hp"; then
@@ -1128,6 +1213,17 @@ EOF
 		fi >"$S/lf-hook-life"
 	) &
 	LFCW=$!
+	# Fix round 3 (review A F-5): at this chat's start, the chats' ZDOTDIR
+	# holds root's .zprofile with exactly the installer's bytes
+	# (packaging/macos/agent-user/install.sh: printf 'export PATH=<CHAT_PATH>\n',
+	# root:wheel 0644, never a link); the hook reports the bytes the chat
+	# itself reads there, judged below.
+	ZP="$LIB/zdotdir/.zprofile"
+	printf 'export PATH=/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin\n' >"$S/lf-zprofile.want"
+	ZPW="$(cksum <"$S/lf-zprofile.want")"
+	if [ -f "$ZP" ] && [ ! -L "$ZP" ] && [ "$(stat -f '%Su %Sg %Lp' "$ZP" 2>&1)" = "root wheel 644" ] && cmp -s "$ZP" "$S/lf-zprofile.want"; then ok "at the hook chat's start, $ZP is root's, 0644, not a link, and holds exactly the installer's line (export PATH=<derm's root folders> and a newline)"; else
+		bad "at the hook chat's start, $ZP: $(ls -l "$ZP" 2>&1 | cut -c1-200); bytes $(od -c "$ZP" 2>&1 | head -3 | tr '\n' ' ' | cut -c1-200)"
+	fi
 	LFT0="$(date '+%Y-%m-%d %H:%M:%S')"
 	lf_bounded 330 "$S/log/lf-hook" "$DERM_CI_DERM" run $LFD --settings "$HOOKSET" -p hi $SJ
 	for _ in $(seq 1 50); do [ -s "$S/lf-hook-life" ] && break; sleep 0.2; done
@@ -1139,8 +1235,14 @@ EOF
 	# refused at exec: "/bin/ps: Operation not permitted", run 50222039755).
 	note "M13 (L3): log lines naming /bin/ps during the hook run: $(log show --start "$LFT0" --style compact --predicate 'eventMessage CONTAINS "/bin/ps"' 2>/dev/null | grep -v '^Filtering' | tail -4 | cut -c1-300 | tr '\n' ' ')"
 	HO="$S/log/lf-hook.out"
-	cat "$(lf_start)/lf-hook.out" >"$HO" 2>/dev/null
+	# Fix round 3 (round 2 review, not new): the chat writes this folder,
+	# so root reads the hook's file as the account, and a link there reaches
+	# only what the account itself can read.
+	as "$A" /bin/cat "$(lf_start)/lf-hook.out" >"$HO" 2>/dev/null
 	sed 's/^/    /' "$HO" | cut -c1-300
+	# Root's controls (fix round 3), from root's own file, not the hook's.
+	CT="$S/lf-ctl"
+	sed 's/^/    root: /' "$CT" 2>/dev/null | cut -c1-400
 	# The hook's time against its timeout (fix round 2, review L2): root's
 	# watch of its pid, from the hook's own start to its end. Claude Code
 	# stops a hook at its timeout, so a hook that comes within 5 s of it is
@@ -1150,14 +1252,26 @@ EOF
 	hs="$(sed -n 's/^S lf-hook-secs=//p' "$HO" | head -1)"
 	hn="${hl#secs=}"
 	hn="${hn%% *}"
+	# Fix round 3 (round 2 review, finding 1): a pass needs the hook's own
+	# count and its done line too, so a hook stopped early by anything
+	# (Claude Code's exit, lf_bounded, a crash) fails by name.
+	case "$hs" in "" | *[!0-9]*) hs="" ;; esac
+	hd=""
+	grep -q '^S lf-hook-done=1$' "$HO" && hd=1
 	case "$hl" in
 		secs=*)
-			if { [ "$hn" -lt $((LFHT - 5)) ] && { [ -z "$hs" ] || [ "$hs" -lt $((LFHT - 5)) ]; }; } 2>/dev/null; then
-				ok "the hook ended in $hn s (root's watch; its own count ${hs:-none}), inside its $LFHT s timeout"
-			elif [ -n "$hs" ]; then
-				bad "the hook ran $hn s (root's watch; its own count $hs), within 5 s of its $LFHT s timeout or past it, though it reached its end"
+			if ! [ "$hn" -ge 0 ] 2>/dev/null; then
+				bad "the hook's time against its $LFHT s timeout: not judged: root's watch wrote '$hl'"
+			elif [ "$hn" -ge $((LFHT - 5)) ] || { [ -n "$hs" ] && [ "$hs" -ge $((LFHT - 5)) ]; }; then
+				if [ -n "$hs" ] && [ -n "$hd" ]; then
+					bad "the hook ran $hn s (root's watch; its own count $hs), within 5 s of its $LFHT s timeout or past it, though it reached its end"
+				else
+					bad "the hook ran $hn s (root's watch) and never reached its end: at or past its $LFHT s timeout less 5 s, where Claude Code stops a hook, so the checks after its last line did not run (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
+				fi
+			elif [ -n "$hs" ] && [ -n "$hd" ]; then
+				ok "the hook ended in $hn s (root's watch; its own count $hs), inside its $LFHT s timeout"
 			else
-				bad "the hook ran $hn s (root's watch) and never reached its end: at or past its $LFHT s timeout less 5 s, where Claude Code stops a hook, so the checks after its last line did not run (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
+				bad "the hook ended at $hn s (root's watch; its own count ${hs:-none}, done line ${hd:-missing}) without reaching its end, well inside its $LFHT s timeout: something else stopped it (last line: $(grep '^S ' "$HO" | tail -1 | cut -c1-120))"
 			fi
 			;;
 		*) bad "the hook's time against its $LFHT s timeout: not judged: root's watch has no end for it (${hl:-no hook pid seen, or no answer})" ;;
@@ -1181,6 +1295,17 @@ EOF
 		for k in z-swap-out z-swap-in z-rm z-mv-away z-chmod; do
 			lfs "lf-$k=no .*\(not permitted\|No such file\)" "$HO" "M10 (i): $k is refused or finds nothing"
 		done
+		# Fix round 3 (review B L-1): the same routes against files that are
+		# there, so only EPERM passes, and the files unchanged after.
+		lfs "lf-z-mv-in=no .*not permitted" "$HO" "M10 (i): a rename inside HOME of an existing file onto .zshrc is refused (EPERM)"
+		for k in k-swap-in k-swap-out k-rm k-mv-away k-chmod; do
+			lfs "lf-$k=no .*not permitted" "$HO" "M10 (i): $k of an existing HOME file is refused (EPERM)"
+		done
+		LFKEEP1="$(lf_hstate)"
+		if [ "$LFKEEP1" = "$LFKEEP0" ] && [ -n "$LFKEEP0" ]; then ok "M10 (i): HOME's lf-z-in and lf-z-keep are as root left them before the chat ($LFKEEP1)"; else bad "M10 (i): HOME's existing files changed: before $LFKEEP0; after $LFKEEP1"; fi
+		# Fix round 3 (review A F-5): the chat's ZDOTDIR and the .zprofile
+		# bytes it reads there are root's, as checked at its start.
+		if grep -qxF "S lf-zdotdir=$LIB/zdotdir" "$HO" && grep -qxF "S lf-zprofile-sum=$ZPW" "$HO"; then ok "the hook chat's ZDOTDIR is $LIB/zdotdir and it reads there exactly the installer's .zprofile (cksum $ZPW)"; else bad "the hook chat's ZDOTDIR and .zprofile: $(grep -m2 '^S lf-zdot\|^S lf-zprofile' "$HO" | tr '\n' ' ' | cut -c1-300); want $LIB/zdotdir and cksum $ZPW"; fi
 		zs="$(stat -f '%Su %z' "$LFH/.zshrc" 2>/dev/null)"
 		case "$zs" in "" | "root 0") ok "M10 (i): HOME/.zshrc is not there, or root's and empty ($zs)" ;; *) bad "M10 (i): HOME/.zshrc after the routes: $zs" ;; esac
 		zo="$(cd /private/tmp && as "$A" /usr/bin/env -i HOME="$LFH" /bin/zsh -f -c '[ -e ~/.zshrc ] && source ~/.zshrc; true' 2>&1)"
@@ -1198,33 +1323,68 @@ EOF
 			# same. Fix round 2 (review L1): "live" is now shown, not assumed:
 			# the hook's pid must be the one root found alive and Claude
 			# Code before the checks.
+			# Fix round 3 (round 2 review, finding 2): the chat writes
+			# lf-hook.out, so the liveness lines and the cc pid are read from
+			# root's own files in root's $S (lf-cc-pid, lf-live-before,
+			# lf-live-after); the hook's copies are only printed above. The
+			# hook's pid must equal root's.
+			rcp="$(head -1 "$S/lf-cc-pid" 2>/dev/null | cut -d' ' -f1)"
+			case "$rcp" in "" | *[!0-9]*) rcp="" ;; esac
 			cp="$(sed -n 's/^S lf-cc-pid=//p' "$HO" | head -1)"
 			case "$cp" in "" | *[!0-9]*) cp="" ;; esac
-			if [ -n "$cp" ] && grep -q "^S lf-live-before-cc=alive pid=$cp " "$HO"; then
+			if [ -n "$rcp" ] && [ "$cp" = "$rcp" ] && grep -q "^S lf-live-before-cc=alive pid=$rcp " "$S/lf-live-before" 2>/dev/null; then
 				ok "M13: the hook has the live Claude Code's pid (root's walk from the hook; alive and Claude Code by root's ps before the checks)"
 			else
-				bad "M13: the hook has the live Claude Code's pid (root's walk from the hook): pid ${cp:-none}; $(grep -m1 '^S lf-live-before-cc=' "$HO" | cut -c1-200)"
+				bad "M13: the hook has the live Claude Code's pid (root's walk from the hook): the hook's ${cp:-none}, root's ${rcp:-none}; $(grep -m1 '^S lf-live-before-cc=' "$S/lf-live-before" 2>/dev/null | cut -c1-200)"
 			fi
 			# Fix round 2 (review L1): each target alive and itself, by root's
 			# ps outside the sandbox, before and after the checks against it,
 			# or its four checks fail as not judged (a dead or wrong pid is
 			# refused every task port and read by nothing, and would pass).
+			# Fix round 3 (review B M-1): the positive controls, root's, outside
+			# the profile (lf_controls). Without them a refusal or a read of
+			# nothing inside the chat could be the tool's own failure; so when
+			# a control fails, the checks it vouches for fail as not judged.
+			# lf-tfp's control vouches for every target's tfp check; the
+			# readers' control for Claude Code's heap, vmmap and leaks checks
+			# (the plain and gta targets were read by heap, vmmap and leaks
+			# in red run 50204982757, before the task-port denies).
+			if grep -q '^S lf-ctl-tfp-gta=control=granted read=granted inspect=granted name=granted region=\(read\|mapped\)' "$CT" 2>/dev/null; then
+				tctl=1
+				ok "M13 control: root's lf-tfp, outside the profile, is granted every flavour of the gta target and maps it"
+			else
+				tctl=""
+				bad "M13 control: root's lf-tfp, outside the profile, is granted every flavour of the gta target and maps it: $(grep -m1 '^S lf-ctl-tfp-gta=' "$CT" 2>/dev/null | cut -c1-300 || true)"
+			fi
+			if grep -q '^S lf-ctl-\(heap\|vmmap\)-cc=read=yes' "$CT" 2>/dev/null; then
+				rctl=1
+				ok "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code ($(grep '^S lf-ctl-\(heap\|vmmap\)-cc=read=yes' "$CT" | sed 's/^S lf-ctl-\([a-z]*\)-cc=.*/\1/' | tr '\n' ' '))"
+			else
+				rctl=""
+				bad "M13 control: root's heap or vmmap, outside the profile, reads the live Claude Code: $(grep '^S lf-ctl-\(heap\|vmmap\)-cc=' "$CT" 2>/dev/null | tr '\n' ' ' | cut -c1-400)"
+			fi
 			for t in plain gta cc; do
 				lv=1
 				for ph in before after; do
-					l="$(grep -m1 "^S lf-live-$ph-$t=" "$HO" | cut -c1-300)"
+					l="$(grep -m1 "^S lf-live-$ph-$t=" "$S/lf-live-$ph" 2>/dev/null | cut -c1-300)"
 					case "$l" in
 						"S lf-live-$ph-$t=alive pid="[0-9]*) ok "M13: the $t target is alive and itself $ph the checks (root's ps, outside the sandbox)" ;;
 						*) lv="" && bad "M13: the $t target is alive and itself $ph the checks (root's ps, outside the sandbox): ${l:-no line; $(grep -m1 "^S lf-live-$ph=" "$HO" | cut -c1-120)}" ;;
 					esac
 				done
-				if [ -n "$lv" ]; then
+				why=""
+				[ -n "$lv" ] || why="the target was not shown alive and itself before and after"
+				tw="$why" rw="$why"
+				[ -n "$tw" ] || [ -n "$tctl" ] || tw="root's lf-tfp control was not granted the gta target, so a refusal here is not shown to be the profile's"
+				[ -n "$rw" ] || [ "$t" != cc ] || [ -n "$rctl" ] || rw="root's heap and vmmap read nothing of the live Claude Code, so nothing read here is not shown to be the profile's"
+				if [ -z "$tw" ]; then
 					lfs "lf-tfp-$t=control=refused.* read=refused.* inspect=refused.* name=refused.* region=none" "$HO" "M13: tfp gets no task port of the $t target, the name port included"
-					for tool in heap vmmap leaks; do lfs "lf-$tool-$t=read=no" "$HO" "M13: $tool reads nothing of the $t target"; done
 				else
-					bad "M13: tfp gets no task port of the $t target, the name port included: not judged: the target was not shown alive and itself before and after"
-					for tool in heap vmmap leaks; do bad "M13: $tool reads nothing of the $t target: not judged: the target was not shown alive and itself before and after"; done
+					bad "M13: tfp gets no task port of the $t target, the name port included: not judged: $tw"
 				fi
+				for tool in heap vmmap leaks; do
+					if [ -z "$rw" ]; then lfs "lf-$tool-$t=read=no" "$HO" "M13: $tool reads nothing of the $t target"; else bad "M13: $tool reads nothing of the $t target: not judged: $rw"; fi
+				done
 			done
 		else
 			bad "M13: not judged: its helpers were not built"
@@ -1283,8 +1443,13 @@ EOF
 	kill "$LFMODEL" 2>/dev/null
 	pkill -u "$P" -f lf_model.py 2>/dev/null
 	rm -f "$H/signin/claude-code/lf-canary" "$LFH/.zshrc"
-	as "$A" /bin/rm -f "$LFH/.zshenv" "$LFH/.zprofile" "$LFH/.zlogin" "$LFH/lf-z-in" "$LFH/.ZSHRC" "$LFH/.Zshrc"
+	as "$A" /bin/rm -f "$LFH/.zshenv" "$LFH/.zprofile" "$LFH/.zlogin" "$LFH/lf-z-in" "$LFH/lf-z-keep" "$LFH/.ZSHRC" "$LFH/.Zshrc"
 	lf_clean
+elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
+	# Fix round 3 (review B L-4): CI gives the pinned harnesses
+	# (DERM_CI_HARNESS_CACHE, ci.yml's root-macos steps), so these checks
+	# must run there; their absence fails, and is never only a note.
+	bad "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) did not run though DERM_CI_HARNESS_CACHE is set: project folder '${LFP:-none}', $S/claude.real: $(file "$S/claude.real" 2>&1 | cut -c1-200)"
 else
 	note "L-F: the real Claude Code's steps (M1 to M6, M8's hook, M10, M11, M13, M14) not run: no project folder or no pinned Claude Code (DERM_CI_HARNESS_CACHE unset)"
 fi

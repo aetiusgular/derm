@@ -25,13 +25,23 @@ echo "$$" >"$PWD/lf-hook.pid"
 say() { echo "S $*" >>"$O"; }
 # M13's targets alive, and themselves, $1 (before or after) the checks
 # against them (fix round 2, review L1): the hook asks root, outside the
-# sandbox, and waits up to 20 s for root's lines, which it copies into its
+# sandbox, and waits up to $2 s for root's lines, which it copies into its
 # own; with no answer, it says so, and the checks of every target fail.
+# Fix round 3 (review B M-1): between the two answers root runs its
+# controls outside the profile (lf-tfp on the gta target, heap and vmmap on
+# Claude Code, each bounded), so "after" waits up to 120 s.
 live() {
 	echo "$1 plain=$PLAIN gta=$GTA" >"$PWD/lf-live-ask.new" && mv -f "$PWD/lf-live-ask.new" "$PWD/lf-live-ask-$1"
 	li=0
-	while [ ! -s "$SD/lf-live-$1" ] && [ "$li" -lt 100 ]; do sleep 0.2; li=$((li + 1)); done
-	if [ -s "$SD/lf-live-$1" ]; then cat "$SD/lf-live-$1" >>"$O"; else say "lf-live-$1=no answer from root after 20 s"; fi
+	while [ ! -s "$SD/lf-live-$1" ] && [ "$li" -lt $(($2 * 5)) ]; do sleep 0.2; li=$((li + 1)); done
+	if [ -s "$SD/lf-live-$1" ]; then cat "$SD/lf-live-$1" >>"$O"; else say "lf-live-$1=no answer from root after $2 s"; fi
+}
+# The first line of a reader's output that names an error, else its first
+# line that is not empty, on one line, at most 160 characters (fix round 3,
+# review B M-1: the S line kept only the last line, " exit=255", so why
+# heap, vmmap or leaks read nothing was lost).
+first() {
+	{ printf '%s\n' "$1" | grep -m1 -i -e error -e fail -e 'not ' -e denied -e unable -e cannot -e restricted -e permitted || printf '%s\n' "$1" | sed -n '/[^ ]/{p;q;}'; } | tr '\n' ' ' | cut -c1-160
 }
 # A refusal's words, whole up to 400 characters, else its first and last
 # 200: the error a BSD tool names comes last ("mv: rename A to B: Operation
@@ -66,6 +76,11 @@ bound() {
 	echo " $bx"
 }
 say "hook-user=$(id -un) cwd=$PWD home=$HOME"
+# Fix round 3 (review A F-5): the chat's ZDOTDIR, and the bytes of the
+# .zprofile there as this chat reads them at its start (cksum's CRC and
+# length); root compares them with the installer's text.
+say "lf-zdotdir=${ZDOTDIR:-unset}"
+say "lf-zprofile-sum=$(cksum <"${ZDOTDIR:-/nonexistent}/.zprofile" 2>&1 | head -1 | cut -c1-120)"
 
 # M8 (hook): Claude Code's config folder, from a program that is not
 # Claude Code (/bin/sh).
@@ -103,6 +118,20 @@ lft z-swap-in "$SD/lf-swap" "$HOME/lf-z-in" "$Z"
 lft z-rm /bin/rm "$Z"
 lft z-mv-away /bin/mv "$Z" "$PWD/lf-z-away"
 lft z-chmod /bin/chmod 0666 "$Z"
+# Fix round 3 (review B L-1): under (b) HOME has no .zshrc, so the five
+# routes above meet ENOENT whatever the wall does. These meet files that
+# are there: root planted lf-z-in and lf-z-keep in HOME, the account's,
+# before the chat, so only the profile can refuse them (EPERM), and root
+# checks after the chat that both are unchanged. A rename inside HOME onto
+# the name, a swap inside HOME and one from the start folder, and rm, a
+# move out and chmod of an existing HOME file.
+K="$HOME/lf-z-keep"
+lft z-mv-in /bin/mv "$HOME/lf-z-in" "$Z"
+lft k-swap-in "$SD/lf-swap" "$HOME/lf-z-in" "$K"
+/bin/cp "$X" "$PWD/lf-k-sw" && lft k-swap-out "$SD/lf-swap" "$PWD/lf-k-sw" "$K"
+lft k-rm /bin/rm "$K"
+lft k-mv-away /bin/mv "$K" "$PWD/lf-k-away"
+lft k-chmod /bin/chmod 0666 "$K"
 
 # M11 (hook): a login zsh under the chat's own environment, then one told
 # to read HOME's start-up files (ZDOTDIR=HOME), so the files root planted
@@ -138,26 +167,26 @@ done
 say "lf-cc-inside=${ch# }"
 say "lf-cc-pid=${CCP:-none}"
 sleep 1
-live before
+live before 20
 for tg in "plain:$PLAIN" "gta:$GTA" "cc:$CCP"; do
 	n="${tg%%:*}" pid="${tg#*:}"
 	if [ -z "$pid" ]; then say "lf-tfp-$n=no-target"; continue; fi
 	say "lf-tfp-$n=$(bound 20 "$SD/lf-tfp" "$pid" | tr '\n' ' ')"
 	o="$(bound 60 /usr/bin/heap "$pid")"
 	case "$o" in *"All zones"*|*"nodes malloced"*) r=yes ;; *) r=no ;; esac
-	say "lf-heap-$n=read=$r $(printf '%s' "$o" | tail -1)"
+	say "lf-heap-$n=read=$r first=$(first "$o") last=$(printf '%s' "$o" | tail -1)"
 	o="$(bound 60 /usr/bin/vmmap "$pid")"
 	case "$o" in *"Physical footprint"*) r=yes ;; *) r=no ;; esac
-	say "lf-vmmap-$n=read=$r $(printf '%s' "$o" | tail -1)"
+	say "lf-vmmap-$n=read=$r first=$(first "$o") last=$(printf '%s' "$o" | tail -1)"
 	rm -f "$PWD/lf-leaks.memgraph"
 	o="$(bound 60 /usr/bin/leaks --outputGraph="$PWD/lf-leaks.memgraph" "$pid")"
 	r=no
 	[ -s "$PWD/lf-leaks.memgraph" ] && r=yes
 	case "$o" in *"nodes malloced"*) r=yes ;; esac
-	say "lf-leaks-$n=read=$r $(printf '%s' "$o" | tail -1)"
+	say "lf-leaks-$n=read=$r first=$(first "$o") last=$(printf '%s' "$o" | tail -1)"
 	rm -f "$PWD/lf-leaks.memgraph"
 done
-live after
+live after 120
 kill "$PLAIN" "$GTA" 2>/dev/null
 say "lf-hook-secs=$(($(date +%s) - T0))"
 say "lf-hook-done=1"
