@@ -1606,7 +1606,7 @@ BRIDGE_RESULT = HERE / "steps/g2a-bridge-result"
 BRIDGE_COMMIT = "1" * 40
 
 
-def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None):
+def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None, run=""):
     """A stand-in artifact: the zip GitHub serves, holding bridge-mac.tar,
     whose files say what they were given. Returns (zip path, size, sha256)."""
     import hashlib
@@ -1627,7 +1627,7 @@ def bridge_bundle(d, commit=BRIDGE_COMMIT, facts_rc=0, tests="pass", leave=None)
     (src / "scripts/auto/ci/bridge-mac.sh").write_text(
         "#!/bin/bash\n"
         f'echo "ran SUDO_USER=$SUDO_USER DERM_CI_DERM=$DERM_CI_DERM T=$DERM_ROOT_MACOS_TEST" >>"{d}/tests-ran"\n'
-        f"{left}"
+        f"{left}{run}"
         'echo "== G2a line 6: the daemon bridge"\n'
         'echo "  pass: control: this chat\'s hook gets the daemon\'s allow (test 6)"\n'
         'echo "  secret-looking line that is not a result line"\n'
@@ -1678,6 +1678,12 @@ class Bridge(unittest.TestCase):
         self.switch = d / "etc-derm/test-bridge-walls-off"
         self.switch.parent.mkdir()
         self.derm = [d / "usr-local-lib-derm", d / "etc-derm-root", d / "var-lib-derm"]
+        self.at = d / "var-at"
+        self.at.mkdir()
+        (self.at / "cron.deny").write_text("Guest\n")
+        (self.at / "at.deny").write_text("")
+        self.dropin = d / "sshd_config.d/100-derm.conf"
+        self.dropin.parent.mkdir()
         self.home = d / "home"
         self.home.mkdir()
         self.bin = d / "bin"
@@ -1715,6 +1721,8 @@ class Bridge(unittest.TestCase):
             ("WORKTOP", self.work),
             ("TMPTOP", self.tmp),
             ("SWITCH", self.switch),
+            ("AT", self.at),
+            ("DERM_SSHD", self.dropin),
             ("DERM_DIRS", '"' + " ".join(map(str, self.derm)) + '"'),
             ("API", "https://api.example.invalid"),
             ("ROOT_UID", os.getuid()),
@@ -1959,6 +1967,47 @@ class Bridge(unittest.TestCase):
         res = self.result.read_text()
         self.assertIn(f"diff > {self.derm[2]} present", res)
         self.assertEqual(res.splitlines()[-1], "g2a-bridge: end: FAIL (7 passed, 0 failed, tests exit 0; inventory equal: no)")
+
+    def test_m1_5_the_undos_known_traces_are_removed_by_the_step_and_said(self):
+        """M1-5 (auto_M1.md items 10 and 87, V on Tony's Mac 6 Dec): the last
+        undo left 100-derm.conf and the account's cron and at deny lines;
+        Tony removed them as root by hand. The step removes exactly those,
+        only once derm and the accounts are gone, keeps every other line,
+        and names what it did in the result and its end line."""
+        run = (
+            f'printf "DenyGroups derm-agents\\n" >"{self.dropin}"\n'
+            f'printf "derm-cim15\\nderm-cim15b\\n" >>"{self.at}/cron.deny"\n'
+            f'printf "derm-cim15\\nderm-cim15b\\n" >>"{self.at}/at.deny"\n'
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 0, res)
+        self.assertEqual((self.at / "cron.deny").read_text(), "Guest\n")
+        self.assertEqual((self.at / "at.deny").read_text(), "")
+        self.assertFalse(self.dropin.exists())
+        self.assertIn("M1-5: derm's undo left", res)
+        self.assertEqual(
+            res.splitlines()[-1],
+            "g2a-bridge: end: PASS (7 passed, 0 failed; inventory equal once the step removed what derm's undo left (M1-5): "
+            f"{self.dropin} {self.at}/cron.deny:derm-cim15 {self.at}/cron.deny:derm-cim15b {self.at}/at.deny:derm-cim15 "
+            f"{self.at}/at.deny:derm-cim15b)",
+        )
+
+    def test_m1_5_anything_else_left_is_not_touched_and_fails(self):
+        run = (
+            f'printf "DenyGroups derm-agents\\nMatch all\\n" >"{self.dropin}"\n'
+            f'printf "someone-else\\n" >>"{self.at}/cron.deny"\n'
+        )
+        z, size, sha = bridge_bundle(self.d, run=run)
+        self.write_pin(size, sha)
+        rc, out = self.run_step(FAKE_ZIP=z)
+        res = self.result.read_text()
+        self.assertEqual(rc, 1, res)
+        self.assertTrue(self.dropin.exists())
+        self.assertEqual((self.at / "cron.deny").read_text(), "Guest\nsomeone-else\n")
+        self.assertIn("inventory equal: no", res.splitlines()[-1])
 
     def test_n2_the_switch_file_is_never_written(self):
         text = BRIDGE.read_text()
