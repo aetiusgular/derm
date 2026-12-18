@@ -1791,13 +1791,12 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     // G2b PA-13: a chat that names an account, for a harness this build
     // does not open (in a build that opens some).
     #[cfg(target_os = "macos")]
-    if let Some(why) = crate::agents::macos::off::harness_refusal(
+    user::macos::wire::named_account_refusal(
         &crate::agents::macos::off::THIS,
         a.harness.id,
+        &a.rest,
         crate::agents::macos::off::named(argv),
-    ) {
-        return Err((1, why));
-    }
+    )?;
     #[cfg(target_os = "macos")]
     let mac_account = user::macos::wire::chat_account(
         a.boundary.name(),

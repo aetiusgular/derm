@@ -748,6 +748,24 @@ fn pi_refusal(words: &[String]) -> Result<(), String> {
         .map_err(|why| format!("derm run: {why}"))
 }
 
+/// `derm run`'s refusal, once its words are read and before the account is
+/// read, of a macOS chat that names an account (`named`, by
+/// `off::named`) for a harness build `b` does not open
+/// (`off::harness_refusal`, G2b PA-13). A chat that takes its account from
+/// `agents.default` is not refused here: [`wrap`] holds it.
+pub(crate) fn named_account_refusal(
+    b: &crate::agents::macos::off::Build<'_>,
+    harness: &str,
+    words: &[String],
+    named: bool,
+) -> Result<(), (u8, String)> {
+    let _ = words;
+    match crate::agents::macos::off::harness_refusal(b, harness, named) {
+        Some(why) => Err((1, why)),
+        None => Ok(()),
+    }
+}
+
 /// G2b P-A (PI-2 (3), decisions 24 and 38's "Pi --no-approve"): derm's
 /// `--no-approve` on a macOS account Pi chat's own line, before the
 /// person's own words (at `at`), so a `--` of theirs cannot make it a

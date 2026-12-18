@@ -21,7 +21,7 @@
 //! value option (`:41-56`).
 
 use super::launch::{helper_profile, ProfileArgs};
-use super::wire::{pi_line, wrap, Wrap};
+use super::wire::{named_account_refusal, pi_line, wrap, Wrap};
 use crate::run::plan::Plan;
 use crate::run::user::accounts::Account;
 
@@ -173,6 +173,75 @@ fn g2b_pa_guard_other_pi_words_and_a_driven_pi_go_on() {
     ] {
         let why = pi_wrap(line);
         assert!(why.contains(NOT_READY), "{line:?}: {why}");
+    }
+}
+
+/// `derm run`'s own refusal of a chat that names `--account` (review H1):
+/// what `run_io` calls on macOS once its words are read, before the
+/// account and before `wrap`, in a test build. `Ok` when it lets the chat
+/// go on (to `wrap`).
+fn pi_named(harness: &str, words: &[&str], named: bool) -> Result<(), (u8, String)> {
+    let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+    named_account_refusal(
+        &crate::agents::macos::off::Build {
+            test: true,
+            lifted: &[],
+        },
+        harness,
+        &words,
+        named,
+    )
+}
+
+/// Fix round 1, review H1: in a real `derm run pi --account <slug>`,
+/// `off::harness_refusal` ("not ready for pi") ran before `wrap`, so the
+/// person's Pi words were never read for a chat that names its account.
+/// `derm run`'s own step reads them first, with the same text `wrap` gives.
+/// On `6c8455b7` every line here reads "not ready for pi" and names no word.
+#[test]
+fn g2b_pa_derm_run_reads_pis_words_before_not_ready_for_a_named_account() {
+    for line in [
+        &["-e", "./y.ts"][..],
+        &["--extension", "./y.ts"],
+        &["--extension=./y.ts"],
+        &["-p", "hi", "-e", "npm:x"],
+        &["--model", "m", "--extension", "git:x"],
+        &["--append-system-prompt", "--", "-e", "./y.ts"],
+        &["--", "-e", "x"],
+        &["--mode", "rpc", "-e", "./y.ts"],
+        &["-a"],
+        &["--append-system-prompt", "--", "--approve"],
+        &["--no-approve", "-a"],
+    ] {
+        let (code, why) = pi_named("pi", line, true).expect_err("refused");
+        assert_eq!(code, 1, "{line:?}: {why}");
+        assert!(!why.contains(NOT_READY), "{line:?}: {why}");
+        assert!(!why.contains("--ungated"), "{line:?}: {why}");
+        // The very text `wrap` gives a chat whose account is the default.
+        assert_eq!(why, pi_wrap(line), "{line:?}");
+    }
+}
+
+/// Guards for the fix: words that are not refused still reach "not ready
+/// for pi" in `derm run` (PI-8's driven Pi among them); a chat that does not
+/// name its account is left to `wrap` (no word read here); Claude Code and
+/// Codex, which a test build opens, go on as before.
+#[test]
+fn g2b_pa_guard_derm_run_named_account_order() {
+    for line in [
+        &[][..],
+        &["-p", "hi"],
+        &["--mode", "rpc"],
+        &["--no-extensions"],
+        &["--model", "m", "fix the -e flag"],
+    ] {
+        let (code, why) = pi_named("pi", line, true).expect_err("not ready");
+        assert_eq!(code, 1, "{line:?}: {why}");
+        assert!(why.contains(NOT_READY), "{line:?}: {why}");
+    }
+    assert_eq!(pi_named("pi", &["-e", "./y.ts"], false), Ok(()));
+    for h in ["claude-code", "codex"] {
+        assert_eq!(pi_named(h, &["-e", "./y.ts", "-a"], true), Ok(()), "{h}");
     }
 }
 

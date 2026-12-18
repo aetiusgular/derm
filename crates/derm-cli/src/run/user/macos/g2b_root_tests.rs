@@ -259,7 +259,7 @@ fn g2b_pa_pis_node_may_not_run_itself_in_a_pi_chat() {
         .args(["-p", &profile, at])
         .env_clear()
         .env("HOME", &chat_dir)
-        .env("PatH", "/usr/bin:/bin")
+        .env("PATH", "/usr/bin:/bin")
         .env("G2B_STORE", &file)
         .env("G2B_SELF", at)
         .current_dir(&chat_dir)
