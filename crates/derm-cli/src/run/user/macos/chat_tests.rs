@@ -929,3 +929,149 @@ fn m1_4_the_plan_derm_run_builds_with_a_daemon_starts_and_keeps_the_token_out_of
         assert!(!seen.contains(&token), "{harness}: the token is in {seen}");
     }
 }
+
+/// G2b-F3: the state RCHK4-2 reads after a harness that ended at once
+/// (`root-macos-chat`'s Codex stand-in with no plant, `exit 0`; CI job
+/// 155253988466). `derm run` spawned it and waits on it only after
+/// RCHK4-2 (`run/mod.rs`), so it is a zombie: on macOS the daemon's
+/// `RunPid::alive` reads `peer::start_time`, which is `None` for
+/// `p_stat == SZOMB` (`derm-core/src/peer.rs`, `live`), and lists the row
+/// `alive: false`. Gives the child, exited and not reaped (waitid with
+/// `WNOWAIT`, XNU `bsd/kern/kern_exit.c` `waitid_nocancel`).
+fn f3_child(program: &str, args: &[&str]) -> std::process::Child {
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits (10 s bound) until `pid`, a child of this test, has exited, and
+/// leaves it unreaped.
+fn f3_wait_exited_unreaped(pid: u32) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        // SAFETY: waitid into a zeroed siginfo, for our own child; WNOWAIT
+        // leaves it waitable.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let r = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        // SAFETY: si_pid of a siginfo waitid filled (0 while it runs).
+        if r == 0 && unsafe { info.si_pid() } == pid as libc::pid_t {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "child {pid} did not exit"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The daemon's row for chat `c1` of `derm-max` with `pid`, read as the
+/// macOS daemon reads a zombie (`alive: false`).
+fn f3_row(pid: u32, alive: bool) -> Value {
+    json!({"chat": "c1", "agentUser": "derm-max", "project": "web", "pid": pid, "alive": alive})
+}
+
+/// [`confirm_and_release`] through [`RealSeam`], `sudo_pid` as `derm run`
+/// passes it (`wire::confirm_started`), the daemon's list as given.
+fn f3_confirm(name: &str, rows: Vec<Value>, sudo_pid: u32) -> Result<bool, String> {
+    let d = std::env::temp_dir().join(format!("f3-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let read = move || Ok(rows.clone());
+    let mut seam = RealSeam {
+        state: d.clone(),
+        running: &read,
+        wait: Duration::from_secs(1),
+        dropped: Some((
+            derm_core::platform::effective_user(),
+            sudo_pid,
+            Duration::ZERO,
+        )),
+        sweep: &no_sweep,
+    };
+    let mut p = Prepared {
+        argv: Vec::new(),
+        plan: String::new(),
+        idle: true,
+        lock: seam.lock("derm-max").ok(),
+        account: "derm-max".into(),
+        home: HOME.into(),
+        chat: "c1".into(),
+    };
+    let out = confirm_and_release(&mut seam, &mut p, "derm-max", "c1");
+    if out.is_ok() {
+        // The chat ended: its lock is kept for `finish`, never let go here.
+        assert!(p.lock.is_some(), "{name}: the lock went");
+    }
+    drop(p);
+    let _ = std::fs::remove_dir_all(&d);
+    out
+}
+
+/// G2b-F3 (red first): a chat whose harness ended normally before
+/// RCHK4-2's one read is not refused. Its row is listed, not alive, with
+/// the pid `derm run` started, and that pid is `derm run`'s own child,
+/// exited and not yet reaped (so the pid is not reused and is not another
+/// process): the chat ended, it was not an impostor. RCHK4-2 passes, the
+/// account's lock is kept until `finish` (the chat's end takes it as it
+/// would), and `derm run` goes on to wait and report the harness's own
+/// exit. Before the fix this was "stopped and refused (RCHK4-2)", exit 1.
+#[test]
+fn f3_rchk4_2_a_chat_that_ended_before_the_read_is_ended_not_refused() {
+    let mut child = f3_child("true", &[]);
+    let pid = child.id();
+    f3_wait_exited_unreaped(pid);
+    // What the macOS daemon reads for this pid (the race of CI job
+    // 155253988466): gone. On Linux `/proc/<pid>/stat` still reads, so the
+    // row is given as macOS's daemon lists it.
+    #[cfg(target_os = "macos")]
+    assert_eq!(derm_core::platform::peer::start_time(pid), None);
+    let out = f3_confirm("ended", vec![f3_row(pid, false)], pid);
+    assert_eq!(out, Ok(false), "a chat that ended was refused");
+    child.wait().unwrap();
+}
+
+/// G2b-F3, what stays refused (RCHK4-2 not weakened): a row not alive whose
+/// pid still runs, is not `derm run`'s child, was already reaped, or is
+/// not the pid `derm run` started; a missing row or a row with no pid.
+#[test]
+fn f3_rchk4_2_still_refuses_a_row_not_alive_unless_its_own_child_ended() {
+    let refused = |name: &str, rows: Vec<Value>, sudo: u32| {
+        let e = f3_confirm(name, rows, sudo).unwrap_err();
+        assert!(e.contains("RCHK4-2") && e.contains("c1"), "{name}: {e}");
+    };
+    // Still running: listed not alive (another process's start time).
+    let mut running = f3_child("sleep", &["30"]);
+    let rp = running.id();
+    refused("running", vec![f3_row(rp, false)], rp);
+    let _ = running.kill();
+    let _ = running.wait();
+    // Ended, but the row names another pid than the one derm run started.
+    let mut ended = f3_child("true", &[]);
+    let ep = ended.id();
+    f3_wait_exited_unreaped(ep);
+    refused("other-pid", vec![f3_row(ep + 1, false)], ep);
+    refused("not-sudo", vec![f3_row(ep, false)], ep + 1);
+    // Ended, but no row (the daemon's cap), or a row with no pid.
+    refused("no-row", vec![], ep);
+    let mut nopid = f3_row(ep, false);
+    nopid.as_object_mut().unwrap().remove("pid");
+    refused("no-pid", vec![nopid], ep);
+    // Ended and reaped: the pid is gone and may be reused.
+    ended.wait().unwrap();
+    refused("reaped", vec![f3_row(ep, false)], ep);
+    // Not derm run's child at all (its parent, alive or not).
+    let parent = std::os::unix::process::parent_id();
+    refused("not-a-child", vec![f3_row(parent, false)], parent);
+}
