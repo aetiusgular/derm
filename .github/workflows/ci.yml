@@ -424,13 +424,20 @@ jobs:
   # G2a line 6 on the Mac runner: the step fetches the bundle with no
   # credential. This job fetches it the same way, with no token, and prints
   # what root's pin on Tony's Mac must hold (status doc g2a_bridge_step.md).
+  # Run 50319835872 (V): with no credential the list answers 200 and the
+  # artifact 401, so the step takes root's read token on the Mac; here the
+  # job's own token (actions: read) stands in for it, sent the step's way.
   bridge-artifact:
     if: ${{ !cancelled() && github.event_name == 'push' }}
     needs: root-macos
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
     steps:
-      - name: fetch each bridge-mac artifact with no credential
+      - name: fetch each bridge-mac artifact, with no credential and with a read token
         shell: bash
+        env:
+          GH_READ: ${{ github.token }}
         run: |
           set -uo pipefail
           api="https://api.github.com/repos/$GITHUB_REPOSITORY"
@@ -439,9 +446,14 @@ jobs:
           cat arts
           [ -s arts ] || { echo "::error::no bridge-mac artifact listed (no credential)"; exit 1; }
           rc=0
+          (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_READ" >h)
           while read -r id name size digest; do
             code="$(curl -q -sS --proto =https --proto-redir =https -L --max-redirs 3 -o a.zip -w '%{http_code}' "$api/actions/artifacts/$id/zip")"
             echo "$name: artifact $id, http $code with no credential"
+            rm -f a.zip
+            code="$(curl -q -sS --proto =https --proto-redir =https -L --max-redirs 3 --header @h -o a.zip -w '%{http_code}' "$api/actions/artifacts/$id/zip")"
+            echo "$name: artifact $id, http $code with a read token (curl -H @file, as the step)"
+            [ "sha256:$(sha256sum a.zip 2>/dev/null | cut -d' ' -f1)" = "$digest" ] && echo "$name: the bytes served are the upload's digest" || { [ "$code" = 200 ] && { echo "::error::$name: the bytes served are not the upload's digest $digest"; rc=1; }; }
             if [ "$code" = 200 ]; then
               echo "pin: repo $GITHUB_REPOSITORY"
               echo "pin: commit $GITHUB_SHA"
@@ -451,10 +463,11 @@ jobs:
               unzip -l a.zip
             else
               rc=1
-              echo "::error::$name: an artifact of a public repository is not fetched with no credential (http $code)"
+              echo "::error::$name: not fetched with a read token (http $code)"
             fi
             rm -f a.zip
           done <arts
+          rm -f h
           exit $rc
   node:
     runs-on: ubuntu-24.04

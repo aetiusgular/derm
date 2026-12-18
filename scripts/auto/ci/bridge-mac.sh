@@ -84,7 +84,13 @@ as "$P" /bin/bash -c 'exec nohup "$1" --foreground >"$2" 2>&1 </dev/null' _ "$DE
 DAEMON=1
 for _ in $(seq 1 50); do [ -S "$RUN/daemon.sock" ] && [ -f "$RUN/tap.endpoint" ] && break; sleep 0.2; done
 [ -S "$RUN/daemon.sock" ] && ok "derm-daemon runs as $P" || { bad "no daemon: $(tail -5 "$S/log/daemon")"; exit 1; }
-as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 || bad "derm project add"
+# In CI, root-macos-chat.sh ran first as the same person, whose derm keeps
+# the project (run 50319835872: "is already project"); on the Mac runner the
+# person's derm starts with none. Either way the folder is a project after.
+pa="$(as "$P" "$DERM_CI_DERM" project add "$S/web" --name ci-m15 2>&1)" || case "$pa" in
+	*"is already project"*) note "derm project add: $pa" ;;
+	*) bad "derm project add: $pa" ;;
+esac
 # G2a line 6, test 7: a second account, for another account's chat.
 sh "$PKG/install.sh" --account "${SLUG}b" --subscription CI --derm "$DERM_CI_DERM" ${HCARGS[@]+"${HCARGS[@]}"} --yes >"$S/install-b.out" 2>&1 || { bad "the second account's install.sh"; tail -8 "$S/install-b.out"; }
 BB="/private/var/lib/derm/bridges/$(id -u "$P")"
