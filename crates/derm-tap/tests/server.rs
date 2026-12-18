@@ -1185,3 +1185,203 @@ fn t3_no_answer_means_no_first_byte_and_no_id() {
     assert_eq!(d["stopReason"], Value::Null, "{d}");
     assert_eq!(d["cacheReadTokens"], Value::Null, "{d}");
 }
+
+/// A Messages stream for the timing tests: `message_start` with the split,
+/// then the end. Hand-shaped in the streaming guide's events.
+fn timed_stream(pause_at: usize) -> Vec<Vec<u8>> {
+    let mut pieces = sse(&[
+        json!({"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":30,"output_tokens":1}}}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}),
+        json!({"type":"message_stop"}),
+    ]);
+    pieces.insert(pause_at, PAUSE.to_vec());
+    pieces
+}
+
+fn one_anthropic_request(rig: &Rig) -> Value {
+    let path = format!("/r/{}/anthropic/v1/messages", rig.route);
+    let (status, _, _, ended) = send(
+        rig.tap.port(),
+        "POST",
+        &path,
+        &[],
+        br#"{"model":"claude-x","stream":true}"#,
+    );
+    assert_eq!(status, 200);
+    assert!(ended);
+    let ev = wait_events(rig, 1);
+    ev.iter()
+        .find(|e| e.kind == "tap.request")
+        .expect("a tap.request")
+        .detail
+        .clone()
+}
+
+/// Review B B1: `firstByteMs` is taken when the first body byte arrives,
+/// not at the end of the reply. The upstream sends the first event, then
+/// waits 1.5 s (`PAUSE`), then the rest: the first byte comes at least a
+/// second before the end.
+#[test]
+fn b1_first_byte_comes_before_a_pause_in_the_body_not_at_its_end() {
+    let rig = rig(vec![sse_reply(timed_stream(1), false)], false, None);
+    let d = one_anthropic_request(&rig);
+    let first = d["firstByteMs"].as_u64().expect("firstByteMs");
+    let total = d["durationMs"].as_u64().unwrap();
+    assert!(first + 1_000 <= total, "{d}");
+    assert_eq!(d["stopReason"], "end_turn", "{d}");
+}
+
+/// Review B B1: and it counts the wait before the first byte. The
+/// upstream sends its head, waits 1.5 s, then the body: `firstByteMs` is
+/// at least a second, never 0.
+#[test]
+fn b1_first_byte_counts_a_pause_before_the_body() {
+    let rig = rig(vec![sse_reply(timed_stream(0), false)], false, None);
+    let d = one_anthropic_request(&rig);
+    let first = d["firstByteMs"].as_u64().expect("firstByteMs");
+    assert!(first >= 1_000, "{d}");
+    assert!(first <= d["durationMs"].as_u64().unwrap(), "{d}");
+}
+
+/// Review B B3: Chat Completions takes its id from `x-request-id`
+/// (openai-python 3.73.0 `_response.py:282`), not `request-id`.
+/// Hand-shaped chunks in llama.cpp's recorded usage form.
+#[test]
+fn b3_a_chat_completions_reply_takes_its_id_from_x_request_id() {
+    let chunks = [
+        json!({"model":"qwen27b-q4","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":3,"prompt_tokens":50,"total_tokens":53,"prompt_tokens_details":{"cached_tokens":32}}}),
+    ];
+    let mut pieces: Vec<Vec<u8>> = chunks
+        .iter()
+        .map(|c| format!("data: {c}\n\n").into_bytes())
+        .collect();
+    pieces.push(b"data: [DONE]\n\n".to_vec());
+    let rig = rig_for(
+        "pi",
+        vec![Reply {
+            status: 200,
+            headers: vec![
+                ("content-type", "text/event-stream"),
+                ("x-request-id", "req_7d1e0c2b3a4f5e6d7c8b9a0f1e2d3c4b"),
+                ("request-id", "req_not_the_chat_one"),
+            ],
+            pieces,
+            cut: false,
+        }],
+        true,
+        None,
+    );
+    let path = format!("/r/{}/openai/chat/completions", rig.route);
+    let (status, _, _, _) = send(
+        rig.tap.port(),
+        "POST",
+        &path,
+        &[],
+        br#"{"model":"qwen27b-q4","stream":true,"messages":[]}"#,
+    );
+    assert_eq!(status, 200);
+    let ev = wait_events(&rig, 1);
+    let d = &ev.iter().find(|e| e.kind == "tap.request").unwrap().detail;
+    assert_eq!(
+        d["providerRequestId"], "req_7d1e0c2b3a4f5e6d7c8b9a0f1e2d3c4b",
+        "{d}"
+    );
+    assert_eq!(d["stopReason"], "stop", "{d}");
+    assert_eq!(d["cacheReadTokens"], 32, "{d}");
+    let all = serde_json::to_string(&ev).unwrap();
+    assert!(!all.contains("req_not_the_chat_one"), "{all}");
+}
+
+/// Review B B4: a stream cut after `message_start` keeps, end to end, the
+/// id and the first byte, has no stop reason, and is `incomplete`.
+#[test]
+fn b4_a_cut_stream_keeps_the_id_and_first_byte_and_has_no_stop_reason() {
+    let pieces = anthropic_tool_stream()[..3].to_vec();
+    let rig = rig(
+        vec![Reply {
+            status: 200,
+            headers: vec![
+                ("content-type", "text/event-stream"),
+                ("request-id", "req_011CutStreamFixture000001"),
+            ],
+            pieces,
+            cut: true,
+        }],
+        false,
+        None,
+    );
+    let path = format!("/r/{}/anthropic/v1/messages", rig.route);
+    let (status, _, _, ended) = send(
+        rig.tap.port(),
+        "POST",
+        &path,
+        &[],
+        br#"{"model":"claude-x","stream":true}"#,
+    );
+    assert_eq!(status, 200);
+    assert!(!ended);
+    let ev = wait_events(&rig, 2);
+    let d = &ev.iter().find(|e| e.kind == "tap.request").unwrap().detail;
+    assert_eq!(d["incomplete"], true, "{d}");
+    assert_eq!(
+        d["providerRequestId"], "req_011CutStreamFixture000001",
+        "{d}"
+    );
+    assert!(d["firstByteMs"].is_u64(), "{d}");
+    assert_eq!(d["stopReason"], Value::Null, "{d}");
+    assert_eq!(d["inputTokens"], 10, "{d}");
+    assert_eq!(d["cacheReadTokens"], Value::Null, "{d}");
+}
+
+/// Synthetic keys (never a real one) at the vendors' lengths: Anthropic's
+/// `sk-ant-oat01-` (about 108 bytes) and a gateway key with no known
+/// prefix, each sent by the harness and echoed back by the upstream as
+/// `request-id`.
+const F1_OAUTH: &str = "sk-ant-oat01-Zq7_Xw3-Lp9mT2vBZq7_Xw3-Lp9mT2vBZq7_Xw3-Lp9mT2vBZq7_Xw3-Lp9mT2vBZq7_Xw3-Lp9mT2vBZq7_Xw3-Lp9m";
+const F1_GATEWAY: &str = "gwlive_Zq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw3Lp9mT2vBZq7Xw3Lp";
+
+/// Review A F1 (case 114): an upstream that echoes the request's own
+/// credential as `request-id` (a debug proxy, a local gateway) gets
+/// nothing into the record, bare key or not.
+#[test]
+fn f1_an_upstream_that_echoes_the_key_as_request_id_records_no_id() {
+    assert!(F1_OAUTH.len() >= 100 && F1_OAUTH.len() <= 128);
+    let reply = |id: &'static str| Reply {
+        status: 200,
+        headers: vec![("content-type", "text/event-stream"), ("request-id", id)],
+        pieces: anthropic_tool_stream(),
+        cut: false,
+    };
+    let rig = rig(vec![reply(F1_OAUTH), reply(F1_GATEWAY)], false, None);
+    let path = format!("/r/{}/anthropic/v1/messages", rig.route);
+    let bearer = format!("Bearer {F1_OAUTH}");
+    let sends: [&[(&str, &str)]; 2] = [
+        &[("authorization", bearer.as_str())],
+        &[("x-api-key", F1_GATEWAY)],
+    ];
+    for headers in sends {
+        let (status, _, _, _) = send(
+            rig.tap.port(),
+            "POST",
+            &path,
+            headers,
+            br#"{"model":"claude-x","stream":true}"#,
+        );
+        assert_eq!(status, 200);
+    }
+    let mut ev = Vec::new();
+    for _ in 0..200 {
+        ev = rig.events.lock().unwrap().clone();
+        if ev.iter().filter(|e| e.kind == "tap.request").count() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let reqs: Vec<&Event> = ev.iter().filter(|e| e.kind == "tap.request").collect();
+    assert_eq!(reqs.len(), 2, "{ev:?}");
+    assert_eq!(reqs[0].detail["providerRequestId"], Value::Null);
+    assert_eq!(reqs[1].detail["providerRequestId"], Value::Null);
+    let all = serde_json::to_string(&ev).unwrap();
+    assert!(!all.contains("Zq7"), "{all}");
+}

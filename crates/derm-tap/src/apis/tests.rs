@@ -832,3 +832,92 @@ fn t3_counts_at_the_top_of_the_range_saturate() {
     assert_eq!(info.input_tokens, Some(u64::MAX));
     assert_eq!(info.cache_read_tokens, Some(u64::MAX));
 }
+
+/// Review A F3: Chat Completions has `prompt_tokens_details.cache_write_tokens`
+/// too (openai-python 3.73.0 `types/completion_usage.py:43-44`, "The
+/// unadjusted number of prompt tokens written to cache"), streamed in the
+/// last chunk's `usage` and in a whole body's. Hand-shaped in that type's
+/// fields (no recording of an OpenAI Chat Completions reply that writes the
+/// cache exists here).
+#[test]
+fn f3_hand_shaped_stand_in_chat_usage_keeps_cache_write_tokens() {
+    let usage = json!({"prompt_tokens": 2000, "completion_tokens": 7, "total_tokens": 2007, "prompt_tokens_details": {"cached_tokens": 1024, "cache_write_tokens": 976}});
+    let mut bytes = Vec::new();
+    for c in [
+        json!({"model":"gpt-5.6","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}]}),
+        json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+        json!({"choices":[],"usage":usage}),
+    ] {
+        bytes.extend_from_slice(format!("data: {c}\n\n").as_bytes());
+    }
+    bytes.extend_from_slice(b"data: [DONE]\n\n");
+    let info = parse_split(Api::OpenAiChat, true, &bytes);
+    assert_eq!(info.input_tokens, Some(2000));
+    assert_eq!(info.cache_read_tokens, Some(1024));
+    assert_eq!(info.cache_write_tokens, Some(976));
+    let whole = json!({"model":"gpt-5.6","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":usage});
+    let info = parse_split(Api::OpenAiChat, false, whole.to_string().as_bytes());
+    assert_eq!(info.cache_write_tokens, Some(976));
+}
+
+/// Review A F4: a whole Responses body from a `background: true` create
+/// says `queued` or `in_progress` (openai-python 3.73.0
+/// `types/responses/response.py:625-630`); neither is why the model
+/// stopped, so the record has no stop reason. The terminal statuses
+/// (`completed`, `failed`, `cancelled`, `incomplete`) are kept.
+/// Hand-shaped in that type's fields.
+#[test]
+fn f4_hand_shaped_stand_in_a_responses_status_that_is_not_an_end_is_no_stop_reason() {
+    for (status, want) in [
+        ("queued", None),
+        ("in_progress", None),
+        ("completed", Some("completed")),
+        ("failed", Some("failed")),
+        ("cancelled", Some("cancelled")),
+        ("incomplete", Some("incomplete")),
+        ("something_new", None),
+    ] {
+        let whole = json!({"id":"resp_b","object":"response","status":status,"background":true,"output":[]});
+        let info = parse_split(Api::OpenAiResponses, false, whole.to_string().as_bytes());
+        assert_eq!(info.stop_reason.as_deref(), want, "{status}");
+        // The same through a `response.done` event, which reads the status.
+        let done = sse(&[(
+            "response.done",
+            json!({"type":"response.done","response":{"id":"resp_b","status":status}}),
+        )]);
+        let info = parse_split(Api::OpenAiResponses, true, &done);
+        assert_eq!(info.stop_reason.as_deref(), want, "done {status}");
+    }
+}
+
+/// Review B B3: a whole (non-stream) Chat Completions body's
+/// `finish_reason` is its stop reason (openai-python 3.73.0
+/// `types/chat/chat_completion.py`, `Choice.finish_reason`). Hand-shaped.
+#[test]
+fn b3_hand_shaped_stand_in_a_whole_chat_body_gives_its_finish_reason() {
+    let whole = json!({"id":"chatcmpl-1","object":"chat.completion","model":"qwen27b-q4","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}});
+    let info = parse_split(Api::OpenAiChat, false, whole.to_string().as_bytes());
+    assert_eq!(info.stop_reason.as_deref(), Some("length"));
+    assert_eq!(info.input_tokens, Some(10));
+}
+
+/// Review B B3: a `response.done` event ends the reply with its
+/// `response.status` (and an `incomplete` one with its reason).
+/// Hand-shaped in openai-python 3.73.0's `Response` fields.
+#[test]
+fn b3_hand_shaped_stand_in_response_done_takes_its_status() {
+    let done = sse(&[(
+        "response.done",
+        json!({"type":"response.done","response":{"id":"resp_d","status":"completed","usage":{"input_tokens":9,"input_tokens_details":{"cached_tokens":4},"output_tokens":2,"total_tokens":11}}}),
+    )]);
+    let info = parse_split(Api::OpenAiResponses, true, &done);
+    assert!(info.complete);
+    assert_eq!(info.stop_reason.as_deref(), Some("completed"));
+    assert_eq!(info.cache_read_tokens, Some(4));
+    let done = sse(&[(
+        "response.done",
+        json!({"type":"response.done","response":{"id":"resp_e","status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}),
+    )]);
+    let info = parse_split(Api::OpenAiResponses, true, &done);
+    assert_eq!(info.stop_reason.as_deref(), Some("max_output_tokens"));
+}

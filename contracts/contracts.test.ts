@@ -272,6 +272,28 @@ describe("wave 5 contracts", () => {
     }
   });
 
+  // Review A F1 (case 114): a bare key has an id's characters, so the schema
+  // refuses the known secret shapes too. Synthetic keys, never real ones.
+  it("T3 F1: a providerRequestId in a known secret shape is refused", () => {
+    const req = (read("fixtures/tap/records.json") as { kind: string; detail: Record<string, unknown> }[]).find((r) => r.kind === "tap.request")!;
+    const fill = (prefix: string, len: number) => (prefix + "Zq7_Xw3-Lp9mT2vB".repeat(10)).slice(0, len);
+    for (const bad of [
+      fill("sk-ant-api03-", 108),
+      fill("sk-ant-oat01-", 108),
+      fill("sk-", 51),
+      fill("sk-proj-", 120),
+      "sk-x",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln",
+      fill("AIza", 39),
+    ]) {
+      expect(bad.length <= 128 && /^[A-Za-z0-9_.:-]+$/.test(bad)).toBe(true);
+      expect([bad, check("wave5-records.schema.json", [{ ...req, detail: { ...req.detail, providerRequestId: bad } }])]).not.toEqual([bad, []]);
+    }
+    for (const ok of ["req_018EeWyXxfu5pfWkrYcMdjWG", "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60", "0b4f5f0e-6c1d-4b8e-9a43-0f1e2d3c4b5a"]) {
+      expect([ok, check("wave5-records.schema.json", [{ ...req, detail: { ...req.detail, providerRequestId: ok } }])]).toEqual([ok, []]);
+    }
+  });
+
   it("refuses a tap record from the wrong source, a header in a detail, and a candidate set with no candidate", () => {
     const [call] = read("fixtures/tap/anthropic.expected.json") as Record<string, unknown>[];
     expect(check("wave5-records.schema.json", [{ ...call, source: "adapter" }])).not.toEqual([]);

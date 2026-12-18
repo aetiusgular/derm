@@ -509,6 +509,11 @@ pub fn provider_request_id(value: &str) -> Option<String> {
         .then(|| value.to_string())
 }
 
+/// Review A F1 red-test stub: the fix lands in the next commit.
+pub fn provider_request_id_beside(value: &str, _credentials: &[&str]) -> Option<String> {
+    provider_request_id(value)
+}
+
 /// A stop reason as the record keeps it: the provider's word when it is one
 /// (`id_chars`, 1 to `MAX_STOP_WORD` bytes; every documented value is, such
 /// as `end_turn`, `tool_use`, `max_output_tokens`, `tool_calls`), else
@@ -697,6 +702,73 @@ mod tests {
             &"r".repeat(129),
         ] {
             assert_eq!(provider_request_id(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Synthetic keys at the vendors' lengths (never a real key): the
+    /// prefix, then `fill` repeated to `len` bytes of base64url.
+    fn synthetic_key(prefix: &str, len: usize) -> String {
+        let fill = "Zq7_Xw3-Lp9mT2vB";
+        let mut k = prefix.to_string();
+        while k.len() < len {
+            k.push_str(fill);
+        }
+        k.truncate(len);
+        k
+    }
+
+    /// Review A F1 (case 114): a bare key passes the id's form, so the form
+    /// alone kept it. A value in a known secret shape is never an id.
+    #[test]
+    fn f1_a_bare_key_in_a_secret_shape_is_never_a_provider_request_id() {
+        for bad in [
+            // Anthropic API key and OAuth token, about 108 bytes.
+            synthetic_key("sk-ant-api03-", 108),
+            synthetic_key("sk-ant-oat01-", 108),
+            // OpenAI's legacy key (51 bytes) and newer prefixes.
+            synthetic_key("sk-", 51),
+            synthetic_key("sk-proj-", 120),
+            synthetic_key("sk-svcacct-", 120),
+            synthetic_key("sk-admin-", 90),
+            // Short ones too: a request id never starts `sk-`.
+            "sk-x".to_string(),
+            "SK-ANT-API03-ABC".to_string(),
+            // A JWT's head (`{"` in base64url) and a Google API key.
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln".to_string(),
+            synthetic_key("AIza", 39),
+            // The shapes derm's own redactor knows (`derm_core::redact`).
+            synthetic_key("ghp_", 40),
+            "0123456789abcdef".repeat(4),
+        ] {
+            assert!(bad.len() <= MAX_REQUEST_ID && id_chars(&bad), "{bad}");
+            assert_eq!(provider_request_id(&bad), None, "{bad}");
+            assert_eq!(provider_request_id_beside(&bad, &[]), None, "{bad}");
+        }
+    }
+
+    /// Review A F1: a value equal to, or holding, or held in, a credential
+    /// the request carried is never kept, whatever its shape (a gateway's
+    /// key has no known prefix); an id that is not one is still kept.
+    #[test]
+    fn f1_the_requests_own_credential_is_never_a_provider_request_id() {
+        let key = synthetic_key("gw_live_", 64);
+        let bearer = format!("Bearer {key}");
+        let creds = [bearer.as_str(), "x-short"];
+        assert_eq!(provider_request_id(&key).as_deref(), Some(key.as_str()));
+        for bad in [
+            key.clone(),
+            format!("req_{key}"),
+            format!("{key}.1"),
+            key[..40].to_string(),
+            "x-short".to_string(),
+        ] {
+            assert_eq!(provider_request_id_beside(&bad, &creds), None, "{bad}");
+        }
+        for ok in [
+            "req_018EeWyXxfu5pfWkrYcMdjWG",
+            "req_9f2c4e1b6a7d4c3e8f0a1b2c3d4e5f60",
+        ] {
+            assert_eq!(provider_request_id_beside(ok, &creds).as_deref(), Some(ok));
         }
     }
 
