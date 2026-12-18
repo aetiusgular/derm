@@ -1709,7 +1709,9 @@ class Bridge(unittest.TestCase):
             # BSD stat -f (a format); Linux's -f reads the file system, whose
             # free counts change under the run.
             "stat": (
-                '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %Lp ] && exec /usr/bin/stat -c %a "$3"\n'
+                # %Lp, the mode the step reads: GNU stat -c on Linux, the real
+                # BSD stat on macOS (CI run 50329688349: BSD stat has no -c).
+                '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %Lp ] && { /usr/bin/stat -c %a "$3" 2>/dev/null || /usr/bin/stat -f %Lp "$3"; exit; }\n'
                 '[ "$1" = -f ] && { [ -e "$3" ] && echo "drwxr-xr-x root:wheel"; exit 0; }\nexec /usr/bin/stat "$@"\n'
             ),
         }
