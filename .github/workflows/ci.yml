@@ -372,6 +372,90 @@ jobs:
       # M1-4: a real `derm run --account` chat with a real daemon.
       - run: sudo DERM_ROOT_MACOS_TEST=1 "DERM_CI_DERM=$PWD/target/accounts-test/debug/derm" "DERM_CI_DAEMON=$PWD/target/debug/derm-daemon" DERM_CI_HARNESS_CACHE=/private/var/root/derm-harness-cache scripts/auto/ci/root-macos-chat.sh
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+      # G2a line 6 on the Mac runner (Tony's option (a), 18 Dec 2026; status
+      # doc g2a_bridge_step.md): the bundle the runner's g2a-bridge step
+      # fetches, pinned by root on Tony's Mac by this artifact's id, size and
+      # sha256. It holds the test build and the daemon, bridge-facts (N3),
+      # install.sh and its undo, and tests 6 to 12 alone (bridge-mac.sh,
+      # which never writes the switch file). Then it is run here the way the
+      # step runs it: unpacked as root, facts first, no harness cache.
+      - name: bridge bundle (G2a line 6, the Mac runner's g2a-bridge)
+        id: bundle
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ! grep -nE '>[[:space:]]*"?\$SWITCH|printf .*>.*walls-off|touch .*(SWITCH|walls-off)' scripts/auto/ci/bridge-mac.sh
+          st="$RUNNER_TEMP/bridge-stage"
+          rm -rf "$st" && mkdir -p "$st/bin" "$st/packaging/macos" "$st/scripts/auto/ci"
+          cc -O2 -Wall -Werror -o "$st/bin/bridge-facts" scripts/auto/ci/bridge_facts.c
+          cp target/accounts-test/debug/derm "$st/bin/derm"
+          cp target/debug/derm-daemon "$st/bin/derm-daemon"
+          cp -R packaging/macos/agent-user "$st/packaging/macos/agent-user"
+          cp -R scripts/auto/ci/standin "$st/scripts/auto/ci/standin"
+          cp scripts/auto/ci/bridge-mac.sh scripts/auto/ci/daemon_client.py "$st/scripts/auto/ci/"
+          printf 'commit %s\nbuilt %s %s run %s\n' "$GITHUB_SHA" "${{ matrix.image }}" "$(sw_vers -productVersion)" "$GITHUB_RUN_ID" >"$st/MANIFEST"
+          tar -cf bridge-mac.tar -C "$st" .
+          ls -l bridge-mac.tar
+          shasum -a 256 bridge-mac.tar
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        with:
+          name: bridge-mac-${{ matrix.image }}
+          path: bridge-mac.tar
+          if-no-files-found: error
+          retention-days: 90
+      - name: tests 6 to 12 from the bundle, as the step runs them
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          b="$RUNNER_TEMP/bridge-run"
+          sudo rm -rf "$b" && sudo install -d -o root -g wheel -m 0700 "$b"
+          sudo tar -xf bridge-mac.tar -C "$b" --no-same-owner
+          sudo chown -R root:wheel "$b"
+          sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "$b/bin/bridge-facts" "$USER" nobody
+          sudo /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LC_ALL=C SUDO_USER="$USER" DERM_ROOT_MACOS_TEST=1 \
+            DERM_CI_DERM="$b/bin/derm" DERM_CI_DAEMON="$b/bin/derm-daemon" /bin/bash "$b/scripts/auto/ci/bridge-mac.sh"
+          rc=$?
+          [ ! -e /private/etc/derm/test-bridge-walls-off ] || { echo "::error::the switch file is there"; rc=1; }
+          sudo rm -rf "$b"
+          exit $rc
+  # G2a line 6 on the Mac runner: the step fetches the bundle with no
+  # credential. This job fetches it the same way, with no token, and prints
+  # what root's pin on Tony's Mac must hold (status doc g2a_bridge_step.md).
+  bridge-artifact:
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    needs: root-macos
+    runs-on: ubuntu-24.04
+    steps:
+      - name: fetch each bridge-mac artifact with no credential
+        shell: bash
+        run: |
+          set -uo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          curl -q -sS --proto =https "$api/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" -o list.json -w 'list: http %{http_code}\n'
+          python3 -c 'import json; d=json.load(open("list.json")); [print(a["id"], a["name"], a["size_in_bytes"], a.get("digest")) for a in d.get("artifacts", []) if a["name"].startswith("bridge-mac-")]' >arts
+          cat arts
+          [ -s arts ] || { echo "::error::no bridge-mac artifact listed (no credential)"; exit 1; }
+          rc=0
+          while read -r id name size digest; do
+            code="$(curl -q -sS --proto =https --proto-redir =https -L --max-redirs 3 -o a.zip -w '%{http_code}' "$api/actions/artifacts/$id/zip")"
+            echo "$name: artifact $id, http $code with no credential"
+            if [ "$code" = 200 ]; then
+              echo "pin: repo $GITHUB_REPOSITORY"
+              echo "pin: commit $GITHUB_SHA"
+              echo "pin: artifact $id"
+              echo "pin: bytes $(wc -c <a.zip | tr -d ' ')"
+              echo "pin: sha256 $(sha256sum a.zip | cut -d' ' -f1) (the API's digest: $digest)"
+              unzip -l a.zip
+            else
+              rc=1
+              echo "::error::$name: an artifact of a public repository is not fetched with no credential (http $code)"
+            fi
+            rm -f a.zip
+          done <arts
+          exit $rc
   node:
     runs-on: ubuntu-24.04
     steps:
