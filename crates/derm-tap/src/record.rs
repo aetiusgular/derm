@@ -520,9 +520,14 @@ pub fn provider_request_id(value: &str) -> Option<String> {
 /// equal, so a scheme word or a short test value does not drop every id.
 pub fn provider_request_id_beside(value: &str, credentials: &[&str]) -> Option<String> {
     let id = provider_request_id(value)?;
+    // ASCII letter case folded on both sides (fix round 2, R2): an echo of
+    // the key in upper or lower case is still the key.
+    let folded = id.to_ascii_lowercase();
     let mine = credentials.iter().any(|c| {
         credential_pieces(c).any(|p| {
-            p == id || (p.len() >= MIN_CREDENTIAL_PIECE && (id.contains(p) || p.contains(&*id)))
+            let p = p.to_ascii_lowercase();
+            p == folded
+                || (p.len() >= MIN_CREDENTIAL_PIECE && (folded.contains(&p) || p.contains(&folded)))
         })
     });
     (!mine).then_some(id)
@@ -532,10 +537,22 @@ pub fn provider_request_id_beside(value: &str, credentials: &[&str]) -> Option<S
 const MIN_CREDENTIAL_PIECE: usize = 8;
 
 /// Whether a request header's value is collected as a credential for
-/// `provider_request_id_beside`. Red-first stub for fix round 2 (R2): the
-/// names fix round 1 took.
+/// `provider_request_id_beside` (case 114): every name
+/// `derm_core::redact::secret_like` takes (`authorization`, `x-api-key`,
+/// `api-key`, names holding `token`, `secret`, `password`, `credential` ...),
+/// `cookie`, and any name that holds `key`, `auth`, `token` or `secret` in
+/// any letter case, such as `X-Auth-Key`, Azure API Management's
+/// `Ocp-Apim-Subscription-Key` or `Helicone-Auth` (fix round 2, R2). A
+/// name that holds none of these words is not collected, so a gateway key
+/// sent under such a name is outside this filter. Collecting too much only
+/// drops an id, never records a secret.
 pub fn credential_header(name: &str) -> bool {
-    derm_core::redact::secret_like(name) || name.eq_ignore_ascii_case("cookie")
+    let n = name.to_ascii_lowercase();
+    derm_core::redact::secret_like(&n)
+        || n == "cookie"
+        || ["key", "auth", "token", "secret"]
+            .iter()
+            .any(|w| n.contains(w))
 }
 
 /// A credential header's value and its words: the whole value, the part
@@ -568,9 +585,11 @@ fn secret_shaped(value: &str) -> bool {
 /// A stop reason as the record keeps it: the provider's word when it is one
 /// (`id_chars`, 1 to `MAX_STOP_WORD` bytes; every documented value is, such
 /// as `end_turn`, `tool_use`, `max_output_tokens`, `tool_calls`), else
-/// `other`, so an upstream's text never reaches the record.
+/// `other`, so an upstream's text never reaches the record; and `other`
+/// for a word in a known secret's shape (`secret_shaped`, fix round 2, I4),
+/// which no documented stop reason has.
 pub fn stop_word(text: &str) -> String {
-    if !text.is_empty() && text.len() <= MAX_STOP_WORD && id_chars(text) {
+    if !text.is_empty() && text.len() <= MAX_STOP_WORD && id_chars(text) && !secret_shaped(text) {
         text.to_string()
     } else {
         "other".to_string()
