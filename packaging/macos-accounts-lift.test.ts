@@ -98,3 +98,52 @@ describe("the lift is one line, and what derm says follows it", () => {
     }
   });
 });
+
+// G2b L-E fix 2. N-1 (C34 (a) on macOS, the driver's call, review AGREE):
+// `DERM_RUN_AS=you` beside a named `--account` is refused in Linux's words,
+// and the off-check's lifted half holds it for each lifted harness. Review
+// R-1: with a lift, the stand-in's chat start and sign-in go through a
+// refusal check that also says nothing ran as the person and nothing on the
+// system changed (without OFF). R-2: a lifted harness, with an account here,
+// gets past the table to the next stop. R-4: the lifted install's undo is
+// checked.
+describe("the off-check's lifted half (fix 2)", () => {
+  const SCRIPT = read("scripts/auto/ci/macos-accounts-off.sh");
+  const fn = (name: string): string => {
+    const at = SCRIPT.indexOf(`\n${name}() {`);
+    if (at === -1) return "";
+    const end = SCRIPT.indexOf("\n}\n", at);
+    return SCRIPT.slice(at, end === -1 ? undefined : end);
+  };
+  const RUST = "{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out";
+  const SH = "DERM_RUN_AS=you runs a chat as you, and --account $SLUG names an agent account; leave one out";
+
+  it("macOS refuses DERM_RUN_AS=you beside --account in Linux's words, and the contract says so", () => {
+    expect(read("crates/derm-cli/src/run/user/mod.rs")).toContain(RUST);
+    expect(read("crates/derm-cli/src/run/user/macos/wire.rs")).toMatch(/run_as_you_beside\(/);
+    expect(read("contracts/macos-accounts.md")).toMatch(/`DERM_RUN_AS=you` beside `--account` is refused, as on Linux/);
+  });
+
+  it("refused_by checks a refusal with no OFF: not exit 0, nothing ran as the person, nothing on the system changed, its words", () => {
+    const body = fn("refused_by") + fn("must_refuse");
+    expect(body, "refused_by").toContain('"$S/log/ran"');
+    expect(body, "refused_by").toContain('cmp -s "$S/before" "$S/after"');
+  });
+
+  it("with a lift, the default build's own account: DERM_RUN_AS=you with --account is refused for each lifted harness; each lifted harness gets past the table; the undo is checked", () => {
+    const body = fn("lifted_account");
+    expect(body, "lifted_account").not.toBe("");
+    expect(body).toContain(SH);
+    expect(body).toMatch(/refused_by "[^"\n]*DERM_RUN_AS=you"[^\n]*derm DERM_RUN_AS=you "\$D" run "\$h" --account "\$SLUG"/);
+    expect(body).toMatch(/opened "[^"\n]*" "runs one project's chats at a time"[^\n]*run "\$h" --account "\$SLUG"/);
+    expect(body).toMatch(/undone "/);
+    expect(fn("lifted_checks")).toMatch(/refused_by "[^"\n]*DERM_RUN_AS=you"[^\n]*derm DERM_RUN_AS=you "\$D" run "\$h" --account "\$SLUG"/);
+  });
+
+  it("with a lift, CI's stand-in's chat start and sign-in are refused by its hash through refused_by", () => {
+    const tail = SCRIPT.slice(SCRIPT.indexOf("# Fix 1 (review B F-1): with a stage lifted the helper"));
+    const lifted = tail.slice(tail.indexOf("\nelse\n"), tail.indexOf("\nfi\n"));
+    expect(lifted.match(/refused_by "[^\n]*is not the pinned copy of codex"[^\n]*helper /g) ?? []).toHaveLength(2);
+    expect(lifted).toMatch(/helper --login [^\n]*login --device-auth/);
+  });
+});

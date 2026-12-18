@@ -41,9 +41,49 @@ fn p3b_r4_the_account_is_the_flag_else_the_default_else_none() {
     assert!(chat_account("srt", Some("max"), "/Users/p", false)
         .unwrap()
         .is_none());
-    assert!(chat_account("none", Some("max"), "/Users/p", true)
+    // Changed assertion (G2b L-E fix 2, N-1), recorded: this was
+    // `Ok(None)`, a chat as the person, with `--account max` named. It is
+    // now Linux's C34 (a) refusal (`run/user/mod.rs`, `chat_account`), the
+    // parity P3B-R4 was built on; a stricter outcome.
+    assert_eq!(
+        chat_account("none", Some("max"), "/Users/p", true).unwrap_err(),
+        (1, RUN_AS_YOU_BESIDE_MAX.to_string())
+    );
+    assert!(chat_account("none", None, "/Users/p", true)
         .unwrap()
         .is_none());
+}
+
+/// Linux's words for `DERM_RUN_AS=you` beside `--account max` (C34 (a),
+/// `run/user/mod.rs`'s `chat_account`).
+const RUN_AS_YOU_BESIDE_MAX: &str = "DERM_RUN_AS=you runs a chat as you, and --account max names an agent account; leave one out; not starting the harness";
+
+/// G2b L-E fix 2 (N-1; C34 (a) on macOS): `DERM_RUN_AS=you` beside a named
+/// `--account` is refused, as on Linux, in Linux's words, before the
+/// boundary, the build's table and C1 are looked at, so that a chat that
+/// names an account never runs as the person in any build (a lifted one
+/// included). With no `--account`, `DERM_RUN_AS=you` still runs the chat as
+/// the person, `agents.default` or not, as on Linux.
+#[test]
+fn g2b_e_n1_derm_run_as_you_beside_an_account_is_refused_as_on_linux() {
+    for boundary in ["none", "srt", "sbx"] {
+        assert_eq!(
+            chat_account(boundary, Some("max"), "/Users/p", true).unwrap_err(),
+            (1, RUN_AS_YOU_BESIDE_MAX.to_string()),
+            "{boundary}"
+        );
+    }
+    let err = chat_account("none", Some("other-slug"), "/nonexistent", true).unwrap_err();
+    assert!(
+        err.1.contains("DERM_RUN_AS=you") && err.1.contains("--account other-slug"),
+        "{err:?}"
+    );
+    // No account named: the person asked for it, as on Linux; nothing read.
+    for boundary in ["none", "srt"] {
+        assert!(chat_account(boundary, None, "/nonexistent", true)
+            .unwrap()
+            .is_none());
+    }
 }
 
 /// C7 (B-C4 (c)): the profile admits the loopback ports the plan's values
