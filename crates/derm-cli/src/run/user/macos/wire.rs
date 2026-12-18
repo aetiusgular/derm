@@ -389,9 +389,16 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // G2b PA-1: a chat a program drives is refused first, by the words
     // Linux refuses it with, whatever the readiness table says.
     driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
+    // G2b P-A (PI-2): Pi's words, by the same rule, before the table.
+    if store_id == "pi" {
+        pi_refusal(w.words).map_err(fail)?;
+    }
     ready_in(&w.build, store_id, &launch.env_set, &[]).map_err(fail)?;
     if store_id == "claude-code" {
         claude_words(launch, w)?;
+    }
+    if store_id == "pi" {
+        pi_line(&mut launch.args, w.harness_args_at);
     }
     if store_id == "codex" {
         codex_refusal(
@@ -723,10 +730,31 @@ pub(crate) fn codex_gate(
     Ok(json!({"expected": false, "how": derm_core::policy::GATE_ROUTE_SESSION_FLAGS}))
 }
 
-/// G2b P-A (PI-2 (3)): derm's words on a macOS account Pi chat's own line.
-/// Red stub (P-A's red commit): does nothing yet.
-#[allow(dead_code)]
-pub(crate) fn pi_line(_args: &mut [String], _at: Option<usize>) {}
+/// G2b P-A (PI-2, decision 24; Pi design 2.2 (1) to (3)): the person's own
+/// words that would leave a macOS account Pi chat without derm's gate, read
+/// before the readiness check, as Linux reads them: `-e`/`--extension` in
+/// any spelling and position (`pi_words::gate_off`, without `--ungated`,
+/// which a macOS account chat does not have), then `-a`/`--approve`
+/// (`pi_words::pi_trust_args`: Pi's last trust word wins, so derm's
+/// `--no-approve` holds only without one). A driven Pi (`--mode rpc`) is
+/// not refused here, as on Linux (PI-8, decision 32).
+fn pi_refusal(words: &[String]) -> Result<(), String> {
+    use crate::run::user::pi_words;
+    if let Some(why) = pi_words::gate_off_no_ungated(words) {
+        return Err(format!("derm run: {why}"));
+    }
+    pi_words::pi_trust_args(words)
+        .map(|_| ())
+        .map_err(|why| format!("derm run: {why}"))
+}
+
+/// G2b P-A (PI-2 (3), decisions 24 and 38's "Pi --no-approve"): derm's
+/// `--no-approve` on a macOS account Pi chat's own line, before the
+/// person's own words (at `at`), so a `--` of theirs cannot make it a
+/// message; Linux puts it there the same way (`chat.rs`, `place_gate_args`).
+pub(crate) fn pi_line(args: &mut Vec<String>, at: Option<usize>) {
+    crate::run::user::codex_gate::place_gate_args(args, at, "pi", &["--no-approve".to_string()]);
+}
 
 /// `run.start`'s `agentUser` for a macOS account chat: Linux's keys
 /// (`user`, `uid`, `how`, `account` the slug; `run/user/chat.rs`), which

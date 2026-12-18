@@ -849,22 +849,9 @@ pub(crate) fn store_not_hidden_from(harness: &str) -> Vec<&'static str> {
     v
 }
 
-/// Review P2R-4: a Pi account chat gets `--no-approve`, so Pi reads none of
-/// the project's own files (its `.pi/settings.json` could name another
-/// `shellPath`, its `.pi/extensions` run code); `-a` or `--approve` on its
-/// line is refused. Pi 1.6.0 reads the flag's override before the trust
-/// store (`main.js:653-658`), so a trust.json written later does not undo
-/// it. 0.2.1, review round 4, L-8: with or without the tool shell; with no
-/// mount layer Pi would otherwise ask the person to trust what a chat
-/// planted, and run it in its own domain (`core/project-trust.js:50-56`).
-pub(crate) fn pi_trust_args(args: &[String]) -> Result<Option<&'static str>, String> {
-    if let Some(a) = args.iter().find(|a| *a == "-a" || *a == "--approve") {
-        return Err(format!(
-            "{a} would have Pi read this project's own .pi/settings.json, whose shellPath could run Pi's commands outside derm's tool shell, where its sign-in store is in reach; derm runs Pi account chats with --no-approve, so leave {a} out"
-        ));
-    }
-    Ok(Some("--no-approve"))
-}
+// Review P2R-4's `--no-approve` and `-a` refusal: `pi_words.rs`, shared
+// with macOS (G2b P-A).
+pub(crate) use super::pi_words::pi_trust_args;
 
 /// The flag an account chat with no derm gate needs, on that chat's own
 /// command line and nowhere else (Tony's calls 6a and C33 (a)).
