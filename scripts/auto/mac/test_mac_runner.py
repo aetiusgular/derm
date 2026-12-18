@@ -940,9 +940,215 @@ class Block(unittest.TestCase):
         )
         self.assertIn("systemsetup -f -setremotelogin on", body)
         undo = (HERE / "steps/undo").read_text()
-        self.assertIn('systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)"', undo)
+        self.assertIn('want=$(echo "$login_before" | tr A-Z a-z)', undo)
+        self.assertIn('said=$(lim 120 systemsetup -f -setremotelogin "$want" 2>&1 </dev/null | sed -n 1p)', undo)
         self.assertNotIn("yes yes", undo)
-        self.assertIn('note "Remote Login is not $login_before as before', undo)
+        self.assertIn('it was $login_before before the block. Turn it $want by hand:', undo)
+
+    def _remote_login_part(self, text, start, end):
+        a = text.index(start)
+        return text[a:text.index(end, a) + len(end)]
+
+    def _systemsetup_that_refuses(self, d):
+        """A systemsetup stand-in that reads $STATE and refuses to set it,
+        with the words CI run 49181352743 showed for a caller without Full
+        Disk Access (auto_G2a_P1b.md:766-770)."""
+        f = Path(d) / "systemsetup"
+        f.write_text(
+            '#!/bin/sh\ncase "$*" in -getremotelogin) echo "Remote Login: $STATE" ;;\n'
+            '*) echo "setremotelogin: Turning Remote Login on or off requires Full Disk Access privileges."; exit 1 ;;\n'
+            "esac\n"
+        )
+        f.chmod(0o755)
+
+    def test_b2_the_undo_says_plainly_when_remote_login_is_not_back_and_names_the_switch(self):
+        """Tony's 27.2.1 run (install_tony_27.2.1.txt): step 7's setter did
+        not take, and systemsetup(8) says -setremotelogin "Requires Full
+        Disk Access privileges"; the undo runs over SSH with none (2.7w).
+        When Remote Login is not back as before, the result says so plainly,
+        names the switch in System Settings, and keeps systemsetup's words."""
+        part = self._remote_login_part((HERE / "steps/undo").read_text(), "case $login_before in", "\nesac")
+        with tempfile.TemporaryDirectory() as d:
+            self._systemsetup_that_refuses(d)
+            for before, state, want in (
+                ("Off", "On", "LEFT: Remote Login is still On; it was Off before the block. Turn it off by hand: "
+                 "System Settings, General, Sharing, Remote Login off."),
+                ("On", "Off", "LEFT: Remote Login is Off; it was On before the block. Turn it on by hand: "
+                 "System Settings, General, Sharing, Remote Login on."),
+                ("Off", "Maybe", "LEFT: Remote Login reads neither On nor Off; it was Off before the block. "
+                 "Turn it off by hand: System Settings, General, Sharing, Remote Login off."),
+            ):
+                with self.subTest(before=before, state=state):
+                    script = (
+                        f'. "{LIB}"\nlim() {{ shift; "$@"; }}\nleft=""\nnote() {{ left="$left\nLEFT: $*"; }}\n'
+                        f"login_before={before}\n{part}\nprintf '%s\\n' \"$left\""
+                    )
+                    out = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
+                                         env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C", "STATE": state}).stdout
+                    self.assertIn(want, out)
+                    self.assertIn("systemsetup said: setremotelogin: Turning Remote Login on or off requires Full "
+                                  "Disk Access privileges.", out)
+            with self.subTest("back as before: no line"):
+                script = (f'. "{LIB}"\nlim() {{ shift; "$@"; }}\nleft=""\nnote() {{ left="$left\nLEFT: $*"; }}\n'
+                          f"login_before=On\n{part}\nprintf '%s\\n' \"$left\"")
+                out = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
+                                     env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C", "STATE": "On"}).stdout
+                self.assertNotIn("LEFT:", out)
+
+    def _undo_group_part(self, ssh_before, state, members=None):
+        """The undo's Remote Login and access group parts, run with
+        login_before=Off, a systemsetup that reads $STATE and refuses to set
+        it, and a dseditgroup that logs its calls: (log, LEFT lines). With
+        members, a dscl stand-in answers GroupMembership with them, as a
+        take-out that did not take would leave it."""
+        undo = (HERE / "steps/undo").read_text()
+        part = self._remote_login_part(undo, "case $login_before in", "\nesac")
+        group = self._remote_login_part(undo, "# Who may use Remote Login", "\nfi")
+        with tempfile.TemporaryDirectory() as d:
+            self._systemsetup_that_refuses(d)
+            log = Path(d) / "dseditgroup.log"
+            (Path(d) / "dseditgroup").write_text(f'#!/bin/sh\necho "$*" >>"{log}"\n')
+            (Path(d) / "dseditgroup").chmod(0o755)
+            if members is not None:
+                (Path(d) / "dscl").write_text(
+                    '#!/bin/sh\ncase "$*" in *com.apple.access_ssh*GroupMembership*) '
+                    f'echo "GroupMembership: {members}" ;; *) exit 56 ;; esac\n'
+                )
+                (Path(d) / "dscl").chmod(0o755)
+            script = (
+                f'. "{LIB}"\nlim() {{ shift; "$@"; }}\nleft=""\nnote() {{ left="$left\nLEFT: $*"; }}\n'
+                f"login_before=Off\nssh_before='{ssh_before}'\n{part}\n{group}\nprintf '%s\\n' \"$left\""
+            )
+            out = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
+                                 env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C", "STATE": state}).stdout
+            return (log.read_text() if log.exists() else ""), out
+
+    def test_b2_1_the_undo_keeps_the_access_group_while_remote_login_is_on(self):
+        """Review round 36, B2-1: with no com.apple.access_ssh group every
+        account may log in over SSH ("All users"), so an undo whose setter
+        did not take keeps the group it would delete, takes derm-runner out,
+        and says why. It deletes the group only when Remote Login reads Off."""
+        for state in ("On", "Maybe"):
+            with self.subTest(state=state):
+                log, out = self._undo_group_part("absent", state)
+                self.assertNotIn("-o delete", log)
+                self.assertIn("-o edit -d derm-runner -t user com.apple.access_ssh", log)
+                self.assertIn(
+                    "LEFT: com.apple.access_ssh kept, without derm-runner: Remote Login reads "
+                    + ("On" if state == "On" else "unreadable")
+                    + ", and without the group every account could log in over SSH; turn Remote Login off, "
+                    "then delete the group in System Settings if you want",
+                    out,
+                )
+        with self.subTest("Off after the setter: the group goes, as before"):
+            log, out = self._undo_group_part("absent", "Off")
+            self.assertIn("-o delete com.apple.access_ssh", log)
+            self.assertNotIn("access_ssh kept", out)
+        with self.subTest("a group before: members back, no delete"):
+            log, out = self._undo_group_part("tony ", "On")
+            self.assertNotIn("-o delete", log)
+            self.assertIn("-o edit -a tony -t user com.apple.access_ssh", log)
+            self.assertNotIn("access_ssh kept", out)
+
+    def test_b2_2_the_undo_says_when_derm_runner_is_still_in_the_access_group(self):
+        """Review round 37, B2-2: dseditgroup's take-out of derm-runner was
+        unchecked in both branches, so "kept, without derm-runner" could be
+        false. After it, the undo reads GroupMembership by value and notes
+        it when derm-runner is still there."""
+        still = "LEFT: derm-runner is still in com.apple.access_ssh"
+        for ssh_before in ("absent", "tony "):
+            with self.subTest(ssh_before=ssh_before, took="no"):
+                log, out = self._undo_group_part(ssh_before, "On", members="tony derm-runner")
+                self.assertIn("-o edit -d derm-runner -t user com.apple.access_ssh", log)
+                self.assertIn(still, out)
+                self.assertNotIn("kept, without derm-runner", out)
+                if ssh_before == "absent":
+                    self.assertIn("LEFT: com.apple.access_ssh kept: Remote Login reads On, and without the group", out)
+            for members in ("tony", "", "derm-runner-old tony"):
+                with self.subTest(ssh_before=ssh_before, took="yes", members=members):
+                    log, out = self._undo_group_part(ssh_before, "On", members=members)
+                    self.assertNotIn(still, out)
+                    if ssh_before == "absent":
+                        self.assertIn("LEFT: com.apple.access_ssh kept, without derm-runner: Remote Login reads On", out)
+
+    def test_b2_step_8s_stop_says_the_setter_did_not_run_when_step_7_read_on(self):
+        """Review round 37, nit: step 7 read On, so its setter did not run,
+        and step 8 then reads Off; the stop says the setter did not run."""
+        body = (HERE / "block-body.sh").read_text()
+        s7 = body.index('step "7: Remote Login"')
+        seven = body[body.index("now=$(systemsetup -getremotelogin", s7):body.index("# 8. Read back.", s7)]
+        eight = self._remote_login_part(body, 'echo "== Remote Login"', 'echo "Remote Login: On; members: $m"')
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "systemsetup"
+            f.write_text(
+                f'#!/bin/sh\nc="{d}/count"\nn=$(cat "$c" 2>/dev/null || echo 0)\necho $((n + 1)) >"$c"\n'
+                'case "$*" in -getremotelogin) [ "$n" = 0 ] && echo "Remote Login: On" || echo "Remote Login: Off" ;;\n'
+                f'*) echo set >"{d}/set-ran" ;; esac\n'
+            )
+            f.chmod(0o755)
+            script = (
+                f'set -u\n. "{LIB}"\nlim() {{ shift; "$@"; }}\nR=derm-runner\ndscl_read() {{ echo derm-runner; }}\n'
+                f'nested_groups() {{ :; }}\nstop() {{ echo "STOPPED: $*"; exit 1; }}\n{seven}\n{eight}\n'
+            )
+            p = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30,
+                               env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C"})
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertFalse((Path(d) / "set-ran").exists())
+            self.assertIn(
+                "STOPPED: Remote Login reads Off: turn it on in System Settings, General, Sharing (Only these users: "
+                "derm-runner; Allow full disk access for remote users: off), then run this again. Step 7's systemsetup "
+                "-setremotelogin on: not run: Remote Login read On",
+                p.stdout,
+            )
+
+    def test_b2_step_8s_stop_says_why_step_7s_setter_failed(self):
+        """Tony's 27.2.1 run threw the setter's words away (block-body.sh
+        step 7, >/dev/null 2>&1), so what systemsetup said is not known
+        (2.7w). Step 7 keeps its exit status and first line, and step 8's
+        stop prints them; when step 7 read On it says the setter did not run."""
+        body = (HERE / "block-body.sh").read_text()
+        s7 = body.index('step "7: Remote Login"')
+        seven = body[body.index("now=$(systemsetup -getremotelogin", s7):body.index("# 8. Read back.", s7)]
+        eight = self._remote_login_part(body, 'echo "== Remote Login"', 'echo "Remote Login: On; members: $m"')
+        with tempfile.TemporaryDirectory() as d:
+            self._systemsetup_that_refuses(d)
+            script = (
+                f'set -u\n. "{LIB}"\nlim() {{ shift; "$@"; }}\nR=derm-runner\ndscl_read() {{ echo derm-runner; }}\n'
+                f'nested_groups() {{ :; }}\nstop() {{ echo "STOPPED: $*"; exit 1; }}\n{seven}\n{eight}\n'
+            )
+            p = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30,
+                               env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C", "STATE": "Off"})
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertIn(
+                "Allow full disk access for remote users: off), then run this again. Step 7's systemsetup "
+                "-setremotelogin on: exit 1: setremotelogin: Turning Remote Login on or off requires Full Disk "
+                "Access privileges.",
+                p.stdout,
+            )
+        self.assertIn('setter="not run: Remote Login read On"', body)
+
+    def test_b2_step_8s_stop_says_leave_full_disk_access_for_remote_users_off(self):
+        """With "Allow full disk access for remote users" on, every SSH
+        session, derm-runner's too, has Full Disk Access (Mac User Guide for
+        macOS 26, Remote Login, step 4; 2.7w). The block cannot read that
+        switch (macOS 27: apps can no longer read the TCC database), so step
+        8's stop names it, beside Only these users."""
+        body = (HERE / "block-body.sh").read_text()
+        part = self._remote_login_part(body, 'echo "== Remote Login"', 'echo "Remote Login: On; members: $m"')
+        with tempfile.TemporaryDirectory() as d:
+            self._systemsetup_that_refuses(d)
+            script = (
+                f'. "{LIB}"\nR=derm-runner\ndscl_read() {{ echo derm-runner; }}\nnested_groups() {{ :; }}\n'
+                f'stop() {{ echo "STOPPED: $*"; exit 1; }}\n{part}\n'
+            )
+            p = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30,
+                               env={"PATH": f"{d}:/usr/bin:/bin", "LC_ALL": "C", "STATE": "Off"})
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertIn(
+                "STOPPED: Remote Login reads Off: turn it on in System Settings, General, Sharing (Only these users: "
+                "derm-runner; Allow full disk access for remote users: off), then run this again",
+                p.stdout,
+            )
 
     def test_h2_the_block_checks_the_folders_before_it_installs_and_pins_sudo_by_digest(self):
         body = (HERE / "block-body.sh").read_text()

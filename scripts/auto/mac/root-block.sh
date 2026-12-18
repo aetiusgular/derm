@@ -803,20 +803,50 @@ rm -rf /usr/local/etc/derm-auto
 
 # Remote Login: back exactly as it was. The block recorded "On" or "Off"
 # and stopped on anything else (review H-1); -f answers systemsetup's
-# question so nothing waits on a terminal.
+# question so nothing waits on a terminal. Setting it "Requires Full Disk
+# Access privileges" (systemsetup(8)), which a run over SSH does not have,
+# and on Tony's 27.2.1 the block's own setter did not take (2.7w). So when
+# it is not back, the result says which state it is in, names the switch,
+# and keeps systemsetup's first line.
 case $login_before in
 On | Off)
-	lim 120 systemsetup -f -setremotelogin "$(echo "$login_before" | tr A-Z a-z)" >/dev/null 2>&1 </dev/null
+	want=$(echo "$login_before" | tr A-Z a-z)
+	said=$(lim 120 systemsetup -f -setremotelogin "$want" 2>&1 </dev/null | sed -n 1p)
 	now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
-	[ "$now" = "$login_before" ] || note "Remote Login is not $login_before as before (it reads $now)" ;;
+	if [ "$now" != "$login_before" ]; then
+		case $now in
+		On) is="is still On" ;;
+		Off) is="is Off" ;;
+		*) is="reads neither On nor Off" ;;
+		esac
+		note "Remote Login $is; it was $login_before before the block. Turn it $want by hand: System Settings, General, Sharing, Remote Login $want. systemsetup said: ${said:-nothing}"
+	fi ;;
 *) note "Remote Login's state before is not On or Off ($login_before); left as it is" ;;
 esac
 
-# Who may use Remote Login: back to the members before.
-if [ "$ssh_before" = absent ]; then
-	dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
-else
+# Who may use Remote Login: back to the members before. Review round 36,
+# B2-1: with no com.apple.access_ssh group every account may log in over
+# SSH ("All users"), so the group goes only when Remote Login reads Off;
+# otherwise it stays, without derm-runner, and the result says why.
+# Review round 37, B2-2: each take-out of derm-runner is checked by reading
+# the group's members back, by value.
+runner_out() {
 	dseditgroup -o edit -d derm-runner -t user com.apple.access_ssh >/dev/null 2>&1
+	for _m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
+		[ "$_m" = derm-runner ] && { note "derm-runner is still in com.apple.access_ssh"; return 1; }
+	done
+	return 0
+}
+if [ "$ssh_before" = absent ]; then
+	rl=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || rl=unreadable
+	if [ "$rl" = Off ]; then
+		dseditgroup -o delete com.apple.access_ssh >/dev/null 2>&1
+	else
+		runner_out && w=", without derm-runner" || w=""
+		note "com.apple.access_ssh kept$w: Remote Login reads $rl, and without the group every account could log in over SSH; turn Remote Login off, then delete the group in System Settings if you want"
+	fi
+else
+	runner_out
 	for m in $ssh_before; do
 		dseditgroup -o edit -a "$m" -t user com.apple.access_ssh >/dev/null 2>&1 || note "could not add $m back to com.apple.access_ssh"
 	done
@@ -1287,8 +1317,14 @@ dseditgroup -o edit -a "$R" -t user com.apple.access_ssh || stop "could not add 
 for m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
+# The setter's exit status and first line are kept for step 8's stop: on
+# Tony's 27.2.1 it did not take, and its words were thrown away (2.7w).
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
-[ "$now" = On ] || lim 120 systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null
+setter="not run: Remote Login read On"
+if [ "$now" != On ]; then
+	said=$(lim 120 systemsetup -f -setremotelogin on 2>&1 </dev/null)
+	setter="exit $?: $(printf '%s\n' "$said" | sed -n 1p)"
+fi
 
 # 8. Read back. Each value is compared with what it must be, and any
 # difference stops the block (review M-3). Prints names, ids, modes and
@@ -1329,7 +1365,7 @@ m=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | paste -sd' ' -)
 [ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 [ "$now" = On ] ||
-	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
+	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner; Allow full disk access for remote users: off), then run this again. Step 7's systemsetup -setremotelogin on: $setter"
 echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
 echo "While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to this Mac over SSH."

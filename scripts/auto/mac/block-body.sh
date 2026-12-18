@@ -475,8 +475,14 @@ dseditgroup -o edit -a "$R" -t user com.apple.access_ssh || stop "could not add 
 for m in $(dscl_read /Groups/com.apple.access_ssh GroupMembership); do
 	[ "$m" = "$R" ] || dseditgroup -o edit -d "$m" -t user com.apple.access_ssh || stop "could not take $m out of com.apple.access_ssh"
 done
+# The setter's exit status and first line are kept for step 8's stop: on
+# Tony's 27.2.1 it did not take, and its words were thrown away (2.7w).
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
-[ "$now" = On ] || lim 120 systemsetup -f -setremotelogin on >/dev/null 2>&1 </dev/null
+setter="not run: Remote Login read On"
+if [ "$now" != On ]; then
+	said=$(lim 120 systemsetup -f -setremotelogin on 2>&1 </dev/null)
+	setter="exit $?: $(printf '%s\n' "$said" | sed -n 1p)"
+fi
 
 # 8. Read back. Each value is compared with what it must be, and any
 # difference stops the block (review M-3). Prints names, ids, modes and
@@ -517,7 +523,7 @@ m=$(dscl_read /Groups/com.apple.access_ssh GroupMembership | paste -sd' ' -)
 [ -n "$(nested_groups)" ] && stop "com.apple.access_ssh holds a group: $(nested_groups | paste -sd' ' -)"
 now=$(systemsetup -getremotelogin 2>/dev/null </dev/null | remote_login_state) || now=unreadable
 [ "$now" = On ] ||
-	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner), then run this again"
+	stop "Remote Login reads $now: turn it on in System Settings, General, Sharing (Only these users: derm-runner; Allow full disk access for remote users: off), then run this again. Step 7's systemsetup -setremotelogin on: $setter"
 echo "Remote Login: On; members: $m"
 echo "== floor $(cat "$LIB/floor-gb") GB; free on /Users: $(df -Pk /Users | awk 'NR == 2 {printf "%d GB", $4 / 1048576}')"
 echo "While the runner exists, no account but derm-runner, from the rig's address $RIG_ADDR, can log in to this Mac over SSH."
