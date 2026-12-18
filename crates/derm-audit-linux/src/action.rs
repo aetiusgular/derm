@@ -5,6 +5,7 @@
 use crate::assemble::AuditEvent;
 use crate::record::{decode_hex, Record};
 use crate::syscalls::{lookup, Call};
+use crate::uring;
 
 /// `AT_FDCWD` as the kernel prints a0 for `*at` calls: -100 as an unsigned
 /// 32-bit or 64-bit value, in lower-case hex.
@@ -40,6 +41,10 @@ pub struct Action {
     /// written, for a link the one made. `None` where the record has none.
     pub dev: Option<String>,
     pub what: What,
+    /// Which of its event's actions this is: 0 for the first (and for every
+    /// syscall event, which is one action). An io_uring event can hold more
+    /// than one op (telemetry T6); each gets its own id (`map::event_id`).
+    pub part: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +105,190 @@ pub enum What {
 pub enum Family {
     Inet,
     Inet6,
+    /// An io_uring connect whose address no record of its event holds (the
+    /// op was issued by a worker, after the prep that took the address):
+    /// `addr` is `?` and `port` 0, so it is a host the chat has not reached
+    /// (telemetry T6).
+    Unknown,
+}
+
+/// Reads one event into the actions it holds: an io_uring event's ops
+/// ([`read_uring`]), or a syscall event's one action ([`read`]).
+pub fn read_all(event: &AuditEvent) -> Vec<Action> {
+    if event.first("URINGOP").is_some() {
+        return read_uring(event);
+    }
+    read(event).into_iter().collect()
+}
+
+/// An event with URINGOP records (telemetry T6; `uring.rs` has the sources).
+/// Two shapes, both recorded (`tests/fixtures/uring_6_18.raw.audit`): an op
+/// issued inside `io_uring_enter` puts its URINGOP in that syscall's event,
+/// with the SYSCALL record (426) after it, its comm and exe, and the
+/// SOCKADDR of a connect prepared in the same call; an op a worker issued is
+/// an event of its own: URINGOP, CWD, PATH, no SYSCALL. The ids come from
+/// URINGOP (pid, ppid, uid, key). The dirfd is in no record, so a relative
+/// name is never joined to the working folder: it stays `?<name>`, which no
+/// folder contains. The result is not in the record either (`exit` is the
+/// issue function's), so each action is the attempt and is never `denied`.
+pub fn read_uring(event: &AuditEvent) -> Vec<Action> {
+    let ops: Vec<(&Record, u32)> = event
+        .all("URINGOP")
+        .filter_map(|r| Some((r, r.get("uring_op")?.parse().ok()?)))
+        .collect();
+    let Some(&(first, _)) = ops.first() else {
+        return Vec::new();
+    };
+    let sys = event.first("SYSCALL");
+    let cwd = event.first("CWD").and_then(|r| r.text("cwd"));
+    let paths = Paths::with(event, cwd.as_deref(), false);
+    let mut out: Vec<Action> = Vec::new();
+    let mut push = |name: &'static str, what: What, dev: Option<String>| {
+        let part = u16::try_from(out.len()).unwrap_or(u16::MAX);
+        out.push(Action {
+            ts_ms: event.ts_ms,
+            serial: event.serial,
+            pid: first.get_u32("pid").unwrap_or(0),
+            ppid: first.get_u32("ppid").unwrap_or(0),
+            uid: first.get_u32("uid"),
+            comm: sys.and_then(|r| r.text("comm")).unwrap_or_default(),
+            exe: sys.and_then(|r| r.text("exe")).unwrap_or_default(),
+            key: first.text("key").unwrap_or_default(),
+            syscall: name,
+            denied: false,
+            cwd: cwd.clone(),
+            dev,
+            what,
+            part,
+        });
+    };
+    let named = |op: u32| uring::lookup(op).map(|(_, n)| n);
+    let of = |want: &[u32]| -> Vec<u32> {
+        ops.iter()
+            .map(|(_, op)| *op)
+            .filter(|op| want.contains(op))
+            .collect()
+    };
+    // Opens: one op, its target; several in one io_uring_enter (only an
+    // open with no O_CREAT, O_TRUNC or O_TMPFILE is issued there,
+    // `io_openat_force_async`, io_uring/openclose.c:43-51 at v7.0), each
+    // file named once.
+    let opens = of(&[uring::OPENAT, uring::OPENAT2]);
+    if let Some(&op) = opens.first() {
+        let name = named(op).unwrap_or("io_uring:openat");
+        if opens.len() == 1 {
+            if let Some((path, created)) = paths.target() {
+                let dev = paths.first_dev(if created { "CREATE" } else { "NORMAL" });
+                push(
+                    name,
+                    What::Write {
+                        path,
+                        created,
+                        flags_known: false,
+                    },
+                    dev,
+                );
+            }
+        } else {
+            let mut seen: Vec<String> = Vec::new();
+            for idx in 0..paths.items.len() {
+                let kind = paths.items[idx].0.as_str();
+                if kind != "CREATE" && kind != "NORMAL" {
+                    continue;
+                }
+                let path = paths.resolve(idx);
+                if seen.contains(&path) {
+                    continue;
+                }
+                seen.push(path.clone());
+                push(
+                    name,
+                    What::Write {
+                        path,
+                        created: kind == "CREATE",
+                        flags_known: false,
+                    },
+                    paths.devs.get(idx).cloned().flatten(),
+                );
+            }
+        }
+    }
+    if let Some(&op) = of(&[uring::RENAMEAT]).first() {
+        if let Some(from) = paths.of("DELETE") {
+            let to = paths.of("CREATE").unwrap_or_else(|| "?".into());
+            push(named(op).unwrap_or(""), What::Rename { from, to }, None);
+        }
+    }
+    if let Some(&op) = of(&[uring::UNLINKAT]).first() {
+        if let Some(path) = paths.of("DELETE") {
+            push(named(op).unwrap_or(""), What::Unlink { path }, None);
+        }
+    }
+    if let Some(&op) = of(&[uring::LINKAT]).first() {
+        if let Some(to) = paths.of("CREATE") {
+            let from = paths.of("NORMAL").unwrap_or_else(|| "?".into());
+            push(
+                named(op).unwrap_or(""),
+                What::Link { from, to },
+                paths.first_dev("CREATE"),
+            );
+        }
+    }
+    if let Some(&op) = of(&[uring::SYMLINKAT]).first() {
+        if let Some((from, to)) = paths.symlink() {
+            push(
+                named(op).unwrap_or(""),
+                What::Link { from, to },
+                paths.first_dev("CREATE"),
+            );
+        }
+    }
+    // Connects: a URINGOP whose `exit` is EAGAIN is issued again, and
+    // audited again, so the attempts are the others. The address is the
+    // one the event's SOCKADDR holds (the prep's, in the same syscall); an
+    // attempt with none in its event is a connect to an unknown host, never
+    // dropped. An event that holds only an EAGAIN and the address still
+    // records the connect: its end may land in another event, which then
+    // has no address (that later end is then recorded too, as unknown).
+    let connects: Vec<(&Record, u32)> = ops
+        .iter()
+        .filter(|(_, op)| *op == uring::CONNECT)
+        .copied()
+        .collect();
+    if !connects.is_empty() {
+        let name = named(uring::CONNECT).unwrap_or("io_uring:connect");
+        let ends = connects
+            .iter()
+            .filter(|(r, _)| r.get_i64("exit") != Some(uring::EAGAIN))
+            .count();
+        let saddr = event.first("SOCKADDR").and_then(|r| r.get("saddr"));
+        let mut unknown = ends;
+        if let Some(hex) = saddr {
+            let what = if let Some((family, addr, port)) = sockaddr(hex) {
+                Some(What::Connect { family, addr, port })
+            } else {
+                unix_addr(hex).map(|a| What::UnixConnect {
+                    path: unix_path(a, cwd.as_deref()),
+                })
+            };
+            if let Some(what) = what {
+                push(name, what, None);
+                unknown = ends.saturating_sub(1);
+            }
+        }
+        for _ in 0..unknown {
+            push(
+                name,
+                What::Connect {
+                    family: Family::Unknown,
+                    addr: "?".into(),
+                    port: 0,
+                },
+                None,
+            );
+        }
+    }
+    out
 }
 
 /// Reads one event. `None` when it is not a syscall the feed keeps, or it
@@ -129,6 +318,7 @@ pub fn read(event: &AuditEvent) -> Option<Action> {
         cwd: cwd.clone(),
         dev: None,
         what,
+        part: 0,
     };
     let kept = success || denied;
     let paths = Paths::new(event, sys, cwd.as_deref());
@@ -397,6 +587,29 @@ struct Paths {
 
 impl Paths {
     fn new(event: &AuditEvent, sys: &Record, cwd: Option<&str>) -> Paths {
+        let syscall_name = sys
+            .get("arch")
+            .zip(sys.get("syscall").and_then(|s| s.parse().ok()))
+            .and_then(|(a, n)| lookup(a, n))
+            .map(|(_, name)| name)
+            .unwrap_or("");
+        // The dirfd arguments of the `*at` calls (man 2 openat, renameat2,
+        // linkat, symlinkat, unlinkat, execveat). Every one must be AT_FDCWD.
+        let dirfds: &[&str] = match syscall_name {
+            "openat" | "openat2" | "unlinkat" | "execveat" => &["a0"],
+            "renameat" | "renameat2" | "linkat" => &["a0", "a2"],
+            "symlinkat" => &["a1"],
+            _ => &[],
+        };
+        let from_cwd = dirfds
+            .iter()
+            .all(|a| sys.get(a).is_some_and(|v| AT_FDCWD.contains(&v)));
+        Paths::with(event, cwd, from_cwd)
+    }
+
+    /// The items of `event`; `from_cwd` says a relative name is the
+    /// working folder's.
+    fn with(event: &AuditEvent, cwd: Option<&str>, from_cwd: bool) -> Paths {
         let mut items: Vec<(usize, String, String, Option<String>)> = event
             .all("PATH")
             .filter_map(|r| {
@@ -415,23 +628,6 @@ impl Paths {
             .filter(|(_, t, _, _)| t == "PARENT")
             .map(|(_, _, n, _)| n.clone())
             .collect();
-        let syscall_name = sys
-            .get("arch")
-            .zip(sys.get("syscall").and_then(|s| s.parse().ok()))
-            .and_then(|(a, n)| lookup(a, n))
-            .map(|(_, name)| name)
-            .unwrap_or("");
-        // The dirfd arguments of the `*at` calls (man 2 openat, renameat2,
-        // linkat, symlinkat, unlinkat, execveat). Every one must be AT_FDCWD.
-        let dirfds: &[&str] = match syscall_name {
-            "openat" | "openat2" | "unlinkat" | "execveat" => &["a0"],
-            "renameat" | "renameat2" | "linkat" => &["a0", "a2"],
-            "symlinkat" => &["a1"],
-            _ => &[],
-        };
-        let from_cwd = dirfds
-            .iter()
-            .all(|a| sys.get(a).is_some_and(|v| AT_FDCWD.contains(&v)));
         Paths {
             devs: items.iter().map(|(_, _, _, d)| d.clone()).collect(),
             items: items.into_iter().map(|(_, t, n, _)| (t, n)).collect(),
@@ -457,6 +653,17 @@ impl Paths {
     /// The device of the item [`Paths::target`] names.
     fn target_dev(&self) -> Option<String> {
         self.dev_of("CREATE").or_else(|| self.dev_of("NORMAL"))
+    }
+
+    /// The device of the first item of a nametype that has one: a worker's
+    /// open lists its file twice, first with no inode (recorded, telemetry
+    /// T6).
+    fn first_dev(&self, nametype: &str) -> Option<String> {
+        self.items
+            .iter()
+            .zip(&self.devs)
+            .find(|((t, _), d)| t == nametype && d.is_some())
+            .and_then(|(_, d)| d.clone())
     }
 
     /// The device of the first item of a nametype.
@@ -578,6 +785,105 @@ fn join(dir: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assemble::Assembler;
+    use crate::record::parse_line;
+
+    /// One event from audit lines (synthesised in the kernel's format; the
+    /// recorded ones are `tests/fixtures/uring_6_18.raw.audit`).
+    fn one_event(lines: &str) -> AuditEvent {
+        let mut a = Assembler::new();
+        let mut done = Vec::new();
+        for l in lines.lines() {
+            done.extend(a.push(parse_line(l).unwrap()));
+        }
+        done.extend(a.flush());
+        assert_eq!(done.len(), 1);
+        done.remove(0)
+    }
+
+    const IDS: &str = "ppid=1 pid=2 uid=1000 gid=1000 euid=1000 suid=1000 fsuid=1000 egid=1000 sgid=1000 fsgid=1000";
+
+    /// T6: the dirfd is in no io_uring record, so a relative name is never
+    /// placed in the working folder, even with a CWD record (synthesised).
+    #[test]
+    fn t6_a_relative_io_uring_name_is_never_the_working_folders() {
+        let e = one_event(&format!(
+            "type=URINGOP msg=audit(1.000:5): uring_op=18 success=yes exit=0 items=2 {IDS} key=\"derm_write\"
+type=CWD msg=audit(1.000:5): cwd=\"/w\"
+type=PATH msg=audit(1.000:5): item=0 name=\"rel.txt\" inode=2 dev=fe:00 mode=040755 nametype=PARENT
+type=PATH msg=audit(1.000:5): item=1 name=\"rel.txt\" inode=3 dev=fe:00 mode=0100644 nametype=CREATE"
+        ));
+        let a = read_all(&e);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            a[0].what,
+            What::Write {
+                path: "?rel.txt".into(),
+                created: true,
+                flags_known: false
+            }
+        );
+        assert_eq!((a[0].pid, a[0].ppid, a[0].uid), (2, 1, Some(1000)));
+        assert!(!a[0].denied);
+        assert!(read(&e).is_none(), "the syscall reader never reads it");
+    }
+
+    /// T6: two opens issued in one io_uring_enter share one event; each file
+    /// is its own action with its own part (synthesised).
+    #[test]
+    fn t6_two_inline_opens_in_one_event_are_two_writes() {
+        let e = one_event(&format!(
+            "type=URINGOP msg=audit(1.000:6): uring_op=18 success=yes exit=0 items=1 {IDS} key=\"derm_write\"
+type=URINGOP msg=audit(1.000:6): uring_op=28 success=yes exit=0 items=2 {IDS} key=\"derm_write\"
+type=SYSCALL msg=audit(1.000:6): arch=c000003e syscall=426 success=yes exit=2 a0=3 a1=2 a2=2 a3=1 items=2 {IDS} auid=1000 comm=\"node\" exe=\"/usr/bin/node\" key=\"derm_write\"
+type=PATH msg=audit(1.000:6): item=0 name=\"/w/a\" inode=3 dev=fe:00 mode=0100644 nametype=NORMAL
+type=PATH msg=audit(1.000:6): item=1 name=\"/w/b\" inode=4 dev=fe:01 mode=0100644 nametype=NORMAL
+type=PROCTITLE msg=audit(1.000:6): proctitle=6E6F6465"
+        ));
+        let a = read_all(&e);
+        let got: Vec<(u16, &What, Option<&str>, &str)> = a
+            .iter()
+            .map(|x| (x.part, &x.what, x.dev.as_deref(), x.comm.as_str()))
+            .collect();
+        let w = |p: &str| What::Write {
+            path: p.into(),
+            created: false,
+            flags_known: false,
+        };
+        assert_eq!(
+            got,
+            vec![
+                (0, &w("/w/a"), Some("fe:00"), "node"),
+                (1, &w("/w/b"), Some("fe:01"), "node")
+            ]
+        );
+    }
+
+    /// T6: an io_uring connect to a Unix socket is a Unix connect; ops the
+    /// rules never name (READ 22, WRITE 23, CLOSE 19) give nothing.
+    #[test]
+    fn t6_a_unix_io_uring_connect_and_ops_never_ruled() {
+        let e = one_event(&format!(
+            "type=URINGOP msg=audit(1.000:7): uring_op=16 success=yes exit=0 items=0 {IDS} key=\"derm_net\"
+type=SYSCALL msg=audit(1.000:7): arch=c000003e syscall=426 success=yes exit=1 a0=3 a1=1 a2=1 a3=1 items=0 {IDS} auid=1000 comm=\"x\" exe=\"/x\" key=\"derm_net\"
+type=SOCKADDR msg=audit(1.000:7): saddr=01002F746D702F64736B00
+type=PROCTITLE msg=audit(1.000:7): proctitle=78"
+        ));
+        let a = read_all(&e);
+        assert_eq!(a.len(), 1);
+        assert_eq!(
+            a[0].what,
+            What::UnixConnect {
+                path: "/tmp/dsk".into()
+            }
+        );
+        for op in [19, 22, 23] {
+            let e = one_event(&format!(
+                "type=URINGOP msg=audit(1.000:8): uring_op={op} success=yes exit=0 items=0 {IDS} key=\"x\""
+            ));
+            assert!(read_all(&e).is_empty(), "{op}");
+        }
+    }
 
     #[test]
     fn sockaddr_inet_from_the_fixture() {

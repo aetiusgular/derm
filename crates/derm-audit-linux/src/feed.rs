@@ -170,9 +170,10 @@ impl Feed {
             if self.own_keys.contains(&(ev.ts_ms, ev.serial)) {
                 continue;
             }
-            let Some(a) = action::read(&ev) else { continue };
-            if let Some(p) = self.tracker.place(&a) {
-                out.push(self.emit(&a, &p));
+            for a in action::read_all(&ev) {
+                if let Some(p) = self.tracker.place(&a) {
+                    out.push(self.emit(&a, &p));
+                }
             }
         }
         out

@@ -44,7 +44,11 @@ pub fn truncate_bytes(s: &str, max: usize) -> String {
 /// record twice (a feed restart over the same log) replaces the first copy
 /// rather than adding one (case 35).
 pub fn event_id(action: &Action) -> String {
-    format!("auditd-{}-{}", action.ts_ms, action.serial)
+    match action.part {
+        0 => format!("auditd-{}-{}", action.ts_ms, action.serial),
+        // The second and later ops of one io_uring event (telemetry T6).
+        n => format!("auditd-{}-{}-{n}", action.ts_ms, action.serial),
+    }
 }
 
 pub fn to_event(action: &Action, placed: &Placement, reasons: &[Reason]) -> Event {

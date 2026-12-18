@@ -351,6 +351,7 @@ mod tests {
             denied: false,
             cwd: None,
             dev: None,
+            part: 0,
             what,
         }
     }
