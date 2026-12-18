@@ -753,13 +753,21 @@ fn pi_refusal(words: &[String]) -> Result<(), String> {
 /// `off::named`) for a harness build `b` does not open
 /// (`off::harness_refusal`, G2b PA-13). A chat that takes its account from
 /// `agents.default` is not refused here: [`wrap`] holds it.
+///
+/// G2b P-A fix round 1 (review H1): a named-account Pi chat's own words
+/// (`words`, the person's) are read first, by [`pi_refusal`], with the very
+/// text [`wrap`] gives, so `-e`/`--extension`/`-a`/`--approve` are refused
+/// for what they are before "not ready for pi". `wrap` keeps its own call,
+/// for a chat whose account is `agents.default`.
 pub(crate) fn named_account_refusal(
     b: &crate::agents::macos::off::Build<'_>,
     harness: &str,
     words: &[String],
     named: bool,
 ) -> Result<(), (u8, String)> {
-    let _ = words;
+    if named && harness == "pi" {
+        pi_refusal(words).map_err(not_starting)?;
+    }
     match crate::agents::macos::off::harness_refusal(b, harness, named) {
         Some(why) => Err((1, why)),
         None => Ok(()),
