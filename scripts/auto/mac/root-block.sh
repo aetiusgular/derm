@@ -963,6 +963,8 @@ LOCK=/private/var/db/derm-g2a-bridge.lock
 WORKTOP=/private/var/root
 TMPTOP=/private/tmp
 SWITCH=/private/etc/derm/test-bridge-walls-off
+AT=/private/var/at
+DERM_SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
 DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
 PERSON=derm-runner
 API=https://api.github.com
@@ -1011,15 +1013,15 @@ sip_on() {
 derm_inventory() {
 	inventory
 	printf '== derm places\n'
-	for d in $DERM_DIRS /private/etc/ssh/sshd_config.d/100-derm.conf "$SWITCH"; do
+	for d in $DERM_DIRS "$DERM_SSHD" "$SWITCH"; do
 		if [ -e "$d" ] || [ -L "$d" ]; then printf '%s present\n' "$d"; else printf '%s absent\n' "$d"; fi
 	done
 	printf '== cron and at\n'
-	for f in /private/var/at/cron.deny /private/var/at/at.deny; do
+	for f in "$AT/cron.deny" "$AT/at.deny"; do
 		if [ -f "$f" ]; then printf '%s %s %s\n' "$f" "$(ls -lO "$f" | awk '{print $1, $3, $4, $5}')" "$(shasum -a 256 "$f" | awk '{print $1}')"
 		else printf '%s absent\n' "$f"; fi
 	done
-	ls -1 /private/var/at/tabs /private/var/at/jobs 2>&1 | sed 's/^/listing: /'
+	ls -1 "$AT/tabs" "$AT/jobs" 2>&1 | sed 's/^/listing: /'
 	printf '== pf\n'
 	[ -f /private/etc/pf.conf ] && printf '/private/etc/pf.conf %s\n' "$(shasum -a 256 /private/etc/pf.conf | awk '{print $1}')"
 	ls -1 /private/etc/pf.anchors 2>&1 | sed 's/^/pf.anchors: /'
@@ -1104,6 +1106,10 @@ log "inventory before: sha256 $(printf '%s\n' "$before" | shasum -a 256 | awk '{
 PH=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
 listing() { sudo -n -u "$PERSON" /usr/bin/find "$PH" -maxdepth 4 -mindepth 1 2>/dev/null | sort; }
 home_before=$(listing)
+# For M1-5 below: what derm's undo may leave was not there before.
+sshd_before=no
+{ [ -e "$DERM_SSHD" ] || [ -L "$DERM_SSHD" ]; } && sshd_before=yes
+deny_before=$(cat "$AT/cron.deny" "$AT/at.deny" 2>/dev/null)
 
 # 3. The artifact: no credential, HTTPS only, at most the pinned size.
 W=$(mktemp -d "$WORKTOP/derm-g2a-bridge.XXXXXX") || { why="mktemp"; exit 1; }
@@ -1151,6 +1157,35 @@ log "tests: exit $trc"
 counts=$(sed -n 's/^bridge-mac: \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$W/tests" | tail -n 1)
 { [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && log "LEFT: the switch file $SWITCH is there after the tests"
 
+# M1-5 (auto_M1.md items 10 and 87; G2a line 2, not fixed): on this Mac the
+# last undo left 100-derm.conf and the account's cron and at deny lines,
+# and Tony removed them as root by hand (6 Dec). Once derm and both accounts
+# are gone, the step removes exactly those, if they were not there before:
+# the drop-in only when it holds DenyGroups derm-agents alone; a deny line
+# only when it is one of the two accounts' names, by a rewrite in place
+# that keeps the file's owner, mode and flags. Each is named; nothing else
+# is touched.
+m15=""
+gone=yes
+for d in $DERM_DIRS; do { [ -e "$d" ] || [ -L "$d" ]; } && gone=no; done
+for a in derm-cim15 derm-cim15b; do id -u "$a" >/dev/null 2>&1 && gone=no; done
+if [ "$gone" = yes ]; then
+	if [ "$sshd_before" = no ] && [ -f "$DERM_SSHD" ] && [ ! -L "$DERM_SSHD" ] &&
+		[ "$(grep -v '^[[:space:]]*#' "$DERM_SSHD" | grep -v '^[[:space:]]*$')" = "DenyGroups derm-agents" ]; then
+		rm -f "$DERM_SSHD" && m15="$m15 $DERM_SSHD"
+	fi
+	for f in cron.deny at.deny; do
+		for a in derm-cim15 derm-cim15b; do
+			[ -f "$AT/$f" ] && [ ! -L "$AT/$f" ] || continue
+			printf '%s\n' "$deny_before" | grep -qx "$a" && continue
+			grep -qx "$a" "$AT/$f" || continue
+			grep -vx "$a" "$AT/$f" >"$W/deny"
+			if cat "$W/deny" >"$AT/$f"; then m15="$m15 $AT/$f:$a"; else log "LEFT: $a in $AT/$f: the rewrite was refused"; fi
+		done
+	done
+fi
+[ -n "$m15" ] && log "M1-5: derm's undo left these, and the step removed them:$m15"
+
 # 6. The person's derm state, then the inventory after.
 for d in "$PH/Library/Application Support/derm" "$PH/.derm" "$PH/.config/derm"; do
 	printf '%s\n' "$home_before" | grep -qxF "$d" && continue
@@ -1179,6 +1214,7 @@ np=${counts% *} nf=${counts#* }
 [ -n "$counts" ] || np="?" nf="?"
 if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null && [ "$same" = yes ]; then
 	verdict=PASS why="$np passed, 0 failed; inventory equal"
+	[ -n "$m15" ] && why="$why once the step removed what derm's undo left (M1-5):$m15"
 else
 	why="$np passed, $nf failed, tests exit $trc; inventory equal: $same"
 fi
