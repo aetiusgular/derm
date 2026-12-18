@@ -1013,3 +1013,47 @@ fn g2b_f_r3_f4_no_config_folder_no_block_pins() {
         assert!(said.ends_with("; not starting the harness"), "{said}");
     }
 }
+
+/// L-F fix round 6 (CI 50237058424, root-macos-chat on macos-26 and
+/// xcode-27): Apple's tool shims in `/usr/bin` (`python3`, `git`, ...) look
+/// the real tool up through Xcode's `libxcrun`, which keeps its answers in
+/// `xcrun_db` under the account's own Darwin temporary folder
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, which does not take `TMPDIR` but as
+/// a fallback: Libc `gen/confstr.c`). The chat's profile closes that folder,
+/// so every call printed "couldn't create cache file
+/// '/var/folders/.../T/xcrun_db-...' (errno=Operation not permitted)".
+/// `libxcrun` takes the file's path from the variable `xcrun_db` when it is
+/// absolute ("environment variable 'xcrun_db' is not absolute, ignoring",
+/// the library's own strings), so every chat, of a project or not, gets
+/// one in its own TMPDIR: a write root already, the chat's alone, gone with
+/// the chat. A constant, which the plan cannot move. No profile change.
+#[test]
+fn g2b_f_r6_xcruns_cache_is_the_chats_own_tmpdir() {
+    let want = format!("{DIR}/tmp/xcrun_db");
+    let plan: Vec<(String, String)> = vec![("xcrun_db".to_string(), format!("{PHOME}/xcrun_db"))];
+    for (store, codex_home) in [(CLAUDE_STORE, None), (CODEX_STORE, Some(CODEX_HOME))] {
+        let env = r3_env(store, codex_home, &plan);
+        assert_eq!(
+            r3_all(&env, "xcrun_db"),
+            [want.as_str()],
+            "{store}: {env:?}"
+        );
+        let tmp = r3_all(&env, "TMPDIR");
+        assert_eq!(tmp, [format!("{DIR}/tmp").as_str()], "{store}");
+        assert!(want.starts_with('/') && want.starts_with(&format!("{}/", tmp[0])));
+    }
+    // A chat with no project home (the helper's own transport tests) too.
+    let env = chat_env(&ChatEnvSpec {
+        account: "derm-max",
+        home: HOME,
+        chat: CHAT,
+        chat_dir: DIR,
+        project_home: None,
+        codex_home: None,
+        store: CLAUDE_STORE,
+        token: TOKEN,
+        plan_env: &plan,
+    })
+    .expect("the chat's environment");
+    assert_eq!(r3_all(&env, "xcrun_db"), [want.as_str()], "{env:?}");
+}

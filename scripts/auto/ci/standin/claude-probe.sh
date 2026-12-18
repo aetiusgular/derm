@@ -61,14 +61,23 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = redirects ]; then
 	# there is none on PATH, or where it is Apple's shim and says there are
 	# no developer tools (root checks that outside the chat); any other
 	# failure is "failed", with its words.
+	# L-F fix round 6: Python's answer is its stdout alone, and what went
+	# to stderr (Apple's shim and xcrun say their errors there) is its own
+	# line, so neither hides the other; a failure says both.
+	say "lfb-env-xcrun_db=$(printenv xcrun_db || echo UNSET)"
 	if ! command -v python3 >/dev/null 2>&1; then
 		say "lfb-py-userbase=absent no python3 on PATH"
-	elif o="$(python3 -c 'import site; print(site.getuserbase())' 2>&1)"; then
-		say "lfb-py-userbase=$(lfb1 "$o")"
-	elif printf '%s' "$o" | grep -qi 'no developer tools were found'; then
-		say "lfb-py-userbase=absent no developer tools: $(lfb1 "$o")"
 	else
-		say "lfb-py-userbase=failed $(lfb1 "$o")"
+		pe="$TMPDIR/lfb-py.err"
+		if o="$(python3 -c 'import site; print(site.getuserbase())' 2>"$pe")"; then
+			say "lfb-py-userbase=$(lfb1 "$o")"
+		elif grep -qi 'no developer tools were found' "$pe"; then
+			say "lfb-py-userbase=absent no developer tools: $(lfb1 "$(cat "$pe")")"
+		else
+			say "lfb-py-userbase=failed $(lfb1 "$o $(cat "$pe")")"
+		fi
+		if [ -s "$pe" ]; then say "lfb-py-stderr=$(lfb1 "$(cat "$pe")")"; else say "lfb-py-stderr=none"; fi
+		rm -f "$pe"
 	fi
 	exit 0
 fi

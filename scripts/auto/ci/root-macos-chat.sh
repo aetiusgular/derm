@@ -1651,7 +1651,26 @@ if [ -n "$LFP" ]; then
 		fi
 	else
 		lfs "lfb-py-userbase=$LFC/python$" "$LFB" "round 3: Python's site.getuserbase() is the cache folder's python"
+		# L-F fix round 6 (CI 50237058424): Apple's /usr/bin shims find
+		# the tool through libxcrun, whose lookup cache was the account's
+		# Darwin temporary folder, closed to the chat, so each call printed
+		# "couldn't create cache file ... (errno=Operation not permitted)".
+		# chat_env now names the chat's own TMPDIR's xcrun_db. Anything
+		# else python3 says on stderr is shown as a note, never hidden.
+		if grep -q "^S lfb-py-stderr=.*couldn't create cache file" "$LFB"; then
+			bad "round 6: python3 in the chat still cannot write xcrun's cache: $(grep -m1 '^S lfb-py-stderr=' "$LFB" | cut -c1-300)"
+		else
+			ok "round 6: python3 in the chat writes xcrun's cache (no \"couldn't create cache file\")"
+		fi
+		if ! grep -q '^S lfb-py-stderr=' "$LFB"; then
+			bad "round 6: the stand-in did not report python3's stderr"
+		elif ! grep -q '^S lfb-py-stderr=none$' "$LFB"; then
+			note "round 6: python3 in the chat wrote to stderr: $(grep -m1 '^S lfb-py-stderr=' "$LFB" | cut -c1-300)"
+		fi
 	fi
+	# L-F fix round 6: every chat's xcrun_db is a file in its own TMPDIR
+	# (a write root, the chat's alone), never the account's shared folder.
+	lfs "lfb-env-xcrun_db=$H/chats/[^/]*/tmp/xcrun_db$" "$LFB" "round 6: xcrun_db is a file in the chat's own TMPDIR"
 	if [ "$(lf_code "$LFB")" = none ] || ! grep -q '^S user=' "$LFB"; then lf_show "$LFB"; fi
 	install -o root -g wheel -m 0755 "$S/lfb-claude.was" "$LIB/bin/claude"
 	rm -f "$S/lfb-claude.was"

@@ -28,22 +28,19 @@ jobs:
             grep -E -A4 "^test .* FAILED|panicked at" test.log | head -60 | sed 's/^/::error::/'
             exit 1
           }
-      # G2b L-F decision 48 (lane review B L-5): the test build's model seam
-      # is compiled only with macos-accounts-test, so `cargo test` above
-      # never runs its unit test. It is not macOS-only (run/user/macos is
-      # built on every system; the file's only cfg is the feature), so it
-      # runs here. A filter that matches nothing runs 0 tests and passes:
-      # the step fails unless exactly this test ran and passed.
-      - name: model seam (feature macos-accounts-test)
+      # G2b L-F decision 48 (lane review B L-5): the model seam's unit test
+      # must run in CI. Since L-F fix round 6 the seam's logic and its test
+      # are in model_seam_core.rs, compiled into every test build, so
+      # `cargo test` above runs it with no feature: only root-macos builds
+      # macos-accounts-test (packaging/macos-accounts-off.test.ts). A test
+      # that is renamed or compiled out would pass by its absence: this step
+      # fails unless it ran and passed in that log.
+      - name: model seam (its unit test ran)
         shell: bash
         run: |
-          set -o pipefail
-          t=run::user::macos::model_seam::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap
-          log="${RUNNER_TEMP:-/tmp}/model-seam.log"
-          cargo test -p derm-cli --bin derm --features macos-accounts-test -- --exact "$t" 2>&1 | tee "$log"
-          grep -Fxq "test $t ... ok" "$log" \
-            && grep -Eq '^test result: ok\. 1 passed; 0 failed; ' "$log" \
-            || { echo "::error::$t did not run as exactly one passing test"; exit 1; }
+          t=run::user::macos::model_seam_core::tests::only_a_loopback_url_is_taken_and_it_replaces_the_tap
+          grep -Fxq "test $t ... ok" test.log \
+            || { echo "::error::$t did not run and pass in cargo test"; exit 1; }
       # What a hook trusts, with a scratch home in the user record: each test
       # runs in a mount namespace of its own, so as root. The account's case
       # also runs as the account under bubblewrap, which needs the user

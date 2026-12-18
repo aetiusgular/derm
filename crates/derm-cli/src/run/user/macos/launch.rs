@@ -961,6 +961,19 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
             "CLAUDE_CODE_TMPDIR".into(),
             format!("{}/tmp", spec.chat_dir),
         ),
+        // L-F fix round 6 (CI 50237058424): Apple's `/usr/bin` tool shims
+        // (`python3`, `git`, ...) find the real tool through Xcode's
+        // `libxcrun`, which keeps a lookup cache, `xcrun_db`, in the
+        // account's own Darwin temporary folder (`confstr(
+        // _CS_DARWIN_USER_TEMP_DIR)`, not `TMPDIR`: Libc `gen/confstr.c`).
+        // This profile closes that folder, so every shim call printed
+        // "couldn't create cache file ... (errno=Operation not permitted)".
+        // `libxcrun` takes the file from `xcrun_db` when its value is
+        // absolute (its own strings: "environment variable 'xcrun_db' is
+        // not absolute, ignoring"; prior art: sandcastle's Seatbelt
+        // sandbox). The chat's TMPDIR: a write root already, this chat's
+        // alone, so no folder opens and no chat reads another's cache.
+        ("xcrun_db".into(), format!("{}/tmp/xcrun_db", spec.chat_dir)),
         ("LANG".into(), LANG.into()),
         ("TERM".into(), TERM.into()),
         ("DERM_CHAT_ID".into(), spec.chat.into()),

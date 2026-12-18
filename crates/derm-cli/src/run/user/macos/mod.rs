@@ -45,6 +45,10 @@ pub(crate) mod managed;
 /// G2b L-F, decision 48: the test build's model seam (compiled out of a
 /// default build whole, by its own inner `cfg`).
 pub(crate) mod model_seam;
+/// L-F fix round 6: the seam's logic without its variable's name, compiled
+/// into a test build and a feature build only (its own inner `cfg`), so its
+/// unit test runs in every `cargo test`.
+pub(crate) mod model_seam_core;
 /// The root-only `derm agents macos-run-as` entry and `FreshDrop`, lane
 /// B2's `SessionDrop` (design p3c (a), part 3 slice d).
 pub(crate) mod run_as;
@@ -214,7 +218,8 @@ pub(crate) struct ChatEnvSpec<'a> {
 /// The environment the helper gives the harness, built from constants,
 /// `spec` and the kept names of `spec.plan_env` alone (the helper reads none
 /// of its own). The constants (`HOME`, `USER`, `LOGNAME` the account's;
-/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder,
+/// `PATH` of root-owned folders; `SHELL`, `TMPDIR` in the chat's folder
+/// and, since L-F fix round 6, `xcrun_db` in that TMPDIR,
 /// `LANG`, `TERM`, `DERM_CHAT_ID`, `DERM_CHAT_TOKEN_FILE`,
 /// `CLAUDE_SECURESTORAGE_CONFIG_DIR`; since G2b decision 40 (b),
 /// `LESSHISTFILE=-`, git's identity, the account's, by `GIT_AUTHOR_*` and
