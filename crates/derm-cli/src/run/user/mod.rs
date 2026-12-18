@@ -212,10 +212,7 @@ pub(crate) fn chat_account(
     // C34 (a): the variable does not take a named account's chat off its
     // account, where it would run with no domain at all.
     if let (true, Some(slug)) = (run_as_you(), flag) {
-        return Err((
-            1,
-            format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
-        ));
+        return Err(run_as_you_beside(slug));
     }
     if boundary != "none" || run_as_you() {
         return Ok(None);
@@ -478,6 +475,18 @@ pub(super) extern "C" fn finish_at_exit() {
     sign_in::finish_sign_in_route();
     #[cfg(target_os = "macos")]
     macos::wire::finish_at_exit();
+}
+
+/// C34 (a)'s refusal of `DERM_RUN_AS=you` beside `--account <slug>`: the
+/// chat names an agent account, and the variable would run it as the
+/// person. Linux's `chat_account` and macOS's `wire::chat_account` (G2b
+/// L-E fix 2, N-1) say the same words.
+#[cfg(unix)]
+pub(crate) fn run_as_you_beside(slug: &str) -> (u8, String) {
+    (
+        1,
+        format!("{RUN_AS_VAR}=you runs a chat as you, and --account {slug} names an agent account; leave one out; not starting the harness"),
+    )
 }
 
 #[cfg(unix)]

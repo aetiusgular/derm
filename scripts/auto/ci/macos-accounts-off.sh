@@ -12,7 +12,9 @@
 # nothing, every check below is the off-check as before. With a stage lifted
 # (G2b line 10, Tony's yes, `LIFTED` in agents/macos/off.rs), the default
 # build gets past the table for each harness it lifts, each check naming
-# what stops it next; refuses every other harness with the words above and
+# what stops it next, with no account and with one it installed itself, and
+# refuses DERM_RUN_AS=you beside --account for it in Linux's words (C34 (a),
+# fix 2); refuses every other harness with the words above and
 # its stage, with no account and with one it installed itself (the path a
 # person's Mac takes after the lift), the root helper against the real
 # pinned copies included; and refuses CI's echo stand-in by its hash. The
@@ -93,18 +95,30 @@ system_now() {
 	ls -l /private/etc/sudoers.d /private/etc/ssh/sshd_config.d /Library/LaunchDaemons /usr/lib/cron 2>&1
 	pfctl -a com.apple/derm-agents -s rules 2>/dev/null
 }
-# $1 what, $2 words the refusal holds besides OFF ("" for none), then the
-# command. Refused with OFF and $2, not exit 0, nothing ran, nothing on the
-# system changed.
-refused() {
-	local what="$1" more="$2" out code; shift 2
+# $1 what, $2 the exit code wanted ("" for any but 0), $3 and $4 words the
+# refusal holds ("" for none), then the command. Not exit 0 (exit $2 if
+# named), nothing ran as the person, nothing on the system changed, $3 and
+# $4 said. Fix 2 (review R-1): `refused` without OFF, for a lifted build's
+# refusals that are not the table's.
+refused_by() {
+	local what="$1" want="$2" w1="$3" more="$4" out code; shift 4
 	rm -f "$S/log/ran"; system_now >"$S/before"
 	out="$("$@" 2>&1)"; code=$?
 	system_now >"$S/after"
-	if [ "$code" != 0 ] && [ ! -e "$S/log/ran" ] && cmp -s "$S/before" "$S/after" && case "$out" in *"$OFF"*) true ;; *) false ;; esac && case "$out" in *"$more"*) true ;; *) false ;; esac; then ok "$what: refused"; else
+	if [ "$code" != 0 ] && { [ -z "$want" ] || [ "$code" = "$want" ]; } && [ ! -e "$S/log/ran" ] && cmp -s "$S/before" "$S/after" && case "$out" in *"$w1"*) true ;; *) false ;; esac && case "$out" in *"$more"*) true ;; *) false ;; esac; then ok "$what: refused"; else
 		bad "$what: exit $code, ran as: $(cat "$S/log/ran" 2>/dev/null | tr '\n' ' '), system changed: $(cmp -s "$S/before" "$S/after" && echo no || echo yes)${more:+, wanted: $more}"
 		printf '%s\n' "$out" | tail -3 | cut -c1-400 | sed 's/^/    /'
 	fi
+}
+# $1 what, $2 words the refusal holds besides OFF ("" for none), then the
+# command. Refused with OFF and $2, not exit 0, nothing ran, nothing on the
+# system changed.
+refused() { local what="$1" more="$2"; shift 2; refused_by "$what" "" "$OFF" "$more" "$@"; }
+# Fix 2 (review R-4): $1 whose install; its undo leaves no account, no
+# $LIB and no $REG.
+undone() {
+	local out
+	out="$(undo)" && ! dscl . -read "/Users/$A" >/dev/null 2>&1 && [ ! -e "$LIB" ] && [ ! -e "$REG" ] && ok "$1: its undo leaves nothing" || bad "$1: its undo: $(printf '%s' "$out" | tail -5 | tr '\n' ';')"
 }
 # $1 what, then the command: refused with OFF (the base's check).
 off() { local what="$1"; shift; refused "$what" "" "$@"; }
@@ -165,7 +179,10 @@ lifted_checks() {
 	settings ""
 	for h in claude-code codex pi; do
 		if lifted "$h"; then
+			# C34 (a), on macOS too since fix 2 (N-1): DERM_RUN_AS=you beside
+			# --account, in Linux's words (`run_as_you_beside`, run/user/mod.rs).
 			opened "$h: --account, no account here" "no agent accounts are set up here" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
+			refused_by "$h: --account, DERM_RUN_AS=you" "" "" "DERM_RUN_AS=you runs a chat as you, and --account $SLUG names an agent account; leave one out" derm DERM_RUN_AS=you "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
 			opened "$h: derm agents login, no terminal" "a sign-in needs you at a terminal" derm "$D" agents login "$h" --account "$SLUG"
 		else
 			refused "$h: --account" "$(staged "$h")" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
@@ -180,11 +197,15 @@ lifted_checks() {
 # an account itself, as a person's Mac does after the lift (its ask answered
 # by the table, `macos-install`, `macos-harness-take` with the real pins
 # only). With it here: no account named is not a chat as the person; each
-# harness the build does not lift is refused with its stage at `--account`,
-# `DERM_RUN_AS=you` and `agents.default`; and the root helper, the default
-# build's own, refuses its chat start (and Codex's sign-in) against the
-# real pinned copies the install put in: the pin passes, then the table.
-# Its own undo. I until the lift's own CI run.
+# harness the build lifts gets past the table at `--account` and
+# `agents.default` to what stops it next with no daemon (fix 2, review R-2),
+# and `DERM_RUN_AS=you` beside `--account` is refused in Linux's words, not
+# run as the person (fix 2, N-1); each harness the build does not lift is
+# refused with its stage at `--account`, `DERM_RUN_AS=you` and
+# `agents.default`; and the root helper, the default build's own, refuses
+# its chat start (and Codex's sign-in) against the real pinned copies the
+# install put in: the pin passes, then the table. Its own undo, checked
+# (fix 2, review R-4). I until the lift's own CI run.
 lifted_account() {
 	local h prog
 	echo "== the default build that lifts:$LIFTED installs an account (the person's path after the lift)"
@@ -194,7 +215,15 @@ lifted_account() {
 	fi
 	opened "an account is here: no --account, no default" "this machine has agent accounts" derm "$D" run claude-code --boundary none --no-daemon
 	for h in claude-code codex pi; do
-		lifted "$h" && continue
+		if lifted "$h"; then
+			# wrap's stop after the table with --no-daemon (run/user/macos/wire.rs).
+			opened "an account is here, $h: --account" "runs one project's chats at a time" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
+			refused_by "an account is here, $h: --account, DERM_RUN_AS=you" "" "" "DERM_RUN_AS=you runs a chat as you, and --account $SLUG names an agent account; leave one out" derm DERM_RUN_AS=you "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
+			settings ",\"agents\":{\"default\":\"$SLUG\"}"
+			opened "an account is here, $h: agents.default" "runs one project's chats at a time" derm "$D" run "$h" --boundary none --no-daemon
+			settings ""
+			continue
+		fi
 		refused "an account is here, $h: --account" "$(staged "$h")" derm "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
 		refused "an account is here, $h: --account, DERM_RUN_AS=you" "$(staged "$h")" derm DERM_RUN_AS=you "$D" run "$h" --account "$SLUG" --boundary none --no-daemon
 		settings ",\"agents\":{\"default\":\"$SLUG\"}"
@@ -207,7 +236,7 @@ lifted_account() {
 		refused "the helper's chat start, $h, its real pinned copy" "$(staged "$h")" helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/$h" --plan "$S/cplan" -- "$prog" x
 	done
 	lifted codex || refused "the helper's sign-in, codex, its real pinned copy" "$(staged codex)" helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" login --device-auth
-	undo >/dev/null
+	undone "the default build's own install"
 }
 
 echo "== macOS agent accounts are off (G1 line 5)"
@@ -252,11 +281,11 @@ if [ -z "$LIFTED" ]; then
 off "the helper's chat start" helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/codex" --plan "$S/cplan" -- "$LIB/bin/codex" x
 off "the helper's sign-in" helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" login --device-auth
 else
-	out="$(helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/codex" --plan "$S/cplan" -- "$LIB/bin/codex" x 2>&1)"; code=$?
-	case "$code:$out" in
-	1:*"derm-macos-account: refused: "*"is not the pinned copy of codex"*) ok "the lifted default build refuses CI's stand-in at a chat start by its hash, before the table" ;;
-	*) bad "the lifted default build's chat start of CI's stand-in: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-400)" ;;
-	esac
+	# Fix 2 (review R-1): through refused_by, so nothing ran as the person
+	# and nothing on the system changed, as `off` checks while nothing is
+	# lifted; the sign-in too.
+	refused_by "the lifted default build: the helper's chat start of CI's stand-in, by its hash, before the table" 1 "derm-macos-account: refused: " "is not the pinned copy of codex" helper --account "$A" --home "$H" --chat c1 --chat-dir "$H/chats/c1" --store "$H/signin/codex" --plan "$S/cplan" -- "$LIB/bin/codex" x
+	refused_by "the lifted default build: the helper's sign-in of CI's stand-in, by its hash, before the table" 1 "derm-macos-account: refused: " "is not the pinned copy of codex" helper --login --account "$A" --home "$H" --store "$H/signin/codex" --plan "$S/lplan" -- "$LIB/bin/codex" login --device-auth
 fi
 # Changed assertion (G2a line 4, S2 a), recorded: this was "the helper's
 # sign-out runs" (the stand-in printed "logout"). The helper now checks a

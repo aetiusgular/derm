@@ -30,14 +30,20 @@ const DROP_WAIT: Duration = Duration::from_secs(15);
 
 /// The account a chat runs as on macOS: `--account`, else `agents.default`,
 /// else none when C1 names no account (or is not there), else a refusal.
-/// `None` under a boundary and with `DERM_RUN_AS=you`. C1 is read with its
-/// trust checks (root's, every folder from `/` root's, no link).
+/// `None` under a boundary and with `DERM_RUN_AS=you`, which beside a named
+/// `--account` is refused first, in Linux's words, in every build (C34 (a);
+/// G2b L-E fix 2, N-1: a lifted build would otherwise run that chat as the
+/// person). C1 is read with its trust checks (root's, every folder from `/`
+/// root's, no link).
 pub(crate) fn chat_account(
     boundary: &str,
     flag: Option<&str>,
     home: &str,
     run_as_you: bool,
 ) -> Result<Option<Account>, (u8, String)> {
+    if let (true, Some(slug)) = (run_as_you, flag) {
+        return Err(crate::run::user::run_as_you_beside(slug));
+    }
     if boundary != "none" || run_as_you {
         return Ok(None);
     }
