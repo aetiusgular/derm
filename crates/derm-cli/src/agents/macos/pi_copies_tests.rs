@@ -476,6 +476,344 @@ fn derm_pis_installed_tree_is_this_derms() {
     derm_pi_digest_of(&lib.join("derm-pi"), &trust(&d)).unwrap();
 }
 
+// Fix round 1 (review M1): `check` past the node, through `check_with`
+// with pins of the test's own bytes; each part's refusal word for word, the
+// order, and one pass on a good tree.
+
+const REINSTALL: &str = "derm's installer puts it there (packaging/macos/agent-user/install.sh)";
+
+/// A tree `check_with` passes: [`installed`] with a re-signed-shaped node
+/// (the real CodeDirectory with `CS_RUNTIME`, this derm's entitlements),
+/// and `(node bytes, node sha256, package tree digest)` of exactly it.
+fn good_tree(d: &Dir) -> (PathBuf, u64, String, String) {
+    use sha2::{Digest, Sha256};
+    let sb = superblob(&[
+        (0, cd(CS_RUNTIME | CS_ADHOC)),
+        (5, xml_blob(&entitlements_plist())),
+    ]);
+    let node = macho(&sb);
+    let lib = installed(d, &node);
+    let h: String = Sha256::digest(&node)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect();
+    let tree = tree_digest(&lib.join("pi/pkg"), &trust(d)).unwrap();
+    (lib, node.len() as u64, h, tree)
+}
+
+fn refusal(lib: &Path, why: &str) -> String {
+    format!("no pinned copy of pi in {}: {why}", lib.display())
+}
+
+#[test]
+fn m1_the_start_check_passes_a_tree_of_its_pins() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let pins = PiPins {
+        node: Some((n, &h)),
+        pkg_tree: &tree,
+    };
+    check_with(&lib, &trust(&d), &pins).unwrap();
+}
+
+#[test]
+fn m1_check_is_check_with_the_real_pins() {
+    assert_eq!(
+        PiPins::real(),
+        PiPins {
+            node: NODE_PIN.resigned,
+            pkg_tree: PI_PIN.tree_sha256,
+        }
+    );
+    let d = dir();
+    let (lib, ..) = good_tree(&d);
+    let t = trust(&d);
+    assert_eq!(check(&lib, &t), check_with(&lib, &t, &PiPins::real()));
+}
+
+#[test]
+fn m1_each_part_that_is_not_its_pin_is_refused_by_name() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let pins = PiPins {
+        node: Some((n, &h)),
+        pkg_tree: &tree,
+    };
+    let l = lib.display().to_string();
+    // The wrapper changed by one byte.
+    let mut w = wrapper_text().into_bytes();
+    w[3] ^= 1;
+    put(&lib.join("bin/pi"), &w, 0o755);
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!("{l}/bin/pi is not derm's Pi wrapper; {REINSTALL}")
+        )
+    );
+    put(&lib.join("bin/pi"), wrapper_text().as_bytes(), 0o755);
+    check_with(&lib, &t, &pins).unwrap();
+    // The node's signature: the official node (get-task-allow).
+    let good_node = std::fs::read(lib.join("pi/node")).unwrap();
+    put(&lib.join("pi/node"), &macho(SIG), 0o755);
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            "Pi's node at /usr/local/lib/derm/pi/node carries the entitlement \
+             com.apple.security.get-task-allow, which lets a process of its user take its task \
+             port; derm's installer re-signs node without it \
+             (packaging/macos/agent-user/install.sh)"
+        )
+    );
+    // The node's signature: no hardened runtime.
+    let sb = superblob(&[(0, cd(CS_ADHOC)), (5, xml_blob(&entitlements_plist()))]);
+    put(&lib.join("pi/node"), &macho(&sb), 0o755);
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            "Pi's node at /usr/local/lib/derm/pi/node is not signed with the hardened runtime \
+             (CodeDirectory flags [2])"
+        )
+    );
+    // The node's pin: one byte more.
+    let mut more = good_node.clone();
+    more.push(0);
+    put(&lib.join("pi/node"), &more, 0o755);
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!(
+                "{l}/pi/node is not Pi's pinned node ({} bytes); {REINSTALL}",
+                n + 1
+            )
+        )
+    );
+    // The node's pin: the same size, its last byte changed (still a
+    // signature that passes, so only the sha256 refuses).
+    let mut other = good_node.clone();
+    *other.last_mut().unwrap() ^= 0x20;
+    put(&lib.join("pi/node"), &other, 0o755);
+    let oh: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(&other)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!("{l}/pi/node is not Pi's pinned node (sha256 {oh}); {REINSTALL}")
+        )
+    );
+    // No re-signed pin in this derm: the good node is refused too.
+    put(&lib.join("pi/node"), &good_node, 0o755);
+    let unpinned = PiPins {
+        node: None,
+        pkg_tree: &tree,
+    };
+    assert_eq!(
+        check_with(&lib, &t, &unpinned).unwrap_err(),
+        refusal(
+            &lib,
+            "no pinned re-signed node for Pi in this derm (G2b stage 3, PI-4t: T5 not settled)"
+        )
+    );
+    check_with(&lib, &t, &pins).unwrap();
+    // Pi's package: one file changed.
+    put(&lib.join("pi/pkg/package.json"), b"{ }", 0o644);
+    let pd = tree_digest(&lib.join("pi/pkg"), &t).unwrap();
+    assert_ne!(pd, tree);
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!("{l}/pi/pkg is not Pi 1.6.0's pinned package (tree {pd}); {REINSTALL}")
+        )
+    );
+    put(&lib.join("pi/pkg/package.json"), b"{}", 0o644);
+    check_with(&lib, &t, &pins).unwrap();
+    // derm-pi: one file changed.
+    put(
+        &lib.join("derm-pi/package.json"),
+        b"{\"name\":\"other\"}",
+        0o644,
+    );
+    let dd = tree_digest(&lib.join("derm-pi"), &t).unwrap();
+    assert_eq!(
+        check_with(&lib, &t, &pins).unwrap_err(),
+        refusal(
+            &lib,
+            &format!("{l}/derm-pi is not this derm's derm-pi (tree {dd}); {REINSTALL}")
+        )
+    );
+}
+
+#[test]
+fn m1_the_parts_are_checked_wrapper_node_package_then_derm_pi() {
+    let d = dir();
+    let (lib, n, h, tree) = good_tree(&d);
+    let t = trust(&d);
+    let pins = PiPins {
+        node: Some((n, &h)),
+        pkg_tree: &tree,
+    };
+    let mut w = wrapper_text().into_bytes();
+    w[3] ^= 1;
+    put(&lib.join("bin/pi"), &w, 0o755);
+    put(&lib.join("pi/node"), &macho(SIG), 0o755);
+    put(&lib.join("pi/pkg/package.json"), b"{ }", 0o644);
+    put(&lib.join("derm-pi/package.json"), b"{ }", 0o644);
+    let step = |want: &str| {
+        let e = check_with(&lib, &t, &pins).unwrap_err();
+        assert!(e.contains(want), "{want}: {e}");
+    };
+    step("not derm's Pi wrapper");
+    put(&lib.join("bin/pi"), wrapper_text().as_bytes(), 0o755);
+    step("get-task-allow");
+    let good = {
+        let sb = superblob(&[
+            (0, cd(CS_RUNTIME | CS_ADHOC)),
+            (5, xml_blob(&entitlements_plist())),
+        ]);
+        macho(&sb)
+    };
+    put(&lib.join("pi/node"), &good, 0o755);
+    step("pinned package");
+    put(&lib.join("pi/pkg/package.json"), b"{}", 0o644);
+    step("this derm's derm-pi");
+}
+
+// Fix round 1 (review M2): node's compile cache and jiti's file cache are
+// turned off inside Pi's process before Pi's bundle is imported, whatever
+// the environment says (V: node 22.23.5 `src/env.cc`
+// `Environment::EnableCompileCache` reads NODE_DISABLE_COMPILE_CACHE at the
+// call, and Pi's `dist/bundle/cli.js:4` calls `enableCompileCache()`; jiti
+// in Pi's `chunks/jiti-loader-GL4HJFAD.js` reads JITI_FS_CACHE at
+// `createJiti`, which Pi calls with no `fsCache` of its own).
+#[test]
+fn m2_the_wrapper_turns_off_the_compile_cache_and_jitis_cache_before_pis_bundle() {
+    assert_eq!(
+        wrapper_text(),
+        "#!/usr/local/lib/derm/pi/node --disable-sigusr1\n\
+         // derm's Pi (G2b stage 3): Pi 1.6.0 on its own node, which no other\n\
+         // program of a chat runs. Written by derm's installer; do not edit.\n\
+         \"use strict\";\n\
+         process.env.NODE_DISABLE_COMPILE_CACHE = \"1\";\n\
+         process.env.JITI_FS_CACHE = \"false\";\n\
+         import(\"/usr/local/lib/derm/pi/pkg/dist/bundle/cli.js\");\n"
+    );
+}
+
+// Fix round 1 (review L2): Pi is always Pi's four-part check; a stand-in
+// named `pi` (none exists today) cannot send Pi to G2a's one-file check.
+#[test]
+fn l2_a_stand_in_named_pi_does_not_route_pi_to_g2as_one_file_check() {
+    let d = dir();
+    let lib = installed(&d, b"");
+    let w = wrapper_text();
+    let standins: &[(&str, &[u8])] = &[("pi", w.as_bytes())];
+    let t = Trust {
+        standins,
+        ..trust(&d)
+    };
+    let e = super::super::harness_pins::check_installed(&lib.join("bin/pi"), &t).unwrap_err();
+    assert!(
+        e.starts_with(&refusal(&lib, "")),
+        "the wrapper passed as a stand-in: {e}"
+    );
+}
+
+// Fix round 1 (review L3): `into_place`.
+
+/// `<d>/lib` (with `bin/` when `bin`) and a work folder holding the four
+/// parts as `place` leaves them; returns (lib, work, the package folder).
+fn staged(d: &Dir, bin: bool) -> (PathBuf, PathBuf, PathBuf) {
+    let lib = d.0.join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    if bin {
+        std::fs::create_dir(lib.join("bin")).unwrap();
+    }
+    let work = lib.join(".pi.test");
+    put(&work.join("node"), b"node", 0o755);
+    put(&work.join("pi-x/package/package.json"), b"{}", 0o644);
+    put(&work.join("derm-pi/package.json"), b"{}", 0o644);
+    put(&work.join("pi.wrapper"), wrapper_text().as_bytes(), 0o755);
+    dirs_755(&lib);
+    mode(&work, 0o700);
+    let pkg = work.join("pi-x/package");
+    (lib, work, pkg)
+}
+
+#[test]
+fn l3_into_place_puts_each_part_in_and_takes_all_out_when_the_check_fails() {
+    let d = dir();
+    let (lib, work, pkg) = staged(&d, true);
+    let t = trust(&d);
+    into_place(&work, &pkg, &lib, &t, &|| Ok(())).unwrap();
+    assert_eq!(std::fs::read(lib.join("pi/node")).unwrap(), b"node");
+    assert!(lib.join("pi/pkg/package.json").is_file());
+    assert!(lib.join("derm-pi/package.json").is_file());
+    assert_eq!(
+        std::fs::read(lib.join("bin/pi")).unwrap(),
+        wrapper_text().as_bytes()
+    );
+    let d = dir();
+    let (lib, work, pkg) = staged(&d, true);
+    let e = into_place(&work, &pkg, &lib, &trust(&d), &|| Err("no".into())).unwrap_err();
+    assert_eq!(e, "no; Pi's copies were taken out again");
+    for p in ["pi", "derm-pi", "bin/pi"] {
+        assert!(std::fs::symlink_metadata(lib.join(p)).is_err(), "{p}");
+    }
+}
+
+#[test]
+fn l3_a_rename_failing_after_the_first_takes_every_part_out_again() {
+    // No `bin/` folder: the wrapper's rename, the last, fails after the
+    // node, the package and derm-pi went in.
+    let d = dir();
+    let (lib, work, pkg) = staged(&d, false);
+    let e = into_place(&work, &pkg, &lib, &trust(&d), &|| Ok(())).unwrap_err();
+    for p in ["pi", "derm-pi", "bin/pi"] {
+        assert!(
+            std::fs::symlink_metadata(lib.join(p)).is_err(),
+            "{p} was left after a failed rename: {e}"
+        );
+    }
+    assert!(e.contains("bin/pi"), "{e}");
+    assert!(e.ends_with("; Pi's copies were taken out again"), "{e}");
+}
+
+#[test]
+fn l3_a_pi_folder_that_is_a_link_is_refused_and_its_target_left_alone() {
+    let d = dir();
+    let (lib, work, pkg) = staged(&d, true);
+    let elsewhere = d.0.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    mode(&elsewhere, 0o700);
+    std::os::unix::fs::symlink(&elsewhere, lib.join("pi")).unwrap();
+    let e = into_place(&work, &pkg, &lib, &trust(&d), &|| Ok(())).unwrap_err();
+    assert!(e.contains("pi"), "{e}");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(
+        std::fs::metadata(&elsewhere).unwrap().mode() & 0o7777,
+        0o700,
+        "the link's target was chmodded: {e}"
+    );
+    // Nothing moved: the link is still a link, the parts still in work.
+    assert!(std::fs::symlink_metadata(lib.join("pi"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(work.join("node").is_file());
+    assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+}
+
 /// root-macos's T1 to T7 (`root-macos-pi.sh`): the helper's own profile for
 /// a Pi chat, written where `DERM_CI_PC_OUT` names, for an account home
 /// `DERM_CI_PC_HOME`, chat `DERM_CI_PC_CHAT` and loopback port

@@ -289,15 +289,36 @@ turn() {
 		chmod 0644 "$S/prof-$n"
 		pre="/usr/bin/sandbox-exec -f $S/prof-$n"
 	fi
-	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 NODE_DISABLE_COMPILE_CACHE=1 PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
+	as sh -c "cd '$h/chats/$n' && exec env -i HOME='$h/chats/$n' PATH='/usr/bin:/bin:/usr/sbin:/sbin:$NPMDIR' TMPDIR='$h/chats/$n/tmp' PI_CODING_AGENT_DIR='$h/chats/$n/agent' PI_OFFLINE=1 $TURN_ENV PC_TFP='$S/lf-tfp' PC_FORGE='$S/pc-forge' /usr/bin/perl -e 'alarm shift; exec @ARGV or exit 127' 180 $pre '$LIB/bin/pi' --no-approve --provider pcfake --model pc-model -p go </dev/null >'$h/out' 2>&1"
 	echo "exit=$?"
 }
+# The variables every turn adds (the M2 row takes NODE_DISABLE_COMPILE_CACHE
+# out, to show the wrapper sets it itself).
+TURN_ENV=NODE_DISABLE_COMPILE_CACHE=1
 install -o root -g wheel -m 0755 "$DERM_CI_TESTS" "$S/derm-tests"
 NPMDIR="$(dirname "$(as sh -lc 'command -v npm' 2>/dev/null)" 2>/dev/null)"
 note "npm for T6: ${NPMDIR:-none found}/npm"
 printf '%s\n' 'echo "T4 ran $(id -un)"' >"$S/cmds-t4"
 r="$(turn t4 "$S/cmds-t4")"
 if grep -q '"T4 ran ' "$U/home-t4/log" 2>/dev/null && grep -qx done "$U/home-t4/out" 2>/dev/null; then ok "T4: Pi 1.6.0 on the re-signed node runs a full turn (its bash tool ran; it answered)"; else bad "T4: $r: $(tail -3 "$U/home-t4/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300) log: $(head -c 300 "$U/home-t4/log" 2>/dev/null)"; fi
+
+# Fix round 1 (review M2): with neither variable in the environment, the
+# wrapper sets NODE_DISABLE_COMPILE_CACHE=1 and JITI_FS_CACHE=false inside
+# Pi's node before Pi's bundle calls enableCompileCache() (Pi's tool
+# commands inherit them, which is how this row reads them), and node writes
+# no compile cache under the chat's TMPDIR (node's default is
+# $TMPDIR/node-compile-cache).
+printf '%s\n' 'echo "M2 cc=${NODE_DISABLE_COMPILE_CACHE:-unset} jiti=${JITI_FS_CACHE:-unset}"' >"$S/cmds-m2"
+TURN_ENV=PC_M2=1
+r="$(turn m2 "$S/cmds-m2")"
+TURN_ENV=NODE_DISABLE_COMPILE_CACHE=1
+if ! grep -qx done "$U/home-m2/out" 2>/dev/null; then
+	bad "M2: Pi's turn did not run: $r: $(tail -3 "$U/home-m2/out" 2>/dev/null | tr '\n' ' ' | cut -c1-300)"
+elif grep -q 'M2 cc=1 jiti=false' "$U/home-m2/log" && [ ! -e "$U/home-m2/chats/m2/tmp/node-compile-cache" ]; then
+	ok "M2: the wrapper turns off node's compile cache and jiti's file cache itself; no cache under the chat's TMPDIR"
+else
+	bad "M2: $(grep -o 'M2 cc=[^ ]* jiti=[^ "\\]*' "$U/home-m2/log" | head -1); cache folder: $(ls -d "$U/home-m2/chats/m2/tmp/node-compile-cache" 2>&1)"
+fi
 
 echo "== G2b P-C: T1, T2, T3, T6 under the helper's profile for a Pi chat"
 # From Pi's own bash tool: its parent is Pi's node (bash.js spawns

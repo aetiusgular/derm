@@ -594,11 +594,37 @@ pub(crate) fn signature(f: &std::fs::File, len: u64) -> Result<Signature, String
 /// first that is not, after "no pinned copy of pi" (G2a's words for Pi
 /// with no pin, which its test 7 reads).
 pub(crate) fn check(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
-    check_parts(lib, t).map_err(|why| format!("no pinned copy of pi in {}: {why}", lib.display()))
+    check_with(lib, t, &PiPins::real())
+}
+
+/// The pins [`check`] reads for the parts derm cannot rebuild from its own
+/// bytes: the re-signed node's size and sha256 ([`NODE_PIN`]'s `resigned`)
+/// and Pi's package's tree digest ([`PI_PIN`]'s `tree_sha256`). A parameter
+/// so the tests can reach every part of the check (review M1); outside the
+/// tests it is always [`PiPins::real`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PiPins<'a> {
+    pub node: Option<(u64, &'a str)>,
+    pub pkg_tree: &'a str,
+}
+
+impl PiPins<'static> {
+    pub(crate) const fn real() -> Self {
+        PiPins {
+            node: NODE_PIN.resigned,
+            pkg_tree: PI_PIN.tree_sha256,
+        }
+    }
+}
+
+/// [`check`] against `pins`.
+pub(crate) fn check_with(lib: &Path, t: &Trust<'_>, pins: &PiPins<'_>) -> Result<(), String> {
+    check_parts(lib, t, pins)
+        .map_err(|why| format!("no pinned copy of pi in {}: {why}", lib.display()))
 }
 
 #[cfg(unix)]
-fn check_parts(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
+fn check_parts(lib: &Path, t: &Trust<'_>, pins: &PiPins<'_>) -> Result<(), String> {
     use super::harness_pins::{open_source, owned_file, stream, walk};
     use std::os::fd::AsRawFd;
     let reinstall = "derm's installer puts it there (packaging/macos/agent-user/install.sh)";
@@ -629,7 +655,7 @@ fn check_parts(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
     let size = owned_file(&f, &n, t.owner)?;
     super::acl::fd_only_denies(f.as_raw_fd(), &n)?;
     signature_ok(&signature(&f, size)?)?;
-    let Some((rbytes, rsha)) = NODE_PIN.resigned else {
+    let Some((rbytes, rsha)) = pins.node else {
         return Err(
             "no pinned re-signed node for Pi in this derm (G2b stage 3, PI-4t: T5 not settled)"
                 .into(),
@@ -651,7 +677,7 @@ fn check_parts(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
     // Pi's package and derm-pi: their tree digests.
     let p = lib.join("pi/pkg");
     let d = tree_digest(&p, t)?;
-    if d != PI_PIN.tree_sha256 {
+    if d != pins.pkg_tree {
         return Err(format!(
             "{} is not Pi {}'s pinned package (tree {d}); {reinstall}",
             p.display(),
@@ -670,7 +696,7 @@ fn check_parts(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
 }
 
 #[cfg(not(unix))]
-fn check_parts(_lib: &Path, _t: &Trust<'_>) -> Result<(), String> {
+fn check_parts(_lib: &Path, _t: &Trust<'_>, _pins: &PiPins<'_>) -> Result<(), String> {
     Err("Pi's root copies are macOS's".into())
 }
 
@@ -941,6 +967,31 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
     std::fs::write(w("pi.wrapper"), wrapper_text()).map_err(|e| e.to_string())?;
     std::fs::set_permissions(w("pi.wrapper"), std::fs::Permissions::from_mode(0o755))
         .map_err(|e| e.to_string())?;
+    into_place(&work.0, &pkg, lib, t, &|| check(lib, t))?;
+    let pi = lib.join("pi");
+    said.push_str(&format!(
+        "Pi {} at {}, derm-pi at {}, bin/pi: checked\n",
+        PI_PIN.version,
+        s(&pi.join("pkg")),
+        s(&lib.join("derm-pi"))
+    ));
+    Ok(said)
+}
+
+/// Puts the parts [`place`] built in `work` (`node`, `pkg`, `derm-pi`,
+/// `pi.wrapper`) into `lib` by rename; an old tree moves into `work`, which
+/// goes with it. Then `check` reads the result; what does not read back as
+/// its pins is taken out again.
+#[cfg(unix)]
+fn into_place(
+    work: &Path,
+    pkg: &Path,
+    lib: &Path,
+    t: &Trust<'_>,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    use super::harness_pins::walk;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     // Into place: each by rename; an old tree moves into the work folder,
     // which goes with it.
     let pi = lib.join("pi");
@@ -955,15 +1006,15 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
     walk(&pi, t)?;
     let swap = |from: &Path, to: &Path, old: &str| -> Result<(), String> {
         if std::fs::symlink_metadata(to).is_ok() {
-            std::fs::rename(to, w(old)).map_err(|e| format!("{}: {e}", to.display()))?;
+            std::fs::rename(to, work.join(old)).map_err(|e| format!("{}: {e}", to.display()))?;
         }
         std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
     };
-    std::fs::rename(w("node"), pi.join("node")).map_err(|e| e.to_string())?;
-    swap(&pkg, &pi.join("pkg"), "old-pkg")?;
-    swap(&dp, &lib.join("derm-pi"), "old-derm-pi")?;
-    std::fs::rename(w("pi.wrapper"), lib.join("bin/pi")).map_err(|e| e.to_string())?;
-    if let Err(why) = check(lib, t) {
+    std::fs::rename(work.join("node"), pi.join("node")).map_err(|e| e.to_string())?;
+    swap(pkg, &pi.join("pkg"), "old-pkg")?;
+    swap(&work.join("derm-pi"), &lib.join("derm-pi"), "old-derm-pi")?;
+    std::fs::rename(work.join("pi.wrapper"), lib.join("bin/pi")).map_err(|e| e.to_string())?;
+    if let Err(why) = check() {
         // What went in does not read back as its pins: none of it stays
         // (std's remove_dir_all does not follow links).
         let _ = std::fs::remove_file(lib.join("bin/pi"));
@@ -971,13 +1022,7 @@ pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, S
         let _ = std::fs::remove_dir_all(lib.join("derm-pi"));
         return Err(format!("{why}; Pi's copies were taken out again"));
     }
-    said.push_str(&format!(
-        "Pi {} at {}, derm-pi at {}, bin/pi: checked\n",
-        PI_PIN.version,
-        s(&pi.join("pkg")),
-        s(&lib.join("derm-pi"))
-    ));
-    Ok(said)
+    Ok(())
 }
 
 /// `derm agents macos-pi-place <cache>`: [`place`] as root from derm's root
