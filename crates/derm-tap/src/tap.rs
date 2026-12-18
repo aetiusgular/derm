@@ -500,6 +500,20 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
                 .map(|v| (n.as_str().to_string(), v.to_string()))
         })
         .collect();
+    // T3: the provider's id for the request, from the header its own client
+    // reads: `request-id` for Anthropic (`@anthropic-ai/sdk` 1.22.0
+    // `src/internal/parse.ts:160`, `src/core/api-promise.ts:100`),
+    // `x-request-id` for OpenAI (Codex 0.163.0
+    // `codex-api/src/sse/responses.rs:35, 59-63`; openai-python 3.73.0
+    // `_response.py:282`). Only an id's form is kept (case 114).
+    let id_header = match api {
+        Some(Api::AnthropicMessages) => Some("request-id"),
+        Some(Api::OpenAiResponses) | Some(Api::OpenAiChat) => Some("x-request-id"),
+        Some(Api::Gemini) | None => None,
+    };
+    rec.provider_request_id = id_header
+        .and_then(|h| resp_headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(h)))
+        .and_then(|(_, v)| crate::record::provider_request_id(v));
     let event_stream = resp_headers.iter().any(|(n, v)| {
         n.eq_ignore_ascii_case("content-type")
             && v.to_ascii_lowercase().starts_with("text/event-stream")
@@ -519,6 +533,7 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
         .and_then(|t| content::open(t, &chat.id, at, &suffix, "response").ok());
     let mut cut = false;
     let mut client_gone = false;
+    let mut first_byte_ms: Option<u64> = None;
     if has_body {
         let mut reader = resp.into_body().into_reader();
         let mut buf = vec![0u8; CHUNK];
@@ -526,6 +541,9 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if first_byte_ms.is_none() {
+                        first_byte_ms = Some(started.elapsed().as_millis() as u64);
+                    }
                     let bytes = &buf[..n];
                     if let (Some(p), Some(a)) = (parser.as_mut(), api) {
                         p.feed_at(bytes, now_ms());
@@ -590,6 +608,10 @@ fn handle(inner: &Inner, req: http::Request, w: &mut TcpStream, close: bool) -> 
         }
         rec.input_tokens = info.input_tokens;
         rec.output_tokens = info.output_tokens;
+        rec.cache_read_tokens = info.cache_read_tokens;
+        rec.cache_write_tokens = info.cache_write_tokens;
+        rec.stop_reason = info.stop_reason.clone();
+        rec.first_byte_ms = first_byte_ms;
         rec.tool_calls = info.calls.len() as u64;
         rec.response_form = info.form.map(|f| f.name());
         let streamed = info.read_as_stream;

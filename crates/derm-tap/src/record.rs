@@ -394,12 +394,22 @@ pub struct RequestRecord {
     pub upstream: String,
     pub model: String,
     pub status: Option<u16>,
+    /// Every input token, cached or not (`apis::ResponseInfo::input_tokens`):
+    /// the sum old readers know.
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// T3: the part of `input_tokens` read from the provider's cache, and
+    /// the part written to it.
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+    /// T3: why the model stopped, in the provider's word (`stop_word`).
     pub stop_reason: Option<String>,
+    /// T3: the provider's id for this request, from the response header its
+    /// own client reads; kept only when it has an id's form
+    /// (`provider_request_id`; case 114: never a header's value as such).
     pub provider_request_id: Option<String>,
+    /// T3: milliseconds from the tap's start on the request to the first
+    /// byte of the reply's body; `None` when no body byte came.
     pub first_byte_ms: Option<u64>,
     pub duration_ms: u64,
     pub tools_offered: u64,
@@ -422,6 +432,20 @@ impl RequestRecord {
         d.insert("status".into(), json!(self.status));
         d.insert("inputTokens".into(), json!(self.input_tokens));
         d.insert("outputTokens".into(), json!(self.output_tokens));
+        d.insert("cacheReadTokens".into(), json!(self.cache_read_tokens));
+        d.insert("cacheWriteTokens".into(), json!(self.cache_write_tokens));
+        d.insert(
+            "stopReason".into(),
+            json!(self.stop_reason.as_deref().map(stop_word)),
+        );
+        d.insert(
+            "providerRequestId".into(),
+            json!(self
+                .provider_request_id
+                .as_deref()
+                .and_then(provider_request_id)),
+        );
+        d.insert("firstByteMs".into(), json!(self.first_byte_ms));
         d.insert("durationMs".into(), json!(self.duration_ms));
         d.insert("toolsOffered".into(), json!(self.tools_offered));
         d.insert("toolCalls".into(), json!(self.tool_calls));
@@ -463,9 +487,38 @@ impl RequestRecord {
     }
 }
 
-/// T3 red-test stub.
-pub fn provider_request_id(_value: &str) -> Option<String> {
-    None
+/// The longest provider request id kept. Anthropic's look like
+/// `req_018EeWyXxfu5pfWkrYcMdjWG` (https://platform.claude.com/docs/en/api/errors,
+/// "Request ID"); OpenAI's are `req_` and 32 hex digits.
+pub const MAX_REQUEST_ID: usize = 128;
+/// The longest stop reason kept.
+pub const MAX_STOP_WORD: usize = 64;
+
+/// An id's characters: ASCII letters, digits, `_`, `-`, `.` and `:`.
+fn id_chars(text: &str) -> bool {
+    text.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
+/// A provider request id from a response header's value, kept only when the
+/// whole value has an id's form (`id_chars`, 1 to `MAX_REQUEST_ID` bytes):
+/// a header that carries anything else (a credential, a list, a line break,
+/// prose) is not kept at all, never cut down to a part (case 114, C-G5-7).
+pub fn provider_request_id(value: &str) -> Option<String> {
+    (!value.is_empty() && value.len() <= MAX_REQUEST_ID && id_chars(value))
+        .then(|| value.to_string())
+}
+
+/// A stop reason as the record keeps it: the provider's word when it is one
+/// (`id_chars`, 1 to `MAX_STOP_WORD` bytes; every documented value is, such
+/// as `end_turn`, `tool_use`, `max_output_tokens`, `tool_calls`), else
+/// `other`, so an upstream's text never reaches the record.
+pub fn stop_word(text: &str) -> String {
+    if !text.is_empty() && text.len() <= MAX_STOP_WORD && id_chars(text) {
+        text.to_string()
+    } else {
+        "other".to_string()
+    }
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.

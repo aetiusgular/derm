@@ -490,7 +490,7 @@ fn sdk_stream(name: &str) -> Vec<u8> {
 fn cut_before(stream: &[u8], before: &str) -> Vec<u8> {
     let text = std::str::from_utf8(stream).unwrap();
     let at = text.find(&format!("event: {before}\n")).unwrap();
-    text[..at].as_bytes().to_vec()
+    text.as_bytes()[..at].to_vec()
 }
 
 /// The Python SDK's `assert_message_delta_fields_response`: a final
@@ -821,4 +821,14 @@ fn t3_a_stop_reason_that_is_not_a_word_is_kept_as_other() {
     let body = json!({"type":"message","content":[],"stop_reason":null});
     let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
     assert_eq!(info.stop_reason, None);
+}
+
+/// The counts are the upstream's numbers: a hostile one cannot overflow the
+/// sum (before T3 `input + cached` could panic in a debug build).
+#[test]
+fn t3_counts_at_the_top_of_the_range_saturate() {
+    let body = json!({"type":"message","content":[],"usage":{"input_tokens":u64::MAX,"cache_read_input_tokens":u64::MAX,"cache_creation_input_tokens":2,"output_tokens":1}});
+    let info = parse_split(Api::AnthropicMessages, false, body.to_string().as_bytes());
+    assert_eq!(info.input_tokens, Some(u64::MAX));
+    assert_eq!(info.cache_read_tokens, Some(u64::MAX));
 }

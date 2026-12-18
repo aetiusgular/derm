@@ -294,10 +294,27 @@ pub struct ResponseInfo {
     pub form: Option<ResponseForm>,
     pub model: Option<String>,
     pub calls: Vec<Call>,
+    /// Every input token, cached or not: for Anthropic the sum of
+    /// `input_tokens`, `cache_read_input_tokens` and
+    /// `cache_creation_input_tokens` (its prompt-caching guide's
+    /// `total_input_tokens`); for the OpenAI APIs `input_tokens` or
+    /// `prompt_tokens`, which already hold the cached ones.
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// Input tokens read from the provider's cache (Anthropic
+    /// `cache_read_input_tokens`; OpenAI `input_tokens_details.cached_tokens`
+    /// or `prompt_tokens_details.cached_tokens`); `None` when the reply gave
+    /// no count (T3).
     pub cache_read_tokens: Option<u64>,
+    /// Input tokens written to the cache (Anthropic
+    /// `cache_creation_input_tokens`; the Responses API's
+    /// `input_tokens_details.cache_write_tokens`); `None` when not given.
     pub cache_write_tokens: Option<u64>,
+    /// Why the model stopped, in the provider's own word
+    /// (`record::stop_word`): Anthropic's `stop_reason`, the Responses API's
+    /// end (`completed`, `failed`, or the reason it is incomplete), Chat
+    /// Completions' `finish_reason`. `None` while the reply has not said,
+    /// as in a stream cut before its end.
     pub stop_reason: Option<String>,
     /// The response reached its last event, or was a whole JSON body.
     pub complete: bool,
@@ -354,6 +371,9 @@ pub struct ResponseParser {
     gemini_prefix: String,
     /// The time `feed_at` was last given; 0 through `feed`.
     now: i64,
+    /// Anthropic's `input_tokens` as last given: the input that was not
+    /// read from or written to the cache.
+    anthropic_input: Option<u64>,
 }
 
 impl ResponseParser {
@@ -381,6 +401,7 @@ impl ResponseParser {
             gemini_seq: 0,
             gemini_prefix: gemini_prefix.to_string(),
             now: 0,
+            anthropic_input: None,
         }
     }
 
@@ -600,6 +621,7 @@ impl ResponseParser {
             Api::AnthropicMessages => {
                 self.model_from(v.get("model"));
                 self.usage_anthropic(v.get("usage"));
+                self.stop_from(v.get("stop_reason"));
                 for b in v
                     .get("content")
                     .and_then(Value::as_array)
@@ -619,6 +641,7 @@ impl ResponseParser {
             Api::OpenAiResponses => {
                 self.model_from(v.get("model"));
                 self.usage_openai(v.get("usage"));
+                self.responses_status(v);
                 for item in v
                     .get("output")
                     .and_then(Value::as_array)
@@ -638,6 +661,7 @@ impl ResponseParser {
                     .into_iter()
                     .flatten()
                 {
+                    self.stop_from(choice.get("finish_reason"));
                     let msg = choice.get("message");
                     for tc in msg
                         .and_then(|m| m.get("tool_calls"))
@@ -664,19 +688,44 @@ impl ResponseParser {
         }
     }
 
+    /// Anthropic's usage, from `message_start`, each `message_delta` or a
+    /// whole body. Each counter is a cumulative total, overwritten when
+    /// present and kept when left out, as Anthropic's own client does
+    /// ("overwrite when present and never add", `@anthropic-ai/sdk` 1.22.0
+    /// `src/lib/MessageStream.ts:651-663`; the streaming guide: "The token
+    /// counts shown in the `usage` field of the `message_delta` event are
+    /// *cumulative*"). A `null` counter is left out, as the SDK reads it.
     fn usage_anthropic(&mut self, u: Option<&Value>) {
         let Some(u) = u else { return };
         let get = |k: &str| u.get(k).and_then(Value::as_u64);
         if let Some(i) = get("input_tokens") {
-            let cached = get("cache_creation_input_tokens").unwrap_or(0)
-                + get("cache_read_input_tokens").unwrap_or(0);
-            self.info.input_tokens = Some(i + cached);
+            self.anthropic_input = Some(i);
+        }
+        if let Some(r) = get("cache_read_input_tokens") {
+            self.info.cache_read_tokens = Some(r);
+        }
+        if let Some(w) = get("cache_creation_input_tokens") {
+            self.info.cache_write_tokens = Some(w);
+        }
+        if let Some(i) = self.anthropic_input {
+            // Saturating: the counts are the upstream's numbers.
+            self.info.input_tokens = Some(
+                i.saturating_add(self.info.cache_read_tokens.unwrap_or(0))
+                    .saturating_add(self.info.cache_write_tokens.unwrap_or(0)),
+            );
         }
         if let Some(o) = get("output_tokens") {
             self.info.output_tokens = Some(o);
         }
     }
 
+    /// The OpenAI APIs' usage. `input_tokens` (`prompt_tokens`) already
+    /// holds the cached tokens (Codex 0.163.0: `non_cached_input` is
+    /// `input_tokens - cached_input`, `protocol/src/protocol.rs:2552-2554`),
+    /// so it stays the sum; the details give the split, where Codex reads
+    /// them (`codex-api/src/sse/responses.rs:129-152`) and where Chat
+    /// Completions puts them (`prompt_tokens_details`, openai-python 3.73.0
+    /// `types/completion_usage.py`; llama.cpp's `usage_json_oaicompat`).
     fn usage_openai(&mut self, u: Option<&Value>) {
         let Some(u) = u else { return };
         let get = |a: &str, b: &str| u.get(a).or_else(|| u.get(b)).and_then(Value::as_u64);
@@ -685,6 +734,46 @@ impl ResponseParser {
         }
         if let Some(o) = get("output_tokens", "completion_tokens") {
             self.info.output_tokens = Some(o);
+        }
+        let details = u
+            .get("input_tokens_details")
+            .or_else(|| u.get("prompt_tokens_details"));
+        if let Some(c) = details
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.info.cache_read_tokens = Some(c);
+        }
+        if let Some(w) = details
+            .and_then(|d| d.get("cache_write_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.info.cache_write_tokens = Some(w);
+        }
+    }
+
+    /// A stop reason the reply gave; `null` or a non-string leaves the one
+    /// already read.
+    fn stop_from(&mut self, v: Option<&Value>) {
+        if let Some(s) = v.and_then(Value::as_str) {
+            self.info.stop_reason = Some(crate::record::stop_word(s));
+        }
+    }
+
+    /// A whole Responses body's end: the reason it is incomplete, else its
+    /// `status` (openai-python 3.73.0 `types/responses/response.py:65-75,
+    /// 625-630`).
+    fn responses_status(&mut self, r: &Value) {
+        let status = r.get("status").and_then(Value::as_str);
+        if status == Some("incomplete") {
+            let reason = r.pointer("/incomplete_details/reason");
+            if reason.and_then(Value::as_str).is_some() {
+                self.stop_from(reason);
+            } else {
+                self.info.stop_reason = Some("incomplete".into());
+            }
+        } else if status.is_some() {
+            self.stop_from(r.get("status"));
         }
     }
 
@@ -730,7 +819,10 @@ impl ResponseParser {
                     p.done = true;
                 }
             }
-            "message_delta" => self.usage_anthropic(v.get("usage")),
+            "message_delta" => {
+                self.usage_anthropic(v.get("usage"));
+                self.stop_from(v.pointer("/delta/stop_reason"));
+            }
             "message_stop" => self.info.complete = true,
             _ => {}
         }
@@ -847,6 +939,23 @@ impl ResponseParser {
                 let r = v.get("response");
                 self.model_from(r.and_then(|r| r.get("model")));
                 self.usage_openai(r.and_then(|r| r.get("usage")));
+                // The end as Codex 0.163.0 reads it: from the event's kind,
+                // and for `response.incomplete` from
+                // `incomplete_details.reason` (`codex-api/src/sse/responses.rs:412-431`);
+                // its own completed events carry no `status`.
+                match kind {
+                    "response.completed" => self.info.stop_reason = Some("completed".into()),
+                    "response.failed" => self.info.stop_reason = Some("failed".into()),
+                    "response.incomplete" => {
+                        self.info.stop_reason = Some("incomplete".into());
+                        self.stop_from(r.and_then(|r| r.pointer("/incomplete_details/reason")));
+                    }
+                    _ => {
+                        if let Some(r) = r {
+                            self.responses_status(r);
+                        }
+                    }
+                }
                 self.info.complete = true;
             }
             _ => {}
@@ -889,6 +998,7 @@ impl ResponseParser {
                 }
             }
             if choice.get("finish_reason").is_some_and(|f| !f.is_null()) {
+                self.stop_from(choice.get("finish_reason"));
                 self.info.complete = true;
                 for p in self.calls.values_mut() {
                     p.done = true;
