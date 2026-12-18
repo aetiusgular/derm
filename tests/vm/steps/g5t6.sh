@@ -67,6 +67,15 @@ printf '%s\n' "$load" | tail -n 5
 log "auditctl -l, its io_uring lines:"
 grep -F 'io_uring' "$KEEP/auditctl.txt"
 python3 -I "$CHECK" auditctl "$uid" "$KEEP/auditctl.txt" || fail "auditd did not load the io_uring rules (auditctl -l above)"
+# auditctl -l never prints io_uring ops 38 and up (symlinkat, linkat) on audit
+# 4.1.2 (g5t6.py LISTED_BELOW; r-20261218-1706): the kernel's own rules, read
+# back over NETLINK_AUDIT, show every op. A lost op is a product finding.
+python3 -I "$CHECK" kernel-dump "$KEEP/kernel-rules.hex" || fail "could not read the kernel's audit rules"
+log "the kernel's io_uring rules, raw AUDIT_LIST_RULES datagrams (for the stand-ins, rules 9.12):"
+grep -E '^.{8}f503.{20}07000000' "$KEEP/kernel-rules.hex"
+log "the kernel's io_uring rules (AUDIT_LIST_RULES):"
+python3 -I "$CHECK" kernel "$uid" "$KEEP/kernel-rules.hex" ||
+	fail "the kernel does not hold every io_uring op derm's rules file asks for (the lines above)"
 
 # 3. The live runner of the build under test, as the person (it needs the
 # person's daemon socket under ~/.derm/run/derm). A copy root owns, of the two

@@ -1,0 +1,4 @@
+-a always,io_uring -S openat,openat2,renameat,unlinkat -F uid=986 -F key=derm_write
+-a always,io_uring -S connect -F uid=986 -F key=derm_net
+-a always,io_uring -S openat,openat2,renameat,unlinkat -F uid=2000 -F key=derm_write
+-a always,io_uring -S connect -F uid=2000 -F key=derm_net

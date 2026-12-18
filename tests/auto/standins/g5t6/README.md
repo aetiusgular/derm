@@ -1,8 +1,8 @@
 # Stand-ins for the VM step g5t6 (tests/vm/g5t6.py)
 
 Written 18 Dec 2026 by the G5 T6 VM-step lane (`plans/parallel/g5_t6_vm_step.md`).
-No VM run of g5t6 has happened yet; the first one replaces what is marked
-synthesised here with what it records.
+The VM runs r-20261218-1420 and r-20261218-1706 have happened; what is
+still marked synthesised here is to be replaced by what the next run records.
 
 ## Recorded from derm's own programs
 
@@ -40,11 +40,33 @@ the join's `join.candidates`):
 | `two-connects` | 2 of 3 io_uring connects recorded | FAIL | FAIL |
 | `uring-writes-other-call` | each file also has a plain `openat` record credited to the call; its io_uring record is credited to another | pass | FAIL |
 
+## Recorded from the VM and from a real kernel (fix round 2)
+
+- `auditctl-r-20261218-1706.txt`: the four io_uring lines of `auditctl -l`
+  verbatim from the VM run r-20261218-1706 (`results/r-20261218-1706/steps/g5t6.log`
+  in derm-vm-results, the step at suite `d6997fa8`, build `1f703d48`; Ubuntu
+  26.04, audit 1:4.1.2, kernel 7.0.0-48-generic). The log keeps only the
+  io_uring lines (`grep -F io_uring`). derm's write rule is listed without
+  `symlinkat,linkat`: auditctl 4.1.2 prints io_uring ops below 37 only
+  (`g5t6.py` LISTED_BELOW, with sources).
+- `kernel-empty-6.18.hex`: `g5t6.py kernel-dump` as root in the cloud
+  workspace (kernel 6.18.44, no audit rules loaded): the real framing, the
+  NLMSG_ERROR ack then NLMSG_DONE, no rule.
+
 ## Synthesised
 
+- `kernel-synth-*.hex`: written by `make_kernel.py` (`python3
+  tests/auto/standins/g5t6/make_kernel.py`) in `kernel-dump`'s form, the
+  framing as `kernel-empty-6.18.hex` and each rule a struct audit_rule_data
+  as Linux v7.0 builds it (sources in the file). `loaded`: derm's io_uring
+  rules for 986 and 2000 with every op; `no-38-39`: 2000's write rule
+  without symlinkat and linkat (the product finding); `no-openat`,
+  `no-connect`, `no-uring`, `account-only`. The next VM run's g5t6 log prints
+  the real io_uring rules' hex: replace these with it.
 - `auditctl-synth-loaded.txt`: `auditctl -l` after the load, written from
-  `rules-1f703d48.txt` in the form audit-userspace v4.1.2 and v4.2.1 print
-  (`src/auditctl-listing.c`: `-a always,io_uring`, the ops by name, `-F
-  uid=2000`, `-F key=<key>`), with one account line. Not recorded: loading
-  rules into this workspace's kernel was not allowed.
+  `rules-1f703d48.txt` in the form an audit that printed every io_uring op
+  would give (`-a always,io_uring`, the ops by name, `-F uid=2000`, `-F
+  key=<key>`), with one account line. Ubuntu 26.04's audit 4.1.2 does not
+  print it so (see `auditctl-r-20261218-1706.txt`); the judge takes both
+  forms, exactly.
 - `auditctl-synth-no-uring.txt`: the same without the two io_uring lines.

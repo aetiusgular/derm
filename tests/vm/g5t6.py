@@ -10,6 +10,8 @@ records, the runner's own JSON.
 
     g5t6.py rules <uid> <file>        the person's rules file, as derm prints it
     g5t6.py auditctl <uid> <file>     `auditctl -l` after the load
+    g5t6.py kernel-dump <file>        (root, in the VM) the kernel's rules, raw
+    g5t6.py kernel <uid> <file>       derm's io_uring ops in the kernel's rules
     g5t6.py verdict <out> <scenario.json> <records>
 
 `verdict` passes only when all of these hold:
@@ -32,6 +34,8 @@ Its last line is `PASS: ...` (exit 0) or `FAIL: ...` lines (exit 1).
 import json
 import os
 import re
+import socket
+import struct
 import sys
 
 sys.dont_write_bytecode = True
@@ -43,16 +47,28 @@ URING_CONNECTS = 3
 # uring_rules, its test t6_the_io_uring_rules_under_derms_keys).
 RULE_WRITE = "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid={uid} -k derm_write"
 RULE_NET = "-a always,io_uring -S connect -F uid={uid} -k derm_net"
-# The same rules as `auditctl -l` prints them from the kernel: the list by
-# name, the ops by audit's uringop table in op order, the uid in decimal and
-# the key as `-F key=` (audit-userspace v4.1.2 and v4.2.1
-# src/auditctl-listing.c: print_rule's "-a %s,%s", print_syscall's io_uring
-# branch through audit_uringop_to_name, the default " -F %s%s%d", and
-# " -F key=%s"; lib/uringop_table.h: connect 16, openat 18, openat2 28,
-# renameat 35, unlinkat 36, symlinkat 38, linkat 39).
-LISTED_WRITE = "-a always,io_uring -S openat,openat2,renameat,unlinkat,symlinkat,linkat -F uid={uid} -F key=derm_write"
-LISTED_NET = "-a always,io_uring -S connect -F uid={uid} -F key=derm_net"
-
+# The io_uring ops by number: audit-userspace v4.1.2 lib/uringop_table.h
+# (connect 16, openat 18, openat2 28, renameat 35, unlinkat 36, symlinkat 38,
+# linkat 39), the same as Linux v7.0 include/uapi/linux/io_uring.h enum
+# io_uring_op. Neither op 38 nor 39 is audit_skip (io_uring/opdef.c:378-385
+# at v7.0), so the kernel audits them (io_uring/io_uring.c:1381-1387).
+URING_OPS = {"connect": 16, "openat": 18, "openat2": 28, "renameat": 35, "unlinkat": 36,
+             "symlinkat": 38, "linkat": 39}
+DERM_URING = (("derm_write", ("openat", "openat2", "renameat", "unlinkat", "symlinkat", "linkat")),
+              ("derm_net", ("connect",)))
+# `auditctl -l` prints an io_uring rule as `-a always,io_uring -S <ops by
+# name, op order> -F uid=<n> -F key=<key>` (audit-userspace v4.1.2
+# src/auditctl-listing.c: print_rule "-a %s,%s", the io_uring branch of
+# print_syscall at :156-189, " -F key=%s"). That loop stops at
+# IORING_OP_LAST, which the file defines as 37 when no macro of that name
+# exists (:36-37); <linux/io_uring.h> declares IORING_OP_LAST as an enum
+# member (v7.0 :321), so the 37 stands and ops 38 and up are never printed.
+# Ubuntu 26.04's 1:4.1.2-1build1 and -1ubuntu0.1 build --with-io_uring and
+# patch neither file; audit-userspace v4.2.1 and master (29eb48d0) keep the
+# same 37. r-20261218-1706 shows it: derm's write rule listed as
+# `-S openat,openat2,renameat,unlinkat`, for uid 2000 and 986 alike.
+LISTED_BELOW = 37
+LISTED = re.compile(r"-a always,io_uring -S (\S+) -F uid=([0-9]+) -F key=(\S+)")
 
 def _lines(text):
     return [x.rstrip() for x in text.splitlines()]
@@ -65,11 +81,150 @@ def rules(uid, text):
             for want in (RULE_WRITE, RULE_NET) if want.format(uid=uid) not in got]
 
 
+def _named(ops):
+    return ", ".join("%s(%d)" % (o, URING_OPS[o]) for o in ops)
+
+
 def auditctl(uid, text):
-    """Problems with `auditctl -l` after the rules were loaded."""
-    got = _lines(text)
-    return ["auditctl -l lists no %r" % want.format(uid=uid)
-            for want in (LISTED_WRITE, LISTED_NET) if want.format(uid=uid) not in got]
+    """Problems with `auditctl -l` after the rules were loaded: per op, each
+    op derm asks for that auditctl can print must be printed. Two forms pass,
+    exactly: every op (an audit that prints them all) or the ops below 37
+    (audit 4.1.2, LISTED_BELOW). Ops 38 and 39 are checked in the kernel's
+    own rule (`kernel`)."""
+    got = {}
+    for line in _lines(text):
+        m = LISTED.fullmatch(line)
+        if m and m.group(2) == uid:
+            got.setdefault(m.group(3), []).append(m.group(1).split(","))
+    probs = []
+    for key, ops in DERM_URING:
+        if key not in got:
+            probs.append("auditctl -l lists no io_uring rule for uid=%s key=%s" % (uid, key))
+            continue
+        printable = [o for o in ops if URING_OPS[o] < LISTED_BELOW]
+        listed = got[key]
+        if [list(ops)] == listed:
+            continue
+        if [printable] == listed:
+            hidden = [o for o in ops if o not in printable]
+            if hidden:
+                print("auditctl -l cannot print %s (audit 4.1.2 lists io_uring ops below %d only): "
+                      "the kernel's own rule is read for them" % (_named(hidden), LISTED_BELOW))
+            continue
+        flat = [o for x in listed for o in x]
+        missing = [o for o in printable if o not in flat]
+        probs.append("auditctl -l lists the io_uring rule for uid=%s key=%s as -S %s, not -S %s%s"
+                     % (uid, key, " / -S ".join(",".join(x) for x in listed), ",".join(printable),
+                        " (missing %s)" % ",".join(missing) if missing else ""))
+    return probs
+
+
+# The kernel's rules: AUDIT_LIST_RULES on NETLINK_AUDIT (Linux v7.0
+# kernel/audit.c:1465 audit_list_rules_send; kernel/auditfilter.c:1079-1105
+# one AUDIT_LIST_RULES message per rule with NLM_F_MULTI, then NLMSG_DONE),
+# each a struct audit_rule_data (include/uapi/linux/audit.h:518-528: flags,
+# action, field_count, mask[64], fields[64], values[64], fieldflags[64],
+# buflen, buf) built by audit_krule_to_data (auditfilter.c:635-699: flags is
+# the list number, the whole mask copied, a string field's value its length,
+# the string packed into buf without NUL).
+NETLINK_AUDIT, NLMSG_ERROR, NLMSG_DONE, AUDIT_LIST_RULES = 9, 2, 3, 1013
+AUDIT_FILTER_URING_EXIT, AUDIT_FILTER_PREPEND, AUDIT_ALWAYS = 7, 0x10, 2
+AUDIT_UID, AUDIT_FILTERKEY, AUDIT_EQUAL = 1, 210, 0x40000000
+RULE_HEAD = 12 + 64 * 4 * 4 + 4
+
+
+def kernel_dump(path):
+    """As root: ask the kernel for its rules and write each datagram back as
+    a hex line (the stand-ins are this file's form)."""
+    s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_AUDIT)
+    s.bind((0, 0))
+    s.settimeout(5)
+    s.send(struct.pack("=IHHII", 16, AUDIT_LIST_RULES, 1 | 4, 7, 0))  # NLM_F_REQUEST|NLM_F_ACK
+    out = []
+    for _ in range(100000):
+        d = s.recv(1 << 20)
+        out.append(d.hex())
+        if any(t == NLMSG_DONE for t, _, _ in _messages(d)):
+            break
+    with open(path, "w", encoding="ascii") as f:
+        f.write("".join(x + "\n" for x in out))
+
+
+def _messages(d):
+    i = 0
+    while i + 16 <= len(d):
+        n, t, flags = struct.unpack_from("=IHH", d, i)
+        if n < 16 or i + n > len(d):
+            raise ValueError("a netlink message runs past its datagram")
+        yield t, flags, d[i + 16:i + n]
+        i += (n + 3) & ~3
+
+
+def kernel_rules(text):
+    """(rules, problems): each rule as (list, action, mask bits, fields)."""
+    rules, done = [], False
+    try:
+        for line in text.split():
+            for t, _, body in _messages(bytes.fromhex(line)):
+                if t == NLMSG_ERROR:
+                    err = struct.unpack_from("=i", body)[0]
+                    if err:
+                        return rules, ["the kernel refused AUDIT_LIST_RULES: errno %d" % -err]
+                elif t == NLMSG_DONE:
+                    done = True
+                elif t == AUDIT_LIST_RULES:
+                    flags, action, nf = struct.unpack_from("=III", body)
+                    mask = struct.unpack_from("=64I", body, 12)
+                    fields = struct.unpack_from("=64I", body, 12 + 256)
+                    values = struct.unpack_from("=64I", body, 12 + 512)
+                    ops = struct.unpack_from("=64I", body, 12 + 768)
+                    buf, pos, fs = body[RULE_HEAD:], 0, []
+                    for i in range(min(nf, 64)):
+                        if fields[i] == AUDIT_FILTERKEY:
+                            fs.append((fields[i], ops[i], buf[pos:pos + values[i]].decode("utf-8", "replace")))
+                            pos += values[i]
+                        else:
+                            fs.append((fields[i], ops[i], values[i]))
+                    bits = [b for b in range(64 * 32) if mask[b // 32] >> (b % 32) & 1]
+                    rules.append((flags & ~AUDIT_FILTER_PREPEND, action, bits, fs))
+    except (ValueError, struct.error) as e:
+        return rules, ["the kernel's reply cannot be read (%s)" % e]
+    return rules, ([] if done else ["the kernel's reply has no NLMSG_DONE: the list is cut short"])
+
+
+def kernel(uid, text):
+    """Problems with derm's io_uring rules as the kernel holds them."""
+    rules, probs = kernel_rules(text)
+    if probs:
+        return probs
+    names = {v: k for k, v in URING_OPS.items()}
+    held = {}
+    for listnr, action, bits, fs in rules:
+        if listnr != AUDIT_FILTER_URING_EXIT:
+            continue
+        uids = [v for f, o, v in fs if f == AUDIT_UID and o == AUDIT_EQUAL]
+        keys = [v for f, o, v in fs if f == AUDIT_FILTERKEY]
+        print("kernel: -a %s,io_uring ops %s %s %s" % (
+            "always" if action == AUDIT_ALWAYS else "action=%d" % action,
+            ",".join("%s(%d)" % (names.get(b, "op"), b) for b in bits),
+            " ".join("uid=%d" % u for u in uids), " ".join("key=%s" % k for k in keys)))
+        if (action == AUDIT_ALWAYS and len(fs) == 2 and uids == [int(uid)] and len(keys) == 1):
+            held.setdefault(keys[0], set()).update(bits)
+    for key, ops in DERM_URING:
+        if key not in held:
+            probs.append("the kernel holds no io_uring rule for uid=%s key=%s" % (uid, key))
+            continue
+        want = {URING_OPS[o] for o in ops}
+        lost = [o for o in ops if URING_OPS[o] not in held[key]]
+        extra = sorted(held[key] - want)
+        if lost:
+            probs.append("product finding: the kernel's io_uring rule for uid=%s key=%s lacks %s, which derm's rules "
+                         "file asks for: io_uring %s on this system is not audited (L1 user line 5)"
+                         % (uid, key, _named(lost), "/".join(lost)))
+        if extra:
+            probs.append("the kernel's io_uring rule for uid=%s key=%s holds ops derm did not ask for: %s"
+                         % (uid, key, ",".join(map(str, extra))))
+    return probs
 
 
 def scenario_problems(sc):
@@ -230,16 +385,26 @@ def verdict(out, scenario_path, records_path):
 
 
 def main(argv):
-    if len(argv) == 4 and argv[1] in ("rules", "auditctl") and re.fullmatch(r"[0-9]+", argv[2]):
+    if len(argv) == 3 and argv[1] == "kernel-dump":
+        try:
+            kernel_dump(argv[2])
+        except (OSError, ValueError) as e:
+            print("FAIL: the kernel's audit rules cannot be read (AUDIT_LIST_RULES: %s)" % e)
+            return 1
+        return 0
+    if len(argv) == 4 and argv[1] in ("rules", "auditctl", "kernel") and re.fullmatch(r"[0-9]+", argv[2]):
         text = open(argv[3], encoding="utf-8", errors="replace").read()
-        probs = (rules if argv[1] == "rules" else auditctl)(argv[2], text)
-        ok = "the rules file holds both io_uring lines" if argv[1] == "rules" else "auditd loaded both io_uring rules"
+        probs = {"rules": rules, "auditctl": auditctl, "kernel": kernel}[argv[1]](argv[2], text)
+        ok = {"rules": "the rules file holds both io_uring lines",
+              "auditctl": "auditd loaded both io_uring rules (each op auditctl can print)",
+              "kernel": "the kernel holds derm's io_uring rules with every op derm asks for"}[argv[1]]
     elif len(argv) == 5 and argv[1] == "verdict":
         probs = verdict(argv[2], argv[3], argv[4])
         ok = ("io-uring-writes: 30 of 30 io_uring writes and 3 of 3 io_uring connects credited to the right call "
               "(the runner's pass, and derm's own records)")
     else:
-        print("usage: g5t6.py rules|auditctl <uid> <file> | verdict <out> <scenario.json> <records>", file=sys.stderr)
+        print("usage: g5t6.py rules|auditctl|kernel <uid> <file> | kernel-dump <file> | "
+              "verdict <out> <scenario.json> <records>", file=sys.stderr)
         return 2
     for p in probs:
         print("FAIL: " + p)

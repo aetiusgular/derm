@@ -150,8 +150,12 @@ through the build's own live eval runner (`tests/eval/run.mjs --live`), as the
 person, with Claude Code on the runner's fake model: 0 live turns, no sign-in.
 First it installs the person's rules file, as `derm-audit-feed rules` prints
 it, at `/etc/audit/rules.d/50-derm-<uid>.rules`, loads it (`augenrules
---load`) and checks that `auditctl -l` lists both `always,io_uring` rules;
-at the end it puts the rules back. `g5t6.py` passes it only on the runner's
+--load`) and checks that `auditctl -l` lists both `always,io_uring` rules,
+op by op: audit 4.1.2 (Ubuntu 26.04) never prints io_uring ops 38 and up
+(`symlinkat`, `linkat`; its `IORING_OP_LAST` stands at 37), so the step also
+reads the kernel's own rules over NETLINK_AUDIT (`g5t6.py kernel-dump`,
+`kernel`) and fails with a `product finding:` line if the kernel lacks an
+op derm's rules file asks for. At the end it puts the rules back. `g5t6.py` passes it only on the runner's
 own `pass` and derm's own records: 30 of 30 `io_uring:openat` writes and 3 of
 3 `io_uring:connect` records at the second listener, each credited to the
 chat's one call. By name only, alone in its request, on a build that holds
