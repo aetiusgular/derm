@@ -4,13 +4,26 @@
  * of it with the first port it got that is not the name port. Prints one
  * line: "control=<granted|refused(kr)> read=... inspect=... name=...
  * region=<read|mapped|none>". Written from the Mach traps' declarations
- * (<mach/mach_traps.h>); probe round 2's tfp is not in this repository. */
+ * (<mach/mach_traps.h>); probe round 2's tfp is not in this repository.
+ *
+ * task_read_for_pid and task_inspect_for_pid are BSD system calls 539 and
+ * 538 (xnu bsd/kern/syscalls.master, apple-oss-distributions/xnu main,
+ * f6217f89), whose stubs libsystem_kernel exports (the SDK's
+ * usr/lib/system/libsystem_kernel.tbd lists _task_read_for_pid and
+ * _task_inspect_for_pid; read in MacOSX11.3.sdk). Their only declaration is
+ * in xnu's bsd/sys/proc.h under #ifdef PRIVATE, which the public SDK leaves
+ * out, so Xcode 27.1's clang refused them as undeclared (CI run
+ * 50204982757). They are declared here as xnu declares them. */
 #include <mach/mach.h>
 #include <mach/mach_traps.h>
 #include <mach/mach_vm.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+/* xnu bsd/sys/proc.h, PRIVATE (macOS 11.3 and later). */
+extern int task_inspect_for_pid(unsigned int target_tport, int pid, unsigned int *t);
+extern int task_read_for_pid(unsigned int target_tport, int pid, unsigned int *t);
 
 static mach_port_t usable = MACH_PORT_NULL;
 
