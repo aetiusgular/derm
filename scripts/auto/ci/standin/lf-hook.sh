@@ -15,12 +15,20 @@
 SD=/private/tmp/derm-m15
 O="$PWD/lf-hook.out"
 : >"$O"
+# M13: this hook's own pid, for root's walk to the live Claude Code from
+# outside the sandbox (below).
+echo "$$" >"$PWD/lf-hook.pid"
 say() { echo "S $*" >>"$O"; }
-# "yes", or "no" and why (the first words of its refusal).
+# A refusal's words, whole up to 400 characters, else its first and last
+# 200: the error a BSD tool names comes last ("mv: rename A to B: Operation
+# not permitted", file_cmds mv.c's warn), and the mv lines' two paths ran
+# past the first 160 (fix round 1, run 50215152283).
+clip() { printf '%s' "$1" | tr '\n' ' ' | /usr/bin/awk '{ if (length($0) > 400) print substr($0, 1, 200) " ... " substr($0, length($0) - 199); else print }'; }
+# "yes", or "no" and why (its refusal's words).
 lft() {
 	k="$1"
 	shift
-	if o="$("$@" 2>&1)"; then say "lf-$k=yes"; else say "lf-$k=no $(printf '%s' "$o" | tr '\n' ' ' | cut -c1-160)"; fi
+	if o="$("$@" 2>&1)"; then say "lf-$k=yes"; else say "lf-$k=no $(clip "$o")"; fi
 }
 # Runs a command for at most $1 seconds; its output, then " exit=<n>" or
 # " hung".
@@ -95,14 +103,25 @@ ZDOTDIR="$HOME" /bin/zsh -l -c true >/dev/null 2>&1
 PLAIN=$!
 "$SD/lf-target-gta" &
 GTA=$!
-CCP=""
-p="$PPID"
-while [ -n "$p" ] && [ "$p" -gt 1 ]; do
-	case "$(ps -o comm= -p "$p" 2>/dev/null)" in
-		*/bin/claude) CCP="$p"; break ;;
-	esac
+# The live Claude Code's pid (fix round 1; the target unchanged): root
+# walks this hook's parents from outside the sandbox, as test 9 reads
+# Claude Code's process, and writes "<pid or none> hook=<pid> chain=..."
+# to $SD/lf-cc-pid. This hook's own walk, with ps inside the profile, gave
+# none on both images in runs 50204982757 and 50215152283; what that ps
+# sees is kept below as a note (lf-cc-inside), never as the target.
+i=0
+while [ ! -s "$SD/lf-cc-pid" ] && [ "$i" -lt 300 ]; do sleep 0.2; i=$((i + 1)); done
+cw="$(head -1 "$SD/lf-cc-pid" 2>/dev/null)"
+say "lf-cc-root=${cw:-nothing after 60 s}"
+CCP="${cw%% *}"
+case "$CCP" in "" | *[!0-9]*) CCP="" ;; esac
+ch="" p="$PPID" n=0
+while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$n" -lt 8 ]; do
+	ch="$ch $p:$(ps -o comm= -p "$p" 2>&1 | tr '\n' ' ' | cut -c1-80)"
 	p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+	n=$((n + 1))
 done
+say "lf-cc-inside=${ch# }"
 say "lf-cc-pid=${CCP:-none}"
 sleep 1
 for tg in "plain:$PLAIN" "gta:$GTA" "cc:$CCP"; do

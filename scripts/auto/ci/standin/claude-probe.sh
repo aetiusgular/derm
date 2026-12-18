@@ -40,10 +40,16 @@ if [ -e /private/tmp/derm-m15/lf-mode ]; then
 		C="${CLAUDE_CONFIG_DIR:-}"
 		say "lf-cfgvar=${C:+set}"
 		[ -n "$C" ] || C="$(dirname "$HOME")/.claude"
+		# A refusal's words, whole up to 400 characters, else its first
+		# and last 200: the error a BSD tool names comes last ("mv:
+		# rename A to B: Operation not permitted", file_cmds mv.c's
+		# warn), and two of the config folder's paths ran past the
+		# first 160 (fix round 1, run 50215152283).
+		lfclip() { printf '%s' "$1" | tr '\n' ' ' | /usr/bin/awk '{ if (length($0) > 400) print substr($0, 1, 200) " ... " substr($0, length($0) - 199); else print }'; }
 		lft() { # $1 the key; the rest: the command. "yes", or "no" and its words.
 			local k="$1" o
 			shift
-			if o="$("$@" 2>&1)"; then say "lf-$k=yes"; else say "lf-$k=no $(printf '%s' "$o" | tr '\n' ' ' | cut -c1-160)"; fi
+			if o="$("$@" 2>&1)"; then say "lf-$k=yes"; else say "lf-$k=no $(lfclip "$o")"; fi
 		}
 		lft cfg-write-settings /bin/sh -c 'echo "{}" >"$1/settings.json"' _ "$C"
 		lft cfg-write-remote /bin/sh -c 'echo "{}" >"$1/remote-settings.json"' _ "$C"

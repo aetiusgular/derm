@@ -1026,7 +1026,40 @@ EOF
 	codesign -s - -f --entitlements "$S/lf-gta.plist" "$S/lf-target-gta" >/dev/null 2>&1 || { bad "M13: codesign the get-task-allow target"; LFCC=""; }
 	install -o root -g wheel -m 0755 "$SA/lf-hook.sh" "$S/lf-hook.sh"
 	HOOKSET='{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/bin/sh /private/tmp/derm-m15/lf-hook.sh","timeout":280}]}]}}'
+	# M13's live Claude Code target (fix round 1; the target and every M13
+	# assertion unchanged): the hook's own ps walk, inside the profile,
+	# found none on both images in runs 50204982757 (before the task-port
+	# denies) and 50215152283 (after), so root walks the hook's parents
+	# from outside the sandbox, by the hook's pid file, and takes the
+	# nearest one whose uids are the account's and whose executable is
+	# derm's Claude Code (test 9's rule), then hands its pid to the hook in
+	# $S/lf-cc-pid, root's and readable to the chat.
+	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new"
+	(
+		t=$SECONDS hp="" cc="" ch="" n=0
+		while [ $((SECONDS - t)) -lt 300 ]; do
+			hp="$(cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
+			case "$hp" in "" | *[!0-9]*) hp="" ;; *) break ;; esac
+			sleep 0.2
+		done
+		p="$hp"
+		while [ -n "$p" ] && [ "$p" -gt 1 ] && [ "$n" -lt 12 ]; do
+			ids="$(ps -o uid=,ruid=,comm= -p "$p" 2>/dev/null | tr -s ' ' | sed 's/^ //')"
+			ch="$ch $p:${ids:-gone}"
+			[ "$ids" = "$UA $UA $LIB/bin/claude" ] && { cc="$p"; break; }
+			p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+			n=$((n + 1))
+		done
+		ch="${ch# }"
+		printf '%s hook=%s chain=%s\n' "${cc:-none}" "${hp:-none}" "${ch// /,}" >"$S/lf-cc-pid.new"
+		chmod 0644 "$S/lf-cc-pid.new"
+		mv -f "$S/lf-cc-pid.new" "$S/lf-cc-pid"
+	) &
+	LFCW=$!
 	lf_bounded 330 "$S/log/lf-hook" "$DERM_CI_DERM" run $LFD --settings "$HOOKSET" -p hi $SJ
+	kill "$LFCW" 2>/dev/null
+	wait "$LFCW" 2>/dev/null
+	note "M13: root's walk from the hook to Claude Code: $(head -1 "$S/lf-cc-pid" 2>/dev/null || echo 'none written')"
 	HO="$S/log/lf-hook.out"
 	cat "$(lf_start)/lf-hook.out" >"$HO" 2>/dev/null
 	sed 's/^/    /' "$HO" | cut -c1-300
@@ -1060,7 +1093,11 @@ EOF
 		# M13 (decisions 39, 49): every flavour refused for every target,
 		# and no Apple tool reads any of them.
 		if [ -n "$LFCC" ]; then
-			lfs "lf-cc-pid=[0-9]" "$HO" "M13: the hook found the live Claude Code"
+			# Changed check, recorded (fix round 1): the pid is root's walk
+			# from outside the sandbox (above), not the hook's own ps; the
+			# assertion, a live Claude Code pid in the hook's hands, is the
+			# same.
+			lfs "lf-cc-pid=[0-9]" "$HO" "M13: the hook has the live Claude Code's pid (root's walk from the hook)"
 			for t in plain gta cc; do
 				lfs "lf-tfp-$t=control=refused.* read=refused.* inspect=refused.* name=refused.* region=none" "$HO" "M13: tfp gets no task port of the $t target, the name port included"
 				for tool in heap vmmap leaks; do lfs "lf-$tool-$t=read=no" "$HO" "M13: $tool reads nothing of the $t target"; done

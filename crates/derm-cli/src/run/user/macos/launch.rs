@@ -1931,7 +1931,12 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         let home = std::fs::canonicalize(&base).unwrap().display().to_string();
         let dir = format!("{home}/chats/c1");
-        let proj = format!("{home}/projects/{PID}/home");
+        // G2b decision 40 (b) (changed root, recorded; fix round 1: the
+        // project's write root was its HOME, which the helper now refuses
+        // as a root): the project's working folder. What the test asserts
+        // is unchanged: the chat's own files read, its parents stat, no
+        // sibling's file read.
+        let proj = format!("{home}/projects/{PID}/work");
         let store = format!("{home}/signin/claude-code");
         for d in [
             dir.as_str(),
