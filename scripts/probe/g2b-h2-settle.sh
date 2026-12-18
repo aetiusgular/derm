@@ -110,6 +110,15 @@ for i in $(seq 1 30); do pgrep -f h2_reader.py >/dev/null || break; sleep 1; don
 pgrep -f h2_reader.py >/dev/null && { echo "H2 a reader did not end; SIGTERM"; pkill -TERM -f h2_reader.py; }
 echo "H2 feed A: $(cat "$S/esA.jsonl.summary" 2>&1) err: $(head -c 200 "$S/esA.err" | tr '\n' ' ')"
 echo "H2 feed B: $(cat "$S/esB.jsonl.summary" 2>&1) err: $(head -c 200 "$S/esB.err" | tr '\n' ' ')"
+# Round 2 (run 50396276630, xcode-27): the collector's log held the first
+# cases whole and the last ones not yet (tracked 6 at the end): its ingest
+# ran behind eslogger. Wait until every registered root's exit is logged
+# (tracked 0), at most 300 s, and say how long that took.
+t9=$(tnow)
+if [ "$COLL_OK" = 1 ]; then
+	for i in $(seq 1 150); do tr="$("$PEER" status 2>/dev/null | sed -n 's/.*"tracked":\([0-9]*\).*/\1/p')"; [ "$tr" = 0 ] && break; sleep 2; done
+	echo "H2 collector tracked=${tr:-?} after waiting $(perl -e "printf '%.1f', $(tnow) - $t9") s from the last case's end"
+fi
 sleep 4
 "$PEER" status >"$S/status9" 2>&1; echo "H2 collector status at end: $(cut -c1-1500 "$S/status9")"
 kill "$POLL" 2>/dev/null; POLL=""
