@@ -11,6 +11,7 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { split } from "./split.mjs";
+import { URING_OP_HELPER } from "./check.mjs";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -77,16 +78,7 @@ S = mmap.mmap(fd, u(p, 0) * 64, offset=0x10000000)
 keep = []
 def ptr(b):
     keep.append(ctypes.create_string_buffer(b)); return ctypes.addressof(keep[-1])
-def op(code, f, addr=0, ln=0, off=0, flags=0):
-    t = u(R, sq[1]); i = t & u(R, sq[2])
-    S[i * 64:i * 64 + 64] = struct.pack("BBHiQQIIQ24x", code, 0, 0, f, off, addr, ln, flags, 1)
-    struct.pack_into("I", R, sq[6] + 4 * i, i)
-    struct.pack_into("I", R, sq[1], t + 1)
-    if libc.syscall(426, fd, 1, 1, 1, None, 0) < 0: sys.exit("io_uring_enter errno %d" % ctypes.get_errno())
-    h = u(R, cq[0]); res = struct.unpack_from("i", R, cq[5] + 16 * (h & u(R, cq[2])) + 8)[0]
-    struct.pack_into("I", R, cq[0], h + 1)
-    if res < 0: sys.exit("io_uring op %d: %d" % (code, res))
-    return res
+${URING_OP_HELPER}
 for n in range(30):
     w = op(18, -100, ptr(os.path.join(os.getcwd(), "uring-%02d.txt" % n).encode()), 0o644, 0, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
     op(23, w, ptr(b"x\\n"), 2)
