@@ -963,6 +963,7 @@ LOCK=/private/var/db/derm-g2a-bridge.lock
 WORKTOP=/private/var/root
 TMPTOP=/private/tmp
 SWITCH=/private/etc/derm/test-bridge-walls-off
+TOKEN=/usr/local/etc/derm-auto/g2a-bridge.read-token
 AT=/private/var/at
 DERM_SSHD=/private/etc/ssh/sshd_config.d/100-derm.conf
 DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
@@ -1001,6 +1002,22 @@ read_pin() {
 	case $pin_repo in *..*) refuse "the pin's repo line is not its shape" ;; esac
 }
 
+# Root's read token, if Tony put one there: GitHub answers 401 to an
+# artifact fetch with no credential, even for a public repository (CI run
+# 50319835872, bridge-artifact: V). Tony's own fine-grained token, read
+# access to Actions of this repository alone; root's alone, 0600 or 0400,
+# one word on one line. It goes to curl only as a header from a file in the
+# step's 0700 work folder; it is never an argument and never printed.
+read_token() {
+	tok=""
+	{ [ -e "$TOKEN" ] || [ -L "$TOKEN" ]; } || return 0
+	bad=$(root_only "$TOKEN") || refuse "$bad is not root's alone"
+	case $(stat -f %Lp "$TOKEN") in 600 | 400) ;; *) refuse "$TOKEN is readable by others (its mode must be 0600)" ;; esac
+	[ "$(grep -c '' "$TOKEN")" = 1 ] || refuse "the read token is not one word on one line"
+	tok=$(sed -n '1{/^[A-Za-z0-9_]\{1,255\}$/p;}' "$TOKEN")
+	[ -n "$tok" ] || refuse "the read token is not one word on one line"
+}
+
 # SIP on, by csrutil's own first line (CI's images say "...: disabled.",
 # lane_2_e5b_research.md:103; anything but enabled refuses).
 sip_on() {
@@ -1032,6 +1049,8 @@ derm_inventory() {
 if [ "$#" = 0 ]; then
 	# 1. The checks, here, so a refusal is the step's own answer.
 	read_pin
+	read_token
+	tok=""
 	sip_on || refuse "SIP is not enabled (csrutil status: $(csrutil status 2>&1 | sed -n 1p)); line 6 counts only with SIP on"
 	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && refuse "the test build's switch file $SWITCH is there; this step never runs with it (lane_2_g2a_code.md N2)"
 	for d in $DERM_DIRS; do
@@ -1097,6 +1116,7 @@ trap 'why="stopped by a signal"; exit 1' HUP INT TERM
 
 log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersion 2>/dev/null) $(sw_vers -buildVersion 2>/dev/null) $(uname -m)"
 read_pin
+read_token
 log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"
 log "SIP: $(csrutil status 2>&1 | sed -n 1p)"
 sip_on || { why="SIP is not enabled"; exit 1; }
@@ -1115,9 +1135,24 @@ deny_before=$(cat "$AT/cron.deny" "$AT/at.deny" 2>/dev/null)
 W=$(mktemp -d "$WORKTOP/derm-g2a-bridge.XXXXXX") || { why="mktemp"; exit 1; }
 chmod 0700 "$W"
 url="$API/repos/$pin_repo/actions/artifacts/$pin_artifact/zip"
-code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
-	--silent --show-error --max-filesize "$pin_bytes" --output "$W/a.zip" --write-out '%{http_code}' "$url" 2>"$W/curl.err")
-rc=$?
+# The header file (curl -H @file): curl sends a custom header to the first
+# host alone, not to the storage host it is sent on to (I; the storage URL
+# is signed and needs none).
+if [ -n "$tok" ]; then
+	(umask 077 && printf 'Authorization: Bearer %s\n' "$tok" >"$W/h")
+	tok=""
+	log "fetch: with root's read token"
+	code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
+		--silent --show-error --max-filesize "$pin_bytes" --header @"$W/h" --output "$W/a.zip" --write-out '%{http_code}' \
+		"$url" 2>"$W/curl.err")
+	rc=$?
+	rm -f "$W/h"
+else
+	log "fetch: with no credential (GitHub answered 401 to that in CI run 50319835872; root's read token goes in $TOKEN)"
+	code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
+		--silent --show-error --max-filesize "$pin_bytes" --output "$W/a.zip" --write-out '%{http_code}' "$url" 2>"$W/curl.err")
+	rc=$?
+fi
 log "fetch: $url: exit $rc, http $code$( [ -s "$W/curl.err" ] && printf ', curl said: %s' "$(head -c 300 "$W/curl.err" | tr '\n' ' ')")"
 [ "$rc" = 0 ] && [ "$code" = 200 ] || { why="the artifact could not be fetched"; exit 1; }
 got_bytes=$(wc -c <"$W/a.zip" | tr -d ' ')
