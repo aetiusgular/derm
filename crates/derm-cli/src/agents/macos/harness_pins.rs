@@ -270,8 +270,9 @@ pub(crate) fn check_installed(path: &Path, t: &Trust<'_>) -> Result<(), String> 
         .ok_or_else(|| format!("{} names no program", path.display()))?;
     // G2b stage 3, lane P-C: Pi is four parts (the wrapper, its own
     // re-signed node, its package and derm-pi), pinned and checked
-    // together; with none installed it is refused as before.
-    if program == "pi" && !t.standins.iter().any(|(n, _)| *n == "pi") {
+    // together; with none installed it is refused as before. Always: no
+    // stand-in sends Pi to the one-file check below (review L2).
+    if program == "pi" {
         let lib = path
             .parent()
             .and_then(Path::parent)

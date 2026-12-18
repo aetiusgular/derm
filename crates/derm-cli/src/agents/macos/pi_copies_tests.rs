@@ -798,7 +798,13 @@ fn l3_a_pi_folder_that_is_a_link_is_refused_and_its_target_left_alone() {
     mode(&elsewhere, 0o700);
     std::os::unix::fs::symlink(&elsewhere, lib.join("pi")).unwrap();
     let e = into_place(&work, &pkg, &lib, &trust(&d), &|| Ok(())).unwrap_err();
-    assert!(e.contains("pi"), "{e}");
+    assert_eq!(
+        e,
+        format!(
+            "{} is not a folder; nothing of Pi was installed",
+            lib.join("pi").display()
+        )
+    );
     use std::os::unix::fs::MetadataExt;
     assert_eq!(
         std::fs::metadata(&elsewhere).unwrap().mode() & 0o7777,

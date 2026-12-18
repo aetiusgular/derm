@@ -143,12 +143,27 @@ pub(crate) fn entitlements_plist() -> String {
 /// CommonJS (no package.json above `bin/`) and imports Pi's bundle by its
 /// absolute path; Pi reads `process.argv.slice(2)` (`dist/bundle/
 /// cli-runtime.js`), which this leaves as the chat's words.
+///
+/// Before the import it turns off two caches a tool command could plant
+/// code in (review M2), whatever the environment says: node's compile
+/// cache, which Pi's `dist/bundle/cli.js:4` turns on with
+/// `enableCompileCache()` (V: node 22.23.5's `src/env.cc`
+/// `Environment::EnableCompileCache` returns "Disabled by
+/// NODE_DISABLE_COMPILE_CACHE" when the variable is set at the call; run
+/// here), and jiti's file cache for Pi's extensions (V: Pi 1.6.0's
+/// `dist/bundle/chunks/jiti-loader-GL4HJFAD.js` reads `JITI_FS_CACHE` as
+/// JSON at `createJiti`, which Pi calls with no `fsCache` of its own). A
+/// `NODE_COMPILE_CACHE` already in the environment is read by node before
+/// this script runs, so the helper's environment list must still drop it
+/// (P-B's).
 pub(crate) fn wrapper_text() -> String {
     format!(
         "#!{PI_NODE} --disable-sigusr1\n\
          // derm's Pi (G2b stage 3): Pi 1.6.0 on its own node, which no other\n\
          // program of a chat runs. Written by derm's installer; do not edit.\n\
          \"use strict\";\n\
+         process.env.NODE_DISABLE_COMPILE_CACHE = \"1\";\n\
+         process.env.JITI_FS_CACHE = \"false\";\n\
          import({:?});\n",
         format!("{PI_PKG}/dist/bundle/cli.js")
     )
@@ -991,9 +1006,9 @@ fn into_place(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     use super::harness_pins::walk;
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    // Into place: each by rename; an old tree moves into the work folder,
-    // which goes with it.
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    // `lib/pi`: a folder, made here or found; never a link (one open, no
+    // link followed, and the mode set on that descriptor; review L3).
     let pi = lib.join("pi");
     if std::fs::symlink_metadata(&pi).is_err() {
         std::fs::DirBuilder::new()
@@ -1001,22 +1016,51 @@ fn into_place(
             .create(&pi)
             .map_err(|e| format!("{}: {e}", pi.display()))?;
     }
-    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| e.to_string())?;
+    let not_folder = || {
+        format!(
+            "{} is not a folder; nothing of Pi was installed",
+            pi.display()
+        )
+    };
+    let fd = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&pi)
+        .map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) | Some(libc::ENOTDIR) => not_folder(),
+            _ => format!("{}: {e}", pi.display()),
+        })?;
+    if !fd.metadata().map_err(|e| e.to_string())?.is_dir() {
+        return Err(not_folder());
+    }
+    fd.set_permissions(std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("{}: {e}", pi.display()))?;
+    drop(fd);
     walk(&pi, t)?;
-    let swap = |from: &Path, to: &Path, old: &str| -> Result<(), String> {
-        if std::fs::symlink_metadata(to).is_ok() {
-            std::fs::rename(to, work.join(old)).map_err(|e| format!("{}: {e}", to.display()))?;
-        }
+    // Into place: each by rename; an old tree moves into the work folder,
+    // which goes with it. From the first rename on, every way out that is
+    // not a pass takes all of Pi's copies out again (review L3): a mix of
+    // new and old parts never stays.
+    let rename = |from: &Path, to: &Path| {
         std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
     };
-    std::fs::rename(work.join("node"), pi.join("node")).map_err(|e| e.to_string())?;
-    swap(pkg, &pi.join("pkg"), "old-pkg")?;
-    swap(&work.join("derm-pi"), &lib.join("derm-pi"), "old-derm-pi")?;
-    std::fs::rename(work.join("pi.wrapper"), lib.join("bin/pi")).map_err(|e| e.to_string())?;
-    if let Err(why) = check() {
-        // What went in does not read back as its pins: none of it stays
-        // (std's remove_dir_all does not follow links).
+    let swap = |from: &Path, to: &Path, old: &str| -> Result<(), String> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            rename(to, &work.join(old))?;
+        }
+        rename(from, to)
+    };
+    let went_in = (|| {
+        rename(&work.join("node"), &pi.join("node"))?;
+        swap(pkg, &pi.join("pkg"), "old-pkg")?;
+        swap(&work.join("derm-pi"), &lib.join("derm-pi"), "old-derm-pi")?;
+        rename(&work.join("pi.wrapper"), &lib.join("bin/pi"))?;
+        check()
+    })();
+    if let Err(why) = went_in {
+        // What went in did not all go in, or does not read back as its
+        // pins: none of it stays (std's remove_dir_all does not follow
+        // links; `pi` was a folder above).
         let _ = std::fs::remove_file(lib.join("bin/pi"));
         let _ = std::fs::remove_dir_all(&pi);
         let _ = std::fs::remove_dir_all(lib.join("derm-pi"));
