@@ -1,5 +1,11 @@
 """Harbor agent: Harbor's own Codex agent, started through `derm run`.
 
+Kept for the record, not for new runs: run D's numbers and G6's P2
+comparison were measured through this adapter (Codex's shell, `codex
+exec`). New Terminal-Bench runs use `derm_pi.py`, Harbor's Pi agent through
+`derm run pi` (Tony, 18 Dec 2026). The two harnesses send different shell
+text, so a number from one is not compared with the other's.
+
 Plan 6F (g), eval pass 1's E1-4c. Harbor 0.25.0 (tag fdba28f) loads it by
 module path:
 
