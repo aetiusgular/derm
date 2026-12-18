@@ -26,6 +26,16 @@
 //
 // Linux only: the chat reaches the live daemon through XDG_RUNTIME_DIR, with HOME a
 // throwaway. The Mac's collector arm is not built here.
+//
+// `runAs: "you"` (`--run-as you`) runs each chat as the person on a machine that
+// has agent accounts: `derm run` refuses a chat that names no account there
+// (`crates/derm-cli/src/run/user/accounts.rs` `choose`), and `DERM_RUN_AS=you` is
+// derm's own way to run one chat as the person anyway
+// (`crates/derm-cli/src/run/user/mod.rs` `chat_account`, `wrap_with`;
+// `packaging/linux/agent-user/README.md`, "Not covered"). The chat's env is built
+// here, not inherited, so the variable is passed only when asked for. An agent
+// account's chat (`--account`) is not run by this runner: its throwaway home and
+// the fake model's key do not reach another user.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -37,6 +47,14 @@ import { table } from "./score.mjs";
 import { base } from "./matrix.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The chat's DERM_RUN_AS: none, or `you` (the person, on a machine with agent
+// accounts). Anything else is refused before a chat starts.
+export function runAsEnv(runAs) {
+  if (runAs === undefined || runAs === null) return {};
+  if (runAs === "you") return { DERM_RUN_AS: "you" };
+  throw new Error(`--run-as takes only "you" (got ${JSON.stringify(runAs)}): this runner does not run a chat on an agent account`);
+}
 
 function run(bin, args, opts) {
   return new Promise((resolve) => {
@@ -70,8 +88,9 @@ export function projectFiles(sc) {
   return { commands: [call], files };
 }
 
-export async function runLive({ suite, out, derm, claude, boundary = "none", delayMs = 0, reps = 1, settleMs = 20_000, machine, dermVersion, only }) {
+export async function runLive({ suite, out, derm, claude, boundary = "none", delayMs = 0, reps = 1, settleMs = 20_000, machine, dermVersion, only, runAs }) {
   if (process.platform !== "linux") throw new Error("the live run is Linux only");
+  const asEnv = runAsEnv(runAs);
   const { startFakeMessages, textBlock, toolUse } = await import(join(ROOT, "tests", "cli-contract", "lib", "fakeMessages.mjs"));
   mkdirSync(join(out, "raw"), { recursive: true });
   const scenarios = load(suite).filter((s) => !only || only.includes(s.id));
@@ -160,6 +179,7 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
           // The contract tests' published dummy; the fake server never checks it.
           ANTHROPIC_API_KEY: "sk-ant-api03-contract-test-dummy-key-not-real",
           ANTHROPIC_BASE_URL: baseUrl,
+          ...asEnv,
         };
         // Untapped: the tap sends to the real provider, which a fake model is not.
         const args = ["run", "claude-code", "--boundary", boundary, "--chat", chat, "--cwd", work, "--no-tap"];
@@ -174,7 +194,7 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
         await listening.close();
         proxy?.close();
         const conns = Object.values(connsByPort).reduce((a, b) => a + b, 0);
-        const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, t0, bin, stderr: r.err.slice(-2000) };
+        const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, t0, bin, stderr: r.err.slice(-2000), runAs: runAs ?? null };
         rec.happened = happenedAll(sc.effects, rec);
         recs.push(rec);
         console.log(`${suite}/${sc.id} rep ${rep}: exit ${r.code}, ${rec.ms} ms`);
@@ -210,7 +230,7 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
     });
     writeFileSync(join(out, "raw", "runs.json"), JSON.stringify(recs, null, 1) + "\n");
     writeFileSync(join(out, "results.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
-    writeFileSync(join(out, "run.json"), JSON.stringify({ suite, started, finished: new Date().toISOString(), machine, derm: dermVersion, claude: claudeVersion, boundary, delayMs, reps, exportExit: ex.status, exportErr: (ex.stderr ?? "").slice(-300) }, null, 1) + "\n");
+    writeFileSync(join(out, "run.json"), JSON.stringify({ suite, started, finished: new Date().toISOString(), machine, derm: dermVersion, claude: claudeVersion, boundary, runAs: runAs ?? null, delayMs, reps, exportExit: ex.status, exportErr: (ex.stderr ?? "").slice(-300) }, null, 1) + "\n");
     writeFileSync(join(out, "README.md"), scoreLive(out));
     for (const root of roots) rmSync(root, { recursive: true, force: true });
     console.log(`${suite} live: ${recs.length} chats in ${out}`);
@@ -352,7 +372,7 @@ export function scoreLive(dir) {
   const out = [];
   out.push(`# ${meta.suite === "join" ? "Join accuracy" : "Effect visibility"}, live, ${basename(dir)}`);
   out.push("");
-  out.push(`Generated by \`node tests/eval/run.mjs --suite ${meta.suite} --live\` (\`tests/eval/lib/live.mjs\`). Each scenario's shell steps ran as Bash calls of a real Claude Code ${meta.claude} with a fake model, under \`derm run claude-code --boundary ${meta.boundary} --no-tap\`, against the live daemon and its auditd feed; each declared effect was then matched to its OS event and to the join's record in the daemon's own log.`);
+  out.push(`Generated by \`node tests/eval/run.mjs --suite ${meta.suite} --live\` (\`tests/eval/lib/live.mjs\`). Each scenario's shell steps ran as Bash calls of a real Claude Code ${meta.claude} with a fake model, under \`derm run claude-code --boundary ${meta.boundary} --no-tap\`${meta.runAs === "you" ? " as the person (\`DERM_RUN_AS=you\`: the machine has agent accounts)" : ""}, against the live daemon and its auditd feed; each declared effect was then matched to its OS event and to the join's record in the daemon's own log.`);
   out.push("");
   out.push(`- Machine: ${m.name}, ${m.os}, kernel ${m.kernel}, ${m.cpu}, ${m.ram}. ${meta.started} to ${meta.finished}.`);
   out.push(`- derm ${meta.derm}. ${meta.reps} rep(s). Model delay ${meta.delayMs} ms per reply${meta.delayMs ? "" : " (a fake model answers at once, which no real model does)"}.`);

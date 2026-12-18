@@ -10,7 +10,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // @ts-expect-error plain ES module, no types
-import { score, happenedAll, passes, fillPorts, scoreLive, startListeners } from "./lib/live.mjs";
+import { score, happenedAll, passes, fillPorts, scoreLive, startListeners, runAsEnv } from "./lib/live.mjs";
 // @ts-expect-error plain ES module, no types
 import { load } from "./lib/scenarios.mjs";
 
@@ -217,6 +217,50 @@ describe("T6 fix 1: the runner reads the feed's unproven io_uring addresses, fai
       expect(Object.keys(one.ports)).toEqual(["{PORT}"]);
     } finally {
       await one.close();
+    }
+  });
+});
+
+// r-20261218-1743 (the VM step g5t6): the VM has an agent account, `box`, from
+// the suite's setup, and `derm run claude-code --boundary none` naming none
+// exited 1, "derm run: this machine has agent accounts (box); choose one with
+// derm run --account <slug> or agents.default ...; not starting the harness"
+// (crates/derm-cli/src/run/user/accounts.rs `choose`). T6's run C ran as the
+// person; derm's own way to do that beside accounts is DERM_RUN_AS=you
+// (run/user/mod.rs `chat_account`, `wrap_with`). The chat's env is built by the
+// runner, so the variable reaches derm only through `--run-as you`.
+describe("g5t6 fix 3: the chat runs as the person on a machine with agent accounts", () => {
+  it("red: --run-as you puts DERM_RUN_AS=you in the chat's env, and nothing else does", () => {
+    expect(runAsEnv("you")).toEqual({ DERM_RUN_AS: "you" });
+    expect(runAsEnv(undefined)).toEqual({});
+    expect(runAsEnv(null)).toEqual({});
+  });
+
+  it("red: an account slug or any other value is refused, never passed on", () => {
+    expect(() => runAsEnv("box")).toThrow(/takes only "you"/);
+    expect(() => runAsEnv("")).toThrow(/takes only "you"/);
+    expect(() => runAsEnv("You")).toThrow(/takes only "you"/);
+  });
+
+  function kept(runAs: string | null) {
+    const dir = mkdtempSync(join(tmpdir(), "t6fix3-"));
+    mkdirSync(join(dir, "raw"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ suite: "effects", started: "s", finished: "f", machine: { name: "m" }, derm: "d", claude: "c", boundary: "none", runAs, delayMs: 0, reps: 1, exportExit: 0 }));
+    writeFileSync(join(dir, "raw", "runs.json"), JSON.stringify([{ ...rec({ [P1]: 1, [P2]: 3 }), scenario: "io-uring-writes", rep: 1, chat: "evl-effects-t6", exit: 0, runAs }]));
+    writeFileSync(join(dir, "raw", "activity.jsonl"), uringLog([P1], [P2, P2, P2]).map((e) => JSON.stringify({ ...e, chatId: "evl-effects-t6" })).join("\n") + "\n");
+    return dir;
+  }
+
+  it("red: the report says the chats ran as the person when they did, and not otherwise", () => {
+    const you = kept("you");
+    const none = kept(null);
+    try {
+      expect(scoreLive(you)).toContain("under `derm run claude-code --boundary none --no-tap` as the person (`DERM_RUN_AS=you`: the machine has agent accounts), against");
+      expect(scoreLive(none)).not.toContain("DERM_RUN_AS");
+      expect(scoreLive(none)).toContain("under `derm run claude-code --boundary none --no-tap`, against");
+    } finally {
+      rmSync(you, { recursive: true, force: true });
+      rmSync(none, { recursive: true, force: true });
     }
   });
 });
