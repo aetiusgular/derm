@@ -361,6 +361,9 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     // Linux refuses it with, whatever the readiness table says.
     driven_refusal(store_id, w.words).map_err(|why| (1, why))?;
     ready(store_id, &launch.env_set, &[]).map_err(fail)?;
+    if store_id == "claude-code" {
+        claude_words(launch, w)?;
+    }
     if store_id == "codex" {
         codex_refusal(
             &launch.args,
@@ -388,6 +391,19 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     })?;
     let home = w.account.home.as_str();
     let dir = chat_dir(home, w.chat);
+    // G2b decision 40 (b): the project's folders. HOME (`home`) is the
+    // chat's `HOME`, write-denied; the chat starts and writes in `work`;
+    // Claude Code's config folder and Codex's home sit beside them.
+    let project_dir = format!("{home}/projects/{project}");
+    let project_home = format!("{project_dir}/home");
+    let work = format!("{project_dir}/work");
+    let store = format!("{home}/signin/{store_id}");
+    // G2b L-F (design 2.4, G-L2; M12): derm's block pins the folders and
+    // the shell the helper gives Claude Code to the helper's own values.
+    if store_id == "claude-code" {
+        let pins = claude_block_pins(&dir, &project_home, &store);
+        crate::run::claude_gate::pin_block_env(&mut launch.args, &pins).map_err(fail)?;
+    }
     // G2a line 6 (the bridge note section 5 (A)): the chat's bridge to the
     // daemon, Linux's relay at the macOS base, opened by this `derm run` as
     // the person before the plan is written. The hook finds it by
@@ -406,7 +422,6 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     })
     .map_err(|e| fail(format!("derm run: the chat's bridge: {e}")))?;
     let bridge_dir = b.dir().to_string_lossy().into_owned();
-    let project_home = format!("{home}/projects/{project}/home");
     let vars = wire_bridge(
         launch,
         store_id,
@@ -422,12 +437,18 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
     }
     // G2b PA-6 to PA-8: derm's hooks, trusted, and its pins on Codex's own
     // line, naming this chat's bridge; its own Codex home a write root.
-    let mut roots = vec![dir.clone(), project_home.clone()];
+    // G2b decision 40 (b): the working folder is the project's write root,
+    // never HOME; design 2.2: Claude Code's config folder is a Claude Code
+    // chat's.
+    let mut roots = vec![dir.clone(), work];
     let mut gate: Option<Value> = None;
     if store_id == "codex" {
         gate = Some(codex_gate(&mut launch.args, w.harness_args_at, &bridge_dir).map_err(fail)?);
-        roots.extend(launch::codex_home_of(&project_home));
+        roots.push(format!("{project_dir}/codex"));
         eprintln!("{CODEX_GATE_LINE}");
+    }
+    if store_id == "claude-code" {
+        roots.push(format!("{project_dir}/.claude"));
     }
     // G2b PA-10: the chat's own sign-in tunnel, after the bridge took its
     // variables (the credential stays in the plan file only), before the
@@ -445,7 +466,6 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
         sign_in_into(launch, store_id, &person_env, record, w.renewal.clone()).map_err(fail)?;
     let route_hosts = route.as_ref().map(|r| r.hosts.clone());
     let ports = loopback_ports(&launch.env_set);
-    let store = format!("{home}/signin/{store_id}");
     let spec = LaunchSpec {
         account: &w.account.name,
         home,
@@ -522,6 +542,64 @@ pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String
         o.insert("gate".into(), g);
     }
     Ok(record)
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.4, G-L2; M12): the nine
+/// names derm's block pins in a macOS account Claude Code chat, each to the
+/// value the helper gives the chat (`launch::chat_env`) for the chat folder
+/// `dir`, the project home `project_home` (the chat's `HOME`) and the store.
+pub(crate) fn claude_block_pins(
+    dir: &str,
+    project_home: &str,
+    store: &str,
+) -> Vec<(&'static str, String)> {
+    let tmp = format!("{dir}/tmp");
+    vec![
+        ("HOME", project_home.to_string()),
+        ("PATH", launch::CHAT_PATH.to_string()),
+        ("TMPDIR", tmp.clone()),
+        ("CLAUDE_CODE_TMPDIR", tmp),
+        ("SHELL", launch::SHELL.to_string()),
+        ("CLAUDE_CODE_SHELL", launch::SHELL.to_string()),
+        ("ZDOTDIR", launch::ZDOTDIR.to_string()),
+        (
+            "CLAUDE_CONFIG_DIR",
+            launch::claude_config_of(project_home).unwrap_or_default(),
+        ),
+        ("CLAUDE_SECURESTORAGE_CONFIG_DIR", store.to_string()),
+    ]
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.1 and 2.5; 0.2.1 (a),
+/// M-1, L-1, L-2; decision 45): a macOS account Claude Code chat's words,
+/// before anything is made or asked of the daemon. The person's own words
+/// that would undo derm's line, or move a folder or the shell derm gives
+/// Claude Code, refuse, naming the word (Linux's
+/// `claude_gate::account_words_refusal`, with macOS's slice of variables,
+/// `claude_gate::MACOS_ACCOUNT_CONFIG_VARS`). Then derm's two words go first
+/// among Claude Code's own, as on Linux (`project::harness_gate`):
+/// `--setting-sources=` (no user, project or local settings file, and none
+/// of their hooks, modes, `env` or `apiKeyHelper`; derm's `--settings`
+/// block, the flag source, still counts) and `--strict-mcp-config` (no
+/// `.mcp.json` or `.claude.json` server). No `--mcp-config`: macOS has no
+/// derm MCP entry yet (decision 45). On darwin a planted bypass, hook and
+/// `.mcp.json` server were each not obeyed with these words (probe round 1,
+/// both images: V).
+fn claude_words(launch: &mut Plan, w: &Wrap<'_>) -> Result<(), (u8, String)> {
+    use crate::run::claude_gate::{account_words_refusal_with, MACOS_ACCOUNT_CONFIG_VARS};
+    account_words_refusal_with(w.words, MACOS_ACCOUNT_CONFIG_VARS)
+        .map_err(|why| (1, format!("derm run: {why}; not starting the harness")))?;
+    let words = [
+        crate::agents::SETTING_SOURCES_NONE.to_string(),
+        "--strict-mcp-config".to_string(),
+    ];
+    crate::run::user::codex_gate::place_gate_args(
+        &mut launch.args,
+        w.harness_args_at,
+        "claude-code",
+        &words,
+    );
+    Ok(())
 }
 
 /// `/etc/codex`, where Codex reads its managed files (`codex_store`).

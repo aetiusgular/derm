@@ -24,7 +24,8 @@
 #      With the last account, also: the group (skipped when gone); the home
 #      ACL entry; the LaunchDaemon and its plist; the pf anchor, its -E
 #      token and the token file; the sudoers file; derm's root folders, this
-#      copy among them. Every removal is followed by a check that the path
+#      copy among them, and with them the chats' ZDOTDIR and its
+#      zdotdir/.zprofile (G2b decision 43). Every removal is followed by a check that the path
 #      is gone.
 #      The account's entry then leaves the registry (C1); with the last
 #      account the registry goes with /private/etc/derm.

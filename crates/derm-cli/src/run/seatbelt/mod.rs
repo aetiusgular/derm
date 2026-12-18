@@ -84,15 +84,16 @@ pub(crate) const MAC_BRIDGES: &str = "/private/var/lib/derm/bridges";
 /// (`generateSandboxProfile`, `macos-sandbox-utils.js:753-1045`) with
 /// derm's walls, in this order, since the last matching rule wins (srt
 /// `:665-690`, `:683`; I): `(deny default)`; process, Mach, sysctl and
-/// device rules as srt's (process info, signals and the task port only
-/// `(target same-sandbox)`); POSIX shm and semaphores closed, then the
+/// device rules as srt's (process info and signals only `(target
+/// same-sandbox)`, and no task port: G2b decisions 39 and 49); POSIX shm and semaphores closed, then the
 /// chat's own `/derm-<chat>` prefix; Unix sockets inside the write roots
 /// only; loopback outbound to each given port by `(remote ip
 /// "localhost:<port>")`; reads allowed but `deny_read`; writes in the write
 /// roots, the store and the pty; then, after every allow, the account
 /// home's write deny with its carve-outs (RCHK6-2), the store gate in
 /// `require-all` (C-1 (c)), the store's rename guard and the `launchctl`
-/// exec deny. No `(allow file*` after the home deny (RCHK7-3). `Err` for a
+/// exec deny, with the four task-port denies ([`TASK_PORT_DENIES`]) before
+/// it. No `(allow file*` after the home deny (RCHK7-3). `Err` for a
 /// path that is not plain and absolute, a chat id outside `[A-Za-z0-9_-]`,
 /// port 0, a store outside the account home, or a write root that is the
 /// home itself or its `Library`.
@@ -101,3 +102,4 @@ pub(crate) fn chat_profile(spec: &ProfileSpec<'_>) -> Result<String, String> {
 }
 
 mod profile;
+pub(crate) use profile::{AFTER_EVERY_ALLOW, TASK_PORT_DENIES};

@@ -1070,3 +1070,89 @@ fn g2b_c_any_other_proxy_is_still_refused() {
     assert!(e.contains("not ready for derm's secrets proxy"), "{e}");
     assert_eq!(b.env_set, before, "nothing was added to a refused plan");
 }
+
+/// G2b L-F, M12's block pins (design `g2b_settings_port_design.md` 2.4,
+/// G-L2; the red doc's named gap, `g2b_lf_red.md`): derm's block pins the
+/// nine names to exactly the values the helper gives the chat
+/// (`launch::chat_env`), and `pin_block_env` writes them into derm's own
+/// block, the last `--settings` before any `--`, changing nothing else of
+/// it; with no derm block, or a value that is not a plain path, it
+/// refuses.
+#[test]
+fn g2b_f_m12_the_block_pins_are_the_helpers_own_values() {
+    let home = "/private/var/lib/derm/agents/max";
+    let dir = format!("{home}/chats/c1");
+    let ph = format!("{home}/projects/0123456789abcdef/home");
+    let store = format!("{home}/signin/claude-code");
+    let pins = claude_block_pins(&dir, &ph, &store);
+    let names: Vec<&str> = pins.iter().map(|(k, _)| *k).collect();
+    assert_eq!(
+        names,
+        [
+            "HOME",
+            "PATH",
+            "TMPDIR",
+            "CLAUDE_CODE_TMPDIR",
+            "SHELL",
+            "CLAUDE_CODE_SHELL",
+            "ZDOTDIR",
+            "CLAUDE_CONFIG_DIR",
+            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+        ]
+    );
+    let env = super::super::chat_env(&super::super::ChatEnvSpec {
+        account: "derm-max",
+        home,
+        chat: "c1",
+        chat_dir: &dir,
+        project_home: Some(&ph),
+        codex_home: None,
+        store: &store,
+        token: "c0ffee00c0ffee00c0ffee00c0ffee00",
+        plan_env: &[],
+    })
+    .unwrap();
+    for (k, v) in &pins {
+        let got: Vec<&str> = env
+            .iter()
+            .filter(|(n, _)| n == k)
+            .map(|(_, x)| x.as_str())
+            .collect();
+        assert_eq!(got, [v.as_str()], "{k}: the chat's own value");
+    }
+    // Into derm's block, and nowhere else.
+    let words: Vec<String> = ["-p", "hi", "--settings", r#"{"env":{"A":"1"}}"#]
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    let mut p = crate::run::plan::Plan {
+        program: "claude".into(),
+        args: words.clone(),
+        ..crate::run::plan::Plan::default()
+    };
+    crate::run::claude_gate::register(&mut p, ROOT_DERM, Some(["--run-chat", "c1"]), true).unwrap();
+    let before = p.args.clone();
+    crate::run::claude_gate::pin_block_env(&mut p.args, &pins).unwrap();
+    assert_eq!(p.args.len(), before.len());
+    assert_eq!(
+        p.args[..4],
+        before[..4],
+        "the person's own --settings is left"
+    );
+    let at = p.args.iter().rposition(|w| w == "--settings").unwrap();
+    let block: serde_json::Value = serde_json::from_str(&p.args[at + 1]).unwrap();
+    for (k, v) in &pins {
+        assert_eq!(block["env"][*k], serde_json::json!(v), "{k}");
+    }
+    let old: serde_json::Value = serde_json::from_str(&before[at + 1]).unwrap();
+    assert_eq!(block["hooks"], old["hooks"]);
+    assert_eq!(block["env"]["A"], "1");
+    // No derm block, or a URL-like value: refused, nothing changed.
+    let mut bare = words.clone();
+    assert!(crate::run::claude_gate::pin_block_env(&mut bare, &pins).is_err());
+    assert_eq!(bare, words);
+    let bad = vec![("HOME", "http://u:p@127.0.0.1:1/x".to_string())];
+    let mut args = before.clone();
+    assert!(crate::run::claude_gate::pin_block_env(&mut args, &bad).is_err());
+    assert_eq!(args, before);
+}

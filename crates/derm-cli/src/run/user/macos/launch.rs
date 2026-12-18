@@ -30,10 +30,12 @@ use std::fmt::Write as _;
 
 /// The root-owned folders on a chat's `PATH` (contract C6).
 pub(crate) const CHAT_PATH: &str = "/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-const SHELL: &str = "/bin/zsh";
-/// G2b PA-4 (design section 3.1; Look out for 2): the chat's `ZDOTDIR`, an
-/// empty folder of root's, 0755, that `install.sh` makes and the last undo
-/// removes with `/usr/local/lib/derm`. zsh 5.9 reads `$ZDOTDIR/.zshenv`
+pub(crate) const SHELL: &str = "/bin/zsh";
+/// G2b PA-4 (design section 3.1; Look out for 2): the chat's `ZDOTDIR`, a
+/// folder of root's, 0755, that `install.sh` makes and the last undo
+/// removes with `/usr/local/lib/derm`. Since G2b decision 43 it holds one
+/// file, root's `.zprofile` (0644), which sets `PATH` to [`CHAT_PATH`]
+/// after `/etc/zprofile`'s `path_helper` in every login zsh (design 2.4). zsh 5.9 reads `$ZDOTDIR/.zshenv`
 /// (else `$HOME/.zshenv`) for every shell, `-c` included, and `.zprofile`,
 /// `.zshrc` and `.zlogin` there for login and interactive ones (zsh
 /// manual, Startup/Shutdown Files; PR-2 on CI's Apple zsh, run
@@ -206,8 +208,13 @@ const MAX_PARTS: usize = 64;
 /// finding 3), shared by the helper's [`helper_profile`] and the person's
 /// launch line (re-review N3), so `prepare` refuses before the lock and the
 /// plan file: the folder is `<home>/chats/<chat>`, and the write roots are
-/// only it and one project's home `<home>/projects/<id>/home`. `Err` names
-/// why, without the caller's prefix.
+/// only it, one project's working folder `<home>/projects/<id>/work` (G2b
+/// decision 40 (b): the chat's start folder; its `HOME`,
+/// `<home>/projects/<id>/home`, is write-denied and never a write root), and
+/// beside that working folder its harness's own folder: Codex's home
+/// `<id>/codex` (G2b PA-6) or Claude Code's config folder `<id>/.claude`
+/// (design `g2b_settings_port_design.md` 2.2). `Err` names why, without the
+/// caller's prefix.
 pub(crate) fn chat_folder_and_write_roots(
     chat: &str,
     chat_dir: &str,
@@ -230,86 +237,136 @@ pub(crate) fn chat_folder_and_write_roots(
         return Err(format!("more than {MAX_PARTS} profile parts of one kind"));
     }
     let projects = format!("{home}/projects");
-    let mut project_home: Option<&str> = None;
+    let mut work: Option<&str> = None;
     let mut codex_home: Option<&str> = None;
+    let mut claude_config: Option<&str> = None;
     for w in write_roots {
         if !plain_abs(w) || !inside(w, home) {
             return Err(format!("the write root {w:?} is not inside {home}"));
         }
         // p3d review 1, R2 (review 2, finding 3): besides the chat's own
-        // folder, one project's home `<home>/projects/<id>/home` and
-        // nothing else: never under `chats` (another chat's), `signin`
-        // (other stores), the home's dotfiles, a project's other folders,
-        // or a second project.
+        // folder, one project's folders named below and nothing else:
+        // never under `chats` (another chat's), `signin` (other stores),
+        // the home's dotfiles, a project's other folders, or a second
+        // project.
         if w == chat_dir {
             continue;
         }
-        // G2b PA-6: a Codex chat's own Codex home, `<home>/projects/<id>/
-        // codex`, beside its project's home, at most one.
-        if is_codex_home(home, w) {
-            match codex_home {
-                Some(c) if c != w => {
-                    return Err(format!(
-                        "the write root {w:?} is a second Codex home besides {c}"
-                    ))
-                }
-                _ => codex_home = Some(w),
-            }
-            continue;
-        }
-        if !is_project_home(home, w) {
+        // G2b decision 40 (b): the chat's HOME is write-denied.
+        if is_project_home(home, w) {
             return Err(format!(
-                "the write root {w:?} is not this chat's folder or a project's home \
-                 ({projects}/<id>/home) or its Codex home ({projects}/<id>/codex)"
+                "the write root {w:?} is a project's HOME, which a macOS account chat does not \
+                 write (G2b decision 40 (b)); its working folder is {projects}/<id>/work"
             ));
         }
-        match project_home {
+        // G2b PA-6: a Codex chat's own Codex home, `<home>/projects/<id>/
+        // codex`, beside its project's working folder, at most one.
+        // Design 2.2: Claude Code's config folder, `<home>/projects/<id>/
+        // .claude`, the same way.
+        for (is, slot, what) in [
+            (is_codex_home(home, w), &mut codex_home, "Codex home"),
+            (
+                is_claude_config(home, w),
+                &mut claude_config,
+                "Claude Code config folder",
+            ),
+        ] {
+            if !is {
+                continue;
+            }
+            match slot {
+                Some(c) if *c != w.as_str() => {
+                    return Err(format!(
+                        "the write root {w:?} is a second {what} besides {c}"
+                    ))
+                }
+                _ => *slot = Some(w),
+            }
+        }
+        if is_codex_home(home, w) || is_claude_config(home, w) {
+            continue;
+        }
+        if !is_work(home, w) {
+            return Err(format!(
+                "the write root {w:?} is not this chat's folder or a project's working folder \
+                 ({projects}/<id>/work), its Codex home ({projects}/<id>/codex) or its Claude \
+                 Code config folder ({projects}/<id>/.claude)"
+            ));
+        }
+        match work {
             Some(h) if h != w => {
                 return Err(format!(
-                    "the write root {w:?} is a second project's home besides {h}; a chat \
-                     writes one project's"
+                    "the write root {w:?} is a second project's working folder besides {h}; a \
+                     chat writes one project's"
                 ))
             }
-            _ => project_home = Some(w),
+            _ => work = Some(w),
         }
     }
-    // G2b PA-6: a Codex home only beside its own project's home.
-    if let Some(c) = codex_home {
-        let id = |p: &str| p.rsplit_once('/').map(|(a, _)| a.to_string());
-        if project_home.map(id) != Some(id(c)) {
+    // G2b PA-6 and design 2.2: a harness's own folder only beside its own
+    // project's working folder.
+    for (c, what) in [
+        (codex_home, "a Codex home"),
+        (claude_config, "a Claude Code config folder"),
+    ] {
+        let Some(c) = c else { continue };
+        if work.map(project_dir_of) != Some(project_dir_of(c)) {
             return Err(format!(
-                "the write root {c:?} is a Codex home with no write root of its own \
-                 project's home beside it"
+                "the write root {c:?} is {what} with no write root of its own project's working \
+                 folder beside it"
             ));
         }
     }
     Ok(())
 }
 
+/// `<home>/projects/<id>/<last>`, the id one [`derm_core::project::ProjectId`]
+/// parses.
+fn is_project_part(home: &str, w: &str, last: &str) -> bool {
+    w.strip_prefix(&format!("{home}/projects/"))
+        .and_then(|r| r.strip_suffix(&format!("/{last}")))
+        .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
+}
+
 /// `w` is one project's home in the account home `home`:
 /// `<home>/projects/<id>/home`, the id one [`derm_core::project::ProjectId`]
-/// parses. The one check of that form, for the write roots and the chat's
-/// `HOME` alike (G2a line 5; HOME review N2).
+/// parses: the chat's `HOME` (G2a line 5; HOME review N2), write-denied
+/// since G2b decision 40 (b).
 pub(crate) fn is_project_home(home: &str, w: &str) -> bool {
-    w.strip_prefix(&format!("{home}/projects/"))
-        .and_then(|r| r.strip_suffix("/home"))
-        .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
+    is_project_part(home, w, "home")
+}
+
+/// G2b decision 40 (b): `w` is one project's working folder,
+/// `<home>/projects/<id>/work`, a chat's start folder and write root.
+pub(crate) fn is_work(home: &str, w: &str) -> bool {
+    is_project_part(home, w, "work")
 }
 
 /// G2b PA-6: `w` is one project's Codex home in the account home `home`,
 /// `<home>/projects/<id>/codex` (Linux's `<project>/.codex` without the
 /// dot), the id one [`derm_core::project::ProjectId`] parses.
 pub(crate) fn is_codex_home(home: &str, w: &str) -> bool {
-    w.strip_prefix(&format!("{home}/projects/"))
-        .and_then(|r| r.strip_suffix("/codex"))
-        .is_some_and(|id| derm_core::project::ProjectId::parse(id).is_some())
+    is_project_part(home, w, "codex")
 }
 
-/// G2b PA-6: the Codex home of the project whose home is `project_home`.
-pub(crate) fn codex_home_of(project_home: &str) -> Option<String> {
+/// G2b L-F (design 2.2; 0.2.1 (b)): `w` is one project's Claude Code
+/// config folder, `<home>/projects/<id>/.claude`, Linux's
+/// `layout::claude_config_dir` and name.
+pub(crate) fn is_claude_config(home: &str, w: &str) -> bool {
+    is_project_part(home, w, ".claude")
+}
+
+/// The project folder `<home>/projects/<id>` a project's folder is in.
+pub(crate) fn project_dir_of(p: &str) -> &str {
+    p.rsplit_once('/').map_or(p, |(a, _)| a)
+}
+
+/// G2b L-F (design 2.2): the Claude Code config folder of the project whose
+/// home is `project_home`, the chat's `CLAUDE_CONFIG_DIR`.
+pub(crate) fn claude_config_of(project_home: &str) -> Option<String> {
     project_home
         .strip_suffix("/home")
-        .map(|p| format!("{p}/codex"))
+        .map(|p| format!("{p}/.claude"))
 }
 
 /// G2a line 6: `b` is this chat's bridge folder in form: the bridge base,
@@ -339,8 +396,9 @@ pub(crate) fn bridge_folder_ok(chat: &str, b: &str) -> bool {
 /// The chat's profile text (contract C7), built by the helper itself from
 /// its checked arguments (finding F1): [`crate::run::seatbelt::chat_profile`]
 /// with the chat's own folder `<home>/chats/<chat>` always the first write
-/// root, at most one other: a project's home `<home>/projects/<id>/home`
-/// (p3d review 1, R2), the store `<home>/signin/<id>` of the harness's own
+/// root, the others one project's working folder `<home>/projects/<id>/work`
+/// and its harness's own folder ([`chat_folder_and_write_roots`]; p3d review
+/// 1, R2; G2b decision 40 (b)), the store `<home>/signin/<id>` of the harness's own
 /// id, and the store reader from [`HARNESSES`]; then the read denies of the
 /// account's other chats and projects, the read and write deny of its other
 /// sign-in stores (R3) and those three parents' own metadata (review 2,
@@ -430,15 +488,22 @@ pub(crate) fn helper_profile(
         }
     };
     let own_chat: Vec<String> = vec![chat_dir.to_string()];
-    text.push_str("; Reads of the account's other chats and projects (P3B-R3)\n");
-    text.push_str(&rule(&chats, &own_chat));
-    text.push_str(&rule(&projects, &own));
+    // G2b design 2.7: these rules go before `chat_profile`'s tail (the
+    // home's write deny, the store gate, PA-16, the task-port denies), so
+    // the metadata allow below is not after them and every gate of that
+    // tail stays after every allow. They are reads, and only write allows
+    // come before the tail, so their order against every rule they bear on
+    // is unchanged.
+    let mut mid = String::new();
+    mid.push_str("; Reads of the account's other chats and projects (P3B-R3)\n");
+    mid.push_str(&rule(&chats, &own_chat));
+    mid.push_str(&rule(&projects, &own));
     // p3d review 1, R3: every other harness's sign-in store is closed to
     // the chat's reads and writes (`chat_profile` gates only this
     // harness's, and allows every read); its own keeps that gate.
     let signin = format!("{home}/signin");
-    text.push_str("; Reads and writes of the account's other sign-in stores (p3d review 1, R3)\n");
-    text.push_str(&format!(
+    mid.push_str("; Reads and writes of the account's other sign-in stores (p3d review 1, R3)\n");
+    mid.push_str(&format!(
         "(deny file-read* file-write* (require-all (subpath \"{signin}\") (require-not (subpath \"{store}\"))))\n"
     ));
     // p3d review 2, finding 1: `subpath` holds the folder itself, so the
@@ -449,19 +514,31 @@ pub(crate) fn helper_profile(
     // (`dist/sandbox/macos-sandbox-utils.js:660-667`, V by read); here only
     // those three folders' own metadata, no listing (readdir is
     // `file-read-data`). Seatbelt's reading of it: I until the macOS test.
-    text.push_str(
+    mid.push_str(
         "; The metadata of those three folders alone, so realpath() passes them (srt 0.0.81)\n",
     );
-    text.push_str(&format!(
+    mid.push_str(&format!(
         "(allow file-read-metadata (literal \"{chats}\") (literal \"{projects}\") (literal \"{signin}\"))\n"
     ));
+    let tail = text
+        .find(crate::run::seatbelt::AFTER_EVERY_ALLOW)
+        .ok_or("derm-macos-account: refused: internal: the profile has no tail")?;
+    text.insert_str(tail, &mid);
+    // The chat's project: the folder of its working folder (G2b decision
+    // 40 (b)); its `HOME` is `<project>/home`.
+    let project = roots
+        .iter()
+        .find(|w| is_work(home, w))
+        .map(|w| project_dir_of(w).to_string());
+    let phome = project.as_ref().map(|p| format!("{p}/home"));
     // G2a line 5 (note section 7 (a) 2): the project home is the chat's
     // `HOME`, and its keychain view is the helper's: `Library/Preferences`
     // and `Library/Keychains` closed to writes, and the two names `Library`
     // and `Library/Preferences` themselves (create, unlink, rename, chmod,
     // xattr), so neither can be replaced; after every allow (the last
-    // match wins).
-    for ph in roots.iter().filter(|w| is_project_home(home, w)) {
+    // match wins). Since G2b decision 40 (b) the whole HOME is
+    // write-denied below as well.
+    for ph in phome.iter() {
         text.push_str("; The project home's keychain view, pinned by the helper (G2a line 5)\n");
         text.push_str(&format!(
             "(deny file-write* (subpath \"{ph}/Library/Preferences\"))\n\
@@ -489,11 +566,7 @@ pub(crate) fn helper_profile(
     // command, `core/src/tools/runtimes/mod.rs:286-319` at `rust-v0.167.2`)
     // and `skills`; in a chat of any other harness it is closed whole.
     // After every allow (the last match wins), as the store's gate.
-    if let Some(ch) = roots
-        .iter()
-        .find(|w| is_project_home(home, w))
-        .and_then(|ph| codex_home_of(ph))
-    {
+    if let Some(ch) = project.as_ref().map(|p| format!("{p}/codex")) {
         if id == "codex" && roots.contains(&ch) {
             text.push_str("; Codex's own home: only Codex reads, writes or moves it (G2b PA-6)\n");
             text.push_str(&codex_home_gate(&ch, reader));
@@ -506,7 +579,64 @@ pub(crate) fn helper_profile(
             ));
         }
     }
+    // G2b L-F (design 2.2; 0.2.1 (b)): the project's Claude Code config
+    // folder, its `CLAUDE_CONFIG_DIR`. In a Claude Code chat, where it is a
+    // write root, only Claude Code reads or writes it, except that other
+    // programs may read `shell-snapshots` (each tool command sources its
+    // snapshot from there; 0.2.1's research item 5); no other program
+    // writes `shell-snapshots` (decision 42: the snapshot folder is
+    // read-only to the tool shell); the folder and its project folder are
+    // never renamed or unlinked. In a chat of any other harness it is
+    // closed whole, as L-B closes the Codex home to a Claude Code chat.
+    // After every allow, L-B's `codex_home_gate` shape.
+    if let Some(cfg) = project.as_ref().map(|p| format!("{p}/.claude")) {
+        if id == "claude-code" && roots.contains(&cfg) {
+            text.push_str(
+                "; Claude Code's config folder: only Claude Code reads or writes it (G2b design 2.2)\n",
+            );
+            text.push_str(&claude_config_gate(&cfg, reader));
+        } else {
+            text.push_str(
+                "; This project's Claude Code config folder: closed to a chat of another harness (G2b design 2.2)\n",
+            );
+            text.push_str(&format!(
+                "(deny file-read* file-write* (subpath \"{cfg}\"))\n"
+            ));
+        }
+    }
+    // G2b decision 40 (b) (design 3.2) and design 2.4: the chat's HOME is
+    // write-denied whole, and its `.zshrc` by name besides (form B and
+    // form L of probe round 2, run 49633667356: every planting route
+    // refused on case-insensitive APFS, xcode-27). After every allow.
+    if let Some(ph) = &phome {
+        text.push_str("; The chat's HOME: write-denied (G2b decision 40 (b)), .zshrc by name\n");
+        text.push_str(&format!(
+            "(deny file-write* (subpath \"{ph}\"))\n(deny file-write* (literal \"{ph}/.zshrc\"))\n"
+        ));
+    }
+    // G2b decisions 39 and 49: no task port, again after the helper's own
+    // allows above.
+    text.push_str("; No task port of any flavour (G2b decisions 39 and 49)\n");
+    for rule in crate::run::seatbelt::TASK_PORT_DENIES {
+        text.push_str(rule);
+        text.push('\n');
+    }
     Ok(text)
+}
+
+/// G2b L-F (design 2.2): the rules that keep Claude Code's config folder
+/// `cfg` to the program `claude`, as [`codex_home_gate`] keeps Codex's home
+/// to Codex: reads and writes by any other program refused, but for reads
+/// of `shell-snapshots`; writes to `shell-snapshots` by any other program
+/// refused; no rename or unlink of the folder itself or of its project
+/// folder.
+pub(crate) fn claude_config_gate(cfg: &str, claude: &str) -> String {
+    let parent = cfg.rsplit_once('/').map_or("/", |(a, _)| a);
+    format!(
+        "(deny file-read* file-write* (require-all (subpath \"{cfg}\") (require-not (process-path \"{claude}\")) (require-not (subpath \"{cfg}/shell-snapshots\"))))\n\
+         (deny file-write* (require-all (subpath \"{cfg}/shell-snapshots\") (require-not (process-path \"{claude}\"))))\n\
+         (deny file-write-unlink (literal \"{cfg}\") (literal \"{parent}\"))\n"
+    )
 }
 
 /// G2b PA-6: the rules that keep Codex's home `ch` to the program `codex`,
@@ -788,6 +918,21 @@ pub(super) fn chat_env(spec: &super::ChatEnvSpec<'_>) -> Result<Vec<(String, Str
         ),
         ("CLAUDE_SECURESTORAGE_CONFIG_DIR".into(), spec.store.into()),
     ];
+    // G2b L-F (design 2.2 and 2.4; decisions 42 and 45): a Claude Code
+    // chat's config folder, `CLAUDE_CONFIG_DIR` = `<home>/projects/<id>/
+    // .claude` beside its HOME, which Claude Code reads and writes in place
+    // of HOME (`.claude.json`, `settings.json`, `shell-snapshots`; V on
+    // linux-x64 by 0.2.1 item 3 and on darwin by probe round 1 `homero`),
+    // and its shell, `CLAUDE_CODE_SHELL` = `SHELL` = `/bin/zsh` (decision
+    // 42: no tool shell entry on macOS). Constants: the plan cannot name
+    // either (`PLAN_NAMES`), and derm's block pins both
+    // (`claude_gate::pin_block_env`).
+    if spec.store.ends_with("/signin/claude-code") {
+        if let Some(cfg) = spec.project_home.and_then(claude_config_of) {
+            env.push(("CLAUDE_CONFIG_DIR".into(), cfg));
+        }
+        env.push(("CLAUDE_CODE_SHELL".into(), SHELL.into()));
+    }
     // G2b PA-6: a Codex chat's own Codex home, held to its one form. A
     // constant: the plan cannot name `CODEX_HOME` (`PLAN_NAMES`).
     if let Some(ch) = spec.codex_home {
@@ -1029,7 +1174,9 @@ mod tests {
         let a = vec!["-p".to_string()];
         let h = "/usr/local/lib/derm/bin/derm-macos-account";
         let pid = "0123456789abcdef";
-        let ok = vec![format!("{HOME}/projects/{pid}/home")];
+        // G2b decision 40 (b) (changed roots and words, recorded; the
+        // project's write root was its home): the working folder.
+        let ok = vec![format!("{HOME}/projects/{pid}/work")];
         let mut s = launch(&a, h, DIR);
         s.profile.write_roots = &ok;
         assert!(launch_argv(&s, None).is_ok());
@@ -1043,6 +1190,7 @@ mod tests {
             format!("{HOME}/signin/codex"),
             format!("{HOME}/.ssh"),
             format!("{HOME}/projects/web/home"),
+            format!("{HOME}/projects/web/work"),
             format!("{HOME}/projects/{pid}"),
         ] {
             let roots = vec![bad.clone()];
@@ -1050,13 +1198,19 @@ mod tests {
             s.profile.write_roots = &roots;
             let e = launch_argv(&s, None).unwrap_err();
             assert!(
-                e.contains("not this chat's folder or a project's home"),
+                e.contains("not this chat's folder or a project's working folder"),
                 "{bad}: {e}"
             );
         }
+        // Decision 40 (b): the project's HOME is never a write root.
+        let roots = vec![format!("{HOME}/projects/{pid}/home")];
+        let mut s = launch(&a, h, DIR);
+        s.profile.write_roots = &roots;
+        let e = launch_argv(&s, None).unwrap_err();
+        assert!(e.contains("decision 40"), "{e}");
         let two = vec![
-            format!("{HOME}/projects/{pid}/home"),
-            format!("{HOME}/projects/fedcba9876543210/home"),
+            format!("{HOME}/projects/{pid}/work"),
+            format!("{HOME}/projects/fedcba9876543210/work"),
         ];
         let mut s = launch(&a, h, DIR);
         s.profile.write_roots = &two;
@@ -1277,8 +1431,8 @@ mod tests {
         ] {
             assert!(!bridge_folder_ok("c1", bad), "{bad}");
         }
-        let project = format!("{HOME}/projects/{PID}/home");
-        let roots = vec![project.clone()];
+        // G2b decision 40 (b) and design 2.2 (changed roots, recorded).
+        let (_, _, roots) = work_and_cfg();
         let p = ProfileArgs {
             write_roots: &roots,
             bridge: Some(BRIDGE),
@@ -1317,8 +1471,8 @@ mod tests {
     /// the bridge base again (the last match wins).
     #[test]
     fn g2a_6_u3_the_read_deny_of_other_bridges_is_never_undone() {
-        let project = format!("{HOME}/projects/{PID}/home");
-        let roots = vec![project.clone()];
+        // G2b decision 40 (b) and design 2.2 (changed roots, recorded).
+        let (_, _, roots) = work_and_cfg();
         let p = ProfileArgs {
             write_roots: &roots,
             bridge: Some(BRIDGE),
@@ -1368,14 +1522,16 @@ mod tests {
     /// them stays writable (CI test 2).
     #[test]
     fn q3_the_write_roots_own_names_are_closed() {
-        let project = format!("{HOME}/projects/{PID}/home");
-        let roots = vec![project.clone()];
+        // G2b decision 40 (b) and design 2.2 (changed roots, recorded; the
+        // project's write root was its home): the working folder and the
+        // config folder are the roots whose names are closed.
+        let (work, cfg, roots) = work_and_cfg();
         let p = ProfileArgs {
             write_roots: &roots,
             ..ProfileArgs::default()
         };
         let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
-        let named = roots_named(&[DIR, &project]);
+        let named = roots_named(&[DIR, &work, &cfg]);
         let at = text
             .find(&named)
             .unwrap_or_else(|| panic!("no literal denies of the roots in {text}"));
@@ -1394,14 +1550,34 @@ mod tests {
         )
     }
 
+    /// G2b decision 40 (b) and design 2.2: a Claude Code chat's write roots,
+    /// the project's working folder and its config folder.
+    fn work_and_cfg() -> (String, String, Vec<String>) {
+        let work = format!("{HOME}/projects/{PID}/work");
+        let cfg = format!("{HOME}/projects/{PID}/.claude");
+        (work.clone(), cfg.clone(), vec![work, cfg])
+    }
+
+    /// The task-port denies at the profile's end (G2b decisions 39, 49).
+    fn task_ports() -> String {
+        let mut t = "; No task port of any flavour (G2b decisions 39 and 49)\n".to_string();
+        for r in crate::run::seatbelt::TASK_PORT_DENIES {
+            t.push_str(r);
+            t.push('\n');
+        }
+        t
+    }
+
     /// G2a line 5 (note section 7 (a) 2): with a project home, its
     /// `Library/Preferences` and `Library/Keychains` and the two names
     /// `Library` and `Library/Preferences` are closed to writes, after every
     /// allow (the last match wins); with none, no such rule.
     #[test]
     fn g2a_5_the_profile_pins_the_project_homes_keychain_view() {
+        // G2b decision 40 (b) (changed roots, recorded): the project home
+        // is found from the working folder, no write root itself.
         let project = format!("{HOME}/projects/{PID}/home");
-        let roots = vec![project.clone()];
+        let (_, _, roots) = work_and_cfg();
         let p = ProfileArgs {
             write_roots: &roots,
             ..ProfileArgs::default()
@@ -1418,8 +1594,10 @@ mod tests {
 
     #[test]
     fn f1_the_helper_builds_the_profile_from_checked_parts_with_its_own_chat_folder() {
+        // G2b decision 40 (b) and design 2.2 (changed roots, recorded; the
+        // project's write root was its home).
         let project = format!("{HOME}/projects/{PID}/home");
-        let roots = vec![project.clone()];
+        let (work, cfg, roots) = work_and_cfg();
         let deny = vec![format!("{HOME}/chats/c2")];
         let ports = [41011u16];
         let p = ProfileArgs {
@@ -1431,7 +1609,7 @@ mod tests {
         let text = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &p).unwrap();
         let want = crate::run::seatbelt::chat_profile(&crate::run::seatbelt::ProfileSpec {
             chat: "c1",
-            write_roots: &[DIR.to_string(), project.clone()],
+            write_roots: &[DIR.to_string(), work.clone(), cfg.clone()],
             deny_read: &deny,
             loopback_ports: &ports,
             store: STORE,
@@ -1440,11 +1618,14 @@ mod tests {
             bridge: None,
         })
         .unwrap();
-        // P3B-R3: after chat_profile's text, the account's other chats and
-        // other projects are denied to reads, without listing the home; the
-        // other sign-in stores to reads and writes (p3d review 1, R3); then
-        // the three parents' own metadata (p3d review 2, finding 1).
-        let tail = |projects: &str| {
+        // P3B-R3: the account's other chats and other projects are denied
+        // to reads, without listing the home; the other sign-in stores to
+        // reads and writes (p3d review 1, R3); then the three parents' own
+        // metadata (p3d review 2, finding 1). G2b design 2.7 (changed
+        // assertion, recorded; these came after chat_profile's text): they
+        // go before its tail, so every gate of the tail stays after every
+        // allow.
+        let mid = |projects: &str| {
             format!(
                 "; Reads of the account's other chats and projects (P3B-R3)\n\
                  (deny file-read* (require-all (subpath \"{HOME}/chats\") (require-not (subpath \"{DIR}\"))))\n\
@@ -1455,30 +1636,46 @@ mod tests {
                  (allow file-read-metadata (literal \"{HOME}/chats\") (literal \"{HOME}/projects\") (literal \"{HOME}/signin\"))\n"
             )
         };
-        // G2a line 5 (changed assertion, recorded): the profile now ends
-        // with the project home's keychain view, then (review Q3, changed
-        // assertion, recorded) the write roots' own names, after every allow;
-        // then (G2b PA-6, changed assertion, recorded) the project's Codex
-        // home, closed whole to a chat of another harness.
+        let split = |t: &str| {
+            let at = t.find(crate::run::seatbelt::AFTER_EVERY_ALLOW).unwrap();
+            (t[..at].to_string(), t[at..].to_string())
+        };
+        let (head, tail) = split(&want);
+        // G2a line 5 (changed assertion, recorded): the profile then has the
+        // project home's keychain view, then (review Q3, changed assertion,
+        // recorded) the write roots' own names, after every allow; then (G2b
+        // PA-6, changed assertion, recorded) the project's Codex home,
+        // closed whole to a chat of another harness; then (G2b L-F, changed
+        // assertion, recorded) Claude Code's config folder gate (design
+        // 2.2), the HOME write deny with its `.zshrc` literal (decision 40
+        // (b), design 2.4) and the four task-port denies (decisions 39, 49).
         assert_eq!(
             text,
             format!(
-                "{want}{}{}{}{}",
-                tail(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))")),
+                "{head}{}{tail}{}{}{}{}{}{}",
+                mid(&format!("(deny file-read* (require-all (subpath \"{HOME}/projects\") (require-not (subpath \"{HOME}/projects/{PID}\"))))")),
                 keychain_view(&project),
-                roots_named(&[DIR, &project]),
-                format_args!("; This project's Codex home: closed to a chat of another harness (G2b PA-6)\n(deny file-read* file-write* (subpath \"{HOME}/projects/{PID}/codex\"))\n")
+                roots_named(&[DIR, &work, &cfg]),
+                format_args!("; This project's Codex home: closed to a chat of another harness (G2b PA-6)\n(deny file-read* file-write* (subpath \"{HOME}/projects/{PID}/codex\"))\n"),
+                format_args!("; Claude Code's config folder: only Claude Code reads or writes it (G2b design 2.2)\n{}", claude_config_gate(&cfg, CLAUDE)),
+                format_args!("; The chat's HOME: write-denied (G2b decision 40 (b)), .zshrc by name\n(deny file-write* (subpath \"{project}\"))\n(deny file-write* (literal \"{project}/.zshrc\"))\n"),
+                task_ports(),
             )
         );
         // With no project write root, every project is denied (review Q3,
-        // changed assertion, recorded: the chat folder's own name follows).
+        // changed assertion, recorded: the chat folder's own name follows;
+        // G2b L-F, changed assertion, recorded: the read rules sit before
+        // the tail, and the task-port denies end the profile).
         let bare = helper_profile("c1", DIR, HOME, STORE, CLAUDE, &ProfileArgs::default()).unwrap();
+        let (bare_head, _) = split(&bare);
         assert!(
-            bare.ends_with(&format!(
-                "{}{}",
-                tail(&format!("(deny file-read* (subpath \"{HOME}/projects\"))")),
-                roots_named(&[DIR])
-            )),
+            bare_head.ends_with(&mid(&format!(
+                "(deny file-read* (subpath \"{HOME}/projects\"))"
+            ))),
+            "{bare}"
+        );
+        assert!(
+            bare.ends_with(&format!("{}{}", roots_named(&[DIR]), task_ports())),
             "{bare}"
         );
         // The store gate and the home's write deny are always there.
@@ -1534,7 +1731,8 @@ mod tests {
     #[test]
     fn f1_the_line_names_the_profiles_parts_never_a_profile_text() {
         let a = vec!["-p".to_string()];
-        let roots = vec![format!("{HOME}/projects/{PID}/home")];
+        // G2b decision 40 (b) (changed root, recorded): the working folder.
+        let roots = vec![format!("{HOME}/projects/{PID}/work")];
         let mut spec = launch(&a, "/usr/local/lib/derm/bin/derm-macos-account", DIR);
         spec.profile = ProfileArgs {
             write_roots: &roots,
@@ -1603,13 +1801,19 @@ mod tests {
     /// `<home>/projects/<id>/home`.
     #[test]
     fn r2_the_chat_folder_is_chats_chat_and_the_write_roots_only_it_and_one_project_home() {
-        let proj = format!("{HOME}/projects/{PID}/home");
+        // G2b decision 40 (b) and design 2.2 (changed roots, recorded; the
+        // project's write root was its home `<id>/home`): its working
+        // folder, and beside it Claude Code's config folder.
+        let proj = format!("{HOME}/projects/{PID}/work");
+        let cfg = format!("{HOME}/projects/{PID}/.claude");
         for roots in [
             vec![],
             vec![DIR.to_string()],
             vec![proj.clone()],
             vec![DIR.to_string(), proj.clone()],
             vec![proj.clone(), proj.clone()],
+            vec![proj.clone(), cfg.clone()],
+            vec![DIR.to_string(), proj.clone(), cfg.clone(), cfg.clone()],
         ] {
             let p = ProfileArgs {
                 write_roots: &roots,
@@ -1635,7 +1839,7 @@ mod tests {
             (format!("{HOME}/chats/c2"), "(a) a sibling chat"),
             (format!("{HOME}/chats"), "(b) every chat"),
             (
-                format!("{HOME}/projects/fedcba9876543210/home"),
+                format!("{HOME}/projects/fedcba9876543210/work"),
                 "(c) a second project",
             ),
             (format!("{HOME}/signin"), "(d) every store"),
@@ -1648,6 +1852,20 @@ mod tests {
                 "inside a project home",
             ),
             (format!("{HOME}/projects/web/home"), "not a project id"),
+            // G2b decision 40 (b): the project's HOME is no write root.
+            (format!("{HOME}/projects/{PID}/home"), "the project's HOME"),
+            (
+                format!("{HOME}/projects/{PID}/work/sub"),
+                "inside a working folder",
+            ),
+            (
+                format!("{HOME}/projects/fedcba9876543210/.claude"),
+                "another project's config folder",
+            ),
+            (
+                format!("{HOME}/projects/{PID}/.claude/shell-snapshots"),
+                "inside a config folder",
+            ),
         ] {
             let roots = vec![proj.clone(), w.clone()];
             let p = ProfileArgs {
@@ -1845,7 +2063,10 @@ mod tests {
     /// harness cannot touch it at all. `CODEX_HOME` is that folder.
     #[test]
     fn g2b_b_the_codex_home_gate_is_in_the_profile() {
-        let ph = format!("{HOME}/projects/0123456789abcdef/home");
+        // G2b decision 40 (b) (changed roots, recorded; the Codex home sat
+        // beside the project's home as a write root): beside its working
+        // folder.
+        let ph = format!("{HOME}/projects/0123456789abcdef/work");
         let ch = format!("{HOME}/projects/0123456789abcdef/codex");
         let codex = "/usr/local/lib/derm/bin/codex";
         let codex_store = format!("{HOME}/signin/codex");
@@ -1899,7 +2120,8 @@ mod tests {
             text.contains(&format!("(deny file-read* file-write* (subpath \"{ch}\"))")),
             "{text}"
         );
-        // The write roots: a Codex home only beside its own project's home.
+        // The write roots: a Codex home only beside its own project's
+        // working folder.
         assert_eq!(chat_folder_and_write_roots("c1", DIR, HOME, &roots), Ok(()));
         for bad in [
             vec![ch.clone()],

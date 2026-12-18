@@ -271,9 +271,9 @@ impl Host for Fake {
         self.script = Some((path.into(), text.into()));
         Ok(())
     }
-    fn claude_settings(&mut self, home: &str, start: &str) -> Result<(), String> {
+    fn claude_settings(&mut self, home: &str, start: &str) -> Result<Option<String>, String> {
         self.settings_asked = Some((home.into(), start.into()));
-        self.step("claude_settings", Fail::Settings)
+        self.step("claude_settings", Fail::Settings).map(|()| None)
     }
     fn chdir(&mut self, dir: &str) -> Result<(), String> {
         self.calls.push("chdir".into());
@@ -324,10 +324,19 @@ impl Host for Fake {
 
 /// The project home the examples' chats may write (inside the home).
 const PROJECT: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/home";
+/// G2b decision 40 (b): the project's working folder, the chat's write root
+/// and start folder; HOME (`PROJECT`) is write-denied.
+const WORK: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/work";
+/// G2b L-F (design 2.2): a Claude Code chat's config folder, its write root.
+const CFG: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef/.claude";
+/// The project folder, whose `.claude` is `CFG`.
+const PROJECT_DIR: &str = "/private/var/lib/derm/agents/max/projects/0123456789abcdef";
 
 fn argv(idle: bool) -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
-    let roots = vec![PROJECT.to_string()];
+    // G2b decision 40 (b) and design 2.2 (changed roots, recorded; were
+    // the project home alone): the working folder and the config folder.
+    let roots = vec![WORK.to_string(), CFG.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
@@ -369,11 +378,15 @@ fn all() -> Vec<&'static str> {
         "managed_plist",
         "real_path",
     ];
-    // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home.
-    for _ in 0..6 {
+    // chats, chats/c1, chats/c1/tmp, projects, projects/<id>, its home;
+    // G2b decision 40 (b) and design 2.2 (changed assertion, recorded): its
+    // working folder, its config folder and that folder's shell-snapshots.
+    for _ in 0..9 {
         v.extend(MADE);
     }
+    // The chat folder, the store and the two write roots, by real path.
     v.extend([
+        "real_path",
         "real_path",
         "real_path",
         "real_path",
@@ -406,7 +419,7 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     assert_eq!(h.calls, want);
     let (x, env) = h.exec.unwrap();
     // F1: the profile is the helper's own, built from the checked parts.
-    let roots = vec![PROJECT.to_string()];
+    let roots = vec![WORK.to_string(), CFG.to_string()];
     let deny = vec!["/private/var/lib/derm/agents/max/chats/c2".to_string()];
     let profile = launch::helper_profile(
         "c1",
@@ -462,9 +475,19 @@ fn the_helper_runs_its_steps_in_order_and_execs_sandbox_exec_with_the_chat_env()
     // G2a line 5 (changed assertion, recorded; was (HOME, PROJECT)):
     // Claude Code's `~` is the project home now, so the organization
     // settings copy is read there, not in the account home.
+    // G2b decision 40 (b) and design 2.2 (changed assertion, recorded; was
+    // (PROJECT, PROJECT)): Claude Code's config folder is the project
+    // folder's `.claude`, so the check is given the project folder, and the
+    // start folder is the working folder.
     assert_eq!(
         h.settings_asked,
-        Some((PROJECT.to_string(), PROJECT.to_string()))
+        Some((PROJECT_DIR.to_string(), WORK.to_string()))
+    );
+    // Design 2.2: the chat's config folder, by its one name.
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "CLAUDE_CONFIG_DIR" && v == CFG),
+        "{env:?}"
     );
 }
 
@@ -1362,6 +1385,12 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
             format!("{HOME}/projects"),
             format!("{HOME}/projects/0123456789abcdef"),
             PROJECT.to_string(),
+            // G2b decision 40 (b) and design 2.2 (changed assertion,
+            // recorded): the working folder, the config folder and its
+            // shell-snapshots, after the project home.
+            WORK.to_string(),
+            CFG.to_string(),
+            format!("{CFG}/shell-snapshots"),
         ]
     );
     assert!(h.made.iter().all(|(_, u, g)| (*u, *g) == (UID, UID)));
@@ -1376,7 +1405,9 @@ fn p3b_r2_the_helper_makes_the_chat_folder_its_tmp_and_the_project_home_before_t
         text.contains(TOKEN) && text.contains("x-derm-token"),
         "{text}"
     );
-    assert_eq!(h.cwd.as_deref(), Some(PROJECT));
+    // G2b decision 40 (b) (changed assertion, recorded; was the project
+    // home): the harness starts in the working folder.
+    assert_eq!(h.cwd.as_deref(), Some(WORK));
     assert!(pos("write_script") > pos("drop_to"));
 }
 
@@ -2071,10 +2102,15 @@ fn m14_a_sign_in_leaves_the_persons_folder_or_refuses() {
     assert!(h.cwd.is_none());
 }
 
-/// M15R-3: the harness starts in the project's home, which the account's
-/// chats write, so the helper reads Claude Code's settings there, as the
-/// account and before the token is on disk. Only a plain file with nothing
-/// but permissions passes.
+/// M15R-3: the harness starts in the project's working folder, which the
+/// account's chats write, so the helper reads Claude Code's settings there,
+/// as the account and before the token is on disk. G2b decision 44 (PA-5,
+/// design 2.3; changed check, recorded: was a refusal of each bad file):
+/// Claude Code reads none of them any more (`--setting-sources=`), so each
+/// is a note that names the file and why, never a stop; only a plain file
+/// with nothing but permissions gets no note. Claude Code's own config
+/// folder (`<project>/.claude`, the first argument's `.claude`), which only
+/// Claude Code writes, still refuses as before.
 #[test]
 fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     let mut h = Fake::new();
@@ -2088,15 +2124,15 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     assert!(h.token_written.is_none() && h.exec.is_none());
 
     let top = std::env::temp_dir().join(format!("derm-m15r3-{}", uuid::Uuid::new_v4().simple()));
-    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/work"));
     let dir = start.join(".claude");
     std::fs::create_dir_all(&dir).unwrap();
     let check = || claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap());
-    assert_eq!(check(), Ok(()), "no file");
+    assert_eq!(check(), Ok(None), "no file");
     for name in ["settings.json", "settings.local.json"] {
         let f = dir.join(name);
         std::fs::write(&f, r#"{"permissions":{"allow":["Bash(ls)"]}}"#).unwrap();
-        assert_eq!(check(), Ok(()), "{name}: permissions alone");
+        assert_eq!(check(), Ok(None), "{name}: permissions alone");
         for bad in [
             &br#"{"disableAllHooks":true}"#[..],
             br#"{"permissions":{},"env":{"DERM_DAEMON_SOCKET":"/x"}}"#,
@@ -2109,35 +2145,43 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
             b"{\"permissions\":\"\xff\"}",
         ] {
             std::fs::write(&f, bad).unwrap();
-            let e = check().unwrap_err();
-            // G2b PA-5 (changed assertion, recorded; was "not ready"): the
-            // refusal stays for good and says why.
+            let note = check().unwrap().expect("a note");
             assert!(
-                e.contains(name) && e.contains("could turn derm's gate off"),
-                "{e}"
+                note.contains(name) && note.contains("a note, not a stop"),
+                "{note}"
             );
         }
-        // A link, a FIFO (never waited on) and a folder.
+        // A link, a FIFO (never waited on) and a folder: noted, never
+        // followed or waited on.
         std::fs::remove_file(&f).unwrap();
         std::os::unix::fs::symlink("/dev/null", &f).unwrap();
-        assert!(check().is_err(), "{name}: a link");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a link"
+        );
         std::fs::remove_file(&f).unwrap();
         let c = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
         // SAFETY: a NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert!(check().is_err(), "{name}: a FIFO");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a FIFO"
+        );
         std::fs::remove_file(&f).unwrap();
         std::fs::create_dir(&f).unwrap();
-        assert!(check().is_err(), "{name}: a folder");
+        assert!(
+            check().unwrap().is_some_and(|n| n.contains(name)),
+            "{name}: a folder"
+        );
         std::fs::remove_dir(&f).unwrap();
     }
     // C41 review, A-1: Claude Code's copy of an organization's settings, in
-    // the home it reads; only an empty one passes.
+    // its config folder; only an empty one passes, and it still refuses.
     let own = home.join(".claude");
     std::fs::create_dir_all(&own).unwrap();
     let f = own.join("remote-settings.json");
     std::fs::write(&f, "{}").unwrap();
-    assert_eq!(check(), Ok(()));
+    assert_eq!(check(), Ok(None));
     for bad in ["", "[]", r#"{"disableAllHooks":true}"#, r#"{"model":"m"}"#] {
         std::fs::write(&f, bad).unwrap();
         let e = check().unwrap_err();
@@ -2151,11 +2195,17 @@ fn m15r_3_settings_a_chat_left_in_the_project_home_refuse_the_start() {
     std::os::unix::fs::symlink("/dev/null", &f).unwrap();
     assert!(check().is_err(), "a link");
     std::fs::remove_file(&f).unwrap();
-    assert_eq!(check(), Ok(()));
-    // `.claude` itself not a folder: refused, not read as missing.
+    assert_eq!(check(), Ok(None));
+    // The config folder's own settings file still refuses one that turns
+    // every hook off (`check_settings_files`, `ChatOf::AccountHome`).
+    std::fs::write(own.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
+    assert!(check().is_err_and(|e| e.contains("disableAllHooks")));
+    std::fs::remove_file(own.join("settings.json")).unwrap();
+    // `.claude` itself not a folder in the start folder: noted, not read as
+    // missing and not a stop.
     std::fs::remove_dir(&dir).unwrap();
     std::fs::write(&dir, "x").unwrap();
-    assert!(check().is_err());
+    assert!(check().unwrap().is_some());
     let _ = std::fs::remove_dir_all(&top);
 }
 
@@ -2231,7 +2281,7 @@ const BRIDGE: &str = "/private/var/lib/derm/bridges/501/c1-0123456789abcdef";
 /// The helper's line for the examples' chat with a bridge.
 fn argv_with_bridge() -> Vec<String> {
     let args = vec!["-p".to_string(), "hi".to_string()];
-    let roots = vec![PROJECT.to_string()];
+    let roots = vec![WORK.to_string(), CFG.to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -2350,7 +2400,7 @@ const MDM_USER: &str = "/Library/Managed Preferences/derm-max/com.anthropic.clau
 /// every Codex chat `derm run` starts has, else the helper refuses it.
 fn codex_argv() -> Vec<String> {
     let args = vec!["exec".to_string(), "hi".to_string()];
-    let roots = vec![PROJECT.to_string(), G2B_CODEX_HOME.to_string()];
+    let roots = vec![WORK.to_string(), G2B_CODEX_HOME.to_string()];
     let spec = super::super::LaunchSpec {
         account: "derm-max",
         home: HOME,
@@ -2453,20 +2503,25 @@ fn g2b_a_a_failed_preference_sync_refuses() {
     assert!(h.prefs_uid.is_none(), "{:?}", h.calls);
 }
 
-/// G2b PA-5 (design section 3.1): M15R-3's refusal of a project's
-/// `.claude/settings*.json` stays, for good: its words say why, and no
-/// longer that macOS chats are "not ready" for the file.
+/// G2b PA-5 (design section 3.1), as G2b decision 44 changed it (design
+/// 2.3; changed check, recorded: was "the refusal stays for good"): M15R-3's
+/// reading of a project's `.claude/settings*.json` is a note, for good, and
+/// its words say why; never that macOS chats are "not ready" for the file.
 #[test]
 fn g2b_a_the_project_settings_refusal_is_permanent() {
     let top = std::env::temp_dir().join(format!("derm-g2b-pa5-{}", uuid::Uuid::new_v4().simple()));
-    let (home, start) = (top.join("home"), top.join("home/projects/p/home"));
+    let (home, start) = (top.join("home"), top.join("home/projects/p/work"));
     let dir = start.join(".claude");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), r#"{"disableAllHooks":true}"#).unwrap();
-    let e = claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap()).unwrap_err();
+    let e = claude_settings_at(home.to_str().unwrap(), start.to_str().unwrap())
+        .unwrap()
+        .expect("a note");
     let _ = std::fs::remove_dir_all(&top);
     assert!(
-        e.contains("settings.json") && e.contains("could turn derm's gate off"),
+        e.contains("settings.json")
+            && e.contains("a note, not a stop")
+            && e.contains("disableAllHooks"),
         "{e}"
     );
     assert!(
@@ -2510,7 +2565,7 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     let mut h = Fake::new();
     let why = run(
         &mut h,
-        &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["-C", "sub", "exec", "hi"]),
+        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["-C", "sub", "exec", "hi"]),
     );
     assert!(why.contains("exec stub"), "{why}");
     let at = |h: &Fake, n: &str| h.calls.iter().position(|c| c == n);
@@ -2519,10 +2574,12 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     assert!(codex < at(&h, "write_token").unwrap(), "{:?}", h.calls);
     assert_eq!(
         h.codex_asked,
+        // G2b decision 40 (b) (changed assertion, recorded; was the
+        // project home): Codex starts in the working folder.
         Some((
             HOME.to_string(),
             G2B_CODEX_HOME.to_string(),
-            PROJECT.to_string(),
+            WORK.to_string(),
             vec!["sub".to_string()]
         ))
     );
@@ -2546,7 +2603,7 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     // The step refuses: nothing after it runs.
     let mut h = Fake::new();
     h.fail = Fail::CodexHome;
-    let why = run(&mut h, &g2b_codex_argv(&[PROJECT, G2B_CODEX_HOME], &["hi"]));
+    let why = run(&mut h, &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["hi"]));
     assert!(why.contains("codex_home failed"), "{why}");
     assert!(
         at(&h, "write_token").is_none() && h.exec.is_none(),
@@ -2555,7 +2612,7 @@ fn g2b_b_the_helper_makes_codexs_home_ready_as_the_account_before_the_token() {
     );
     // A Codex chat with no Codex home refuses before the token.
     let mut h = Fake::new();
-    let why = run(&mut h, &g2b_codex_argv(&[PROJECT], &["hi"]));
+    let why = run(&mut h, &g2b_codex_argv(&[WORK], &["hi"]));
     assert!(why.contains("needs its own Codex home"), "{why}");
     assert!(h.exec.is_none());
     // A Claude Code chat: no Codex home asked for, no CODEX_HOME.

@@ -172,6 +172,23 @@ pub fn check_user_settings(rest: &[String]) -> Result<(), String> {
 ///   pins the first two in its block anyway (`pin_account_env`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
+    account_words_refusal_with(rest, &[])
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.5; M9): the variables a
+/// person's `--settings` env may not set in a macOS account Claude Code
+/// chat besides [`ACCOUNT_CONFIG_VARS`]: `ZDOTDIR` (PA-4's constant, where
+/// zsh reads its start-up files), `BASH_ENV` (each hook runs as `/bin/sh
+/// -c`, design PR-3), `CLAUDE_ENV_FILE` (each command sources it; home
+/// collision 11.1, V on linux-x64), and `HOME` and `PATH`, which derm's
+/// block pins as well (`pin_block_env`). Linux keeps its list.
+pub const MACOS_ACCOUNT_CONFIG_VARS: &[&str] =
+    &["ZDOTDIR", "BASH_ENV", "CLAUDE_ENV_FILE", "HOME", "PATH"];
+
+/// [`account_words_refusal`], with `extra` refused in the person's
+/// `--settings` env beside [`ACCOUNT_CONFIG_VARS`] (macOS:
+/// [`MACOS_ACCOUNT_CONFIG_VARS`]).
+pub fn account_words_refusal_with(rest: &[String], extra: &[&str]) -> Result<(), String> {
     let end = rest.iter().position(|w| w == "--");
     let refused = |flag: &str, why: &str| {
         Err(format!(
@@ -207,7 +224,11 @@ pub fn account_words_refusal(rest: &[String]) -> Result<(), String> {
             continue;
         };
         if let Some(env) = m.get("env").and_then(Value::as_object) {
-            if let Some(name) = ACCOUNT_CONFIG_VARS.iter().find(|n| env.contains_key(**n)) {
+            if let Some(name) = ACCOUNT_CONFIG_VARS
+                .iter()
+                .chain(extra)
+                .find(|n| env.contains_key(**n))
+            {
                 return refused(
                     &format!("--settings env {name}"),
                     "it moves a folder or the shell derm gives Claude Code, or its policy settings",
@@ -601,8 +622,14 @@ pub(crate) fn check_settings_files_for(
     // 0.2.1, review round 1, L-3: on Linux an account chat's Claude Code
     // reads no project or local settings file (`--setting-sources=`,
     // option 1 (a)), so they are not read here either; `derm run` notes
-    // them instead (`old_settings_note`). macOS has no such fix.
-    let files = if of == ChatOf::Account && cfg!(target_os = "linux") {
+    // them instead (`old_settings_note`). G2b L-F (decision 44): the macOS
+    // helper's check (`AccountHome`) is the same since its Claude Code
+    // line carries `--setting-sources=` too; the helper notes the start
+    // folder's files itself (`run::user::macos::helper::claude_settings_at`).
+    // `derm run`'s own check of the person's folder on macOS (`Account`)
+    // is unchanged.
+    let files = if (of == ChatOf::Account && cfg!(target_os = "linux")) || of == ChatOf::AccountHome
+    {
         files[..above].to_vec()
     } else if cwd.ancestors().any(|d| d.join(".git").exists()) {
         files
@@ -1125,6 +1152,52 @@ pub fn pin_account_env(
         _ => {
             block["env"] = Value::Object(env);
         }
+    }
+    args[at + 1] = serde_json::to_string(&block).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// G2b L-F (design `g2b_settings_port_design.md` 2.4, G-L2; M12): sets
+/// each of `pins` in the `env` of derm's block, the last `--settings` before
+/// any `--` in `args`, so the flag source holds the helper's own values for
+/// the macOS account chat's folders and shell: Claude Code 2.1.322 puts
+/// each source's `env` into `process.env` (`Uo()`; review R1 and R2 of
+/// [`pin_account_env`]), and its snapshot's rc file is `homedir()/.zshrc`.
+/// Nothing else of the block changes. A value holding a URL's user part or
+/// a NUL or newline is refused, never written: these are paths.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn pin_block_env(args: &mut [String], pins: &[(&str, String)]) -> Result<(), String> {
+    let end = args.iter().position(|w| w == "--").unwrap_or(args.len());
+    let at = args[..end]
+        .iter()
+        .rposition(|w| w == "--settings")
+        .filter(|i| i + 1 < end)
+        .ok_or("internal: derm's --settings block is not in Claude Code's arguments")?;
+    let mut block: Value = serde_json::from_str(&args[at + 1])
+        .map_err(|e| format!("internal: derm's --settings block: {e}"))?;
+    let derms = block
+        .pointer("/hooks/PreToolUse/0/hooks/0/args/0")
+        .and_then(Value::as_str)
+        == Some("hook");
+    if !derms {
+        return Err("internal: the last --settings is not derm's block".into());
+    }
+    let env = match block.get_mut("env") {
+        Some(Value::Object(m)) => m,
+        _ => {
+            block["env"] = Value::Object(Map::new());
+            block["env"]
+                .as_object_mut()
+                .ok_or("internal: derm's block env")?
+        }
+    };
+    for (k, v) in pins {
+        if v.contains('\0') || v.contains('\n') || v.contains("://") {
+            return Err(format!(
+                "internal: {k}'s value is not a plain path; refusing to start"
+            ));
+        }
+        env.insert((*k).to_string(), Value::from(v.as_str()));
     }
     args[at + 1] = serde_json::to_string(&block).map_err(|e| e.to_string())?;
     Ok(())

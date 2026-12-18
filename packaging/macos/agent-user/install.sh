@@ -14,8 +14,10 @@
 #      binary again as /usr/local/lib/derm/bin/derm-macos-account, the root
 #      helper C5's sudoers rule names (derm starts as the helper when run by
 #      that name: request R-4, main.rs). The undo, uninstall.sh, is copied
-#      the same way to /usr/local/lib/derm/agent-user/, and an empty
-#      /usr/local/lib/derm/zdotdir is made, the chats' ZDOTDIR (G2b PA-4).
+#      the same way to /usr/local/lib/derm/agent-user/, and
+#      /usr/local/lib/derm/zdotdir is made, the chats' ZDOTDIR (G2b PA-4),
+#      holding only root's .zprofile, which sets PATH to derm's root
+#      folders (G2b decision 43).
 #      Each is installed
 #      from root's own copy, made by a redirect in a 0700 folder of root's
 #      (so no ACL of the source reaches a root copy). The three sha256s,
@@ -197,7 +199,7 @@ IN_1B=0
 step1_back() {
 	if [ "$DRY" != 0 ] || [ "$IN_1B" != 1 ]; then return 0; fi
 	if [ "$NEW_LIB" = 1 ]; then
-		for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$ROOT_LIB/bin/claude" "$ROOT_LIB/bin/codex"; do
+		for f in "$ROOT_DERM" "$ROOT_HELPER" "$ROOT_UNDO" "$ROOT_LIB/bin/claude" "$ROOT_LIB/bin/codex" "$ROOT_LIB/zdotdir/.zprofile"; do
 			if [ -f "$f" ] && [ ! -L "$f" ]; then /bin/rm -f "$f"; fi
 		done
 		for d in "$ROOT_LIB/agent-user" "$ROOT_LIB/zdotdir" "$ROOT_LIB/bin" "$ROOT_LIB"; do
@@ -305,9 +307,25 @@ fi
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_DERM"
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/derm" "$ROOT_HELPER"
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/agent-user"
-# G2b PA-4: the chats' ZDOTDIR, empty and root's, so a chat's zsh reads no
-# start-up file the chat can write (its HOME is the project home).
+# G2b PA-4: the chats' ZDOTDIR, root's, so a chat's zsh reads no start-up
+# file the chat can write. G2b decision 43 (design g2b_settings_port_design.md
+# 2.4): it holds one file, root's .zprofile (0644), which sets PATH to the
+# chats' root folders (contract C6, launch.rs CHAT_PATH). A login zsh reads
+# $ZDOTDIR/.zprofile after /etc/zprofile, whose path_helper puts
+# /usr/local/bin and /opt/homebrew/bin first (zsh manual, Startup/Shutdown
+# Files; probe round 1 'ro'), so every fallback shell of Claude Code's ends
+# with derm's PATH. Written to a new name and moved over, never through a
+# link.
 run /usr/bin/install -d -o root -g wheel -m 0755 "$ROOT_LIB/zdotdir"
+echo "   $ROOT_LIB/zdotdir/.zprofile (root:wheel 0644): export PATH=/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+if [ "$DRY" = 0 ]; then
+	[ ! -L "$ROOT_LIB/zdotdir/.zprofile" ] || die "$ROOT_LIB/zdotdir/.zprofile is a link"
+	/bin/rm -f "$ROOT_LIB/zdotdir/.zprofile.new"
+	printf 'export PATH=/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin\n' >"$ROOT_LIB/zdotdir/.zprofile.new"
+	/usr/sbin/chown root:wheel "$ROOT_LIB/zdotdir/.zprofile.new"
+	/bin/chmod 0644 "$ROOT_LIB/zdotdir/.zprofile.new"
+	/bin/mv -f "$ROOT_LIB/zdotdir/.zprofile.new" "$ROOT_LIB/zdotdir/.zprofile"
+fi
 run /usr/bin/install -o root -g wheel -m 0755 "$SRC/uninstall.sh" "$ROOT_UNDO"
 # install(1) copies its source's ACL and extended attributes (file_cmds-479
 # install/xinstall.c:1124, :1203): no ACL stays on a root copy, whatever

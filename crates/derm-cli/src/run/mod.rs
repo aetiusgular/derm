@@ -2093,9 +2093,23 @@ fn run_io(argv: &[String], env: &RunEnv, filter: Option<StdioFilter>) -> Result<
     plan::deny_real_paths(&mut p, &|s: &str| {
         real_path_lenient(Path::new(s)).and_then(|r| r.to_str().map(str::to_string))
     });
+    // G2b L-F, decision 48: in a test build only, a macOS account chat may
+    // take its model from a loopback stand-in in place of the tap
+    // (`user::macos::model_seam`, compiled out of a default build).
+    #[cfg(all(target_os = "macos", feature = "macos-accounts-test"))]
+    let seam_tap = if mac_account.is_some() {
+        user::macos::model_seam::apply(&mut p.env_set, &|k| std::env::var(k).ok())
+            .map_err(|e| (1, e))?
+    } else {
+        None
+    };
+    #[cfg(not(all(target_os = "macos", feature = "macos-accounts-test")))]
+    let seam_tap: Option<serde_json::Value> = None;
     // The model tap's launch environment (lane S's seam), unless `--no-tap`
     // (lane S's request 2, case 127): then the chat says it runs untapped.
-    let tap_record = if a.no_tap {
+    let tap_record = if seam_tap.is_some() {
+        seam_tap
+    } else if a.no_tap {
         eprintln!(
             "derm run: --no-tap: this chat runs untapped; its gate and the OS feed still record it"
         );

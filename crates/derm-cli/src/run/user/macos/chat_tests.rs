@@ -391,8 +391,10 @@ fn n3_a_write_root_the_helper_refuses_refuses_before_the_lock_and_the_plan() {
     s.spec.profile.write_roots = &roots;
     let mut f = Fake::default();
     let e = prepare(&mut f, &s).unwrap_err();
+    // G2b decision 40 (b) (changed words, recorded; were "or a project's
+    // home"): a project's write root is its working folder now.
     assert!(
-        e.contains("not this chat's folder or a project's home"),
+        e.contains("not this chat's folder or a project's working folder"),
         "{e}"
     );
     assert!(f.steps.is_empty(), "{:?}", f.steps);

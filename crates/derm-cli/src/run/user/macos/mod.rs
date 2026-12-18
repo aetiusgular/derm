@@ -42,6 +42,9 @@ pub(crate) mod launch;
 pub(crate) mod lock;
 /// G2b PA-3: managed preferences that refuse an account chat.
 pub(crate) mod managed;
+/// G2b L-F, decision 48: the test build's model seam (compiled out of a
+/// default build whole, by its own inner `cfg`).
+pub(crate) mod model_seam;
 /// The root-only `derm agents macos-run-as` entry and `FreshDrop`, lane
 /// B2's `SessionDrop` (design p3c (a), part 3 slice d).
 pub(crate) mod run_as;

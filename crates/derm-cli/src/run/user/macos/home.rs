@@ -261,7 +261,8 @@ fn plist_bytes(
 /// and `Library/Keychains` are the account's 0700 folders, the keychain
 /// preference file pins the account's own keychain `keychain`
 /// ([`plist_bytes`]), and for Claude Code (`claude`) `.claude.json` is
-/// merged as on Linux (R3-2a, R3-2b, F4R-11). `security` runs `security
+/// merged as on Linux (R3-2a, R3-2b, F4R-11), in its config folder
+/// `<project>/.claude` beside the project home (G2b L-F, design 2.2). `security` runs `security
 /// default-keychain -d user -s <keychain>` with `HOME` its first argument.
 /// `Ok` holds the notes to say; `Err` refuses the start, naming why.
 pub(crate) fn prepare_home_at(
@@ -278,11 +279,13 @@ pub(crate) fn prepare_home_at(
         .ok_or_else(|| refused(format!("{project_home} is not inside {account_home}")))?;
     let top = open_top(account_home, uid)?;
     let mut home: Option<OwnedFd> = None;
+    let mut project: Option<OwnedFd> = None;
     let mut shown = account_home.to_string();
     for part in rel.split('/') {
         shown = format!("{shown}/{part}");
         let parent = home.as_ref().unwrap_or(&top);
-        home = Some(own_dir(parent, part, uid, &shown, false)?);
+        let next = own_dir(parent, part, uid, &shown, false)?;
+        project = home.replace(next);
     }
     let home = home.ok_or_else(|| refused(format!("{project_home}: no folder")))?;
     let lib_shown = format!("{project_home}/Library");
@@ -299,20 +302,35 @@ pub(crate) fn prepare_home_at(
     let bytes = plist_bytes(&top, account_home, uid, keychain, security)?;
     replace_file(&prefs, PLIST, &bytes, &format!("{prefs_shown}/{PLIST}"))?;
     let mut notes = Vec::new();
+    // G2b L-F (design 2.2; decision 46): Claude Code reads `.claude.json`
+    // and `.config.json` from its config folder when `CLAUDE_CONFIG_DIR`
+    // names it, so the seed, the merge and the move aside are done there,
+    // in `<project>/.claude` beside HOME, as Linux 0.2.1 does them
+    // (`landlock::setup::make`). The folder was made the account's, 0700,
+    // by root before the drop (`helper::chat_folder_parts`); it is opened
+    // here from the project folder with no link followed. HOME's own
+    // `.claude.json` and `.claude/` are no longer read or moved: a chat
+    // could have written them before G2b decision 40.
     if claude {
-        if let Some(n) = claude_json::legacy_config_aside(&home, uid).map_err(|why| {
-            refused(format!(
-                "{project_home}/.claude/{}: {why}",
-                claude_json::LEGACY_CONFIG
-            ))
-        })? {
-            notes.push(format!("derm-macos-account: {project_home}/{n}"));
+        let cfg_shown = format!(
+            "{}/.claude",
+            project_home.rsplit_once('/').map_or("", |(a, _)| a)
+        );
+        let project =
+            project.ok_or_else(|| refused(format!("{project_home}: no project folder")))?;
+        let cfg = own_dir(&project, ".claude", uid, &cfg_shown, true)?;
+        if let Some(n) = claude_json::legacy_config_aside_in(&cfg)
+            .map_err(|why| refused(format!("{cfg_shown}/{}: {why}", claude_json::LEGACY_CONFIG)))?
+        {
+            // The note names `.claude/<name>`; here `.claude` is the folder.
+            let n = n.replace(".claude/", "");
+            notes.push(format!("derm-macos-account: {cfg_shown}/{n}"));
         }
-        if let Some(n) = claude_json::claude_json(&home, None, uid, claude_json::LOCK_WAIT)
-            .map_err(|stop| refused(stop.words(project_home)))?
+        if let Some(n) = claude_json::claude_json(&cfg, None, uid, claude_json::LOCK_WAIT)
+            .map_err(|stop| refused(stop.words(&cfg_shown)))?
         {
             notes.push(format!(
-                "derm-macos-account: {project_home}/{}: {n}",
+                "derm-macos-account: {cfg_shown}/{}: {n}",
                 claude_json::CLAUDE_JSON
             ));
         }

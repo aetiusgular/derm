@@ -12,6 +12,10 @@ struct Top {
     top: PathBuf,
     home: String,
     project: String,
+    /// G2b L-F (design 2.2): the project's Claude Code config folder,
+    /// `<project>/.claude` beside the project home, where `.claude.json` is
+    /// merged since G2b decision 46.
+    cfg: String,
     keychain: String,
 }
 
@@ -44,6 +48,7 @@ fn top() -> Top {
     let s = |p: &Path| p.to_str().unwrap().to_string();
     Top {
         keychain: format!("{}/Library/Keychains/derm.keychain-db", s(&home)),
+        cfg: s(&home.join("projects/0123456789abcdef/.claude")),
         home: s(&home),
         project: s(&project),
         top,
@@ -101,11 +106,16 @@ fn a_fresh_project_home_gets_its_library_the_pinned_plist_and_claude_json() {
     let plist =
         std::fs::read_to_string(format!("{}/Library/Preferences/{PLIST}", t.project)).unwrap();
     assert_eq!(plist, format!("{PLIST_BYTES}{}", t.keychain));
-    let v: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(format!("{}/.claude.json", t.project)).unwrap(),
-    )
-    .unwrap();
+    // G2b decision 46 and design 2.2 (changed path, recorded; was the
+    // project home): `.claude.json` is in the config folder, which is the
+    // account's at 0700, and HOME holds none.
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{}/.claude.json", t.cfg)).unwrap())
+            .unwrap();
     assert_eq!(v["hasCompletedOnboarding"], true);
+    let m = std::fs::symlink_metadata(&t.cfg).unwrap();
+    assert!(m.is_dir() && (m.uid(), m.mode() & 0o7777) == (uid(), 0o700));
+    assert!(!Path::new(&format!("{}/.claude.json", t.project)).exists());
     // P1: `security`'s HOME was a fresh folder directly under the account
     // home, outside chats/ and projects/, and it is gone.
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -116,18 +126,20 @@ fn a_fresh_project_home_gets_its_library_the_pinned_plist_and_claude_json() {
         "{name}"
     );
     assert!(fresh_left(&t).is_empty(), "{:?}", fresh_left(&t));
-    // Codex gets no `.claude.json`.
+    // Codex gets no `.claude.json`, and no config folder.
     let t = top();
     prepare(&t, false, &mut vec![]).unwrap();
     assert!(!Path::new(&format!("{}/.claude.json", t.project)).exists());
+    assert!(!Path::new(&t.cfg).exists());
 }
 
 #[test]
 fn a_second_start_keeps_the_view_and_the_merge() {
     let t = top();
     prepare(&t, true, &mut vec![]).unwrap();
+    // G2b decision 46 (changed path, recorded): the config folder's file.
     std::fs::write(
-        format!("{}/.claude.json", t.project),
+        format!("{}/.claude.json", t.cfg),
         r#"{"hasCompletedOnboarding":true,"theme":"dark"}"#,
     )
     .unwrap();
@@ -137,10 +149,9 @@ fn a_second_start_keeps_the_view_and_the_merge() {
     let plist =
         std::fs::read_to_string(format!("{}/Library/Preferences/{PLIST}", t.project)).unwrap();
     assert_eq!(plist, format!("{PLIST_BYTES}{}", t.keychain));
-    let v: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(format!("{}/.claude.json", t.project)).unwrap(),
-    )
-    .unwrap();
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{}/.claude.json", t.cfg)).unwrap())
+            .unwrap();
     assert_eq!(v["theme"], "dark");
 }
 
@@ -199,15 +210,22 @@ fn a_planted_plist_link_is_replaced_and_its_target_untouched() {
 }
 
 /// Test 7's last two plants and test 8 (R3-2a, R3-2b, F4R-11), Linux's
-/// refusals on the macOS path.
+/// refusals on the macOS path. G2b decision 46 and design 2.2 (changed
+/// paths, recorded; were in the project home): each is in Claude Code's
+/// config folder, `<project>/.claude`, now.
 #[test]
 fn claude_json_links_lock_and_legacy_config_as_on_linux() {
+    let made = |t: &Top| {
+        std::fs::create_dir(&t.cfg).unwrap();
+        std::fs::set_permissions(&t.cfg, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
     // `.claude.json` a link: replaced by the seed, the target untouched.
     let t = top();
+    made(&t);
     let target = format!("{}/.zshrc", t.home);
     std::fs::write(&target, "export A=1\n").unwrap();
     let before = sum(&target);
-    let at = format!("{}/.claude.json", t.project);
+    let at = format!("{}/.claude.json", t.cfg);
     std::os::unix::fs::symlink(&target, &at).unwrap();
     let notes = prepare(&t, true, &mut vec![]).unwrap();
     assert_eq!(sum(&target), before);
@@ -222,16 +240,19 @@ fn claude_json_links_lock_and_legacy_config_as_on_linux() {
         "{notes:?}"
     );
 
-    // `.claude` a link: the start stops, naming it; nothing is written there.
+    // The config folder a link: the start stops, naming it; nothing is
+    // written there.
     let t = top();
-    std::os::unix::fs::symlink(&t.home, format!("{}/.claude", t.project)).unwrap();
+    std::os::unix::fs::symlink(&t.home, &t.cfg).unwrap();
     let why = prepare(&t, true, &mut vec![]).unwrap_err();
-    assert!(why.contains(".claude/.config.json"), "{why}");
+    assert!(why.contains(&t.cfg) && why.contains("link"), "{why}");
     assert!(!Path::new(&format!("{}/.config.json", t.home)).exists());
+    assert!(!Path::new(&format!("{}/.claude.json", t.home)).exists());
 
     // Not a JSON object: R3-2b's words.
     let t = top();
-    std::fs::write(format!("{}/.claude.json", t.project), "[1]").unwrap();
+    made(&t);
+    std::fs::write(format!("{}/.claude.json", t.cfg), "[1]").unwrap();
     let why = prepare(&t, true, &mut vec![]).unwrap_err();
     assert!(
         why.contains("Claude Code would run its onboarding and exit"),
@@ -240,20 +261,33 @@ fn claude_json_links_lock_and_legacy_config_as_on_linux() {
 
     // A held lock: F4R-11's words.
     let t = top();
-    std::fs::create_dir(format!("{}/.claude.json.lock", t.project)).unwrap();
+    made(&t);
+    std::fs::create_dir(format!("{}/.claude.json.lock", t.cfg)).unwrap();
     let why = prepare(&t, true, &mut vec![]).unwrap_err();
     assert!(
         why.contains("derm merges its keys only under Claude Code's own lock"),
         "{why}"
     );
 
-    // R3-2a: `.claude/.config.json` moved aside.
+    // R3-2a: the config folder's `.config.json` moved aside.
     let t = top();
-    std::fs::create_dir(format!("{}/.claude", t.project)).unwrap();
-    std::fs::write(format!("{}/.claude/.config.json", t.project), "{}").unwrap();
+    made(&t);
+    std::fs::write(format!("{}/.config.json", t.cfg), "{}").unwrap();
     let notes = prepare(&t, true, &mut vec![]).unwrap();
-    assert!(!Path::new(&format!("{}/.claude/.config.json", t.project)).exists());
-    assert!(notes.iter().any(|n| n.contains("moved aside")), "{notes:?}");
+    assert!(!Path::new(&format!("{}/.config.json", t.cfg)).exists());
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("moved aside") && n.contains(&t.cfg)),
+        "{notes:?}"
+    );
+
+    // G2b decision 40 (b): HOME's own `.claude.json` and `.claude/` are no
+    // longer read: one a chat left there before stops nothing.
+    let t = top();
+    std::fs::write(format!("{}/.claude.json", t.project), "[1]").unwrap();
+    std::os::unix::fs::symlink(&t.home, format!("{}/.claude", t.project)).unwrap();
+    prepare(&t, true, &mut vec![]).unwrap();
 }
 
 /// A `security` that fails, or writes a file that does not name the

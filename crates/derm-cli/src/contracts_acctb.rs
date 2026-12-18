@@ -296,7 +296,7 @@ fn b1_the_macos_launch_passes_no_environment_through_sudo() {
 /// and the OTLP header variables (`harness_env.rs:125-130, 192-198`), which
 /// carry the chat token by value; `DERM_GATEWAY_URL` (a URL the person
 /// gives, `plan.rs:778-783`; whether it can hold a credential is NF here).
-const B_C4_NAMES: [&str; 41] = [
+const B_C4_NAMES: [&str; 43] = [
     // Constants and checked arguments (C5; B0 R5).
     "HOME",
     "USER",
@@ -315,6 +315,11 @@ const B_C4_NAMES: [&str; 41] = [
     "DERM_CHAT_ID",
     "DERM_CHAT_TOKEN_FILE",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    // G2b L-F (contract v4, decisions 38 and 42; design
+    // `g2b_settings_port_design.md` 2.2 and 2.4; changed list, recorded):
+    // a Claude Code chat's config folder and its shell, both constants.
+    "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_SHELL",
     // Project tools (`run/user/project.rs:26-33`).
     "DERM_DAEMON_SOCKET",
     // The proxy: derm-egress's or the sign-in tunnel's URL with its
@@ -870,7 +875,11 @@ fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_o
     // (srt 0.0.81 `macos-sandbox-utils.js:756-766`). This separates signals
     // (B0 step 8: EPERM); it does not hide argv, environment or `lsof -p`
     // of a same-uid sibling (steps 8, 8b), which C5 answers instead.
-    for op in ["process-info*", "signal", "mach-priv-task-port"] {
+    // G2b decisions 39 and 49 (contract v4; design
+    // `g2b_settings_port_design.md` 2.8; changed check, recorded: the task
+    // port was allowed in the same sandbox): no task port at all, every
+    // flavour denied after every allow.
+    for op in ["process-info*", "signal"] {
         let allows: Vec<&&str> = lines
             .iter()
             .filter(|l| l.starts_with(&format!("(allow {op}")))
@@ -879,6 +888,25 @@ fn b1_derms_chat_profile_keeps_other_chats_processes_the_network_and_the_store_o
         for l in allows {
             assert!(l.contains("(target same-sandbox)"), "{l}");
         }
+    }
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("(allow mach-priv-task-port")
+                || l.starts_with("(allow mach-task")),
+        "a task port is allowed: {text}"
+    );
+    let last_allow = text.rfind("(allow").unwrap_or(0);
+    for d in [
+        "(deny mach-priv-task-port)",
+        "(deny mach-task-read)",
+        "(deny mach-task-inspect)",
+        "(deny mach-task-name)",
+    ] {
+        assert!(
+            text.find(d).is_some_and(|at| at > last_allow),
+            "{d} is not after every allow: {text}"
+        );
     }
     // `kern.procargs2` is never allowed. Harmless, not a separation: B0
     // step 8b's `(deny sysctl-read (sysctl-name "kern.procargs2"))` did not

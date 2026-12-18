@@ -21,32 +21,6 @@ fn fstat(fd: RawFd) -> Result<libc::stat, String> {
     Ok(st)
 }
 
-/// `name` in the folder `dir`, opened without following a link; `None` when
-/// it is not there.
-fn open_no_follow(dir: RawFd, name: &str, extra: i32) -> Result<Option<OwnedFd>, String> {
-    let c = cname(name)?;
-    // SAFETY: `c` lives across the call; `dir` is an open folder.
-    let fd = unsafe {
-        libc::openat(
-            dir,
-            c.as_ptr(),
-            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | extra,
-        )
-    };
-    if fd < 0 {
-        let e = std::io::Error::last_os_error();
-        return match e.raw_os_error() {
-            Some(libc::ENOENT) => Ok(None),
-            Some(libc::ELOOP) | Some(libc::ENOTDIR) => Err(format!(
-                "{name} in the project home is a link or not what it should be; derm follows no link there"
-            )),
-            _ => Err(format!("{name}: {e}")),
-        };
-    }
-    // SAFETY: a new descriptor that nothing else owns.
-    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
-}
-
 /// A new file `name` in the folder `dir` (`O_CREAT | O_EXCL | O_NOFOLLOW`,
 /// 0600) holding `bytes`, written and synced; never an existing name or a
 /// link's target.
@@ -107,26 +81,12 @@ pub(crate) const LOCK_STALE_MS: i64 = 10_000;
 /// `.claude` that is a link, or not this account's folder, stops the start,
 /// since derm cannot tell what Claude Code would read through it.
 ///
-/// The macOS helper's form (G2a line 5): `.claude` under `home`, opened here.
-pub(crate) fn legacy_config_aside(home: &OwnedFd, me: u32) -> Result<Option<String>, String> {
-    let Some(dir) = open_no_follow(home.as_raw_fd(), ".claude", libc::O_DIRECTORY)? else {
-        return Ok(None);
-    };
-    let st = fstat(dir.as_raw_fd())?;
-    if st.st_uid != me {
-        return Err(format!(
-            "its folder .claude is uid {}'s, not this account's",
-            st.st_uid
-        ));
-    }
-    legacy_config_aside_in(&dir)
-}
-
-/// [`legacy_config_aside`] in a folder already opened as the account's own.
-///
-/// 0.2.1: on Linux the folder is Claude Code's config folder itself, the
-/// project's own `.claude`, which `landlock::setup::make` has opened as the
-/// account's own, with no link followed (its `private_dir`).
+/// Since G2b L-F (design 2.2) the macOS helper calls it in Claude Code's
+/// config folder too, `<project>/.claude`, opened with no link followed
+/// (`run::user::macos::home::prepare_home_at`), as Linux does: the folder is
+/// Claude Code's config folder itself, the project's own `.claude`, which
+/// `landlock::setup::make` has opened as the account's own, with no link
+/// followed (its `private_dir`).
 pub(crate) fn legacy_config_aside_in(dir: &OwnedFd) -> Result<Option<String>, String> {
     let name = cname(LEGACY_CONFIG)?;
     // SAFETY: an all-zero stat is a valid out-buffer; `dir` is open.
