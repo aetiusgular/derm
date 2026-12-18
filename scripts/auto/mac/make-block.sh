@@ -20,7 +20,8 @@ emit() { # <name in the block's temp folder> <file>
 	# of Tony's is ever run as root (review M-1), and no heredoc sits inside
 	# $( ), which bash 3.2 cannot parse (review C-1). A paste cut off before
 	# the function's closing brace defines nothing and runs nothing.
-	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo steps/macinfo lib/inventory.sh; then
+	if grep -q '^DERM_RUNNER_BLOCK$' block-body.sh mac-run steps.list steps/versions steps/undo steps/macinfo steps/g2a-bridge \
+		steps/g2a-bridge-result g2a-bridge.pin lib/inventory.sh; then
 		echo "a source holds the block's end word" >&2
 		exit 1
 	fi
@@ -30,12 +31,17 @@ emit() { # <name in the block's temp folder> <file>
 	while IFS= read -r line; do
 		case $line in
 		'#@INVENTORY@') cat lib/inventory.sh ;;
+		# The pin's commit, so the block can stop on a placeholder before step 1.
+		'#@PINCOMMIT@') printf "PIN_COMMIT='%s'\n" "$(sed -n 's/^commit \([0-9a-f]\{40\}\)$/\1/p' g2a-bridge.pin)" ;;
 		'#@FILES@')
 			emit mac-run mac-run
 			emit steps.list steps.list
 			emit versions steps/versions
 			emit undo steps/undo
 			emit macinfo steps/macinfo
+			emit g2a-bridge steps/g2a-bridge
+			emit g2a-bridge-result steps/g2a-bridge-result
+			emit g2a-bridge.pin g2a-bridge.pin
 			emit inventory.sh lib/inventory.sh
 			;;
 		*) printf '%s\n' "$line" ;;

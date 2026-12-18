@@ -568,6 +568,13 @@ printf '%s\n' "$RIG_KEY" >"$kt"
 fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
 rm -f -- "$kt"
 
+# G2a line 6: a pin still at its placeholder (all zeros, before the CI run
+# that makes the artifact) is never installed on a person's Mac.
+PIN_COMMIT='0000000000000000000000000000000000000000'
+case $PIN_COMMIT in
+0000000000000000000000000000000000000000) [ "$CI" = 1 ] || stop "the g2a-bridge pin is still its placeholder; this block is not the one to run" ;;
+esac
+
 # 1. The inventory before anything changes; kept from the first run only.
 step "1: the inventory before"
 first=0
@@ -736,6 +743,8 @@ cat >"$t/steps.list" <<'DERM_EOF'
 versions runner /usr/local/lib/derm-auto/steps/versions
 undo root /usr/local/lib/derm-auto/steps/undo
 macinfo runner /usr/local/lib/derm-auto/steps/macinfo
+g2a-bridge root /usr/local/lib/derm-auto/steps/g2a-bridge
+g2a-bridge-result runner /usr/local/lib/derm-auto/steps/g2a-bridge-result
 DERM_EOF
 cat >"$t/versions" <<'DERM_EOF'
 #!/bin/sh
@@ -872,6 +881,9 @@ for k in $hostkeys; do
 	case $k in /private/etc/ssh/ssh_host_*) rm -f -- "$k" ;; esac
 done
 rm -rf /usr/local/lib/derm-auto
+# The g2a-bridge step's result, and its lock if a run stopped without its end.
+rm -f /private/var/db/derm-g2a-bridge.txt /private/var/db/derm-g2a-bridge.txt.part
+rm -rf /private/var/db/derm-g2a-bridge.lock
 # The parents install -d made, deepest first, only if empty.
 for p in $(printf '%s\n' $parents | sort -r); do
 	case $p in /usr/local | /usr/local/lib | /usr/local/etc) rmdir -- "$p" 2>/dev/null || note "$p is not empty" ;; esac
@@ -908,6 +920,297 @@ for c in "csrutil status" "ls -lOd /usr/lib/cron /private/var/at" "ls -lO /priva
 	$c 2>&1 | sed 's/^/  /'
 done
 exit 0
+DERM_EOF
+cat >"$t/g2a-bridge" <<'DERM_EOF'
+#!/bin/sh
+# Step "g2a-bridge", as root (sudo, no arguments): G2a line 6, the daemon
+# bridge, on this Mac with SIP on (goal G2a, acceptance line 6; Tony's
+# option (a), 18 Dec 2026). Status doc: g2a_bridge_step.md.
+#
+# What it runs is fixed by root's pin alone, which Tony's block writes
+# (/usr/local/etc/derm-auto/g2a-bridge.pin): one artifact of a macOS CI run
+# of opone111/derm, by its id, its size and its sha256, and the commit that
+# built it. A request names only the step; it carries no path, binary,
+# commit or sha (mac-run takes one name; sudoers gives this program no
+# argument).
+#
+# The work, in a root process of its own (so a dropped SSH session cannot
+# stop it halfway through an install), with its result in one file,
+# /private/var/db/derm-g2a-bridge.txt (root, 0644), which the runner step
+# "g2a-bridge-result" prints:
+#   1. checks before anything is fetched: root's pin, SIP enabled, no test
+#      switch file (/private/etc/derm/test-bridge-walls-off: this step never
+#      writes it, and stops if it is there), no derm installed, no run going;
+#   2. the inventory before (the runner's, and derm's places);
+#   3. the artifact, fetched over HTTPS with no credential, checked against
+#      the pin's size and sha256 before anything in it is read;
+#   4. the kernel facts the bridge's placement rests on (bridge-facts, from
+#      the artifact; lane_2_g2a_code.md N3); if either gives less, no test
+#      runs (the bridge would refuse every hook);
+#   5. tests 6 to 12 (the artifact's scripts/auto/ci/bridge-mac.sh, base
+#      round only), with derm-runner as the person; that script installs
+#      two derm accounts and removes them in every case;
+#   6. the inventory after, compared with the one before.
+# Nothing secret leaves: pass, FAIL and note lines, names, sums and exit
+# codes only.
+
+# Constants. scripts/auto/mac/test_mac_runner.py rewrites these lines, and
+# only these, in a copy of its own.
+LIB=/usr/local/lib/derm-auto
+PIN=/usr/local/etc/derm-auto/g2a-bridge.pin
+RESULT=/private/var/db/derm-g2a-bridge.txt
+LOCK=/private/var/db/derm-g2a-bridge.lock
+WORKTOP=/private/var/root
+TMPTOP=/private/tmp
+SWITCH=/private/etc/derm/test-bridge-walls-off
+DERM_DIRS="/usr/local/lib/derm /private/etc/derm /private/var/lib/derm"
+PERSON=derm-runner
+API=https://api.github.com
+ROOT_UID=0
+WAIT=780
+TEST_LIMIT=3000
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH LC_ALL=C
+umask 022
+
+say() { printf 'g2a-bridge: %s\n' "$*"; }
+refuse() {
+	say "refused: $*; nothing fetched, installed or changed"
+	[ -n "${OUT:-}" ] && why="refused: $*"
+	exit 64
+}
+
+[ "$(id -u)" = "$ROOT_UID" ] || refuse "run as root (through mac-run's sudo rule)"
+. "$LIB/lib/inventory.sh" || refuse "the runner's lib is missing"
+
+# The pin, exactly five lines in this order; root's alone.
+read_pin() {
+	bad=$(root_only "$PIN") || refuse "$bad is not root's alone"
+	[ -f "$PIN" ] || refuse "no pin at $PIN (Tony's block writes it)"
+	[ "$(grep -c '' "$PIN")" = 5 ] || refuse "the pin is not five lines"
+	pin_repo=$(sed -n '1s/^repo \([A-Za-z0-9_.-][A-Za-z0-9_.-]*\/[A-Za-z0-9_.-][A-Za-z0-9_.-]*\)$/\1/p' "$PIN")
+	pin_commit=$(sed -n '2s/^commit \([0-9a-f]\{40\}\)$/\1/p' "$PIN")
+	pin_artifact=$(sed -n '3s/^artifact \([1-9][0-9]\{0,19\}\)$/\1/p' "$PIN")
+	pin_bytes=$(sed -n '4s/^bytes \([1-9][0-9]\{0,11\}\)$/\1/p' "$PIN")
+	pin_sha=$(sed -n '5s/^sha256 \([0-9a-f]\{64\}\)$/\1/p' "$PIN")
+	for v in repo commit artifact bytes sha; do
+		eval "[ -n \"\$pin_$v\" ]" || refuse "the pin's $v line is not its shape"
+	done
+	case $pin_repo in *..*) refuse "the pin's repo line is not its shape" ;; esac
+}
+
+# SIP on, by csrutil's own first line (CI's images say "...: disabled.",
+# lane_2_e5b_research.md:103; anything but enabled refuses).
+sip_on() {
+	csrutil status 2>/dev/null | sed -n 1p | grep -qxE 'System Integrity Protection status: enabled\.?'
+}
+
+# derm's places beside the runner's inventory: what an install and its undo
+# touch (install.sh steps 1 to 4: root copies, sshd, cron and at deny lines,
+# pf and its LaunchDaemon, sudoers; the bridges' base).
+derm_inventory() {
+	inventory
+	printf '== derm places\n'
+	for d in $DERM_DIRS /private/etc/ssh/sshd_config.d/100-derm.conf "$SWITCH"; do
+		if [ -e "$d" ] || [ -L "$d" ]; then printf '%s present\n' "$d"; else printf '%s absent\n' "$d"; fi
+	done
+	printf '== cron and at\n'
+	for f in /private/var/at/cron.deny /private/var/at/at.deny; do
+		if [ -f "$f" ]; then printf '%s %s %s\n' "$f" "$(ls -lO "$f" | awk '{print $1, $3, $4, $5}')" "$(shasum -a 256 "$f" | awk '{print $1}')"
+		else printf '%s absent\n' "$f"; fi
+	done
+	ls -1 /private/var/at/tabs /private/var/at/jobs 2>&1 | sed 's/^/listing: /'
+	printf '== pf\n'
+	[ -f /private/etc/pf.conf ] && printf '/private/etc/pf.conf %s\n' "$(shasum -a 256 /private/etc/pf.conf | awk '{print $1}')"
+	ls -1 /private/etc/pf.anchors 2>&1 | sed 's/^/pf.anchors: /'
+	lim 30 pfctl -s info 2>/dev/null </dev/null | sed -n 's/^\(Status: [A-Za-z]*\).*/\1/p'
+	lim 30 pfctl -s Anchors 2>/dev/null </dev/null | sed 's/^ */anchor: /'
+}
+
+if [ "$#" = 0 ]; then
+	# 1. The checks, here, so a refusal is the step's own answer.
+	read_pin
+	sip_on || refuse "SIP is not enabled (csrutil status: $(csrutil status 2>&1 | sed -n 1p)); line 6 counts only with SIP on"
+	{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && refuse "the test build's switch file $SWITCH is there; this step never runs with it (lane_2_g2a_code.md N2)"
+	for d in $DERM_DIRS; do
+		{ [ -e "$d" ] || [ -L "$d" ]; } && refuse "$d is there: derm is installed on this Mac, and this step starts from none"
+	done
+	id -u "$PERSON" >/dev/null 2>&1 || refuse "no user $PERSON"
+	if ! mkdir "$LOCK" 2>/dev/null; then
+		p=$(cat "$LOCK/pid" 2>/dev/null)
+		case $p in '' | *[!0-9]*) p="" ;; esac
+		if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+			refuse "a run is going (process $p); ask for g2a-bridge-result"
+		fi
+		rm -f "$LOCK/pid" && rmdir "$LOCK" && mkdir "$LOCK" || refuse "$LOCK is left and cannot be cleared"
+		say "a run that stopped without its end left $LOCK; cleared"
+	fi
+	# 2. The work in its own session, from a copy outside the runner's folder.
+	t=$(mktemp "$TMPTOP/derm-g2a-bridge.XXXXXX") || { rmdir "$LOCK"; refuse "mktemp"; }
+	cat "$0" >"$t" && chmod 0700 "$t"
+	rm -f "$RESULT" "$RESULT.part"
+	/usr/bin/perl -e 'use POSIX (); POSIX::setsid(); $SIG{HUP} = "IGNORE"; exec @ARGV or exit 127' \
+		/bin/sh "$t" --finish </dev/null >/dev/null 2>&1 &
+	printf '%s\n' "$!" >"$LOCK/pid"
+	say "started (process $!): pin commit $pin_commit, artifact $pin_artifact"
+	say "its result goes to $RESULT; this step waits up to $WAIT s for it, and g2a-bridge-result reads it later"
+	n=0
+	while [ "$n" -lt "$WAIT" ]; do
+		[ -f "$RESULT" ] && break
+		sleep 5
+		n=$((n + 5))
+	done
+	if [ -f "$RESULT" ]; then
+		cat "$RESULT"
+		tail -n 1 "$RESULT" | grep -q '^g2a-bridge: end: PASS' && exit 0
+		exit 1
+	fi
+	say "still running after $WAIT s; ask for g2a-bridge-result"
+	exit 3
+fi
+
+# --finish is the copy's own word, from the start above: the program in the
+# runner's folder takes none (sudoers gives it none either).
+case $0 in "$TMPTOP"/derm-g2a-bridge.*) ;; *) refuse "no argument is taken" ;; esac
+[ "$#" = 1 ] && [ "$1" = --finish ] || refuse "no argument is taken"
+
+# --finish: the work. Every line goes to the result's part file; the result
+# appears whole, by rename, at the end.
+OUT=$RESULT.part
+: >"$OUT" && chmod 0644 "$OUT"
+log() { printf '%s\n' "$*" >>"$OUT"; }
+W=""
+verdict=FAIL why=""
+finish() {
+	[ -n "$W" ] && [ -d "$W" ] && rm -rf "${W:?}"
+	log "g2a-bridge: end: $verdict${why:+ ($why)}"
+	chmod 0644 "$OUT"
+	mv -f "$OUT" "$RESULT"
+	rm -f "$LOCK/pid"
+	rmdir "$LOCK" 2>/dev/null
+	rm -f "$0"
+}
+trap finish EXIT
+trap 'why="stopped by a signal"; exit 1' HUP INT TERM
+
+log "derm g2a-bridge, $(date -u '+%Y-%m-%dT%H:%M:%SZ'), $(sw_vers -productVersion 2>/dev/null) $(sw_vers -buildVersion 2>/dev/null) $(uname -m)"
+read_pin
+log "pin: repo $pin_repo, commit $pin_commit, artifact $pin_artifact, $pin_bytes bytes, sha256 $pin_sha"
+log "SIP: $(csrutil status 2>&1 | sed -n 1p)"
+sip_on || { why="SIP is not enabled"; exit 1; }
+{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && { why="the switch file is there"; exit 1; }
+before=$(derm_inventory)
+log "inventory before: sha256 $(printf '%s\n' "$before" | shasum -a 256 | awk '{print $1}')"
+PH=$(dscl_read "/Users/$PERSON" NFSHomeDirectory)
+listing() { sudo -n -u "$PERSON" /usr/bin/find "$PH" -maxdepth 4 -mindepth 1 2>/dev/null | sort; }
+home_before=$(listing)
+
+# 3. The artifact: no credential, HTTPS only, at most the pinned size.
+W=$(mktemp -d "$WORKTOP/derm-g2a-bridge.XXXXXX") || { why="mktemp"; exit 1; }
+chmod 0700 "$W"
+url="$API/repos/$pin_repo/actions/artifacts/$pin_artifact/zip"
+code=$(lim 900 /usr/bin/env -i PATH="$PATH" curl -q --proto =https --proto-redir =https --location --max-redirs 3 \
+	--silent --show-error --max-filesize "$pin_bytes" --output "$W/a.zip" --write-out '%{http_code}' "$url" 2>"$W/curl.err")
+rc=$?
+log "fetch: $url: exit $rc, http $code$( [ -s "$W/curl.err" ] && printf ', curl said: %s' "$(head -c 300 "$W/curl.err" | tr '\n' ' ')")"
+[ "$rc" = 0 ] && [ "$code" = 200 ] || { why="the artifact could not be fetched"; exit 1; }
+got_bytes=$(wc -c <"$W/a.zip" | tr -d ' ')
+got_sha=$(shasum -a 256 "$W/a.zip" | awk '{print $1}')
+log "fetched: $got_bytes bytes, sha256 $got_sha"
+[ "$got_bytes" = "$pin_bytes" ] && [ "$got_sha" = "$pin_sha" ] || { why="the artifact is not its pin"; exit 1; }
+mkdir -m 0700 "$W/z" "$W/b" || { why="mkdir"; exit 1; }
+lim 300 unzip -q "$W/a.zip" -d "$W/z" >>"$OUT" 2>&1 || { why="unzip"; exit 1; }
+[ "$(find "$W/z" -mindepth 1)" = "$W/z/bridge-mac.tar" ] || { why="the artifact holds other than bridge-mac.tar"; exit 1; }
+lim 300 tar -xf "$W/z/bridge-mac.tar" -C "$W/b" --no-same-owner >>"$OUT" 2>&1 || { why="tar"; exit 1; }
+chown -R root:wheel "$W/b"
+B=$W/b
+[ "$(sed -n 's/^commit \([0-9a-f]\{40\}\)$/\1/p' "$B/MANIFEST" 2>/dev/null)" = "$pin_commit" ] || { why="the artifact's MANIFEST does not name the pin's commit"; exit 1; }
+for f in bin/derm bin/derm-daemon bin/bridge-facts scripts/auto/ci/bridge-mac.sh; do
+	[ -f "$B/$f" ] && [ ! -L "$B/$f" ] || { why="the artifact has no $f"; exit 1; }
+done
+log "artifact: commit $pin_commit; $(sed -n 's/^built \(.*\)$/built \1/p' "$B/MANIFEST" | head -n 1)"
+
+# 4. The kernel facts, as the person against another user's process.
+log "== N3: the kernel facts the bridge's placement rests on"
+lim 60 "$B/bin/bridge-facts" "$PERSON" nobody </dev/null 2>&1 | head -n 40 >"$W/facts"
+frc=$(sed -n 's/^facts: exit \([0-9]*\)$/\1/p' "$W/facts" | tail -n 1)
+cat "$W/facts" >>"$OUT"
+if [ "$frc" != 0 ]; then
+	why="the kernel facts are not as the bridge needs (N3); no test ran, as the bridge would refuse every hook"
+	exit 1
+fi
+
+# 5. Tests 6 to 12. The script undoes its own install in every case.
+log "== tests 6 to 12 (bridge-mac.sh, base round; no switch file)"
+lim "$TEST_LIMIT" /usr/bin/env -i PATH="$PATH" LC_ALL=C SUDO_USER="$PERSON" DERM_ROOT_MACOS_TEST=1 \
+	DERM_CI_DERM="$B/bin/derm" DERM_CI_DAEMON="$B/bin/derm-daemon" \
+	/bin/bash "$B/scripts/auto/ci/bridge-mac.sh" </dev/null >"$W/tests" 2>&1
+trc=$?
+grep -E '^(  (pass|FAIL|note|LEFT): |== |bridge-mac: )' "$W/tests" | cut -c1-400 >>"$OUT"
+log "tests: exit $trc"
+counts=$(sed -n 's/^bridge-mac: \([0-9]*\) passed, \([0-9]*\) failed$/\1 \2/p' "$W/tests" | tail -n 1)
+{ [ -e "$SWITCH" ] || [ -L "$SWITCH" ]; } && log "LEFT: the switch file $SWITCH is there after the tests"
+
+# 6. The person's derm state, then the inventory after.
+for d in "$PH/Library/Application Support/derm" "$PH/.derm" "$PH/.config/derm"; do
+	printf '%s\n' "$home_before" | grep -qxF "$d" && continue
+	[ -e "$d" ] && sudo -n -u "$PERSON" /bin/rm -rf "$d"
+done
+# The person's home is the runner's own (its undo removes it whole): a
+# change there is a note, not the verdict, since macOS itself writes a
+# user's Library (I); the inventory below is the verdict.
+home_after=$(listing)
+if [ "$home_before" != "$home_after" ]; then
+	printf '%s\n' "$home_before" >"$W/h.a"
+	printf '%s\n' "$home_after" >"$W/h.b"
+	diff "$W/h.a" "$W/h.b" | sed -n 's/^\([<>]\) /note: the person'"'"'s home \1 /p' | head -n 40 >>"$OUT"
+fi
+after=$(derm_inventory)
+same=no
+if [ "$before" = "$after" ]; then
+	same=yes
+	log "inventory after: equal to the one before"
+else
+	printf '%s\n' "$before" >"$W/i.a"
+	printf '%s\n' "$after" >"$W/i.b"
+	diff "$W/i.a" "$W/i.b" | sed 's/^/diff /' | head -n 80 >>"$OUT"
+fi
+np=${counts% *} nf=${counts#* }
+[ -n "$counts" ] || np="?" nf="?"
+if [ "$trc" = 0 ] && [ "$nf" = 0 ] && [ "$np" -gt 0 ] 2>/dev/null && [ "$same" = yes ]; then
+	verdict=PASS why="$np passed, 0 failed; inventory equal"
+else
+	why="$np passed, $nf failed, tests exit $trc; inventory equal: $same"
+fi
+exit 0
+DERM_EOF
+cat >"$t/g2a-bridge-result" <<'DERM_EOF'
+#!/bin/sh
+# Step "g2a-bridge-result", read-only, as derm-runner, no arguments: the
+# result of the last g2a-bridge run (root's file, 0644), or how far a run
+# that is going has got. Exit 0 for a PASS, 1 for a FAIL, 3 for none yet or
+# a run going. Nothing is written.
+RESULT=/private/var/db/derm-g2a-bridge.txt
+LOCK=/private/var/db/derm-g2a-bridge.lock
+if [ -d "$LOCK" ]; then
+	echo "g2a-bridge-result: a run is going; its lines so far:"
+	[ -f "$RESULT.part" ] && tail -n 60 "$RESULT.part"
+	exit 3
+fi
+if [ ! -f "$RESULT" ]; then
+	echo "g2a-bridge-result: no result yet"
+	exit 3
+fi
+cat "$RESULT"
+tail -n 1 "$RESULT" | grep -q '^g2a-bridge: end: PASS' && exit 0
+exit 1
+DERM_EOF
+cat >"$t/g2a-bridge.pin" <<'DERM_EOF'
+repo opone111/derm
+commit 0000000000000000000000000000000000000000
+artifact 1
+bytes 1
+sha256 0000000000000000000000000000000000000000000000000000000000000000
 DERM_EOF
 cat >"$t/inventory.sh" <<'DERM_EOF'
 # shellcheck shell=sh
@@ -1187,11 +1490,15 @@ install -o root -g wheel -m 0644 "$t/steps.list" "$LIB/steps.list"
 install -o root -g wheel -m 0755 "$t/versions" "$LIB/steps/versions"
 install -o root -g wheel -m 0755 "$t/undo" "$LIB/steps/undo"
 install -o root -g wheel -m 0755 "$t/macinfo" "$LIB/steps/macinfo"
+install -o root -g wheel -m 0755 "$t/g2a-bridge" "$LIB/steps/g2a-bridge"
+install -o root -g wheel -m 0755 "$t/g2a-bridge-result" "$LIB/steps/g2a-bridge-result"
+# G2a line 6 (Tony, 18 Dec): root's pin of the one artifact g2a-bridge runs.
+install -o root -g wheel -m 0644 "$t/g2a-bridge.pin" "$ETC/g2a-bridge.pin"
 install -o root -g wheel -m 0644 "$t/inventory.sh" "$LIB/lib/inventory.sh"
 printf '%s\n' "$FLOOR_GB" >"$t/floor-gb"
 install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
 for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo macinfo:steps/macinfo \
-	inventory.sh:lib/inventory.sh \
+	g2a-bridge:steps/g2a-bridge g2a-bridge-result:steps/g2a-bridge-result inventory.sh:lib/inventory.sh \
 	floor-gb:floor-gb; do
 	# Review R11-1: a file that differs may be the undo itself; no undo is offered.
 	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || {
@@ -1199,7 +1506,11 @@ for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:step
 		stop "installed $f differs from the block's copy"
 	}
 done
-for f in mac-run steps.list versions undo macinfo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
+cmp -s "$t/g2a-bridge.pin" "$ETC/g2a-bridge.pin" || {
+	undo_ready=0
+	stop "installed g2a-bridge.pin differs from the block's copy"
+}
+for f in mac-run steps.list versions undo macinfo g2a-bridge g2a-bridge-result g2a-bridge.pin inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"
 if [ "$first" = 1 ]; then
 	printf '%s\n' "$BEFORE" >"$LIB/inventory.before"
@@ -1334,11 +1645,13 @@ echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden
 echo "== root's files"
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/steps/g2a-bridge" \
+	"$LIB/steps/g2a-bridge-result" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$ETC/g2a-bridge.pin" "$KEYS" "$DROPIN" "$SUDOERS"; do
 	printf '%s %s %s\n' "$(stat -f '%Sp %Su:%Sg' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"
 	bad=$(root_only "$f") || stop "$bad is not root's alone"
 done
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/steps/g2a-bridge" \
+	"$LIB/steps/g2a-bridge-result" "$ETC/g2a-bridge.pin" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
 	/usr/local/etc /usr/local/lib /usr/local /usr / "$DROPIN" /private/etc/ssh/sshd_config.d "$SUDOERS" /private/etc/sudoers.d; do
 	sudo -n -u "$R" /bin/test -w "$f" && stop "derm-runner can write $f"
 done

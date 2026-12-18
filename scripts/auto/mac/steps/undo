@@ -121,6 +121,9 @@ for k in $hostkeys; do
 	case $k in /private/etc/ssh/ssh_host_*) rm -f -- "$k" ;; esac
 done
 rm -rf /usr/local/lib/derm-auto
+# The g2a-bridge step's result, and its lock if a run stopped without its end.
+rm -f /private/var/db/derm-g2a-bridge.txt /private/var/db/derm-g2a-bridge.txt.part
+rm -rf /private/var/db/derm-g2a-bridge.lock
 # The parents install -d made, deepest first, only if empty.
 for p in $(printf '%s\n' $parents | sort -r); do
 	case $p in /usr/local | /usr/local/lib | /usr/local/etc) rmdir -- "$p" 2>/dev/null || note "$p is not empty" ;; esac

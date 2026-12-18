@@ -4,3 +4,5 @@
 versions runner /usr/local/lib/derm-auto/steps/versions
 undo root /usr/local/lib/derm-auto/steps/undo
 macinfo runner /usr/local/lib/derm-auto/steps/macinfo
+g2a-bridge root /usr/local/lib/derm-auto/steps/g2a-bridge
+g2a-bridge-result runner /usr/local/lib/derm-auto/steps/g2a-bridge-result

@@ -296,6 +296,13 @@ printf '%s\n' "$RIG_KEY" >"$kt"
 fp=$(ssh-keygen -l -f "$kt" 2>/dev/null) || { rm -f -- "$kt"; stop "ssh-keygen does not read RIG_KEY as a public key"; }
 rm -f -- "$kt"
 
+# G2a line 6: a pin still at its placeholder (all zeros, before the CI run
+# that makes the artifact) is never installed on a person's Mac.
+#@PINCOMMIT@
+case $PIN_COMMIT in
+0000000000000000000000000000000000000000) [ "$CI" = 1 ] || stop "the g2a-bridge pin is still its placeholder; this block is not the one to run" ;;
+esac
+
 # 1. The inventory before anything changes; kept from the first run only.
 step "1: the inventory before"
 first=0
@@ -345,11 +352,15 @@ install -o root -g wheel -m 0644 "$t/steps.list" "$LIB/steps.list"
 install -o root -g wheel -m 0755 "$t/versions" "$LIB/steps/versions"
 install -o root -g wheel -m 0755 "$t/undo" "$LIB/steps/undo"
 install -o root -g wheel -m 0755 "$t/macinfo" "$LIB/steps/macinfo"
+install -o root -g wheel -m 0755 "$t/g2a-bridge" "$LIB/steps/g2a-bridge"
+install -o root -g wheel -m 0755 "$t/g2a-bridge-result" "$LIB/steps/g2a-bridge-result"
+# G2a line 6 (Tony, 18 Dec): root's pin of the one artifact g2a-bridge runs.
+install -o root -g wheel -m 0644 "$t/g2a-bridge.pin" "$ETC/g2a-bridge.pin"
 install -o root -g wheel -m 0644 "$t/inventory.sh" "$LIB/lib/inventory.sh"
 printf '%s\n' "$FLOOR_GB" >"$t/floor-gb"
 install -o root -g wheel -m 0644 "$t/floor-gb" "$LIB/floor-gb"
 for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:steps/undo macinfo:steps/macinfo \
-	inventory.sh:lib/inventory.sh \
+	g2a-bridge:steps/g2a-bridge g2a-bridge-result:steps/g2a-bridge-result inventory.sh:lib/inventory.sh \
 	floor-gb:floor-gb; do
 	# Review R11-1: a file that differs may be the undo itself; no undo is offered.
 	cmp -s "$t/${f%%:*}" "$LIB/${f#*:}" || {
@@ -357,7 +368,11 @@ for f in mac-run:mac-run steps.list:steps.list versions:steps/versions undo:step
 		stop "installed $f differs from the block's copy"
 	}
 done
-for f in mac-run steps.list versions undo macinfo inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
+cmp -s "$t/g2a-bridge.pin" "$ETC/g2a-bridge.pin" || {
+	undo_ready=0
+	stop "installed g2a-bridge.pin differs from the block's copy"
+}
+for f in mac-run steps.list versions undo macinfo g2a-bridge g2a-bridge-result g2a-bridge.pin inventory.sh floor-gb; do rm -f -- "${t:?}/$f"; done
 rmdir -- "$t"
 if [ "$first" = 1 ]; then
 	printf '%s\n' "$BEFORE" >"$LIB/inventory.before"
@@ -492,11 +507,13 @@ echo "== derm-runner"
 id "$R"
 dscl . -read "/Users/$R" UniqueID PrimaryGroupID UserShell NFSHomeDirectory IsHidden
 echo "== root's files"
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$KEYS" "$DROPIN" "$SUDOERS"; do
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/steps/g2a-bridge" \
+	"$LIB/steps/g2a-bridge-result" "$LIB/lib/inventory.sh" "$LIB/floor-gb" "$ETC/g2a-bridge.pin" "$KEYS" "$DROPIN" "$SUDOERS"; do
 	printf '%s %s %s\n' "$(stat -f '%Sp %Su:%Sg' "$f")" "$(shasum -a 256 "$f" | awk '{print $1}')" "$f"
 	bad=$(root_only "$f") || stop "$bad is not root's alone"
 done
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/versions" "$LIB/steps/undo" "$LIB/steps/macinfo" "$LIB/steps/g2a-bridge" \
+	"$LIB/steps/g2a-bridge-result" "$ETC/g2a-bridge.pin" "$LIB/lib" "$LIB/steps" "$LIB" "$KEYS" "$ETC" \
 	/usr/local/etc /usr/local/lib /usr/local /usr / "$DROPIN" /private/etc/ssh/sshd_config.d "$SUDOERS" /private/etc/sudoers.d; do
 	sudo -n -u "$R" /bin/test -w "$f" && stop "derm-runner can write $f"
 done

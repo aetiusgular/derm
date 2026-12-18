@@ -1251,6 +1251,11 @@ class Block(unittest.TestCase):
                 "steps/versions",
                 "steps/undo",
                 "steps/macinfo",
+                # Changed with the g2a-bridge step (G2a line 6): its two
+                # programs and root's pin are in the block too.
+                "steps/g2a-bridge",
+                "steps/g2a-bridge-result",
+                "g2a-bridge.pin",
                 "lib/inventory.sh",
             ):
                 (Path(d) / p).parent.mkdir(parents=True, exist_ok=True)
@@ -1685,13 +1690,17 @@ class Bridge(unittest.TestCase):
                 "#!/bin/sh\n"
                 f'echo "curl $*" >>"{self.calls}"\n'
                 'o=""; while [ $# -gt 0 ]; do case $1 in --output) o=$2; shift ;; esac; shift; done\n'
-                '[ -n "${FAKE_ZIP-}" ] && cp "$FAKE_ZIP" "$o" && printf 200 && exit 0\n'
+                # The step runs curl under env -i: the zip it serves is named in a file.
+                f'[ -f "{d}/fake-zip" ] && cp "$(cat "{d}/fake-zip")" "$o" && printf 200 && exit 0\n'
                 "printf 401; exit 22\n"
             ),
             "sudo": '#!/bin/sh\n[ "$1" = -n ] && shift\n[ "$1" = -u ] && shift 2\nexec "$@"\n',
             "dscl": f'#!/bin/sh\ncase "$*" in *NFSHomeDirectory*) echo "NFSHomeDirectory: {self.home}" ;; esac\nexit 0\n',
             "id": '#!/bin/sh\n[ "$1" = -u ] && [ "${2-}" = derm-runner ] && { echo 1234; exit 0; }\nexec /usr/bin/id "$@"\n',
             "sw_vers": "#!/bin/sh\necho 27.2.1\n",
+            # BSD stat -f (a format); Linux's -f reads the file system, whose
+            # free counts change under the run.
+            "stat": '#!/bin/sh\n[ "$1" = -f ] && { [ -e "$3" ] && echo "drwxr-xr-x root:wheel"; exit 0; }\nexec /usr/bin/stat "$@"\n',
         }
         for name, text in fakes.items():
             (self.bin / name).write_text(text)
@@ -1729,6 +1738,10 @@ class Bridge(unittest.TestCase):
         self.pin.write_text(f"repo {repo}\ncommit {commit}\nartifact {artifact}\nbytes {size}\nsha256 {sha}\n")
 
     def run_step(self, *args, **env):
+        z = env.pop("FAKE_ZIP", None)
+        Path(self.d, "fake-zip").unlink(missing_ok=True)
+        if z:
+            Path(self.d, "fake-zip").write_text(str(z))
         e = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", **{k: str(v) for k, v in env.items()}}
         p = subprocess.run(
             ["/bin/sh", str(self.step), *args],
@@ -1771,6 +1784,23 @@ class Bridge(unittest.TestCase):
             r"\Arepo opone111/derm\ncommit [0-9a-f]{40}\nartifact [1-9][0-9]*\nbytes [1-9][0-9]*\nsha256 [0-9a-f]{64}\n\Z",
         )
         self.assertIn(pin, (HERE / "root-block.sh").read_text())
+
+    def test_a_placeholder_pin_never_reaches_a_persons_mac(self):
+        body = (HERE / "block-body.sh").read_text()
+        stop = body.index('[ "$CI" = 1 ] || stop "the g2a-bridge pin is still its placeholder')
+        self.assertLess(body.index("#@PINCOMMIT@"), stop)
+        self.assertLess(stop, body.index('step "1: the inventory before"'))
+        block = (HERE / "root-block.sh").read_text()
+        commit = re.search(r"(?m)^commit ([0-9a-f]{40})$", (HERE / "g2a-bridge.pin").read_text())[1]
+        self.assertIn(f"PIN_COMMIT='{commit}'\n", block)
+        m = re.search(r"(?ms)^case \$PIN_COMMIT in\n.*?^esac\n", body)
+        for ci, commit, stops in (("0", "0" * 40, True), ("1", "0" * 40, False), ("0", "a" * 40, False)):
+            with self.subTest(ci=ci, commit=commit):
+                p = subprocess.run(
+                    ["bash", "-c", f"stop() {{ echo STOP: $*; exit 1; }}; CI={ci} PIN_COMMIT={commit}\n{m.group(0)}echo on"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual("STOP: the g2a-bridge pin is still its placeholder" in p.stdout, stops, p.stdout)
 
     def test_the_undo_removes_the_steps_result_and_lock(self):
         undo = (HERE / "steps/undo").read_text()

@@ -297,9 +297,29 @@ out=$(key derm-runner@127.0.0.1 macinfo 2>&1)
 case $out in *"csrutil status:"*"mac-run: step macinfo exit 0"*) ok "macinfo ran as derm-runner" ;; *) bad "macinfo: $out" ;; esac
 printf '%s\n' "$out" | sed 's/^/    /'
 
+# G2a line 6 (Tony's option (a), 18 Dec): g2a-bridge through the real
+# runner. CI's images run with SIP off (lane_2_e5b_research.md:103), and the
+# pin here may be the placeholder, so it must refuse before any fetch, and
+# install nothing; its result step has nothing to say. The tools its work
+# uses are on the image.
+log "g2a-bridge refuses here"
+out=$(key derm-runner@127.0.0.1 g2a-bridge 2>&1)
+case $out in *"g2a-bridge: refused: "*"mac-run: step g2a-bridge exit 64"*) ok "g2a-bridge refused before any fetch" ;; *) bad "g2a-bridge: $out" ;; esac
+printf '%s\n' "$out" | sed 's/^/    /'
+for d in /usr/local/lib/derm /private/etc/derm /private/var/lib/derm /private/var/db/derm-g2a-bridge.lock /private/var/db/derm-g2a-bridge.txt; do
+	[ -e "$d" ] && bad "g2a-bridge's refusal left $d" || ok "g2a-bridge's refusal left no $d"
+done
+ls /private/var/root/derm-g2a-bridge.* >/dev/null 2>&1 && bad "g2a-bridge's refusal left a work folder" || ok "g2a-bridge's refusal left no work folder"
+out=$(key derm-runner@127.0.0.1 g2a-bridge-result 2>&1)
+case $out in *"g2a-bridge-result: no result yet"*"mac-run: step g2a-bridge-result exit 3"*) ok "g2a-bridge-result: no result yet" ;; *) bad "g2a-bridge-result: $out" ;; esac
+command -v unzip >/dev/null && ok "unzip: $(command -v unzip)" || bad "no unzip"
+d=$(mktemp -d) && (cd "$d" && echo x >f && tar -cf t.tar f && mkdir o && tar -xf t.tar -C o --no-same-owner) && ok "tar takes --no-same-owner" || bad "tar --no-same-owner"
+rm -rf "$d"
+/usr/bin/perl -e 'use POSIX (); exit 0' && ok "perl has POSIX" || bad "perl without POSIX"
+
 log "(b) everything else is refused"
 echo "== (b) everything else is refused"
-for c in "" sh "versions extra" "versions;id" "/bin/sh -c id" undo-finish "undo --finish"; do
+for c in "" sh "versions extra" "versions;id" "/bin/sh -c id" undo-finish "undo --finish" "g2a-bridge --finish" "g2a-bridge x"; do
 	out=$(key derm-runner@127.0.0.1 "$c" 2>&1)
 	case $out in *"mac-run: refused: "*) ok "refused: '$c'" ;; *) bad "not refused: '$c': $out" ;; esac
 done
@@ -356,17 +376,20 @@ case $out in *"below the floor"*"no step run"*) ok "below the floor only the exa
 
 log "(c) derm-runner cannot change mac-run, the list or the rules"
 echo "== (c) derm-runner cannot change mac-run, the list or the rules"
-for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/floor-gb" /usr/local/etc/derm-auto/runner_keys \
+for f in "$LIB/mac-run" "$LIB/steps.list" "$LIB/steps/undo" "$LIB/steps/g2a-bridge" "$LIB/floor-gb" /usr/local/etc/derm-auto/runner_keys \
+	/usr/local/etc/derm-auto/g2a-bridge.pin \
 	/private/etc/ssh/sshd_config.d/200-derm-runner.conf; do
 	as_runner /bin/sh -c 'echo x >>"$1"' sh "$f" 2>/dev/null && bad "derm-runner appended to $f" || ok "no append: $f"
 	as_runner /bin/mv -f "$f" "$f.moved" 2>/dev/null && bad "derm-runner moved $f" || ok "no move: $f"
 done
 as_runner /bin/test -r /private/etc/sudoers.d/derm-runner && bad "derm-runner reads the sudoers rule" || ok "the sudoers rule is not even readable"
 as_runner /usr/bin/sudo -n "$LIB/steps/undo" --finish >/dev/null 2>&1 && bad "sudo ran undo with an argument" || ok "sudo: undo with an argument refused"
+as_runner /usr/bin/sudo -n "$LIB/steps/g2a-bridge" --finish >/dev/null 2>&1 && bad "sudo ran g2a-bridge with an argument" || ok "sudo: g2a-bridge with an argument refused"
 as_runner /usr/bin/sudo -n /bin/sh -c id >/dev/null 2>&1 && bad "sudo ran a shell" || ok "sudo: a shell refused"
 as_runner /usr/bin/sudo -n "$LIB/steps/versions" >/dev/null 2>&1 && bad "sudo ran a runner step as root" || ok "sudo: a runner step refused"
 n=$(sudo -l -U derm-runner | grep -c 'NOPASSWD')
-[ "$n" = 1 ] && ok "sudo -l: one rule" || bad "sudo -l: $n rules"
+# Changed with the g2a-bridge step (G2a line 6): two root steps, undo and g2a-bridge.
+[ "$n" = 2 ] && ok "sudo -l: two rules" || bad "sudo -l: $n rules"
 
 log "(e) the undo, through the runner"
 echo "== (e) the undo, through the runner"
