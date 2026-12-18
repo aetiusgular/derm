@@ -268,6 +268,16 @@ pub(crate) fn check_installed(path: &Path, t: &Trust<'_>) -> Result<(), String> 
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("{} names no program", path.display()))?;
+    // G2b stage 3, lane P-C: Pi is four parts (the wrapper, its own
+    // re-signed node, its package and derm-pi), pinned and checked
+    // together; with none installed it is refused as before.
+    if program == "pi" && !t.standins.iter().any(|(n, _)| *n == "pi") {
+        let lib = path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| format!("{} has no folder", path.display()))?;
+        return super::pi_copies::check(lib, t);
+    }
     let want = wanted(program, t);
     if want.is_empty() {
         return Err(no_pin(program));

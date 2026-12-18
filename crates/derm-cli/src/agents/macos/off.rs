@@ -178,7 +178,7 @@ pub(crate) fn harness_refusal(b: &Build<'_>, harness: &str, named: bool) -> Opti
 pub(crate) fn verb(verb: Option<&str>) -> bool {
     matches!(
         verb,
-        Some("add" | "login" | "macos-install" | "macos-harness-take")
+        Some("add" | "login" | "macos-install" | "macos-harness-take" | "macos-pi-place")
     )
 }
 

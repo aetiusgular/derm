@@ -30,11 +30,6 @@
 //! in every macOS account chat's profile, Pi's included, and is not
 //! repeated here.
 
-// G2b P-C red: the stubs below leave the readers' constants unused until
-// green; the allow goes with them.
-#![cfg_attr(target_os = "macos", allow(dead_code))]
-#![allow(unused_imports)]
-
 use std::path::Path;
 
 use super::harness_pins::Trust;
@@ -127,8 +122,19 @@ pub(crate) const GET_TASK_ALLOW: &str = "com.apple.security.get-task-allow";
 /// the official set less [`GET_TASK_ALLOW`], each `true`, in the official
 /// file's layout.
 pub(crate) fn entitlements_plist() -> String {
-    // G2b P-C red: no re-sign yet.
-    String::new()
+    let mut t = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n<dict>\n",
+    );
+    for k in OFFICIAL_ENTITLEMENTS
+        .iter()
+        .filter(|k| **k != GET_TASK_ALLOW)
+    {
+        t.push_str(&format!("    <key>{k}</key>\n    <true/>\n"));
+    }
+    t.push_str("</dict>\n</plist>\n");
+    t
 }
 
 /// `bin/pi`: XNU passes the `#!` line's words to the interpreter one by
@@ -138,8 +144,14 @@ pub(crate) fn entitlements_plist() -> String {
 /// absolute path; Pi reads `process.argv.slice(2)` (`dist/bundle/
 /// cli-runtime.js`), which this leaves as the chat's words.
 pub(crate) fn wrapper_text() -> String {
-    // G2b P-C red: no wrapper yet.
-    String::new()
+    format!(
+        "#!{PI_NODE} --disable-sigusr1\n\
+         // derm's Pi (G2b stage 3): Pi 1.6.0 on its own node, which no other\n\
+         // program of a chat runs. Written by derm's installer; do not edit.\n\
+         \"use strict\";\n\
+         import({:?});\n",
+        format!("{PI_PKG}/dist/bundle/cli.js")
+    )
 }
 
 /// derm-pi's files, as this derm carries them (relative path, bytes): what
@@ -242,8 +254,18 @@ impl Entry {
 /// The digest of a tree's entries: each a line, `D <path>` or `F <path>
 /// <755|644> <sha256>`, sorted by path's bytes, then sha256 of the lines.
 pub(crate) fn digest_of(entries: &[Entry]) -> String {
-    let _ = entries;
-    String::new()
+    let mut v: Vec<&Entry> = entries.iter().collect();
+    v.sort_by(|a, b| a.path().as_bytes().cmp(b.path().as_bytes()));
+    let mut text = String::new();
+    for e in v {
+        match e {
+            Entry::Dir(p) => text.push_str(&format!("D {p}\n")),
+            Entry::File(p, x, h) => {
+                text.push_str(&format!("F {p} {} {h}\n", if *x { "755" } else { "644" }))
+            }
+        }
+    }
+    sha256_hex(text.as_bytes())
 }
 
 /// The entries derm-pi's carried files make: every file 0644, and every
@@ -276,14 +298,93 @@ const MAX_TREE_BYTES: u64 = 64 << 20;
 /// so.
 #[cfg(unix)]
 pub(crate) fn tree_digest(root: &Path, t: &Trust<'_>) -> Result<String, String> {
-    let _ = (root, t);
-    Err("not built yet (G2b P-C red)".into())
+    Ok(digest_of(&tree_entries(root, t)?))
 }
 
 #[cfg(unix)]
 pub(crate) fn tree_entries(root: &Path, t: &Trust<'_>) -> Result<Vec<Entry>, String> {
-    let _ = (root, t);
-    Err("not built yet (G2b P-C red)".into())
+    use super::harness_pins::{open_source, owned_file, stream, walk};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+    let parent = root
+        .parent()
+        .ok_or_else(|| format!("{} has no folder", root.display()))?;
+    walk(parent, t)?;
+    let mut out = Vec::new();
+    let mut bytes = 0u64;
+    let mut todo = vec![(root.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = todo.pop() {
+        let m = std::fs::symlink_metadata(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        if !m.file_type().is_dir() || m.uid() != t.owner || m.mode() & 0o7777 != 0o755 {
+            return Err(format!(
+                "{} is not a folder of uid {}'s at 0755",
+                dir.display(),
+                t.owner
+            ));
+        }
+        super::acl::link_only_denies(&dir)?;
+        if !rel.is_empty() {
+            out.push(Entry::Dir(rel.clone()));
+        }
+        let rd = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for d in rd {
+            let d = d.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let name = d
+                .file_name()
+                .into_string()
+                .map_err(|n| format!("{}: a name that is not UTF-8: {n:?}", dir.display()))?;
+            if name.contains('\n') || name.contains(' ') && name.trim() != name {
+                return Err(format!(
+                    "{}: a name derm does not take: {name:?}",
+                    dir.display()
+                ));
+            }
+            let p = d.path();
+            let r = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            if out.len() + todo.len() > MAX_ENTRIES {
+                return Err(format!(
+                    "{} holds more than {MAX_ENTRIES} entries",
+                    root.display()
+                ));
+            }
+            let lm = std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if lm.file_type().is_dir() {
+                todo.push((p, r));
+                continue;
+            }
+            if !lm.file_type().is_file() {
+                return Err(format!("{} is not a regular file or a folder", p.display()));
+            }
+            let f = open_source(&p)?;
+            let size = owned_file(&f, &p, t.owner)?;
+            let mode = f
+                .metadata()
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .mode()
+                & 0o7777;
+            if mode != 0o644 && mode != 0o755 {
+                return Err(format!("{} is at {mode:o}, not 0644 or 0755", p.display()));
+            }
+            super::acl::fd_only_denies(f.as_raw_fd(), &p)?;
+            bytes += size;
+            if bytes > MAX_TREE_BYTES {
+                return Err(format!(
+                    "{} holds more than {MAX_TREE_BYTES} bytes",
+                    root.display()
+                ));
+            }
+            let (n, h) = stream(&f, size + 1, None).map_err(|e| format!("{}: {e}", p.display()))?;
+            if n != size {
+                return Err(format!("{} changed while it was read", p.display()));
+            }
+            out.push(Entry::File(r, mode == 0o755, h));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(not(unix))]
@@ -333,15 +434,102 @@ fn le32(b: &[u8], at: usize) -> Option<u32> {
 /// `LC_CODE_SIGNATURE`'s range. `Ok(None)` while `head` is too short (the
 /// size it needs first).
 pub(crate) fn code_signature_range(head: &[u8]) -> Result<(usize, Option<(u64, u64)>), String> {
-    let _ = head;
-    Err("not built yet (G2b P-C red)".into())
+    let bad = |w: &str| Err(format!("not a signed thin arm64 Mach-O: {w}"));
+    if head.len() < 32 {
+        return Ok((32, None));
+    }
+    if le32(head, 0) != Some(MH_MAGIC_64) {
+        return bad("no MH_MAGIC_64");
+    }
+    if le32(head, 4) != Some(CPU_TYPE_ARM64) {
+        return bad("not arm64");
+    }
+    let ncmds = le32(head, 16).unwrap_or(0) as usize;
+    let sizeofcmds = le32(head, 20).unwrap_or(0) as usize;
+    if sizeofcmds > 1 << 20 || ncmds > 1 << 14 {
+        return bad("load commands too large");
+    }
+    let need = 32 + sizeofcmds;
+    if head.len() < need {
+        return Ok((need, None));
+    }
+    let mut off = 32;
+    let mut found = None;
+    for _ in 0..ncmds {
+        let (Some(cmd), Some(size)) = (le32(head, off), le32(head, off + 4)) else {
+            return bad("a load command past the header");
+        };
+        let size = size as usize;
+        if size < 8 || off + size > need {
+            return bad("a load command's size");
+        }
+        if cmd == LC_CODE_SIGNATURE {
+            if found.is_some() || size < 16 {
+                return bad("LC_CODE_SIGNATURE twice or short");
+            }
+            let o = u64::from(le32(head, off + 8).unwrap_or(0));
+            let s = u64::from(le32(head, off + 12).unwrap_or(0));
+            found = Some((o, s));
+        }
+        off += size;
+    }
+    match found {
+        Some((_, s)) if s == 0 || s > MAX_SIG => bad("its signature's size"),
+        Some(r) => Ok((need, Some(r))),
+        None => bad("no LC_CODE_SIGNATURE"),
+    }
 }
 
 /// The parts of an embedded signature (a `CS_SuperBlob`) [`signature_ok`]
 /// reads; every offset and length bounded by the blob.
 pub(crate) fn parse_superblob(sb: &[u8]) -> Result<Signature, String> {
-    let _ = sb;
-    Err("not built yet (G2b P-C red)".into())
+    let bad = |w: &str| Err(format!("the code signature is not one derm reads: {w}"));
+    if be32(sb, 0) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
+        return bad("no CSMAGIC_EMBEDDED_SIGNATURE");
+    }
+    let length = be32(sb, 4).unwrap_or(0) as usize;
+    let count = be32(sb, 8).unwrap_or(0) as usize;
+    if length > sb.len() || length < 12 || count > 64 || 12 + 8 * count > length {
+        return bad("its length or count");
+    }
+    let sb = &sb[..length];
+    let mut s = Signature::default();
+    for i in 0..count {
+        let off = be32(sb, 12 + 8 * i + 4).unwrap_or(0) as usize;
+        let (Some(magic), Some(blen)) = (be32(sb, off), be32(sb, off + 4)) else {
+            return bad("a blob past the end");
+        };
+        let blen = blen as usize;
+        if blen < 8 || off.checked_add(blen).is_none_or(|e| e > sb.len()) {
+            return bad("a blob's length");
+        }
+        let blob = &sb[off..off + blen];
+        match magic {
+            CSMAGIC_CODEDIRECTORY => {
+                let Some(flags) = be32(blob, 12) else {
+                    return bad("a short CodeDirectory");
+                };
+                s.cd_flags.push(flags);
+            }
+            CSMAGIC_EMBEDDED_ENTITLEMENTS => {
+                if s.xml.is_some() {
+                    return bad("two XML entitlement blobs");
+                }
+                s.xml = Some(String::from_utf8_lossy(&blob[8..]).into_owned());
+            }
+            CSMAGIC_EMBEDDED_DER_ENTITLEMENTS => {
+                if s.der.is_some() {
+                    return bad("two DER entitlement blobs");
+                }
+                s.der = Some(blob[8..].to_vec());
+            }
+            _ => {}
+        }
+    }
+    if s.cd_flags.is_empty() {
+        return bad("no CodeDirectory");
+    }
+    Ok(s)
 }
 
 /// The start's rule for Pi's node (line 11, T8): the hardened runtime on
@@ -349,35 +537,528 @@ pub(crate) fn parse_superblob(sb: &[u8]) -> Result<Signature, String> {
 /// blob (by name, whatever its value: a `false` refuses too, which only
 /// fails closed). `Err` names what is wrong.
 pub(crate) fn signature_ok(s: &Signature) -> Result<(), String> {
-    // G2b P-C red: the base has no signature check.
-    let _ = s;
+    if s.cd_flags.is_empty() || s.cd_flags.iter().any(|f| f & CS_RUNTIME == 0) {
+        return Err(format!(
+            "Pi's node at {PI_NODE} is not signed with the hardened runtime (CodeDirectory flags {:?})",
+            s.cd_flags
+        ));
+    }
+    let named = s.xml.as_deref().is_some_and(|x| x.contains(GET_TASK_ALLOW))
+        || s.der.as_deref().is_some_and(|d| {
+            d.windows(GET_TASK_ALLOW.len())
+                .any(|w| w == GET_TASK_ALLOW.as_bytes())
+        });
+    if named {
+        return Err(format!(
+            "Pi's node at {PI_NODE} carries the entitlement {GET_TASK_ALLOW}, which lets a \
+             process of its user take its task port; derm's installer re-signs node without it \
+             (packaging/macos/agent-user/install.sh)"
+        ));
+    }
     Ok(())
 }
 
 /// The embedded signature of the open Mach-O `f` (`len` bytes).
 #[cfg(unix)]
 pub(crate) fn signature(f: &std::fs::File, len: u64) -> Result<Signature, String> {
-    let _ = (f, len);
-    Err("not built yet (G2b P-C red)".into())
+    use std::os::unix::fs::FileExt;
+    let read = |at: u64, n: usize| -> Result<Vec<u8>, String> {
+        let mut b = vec![0u8; n];
+        f.read_exact_at(&mut b, at)
+            .map_err(|e| format!("Pi's node: {e}"))?;
+        Ok(b)
+    };
+    let mut head = read(0, 32.min(len as usize))?;
+    let (need, range) = code_signature_range(&head)?;
+    let range = match range {
+        Some(r) => r,
+        None => {
+            if need as u64 > len {
+                return Err("Pi's node: its load commands run past its end".into());
+            }
+            head = read(0, need)?;
+            code_signature_range(&head)?
+                .1
+                .ok_or("Pi's node: no load commands")?
+        }
+    };
+    let (off, size) = range;
+    if off.checked_add(size).is_none_or(|e| e > len) {
+        return Err("Pi's node: its signature runs past its end".into());
+    }
+    parse_superblob(&read(off, size as usize)?)
 }
 
 /// The installed wrapper, node, package and derm-pi under `lib`
 /// (`/usr/local/lib/derm` outside tests), each its pin; `Err` names the
-/// first that is not.
-#[cfg(unix)]
+/// first that is not, after "no pinned copy of pi" (G2a's words for Pi
+/// with no pin, which its test 7 reads).
 pub(crate) fn check(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
-    // G2b P-C red: the base's answer for Pi (G2a's `check_installed`):
-    // no pin.
-    let _ = (lib, t);
-    Err(format!(
-        "no pinned copy of pi for {} in this derm (G2a line 4)",
-        std::env::consts::ARCH
-    ))
+    check_parts(lib, t).map_err(|why| format!("no pinned copy of pi in {}: {why}", lib.display()))
+}
+
+#[cfg(unix)]
+fn check_parts(lib: &Path, t: &Trust<'_>) -> Result<(), String> {
+    use super::harness_pins::{open_source, owned_file, stream, walk};
+    use std::os::fd::AsRawFd;
+    let reinstall = "derm's installer puts it there (packaging/macos/agent-user/install.sh)";
+    // The wrapper: exactly this derm's text.
+    let w = lib.join("bin/pi");
+    walk(w.parent().unwrap_or(lib), t)?;
+    let f = open_source(&w)?;
+    let size = owned_file(&f, &w, t.owner)?;
+    super::acl::fd_only_denies(f.as_raw_fd(), &w)?;
+    let want = wrapper_text();
+    let mut got = Vec::new();
+    {
+        use std::io::Read;
+        Read::take(&f, want.len() as u64 + 1)
+            .read_to_end(&mut got)
+            .map_err(|e| format!("{}: {e}", w.display()))?;
+    }
+    if size != want.len() as u64 || got != want.as_bytes() {
+        return Err(format!(
+            "{} is not derm's Pi wrapper; {reinstall}",
+            w.display()
+        ));
+    }
+    // Pi's node: the re-signed pin, then its signature from the same file.
+    let n = lib.join("pi/node");
+    walk(n.parent().unwrap_or(lib), t)?;
+    let f = open_source(&n)?;
+    let size = owned_file(&f, &n, t.owner)?;
+    super::acl::fd_only_denies(f.as_raw_fd(), &n)?;
+    signature_ok(&signature(&f, size)?)?;
+    let Some((rbytes, rsha)) = NODE_PIN.resigned else {
+        return Err(
+            "no pinned re-signed node for Pi in this derm (G2b stage 3, PI-4t: T5 not settled)"
+                .into(),
+        );
+    };
+    if size != rbytes {
+        return Err(format!(
+            "{} is not Pi's pinned node ({size} bytes); {reinstall}",
+            n.display()
+        ));
+    }
+    let (got_n, h) = stream(&f, size + 1, None).map_err(|e| format!("{}: {e}", n.display()))?;
+    if got_n != size || h != rsha {
+        return Err(format!(
+            "{} is not Pi's pinned node (sha256 {h}); {reinstall}",
+            n.display()
+        ));
+    }
+    // Pi's package and derm-pi: their tree digests.
+    let p = lib.join("pi/pkg");
+    let d = tree_digest(&p, t)?;
+    if d != PI_PIN.tree_sha256 {
+        return Err(format!(
+            "{} is not Pi {}'s pinned package (tree {d}); {reinstall}",
+            p.display(),
+            PI_PIN.version
+        ));
+    }
+    let dp = lib.join("derm-pi");
+    let d = tree_digest(&dp, t)?;
+    if d != digest_of(&derm_pi_entries()) {
+        return Err(format!(
+            "{} is not this derm's derm-pi (tree {d}); {reinstall}",
+            dp.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn check(_lib: &Path, _t: &Trust<'_>) -> Result<(), String> {
+fn check_parts(_lib: &Path, _t: &Trust<'_>) -> Result<(), String> {
     Err("Pi's root copies are macOS's".into())
+}
+
+/// `derm agents macos-pi-pins`: the two tarballs the installer fetches for
+/// Pi, a line each: `<part> <url> <bytes> <sha256>`.
+pub(crate) fn pins_text() -> String {
+    format!(
+        "node {} {} {}\npi {} {} {}\n",
+        NODE_PIN.url,
+        NODE_PIN.tgz_bytes,
+        NODE_PIN.tgz_sha256,
+        PI_PIN.url,
+        PI_PIN.tgz_bytes,
+        PI_PIN.tgz_sha256
+    )
+}
+
+/// The re-sign, by absolute path with every word fixed: ad hoc, the
+/// hardened runtime, the identifier `node` (so the bytes do not depend on
+/// the work file's name, T5) and [`entitlements_plist`]. codesign(1).
+pub(crate) const CODESIGN: &str = "/usr/bin/codesign";
+pub(crate) fn resign_argv(ents: &str, file: &str) -> Vec<String> {
+    [
+        CODESIGN,
+        "--sign",
+        "-",
+        "--force",
+        "--options",
+        "runtime",
+        "--identifier",
+        "node",
+        "--entitlements",
+        ents,
+        file,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
+}
+/// bsdtar as G2a's installer runs it (`install.sh` step 1b): no owner, ACL,
+/// xattr, flag or Mac metadata from the tarball; `member` only.
+pub(crate) const TAR: &str = "/usr/bin/tar";
+pub(crate) fn tar_argv(tgz: &str, into: &str, member: &str) -> Vec<String> {
+    [
+        TAR,
+        "-xzf",
+        tgz,
+        "-C",
+        into,
+        "--no-same-owner",
+        "--no-acls",
+        "--no-xattrs",
+        "--no-fflags",
+        "--no-mac-metadata",
+        member,
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect()
+}
+
+/// Runs `argv` with an empty environment and no input; `Err` names it.
+#[cfg(unix)]
+fn run_tool(argv: &[String]) -> Result<(), String> {
+    let out = std::process::Command::new(&argv[0])
+        .args(&argv[1..])
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", argv[0]))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} exited {}: {}",
+            argv.join(" "),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+/// Copies `src` (a file of `t.owner`'s in a folder G2a's walk passes) to
+/// the new file `dst` (0600), bounded by `size`, and checks the size and
+/// sha256 while copying; a mismatch removes `dst` and prints no digest.
+#[cfg(unix)]
+fn copy_pinned(src: &Path, dst: &Path, size: u64, sha: &str, t: &Trust<'_>) -> Result<(), String> {
+    use super::harness_pins::{open_source, owned_file, stream, walk};
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = open_source(src)?;
+    let mismatch = || {
+        format!(
+            "{} does not match its pin; nothing of Pi was installed",
+            src.display()
+        )
+    };
+    if owned_file(&f, src, t.owner)? != size {
+        return Err(mismatch());
+    }
+    walk(src.parent().ok_or("no folder")?, t)?;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dst)
+        .map_err(|e| format!("{}: {e}", dst.display()))?;
+    let r = stream(&f, size + 1, Some(&mut out)).and_then(|r| out.sync_all().map(|()| r));
+    if !matches!(&r, Ok((n, h)) if *n == size && h == sha) {
+        drop(out);
+        let _ = std::fs::remove_file(dst);
+        return Err(match r {
+            Err(e) => format!("{}: {e}", src.display()),
+            Ok(_) => mismatch(),
+        });
+    }
+    Ok(())
+}
+
+/// Every folder under `root` to 0755 and every file to 0755 (any exec bit)
+/// or 0644, root's; anything else refuses (the tree check reads the same).
+#[cfg(unix)]
+fn normalize(root: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        std::os::unix::fs::lchown(&d, Some(0), Some(0))
+            .map_err(|e| format!("{}: {e}", d.display()))?;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("{}: {e}", d.display()))?;
+        for e in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))? {
+            let p = e.map_err(|e| e.to_string())?.path();
+            let m = std::fs::symlink_metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            if m.is_dir() {
+                todo.push(p);
+            } else if m.file_type().is_file() {
+                std::os::unix::fs::lchown(&p, Some(0), Some(0))
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
+                let mode = if m.mode() & 0o111 != 0 { 0o755 } else { 0o644 };
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| format!("{}: {e}", p.display()))?;
+            } else {
+                return Err(format!(
+                    "{} in Pi's tarball is not a file or a folder",
+                    p.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The work folder, removed on every way out.
+#[cfg(unix)]
+struct Work(std::path::PathBuf);
+#[cfg(unix)]
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The installer's step for Pi (`install.sh` step 1c), as root from derm's
+/// root copy: from `cache` (a root-only folder holding the two tarballs
+/// [`pins_text`] names, by their file names), each checked by size and
+/// sha256 before tar reads it; node's binary checked against the official
+/// pin, re-signed ([`resign_argv`]), its signature checked and its bytes
+/// against [`NODE_PIN`]'s `resigned`; Pi's package normalized and checked
+/// against its tree digest; derm-pi and the wrapper from this derm's
+/// bytes. Everything is built in `<lib>/.pi.<pid>` (0700) and renamed into
+/// place only when every part passed, then [`check`] reads the result.
+/// Returns what it did, a line a part.
+#[cfg(unix)]
+pub(crate) fn place(cache: &Path, lib: &Path, t: &Trust<'_>) -> Result<String, String> {
+    use super::harness_pins::walk;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    walk(cache, t)?;
+    walk(lib, t)?;
+    let work = Work(lib.join(format!(".pi.{}", std::process::id())));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&work.0)
+        .map_err(|e| format!("{}: {e}", work.0.display()))?;
+    let w = |n: &str| work.0.join(n);
+    let s = |p: &Path| p.display().to_string();
+    let name = |url: &str| url.rsplit('/').next().unwrap_or_default().to_string();
+    let mut said = String::new();
+    // The tarballs.
+    copy_pinned(
+        &cache.join(name(NODE_PIN.url)),
+        &w("node.tgz"),
+        NODE_PIN.tgz_bytes,
+        NODE_PIN.tgz_sha256,
+        t,
+    )?;
+    copy_pinned(
+        &cache.join(name(PI_PIN.url)),
+        &w("pi.tgz"),
+        PI_PIN.tgz_bytes,
+        PI_PIN.tgz_sha256,
+        t,
+    )?;
+    // node: the official binary, then the re-sign.
+    run_tool(&tar_argv(&s(&w("node.tgz")), &s(&work.0), NODE_PIN.member))?;
+    copy_pinned(
+        &w(NODE_PIN.member),
+        &w("node"),
+        NODE_PIN.bin_bytes,
+        NODE_PIN.bin_sha256,
+        t,
+    )?;
+    std::fs::write(w("ents.plist"), entitlements_plist()).map_err(|e| e.to_string())?;
+    run_tool(&resign_argv(&s(&w("ents.plist")), &s(&w("node"))))?;
+    let f = std::fs::File::open(w("node")).map_err(|e| e.to_string())?;
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    signature_ok(&signature(&f, size)?)?;
+    let (_, h) = super::harness_pins::stream(&f, size + 1, None).map_err(|e| e.to_string())?;
+    said.push_str(&format!(
+        "Pi's node {} re-signed: {size} bytes, sha256 {h}\n",
+        NODE_PIN.version
+    ));
+    match NODE_PIN.resigned {
+        Some((b, p)) if b == size && p == h => {}
+        Some(_) => return Err(format!("the re-signed node is not its pin (this codesign gave {size} bytes, sha256 {h}); nothing of Pi was installed")),
+        None => return Err(format!("no pinned re-signed node for Pi in this derm (T5 not settled; this codesign gave {size} bytes, sha256 {h}); nothing of Pi was installed")),
+    }
+    std::fs::set_permissions(w("node"), std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    // Pi's package.
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(w("pi-x"))
+        .map_err(|e| e.to_string())?;
+    run_tool(&tar_argv(&s(&w("pi.tgz")), &s(&w("pi-x")), PI_PIN.top))?;
+    let pkg = w("pi-x").join(PI_PIN.top);
+    normalize(&pkg)?;
+    std::fs::set_permissions(w("pi-x"), std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    let d = tree_digest(&pkg, t)?;
+    if d != PI_PIN.tree_sha256 {
+        return Err(format!(
+            "Pi {}'s package is not its pinned tree; nothing of Pi was installed",
+            PI_PIN.version
+        ));
+    }
+    // derm-pi, from this derm.
+    let dp = w("derm-pi");
+    std::fs::DirBuilder::new()
+        .mode(0o755)
+        .create(&dp)
+        .map_err(|e| e.to_string())?;
+    for (p, b) in DERM_PI_FILES {
+        let to = dp.join(p);
+        if let Some(parent) = to.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(parent)
+                .map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&to, b).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    normalize(&dp)?;
+    if tree_digest(&dp, t)? != digest_of(&derm_pi_entries()) {
+        return Err("derm-pi as written is not this derm's; nothing of Pi was installed".into());
+    }
+    // The wrapper.
+    std::fs::write(w("pi.wrapper"), wrapper_text()).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(w("pi.wrapper"), std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    // Into place: each by rename; an old tree moves into the work folder,
+    // which goes with it.
+    let pi = lib.join("pi");
+    if std::fs::symlink_metadata(&pi).is_err() {
+        std::fs::DirBuilder::new()
+            .mode(0o755)
+            .create(&pi)
+            .map_err(|e| format!("{}: {e}", pi.display()))?;
+    }
+    std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| e.to_string())?;
+    walk(&pi, t)?;
+    let swap = |from: &Path, to: &Path, old: &str| -> Result<(), String> {
+        if std::fs::symlink_metadata(to).is_ok() {
+            std::fs::rename(to, w(old)).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        std::fs::rename(from, to).map_err(|e| format!("{}: {e}", to.display()))
+    };
+    std::fs::rename(w("node"), pi.join("node")).map_err(|e| e.to_string())?;
+    swap(&pkg, &pi.join("pkg"), "old-pkg")?;
+    swap(&dp, &lib.join("derm-pi"), "old-derm-pi")?;
+    std::fs::rename(w("pi.wrapper"), lib.join("bin/pi")).map_err(|e| e.to_string())?;
+    if let Err(why) = check(lib, t) {
+        // What went in does not read back as its pins: none of it stays
+        // (std's remove_dir_all does not follow links).
+        let _ = std::fs::remove_file(lib.join("bin/pi"));
+        let _ = std::fs::remove_dir_all(&pi);
+        let _ = std::fs::remove_dir_all(lib.join("derm-pi"));
+        return Err(format!("{why}; Pi's copies were taken out again"));
+    }
+    said.push_str(&format!(
+        "Pi {} at {}, derm-pi at {}, bin/pi: checked\n",
+        PI_PIN.version,
+        s(&pi.join("pkg")),
+        s(&lib.join("derm-pi"))
+    ));
+    Ok(said)
+}
+
+/// `derm agents macos-pi-place <cache>`: [`place`] as root from derm's root
+/// copy (G2a's `root_guard`), in a build that opens macOS accounts (a
+/// default build refuses it first, `off::verb`).
+pub(crate) fn place_main(
+    args: &[String],
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> u8 {
+    if !cfg!(target_os = "macos") {
+        let _ = writeln!(err, "derm agents: macos-pi-place is for macOS");
+        return 2;
+    }
+    if !super::off::THIS.any() {
+        let _ = writeln!(err, "derm agents: {}", super::off::NOT_READY);
+        return 1;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid and geteuid cannot fail.
+        let ids = unsafe { (libc::getuid(), libc::geteuid()) };
+        let exe = std::env::current_exe()
+            .and_then(std::fs::canonicalize)
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        if let Err(why) = super::harness_pins::root_guard(ids, &exe) {
+            let _ = writeln!(
+                err,
+                "{}",
+                why.replace("macos-harness-take", "macos-pi-place")
+            );
+            return 1;
+        }
+        let [cache] = args else {
+            let _ = writeln!(
+                err,
+                "usage: derm agents macos-pi-place <root-only folder of Pi's two tarballs>"
+            );
+            return 2;
+        };
+        if !cache.starts_with('/') {
+            let _ = writeln!(
+                err,
+                "derm agents macos-pi-place: the folder must be an absolute path"
+            );
+            return 2;
+        }
+        let lib = Path::new(super::install::apply::ROOT_LIB);
+        match place(Path::new(cache), lib, &Trust::real()) {
+            Ok(said) => {
+                let _ = write!(out, "{said}");
+                0
+            }
+            Err(why) => {
+                let _ = writeln!(err, "derm agents macos-pi-place: {why}");
+                1
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (args, out);
+        2
+    }
+}
+
+/// `derm agents macos-pi-check`: [`check`] of derm's root folder, as the
+/// helper makes it before a Pi chat; exit 0 when every part is its pin.
+pub(crate) fn check_main(out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> u8 {
+    let lib = Path::new(super::install::apply::ROOT_LIB);
+    match check(lib, &Trust::real()) {
+        Ok(()) => {
+            let _ = writeln!(out, "Pi's root copies in {} are their pins", lib.display());
+            0
+        }
+        Err(why) => {
+            let _ = writeln!(err, "derm agents macos-pi-check: {why}");
+            1
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
