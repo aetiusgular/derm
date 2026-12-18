@@ -1,0 +1,4 @@
+kernel: -a always,io_uring ops openat(18),openat2(28),renameat(35),unlinkat(36),symlinkat(38),linkat(39) uid=986 key=derm_write
+kernel: -a always,io_uring ops connect(16) uid=986 key=derm_net
+kernel: -a always,io_uring ops openat(18),openat2(28),renameat(35),unlinkat(36),symlinkat(38),linkat(39) uid=2000 key=derm_write
+kernel: -a always,io_uring ops connect(16) uid=2000 key=derm_net

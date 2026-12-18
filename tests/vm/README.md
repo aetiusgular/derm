@@ -148,6 +148,11 @@ it does not know.
 files written through io_uring, one plain connect, three io_uring connects)
 through the build's own live eval runner (`tests/eval/run.mjs --live`), as the
 person, with Claude Code on the runner's fake model: 0 live turns, no sign-in.
+The chat runs as the person too (`--run-as you`, which gives it
+`DERM_RUN_AS=you`): the VM has the agent account `box` from setup, and `derm
+run` refuses a chat that names no account where accounts exist
+(r-20261218-1743). The rules the step loads are the person's uid's, as in T6's
+run C.
 First it installs the person's rules file, as `derm-audit-feed rules` prints
 it, at `/etc/audit/rules.d/50-derm-<uid>.rules`, loads it (`augenrules
 --load`) and checks that `auditctl -l` lists both `always,io_uring` rules,
@@ -155,8 +160,9 @@ op by op: audit 4.1.2 (Ubuntu 26.04) never prints io_uring ops 38 and up
 (`symlinkat`, `linkat`; its `IORING_OP_LAST` stands at 37), so the step also
 reads the kernel's own rules over NETLINK_AUDIT (`g5t6.py kernel-dump`,
 `kernel`) and fails with a `product finding:` line if the kernel lacks an
-op derm's rules file asks for. At the end it puts the rules back. `g5t6.py` passes it only on the runner's
-own `pass` and derm's own records: 30 of 30 `io_uring:openat` writes and 3 of
+op derm's rules file asks for (a reply it cannot read fails as not judged,
+exit 3). At the end it puts the rules back. `g5t6.py` passes it only on a chat
+the runner ran as the person, the runner's own `pass` and derm's own records: 30 of 30 `io_uring:openat` writes and 3 of
 3 `io_uring:connect` records at the second listener, each credited to the
 chat's one call. By name only, alone in its request, on a build that holds
 both T6 and the live runner fix (`lane/g5-t6-live`).

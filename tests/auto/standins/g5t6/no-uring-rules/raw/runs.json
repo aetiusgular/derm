@@ -24,6 +24,7 @@
   "t0": 1797600000000,
   "bin": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/bin",
   "stderr": "",
+  "runAs": "you",
   "happened": [
    true,
    true,

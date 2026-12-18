@@ -12,6 +12,7 @@
  "derm": "derm stand-in",
  "claude": "stand-in",
  "boundary": "none",
+ "runAs": "you",
  "delayMs": 0,
  "reps": 1,
  "exportExit": 0,

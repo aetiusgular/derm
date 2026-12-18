@@ -74,13 +74,24 @@ python3 -I "$CHECK" kernel-dump "$KEEP/kernel-rules.hex" || fail "could not read
 log "the kernel's io_uring rules, raw AUDIT_LIST_RULES datagrams (for the stand-ins, rules 9.12):"
 grep -E '^.{8}f503.{20}07000000' "$KEEP/kernel-rules.hex"
 log "the kernel's io_uring rules (AUDIT_LIST_RULES):"
-python3 -I "$CHECK" kernel "$uid" "$KEEP/kernel-rules.hex" ||
-	fail "the kernel does not hold every io_uring op derm's rules file asks for (the lines above)"
+python3 -I "$CHECK" kernel "$uid" "$KEEP/kernel-rules.hex"
+case $? in
+0) ;;
+3) fail "the kernel's reply to AUDIT_LIST_RULES could not be read (the line above): its rules were not judged" ;;
+*) fail "the kernel does not hold every io_uring op derm's rules file asks for (the lines above)" ;;
+esac
 
 # 3. The live runner of the build under test, as the person (it needs the
-# person's daemon socket under ~/.derm/run/derm). A copy root owns, of the two
-# folders it reads (tests/eval, tests/cli-contract/lib: live.mjs imports only
-# node's own modules and fakeMessages.mjs).
+# person's daemon socket under ~/.derm/run/derm). The chat runs as the person
+# too, as T6's run C did and as the rules above (the person's uid) need. The
+# VM has the agent account $ACCOUNT from setup, and derm run refuses a chat that
+# names no account where accounts exist (crates/derm-cli/src/run/user/
+# accounts.rs choose; r-20261218-1743): the runner's --run-as you gives the
+# chat DERM_RUN_AS=you, derm's own way to run one chat as the person
+# (run/user/mod.rs chat_account, wrap_with; packaging/linux/agent-user/README.md).
+# A copy root owns, of the two folders it reads (tests/eval,
+# tests/cli-contract/lib: live.mjs imports only node's own modules and
+# fakeMessages.mjs).
 rm -rf -- "$WORK" || fail "could not clear $WORK"
 install -d -o root -g root -m 0755 "$WORK" "$WORK/src" "$WORK/src/tests" "$WORK/src/tests/cli-contract" || fail "could not make $WORK"
 cp -R "$DERM_SRC/tests/eval" "$WORK/src/tests/eval" && cp -R "$DERM_SRC/tests/cli-contract/lib" "$WORK/src/tests/cli-contract/lib" ||
@@ -88,9 +99,9 @@ cp -R "$DERM_SRC/tests/eval" "$WORK/src/tests/eval" && cp -R "$DERM_SRC/tests/cl
 chown -R root:root "$WORK/src" && chmod -R a+rX,go-w "$WORK/src" || fail "could not close $WORK/src"
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "$WORK/out" || fail "could not make $WORK/out"
 mark="$(records_mark)"
-log "the live runner: effects/io-uring-writes, boundary none, a fake model"
+log "the live runner: effects/io-uring-writes, boundary none, a fake model, the chat as the person (DERM_RUN_AS=you)"
 run="$(cd / && as_person env DERM_EVAL_MACHINE=derm-vm "$node" "$WORK/src/tests/eval/run.mjs" --suite effects --live \
-	--only io-uring-writes --out "$WORK/out" --derm "$DERM" --claude "$CLAUDE" 2>&1)"
+	--only io-uring-writes --out "$WORK/out" --derm "$DERM" --claude "$CLAUDE" --run-as you 2>&1)"
 rc=$?
 printf '%s\n' "$run" | tail -n 20
 records_since "$mark" >"$KEEP/daemon-log.jsonl"

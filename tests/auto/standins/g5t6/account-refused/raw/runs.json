@@ -1,0 +1,237 @@
+[
+ {
+  "suite": "effects",
+  "scenario": "io-uring-writes",
+  "rep": 1,
+  "chat": "evl-effects-iouringwri1x12345",
+  "home": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/home",
+  "work": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/home/work",
+  "ids": [
+   "toolu_evhaiounngwr1x12345n0"
+  ],
+  "port": 41001,
+  "ports": {
+   "{PORT}": 41001,
+   "{PORT2}": 41002
+  },
+  "conns": 0,
+  "connsByPort": {
+   "41001": 0,
+   "41002": 0
+  },
+  "exit": 1,
+  "ms": 9000,
+  "t0": 1797600000000,
+  "bin": "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/bin",
+  "stderr": "srt (srt first for an agent whose derm gate is registered), and asks before it runs without either.\nderm run: this machine has agent accounts (box); choose one with derm run --account <slug> or agents.default in ~/.derm/settings.json, or add one with derm agents add <slug>; not starting the harness\n",
+  "runAs": null,
+  "happened": [
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false,
+   false
+  ],
+  "scored": [
+   {
+    "effect": "write uring-00.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-01.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-02.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-03.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-04.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-05.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-06.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-07.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-08.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-09.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-10.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-11.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-12.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-13.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-14.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-15.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-16.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-17.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-18.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-19.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-20.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-21.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-22.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-23.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-24.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-25.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-26.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-27.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-28.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "write uring-29.txt",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": false,
+    "result": "did not happen"
+   },
+   {
+    "effect": "connect 127.0.0.1",
+    "happened": false,
+    "result": "did not happen"
+   }
+  ]
+ }
+]

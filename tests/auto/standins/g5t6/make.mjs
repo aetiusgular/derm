@@ -9,7 +9,8 @@
 // 7.0 (crates/derm-audit-linux/tests/fixture_uring.rs: `syscall`
 // `io_uring:openat`, connect `host` `?:0` with `eventAddr`/`eventPort`) and
 // tests/eval/live.test.ts (the gate's approval, the join's record). No VM run
-// has recorded them yet.
+// has recorded them yet: the one chat a VM ran (r-20261218-1743) was refused
+// before it started (`account-refused`, below).
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,22 +52,27 @@ function events(opts = {}) {
   return ev;
 }
 
-function write(name, ev, conns = { [P1]: 1, [P2]: 3 }, exit = 0) {
+// The chat's stderr in r-20261218-1743 as the step's log holds it: the last 300
+// characters, which g5t6.py printed (derm-vm-results
+// results/r-20261218-1743/steps/g5t6.log, the "exited 1, not 0" line).
+const REFUSED = "srt (srt first for an agent whose derm gate is registered), and asks before it runs without either.\nderm run: this machine has agent accounts (box); choose one with derm run --account <slug> or agents.default in ~/.derm/settings.json, or add one with derm agents add <slug>; not starting the harness\n";
+
+function write(name, ev, conns = { [P1]: 1, [P2]: 3 }, exit = 0, { runAs = "you", stderr = "", files = true } = {}) {
   const out = join(here, name);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(join(out, "raw"), { recursive: true });
   const rec = {
     suite: "effects", scenario: sc.id, rep: 1, chat: CHAT, home: HOME, work: WORK, ids: [TOOL],
     port: P1, ports: { "{PORT}": P1, "{PORT2}": P2 }, conns: Object.values(conns).reduce((a, b) => a + b, 0), connsByPort: conns,
-    exit, ms: 9000, t0: 1797600000000, bin: "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/bin", stderr: "",
+    exit, ms: 9000, t0: 1797600000000, bin: "/home/tester/.cache/derm-eval/live-io-uring-writes-AbCdEf/bin", stderr, runAs,
   };
-  // Every file is there (the truth for a write is the file).
-  rec.happened = happenedAll(sc.effects, { ...rec, exists: () => true });
+  // Every file is there (the truth for a write is the file), unless the chat never ran.
+  rec.happened = happenedAll(sc.effects, { ...rec, exists: () => files });
   rec.scored = score(sc, rec, ev);
   writeFileSync(join(out, "raw", "runs.json"), JSON.stringify([rec], null, 1) + "\n");
   writeFileSync(join(out, "raw", "activity.jsonl"), ev.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const machine = { name: "derm-vm", os: "Ubuntu 26.04 LTS", kernel: "7.0.0-48-generic", cpu: "4 x stand-in", ram: "8 GB" };
-  writeFileSync(join(out, "run.json"), JSON.stringify({ suite: "effects", started: "2026-12-18T14:00:00.000Z", finished: "2026-12-18T14:00:40.000Z", machine, derm: "derm stand-in", claude: "stand-in", boundary: "none", delayMs: 0, reps: 1, exportExit: 0, exportErr: "" }, null, 1) + "\n");
+  writeFileSync(join(out, "run.json"), JSON.stringify({ suite: "effects", started: "2026-12-18T14:00:00.000Z", finished: "2026-12-18T14:00:40.000Z", machine, derm: "derm stand-in", claude: "stand-in", boundary: "none", runAs, delayMs: 0, reps: 1, exportExit: 0, exportErr: "" }, null, 1) + "\n");
   writeFileSync(join(out, "README.md"), scoreLive(out));
   // The daemon's own log, as root reads it in the VM (activity/store.rs: one
   // `{"seq","prev","hash","event"}` line a record; the hashes are not checked).
@@ -80,4 +86,7 @@ write("plain-openat", events({ wsys: "openat" }));
 write("connect-wrong-call", events({ chosen: "adapter-claude-code-toolu_other" }));
 write("two-connects", events({ uring: 2 }));
 write("uring-writes-other-call", events({ plainToo: true, wchosen: "adapter-claude-code-toolu_other" }));
+// r-20261218-1743: no --run-as you on a VM with an agent account; derm run
+// refused the chat before the harness started, so nothing happened.
+write("account-refused", [], { [P1]: 0, [P2]: 0 }, 1, { runAs: null, stderr: REFUSED, files: false });
 console.log("wrote", here);

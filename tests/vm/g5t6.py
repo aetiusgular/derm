@@ -12,6 +12,7 @@ records, the runner's own JSON.
     g5t6.py auditctl <uid> <file>     `auditctl -l` after the load
     g5t6.py kernel-dump <file>        (root, in the VM) the kernel's rules, raw
     g5t6.py kernel <uid> <file>       derm's io_uring ops in the kernel's rules
+                                      (exit 3 when the reply cannot be read)
     g5t6.py verdict <out> <scenario.json> <records>
 
 `verdict` passes only when all of these hold:
@@ -20,8 +21,10 @@ records, the runner's own JSON.
 - the runner's own result (its README.md, as `scoreLive` writes it) says
   `Scenarios passed: 1 of 1.` and the row `io-uring-writes` reads 34
   happened, 34 credited right, `pass`; its `raw/runs.json` holds one chat that
-  exited 0, with every one of the 34 effects `happened` and `right`, and the
-  second listener took at least 3 connections;
+  ran as the person (`runAs` "you": the runner's `--run-as you`, derm's
+  DERM_RUN_AS=you, since the VM has an agent account) and exited 0, with every
+  one of the 34 effects `happened` and `right`, and the second listener took
+  at least 3 connections;
 - the daemon's own activity log (root reads it; `records` in lib.sh) holds,
   for that chat, an `io_uring:openat` record of each of the 30 files and three
   distinct `io_uring:connect` records whose event held the second listener's
@@ -270,6 +273,15 @@ def runner_problems(out, sc):
     if len(recs) != 1 or len(mine) != 1:
         return probs + ["raw/runs.json holds %d chats, %d of them %s; one was run" % (len(recs), len(mine), SCENARIO)], None
     rec = mine[0]
+    # The step's audit rules and T6's run C are the person's uid. On the VM,
+    # which has the agent account `box` from the suite's setup, derm run
+    # refuses a chat that names no account (crates/derm-cli/src/run/user/
+    # accounts.rs choose; r-20261218-1743); DERM_RUN_AS=you is derm's own way
+    # to run it as the person (run/user/mod.rs chat_account, wrap_with).
+    if rec.get("runAs") != "you":
+        probs.append("the chat did not run as the person (raw/runs.json runAs %r, not 'you'): the runner needs "
+                     "--run-as you on a machine with agent accounts, where derm run refuses a chat that names none"
+                     % rec.get("runAs"))
     if rec.get("exit") != 0:
         probs.append("the chat (derm run claude-code) exited %r, not 0: %s"
                      % (rec.get("exit"), str(rec.get("stderr", ""))[-300:]))
@@ -394,6 +406,15 @@ def main(argv):
         return 0
     if len(argv) == 4 and argv[1] in ("rules", "auditctl", "kernel") and re.fullmatch(r"[0-9]+", argv[2]):
         text = open(argv[3], encoding="utf-8", errors="replace").read()
+        if argv[1] == "kernel":
+            # A reply that cannot be read, cut short or refused is not judged:
+            # exit 3, so the step's summary does not say the kernel lacks an op
+            # (review of fix 2, L4).
+            unread = kernel_rules(text)[1]
+            for p in unread:
+                print("FAIL: " + p)
+            if unread:
+                return 3
         probs = {"rules": rules, "auditctl": auditctl, "kernel": kernel}[argv[1]](argv[2], text)
         ok = {"rules": "the rules file holds both io_uring lines",
               "auditctl": "auditd loaded both io_uring rules (each op auditctl can print)",

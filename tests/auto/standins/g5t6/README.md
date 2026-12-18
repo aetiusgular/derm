@@ -16,7 +16,7 @@ still marked synthesised here is to be replaced by what the next run records.
 
 ## Written by derm's own scorer over synthesised records
 
-`make.mjs` writes each folder with `lane/g5-t6-live` `1f703d48`'s
+`make.mjs` writes each folder with `lane/g5-t6-live` `7342ea68`'s (fix round 3: `runAs`)
 `tests/eval/lib/live.mjs` (`happenedAll`, `score`, `scoreLive`), as `runLive`
 writes them after a chat: `README.md`, `run.json`, `raw/runs.json`,
 `raw/activity.jsonl`; and `records.jsonl`, the same records as lines of the
@@ -39,6 +39,7 @@ the join's `join.candidates`):
 | `connect-wrong-call` | io_uring connects credited to another call | FAIL | FAIL |
 | `two-connects` | 2 of 3 io_uring connects recorded | FAIL | FAIL |
 | `uring-writes-other-call` | each file also has a plain `openat` record credited to the call; its io_uring record is credited to another | pass | FAIL |
+| `account-refused` | none: `derm run` refused it before the harness started (r-20261218-1743, no `--run-as you` on a VM with the agent account `box`); exit 1, its stderr's last 300 characters verbatim from that log; `runAs` null | FAIL (0 of 34 happened) | FAIL (did not run as the person) |
 
 ## Recorded from the VM and from a real kernel (fix round 2)
 
@@ -53,16 +54,36 @@ the join's `join.candidates`):
   workspace (kernel 6.18.44, no audit rules loaded): the real framing, the
   NLMSG_ERROR ack then NLMSG_DONE, no rule.
 
+## Recorded from the VM run r-20261218-1743 (fix round 3)
+
+From derm-vm-results `results/r-20261218-1743/steps/g5t6.log` (sha256
+`54089326ccfb3666a69cddf69f697293ded151d5155227d5f83b56ce1be041ff`; suite
+`03bd3b9d`, build `lane/g5-t6-live` `1f703d48`; Ubuntu 26.04, kernel
+7.0.0-48-generic, audit 1:4.1.2), verbatim:
+
+- `kernel-r-20261218-1743-rules.hex`: the four io_uring rule datagrams the step
+  logged (`grep -E '^.{8}f503.{20}07000000'` of its `kernel-dump`): uid 986's
+  derm_write and derm_net (installed by derm's account installer), then uid
+  2000's (the step's rules file). The kernel holds every op derm asks for,
+  symlinkat(38) and linkat(39) included.
+- `kernel-r-20261218-1743-kernel-lines.txt`: the step's four `kernel:` lines
+  for them; `g5t6.py kernel` on the recording prints the same four.
+- `readme-r-20261218-1743.md`: the runner's README.md as the step logged it
+  (the chat refused for want of an account choice, 0 of 34 happened).
+
+`make_kernel.py` writes `kernel-r-20261218-1743.hex` (the real 6.18 ack, the
+four recorded rules, the real 16-byte NLMSG_DONE) and each
+`kernel-r1743-*.hex`, that file with one named change: `no-38-39`,
+`no-openat`, `no-connect`, `account-only`, `exit-list` (every rule moved to
+the syscall exit list), `never` (the person's write rule's action never),
+`extra-field` (an arch field beside uid and key), `extra-op` (mkdirat, 37,
+added), `refused` (the ack's error EPERM, no list). These replace fix round
+2's `kernel-synth-*.hex`, which were built from the layout alone (and whose
+NLMSG_DONE carried a 4-byte payload, 20 bytes where the kernel sends 16:
+review of fix 2, L1).
+
 ## Synthesised
 
-- `kernel-synth-*.hex`: written by `make_kernel.py` (`python3
-  tests/auto/standins/g5t6/make_kernel.py`) in `kernel-dump`'s form, the
-  framing as `kernel-empty-6.18.hex` and each rule a struct audit_rule_data
-  as Linux v7.0 builds it (sources in the file). `loaded`: derm's io_uring
-  rules for 986 and 2000 with every op; `no-38-39`: 2000's write rule
-  without symlinkat and linkat (the product finding); `no-openat`,
-  `no-connect`, `no-uring`, `account-only`. The next VM run's g5t6 log prints
-  the real io_uring rules' hex: replace these with it.
 - `auditctl-synth-loaded.txt`: `auditctl -l` after the load, written from
   `rules-1f703d48.txt` in the form an audit that printed every io_uring op
   would give (`-a always,io_uring`, the ops by name, `-F uid=2000`, `-F
