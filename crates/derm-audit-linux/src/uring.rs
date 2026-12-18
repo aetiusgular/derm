@@ -37,7 +37,9 @@
 //! known, as `openat2`'s already is (a read through io_uring is recorded as
 //! a write: the filter cannot see the flags; T8 is where reads are
 //! classified); RENAMEAT, UNLINKAT, LINKAT, SYMLINKAT as their syscalls;
-//! CONNECT as a connect, with the address when the event has one.
+//! CONNECT as a connect to an unknown host, flagged as new, with the address
+//! its event held as a hint (the event's one address slot can be another
+//! op's, fix round 1's T6A-2; `action::read_uring`).
 
 use crate::syscalls::Call;
 
