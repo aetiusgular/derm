@@ -1680,29 +1680,45 @@ pub fn run_full(input: &CheckInput) -> CheckOutput {
         if flag.is_none() {
             if let Some(host) = event_host(event) {
                 let lower = host.to_ascii_lowercase();
-                let approved = covering(
-                    input.approvals,
-                    &event.chat_id,
-                    ApprovalSubject::Host,
-                    event.at,
-                    |t| host_matches(t, &lower),
-                );
-                let key = (
-                    event.chat_id.clone(),
-                    lower.clone(),
-                    matches!(event.source, ActivitySource::Adapter | ActivitySource::Otel),
-                );
-                if approved.is_none()
-                    && !input.known_hosts.contains(&lower)
-                    && !flagged_hosts.contains(&key)
-                {
-                    flagged_hosts.insert(key);
+                if lower.starts_with('?') {
+                    // An address the feed could not prove (`?:0`, every
+                    // io_uring connect since T6 fix 1) names no host: every
+                    // such connect shares the one key, so a once-per-chat
+                    // flag, a known host or an approval of it would let the
+                    // first hide the rest (review FR1). Each is flagged, on
+                    // its own row (the subject carries the event's id, so
+                    // `dedupe` does not merge them).
                     flag = Some((
                         FlagReason::NewHost,
                         format!("Reached {lower}, a host not seen before"),
-                        lower,
+                        format!("{lower} {}", event.id),
                         None,
                     ));
+                } else {
+                    let approved = covering(
+                        input.approvals,
+                        &event.chat_id,
+                        ApprovalSubject::Host,
+                        event.at,
+                        |t| host_matches(t, &lower),
+                    );
+                    let key = (
+                        event.chat_id.clone(),
+                        lower.clone(),
+                        matches!(event.source, ActivitySource::Adapter | ActivitySource::Otel),
+                    );
+                    if approved.is_none()
+                        && !input.known_hosts.contains(&lower)
+                        && !flagged_hosts.contains(&key)
+                    {
+                        flagged_hosts.insert(key);
+                        flag = Some((
+                            FlagReason::NewHost,
+                            format!("Reached {lower}, a host not seen before"),
+                            lower,
+                            None,
+                        ));
+                    }
                 }
             }
         }
@@ -4207,6 +4223,67 @@ mod tests {
         );
         assert_eq!(flags.len(), 1);
         assert_eq!(flags[0].reason, FlagReason::NewHost);
+    }
+
+    /// An io_uring connect, as the Linux feed records it since T6 fix 1:
+    /// host `?:0` (its address unproven), the event's address slot as a
+    /// hint in `eventAddr`/`eventPort`.
+    fn uring_connect(id: &str, at: i64, addr: &str, port: u16) -> ActivityEvent {
+        ev(
+            id,
+            at,
+            ActivitySource::Auditd,
+            "net.connect",
+            json!({"host": "?:0", "port": 0, "eventAddr": addr, "eventPort": port,
+                   "exe": "/usr/bin/python3"}),
+            Some(10),
+        )
+    }
+
+    /// Review FR1 (T6 fix 2): every io_uring connect shares the host `?:0`,
+    /// so a once-per-chat new host flag let the first one (to anything)
+    /// hide every later one (to anywhere). Each is flagged on its own row.
+    #[test]
+    fn fr1_every_unknown_address_connect_is_flagged_in_one_chat() {
+        let flags = check(
+            &[
+                uring_connect("1", 1_000, "127.0.0.1", 8080),
+                uring_connect("2", 2_000, "203.0.113.9", 22),
+                uring_connect("3", 3_000, "203.0.113.9", 4444),
+            ],
+            &[],
+        );
+        let rows: Vec<(&str, FlagReason, u32)> = flags
+            .iter()
+            .map(|f| (f.event_id.as_str(), f.reason, f.count))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("1", FlagReason::NewHost, 1),
+                ("2", FlagReason::NewHost, 1),
+                ("3", FlagReason::NewHost, 1),
+            ],
+            "{flags:?}"
+        );
+    }
+
+    /// FR1: a rule for the host `?:0` (as "always allow" on the first flag
+    /// would write) would clear every unknown-address connect in every chat,
+    /// so no approval clears one.
+    #[test]
+    fn fr1_no_approval_clears_an_unknown_address() {
+        let mut rule = approval(ApprovalSubject::Host, "?:0", ApprovalScope::Always, 0, None);
+        rule.chat_id = String::new();
+        let flags = check(
+            &[
+                uring_connect("1", 1_000, "127.0.0.1", 8080),
+                uring_connect("2", 2_000, "203.0.113.9", 22),
+            ],
+            &[rule],
+        );
+        let ids: Vec<&str> = flags.iter().map(|f| f.event_id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2"], "{flags:?}");
     }
 
     #[test]
