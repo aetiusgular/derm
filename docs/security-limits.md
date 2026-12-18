@@ -2,6 +2,36 @@
 
 What derm does not protect against today, and what to do meanwhile. Fixes are planned.
 
+
+## Open items
+
+Moved from the README on 18 Dec 2026, unchanged but for link paths.
+
+Read these before relying on derm. Each is tracked in the status docs under `plans/parallel/`; the owner is the lane or session that fixes it.
+
+| Item | Risk | What | Until fixed |
+|---|---|---|---|
+| S2 | High | An approver started outside an agent's process tree (a double fork, `setsid`, a terminal multiplexer) can answer that agent's `ask`s | Run `derm watch --approve` only from your own terminal. Computer use is not shipped because of it |
+| W2-R1 | Medium | OpenCode's, Kilo's and oh-my-pi's single-underscore tool names cannot tell `exa_evil` from `exa`. `derm connect` refuses to add such a name and `--check-names` lists the pairs it finds; the gate itself does not compare against your configured servers, so a project file can still add one (owner: the next `derm connect` work, request Q3 in `plans/parallel/tk_integration_w4.md`) | Give servers names without `_` or `-` in those agents; run `derm connect <agent> --check-names` |
+| Fails open | Medium | Codex, Gemini CLI, OpenClaude, Qwen Code, Droid, Kimi Code, Auggie, Crush and Cline let a call through when the gate dies or times out, with no switch; Copilot CLI on a timeout | `derm status` marks them; `derm connect <agent> --rules` writes your denies into Codex's, Gemini's, OpenClaude's and Qwen's own rules as a second layer |
+| L10 | Medium | Under `derm run --boundary srt`, Cline can write a decision file in the approval folder its responder reads (owner: the Cline adapter, lane P's card) | Run Cline with `--boundary none` and derm's plugin as its gate, or keep asks out of its policy |
+| N1 | Medium | If Cursor's CLI does not fire `beforeMCPExecution`, its MCP calls are not gated; only a deny by bare tool name holds (owner: the Mac test w4) | Deny Cursor's MCP tools by name, or do not rely on derm for Cursor's MCP calls until the Mac test says it fires |
+| Chat token | Medium, by design | A chat's token sits in the agent's environment, so the agent's shell can read it and post records into its own chat. It cannot approve, mint tokens, read other chats or switch the OS feed off | Treat a chat's own records as what that chat's processes said; OS-feed, run and approval records cannot be posted with it |
+| Home traverse | Medium, by design | An agent account given a project in your home has search on your home, so outside a chat it can open, by name, any file there that others may read (a chat's own domain refuses them) | `derm run` at each account chat's start and `derm doctor <agent>` from your side name those of a fixed list of credential and config files (not every file; `ls -la ~` shows the rest); `chmod o-r <file>` or `chmod o-x <folder>` closes one |
+| Trusted projects | By design | A project you trust in Claude Code can run commands as you through its own hooks. derm's gate does not see or stop those | Trust only projects whose hooks you have read, and do not run `claude -p` in a folder you have not checked: it does not ask |
+| Redactors | Medium | Secret redaction in run records, the OS feed and `derm connect`'s output is best-effort: multi-line TOML and YAML values and a key and value on two lines can still print | Keep the content switch off; read a dry run before `--write` |
+| Later hooks | Low to medium | In oh-my-pi, Kilo, Gemini CLI and Hermes a hook or extension that runs after derm's can still change a call's input after derm decided | Do not install other tool-call hooks beside derm's there |
+| io_uring | Low to medium | File opens and connects done through io_uring are not seen by the auditd feed | None in this release |
+| S16 | Low | The managed Claude Code fragment force-enables `derm@derm` without pinning where the `derm` marketplace comes from (owner: the Claude Code adapter) | Pin the source in managed settings ([the agents page](install/agents.md#claude-code-under-managed-settings)) |
+| Gemini's backstop | Low | Gemini's own rules in the extension cannot read past an escaped quote in a command (`\"`), because Gemini drops a rule written with the pattern that would (its own regex check); the hook still asks there, but not when the hook has died | None in this release |
+| Gemini's printout | Low | When a deny in your policy reaches Gemini's shell, `derm connect gemini --rules --print` keeps a `bash` ask at its own rank, which can still outrank that deny if the ask is scoped to Gemini and the deny is not; Gemini then asks where derm's hook denies (W4-R5; the hook still runs first) | Scope the deny the same way as the ask, or read the printout before saving it |
+| S12's residue | Low | A catalog entry's header now names only a variable under its own server's prefix (`DERM_<SERVER>__<VAR>`, wave 4), so it cannot read `GITHUB_TOKEN`; an entry that takes the name of a server you already use (with `--replace`) reads that server's variables | `derm connect` shows it in the diff and writes only on `--write` and a yes in your terminal: read the header lines |
+| W4-S5's residue | Low | The gate's control-file check does not see a command that changes into the folder above a control folder and names its last part (`cd ~/.config && rm -rf goose`), or the daemon's runtime folder itself (`rm -r /run/user/<uid>/derm`); `//`, `/./` and `<folder>/..` are read since integration w4 | `bash: allow` is full user power; keep the shell on ask where that matters |
+| S15 | Low | Codex's hooks put `${PLUGIN_ROOT}` into a shell string, and Codex lets the call through if that shell cannot find `node` (exit 127) (owner: `derm doctor`, wave 4 lane R) | Check that `node` resolves from the shell Codex runs hooks in |
+| BW2's residue | Low | A record the agent posts under an id of its own still counts in the chat's totals (a second decision for the same call is flagged) | Read `derm watch report`'s `GATE CONFLICT` lines |
+| W2-S10 | Low | `trust.yml` installs its scanners without `--require-hashes` (owner: the release session; manual runs only) | Run `trust.yml` only by hand. W2-S8, W2-S9's residue and W2-S11's info items are in `plans/parallel/tk_integration_w2.md` |
+| Backups | Low | `derm connect`'s backups in `~/.derm/backups` (0600 in 0700) have no retention | Clear them yourself |
+
 ## Sign-in modes do not hold against a program running as you (SR-5)
 
 Sign-in modes (`derm signin mode`) do not hold against a program running as you; it can change what derm reads. It can also reach your sign-ins, an agent account's too, without derm. The mode asks you a question. It is not a lock.

@@ -11,4 +11,4 @@ derm is a skin for AI agents: a gate, a boundary and an audit around any coding 
 - [Release notes](release-notes.md).
 - [`llms.txt`](llms.txt): this set, for an agent.
 
-The policy file and what the gate matches are specified in [`contracts/policy.md`](../contracts/policy.md); the daemon's socket in [`contracts/daemon-protocol.md`](../contracts/daemon-protocol.md); which agents are covered, and how, in the [README's coverage table](../README.md#harness-coverage).
+The policy file and what the gate matches are specified in [`contracts/policy.md`](../contracts/policy.md); the daemon's socket in [`contracts/daemon-protocol.md`](../contracts/daemon-protocol.md); which agents are covered, and how, in the [README's coverage table](harnesses.md).

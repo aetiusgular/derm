@@ -75,7 +75,7 @@ The fix is in derm itself. Close every account chat first.
 
 ## Agent accounts on Linux
 
-New in this release. An agent account is a separate Linux user your agents run as, one per subscription (`derm-<slug>`), so a chat cannot read your files, your sign-ins or derm's own token. Each chat on it runs in its own Landlock domain and mount layer, and the account's firewall table lets it reach loopback only. It needs Linux 6.12 or newer with Landlock on. `derm init` offers one on Linux as a second question, and `derm agents add <slug> --subscription <label>` makes one on its own; `derm project add <folder>` gives the accounts a project ([Agent accounts](../README.md#agent-accounts-linux)).
+New in this release. An agent account is a separate Linux user your agents run as, one per subscription (`derm-<slug>`), so a chat cannot read your files, your sign-ins or derm's own token. Each chat on it runs in its own Landlock domain and mount layer, and the account's firewall table lets it reach loopback only. It needs Linux 6.12 or newer with Landlock on. `derm init` offers one on Linux as a second question, and `derm agents add <slug> --subscription <label>` makes one on its own; `derm project add <folder>` gives the accounts a project ([Agent accounts](agent-accounts.md)).
 
 - **What runs on one.** Claude Code, Codex and Pi, with derm's gate. `derm run` refuses any other agent or command on an account. `--ungated` starts one such chat with no derm gate, and says what is then not protected.
 - **A Claude Code chat that another program drives does not start on an agent account** when derm starts it as Claude Code, `--ungated` or not: Orca's own chats, an SDK app, anything that starts `claude --input-format stream-json`. derm cannot ask Anthropic which plan the account is signed in with, and a Team or Enterprise organization's settings would outrank derm's gate. Builds of `main` before this release started such a chat with a warning that the program can turn derm's gate off; now it is refused, so Orca's Claude Code chats on an account stop working. Claude Code chats you start yourself on an account are not affected.
@@ -140,7 +140,7 @@ First derm itself: on Linux `sudo apt install ./derm_0.2.0_amd64.deb`, on a Mac 
 
 ## What derm does not do
 
-The README's [open security items](../README.md#open-security-items) and [Known security limits](security-limits.md) list what derm does not protect against today, with what to do meanwhile. Read them before you rely on derm.
+The README's [open security items](security-limits.md#open-items) and [Known security limits](security-limits.md) list what derm does not protect against today, with what to do meanwhile. Read them before you rely on derm.
 
 # derm v0.1.4
 

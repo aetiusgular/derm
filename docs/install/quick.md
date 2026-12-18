@@ -2,7 +2,7 @@
 
 `derm init` sets up derm's gate for the agents you have, in one command. It needs no root, no daemon and no Docker sign-in. With no daemon running, each gate decision goes to a log file per chat.
 
-On Linux its plan also offers an agent account, a separate user your agents run as ([agent accounts](../../README.md#agent-accounts-linux)). That is a second question, asked after the light tier's, and the only step that runs as root: a yes to it runs `install.sh --account` once through sudo (which asks for your password), shown in the plan with its files' hash and its undo, and then, as you, gives the account each project you registered by access list. A yes to the light tier's question never starts it. `--account <slug> --subscription <label>` names the account (default `main`, "default"); a no, or `--dry-run`, runs nothing.
+On Linux its plan also offers an agent account, a separate user your agents run as ([agent accounts](../agent-accounts.md)). That is a second question, asked after the light tier's, and the only step that runs as root: a yes to it runs `install.sh --account` once through sudo (which asks for your password), shown in the plan with its files' hash and its undo, and then, as you, gives the account each project you registered by access list. A yes to the light tier's question never starts it. `--account <slug> --subscription <label>` names the account (default `main`, "default"); a no, or `--dry-run`, runs nothing.
 
 This is the light tier. It gates tool calls and keeps a record of them. It does not sandbox the agent and does not see what the OS saw. For that, run [derm setup](setup.md), which adds the daemon, a boundary around the agent and the OS's own records.
 
@@ -74,3 +74,26 @@ Calls decided outside derm's Rust gate reach neither the log nor taint:
 
 - `derm run <agent> --tier standard` gives Claude Code and Codex their own sandbox from your policy, once your derm has their rows. `derm run` delivers it; a settings file of yours would not hold, since a project file beats it.
 - `derm setup` for the daemon, the boundary, the model tap and the OS records.
+
+## What derm stops by default
+
+Moved from the README on 18 Dec 2026, unchanged but for link paths.
+
+Then use your agent as you always do. derm checks each tool call first. For a sandbox around the agent as well, run `derm setup` once and start the agent with `derm run claude-code --boundary srt` ([setup](setup.md)).
+
+What derm stops by default, grouped the way macOS groups app access ([permissions](../permissions.md)):
+
+| Permission | Default |
+|---|---|
+| Project folder | allowed; pushes, deploys and installs ask |
+| Other folders | file reads allowed; under the sandbox, writes refused |
+| Secrets (`~/.ssh`, `~/.aws`, `.env`) | ask; unreadable under the sandbox |
+| Files that run later (git hooks, CI, shell start-up files) | ask |
+| Network | under the sandbox, only the model's host and the hosts you add |
+| Running downloaded code (`curl ... \| sh`, new packages) | ask |
+| Computer use | off |
+| derm itself | ask, and the commands that change derm are denied |
+
+Without the sandbox derm sees each tool call, not every program the agent starts. The sandbox is what makes these hold for everything.
+
+Status: released on GitHub ([releases](https://github.com/aetiusgular/derm/releases)): Linux x86_64 as a static tarball and a `.deb`, macOS as a signed, notarized zip, and on macOS through Homebrew (`brew install aetiusgular/tap/derm`). The gates install from this repository: Claude Code and Codex take it as a plugin marketplace by name, the others from a folder of the release's source ([the agents](agents.md)); none is on npm yet. Tested in a Linux cloud workspace, on a Linux box (Pi in the TUI and in Orca, OpenCode, the systemd user unit) and on a Mac (the Claude Code and Codex plugins, the released zip and the Homebrew install). Built in parallel lanes; each crate and package says which lane owns it (`scripts/lane-ownership.json`).
