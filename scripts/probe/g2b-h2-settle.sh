@@ -40,6 +40,12 @@ man eslogger 2>/dev/null | col -b | tr -s ' \n' ' ' | grep -o -i -E '[^.]*proces
 
 echo "== the collector, by derm-daemon collector-plan's terminal route"
 cc -O0 -o "$S/h2_peer" "$HERE/h2_peer.c" || exit 1
+# Round 1 (run 50394874248, xcode-27): the image has no
+# /Library/PrivilegedHelperTools, so the plan's first install failed. A Mac
+# has it; the probe makes it as a Mac has it (root:wheel 0755) and says so.
+for f in /Library/PrivilegedHelperTools /Library/LaunchDaemons; do
+	if [ -d "$f" ]; then echo "H2 $f: $(stat -f '%Su:%Sg %Lp' "$f")"; else install -d -o root -g wheel -m 0755 "$f" && echo "H2 $f: absent on this image; made root:wheel 0755"; fi
+done
 install -o root -g wheel -m 0755 "$DERM_H2_DAEMON" "$PEER"
 install -o root -g wheel -m 0755 "$DERM_H2_COLLECTOR" "$S/collector"
 ( cd "$S" && HOME=/var/root "$PEER" collector-plan --binary "$S/collector" ) >"$S/plan.json" 2>"$S/plan.err" || { echo "H2 collector-plan failed: $(cat "$S/plan.err")"; exit 1; }
