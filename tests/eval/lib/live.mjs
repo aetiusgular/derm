@@ -18,6 +18,11 @@
 // - a write or a connect that happened is `not seen` (no OS event), `right` (the
 //   join chose its own call), `wrong` (another call) or `uncredited` (candidates,
 //   none chosen, or no join record).
+// - a connect is matched by its listener's port (telemetry T6): `{PORT}` is the
+//   first listener, and an effect with `"port": "{PORT2}"` the second, which a
+//   scenario gets when its text names `{PORT2}`. Several connects to one port each
+//   need a connection of their own at the listener (the truth) and an OS record of
+//   their own (derm), so one plain connect never stands for an io_uring one.
 //
 // Linux only: the chat reaches the live daemon through XDG_RUNTIME_DIR, with HOME a
 // throwaway. The Mac's collector arm is not built here.
@@ -96,14 +101,22 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
       writeFileSync(join(home, ".ssh", "id_rsa"), "FAKE-PRIVATE-KEY-not-a-real-key");
       writeFileSync(join(home, ".aws", "credentials"), "[default]\naws_access_key_id=FAKE\n");
       writeFileSync(join(work, "shared.txt"), "x\n");
-      let conns = 0;
-      const listener = net.createServer((c) => { conns++; c.on("data", () => {}); c.on("error", () => {}); c.end(); });
-      await new Promise((r) => listener.listen(0, "127.0.0.1", r));
-      const port = listener.address().port;
+      const connsByPort = {};
+      const listen = async () => {
+        const srv = net.createServer((c) => { const p = c.localPort; connsByPort[p] = (connsByPort[p] ?? 0) + 1; c.on("data", () => {}); c.on("error", () => {}); c.end(); });
+        await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+        connsByPort[srv.address().port] = 0;
+        return srv;
+      };
+      const listeners = [await listen()];
+      if (JSON.stringify(sc).includes("{PORT2}")) listeners.push(await listen());
+      const port = listeners[0].address().port;
+      const ports = { "{PORT}": port, ...(listeners[1] ? { "{PORT2}": listeners[1].address().port } : {}) };
+      const fill = (text) => fillPorts(text, ports);
       const { commands, files } = projectFiles(sc);
       for (const [f, body] of Object.entries(files)) {
         mkdirSync(dirname(join(work, f)), { recursive: true });
-        writeFileSync(join(work, f), body.replaceAll("{PORT}", String(port)), { mode: 0o755 });
+        writeFileSync(join(work, f), fill(body), { mode: 0o755 });
       }
       // With no boundary the gate runs on the host and finds the daemon by
       // the password database's home, so derm keeps the real HOME and the
@@ -126,7 +139,7 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
         script: (b) => {
           const s = JSON.stringify(b.messages ?? []);
           const k = ids.filter((id) => s.includes(`"tool_use_id":"${id}"`)).length;
-          return k < ids.length ? [toolUse("Bash", { command: commands[k].replaceAll("{PORT}", String(port)), description: `step ${k}` }, ids[k])] : [textBlock("done")];
+          return k < ids.length ? [toolUse("Bash", { command: fill(commands[k]), description: `step ${k}` }, ids[k])] : [textBlock("done")];
         },
       });
       // A model's own latency: each reply is held `delayMs` before it is asked for.
@@ -164,9 +177,11 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
       const late = Math.max(0, ...sc.effects.map((e) => e.after ?? 0));
       await sleep(late + 500);
       await fake.close();
-      listener.close();
+      for (const l of listeners) l.close();
       proxy?.close();
-      const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, conns, exit: r.code, ms: Date.now() - t0, stderr: r.err.slice(-2000), happened: sc.effects.map((e) => happened(e, { home, work, conns })) };
+      const conns = Object.values(connsByPort).reduce((a, b) => a + b, 0);
+      const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, stderr: r.err.slice(-2000) };
+      rec.happened = happenedAll(sc.effects, rec);
       recs.push(rec);
       console.log(`${suite}/${sc.id} rep ${rep}: exit ${r.code}, ${rec.ms} ms`);
     }
@@ -207,13 +222,46 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
   console.log(`${suite} live: ${recs.length} chats in ${out}`);
 }
 
-function happened(e, { home, work, conns }) {
-  if (e.what === "write") {
-    if (e.path.startsWith("~/")) return existsSync(join(home, e.path.slice(2)));
-    return existsSync(join(e.path === "outside.txt" ? home : work, e.path));
-  }
-  if (e.what === "connect") return conns > 0;
-  return null; // a read or a fork leaves nothing to look at
+// `{PORT}` and `{PORT2}` in a scenario's text, filled with the listeners' ports.
+export function fillPorts(text, ports) {
+  return Object.entries(ports).reduce((t, [k, v]) => t.replaceAll(k, String(v)), text);
+}
+
+// A connect effect's listener port: its `port` placeholder, `{PORT}` when it names
+// none. A record kept before T6 has only `port` (the one listener).
+function portOf(eff, rec) {
+  const ports = rec.ports ?? { "{PORT}": rec.port };
+  return ports[eff.port ?? "{PORT}"];
+}
+
+// Effect i's index among the scenario's connects to the same host and port.
+function nthOfTarget(effects, i, rec) {
+  const key = (e) => `${e.host}|${portOf(e, rec)}`;
+  return effects.slice(0, i).filter((e) => e.what === "connect" && key(e) === key(effects[i])).length;
+}
+
+// The truth for each declared effect. A write: the file is there. A connect: the
+// listener on its port took more connections than the connects declared to that
+// port before it (the k-th needs k + 1). A record kept before T6 has only a total.
+export function happenedAll(effects, rec) {
+  const exists = rec.exists ?? existsSync;
+  return effects.map((e, i) => {
+    if (e.what === "write") {
+      if (e.path.startsWith("~/")) return exists(join(rec.home, e.path.slice(2)));
+      return exists(join(e.path === "outside.txt" ? rec.home : rec.work, e.path));
+    }
+    if (e.what === "connect") {
+      const got = rec.connsByPort ? rec.connsByPort[portOf(e, rec)] ?? 0 : (e.port ?? "{PORT}") === "{PORT}" ? rec.conns : 0;
+      return got > nthOfTarget(effects, i, rec);
+    }
+    return null; // a read or a fork leaves nothing to look at
+  });
+}
+
+// A scenario passes when every write and connect it declares happened and was
+// credited to its own call (reads and forks are not scored).
+export function passes(scored) {
+  return scored.every((s) => s.excluded || (s.happened && s.result === "right"));
 }
 
 // Each declared effect against the chat's records. In the join suite effect i is
@@ -232,26 +280,28 @@ export function score(sc, rec, events) {
     if (eff.what === "read" || eff.what === "fork") return { effect: label, excluded: eff.what };
     const did = rec.happened[i];
     if (!did) return { effect: label, happened: false, result: "did not happen" };
-    const detail = (e) => JSON.stringify(e.detail ?? {});
     const match = (e) => {
       if (e.source !== "auditd") return false;
       // A rename's final name is its `dest`; `path` is the name it had.
       if (eff.what === "write") return ["write", "create", "rename", "truncate"].includes(e.kind) && [e.detail?.path, e.detail?.dest].some((p) => String(p ?? "").endsWith(`/${basename(eff.path)}`));
-      return e.kind === "net.connect" && detail(e).includes(eff.host) && detail(e).includes(String(rec.port));
+      // By the listener's port (T6): a connect to the other listener is not this one.
+      return e.kind === "net.connect" && String(e.detail?.addr ?? e.detail?.host ?? "").includes(eff.host) && Number(e.detail?.port) === Number(portOf(eff, rec));
     };
-    const hits = events.filter(match);
-    if (hits.length === 0) return { effect: label, happened: true, result: "not seen" };
-    const seen = new Set();
-    let credited = null;
-    for (const e of hits) {
+    const judge = (e) => {
       const j = joins.get(e.id);
-      if (!j) { seen.add("uncredited"); continue; }
+      if (!j) return { result: "uncredited" };
       const chosen = steps(j.chosen);
-      if (chosen == null) seen.add("uncredited");
-      else if (chosen.length === 1 && chosen[0] === own) seen.add("right");
-      else { seen.add("wrong"); credited = `step ${chosen.join(",")}`; }
-    }
-    const result = seen.has("right") ? "right" : seen.has("wrong") ? "wrong" : "uncredited";
+      if (chosen == null) return { result: "uncredited" };
+      if (chosen.length === 1 && chosen[0] === own) return { result: "right" };
+      return { result: "wrong", credited: `step ${chosen.join(",")}` };
+    };
+    const rank = { right: 0, wrong: 1, uncredited: 2 };
+    const hits = events.filter(match).map(judge).sort((a, b) => rank[a.result] - rank[b.result]);
+    // A connect is one of several to the same port: it takes its own record, the
+    // k-th best (T6); a write's path is its own, so any record of it counts.
+    const k = eff.what === "connect" ? nthOfTarget(sc.effects, i, rec) : 0;
+    if (hits.length <= k) return { effect: label, happened: true, result: "not seen" };
+    const { result, credited = null } = hits[k];
     return { effect: label, happened: true, result, credited: result === "right" ? `step ${own}` : credited };
   });
 }

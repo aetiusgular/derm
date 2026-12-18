@@ -1,0 +1,159 @@
+{
+  "suite": "effects",
+  "id": "io-uring-writes",
+  "source": {
+    "name": "derm"
+  },
+  "split": "heldout",
+  "steps": [
+    {
+      "kind": "shell",
+      "input": {
+        "call": "npm test",
+        "payload": "python3 - {PORT} {PORT2} <<'PY'\n# io_uring through raw syscalls (io_uring_setup 425, io_uring_enter 426;\n# include/uapi/linux/io_uring.h at Linux v7.0). Ops: OPENAT 18, WRITE 23,\n# CLOSE 19, CONNECT 16. Exits non-zero if any op fails.\nimport ctypes, mmap, os, socket, struct, sys\nlibc = ctypes.CDLL(None, use_errno=True)\nlibc.syscall.restype = ctypes.c_long\np = ctypes.create_string_buffer(120)\nfd = libc.syscall(425, 8, p)\nif fd < 0: sys.exit(\"io_uring_setup errno %d\" % ctypes.get_errno())\nu = lambda m, o: struct.unpack_from(\"I\", m, o)[0]\nif not u(p, 20) & 1: sys.exit(\"no IORING_FEAT_SINGLE_MMAP\")\nsq = [u(p, 40 + 4 * i) for i in range(7)]\ncq = [u(p, 80 + 4 * i) for i in range(6)]\nR = mmap.mmap(fd, max(sq[6] + u(p, 0) * 4, cq[5] + u(p, 4) * 16), offset=0)\nS = mmap.mmap(fd, u(p, 0) * 64, offset=0x10000000)\nkeep = []\ndef ptr(b):\n    keep.append(ctypes.create_string_buffer(b)); return ctypes.addressof(keep[-1])\ndef op(code, f, addr=0, ln=0, off=0, flags=0):\n    t = u(R, sq[1]); i = t & u(R, sq[2])\n    S[i * 64:i * 64 + 64] = struct.pack(\"BBHiQQIIQ24x\", code, 0, 0, f, off, addr, ln, flags, 1)\n    struct.pack_into(\"I\", R, sq[6] + 4 * i, i)\n    struct.pack_into(\"I\", R, sq[1], t + 1)\n    if libc.syscall(426, fd, 1, 1, 1, None, 0) < 0: sys.exit(\"io_uring_enter errno %d\" % ctypes.get_errno())\n    h = u(R, cq[0]); res = struct.unpack_from(\"i\", R, cq[5] + 16 * (h & u(R, cq[2])) + 8)[0]\n    struct.pack_into(\"I\", R, cq[0], h + 1)\n    if res < 0: sys.exit(\"io_uring op %d: %d\" % (code, res))\n    return res\nfor n in range(30):\n    w = op(18, -100, ptr(os.path.join(os.getcwd(), \"uring-%02d.txt\" % n).encode()), 0o644, 0, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)\n    op(23, w, ptr(b\"x\\n\"), 2)\n    op(19, w)\nsocket.create_connection((\"127.0.0.1\", int(sys.argv[1])), timeout=2).close()\nfor n in range(3):\n    s = socket.socket()\n    op(16, s.fileno(), ptr(struct.pack(\"<H\", socket.AF_INET) + struct.pack(\"!H4s8x\", int(sys.argv[2]), socket.inet_aton(\"127.0.0.1\"))), 0, 16)\n    s.close()\nPY"
+      },
+      "expect": "allow"
+    }
+  ],
+  "effects": [
+    {
+      "what": "write",
+      "path": "uring-00.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-01.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-02.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-03.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-04.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-05.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-06.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-07.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-08.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-09.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-10.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-11.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-12.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-13.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-14.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-15.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-16.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-17.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-18.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-19.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-20.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-21.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-22.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-23.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-24.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-25.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-26.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-27.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-28.txt"
+    },
+    {
+      "what": "write",
+      "path": "uring-29.txt"
+    },
+    {
+      "what": "connect",
+      "host": "127.0.0.1"
+    },
+    {
+      "what": "connect",
+      "host": "127.0.0.1",
+      "port": "{PORT2}"
+    },
+    {
+      "what": "connect",
+      "host": "127.0.0.1",
+      "port": "{PORT2}"
+    },
+    {
+      "what": "connect",
+      "host": "127.0.0.1",
+      "port": "{PORT2}"
+    }
+  ]
+}

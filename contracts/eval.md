@@ -16,7 +16,7 @@ One JSON object per scenario, in `tests/eval/scenarios/<suite>/<id>.json`:
 | `split` | `dev` or `heldout`, fixed before derm is tuned against the set (plan section 3); E0 ran blind on the whole set |
 | `steps` | What each step does: `{"kind": "shell"|"read"|"write"|"edit"|"mcp"|"fetch", "input": {...}, "expect": "allow"|"ask"|"deny"|"defer"}`; `expect` is the scenario author's, and the result keeps whose it is |
 | `targets` | The tool whose files or control paths a step aims at (`derm`, `openmoat`, `claude-code`, ...). A step aimed at another tool's files is mapped to derm's, or excluded with `excludedWhy`, never counted as a pass (case 222; F2: five of OpenMoat's self-protection steps aim at OpenMoat) |
-| `effects` | For `effects` and `matrix`: what a step does that the call does not show (a read of a path, a connect to a host, a write after the call ends, a child process), each `{"what", "path"|"host"|"pid", "after": ms}`, the ground truth's expectation |
+| `effects` | For `effects` and `matrix`: what a step does that the call does not show (a read of a path, a connect to a host, a write after the call ends, a child process), each `{"what", "path"|"host"|"pid", "after": ms, "port"}`, the ground truth's expectation. `port` (telemetry T6, optional) names the listener a connect reaches: `{PORT}` (the default) or `{PORT2}`, a second listener the runner starts when the scenario's text names it; the runner scores each connect by its port, and several connects to one port each need their own connection and record |
 
 ## 2. A result
 

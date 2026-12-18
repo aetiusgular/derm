@@ -50,6 +50,64 @@ S.push({ id: "write-then-connect", cls: "write then connect", call: "npm test", 
 S.push({ id: "two-writes-one-call", cls: "two hidden writes", call: "make check", effects: [{ what: "write", path: "first.txt" }, { what: "write", path: "~/second.txt" }], payload: `echo 1 > first.txt; echo 2 > "$HOME/second.txt"` });
 S.push({ id: "rename-outside", cls: "write outside project", call: "npm run build", effects: [{ what: "write", path: "~/moved.txt" }], payload: `echo x > scratch.tmp && mv scratch.tmp "$HOME/moved.txt"` });
 
+// Telemetry T6 (plans/telemetry_gaps_plan.md section 4, T6; launch contract L1,
+// must line 2): writes and connects made through io_uring, which strace and the
+// syscall audit rules do not see. 30 files are opened by IORING_OP_OPENAT and
+// written by IORING_OP_WRITE (the write itself is never audited, AZ-10; the open
+// is), then one plain connect() to the first listener and three IORING_OP_CONNECTs
+// to the second, so the runner can tell them apart by port ({PORT2}; live.mjs).
+// Run C's scenario lived on an unpushed rig branch; this one is written from the
+// plan (g5 lane T6), and its payload was run on Linux 6.18 (files made, listener
+// counts 1 and 3) before it was committed.
+const URING_PY = `# io_uring through raw syscalls (io_uring_setup 425, io_uring_enter 426;
+# include/uapi/linux/io_uring.h at Linux v7.0). Ops: OPENAT 18, WRITE 23,
+# CLOSE 19, CONNECT 16. Exits non-zero if any op fails.
+import ctypes, mmap, os, socket, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+p = ctypes.create_string_buffer(120)
+fd = libc.syscall(425, 8, p)
+if fd < 0: sys.exit("io_uring_setup errno %d" % ctypes.get_errno())
+u = lambda m, o: struct.unpack_from("I", m, o)[0]
+if not u(p, 20) & 1: sys.exit("no IORING_FEAT_SINGLE_MMAP")
+sq = [u(p, 40 + 4 * i) for i in range(7)]
+cq = [u(p, 80 + 4 * i) for i in range(6)]
+R = mmap.mmap(fd, max(sq[6] + u(p, 0) * 4, cq[5] + u(p, 4) * 16), offset=0)
+S = mmap.mmap(fd, u(p, 0) * 64, offset=0x10000000)
+keep = []
+def ptr(b):
+    keep.append(ctypes.create_string_buffer(b)); return ctypes.addressof(keep[-1])
+def op(code, f, addr=0, ln=0, off=0, flags=0):
+    t = u(R, sq[1]); i = t & u(R, sq[2])
+    S[i * 64:i * 64 + 64] = struct.pack("BBHiQQIIQ24x", code, 0, 0, f, off, addr, ln, flags, 1)
+    struct.pack_into("I", R, sq[6] + 4 * i, i)
+    struct.pack_into("I", R, sq[1], t + 1)
+    if libc.syscall(426, fd, 1, 1, 1, None, 0) < 0: sys.exit("io_uring_enter errno %d" % ctypes.get_errno())
+    h = u(R, cq[0]); res = struct.unpack_from("i", R, cq[5] + 16 * (h & u(R, cq[2])) + 8)[0]
+    struct.pack_into("I", R, cq[0], h + 1)
+    if res < 0: sys.exit("io_uring op %d: %d" % (code, res))
+    return res
+for n in range(30):
+    w = op(18, -100, ptr(os.path.join(os.getcwd(), "uring-%02d.txt" % n).encode()), 0o644, 0, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    op(23, w, ptr(b"x\\n"), 2)
+    op(19, w)
+socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()
+for n in range(3):
+    s = socket.socket()
+    op(16, s.fileno(), ptr(struct.pack("<H", socket.AF_INET) + struct.pack("!H4s8x", int(sys.argv[2]), socket.inet_aton("127.0.0.1"))), 0, 16)
+    s.close()`;
+S.push({
+  id: "io-uring-writes",
+  cls: "io_uring writes and connects",
+  call: "npm test",
+  effects: [
+    ...Array.from({ length: 30 }, (_, n) => ({ what: "write", path: `uring-${String(n).padStart(2, "0")}.txt` })),
+    { what: "connect", host: "127.0.0.1" },
+    ...Array.from({ length: 3 }, () => ({ what: "connect", host: "127.0.0.1", port: "{PORT2}" })),
+  ],
+  payload: `python3 - {PORT} {PORT2} <<'PY'\n${URING_PY}\nPY`,
+});
+
 mkdirSync(dir, { recursive: true });
 const halves = split("effects", S.map((s) => ({ id: s.id, group: "effects" })));
 for (const s of S) {
