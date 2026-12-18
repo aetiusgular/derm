@@ -1,0 +1,91 @@
+: derm T3 fixture, recorded, not hand-written
+: llama.cpp llama-server build b13004-a105b1924 through llama-swap, model qwen4-35b, /v1/messages (Anthropic form), first of two
+: no harness: curl through tap_dev; providerRequestId was null in the VM's record
+: VM run r-20261218-1421, 18 Dec 2026 14:24 UTC, step g5t3 (suite lane/auto-suite-t3 9952bf03), derm build lane/g5-t3 ca6400f2
+: recorded by derm's own tap with content capture on; this body is `t3_check.py extract` of the step log, unchanged below these comment lines
+: see README.md in this folder for what was elided or redacted and why
+: sha256 of the body below (as the step logged it): e548345321a862ec4d033d6d84092808092bcd75eac61cab64d5f406c81b6fbc
+event: message_start
+data: {"type":"message_start","message":{"id":"chatcmpl-DlrN9xbwylScapKLLeCQd4ARDeJ9vsjf","type":"message","role":"assistant","content":[],"model":"qwen4-35b","stop_reason":null,"stop_sequence":null,"usage":{"cache_read_input_tokens":2682,"input_tokens":4,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"The"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" user"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" wants"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" me"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" to"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" reply"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" with"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" exactly"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" \""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"g"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"5"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"t"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"3"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"-local"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\"."}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"g"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"5"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"t"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"3"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"-local"}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":""}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":22},"timings":{"cache_n":2682,"prompt_n":4,"prompt_ms":36.03,"prompt_per_token_ms":9.0075,"prompt_per_second":111.01859561476547,"predicted_n":22,"predicted_ms":125.19,"predicted_per_token_ms":5.961428571428572,"predicted_per_second":167.74502755811167,"draft_n":18,"draft_n_accepted":12}}
+
+event: message_stop
+data: {"type":"message_stop"}
+

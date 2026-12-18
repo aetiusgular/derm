@@ -471,6 +471,8 @@ fn tools_in_an_additional_tools_item_are_counted() {
 // No recording of a real Claude Code 2.1.348 or Codex 0.163.0 stream exists
 // in either repository (searched 18 Dec 2026), so these stand in for one
 // (rules 9.12; the status doc lists it under Not verified).
+// Recorded streams at the VM's Claude Code 2.1.322 and Codex 0.167.2 came
+// later the same day (the `t3_recorded_` tests at the end of this file).
 
 /// A fixture from `contracts/fixtures/tap/`, fed as the SDK's helper feeds
 /// it: each line with `\n`, then the blank line that ends the last event.
@@ -921,4 +923,221 @@ fn b3_hand_shaped_stand_in_response_done_takes_its_status() {
     )]);
     let info = parse_split(Api::OpenAiResponses, true, &done);
     assert_eq!(info.stop_reason.as_deref(), Some("max_output_tokens"));
+}
+
+// T3 from recorded streams (L1 must 3): the response bodies derm's own tap
+// kept in VM run r-20261218-1421 (18 Dec 2026, step g5t3, build lane/g5-t3
+// ca6400f2), at the harnesses the VM has installed: Claude Code 2.1.322 and
+// Codex 0.167.2, and llama.cpp b13004-a105b1924 through llama-swap. Each file
+// in `contracts/fixtures/tap/` opens with `: ` comment lines (where from,
+// and the sha256 the step logged for the body); the body below them is the
+// step log's stream as `t3_check.py extract` rebuilt it (README.md there).
+// The expected values are the ones the VM's own `tap.request` held (the
+// step's FIELDS lines), which the checker had compared with each stream.
+
+/// A recorded fixture: (the whole file, the body below its comment lines).
+/// The body's sha256 must be the one the VM logged, so a fixture edited by
+/// hand fails here before any field is read.
+fn recorded(name: &str) -> (Vec<u8>, Vec<u8>) {
+    use sha2::{Digest, Sha256};
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/tap/");
+    let whole = std::fs::read(format!("{root}{name}")).unwrap();
+    let mut at = 0;
+    let mut logged = None;
+    while whole[at..].starts_with(b": ") {
+        let end = at + whole[at..].iter().position(|&b| b == b'\n').unwrap() + 1;
+        let line = std::str::from_utf8(&whole[at..end]).unwrap();
+        if let Some(s) = line.trim_end().rsplit_once("as the step logged it): ") {
+            logged = Some(s.1.to_string());
+        }
+        at = end;
+    }
+    let body = whole[at..].to_vec();
+    let sha: String = Sha256::digest(&body)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(Some(sha), logged, "{name}: body differs from the VM's log");
+    (whole, body)
+}
+
+const RECORDED: [&str; 6] = [
+    "claude-code-2.1.322.messages.sse",
+    "codex-0.167.2.responses.sse",
+    "llamacpp-b13004.chat-1.sse",
+    "llamacpp-b13004.chat-2.sse",
+    "llamacpp-b13004.messages-1.sse",
+    "llamacpp-b13004.messages-2.sse",
+];
+
+#[test]
+fn t3_recorded_fixtures_are_the_bytes_the_vm_logged() {
+    for name in RECORDED {
+        let (whole, body) = recorded(name);
+        assert!(whole.len() > body.len(), "{name}: no provenance lines");
+        assert!(
+            body.ends_with(b"\n\n"),
+            "{name}: the last event is not ended"
+        );
+    }
+}
+
+/// Each recorded stream, read whole with its comment lines and read as the
+/// bare body, in pieces of 1 to 7 bytes, typed as a stream or not: the
+/// same reading every way (an untyped one is marked so, case 183).
+fn parse_recorded(api: Api, name: &str) -> ResponseInfo {
+    let (whole, body) = recorded(name);
+    let info = parse_split(api, true, &body);
+    assert_eq!(
+        parse_split(api, true, &whole),
+        info,
+        "{name}: with comments"
+    );
+    let untyped = parse_split(api, false, &body);
+    assert_eq!(untyped.form, Some(ResponseForm::StreamUntyped), "{name}");
+    assert_eq!(
+        ResponseInfo {
+            form: info.form,
+            ..untyped
+        },
+        info,
+        "{name}: untyped"
+    );
+    info
+}
+
+/// Claude Code 2.1.322 on claude-haiku-5-5: the first request of a turn
+/// writes 17245 tokens to the cache and reads none. Read and write stay
+/// apart (a swap gives 17245 read), and the sum is every input token.
+#[test]
+fn t3_recorded_claude_code_2_1_322_keeps_cache_read_and_write_apart() {
+    let info = parse_recorded(Api::AnthropicMessages, "claude-code-2.1.322.messages.sse");
+    assert!(info.complete);
+    assert!(!info.unparsed);
+    assert_eq!(info.model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(info.cache_read_tokens, Some(0));
+    assert_eq!(info.cache_write_tokens, Some(17245));
+    // input 2 + cache read 0 + cache write 17245.
+    assert_eq!(info.input_tokens, Some(17247));
+    assert_eq!(info.output_tokens, Some(9));
+    assert_eq!(info.stop_reason.as_deref(), Some("end_turn"));
+}
+
+/// Codex 0.167.2 over a ChatGPT sign-in: `response.completed` carries
+/// `input_tokens_details.cached_tokens` 0 and `.cache_write_tokens` 0, both
+/// given (so 0, not unknown), and a per-item `attribution` block whose own
+/// counters the record does not take. This recording shows no non-zero
+/// split; Claude Code's does.
+#[test]
+fn t3_recorded_codex_0_167_2_gives_the_split_as_given_and_completed() {
+    let info = parse_recorded(Api::OpenAiResponses, "codex-0.167.2.responses.sse");
+    assert!(info.complete);
+    assert!(!info.unparsed);
+    assert_eq!(info.model.as_deref(), Some("gpt-6-luna"));
+    assert_eq!(info.input_tokens, Some(10007));
+    assert_eq!(info.cache_read_tokens, Some(0));
+    assert_eq!(info.cache_write_tokens, Some(0));
+    assert_eq!(info.output_tokens, Some(10));
+    assert_eq!(info.stop_reason.as_deref(), Some("completed"));
+}
+
+/// The usage object of the last data line that has one, as JSON.
+fn last_usage(body: &[u8], under: &[&str]) -> Value {
+    let text = std::str::from_utf8(body).unwrap();
+    let mut out = Value::Null;
+    for line in text.lines() {
+        let Some(data) = line.strip_prefix("data: ") else {
+            continue;
+        };
+        let Ok(mut v) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        for k in under {
+            v = v[*k].take();
+        }
+        if v["usage"].is_object() {
+            out = v["usage"].take();
+        }
+    }
+    out
+}
+
+/// llama.cpp b13004 through llama-swap, Chat Completions (L1 must 3's
+/// open-weight check): its usage block holds exactly `prompt_tokens` (the
+/// cached ones included), `completion_tokens`, `total_tokens` and
+/// `prompt_tokens_details.cached_tokens`; no `cache_write_tokens`. So the
+/// record gets a cache read (0 cold, 2682 warm), no cache write (unknown,
+/// not 0), and the `finish_reason`.
+#[test]
+fn t3_recorded_llama_cpp_chat_gives_a_cache_read_and_no_cache_write() {
+    for (name, read) in [
+        ("llamacpp-b13004.chat-1.sse", 0),
+        ("llamacpp-b13004.chat-2.sse", 2682),
+    ] {
+        let info = parse_recorded(Api::OpenAiChat, name);
+        assert!(info.complete, "{name}");
+        assert_eq!(info.model.as_deref(), Some("qwen4-35b"), "{name}");
+        assert_eq!(info.input_tokens, Some(2686), "{name}");
+        assert_eq!(info.cache_read_tokens, Some(read), "{name}");
+        assert_eq!(info.cache_write_tokens, None, "{name}");
+        assert_eq!(info.output_tokens, Some(22), "{name}");
+        assert_eq!(info.stop_reason.as_deref(), Some("stop"), "{name}");
+        let usage = last_usage(&recorded(name).1, &[]);
+        let mut keys: Vec<&str> = usage
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str())
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "completion_tokens",
+                "prompt_tokens",
+                "prompt_tokens_details",
+                "total_tokens"
+            ],
+            "{name}"
+        );
+        let details: Vec<&String> = usage["prompt_tokens_details"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert_eq!(details, ["cached_tokens"], "{name}");
+    }
+}
+
+/// llama.cpp b13004 through llama-swap, its Anthropic endpoint: the usage is
+/// in `message_start` (`input_tokens` without the cached ones,
+/// `cache_read_input_tokens`, `output_tokens` 0) and `message_delta` gives
+/// only `output_tokens`; `cache_creation_input_tokens` never comes. The
+/// record: read 2682, write unknown, every input token 4 + 2682.
+#[test]
+fn t3_recorded_llama_cpp_messages_gives_a_cache_read_and_no_cache_write() {
+    for name in [
+        "llamacpp-b13004.messages-1.sse",
+        "llamacpp-b13004.messages-2.sse",
+    ] {
+        let info = parse_recorded(Api::AnthropicMessages, name);
+        assert!(info.complete, "{name}");
+        assert_eq!(info.input_tokens, Some(4 + 2682), "{name}");
+        assert_eq!(info.cache_read_tokens, Some(2682), "{name}");
+        assert_eq!(info.cache_write_tokens, None, "{name}");
+        assert_eq!(info.output_tokens, Some(22), "{name}");
+        assert_eq!(info.stop_reason.as_deref(), Some("end_turn"), "{name}");
+        let body = recorded(name).1;
+        let start = last_usage(&body, &["message"]);
+        let mut keys: Vec<&String> = start.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["cache_read_input_tokens", "input_tokens", "output_tokens"],
+            "{name}"
+        );
+        let delta = last_usage(&body, &[]);
+        let keys: Vec<&String> = delta.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["output_tokens"], "{name}");
+    }
 }

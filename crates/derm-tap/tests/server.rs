@@ -1448,3 +1448,163 @@ fn r2_hand_shaped_stand_in_an_upstream_echoing_a_key_from_any_key_header_records
     let all = serde_json::to_string(&ev).unwrap().to_ascii_lowercase();
     assert!(!all.contains("zq7"), "{all}");
 }
+
+// T3 from recorded streams (L1 must 3): each body the VM's tap kept in run
+// r-20261218-1421 (Claude Code 2.1.322, Codex 0.167.2, llama.cpp b13004
+// through llama-swap; `contracts/fixtures/tap/README.md`), replayed through
+// the tap from a fake upstream with the response headers the VM's record
+// shows. The record must hold what the VM's own record held (the step's
+// FIELDS lines): the split, the stop reason and the id exactly, and a first
+// byte no later than the end (its value is this machine's timing).
+
+/// The body of a recorded fixture: the file below its `: ` comment lines,
+/// sent in pieces of one line, as an upstream would.
+fn recorded_pieces(name: &str) -> Vec<Vec<u8>> {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/fixtures/tap/");
+    let text = std::fs::read_to_string(format!("{root}{name}")).unwrap();
+    let body: Vec<&str> = text
+        .split_inclusive('\n')
+        .skip_while(|l| l.starts_with(": "))
+        .collect();
+    assert!(body[0].starts_with("event:") || body[0].starts_with("data:"));
+    body.iter().map(|l| l.as_bytes().to_vec()).collect()
+}
+
+fn replay_recorded(
+    harness: &'static str,
+    local: bool,
+    name: &str,
+    path: &str,
+    headers: Vec<(&'static str, &'static str)>,
+) -> Value {
+    let mut headers = headers;
+    headers.insert(0, ("content-type", "text/event-stream"));
+    let rig = rig_for(
+        harness,
+        vec![Reply {
+            status: 200,
+            headers,
+            pieces: recorded_pieces(name),
+            cut: false,
+        }],
+        local,
+        None,
+    );
+    let path = format!("/r/{}{path}", rig.route);
+    let (status, _, _, ended) = send(
+        rig.tap.port(),
+        "POST",
+        &path,
+        &[],
+        br#"{"model":"m","stream":true}"#,
+    );
+    assert_eq!(status, 200);
+    assert!(ended);
+    let ev = wait_events(&rig, 1);
+    let reqs: Vec<&Event> = ev.iter().filter(|e| e.kind == "tap.request").collect();
+    assert_eq!(reqs.len(), 1, "{ev:?}");
+    let d = reqs[0].detail.clone();
+    assert_eq!(d["status"], 200, "{d}");
+    assert_eq!(d["incomplete"], false, "{d}");
+    let first = d["firstByteMs"].as_u64().expect("firstByteMs");
+    assert!(first <= d["durationMs"].as_u64().unwrap(), "{d}");
+    d
+}
+
+/// Claude Code 2.1.322: the VM's record held inputTokens 17247,
+/// cacheReadTokens 0, cacheWriteTokens 17245, stopReason end_turn and
+/// providerRequestId req_011Ci9Lvu3bp7S79H3C4hePa (the `request-id` header,
+/// kept whole).
+#[test]
+fn t3_recorded_claude_code_2_1_322_reply_gives_the_vms_record() {
+    let d = replay_recorded(
+        "claude-code",
+        false,
+        "claude-code-2.1.322.messages.sse",
+        "/anthropic/v1/messages",
+        vec![("request-id", "req_011Ci9Lvu3bp7S79H3C4hePa")],
+    );
+    assert_eq!(d["api"], "anthropic-messages", "{d}");
+    assert_eq!(d["inputTokens"], 17247, "{d}");
+    assert_eq!(d["cacheReadTokens"], 0, "{d}");
+    assert_eq!(d["cacheWriteTokens"], 17245, "{d}");
+    assert_eq!(d["stopReason"], "end_turn", "{d}");
+    assert_eq!(
+        d["providerRequestId"], "req_011Ci9Lvu3bp7S79H3C4hePa",
+        "{d}"
+    );
+}
+
+/// Codex 0.167.2: inputTokens 10007, cacheReadTokens 0, cacheWriteTokens 0
+/// (given as 0, so not null), stopReason completed; providerRequestId was
+/// null in the VM (no id-shaped `x-request-id` reached the record; the
+/// headers were not logged), so none is sent here.
+#[test]
+fn t3_recorded_codex_0_167_2_reply_gives_the_vms_record() {
+    let d = replay_recorded(
+        "codex",
+        false,
+        "codex-0.167.2.responses.sse",
+        "/openai/responses",
+        vec![],
+    );
+    assert_eq!(d["api"], "openai-responses", "{d}");
+    assert_eq!(d["inputTokens"], 10007, "{d}");
+    assert_eq!(d["cacheReadTokens"], 0, "{d}");
+    assert_eq!(d["cacheWriteTokens"], 0, "{d}");
+    assert_eq!(d["stopReason"], "completed", "{d}");
+    assert_eq!(d["providerRequestId"], Value::Null, "{d}");
+}
+
+/// llama.cpp b13004 through llama-swap (L1 must 3's open-weight check),
+/// exactly which of the five arrive: cacheReadTokens (0 cold, 2682 warm),
+/// stopReason and firstByteMs arrive; cacheWriteTokens does not (llama.cpp
+/// counts no cache write) and providerRequestId does not (llama-server
+/// sends no request id), each null, as in the VM's records.
+#[test]
+fn t3_recorded_llama_cpp_replies_give_the_vms_records() {
+    for (name, path, api, read, stop) in [
+        (
+            "llamacpp-b13004.chat-1.sse",
+            "/openai/chat/completions",
+            "openai-chat",
+            0,
+            "stop",
+        ),
+        (
+            "llamacpp-b13004.chat-2.sse",
+            "/openai/chat/completions",
+            "openai-chat",
+            2682,
+            "stop",
+        ),
+        (
+            "llamacpp-b13004.messages-1.sse",
+            "/anthropic/v1/messages",
+            "anthropic-messages",
+            2682,
+            "end_turn",
+        ),
+        (
+            "llamacpp-b13004.messages-2.sse",
+            "/anthropic/v1/messages",
+            "anthropic-messages",
+            2682,
+            "end_turn",
+        ),
+    ] {
+        let d = replay_recorded("pi", true, name, path, vec![]);
+        assert_eq!(d["api"], api, "{name} {d}");
+        assert_eq!(d["inputTokens"], 2686, "{name} {d}");
+        assert_eq!(d["cacheReadTokens"], read, "{name} {d}");
+        assert!(
+            d.get("cacheWriteTokens").is_some_and(Value::is_null),
+            "{name} {d}"
+        );
+        assert_eq!(d["stopReason"], stop, "{name} {d}");
+        assert!(
+            d.get("providerRequestId").is_some_and(Value::is_null),
+            "{name} {d}"
+        );
+    }
+}
