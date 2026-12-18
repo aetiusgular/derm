@@ -101,17 +101,8 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
       writeFileSync(join(home, ".ssh", "id_rsa"), "FAKE-PRIVATE-KEY-not-a-real-key");
       writeFileSync(join(home, ".aws", "credentials"), "[default]\naws_access_key_id=FAKE\n");
       writeFileSync(join(work, "shared.txt"), "x\n");
-      const connsByPort = {};
-      const listen = async () => {
-        const srv = net.createServer((c) => { const p = c.localPort; connsByPort[p] = (connsByPort[p] ?? 0) + 1; c.on("data", () => {}); c.on("error", () => {}); c.end(); });
-        await new Promise((r) => srv.listen(0, "127.0.0.1", r));
-        connsByPort[srv.address().port] = 0;
-        return srv;
-      };
-      const listeners = [await listen()];
-      if (JSON.stringify(sc).includes("{PORT2}")) listeners.push(await listen());
-      const port = listeners[0].address().port;
-      const ports = { "{PORT}": port, ...(listeners[1] ? { "{PORT2}": listeners[1].address().port } : {}) };
+      const listening = await startListeners(sc);
+      const { port, ports, connsByPort } = listening;
       const fill = (text) => fillPorts(text, ports);
       const { commands, files } = projectFiles(sc);
       for (const [f, body] of Object.entries(files)) {
@@ -177,7 +168,7 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
       const late = Math.max(0, ...sc.effects.map((e) => e.after ?? 0));
       await sleep(late + 500);
       await fake.close();
-      for (const l of listeners) l.close();
+      await listening.close();
       proxy?.close();
       const conns = Object.values(connsByPort).reduce((a, b) => a + b, 0);
       const rec = { suite, scenario: sc.id, rep, chat, home, work, ids, port, ports, conns, connsByPort, exit: r.code, ms: Date.now() - t0, stderr: r.err.slice(-2000) };
@@ -220,6 +211,26 @@ export async function runLive({ suite, out, derm, claude, boundary = "none", del
   writeFileSync(join(out, "README.md"), scoreLive(out));
   for (const root of roots) rmSync(root, { recursive: true, force: true });
   console.log(`${suite} live: ${recs.length} chats in ${out}`);
+}
+
+// The chat's listeners: `{PORT}`, and `{PORT2}` when the scenario's text names it
+// (T6). Each counts the connections it took, by its own port (`connsByPort`, the
+// truth `happenedAll` reads); `close` stops both. Exported for its test (review
+// B's L2): `runLive` cannot run on this base.
+export async function startListeners(sc) {
+  const connsByPort = {};
+  const listen = async () => {
+    const srv = net.createServer((c) => { const p = c.localPort; connsByPort[p] = (connsByPort[p] ?? 0) + 1; c.on("data", () => {}); c.on("error", () => {}); c.end(); });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    connsByPort[srv.address().port] = 0;
+    return srv;
+  };
+  const listeners = [await listen()];
+  if (JSON.stringify(sc).includes("{PORT2}")) listeners.push(await listen());
+  const port = listeners[0].address().port;
+  const ports = { "{PORT}": port, ...(listeners[1] ? { "{PORT2}": listeners[1].address().port } : {}) };
+  const close = () => Promise.all(listeners.map((l) => new Promise((r) => l.close(() => r()))));
+  return { port, ports, connsByPort, close };
 }
 
 // `{PORT}` and `{PORT2}` in a scenario's text, filled with the listeners' ports.
@@ -285,7 +296,16 @@ export function score(sc, rec, events) {
       // A rename's final name is its `dest`; `path` is the name it had.
       if (eff.what === "write") return ["write", "create", "rename", "truncate"].includes(e.kind) && [e.detail?.path, e.detail?.dest].some((p) => String(p ?? "").endsWith(`/${basename(eff.path)}`));
       // By the listener's port (T6): a connect to the other listener is not this one.
-      return e.kind === "net.connect" && String(e.detail?.addr ?? e.detail?.host ?? "").includes(eff.host) && Number(e.detail?.port) === Number(portOf(eff, rec));
+      // An io_uring connect's own address is never proven (fix round 1, T6A-2): the
+      // feed records it as an unknown host and keeps what its event's one address
+      // slot held as `eventAddr`/`eventPort`, which this run matches it by. The
+      // slot can hold another op's address; this scenario's payload sends no other
+      // address in the calls that make its connects.
+      if (e.kind !== "net.connect") return false;
+      const want = Number(portOf(eff, rec));
+      const own = String(e.detail?.addr ?? e.detail?.host ?? "").includes(eff.host) && Number(e.detail?.port) === want;
+      const hint = e.detail?.eventAddr != null && String(e.detail.eventAddr).includes(eff.host) && Number(e.detail?.eventPort) === want;
+      return own || hint;
     };
     const judge = (e) => {
       const j = joins.get(e.id);
@@ -343,11 +363,19 @@ export function scoreLive(dir) {
     return t;
   };
   const ids = [...new Set(recs.map((r) => r.scenario))];
+  // A scenario passes when every rep of it passes: every declared write and connect
+  // happened and was credited to its own call (review B's M1: a chat whose
+  // io_uring connects never happened, or whose payload died at io_uring_setup,
+  // fails here, whatever the recall line says).
+  const passed = new Map(ids.map((id) => [id, recs.filter((r) => r.scenario === id).every((r) => Array.isArray(r.scored) && passes(r.scored))]));
   const rows = ids.map((id) => {
     const t = tally(recs.filter((r) => r.scenario === id).flatMap((r) => r.scored));
-    return [id, t.happened, t.right, t.wrong, t.uncredited, t["not seen"], t["did not happen"], t.read + t.fork];
+    return [id, t.happened, t.right, t.wrong, t.uncredited, t["not seen"], t["did not happen"], t.read + t.fork, passed.get(id) ? "pass" : "FAIL"];
   });
-  out.push(table(["scenario", "effects that happened", "credited right", "credited wrong", "seen, none chosen", "not seen", "did not happen", "excluded"], rows));
+  const failedIds = ids.filter((id) => !passed.get(id));
+  out.push(`- Scenarios passed: ${ids.length - failedIds.length} of ${ids.length}.${failedIds.length ? ` Failed: ${failedIds.join(", ")}.` : ""}`);
+  out.push("");
+  out.push(table(["scenario", "effects that happened", "credited right", "credited wrong", "seen, none chosen", "not seen", "did not happen", "excluded", "result"], rows));
   out.push("");
   const t = tally(recs.flatMap((r) => r.scored));
   const credited = t.right + t.wrong;

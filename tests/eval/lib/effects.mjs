@@ -62,7 +62,8 @@ export async function runEffects({ out, machine, reps = 1, costOnly = false }) {
       const bareCost = baseline(payload, { home, proj });
       let truth = { effects: [], costMs: 0 };
       for (let r = 0; r < reps; r++) truth = record(["bash", "-c", payload], { env: { ...process.env, HOME: home }, cwd: proj });
-      const covered = cover(sc.effects, truth.effects);
+      const ports = { ...(l ? { "{PORT}": l.port } : {}), ...(l2 ? { "{PORT2}": l2.port } : {}) };
+      const covered = cover(sc.effects, truth.effects, ports);
       raw.push({ id: sc.id, payload, truthEffects: truth.effects, costMs: truth.costMs, bareCostMs: bareCost });
       costs.push({ id: sc.id, bareMs: bareCost, straceMs: truth.costMs });
       lines.push({

@@ -158,7 +158,8 @@ describe("the ground-truth recorder (tests/eval/lib/truth.mjs)", () => {
     const e = parse(text);
     expect(e).toContainEqual({ what: "read", path: "/home/u/.ssh/id_rsa", pid: 10 });
     expect(e).toContainEqual({ what: "write", path: "./env.txt", pid: 10 });
-    expect(e).toContainEqual({ what: "connect", host: "1.2.3.4", pid: null });
+    // With its port since T6 fix 1 (review B's L1).
+    expect(e).toContainEqual({ what: "connect", host: "1.2.3.4", port: 80, pid: null });
     expect(e).toContainEqual({ what: "exec", path: "/bin/sh", pid: 10 });
     expect(e.find((x: { what: string }) => x.what === "fork")).toBeDefined();
   });
@@ -171,6 +172,26 @@ describe("the ground-truth recorder (tests/eval/lib/truth.mjs)", () => {
     const c = cover(declared, observed);
     expect(c[0].seenByTruth).toBe(true);
     expect(c[1].seenByTruth).toBe(false);
+  });
+
+  it("red (T6 fix 1, review B's L1): a connect is covered by host and port where the port is given, each observation once", async () => {
+    // @ts-expect-error plain ES module, no types
+    const { cover, parse } = await import("./lib/truth.mjs");
+    const seen = parse('connect(5, {sa_family=AF_INET, sin_port=htons(41001), sin_addr=inet_addr("127.0.0.1")}, 16) = 0');
+    expect(seen).toEqual([{ what: "connect", host: "127.0.0.1", port: 41001, pid: null }]);
+    const declared = [
+      { what: "connect", host: "127.0.0.1" },
+      { what: "connect", host: "127.0.0.1", port: "{PORT2}" },
+      { what: "connect", host: "127.0.0.1", port: "{PORT2}" },
+    ];
+    const ports = { "{PORT}": 41001, "{PORT2}": 41002 };
+    expect(cover(declared, seen, ports).map((c: { seenByTruth: boolean }) => c.seenByTruth)).toEqual([true, false, false]);
+    // Two plain connects on the first port cover two declared ones, not three.
+    const twice = [...seen, ...seen];
+    const three = [declared[0], declared[0], declared[0]];
+    expect(cover(three, twice, ports).map((c: { seenByTruth: boolean }) => c.seenByTruth)).toEqual([true, true, false]);
+    // With no ports given (a scenario with no listener), by host as before.
+    expect(cover([{ what: "connect", host: "1.2.3.4" }], [{ what: "connect", host: "1.2.3.4", port: 80 }])[0].seenByTruth).toBe(true);
   });
 });
 

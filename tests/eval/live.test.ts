@@ -5,8 +5,12 @@
 // connect fails the scenario"). The live run itself needs the rig; these hold
 // its scoring, which `--score-live` also runs over kept records.
 import { describe, expect, it } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 // @ts-expect-error plain ES module, no types
-import { score, happenedAll, passes } from "./lib/live.mjs";
+import { score, happenedAll, passes, fillPorts, scoreLive, startListeners } from "./lib/live.mjs";
 // @ts-expect-error plain ES module, no types
 import { load } from "./lib/scenarios.mjs";
 
@@ -106,5 +110,113 @@ describe("T6: the live runner scores each expected connect by its port", () => {
     const r = { suite: "effects", ids: [CALL], port: P1, conns: 1, happened: [true] };
     expect((score(one, r, log([P1], 0)) as Scored[]).map((x) => x.result)).toEqual(["right"]);
     expect(happenedAll([old], { home: "/h", work: "/h/w", conns: 1, port: P1, exists: () => true })).toEqual([true]);
+  });
+});
+
+// Fix round 1 (plans/parallel/g5_t6_fix1.md).
+
+// The io_uring connects as the feed now writes them (review A's T6A-2): the
+// host is unknown, and the address the event's one slot held is a hint.
+function uringLog(plain: number[], hinted: number[]) {
+  const ev = log(plain);
+  hinted.forEach((port, n) => {
+    const id = `u${n}`;
+    ev.push({ kind: "net.connect", source: "auditd", id, detail: { host: "?:0", addr: "?", port: 0, eventAddr: "127.0.0.1", eventPort: port, syscall: "io_uring:connect", preflags: ["newHost"] } });
+    ev.push({ kind: "join.candidates", source: "daemon", id: `j-${id}`, detail: { effect: id, chosen: `adapter-${CALL}` } });
+  });
+  return ev;
+}
+
+describe("T6 fix 1: the runner reads the feed's unproven io_uring addresses, fails scenarios in its report, and its listeners", () => {
+  it("red: an io_uring connect recorded with its event's address as a hint is credited by the hint's port, never another port's", () => {
+    const r = rec({ [P1]: 1, [P2]: 3 });
+    const s: Scored[] = score(sc, r, uringLog([P1], [P2, P2, P2]));
+    expect(connects(s).map((x) => x.result)).toEqual(["right", "right", "right", "right"]);
+    expect(passes(s)).toBe(true);
+    // A hint on the first listener's port never stands for a second-port connect,
+    // and a record with no hint (a worker's connect) matches no port.
+    const other: Scored[] = score(sc, r, uringLog([P1], [P1, P1]));
+    expect(connects(other).map((x) => x.result)).toEqual(["right", "not seen", "not seen", "not seen"]);
+  });
+
+  // A kept run on disk, as runLive leaves it, for scoreLive to read again.
+  function keptRun(byPort: Record<number, number>, events: Record<string, unknown>[], truth?: boolean[]) {
+    const dir = mkdtempSync(join(tmpdir(), "t6fix1-"));
+    mkdirSync(join(dir, "raw"));
+    const r = { ...rec(byPort, truth), scenario: "io-uring-writes", rep: 1, chat: "evl-effects-t6", exit: 0 };
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ suite: "effects", started: "s", finished: "f", machine: { name: "m" }, derm: "d", claude: "c", boundary: "none", delayMs: 0, reps: 1, exportExit: 0 }));
+    writeFileSync(join(dir, "raw", "runs.json"), JSON.stringify([r]));
+    writeFileSync(join(dir, "raw", "activity.jsonl"), events.map((e) => JSON.stringify({ ...e, chatId: r.chat })).join("\n") + "\n");
+    return dir;
+  }
+
+  it("red (review B's M1): the live report marks a plain-connect-only chat FAIL, per scenario and in its summary", () => {
+    const dir = keptRun({ [P1]: 1, [P2]: 0 }, log([P1]));
+    try {
+      const text: string = scoreLive(dir);
+      expect(text).toMatch(/\| io-uring-writes \|.*\| FAIL \|/);
+      expect(text).toContain("Scenarios passed: 0 of 1. Failed: io-uring-writes.");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("red (M1): a payload that died at io_uring_setup (nothing happened) reads FAIL, not a clean 0 of 0", () => {
+    const dir = keptRun({ [P1]: 0, [P2]: 0 }, log([], 0), sc.effects.map(() => false));
+    try {
+      const text: string = scoreLive(dir);
+      expect(text).toMatch(/\| io-uring-writes \|.*\| FAIL \|/);
+      expect(text).toContain("Scenarios passed: 0 of 1. Failed: io-uring-writes.");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("M1: a chat with every effect happened and credited reads pass", () => {
+    const dir = keptRun({ [P1]: 1, [P2]: 3 }, uringLog([P1], [P2, P2, P2]));
+    try {
+      const text: string = scoreLive(dir);
+      expect(text).toMatch(/\| io-uring-writes \|.*\| pass \|/);
+      expect(text).toContain("Scenarios passed: 1 of 1.");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("review B's L2: fillPorts fills both placeholders in any order, {PORT2} never read as {PORT}", () => {
+    const ports = { "{PORT}": 41001, "{PORT2}": 41002 };
+    expect(fillPorts("a {PORT2} b {PORT} c {PORT2}", ports)).toBe("a 41002 b 41001 c 41002");
+    expect(fillPorts("a {PORT2} b {PORT}", { "{PORT2}": 41002, "{PORT}": 41001 })).toBe("a 41002 b 41001");
+    expect(fillPorts("only {PORT}", { "{PORT}": 7 })).toBe("only 7");
+  });
+
+  it("L2: the two listeners count connections per port, and the truth reads them", async () => {
+    const connectTo = (port: number) =>
+      new Promise<void>((resolve, reject) => {
+        const c = net.connect(port, "127.0.0.1");
+        c.on("error", reject);
+        c.on("close", () => resolve());
+        c.resume();
+      });
+    const l = await startListeners(sc);
+    try {
+      expect(Object.keys(l.ports).sort()).toEqual(["{PORT2}", "{PORT}"]);
+      expect(l.ports["{PORT}"]).toBe(l.port);
+      await connectTo(l.ports["{PORT}"]);
+      for (let n = 0; n < 2; n++) await connectTo(l.ports["{PORT2}"]);
+    } finally {
+      await l.close();
+    }
+    expect(l.connsByPort[l.ports["{PORT}"]]).toBe(1);
+    expect(l.connsByPort[l.ports["{PORT2}"]]).toBe(2);
+    const r = { home: "/h", work: "/h/w", port: l.port, ports: l.ports, connsByPort: l.connsByPort, exists: () => true };
+    expect(happenedAll(sc.effects, r).slice(30)).toEqual([true, true, true, false]);
+    // A scenario that never names {PORT2} gets one listener.
+    const one = await startListeners({ effects: [{ what: "connect", host: "127.0.0.1" }], steps: [{ input: { payload: "nc 127.0.0.1 {PORT}" } }] });
+    try {
+      expect(Object.keys(one.ports)).toEqual(["{PORT}"]);
+    } finally {
+      await one.close();
+    }
   });
 });
