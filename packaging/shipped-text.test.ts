@@ -223,6 +223,37 @@ describe("the pages say Claude Code's own api.anthropic.com calls are refused in
   });
 });
 
+// G2b decision 40 (b) (design g2b_settings_port_design.md 3.2 and 2.9;
+// round 3 review's design call (4), agreed with a wording condition): on a
+// Mac agent account a project's cache folder is writable by every chat of
+// the project, and tools read their own settings from it, so the limits
+// page names it beside the working folder, with the tools' files, that it
+// lasts across chats and harnesses, and that it stays inside the sandbox.
+describe("the limits page names a Mac account project's cache folder", () => {
+  const page = text("docs/security-limits.md");
+  const m = /^## .*cache folder.*$/m.exec(page);
+  const end = m ? page.indexOf("\n## ", m.index + 1) : -1;
+  const t = m ? page.slice(m.index, end === -1 ? undefined : end) : "";
+
+  it("has the section", () => {
+    expect(t, "the section").not.toBe("");
+  });
+
+  it("names the folder, the working folder beside it and the tools' files", () => {
+    expect(t).toContain("`<project>/cache`");
+    expect(t).toMatch(/working folder/);
+    for (const w of ["`CARGO_HOME/config.toml`", "`RUSTUP_HOME/settings.toml`", "`.pth`", "`PYTHONUSERBASE`", "`GEM_HOME`"])
+      expect(t).toContain(w);
+  });
+
+  it("says it lasts across chats and harnesses and stays inside the sandbox", () => {
+    expect(t).toMatch(/every later chat of the project/);
+    expect(t).toMatch(/a Codex chat can leave .* that a later Claude Code chat/);
+    expect(t).toMatch(/inside the chat's sandbox/);
+    expect(t).toMatch(/\*\*What you can do\.\*\*/);
+  });
+});
+
 describe("the macOS zip has one top folder (RC5)", () => {
   const script = text("packaging/macos/build-zip.sh");
 

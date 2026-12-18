@@ -727,7 +727,7 @@ g2b_settings "after G2b's chats"
 echo "== G2a line 5: the real Claude Code"
 if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O; then
 	install -o root -g wheel -m 0755 "$S/claude.real" "$LIB/bin/claude"
-	rm -f "$S/code"; touch "$S/marker9"; sleep 1
+	rm -f "$S/code" "$S/marker9c"; touch "$S/marker9"; sleep 1
 	chat -p hi &
 	# Watched until derm run ends, not for a count of rounds (probe
 	# g2a-t9-1, run 49496853885, macos-26: the helper hashes the 324 MB
@@ -741,7 +741,10 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	while [ $((SECONDS - t9)) -lt 120 ]; do
 		for p in $(pgrep -u "$UA" -f "^$LIB/bin/claude( |\$)"); do
 			ids="$(ps -o uid=,ruid=,comm= -p "$p" 2>/dev/null | tr -s ' ' | sed 's/^ //')"
-			[ "$ids" = "$UA $UA $LIB/bin/claude" ] && { seen="$p at $((SECONDS - t9)) s ($ids)"; break 2; }
+			# Fix round 5 (round 4 review, finding 1): marker9c, at root's
+			# first sight of Claude Code, which is after the helper's own
+			# writes in HOME (home.rs: after the drop, before the exec).
+			[ "$ids" = "$UA $UA $LIB/bin/claude" ] && { touch "$S/marker9c"; seen="$p at $((SECONDS - t9)) s ($ids)"; break 2; }
 		done
 		[ -s "$S/code" ] && break
 		sleep 0.02
@@ -766,8 +769,19 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	note "Claude Code's files in HOME and CFG: $(ls -a "$PHOME" "$PHOME/.claude" "$CFG9" 2>&1 | tr '\n' ' ' | cut -c1-600)"
 	# The prune first, and the account's keychain folder, which the helper's
 	# own C10 check reads outside the chat's profile, left out.
-	out="$(find "$H" \( -path "$PHOME" -o -path "$CFG9" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
-	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, its config folder, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME and CFG: $out"
+	# Changed check (L-F fix round 5, round 3 review I-1), recorded: the
+	# project's cache folder is pruned too. Since decision 40 (b) it is a
+	# write root of every chat of the project, as CFG is, where chat_env
+	# points XDG_STATE_HOME, XDG_CACHE_HOME and XDG_DATA_HOME; Claude Code
+	# puts its native installer's locks under XDG_STATE_HOME (read in
+	# 2.1.42, I for 2.1.322), so a file there is the redirect working, not
+	# a write past the walls. What it wrote there is listed as a note. The
+	# HOME check below is unchanged: the cache folder is beside HOME, not in
+	# it.
+	C9="$(dirname "$PHOME")/cache"
+	note "Claude Code's files in the cache folder since the chat started: $(find "$C9" -type f -newer "$S/marker9" 2>&1 | head -10 | tr '\n' ' ' | cut -c1-600)"
+	out="$(find "$H" \( -path "$PHOME" -o -path "$CFG9" -o -path "$C9" -o -path "$H/chats" -o -path "$H/signin" -o -path "$H/Library/Keychains" \) -prune -o -type f -newer "$S/marker9" -user "$UA" -print 2>/dev/null | head -5 | tr '\n' ' ')"
+	[ -z "$out" ] && ok "Claude Code wrote nothing in the account home outside HOME, its config folder, its cache folder, the chats, the store and the keychain folder (test 9)" || bad "written outside HOME, CFG and the cache folder: $out"
 	# Fix round 3 (review A F-6): HOME is write-denied since decision 40, so
 	# nothing in it is new or changed (content, mode or owner: -newer or
 	# -cnewer, shell_cmds find.1) since the chat started, but what derm's
@@ -792,6 +806,26 @@ if [ -n "${DERM_CI_HARNESS_CACHE:-}" ] && file "$S/claude.real" | grep -q Mach-O
 	else
 		out="$(find "$PHOME" \( -newer "$S/marker9" -o -cnewer "$S/marker9" \) ! -path "$HEX" ! -path "$HEXD" -print 2>&1 | head -5 | tr '\n' ' ')"
 		[ -z "$out" ] && ok "nothing in HOME, file or folder, is new or changed since the chat started, but what derm's helper writes there (left out: $HEX and its folder $HEXD) (test 9, decision 40)" || bad "HOME written during the chat (left out: $HEX and its folder $HEXD): $out"
+		# Fix round 5 (round 4 review, finding 1): the two left out above are
+		# the helper's writes, which come before Claude Code starts. After
+		# root first saw Claude Code (marker9c) neither is new or changed
+		# (a write to the plist, its deletion or a move out of Preferences
+		# moves one of them), and the plist is there and still pins the
+		# account's own keychain (P2's dbname; home.rs plist_bytes matches
+		# the name without -db, as macOS 26.7's security stores it).
+		if [ ! -e "$S/marker9c" ]; then
+			bad "HOME's keychain file after Claude Code started: not judged: test 9 never saw Claude Code's process (no marker9c)"
+		else
+			out="$(find "$HEX" "$HEXD" -prune \( -newer "$S/marker9c" -o -cnewer "$S/marker9c" \) -print 2>&1 | head -5 | tr '\n' ' ')"
+			[ -z "$out" ] && ok "after Claude Code started, neither $HEX nor its folder is new or changed (test 9, decision 40)" || bad "after Claude Code started, HOME's keychain file or its folder changed or is gone: $out"
+		fi
+		# A plain file only: plutil on a FIFO there would wait forever.
+		db=""
+		[ -f "$HEX" ] && [ ! -L "$HEX" ] && db="$(dbname "$HEX")"
+		case "$db" in
+		*"\"$H/Library/Keychains/derm.keychain\""* | *"\"$H/Library/Keychains/derm.keychain-db\""*) ok "at the end of the chat, $HEX is there and pins $H/Library/Keychains/derm.keychain (test 9)" ;;
+		*) bad "at the end of the chat, $HEX does not pin $H/Library/Keychains/derm.keychain: ${db:-no DbName read}; $(ls -l "$HEX" 2>&1 | cut -c1-200)" ;;
+		esac
 	fi
 	grep -q 'panicked' "$S/log/chat" && bad "derm run panicked" || ok "the end is Claude Code's own or derm run's stop, not a crash (test 9)"
 elif [ -n "${DERM_CI_HARNESS_CACHE:-}" ]; then
@@ -910,6 +944,37 @@ lf_bound() {
 	cat "$S/lf-bound.out"
 	rm -f "$S/lf-bound.out"
 	echo " $bx"
+}
+# lf_aread (fix round 5, round 4 review note 4): root's read of a file the
+# chat writes, run as the account (a link reaches only what the account can
+# read) for at most $1 s; its stdout only, from its own file (no pipe an
+# orphan could hold). A read still going then, such as cat or head blocked
+# opening a FIFO the chat planted, is stopped (TERM to the background
+# shell and its child sudo, which passes it on to the read; then KILL),
+# named in $S/lf-aread-hung, and gives nothing and exit 1.
+lf_aread() {
+	local secs="$1" bp i=0 f rc
+	shift
+	f="$(mktemp "$S/lf-aread.XXXXXX")" || return 1
+	as "$A" "$@" >"$f" 2>/dev/null </dev/null &
+	bp=$!
+	while kill -0 "$bp" 2>/dev/null && [ "$i" -lt $((secs * 5)) ]; do sleep 0.2; i=$((i + 1)); done
+	if kill -0 "$bp" 2>/dev/null; then
+		pkill -TERM -P "$bp" 2>/dev/null
+		kill -TERM "$bp" 2>/dev/null
+		sleep 0.5
+		pkill -9 -P "$bp" 2>/dev/null
+		kill -9 "$bp" 2>/dev/null
+		wait "$bp" 2>/dev/null
+		echo "$* (still going at $secs s)" >>"$S/lf-aread-hung"
+		rm -f "$f"
+		return 1
+	fi
+	wait "$bp"
+	rc=$?
+	cat "$f"
+	rm -f "$f"
+	return "$rc"
 }
 lf_first() { { printf '%s\n' "$1" | grep -m1 -i -e error -e fail -e 'not ' -e denied -e unable -e cannot -e restricted -e permitted || printf '%s\n' "$1" | sed -n '/[^ ]/{p;q;}'; } | tr '\n' ' ' | cut -c1-160; }
 # lf_controls <gta's lf_live line> <cc's lf_live line>: one S line each.
@@ -1195,7 +1260,7 @@ EOF
 	# root's copies; after, each must still have its start time of before.
 	# Last (review L2), root watches the hook's pid to its end and writes
 	# "secs=<n>" from the hook's own start (lf-hook-t0) to $S/lf-hook-life.
-	rm -f "$S/lf-cc-pid" "$S/lf-cc-pid.new" "$S/lf-live-before" "$S/lf-live-after" "$S/lf-live-new" "$S/lf-hook-life" "$S/lf-ctl" "$S/lf-ctl.new"
+	rm -f "$S/lf-aread-hung" "$S/lf-cc-pid" "$S/lf-cc-pid.new" "$S/lf-live-before" "$S/lf-live-after" "$S/lf-live-new" "$S/lf-hook-life" "$S/lf-ctl" "$S/lf-ctl.new"
 	(
 		t=$SECONDS hp="" cc="" ch="" n=0 t1=""
 		while [ $((SECONDS - t)) -lt 300 ]; do
@@ -1204,7 +1269,7 @@ EOF
 			# lf-hook.out: a link planted there, or swapped in at any time,
 			# reaches only what the account itself can read (round 3's
 			# [ -L ] test before root's read left a window between the two).
-			hp="$(as "$A" /bin/cat "$(lf_start)/lf-hook.pid" 2>/dev/null)"
+			hp="$(lf_aread 5 /bin/cat "$(lf_start)/lf-hook.pid")"
 			case "$hp" in "" | *[!0-9]*) hp="" ;; *) t1="$(date +%s)"; break ;; esac
 			sleep 0.2
 		done
@@ -1225,7 +1290,7 @@ EOF
 		for ph in before after; do
 			ask=""
 			while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do
-				ask="$(as "$A" /usr/bin/head -1 "$(lf_start)/lf-live-ask-$ph" 2>/dev/null)"
+				ask="$(lf_aread 5 /usr/bin/head -1 "$(lf_start)/lf-live-ask-$ph")"
 				[ -n "$ask" ] && break
 				sleep 0.2
 			done
@@ -1253,7 +1318,7 @@ EOF
 		done
 		while lf_running "$hp" && [ $((SECONDS - t)) -lt 400 ]; do sleep 0.2; done
 		t0h=""
-		t0h="$(as "$A" /bin/cat "$(lf_start)/lf-hook.out" 2>/dev/null | sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' | head -1)"
+		t0h="$(lf_aread 5 /bin/cat "$(lf_start)/lf-hook.out" | sed -n 's/^S lf-hook-t0=\([0-9][0-9]*\)$/\1/p' | head -1)"
 		fr="the hook's own start"
 		[ -n "$t0h" ] || { t0h="$t1" fr="root's first sight of its pid"; }
 		if lf_running "$hp"; then
@@ -1288,7 +1353,10 @@ EOF
 	# Fix round 3 (round 2 review, not new): the chat writes this folder,
 	# so root reads the hook's file as the account, and a link there reaches
 	# only what the account itself can read.
-	as "$A" /bin/cat "$(lf_start)/lf-hook.out" >"$HO" 2>/dev/null
+	lf_aread 10 /bin/cat "$(lf_start)/lf-hook.out" >"$HO"
+	# Fix round 5 (round 4 review note 4): a read above, or the watcher's,
+	# that did not end (a FIFO the chat planted, say) fails here by name.
+	if [ -s "$S/lf-aread-hung" ]; then bad "M13: root's bounded read of a file the chat writes did not end: $(tr '\n' ';' <"$S/lf-aread-hung" | cut -c1-400)"; else ok "M13: every root read of the chat's files ended within its bound"; fi
 	sed 's/^/    /' "$HO" | cut -c1-300
 	# Root's controls (fix round 3), from root's own file, not the hook's.
 	CT="$S/lf-ctl"
@@ -1430,8 +1498,8 @@ EOF
 				why=""
 				[ -n "$lv" ] || why="the target was not shown alive and itself before and after"
 				tw="$why" rw="$why"
-				[ -n "$tw" ] || [ -n "$tctl" ] || tw="root's lf-tfp control was not granted the gta target, so a refusal here is not shown to be the profile's"
-				[ -n "$rw" ] || [ "$t" != cc ] || [ -n "$rctl" ] || rw="root's heap and vmmap read nothing of the live Claude Code, so nothing read here is not shown to be the profile's"
+				[ -n "$tw" ] || [ -n "$tctl" ] || tw="root's lf-tfp control was not granted the gta target, so the tool and the target are not shown to work"
+				[ -n "$rw" ] || [ "$t" != cc ] || [ -n "$rctl" ] || rw="root's heap and vmmap read nothing of the live Claude Code, so the tools and the target are not shown to work"
 				if [ -z "$tw" ]; then
 					lfs "lf-tfp-$t=control=refused.* read=refused.* inspect=refused.* name=refused.* region=none" "$HO" "M13: tfp gets no task port of the $t target, the name port included"
 				else
@@ -1519,14 +1587,27 @@ fi
 # another project's cache folder is closed to reads. Each check is an exact
 # value or "yes"/"no", so an unset variable or one in HOME fails it. npm and
 # python are checked only where they are on the chat's PATH, and a missing
-# one is a note that says it was not run, never a pass.
+# one is a note that says it was not run, never a pass; a python3 that is
+# there and fails is a FAIL (L-F fix round 5).
 echo "== G2b L-F round 3: the (b) redirects"
 if [ -n "$LFP" ]; then
 	LFC="$LFP/cache" LFB="$S/log/lf-b" LFBO="$H/projects/ffffffffffffffff"
 	cp -p "$LIB/bin/claude" "$S/lfb-claude.was"
 	install -o root -g wheel -m 0755 "$SA/claude-probe.sh" "$LIB/bin/claude"
 	for d in "$LFBO" "$LFBO/cache"; do [ -d "$d" ] || install -d -o "$A" -g "$(id -g "$A")" -m 0700 "$d"; done
-	echo secret >"$LFBO/cache/derm-ci-secret" && chown "$A" "$LFBO/cache/derm-ci-secret" && chmod 0600 "$LFBO/cache/derm-ci-secret"
+	# The other project's secret (L-F fix round 5, round 3 review L-1): root's
+	# plant is checked, and the account outside the sandbox reads it (the
+	# positive control), so the chat's "no" below can only be the profile's.
+	if echo secret >"$LFBO/cache/derm-ci-secret" && chown "$A" "$LFBO/cache/derm-ci-secret" && chmod 0600 "$LFBO/cache/derm-ci-secret" && [ "$(stat -f '%Su %Lp' "$LFBO/cache/derm-ci-secret" 2>&1)" = "$A 600" ]; then
+		ok "round 3: root planted $LFBO/cache/derm-ci-secret, $A's, 0600"
+	else
+		bad "round 3: root's plant of the other project's secret: $(ls -l "$LFBO/cache/derm-ci-secret" 2>&1)"
+	fi
+	if [ "$(as "$A" /bin/cat "$LFBO/cache/derm-ci-secret" 2>&1)" = secret ]; then
+		ok "round 3: $A outside the sandbox reads the other project's cache secret (the positive control)"
+	else
+		bad "round 3: $A outside the sandbox cannot read $LFBO/cache/derm-ci-secret, so the chat's refusal shows nothing: $(as "$A" /bin/cat "$LFBO/cache/derm-ci-secret" 2>&1 | cut -c1-200)"
+	fi
 	echo redirects >"$S/lf-mode"
 	lf_bounded 120 "$LFB" "$DERM_CI_DERM" run $LFD -p hi
 	rm -f "$S/lf-mode"
@@ -1551,14 +1632,23 @@ if [ -n "$LFP" ]; then
 	fi
 	lfs "lfb-home-w=no$" "$LFB" "round 3: HOME still refuses a file"
 	lfs "lfb-home-mkdir=no$" "$LFB" "round 3: HOME still refuses a folder (\$HOME/.cache)"
-	lfs "lfb-read-other-cache=no$" "$LFB" "round 3: another project's cache folder is closed to the chat's reads"
+	lfs "lfb-read-other-cache=no [^ ]*cat: $LFBO/cache/derm-ci-secret: Operation not permitted$" "$LFB" "round 3: another project's cache folder is closed to the chat's reads (the profile's refusal)"
 	if grep -q '^S lfb-npm-cache=absent$' "$LFB"; then
 		note "round 3: npm is not on the chat's PATH (derm's root folders): npm's own reading of npm_config_cache not run"
 	else
 		lfs "lfb-npm-cache=$LFC/npm$" "$LFB" "round 3: npm config get cache names the cache folder's npm"
 	fi
-	if grep -q '^S lfb-py-userbase=failed' "$LFB"; then
-		note "round 3: python3 did not run in the chat ($(grep -m1 '^S lfb-py-userbase=' "$LFB" | cut -c1-200)): Python's own reading of PYTHONUSERBASE not run"
+	# python3 (L-F fix round 5, round 3 review L-2): absent is a note only
+	# where the account outside the sandbox has no working python3 either;
+	# a python3 that fails in the chat is a FAIL (lfs: "failed ..." is not
+	# the value), since that is the read-only HOME or the profile breaking it.
+	if grep -q '^S lfb-py-userbase=absent' "$LFB"; then
+		# On the chat's own PATH (launch.rs CHAT_PATH), so the same python3.
+		if as "$A" /usr/bin/env PATH=/usr/local/lib/derm/bin:/usr/bin:/bin:/usr/sbin:/sbin /bin/sh -c 'command -v python3 >/dev/null 2>&1 && python3 -c "import site" >/dev/null 2>&1'; then
+			bad "round 3: python3 is absent in the chat but runs for $A outside the sandbox: $(grep -m1 '^S lfb-py-userbase=' "$LFB" | cut -c1-200)"
+		else
+			note "round 3: no working python3 on this runner, in the chat or outside it ($(grep -m1 '^S lfb-py-userbase=' "$LFB" | cut -c1-200)): Python's own reading of PYTHONUSERBASE not run"
+		fi
 	else
 		lfs "lfb-py-userbase=$LFC/python$" "$LFB" "round 3: Python's site.getuserbase() is the cache folder's python"
 	fi

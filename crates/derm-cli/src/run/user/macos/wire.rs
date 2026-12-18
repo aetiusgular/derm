@@ -349,13 +349,20 @@ pub(crate) fn wire_bridge(
     Ok(vars)
 }
 
+/// `wrap`'s refusal: exit 1, and `why` with the one tail every refusal of
+/// a chat start ends with. A `why` given here does not carry the tail
+/// itself (L-F fix round 5, round 3 review L-4).
+pub(crate) fn not_starting(why: String) -> (u8, String) {
+    (1, format!("{why}; not starting the harness"))
+}
+
 /// The macOS arm of `wrap_with` (P3B-R4): the I-3 start, and the launch
 /// rewritten to `/usr/bin/sudo -n -- <helper> ...`. Every value of the plan
 /// goes to the helper in the plan file (C5), so the launch keeps none.
 /// Refuses, naming why, with no daemon (the running list cannot be read:
 /// C2 (5)), with no project, and for a harness with no root-owned install.
 pub(crate) fn wrap(launch: &mut Plan, w: &Wrap<'_>) -> Result<Value, (u8, String)> {
-    let fail = |why: String| (1, format!("{why}; not starting the harness"));
+    let fail = not_starting;
     let (harness, store_id) = harness_of(launch).map_err(fail)?;
     // G2b PA-1: a chat a program drives is refused first, by the words
     // Linux refuses it with, whatever the readiness table says.
@@ -554,7 +561,7 @@ pub(crate) fn claude_block_pins(
     let cfg = launch::claude_config_of(project_home).ok_or_else(|| {
         format!(
             "derm run: the project home {project_home:?} names no Claude Code config folder \
-             (<project>/.claude); not starting the harness"
+             (<project>/.claude)"
         )
     })?;
     let tmp = format!("{dir}/tmp");

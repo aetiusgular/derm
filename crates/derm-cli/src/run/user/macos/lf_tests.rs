@@ -1001,5 +1001,15 @@ fn g2b_f_r3_f4_no_config_folder_no_block_pins() {
         let e = super::wire::claude_block_pins(DIR, &bad, CLAUDE_STORE)
             .expect_err("no config folder: refused");
         assert!(e.contains("config folder"), "{bad:?}: {e}");
+        // L-F fix round 5 (round 3 review L-4): `wrap` adds the tail once
+        // (`wire::not_starting`), so the refusal says it once.
+        let (code, said) = super::wire::not_starting(e);
+        assert_eq!(code, 1, "{said}");
+        assert_eq!(
+            said.matches("not starting the harness").count(),
+            1,
+            "{bad:?}: {said}"
+        );
+        assert!(said.ends_with("; not starting the harness"), "{said}");
     }
 }

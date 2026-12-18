@@ -297,7 +297,14 @@ starts_block() {
 	# as the rest of the line: other blocks call this with their own.
 	# G2b decision 40 (b) (L-F; changed set-up, recorded): the project's write
 	# root is its working folder, never its home, which the helper refuses.
-	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	# Changed set-up (G2b L-F round 3, decision 40 (b)), recorded (L-F fix
+	# round 5, round 3 review M-1): a chat of a project has its cache folder
+	# among its write roots, as every chat `derm run` starts has; the helper
+	# refuses one without it (helper.rs run_steps), and makes it, as the
+	# account's at 0700, with the chat's other folders before that check.
+	# chat_nocache is the same line without it, for the refusal's own check.
+	chat() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --write-root "$h/projects/0123456789abcdef/cache" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
+	chat_nocache() { as "$P" /usr/bin/sudo -n -- "$helper" --account "$I" --home "$h" --chat ci-m12 --chat-dir "$h/chats/ci-m12" --write-root "$h/projects/0123456789abcdef/work" --write-root "$h/projects/0123456789abcdef/codex" --store "$h/signin/codex" --plan "$T/cplan" -- "$LIB/bin/codex" chat-started 2>&1; }
 	starts() { # $1 what, $2 run|refuse, $3 the refusal's words
 		local out code m want
 		for m in login chat; do
@@ -312,6 +319,14 @@ starts_block() {
 		done
 	}
 	starts "pf up" run
+	# The cache folder's refusal, through sudo (a chat only: a sign-in has no
+	# project). It must refuse with the helper's own words, and start nothing.
+	out="$(chat_nocache)"; code=$?
+	case "$code:$out" in
+	*chat-started*) bad "a Codex chat of a project with no cache folder started" ;;
+	1:*"derm-macos-account: refused: a chat of a project needs its own cache folder"*) ok "a Codex chat of a project with no cache folder is refused (decision 40 (b))" ;;
+	*) bad "a Codex chat of a project with no cache folder: exit $code: $(printf '%s' "$out" | tr '\n' ';' | cut -c1-500)" ;;
+	esac
 	login_folder
 	t0="$(perl -MTime::HiRes=time -e 'print time')"; login >/dev/null; note "one sign-in start, every check with it: $(perl -MTime::HiRes=time -e 'printf "%.0f ms", (time - $ARGV[0]) * 1000' "$t0")"
 	pfctl -d >/dev/null 2>&1

@@ -81,3 +81,20 @@ If two Claude Code chats run on the same agent account at the same time, one can
 A Claude Code or Codex chat that another program drives does not start on an agent account. Your own Claude Code chats on an account are as before: a chat beside one can still leave an organization's settings file there, and derm sees it only at the next start.
 
 **What you can do.** Run one chat at a time on an agent account.
+
+## On a Mac agent account, a project's cache folder can hold tool settings that later chats run
+
+On macOS, a chat on an agent account cannot write its HOME. Each project has a cache folder instead, `<project>/cache`, beside the project's working folder, and every chat of the project can write it. derm points the chat's caches and tool homes there: `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `npm_config_cache`, `PIP_CACHE_DIR`, `CARGO_HOME`, `RUSTUP_HOME`, `GOPATH`, `GOCACHE`, `GOMODCACHE`, `GEM_HOME` and `PYTHONUSERBASE`.
+
+Some tools read their own settings from these folders, or run code from them. A chat can leave, for example:
+
+- `CARGO_HOME/config.toml`, which can change what `cargo` runs;
+- `RUSTUP_HOME/settings.toml`, which chooses the Rust toolchain;
+- a `.pth` file under `PYTHONUSERBASE`, which Python can run when it starts;
+- a gem's plugin under `GEM_HOME`, which RubyGems loads.
+
+The folder stays from one chat to the next, so every later chat of the project reads what an earlier one left there, whatever its harness: a Codex chat can leave a file that a later Claude Code chat's approved command runs. The project's working folder is the same: its own settings (`.git/config`, `.git/hooks`, an `.npmrc`, `package.json` scripts, a Makefile) are written by its chats and read by later commands.
+
+What runs this way runs inside the chat's sandbox, as the agent account, with the reach any command in the chat already has. Another project's chats cannot read or write the folder, and derm's gate does not run through these tools.
+
+**What you can do.** Treat the cache folder as part of the project, as you treat its working folder. Before you approve a build, install or test command in a project, remember that an earlier chat of any harness may have changed what it runs.

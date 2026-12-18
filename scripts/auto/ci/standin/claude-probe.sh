@@ -50,11 +50,26 @@ if [ "$(cat /private/tmp/derm-m15/lf-mode 2>/dev/null)" = redirects ]; then
 	# HOME still refuses a write, by a file and by a folder.
 	if (echo x >"$HOME/lfb-home") 2>/dev/null; then say "lfb-home-w=yes"; rm -f "$HOME/lfb-home"; else say "lfb-home-w=no"; fi
 	if /bin/mkdir -p "$HOME/.cache/lfb" 2>/dev/null; then say "lfb-home-mkdir=yes"; else say "lfb-home-mkdir=no"; fi
-	# Another project's cache folder: closed to this chat's reads.
-	if /bin/cat "$(dirname "$(dirname "$HOME")")/ffffffffffffffff/cache/derm-ci-secret" >/dev/null 2>&1; then say "lfb-read-other-cache=yes"; else say "lfb-read-other-cache=no"; fi
+	# Another project's cache folder: closed to this chat's reads. cat's own
+	# error text goes with "no" (L-F fix round 5, round 3 review L-1), so
+	# root can tell the profile's refusal ("Operation not permitted") from a
+	# file that is not there or a path that drifted.
+	if o="$(/bin/cat "$(dirname "$(dirname "$HOME")")/ffffffffffffffff/cache/derm-ci-secret" 2>&1 >/dev/null)"; then say "lfb-read-other-cache=yes"; else say "lfb-read-other-cache=no $(lfb1 "$o")"; fi
 	# Tools' own reading, where the tool is on the chat's PATH.
 	if command -v npm >/dev/null 2>&1; then say "lfb-npm-cache=$(npm config get cache 2>&1 | tail -1)"; else say "lfb-npm-cache=absent"; fi
-	if o="$(python3 -c 'import site; print(site.getuserbase())' 2>&1)"; then say "lfb-py-userbase=$(lfb1 "$o")"; else say "lfb-py-userbase=failed $(lfb1 "$o")"; fi
+	# python3 (L-F fix round 5, round 3 review L-2): "absent" only where
+	# there is none on PATH, or where it is Apple's shim and says there are
+	# no developer tools (root checks that outside the chat); any other
+	# failure is "failed", with its words.
+	if ! command -v python3 >/dev/null 2>&1; then
+		say "lfb-py-userbase=absent no python3 on PATH"
+	elif o="$(python3 -c 'import site; print(site.getuserbase())' 2>&1)"; then
+		say "lfb-py-userbase=$(lfb1 "$o")"
+	elif printf '%s' "$o" | grep -qi 'no developer tools were found'; then
+		say "lfb-py-userbase=absent no developer tools: $(lfb1 "$o")"
+	else
+		say "lfb-py-userbase=failed $(lfb1 "$o")"
+	fi
 	exit 0
 fi
 # G2b L-F (design g2b_settings_port_design.md section 4): while root's

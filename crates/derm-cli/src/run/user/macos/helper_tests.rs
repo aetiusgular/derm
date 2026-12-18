@@ -2723,3 +2723,51 @@ fn g2b_f_r3_a_chat_of_a_project_has_its_cache_folder_or_is_refused() {
         h.calls
     );
 }
+
+/// L-F fix round 5 (round 3 review M-1): root-macos.sh's direct helper line
+/// for a Codex chat of a project (`starts_block`'s `chat()`) passes the
+/// project's working folder, its Codex home and its cache folder, and its
+/// `chat_nocache()` the first two only. The helper starts the first and
+/// refuses the second in the words the script's case matches.
+#[test]
+fn g2b_f_r5_root_macos_codex_line_takes_the_cache_root() {
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME, R3_CACHE], &["exec", "hi"]),
+    );
+    assert!(why.contains("exec stub"), "{why}");
+    let mut h = Fake::new();
+    let why = run(
+        &mut h,
+        &g2b_codex_argv(&[WORK, G2B_CODEX_HOME], &["exec", "hi"]),
+    );
+    let words = "derm-macos-account: refused: a chat of a project needs its own cache folder";
+    assert!(why.starts_with(words), "{why}");
+    assert!(h.exec.is_none(), "{:?}", h.calls);
+    let script = include_str!("../../../../../../scripts/auto/ci/root-macos.sh");
+    let line = |name: &str| {
+        script
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{name}() {{")))
+            .unwrap_or_else(|| panic!("no {name}() in root-macos.sh"))
+    };
+    let root = |part: &str| format!("--write-root \"$h/projects/0123456789abcdef/{part}\"");
+    for part in ["work", "codex", "cache"] {
+        assert!(line("chat").contains(&root(part)), "chat(): no {part} root");
+    }
+    for part in ["work", "codex"] {
+        assert!(
+            line("chat_nocache").contains(&root(part)),
+            "chat_nocache(): no {part} root"
+        );
+    }
+    assert!(
+        !line("chat_nocache").contains(&root("cache")),
+        "chat_nocache() has the cache root"
+    );
+    assert!(
+        script.contains(&format!("1:*\"{words}\"*)")),
+        "root-macos.sh's case does not match the helper's words"
+    );
+}
